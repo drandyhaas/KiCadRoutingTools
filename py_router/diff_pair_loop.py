@@ -280,13 +280,14 @@ def narrowed_pair_config(config, width, gaps=None, floors=None):
     the layer's own floor (`floors`, `pair_width_floors`) where that is above
     it; the call's track width (the connectors') too where it is wider -- a
     connector is drawn inside its layer's rule (diff_pair_routing._leg_width).
-    `gaps` ({layer: gap}, #1747) sets the P/N gap of a narrowed layer."""
+    `gaps` ({layer: gap}, #1747) sets the P/N gap of a narrowed layer; a layer
+    it does not name keeps the gap the config gives that layer."""
     floors = floors or {}
     return replace(config,
                    layer_widths={l: min(w, max(width, floors.get(l, 0.0)))
                                  for l, w in config.layer_widths.items()},
                    track_width=min(config.track_width, width),
-                   pair_layer_gaps=dict(gaps or {}))
+                   pair_layer_gaps={**(config.pair_layer_gaps or {}), **(gaps or {})})
 
 
 def narrowed_pair_gaps(config, pcb_data, width, target, gap_floor, floors=None):
