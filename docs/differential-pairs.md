@@ -373,8 +373,9 @@ emitted, the same fab-floored neck the terminal legs get.
 
 P and N paths are created as perpendicular offsets from the simplified centerline.
 The offset is half the P/N centre pitch, `(width + gap) / 2`. With per-layer widths
-(an `--impedance` solve, a stored impedance declaration, or a layer-scoped
-`.kicad_dru` width rule) it is taken per layer from that layer's own width
+(an `--impedance` solve, a stored impedance declaration, a layer-scoped
+`.kicad_dru` width rule, or a tuning profile) it is taken per layer from that
+layer's own width, and its own gap where a tuning profile gives one
 (`layer_pair_spacing`), so a narrower stripline layer keeps the declared gap:
 
 ```python
@@ -412,6 +413,22 @@ where they exclude it (the legs off the coupled run too, each on the layer it is
 on the same one-width-per-layer terms. A width solved for `--impedance` that a
 rule excludes is drawn at the rule's too, for every pair of the call, and the run
 says so (`Impedance widths held by the board's track_width rules: ...`, #2288).
+
+A KiCad 10 differential tuning profile gives the same thing from the project
+(#1936): it stores, per signal layer, the member width and the P/N gap that meet
+its target impedance there. When `--track-width`, `--diff-pair-gap` and
+`--impedance` are all omitted (the GUI: both overrides unchecked) and neither a
+stored impedance nor a layer-scoped rule set the widths, the pairs of a class that
+names such a profile are coupled on each layer at the profile's width and gap for
+that layer, and the run prints `Tuning-profile pair geometry: ...`. A width below
+the fab floor is drawn at the floor and a gap below what KiCad grades P against N
+at (the clearance, the class, a rule) is built at that; both are named. A layer the
+profile has no width for keeps the class geometry. As above, one geometry per layer
+per call: when the targeted pairs do not all resolve the same one (two profiles, or
+a pair with none) nothing is applied and the run names the pairs. The connectors
+from the pads to the coupled run are drawn at one width per pair: the profile's
+when it gives one geometry on every layer the pair's pads and stubs are on,
+otherwise the net class's, and the run says which pairs.
 
 ### Corner Handling (Miters)
 
