@@ -933,7 +933,8 @@ def route_single_ended_nets(
                 from pcb_modification import trim_net_stub_debris
                 _td_s, _td_v = trim_net_stub_debris(
                     pcb_data, net_id, result, config,
-                    swap_vias=getattr(state, 'all_swap_vias', None))
+                    swap_vias=getattr(state, 'all_swap_vias', None),
+                    swap_segments=getattr(state, 'all_swap_segments', None))
                 if _td_s or _td_v:
                     print(f"    stub-debris trim: {_td_s} unused stub "
                           f"segment(s), {_td_v} dangling via(s) freed")
@@ -1455,7 +1456,9 @@ def route_single_ended_nets(
                                 _td_s, _td_v = trim_net_stub_debris(
                                     pcb_data, net_id, retry_result, config,
                                     swap_vias=getattr(state, 'all_swap_vias',
-                                                      None))
+                                                      None),
+                                    swap_segments=getattr(
+                                        state, 'all_swap_segments', None))
                                 if _td_s or _td_v:
                                     print(f"    stub-debris trim: {_td_s} unused "
                                           f"stub segment(s), {_td_v} dangling "
