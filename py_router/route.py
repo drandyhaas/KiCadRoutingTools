@@ -2009,7 +2009,11 @@ def _late_stacked_dedup162(pcb_data, output_file, return_results, results_data,
     under the 0.3 mm power-width track). A duplicate carries no copper its
     keeper does not: same net, layer and span (check_weird's ~1 um quantum),
     the keeper the widest copy. So the removal changes no connectivity and no
-    clearance.
+    clearance. The same holds for a segment lying wholly on a LONGER
+    same-net track of its layer, no wider, whose ends are the track's own
+    ends or meet no other track end and no via: a reroute that lands on a
+    tie or tap it already has lays one (a pad-to-mid-track copy along the
+    track, its far end loose).
 
     Same plumbing and scope as _late_strict_collapse1063 (the written file on
     the CLI, the write model on the GUI; the run's nets plus every net whose
@@ -2076,6 +2080,64 @@ def _late_stacked_dedup162(pcb_data, output_file, return_results, results_data,
                     continue
                 removed.append(s)
                 nets.add(nid)
+        # A segment lying wholly ON a longer same-net segment of the same
+        # layer, at most as wide, is a stack too when nothing else meets it
+        # off the host's own ends: it carries no copper the host does not.
+        # (A reroute that lands on a tie or tap it already has lays one: a
+        # pad-to-mid-track copy along the track, its far end dangling.)
+        import math
+        from geometry_utils import point_to_segment_distance as _p2s162
+        tol = 1e-3
+        done = {id(x) for x in removed}
+        by_nl = defaultdict(list)
+        ends = Counter()
+        for s in board.segments:
+            if not s.net_id or getattr(s, 'graphic', False) \
+                    or name_of.get(s.net_id) not in names:
+                continue
+            by_nl[(s.net_id, s.layer)].append(s)
+            for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y)):
+                ends[(s.net_id, s.layer, round(x, 3), round(y, 3))] += 1
+        via_at = {(v.net_id, round(v.x, 3), round(v.y, 3)) for v in board.vias}
+
+        def _length(s):
+            return math.hypot(s.end_x - s.start_x, s.end_y - s.start_y)
+
+        def _contained(s, h):
+            """Both ends of S on H's centre line, inside H's box first."""
+            for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y)):
+                if not (min(h.start_x, h.end_x) - tol <= x <= max(h.start_x, h.end_x) + tol
+                        and min(h.start_y, h.end_y) - tol <= y <= max(h.start_y, h.end_y) + tol):
+                    return False
+                if _p2s162(x, y, h.start_x, h.start_y, h.end_x, h.end_y) > tol:
+                    return False
+            return True
+
+        def _free(nid, layer, h, x, y):
+            """An end of the copy that adds no contact: on an end of the
+            host H, or met by no other track end and no via."""
+            if any(math.hypot(x - a, y - b) <= tol
+                   for a, b in ((h.start_x, h.start_y), (h.end_x, h.end_y))):
+                return True
+            k = (round(x, 3), round(y, 3))
+            return ends[(nid, layer) + k] == 1 and (nid,) + k not in via_at
+
+        for (nid, layer), segs in by_nl.items():
+            for s in segs:
+                if id(s) in done or is_immutable_copper(s) \
+                        or (keep_input_copper and id(s) in is_input):
+                    continue
+                ln = _length(s)
+                for h in segs:
+                    if h is s or id(h) in done or h.width + 1e-6 < s.width \
+                            or _length(h) <= ln + 1e-6 or not _contained(s, h):
+                        continue
+                    if _free(nid, layer, h, s.start_x, s.start_y) \
+                            and _free(nid, layer, h, s.end_x, s.end_y):
+                        removed.append(s)
+                        done.add(id(s))
+                        nets.add(nid)
+                        break
         if not removed:
             return 0
         if return_results:
