@@ -287,7 +287,7 @@ def apply_copper(board, result_pcb, pcbnew, dry_run=False, order_board=None):
             continue
         made = make_track(item) if kind == 'seg' else make_via(item)
         if uuid and uuid not in uuids:
-            made.SetUuid(pcbnew.KIID(uuid))
+            _set_uuid(made, uuid, pcbnew)
             uuids.add(uuid)
         _append(board, made, pcbnew)
         out['nets'].append((made, made.GetNetCode()))
@@ -300,6 +300,18 @@ def applied_copper(c):
     """What an apply did to the tracks and vias, in words: C is run_apply's `copper` count."""
     return (f"{c.get('tracks_added', 0)} track(s) and {c.get('vias_added', 0)} via(s) added, {c.get('removed', 0)} removed"
             + (f", {c['resized']} track(s) given another width" if c.get('resized') else ''))
+
+
+def _set_uuid(item, uuid, pcbnew):
+    """Give a board ITEM the uuid string UUID. BOARD_ITEM.SetUuid is in the
+    bindings from KiCad 10.0.6 only: on 9.x and 10.0.0-10.0.5 there is no
+    setter and m_Uuid is read-only. But m_Uuid is the item's own KIID, and
+    KIID.Clone (in every version) copies another uuid into it in place."""
+    kiid = pcbnew.KIID(uuid)
+    if hasattr(item, 'SetUuid'):
+        item.SetUuid(kiid)
+    else:
+        item.m_Uuid.Clone(kiid)
 
 
 def _append(board, item, pcbnew):
@@ -351,7 +363,7 @@ def _move_to_end(board, item, pcbnew, new_uuid=None):
     board.RemoveNative(item)
     item.ClearFlags(pcbnew.STRUCT_DELETED)
     if new_uuid:
-        item.SetUuid(pcbnew.KIID(new_uuid))
+        _set_uuid(item, new_uuid, pcbnew)
     _append(board, item, pcbnew)
     if group is not None and item.GetParentGroup() is None:
         group.AddItem(item)
