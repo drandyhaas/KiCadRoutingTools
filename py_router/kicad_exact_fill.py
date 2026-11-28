@@ -832,6 +832,39 @@ def point_in_poly(x: float, y: float,
     return inside
 
 
+def points_in_poly(xs, ys,
+                   poly: List[Tuple[float, float]]):
+    """Batched even-odd ray cast (vectorized, same semantics as point_in_poly).
+
+    `point_in_poly` is called once per (island, segment-endpoint) inside
+    `exact_clusters`, i.e. O(islands x segments) python-level loops. Profiling a
+    real 165-part board put ~14%% of the whole run inside it. This computes the
+    same predicate for N points x M edges in one numpy pass; the `<` boundary
+    test matches the scalar version exactly.
+    """
+    try:
+        import numpy as np
+    except Exception:                                    # noqa: BLE001
+        return [point_in_poly(x, y, poly) for x, y in zip(xs, ys)]
+    n = len(xs)
+    if n == 0:
+        return np.zeros(0, dtype=bool)
+    px = np.asarray([p[0] for p in poly], dtype=float)
+    py = np.asarray([p[1] for p in poly], dtype=float)
+    if px.size == 0:
+        return np.zeros(n, dtype=bool)
+    x1, y1 = px, py
+    x2, y2 = np.roll(px, -1), np.roll(py, -1)
+    X = np.asarray(xs, dtype=float)[:, None]
+    Y = np.asarray(ys, dtype=float)[:, None]
+    cond = (y1[None, :] > Y) != (y2[None, :] > Y)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        xc = x1[None, :] + (Y - y1[None, :]) * (x2[None, :] - x1[None, :]) \
+            / (y2[None, :] - y1[None, :])
+    cross = cond & (X < xc)
+    return (np.count_nonzero(cross, axis=1) % 2) == 1
+
+
 def exact_clusters(pcb_data, net_id: int, islands,
                    tolerance: float = 0.06):
     """Deterministic KiCad-truth connectivity clusters for one net.
@@ -901,18 +934,32 @@ def exact_clusters(pcb_data, net_id: int, islands,
         return _samples_cache[ii]
 
     # Island <-> copper components.
+    # Vectorized: batch every segment endpoint / via of a layer through one
+    # numpy pass per island instead of O(islands x segments) scalar calls.
+    _seg_sx = [s.start_x for s in segs]
+    _seg_sy = [s.start_y for s in segs]
+    _seg_ex = [s.end_x for s in segs]
+    _seg_ey = [s.end_y for s in segs]
+    _seg_ly = [s.layer for s in segs]
+    _via_x = [v.x for v in vias]
+    _via_y = [v.y for v in vias]
     for ii, (layer, poly) in enumerate(islands):
         inode = ('i', ii)
         parent.setdefault(inode, inode)
-        for i, s in enumerate(segs):
-            if s.layer != layer:
-                continue
-            if point_in_poly(s.start_x, s.start_y, poly) \
-                    or point_in_poly(s.end_x, s.end_y, poly):
-                union(inode, ('c', comp_of_seg[i]))
-        for j, v in enumerate(vias):
-            if point_in_poly(v.x, v.y, poly):
-                union(inode, ('c', comp_of_via[j]))
+        lidx = [i for i, L in enumerate(_seg_ly) if L == layer]
+        if lidx:
+            xs = [_seg_sx[i] for i in lidx] + [_seg_ex[i] for i in lidx]
+            ys = [_seg_sy[i] for i in lidx] + [_seg_ey[i] for i in lidx]
+            ins = points_in_poly(xs, ys, poly)
+            n_ = len(lidx)
+            for k, i in enumerate(lidx):
+                if bool(ins[k]) or bool(ins[n_ + k]):
+                    union(inode, ('c', comp_of_seg[i]))
+        if _via_x:
+            vins = points_in_poly(_via_x, _via_y, poly)
+            for j in range(len(_via_x)):
+                if bool(vins[j]):
+                    union(inode, ('c', comp_of_via[j]))
 
     # Pads <-> copper (position lookup through the authoritative comps) and
     # pads <-> islands (containment on a shared layer / plated barrel).
