@@ -684,13 +684,17 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
         import whole_passages as _wpa
         _refa = _wpa.references(ctx, Fr, G, rs, end, PITCH, TRK, CLR)
         _bara = TRK / 2 + CLR + ctx.cfg.grid_step / 2
+        # (...a keep-out with a clearance of its own -- mask artwork: the mask's registration, no copper clearance --
+        # at that, as the router stamps it and the audit measures it: plan_audit.keepout_clearances)
+        _bark = {f'keepout K{i_}': _bara - CLR + c_ for i_, c_ in
+                 enumerate(_paa.keepout_clearances(ctx.pcb, ctx.cfg.layers) if _kos else ()) if c_ is not None}
         for nm_a, pa_, ha_, la_, ba_, na_ in _kos + _areas:
             blk_ = sorted(LAYN.index(L_) for L_ in la_ if L_ in LAYN)
             for n_ in M:
                 if not blk_ or (na_ is not None and n_ not in na_) or not len(_refa.get(n_, ())):
                     continue
                 ra_ = _refa[n_]
-                us_ = ra_[_paa.keepout_dist(ra_[:, 1:3], pa_, ha_) <= _bara, 0]
+                us_ = ra_[_paa.keepout_dist(ra_[:, 1:3], pa_, ha_) <= _bark.get(nm_a, _bara), 0]
                 if len(us_):
                     _under.append({'lane': n_, 'island': nm_a, 'layer': blk_[0], 'box': list(ba_),
                                    'blocked': blk_, 'firm': True, 'span': [float(us_.min()), float(us_.max())]})

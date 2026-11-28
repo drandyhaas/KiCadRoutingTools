@@ -2983,7 +2983,14 @@ taken only with more routing layers than two. Every via is a through via.
 - **Via ends.** An end whose stub carries a via -- a dog-bone, or a via in
   its pad -- is a via end, and its lane may leave it on any layer its run can
   lie on: the solve chooses which (`VIA_ENDS`, on with more routing layers
-  than two). On the group's ends each end's layer is the model's, held
+  than two). The stub is read back from its free end to the first barrel and
+  no further than a surface pad of its net (`relayer.run_to_via`): what
+  leaves the pad on the far side -- a neck to a via that ties the pad to
+  another pad of the net -- is the pad's own copper. Read through the pad,
+  that via made the end a via end; the solve gave it an inner layer, the
+  stub and the neck were both moved there, and the pad was left with no
+  copper on its own layer: the lane laid end to end in its band, the net
+  open (`tests/test_622_lane_end_at_pad.py`). On the group's ends each end's layer is the model's, held
   (`VIA_ENDS=0`), except where the model left a bus's end layers to its own
   solve (`group_ends.layers_free`). A held end is freed again where the
   loop finds another net's laid track across its lane on the layer it is
@@ -3066,7 +3073,12 @@ taken only with more routing layers than two. Every via is a through via.
   waived the lane's end room, and the solve stopped on sorting the two.
 - **Keep-out rule areas.** The audit measures each lane against the board's
   keep-out areas whose tracks are not allowed on its layer
-  (`plan_audit.keepout_areas`, resolved as the router resolves them), and a
+  (`plan_audit.keepout_areas`, resolved as the router resolves them), each
+  at the area's own clearance where it has one (`keepout_clearances`: mask
+  artwork is no copper and keeps the mask's registration margin, as the
+  router stamps it; held to the copper clearance, a lane the router laid in
+  its band with no violation was a finding of every audit of a loop that
+  then stopped not converging), and a
   lane found in one is held off its layers where its laid path meets the area
   itself, not the area's box (`whole_route.own_spans`, the cut carrying the
   area's shape: the area round U15 is an L whose box reaches U15's berths).

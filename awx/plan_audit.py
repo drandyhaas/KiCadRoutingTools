@@ -814,6 +814,21 @@ def keepout_areas(pcb, layers):
     """the board's KEEP-OUT rule areas with tracks not allowed, on the routing layers `layers`: [(polygon, holes, the
     layers it keeps tracks off, its bbox)] -- resolved as the router's obstacle map resolves them (obstacle_map.
     add_rule_area_keepout_obstacles: '*.Cu' every layer, 'F&B.Cu' the outer two, none listed every layer)"""
+    return [r_[:4] for r_ in _keepout_rows(pcb, layers)]
+
+
+def keepout_clearances(pcb, layers):
+    """each of keepout_areas' areas' OWN clearance, in their order -- what the router's stamp keeps a track's copper
+    off the area by in place of the copper clearance (obstacle_map.add_rule_area_keepout_obstacles: mask artwork is
+    no copper, and keeps the mask's registration margin) -- None where it has none: the copper clearance. A lane's bar
+    against such an area is half its track and THIS, as the router lays it: held to the copper clearance, a lane the
+    router laid in its band 0.096 mm from a logo's edge, no violation, was a finding of every snapped audit of a loop
+    that then stopped not converging"""
+    return [r_[4] for r_ in _keepout_rows(pcb, layers)]
+
+
+def _keepout_rows(pcb, layers):
+    """keepout_areas' rows, each with the area's own clearance (None: the copper clearance) after its bbox"""
     # (the keep-outs the router stamps, mask_artwork.routing_keepouts: the rule areas AND the mask artwork -- the lay
     # refuses a lane across an exposed-copper logo, so the plan must not put one there)
     from mask_artwork import routing_keepouts
@@ -836,7 +851,8 @@ def keepout_areas(pcb, layers):
         if lays:
             P_ = np.array(poly, float)
             out.append((P_, [np.array(h, float) for h in ko.get('holes') or [] if len(h) >= 3], lays,
-                        (float(P_[:, 0].min()), float(P_[:, 1].min()), float(P_[:, 0].max()), float(P_[:, 1].max()))))
+                        (float(P_[:, 0].min()), float(P_[:, 1].min()), float(P_[:, 0].max()), float(P_[:, 1].max())),
+                        None if ko.get('clearance') is None else float(ko['clearance'])))
     return out
 
 
@@ -921,9 +937,13 @@ def check_static(ctx, corridors, only=None):
     # (...and the areas the agent asked the lanes to keep out of, after the board's own: their K numbers whole_route's
     # cuts read back the same way -- each for every lane, or those it names)
     ko_lanes = [None] * len(kos)
+    # (...each area's bar less than a copper's by what its OWN clearance is less than the copper clearance: the
+    # router's stamp for it, keepout_clearances)
+    ko_less = [0.0 if c_ is None else CL - c_ for c_ in keepout_clearances(ctx.pcb, ctx.cfg.layers)]
     for a_ in bus_areas():
         kos.append(a_[:4])
         ko_lanes.append(a_[4])
+        ko_less.append(0.0)
     hits, near_ = {}, set()
     for c in corridors:
         for nm in c.members:
@@ -983,20 +1003,24 @@ def check_static(ctx, corridors, only=None):
                                  - np.where(at_end, v.size / 2, _pairs.svia_reach(cfg, v.x, v.y, v.size)),
                                  f'via {name(v.net_id)}'))
                 # (a KEEP-OUT rule area whose tracks are not allowed on L: the samples' signed distance to it, inside
-                # negative -- the router stamps it as it stamps copper, and refuses a lane in it)
+                # negative -- the router stamps it as it stamps copper, at the area's own clearance where it has one,
+                # and refuses a lane in it)
+                less_of = {}
                 for k_, (poly_, holes_, lays_, bb_) in enumerate(kos):
                     if ko_lanes[k_] is not None and nm not in ko_lanes[k_]:
                         continue
                     if L in lays_ and bb_[0] <= x1 and x0 <= bb_[2] and bb_[1] <= y1 and y0 <= bb_[3]:
                         cand.append((keepout_dist(P, poly_, holes_), f'keepout K{k_} ' + '+'.join(sorted(lays_))))
+                        less_of[cand[-1][1]] = ko_less[k_]
                 for d, what in cand:
-                    k = int(np.argmin(d - NEED))
-                    if NEED[k] - NUDGE_FRAC * g <= d[k] < NEED[k] - 1e-6:
+                    nd_ = NEED - less_of.get(what, 0.0)
+                    k = int(np.argmin(d - nd_))
+                    if nd_[k] - NUDGE_FRAC * g <= d[k] < nd_[k] - 1e-6:
                         near_.add((nm, L, what))
-                    if d[k] < NEED[k] - NUDGE_FRAC * g:
+                    if d[k] < nd_[k] - NUDGE_FRAC * g:
                         key = (nm, L, what)
-                        if key not in hits or d[k] - NEED[k] < hits[key][0] - hits[key][2]:
-                            hits[key] = (float(d[k]), tuple(P[k]), float(NEED[k]))
+                        if key not in hits or d[k] - nd_[k] < hits[key][0] - hits[key][2]:
+                            hits[key] = (float(d[k]), tuple(P[k]), float(nd_[k]))
     rows = sorted((v[0], k[0], k[1], k[2], v[1], v[2]) for k, v in hits.items())
     _nudge_line('static', len(near_ - set(hits)), g)
     for d, nm, L, what, xy, nd in rows:

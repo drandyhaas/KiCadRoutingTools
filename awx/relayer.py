@@ -46,16 +46,26 @@ def barrels(pcb, nid, vias=None):
 def run_to_via(pcb, nid, end_pt, layer, with_via=False):
     """the segments of net `nid` on `layer` from `end_pt` back along the stub to the first of its barrels (its vias,
     its through-hole pins: barrels) -- a chain through their shared ends, each step one segment on -- or None where the
-    chain forks or ends short of one (`with_via`: (the segments, the barrel), or None)"""
+    chain forks or ends short of one (`with_via`: (the segments, the barrel), or None). A SURFACE PAD of the net on
+    `layer` ends the chain short too: the stub has reached the pad it serves, and the copper that leaves the pad on
+    the far side is the pad's own -- its neck to a via that ties it to another pad of the net -- not this end's run.
+    Read through the pad, that via made the end a via end: the solve chose it an inner layer, the relayer moved the
+    stub AND the neck onto it, and the pad was left with no copper on its own layer -- the lane laid end to end in
+    its band, the net open"""
+    from kicad_parser import pad_is_plated_through
     segs = [s for s in pcb.segments if s.net_id == nid and s.layer == layer]
     # (a via reached anywhere in its copper: a via in a pad is clamped off the stub's line -- the zynq's U5, 25 um)
     vias = barrels(pcb, nid)
+    net = (getattr(pcb, 'nets', None) or {}).get(nid)        # (a board with no net table: no pad to end at)
+    pads = [p for p in (net.pads if net is not None else ()) if layer in p.layers and not pad_is_plated_through(p)]
     near = lambda a, b: math.hypot(a[0] - b[0], a[1] - b[1]) < TOL
     out, cur, used = [], (float(end_pt[0]), float(end_pt[1])), set()
     for _ in range(len(segs) + 1):
         at = [v for v in vias if math.hypot(cur[0] - v.x, cur[1] - v.y) < v.size / 2]
         if at:
             return ((out, at[0]) if out else None) if with_via else (out or None)
+        if any(_pairs.in_pad(cur[0], cur[1], p) for p in pads):
+            return None
         nxt = [s for s in segs if id(s) not in used
                and (near((s.start_x, s.start_y), cur) or near((s.end_x, s.end_y), cur))]
         if len(nxt) != 1:
