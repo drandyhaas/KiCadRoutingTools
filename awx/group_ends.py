@@ -992,8 +992,9 @@ def array_rules(pcb, A):
     the move's there (loose_ends: the field's own check before it is written) -- a run keeps the layers that pad has
     copper on, and a move left with none is no option either: an escape whose run turned on an inner layer exactly
     under a test point of its own net on the back was the state's, and the field was refused whole, no bus routed
-    (the array's own balls are not asked: each is a lane here, joined by its own copper, which the field's check
-    reads with the run's at that place);
+    (the array's other balls are not asked: each is a lane here, joined by its own copper, which the field's check
+    reads with the run's at that place -- the move's OWN ball is: a pad of its net under it on the far side is one
+    place with it, which the ball's copper joins, and asked without the ball every move of that ball ended loose);
     `offer` {ball: the indices offered}; the vias' groups (via_groups) and the points of its lines (run_points)"""
     import joint_escape as je
     bm = A.bm
@@ -1005,7 +1006,9 @@ def array_rules(pcb, A):
             if p_.net_id and p_.pad_type != 'np_thru_hole' and p_.component_ref != A.ref:
                 own_[p_.net_id].append(p_)
     for k, ms in bm.menu.items():
-        pads_ = own_.get(bm.items[k][1].net_id, ())
+        # (...with the move's OWN ball: a pad of its net under it on the other side is one place with it, which the
+        # ball's copper joins -- loose_ends reads a place by every pad standing there)
+        pads_ = list(own_.get(bm.items[k][1].net_id, ())) + [bm.items[k][1]]
         for i, mv in enumerate(ms):
             mv.gid = (A.ref, k, i)
             vias_ = [(c, r) for c, r, _dr in bm.opts[k][i][2].vias]

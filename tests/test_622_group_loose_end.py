@@ -21,7 +21,9 @@ A pad here is its place and its layers; a track its two ends and its layer; a vi
 5. two tracks ending at one pad, one of them on the pad's layer: joined (a run that turns under its own ball);
 6. a ball over a pad of its own net on the other side is one place: either's layer joins it;
 7. a track that passes a pad without ending on it is none of it;
-8. the array's rules ask it of every move, a run keeping the layers that join; the field's check asks the same.
+8. the array's rules ask it of every move, a run keeping the layers that join; the field's check asks the same;
+9. the array's rules ask it with the move's own ball among the pads: a ball over a pad of its net on the other side
+   keeps its moves.
 """
 import ast
 import math
@@ -84,6 +86,13 @@ check('8. the array\'s rules ask it of every move: a run keeps the layers that j
       and 'and joined(L))' in rules, True)
 check('8. ...of the other parts\' pads of its net (the array\'s own balls are lanes here, joined by their own copper)',
       "and p_.component_ref != A.ref:" in rules, True)
+STUB = [((5.0, 0.0), (5.25, 0.25), 'F.Cu')]
+check('9. a ball\'s own stub over a pad of its net on the other side: loose where the pad alone is asked',
+      named(loose_ends([UNDER], STUB, [])), [('UNDER', ['F.Cu'])])
+check('9. ...joined with the ball among the pads asked',
+      named(loose_ends([UNDER, BALL], STUB, [])), [])
+check('9. ...and the array\'s rules ask each move with its own ball',
+      'pads_ = list(own_.get(bm.items[k][1].net_id, ())) + [bm.items[k][1]]' in rules, True)
 check('8. ...and a move on one layer that does not join is no option',
       'elif not joined(None):\n                dead.add((k, i))' in rules, True)
 field = SRC[SRC.index('def write_field('):]

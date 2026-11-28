@@ -473,9 +473,14 @@ written: a pad some track of its net ends on has one of them on a layer it has
 copper on, or a via of the net standing on it (`group_ends.loose_ends`) -- a
 stub on any other layer joins its pad to nothing, and no clearance check sees
 it. The array's rules ask the same question of every move before the model is
-built (`array_rules`), of the other parts' pads of the move's net: a run keeps
-only the layers such a pad has copper on where its track ends on one, and a
-move left with no layer is not offered. A test point on the back beneath the
+built (`array_rules`), of the other parts' pads of the move's net and of the
+move's own ball: a run keeps only the layers such a pad has copper on where its
+track ends on one, and a move left with no layer is not offered. The ball
+stands among the pads asked because a pad of its net directly under it on the
+far side (a net tie's, a test point's) is one place with it, which the ball's
+own copper joins; asked of the other parts' pads alone, every move of such a
+ball ended on a pad with no copper on its layer, the ball had no option, and
+the model had no state. A test point on the back beneath the
 array, at the very place an escape's run turns on an inner layer, was
 otherwise the state's to choose, and the whole field was refused with no bus
 routed.
