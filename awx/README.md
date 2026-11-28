@@ -458,6 +458,16 @@ F.Cu and run on 0.78 mm apart; the LVDS step laid OTG_DATA5 out between them,
 and the USB bus left it open on every board after. Walled, it takes a via, and
 the USB bus routes all 12 nets with the stub step after it, against 11.
 
+No ball's escape puts its via on **another net's drawn copper**: a move whose
+via would stand on a filled copper shape of another net, on any layer -- a
+rail's fill drawn on the far side of the board beneath the array -- is no
+option (`check_drc.FilledCopperGate`, the gate a row part's escapes already
+ask through `copper_gates`). An escape's obstacle model reads a drawn shape
+as the strokes of its outline: a track across the outline is refused, a via
+wholly inside the shape is not. A via in a ball's own pad went down into
+such a fill, and the field laid with it was refused whole
+(`tests/test_622_escape_filled_copper.py`).
+
 **A tie via's site is its net's via from the start.** A destination ball with
 a pad of its own net under it on the other layer -- a terminating resistor on
 the back, under a DDR clock pair's balls -- is tied by a via at the ball

@@ -1119,6 +1119,13 @@ def build_menus(pcb, ref, bus, others, other_layers, far=None, drops=(), climb=C
             moves = kept
         if snpc > 0:
             moves = [m for m in moves if m.site is None or off_pads(p, m.site, sz['vr'])]
+        if _gates.copper and not (grid.row or em.through_pin(p)):
+            # (a ball's escape whose VIA stands on foreign FILLED copper -- a drawn shape of another net, on any
+            # layer: the via spans the stack -- is no option, as a row part's is none below. Asked at the
+            # smallest via the escapes are laid with)
+            r_ = min([sz['vr']] + [r__ for r__, _dr in sz.get('drop_vias') or ()])
+            moves = [m for m in moves if m.site is None
+                     or _gates.copper.via_hit(m.site[0], m.site[1], 2 * r_, p.net_id, sz['cl']) is None]
         if grid.row or em.through_pin(p):
             # (a row part's or a pin header's escape, laid as the plan draws it: not offered off the board's edge
             # clearance, in a keep-out or on foreign filled copper, where another is -- copper_gates, as the bus's own
