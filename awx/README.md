@@ -1505,6 +1505,20 @@ could not place are priced, and the ends searched again, up to `CHECK_TRIES`
 bus the round's first solve had no plan in 21 of 29 rounds where the ends
 model's own route found one.
 
+A refusal the cores cannot name is named by the crowd diagnosis
+(`group_ends._bus_check`). The windows' core runs on one worker in the
+check's work; where it has no verdict the same model is asked on the solve's
+own workers with every window held outright, and a "no plan" proved there
+has no assumption in its proof, so no core; the rules' core, one worker's
+again, may have no verdict either. The verdict then names no lane, the
+repair held every lane, the same ends were refused again and the model ended
+with no plan and nothing to learn -- no bus routed. Such a verdict now asks
+the crowd diagnosis, as a bus's own ends do (`whole_ends.solve_check`): the
+fewest lanes whose crossings must break their room and their layers for a
+plan to stand are the lanes the refusal is of, taught as a rules core's are.
+A verdict with a core, with rules, or with a lane no change fits in is read
+as before (`tests/test_622_group_unnamed_refusal.py`).
+
 **A tooth whose layer cannot hold** (any bus, in the round). A round's solve
 with no plan names, in its rules core, the lanes and rules it could not hold
 together; a tooth's fixed layer is its own rule there (`toothlay`, a berth's

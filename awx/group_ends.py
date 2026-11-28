@@ -3308,6 +3308,18 @@ def _bus_check(b, ctx, dest_, RL, buf_, whole_frame, whole_solve, hint_=None):
             # (a lane named for the ROOM of its change among its crossings has none for a change, as one whose own
             # window is empty: the solve's rule, read as its `nochange` is)
             out['nochange'] = sorted(set(out['nochange']) | {l_ for l_, f_ in out['rules'] if f_ == 'room'})
+            if not out['lanes'] and not out['nochange']:
+                # (NO PLAN, PROVED, AND NO LANE NAMED: the windows' core is one worker's in the check's work and had
+                # no verdict; the proof is the solve's own workers', every window held outright -- no assumption in it
+                # to name; the rules' core, one worker's again, had no verdict either. THE CROWD DIAGNOSIS then, as a
+                # bus's own ends ask it (whole_ends.solve_check): the fewest lanes whose crossings must break their
+                # room and their layers for a plan to stand -- the lanes the refusal is of, named as a rules core's
+                # are, and taught as they are. Unnamed, the refusal taught nothing: the repair held every lane, the
+                # same ends were refused again, and the model ended with no plan and nothing to learn -- on ends its
+                # own objective ranked a tenth better than the state a run before it had been laid on)
+                Jc = whole_solve.solve(ctx, dest_, front=b.plan.get('front') or {}, crowd=True, check=True)
+                out['crowded'] = sorted((Jc or {}).get('crowded') or [])
+                out['lanes'] = list(out['crowded'])
     return out
 
 
@@ -6155,6 +6167,7 @@ def main():
             log(f'  {b.name}: the solve\'s check: NO plan [{chk.get("status")}], core {chk.get("core")}, lanes '
                 f'{chk.get("lanes")}'
                 + (f' (the rules: {", ".join(f"{l_} {f_}" for l_, f_ in chk["rules"])})' if chk.get('rules') else '')
+                + (' (the crowd diagnosis\': no core named one)' if chk.get('crowded') else '')
                 + f', no room for a change {chk.get("nochange")} ({time.time() - t0:.0f} s)')
             # (NO ROOM AT THESE SIZES, and room on a rung below -- the group's escalation's, --rungs-below: a lane the
             # refusal NAMES that is too short between its two ends for a change of layer here and has room for one at
