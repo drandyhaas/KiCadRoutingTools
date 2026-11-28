@@ -764,7 +764,16 @@ of it -- a gathered pair's last hops, a lane the plan could not draw into
 the part's pads -- are routed on the group's board, each net it connects
 protected. A net left open is reserved first in a round after: routed alone
 before the others or, where the lanes took its way, found on the group's
-field and kept there while the group is laid again. The parts off an array
+field and kept there while the group is laid again. The round that stands
+is the least by `router_round_key`: the nets it leaves open and, counted
+with them, the nets its routes left no way in the route step's own plan
+(`plan_boxed` of the round's board, less what the group's lay left none),
+then its violations, then its walled balls. route.py may take up the
+escape of a signal outside those nets and route that whole net to its far
+pad, among signals that have only their escapes; a round that connected
+its reserved net so, across the exits of the signals beside it, left two
+of them no way and stood by the open nets alone
+(`tests/test_622_router_round_key.py`). The parts off an array
 that are no bus of the step's (`router_buses`: a header, a flash, a
 resistor array sharing a few nets with it) are routed the same way only
 with `BUS_ROUTER=1`. By default they are the chain's: its route step plans

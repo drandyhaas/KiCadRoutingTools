@@ -1265,6 +1265,18 @@ def _supply_ties(board, step_out, step_json, sj, grp, log):
     return tied_b, js_new, sj_new
 
 
+def router_round_key(grade, boxed=()):
+    """A ROUTER ROUND'S KEY, the less the better: (the nets it leaves open -- the buses' and the router buses' -- AND
+    THE NETS ITS ROUTES LEFT NO WAY, its violations, its balls walled in). `grade` the round's board_grade, `boxed`
+    the nets the route step's own plan finds no way for on the round's board that it had one for on the group's lay
+    (plan_boxed of each). route.py may take up the escape of a signal outside the router buses and route that whole
+    net to its far pad, among signals that have only their escapes: a round that reserved one net first connected it
+    so, across the exits of the signals beside it -- one net fewer open, two left no way, and by the open nets alone
+    that round stood. A net with no way in that plan ships open as an open one does"""
+    return (len(grade['open']) + len(grade['router']['open']) + len(boxed),
+            math.inf if grade['drc']['n'] is None else grade['drc']['n'], len(grade['walled']['walled']))
+
+
 def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, log, feedback_rounds, sizes):
     """THE ROUTER BUSES OF A GROUP after its lay (route_buses): `router` (router_buses' entries of the group GRP)
     routed by route.py on the group's board STEP_OUT (its summary SJ; BOARD the board the group came in with) from the
@@ -1282,8 +1294,9 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
     reserved ACCUMULATE: a net reserved first stays so, as a route kept on the field stays kept -- one reserved can
     take the way of another, which the round after reserves too (on one board a net reserved first left two others
     open, and walled three balls in) -- and the rounds go on while a round leaves open a net that no round before
-    reserved, so they end. The round that stands leaves the fewest nets open -- the buses' and the router buses'
-    together -- then the fewest violations, then the fewest balls walled in; of two alike the earlier.
+    reserved, so they end. The round that stands is the least by router_round_key: the fewest nets open -- the
+    buses' and the router buses' together, and the nets its routes left no way --, then the fewest violations, then
+    the fewest balls walled in; of two alike the earlier.
 
     Returns (OUT, its summary's path, status, summary, record): the round that stands, its summary the group's with
     `grade` (board_grade, the router buses' nets with the buses') and `router`, the record -- the nets, each round's
@@ -1440,13 +1453,21 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
         persist_protected_nets(pro_path_for_board(wb), {w_['net']: WAY_HOLD for w_ in ways}, verbose=False)
         return wb, kept_ways.ways_file(wb)
 
+    lay_boxed = {}              # (the nets with no way on a lay itself, plan_boxed's: asked once a lay)
+
     def graded(r, out, lay):
+        """(round R's grade on OUT, its key): the grade's `boxed` the nets its routes left no way -- none where the
+        route step's plan could not be asked of the lay"""
         t = time.time()
         bus = [(r_['src'], r_['dest'].split('+'), sorted(_bus_nets(r_) or ())) for r_ in lay['sj'].get('buses') or ()]
         g = board_grade(board, out, bus, work, log=log, tag=f'r{r}', router=parts)
+        if lay['out'] not in lay_boxed:
+            lay_boxed[lay['out']] = plan_boxed(lay['out'])
+        had = lay_boxed[lay['out']]
+        now = plan_boxed(out) if had is not None else None
+        g['boxed'] = sorted(keys.get(n, n) for n in now - had) if now is not None else []
         secs['grade'] += time.time() - t
-        return g, (len(g['open']) + len(g['router']['open']), math.inf if g['drc']['n'] is None else g['drc']['n'],
-                   len(g['walled']['walled']))
+        return g, router_round_key(g, g['boxed'])
 
     def relay_group(r, fr):
         """the group laid again on the field FR, at the sizes of the run that stands (_standing_sizes): {out, json,
@@ -1479,8 +1500,8 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
                    ways=[w_['ball'] for w_ in ball_ways] if r > 1 else [],
                    open=sorted(keys.get(n, n) for n in g['router']['open']), bus_open=len(g['open']),
                    drc=g['drc']['n'], walled=len(g['walled']['walled']), router_walled=list(g['router']['walled']),
-                   made_walls=made_walls(g, lay), secs_route=round(secs['route']), secs_lay=round(secs['lay']),
-                   board=out)
+                   made_walls=made_walls(g, lay), boxed=list(g.get('boxed') or ()), secs_route=round(secs['route']),
+                   secs_lay=round(secs['lay']), board=out)
         rounds.append(rec)
         log(f'route_bus: router round {r}: '
             + ('; '.join(x_ for x_ in (
@@ -1492,7 +1513,8 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
             + f'{len(nets) - len(rec["open"])} of {len(nets)} router net(s) connected'
             + (f', open {", ".join(rec["open"])}' if rec['open'] else '')
             + f'; the board: {rec["bus_open"]} bus net(s) open, drc {rec["drc"]}, {rec["walled"]} walled'
-            + (f' ({", ".join(rec["made_walls"])} by the router buses\' routes)' if rec['made_walls'] else ''))
+            + (f' ({", ".join(rec["made_walls"])} by the router buses\' routes)' if rec['made_walls'] else '')
+            + (f'; no way left for {", ".join(rec["boxed"])} (the route step\'s plan)' if rec['boxed'] else ''))
         bus_events.emit('router', 'round', group=src, bus=None, round=r, open=len(rec['open']), bus_open=rec['bus_open'],
                         drc=rec['drc'], walled=rec['walled'], relaid=rec['relaid'])
 
