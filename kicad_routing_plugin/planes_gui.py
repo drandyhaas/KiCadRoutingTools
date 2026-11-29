@@ -368,6 +368,36 @@ class CreatePlanesOptionsPanel(wx.Panel):
         zone_sizer.Add(self.fewest_plane_layers, 0,
                        wx.LEFT | wx.RIGHT | wx.BOTTOM, 5)
 
+        # route_planes.py --auto-rails, named after the create_plane param.
+        # Unchecked is the CLI default: only the nets the plan names are
+        # poured.
+        self.auto_rails = wx.CheckBox(
+            self, label="Auto rails (add a ball grid array's unnamed rails)")
+        self.auto_rails.SetValue(False)
+        self.auto_rails.SetToolTip(
+            "Checked: a net with no pour that feeds six or more balls of one "
+            "ball grid array, and is no ground, is added to the layer of this "
+            "run that several supplies share, where its balls' area holds the "
+            "fewest pads of that layer's other nets. Without such a shared "
+            "supply layer in the run, nothing is added.")
+        zone_sizer.Add(self.auto_rails, 0,
+                       wx.LEFT | wx.RIGHT | wx.BOTTOM, 5)
+
+        # route_planes.py --islands-at-loads, named after the create_plane
+        # param. Unchecked is the CLI default: every cluster of a net's pads
+        # on a shared layer gets its island and its corridors.
+        self.islands_at_loads = wx.CheckBox(
+            self, label="Islands at loads (leave stray small pads to routing)")
+        self.islands_at_loads.SetValue(False)
+        self.islands_at_loads.SetToolTip(
+            "Checked: on a layer several nets share, a cluster of one or two "
+            "small pads away from the rest of its net (a lone decoupling cap, "
+            "a reference pin and its cap) gets no island and no corridor "
+            "across the layer; the route step joins it by a track. A net's "
+            "largest cluster, a ground's pads and large pads keep theirs.")
+        zone_sizer.Add(self.islands_at_loads, 0,
+                       wx.LEFT | wx.RIGHT | wx.BOTTOM, 5)
+
         sizer.Add(zone_sizer, 0, wx.EXPAND | wx.BOTTOM, 5)
 
         # (No Blocker Handling box: the pour step does no routing (#562
@@ -560,6 +590,8 @@ class CreatePlanesOptionsPanel(wx.Panel):
             'thermal_vias': self.thermal_vias.GetValue(),
             'skip_existing_zones': self.skip_existing_zones.GetValue(),
             'fewest_plane_layers': self.fewest_plane_layers.GetValue(),
+            'auto_rails': self.auto_rails.GetValue(),
+            'islands_at_loads': self.islands_at_loads.GetValue(),
             'stitch_vias': self.stitch_vias.GetValue(),
             'stitch_pitch': self.stitch_pitch.GetValue(),
             # 0 = auto/off in the controls -> None for the engine (CLI parity)
@@ -1168,6 +1200,10 @@ class PlanesTab(wx.Panel):
                 # The "Fewest plane layers" checkbox (route_planes.py
                 # --fewest-plane-layers): the supplies packed (plane_packing).
                 fewest_plane_layers=config.get('fewest_plane_layers', False),
+                # The "Auto rails" and "Islands at loads" checkboxes
+                # (route_planes.py --auto-rails, --islands-at-loads).
+                auto_rails=config.get('auto_rails', False),
+                islands_at_loads=config.get('islands_at_loads', False),
                 net_clearances=_plane_net_clearances,
                 clamp_netclasses=_plane_clamp,
                 clearance_ceiling=_plane_ceiling,

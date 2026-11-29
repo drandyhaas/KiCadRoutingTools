@@ -23,7 +23,7 @@ BALL_TOL = 0.05         # mm: a ball's centre this near its net's pour is in it 
 # create_plane's arguments a trial split sets itself, or does not take on (the packing's own call)
 PACK_OWN_ARGS = frozenset({'input_file', 'output_file', 'net_names', 'plane_layers', 'layer_nets', 'dry_run',
                            'return_results', 'pcb_data', 'progress_callback', 'cancel_check', 'verbose',
-                           'debug_lines', 'fewest_plane_layers'})
+                           'debug_lines', 'fewest_plane_layers', 'auto_rails'})
 
 
 def ball_positions(pcb_data):

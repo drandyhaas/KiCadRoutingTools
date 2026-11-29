@@ -443,6 +443,8 @@ BOOL_FLAGS = {
     # replaces the pour, as the CLI does).
     '--skip-existing-zones': 'skip_existing_zones',
     '--fewest-plane-layers': 'fewest_plane_layers',
+    '--auto-rails': 'auto_rails',
+    '--islands-at-loads': 'islands_at_loads',
     '--no-gnd-vias': 'no_gnd_vias',
     # route.py spells it --no-bga-zones (plural, nargs='*'); bga_fanout uses the
     # singular. Both map to the GUI's no_bga_zone special (bare = exclude ALL).

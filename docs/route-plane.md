@@ -154,6 +154,59 @@ step on one layer, so the option costs a few of the step's own runs.
 The GUI planes tab exposes it as the "Fewest plane layers" checkbox, unticked by
 default as on the CLI.
 
+### Auto Rails (`--auto-rails`)
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--auto-rails` | off | Add the rails `--nets` does not name: a net with no pour, no ground, feeding at least 6 balls of one ball grid array, each on the shared supply layer of the call where its balls' area is least another net's |
+
+A plan names the nets it pours. A supply it leaves out that feeds many balls of
+one array -- a memory's core and I/O rails beside a processor's -- then has no
+plane, and each of those balls needs a track of its own out of the array. With
+this option such a net is added to the call:
+
+- **Which nets.** A net with no pour on the board, not named in `--nets`, not a
+  ground, with six or more balls on one ball grid array (the fanout's own
+  count for a ball it drops to a plane).
+- **Which layer.** A layer of the call that **several supplies share** (two or
+  more nets, none of them a ground). Among those, the one where the box round
+  the net's balls (grown 1 mm) holds the fewest pads of the layer's other
+  nets, its background net aside; ties go to the layer with fewer nets, then
+  to stack order. A call with no such layer adds nothing.
+
+Each added net is named (`Auto rail: '<net>' on <layer> (...)`, with the count
+that chose the layer) and poured through the layer's split like a named one.
+With `--fewest-plane-layers` the packing runs on the named nets first.
+
+### Islands at Loads (`--islands-at-loads`)
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--islands-at-loads` | off | On a shared layer, a cluster of fewer than 3 small pads away from the rest of its net gets no island and no corridor; the route step joins it by a track |
+
+On a layer several nets share, every cluster of a net's connection points gets
+an island and the clusters are joined by corridors (see *Multi-Net Layer Zone
+Generation* below). A pad or two far from the net's loads -- a lone decoupling
+capacitor, a reference pin and its capacitor beside another part -- then draws
+a corridor across the layer, over the area another part's rails need. With
+this option:
+
+- a cluster of fewer than 3 connection points, each a **small pad** (copper
+  under 1 mm^2) of a net that is **no ground**, gets no island;
+- a net's **largest** cluster keeps its island whatever its size, so no net
+  loses its pour;
+- a corridor joins two islands of its net only, never an island to a pad left
+  out.
+
+A ground's scattered pads (a connector's shield, an RF connector's) and a large
+pad (a regulator's tab, an inductor's) keep their islands. The run counts the
+clusters left out (`N cluster(s) of fewer than 3 anchors far from their net's
+loads left to the route step`); the route step joins those pads as it joins
+any pad its net's pour does not reach.
+
+The GUI planes tab exposes the two as the "Auto rails" and "Islands at loads"
+checkboxes, unticked by default as on the CLI.
+
 ### Re-routing Options (accepted, no effect on the pour)
 
 | Option | Default | Description |
