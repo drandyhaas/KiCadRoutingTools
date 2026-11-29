@@ -1028,6 +1028,30 @@ give way to one another before either is laid. `1` asks it of the pads on no lay
 net poured on an inner layer and an outer one, its inner layers alone. The run prints `Plan: N of M supply pad(s)
 with no via given one by the same plan`; the vias it keeps are laid before the run routes.
 
+`KICAD_PLAN_TAPS_CUT` (opt-in, default 0, with `KICAD_PLAN_TAPS`) adds the supply pads the plan's own routes
+strand. A pad on a layer its net pours on is left to that pour, and the routes laid across the pour can part the
+pad's ground from the rest; the plane step then finds the pad on an island when every route stands, and a via for
+it means taking a route up, which could not always be put back -- the board shipped with a signal open for a supply
+pad. With the variable set the plan judges its own routes after its rounds, by the plane step's reading of the
+fill, and runs its rounds again from what it gives, a pass at a time:
+
+- `1` -- an island of pads the pour joined before the plan, with no via and no place left for one that keeps the
+  spacing from every route, is given a via to another layer its net pours on (an inner one first), and the routes
+  give way to it. An island that has such a place is left to the router's search, as without the plan.
+- `2` -- also an island no pour joined before the plan (a pad an earlier step left with a stub and no via).
+- `3` -- the same, read off the fill that is sure to be made (no channel thinner than the fill's least width
+  credited), and three more: a via the plan gave a pad that the plan's own routes then fenced off its pour (a
+  track either side of it on the pour's own layer) is found again outside them; a pad of a net with one pour,
+  which has no other layer to take a via to, is given copper of its own layer to the pour beyond the cut or to the
+  other copper of its net; and a via may land on any piece of its net's pour that two or more of the net's pads
+  stand over, not on the largest alone (a pour in two large pieces left the pads over the second with no via).
+
+The run prints `Plan: pass K over the pads not joined with the plan's routes laid: ...` for each pass.
+`KICAD_PLAN_TAPS_PADS="PART.PAD, PART.PAD"` names pads outright: each has its copper from the plan's first round.
+It is what a second run of the same step is given for the pads the first left stranded after all its routes, the
+search's too, which the plan cannot foresee; `autoroute.py` does that itself with `KICAD_PLAN_FEED_PASSES`
+(docs/utilities.md).
+
 ### Proximity Penalty Options
 
 | Option | Default | Description |
