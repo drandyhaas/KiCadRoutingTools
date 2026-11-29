@@ -371,68 +371,6 @@
    "uniques": 24
   }
  ],
- "2026-10-28": [
-  {
-   "count": 3305,
-   "path": "/drandyhaas/KiCadRoutingTools/discussions/1364",
-   "title": "/discussions/1364",
-   "uniques": 2792
-  },
-  {
-   "count": 2220,
-   "path": "/drandyhaas/KiCadRoutingTools",
-   "title": "Overview",
-   "uniques": 1464
-  },
-  {
-   "count": 651,
-   "path": "/drandyhaas/KiCadRoutingTools/issues",
-   "title": "/issues",
-   "uniques": 91
-  },
-  {
-   "count": 196,
-   "path": "/drandyhaas/KiCadRoutingTools/pulls",
-   "title": "/pulls",
-   "uniques": 43
-  },
-  {
-   "count": 151,
-   "path": "/drandyhaas/KiCadRoutingTools/blob/main/docs/routed_all.png",
-   "title": "/blob/main/docs/routed_all.png",
-   "uniques": 134
-  },
-  {
-   "count": 147,
-   "path": "/drandyhaas/KiCadRoutingTools/releases/tag/v0.23.7",
-   "title": "/releases/tag/v0.23.7",
-   "uniques": 118
-  },
-  {
-   "count": 112,
-   "path": "/drandyhaas/KiCadRoutingTools/blob/main/docs/routed_kit.png",
-   "title": "/blob/main/docs/routed_kit.png",
-   "uniques": 102
-  },
-  {
-   "count": 89,
-   "path": "/drandyhaas/KiCadRoutingTools/releases",
-   "title": "/releases",
-   "uniques": 62
-  },
-  {
-   "count": 85,
-   "path": "/drandyhaas/KiCadRoutingTools/tree/main",
-   "title": "/tree/main",
-   "uniques": 59
-  },
-  {
-   "count": 67,
-   "path": "/drandyhaas/KiCadRoutingTools/tree/main/movie3d",
-   "title": "/tree/main/movie3d",
-   "uniques": 50
-  }
- ],
  "2026-10-29": [
   {
    "count": 3463,
@@ -2353,6 +2291,68 @@
    "path": "/drandyhaas/KiCadRoutingTools/discussions",
    "title": "/discussions",
    "uniques": 8
+  }
+ ],
+ "2026-11-29": [
+  {
+   "count": 3449,
+   "path": "/drandyhaas/KiCadRoutingTools",
+   "title": "Overview",
+   "uniques": 2115
+  },
+  {
+   "count": 475,
+   "path": "/drandyhaas/KiCadRoutingTools/issues",
+   "title": "/issues",
+   "uniques": 65
+  },
+  {
+   "count": 337,
+   "path": "/drandyhaas/KiCadRoutingTools/pulls",
+   "title": "/pulls",
+   "uniques": 42
+  },
+  {
+   "count": 232,
+   "path": "/drandyhaas/KiCadRoutingTools/discussions/1364",
+   "title": "/discussions/1364",
+   "uniques": 144
+  },
+  {
+   "count": 218,
+   "path": "/drandyhaas/KiCadRoutingTools/blob/main/docs/routed_all.png",
+   "title": "/blob/main/docs/routed_all.png",
+   "uniques": 185
+  },
+  {
+   "count": 161,
+   "path": "/drandyhaas/KiCadRoutingTools/blob/main/docs/routed_kit.png",
+   "title": "/blob/main/docs/routed_kit.png",
+   "uniques": 142
+  },
+  {
+   "count": 133,
+   "path": "/drandyhaas/KiCadRoutingTools/tree/main",
+   "title": "/tree/main",
+   "uniques": 81
+  },
+  {
+   "count": 108,
+   "path": "/drandyhaas/KiCadRoutingTools/releases",
+   "title": "/releases",
+   "uniques": 79
+  },
+  {
+   "count": 50,
+   "path": "/drandyhaas/KiCadRoutingTools/tree/main/docs",
+   "title": "/tree/main/docs",
+   "uniques": 39
+  },
+  {
+   "count": 45,
+   "path": "/drandyhaas/KiCadRoutingTools/releases/tag/v0.24.1",
+   "title": "/releases/tag/v0.24.1",
+   "uniques": 38
   }
  ]
 }
