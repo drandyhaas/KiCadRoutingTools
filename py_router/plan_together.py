@@ -9,7 +9,10 @@ Here every net's whole route is found with all the others' before any is laid:
 
 - THE BOARD is the router's own: the run's base obstacle map (every pad, track, via, hole, edge and guarded pour of
   the nets not planned, each at its clearance), and the copper the planned nets already have, each open to its own
-  net alone.
+  net alone. The keep-outs that bind some nets and not others are on no base map (net_keepouts: a rule area a rule
+  of the board closes to the nets it names, an edge connector's finger strip and its contact fingers, a net's own
+  edge floor): the router stamps them into its map while a net they bind routes, and each search of the plan is
+  given them through the same call, on the plan's own tables.
 - A ROUTE runs from the largest piece of its net's copper to the net's other pieces, one leg after another: a leg
   from any point of the copper and of the legs before it to any point of the nearest piece left.
 - THE ROUTES ARE NEGOTIATED: a route is priced for each cell it takes within a track pitch of another route (a via for
@@ -23,7 +26,11 @@ Here every net's whole route is found with all the others' before any is laid:
 A route kept is routed by its plan: the run takes it at the net's turn in place of a search (single_ended_loop), so
 it is committed, tidied, checked and written as any route the run found itself. The planned nets go first and are not
 ripped for a net searched after them. A net with a pour, a width or a clearance of its own, or with many pads (a
-rail), is not planned.
+rail), is not planned; nor is a net a rule of the board keeps off a layer (net_keepouts.banned_layers) or a
+keep-away rule prices (keep_away): the router's search holds the first by the net's own layer costs and prices the
+second on its own cost map, and the plan has neither. Whatever is kept is asked the keep-outs once more AS DRAWN
+(net_keepouts.audit_items, the judge of the run's last audit and of check_drc): a route with a track or a via inside
+a region closed to its net is left to the search, a supply pad's via to the plane step.
 
 THE SUPPLY PADS (KICAD_PLAN_TAPS, with the plan). A pad of a poured net that no via joins to a pour of its net needs
 one, and laid after the signals it stands where a signal ran: one of the two is given up. So such a pad's via is a
@@ -61,6 +68,7 @@ import math
 import heapq
 import time
 import collections
+import contextlib
 
 import numpy as np
 
@@ -196,8 +204,8 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     track, clearance, via = config.track_width, config.clearance, config.via_size
     LC = [c / 1000.0 if c > 0 else -1.0 for c in config.get_layer_costs()]
     routable = [i for i in range(nL) if LC[i] > 0]
-    rep = dict(nets=0, planned=0, boxed=[], shared=[], close=[], partial=[], rounds=0, vias=0, seconds=0.0, asks={},
-               ask_legs={}, taps=dict(named=[]))
+    rep = dict(nets=0, planned=0, boxed=[], shared=[], close=[], partial=[], keepout=[], rounds=0, vias=0,
+               seconds=0.0, asks={}, ask_legs={}, taps=dict(named=[]))
     soft = set(soft or ()) & set(net_ids)
     bounds = pcb.board_info.board_bounds
     if not routable or not bounds:
@@ -426,6 +434,85 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         HIST_A, VHIST_A = np.zeros(nL * N, dtype=np.float64), np.zeros(N, dtype=np.float64)
     del own, vown, blk, vblk
 
+    # THE KEEP-OUTS THAT BIND SOME NETS AND NOT OTHERS (the module's text) are closed to a net for the time its route
+    # is searched, by the call the router's own search makes (net_keepouts.stamp), into these tables: a cell it
+    # closes is closed to every net while the search runs, and is as it was after.
+    class _Tables:
+        """the plan's tables as the map net_keepouts.block stamps and clears (its four calls)"""
+
+        def __init__(self):
+            self.memo, self.held = {}, {}
+
+        def _cells(self, arr, via):
+            hit = self.memo.get((id(arr), via))
+            if hit is None or hit[0] is not arr:
+                a = np.asarray(arr, dtype=np.int64).reshape(-1, 2 if via else 3)
+                i, j = a[:, 0] - I0, a[:, 1] - J0
+                ok = (i >= 0) & (i < W) & (j >= 0) & (j < H)
+                if not via:
+                    ok &= (a[:, 2] >= 0) & (a[:, 2] < nL)
+                u = j[ok] * W + i[ok] + (0 if via else a[ok, 2] * N)
+                hit = self.memo[id(arr), via] = (arr, np.unique(u))
+            return hit[1]
+
+        def _close(self, arr, via):
+            u = self._cells(arr, via)
+            if fast is not None:
+                tab = VOWN_A if via else OWN_A
+                old = tab[u].copy()
+                tab[u] = -1
+            else:
+                tab = VOWN if via else OWN
+                old = [tab[k] for k in u.tolist()]
+                for k in u.tolist():
+                    tab[k] = -1
+            self.held.setdefault((id(arr), via), []).append((u, old))
+
+        def _open(self, arr, via):
+            u, old = self.held[id(arr), via].pop()
+            if not self.held[id(arr), via]:
+                del self.held[id(arr), via]
+            if fast is not None:
+                (VOWN_A if via else OWN_A)[u] = old
+            else:
+                tab = VOWN if via else OWN
+                for k, o in zip(u.tolist(), old):
+                    tab[k] = o
+
+        def add_blocked_cells_batch(self, arr):
+            self._close(arr, False)
+
+        def add_blocked_vias_batch(self, arr):
+            self._close(arr, True)
+
+        def remove_blocked_cells_batch(self, arr):
+            self._open(arr, False)
+
+        def remove_blocked_vias_batch(self, arr):
+            self._open(arr, True)
+
+        def shut(self, cells):
+            """those of the track cells `cells` a keep-out closes now"""
+            us = [u for (_k, via), st in self.held.items() if not via for u, _old in st]
+            if not us or not cells:
+                return set()
+            c = np.fromiter(cells, dtype=np.int64, count=len(cells))
+            m = np.zeros(len(c), dtype=bool)
+            for u in us:
+                m |= np.isin(c, u)
+            return set(c[m].tolist())
+
+    tables = _Tables()
+    bound_here = bool(getattr(pcb, '_net_keepouts', None))
+    drawn_in = _keepout_judge(pcb)
+
+    def keep_off(nid):
+        """the keep-outs that bind the net, closed to it for the block"""
+        if not bound_here:
+            return contextlib.nullcontext()
+        from net_keepouts import stamp as nk_stamp
+        return nk_stamp(tables, pcb, (nid,), config)
+
     # Two routes are compared cell to cell at the track pitch (what is kept is checked as drawn, at the end). A via
     # keeps its own reach from a track, and from another route's via the larger of the copper's and the holes' spacing.
     sep = track + clearance
@@ -588,20 +675,29 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         lane(s, +1)
 
     def search(s, pf):
-        """the net's route: its legs' cells one leg after another, None between two"""
+        """the net's route: its legs' cells one leg after another, None between two -- found with the keep-outs that
+        bind the net closed to it (keep_off), as the router's own search of the net is"""
         out, src, left = [], list(s['src']), list(s['tparts'])
         if not src:
             return None
-        while left:
-            path = search_leg(s['nid'], pf / SQUEEZE, src, set().union(*(t for t, _x in left)),
-                              [xy for _t, x in left for xy in x])
-            if path is None or len(path) < 2:
-                break
-            out += ([None] if out else []) + path
-            done = [t for t, _x in left if path[-1] in t]
-            left = [(t, x) for t, x in left if path[-1] not in t]
-            src = src + path + [u for t in done for u in t]
-        s['full'] = bool(out) and not left
+        with keep_off(s['nid']):
+            if tables.held:
+                # (a leg may end on a cell closed otherwise -- its own pad's, where a neighbour's reach lies over
+                # it --, never on one a keep-out closes to it: such a cell is no target)
+                left = [(t - tables.shut(t), x) for t, x in left]
+            reach = [(t, x) for t, x in left if t]
+            lost = len(reach) < len(left)
+            left = reach
+            while left:
+                path = search_leg(s['nid'], pf / SQUEEZE, src, set().union(*(t for t, _x in left)),
+                                  [xy for _t, x in left for xy in x])
+                if path is None or len(path) < 2:
+                    break
+                out += ([None] if out else []) + path
+                done = [t for t, _x in left if path[-1] in t]
+                left = [(t, x) for t, x in left if path[-1] not in t]
+                src = src + path + [u for t in done for u in t]
+        s['full'] = bool(out) and not left and not lost
         return out or None
 
     def search_leg(nid, pf, src, tgt, txy):
@@ -952,6 +1048,15 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             stamp(s, -1)
             (rep['taps']['left'] if s.get('tap') else rep['close']).append(s['name'])
             continue
+        if drawn_in is not None:
+            # ...and keeps out of every region closed to its net, and off every layer closed to its tracks: judged
+            # of the copper the run would lay for it, as the run's own last audit judges the board it ships
+            res = tap_results(config, [(s['nid'], s['name'], legs)])[0] if s.get('tap') \
+                else route_results(config, {s['nid']: legs})[s['nid']]
+            if drawn_in(res['new_segments'], res['new_vias']):
+                stamp(s, -1)
+                (rep['taps']['left'] if s.get('tap') else rep['keepout']).append(s['name'])
+                continue
         kept.append((runs, vs))
         if s.get('tap'):
             rep['tap_routes'].append((s['nid'], s['name'], legs))
@@ -1019,6 +1124,32 @@ def _seg_dist(a, b, c, d):
     if (o(a, b, c) > 0) != (o(a, b, d) > 0) and (o(c, d, a) > 0) != (o(c, d, b) > 0):
         return 0.0
     return min(pt(a, c, d), pt(b, c, d), pt(c, a, b), pt(d, a, b))
+
+
+def _keepout_judge(pcb):
+    """THE KEEP-OUTS THAT BIND A NET, ASKED OF COPPER AS DRAWN: -> a function (tracks, vias) -> True where one of them
+    enters a region closed to its net, or is a track on a layer closed to its net's tracks. The judge is
+    net_keepouts.audit_items -- the run's own last audit of the board it ships, and check_drc's -- so what the plan
+    keeps and what those report cannot differ. None on a board with no such keep-out."""
+    kos = [ko for ko in getattr(pcb, '_net_keepouts', None) or () if not ko.get('edge_band')]
+    if not kos:
+        return None
+    from net_keepouts import audit_items
+    boxes = [None if ko.get('layer_ban') else (min(p[0] for p in ko['polygon']), min(p[1] for p in ko['polygon']),
+                                                max(p[0] for p in ko['polygon']), max(p[1] for p in ko['polygon']))
+             for ko in kos]
+
+    def enters(segs, vias):
+        pts = [(x, y, s.width / 2.0) for s in segs for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y))] \
+            + [(v.x, v.y, v.size / 2.0) for v in vias]
+        if not pts:
+            return False
+        x0, y0 = min(x - r for x, _y, r in pts), min(y - r for _x, y, r in pts)
+        x1, y1 = max(x + r for x, _y, r in pts), max(y + r for _x, y, r in pts)
+        near = [ko for ko, b in zip(kos, boxes)
+                if b is None or not (b[2] < x0 or b[0] > x1 or b[3] < y0 or b[1] > y1)]
+        return bool(near) and next(audit_items(pcb, segs, vias, near), None) is not None
+    return enters
 
 
 def route_results(config, routes):
@@ -1215,6 +1346,15 @@ def plan_run(pcb_data, config, net_ids, net_clearances=None, tap_ids=()):
            if nid in pcb_data.nets and nid not in poured and nid not in own_w
            and ncl.get(nid, config.clearance) <= config.clearance + 1e-9
            and 2 <= len(pcb_data.nets[nid].pads) <= (env_knobs.PLAN_MAX_PADS or MAX_PADS)]
+    # ...and so is a net with a rule of its own the plan's search does not hold: a layer the board's rules close to
+    # its tracks (the router forbids the layer in the net's own layer costs), a keep-away rule that prices ground
+    # near another net's copper for it (on the router's own cost map)
+    if getattr(pcb_data, '_net_keepouts', None):
+        from net_keepouts import banned_layers
+        ids = [nid for nid in ids if not banned_layers(pcb_data, (nid,))]
+    if getattr(config, 'keep_away', None):
+        from keep_away import keep_away_rows
+        ids = [nid for nid in ids if keep_away_rows(config, pcb_data, nid) is None]
     if len(ids) < 2 and not (env_knobs.PLAN_ONLY and ids):
         if env_knobs.PLAN_ONLY:
             # (asked for the verdict alone, with no net to plan: none is without a way -- said, where saying nothing
@@ -1226,7 +1366,9 @@ def plan_run(pcb_data, config, net_ids, net_clearances=None, tap_ids=()):
         return
     taps = tap_nets(pcb_data, [n for n in tap_ids if n not in ids], env_knobs.PLAN_TAPS,
                     pieces=env_knobs.PLAN_TAPS_CUT >= 3) if env_knobs.PLAN_TAPS else {}
-    base = build_base_obstacle_map(pcb_data, config, ids + sorted(taps), net_clearances=ncl)
+    # (the board the run's own map is built of: under a via span, the copper the span has)
+    from via_span import obstacle_board
+    base = build_base_obstacle_map(obstacle_board(pcb_data, config), config, ids + sorted(taps), net_clearances=ncl)
     routes, rep = plan_routes(pcb_data, config, ids, base, rounds=env_knobs.PLAN_ROUNDS or ROUNDS,
                               log=print if config.verbose else None, taps=taps,
                               cut=cut_judge(pcb_data, config, taps, env_knobs.PLAN_TAPS_CUT >= 3)
@@ -1239,12 +1381,14 @@ def plan_run(pcb_data, config, net_ids, net_clearances=None, tap_ids=()):
         # run ends before it routes anything)
         import json
         with open(env_knobs.PLAN_ONLY, 'w', encoding='utf-8') as f:
-            json.dump({k: rep[k] for k in ('nets', 'planned', 'boxed', 'shared', 'close', 'partial', 'rounds')}, f)
+            json.dump({k: rep[k] for k in ('nets', 'planned', 'boxed', 'shared', 'close', 'partial', 'keepout',
+                                           'rounds')}, f)
         raise SystemExit(0)
     config._planned_routes = route_results(config, routes)
     left = [f"{len(v)} {what} ({', '.join(n.split('/')[-1] for n in v[:6])}{', ...' if len(v) > 6 else ''})"
             for what, v in (('with no way', rep['boxed']), ('on ground another route keeps', rep['shared']),
                             ('too close to a route kept, as drawn', rep['close']),
+                            ('inside a keep-out that binds the net, as drawn', rep['keepout']),
                             ('not reaching every pad', rep['partial'])) if v]
     print(f"Plan: {rep['planned']} of {rep['nets']} net(s) routed by a plan made of them together "
           f"({rep['rounds']} round(s), {rep['vias']} via(s), {time.time() - t0:.1f} s)"

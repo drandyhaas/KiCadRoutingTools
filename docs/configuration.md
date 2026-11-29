@@ -305,7 +305,10 @@ and as route.py's in-run finalize: its region joins and the KiCad oracle's welds
 route with the plane net's regions blocked, a width upgrade or sub-grid via nudge
 that would reach into one is refused (`check_drc.copper_keepout_gate`, which
 also judges plain rule areas), and its pad taps refuse a site or trace inside
-one. The run ends with an audit of the board it ships: bound-net
+one. The route step's plan (`KICAD_PLAN_TOGETHER`, below) honours them as
+the search does: its routes and its supply pads' vias are found with the
+regions that bind their net closed, and none is kept with copper inside one.
+The run ends with an audit of the board it ships: bound-net
 copper inside a region (from a path that does not stamp the region, such as a
 post-route pass, or already in the input) is printed and reported as
 `net_keepouts` in `JSON_SUMMARY` / `--json-out` and the GUI's results (`[]` =
@@ -1016,7 +1019,14 @@ signal nets with one another in view (`py_router/plan_together.py`): every net's
 shares with the others' and found again while it shares any, the price of sharing rising round by round, until the
 routes stand clear of one another. Each net the plan routes is then laid by its plan in place of a search, ahead of the
 nets left to the search, and is not ripped for one of those. A net with a pour, a width or a clearance of its own, or
-with more than six pads, is not planned; nor is a net whose plan ends on ground another route keeps. The run prints
+with more than six pads, is not planned; nor is a net whose plan ends on ground another route keeps. The plan holds
+the keep-outs that bind some nets and not others as the search does (the net-filtered keep-outs above, an edge
+connector's finger strip and contact fingers, a net's own edge floor): each of its searches runs with the regions
+that bind its net closed, by the call the router's own search of that net makes, and what it keeps is judged once
+more as drawn by the audit the run ends with -- a route with copper inside a region closed to its net is left to
+the search (`left to the search: N inside a keep-out that binds the net, as drawn`), a supply pad's via to the plane
+step. A net a `.kicad_dru` rule keeps off a layer, and a net a keep-away rule prices, are not planned: the search
+holds those two, the plan does not. The run prints
 `Plan: N of M net(s) routed by a plan made of them together`. Off by default. Three more variables serve a step
 that runs the plan for its own ends, as the bus step does: `KICAD_PLAN_MAX_PADS` (the most pads a planned net may
 have), `KICAD_PLAN_ROUNDS` (the plan's rounds), and `KICAD_PLAN_ONLY=<file>` (the plan's report -- the nets planned,

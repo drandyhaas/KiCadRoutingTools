@@ -2128,6 +2128,19 @@ def _repair_planes_all(
                 continue
             pcb_data.segments.extend(_osegs4)
             pcb_data.vias.extend(_ovias4)
+            # The net is back as the input wrote it and the writer keeps that
+            # text: what a FAILED immediate reconnect of it laid is off the
+            # board (dropped with the ripped nets' copper just above) and must
+            # leave the write lists too. The net leaves every list the
+            # write-list reconcile below scopes itself by, so nothing after
+            # this withdraws it: the partial reroute, found while another
+            # casualty was off the board, shipped on top of the original --
+            # across the stub that casualty's refused restore then kept
+            # (measured: a via against a track, KiCad shorting_items).
+            all_new_segments[:] = [d for d in all_new_segments
+                                   if d.get('net_id') != _cid]
+            all_new_vias[:] = [d for d in all_new_vias
+                               if d.get('net_id') != _cid]
             for _po in _osegs4:
                 _prov_seg(_po.net_id, _po.layer, _po.start_x, _po.start_y,
                           _po.end_x, _po.end_y, 'restore-first')

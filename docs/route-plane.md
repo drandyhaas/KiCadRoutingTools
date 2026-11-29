@@ -905,9 +905,11 @@ nearest same-net pad/via reachable on the pad's layer. If a signal net crosses
 that corridor, it is **ripped** (up to `--max-rip-nets`; never a net that pours
 anywhere on the board, a protected or locked net, or -- in a route step's
 finalize -- a net the step's `--nets` negates, #1620/#1621), the pad connected, and
-the ripped net reconnected in the same run: restore-first, then an end-of-run
-reconnect pass, with custody restore of its original copper if that fails
-(#517). Pass `--power-nets`/`--power-nets-widths` so the reconnect routes
+the ripped net reconnected in the same run: restore-first (the net put back as
+the input wrote it where that copper is still clear; whatever a failed
+reconnect of it laid in between is then off the board and out of the output),
+then an end-of-run reconnect pass, with custody restore of its original copper
+if that fails (#517). Pass `--power-nets`/`--power-nets-widths` so the reconnect routes
 power nets at their proper width, and `--no-bga-zone` if the signal run used
 it. Example:
 
