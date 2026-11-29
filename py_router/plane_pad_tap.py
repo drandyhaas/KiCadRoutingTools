@@ -737,6 +737,12 @@ class SharedViaMaps:
         self._seg_count = len(self.pcb_data.segments)
         self._via_count = len(self.pcb_data.vias)
 
+    def drop_maps(self):
+        """The board's copper was put back wholesale (a tap's transaction
+        undone): every cached map is stale. They are built again on demand."""
+        self._maps.clear()
+        self.resync()
+
     # TAP_MAP_VERIFY: number of note_pass_copper (add-side) updates that get the
     # expensive full-map divergence check. The add path stamps the same
     # single-via multiset every time, so a handful of checks covers it; rips

@@ -4,11 +4,12 @@
 
   python3 tests/test_plane_restore_first_write_list.py
 
-A pad repair may rip a net and still fail, leaving the net off the board. The net is then reconnected at once, while
-its corridor is as the rip left it; a reconnect that joins only part of the net leaves that part on the board and in
-the lists the step writes, and the net stays a casualty. At the end the casualties' copper is taken off the board and
-each is first tried as the input wrote it: where that copper is still clear it comes back verbatim, the writer keeps
-the input's text for the net, and the net leaves every list of casualties.
+A pad repair's tap may rip a net that was open already. The net is reconnected at once, round the tap, and the tap is
+kept if the net ends no worse joined than it was (the tap's transaction: tests/test_plane_tap_transaction.py); a
+reconnect that joins only what was joined before leaves that copper on the board and in the lists the step writes,
+and the net -- still open -- stays a casualty. At the end the casualties' copper is taken off the board and each is
+first tried as the input wrote it: where that copper is still clear it comes back verbatim, the writer keeps the
+input's text for the net, and the net leaves every list of casualties.
 
 It left the lists the write-list reconcile scopes itself by too, so the partial reconnect's copper stayed in what the
 step writes: the board in memory held the net as the input wrote it, the file that and the reroute on top. The
@@ -16,12 +17,13 @@ reroute had been found while another casualty was off the board; that casualty's
 board in memory, and the file shipped a via of it against the reroute's track (measured: three via-to-track
 findings, one a short, and KiCad's shorting_items).
 
-The board is small and drawn here. The repair itself is the engine's own (repair_planes.repair_planes, in memory);
-three of its calls are stood in for, each by what the engine's own code does on that path: the pad's tap fails; the
-rip leaves the blocker fully off the board (the "nothing restorable" branch of the failed tap); the reconnect lays
-one of the net's two joins and reports the other failed.
+The board is small and drawn here: a signal of three pads with one track, its third pad joined to nothing. The repair
+itself is the engine's own (repair_planes.repair_planes, in memory); three of its calls are stood in for: the pad's
+plain tap fails; the tap that rips takes the signal up whole and finds a via clear of where it ran; the reconnect
+joins the signal's first two pads again by another way, and not the third.
 
-1. The path is the one described: the net was reconnected at once, in part, and came back as the input wrote it.
+1. The path is the one described: the net was reconnected at once, as far as it was joined, and came back as the
+   input wrote it.
 2. No copper of that net is in what the step writes, and the net is in no list of nets whose input copper the writer
    strips -- so the file holds the net exactly as the input did. Before the fix the partial reroute was there.
 """
@@ -91,13 +93,13 @@ def main():
     tmp = tempfile.mkdtemp(prefix='restore_first_')
     path = os.path.join(tmp, 'board.kicad_pcb')
     # a poured net G (an inner layer), one pad of it on the front with no via, another a plated hole; a signal A of
-    # three pads in a row, joined by two tracks
+    # three pads in a row, the first two joined by a track and the third by nothing
     write_board(path,
                 [('X', 10.0, 10.0, 'G', 'F.Cu', 0.5, 0.5), ('Y', 4.0, 4.0, 'G', 'th', 1.0, 1.0),
                  ('A1', 6.0, 12.0, 'A', 'F.Cu', 0.5, 0.5), ('A2', 10.0, 12.0, 'A', 'F.Cu', 0.5, 0.5),
                  ('A3', 14.0, 12.0, 'A', 'F.Cu', 0.5, 0.5)],
                 [('G', 'In1.Cu', FULL)],
-                [(6.0, 12.0, 10.0, 12.0, 'A', 'F.Cu'), (10.0, 12.0, 14.0, 12.0, 'A', 'F.Cu')])
+                [(6.0, 12.0, 10.0, 12.0, 'A', 'F.Cu')])
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
         pcb = parse_kicad_pcb(path)
@@ -114,13 +116,15 @@ def main():
 
     def rip_and_fail(pad, pad_layer, net_id, pcb_data, tap_config, config, max_search_radius, via_size, via_drill,
                      max_rip_nets, plane_net_ids, result, ripped_net_ids, verbose, **_k):
-        """the tap rips its blocker and still fails, with none of the blocker's copper put back: the blocker is a
-        casualty, fully off the board (what the engine's own failed tap does where nothing is restorable)"""
+        """the tap rips the signal, whole, and finds a via clear of where the signal ran"""
         calls['rip'] += 1
         rdp._rip_net_from_pcb(pcb_data, a)
         if a not in ripped_net_ids:
             ripped_net_ids.append(a)
-        return None
+        return SimpleNamespace(
+            success=True, clearance_used=None, blocked_cells=[], params_label=None, reused_via_pos=None,
+            via={'x': 10.0, 'y': 8.5, 'size': 0.5, 'drill': 0.3, 'layers': ['F.Cu', 'B.Cu'], 'net_id': net_id},
+            segments=[{'start': (10.0, 10.0), 'end': (10.0, 8.5), 'width': 0.15, 'layer': 'F.Cu', 'net_id': net_id}])
 
     def part_route(_input, _output, net_names, **k):
         """the reconnect of the ripped net joins its first two pads, by another way, and not the third"""
@@ -148,7 +152,7 @@ def main():
         print(text)
     took = ('immediate reconnect of 1 ripped net(s): A' in text and 'A identity-restored' in text
             and calls['rip'] >= 1 and calls['route'][:1] == [['A']])
-    check('1. the net was ripped for a pad, reconnected at once in part, and put back as the input wrote it', took,
+    check('1. the net was ripped for a pad, reconnected at once as far as it was joined, and put back as the input wrote it', took,
           f"taps {calls['tap']}, rips {calls['rip']}, reconnects {calls['route']}; "
           + '; '.join(ln.strip() for ln in text.splitlines() if '#517' in ln)[:300])
     if not took:
