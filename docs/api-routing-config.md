@@ -896,6 +896,12 @@ assert config.pair_clearance(1, 3, kind='stack') == 0.4        # via-via: max ov
 | `bus_min_nets` | `2` | Minimum nets per bus |
 | `bus_attraction_radius` | `5.0` | Attraction radius from the neighbor's track |
 | `bus_attraction_bonus` | `5000` | Cost bonus for hugging the neighbor (cost units) |
+| `bus_nets` | `[]` | Buses declared by net list (`--bus-nets`), each list the side-by-side order its members keep along the run |
+| `bus_detect` | `True` | Also detect buses by endpoint grouping; `False` routes only the declared `bus_nets` as buses (`--bus-nets` without `--bus`) |
+| `bus_lanes` | `[]` | Laid lanes (`--bus-lanes`), per declared bus by its place in `bus_nets`: `None` or `(guide layer, bus layer)`; its centreline drawn on the guide layer, its lanes laid as copper on the bus layer before any net routes (`bus_lanes.py`) |
+| `bus_lane_pitch` | `0.0` | mm between laid lanes; `0` = room for a via beside a lane |
+| `bus_fan_pitch` | `0.0` | mm the laid lanes spread to along the centreline's last segment; `0` = none |
+| `bus_drop_reach` | `0.0` | mm a laid lane's drop may move downstream of where its member joins; `0` = the bus's width |
 
 ### Guide corridor and keepouts
 
