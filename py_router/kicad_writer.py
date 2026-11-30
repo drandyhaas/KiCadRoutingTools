@@ -7,7 +7,7 @@ import re
 import uuid
 from typing import List, Dict, Tuple, Optional
 
-from kicad_parser import Pad, is_kicad_10, _unescape_kicad_string
+from kicad_parser import Pad, is_kicad_10, _unescape_kicad_string, _track_locked
 from routing_utils import pos_key, POSITION_DECIMALS
 from geometry_utils import PARTIAL_VIA_TYPES
 
@@ -361,6 +361,32 @@ def generate_gr_line_sexpr(start: Tuple[float, float], end: Tuple[float, float],
 
 DEFAULT_VIA_TENTING = {'tenting': '(front yes) (back yes)'}
 
+#: The first board file format whose booleans are `yes`/`no` (KiCad 8's "V8
+#: file format normalization"). KiCad 6/7 write a free via as a bare `(free)`
+#: and their parser refuses `(free yes)` (it expects `)` right after the
+#: token); KiCad 8 and later read both spellings.
+FREE_VIA_BOOL_MIN_VERSION = 20231014
+
+
+def via_free_sexpr(free: bool, file_version: int = None) -> str:
+    """The `(free ...)` token of a via block, or '' for a via that is not free.
+
+    A FREE via keeps the net the file gives it: KiCad's connectivity pass
+    never re-nets it from the copper it touches. A via with no track or pad of
+    its own net -- a stitching via whose only connection is its pour -- needs
+    it, because otherwise `pcbnew.LoadBoard` and kicad-cli give it the net of
+    whatever stored zone fill it sits in (#2067). KiCad's own via tool sets it
+    on exactly that via: one placed on a zone, with no track or pad under it.
+
+    `file_version` is the `(version N)` of the board the via is written into;
+    before `FREE_VIA_BOOL_MIN_VERSION` the token is the bare `(free)` that
+    format's reader takes. None writes `(free yes)`."""
+    if not free:
+        return ""
+    if file_version and file_version < FREE_VIA_BOOL_MIN_VERSION:
+        return "\n\t\t(free)"
+    return "\n\t\t(free yes)"
+
 VIA_PROTECTION_TOKEN_ORDER = ('tenting', 'covering', 'plugging', 'capping', 'filling')
 
 
@@ -587,11 +613,15 @@ def generate_via_sexpr(x: float, y: float, size: float, drill: float,
                        layers: List[str], net_id: int, free: bool = False,
                        net_name: str = None, tenting_attrs: dict = None,
                        inherit_when_unspecified: bool = False,
-                       via_type: str = None) -> str:
+                       via_type: str = None, file_version: int = None) -> str:
     """Generate KiCad S-expression for a via.
 
     Args:
-        free: If True, adds (free yes) to prevent KiCad from auto-assigning net based on overlapping tracks.
+        free: If True, marks the via free so KiCad keeps its net instead of
+            re-assigning it from the copper it touches (see via_free_sexpr).
+        file_version: The `(version N)` of the board this via is written
+            into. Pass it with `free`: a KiCad 6/7 file takes `(free)`, not
+            `(free yes)`.
         net_name: If provided, output KiCad 10 format (net "name") instead of (net id).
         tenting_attrs: The via's own protection spec as parsed from the board
             (Via.tenting_attrs). Pass it for any via that already existed so a
@@ -614,7 +644,7 @@ def generate_via_sexpr(x: float, y: float, size: float, drill: float,
     """
     layers_str = '" "'.join(layers)
     type_word = f' {via_type}' if via_type in PARTIAL_VIA_TYPES else ''
-    free_str = "\n\t\t(free yes)" if free else ""
+    free_str = via_free_sexpr(free, file_version)
     net_str = f'(net "{_escape_net_name(net_name)}")' if net_name is not None else f'(net {net_id})'
     # KiCad 10 adds structured tenting/covering/plugging fields after layers
     tenting_str = via_protection_sexpr(tenting_attrs, net_name,
@@ -1290,6 +1320,7 @@ def add_tracks_and_vias_to_pcb(input_path: str, output_path: str,
 
     # Generate via S-expressions
     if vias:
+        _file_version = detect_kicad_version(content)   # the `(free ...)` spelling
         for via in vias:
             # #749 A: this writer had NO tenting_attrs parameter at all, and it
             # also takes remove_vias -- so a via removed and re-added round-trips
@@ -1333,6 +1364,7 @@ def add_tracks_and_vias_to_pcb(input_path: str, output_path: str,
                 inherit_when_unspecified=existing,
                 # A re-emitted blind/micro via keeps its type word.
                 via_type=via.get('via_type'),
+                file_version=_file_version,
             )
             elements.append(v)
 
@@ -1392,6 +1424,7 @@ def modify_segment_layers(content: str, segment_mods: List[Dict],
             - net_id: int
             - old_layer: str (optional, for verification)
             - new_layer: str
+            - new_width: float (optional; the destination layer's width)
 
     Returns:
         (modified_content, count_of_modified_segments)
@@ -1508,6 +1541,12 @@ def modify_segment_layers(content: str, segment_mods: List[Dict],
             if chain:
                 mod = dict(chain[-1])
                 mod['new_layer'] = cur
+                # The width of the LAST re-width in the chain is the one the
+                # copper ends at; a chain without one keeps the file width.
+                _ws = [m['new_width'] for m in chain if 'new_width' in m]
+                mod.pop('new_width', None)
+                if _ws:
+                    mod['new_width'] = _ws[-1]
         elif mods:
             # No old_layer recorded anywhere -> legacy "last mod wins".
             mod = mods[-1]
@@ -1527,10 +1566,19 @@ def modify_segment_layers(content: str, segment_mods: List[Dict],
             # that already reads correctly needs no edit.
             for _m in (chain or [mod]):
                 satisfied.add(id(_m))
+            out = full_match
+            if 'new_width' in mod:
+                # A layer move under per-layer width rules re-widths the copper
+                # (stub_layer_switching.relayer_width); the file must agree.
+                _wm = re.search(r'[(]width\s+([0-9.]+)[)]', full_match)
+                w_new = f"{mod['new_width']:.6f}".rstrip('0').rstrip('.')
+                if _wm and _wm.group(1) != w_new:
+                    out = out[:_wm.start(1)] + w_new + out[_wm.end(1):]
             if layer != new_layer:
                 count += 1
                 # Replace the layer in the match
-                return full_match.replace(f'(layer "{layer}")', f'(layer "{new_layer}")')
+                out = out.replace(f'(layer "{layer}")', f'(layer "{new_layer}")')
+            return out
         return full_match
 
     satisfied = set()
@@ -1775,11 +1823,18 @@ def remove_segments_from_content(content: str, segments: List,
     def _canon(nid):
         return net_id_to_name.get(nid, nid) if net_id_to_name else nid
 
-    def seg_key(p1, p2, layer, net_token):
-        return (frozenset((p1, p2)), layer, net_token)
+    # The lock is part of the key: a strip target the model holds unlocked
+    # matches only an unlocked block. Without it a locked track and an
+    # unlocked same-width copy stacked on it share one key, and a pass that
+    # chose the COPY (the strict collapse, which spares locked copper) took
+    # whichever block came first in the file -- the locked original, which
+    # the input carries before any copy a run appends (#1261 contract).
+    def seg_key(p1, p2, layer, net_token, locked):
+        return (frozenset((p1, p2)), layer, net_token, bool(locked))
 
     targets = [(seg_key(pos_key(s.start_x, s.start_y),
-                        pos_key(s.end_x, s.end_y), s.layer, _canon(s.net_id)),
+                        pos_key(s.end_x, s.end_y), s.layer, _canon(s.net_id),
+                        getattr(s, 'locked', False)),
                 getattr(s, 'width', None))
                for s in segments]
 
@@ -1823,7 +1878,8 @@ def remove_segments_from_content(content: str, segments: List,
             mw = width_re.search(block)
             key = seg_key(pos_key(float(ms.group(1)), float(ms.group(2))),
                           pos_key(float(me.group(1)), float(me.group(2))),
-                          ml.group(1) or ml.group(2), net_token)
+                          ml.group(1) or ml.group(2), net_token,
+                          _track_locked(block))
         spans.append((j, k))
         items.append((key, float(mw.group(1)) if mw else None))
         pos = k
@@ -1875,8 +1931,11 @@ def remove_vias_from_content(content: str, vias: List,
     from collections import Counter
     targets = Counter()
     _v_by_key = {}
+    # Keyed on the lock too, as in the segment twin above: an unlocked
+    # target never takes a locked via stacked at its position.
     for v in vias:
-        _vk = (pos_key(v.x, v.y), _canon(v.net_id))
+        _vk = (pos_key(v.x, v.y), _canon(v.net_id),
+               bool(getattr(v, 'locked', False)))
         targets[_vk] += 1
         _v_by_key.setdefault(_vk, []).append(v)
 
@@ -1913,7 +1972,8 @@ def remove_vias_from_content(content: str, vias: List,
             else:
                 mi = net_id_re.search(block)
                 net_token = _canon(int(mi.group(1))) if mi else None
-            _vk = (pos_key(float(ma.group(1)), float(ma.group(2))), net_token)
+            _vk = (pos_key(float(ma.group(1)), float(ma.group(2))), net_token,
+                   _track_locked(block))
             if targets.get(_vk, 0) > 0:
                 targets[_vk] -= 1
                 keep = False

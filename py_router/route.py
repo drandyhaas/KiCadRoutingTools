@@ -333,6 +333,15 @@ def _scoped_rules_of(config):
     return getattr(getattr(config, 'scoped_clearance', None), 'sc', None)
 
 
+def _net_layer_draw_widths(config, pcb_data) -> dict:
+    """``{net_id: {layer: mm}}``: every net's track width on every routing
+    layer, as this step draws it (get_net_track_width: power width, per-layer
+    and impedance widths, net class, --track-width). The plane finalize
+    bounds its region joins with it under --escalation off."""
+    return {nid: {l: config.get_net_track_width(nid, l) for l in config.layers}
+            for nid in (pcb_data.nets or {}) if nid}
+
+
 def _finalize_route_knobs(call_kwargs: dict) -> dict:
     """This batch_route call's own values of _FINALIZE_ROUTE_KNOBS."""
     return {k: call_kwargs[k] for k in _FINALIZE_ROUTE_KNOBS if k in call_kwargs}
@@ -1048,6 +1057,144 @@ def _strip_written_copper(output_file, segments, vias, name_of,
         with open(output_file, 'w', encoding='utf-8') as _f:
             _f.write(content)
     return n_s, n_v
+
+
+def _pair_unit_lap(output_file, rk, filter_names):
+    """Pair-unit lap (pair_exchange.py): when the reconciliation laps end
+    with one leg of a pair open and blaming its partner, strip both legs and
+    the nets crossing their shared pad row, route the legs, then the
+    crossers. Works on a copy; the copy replaces `output_file` only when both
+    sub-runs close every net they were given at nominal rules (escalation
+    off: the rescue may only refine the grid). Returns the nets it closed that were open before (0 =
+    board untouched). KICAD_PAIR_UNIT_LAP=0 disables it."""
+    import shutil
+    import glob as _glob
+    import pair_exchange as _px
+    if os.environ.get('KICAD_PAIR_UNIT_LAP', '1') == '0':
+        return 0
+    tlo = dict(getattr(batch_route, '_targets_left_open', None) or {})
+    if not tlo:
+        return 0
+    pcb = parse_kicad_pcb(output_file)
+    name_of = {nid: n.name for nid, n in pcb.nets.items()}
+    id_of = {v: k for k, v in name_of.items()}
+    pairs = _px.find_exchanges(tlo, id_of)
+    if not pairs:
+        return 0
+    zone_names = {name_of.get(z.net_id) for z in pour_zones(pcb.zones)}
+
+    def _pads(nm):
+        return [(p.component_ref, p.global_x, p.global_y,
+                 max(p.size_x, p.size_y) / 2, max(p.size_x, p.size_y) / 2)
+                for p in (pcb.pads_by_net.get(id_of[nm]) or [])]
+
+    closed = 0
+    saved_tlo = getattr(batch_route, '_targets_left_open', None)
+    saved_vic = getattr(batch_route, '_victims_left_open', None)
+    for x, y in pairs:
+        # The legs are stripped whole, so they pass the same guard as the
+        # crossers: a protected, locked or held net (#521, #1279), a net the
+        # step's filter keeps hands off, a pour net or a supply rail is not
+        # this lap's to rip -- the pair is skipped.
+        skip = next((f"{n} is a pour net" for n in (x, y) if n in zone_names),
+                    None)
+        if skip is None:
+            skip = next((f"{n} is a supply rail" for n in (x, y)
+                         if _px.is_power_leg(
+                             p.pintype for p in
+                             (pcb.pads_by_net.get(id_of[n]) or []))), None)
+        if skip is None:
+            _kept = set(filter_names([x, y]))
+            _held = [n for n in (x, y) if n not in _kept]
+            if _held:
+                skip = (f"{', '.join(_held)} may not be ripped by this step "
+                        f"(protected, locked, held or outside its net filter)")
+        if skip is not None:
+            print(f"  Pair-unit lap: {x}/{y} skipped -- {skip}")
+            continue
+        box = _px.shared_pad_box(_pads(x), _pads(y))
+        if box is None:
+            print(f"  Pair-unit lap: {x}/{y} share no footprint -- skipped")
+            continue
+        segs = [(name_of.get(s.net_id), s.start_x, s.start_y, s.end_x,
+                 s.end_y) for s in pcb.segments]
+        vias = [(name_of.get(v.net_id), v.x, v.y) for v in pcb.vias]
+        cand = [n for n in _px.crossers_in_box(segs, vias, box, (x, y))
+                if n not in zone_names]
+        crossers = [n for n in filter_names(cand)][:_px.CROSSER_CAP]
+        tmp = output_file[:-len('.kicad_pcb')] + '.pairlap.kicad_pcb' \
+            if output_file.endswith('.kicad_pcb') else output_file + '.pairlap'
+        _stage_lap_board(output_file, tmp)
+        strip_ids = {id_of[n] for n in [x, y] + crossers}
+        n_s, n_v = _strip_written_copper(
+            tmp, [s for s in pcb.segments if s.net_id in strip_ids],
+            [v for v in pcb.vias if v.net_id in strip_ids], name_of)
+        print(f"  Pair-unit lap: {x} open against its partner {y} -- "
+              f"stripped {n_s} segment(s) / {n_v} via(s) of the pair"
+              + (f" and the row's crosser(s) {', '.join(crossers)}"
+                 if crossers else "")
+              + "; routing the pair first, then the crossers")
+        sub = dict(rk, force_reroute=False, return_results=False)
+        # Nominal rules only: the rescue keeps its finer-grid rung (an
+        # interleaved row's pads sit off the coarse grid -- USB-C 0.5 mm
+        # pitch at x.x5) but, under escalation 'off', may shrink no width,
+        # clearance or via; terminal escalation is off.
+        import fab_tiers as _ft
+        _knobs = (env_knobs.TERMINAL_ESCALATION, _ft._ESCALATION)
+        env_knobs.TERMINAL_ESCALATION = False
+        _ft._ESCALATION = 'off'
+        ok = False
+        try:
+            _ok1, f1, _t1 = batch_route(tmp, tmp, [x, y], **sub)
+            f2 = 0
+            if not f1 and crossers:
+                _ok2, f2, _t2 = batch_route(tmp, tmp, crossers, **sub)
+            ok = not f1 and not f2
+            why = (f"{f1} pair leg(s) failed" if f1 else
+                   f"{f2} crosser(s) failed" if f2 else "")
+        except Exception as e:  # the lap is optional; the board stays
+            why = f"{type(e).__name__}: {e}"
+        finally:
+            env_knobs.TERMINAL_ESCALATION, _ft._ESCALATION = _knobs
+        if ok:
+            shutil.copyfile(tmp, output_file)
+            was_open = [n for n in (x, y) if n in tlo]
+            closed += len(was_open)
+            for n in (x, y):
+                tlo.pop(n, None)
+            saved_tlo = dict(tlo)
+            print(f"  Pair-unit lap: {x}/{y} routed as a unit"
+                  + (f", {', '.join(crossers)} rerouted" if crossers else "")
+                  + " -- kept")
+            pcb = parse_kicad_pcb(output_file)
+        else:
+            print(f"  Pair-unit lap: {x}/{y} not kept ({why}); board "
+                  f"unchanged")
+        for f in _glob.glob(tmp[:-len('.kicad_pcb')] + '.*') \
+                if tmp.endswith('.kicad_pcb') else [tmp]:
+            try:
+                os.remove(f)
+            except OSError:
+                pass
+    batch_route._targets_left_open = saved_tlo
+    batch_route._victims_left_open = saved_vic
+    return closed
+
+
+def _stage_lap_board(src, dst):
+    """Copy the board ``src`` to ``dst`` with its sibling project files.
+
+    The lap routes ``dst`` in a fresh batch_route, which reads the board's
+    rules (the copper-to-hole floor of resolve_hole_clearance, custom DRC
+    rules, the design brief's keep-away rules) from the siblings next to it.
+    A bare board copy has none, so the lap's map dropped the #1038 via-copper
+    keep-out and placed a via 0.16 mm off an NPTH wall under a declared 0.25.
+    The siblings are copy_board's SIBLING_EXTS, the one list every sibling
+    copy carries."""
+    import shutil
+    from copy_board import copy_siblings
+    shutil.copyfile(src, dst)
+    copy_siblings(src, dst)
 
 
 # The change-set lists the final reconciliation extends (results_data keys).
@@ -2853,11 +3000,12 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     # --board-edge-clearance still wins (max).
     if input_file:
         try:
-            from fix_kicad_drc_settings import effective_board_edge_clearance
+            from fix_kicad_drc_settings import (effective_board_edge_clearance,
+                                                edge_clearance_source)
             _eff_edge = effective_board_edge_clearance(input_file, board_edge_clearance)
             if _eff_edge > (board_edge_clearance or 0.0):
                 print(f"Board edge clearance {_eff_edge}mm "
-                      f"(project min_copper_edge_clearance)")
+                      f"({edge_clearance_source(input_file)})")
                 board_edge_clearance = _eff_edge
         except Exception:
             pass
@@ -2871,6 +3019,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         # phase-1/phase-3 routes inside the 0.5mm project edge band).
         _reconcile_kwargs['board_edge_clearance'] = board_edge_clearance
 
+    from setup_clock import SetupClock as _SetupClock
+    _clk = _SetupClock(_RUN_T0)
     # Track memory if debug_memory enabled
     mem_start = get_process_memory_mb() if debug_memory else 0.0
     if debug_memory:
@@ -2885,6 +3035,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                                    keepout_layer=keepout_layer)
     else:
         print("Using provided PCB data...")
+    _clk.mark("load board")
     # Mask artwork keeps new copper out unless the run opts out. An in-memory
     # board handed to a nested sub-run keeps what its parent run chose.
     if not _pcb_in_memory or pcb_data.board_info.mask_keepouts is None:
@@ -2995,6 +3146,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     # exist yet, and the per-layer / per-net via readers further down then
     # met unbound names. No file -> no class widths or vias, as for tracks.
     _per_net, _per_layer, _per_net_via = {}, {}, {}
+    _per_layer_explicit = {}   # explicit --track-width clamped per layer
     if input_file and os.path.isfile(input_file):
         try:
             from list_nets import net_track_width_map_by_id, fab_floors
@@ -3047,11 +3199,18 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                 for nid in pcb_data.nets:
                     if nid == 0:
                         continue
-                    w_all = _dr.draw_size('track_width', nid)
-                    by_layer = {l: _dr.draw_size('track_width', nid, l) for l in _cu}
-                    by_layer = {l: w for l, w in by_layer.items() if w is not None}
-                    if by_layer and len(set(by_layer.values())) > 1:
+                    w_all, by_layer = _dr.track_draw_widths(nid, _cu)
+                    if by_layer:
                         _per_layer[nid] = by_layer
+                    # An explicit --track-width is the PNS 'custom size': it
+                    # wins where a layer's rule allows it and is clamped into
+                    # the window where the rule excludes it (measured: a
+                    # 55-ohm class fixed at 0.18 outer / 0.102 inner drew
+                    # 0.18 on inner layers, 199 track_width errors).
+                    if not track_width_from_class and impedance is None and _cu:
+                        _xl = {l: _dr.clamp_track_width(nid, l, track_width) for l in _cu}
+                        if any(abs(w - track_width) > 1e-9 for w in _xl.values()):
+                            _per_layer_explicit[nid] = _xl
                     if w_all is not None and (_dflt_w is None or abs(w_all - _dflt_w) > 1e-9
                                               or nid in _per_layer):
                         _per_net[nid] = w_all
@@ -3534,6 +3693,12 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         for _nid, _bl in (_per_layer or {}).items():
             if _nid not in net_layer_widths_map:
                 net_layer_widths_map[_nid] = dict(_bl)
+    # ...and an explicit --track-width a layer's rule window excludes is
+    # clamped into it on that layer (the rule outranks the operator's flag
+    # where they disagree, as KiCad's DRC grades it).
+    for _nid, _bl in _per_layer_explicit.items():
+        if _nid not in net_layer_widths_map:
+            net_layer_widths_map[_nid] = dict(_bl)
     if net_layer_widths_map:
         config_kwargs['net_layer_widths'] = net_layer_widths_map
     # #530 decision 4: per-net via geometry -> config.net_via_sizes (the
@@ -3581,6 +3746,11 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         config_kwargs['via_span_type'] = _span_type1842
     config = GridRouteConfig(**config_kwargs)
     config.quick = int(quick or 0)
+    try:
+        from obstacle_map import graded_via_hole_clearance
+        config.via_hole_clearance = graded_via_hole_clearance(pcb_data, input_file)
+    except Exception:                                          # noqa: BLE001
+        pass
     # The in-loop stub-debris trim must treat input copper as read-only in
     # --keep-input-copper runs; the loop only sees config, so carry it there.
     if keep_input_copper:
@@ -4405,6 +4575,9 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         if relocatable_plane_ids:
             print(f"Tap relocation armed: {len(relocatable_plane_ids)} plane "
                   f"net(s) cached for single-tap surgery")
+    # Base-map-excluded, so the from-base obstacle builders must add these
+    # nets' copper back themselves (routing_context._relocation_plane_ids).
+    pcb_data._tap_relocation_plane_ids = tuple(relocatable_plane_ids)
     # Main-pass rip candidacy for PRE-EXISTING nets (0805, design intent):
     # a blocker routed by an EARLIER chain step used to be visible only as a
     # text hint ("the blocking copper belongs to N pre-existing net(s) ...")
@@ -4546,9 +4719,11 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     # relocatable_plane_ids hold every zone net for tap surgery. A sub-run
     # inherits the outer run's list (pour_barriers) instead of recomputing it.
     from pour_guard import install_pour_barriers
+    _clk.mark("rules, nets and layer setup")
     _pour_guard_report = install_pour_barriers(
         config, pcb_data, all_net_ids_to_route + existing_rippable, net_names,
         given=pour_barriers)
+    _clk.mark("pour guard (KiCad zone refill + island scan)")
     _reconcile_kwargs['pour_barriers'] = list(config.pour_barriers)
     # ...and the out-of-scope zone nets it left crossable (a routed net has a
     # pad inside their pour), whose connectivity the end of the run grades
@@ -4601,6 +4776,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
 
     base_elapsed = time.time() - base_start
     print(f"Base obstacle map built in {base_elapsed:.2f}s")
+    _clk.mark("base obstacle map")
     if debug_memory:
         mem_after_base = get_process_memory_mb()
         print(format_memory_stats("After base obstacle map", mem_after_base, mem_after_base - mem_start))
@@ -4655,6 +4831,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
 
     cache_time = time.time() - cache_start
     print(f"Net obstacle cache built in {cache_time:.2f}s ({len(net_obstacles_cache)} nets)")
+    _clk.mark("net obstacle cache")
     if debug_memory:
         mem_after_cache = get_process_memory_mb()
         cache_size = estimate_net_obstacles_cache_mb(net_obstacles_cache)
@@ -4825,7 +5002,9 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     # mm-equiv (KICAD_PLANE_FRAGILITY_COST=0 reverts); inert on boards
     # with no zones.
     from plane_fragility import register_plane_fragility
+    _clk.mark("working map, routing state, proximity costs")
     register_plane_fragility(pcb_data, config, track_proximity_cache)
+    _clk.mark("plane fragility field")
     if _pcb_in_memory:
         # The field was rasterized from the FILE's fill (or the live board
         # as the GUI filled it); this run's in-memory copper is newer. Carve
@@ -4911,6 +5090,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     # Counters (kept as locals, not aliased from state)
     route_index = 0
 
+    _clk.mark("congestion fields, rippable-net registration")
+    _clk.total()
     # Route single-ended nets
     se_successful, se_failed, se_time, se_iterations, route_index, user_quit = route_single_ended_nets(
         state, single_ended_nets,
@@ -6748,6 +6929,11 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     # what `auto` left out and why -- the membership the meanders and the
     # #521 protected_nets record were built from.
     if 'groups' in _length_match_report:
+        # #1971: a group that matched a multipoint member on its main edge
+        # only is graded on each net's total copper, on the board as it now
+        # stands (Phase 3's taps laid, the post-route cleanup done).
+        from length_matching import grade_main_edge_groups
+        grade_main_edge_groups(_length_match_report['groups'], config, pcb_data)
         summary['length_match_groups'] = _length_match_report['groups']
     if 'auto' in _length_match_report:
         summary['length_match_auto'] = _length_match_report['auto']
@@ -8057,6 +8243,17 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                         hands_off_nets=sorted(_hands_off9(pcb_data)),
                         power_nets=power_nets,
                         power_nets_widths=power_nets_widths,
+                        # The step's netclass widths: without them the
+                        # finalize read class nets at the board default and
+                        # the pad-entry allowance never bounded its taps
+                        # (#2047); under --escalation off/board the region
+                        # joins also keep each plane net at its own width /
+                        # floor (net class / .kicad_dru / impedance).
+                        net_track_widths=dict(config.net_track_widths or {}),
+                        net_layer_widths=_net_layer_draw_widths(config, pcb_data),
+                        join_design_rules=getattr(config, 'rules', None),
+                        netclass_width_floors=dict(
+                            getattr(config, 'netclass_width_floors', None) or {}),
                         # #658: the chain's layer economics reach the
                         # finalize legs (previously uniform 1.0 -- welds
                         # traveled priced-up layers for free).
@@ -8150,6 +8347,17 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                         hands_off_nets=sorted(_hands_off9(pcb_data)),
                         power_nets=power_nets,
                         power_nets_widths=power_nets_widths,
+                        # The step's netclass widths: without them the
+                        # finalize read class nets at the board default and
+                        # the pad-entry allowance never bounded its taps
+                        # (#2047); under --escalation off/board the region
+                        # joins also keep each plane net at its own width /
+                        # floor (net class / .kicad_dru / impedance).
+                        net_track_widths=dict(config.net_track_widths or {}),
+                        net_layer_widths=_net_layer_draw_widths(config, pcb_data),
+                        join_design_rules=getattr(config, 'rules', None),
+                        netclass_width_floors=dict(
+                            getattr(config, 'netclass_width_floors', None) or {}),
                         # #658: same layer economics as the GUI leg above.
                         # 34d2e448 forwarded layer_costs to the _gui9 branch
                         # ONLY, so on the CLI -- every replay, stress and
@@ -9183,6 +9391,17 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                     _lap_names = _next_lap1763(_lrok, _lrfail, _lap10)
                     if not _lap_names:
                         break
+                # The pair-unit lap (CLI leg below) works on a board file; the
+                # GUI leg routes on the shared in-memory model and skips it.
+                if _rfail and os.environ.get('KICAD_PAIR_UNIT_LAP', '1') != '0':
+                    import pair_exchange as _px1
+                    _gx = _px1.find_exchanges(
+                        getattr(batch_route, '_targets_left_open', None) or {},
+                        [n.name for n in pcb_data.nets.values()])
+                    if _gx:
+                        print(f"  Pair-unit lap: {_gx[0][0]}/{_gx[0][1]} "
+                              f"exchange left open -- skipped in the GUI leg "
+                              f"(file-mode only)")
             else:
                 _rk.update(return_results=False)
                 # Bounded PROGRESS-LOOP (2026-08-06, Andy's step7-vs-step8
@@ -9211,6 +9430,16 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                     _lap_names = _next_lap1763(_lrok, _lrfail, _lap10)
                     if not _lap_names:
                         break
+                # Pair-unit lap (pair_exchange.py): the laps left one leg of
+                # a pair open against its partner -- route the pair as a
+                # unit on a cleared row, kept only when it closes cleanly.
+                if _rfail:
+                    _rk['grid_step'] = _rung1763['grid']
+                    _pok = _pair_unit_lap(output_file, _rk,
+                                          _filter_rip_hints103)
+                    if _pok:
+                        _rok += _pok
+                        _rfail = max(0, _rfail - _pok)
             _rk['grid_step'] = _rung1763['grid']
             # #1339: the forced links no lap landed (a lap that ended the
             # loop without failures was never harvested, so drop its landed
@@ -9976,7 +10205,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     if final_reconcile and not _ckpt_stop and getattr(config, 'keep_away', None):
         from keep_away import disclose_keep_away
         _rd_ka = locals().get('results_data')
-        _ka_board = _ka_on = None
+        _ka_board = _ka_on = _ka_islands = None
         if return_results and _rd_ka is not None:
             _ka_s, _ka_v = _gui_write_model(_rd_ka)
             _ka_board = _BoardCopper(pcb_data,
@@ -9987,8 +10216,15 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
             from kicad_parser import parse_kicad_pcb as _pk_ka
             _ka_board = _pk_ka(output_file)
             _ka_on = 'written board'
+            # #2070: the other side's pours on KiCad's refill of the written
+            # file when this run already made one (the final re-grade's, the
+            # oracle's); else on their outlines. Never a refill of its own.
+            from kicad_exact_fill import memoized_refill_islands
+            _ka_islands = memoized_refill_islands(output_file,
+                                                  project_from=input_file)
         if _ka_board is not None:
-            _ka_shipped = disclose_keep_away(_ka_board, config, quiet=True)
+            _ka_shipped = disclose_keep_away(_ka_board, config, quiet=True,
+                                             pour_islands=_ka_islands)
         if _ka_shipped is not None and 'rules' in _ka_shipped:
             _ka_shipped['measured_on'] = _ka_on
             _ka_first = (locals().get('summary') or {}).get('keep_away') or {}
@@ -10946,14 +11182,17 @@ For differential pair routing, use route_diff.py:
                         help="Soft keep-away between two net groups, repeatable: while a net "
                              "of one side routes, its track costs --keep-away-cost per cell "
                              "where it would sit closer than GAP mm (edge to edge, same layer) "
-                             "to copper of the other side. Each side is comma-separated net "
+                             "to copper of the other side: pads, tracks, vias and pours (a "
+                             "pour's band from its zone outline). AGG:VICTIM:GAP:adjacent "
+                             "also prices the other side's copper on the copper layers next "
+                             "to the routed one, in plan view. Each side is comma-separated net "
                              "patterns as in --nets and/or net classes as class=NAME, e.g. "
                              "'CLK*,/I2C_*:/AUDIO_*:0.5' or 'class=Digital:class=Audio:0.5'. "
                              "Nets of one side route against each other at the normal "
                              "clearance. GAP is at most 10 mm; rules are split on spaces, "
                              "so write a space inside a name as '?'. The "
-                             "run reports per net the length left inside a band "
-                             "(JSON_SUMMARY keep_away).")
+                             "run reports per net the length left inside a band, and what "
+                             "it did not measure (JSON_SUMMARY keep_away).")
     parser.add_argument("--keep-away-free", type=float, default=defaults.KEEP_AWAY_FREE,
                         help=f"Within this many mm of the routed net's own pads the keep-away "
                              f"band is not priced, so a pin can leave a package whose other "
@@ -11826,6 +12065,15 @@ For differential pair routing, use route_diff.py:
                 **drc_fix_kwargs(args))
         except Exception as e:
             print(f"  (skipped DRC-settings fix: {e})")
+    elif _wrote_output and getattr(args, 'escalation', None) == 'off':
+        # --escalation off with the writeback off: name what on the board
+        # sits below its declared rules (input copper -- the router's never
+        # does; with the writeback on, fix_project_for_output names them).
+        try:
+            from fix_kicad_drc_settings import report_below_project_rules
+            report_below_project_rules(args.output_file)
+        except Exception as e:                               # noqa: BLE001
+            print(f"  (skipped the below-rule report: {e})")
     if _wrote_output:
         # #521: record this step's protection-worthy nets (matched groups) and
         # impedance declarations in the output project so later chain steps

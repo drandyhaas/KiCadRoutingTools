@@ -796,10 +796,13 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         diff_pair_intra_lane: #1869 -- match, record and grade each intra-matched
             pair on its LANE, the copper path between two pads, instead of
             total copper: 'auto' (the two terminals the pair step routes the
-            pair between) or a list of 'P_NET=REF.PAD:REF.PAD'. None: total
-            copper, KiCad's measure. Only a pair the step intra-matches and no
-            .kicad_dru skew rule binds takes a lane (the step says why
-            another does not). A lane naming pads its nets lack raises
+            pair between) or a list of 'P_NET=REF.PAD:REF.PAD', the N member's
+            pads being its pads on the same two parts unless it is named too
+            ('N_NET=REF.PAD:REF.PAD'; #1970, for a pair whose members end on
+            different parts). None: total copper, KiCad's measure. Only a
+            pair the step intra-matches and no .kicad_dru skew rule binds
+            takes a lane (the step says why another does not). A lane naming
+            pads its nets lack raises
             ValueError (the CLI prints it and exits 2).
         intra_pair_tolerance: the P/N skew every intra-matched pair is matched
             to, over a .kicad_dru rule's (#1503: the CLI's explicit
@@ -894,11 +897,12 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     # replays inherit it; see batch_route).
     if input_file:
         try:
-            from fix_kicad_drc_settings import effective_board_edge_clearance
+            from fix_kicad_drc_settings import (effective_board_edge_clearance,
+                                                edge_clearance_source)
             _eff_edge = effective_board_edge_clearance(input_file, board_edge_clearance)
             if _eff_edge > (board_edge_clearance or 0.0):
                 print(f"Board edge clearance {_eff_edge}mm "
-                      f"(project min_copper_edge_clearance)")
+                      f"({edge_clearance_source(input_file)})")
                 board_edge_clearance = _eff_edge
         except Exception:
             pass
@@ -1574,6 +1578,13 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         config_kwargs['via_span_type'] = _span_type1842
     config = GridRouteConfig(**config_kwargs)
     config.quick = int(quick or 0)
+    # the copper-to-hole floor KiCad grades a via's drill at when the run
+    # writes no project (--escalation off), as batch_route installs it
+    try:
+        from obstacle_map import graded_via_hole_clearance
+        config.via_hole_clearance = graded_via_hole_clearance(pcb_data, input_file)
+    except Exception:                                          # noqa: BLE001
+        pass
     # #1293: every P<->N pricing site (the #318 neck, via spacing, the
     # self-checks) reads the coupled-pair rule through pair_clearance.
     config.coupled_pair_clearances = _coupled_map
@@ -2611,7 +2622,9 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         print("End-to-end AC-coupled diff-pair length matching (#196)")
         print("=" * 60)
         for _xn in ac_xnets:
-            _acr = apply_ac_coupled_length_matching(_xn, routed_results, config, pcb_data)
+            _acr = apply_ac_coupled_length_matching(
+                _xn, routed_results, config, pcb_data,
+                pair_diagnostics=state.pair_diagnostics)
             # #1799: the pass's own verdict; re-read off the shipped copper
             # below (regrade_ac_chains), as the per-pair records are.
             ac_coupled_summary.append({
@@ -2704,11 +2717,17 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     dp_scope = diff_cleanup_scope(
         diff_pair_ids_to_route, routed_results, state.diff_pair_single_ended_nets,
         lambda nid: _dpc_member_connected(pcb_data, nid))
+    # #1978: an AC-coupled chain this step matches end to end is length-matched
+    # too, though its pairs are not in config.skew_graded_net_ids
+    _ac_matched_ids = ({nid for _xn in ac_xnets
+                        for nid in (_xn.p_net_ids + _xn.n_net_ids)}
+                       if config.ac_couple_match else set())
     _dp_cleanup = run_post_route_cleanup(
         results, pcb_data, dp_scope, config,
         label='Diff-pair ', snap=False, phantom=False, neck=False,
         keep_input_copper=keep_input_copper,
-        progress_callback=progress_callback)
+        progress_callback=progress_callback,
+        extra_length_matched_net_ids=_ac_matched_ids)
     # #1843: a coupled pair is laid at one gap, so a tightened rule area it
     # passes through is not honoured between P and N: said so, per pair.
     from area_clearance import pair_gaps_below
@@ -3675,13 +3694,16 @@ Examples:
                         help="Soft keep-away between two net groups, repeatable: while a pair "
                              "with a net on one side routes, cells where it would sit closer "
                              "than GAP mm (edge to edge, same layer) to copper of the other "
-                             "side cost --keep-away-cost. Each side is comma-separated net "
+                             "side (pads, tracks, vias and pours; a pour's band from its zone "
+                             "outline) cost --keep-away-cost. AGG:VICTIM:GAP:adjacent also "
+                             "prices the other side's copper on the copper layers next to the "
+                             "routed one, in plan view. Each side is comma-separated net "
                              "patterns as in --nets and/or net classes as class=NAME, e.g. "
                              "'class=Clocks:/AUDIO_*:0.5'. Nets of one side route against "
                              "each other at the normal clearance. GAP is at most 10 mm; rules "
                              "are split on spaces, so write a space inside a name as '?'. The "
-                             "run reports per net the length left inside a band "
-                             "(JSON_SUMMARY keep_away).")
+                             "run reports per net the length left inside a band, and what "
+                             "it did not measure (JSON_SUMMARY keep_away).")
     parser.add_argument("--keep-away-free", type=float, default=defaults.KEEP_AWAY_FREE,
                         help=f"Within this many mm of the routed pair's own pads the keep-away "
                              f"band is not priced (default: {defaults.KEEP_AWAY_FREE})")
@@ -3766,7 +3788,10 @@ Examples:
                              "total copper, so a branch to a third pad counts as a stub "
                              "(#1869): 'auto' (the two terminals the pair step routes "
                              "the pair between) or one or more P_NET=REF.PAD:REF.PAD (the "
-                             "N member's pads are its pads on the same two parts). Takes "
+                             "N member's pads are its pads on the same two parts, unless "
+                             "it is named too: name both members, P_NET=... N_NET=..., "
+                             "of a pair whose members end on different parts, such as a "
+                             "series resistor or capacitor per member). Takes "
                              "--diff-pair-intra-match; a pair a .kicad_dru skew rule binds "
                              "is matched on total copper, as KiCad grades the rule. "
                              "Default: total copper, as KiCad's skew DRC measures.")
@@ -4250,6 +4275,15 @@ Examples:
                 **drc_fix_kwargs(args))
         except Exception as e:
             print(f"  (skipped DRC-settings fix: {e})")
+    elif _wrote_output and getattr(args, 'escalation', None) == 'off':
+        # --escalation off with the writeback off: name what on the board
+        # sits below its declared rules (input copper -- the router's never
+        # does; with the writeback on, fix_project_for_output names them).
+        try:
+            from fix_kicad_drc_settings import report_below_project_rules
+            report_below_project_rules(args.output_file)
+        except Exception as e:                               # noqa: BLE001
+            print(f"  (skipped the below-rule report: {e})")
     if _wrote_output:
         # #521: record this step's protection-worthy nets (routed diff pairs,
         # matched groups) and impedance declarations in the output project so

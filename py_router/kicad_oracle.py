@@ -1075,6 +1075,55 @@ def widen_link_legs(route_points, used_width, pcb_data, net_id, config,
     return out
 
 
+def off_policy_neck_refusal(legs, extra_conn, used_width, pcb_data, net_id,
+                            config) -> str:
+    """Why ``--escalation off`` forbids this link's copper, else ''.
+
+    Under ``off`` a net's copper keeps its own width (get_net_track_width on
+    each layer), with the one exception fab_tiers documents: a neck of at
+    most PAD_ENTRY_NECK_MM of path at a pad entry. A link's under-width
+    copper must therefore total no more than that and lie within it of one
+    of the net's pads. Under ``board`` / ``fab`` nothing is refused here
+    (the narrowing is disclosed by the caller). ``legs`` are
+    ``(x1, y1, x2, y2, layer, width)``; ``extra_conn`` ``(p1, p2, layer)``
+    at ``used_width``."""
+    from fab_tiers import may_narrow
+    if may_narrow():
+        return ''
+    from routing_defaults import PAD_ENTRY_NECK_MM
+    pieces = list(legs) + [(p1[0], p1[1], p2[0], p2[1], l, used_width)
+                           for p1, p2, l in extra_conn]
+    narrow = []
+    for x1, y1, x2, y2, l, w in pieces:
+        try:
+            want = float(config.get_net_track_width(net_id, l))
+        except Exception:                                   # noqa: BLE001
+            continue
+        if w < want - 1e-6:
+            narrow.append((x1, y1, x2, y2, w, want))
+    if not narrow:
+        return ''
+    total = sum(math.hypot(x2 - x1, y2 - y1) for x1, y1, x2, y2, _w, _r in narrow)
+    if total > PAD_ENTRY_NECK_MM + 1e-6:
+        return (f"--escalation off: {total:.2f} mm below the net's "
+                f"{narrow[0][5]:g} mm, over the {PAD_ENTRY_NECK_MM:g} mm "
+                f"pad-entry allowance")
+    pads = list(getattr(pcb_data, 'pads_by_net', {}).get(net_id, []) or [])
+
+    def _to_pad(x, y):
+        best = math.inf
+        for p in pads:
+            dx = max(abs(x - p.global_x) - (p.size_x or 0) / 2, 0.0)
+            dy = max(abs(y - p.global_y) - (p.size_y or 0) / 2, 0.0)
+            best = min(best, math.hypot(dx, dy))
+        return best
+    for x1, y1, x2, y2, w, want in narrow:
+        if max(_to_pad(x1, y1), _to_pad(x2, y2)) > PAD_ENTRY_NECK_MM + 1e-6:
+            return (f"--escalation off: {w:g} mm copper below the net's "
+                    f"{want:g} mm away from any pad entry")
+    return ''
+
+
 def emitted_copper_clear(route_points, extra_conn, width, pcb_data, net_id,
                          config):
     """True when the copper about to be written -- `route_points` at `width`
@@ -1093,6 +1142,56 @@ def emitted_copper_clear(route_points, extra_conn, width, pcb_data, net_id,
         if not wide_route_clear([(p1[0], p1[1], layer), (p2[0], p2[1], layer)],
                                 width, pcb_data, net_id, config,
                                 board_edge_clearance=bec):
+            return False
+    return True
+
+
+def rescue_copper_clear(segments, pcb_data, net_id, config, vias=()):
+    """True when a rescue-ladder result's segments, each at its own width,
+    clear foreign copper, the board edge, NPTH drills and keep-outs --
+    `wide_route_clear`, the measurement `emitted_copper_clear` makes for the
+    main link path (#2004).
+
+    The weld escalation and the exact-fill strap commit a rescue result
+    directly, and the rescue's fine-grid A* judges clearance on its grid
+    map: an off-grid foreign track is rounded there, and an exact-fill
+    endpoint seeds a cell beside the fill's edge, so the copper as written
+    could graze what the map said was clear (zynq_ad9364: a 0.0889 GND strap
+    14 um inside clearance of an off-grid fanout track). Segments are graded
+    per width, one call each: a None-layer point between two segments
+    separates them, so no leg is invented between them.
+
+    Its `vias` are graded too (#2010), each against the board as KiCad
+    grades a barrel: foreign copper on every layer it spans, drill to drill
+    on any net and the board's hole rules (check_drc.new_copper_refusal),
+    filled footprint copper (filled_graphic_refusal) and the outline
+    (BoardEdgeGate). A rescue via's clearance was judged on the same grid
+    map as its tracks."""
+    from plane_region_connector import wide_route_clear
+    bec = getattr(config, 'board_edge_clearance', 0.0)
+    by_width = {}
+    for s in segments or ():
+        by_width.setdefault(s.width, []).append(s)
+    for width, segs in by_width.items():
+        pts = []
+        for s in segs:
+            if pts:
+                pts.append((s.start_x, s.start_y, None))
+            pts.append((s.start_x, s.start_y, s.layer))
+            pts.append((s.end_x, s.end_y, s.layer))
+        if not wide_route_clear(pts, width, pcb_data, net_id, config,
+                                board_edge_clearance=bec):
+            return False
+    vias = list(vias or ())
+    if vias:
+        from check_drc import (new_copper_refusal, filled_graphic_refusal,
+                               BoardEdgeGate)
+        if new_copper_refusal((), vias, pcb_data, config):
+            return False
+        if filled_graphic_refusal(pcb_data, vias, config.clearance):
+            return False
+        edge = BoardEdgeGate(pcb_data, bec or 0.0)
+        if edge and any(edge.via_refused(v.x, v.y, v.size) for v in vias):
             return False
     return True
 
@@ -2146,12 +2245,13 @@ def oracle_reconnect(board_file: str, net_names, config,
     # still wins via max). In-band pads stay reachable through the #338 spoke
     # exemption in obstacle_map.add_board_edge_obstacles.
     try:
-        from fix_kicad_drc_settings import effective_board_edge_clearance
+        from fix_kicad_drc_settings import (effective_board_edge_clearance,
+                                            edge_clearance_source)
         _eff_edge = effective_board_edge_clearance(
             board_file, config.board_edge_clearance)
         if _eff_edge > (config.board_edge_clearance or 0.0):
             print(f"  KiCad-oracle recheck: board edge clearance {_eff_edge}mm "
-                  f"(project min_copper_edge_clearance)")
+                  f"({edge_clearance_source(board_file)})")
             config = replace(config, board_edge_clearance=_eff_edge)
     except Exception:
         pass
@@ -2216,15 +2316,19 @@ def oracle_reconnect(board_file: str, net_names, config,
         nonlocal _net_keepouts
         if _ncl_by_name:
             config.net_clearances = rekey_by_name(_ncl_by_name, pcb.nets)
-        from net_keepouts import attach, derive_area_keepouts, derive_layer_bans
+        from net_keepouts import (attach, derive_area_keepouts, derive_layer_bans,
+                                  derive_mating_keepouts, derive_part_clearance_keepouts)
         if _net_keepouts is None:
             # the rules source's net-filtered keep-outs name nets and
-            # polygons, so one derivation serves every parse
+            # polygons, so one derivation serves every parse; an edge
+            # connector's (#1116, #2022) are the board's own geometry
             try:
                 from design_rules import DesignRules
                 rules = DesignRules.from_project(pcb, _track_src)
                 _net_keepouts = (derive_area_keepouts(rules, pcb)
-                                 + derive_layer_bans(rules, pcb))
+                                 + derive_layer_bans(rules, pcb)
+                                 + derive_part_clearance_keepouts(rules, pcb)
+                                 + derive_mating_keepouts(pcb))
             except Exception as _ke:                        # noqa: BLE001
                 print(f"  KiCad-oracle recheck: net-filtered keep-outs not "
                       f"derived ({_ke})")
@@ -2903,6 +3007,22 @@ def oracle_reconnect(board_file: str, net_names, config,
                         print(f"    {net_name}: exact-fill strap REJECTED "
                               f"({_ko2}, #1778)")
                         _esc2 = None
+                if _esc2 and not _esc2.get('failed') and not rescue_copper_clear(
+                        _esc2.get('new_segments'), pcb_data, net_id, _esc2_cfg,
+                        vias=_esc2.get('new_vias') or ()):
+                    print(f"    {net_name}: exact-fill strap REJECTED "
+                          f"(copper would violate clearance, #2004)")
+                    _esc2 = None
+                if _esc2 and not _esc2.get('failed'):
+                    _off2 = off_policy_neck_refusal(
+                        [(_s.start_x, _s.start_y, _s.end_x, _s.end_y,
+                          _s.layer, _s.width)
+                         for _s in (_esc2.get('new_segments') or [])],
+                        [], 0.0, pcb_data, net_id, config)
+                    if _off2:
+                        print(f"    {net_name}: exact-fill strap REJECTED "
+                              f"({_off2})")
+                        _esc2 = None
                 if _esc2 and not _esc2.get('failed'):
                     _e2segs = _esc2.get('new_segments') or []
                     _e2vias = _esc2.get('new_vias') or []
@@ -3253,6 +3373,12 @@ def oracle_reconnect(board_file: str, net_names, config,
                           f"(copper reaches neither/only one gap endpoint "
                           f"on its layer -- unrelated fragment join, #648)")
                     _esc = None
+                if _esc and not _esc.get('failed') and not rescue_copper_clear(
+                        _esc.get('new_segments'), pcb_data, net_id, _esc_cfg,
+                        vias=_esc.get('new_vias') or ()):
+                    print(f"    {net_name}: weld escalation REJECTED "
+                          f"(copper would violate clearance, #2004)")
+                    _esc = None
                 # #658: the rescue's scoped fine router has no layer-cost
                 # plumbing, so a FORBIDDEN layer (cost -1, e.g. power
                 # discipline banning the GND plane layer) is enforced on
@@ -3433,6 +3559,16 @@ def oracle_reconnect(board_file: str, net_names, config,
                               f"({_ws.start_x:.2f},{_ws.start_y:.2f})->"
                               f"({_ws.end_x:.2f},{_ws.end_y:.2f}) on {al} "
                               f"(#648)")
+                if _esc and not _esc.get('failed'):
+                    _off3 = off_policy_neck_refusal(
+                        [(_s.start_x, _s.start_y, _s.end_x, _s.end_y,
+                          _s.layer, _s.width)
+                         for _s in (_esc.get('new_segments') or [])],
+                        [], 0.0, pcb_data, net_id, config)
+                    if _off3:
+                        print(f"    {net_name}: escalated weld REJECTED "
+                              f"({_off3})")
+                        _esc = None
                 if _esc and not _esc.get('failed'):
                     _esegs = _esc.get('new_segments') or []
                     _evias = _esc.get('new_vias') or []
@@ -3734,6 +3870,13 @@ def oracle_reconnect(board_file: str, net_names, config,
                       f"{by:.2f})  FAILED (the path lays no copper -- a "
                       f"zero-copper weld cannot join clusters KiCad reports "
                       f"apart, #572)")
+                failed += 1
+                continue
+            _off = off_policy_neck_refusal(_legs, _extra_conn, used_width,
+                                           pcb_data, net_id, config)
+            if _off:
+                print(f"    {net_name}: ({ax:.2f},{ay:.2f})<->({bx:.2f},{by:.2f})"
+                      f"  DECLINED ({_off}; left unconnected)")
                 failed += 1
                 continue
             for x1, y1, x2, y2, l1, _lw in _legs:

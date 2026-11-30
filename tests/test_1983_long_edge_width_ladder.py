@@ -62,11 +62,14 @@ def check(name, cond, detail=''):
 
 # ------------------------------------------------- the branch, search stubbed
 FULL = ('full',)
-FLOOR = ('floor',)
 
 
-def _w(w):
-    return ('w', round(w, 4))
+def _w(*ws):
+    """The margins of a neck-down search at these widths, one per layer."""
+    return tuple(('w', round(w, 4)) for w in ws)
+
+
+FLOOR = _w(0.25)
 
 
 def _route(fits, span_cells):
@@ -78,18 +81,18 @@ def _route(fits, span_cells):
     cfg = GridRouteConfig(layers=['F.Cu'], track_width=0.25, clearance=0.1,
                           grid_step=0.1)
     cfg.power_net_widths = {1: 2.0}
-    cfg.base_track_margins = lambda: FLOOR
-    cfg.track_margins_for_width = _w
+    # A neck-down search gets one margin per layer, from the width it runs
+    # at there (_neck_margins): name each margin by that width.
+    cfg._phase_exact_margin = lambda layer, width: ('w', round(width, 4))
     calls = []
 
     def search(router, obstacles, config, sources, targets, track_margin,
                *a, **k):
-        calls.append(track_margin)
-        if track_margin in fits:
-            return ([(0, 0, 0), (1, 0, 0), track_margin], 10, [], [], False,
-                    5, 5)
-        return (None, 100, [('fwd',) + track_margin],
-                [('bwd',) + track_margin], False, 50, 50)
+        key = tuple(track_margin)
+        calls.append(key)
+        if key in fits:
+            return ([(0, 0, 0), (1, 0, 0), key], 10, [], [], False, 5, 5)
+        return (None, 100, [('fwd',) + key], [('bwd',) + key], False, 50, 50)
 
     pcb = types.SimpleNamespace(nets={1: types.SimpleNamespace(name='+12V')})
     saved = ser._route_connection_at_margin
