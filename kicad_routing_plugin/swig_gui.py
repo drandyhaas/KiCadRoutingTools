@@ -31,7 +31,7 @@ for _sib in ('py_placer', 'py_tools'):
 
 import routing_defaults as defaults
 from kicad_parser import mm_to_iu
-from keep_away import split_keep_away_specs
+from keep_away_specs import split_keep_away_specs
 
 # What a failed startup check can look like coming out of `import route`.
 # SystemExit is the historical form; StartupCheckError is what the checks raise
