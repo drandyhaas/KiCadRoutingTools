@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""#2095: one parse per copper-layer sweep, not one parse per layer.
+"""#2097: one parse per copper-layer sweep, not one parse per layer.
 
 `check_complete.py` used to spawn `check_orphan_stubs.py --layer <name>` once
 per declared copper layer. The detector already scans every (net, layer) pair
@@ -16,7 +16,7 @@ Checks, on an in-repo board:
      helper marks EVERY layer failed for a bad exit code or a missing layer;
   5. the batch path parses the board exactly once.
 
-    python3 tests/test_2095_orphan_stub_batch.py
+    python3 tests/test_2097_orphan_stub_batch.py
 """
 import contextlib
 import io
@@ -107,7 +107,7 @@ def main():
     check(f"LAYER {declared[0]}: 1" in out2, "the non-zero LAYER line is printed")
 
     print("4. a missing board fails closed and check_complete marks every layer")
-    bogus = os.path.join(ROOT, 'kicad_files', '__no_such_board_2095.kicad_pcb')
+    bogus = os.path.join(ROOT, 'kicad_files', '__no_such_board_2097.kicad_pcb')
     rc3, out3 = cli(bogus)
     check(rc3 not in (0, 1), f"missing board exit {rc3} outside {{0,1}}")
     check('PARSE_FAILED' in out3, "missing board prints PARSE_FAILED")

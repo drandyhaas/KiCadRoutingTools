@@ -139,7 +139,7 @@ def _orphan_stub_batch_result(output, code, layers):
     """
     counts = {}
     for line in (output or '').splitlines():
-        m = re.match(r'^LAYER (\S+): (\d+)$', line.strip())
+        m = re.match(r'^LAYER (.+): (\d+)$', line.strip())
         if m:
             counts[m.group(1)] = int(m.group(2))
     if code not in (0, 1) or any(ly not in counts for ly in layers):
