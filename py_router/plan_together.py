@@ -14,14 +14,18 @@ Here every net's whole route is found with all the others' before any is laid:
   edge floor): the router stamps them into its map while a net they bind routes, and each search of the plan is
   given them through the same call, on the plan's own tables.
 - A ROUTE runs from the largest piece of its net's copper to the net's other pieces, one leg after another: a leg
-  from any point of the copper and of the legs before it to any point of the nearest piece left.
+  from any point of the copper and of the legs before it to any point of the nearest piece left. A via of a leg before
+  it is the net's copper on every layer, and no via of a later leg stands within the drill hole-to-hole floor of it:
+  two vias of one net may touch, their drills may not (the base map holds the floor from every via and hole already
+  on the board, the net's own included).
 - THE ROUTES ARE NEGOTIATED: a route is priced for each cell it takes within a track pitch of another route (a via for
   the routes in its reach), and for each cell that was shared in a round before. A route is found again while it
   shares a cell. The price of sharing grows a round at a time, so two routes that each want the other's ground give
   way where it costs them least; the history sends them round ground that stays contested.
 - WHAT IS KEPT stands as drawn: each route clear of every route kept before it at the track pitch, a via its reach
-  from a track, two vias their spacing. Of the routes still on one another's ground after the rounds, as many as can
-  stand together are kept; the rest, and any net with no way at all, are left to the router's search.
+  from a track, two vias their spacing, and its own vias the drill hole-to-hole floor apart. Of the routes still on
+  one another's ground after the rounds, as many as can stand together are kept; the rest, and any net with no way at
+  all, are left to the router's search.
 
 A route kept is routed by its plan: the run takes it at the net's turn in place of a search (single_ended_loop), so
 it is committed, tidied, checked and written as any route the run found itself. The planned nets go first and are not
@@ -193,7 +197,8 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     -> (routes {net id: [(way [(gx, gy, layer index), ...], the points of the net's copper the way begins at and
     arrives at), ...]} -- a net's legs, on the router's grid, a change of layer two points at one place --, report: nets,
     planned, boxed (names: no way), shared (names: on another route's ground after the rounds), close (names: as
-    drawn, closer to a route kept than the spacing), partial (names: not every piece reached), rounds, vias, seconds). `search`: 'py' for this module's own search (the crate's
+    drawn, closer to a route kept than the spacing, or two of its own vias closer than the drill floor), partial
+    (names: not every piece reached), rounds, vias, seconds). `search`: 'py' for this module's own search (the crate's
     plan_search is the same search, and is used where the crate has it)."""
     from routing_config import REFERENCE_GRID_STEP
     t0 = time.time()
@@ -527,6 +532,11 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         r_vv = max(r_vv, via + 2 * clearance + track)   # (two starts' vias a track's room apart, on every layer)
     kw = int(r_vv / h) + 1
     vv_off = [dj * W + di for di in range(-kw, kw + 1) for dj in range(-kw, kw + 1) if math.hypot(di, dj) * h < r_vv - 1e-9]
+    # ...and from a via of its own route the drill hole-to-hole floor alone (two of a net's barrels may touch)
+    r_own = (getattr(config, 'via_drill', 0.0) or 0.0) + (getattr(config, 'hole_to_hole_clearance', 0.0) or 0.0)
+    ko = int(r_own / h) + 1
+    own_off = [dj * W + di for di in range(-ko, ko + 1) for dj in range(-ko, ko + 1)
+               if (di or dj) and math.hypot(di, dj) * h < r_own - 1e-9]
     MOVES = [(1, h, 0, 0), (-1, h, 0, 0), (W, h, 0, 0), (-W, h, 0, 0),
              (W + 1, h * SQ2, 1, W), (W - 1, h * SQ2, -1, W), (-W + 1, h * SQ2, 1, -W), (-W - 1, h * SQ2, -1, -W)]
     REACH = [0] * (nL * N)                            # (routes within a pitch of the cell, a via's reach of it)
@@ -674,9 +684,38 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     for s in lanes:
         lane(s, +1)
 
+    def own_vias(path):
+        """the places a way changes layer: its vias"""
+        return {u % N for a, u in zip(path, path[1:]) if a is not None and u is not None and a % N == u % N and a != u}
+
+    def shut_own(at):
+        """the via sites within the drill hole-to-hole floor of the vias `at`, closed: -> what they were"""
+        u = sorted({i + o for i in at for o in own_off} - set(at))
+        u = [i for i in u if 0 <= i < N]
+        if fast is not None:
+            k = np.asarray(u, dtype=np.int64)
+            old = VOWN_A[k].copy()
+            VOWN_A[k] = -1
+            return k, old
+        old = [VOWN[i] for i in u]
+        for i in u:
+            VOWN[i] = -1
+        return u, old
+
+    def open_own(shut):
+        for k, old in reversed(shut):
+            if fast is not None:
+                VOWN_A[k] = old
+            else:
+                for i, o in zip(k, old):
+                    VOWN[i] = o
+
     def search(s, pf):
         """the net's route: its legs' cells one leg after another, None between two -- found with the keep-outs that
-        bind the net closed to it (keep_off), as the router's own search of the net is"""
+        bind the net closed to it (keep_off), as the router's own search of the net is. A leg after the first rides
+        the vias of the legs before it (a barrel joins every layer: its cells are the net's copper) and lays none
+        within the drill hole-to-hole floor of one: two vias of a net may touch, their drills may not (the base map
+        holds the floor from every via and hole already on the board, the net's own too)."""
         out, src, left = [], list(s['src']), list(s['tparts'])
         if not src:
             return None
@@ -688,15 +727,23 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             reach = [(t, x) for t, x in left if t]
             lost = len(reach) < len(left)
             left = reach
-            while left:
-                path = search_leg(s['nid'], pf / SQUEEZE, src, set().union(*(t for t, _x in left)),
-                                  [xy for _t, x in left for xy in x])
-                if path is None or len(path) < 2:
-                    break
-                out += ([None] if out else []) + path
-                done = [t for t, _x in left if path[-1] in t]
-                left = [(t, x) for t, x in left if path[-1] not in t]
-                src = src + path + [u for t in done for u in t]
+            shut = []
+            try:
+                while left:
+                    path = search_leg(s['nid'], pf / SQUEEZE, src, set().union(*(t for t, _x in left)),
+                                      [xy for _t, x in left for xy in x])
+                    if path is None or len(path) < 2:
+                        break
+                    out += ([None] if out else []) + path
+                    done = [t for t, _x in left if path[-1] in t]
+                    left = [(t, x) for t, x in left if path[-1] not in t]
+                    src = src + path + [u for t in done for u in t]
+                    at = own_vias(path)
+                    if left and at:
+                        src += [k * N + i for i in sorted(at) for k in routable]
+                        shut.append(shut_own(at))
+            finally:
+                open_own(shut)
         s['full'] = bool(out) and not left and not lost
         return out or None
 
@@ -1035,12 +1082,19 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             continue
         legs = legs_of(s, path)
         # AS DRAWN the route keeps the pitch from every route kept before it (its cells do; a run between two cells
-        # may pass a little closer), a via its reach from a run, and two vias their spacing
+        # may pass a little closer), a via its reach from a run, and two vias their spacing; and two of its own vias
+        # keep the drill hole-to-hole floor (the legs after the first are found clear of the vias before them; one
+        # leg's own two are not)
         runs, vs = [], []
         for w_, e_, f_ in legs:
             r_, v_ = _shape(w_, e_, h, f_)
             runs += r_
             vs += v_
+        mine_v = sorted(set(vs))
+        if any(math.dist(v, w) < r_own - 1e-6 for k, v in enumerate(mine_v) for w in mine_v[k + 1:]):
+            stamp(s, -1)
+            (rep['taps']['left'] if s.get('tap') else rep['close']).append(s['name'])
+            continue
         if any(any(l1 == l2 and _seg_dist(a, b, c, d) < pitch - 1e-6 for a, b, l1 in runs for c, d, l2 in oruns)
                or any(_seg_dist(v, v, c, d) < v_t - 1e-6 for v in vs for c, d, _l in oruns)
                or any(_seg_dist(v, v, a, b) < v_t - 1e-6 for v in ovs for a, b, _l in runs)
@@ -1387,7 +1441,7 @@ def plan_run(pcb_data, config, net_ids, net_clearances=None, tap_ids=()):
     config._planned_routes = route_results(config, routes)
     left = [f"{len(v)} {what} ({', '.join(n.split('/')[-1] for n in v[:6])}{', ...' if len(v) > 6 else ''})"
             for what, v in (('with no way', rep['boxed']), ('on ground another route keeps', rep['shared']),
-                            ('too close to a route kept, as drawn', rep['close']),
+                            ('too close as drawn, to a route kept or its own vias to one another', rep['close']),
                             ('inside a keep-out that binds the net, as drawn', rep['keepout']),
                             ('not reaching every pad', rep['partial'])) if v]
     print(f"Plan: {rep['planned']} of {rep['nets']} net(s) routed by a plan made of them together "
