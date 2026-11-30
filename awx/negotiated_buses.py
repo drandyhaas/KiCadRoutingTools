@@ -530,6 +530,25 @@ def _bus_out(work, phase, bus):
     return (b_, s_) if os.path.isfile(b_) and os.path.isfile(s_) else None
 
 
+def dead_bus_nets(group, dest):
+    """the nets of bus DEST that wrote no board, by the group's model (its OUT directory `group`): the bus's process
+    ended before its summary, which named them, and the model gave every bus of the group its ends -- the same nets a
+    bus routes and refuses (group_ends.bus_nets). None where the model holds no plan for it"""
+    import group_ends as _ge
+    try:
+        return list(_ge.bus_nets(group, dest))
+    except (SystemExit, OSError, ValueError):
+        return None
+
+
+def group_status(runs, n_conf=0):
+    """a group's status from its buses' runs [{exit, summary}] and its cross-bus conflicts N_CONF: the worst bus's, a
+    bus that wrote no board or no status of its own failed (1) -- and so did one a signal ended, whose return code is
+    negative and would be the least of all -- and a conflict, or a merge with no verdict, fails the group"""
+    return max([1 if r['exit'] is None or r['exit'] < 0 or not r.get('summary') else r['exit'] for r in runs]
+               + [0 if n_conf == 0 else 1])
+
+
 def close_in_front(pcb, src, dests):
     """the buses of `dests` whose destination stands CLOSE IN FRONT of the source `src` on the board `pcb`: the two
     exit lines of the bus give way to each other (escape_moves.reaches takes off one's whole reach) -- its lanes run
@@ -658,14 +677,26 @@ def route_on_field(board, field, out, buses, k=None, rounds=4, inproc=False, log
             nets_.append((b[0], b[1].split('+'), [n_ for n_ in all_ if n_ not in sh_]))
             if sh_:
                 nets_.append((b[0], [], [n_ for n_ in all_ if n_ in sh_]))
-        grade_ = rb.board_grade(board, out, nets_, work, log=log, tag='merged', field=field)
-        # (A BUS THAT WROTE NO BOARD has no net in that grade -- its process ended before its summary: the merged
-        # board is not clean for the buses that did write, and the grade says which did not. Read without it, two
-        # clean buses beside one that died were "0 open", the rounds stopped and no rung was tried)
+        # (A BUS THAT WROTE NO BOARD -- its process ended before its summary -- graded all the same: its nets, as the
+        # group's model gave them, on its own parts of the merged board, where nothing of its lanes is laid: open
+        # wherever its pads there are not one piece. Graded without them, two clean buses beside one that died were
+        # "0 open" on a board that left its every net open)
         dead_ = sorted(b[1] for b, x in zip(buses, boards) if not x)
+        unnamed_ = []
+        for b, x in zip(buses, boards):
+            if not x:
+                dn_ = dead_bus_nets((settings or {}).get('GROUP_ENDS') or os.path.dirname(field), b[1])
+                if dn_ is None:
+                    unnamed_.append(b[1])
+                nets_.append((b[0], b[1].split('+'), dn_ or []))
+        grade_ = rb.board_grade(board, out, nets_, work, log=log, tag='merged', field=field)
+        # (...and the grade names it: the group is not clean, whatever its nets' count -- the rounds and the rungs
+        # take such a group's result for the worst)
         if dead_:
             grade_['dead'], grade_['ok'] = dead_, False
-            log(f'route_bus: {", ".join(dead_)} wrote no board -- its nets are in no grade: the group is not clean')
+            log(f'route_bus: {", ".join(dead_)} wrote no board -- its nets graded on the board as it stands, '
+                f'{len(grade_["open"])} open in all: the group is not clean'
+                + (f' ({", ".join(unnamed_)}: no plan in the group\'s model, its nets unnamed)' if unnamed_ else ''))
         bus_events.emit('grade', 'end', group=src, bus=None, open=len(grade_['open']), drc=grade_['drc']['n'],
                         walled=len(grade_['walled']['walled']))
     runs = []
@@ -675,7 +706,7 @@ def route_on_field(board, field, out, buses, k=None, rounds=4, inproc=False, log
         ex = j.get('exit', codes.get(b[1])) if x else codes.get(b[1])
         runs.append(dict(src=b[0], dest=b[1], exit=ex, routed=len(j.get('routed') or []),
                          grade=_grade_line(os.path.join(work, phase, b[1], 'bus.log')), summary=x[1] if x else None))
-    code = max([1 if r['exit'] is None else r['exit'] for r in runs] + [0 if n_conf == 0 else 1])
+    code = group_status(runs, n_conf)
     with open(json_out or os.path.join(work, 'summary.json'), 'w', encoding='utf-8') as f:
         json.dump(dict(board=board, out=out, negotiated=True, src=src, field=field,
                        buses=runs, conflicts=n_conf, given_back=given, grade=grade_, secs=int(time.time() - t0),

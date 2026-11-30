@@ -642,8 +642,8 @@ def _route_buses(board, out, work, buses, k, rounds, inproc, log, json_out, feed
                    + f', {len(neg_g["walled"]["walled"])} walled'
                    + (f', {len((neg_g.get("plane_balls") or {}).get("off") or [])} plane ball(s) on no pour'
                       if (neg_g.get('plane_balls') or {}).get('off') else '')) + ' on the board'
-                + (f' -- NOT its whole result: {", ".join(neg_g["dead"])} wrote no board, and its nets are in no '
-                   f'grade' if neg_g and neg_g.get('dead') else ''))
+                + (f' -- NOT clean: {", ".join(neg_g["dead"])} wrote no board, its nets graded where nothing of its '
+                   f'lanes is laid' if neg_g and neg_g.get('dead') else ''))
             bus_events.emit('group', 'end', group=s, exit=code, open=len(neg_g['open']) if neg_g else None,
                             drc=neg_g['drc']['n'] if neg_g else None,
                             walled=len(neg_g['walled']['walled']) if neg_g else None, summary=step_json)
@@ -913,11 +913,22 @@ def _bus_rung(board, prev, failed, grp, out_i, json_i, k, rounds, inproc, log, f
     dead = sorted(r_['dest'] for r_ in buses if not r_.get('summary'))
     # (the pads beside the arrays graded against the field the failed buses' lanes were laid on, as their own grade is)
     field_i = sj_f.get('field') if sj_f.get('field') and os.path.isfile(sj_f['field']) else None
-    grade = board_grade(board, out_i, [(r_['src'], r_['dest'].split('+'), sorted(_bus_nets(r_) or ())) for r_ in buses],
+    import negotiated_buses as nb_
+
+    def nets_of(r_):
+        # (a bus that wrote no board: its nets as the rung's group model gave them, else as the run before it had
+        # them -- graded open where nothing of its lanes is laid, never left out of the grade)
+        got_ = _bus_nets(r_)
+        if got_ is None and r_['dest'] in gone and field_i:
+            got_ = nb_.dead_bus_nets(os.path.dirname(field_i), r_['dest'])
+        if got_ is None and r_['dest'] in old:
+            got_ = _bus_nets(old[r_['dest']])
+        return sorted(got_ or ())
+    grade = board_grade(board, out_i, [(r_['src'], r_['dest'].split('+'), nets_of(r_)) for r_ in buses],
                         work_i, log=log, tag='group', **({'field': field_i} if field_i else {}))
     if dead:
         grade['dead'], grade['ok'] = dead, False
-    code_i = max([code_f] + [1 if r_['exit'] is None else r_['exit'] for r_ in buses])
+    code_i = max(code_f, nb_.group_status(buses))
     sj_i = dict(sj_f, board=board, buses=buses, grade=grade, exit=code_i,
                 held=dict(board=prev_out, buses=[d_ for _s, d_ in grp if d_ not in gone]), own=dict(
                     board=kept, buses=sorted(gone), grade=sj_f.get('grade'), exit=code_f))
