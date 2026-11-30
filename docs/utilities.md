@@ -3550,10 +3550,11 @@ python3 py_tools/check_reference_plane.py routed.kicad_pcb [--nets GLOB ...] \
   a row of vias cuts in a plane counts like a split between two pours. On a
   split plane -- a board-wide pour under higher-priority pours of other nets on
   the same layer -- a zone also gives way to each higher-priority zone of another
-  net, at the larger of the two zones' clearances, as KiCad's filler does, so the
-  gap around a power island reads as a gap and not as the pour beneath it. This
-  reading is the tool's own; the routing engine's fill model does not keep one
-  pour clear of another (#483).
+  net, at the larger of the two zones' clearances, so the gap around a power
+  island reads as a gap and not as the pour beneath it. This reading gives way
+  to the island's whole outline; the routing engine's fill model gives way to
+  the fill the island keeps, as KiCad's filler does, and a pour of the same
+  priority does not carve it (#483).
 - Tracks are followed as chains: a net's segments on a layer, joined where
   exactly two of them meet. A `crossing` is a void the track enters and leaves
   over copper (a track ending in a void does not cross it); `void_mm` is the
