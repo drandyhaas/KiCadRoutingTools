@@ -37,6 +37,7 @@ import collections
 import contextlib
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -54,6 +55,7 @@ from coherent_nets import block_net_name  # noqa: E402
 
 POLL = 5.0          # (s) between looks at the buses' processes
 RESERVED = 'reserved'   # (the protection a bus's nets carry on the shared field until the merge)
+FIELD_NUDGE = 0.5       # (merge) mm: a field via a bus moved -- a crowded end's room (ends_nudge) -- stands this near
 
 
 def _bus_argv(board, out, bus, k, rounds, inproc, feedback_rounds, sizes):
@@ -144,8 +146,9 @@ def merge(out, boards, log=print, field=None):
     on the first board does not --, their copper on the first off first; OUT's project the first's, its protected nets
     every board's but the reservations (a net a bus routed protected as that bus has it); and with `field` (the board
     the buses were routed on), each part another bus moved from where the shared field has it -- a passive off a row
-    part's escapes (route_bus.clear_row_escapes) -- where that bus left it. Returns {net short name: the bus (dest) that
-    routed it}"""
+    part's escapes (route_bus.clear_row_escapes) -- where that bus left it, and each VIA of the field's own copper (a
+    net no bus routes: a plane's, a supply's) that a bus moved to give one of its ends room (field_via_moves) where that
+    bus left it. Returns {net short name: the bus (dest) that routed it}"""
     import make_bench as mb
     from copy_board import copy_board
     from coherent_nets import net_keys
@@ -167,6 +170,15 @@ def merge(out, boards, log=print, field=None):
             if why != RESERVED or n not in prot:
                 prot[n] = why
     add = []
+    # (the field's own vias -- of the nets no bus routes -- for the moves the buses made of them: field_via_moves)
+    fvias, nudged = None, []
+    if field:
+        every_ = set()
+        for b, s in boards:
+            j = json.load(open(s))
+            every_ |= {full_of[n] for n in list(j.get('routed') or []) + list(j.get('refused') or {}) if n in full_of}
+        with contextlib.redirect_stdout(io.StringIO()):
+            fvias = field_vias(parse_kicad_pcb(field), every_)
     for b, s in rest:
         j = json.load(open(s))
         names = {full_of[n] for n in list(j.get('routed') or []) + list(j.get('refused') or {}) if n in full_of}
@@ -174,6 +186,16 @@ def merge(out, boards, log=print, field=None):
         with contextlib.redirect_stdout(io.StringIO()):
             pbb = parse_kicad_pcb(b)
         ids = {i for i, n in pbb.nets.items() if n.name in names}
+        if fvias:
+            for old_, new_, net_ in field_via_moves(fvias, pbb, open(b, encoding='utf-8').read()):
+                # (one already moved on OUT -- by the first bus, on its own board, or by a bus before this one: its
+                # first move stands, and this one is said)
+                if f'(uuid "{old_}")' not in txt:
+                    log(f'  merged: {j["dest"]} moved a {net_} via another bus had moved -- the first move stands')
+                    continue
+                txt = mb.walk_blocks(txt, 'via', lambda blk, u=old_: f'(uuid "{u}")' in blk)
+                add.append(new_)
+                nudged.append(f'{net_} ({j["dest"]})')
 
         def grab(block, ids=ids, names=names):
             m = re.search(r'\(net (\d+)\)', block)
@@ -185,6 +207,9 @@ def merge(out, boards, log=print, field=None):
         mb.walk_blocks(bt, 'segment', grab)
         mb.walk_blocks(bt, 'via', grab)
         log(f'  merged: {j["dest"]}\'s {len(names)} net(s), {len(j.get("routed") or [])} of them routed')
+    if nudged:
+        log(f'  merged: {len(nudged)} via(s) of the field\'s own copper where the bus that moved them left them: '
+            + ', '.join(nudged))
     end = txt.rstrip().rfind(')')
     txt = txt[:end].rstrip() + '\n' + ''.join(f'\t{b_}\n' for b_ in add) + txt[end:]
     with contextlib.redirect_stdout(io.StringIO()):
@@ -210,6 +235,42 @@ def merge(out, boards, log=print, field=None):
         fp_.copy_pro(base_b, out)
     _set_protected(pro_path_for_board(out), {n: v for n, v in prot.items() if v != RESERVED})
     return bus_of
+
+
+def field_vias(field_pcb, names):
+    """{uuid: via} of the shared field's own copper: its vias of the nets none of the buses routes (`names`, full
+    names), and {uuid} of every via the field has (to tell a via a bus added from one it kept)"""
+    nm = {i: n.name for i, n in field_pcb.nets.items()}
+    return ({v.uuid: v for v in field_pcb.vias if nm.get(v.net_id) and nm[v.net_id] not in names},
+            {v.uuid for v in field_pcb.vias}, nm)
+
+
+def field_via_moves(fvias, pcb, txt):
+    """[(the field via's uuid, the bus's via block, net)]: each via of the shared field's own copper (field_vias) that a
+    bus's board -- `pcb`, its text `txt` -- has no more, a via of the same net standing within FIELD_NUDGE of it there
+    that the field has not: the bus MOVED it (ends_nudge gives a crowded end its room so, the via's uuid new). Its lanes
+    were laid beside the via's new place; the field's, read off another board, stood across them. The nearest such via
+    for each, each taken once"""
+    import make_bench as mb
+    own, every, fname = fvias
+    nm = {i: n.name for i, n in pcb.nets.items()}
+    have = {v.uuid for v in pcb.vias}
+    new = [v for v in pcb.vias if v.uuid not in every and nm.get(v.net_id)]
+    out, taken = [], set()
+    for u, v in sorted(own.items()):
+        if u in have:
+            continue
+        near = [w for w in new if w.uuid not in taken and nm[w.net_id] == fname[v.net_id]
+                and math.hypot(w.x - v.x, w.y - v.y) <= FIELD_NUDGE]
+        if not near:
+            continue
+        w = min(near, key=lambda w_: (math.hypot(w_.x - v.x, w_.y - v.y), w_.uuid))
+        got = []
+        mb.walk_blocks(txt, 'via', lambda blk, u_=w.uuid: (got.append(blk) if f'(uuid "{u_}")' in blk else None) and False)
+        if got:
+            taken.add(w.uuid)
+            out.append((u, got[0], fname[v.net_id]))
+    return out
 
 
 def conflicts(out, bus_of, path, log=print):
