@@ -110,6 +110,31 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..',
 import rust_alloc  # noqa: E402,F401  # issue #419: set MIMALLOC_PURGE_DELAY before grid_router loads
 from grid_router import GridObstacleMap, GridRouter
 
+# #2092: one parse of the board this run ships, shared by the end-of-run
+# passes. Keyed by the file's identity + version, so a pass that rewrites the
+# file re-parses on the next read without any caller having to signal it.
+from collections import OrderedDict
+
+_copy = copy  # module-level alias; the passes' local `import copy as _copy` shadow only inside them
+_SHIPPED_PARSE_CACHE = OrderedDict()  # key -> PCBData; only one file version is live
+
+
+def _shipped_board(path):
+    """Parse ``path`` once per file version; give each caller its own lists."""
+    st = os.stat(path)
+    key = (os.path.realpath(path), st.st_ino, st.st_mtime_ns, st.st_size)
+    hit = _SHIPPED_PARSE_CACHE.get(key)
+    if hit is None:
+        hit = parse_kicad_pcb(path)
+        _SHIPPED_PARSE_CACHE.clear()
+        _SHIPPED_PARSE_CACHE[key] = hit
+    else:
+        _SHIPPED_PARSE_CACHE.move_to_end(key)
+    board = _copy.copy(hit)
+    board.segments = [_copy.copy(s) for s in hit.segments]
+    board.vias = [_copy.copy(v) for v in hit.vias]
+    return board
+
 
 def _compute_stale_input_copper(orig_by_net, scope_ids, final_copper,
                                 emitted_copper, full_sig, pos_sig,
@@ -1639,8 +1664,7 @@ def _late_strict_collapse1063(pcb_data, output_file, return_results, results_dat
                 board.segments = list(pcb_data.segments)
                 board.vias = list(pcb_data.vias)
         elif output_file and os.path.isfile(output_file):
-            from kicad_parser import parse_kicad_pcb as _pk1063
-            board = _pk1063(output_file)
+            board = _shipped_board(output_file)
         else:
             return 0, 0
         name_of = {nid: n.name for nid, n in board.nets.items()}
@@ -1833,8 +1857,7 @@ def _late_soft_joint_bridge984(pcb_data, output_file, return_results,
             board.segments = [s for _l in segs_by_net.values() for s in _l]
             board.vias = [v for _l in vias_by_net.values() for v in _l]
         elif output_file and os.path.isfile(output_file):
-            from kicad_parser import parse_kicad_pcb as _pk984
-            board = _pk984(output_file)
+            board = _shipped_board(output_file)
         else:
             return 0
         names = set(scope_names)
@@ -1905,8 +1928,7 @@ def _late_dangling_via_sweep1166(pcb_data, output_file, return_results,
                 board.segments = list(pcb_data.segments)
                 board.vias = list(pcb_data.vias)
         elif output_file and os.path.isfile(output_file):
-            from kicad_parser import parse_kicad_pcb as _pk1166
-            board = _pk1166(output_file)
+            board = _shipped_board(output_file)
             # the run's net-filtered keep-outs, which the weld's keep-out
             # gate reads (#1784); the GUI's copy of pcb_data carries them
             if getattr(pcb_data, '_net_keepouts', None):
@@ -2036,8 +2058,7 @@ def _late_stacked_dedup162(pcb_data, output_file, return_results, results_data,
                 board.segments = list(pcb_data.segments)
                 board.vias = list(pcb_data.vias)
         elif output_file and os.path.isfile(output_file):
-            from kicad_parser import parse_kicad_pcb as _pk162
-            board = _pk162(output_file)
+            board = _shipped_board(output_file)
         else:
             return 0
         name_of = {nid: n.name for nid, n in board.nets.items()}
@@ -2156,8 +2177,7 @@ def _late_kicad_dangling_split1217(pcb_data, output_file, return_results,
                 board.segments = list(pcb_data.segments)
                 board.vias = list(pcb_data.vias)
         elif output_file and os.path.isfile(output_file):
-            from kicad_parser import parse_kicad_pcb as _pk1217
-            board = _pk1217(output_file)
+            board = _shipped_board(output_file)
         else:
             return 0
         name_of = {nid: n.name for nid, n in board.nets.items()}
@@ -2277,8 +2297,7 @@ def _late_area_edge_split1843(pcb_data, output_file, return_results,
                 board.segments = list(pcb_data.segments)
                 board.vias = list(pcb_data.vias)
         elif output_file and os.path.isfile(output_file):
-            from kicad_parser import parse_kicad_pcb as _pk1843
-            board = _pk1843(output_file)
+            board = _shipped_board(output_file)
         else:
             return 0
         name_of = {nid: n.name for nid, n in board.nets.items()}
@@ -2428,8 +2447,7 @@ def _late_orphan_sweep659(pcb_data, output_file, return_results, results_data,
             # the board on disk -- not pcb_data -- is the final state. Re-parse
             # it, and strip what the sweep condemns from the file text (the
             # oracle's own debris pass works the same way).
-            from kicad_parser import parse_kicad_pcb as _pk
-            _pcb = _pk(output_file)
+            _pcb = _shipped_board(output_file)
             _n, _s, _strip, _vstrip, _nv = _roi659([], _pcb, _scope(_pcb))
             if _n and (_strip or _vstrip):
                 _s, _nv = _strip_written_copper(
@@ -2495,8 +2513,7 @@ def _late_finished_dead_end_sweep1525(pcb_data, output_file, return_results,
                 pcb_data, [x for _l in segs_by_net.values() for x in _l],
                 [x for _l in vias_by_net.values() for x in _l])
         elif output_file and os.path.isfile(output_file):
-            from kicad_parser import parse_kicad_pcb as _pk1525
-            board = _pk1525(output_file)
+            board = _shipped_board(output_file)
         else:
             return set()
         name_of = {nid: n.name for nid, n in board.nets.items()}
@@ -10009,8 +10026,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
             _segs1843 = [s for _l in _as1843.values() for s in _l]
             _names1843 = {_n: _nn.name for _n, _nn in pcb_data.nets.items()}
         elif output_file and os.path.isfile(output_file):
-            from kicad_parser import parse_kicad_pcb as _pk1843
-            _b1843 = _pk1843(output_file)
+            _b1843 = _shipped_board(output_file)
             _segs1843 = _b1843.segments
             _names1843 = {_n: _nn.name for _n, _nn in _b1843.nets.items()}
         if _segs1843 is not None:
@@ -10096,8 +10112,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                 _segs_ship = [s for _l in _as_ship.values() for s in _l]
                 _vias_ship = [v for _l in _av_ship.values() for v in _l]
             elif output_file and os.path.isfile(output_file):
-                from kicad_parser import parse_kicad_pcb as _pk_ship
-                _b_ship = _pk_ship(output_file)
+                _b_ship = _shipped_board(output_file)
                 # in this run's net ids: the rules resolve a net by its id
                 _ids_ship = {_nn.name: _n for _n, _nn in pcb_data.nets.items()}
                 _bn_ship = {_n: _nn.name for _n, _nn in _b_ship.nets.items()}
