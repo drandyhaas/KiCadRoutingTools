@@ -41,6 +41,7 @@ import time
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
 import kicad_locate
+from kicad_quiet import QUIET_WX_SOURCE
 from swig_compat import patch_swig_iterators as _patch_swig_iterators
 
 # #795: repin_netcodes_from_file() walks board.GetTracks() in the pcbnew
@@ -50,8 +51,9 @@ _patch_swig_iterators()
 
 EXACT_FILL_TIMEOUT = 300
 
-_REFILL_SCRIPT = """\
-import sys
+# The wx log goes to stderr before LoadBoard: a load warning (a missing font)
+# otherwise opens a modal box nobody closes, and the refill hangs to its timeout.
+_REFILL_SCRIPT = "import sys\n" + QUIET_WX_SOURCE + """\
 import pcbnew
 src = sys.argv[1]
 dst = sys.argv[2]
@@ -83,7 +85,10 @@ filler.Fill(zones)
 # aSkipSettings: dst is parsed for island polygons only; the settings save
 # aborts this subprocess (SIGABRT, degrading the fill to the raster model)
 # when the staged project predates KiCad 10.
-pcbnew.SaveBoard(dst, board, aSkipSettings=True)
+# tool_records.save_board: the record stays on the saved file, which is the
+# delivered board for fill_for_delivery (#1906: KiCad 10.0.7+ drops it)
+import tool_records
+tool_records.save_board(pcbnew.SaveBoard, dst, board, aSkipSettings=True)
 print("REFILL_OK", len(list(zones)))
 """
 
@@ -557,6 +562,22 @@ def refill_islands(board_file: str, timeout: int = EXACT_FILL_TIMEOUT,
                              project_from=project_from)[0]
 
 
+def memoized_refill_islands(board_file: str, project_from: str = None
+                            ) -> Optional[Dict[Tuple[str, str],
+                                               List[List[Tuple[float, float]]]]]:
+    """The islands of a refill of `board_file` THIS PROCESS already made, or
+    None -- never a refill of its own: no pcbnew subprocess is spawned. Keyed
+    as `refill_islands_ex` keys its memo (the file's bytes and its effective
+    .kicad_pro / .kicad_dru), so a rewritten file or project reads as None.
+    For a reader that measures on KiCad's fill when the run already has it
+    and on something cheaper otherwise (the keep-away report, #2070)."""
+    import copy as _copy
+    _mk = _refill_memo_key(board_file, project_from)
+    if _mk is None or _mk not in _REFILL_MEMO:
+        return None
+    return _copy.deepcopy(_REFILL_MEMO[_mk])
+
+
 def refill_islands_ex(board_file: str, timeout: int = EXACT_FILL_TIMEOUT,
                       verbose: bool = False, project_from: str = None
                       ) -> Tuple[Optional[Dict[Tuple[str, str],
@@ -811,42 +832,46 @@ def point_in_poly(x: float, y: float,
     return inside
 
 
-def points_in_poly(xs, ys,
-                   poly: List[Tuple[float, float]]):
-    """批量 even-odd 射线法（向量化版，2026-11-29）。
+# Elements per (points x edges) temporary in points_in_poly: 8 MB per float64
+# array, however large the island or the batch.
+_PIP_CHUNK_ELEMS = 1 << 20
 
-    与 point_in_poly 逐点版语义相同，但一次算 N 个点 × M 条边：
-        cond = (y1 > ys) != (y2 > ys)          # (N, M)
-        cross = cond & (xs < xc)
-        inside = (count(cross, axis=1) % 2) == 1
-    实测 kicad_exact_fill 里 islands×segs 的双重循环占**独占 14%**，
-    向量化后同一批点一次算完。边界点（xs 恰在 xc 上）与原版同样按 `<` 判。
-    """
-    try:
-        import numpy as np
-    except Exception:                                    # noqa: BLE001
-        return [point_in_poly(x, y, poly) for x, y in zip(xs, ys)]
-    n = len(xs)
-    if n == 0:
-        return np.zeros(0, dtype=bool)
-    px = np.asarray([p[0] for p in poly], dtype=float)
-    py = np.asarray([p[1] for p in poly], dtype=float)
-    if px.size == 0:
-        return np.zeros(n, dtype=bool)
-    x1 = px
-    y1 = py
-    x2 = np.roll(px, -1)
-    y2 = np.roll(py, -1)
-    X = np.asarray(xs, dtype=float)[:, None]
-    Y = np.asarray(ys, dtype=float)[:, None]
-    cond = (y1[None, :] > Y) != (y2[None, :] > Y)
-    # cond 为 False 的边 y2-y1==0（或两端同侧），这里的除法结果不会被采用；
-    # errstate 只是让 numpy 不刷 warning。
-    with np.errstate(divide="ignore", invalid="ignore"):
-        xc = x1[None, :] + (Y - y1[None, :]) * (x2[None, :] - x1[None, :]) \
-            / (y2[None, :] - y1[None, :])
-    cross = cond & (X < xc)
-    return (np.count_nonzero(cross, axis=1) % 2) == 1
+
+def points_in_poly(xs, ys, poly: List[Tuple[float, float]]):
+    """`point_in_poly` over many points at once: a numpy bool array, element
+    k equal to point_in_poly(xs[k], ys[k], poly) bit for bit (same float64
+    operations in the same order, `<` on the boundary as there).
+
+    A point below every vertex or at/above every vertex crosses no edge, so
+    only the points inside the poly's y-span are evaluated (all of them when
+    a vertex is NaN), in chunks of _PIP_CHUNK_ELEMS elements so peak memory
+    stays bounded."""
+    import numpy as np
+    X = np.asarray(xs, dtype=float).reshape(-1)
+    Y = np.asarray(ys, dtype=float).reshape(-1)
+    out = np.zeros(X.size, dtype=bool)
+    if X.size == 0 or len(poly) == 0:
+        return out
+    pv = np.asarray(poly, dtype=float).reshape(-1, 2)
+    x1, y1 = pv[:, 0], pv[:, 1]
+    x2, y2 = np.roll(x1, -1), np.roll(y1, -1)
+    dx, dy = x2 - x1, y2 - y1
+    if np.isnan(y1).any():
+        cand = np.arange(X.size)
+    else:
+        cand = np.nonzero((Y >= y1.min()) & (Y < y1.max()))[0]
+    if cand.size == 0:
+        return out
+    step = max(1, _PIP_CHUNK_ELEMS // len(pv))
+    with np.errstate(divide='ignore', invalid='ignore'):
+        for lo in range(0, cand.size, step):
+            idx = cand[lo:lo + step]
+            yc = Y[idx][:, None]
+            # xc is read only where the edge straddles yc, so dy != 0 there.
+            xc = x1 + (yc - y1) * dx / dy
+            cross = ((y1 > yc) != (y2 > yc)) & (X[idx][:, None] < xc)
+            out[idx] = (np.count_nonzero(cross, axis=1) & 1) == 1
+    return out
 
 
 def exact_clusters(pcb_data, net_id: int, islands,
@@ -917,37 +942,36 @@ def exact_clusters(pcb_data, net_id: int, islands,
             _samples_cache[ii] = sample_poly_edges(islands[ii][1], cap=2000)
         return _samples_cache[ii]
 
-    # Island <-> copper components.
-    # [opt 2026-11-29] Two orthogonal savings, verified equivalent:
-    #  (a) bucket the segment INDICES by layer once (O(segs)). The original
-    #      walked every segment for every island and `continue`d on foreign
-    #      layers -- that scan was ~14% of the run.
-    #  (b) evaluate the even-odd predicate for the whole layer batch in one
-    #      numpy pass (points_in_poly) instead of one python call per endpoint.
-    # A/B against the scalar loop on a 165-part board: byte-identical
-    # exact_clusters output and byte-identical DRC (three builds agree).
-    _segs_by_layer = {}
+    # Island <-> copper components: a segment joins an island on its own
+    # layer when either end lies inside; a via joins any island it lies in.
+    # One points_in_poly call per island tests the layer's segment ends and
+    # every via together.
+    import numpy as _np
+    segs_by_layer: dict = {}
     for i, s in enumerate(segs):
-        _segs_by_layer.setdefault(s.layer, []).append(i)
-    _via_x = [v.x for v in vias]
-    _via_y = [v.y for v in vias]
+        segs_by_layer.setdefault(s.layer, []).append(i)
+    via_xy = [(v.x, v.y) for v in vias]
+    layer_pts: dict = {}
     for ii, (layer, poly) in enumerate(islands):
         inode = ('i', ii)
         parent.setdefault(inode, inode)
-        lidx = _segs_by_layer.get(layer)
-        if lidx:
-            xs = [segs[i].start_x for i in lidx] + [segs[i].end_x for i in lidx]
-            ys = [segs[i].start_y for i in lidx] + [segs[i].end_y for i in lidx]
-            ins = points_in_poly(xs, ys, poly)
-            n = len(lidx)
-            for k, i in enumerate(lidx):
-                if bool(ins[k]) or bool(ins[n + k]):
-                    union(inode, ('c', comp_of_seg[i]))
-        if _via_x:
-            vins = points_in_poly(_via_x, _via_y, poly)
-            for j in range(len(_via_x)):
-                if bool(vins[j]):
-                    union(inode, ('c', comp_of_via[j]))
+        lidx = segs_by_layer.get(layer, [])
+        if layer not in layer_pts:
+            pts = ([(segs[i].start_x, segs[i].start_y) for i in lidx]
+                   + [(segs[i].end_x, segs[i].end_y) for i in lidx]
+                   + via_xy)
+            layer_pts[layer] = (_np.array([p[0] for p in pts], dtype=float),
+                                _np.array([p[1] for p in pts], dtype=float))
+        if not layer_pts[layer][0].size:
+            continue
+        ins = points_in_poly(*layer_pts[layer], poly).tolist()
+        n = len(lidx)
+        for k, i in enumerate(lidx):
+            if ins[k] or ins[n + k]:
+                union(inode, ('c', comp_of_seg[i]))
+        for j in range(len(via_xy)):
+            if ins[2 * n + j]:
+                union(inode, ('c', comp_of_via[j]))
 
     # Pads <-> copper (position lookup through the authoritative comps) and
     # pads <-> islands (containment on a shared layer / plated barrel).
