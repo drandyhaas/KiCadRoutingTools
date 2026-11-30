@@ -582,6 +582,83 @@ def decide_sides(meets, home, split_side, box_mid, carry):
     return out
 
 
+def crossing_in_order(order_a, order_b, side_a, side_b):
+    """do the lanes CROSSING between two islands one after the other along the lanes, a then b, cross no lane that
+    passes both on one side: at each island the lanes crossing there stand next to it on their side, every other lane
+    meeting both further out. `order_a`, `order_b`: the lanes meeting each island in the lane order there (lowest
+    offset first); `side_a`, `side_b`: lane -> -1 (below the island) or +1 (above)"""
+    both = set(order_a) & set(order_b)
+    for od_, me_, other_ in ((order_a, side_a, side_b), (order_b, side_b, side_a)):
+        for sd_ in (-1, 1):
+            row_ = [m for m in od_ if m in both and me_[m] == sd_]
+            crs_ = [i_ for i_, m in enumerate(row_) if other_[m] != sd_]
+            if crs_ and ((sd_ < 0 and len(row_) - min(crs_) != len(crs_)) or (sd_ > 0 and max(crs_) + 1 != len(crs_))):
+                return False
+    return True
+
+
+def push_along(along, lanes, side, order, cost, barred, holds, pushed, rounds=50):
+    """THE GAPS ALONG THE LANES (whole_geo's static sides): two islands one after the other along the lanes, a then b,
+    a lane passing them on two sides crosses between them, and the gap holds only the lanes that fit it at pitch.
+    Where more cross, one of them is held to the side it takes of the other island -- it crosses before a or after b
+    instead -- the cheapest move of a lane NEXT TO the island on its side in the lane order there (moved over, it
+    crosses no lane), never one `barred` (its own fixed end there, a side with no room) nor one it was moved across
+    already (`pushed`, (lane, island), shared with the caller's other moves), and kept only where every gap beside
+    that island whose crossing lanes stood in order (crossing_in_order) still has them so. A lane pushed out of a gap
+    goes on along the row until a gap holds it.
+    `along` [(a, b, the gap on the board)]; `lanes` the lanes; `side(n, ii)` -1, +1 or None (lane n does not meet
+    island ii); `order(ii)` the lanes in the lane order at ii; `cost(n, ii, sd)` what moving lane n to side sd of ii
+    costs; `barred(n, ii, sd)`; `holds(ls)` the room lanes `ls` take side by side in a gap.
+    -> [(lane, island, side, cost, (a, b, gap, lanes crossing there))], in the order made"""
+    moved_to = {}
+
+    def eff(n, ii):
+        return moved_to.get((n, ii), side(n, ii))
+
+    def ordered(ii):
+        return [m for m in order(ii) if eff(m, ii) is not None]
+
+    def next_to(n, ii):
+        sd_ = eff(n, ii)
+        same = [m for m in ordered(ii) if eff(m, ii) == sd_]
+        return bool(same) and n == (same[-1] if sd_ < 0 else same[0])
+
+    def in_order(a, b):
+        oa_, ob_ = ordered(a), ordered(b)
+        return crossing_in_order(oa_, ob_, {m: eff(m, a) for m in oa_}, {m: eff(m, b) for m in ob_})
+    out = []
+    for _it in range(rounds):
+        moved = False
+        for (a, b, gap) in along:
+            cross = [n for n in lanes if eff(n, a) is not None and eff(n, b) is not None and eff(n, a) != eff(n, b)]
+            if not cross or holds(cross) <= gap + 1e-9:
+                continue
+            opts = []
+            for n in cross:
+                for isl, other in ((a, b), (b, a)):
+                    sd = eff(n, other)
+                    if (n, isl) in pushed or barred(n, isl, sd) or not next_to(n, isl):
+                        continue
+                    opts.append((cost(n, isl, sd), isl, n, sd))
+            for dc, isl, n_, sd in sorted(opts):
+                near_ = [(a2_, b2_) for (a2_, b2_, _g) in along if isl in (a2_, b2_)]
+                was_ = {k_: in_order(*k_) for k_ in near_}
+                had_ = moved_to.get((n_, isl))
+                moved_to[(n_, isl)] = sd
+                if all(in_order(*k_) or not was_[k_] for k_ in near_):
+                    pushed.add((n_, isl))
+                    out.append((n_, isl, sd, dc, (a, b, gap, len(cross))))
+                    moved = True
+                    break
+                if had_ is None:
+                    moved_to.pop((n_, isl))
+                else:
+                    moved_to[(n_, isl)] = had_
+        if not moved:
+            break
+    return out
+
+
 def piece_u(u: float, trunk: bool, handoff: float) -> float:
     """the place along a lane at which its layers are read on one of its pieces (whole_geo.lay_u), a point of it there
     at `u`: its changes up to its ring's `handoff` are the trunk's and the later ones the ring's, as their vias are

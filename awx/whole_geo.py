@@ -1539,6 +1539,80 @@ def static_sides(sol):
                     moved = True
                 if not moved:
                     break
+            # ...and the gap between two islands ONE AFTER THE OTHER ALONG THE LANES (their offsets overlap, their spans
+            # do not, no island between): a lane passing one on one side and the next on the other crosses between
+            # them, and that gap too holds only the lanes that fit it at pitch. Past that, one of the lanes crossing
+            # there is held to the side it takes of the other island -- it crosses before the first or after the
+            # second instead -- whichever moves its lane least from its first-pass offset, of the lanes next to the
+            # island on their side in the lane order (moved over, it crosses no other lane), never against its own fixed
+            # end, to a side with no room, nor back across an island it was moved across; a lane pushed out of a gap
+            # goes on along the row until a gap holds it (corridor.push_along). A move is kept only where every gap
+            # beside that island whose crossing lanes stood next to its islands still has them so (crossing_in_order):
+            # moved past one whose lanes cross the row before it, a lane ends on the far side of a lane it has to cross,
+            # and the two lanes were laid on one another. Measured only across the lanes,
+            # a row of another bus's vias along a header's berths, two gaps of one lane's room each (0.40 and 0.375 mm
+            # between their rings), took two lanes crossing in each every round, the audit found two short of a via,
+            # the loop stopped, and the lane the snap could not lay shipped open
+            along = []
+            for a in idx:
+                for b in idx:
+                    if a == b or bl[b][0] <= bl[a][1] or bl[b][0] - bl[a][1] >= WIN:
+                        continue
+                    lo_o, hi_o = max(bl[a][2], bl[b][2]), min(bl[a][3], bl[b][3])
+                    if hi_o <= lo_o:
+                        continue
+                    if any(c not in (a, b) and bl[c][0] >= bl[a][1] - 1e-9 and bl[c][1] <= bl[b][0] + 1e-9
+                           and bl[c][2] < hi_o and bl[c][3] > lo_o for c in idx):
+                        continue
+                    pa_b, pb_b = board_shape(a), board_shape(b)
+                    if not pa_b or not pb_b:
+                        continue
+                    along.append((a, b, shape_gap(pa_b, pb_b)))
+            if not along:
+                continue
+
+            def side_at(n, ii):
+                """the side lane n takes of island ii as the columns below read it (its split's, else its first-pass
+                offset's), a flip turning it -- None where the lane does not meet it on this layer"""
+                if (f, n, ii) not in mean_o:
+                    return None
+                sa_, sb_, oa_, ob_ = bl[ii][:4]
+                um_ = FR[f]['u']((sa_ + sb_) / 2)
+                if Ly not in layers_at(n, lay_u(f, n, um_)):
+                    return None
+                sd_ = SIDE.get((f, n, ii))
+                if sd_ is None:
+                    sd_ = -1 if float(np.mean(mean_o[(f, n, ii)])) < (oa_ + ob_) / 2 else 1
+                return -sd_ if flipped(n, bl[ii][5]) else sd_
+
+            def move_cost(n, ii, sd):
+                """the first-pass movement lane n pays to pass island ii on side sd, less what its side now costs it"""
+                sa_, sb_, oa_, ob_ = bl[ii][:4]
+                g_ = LANE_ST + hw[n]
+                m_ = float(np.mean(mean_o[(f, n, ii)]))
+                c_ = lambda s_: max(0.0, m_ - (oa_ - g_)) if s_ < 0 else max(0.0, (ob_ + g_) - m_)   # noqa: E731
+                return c_(sd) - c_(-sd)
+
+            def pinned_at(n, ii):
+                sa_, sb_ = bl[ii][:2]
+                g_ = LANE_ST + hw[n]
+                v_ = PIECE.get((f, n))
+                return v_ is not None and any(ot_ is not None and sa_ - g_ <= kt_ * G <= sb_ + g_
+                                              for kt_, ot_ in ((v_['k0'], v_['o0']), (v_['k1'], v_['o1'])))
+
+            def order_at(ii):
+                """the lanes in the lane order at island ii (as its split reads it: the nearest column with one)"""
+                sa_, sb_ = bl[ii][:2]
+                kmid_ = int(round((sa_ + sb_) / 2 / G))
+                ks__ = sorted((k_ for k_ in range(int(math.floor(sa_ / G)) - 1, int(math.ceil(sb_ / G)) + 2)
+                               if sol.get('orders', {}).get((f, k_))), key=lambda k_: abs(k_ - kmid_))
+                return list(sol['orders'][(f, ks__[0])]) if ks__ else []
+            for n_, isl, sd, dc, (a, b, gap, nc_) in _cor.push_along(
+                    along, sorted({n_ for (f_, n_, _ii) in mean_o if f_ == f}), side_at, order_at, move_cost,
+                    lambda n, ii, sd: pinned_at(n, ii) or ROOMLESS.get((f, ii, Ly)) == -sd, gap_used, pushed):
+                SIDE[(f, n_, isl)] = -sd if flipped(n_, bl[isl][5]) else sd
+                log(f'  gap {bl[a][5]} / {bl[b][5]} along the lanes ({gap:.3f} mm) holds fewer lanes than the '
+                    f'{nc_} crossing there: {n_} {"below" if sd < 0 else "above"} {bl[isl][5]} ({dc:+.3f} mm)')
     # ...and a ROW of static vias closer together than a lane's room (a part's berth dog-bones along its face, a pin
     # pitch apart): ONE side of the whole row for every lane that owns none of them. Each via an island of its own, a
     # lane told above one and below the next crossed the row between them, through a gap no lane fits -- a group bus's
