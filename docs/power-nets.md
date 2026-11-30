@@ -68,6 +68,11 @@ track width, and keeps the widest width that routes:
   width routes. Each width between is one more search, and it runs only on an edge the
   default width has already routed.
 
+Except under `--escalation fab`, no width on the ladder goes below the net's own
+`track_width` rule minimum on a layer (its `.kicad_dru` rule or the Board Setup minimum,
+#2084): where that minimum is above the default width, it is the bottom of the ladder on
+that layer, for short and long edges alike.
+
 The width reached is where the route narrows, not the width of all of it. The result is
 laid out with neck-down widths, the "narrow width" below being the width reached:
 

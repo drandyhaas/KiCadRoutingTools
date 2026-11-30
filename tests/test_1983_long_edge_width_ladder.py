@@ -20,6 +20,12 @@ is the row's input; the calls it makes are recorded):
      main runs and the same union frontier for rip-up, no rung search;
   4. CONTROL: a short edge keeps the short-edge ladder and its log line;
   5. CONTROL: an edge that fits at the full width runs one search.
+With a track_width rule minimum on the net (main's neck-down never narrows
+below it; each search runs at its layer's floor):
+ 10. a 0.6 mm minimum: the neck search runs at 0.6, not 0.25, the 1.0 rung
+     above it is tried, and no search runs under the rule;
+ 11. two layers, a 0.8 mm minimum on one: the 0.5 rung is searched at 0.8 on
+     that layer and 0.5 on the other, and ships (uniform_width 0.5).
 End to end, route.py on one-layer boards: +12V between two pads across a
 fence of foreign pads with one gap:
   6. long edge (16 mm), a 2.0 mm gap (1.0 passes, 2.0 does not): the edge
@@ -72,14 +78,15 @@ def _w(*ws):
 FLOOR = _w(0.25)
 
 
-def _route(fits, span_cells):
+def _route(fits, span_cells, layers=('F.Cu',), rule_min=None):
     """_route_main_connection on a 2.0 mm power net (layer width 0.25) whose
-    searches route exactly at the margins in `fits`. Returns (result, the
+    searches route exactly at the margins in `fits`. `rule_min` is the net's
+    track_width rule minimum by layer (none by default). Returns (result, the
     margins searched in order, stdout)."""
     import single_ended_routing as ser
     from routing_config import GridRouteConfig
-    cfg = GridRouteConfig(layers=['F.Cu'], track_width=0.25, clearance=0.1,
-                          grid_step=0.1)
+    cfg = GridRouteConfig(layers=list(layers), track_width=0.25,
+                          clearance=0.1, grid_step=0.1)
     cfg.power_net_widths = {1: 2.0}
     # A neck-down search gets one margin per layer, from the width it runs
     # at there (_neck_margins): name each margin by that width.
@@ -95,8 +102,10 @@ def _route(fits, span_cells):
         return (None, 100, [('fwd',) + key], [('bwd',) + key], False, 50, 50)
 
     pcb = types.SimpleNamespace(nets={1: types.SimpleNamespace(name='+12V')})
-    saved = ser._route_connection_at_margin
+    saved = ser._route_connection_at_margin, ser._neck_rule_min
     ser._route_connection_at_margin = search
+    if rule_min:
+        ser._neck_rule_min = lambda config, net_id, layer: rule_min.get(layer, 0.0)
     out = io.StringIO()
     try:
         with contextlib.redirect_stdout(out):
@@ -104,7 +113,7 @@ def _route(fits, span_cells):
                 None, None, cfg, [(0, 0, 0)], [(span_cells, 0, 0)], FULL,
                 pcb, 1)
     finally:
-        ser._route_connection_at_margin = saved
+        ser._route_connection_at_margin, ser._neck_rule_min = saved
     return res, calls, out.getvalue()
 
 
@@ -158,6 +167,28 @@ def t_branch():
     check('5. CONTROL: an edge that fits at full width runs one search',
           calls == [FULL] and res[-2:] == (False, None) and log == '',
           (calls, log))
+
+    res, calls, log = _route({_w(0.6)}, long_cells, rule_min={'F.Cu': 0.6})
+    check('10. a 0.6 mm rule minimum: the neck search runs at 0.6, then the '
+          '1.0 rung above it', calls == [FULL, _w(0.6), _w(1.0)], calls)
+    check('10. no search runs under the rule minimum',
+          all(m[1] >= 0.6 for k in calls if k != FULL for m in k), calls)
+    check('10. it ships necked to the 0.6 floor, and the log says so',
+          res[0][-1] == _w(0.6) and res[-2:] == (True, None)
+          and 'long edge spanning 16.00mm routed at the 0.6000mm neck width '
+          '(down from 2.0000; 1.0000mm did not route), neck-down' in log,
+          (res[-2:], log))
+
+    two = ('F.Cu', 'B.Cu')
+    res, calls, log = _route({_w(0.8, 0.25), _w(0.8, 0.5)}, long_cells,
+                             layers=two, rule_min={'F.Cu': 0.8})
+    check('11. a 0.8 mm minimum on one of two layers: each search runs at its '
+          'layer\'s floor',
+          calls == [FULL, _w(0.8, 0.25), _w(1.0, 1.0), _w(0.8, 0.5)], calls)
+    check('11. the 0.5 rung ships (uniform_width 0.5, not necked down)',
+          res[0][-1] == _w(0.8, 0.5) and res[-2:] == (False, 0.5)
+          and 'long edge spanning 16.00mm routed at 0.5000mm (down from '
+          '2.0000)' in log, (res[-2:], log))
 
 
 # ---------------------------------------------------------------- end to end
