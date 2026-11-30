@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""#2091: the keep-away splitter the GUI tabs use is numpy-free.
+"""#2094: the keep-away splitter the GUI tabs use is numpy-free.
 
 Both plugin tabs used to get `split_keep_away_specs` from `keep_away`, whose
 module scope loads numpy even though splitting needs only `re`. The helper now
@@ -12,7 +12,7 @@ Checks:
   2. the `keep_away` re-export answers identically for every case;
   3. a subprocess importing only `keep_away_specs` loads no numpy.
 
-    python3 tests/test_2091_keep_away_specs_lazy.py
+    python3 tests/test_2094_keep_away_specs_lazy.py
 """
 # The one subprocess below is a cheap importtime probe (milliseconds), not a
 # CLI/board run, so this stays in run_all.py --fast.
