@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""#2093: the production keep-out path packs (gx, gy) cells into int64 keys and
+"""#2096: the production keep-out path packs (gx, gy) cells into int64 keys and
 unions them with np.union1d, instead of building Python tuple sets, sorting
 them in Python and copying them back into an int32 array.
 
@@ -13,7 +13,7 @@ a real board grid with one and several layers, and verifies that the public
 `_polygon_grid_cells` still returns a set of (gx, gy) tuples for the out-of-scope
 callers in tests/test_keepout.py and tests/test_net_keepouts.py.
 
-    python3 tests/test_2093_keepout_packed_cells.py
+    python3 tests/test_2096_keepout_packed_cells.py
 """
 import os
 import sys
@@ -39,7 +39,7 @@ def check(ok, what):
 
 
 def ref_cells(zones, coord, extra=0.0):
-    """The exact (gx, gy) int32 array the pre-#2093 code emitted.
+    """The exact (gx, gy) int32 array the pre-#2096 code emitted.
 
     Interior: `_polygon_grid_cells`' set(zip(...)) of the masked raster cells.
     Band: the same set(zip(...)) over `edge_dist < extra - GRID_TIE_EPS` from

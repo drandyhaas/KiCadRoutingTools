@@ -1423,7 +1423,7 @@ def _polygon_grid_cells(points_mm, coord: GridCoord):
     return set(zip(gx_sel.tolist(), gy_sel.tolist()))
 
 
-# #2093: the production keep-out path keeps cells as ONE packed int64 per cell
+# #2096: the production keep-out path keeps cells as ONE packed int64 per cell
 # instead of boxed Python tuples in a set. Bias makes the signed coordinates
 # non-negative; the stride exceeds any (gy_max - gy_min) of a keep-out raster,
 # so numeric key order is the (gx, gy) lexicographic order of sorted tuples.
