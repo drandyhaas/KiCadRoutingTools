@@ -678,9 +678,16 @@ def apply_step_params(step, dialog):
                               'underpad_escape', None)
                 if chk is None:
                     return False
-                # Only 'underpad' turns the checkbox ON; 'stub' (and anything
-                # else this panel cannot express) turns it off, which is what
-                # the panel's own config->token mapping means in reverse.
+                # 'underpad' turns the checkbox ON and 'stub' turns it off,
+                # which is the panel's own config->token mapping in reverse.
+                # #2100: any other value (a BGA method such as 'channel' on a
+                # QFN step) is one this panel cannot express: leave the control
+                # alone and report the param as not applied, as the BGA branch
+                # below does for a value outside ESCAPE_METHODS. Clearing the
+                # box and answering True replayed a STUB fanout while the
+                # notes said the requested method had been set.
+                if v not in ('underpad', 'stub'):
+                    return False
                 chk.SetValue(v == 'underpad')
                 return True
             opts = getattr(tab, 'bga_options', None)
