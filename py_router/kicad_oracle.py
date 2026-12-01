@@ -47,6 +47,13 @@ KICAD_CLI_CANDIDATES = [
 # far sooner and its remaining rounds are skipped.
 ORACLE_DRC_TIMEOUT = 240
 
+# Collapse repeated welds of one cluster-rebound gap within a round. The
+# #1564 guard keys the ORIGINAL link, so a link rebound to its true gap never
+# matched it: the same sliver was welded again for every duplicate entry
+# (profiling board: (145.25,84.32)<->(145.26,84.34) eight times, one identical
+# 0.20mm segment each). KICAD_ORACLE_DEDUP=0 restores the old behaviour.
+_ORACLE_DEDUP_ON = os.environ.get('KICAD_ORACLE_DEDUP', '1') == '1'
+
 # NO MODULE-GLOBAL TIMEOUT MEMO. There used to be one, `_ORACLE_TIMED_OUT`,
 # keyed on a fill-cost signature so it survived a chain's fresh output board
 # each step. #713 item 3 retires it, and the reason is worth stating because
@@ -2376,6 +2383,7 @@ def oracle_reconnect(board_file: str, net_names, config,
     names = set(net_names)
     routed = failed = rounds = cross_board = 0
     collapsed_dups = 0  # duplicate work entries dropped (see the round loop)
+    _dedup_welded = 0   # repeated welds of one rebound gap skipped this call
     remaining = -1
     links = None
     # True when we never obtained a trustworthy link list (source failure or
@@ -2774,6 +2782,9 @@ def oracle_reconnect(board_file: str, net_names, config,
         work = ([w for w in work if not _off_zone_end(w)]
                 + [w for w in work if _off_zone_end(w)])
         _round_keys = set()
+        # Gaps whose copper LANDED this round, keyed on the CLUSTER-REBOUND
+        # endpoints (see _ORACLE_DEDUP_ON).
+        _round_welded = set()
 
         # Obstacle-map memo (#499). The base map is a pure function of
         # (net_id, the board's copper, config) and route_plane_connection_wide
@@ -2809,6 +2820,7 @@ def oracle_reconnect(board_file: str, net_names, config,
                 config.net_clearance_floor = max(
                     config.clearance,
                     config.net_clearances.get(net_id, 0.0))
+            _rk = None  # cluster-rebound key, set below when cluster mode resolves
             _key = (net_name, round(ax, 2), round(ay, 2),
                     round(bx, 2), round(by, 2))
             _attempt = attempted.get(_key, 0)
@@ -3049,6 +3061,9 @@ def oracle_reconnect(board_file: str, net_names, config,
                         emitted_vias.append(_v)
                     print(f"    {net_name}: exact-fill strap OK (escalated: "
                           f"{len(_e2segs)} seg(s), {len(_e2vias)} via(s))")
+                    if _rk is not None:
+                        _round_welded.add(_rk)
+                        _round_welded.add((_rk[0], *_rk[3:], _rk[1:3]))
                     routed += 1
                     progress = True
                     return 'welded', None
@@ -3188,6 +3203,15 @@ def oracle_reconnect(board_file: str, net_names, config,
                           f"({bx:.2f},{by:.2f})[{bl}]")
                     _rk = (net_name, round(ax, 2), round(ay, 2),
                            round(bx, 2), round(by, 2))
+                    # A gap whose copper already landed this round cannot need
+                    # the same weld again (see _ORACLE_DEDUP_ON).
+                    if (_ORACLE_DEDUP_ON and (_rk in _round_welded
+                            or (_rk[0], *_rk[3:], *_rk[1:3])
+                            in _round_welded)):
+                        print(f"    {net_name}: that gap is a link this "
+                              f"round already welded -- skipped")
+                        _dedup_welded += 1
+                        continue
                     if _stand_in and (
                             _rk in _round_keys
                             or (_rk[0], *_rk[3:], *_rk[1:3]) in _round_keys):
@@ -3599,6 +3623,9 @@ def oracle_reconnect(board_file: str, net_names, config,
                           f"{_esc_cfg.clearance:.4g}, track "
                           f"{_esc_cfg.track_width:.4g}; {len(_esegs)} "
                           f"seg(s), {len(_evias)} via(s))")
+                    if _rk is not None:
+                        _round_welded.add(_rk)
+                        _round_welded.add((_rk[0], *_rk[3:], _rk[1:3]))
                     routed += 1
                     progress = True
                     continue
@@ -3666,6 +3693,9 @@ def oracle_reconnect(board_file: str, net_names, config,
                           f"<->({bx:.2f},{by:.2f})  RESOLVED (deleted "
                           f"stranded pad-less fragment: {len(_dsegs)} "
                           f"seg(s), {len(_dvias)} via(s))")
+                    if _rk is not None:
+                        _round_welded.add(_rk)
+                        _round_welded.add((_rk[0], *_rk[3:], _rk[1:3]))
                     routed += 1
                     progress = True
                     continue
@@ -3951,6 +3981,9 @@ def oracle_reconnect(board_file: str, net_names, config,
                                   f"KiCad-oracle round {rnd + 1}: welded "
                                   f"{net_name} ({n_segs} seg, "
                                   f"{len(via_positions)} via)")
+            if _rk is not None:
+                _round_welded.add(_rk)
+                _round_welded.add((_rk[0], *_rk[3:], _rk[1:3]))
             routed += 1
             progress = True
 
@@ -4119,6 +4152,8 @@ def oracle_reconnect(board_file: str, net_names, config,
             # rather than silently swallowed, since `links_failed` used to
             # carry them (one link counted once per duplicate).
             'collapsed_duplicate_links': collapsed_dups,
+            # Repeated welds of one rebound gap skipped this call.
+            'dedup_welded_skipped': _dedup_welded,
             # #562 order swap: the FINAL flagged links with net names, so the
             # caller can scope custody to exactly the stubborn nets and keep
             # the reconcile's hands off KiCad-verified-complete plane nets
