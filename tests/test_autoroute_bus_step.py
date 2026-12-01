@@ -17,10 +17,12 @@
    default --rounds (routing_defaults.BUS_ROUNDS), --inproc, the chain's clearance ceiling and track, the bus's via.
 4. `run_plan` with a scripted chain: after a kept bus step no fanout runs on
    an array it served, every other fanout excludes the nets it handed on
-   protected, a pair it handed on is not given to route_diff, and every step
+   protected, a pair it handed on is not given to route_diff, the decap step
+   moves only the parts by the ball arrays the chain fanned out (--near; none
+   when the bus step served them all, the step skipped), and every step
    after it prices the planes the plan forbids (the bus step's lanes cross
-   them); after a failed bus step every array is fanned out as usual and the
-   planes stay forbidden.
+   them); after a failed bus step every array is fanned out as usual, the
+   decap step moves the parts by every array and the planes stay forbidden.
 5. `bus_handoff` on real board files: an array with a new track end on one of
    its pads is served, one without is not, and the nets protected after and
    not before are the ones handed on.
@@ -250,12 +252,32 @@ def test_run_plan():
         expect(handed[-1] == priced, f"...and the route passes are handed the priced costs ({handed[-1]})")
         expect([d for d in ch.decisions if d['tag'] == 'planes' and d['kept'] is True
                 and d.get('layer_costs') == priced], "...said as a decision of the chain's")
+        # the decap step moves the parts by the arrays the CHAIN fanned out, none by the ones the bus step served:
+        # their escapes run out beside them, judged with the parts where they stand
+        decap = next((args for kind, t, args in ch.calls if t == 'decap'), None)
+        fanned = [r for r, tool, _p in a['parts'] if tool == 'bga' and r not in ('U3', 'U4')]
+        near = decap[decap.index('--near') + 1:] if decap and '--near' in decap else None
+        expect(fanned and near == fanned,
+               f"after a kept bus step the decap step names the arrays the chain fanned out ({near})")
+
+        # every ball array served by the bus step: no decap step at all, said why
+        bgas = [r for r, tool, _p in a['parts'] if tool == 'bga']
+        AP.bus_handoff = lambda before, after, arrays: {'served': bgas, 'nets': ['RAM_D13'] + pair, 'names': names}
+        _quiet(AP.run_plan, 'in', 'out', a, '.', effort_factor=2.0)
+        ch2 = made[-1]
+        expect(not [t for _, t, _ in ch2.calls if t == 'decap']
+               and 'served every ball array' in ch2.skipped.get('decap', ''),
+               f"every ball array served: the decap step is skipped ({ch2.skipped.get('decap')!r})")
+        AP.bus_handoff = lambda before, after, arrays: {
+            'served': ['U3', 'U4'], 'nets': ['RAM_D13'] + pair, 'names': names}
 
         made_fail = {'bus'}
         _quiet(AP.run_plan, 'in', 'out', a, '.', effort_factor=2.0)
         tags = [t for _, t, _ in made[-1].calls]
         expect('fanout_U3' in tags and 'fanout_U4' in tags,
                f"after a failed bus step every array is fanned out ({tags})")
+        decap = next((args for kind, t, args in made[-1].calls if t == 'decap'), [])
+        expect(decap and '--near' not in decap, "...and the decap step moves the parts by every array, as without one")
         fan = next(args for kind, t, args in made[-1].calls if t == 'fanout_U1')
         expect(plane_costs(fan) == plan and handed[-1] == plan
                and not [d for d in made[-1].decisions if d['tag'] == 'planes'],

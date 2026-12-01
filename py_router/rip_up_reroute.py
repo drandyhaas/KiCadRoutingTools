@@ -515,6 +515,13 @@ def _saved_route_collides(saved_result: dict, pcb_data: PCBData,
                                        config=config))
 
 
+#: A spacing short of the clearance by no more than this (mm) is no collision: copper laid AT the clearance -- two
+#: tracks on the grid, a track the router laid beside a saved one -- measures a rounding error under it (0.2 mm
+#: between centres reads 0.19999999999998863), and KiCad grades in whole nanometres. The plan's own check of a route
+#: it lays (single_ended_loop, rip_restore._copper_conflicts) allows the same.
+RESTORE_TOL = 1e-6
+
+
 def _saved_route_colliders(saved_result: dict, pcb_data: PCBData,
                            own_net_ids: List[int], clearance: float,
                            first_only: bool = False,
@@ -660,14 +667,14 @@ def _saved_route_colliders(saved_result: dict, pcb_data: PCBData,
             o = o_segs[i]
             if o.layer != s.layer:
                 continue
-            thr = hw + o.width / 2.0 + _clr(s.net_id, o, s.layer, 'track')
+            thr = hw + o.width / 2.0 + _clr(s.net_id, o, s.layer, 'track') - RESTORE_TOL
             if _seg_seg_dist_sq(s.start_x, s.start_y, s.end_x, s.end_y,
                                 o.start_x, o.start_y, o.end_x, o.end_y) < thr * thr:
                 if _hit('segment', o, s) and first_only:
                     return hits
         for i in via_idx.near(sx0, sy0, sx1, sy1):
             v = o_vias[i]
-            thr = hw + v.size / 2.0 + _clr(s.net_id, v, s.layer, 'layer')
+            thr = hw + v.size / 2.0 + _clr(s.net_id, v, s.layer, 'layer') - RESTORE_TOL
             if _pt_seg_dist_sq(v.x, v.y, s.start_x, s.start_y,
                                s.end_x, s.end_y) < thr * thr:
                 if _hit('via', v, s) and first_only:
@@ -682,12 +689,13 @@ def _saved_route_colliders(saved_result: dict, pcb_data: PCBData,
             if h2h > 0 and vv.drill > 0 and v.drill > 0 \
                     and not (id(vv) in inp_all and id(v) in inp_all):
                 thr = max(thr, vv.drill / 2.0 + v.drill / 2.0 + h2h)
+            thr -= RESTORE_TOL
             if (vv.x - v.x) ** 2 + (vv.y - v.y) ** 2 < thr * thr:
                 if _hit('via', v, vv) and first_only:
                     return hits
         for i in seg_idx.near(vv.x, vv.y, vv.x, vv.y):
             o = o_segs[i]
-            thr = vr + o.width / 2.0 + _clr(vv.net_id, o, o.layer, 'layer')
+            thr = vr + o.width / 2.0 + _clr(vv.net_id, o, o.layer, 'layer') - RESTORE_TOL
             if _pt_seg_dist_sq(vv.x, vv.y, o.start_x, o.start_y,
                                o.end_x, o.end_y) < thr * thr:
                 if _hit('segment', o, vv) and first_only:
@@ -987,8 +995,11 @@ def restore_net(net_id: int, saved_result: dict, ripped_net_ids: List[int],
     if _saved_route_collides(saved_result, pcb_data, ripped_net_ids, config.clearance,
                              config=config):
         net_label = '/'.join(str(r) for r in ripped_net_ids) or str(net_id)
+        _by = sorted({(pcb_data.nets[o.net_id].name if o.net_id in pcb_data.nets else str(o.net_id))
+                      for _k, o in _saved_route_colliders(saved_result, pcb_data, ripped_net_ids,
+                                                          config.clearance, config=config)})
         print(f"      restore skipped (net {net_label}): saved copper would short "
-              f"other-net copper; left ripped (#134)")
+              f"other-net copper ({', '.join(_by[:6])}); left ripped (#134)")
         if refused_sink is not None:
             refused_sink.update(ripped_net_ids)
         # Keep the refused route for the #134 recovery's LAST resort: if the

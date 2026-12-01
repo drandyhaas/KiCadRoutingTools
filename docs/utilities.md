@@ -2933,7 +2933,12 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    attempt that escaped most, then grazed least (`drc_grazes`, less what the
    decap step clears, #1685).
    BGA escapes take the same layer costs as the route step.
-4. **Decaps**: `place_fanout_clearance.py` once, after the fanouts. A 2-pad
+4. **Decaps**: `place_fanout_clearance.py` once, after the fanouts. After a
+   kept bus step it moves only the parts by the ball arrays the chain itself
+   fanned out (`--near`), and does not run when the bus step served every
+   ball array: the parts by an array the bus step served stay where its
+   escapes and its walled-ball check left them (moved, a signal resistor
+   pulled toward its own net's ball sealed another net's escape). A 2-pad
    C/R/FB part it leaves shorted to a BGA's fanout copper (a `short: true`
    pad-via or pad-segment item of `check_drc`, the copper on a net of that
    BGA's balls) is held in a re-fan of that BGA from the board it was fanned
@@ -2949,7 +2954,12 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    `route.py --force-reroute`, single-ended, named exactly where that name
    selects it alone (`route_diff.py` records the pairs it routes protected,
    #521, and only an exact name lifts that); a net that route lays no copper
-   for keeps its pair copper.
+   for keeps its pair copper. What its single-ended fallback laid for a pair
+   it could not couple is taken up (by uuid against the step's input, an
+   earlier step's escapes kept): the route step plans those members with every
+   other net. Laid first, one at a time, such a member ran along an edge
+   connector's finger row just past the fingers' inner ends and sealed their
+   only exits.
 6. **Route**: `route.py` over every net, with the poured nets and rails as
    power nets, a finer grid around fine-pitch parts and deeper rip-up on
    congested boards; the members of any pair `route_diff.py` could not couple

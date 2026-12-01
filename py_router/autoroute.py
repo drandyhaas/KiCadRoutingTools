@@ -48,7 +48,10 @@ congestion before the router starts:
                    that escaped most, then grazed least; an array the kept bus
                    step laid copper on is not fanned out again, and every
                    fanout leaves out the nets it handed on protected
-  4. decaps        place_fanout_clearance once, after the fanouts; a part it
+  4. decaps        place_fanout_clearance once, after the fanouts (after a
+                   kept bus step only by the ball arrays the chain fanned out:
+                   the parts by an array the bus step served stand where its
+                   escapes were judged); a part it
                    leaves shorted to a BGA's fanout copper is held in a re-fan
                    of that BGA (bga_fanout --immovable-refs, the BGA's whole
                    ladder, every later fanout replayed at its accepted rung),
@@ -59,7 +62,9 @@ congestion before the router starts:
                    in a DRC violation is ripped and routed again
                    single-ended, named exactly where that selects it alone
                    (route_diff records its pairs protected, #521, and only an
-                   exact name lifts that)
+                   exact name lifts that); what its single-ended fallback laid
+                   for a pair it could not couple is taken up, and the route
+                   step plans those members with every other net
   6. route         route.py over every net with the poured nets and rails as
                    power nets, a first pass that keeps signals off the planes,
                    a finer grid around fine-pitch parts, deeper rip-up on
@@ -1382,6 +1387,43 @@ def costs_after_bus(ch, h, costs):
     return priced
 
 
+def take_up_laid(ch, before, after, names, tag):
+    """The board AFTER with the tracks and vias of the nets NAMES that BEFORE
+    did not have (by uuid) taken out -- the copper one step laid for them --
+    written as the chain's next board (siblings carried), its path returned;
+    AFTER itself when the step laid them nothing. Said as a decision."""
+    import io as _io
+    from copy_board import copy_board
+    from kicad_parser import parse_kicad_pcb, board_uses_name_nets
+    from kicad_writer import remove_segments_from_content, remove_vias_from_content
+    with contextlib.redirect_stdout(_io.StringIO()), contextlib.redirect_stderr(_io.StringIO()):
+        pb, pa = parse_kicad_pcb(before), parse_kicad_pcb(after)
+    had = {x.uuid for x in list(pb.segments) + list(pb.vias) if x.uuid}
+    ids = {i for i, n in pa.nets.items() if n.name in set(names)}
+    segs = [s for s in pa.segments if s.net_id in ids and s.uuid and s.uuid not in had]
+    vias = [v for v in pa.vias if v.net_id in ids and v.uuid and v.uuid not in had]
+    if not segs and not vias:
+        return after
+    with open(after, encoding='utf-8') as fh:
+        content = fh.read()
+    names_by_id = ({i: n.name for i, n in pa.nets.items()}
+                   if board_uses_name_nets(content) else None)
+    content, n_s = remove_segments_from_content(content, segs, names_by_id)
+    content, n_v = remove_vias_from_content(content, vias, names_by_id)
+    ch.end_step()
+    ch.n += 1
+    out = os.path.join(ch.work, f'step{ch.n:02d}_{tag}.kicad_pcb')
+    with contextlib.redirect_stdout(_io.StringIO()):
+        copy_board(after, out)
+    with open(out, 'w', encoding='utf-8') as fh:
+        fh.write(content)
+    nets = sorted({pa.nets[x.net_id].name for x in segs + vias})
+    ch.decide(tag, True, f"took up the copper the pair step laid single-ended for {len(nets)} pair net(s) it "
+                         f"could not couple ({n_s} track(s), {n_v} via(s)): the route step plans them with every "
+                         f"other net", board=out, nets=nets)
+    return out
+
+
 def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_placement=False):
     ch = Chain(board, work, clearance=a['clearance'], baseline=os.path.abspath(board))
     L = a['layers']
@@ -1485,11 +1527,24 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
                       'from its pads')
 
     # 4. decaps, once, after the fanouts -- and again after a re-fan that
-    # holds the parts it left shorted
+    # holds the parts it left shorted. After a kept bus step, the parts by the
+    # ball arrays it served are not this step's: it fanned those arrays out and
+    # cleared the caps beneath them itself, and its escapes run out into the
+    # channel beside them, every ball's way out judged with the parts there
+    # (route_bus.walled_grade). Moved, such a part stood in an escape's mouth: a
+    # resistor beside an array pulled 0.7 mm toward its own net's ball, its pad
+    # 0.4 mm ahead of the end of another net's escape between two more at the
+    # ball pitch -- no via site at the end, no track's room past the pad -- and
+    # that net shipped open. So the step moves the parts near the arrays the
+    # chain fanned out (--near), and none where the bus step served them all.
+    near = [r for r, tool, _p in a['parts'] if tool == 'bga' and r not in served] if served else None
     if fanned and keep_placement:
         ch.skip('decap', '--keep-placement: no step moves a part')
+    elif fanned and near == []:
+        ch.skip('decap', 'the bus step served every ball array and cleared the caps beneath them '
+                         'itself; the chain fanned out no array of balls')
     elif fanned:
-        decap = ['{IN}', '{OUT}', '--clearance', str(a['clearance'])]
+        decap = ['{IN}', '{OUT}', '--clearance', str(a['clearance'])] + (['--near', *near] if near else [])
         out, _, _ = ch.run('decap', decap, 'decap')
         ch.accept(out)
         if out:
@@ -1517,12 +1572,24 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
             '--via-size', str(a['via']), '--via-drill', str(a['drill']),
             '--layers', *L, '--layer-costs', *costs,
             '--grid-step', str(a['grid'])], 'diffpairs')
+        pair_in = ch.cur
         ch.accept(out)
         # A pair it could not couple is left to the route step, with whatever
         # stubs it laid; those stubs block the partner unless they may be ripped.
         if out:
             rip = [a['globs'][n] for n in (s or {}).get('single_ended_followup_nets') or []
                    if n in a['globs']]
+            # ...and what its single-ended fallback laid for such a pair is taken
+            # up: the route step plans those members with every other net, from
+            # the copper they came with (an earlier step's escapes stay). Laid
+            # first, one at a time, a fallback member ran along an edge
+            # connector's finger row just past the fingers' inner ends and sealed
+            # five fingers' only exit; the route step planned round it and could
+            # not take it up (two such tracks, ripped one at a time, freed
+            # nothing), and four pair members and a ground finger shipped open.
+            left = [n for n in (s or {}).get('single_ended_followup_nets') or []]
+            if left:
+                ch.accept(take_up_laid(ch, pair_in, out, left, 'diffpairs_uncoupled'))
             # A pair net the step left in a DRC violation is laid again, single-ended.
             after = ch.drc_nets(out)
             if None not in (before, after):
