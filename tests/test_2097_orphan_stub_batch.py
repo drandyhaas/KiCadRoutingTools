@@ -24,6 +24,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -107,7 +108,7 @@ def main():
     check(f"LAYER {declared[0]}: 1" in out2, "the non-zero LAYER line is printed")
 
     print("4. a missing board fails closed and check_complete marks every layer")
-    bogus = os.path.join(ROOT, 'kicad_files', '__no_such_board_2097.kicad_pcb')
+    bogus = os.path.join(tempfile.mkdtemp(), 'no_such_board.kicad_pcb')
     rc3, out3 = cli(bogus)
     check(rc3 not in (0, 1), f"missing board exit {rc3} outside {{0,1}}")
     check('PARSE_FAILED' in out3, "missing board prints PARSE_FAILED")
