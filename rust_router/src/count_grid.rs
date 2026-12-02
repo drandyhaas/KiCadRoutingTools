@@ -41,6 +41,9 @@ pub struct CountGrid {
     tiles: Vec<Box<[u16; CELLS]>>,
     nonzero: Vec<u32>,
     len: usize,
+    /// Some count has reached SATURATED (it never leaves, so this never
+    /// clears short of `clear`).
+    saturated: bool,
     last_key: u64,
     last_idx: u32,
 }
@@ -53,6 +56,7 @@ impl Default for CountGrid {
             tiles: Vec::new(),
             nonzero: Vec::new(),
             len: 0,
+            saturated: false,
             last_key: 0,
             last_idx: NONE,
         }
@@ -119,6 +123,9 @@ impl CountGrid {
         let old = *c;
         let new = old.saturating_add(n);
         *c = new;
+        if new == SATURATED {
+            self.saturated = true;
+        }
         if old == 0 && new != 0 {
             self.nonzero[i] += 1;
             self.len += 1;
@@ -188,6 +195,14 @@ impl CountGrid {
     #[inline]
     pub fn len(&self) -> usize {
         self.len
+    }
+
+    /// True when some count has saturated: that cell's reference count is no
+    /// longer exact, so subtracting stamps from this grid does not give the
+    /// grid a fresh build without them would.
+    #[inline]
+    pub fn has_saturated(&self) -> bool {
+        self.saturated
     }
 
     #[inline]
@@ -325,6 +340,8 @@ mod tests {
         assert_eq!(g.get(5, -7), u16::MAX);
         assert!(g.contains(5, -7));
         assert_eq!(g.len(), 1);
+        assert!(g.has_saturated());
+        assert!(g.clone().has_saturated());
         assert!(!g.dec(5, -7));
         assert!(!g.sub(5, -7, u16::MAX));
         assert_eq!(g.get(5, -7), u16::MAX);
@@ -339,12 +356,21 @@ mod tests {
         assert_eq!(g.len(), 2);
         g.shrink_to_fit();
         assert_eq!(g.iter().count(), 2);
+        assert!(g.has_saturated());
 
         // One below the top still balances.
         g.add(-1, -1, u16::MAX - 1);
         assert!(g.sub(-1, -1, u16::MAX - 1));
         assert!(!g.contains(-1, -1));
         assert_eq!(g.len(), 2);
+
+        let mut h = CountGrid::default();
+        h.add(0, 0, u16::MAX - 1);
+        assert!(!h.has_saturated());
+        h.inc(0, 0);
+        assert!(h.has_saturated());
+        h.clear();
+        assert!(!h.has_saturated());
     }
 
     /// Cells at the opposite corners of the i32 range land in separate tiles

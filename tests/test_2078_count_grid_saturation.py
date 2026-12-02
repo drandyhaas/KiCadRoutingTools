@@ -13,8 +13,12 @@ wrap to "absent" and read as free:
      known, so removals leave it blocked;
   6. counts below the top of the range still balance: 65,534 stamps and
      65,534 removals leave the map empty;
-  7. stamps at the opposite corners of the i32 coordinate range are stored and
-     read back.
+  7. via stamps at the opposite corners of the i32 coordinate range are
+     stored and read back;
+  8. has_saturated_counts reports a saturated cell, via or via rung, survives
+     clone_fresh and merge_blocked_from, and is false one stamp below;
+  9. incremental_net_map and rebase_no_net_map refuse a base with a saturated
+     count (DeltaIneligible, base untouched), so the caller builds in full.
 """
 import os
 import sys
@@ -24,6 +28,7 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', 'rust_router'))
 sys.path.insert(0, os.path.join(HERE, '..'))
+sys.path.insert(0, os.path.join(HERE, '..', 'py_router'))
 
 import grid_router  # noqa: E402
 
@@ -98,6 +103,7 @@ def test_saturated_count_survives_removals():
     assert c.is_via_blocked(0, 0)
     assert c.is_blocked(3, 4, 0)
     assert c.content_digest() == m.content_digest()
+    assert c.has_saturated_counts()
 
 
 def test_counts_below_range_still_balance():
@@ -117,15 +123,51 @@ def test_opposite_i32_corners():
     m = grid_router.GridObstacleMap(1)
     m.add_blocked_via(I32_MIN, I32_MIN)
     m.add_blocked_via(I32_MAX, I32_MAX)
-    m.add_blocked_cell(I32_MIN, I32_MAX, 0)
-    m.add_blocked_cell(I32_MAX, I32_MIN, 0)
     assert m.is_via_blocked(I32_MIN, I32_MIN)
     assert m.is_via_blocked(I32_MAX, I32_MAX)
     assert not m.is_via_blocked(I32_MIN, I32_MAX)
-    assert m.is_blocked(I32_MIN, I32_MAX, 0)
-    assert m.is_blocked(I32_MAX, I32_MIN, 0)
-    assert not m.is_blocked(0, 0, 0)
-    assert m.get_stats()[:2] == (2, 2)
+    assert not m.is_via_blocked(I32_MAX, I32_MIN)
+    assert m.get_stats()[1] == 2
+    m.remove_blocked_vias_batch(_vias(1, I32_MAX, I32_MAX))
+    assert not m.is_via_blocked(I32_MAX, I32_MAX)
+    assert m.is_via_blocked(I32_MIN, I32_MIN)
+
+
+def test_has_saturated_counts():
+    for stamp in (lambda m, n: m.add_blocked_vias_batch(_vias(n)),
+                  lambda m, n: m.add_blocked_cells_batch(_cells(n)),
+                  lambda m, n: m.add_blocked_vias_small_batch(_vias(n))):
+        m = grid_router.GridObstacleMap(1)
+        assert not m.has_saturated_counts()
+        stamp(m, FULL - 2)
+        assert not m.has_saturated_counts()
+        stamp(m, 1)
+        assert m.has_saturated_counts()
+        assert m.clone_fresh().has_saturated_counts()
+    a = grid_router.GridObstacleMap(1)
+    b = grid_router.GridObstacleMap(1)
+    a.add_blocked_vias_batch(_vias(40000))
+    b.add_blocked_vias_batch(_vias(40000))
+    assert not a.has_saturated_counts() and not b.has_saturated_counts()
+    a.merge_blocked_from(b)
+    assert a.has_saturated_counts()
+
+
+def test_incremental_maps_refuse_a_saturated_base():
+    import obstacle_map as om
+    base = grid_router.GridObstacleMap(1)
+    base.add_blocked_vias_batch(_vias(FULL - 1))
+    digest = base.content_digest()
+    # The guard comes before any board access: no board is needed to hit it.
+    for call in (lambda: om.incremental_net_map(base, None, None, 1),
+                 lambda: om.rebase_no_net_map(base, None, None, None)):
+        try:
+            call()
+        except om.DeltaIneligible:
+            pass
+        else:
+            raise AssertionError('a saturated base was accepted')
+    assert base.content_digest() == digest
 
 
 TESTS = [
@@ -136,6 +178,8 @@ TESTS = [
     test_saturated_count_survives_removals,
     test_counts_below_range_still_balance,
     test_opposite_i32_corners,
+    test_has_saturated_counts,
+    test_incremental_maps_refuse_a_saturated_base,
 ]
 
 

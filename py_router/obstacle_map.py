@@ -369,7 +369,13 @@ def incremental_net_map(base, pcb_data, config, net_id, net_clearances=None):
     gates on `incremental_net_eligible`; a net this cannot derive raises
     DeltaIneligible and the caller builds it in full. `base` is not modified;
     the lift records on `pcb_data` are left as the base build set them (they
-    do not depend on the routed nets for an eligible net)."""
+    do not depend on the routed nets for an eligible net).
+
+    A base holding a saturated refcount (a cell stamped 65,535 times or more,
+    `has_saturated_counts`) raises DeltaIneligible too: that count is no
+    longer exact, so the subtraction would not give a fresh build's map."""
+    if base.has_saturated_counts():
+        raise DeltaIneligible('base holds a saturated refcount')
     minus, plus = build_base_obstacle_map(
         pcb_data, config, [], net_clearances=net_clearances,
         _clearance_floor=net_map_clearance_floor(config, net_clearances, net_id),
@@ -443,7 +449,13 @@ def rebase_no_net_map(base, snapshot, pcb_data, config, net_clearances=None,
     map equals a fresh build cell for cell (KICAD_NET_MAP_VERIFY=1 checks).
     Raises DeltaIneligible (base untouched) for a change no copper stamp
     covers: a copper graphic. The caller holds the lift records: a no-net
-    build's records come from pads and graphics, never from routed copper."""
+    build's records come from pads and graphics, never from routed copper.
+
+    A base holding a saturated refcount (`has_saturated_counts`) raises
+    DeltaIneligible as well, base untouched: that count is no longer exact,
+    so it cannot be carried forward."""
+    if base.has_saturated_counts():
+        raise DeltaIneligible('base holds a saturated refcount')
     new_snap = copper_snapshot(pcb_data, snapshot)
     removed, added = _copper_delta(snapshot, new_snap)
     kw = dict(net_clearances=net_clearances, _clearance_floor=clearance_floor)
