@@ -112,7 +112,10 @@ LAST_PROJECT_WRITES = []
 # project, by the project's absolute path, until that output's
 # fix_project_for_output takes it into its PROJECT_WRITES_JSON line (#2105):
 # by then the project already holds those values, so the writeback itself
-# sees nothing to change and the line used to omit them.
+# sees nothing to change and the line used to omit them. It holds ONE
+# project at most: a sync recording another project drops the rest, so a
+# process running many steps (a GUI session, a library caller that never
+# calls the writeback) never accumulates entries nobody reads.
 _INRUN_PROJECT_WRITES = {}
 
 # Net-class fields a writeback may lower, for EVERY class including Default.
@@ -2467,7 +2470,7 @@ def warn_if_missing_project_floor(input_pcb) -> bool:
 
 def apply_routed_floors(board_pcb: str, clearance=None, hole_clearance=None,
                         edge_clearance=None, clamp_nondefault_netclasses=False,
-                        verbose=False):
+                        verbose=False, record=True):
     """Set ``board_pcb``'s sibling ``.kicad_pro`` to the COPPER floors this run
     routed to, MID-RUN, so anything that grades the board before ``main()``'s
     authoritative writeback sees the floors the board will actually SHIP with.
@@ -2517,7 +2520,10 @@ def apply_routed_floors(board_pcb: str, clearance=None, hole_clearance=None,
     :func:`apply_targets_to_project` the writeback uses, so
     :func:`fix_project_for_output` stays authoritative and can never conflict
     with what this wrote. No-op when the board has no sibling project or no
-    floor was given. Returns the change strings (empty = nothing done)."""
+    floor was given. Returns the change strings (empty = nothing done).
+
+    ``record`` False: a scratch copy no writeback will ship (the oracle's
+    staged board), so its writes are not kept for a PROJECT_WRITES_JSON."""
     if not board_pcb or (clearance is None and hole_clearance is None
                          and edge_clearance is None):
         return []
@@ -2559,7 +2565,11 @@ def apply_routed_floors(board_pcb: str, clearance=None, hole_clearance=None,
         os.replace(tmp_pro, pro)
     except OSError:
         return []
-    _INRUN_PROJECT_WRITES.setdefault(os.path.abspath(pro), []).extend(changes)
+    if record:
+        _key = os.path.abspath(pro)
+        _kept = _INRUN_PROJECT_WRITES.get(_key, []) + list(changes)
+        _INRUN_PROJECT_WRITES.clear()
+        _INRUN_PROJECT_WRITES[_key] = _kept
     if verbose:
         print(f"  In-run DRC floors (#650): set {len(changes)} value(s) in "
               f"{os.path.basename(pro)} to the routed floors so the in-run "

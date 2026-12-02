@@ -110,6 +110,22 @@ def part2(tmp):
         doc = json.loads(lines[0][len('PROJECT_WRITES_JSON: '):])
         check('its writes name the in-run edge write',
               any(KEY in c for c in doc.get('writes', [])), str(doc))
+    reg = getattr(fk, '_INRUN_PROJECT_WRITES', None)
+    check('the writeback took the in-run record (nothing kept after it)',
+          reg == {}, str(reg))
+    # a process running many steps (a GUI session) never collects records
+    # nobody reads: syncs of other projects, with no writeback to take them,
+    # leave at most the latest one
+    for name in ('a', 'b', 'c'):
+        o = os.path.join(d, name + '.kicad_pcb')
+        shutil.copy(src, o)
+        shutil.copy(os.path.splitext(src)[0] + '.kicad_pro',
+                    os.path.join(d, name + '.kicad_pro'))
+        fk.apply_routed_floors(o, edge_clearance=pin)
+    reg = getattr(fk, '_INRUN_PROJECT_WRITES', None) or {}
+    check('unread in-run records do not accumulate (one project at most)',
+          list(reg) == [os.path.abspath(os.path.join(d, 'c.kicad_pro'))],
+          str(list(reg)))
 
 
 def part3(tmp):

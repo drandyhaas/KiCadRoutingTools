@@ -6628,7 +6628,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                         apply_routed_floors(_staged,
                                             clearance=config.clearance,
                                             edge_clearance=_edge_for_project(config),
-                                            clamp_nondefault_netclasses=False)
+                                            clamp_nondefault_netclasses=False,
+                                            record=False)
                     except Exception as _e650:
                         print(f"  (in-run DRC floor sync skipped: {_e650})")
                 _links = (kicad_unconnected(_staged, _ocli) if _ow else None)
