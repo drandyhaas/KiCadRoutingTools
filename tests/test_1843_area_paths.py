@@ -145,6 +145,7 @@ REGISTRY = {
     'route_planes.py:build_plane_base_obstacles': ('exempt', "a split plane's spine: KiCad's fill keeps the clearance"),
     'routing_diagnostics.py:same_net_pad_seal_hint': ('exempt', 'a diagnostic on a scratch map'),
     'area_clearance.py:composed_builder.deco.build': ('exempt', "the composition itself: its own stamp is a tight area's no-via edge band"),
+    'diff_pair_routing.py:route_diff_pair_with_obstacles': ('exempt', 'forbids the via sites a pair route was rejected for (#2077), released after the pair'),
 }
 
 STAMP = re.compile(r'^(add|remove)_(static_)?blocked_')
