@@ -1049,24 +1049,6 @@ def _route_terminal_set(state, pair: DiffPairNet, pair_name: str,
                 # Every leg was electrically short - nothing coupled to merge,
                 # but this is success: the whole pair goes to single-ended.
                 return leg_results, None, se_terminals
-            # #444 chain-completion seam re-ask: every committed leg (pose,
-            # hybrid, or relocated) gets the island-aware joint whole-
-            # connection polish against the FINAL chain state -- the
-            # per-assembly re-ask only reaches hybrid candidates, and the
-            # winning construction is often the pose leg.
-            import os as _os
-            from diff_pair_routing import seam_reask_chain_leg
-            _pcb = state.pcb_data
-            _cfg = state.config
-            _leg_obs = build_diff_pair_leg_obstacles(
-                state.base_obstacles, _pcb, _cfg,
-                state.routed_net_ids, state.remaining_net_ids,
-                state.all_unrouted_net_ids, pair.p_net_id, pair.n_net_id,
-                state.gnd_net_id, state.track_proximity_cache,
-                state.layer_map)
-            for _lr in leg_results:
-                seam_reask_chain_leg(_pcb, pair, _cfg, _leg_obs,
-                                     _cfg.layers, _lr)
             # Merge legs into a single result for bookkeeping (rip-up, sync,
             # caches). Segments/vias are already in pcb_data - the merged
             # result must NOT be passed to add_route_to_pcb_data again.
@@ -1265,7 +1247,7 @@ def _route_chain_attempt(state, pair: DiffPairNet, pair_name: str,
             hyb = _route_direct_coupled_middle(
                 pcb_data, pair, config, obstacles, config.layers,
                 leg_obstacles=leg_obstacles, endpoints=hyb_eps, terminal_pads=_leg_pads,
-                leg_fallback=leg_fallback)
+                leg_fallback=leg_fallback, defer_via_landing=True)
             if (hyb is not None and not hyb.get('failed') and
                     not _pn_tracks_cross(hyb.get('new_segments', []), pair.p_net_id, pair.n_net_id) and
                     not _crosses_committed_legs(hyb.get('new_segments', []), committed_segments)):
@@ -1303,4 +1285,33 @@ def _route_chain_attempt(state, pair: DiffPairNet, pair_name: str,
         used_dir = result['target_base_dir']
         forced_dir_next = (-used_dir[0], -used_dir[1])
 
+    if leg_results:
+        # #444 chain-completion seam re-ask: every committed leg (pose,
+        # hybrid, or relocated) gets the island-aware joint whole-
+        # connection polish against the FINAL chain state -- the
+        # per-assembly re-ask only reaches hybrid candidates, and the
+        # winning construction is often the pose leg.
+        from diff_pair_routing import seam_reask_chain_leg, chain_via_landing_conflicts
+        _leg_obs = build_diff_pair_leg_obstacles(
+            state.base_obstacles, pcb_data, config,
+            state.routed_net_ids, state.remaining_net_ids,
+            state.all_unrouted_net_ids, pair.p_net_id, pair.n_net_id,
+            state.gnd_net_id, state.track_proximity_cache,
+            state.layer_map)
+        for _lr in leg_results:
+            seam_reask_chain_leg(pcb_data, pair, config, _leg_obs,
+                                 config.layers, _lr)
+        # #2077: the chain's layer-change vias, where they land, once the
+        # re-ask can no longer replace a leg
+        _vz = chain_via_landing_conflicts(pcb_data, leg_results, pair.p_net_id,
+                                          pair.n_net_id, config)
+        if _vz:
+            _v, _k, _o, _sh = _vz[0]
+            _what = (f"pad {_o.component_ref}.{_o.pad_number}" if _k == 'pad'
+                     else f"{_k} (net {_o.net_id})")
+            print(f"  Chain FAILED: layer-change via at ({_v.x:.3f},{_v.y:.3f}) lands "
+                  f"{_sh:.3f}mm inside the clearance of {_what} (issue #2077) - "
+                  f"ripping {len(leg_results)} committed leg(s)")
+            rip_attempt()
+            return None, []
     return leg_results, se_terminals

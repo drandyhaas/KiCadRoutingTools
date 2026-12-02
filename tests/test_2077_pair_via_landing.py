@@ -10,7 +10,10 @@ and re-routes with the rejected site forbidden.
 
   1. unit: `_pair_via_landing_conflicts` flags a via landing inside a foreign
      via's clearance, and not one that lands exactly at it.
-  2. end to end: route_diff.py on a board whose wall forces a layer change
+  2. a multipoint chain's legs are judged once the chain seam re-ask has
+     run, when they are already on the board: the legs' own copper is not
+     an item, a foreign via still is.
+  3. end to end: route_diff.py on a board whose wall forces a layer change
      next to a locked foreign via -- the pair routes, and every P/N via
      clears the foreign via (copper and hole-to-hole).
 
@@ -33,7 +36,8 @@ sys.path.insert(0, os.path.join(ROOT_DIR, 'py_router'))
 from run_utils import evidence, run_step  # noqa: E402
 from kicad_parser import PCBData, Via  # noqa: E402
 from routing_config import GridRouteConfig  # noqa: E402
-from diff_pair_routing import _pair_via_landing_conflicts  # noqa: E402
+from diff_pair_routing import (_pair_via_landing_conflicts,  # noqa: E402
+                               chain_via_landing_conflicts)
 
 CLEARANCE = 0.15
 VIA, DRILL = 0.5, 0.3
@@ -65,6 +69,29 @@ def test_unit_landing_gate():
                                             layers=['F.Cu', 'B.Cu'], net_id=3)],
                                        pcb, 1, 2, cfg) == []
     print("  ok: the landing gate flags a 12 um shortfall, not a via at clearance")
+
+
+def test_chain_legs_on_board():
+    cfg = GridRouteConfig()
+    cfg.clearance = CLEARANCE
+    cfg.layers = ['F.Cu', 'B.Cu']
+    cfg.via_size, cfg.via_drill = VIA, DRILL
+    cfg.hole_to_hole_clearance = 0.25
+    foreign = Via(x=0.0, y=0.0, size=VIA, drill=DRILL,
+                  layers=['F.Cu', 'B.Cu'], net_id=4)
+    need = VIA + CLEARANCE
+    # the P/N vias sit 0.6 mm apart, inside each other's foreign-net
+    # clearance: the via placer's spacing, not an item for this gate
+    pv = Via(x=5.0, y=0.0, size=VIA, drill=DRILL, layers=['F.Cu', 'B.Cu'], net_id=1)
+    nv = Via(x=5.6, y=0.0, size=VIA, drill=DRILL, layers=['F.Cu', 'B.Cu'], net_id=2)
+    leg = {'new_vias': [pv, nv], 'new_segments': []}
+    pcb = PCBData(footprints={}, nets={}, segments=[], vias=[foreign, pv, nv],
+                  board_info=None, pads_by_net={})
+    assert chain_via_landing_conflicts(pcb, [leg], 1, 2, cfg) == []
+    pv.x, nv.x = need - 0.012, need - 0.012 + 0.6
+    hits = chain_via_landing_conflicts(pcb, [leg], 1, 2, cfg)
+    assert len(hits) == 1 and hits[0][0] is pv and hits[0][2] is foreign, hits
+    print("  ok: committed legs ignore their own copper, flag a foreign via")
 
 
 def _write_board(d):
@@ -147,5 +174,6 @@ def test_route_lands_vias_clear():
 
 if __name__ == '__main__':
     test_unit_landing_gate()
+    test_chain_legs_on_board()
     test_route_lands_vias_clear()
     print("PASS test_2077_pair_via_landing")

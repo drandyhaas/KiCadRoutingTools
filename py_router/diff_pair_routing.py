@@ -3757,6 +3757,24 @@ def _pair_via_landing_conflicts(new_vias, pcb_data, p_net_id, n_net_id, config):
     return out
 
 
+def chain_via_landing_conflicts(pcb_data, leg_results, p_net_id, n_net_id, config):
+    """`_pair_via_landing_conflicts` for a multipoint chain's committed legs,
+    after the chain seam re-ask (#2077). The legs are already on the board, so
+    the board is read without them: the pair's own new copper is not an item
+    here, as for one leg."""
+    from types import SimpleNamespace
+    mine = {id(x) for r in leg_results
+            for x in (r.get('new_vias') or []) + (r.get('new_segments') or [])}
+    view = SimpleNamespace(
+        vias=[v for v in (getattr(pcb_data, 'vias', None) or ()) if id(v) not in mine],
+        segments=[s for s in (getattr(pcb_data, 'segments', None) or ())
+                  if id(s) not in mine],
+        pads_by_net=getattr(pcb_data, 'pads_by_net', None) or {})
+    return _pair_via_landing_conflicts(
+        [v for r in leg_results for v in (r.get('new_vias') or [])], view,
+        p_net_id, n_net_id, config)
+
+
 def _via_probe_cells(via_spacing, config):
     """The whole cells off the centreline at which the pose router tests each
     P/N via site (its ``diff_pair_via_spacing``), along the heading's grid
@@ -3893,7 +3911,7 @@ _LEGS_UNATTACHED = "terminal legs could not attach to the coupled middle"
               lambda a: (a['obstacles'],), centerline=True)
 def _route_direct_coupled_middle(pcb_data, diff_pair, config, obstacles, layer_names,
                                  leg_obstacles=None, endpoints=None, terminal_pads=None,
-                                 leg_fallback=None):
+                                 leg_fallback=None, defer_via_landing=False):
     """Hybrid coupled middle (last resort): route a clean parallel P/N pair
     straight from the source via-midpoint to the target via-midpoint on the
     open layer -- no escape-direction setback, no connectors, no polarity stage.
@@ -4351,12 +4369,6 @@ def _route_direct_coupled_middle(pcb_data, diff_pair, config, obstacles, layer_n
                 if _gz[0] == 'pad' and getattr(_gz[1], 'net_id', None) in (p_net_id, n_net_id):
                     _partner_pad_graze[0] = _gz[2]
                 return None, "coupled middle " + _graze_reason(_gz)
-            # #2077: the middle's transition vias, where they land
-            _vz = _pair_via_landing_conflicts(p_vias + n_vias, pcb_data, p_net_id,
-                                              n_net_id, config)
-            if _vz:
-                _v, _k, _o, _sh = _vz[0]
-                return None, "coupled middle via " + _graze_reason((_k, _o, _v, _sh))
 
             # Attach each terminal to its middle near-end with point-to-point single-ended
             # legs. The partner net's copper (its middle + already-committed legs + fanout
@@ -4649,6 +4661,17 @@ def _route_direct_coupled_middle(pcb_data, diff_pair, config, obstacles, layer_n
                           f"{_best_joint[0]:.1f})")
                     all_segs = _best_joint[1]
                     all_vias = _best_joint[2]
+            # #2077: the vias this candidate ships, where they land -- judged
+            # on the finished candidate, since the seam re-ask above can
+            # replace the middle's own vias. A chain leg defers it: the chain
+            # seam re-ask can still replace the leg, so the chain judges its
+            # legs once that has run (`chain_via_landing_conflicts`).
+            _vz = (None if defer_via_landing else
+                   _pair_via_landing_conflicts(all_vias, pcb_data, p_net_id,
+                                               n_net_id, config))
+            if _vz:
+                _v, _k, _o, _sh = _vz[0]
+                return None, "assembled route via " + _graze_reason((_k, _o, _v, _sh))
             length = sum(math.hypot(s.end_x - s.start_x, s.end_y - s.start_y) for s in all_segs)
             return {'p_sign': ps, 'all_segs': all_segs, 'all_vias': all_vias,
                     'leg_segs': leg_segs, 'iters': iters + leg_iters,
