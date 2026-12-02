@@ -244,14 +244,6 @@ def _erode_depth(mask: np.ndarray, depth: int) -> np.ndarray:
     return dist
 
 
-# A refresh re-emits only the window it re-eroded. `_regen_rows` scans the
-# whole state (mask & dist over W*H) on every copper change -- a real 165-part
-# board paid ~58 ms x 918 changes for that. Outside the window neither mask nor
-# dist moved, so the old rows there are already exact. KICAD_FRAG_ROWS=full
-# restores the whole-state rebuild.
-_FRAG_ROWS_WINDOW = os.environ.get('KICAD_FRAG_ROWS', 'win') != 'full'
-
-
 class _PourState:
     """Live raster of one filled pour island (dynamic mode)."""
     __slots__ = ('li', 'layer', 'net_id', 'net_name', 'gx0', 'gy0', 'W', 'H',
@@ -362,7 +354,7 @@ class FragilityField:
         ])
 
     def _regen_rows_window(self, st, wj0, wj1, wi0, wi1):
-        """Windowed `_regen_rows` (see `_FRAG_ROWS_WINDOW`).
+        """`_regen_rows` over one window of the state, for `refresh`.
 
         Reproduces the whole-state rebuild cell for cell: every grid cell in
         [wj0,wj1) x [wi0,wi1) is re-evaluated from the CURRENT mask/dist, and
@@ -454,12 +446,11 @@ class FragilityField:
             dist = _erode_depth(st.mask[cj0:cj1, ci0:ci1], self.depth)
             st.dist[wj0:wj1, wi0:wi1] = dist[wj0 - cj0:wj1 - cj0,
                                              wi0 - ci0:wi1 - ci0]
-            if _FRAG_ROWS_WINDOW:
-                # The COMPUTE window: _carve_window rebuilt st.mask out to
-                # cj0/cj1, and _regen_rows reads the mask.
-                self._regen_rows_window(st, cj0, cj1, ci0, ci1)
-            else:
-                self._regen_rows(st)
+            # The COMPUTE window: _carve_window rebuilt st.mask out to cj0/cj1
+            # and dist moved only inside it, so the rows outside are exact.
+            # A whole-state rebuild here (mask & dist over W*H) cost ~58 ms
+            # per copper change on a 165-part board.
+            self._regen_rows_window(st, cj0, cj1, ci0, ci1)
             changed.add(st.net_id)
         if changed:
             self.publish(changed)
