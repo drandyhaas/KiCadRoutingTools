@@ -1817,6 +1817,64 @@ def chamfered_pad_from_text(pad_text: str, pad_shape: str, w: float, h: float,
                                     ratio, rratio * min(w, h))], rratio)
 
 
+def trapezoid_pad_polygon(cx: float, cy: float, w: float, h: float,
+                          dx: float, dy: float,
+                          abs_rotation_deg: float) -> List[Tuple[float, float]]:
+    """The copper outline of KiCad's trapezoid pad, in board mm (#2103).
+
+    `w` x `h` is the pad-frame `(size ...)` and (`dx`, `dy`) its
+    `(rect_delta ...)`: each corner moves by half the delta, as pcbnew's
+    PAD::BuildEffectiveShapes builds it -- dx shortens the +x side and
+    lengthens the -x side, dy widens the +y side and narrows the -y side.
+    The corners are turned by the pad's ABSOLUTE angle with KiCad's negate
+    convention (as chamfered_rect_polygon) about the copper centre (`cx`,
+    `cy`). Exact: a trapezoid has no curve."""
+    hx, hy, tx, ty = w / 2.0, h / 2.0, dx / 2.0, dy / 2.0
+    # Clockwise on screen from the top-left corner, as pcbnew lists them.
+    local = [(-hx + ty, -hy - tx), (hx - ty, -hy + tx),
+             (hx + ty, hy - tx), (-hx - ty, hy + tx)]
+    rad = math.radians(-abs_rotation_deg)
+    c, s = math.cos(rad), math.sin(rad)
+    return [(cx + x * c - y * s, cy + x * s + y * c) for x, y in local]
+
+
+def trapezoid_delta_from_text(pad_text: str, pad_layers: Sequence[str],
+                              board_copper: Sequence[str]):
+    """`((dx, dy), (grow_x, grow_y))` for a trapezoid pad block (#2103).
+
+    (dx, dy) is the base `(rect_delta ...)`, the one the outline is built
+    from; (grow_x, grow_y) is how far the pad-frame box must grow so it still
+    holds the copper -- |dy| across, |dx| along -- as the MAX over the copper
+    layers the pad is on, read from a KiCad 9 `(padstack ...)` the way
+    `_padstack_copper_size` reads sizes (build_pcb_data_from_board takes the
+    same max over PAD.GetDelta(layer))."""
+    delta_re = r'\(rect_delta\s+(%s)\s+(%s)\)' % (AT_NUM, AT_NUM)
+    pm = re.search(r'\(padstack\b', pad_text)
+    head = pad_text[:pm.start()] if pm else pad_text
+    m = re.search(delta_re, head)
+    base = (float(m.group(1)), float(m.group(2))) if m else (0.0, 0.0)
+    deltas = [base]
+    if pm:
+        blk = pad_text[pm.start():find_matching_paren(pad_text, pm.start())]
+        mm = re.search(r'\(mode\s+(\w+)\)', blk)
+        mode = mm.group(1) if mm else 'normal'
+        per = {}
+        for lm in re.finditer(r'\(layer\s+"([^"]+)"', blk):
+            lb = blk[lm.start():find_matching_paren(blk, lm.start())]
+            dm = re.search(delta_re, lb)
+            if dm:
+                per[lm.group(1)] = (float(dm.group(1)), float(dm.group(2)))
+        on = [ln for ln in board_copper if '*.Cu' in pad_layers or ln in pad_layers]
+        for ln in on:
+            if ln == 'F.Cu' or mode not in ('front_inner_back', 'custom'):
+                continue
+            if mode == 'front_inner_back':
+                deltas.append(per.get('B.Cu' if ln == 'B.Cu' else 'Inner', base))
+            else:
+                deltas.append(per.get(ln, base))
+    return base, (max(abs(d[1]) for d in deltas), max(abs(d[0]) for d in deltas))
+
+
 def _custom_pad_global_polygons(pad_text: str, global_x: float, global_y: float,
                                 pad_abs_rotation_deg: float):
     """Real copper outline(s) of a custom pad in GLOBAL board mm (issue #188).
@@ -2250,20 +2308,27 @@ def _pcbnew_custom_copper_is_anchor(pad, to_mm, eps: float = 1e-4) -> bool:
         return False
 
 
-def _pcbnew_chamfered_pad_polygons(pad, to_mm):
-    """`[outline]` in board mm for a live pcbnew chamfered-rect pad, else None
-    (#1450) -- `chamfered_pad_from_text` for the GUI path.
+def _pcbnew_effective_pad_polygons(pad, to_mm):
+    """`[outline]` in board mm for a live pcbnew chamfered-rect pad (#1450) or
+    trapezoid pad with a non-zero delta (#2103), else None --
+    `chamfered_pad_from_text` / `trapezoid_pad_polygon` for the GUI path.
 
     The outline is pcbnew's effective polygon, which tests/
-    test_1450_chamfered_pad_pcbnew.py holds the text path's
-    chamfered_rect_polygon to. Should pcbnew give none, the pad keeps its box
-    (as a custom pad does). A per-layer padstack is left to its box, as on the
-    text path."""
+    test_1450_chamfered_pad_pcbnew.py and test_2103_trapezoid_pad_pcbnew.py
+    hold the text path's builders to. Should pcbnew give none, the pad keeps
+    its box (as a custom pad does). A per-layer padstack is left to its box,
+    as on the text path."""
     try:
         import pcbnew as _pn
-        if pad.GetShape() != getattr(_pn, 'PAD_SHAPE_CHAMFERED_RECT', object()):
-            return None
-        if not pad.GetChamferPositions():
+        shape = pad.GetShape()
+        if shape == getattr(_pn, 'PAD_SHAPE_CHAMFERED_RECT', object()):
+            if not pad.GetChamferPositions():
+                return None
+        elif shape == getattr(_pn, 'PAD_SHAPE_TRAPEZOID', object()):
+            _d = pad.GetDelta(pad.GetLayer())
+            if not _d.x and not _d.y:
+                return None
+        else:
             return None
         if hasattr(pad, 'Padstack') and pad.Padstack().Mode() != _pn.PADSTACK.MODE_NORMAL:
             return None
@@ -5451,6 +5516,15 @@ def extract_footprints_and_pads(content: str, nets: Dict[int, Net],
             # geometry stays exact; genuine diagonal pads keep a residual
             # rect_rotation the obstacle/DRC geometry applies.
             _frame_size = (size_x, size_y)  # pad frame, for a chamfer (#1450)
+            # A trapezoid (#2103): its `(rect_delta dx dy)` moves each corner
+            # by half the delta, so the copper reaches |dy|/2 past the size
+            # across and |dx|/2 along. Grow the box to hold it, for every
+            # reader that takes the box; the exact outline is set below.
+            _trap_delta = None
+            if pad_shape == 'trapezoid':
+                _trap_delta, (_gx, _gy) = trapezoid_delta_from_text(
+                    pad_text, pad_layers, board_copper)
+                size_x, size_y = size_x + _gx, size_y + _gy
             if not custom_resolved:
                 size_x, size_y, rect_rotation = _resolve_pad_rect(size_x, size_y, pad_rotation)
 
@@ -5559,6 +5633,13 @@ def extract_footprints_and_pads(content: str, nets: Dict[int, Net],
                 if _chamfered is not None:
                     pad_polygons, roundrect_rratio = _chamfered
                     pad_shape = 'roundrect'
+            elif (_trap_delta is not None and any(_trap_delta)
+                  and not re.search(r'\(padstack\s', pad_text)):
+                # The trapezoid's own outline (#2103). A per-layer padstack is
+                # left to its grown box, as a chamfered one is.
+                pad_polygons = [trapezoid_pad_polygon(
+                    global_x, global_y, _frame_size[0], _frame_size[1],
+                    _trap_delta[0], _trap_delta[1], pad_rotation)]
 
             pad = Pad(
                 component_ref=reference,
@@ -9984,7 +10065,19 @@ def build_pcb_data_from_board(board, guide_layer: str = "User.1",
                 # A chamfered rect (#1450): its cut corners are not copper.
                 # pcbnew's effective polygon is the outline the text parser
                 # builds (chamfered_rect_polygon), already in board mm.
-                pad_polygons = _pcbnew_chamfered_pad_polygons(pad, to_mm)
+                pad_polygons = _pcbnew_effective_pad_polygons(pad, to_mm)
+                # A trapezoid's box grows to hold the copper its delta adds
+                # (#2103), the max over its copper layers as on the text path
+                # (`trapezoid_delta_from_text`).
+                if shape == 'trapezoid':
+                    try:
+                        _lyrs = [_lyr for _lyr in pad.GetLayerSet().CuStack()
+                                 if copper_id_to_name.get(_lyr) in _board_cu_names]
+                        _ds = [pad.GetDelta(_lyr) for _lyr in _lyrs or [pad.GetLayer()]]
+                        size_x += max(abs(to_mm(_d.y)) for _d in _ds)
+                        size_y += max(abs(to_mm(_d.x)) for _d in _ds)
+                    except Exception:
+                        pass
                 # Resolve the pad rectangle into board space (keyed on the absolute
                 # total rotation, not pad_rotation alone — see the text-parser path).
                 size_x, size_y, rect_rotation = _resolve_pad_rect(size_x, size_y, pad_rotation)

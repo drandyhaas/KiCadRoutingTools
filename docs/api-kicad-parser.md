@@ -175,7 +175,7 @@ pads that `net_id`'s copper may ignore because a footprint's
 | `drill` | float | Drill diameter (0 for SMD, > 0 for through-hole). Oval/slot drills (`(drill oval w h)`) report `max(w, h)` so they keep `> 0` / through-hole semantics. Read in exponent form too: `(drill 1e-06)` is 1 nm, not 1 mm. |
 | `drill_w`, `drill_h` | float | A slot drill's size in the PAD frame (`0` = round). Use `pad_drill_capsule` / `pad_drill_circles` ([helpers](#pad-and-copper-helpers)) for the real slot geometry, not `drill` |
 | `hole_x`, `hole_y` | Optional[float] | The drill position when the pad's copper is OFFSET from it (`(drill (offset x y))`, castellated-module paddles); `None` = the hole is at `global_x`/`global_y`. `global_x`/`global_y` is always the COPPER centre |
-| `polygons` | Optional[List[List[Tuple]]] | A custom pad's real copper outline(s), or a chamfered-rect pad's outline, GLOBAL mm (see below); `None` for ordinary pads, which `size_x`/`size_y` model exactly |
+| `polygons` | Optional[List[List[Tuple]]] | A custom pad's real copper outline(s), or a chamfered-rect or trapezoid pad's outline, GLOBAL mm (see below); `None` for ordinary pads, which `size_x`/`size_y` model exactly |
 | `pinfunction` | str | Pin function from the schematic (`'TX'`, `'~RESET'`) |
 | `pintype` | str | Pin electrical type (`'passive'`, `'input'`, `'power_in'`) |
 | `pad_type` | str | Pad kind: `'smd'`, `'thru_hole'`, `'np_thru_hole'`, `'connect'`. NPTH pads carry **no copper** (their size is just the mask opening, even when `layers` lists `*.Cu`), so copper-clearance checks skip them; only their drill hole matters. |
@@ -232,6 +232,17 @@ polygon, and the two agree to within pcbnew's arc error. `shape` reads
 `'roundrect'` and `size_x`/`size_y` stay the pad's box. A pad with a per-layer
 padstack keeps its box. A paste opening with a positive margin is the grown
 box (a superset); at zero or a negative margin it is the copper outline.
+
+A **trapezoid** pad -- `trapezoid` with `(rect_delta dx dy)` -- carries its
+outline in `polygons` the same way (#2103): each corner moves by half the
+delta, as pcbnew builds it, so `dx` shortens the pad's +x side and lengthens
+its -x side, and `dy` widens its +y side and narrows its -y side, all in the
+pad's own frame, turned by its absolute angle about the copper centre
+(`trapezoid_pad_polygon`; the live path takes pcbnew's effective polygon).
+`size_x`/`size_y` are the pad's box grown by `|dy|` across and `|dx|` along, so
+a reader of the box alone still holds all of the copper. A trapezoid with no
+delta is its rectangle and carries no outline; a per-layer padstack keeps its
+grown box. Its paste opening follows the chamfered rule above.
 
 ### `Segment`
 
@@ -711,7 +722,7 @@ actually consumes: board info (layers, bounds, and the stackup layer by layer:
 name, type, thickness, epsilon_r, loss tangent), nets, duplicate references,
 footprint locks, sheet fields and net-tie groups, footprint and per-pad
 geometry (position, size, `rect_rotation`, `roundrect_rratio`,
-`local_clearance`, `zone_connection` (pad and footprint), drill, layers, and a custom or chamfered pad's `polygons`, compared as
+`local_clearance`, `zone_connection` (pad and footprint), drill, layers, and a custom, chamfered or trapezoid pad's `polygons`, compared as
 the UNION each path describes -- pcbnew merges the primitives into one ring,
 the text parser keeps one per primitive -- by `_polygon_union_excess`, both
 ways), track and via geometry (matched as a multiset, not just counts; net 0
