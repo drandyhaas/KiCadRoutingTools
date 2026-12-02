@@ -3417,6 +3417,34 @@ def footprint_copper_is_functional(pad_count: int) -> bool:
     return pad_count > 0
 
 
+_INNER_COPPER_LAYER_RE = re.compile(r'In\d+\.Cu')
+
+
+def copper_text_destination(layer: str):
+    """The layer board-level text on copper layer `layer` is MOVED to, or
+    None when `layer` is not copper (#2104).
+
+    Board text (`gr_text`, `gr_text_box`) is not modelled as copper, so a
+    text left on a copper layer is a short the router never saw. The writers
+    therefore move it off copper rather than model it: F.Cu -> F.SilkS,
+    B.Cu -> B.SilkS (kept visible on the matching face), and any INNER
+    copper layer -> Cmts.User (an inner layer has no silkscreen). A
+    knockout text is moved like any other; the caller keeps its knockout
+    flag, which KiCad loads on the destination layer.
+
+    Takes a canonical layer NAME, so the CLI writer (file text) and the GUI
+    mover (pcbnew layer id -> `BOARD.GetStandardLayerName`) ask the same
+    question and cannot answer it differently.
+    """
+    if layer == 'F.Cu':
+        return 'F.SilkS'
+    if layer == 'B.Cu':
+        return 'B.SilkS'
+    if _INNER_COPPER_LAYER_RE.fullmatch(layer or ''):
+        return 'Cmts.User'
+    return None
+
+
 def _footprint_edge_points(content: str, chord_eps: float = BOUNDS_CHORD_EPS
                            ) -> List[Tuple[float, float]]:
     """GLOBAL points of footprint-embedded Edge.Cuts shapes (fp_line/fp_rect/

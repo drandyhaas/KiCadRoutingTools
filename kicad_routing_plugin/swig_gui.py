@@ -1456,7 +1456,7 @@ class RoutingDialog(wx.Dialog):
         # Move copper text
         self.move_text_check = wx.CheckBox(options_scroll, label="Move copper text to silkscreen")
         self.move_text_check.SetValue(True)
-        self.move_text_check.SetToolTip("Move gr_text from copper layers to silkscreen to prevent routing interference")
+        self.move_text_check.SetToolTip("Move board text off copper layers (F.Cu/B.Cu to silkscreen, inner layers to Cmts.User) to prevent routing interference")
         options_inner.Add(self.move_text_check, 0, wx.ALL, 3)
 
         # Add teardrops
@@ -2222,6 +2222,10 @@ class RoutingDialog(wx.Dialog):
                 # for the create path, but nothing ever supplied it, so the
                 # checkbox was dead here. Both plane modes get it now.
                 'add_teardrops': self.add_teardrops_check.GetValue(),
+                # #2104: the one "Move copper text to silkscreen" box decides
+                # for the Planes tab's apply too (route_planes' writer always
+                # moves board text off copper, as route.py's does).
+                'move_copper_text': self.move_text_check.GetValue(),
                 # #424: route_planes.py passes --ripup-blocker-select to
                 # create_plane; the shared Basic-tab dropdown must reach the plane
                 # engine too or a non-default blocker strategy applies to signal
@@ -4749,21 +4753,11 @@ class RoutingDialog(wx.Dialog):
         board.Add(pcb_via)
 
     def _move_copper_text_to_silkscreen(self, board):
-        """Move gr_text items from copper layers to silkscreen."""
-        import pcbnew
-
-        count = 0
-        for drawing in board.GetDrawings():
-            if drawing.GetClass() == "PCB_TEXT":
-                layer = drawing.GetLayer()
-                # Check if on F.Cu or B.Cu
-                if layer == pcbnew.F_Cu:
-                    drawing.SetLayer(pcbnew.F_SilkS)
-                    count += 1
-                elif layer == pcbnew.B_Cu:
-                    drawing.SetLayer(pcbnew.B_SilkS)
-                    count += 1
-        return count
+        """Move board text off copper layers (the CLI writer's
+        move_copper_text_to_silkscreen, #2104): F.Cu/B.Cu text to the
+        matching silkscreen, inner-layer text to Cmts.User."""
+        from .gui_utils import move_copper_text_off_copper_board
+        return move_copper_text_off_copper_board(board)
 
     def _add_debug_lines(self, board, results_data):
         """Add debug visualization lines to User layers."""
