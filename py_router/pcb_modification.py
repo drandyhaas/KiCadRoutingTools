@@ -8948,8 +8948,9 @@ def add_route_to_pcb_data(pcb_data: PCBData, result: dict, debug_lines: bool = F
     """Add routed segments and vias to PCB data for subsequent routes to see.
 
     ``trace_event`` labels the commit: 'route' for a normal/initial commit,
-    'restore' when re-adding ripped copper (which the #658 river packing below
-    must leave byte-faithful).
+    'restore' when re-adding ripped copper, which the #658 river packing, the
+    micro-segment weld and the dead-end prune below all leave as saved
+    (#2093).
     """
     new_segments = result['new_segments']
     # A result with vias and no segments commits its vias (#2005): returning
@@ -9049,9 +9050,18 @@ def add_route_to_pcb_data(pcb_data: PCBData, result: dict, debug_lines: bool = F
                 result.append(other)
         return result
 
+    # A RESTORE re-lands copper that was on the board before its rip, as it
+    # was (#2093), so neither the weld nor the dead-end prune below touches
+    # it, as the #658 pack above does not. Both are meant for a fresh route:
+    # a restored net's copper may be incomplete by design (a pre-existing net
+    # that was partly routed on the input has dead ends), and pruning it lost
+    # the input segments the restore reported back -- the #220 strip then,
+    # correctly, took them out of the file too. A route this run committed
+    # was welded and pruned when it was first committed.
+    _fresh = trace_event != 'restore'
     kept_segments = []
     for seg in cleaned_segments:
-        if seg_len(seg) > 0.01:
+        if not _fresh or seg_len(seg) > 0.01:
             kept_segments.append(seg)
             continue
         start_touch = touching(seg, seg.start_x, seg.start_y)
@@ -9079,7 +9089,7 @@ def add_route_to_pcb_data(pcb_data: PCBData, result: dict, debug_lines: bool = F
     # dead-end spurs and chains via prune_dead_end_segments.
     all_zones = getattr(pcb_data, 'zones', []) or []
     pruned_segments = []
-    for net_id in net_ids:
+    for net_id in (net_ids if _fresh else ()):
         net_new = [s for s in cleaned_segments if s.net_id == net_id]
         if not net_new:
             continue
@@ -9106,7 +9116,8 @@ def add_route_to_pcb_data(pcb_data: PCBData, result: dict, debug_lines: bool = F
                                       anchor_segments=anchor, aggressive=False,
                                       pcb_data=pcb_data)
         pruned_segments.extend(kept_net)
-    cleaned_segments = pruned_segments
+    if _fresh:
+        cleaned_segments = pruned_segments
 
     # A result's copper must appear on the board EXACTLY ONCE. This is the one
     # choke point every path uses to commit a result (initial route, retry,
