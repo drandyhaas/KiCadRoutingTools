@@ -732,6 +732,37 @@ def sync_footprint_positions_from_board(board, pcb_data):
         return 0
 
 
+def move_copper_text_off_copper_board(board):
+    """Move board-level text (PCB_TEXT, PCB_TEXTBOX) off copper layers on the
+    live pcbnew board -- the GUI twin of
+    kicad_writer.move_copper_text_to_silkscreen (#2104).
+
+    Both fronts ask `kicad_parser.copper_text_destination` with the layer's
+    file token: F.Cu -> F.SilkS, B.Cu -> B.SilkS, any inner copper layer
+    -> Cmts.User. A knockout text keeps its knockout flag (SetLayer does not
+    touch it). Matched by GetClass, never isinstance: a PCB_TEXTBOX is a
+    PCB_SHAPE and a dimension is a PCB_TEXT in pcbnew's class tree. Footprint
+    text is not touched. Returns the number of texts moved.
+    """
+    from kicad_parser import copper_text_destination, pcbnew_layer_maps
+
+    # The FILE tokens (F.Cu, In1.Cu, F.SilkS, Cmts.User) both ways, never the
+    # display names: a layer may be renamed, and KiCad's own standard names
+    # for the technical layers are the long forms (F.Silkscreen).
+    _cu, id_to_name, get_layer_name = pcbnew_layer_maps(board)
+    by_name = {name: lid for lid, name in id_to_name.items()}
+
+    moved = 0
+    for drawing in board.GetDrawings():
+        if drawing.GetClass() not in ('PCB_TEXT', 'PCB_TEXTBOX'):
+            continue
+        dest = copper_text_destination(get_layer_name(drawing.GetLayer()))
+        if dest and dest in by_name:
+            drawing.SetLayer(by_name[dest])
+            moved += 1
+    return moved
+
+
 def move_copper_graphics_to_silkscreen_board(board):
     """Move copper graphic shapes (logos / artwork drawn as polys, lines, arcs,
     circles, rects, curves) from F.Cu/B.Cu to the matching silkscreen layer on the

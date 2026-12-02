@@ -31,12 +31,48 @@ def _escape_net_name(name: Optional[str]) -> Optional[str]:
     return name.replace('\\', '\\\\').replace('"', '\\"')
 
 
+_TEXT_LAYER_TOKEN_RE = re.compile(
+    r'\(layer\s+(")?([^"\s()]+)(?(1)")(\s+knockout)?\s*\)')
+
+
+def _text_layer_token(block: str):
+    """The item's OWN `(layer ...)` child of a `gr_text`/`gr_text_box`
+    block -- the one at depth 1, outside every string -- as a regex match
+    (groups: quote, layer name, knockout), else None. String-aware so a text
+    whose content spells `(layer "F.Cu")` is not taken for its layer."""
+    depth = 0
+    in_str = esc = False
+    for k, ch in enumerate(block):
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == '\\':
+                esc = True
+            elif ch == '"':
+                in_str = False
+        elif ch == '"':
+            in_str = True
+        elif ch == '(':
+            depth += 1
+            if depth == 2:
+                m = _TEXT_LAYER_TOKEN_RE.match(block, k)
+                if m:
+                    return m
+        elif ch == ')':
+            depth -= 1
+    return None
+
+
 def move_copper_text_to_silkscreen(content: str) -> str:
     """
-    Move gr_text elements from copper layers to silkscreen layers.
+    Move board-level text (`gr_text`, `gr_text_box`) off copper layers.
 
-    Text on F.Cu is moved to F.SilkS, text on B.Cu is moved to B.SilkS.
-    This prevents text from interfering with routing while preserving it visually.
+    Text on F.Cu is moved to F.SilkS, text on B.Cu to B.SilkS, and text on
+    an inner copper layer to Cmts.User (#2104; the mapping is
+    `kicad_parser.copper_text_destination`, which the GUI mover shares).
+    Board text is not modelled as copper, so text left on copper is a short
+    the router never saw; moving it keeps it visible while taking it out of
+    copper. A knockout text keeps its `knockout` token on the new layer.
 
     Args:
         content: Raw PCB file content
@@ -44,7 +80,9 @@ def move_copper_text_to_silkscreen(content: str) -> str:
     Returns:
         Modified content with text layers changed
     """
+    from kicad_parser import copper_text_destination
     count = 0
+    inner = 0
 
     # Find all gr_text blocks by finding "(gr_text" and matching to closing paren
     i = 0
@@ -65,18 +103,25 @@ def move_copper_text_to_silkscreen(content: str) -> str:
         # Extract the gr_text block
         block = content[start:end]
 
-        # Check if it's on F.Cu or B.Cu
-        layer_match = re.search(r'\(layer\s+"(F\.Cu|B\.Cu)"\)', block)
-        if layer_match:
-            layer = layer_match.group(1)
-            new_layer = 'F.SilkS' if layer == 'F.Cu' else 'B.SilkS'
-            new_block = block.replace(f'(layer "{layer}")', f'(layer "{new_layer}")')
+        # The text's own layer token; only a copper layer has a destination.
+        layer_match = _text_layer_token(block)
+        new_layer = (copper_text_destination(layer_match.group(2))
+                     if layer_match else None)
+        if new_layer:
+            q = layer_match.group(1) or ''
+            new_block = (block[:layer_match.start()]
+                         + f'(layer {q}{new_layer}{q}'
+                         + (' knockout' if layer_match.group(3) else '') + ')'
+                         + block[layer_match.end():])
 
             # Add content before this block, then the modified block
             result_parts.append(content[last_end:start])
             result_parts.append(new_block)
             last_end = end
-            count += 1
+            if new_layer == 'Cmts.User':
+                inner += 1
+            else:
+                count += 1
 
         i = end
 
@@ -85,6 +130,9 @@ def move_copper_text_to_silkscreen(content: str) -> str:
 
     if count > 0:
         print(f"  Moved {count} text element(s) from copper layers to silkscreen")
+    if inner > 0:
+        print(f"  Moved {inner} text element(s) from inner copper layers "
+              f"to Cmts.User")
 
     return ''.join(result_parts)
 
