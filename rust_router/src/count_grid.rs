@@ -19,6 +19,11 @@ const SIDE: i32 = 1 << SHIFT;
 const MASK: i32 = SIDE - 1;
 const CELLS: usize = (SIDE * SIDE) as usize;
 const NONE: u32 = u32::MAX;
+/// A count that reached u16::MAX stays there: adds saturate and removals
+/// leave it. The number of references is no longer known at that point, so
+/// the cell stays present (blocked) for the life of the grid instead of
+/// wrapping to absent.
+const SATURATED: u16 = u16::MAX;
 
 #[inline]
 fn split(gx: i32, gy: i32) -> (u64, usize) {
@@ -104,7 +109,7 @@ impl CountGrid {
         self.get(gx, gy) != 0
     }
 
-    /// Add `n` to the count (wrapping, as the map's release-mode `+=` did).
+    /// Add `n` to the count, saturating at u16::MAX (see SATURATED).
     /// Returns true on the absent -> present transition.
     #[inline]
     pub fn add(&mut self, gx: i32, gy: i32, n: u16) -> bool {
@@ -112,17 +117,13 @@ impl CountGrid {
         let i = self.find_or_alloc(tkey);
         let c = &mut self.tiles[i][off];
         let old = *c;
-        let new = old.wrapping_add(n);
+        let new = old.saturating_add(n);
         *c = new;
         if old == 0 && new != 0 {
             self.nonzero[i] += 1;
             self.len += 1;
             true
         } else {
-            if old != 0 && new == 0 {
-                self.nonzero[i] -= 1;
-                self.len -= 1;
-            }
             false
         }
     }
@@ -134,7 +135,7 @@ impl CountGrid {
 
     /// Decrement a present count; returns true on the present -> absent
     /// transition. An absent cell is left untouched (the map's `get_mut`
-    /// miss).
+    /// miss), and so is a saturated one.
     #[inline]
     pub fn dec(&mut self, gx: i32, gy: i32) -> bool {
         let (tkey, off) = split(gx, gy);
@@ -151,6 +152,7 @@ impl CountGrid {
                 self.len -= 1;
                 true
             }
+            SATURATED => false,
             _ => {
                 *c -= 1;
                 false
@@ -160,7 +162,8 @@ impl CountGrid {
 
     /// Subtract `n` from a present count, saturating at removal (the map's
     /// `if *cnt > n { *cnt -= n } else { remove }`). Returns true on the
-    /// present -> absent transition; an absent cell is left untouched.
+    /// present -> absent transition; an absent or saturated cell is left
+    /// untouched.
     #[inline]
     pub fn sub(&mut self, gx: i32, gy: i32, n: u16) -> bool {
         let (tkey, off) = split(gx, gy);
@@ -169,7 +172,7 @@ impl CountGrid {
             None => return false,
         };
         let c = &mut self.tiles[i][off];
-        if *c == 0 {
+        if *c == 0 || *c == SATURATED {
             false
         } else if *c > n {
             *c -= n;
@@ -309,5 +312,58 @@ mod tests {
         a.sort_unstable();
         b.sort_unstable();
         assert_eq!(a, b);
+    }
+
+    /// Counts saturate at u16::MAX instead of wrapping to absent, a saturated
+    /// count survives removals, and len / iteration stay consistent.
+    #[test]
+    fn counts_saturate_and_stick() {
+        let mut g = CountGrid::default();
+        for i in 0..65_536u32 {
+            assert_eq!(g.inc(5, -7), i == 0);
+        }
+        assert_eq!(g.get(5, -7), u16::MAX);
+        assert!(g.contains(5, -7));
+        assert_eq!(g.len(), 1);
+        assert!(!g.dec(5, -7));
+        assert!(!g.sub(5, -7, u16::MAX));
+        assert_eq!(g.get(5, -7), u16::MAX);
+        assert_eq!(g.len(), 1);
+
+        // A merge-style add that sums past the range saturates too.
+        assert!(g.add(70, 70, 40_000));
+        assert!(!g.add(70, 70, 40_000));
+        assert_eq!(g.get(70, 70), u16::MAX);
+        assert!(!g.sub(70, 70, 40_000));
+        assert!(g.contains(70, 70));
+        assert_eq!(g.len(), 2);
+        g.shrink_to_fit();
+        assert_eq!(g.iter().count(), 2);
+
+        // One below the top still balances.
+        g.add(-1, -1, u16::MAX - 1);
+        assert!(g.sub(-1, -1, u16::MAX - 1));
+        assert!(!g.contains(-1, -1));
+        assert_eq!(g.len(), 2);
+    }
+
+    /// Cells at the opposite corners of the i32 range land in separate tiles
+    /// and read back.
+    #[test]
+    fn opposite_i32_corners() {
+        let mut g = CountGrid::default();
+        for &(x, y) in &[(i32::MIN, i32::MIN), (i32::MAX, i32::MAX), (i32::MIN, i32::MAX), (i32::MAX, i32::MIN)] {
+            assert!(g.inc(x, y));
+        }
+        assert_eq!(g.len(), 4);
+        let mut a: Vec<_> = g.iter().collect();
+        a.sort_unstable();
+        assert_eq!(a, vec![
+            (i32::MIN, i32::MIN, 1), (i32::MIN, i32::MAX, 1),
+            (i32::MAX, i32::MIN, 1), (i32::MAX, i32::MAX, 1),
+        ]);
+        assert!(g.dec(i32::MAX, i32::MAX));
+        assert!(!g.contains(i32::MAX, i32::MAX));
+        assert!(g.contains(i32::MIN, i32::MIN));
     }
 }
