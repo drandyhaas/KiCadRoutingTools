@@ -2621,7 +2621,7 @@ def fanout_written_floors(kind, tracks, vias):
 
 def fanout_fix_kwargs(kind, tracks, vias, *, clearance, track_width,
                       via_size, via_drill, clearance_ceiling=None,
-                      hole_clearance=None):
+                      hole_clearance=None, hole_to_hole=None):
     """THE fanout writeback: the :func:`fix_project_for_output` keywords a
     fanout step's floors are written with, or None when it writes none.
 
@@ -2639,10 +2639,14 @@ def fanout_fix_kwargs(kind, tracks, vias, *, clearance, track_width,
     used to clamp every class to the clearance, #439, which hid copper laid
     below a class by lowering the class.)
 
-    NO hole-to-hole and no edge clearance: the CLI fanouts pass neither, so
-    the edge floor is the fab copper-to-edge pin alone. The tab used to write
-    its hole-to-hole and edge settings, never the copper-to-hole floor, and
-    clamped classes only under the Min-Clearance ceiling.
+    ``hole_to_hole`` is the drill hole-to-hole floor the step spaced its vias
+    at, as the engine reports it (``LAST_HOLE_TO_HOLE`` through
+    ``list_nets.hole_floor_used``, #2106), written only when the step placed
+    a via (``vias`` non-empty: a step writes the floors of copper it drew,
+    #1195, as :func:`plane_fix_kwargs` writes it). A fanout used to write
+    none, so a project that left min_hole_to_hole out shipped drills spaced
+    at the 0.2 fixed default that KiCad grades at its factory 0.25. No edge
+    clearance: the edge floor is the fab copper-to-edge pin alone.
 
     ``hole_clearance`` is the copper-to-hole floor the step HELD, lowered to
     what its own copper needs (#1568: :func:`step_hole_clearance` on the CLI,
@@ -2656,7 +2660,8 @@ def fanout_fix_kwargs(kind, tracks, vias, *, clearance, track_width,
             "via_drill": via_drill if via_floors else None,
             "clamp_nondefault_netclasses": clearance_ceiling is not None,
             "class_ceiling": clearance_ceiling,
-            "hole_clearance": hole_clearance}
+            "hole_clearance": hole_clearance,
+            "hole_to_hole": hole_to_hole if (via_floors and vias) else None}
 
 
 def plane_fix_kwargs(tracks, vias, *, clearance, hole_to_hole, track_width,
