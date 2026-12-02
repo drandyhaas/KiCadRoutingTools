@@ -375,6 +375,16 @@ impl GridObstacleMap {
         }
     }
 
+    /// True when a blocked-cell, blocked-via or via-rung refcount has reached
+    /// the top of its u16 range. Such a count is sticky (it stays blocked and
+    /// removals leave it), so a map with one must not be the base of
+    /// subtract_counts arithmetic that is expected to equal a fresh build.
+    pub fn has_saturated_counts(&self) -> bool {
+        self.blocked_cells.iter().any(|m| m.has_saturated())
+            || self.blocked_vias.has_saturated()
+            || self.blocked_vias_rungs.iter().any(|m| m.has_saturated())
+    }
+
     /// Get memory statistics for this obstacle map
     /// Returns (blocked_cells_count, blocked_vias_count, stub_proximity_count,
     ///          layer_proximity_count, cross_layer_count, source_target_count, free_vias_count)
