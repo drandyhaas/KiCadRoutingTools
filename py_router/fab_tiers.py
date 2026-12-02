@@ -1818,11 +1818,28 @@ def escalation_report_line():
                      f"{r['site']} {r['requested']:g} mm")
     if per_net:
         mins = {}
+        reqs = {}
         for r in per_net:
             k = r['kind']
             mins[k] = r['delivered'] if k not in mins else min(mins[k], r['delivered'])
-        kinds = ', '.join(f"smallest {k.replace('_', ' ')} {v:g} mm"
-                          for k, v in sorted(mins.items()))
+            reqs.setdefault(k, set()).add(round(float(r['requested']), 4))
+
+        def _requested(vals):
+            """The request(s) this kind was measured against. More than one is
+            kept explicit: a single number would misread as THE run's request
+            (the #2114 CM4 line: the input track's 0.2 mm, not --track-width
+            0.1)."""
+            u = sorted(vals)
+            if len(u) == 1:
+                return f"{u[0]:g}"
+            if len(u) <= 3:
+                return ', '.join(f"{x:g}" for x in u)
+            return f"{u[0]:g}-{u[-1]:g}"
+
+        kinds = ', '.join(
+            f"smallest {k.replace('_', ' ')} {v:g} mm vs "
+            f"{_requested(reqs[k])} mm requested"
+            for k, v in sorted(mins.items()))
         parts.append(f"{sum(r['count'] for r in per_net)} feature(s) on "
                      f"{len({r['net'] for r in per_net})} net(s) delivered below "
                      f"the requested size ({kinds})")

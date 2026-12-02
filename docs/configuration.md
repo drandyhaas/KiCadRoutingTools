@@ -875,7 +875,11 @@ narrowing with net / kind / requested / delivered / site, the fab-tier escalatio
 count, and the `.kicad_dru` rules the tool could not honour), an `escalations`
 count in `JSON_SUMMARY_MIN`, and one end-of-run line (`Design rules [--escalation
 fab, --fab-tier auto]: 7 feature(s) on 3 net(s) delivered below the requested
-size (...)`). `--strict-sizes` makes that line a non-zero exit. Every routing CLI
+size (smallest track width 0.1667 mm vs 0.2 mm requested)`). "Requested" is the
+size the recorded copper was measured against -- the net's wider class / power /
+input width, or an impedance width, not necessarily the run's `--track-width`; the
+row in `design_rules.narrowed` names the net and the site (#2114).
+`--strict-sizes` makes that line a non-zero exit. Every routing CLI
 prints the line and honours the flag; the non-route CLIs add `design_rules` to their
 `JSON_SUMMARY` only when the run narrowed something, and the GUI's diff, planes and
 fanout tabs print the same line in their log.
