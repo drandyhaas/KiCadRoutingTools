@@ -108,7 +108,8 @@ class Region:
 class AreaClearance:
     """The board's area-scoped clearance rules, as the obstacle map reads
     them. ``regions`` are in file order: where two overlap, the later one
-    owns the cell, as KiCad's last matching rule does.
+    owns the cell, as KiCad's last matching rule does, and a tight region's
+    ring keeps its stamp over an earlier region's core.
 
     ``split_reach``: the distance from a tight area within which a run's
     track piece is read as in it (and beyond which a track is split off).
@@ -170,8 +171,16 @@ class AreaClearance:
 
     def _classify(self, step, gx, gy, layer_idx, layers, want: Optional[int]):
         """Rows kept: with ``want`` None the rows no region owns, else the
-        rows region ``want`` owns plus the unowned rows in its ring.
-        ``layer_idx`` None reads the rows as via cells."""
+        rows region ``want`` owns plus the rows in its ring that no region
+        LATER in the file owns. ``layer_idx`` None reads the rows as via
+        cells.
+
+        KiCad holds a pair at the last matching rule in file order, so a
+        tight region's ring (and the laid copper it is widened over) keeps
+        its stamp over an EARLIER region's core too: copper there that
+        touches the later area is held at the later rule's value. Only a
+        later region's core outranks the ring (a track there is in that
+        area, whose rule comes last)."""
         n = len(gx)
         owner = np.full(n, -1, dtype=np.int32)
         masks = self._region_masks(step)
@@ -200,7 +209,7 @@ class AreaClearance:
                         sel = np.asarray(layer_idx) == layers.index(lname)
                         if sel.any():
                             hit[sel] = _lookup(m, np.asarray(gx)[sel], np.asarray(gy)[sel])
-                hit &= owner < 0
+                hit &= owner < want
                 if on is not True:
                     hit &= on
                 keep |= hit
