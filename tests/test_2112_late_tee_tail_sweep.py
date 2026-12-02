@@ -18,12 +18,14 @@ joint, and locked or keep-input copper untouched.
 Board for every case: pad A at (10, 10), pad B at (30, 20); a track from A to
 (25, 10) with a tee at (15, 10) feeding B. The 10 mm run past the tee is dead.
 
-    python3 -m pytest tests/test_2112_late_tee_tail_sweep.py -q
+    python3 tests/test_2112_late_tee_tail_sweep.py
 """
 
 import os
 import subprocess
 import sys
+import tempfile
+from pathlib import Path
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(TESTS)
@@ -138,7 +140,9 @@ def test_an_unfinished_net_keeps_its_tail():
     assert host in b.segments
 
 
-def test_route_py_ships_the_board_without_the_tee_tail(tmp_path):
+def test_route_py_ships_the_board_without_the_tee_tail(tmp_path=None):
+    if tmp_path is None:
+        tmp_path = Path(tempfile.mkdtemp(prefix='t2112_'))
     bd = RoutingBoard(w=40, h=30)
     bd.pad('A', 10, 10, 'N1')
     bd.pad('B', 30, 20, 'N1')
@@ -160,3 +164,32 @@ def test_route_py_ships_the_board_without_the_tee_tail(tmp_path):
                         os.path.join(REPO, 'py_router', 'check_weird.py'),
                         str(out)], cwd=REPO, capture_output=True, text=True)
     assert 'NO WEIRD THINGS FOUND' in w.stdout, w.stdout[-2000:]
+
+
+def main():
+    fails = []
+    tests = [
+        test_the_late_sweep_trims_a_tee_tail_to_its_anchor,
+        test_a_tail_that_carries_a_pad_is_kept,
+        test_a_locked_tee_tail_is_kept,
+        test_a_zoned_net_keeps_its_tail,
+        test_an_unfinished_net_keeps_its_tail,
+        test_route_py_ships_the_board_without_the_tee_tail,
+    ]
+    for test in tests:
+        try:
+            test()
+        except AssertionError as error:
+            fails.append(test.__name__)
+            print(f'FAIL {test.__name__}: {error}')
+        else:
+            print(f'PASS {test.__name__}')
+    if fails:
+        print(f'\nFAIL ({len(fails)}): ' + ', '.join(fails))
+        return 1
+    print('\nAll checks passed')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

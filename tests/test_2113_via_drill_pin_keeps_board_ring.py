@@ -14,7 +14,7 @@ copper below the BOARD's declared ring. The size now grows to hold that ring,
 like the #502 aspect-ratio drill raise; an explicit pair that needs no pin is
 left exactly as asked.
 
-    python3 -m pytest tests/test_2113_via_drill_pin_keeps_board_ring.py -q
+    python3 tests/test_2113_via_drill_pin_keeps_board_ring.py
 """
 
 import contextlib
@@ -27,18 +27,15 @@ REPO = os.path.dirname(TESTS)
 sys.path.insert(0, TESTS)
 sys.path.insert(0, os.path.join(REPO, 'py_router'))
 
-import pytest  # noqa: E402
-
 import fab_tiers as ft  # noqa: E402
 
 
-@pytest.fixture(autouse=True)
-def _isolated_run():
-    tier, overrides = ft.get_default_fab_tier()
-    policy, floors = ft.get_escalation_policy()
-    yield
-    ft.set_default_fab_tier(tier, overrides)
-    ft.set_escalation_policy(policy, floors)
+def _check(label, cond, detail=''):
+    if cond:
+        print(f'PASS {label}')
+        return True
+    print(f'FAIL {label}' + (f': {detail}' if detail else ''))
+    return False
 
 
 def _pin(**kw):
@@ -51,27 +48,72 @@ def _pin(**kw):
 def test_a_pinned_drill_keeps_the_boards_annular_ring():
     ft.set_escalation_policy('off', {'annular': 0.075})
     pinned, log = _pin(via_size=0.25, via_drill=0.1)
-    assert pinned.get('via_drill') == 0.15
-    assert pinned.get('via_size') == 0.30, pinned
-    assert '--via-drill 0.1' in log and '--via-size 0.25' in log, log
-    assert '0.075' in log, log
+    return (_check('the drill is pinned up and the size holds the board ring',
+                   pinned.get('via_drill') == 0.15
+                   and pinned.get('via_size') == 0.30, pinned)
+            and _check('the line names both values and the ring',
+                       '--via-drill 0.1' in log and '--via-size 0.25' in log
+                       and '0.075' in log, log))
 
 
 def test_without_a_board_ring_the_fab_ring_is_the_floor():
     ft.set_escalation_policy('off', {})
     pinned, _ = _pin(via_size=0.25, via_drill=0.1)
-    assert pinned == {'via_drill': 0.15}, pinned
+    return _check('without a board ring only the drill is pinned',
+                  pinned == {'via_drill': 0.15}, pinned)
 
 
 def test_an_explicit_pair_that_needs_no_pin_is_left_as_asked():
     ft.set_escalation_policy('off', {'annular': 0.075})
     pinned, _ = _pin(via_size=0.25, via_drill=0.15)
-    assert pinned == {}, pinned
+    return _check('a legal pair is left exactly as asked', pinned == {}, pinned)
+
+
+def test_pinning_another_param_leaves_the_via_pair_alone():
+    # The board ring applies only when the FAB FLOOR pinned the via pair. A
+    # track width pinned on its own must not grow a via the operator asked for.
+    ft.set_escalation_policy('off', {'annular': 0.075})
+    pinned, log = _pin(track_width=0.05, via_size=0.25, via_drill=0.15)
+    return (_check('an unrelated pin leaves the via pair out of the result',
+                   'via_size' not in pinned and 'via_drill' not in pinned,
+                   pinned)
+            and _check('the unrelated pin is reported',
+                       bool(pinned.get('track_width')), pinned)
+            and _check('no via-size pin is warned',
+                       'pinning --via-size' not in log, log))
 
 
 def test_an_override_that_permits_the_drill_needs_no_pin():
-    ft.set_default_fab_tier('standard', {'via_drill': 0.1, 'via_diameter': 0.25,
+    ft.set_default_fab_tier('standard', {'via_drill': 0.1,
+                                        'via_diameter': 0.25,
                                         'annular': 0.075})
     ft.set_escalation_policy('off', {'annular': 0.075})
     pinned, _ = _pin(via_size=0.25, via_drill=0.1)
-    assert pinned == {}, pinned
+    return _check('an override that permits the drill pins nothing',
+                  pinned == {}, pinned)
+
+
+def main():
+    tier, overrides = ft.get_default_fab_tier()
+    policy, floors = ft.get_escalation_policy()
+    try:
+        results = []
+        for test in (test_a_pinned_drill_keeps_the_boards_annular_ring,
+                     test_without_a_board_ring_the_fab_ring_is_the_floor,
+                     test_an_explicit_pair_that_needs_no_pin_is_left_as_asked,
+                     test_pinning_another_param_leaves_the_via_pair_alone,
+                     test_an_override_that_permits_the_drill_needs_no_pin):
+            ft.set_default_fab_tier(tier, overrides)
+            results.append(test())
+    finally:
+        ft.set_default_fab_tier(tier, overrides)
+        ft.set_escalation_policy(policy, floors)
+    if not all(results):
+        print(f'\nFAIL ({sum(1 for r in results if not r)})')
+        return 1
+    print('\nAll checks passed')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

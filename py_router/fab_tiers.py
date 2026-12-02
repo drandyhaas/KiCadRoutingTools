@@ -1371,15 +1371,17 @@ def enforce_fab_floors(copper_layer_count, tier=None, overrides=None, **params):
         pinned[name] = floor
     # #1433: the size and drill floors hold one value at a time; the via must
     # also keep a copper ring around its hole.
-    # #2113: when the fab floor pins a value, the pair is no longer what the
-    # operator asked; grow the size to hold the BOARD's declared ring too, so
-    # a drill pinned up does not manufacture annular_width DRC against the
-    # input project. A pair that needs no pin is left exactly as asked.
+    # #2113: when the fab floor pins a VIA value, the pair is no longer what
+    # the operator asked; grow the size to hold the BOARD's declared ring too,
+    # so a drill pinned up does not manufacture annular_width DRC against the
+    # input project. A pair that needs no pin is left exactly as asked -- a pin
+    # on an unrelated param (a track width) must not grow the via.
     if 'via_size' in params and 'via_drill' in params:
         vs = pinned.get('via_size', params.get('via_size'))
         vd = pinned.get('via_drill', params.get('via_drill'))
+        via_pinned = 'via_size' in pinned or 'via_drill' in pinned
         fab_ring = min_via_annular_ring(copper_layer_count, tier, overrides)
-        board_ring = _BOARD_FLOORS.get('annular') if pinned else None
+        board_ring = _BOARD_FLOORS.get('annular') if via_pinned else None
         ring = max(fab_ring or 0.0, board_ring or 0.0)
         new_vs = via_size_for_annular_ring(vs, vd, copper_layer_count, tier,
                                            overrides, min_ring=ring)

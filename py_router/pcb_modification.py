@@ -3232,8 +3232,12 @@ def sweep_dangling_via_branches(board, net_ids, protected_ids=frozenset(),
             # prune above proposes the track, but it still carries a pad, so
             # the gate refuses it and the copper past the anchor ships as
             # KiCad `track_dangling`. Cut it at the anchor instead.
+            via_pts, pad_pts, degree, seg_index = _body_anchor_models(
+                segs, vias, pads, 1.0)
             for x in [x for x in segs if id(x) not in _fixed_ids]:
-                _tr = trim_tail_at_body_anchor(x, segs, vias, pads)
+                _tr = trim_tail_at_body_anchor(
+                    x, segs, vias, pads, via_pts=via_pts, pad_pts=pad_pts,
+                    degree=degree, seg_index=seg_index, cell=1.0)
                 if _tr is None:
                     continue
                 trimmed, _free_is_start = _tr
@@ -3243,11 +3247,8 @@ def sweep_dangling_via_branches(board, net_ids, protected_ids=frozenset(),
                 # another track tees into whole (the via's landing).
                 _root = ((trimmed.end_x, trimmed.end_y) if _free_is_start
                          else (trimmed.start_x, trimmed.start_y))
-                _rkey = (round(_root[0], 3), round(_root[1], 3))
-                _root_deg = sum(
-                    1 for y in segs if y.layer == trimmed.layer
-                    and ((round(y.start_x, 3), round(y.start_y, 3)) == _rkey
-                         or (round(y.end_x, 3), round(y.end_y, 3)) == _rkey))
+                _root_deg = degree[(round(_root[0], 3), round(_root[1], 3),
+                                    trimmed.layer)]
                 if _root_deg < 2 and not any(
                         endpoint_reaches_pad(_root[0], _root[1],
                                              trimmed.width / 2,
@@ -3832,6 +3833,39 @@ def remove_orphan_islands(results, pcb_data: PCBData, scope_net_ids=None,
             len(removed_via_ids))
 
 
+def _body_anchor_models(all_net_segs, vias, pads_n, cell):
+    """The per-net models `trim_tail_at_body_anchor` reads.
+
+    Rebuilding these inside the per-segment call is quadratic; a caller that
+    trims many segments on one net builds them once.
+    """
+    from collections import defaultdict
+
+    def key(x, y, layer):
+        return (round(x, 3), round(y, 3), layer)
+
+    via_pts = [(v.x, v.y, getattr(v, 'size', 0.6)) for v in (vias or ())]
+    pad_pts = []
+    for p in (pads_n or ()):
+        px = getattr(p, 'global_x', getattr(p, 'x', 0.0))
+        py = getattr(p, 'global_y', getattr(p, 'y', 0.0))
+        psize = max(getattr(p, 'size_x', 0.5), getattr(p, 'size_y', 0.5))
+        pad_pts.append((px, py, psize, getattr(p, 'layers', [])))
+    degree = defaultdict(int)
+    seg_index = defaultdict(list)
+    for o in all_net_segs:
+        degree[key(o.start_x, o.start_y, o.layer)] += 1
+        degree[key(o.end_x, o.end_y, o.layer)] += 1
+        lo_x = int(min(o.start_x, o.end_x) // cell)
+        hi_x = int(max(o.start_x, o.end_x) // cell)
+        lo_y = int(min(o.start_y, o.end_y) // cell)
+        hi_y = int(max(o.start_y, o.end_y) // cell)
+        for cx in range(lo_x, hi_x + 1):
+            for cy in range(lo_y, hi_y + 1):
+                seg_index[(o.layer, cx, cy)].append(o)
+    return via_pts, pad_pts, degree, seg_index
+
+
 def trim_tail_at_body_anchor(s, all_net_segs, vias, pads_n, tol: float = None,
                              zones_n=(), via_pts=None, pad_pts=None,
                              degree=None, seg_index=None, cell: float = 1.0):
@@ -3842,8 +3876,7 @@ def trim_tail_at_body_anchor(s, all_net_segs, vias, pads_n, tol: float = None,
     segment's endpoint teeing in, or another track crossing (a T or an X).
     The copper from the free end to that anchor is dead, so cutting ``s`` at
     the anchor loses nothing; the returned ``(Segment, free_is_start)`` is that
-    shortened copy. ``free_is_start`` says which end was cut, so a caller that
-    owns the object can shorten it in place.
+    shortened copy. ``free_is_start`` says which end was cut.
 
     None when there is no such tail: no degree-1 free end, no body anchor, or
     the anchor's copper still touches the free end (KiCad does not report a
@@ -3851,10 +3884,9 @@ def trim_tail_at_body_anchor(s, all_net_segs, vias, pads_n, tol: float = None,
 
     Pure: no mutation. ``via_pts`` / ``pad_pts`` / ``degree`` / ``seg_index``
     may be passed when a caller already built the net's models (the cleanup
-    does); otherwise they are built here. The pad test is layer-scoped
+    does); otherwise all four are built here. The pad test is layer-scoped
     (`endpoint_reaches_pad`), not the radial one `_point_anchored` uses.
     """
-    from collections import defaultdict
     from connectivity import end_touches
     if tol is None:
         tol = COINCIDENCE_TOL
@@ -3862,29 +3894,10 @@ def trim_tail_at_body_anchor(s, all_net_segs, vias, pads_n, tol: float = None,
     def key(x, y, layer):
         return (round(x, 3), round(y, 3), layer)
 
-    if via_pts is None:
-        via_pts = [(v.x, v.y, getattr(v, 'size', 0.6)) for v in (vias or ())]
-    if pad_pts is None:
-        pad_pts = []
-        for p in (pads_n or ()):
-            px = getattr(p, 'global_x', getattr(p, 'x', 0.0))
-            py = getattr(p, 'global_y', getattr(p, 'y', 0.0))
-            psize = max(getattr(p, 'size_x', 0.5), getattr(p, 'size_y', 0.5))
-            pad_pts.append((px, py, psize, getattr(p, 'layers', [])))
-    if degree is None or seg_index is None:
-        degree = defaultdict(int) if degree is None else degree
-        seg_index = defaultdict(list) if seg_index is None else seg_index
-        if len(degree) == 0 and len(seg_index) == 0:
-            for o in all_net_segs:
-                degree[key(o.start_x, o.start_y, o.layer)] += 1
-                degree[key(o.end_x, o.end_y, o.layer)] += 1
-                lo_x = int(min(o.start_x, o.end_x) // cell)
-                hi_x = int(max(o.start_x, o.end_x) // cell)
-                lo_y = int(min(o.start_y, o.end_y) // cell)
-                hi_y = int(max(o.start_y, o.end_y) // cell)
-                for cx in range(lo_x, hi_x + 1):
-                    for cy in range(lo_y, hi_y + 1):
-                        seg_index[(o.layer, cx, cy)].append(o)
+    if (via_pts is None or pad_pts is None or degree is None
+            or seg_index is None):
+        via_pts, pad_pts, degree, seg_index = _body_anchor_models(
+            all_net_segs, vias, pads_n, cell)
 
     dx, dy = s.end_x - s.start_x, s.end_y - s.start_y
     L2 = dx * dx + dy * dy
@@ -3992,9 +4005,6 @@ def trim_dangles_past_body_anchor(results, pcb_data: PCBData, scope_net_ids=None
         for s in r.get('new_segments') or []:
             routed_seg_ids.add(id(s))
 
-    def key(x, y, layer):
-        return (round(x, 3), round(y, 3), layer)
-
     segs_by_net = defaultdict(list)
     for s in pcb_data.segments:
         if scope_net_ids is None or s.net_id in scope_net_ids:
@@ -4018,29 +4028,12 @@ def trim_dangles_past_body_anchor(results, pcb_data: PCBData, scope_net_ids=None
         if not net_segs:
             continue
         vias = [v for v in pcb_data.vias if v.net_id == net_id]
-        via_pts = [(v.x, v.y, getattr(v, 'size', 0.6)) for v in vias]
         pads_n = pcb_data.pads_by_net.get(net_id, [])
         zones_n = [z for z in (getattr(pcb_data, 'zones', []) or [])
                    if z.net_id == net_id]
-        pad_pts = []
-        for p in pads_n:
-            px = getattr(p, 'global_x', getattr(p, 'x', 0.0))
-            py = getattr(p, 'global_y', getattr(p, 'y', 0.0))
-            psize = max(getattr(p, 'size_x', 0.5), getattr(p, 'size_y', 0.5))
-            pad_pts.append((px, py, psize, getattr(p, 'layers', [])))
         base_disc = None  # lazily computed only when a trim is proposed
-        degree = defaultdict(int)
-        seg_index = defaultdict(list)
-        for s in all_net_segs:
-            degree[key(s.start_x, s.start_y, s.layer)] += 1
-            degree[key(s.end_x, s.end_y, s.layer)] += 1
-            lo_x = int(min(s.start_x, s.end_x) // _CELL)
-            hi_x = int(max(s.start_x, s.end_x) // _CELL)
-            lo_y = int(min(s.start_y, s.end_y) // _CELL)
-            hi_y = int(max(s.start_y, s.end_y) // _CELL)
-            for cx in range(lo_x, hi_x + 1):
-                for cy in range(lo_y, hi_y + 1):
-                    seg_index[(s.layer, cx, cy)].append(s)
+        via_pts, pad_pts, degree, seg_index = _body_anchor_models(
+            all_net_segs, vias, pads_n, _CELL)
 
         for s in list(net_segs):
             _trim = trim_tail_at_body_anchor(
