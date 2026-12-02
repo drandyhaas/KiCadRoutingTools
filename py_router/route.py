@@ -7530,6 +7530,11 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     def _cap_moves_to_file666(board_file, where):
         """CLI: apply every unapplied queued move to `board_file`."""
         _pend = _take_shipped666(_cap_moves_pending666(), where, board_file)
+        if _pend:
+            # (...each checked again against the board as it now is: a net
+            # routed after it was queued may have taken its place)
+            from net_rescue import recheck_cap_moves
+            _pend = recheck_cap_moves(pcb_data, _pend, config)
         if not _pend:
             return
         try:
@@ -7628,6 +7633,11 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         staged board, at the CLI's sequence point; with no staged board the
         re-weld is the applier's (marked so in pending_cap_moves)."""
         _pend = _take_shipped666(_cap_moves_pending666(), where)
+        if _pend:
+            # (...each checked again against the board as it now is, as the
+            # CLI's are: net_rescue.recheck_cap_moves)
+            from net_rescue import recheck_cap_moves
+            _pend = recheck_cap_moves(pcb_data, _pend, config)
         if not _pend:
             return
         from net_rescue import mirror_cap_moves, cap_move_reweld_spec

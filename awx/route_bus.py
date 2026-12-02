@@ -402,13 +402,85 @@ def row_gap(fp):
 
 def two_sided(fp):
     """a ROW PART whose row pads stand on both outer faces (an edge connector's fingers, F.Cu and B.Cu): its escapes
-    leave each face's row the same way, which the row model (escape_moves.grid_of: one face a row) does not take"""
+    leave each face's row the same way, which the row model (escape_moves.grid_of: one face a row) does not take --
+    unless the bus arrives at one face alone (bus_face)"""
     import escape_moves as em
     rp = em._row_pads(fp)
     if rp is None:
         return False
     faces = {L for p in rp[0] for L in (getattr(p, 'layers', None) or []) if L in ('F.Cu', 'B.Cu')}
     return len(faces) > 1 and all((p.drill or 0) == 0 for p in rp[0])
+
+
+def bus_face(pcb, names, ref):
+    """the one outer face ('F.Cu' or 'B.Cu') every pad of `ref` on the bus's nets `names` (full names) stands on,
+    else None. A TWO-SIDED row part's fingers (two_sided) stand on each other, one on each face, and a bus that
+    arrives at ONE face's fingers is that face's row: its lanes leave it as a one-face row's do, away from the board's
+    edge, and the other face's fingers are other copper -- a card edge's receive pairs on one face and its ground and
+    transmit fingers (from their coupling caps, no bus's) on the other"""
+    names = set(names)
+    faces = set()
+    for p in pcb.footprints[ref].pads:
+        if p.net_name in names:
+            on = {L for L in (getattr(p, 'layers', None) or []) if L in ('F.Cu', 'B.Cu', '*.Cu')}
+            if len(on) != 1 or '*.Cu' in on:
+                return None
+            faces |= on
+    return next(iter(faces)) if len(faces) == 1 else None
+
+
+def small_rows(pcb, src, min_nets=None):
+    """THE ROWS OF SMALL PARTS off ball array `src`: [{refs, pads: {ref: its pad on the bus net}, names, layer, line,
+    out}] -- SERIES PARTS (two copper pads, surface: an AC coupling capacitor, a series resistor) each with one pad on
+    a net whose only other pad is a ball of `src`, those pads standing on ONE line on one outer layer, every part's
+    other pad on the same side of it, `min_nets` (MIN_BUS_NETS) of them or more. Such a row is a row part's pins made
+    of several parts: the lanes arrive at the line in their order along it, from the side away from the parts' other
+    pads (`out`, escape_moves.DIRS' name), as a one-row part's leave away from its body -- a card's transmit pairs to
+    their coupling caps behind its fingers, the pairs whole"""
+    min_nets = MIN_BUS_NETS if min_nets is None else min_nets
+    foot = pcb.footprints.get(src)
+    if foot is None:
+        return []
+    balls = {id(p) for p in foot.pads}
+    rows = collections.defaultdict(list)
+    for ref, f in pcb.footprints.items():
+        if ref == src:
+            continue
+        cu = [p for p in f.pads if p.pad_type != 'np_thru_hole' and not (p.drill or 0)
+              and any(L.endswith('.Cu') for L in (p.layers or ()))]
+        if len(cu) != 2 or cu[0].net_id == cu[1].net_id:
+            continue
+        for a, b in (cu, cu[::-1]):
+            net = pcb.nets.get(a.net_id)
+            if not a.net_id or net is None or len(net.pads) != 2 or not any(id(o) in balls for o in net.pads):
+                continue
+            L = next((L_ for L_ in ('F.Cu', 'B.Cu') if L_ in (a.layers or ())), None)
+            if L is None:
+                continue
+            # (a series part on the way to ANOTHER BALL ARRAY -- a memory's address line through its termination
+            # resistor -- is a lane of that array's bus with the part in it, not the end of a bus of its own: taken
+            # here, the step routed the array's half and left the long half to the chain)
+            far_ = pcb.nets.get(b.net_id)
+            if far_ is not None and any(o.component_ref != ref and o.component_ref in pcb.footprints
+                                        and is_array(pcb.footprints[o.component_ref]) for o in far_.pads):
+                continue
+            for ax in (0, 1):               # 0: a line of one y (a row along x), 1: of one x
+                line = round((a.global_y, a.global_x)[ax], 2)
+                side = (b.global_y, b.global_x)[ax] - (a.global_y, a.global_x)[ax]
+                if abs(side) > 1e-3:
+                    rows[(L, ax, line, side > 0)].append((ref, a))
+    out = []
+    used = set()
+    for (L, ax, line, far), got in sorted(rows.items(), key=lambda kv: -len(kv[1])):
+        got = [(r, p) for r, p in got if r not in used]
+        if len(got) < min_nets:
+            continue
+        used.update(r for r, _p in got)
+        got.sort(key=lambda t: ((t[1].global_x, t[1].global_y)[ax], t[0]))     # (along the line)
+        out.append(dict(refs=[r for r, _p in got], pads={r: p.pad_number for r, p in got},
+                        names=sorted(p.net_name for _r, p in got), layer=L, line=line,
+                        out=(('up', 'down'), ('left', 'right'))[ax][1 if not far else 0]))
+    return out
 
 
 def side_of(src_fp, fp):
@@ -478,15 +550,31 @@ def bus_plan(pcb, rules):
         if rg is None:
             left.append(dict(src=s, dest=t, nets=n, why=f'{t} is neither a ball array nor a row part'))
             continue
-        if two_sided(pcb.footprints[t]):
+        if two_sided(pcb.footprints[t]) and bus_face(pcb, mb.pair_nets(pcb, s, t), t) is None:
             left.append(dict(src=s, dest=t, nets=n, why=f'{t}\'s rows stand on both faces (an edge connector\'s '
-                                                         f'fingers), which the row model does not take: the router\'s'))
+                                                         f'fingers) and the bus arrives at both, which the row model '
+                                                         f'does not take: the router\'s'))
             continue
         if rg[1] >= need - 1e-9:
             left.append(dict(src=s, dest=t, nets=n, why=f'a track passes between {t}\'s pads ({rg[1]:.3f} mm, a '
                                                          f'track and its clearances {need:.3f}): the router\'s'))
             continue
         faces[(s, side_of(pcb.footprints[s], pcb.footprints[t]))].append(dict(dest=t, nets=n, gap=rg[1]))
+    # (...and EACH ARRAY'S ROWS OF SMALL PARTS (small_rows): a row of series parts is one row part's pins, a member of
+    # its face's group bus as a row part is. No track's room between its pads is asked: its parts stand apart, and
+    # it is taken so its lanes are chosen with the face's other buses' -- a card's transmit pairs to their coupling
+    # caps leave the array among its receive pairs to the card's fingers)
+    for s in sorted({d['src'] for d in found} | {r for r, f in pcb.footprints.items() if isa(r)}):
+        if not isa(s):
+            continue
+        for row in small_rows(pcb, s):
+            fps = [pcb.footprints[r] for r in row['refs']]
+            box = type('Row', (), {'pads': [p for f in fps for p in f.pads if p.pad_number == row['pads'][f.reference]]})
+            # (its middle part first: a group's first destination part is its frame's)
+            mid = len(row['refs']) // 2
+            faces[(s, side_of(pcb.footprints[s], box))].append(dict(
+                dest='+'.join(row['refs'][mid:mid + 1] + row['refs'][:mid] + row['refs'][mid + 1:]),
+                nets=len(row['refs']), gap=None, small=row))
     # (each source's group: its array buses, memory first, then by size; no array two groups')
     groups, owner = _c.OrderedDict(), {}
     for b in sorted(arrays, key=lambda b: (not b['mem'], -b['nets'], b['src'], b['dest'])):
@@ -501,8 +589,9 @@ def bus_plan(pcb, rules):
                                              + ('; a memory bus (its nets read as DRAM): first' if b['mem'] else '')))
     rows = []
     for (s, f), ms in faces.items():
-        ms.sort(key=lambda m: (-m['nets'], m['dest']))
-        head = ms[0]['nets'] >= MIN_BUS_NETS
+        # (a row part ahead of a row of small parts: the group's first part is its frame's -- its pivot, its trunk)
+        ms.sort(key=lambda m: (bool(m.get('small')), -m['nets'], m['dest']))
+        head = any(m['nets'] >= MIN_BUS_NETS for m in ms)
         take = [m for m in ms if head and m['nets'] >= MIN_GROUP_NETS]
         for m in ms:
             if m not in take:
@@ -517,10 +606,14 @@ def bus_plan(pcb, rules):
                 left.append(dict(src=s, dest=m['dest'], nets=m['nets'],
                                  why=f'{s} is in the buses off {owner[s]}: one group of buses an array'))
             continue
-        gaps = ', '.join(f"{m['dest']} {m['gap']:.3f} mm" for m in take)
-        why = (f'the row part{"s" if len(take) > 1 else ""} off {s}\'s {FACE_NAMES[f]} face no track passes between '
-               f'the pads of ({gaps} between them, a track and '
-               f'its clearances {need:.3f})' + (': one group bus' if len(take) > 1 else ''))
+        gaps = ', '.join(f"{m['dest']} {m['gap']:.3f} mm" for m in take if m['gap'] is not None)
+        smalls = [m for m in take if m.get('small')]
+        why = (f'the row part{"s" if len(take) > 1 else ""} off {s}\'s {FACE_NAMES[f]} face'
+               + (f' no track passes between the pads of ({gaps} between them, a track and its clearances {need:.3f})'
+                  if gaps else '')
+               + ''.join(f"; a row of {m['nets']} small parts ({m['small']['refs'][0]}..{m['small']['refs'][-1]}) "
+                         f"on {m['small']['layer']}" for m in smalls)
+               + (': one group bus' if len(take) > 1 else ''))
         rows.append(dict(src=s, dest='+'.join(m['dest'] for m in take), nets=sum(m['nets'] for m in take), why=why))
     for b in sorted(rows, key=lambda b: (-b['nets'], b['src'], b['dest'])):
         owner.setdefault(b['src'], b['src'])
@@ -2325,8 +2418,8 @@ def walled_grade(board, routed, refs, names, log=print, field=None, pads=True):
     pads_ = {r: [p.pad_number for p in ps] for r, ps in _cage_pads(
         b_out, refs, bus, [s for s in b_out.segments if s.net_id in ids_],
         [v for v in b_out.vias if v.net_id in ids_]).items()} if pads else {}
-    now = _caged_on(b_out, asked, fixed_out, rung)
-    now_p = _caged_on(b_out, pads_, fixed_out, rung)
+    now = _caged_on(b_out, asked, fixed_out, rung, far=True)
+    now_p = _caged_on(b_out, pads_, fixed_out, rung, far=True)
     walled, by_field, parsed = [], [], {}
 
     def on(path):
@@ -2341,7 +2434,7 @@ def walled_grade(board, routed, refs, names, log=print, field=None, pads=True):
         by_ref = collections.defaultdict(list)
         for k in keys:
             by_ref[k.split('.', 1)[0]].append(k.split('.', 1)[1])
-        return set(_caged_on(pcb_, dict(by_ref), _fixed_nets(pcb_, path, bus), rung))
+        return set(_caged_on(pcb_, dict(by_ref), _fixed_nets(pcb_, path, bus), rung, far=True))
     if now:
         was = caged_of(board, now)
         walled = [k for k in now if k not in was]
@@ -2363,43 +2456,155 @@ def walled_grade(board, routed, refs, names, log=print, field=None, pads=True):
     return out
 
 
-def plane_balls_grade(routed, refs, log=print):
+def _bare_board(routed, board, dst):
+    """`routed` written to `dst` without the signal copper the step laid: every segment and via of a net no zone pours
+    that the step's input `board` did not have -- compared by WHAT it is (a track's layer, ends and net, a via's place
+    and net), not by its text: the step writes the copper it came with again, its fields in another order, and by its
+    text a third of a field's escapes read as the step's own. A poured net's copper -- a plane ball's drop, a strap, a
+    tie -- stays, and so does everything the board came with. The project and the rules beside it are copied too (a
+    pour is filled at the project's rules)"""
+    import shutil
+    from kicad_parser import parse_kicad_pcb
+    txt = open(routed, encoding='utf-8').read()
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        pcb = parse_kicad_pcb(routed)
+        pcb0 = parse_kicad_pcb(board)
+    poured = {z_.net_id for z_ in (pcb.zones or ()) if z_.net_id}
+    sig_ids = {i for i in pcb.nets if i and i not in poured}
+    sig_names = {pcb.nets[i].name for i in sig_ids if pcb.nets[i].name}
+    r3 = lambda v: round(float(v), 3)  # noqa: E731
+
+    def key(b, nets):
+        m_ = re.search(r'\(net (\d+)\)', b)
+        nm_ = nets[int(m_.group(1))].name if m_ and int(m_.group(1)) in nets else block_net_name(b)
+        if b.lstrip('(').startswith('via'):
+            at_ = re.search(r'\(at ([-\d.e]+) ([-\d.e]+)', b)
+            return ('via', r3(at_.group(1)), r3(at_.group(2)), nm_) if at_ else b
+        s_ = re.search(r'\(start ([-\d.e]+) ([-\d.e]+)', b)
+        e_ = re.search(r'\(end ([-\d.e]+) ([-\d.e]+)', b)
+        L_ = re.search(r'\(layer "?([^")\s]+)"?\)', b)
+        if not (s_ and e_ and L_):
+            return b
+        a_, z_ = (r3(s_.group(1)), r3(s_.group(2))), (r3(e_.group(1)), r3(e_.group(2)))
+        return ('segment', L_.group(1)) + min((a_, z_), (z_, a_)) + (nm_,)
+    sig_ids0 = {i for i, n_ in pcb0.nets.items() if n_.name in sig_names}
+    had = {key(b, pcb0.nets) for tok in ('segment', 'via')
+           for b in net_blocks(open(board, encoding='utf-8').read(), tok, sig_ids0, sig_names)}
+    gone = {b for tok in ('segment', 'via') for b in net_blocks(txt, tok, sig_ids, sig_names)
+            if key(b, pcb.nets) not in had}
+    # (each block the step laid taken out where it stands -- found again by its text, in the file's order)
+    out, i = [], 0
+    spans = sorted((txt.find(b), len(b)) for b in gone)
+    for a, ln in spans:
+        if a < i:
+            continue
+        out.append(txt[i:a].rstrip(' \t'))
+        i = a + ln
+        if i < len(txt) and txt[i] == '\n':
+            i += 1
+    out.append(txt[i:])
+    with open(dst, 'w', encoding='utf-8') as f:
+        f.write(''.join(out))
+    for ext in ('.kicad_pro', '.kicad_dru'):
+        s_ = os.path.splitext(routed)[0] + ext
+        if os.path.isfile(s_):
+            shutil.copyfile(s_, os.path.splitext(dst)[0] + ext)
+    return len(gone)
+
+
+def _pieces(path, kf):
+    """(pcb, {net name: [(its pads 'REF.PAD', its islands' area)]}): each poured net's PIECES on the board at `path`,
+    KiCad's own fill (refill_islands_ex) grouped by its copper (exact_clusters); None where it is not poured"""
+    from kicad_parser import parse_kicad_pcb
+    isl, st = kf.refill_islands_ex(path)
+    if isl is None:
+        return None, st
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        pcb = parse_kicad_pcb(path)
+    by_net = collections.defaultdict(list)
+    for (nm, layer), polys in isl.items():
+        by_net[nm] += [(layer, p_) for p_ in polys]
+    area = lambda P: abs(sum(P[i][0] * P[(i + 1) % len(P)][1] - P[(i + 1) % len(P)][0] * P[i][1]   # noqa: E731
+                             for i in range(len(P)))) / 2
+    out = {}
+    ids = {n_.name: i for i, n_ in pcb.nets.items() if n_.name}
+    for nm, il in by_net.items():
+        if nm not in ids:
+            continue
+        with contextlib.redirect_stdout(io.StringIO()):
+            cl = kf.exact_clusters(pcb, ids[nm], il)
+        out[nm] = [({f'{p_.component_ref}.{p_.pad_number}' for p_ in c.get('pads') or ()},
+                    sum(area(il[k_][1]) for k_ in c.get('islands') or ())) for c in cl]
+    return pcb, out
+
+
+def plane_balls_grade(routed, refs, log=print, board=None):
     """the PLANE BALLS of the step's arrays `refs` on the board `routed`, POURED FOR REAL: its zones filled by KiCad's
     own filler (kicad_exact_fill.refill_islands_ex), each ball on a net with a pour read as joined to an island of it
     (exact_clusters: the fill's own geometry, no model of it) or not -- a ball fanned out as a signal and left a stub,
     a drop whose via stands in a part of a split layer its net does not pour, a pour a bus's run cut the ball off
     from. And each such net's islands, a pour cut to pieces by runs across it. "No ball walled in" is not "connected":
-    a board with none walled had a quarter of its plane balls on no pour. {balls, joined, off: ['REF.PAD (net)'],
-    islands: {net: count}, secs}; with no KiCad to pour with, {skipped: why}"""
+    a board with none walled had a quarter of its plane balls on no pour.
+    ...and, with the step's input `board`, CUT OFF by the step: the same board poured again without the signal copper
+    the step laid (_bare_board), each net's piece there split by that copper into pieces here -- a ball in any but
+    the largest of them (its pour's area, then its pads) was joined to the rest of its net before the step and is not
+    after. Joined to SOME island is not joined to its net: on a two-layer board a memory bus's runs across its array
+    left 19 of its ground's 20 pieces cut off, every ball read joined. A rail poured in islands at its loads (route_
+    planes --islands-at-loads) is pieces before the step too, which the chain joins: only a piece the step split counts.
+    {balls, joined, off: ['REF.PAD (net)'], cut: ['REF.PAD (net)'], islands: {net: count}, secs}; with no KiCad to pour
+    with, {skipped: why}"""
     import kicad_exact_fill as kf
-    from kicad_parser import parse_kicad_pcb
     t0 = time.time()
-    isl, st = kf.refill_islands_ex(routed)
-    if isl is None:
-        log(f'  plane balls: not poured ({st.reason}{": " + st.detail if st.detail else ""}) -- not checked')
-        return dict(skipped=st.reason)
-    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-        pcb = parse_kicad_pcb(routed)
+    pcb, pieces = _pieces(routed, kf)
+    if pcb is None:
+        log(f'  plane balls: not poured ({pieces.reason}{": " + pieces.detail if pieces.detail else ""}) -- not checked')
+        return dict(skipped=pieces.reason)
     # (the ball arrays among them: a row part's pins on a plane's net are the chain's later steps' to tap)
     import escape_moves as em
     refs = [r for r in refs if r in pcb.footprints and not em.row_part(pcb.footprints[r])]
-    by_net = collections.defaultdict(list)
-    for (nm, layer), polys in isl.items():
-        by_net[nm] += [(layer, p_) for p_ in polys]
-    n, off, islands = 0, [], {}
+    before = None
+    if board:
+        d_ = tempfile.mkdtemp(prefix='bare_')
+        try:
+            bare_ = os.path.join(d_, 'bare.kicad_pcb')
+            n_gone = _bare_board(routed, board, bare_)
+            if n_gone:
+                _pcb0, before = _pieces(bare_, kf)
+                if _pcb0 is None:
+                    log(f'  plane balls: the board without the step\'s copper not poured ({before.reason}) -- the '
+                        f'pieces it cut not checked')
+                    before = None
+        finally:
+            import shutil
+            shutil.rmtree(d_, ignore_errors=True)
+    n, off, cut, islands = 0, [], [], {}
     for nid, net in sorted(pcb.nets.items(), key=lambda kv: kv[1].name or ''):
         balls = [p_ for r in refs if r in pcb.footprints for p_ in pcb.footprints[r].pads if p_.net_id == nid]
-        if not net.name or net.name not in by_net or not balls:
+        if not net.name or net.name not in pieces or not balls:
             continue
-        with contextlib.redirect_stdout(io.StringIO()):
-            cl = kf.exact_clusters(pcb, nid, by_net[net.name])
-        joined = {id(p_) for c in cl if c.get('islands') for p_ in c.get('pads') or ()}
+        cl = pieces[net.name]
+        # (a piece with no island is a ball on no pour; one with islands, joined to some)
+        joined = {k_ for ps_, a_ in cl if a_ > 0 for k_ in ps_}
         n += len(balls)
-        off += [f'{p_.component_ref}.{p_.pad_number} ({net.name})' for p_ in balls if id(p_) not in joined]
-        islands[net.name] = len(by_net[net.name])
-    out = dict(balls=n, joined=n - len(off), off=sorted(off), islands=islands, secs=round(time.time() - t0, 1))
-    log(f'  plane balls, poured for real: {n - len(off)} of {n} joined to a pour of their net'
-        + (f' -- NOT: {", ".join(sorted(off)[:12])}{" ..." if len(off) > 12 else ""}' if off else ''))
+        keys_ = [f'{p_.component_ref}.{p_.pad_number}' for p_ in balls]
+        off += [f'{k_} ({net.name})' for k_ in keys_ if k_ not in joined]
+        if before is not None and net.name in before:
+            # (each piece before the step: the pieces here its pads fall in, the largest kept, the rest cut off)
+            for ps0_, _a0 in before[net.name]:
+                parts_ = [(a_, len(ps_ & ps0_), i_) for i_, (ps_, a_) in enumerate(cl) if ps_ & ps0_]
+                if len(parts_) < 2:
+                    continue
+                keep_ = max(parts_)[2]
+                cut += [f'{k_} ({net.name})' for k_ in keys_ if k_ in ps0_ and k_ in joined
+                        and k_ not in cl[keep_][0]]
+        islands[net.name] = len(cl)
+    cut = sorted(set(cut))
+    out = dict(balls=n, joined=n - len(off) - len(cut), off=sorted(off), cut=cut, islands=islands,
+               secs=round(time.time() - t0, 1))
+    log(f'  plane balls, poured for real: {n - len(off) - len(cut)} of {n} joined to their net\'s pour'
+        + (f' -- ON NO POUR: {", ".join(sorted(off)[:12])}{" ..." if len(off) > 12 else ""}' if off else '')
+        + (f' -- CUT OFF by the step\'s runs: {", ".join(cut[:12])}{" ..." if len(cut) > 12 else ""}' if cut else '')
+        + f' ({out["secs"]} s)')
     return out
 
 
@@ -2484,7 +2689,7 @@ def board_grade(board, routed, buses, work, log=print, tag='board', field=None, 
     # larger of the two, never their sum, which counted a bus net's new violation twice)
     n_drc = None if None in (d_bus, d_out, d_in) else max(d_bus, d_out - d_in, 0)
     walled = walled_grade(board, routed, refs, names, log, field=field)
-    plane_balls = plane_balls_grade(routed, refs, log)
+    plane_balls = plane_balls_grade(routed, refs, log, board=board)
     # (a ball JOINED TO A POUR of its net is served: it needs no way out, and is not walled in -- the walls' grade
     # asks for a track from the ball out of its window, and named a plane ball whose drop stood among a bus's lanes,
     # on its pour all the while)
@@ -2513,6 +2718,8 @@ def board_grade(board, routed, buses, work, log=print, tag='board', field=None, 
         + (f', router nets {d_router}' if router else '') + f'), walled {len(walled["walled"])}'
         + (f' ({len(r_walled)} on a router net)' if r_walled else '')
         + (f', {len(off_)} plane ball(s) on no pour of their net' if off_ else '')
+        + (f', {len(plane_balls["cut"])} plane ball(s) cut off their net\'s pour by the step\'s runs'
+           if plane_balls.get('cut') else '')
         + (' -- clean' if ok else ''))
     return dict(open=open_, nets=len(names), drc=dict(bus=d_bus, board=d_out, input=d_in, n=n_drc), walled=walled,
                 plane_balls=plane_balls, ok=ok,
@@ -2599,11 +2806,15 @@ def _fixed_nets(pcb, path, bus):
         {z.net_id for z in (pcb.zones or []) if z.net_id}
 
 
-def _caged_on(pcb, keys, fixed, rung, near=None):
+def _caged_on(pcb, keys, fixed, rung, near=None, far=False):
     """['REF.PAD'] of `keys` ({ref: [pad number]}) caged on `pcb` with `fixed`'s copper the walls (`near`: {ref: the
-    board _cropped round it}, reused)"""
+    board _cropped round it}, reused). `far`: a ball free in its view whose net lies past it asked again over the
+    whole way to its net (_far_caged) -- the step's grade's question, once a round"""
     from kicad_parser import is_immutable_copper
     out = []
+    # (a poured net's pad is its pour's to join -- plane_balls_grade's question, not a track's)
+    poured_ = {z_.net_id for z_ in (pcb.zones or ()) if z_.net_id}
+    far_memo = {}
     for r in keys:
         foot = pcb.footprints.get(r)
         if foot is None:
@@ -2611,9 +2822,103 @@ def _caged_on(pcb, keys, fixed, rung, near=None):
         crop = near[r] if near and r in near else _cropped(pcb, foot)
         by_num = {p.pad_number: p for p in foot.pads}
         for n in keys[r]:
-            if n in by_num and _caged(_walls(crop, fixed, by_num[n].net_id, is_immutable_copper), by_num[n], *rung):
-                out.append(f'{r}.{n}')
+            if n in by_num:
+                if _caged(_walls(crop, fixed, by_num[n].net_id, is_immutable_copper), by_num[n], *rung):
+                    out.append(f'{r}.{n}')
+                    continue
+                # ...and one free in its view whose net's nearest pad off its part lies past the view, asked again in a
+                # view that reaches that pad, the whole board's walls: the view's edge is a way out only where the view
+                # holds none of the net, and a memory bus's trunk ran a millimetre past the end of a VREF ball's stub,
+                # between its edge and the net's capacitors on the array's far side -- free in the view, walled from its
+                # net, and the net shipped open past the locked lanes
+                q = by_num[n]
+                far_ = [(math.hypot(o.global_x - q.global_x, o.global_y - q.global_y), o)
+                       for o in (pcb.nets[q.net_id].pads if q.net_id in pcb.nets else ())
+                       if o.component_ref != r]
+                if not far or not far_ or min(far_, key=lambda t_: t_[0])[0] <= CAGE_VIEW or q.net_id in poured_:
+                    continue
+                if _far_caged(pcb, q, fixed, rung, [o for _d, o in far_], memo=far_memo):
+                    out.append(f'{r}.{n}')
     return out
+
+
+def _far_caged(pcb, pad, fixed, rung, to, memo=None):
+    """no track of `rung` gets from `pad` to any of its net's pads `to` (those off its part, the nearest past
+    CAGE_VIEW) -- in the box of them all and the ball's part grown by a view (a way out of an array runs round it: a
+    VREF ball's out through the array's middle and round its far side), `fixed`'s copper the walls (_walls), the
+    layers joined where a via of `rung` fits on every layer on the route step's tap grid (_tap_cells): ball_way's raster
+    (placement.reachability.slack_field), each layer's room labelled and the labels joined at the via sites. Unlike
+    _caged's, the box's edge is NO way out: the far pad is in it, and a ball whose way reached the edge two millimetres
+    past its stub, inside the bus's trunk, read free"""
+    import numpy as np
+    key_ = (pad.net_id, pad.component_ref)
+    if memo is not None and key_ in memo:
+        labs, find, cell, layers, tgt = memo[key_]
+    else:
+        labs, find, cell, layers, tgt = _far_field(pcb, pad, fixed, rung, to)
+        if memo is not None:
+            memo[key_] = (labs, find, cell, layers, tgt)
+    sy, sx = cell(pad.global_x, pad.global_y)
+    start = {find(int(labs[i][sy, sx])) for i, L in enumerate(layers) if labs[i][sy, sx]
+             and (L in pad.layers or '*.Cu' in pad.layers)}
+    return not (start & tgt)
+
+
+def _far_field(pcb, pad, fixed, rung, to):
+    """_far_caged's raster for `pad`'s net and part: (each layer's room labelled, the labels' join, the cell of a
+    point, the layers, the joined labels the net's pads `to` stand in)"""
+    import numpy as np
+    from scipy import ndimage
+    from kicad_parser import is_immutable_copper
+    if os.path.join(HERE, '..', 'py_placer') not in sys.path:
+        sys.path.insert(0, os.path.join(HERE, '..', 'py_placer'))
+    from placement.reachability import slack_field
+    track, via, clearance = rung
+    g = CAGE_VIEW
+    part_ = pcb.footprints[pad.component_ref].pads
+    xs_ = [pad.global_x] + [o.global_x for o in to] + [p_.global_x for p_ in part_]
+    ys_ = [pad.global_y] + [o.global_y for o in to] + [p_.global_y for p_ in part_]
+    view = (min(xs_) - g, min(ys_) - g, max(xs_) + g, max(ys_) + g)
+    step = max(CAGE_STEP, max(view[2] - view[0], view[3] - view[1]) / CAGE_FAR_CELLS)
+    walls = _walls(pcb, fixed, pad.net_id, is_immutable_copper)
+    layers = list(pcb.board_info.copper_layers)
+    # (a cell free and a via's place as _caged reads them, the view's own question at the same width: with a margin of
+    # two cells besides, a gap of exactly a track and its clearances between two of an array's balls read closed in the
+    # far view and open in the near one)
+    labs, via_ok, base, nlab = [], None, [], 0
+    for L in layers:
+        s, _o, D = slack_field(walls, pad.net_id, L, view, clearance, None, step)
+        lab, n = ndimage.label(s >= track)
+        labs.append(np.where(lab > 0, lab + nlab, 0))
+        nlab += n
+        via_ok = (D >= via / 2.0) if via_ok is None else via_ok & (D >= via / 2.0)
+    H, W = via_ok.shape
+    via_ok &= _tap_cells(view, W, H, step)
+    parent = list(range(nlab + 1))
+
+    def find(a):
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+    ys, xs = np.nonzero(via_ok)
+    if len(ys):
+        rows = np.unique(np.stack([lb[ys, xs] for lb in labs], axis=1), axis=0)
+        for row in rows:
+            row = [int(v) for v in row if v]
+            for a, b in zip(row, row[1:]):
+                parent[find(a)] = find(b)
+    cell = lambda x, y: (min(H - 1, max(0, int((y - view[1]) / step))), min(W - 1, max(0, int((x - view[0]) / step))))   # noqa: E731
+    # (the net's pads off the part -- a ball of the part that reaches one stands in its label already)
+    tgt = set()
+    for o in to:
+        oy, ox = cell(o.global_x, o.global_y)
+        r_ = max(1, int(min(o.size_x, o.size_y) / 2 / step))
+        for i, L in enumerate(layers):
+            if L in o.layers or '*.Cu' in o.layers or (o.drill or 0) > 0:
+                win = labs[i][max(0, oy - r_):oy + r_ + 1, max(0, ox - r_):ox + r_ + 1]
+                tgt |= {find(int(v)) for v in np.unique(win) if v}
+    return labs, find, cell, layers, tgt
 
 
 def _walls(crop, fixed, own, immutable):
@@ -2814,6 +3119,7 @@ def walls_made(before, after, refs, bus, moved, project=None, only=None, pads=Fa
 
 
 CAGE_VIEW, CAGE_STEP = 4.0, 0.025       # mm round the ball (check_reachability's --margin), the raster's cell
+CAGE_FAR_CELLS = 2000                   # a far view's cells across, at most (its cell CAGE_STEP or coarser)
 
 
 def _cropped(pcb, foot):
@@ -2830,6 +3136,23 @@ def _cropped(pcb, foot):
     c.footprints = {k: f for k, f in pcb.footprints.items()
                     if any(x0 - 3 <= p.global_x <= x1 + 3 and y0 - 3 <= p.global_y <= y1 + 3 for p in f.pads)}
     return c
+
+
+def _tap_cells(view, w, h, step):
+    """the cells of a cage raster (`view`, `w` x `h` cells of `step`) that hold a point of the grid the route step
+    lays a supply pad's via on (routing_defaults.FINE_TAP_GRID_STEP, the board's own coordinates): A VIA SITE IS ONE OF
+    THOSE POINTS. Read at any cell, a site between the lanes of three layers was a blob a twentieth of a millimetre
+    across that held none of them: a via at its middle cleared everything, the grid's nearest points each stood 0.002
+    mm inside a lane's clearance, the route step's plan gave the pad no via, and its net shipped open"""
+    import numpy as np
+    from routing_defaults import FINE_TAP_GRID_STEP as g
+    m = np.zeros((h, w), dtype=bool)
+    cx = [int((i * g - view[0]) / step) for i in range(int(math.ceil(view[0] / g)), int(math.floor(view[2] / g)) + 1)]
+    cy = [int((j * g - view[1]) / step) for j in range(int(math.ceil(view[1] / g)), int(math.floor(view[3] / g)) + 1)]
+    cx, cy = [c for c in cx if 0 <= c < w], [c for c in cy if 0 <= c < h]
+    if cx and cy:
+        m[np.ix_(cy, cx)] = True
+    return m
 
 
 def _caged(pcb, pad, track, via, clearance):

@@ -356,12 +356,22 @@ exposed pad) and another part, the nets the ladder admits (`find_buses`):
   a track and a clearance either side), so its lanes must arrive in its
   pins' order. The row parts off one face of the source (`side_of`) are one
   **group bus** (`U1:U4+U3`), the largest first, when one of them has 8 nets
-  or more and each other `MIN_GROUP_NETS` (4) or more.
+  or more and each other `MIN_GROUP_NETS` (4) or more. A row part whose rows
+  stand on both outer faces (an edge connector's fingers, `two_sided`) is one
+  when the bus arrives at one face alone (`bus_face`): that face's fingers are
+  its row, the other face's other copper;
+- to a **row of small parts** (`small_rows`): 8 or more series parts -- two
+  surface pads each, a coupling capacitor, a series resistor -- each with one
+  pad on a net whose only other pad is a ball of the array, those pads on one
+  line on one outer layer and every part's other pad on the same side of it. It
+  joins its face's group bus as a row part does, after the face's row parts,
+  its middle part first (a group's first part is its frame's). A series part
+  on the way to another ball array is none: it is a lane of that array's bus.
 
 Every other pair of parts is the router's, named with why: two arrays
 sharing fewer than 8 nets; a part that is neither a ball array nor a row
-part; a row part whose rows stand on both outer faces (an edge connector's
-fingers, `two_sided`), which the row model does not take; a row part a
+part; an edge connector the bus arrives at on both faces, which the row model
+does not take; a row part a
 track passes between the pads of; a row part off a face where none has 8
 nets, or with fewer than 4 beside one that has. A net on both parts that
 the ladder does not admit (another part on it, more than one pad on a part)
@@ -632,6 +642,18 @@ moving what they meet, a termination's or a pull's part locked). On one
 board a QFN's cap edge stood on the line of one pad's escape: that net had
 no end in any round, and with the cap moved 0.2 mm all eleven of the bus's
 nets were routed.
+
+**A row of small parts** (`route_bus.small_rows`) is a row part's pins made of
+several parts. Each series part is a row of one pad (`escape_moves.grid_of`'s
+series branch, `Grid.outs`): its pad leaves straight away from the part's other
+pad, a stub on its own layer and a via at its end, as a row part's pin does --
+no ball array's menu of side exits and vias in an 0402's pad. On a board with
+an x8 card edge its eight receive pairs went to the fingers' face and its eight
+transmit pairs to their coupling caps on the back: taken as one group bus off
+the array's face, all sixteen pairs were routed coupled. The receive pairs
+alone, taken as a bus with the transmit pairs left to the chain, ran along the
+array's face past the transmit balls' escapes, and two transmit pairs were
+routed single-ended.
 
 A net that other pads alone keep out of the bus is laid as a lane of it
 (`route_bus.pulled_nets`): one pad on each of the bus's two parts, and any

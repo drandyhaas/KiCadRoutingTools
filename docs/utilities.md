@@ -2883,7 +2883,11 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    (`autoroute.plane_layers`). The first is GND, the second the dominant rail
    (when one reaches 10 pads), any others GND again. Signals are kept off
    them until the route step's later passes (`--plane-layer-cost`). GND on B.Cu on 2-layer
-   boards, where the pour is an outer layer the signals share. Rails are the nets
+   boards, where the pour is an outer layer the signals share -- and, where a
+   rail feeds a ball array (`autoroute.array_rails`: `route_planes.RAIL_BALLS`
+   balls or more of one array), GND on F.Cu as well with each such rail poured
+   as islands at its loads in it (`--islands-at-loads`), so the array's rail
+   balls drop to their pour as plane balls. Rails are the nets
    `list_nets.find_power_nets` names, and nets carrying power pins
    (`power_in`/`power_out`) of two or more parts that are not a diff pair.
 2a. **Buses (experimental)**: on a board with a ball array

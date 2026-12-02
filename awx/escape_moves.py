@@ -52,6 +52,7 @@ class Grid:
     bbox: Tuple[float, float, float, float]
     row: bool = False               # a ROW PART (row_part): its pads in rows round its edge
     out: Optional[str] = None       # a ONE-ROW part's face: away from its body (grid_of)
+    outs: Optional[dict] = None     # a SERIES PART's way out, per pad number: away from its other pad (grid_of)
 
 
 @dataclass
@@ -125,6 +126,20 @@ def _row_pads(footprint):
 
 
 TAB_AREA = 4.0
+
+
+def _series_pads(footprint):
+    """(its two pads) for a SERIES PART -- exactly two surface copper pads, on one outer layer, on two nets: a coupling
+    capacitor, a series resistor -- else None"""
+    pads = [p for p in footprint.pads if getattr(p, 'pad_type', '') != 'np_thru_hole'
+            and not (getattr(p, 'drill', 0) or 0)
+            and any(L.endswith('.Cu') for L in (getattr(p, 'layers', None) or ()))]
+    if len(pads) != 2 or getattr(pads[0], 'net_id', None) == getattr(pads[1], 'net_id', None):
+        return None
+    on = [{L for L in (getattr(p, 'layers', None) or ()) if L in ('F.Cu', 'B.Cu')} for p in pads]
+    if len(on[0]) != 1 or on[0] != on[1]:
+        return None
+    return pads
 
 
 def _two_rows(pads):
@@ -375,6 +390,20 @@ def grid_of(footprint, pcb=None) -> Grid:
                                            min(p.global_y - p.size_y / 2 for p in rows),
                                            max(p.global_x + p.size_x / 2 for p in rows),
                                            max(p.global_y + p.size_y / 2 for p in rows)), row=True, out=out)
+    two = _series_pads(footprint)
+    if two is not None:
+        # a SERIES PART (a coupling capacitor of a row of them, route_bus.small_rows): each pad a one-pad row whose
+        # way out is straight away from the other pad -- its box the two pads' copper, its pitch their spacing
+        a, b = two
+        sp = math.hypot(a.global_x - b.global_x, a.global_y - b.global_y)
+
+        def away(p, q):
+            dx, dy = p.global_x - q.global_x, p.global_y - q.global_y
+            return ('right' if dx > 0 else 'left') if abs(dx) >= abs(dy) else ('down' if dy > 0 else 'up')
+        return Grid(sorted({round(p.global_x, 3) for p in two}), sorted({round(p.global_y, 3) for p in two}), sp, sp,
+                    (min(p.global_x - p.size_x / 2 for p in two), min(p.global_y - p.size_y / 2 for p in two),
+                     max(p.global_x + p.size_x / 2 for p in two), max(p.global_y + p.size_y / 2 for p in two)),
+                    row=True, outs={a.pad_number: away(a, b), b.pad_number: away(b, a)})
     xs = sorted({round(p.global_x, 3) for p in footprint.pads})
     ys = sorted({round(p.global_y, 3) for p in footprint.pads})
 
@@ -540,7 +569,9 @@ def enumerate_moves(pad, grid: Grid, layers: Sequence[str],
         # its neighbours'. The lane changes layer beyond the face, where
         # the whole route places its vias -- or at the stub's end, a via
         # there: a via end, its layer the whole route's (below)
-        if grid.out:
+        if grid.outs and pad.pad_number in grid.outs:
+            d = grid.outs[pad.pad_number]
+        elif grid.out:
             d = grid.out
         elif pad.size_x >= pad.size_y:
             d = 'left' if px - x0 <= x1 - px else 'right'

@@ -454,6 +454,22 @@ def fanout_parts(pcb):
 NOT_FANNED_MIN_PADS = 16
 
 
+def array_rails(pcb, rails):
+    """The RAILS of `rails` (power net names) that feed a ball array: RAIL_BALLS
+    balls or more of one ball grid array (route_planes' auto-rails rule, the
+    fanout's own for a ball it drops to a plane), in the order given. On two
+    layers each is poured as islands at its loads in the front's ground."""
+    from kicad_parser import _is_ball_grid
+    from route_planes import RAIL_BALLS
+    out = []
+    for n in rails:
+        for fp in pcb.footprints.values():
+            if _is_ball_grid(fp.pads) and sum(1 for p in fp.pads if p.net_name == n) >= RAIL_BALLS:
+                out.append(n)
+                break
+    return out
+
+
 def plane_layers(n):
     """Indices of the fewest inner layers of an N-layer stack such that
     every other layer is next to one: each signal layer then has a reference
@@ -643,7 +659,19 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
                 nets[1] = rails[0][0]
             planes = [(n, layers[i]) for n, i in zip(nets, plane_layers(n_layers))]
         else:
+            # TWO LAYERS, as on more: ground whole on the back, and -- where a
+            # rail feeds a ball array (array_rails) -- on the front ground
+            # again, the background of each such rail, poured as islands at its loads
+            # (route_planes --islands-at-loads, a split power layer's rule).
+            # Poured first, as every plane is, so the bus step and the route
+            # step plan round them: a two-layer DDR board's rail balls then
+            # drop to their pour as plane balls, where with the rail routed by
+            # track the chain left the rail and the ground open round the array
             planes.append((gnd[0][0], layers[-1]))
+            ar_ = array_rails(pcb, [n for n, _ in rails])
+            if ar_:
+                planes.append((gnd[0][0], layers[0]))
+                planes += [(r, layers[0]) for r in ar_]
     # route_planes takes EXACT names: a name argparse cannot carry stays a
     # power net (passed as a pattern) instead of a plane.
     planes = [(n, l) for n, l in planes if _exact_ok(n)]
@@ -1163,7 +1191,8 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
     else:
         if a['planes']:
             row('planes', 'planes', f'pour {pours}',
-                'a GND pour on the bottom of a 2-layer board' if len(a['layers']) == 2
+                'GND on the bottom of a 2-layer board, and GND on the top round the '
+                'islands of each rail that feeds a ball array' if len(a['layers']) == 2
                 else 'the fewest inner planes that put one next to every signal '
                      'layer; GND, then the dominant rail')
         bus = a.get('bus') or {}
@@ -1437,6 +1466,10 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
             '{IN}', '{OUT}', '--nets', *[n for n, _ in a['planes']],
             '--plane-layers', *[l for _, l in a['planes']],
             '--clearance', str(a['clearance']),
+            # (a layer several nets share: each net but its background as
+            # islands round its loads, a split power layer's rule)
+            *(['--islands-at-loads'] if any(sum(1 for _, l2 in a['planes'] if l2 == l) > 1
+                                            for _, l in a['planes']) else []),
             *(['--escalation', 'board'] if a.get('board_rules') else [])], 'planes')
         ch.accept(out)
 
