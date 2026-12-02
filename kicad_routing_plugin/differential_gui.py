@@ -28,7 +28,7 @@ for _sib in ('py_placer', 'py_tools'):
 
 import routing_defaults as defaults
 from kicad_parser import mm_to_iu
-from keep_away import split_keep_away_specs
+from keep_away_specs import split_keep_away_specs
 from .gui_utils import StdoutRedirector, board_minima_from_live
 
 

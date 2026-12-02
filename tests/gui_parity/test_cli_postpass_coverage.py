@@ -160,6 +160,13 @@ REGISTRY = {
 # counting pads its own way, and tests/test_908_writer_owner_gate.py measures
 # the two fronts against each other on real boards.
 #
+# The text twin (#2104) is the same shape: kicad_writer.
+# move_copper_text_to_silkscreen in the writers (output_writer, kicad_writer,
+# plane_io), gui_utils.move_copper_text_off_copper_board on BOTH GUI apply
+# paths (swig_gui and planes_gui, each gated on the shared "Move copper text"
+# box), one mapping kicad_parser.copper_text_destination, and
+# tests/gui_parity/test_2104_copper_text_gui.py measuring the fronts.
+#
 # OPEN GAP (2026-07-28): kicad_writer.strip_zero_length_edge_cuts sits in exactly
 # that position -- wired into output_writer / plane_io / kicad_writer beside the
 # silkscreen movers -- and has NO GUI twin yet. Consequence: a board routed

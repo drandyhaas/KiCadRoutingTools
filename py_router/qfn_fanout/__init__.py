@@ -112,6 +112,12 @@ LAST_BOARD_SETUP_VIAS: List[Dict] = []
 # escape kept and disclosed. JSON_SUMMARY `design_rules.hole_rules` and the
 # fanout tab read it.
 LAST_HOLE_RULES: List[Dict] = []
+#: #2106: the hole-to-hole floor(s) the last generate_qfn_fanout call's via
+#: sites were spaced at, ``(floor, declared, source)``
+#: (`list_nets.resolve_fanout_hole_to_hole`). Its `list_nets.hole_floor_used`
+#: is what the step's writeback records as min_hole_to_hole when the step
+#: placed a via (fanout_fix_kwargs), on both fronts.
+LAST_HOLE_TO_HOLE: List[Tuple[float, float, str]] = []
 
 
 def pad_has_via_escape(pad, segments, vias, escape_layer, copper_layers) -> bool:
@@ -996,7 +1002,8 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
                          track_width, clearance, via_size, via_drill, grid_step,
                          allow_via_in_pad=False, board_edge_clearance=0.0,
                          progress_callback=None, net_clearances=None,
-                         fanned_net_ids=None, same_net_pad_clearance=0.0):
+                         fanned_net_ids=None, same_net_pad_clearance=0.0,
+                         hole_to_hole_clearance=None):
     """Via-drop escape (issue #164): instead of a surface 45-degree fan, run a
     short stub from each pad to a through-via just past the pad edge and let
     signal routing pick the net up on an inner/back layer. This escapes a
@@ -1264,7 +1271,6 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
                         'layer': footprint.layer,
                         'clearance': _stub_clr, 'gate': _gate}
     from kicad_parser import pad_drill_circles as _pdc
-    import routing_defaults as _rd
     # BOARD-FIRST, same rule as every other floor: a board declaring
     # min_hole_to_hole above the packaged default was having its drills spaced
     # at the default instead. Discovered via source_path so the GUI inherits it.
@@ -1280,25 +1286,17 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
     # and spaced this run's drills below the 0.20 JLC floor. `resolve_hole_clearance`
     # is called raise-only for the same reason, and is raise-only only because
     # ITS consumers wrap it in a max() (obstacle_map.py:1580,
-    # plane_obstacle_builder.py:1208) -- this is that wrap. The engine cannot
-    # lean on the CLI's enforce_fab_floors: that pins args.hole_to_hole_clearance,
-    # a value this code path never reads.
-    from list_nets import board_floor
-    _h2h_decl, _h2h_src = board_floor(
-        getattr(pcb_data, 'source_path', "") or "", 'hole_to_hole',
-        None, _rd.HOLE_TO_HOLE_CLEARANCE)
-    _h2h_fab = fab_floor_min(_copper).get('hole_to_hole', 0.0)
-    _h2h = max(_h2h_decl, _h2h_fab)
-    if _h2h_src == 'board constraint' and _h2h_decl > _rd.HOLE_TO_HOLE_CLEARANCE:
-        print(f"  Hole-to-hole {_h2h:g}mm (from the board's own "
-              f"min_hole_to_hole)")
-    elif _h2h_src == 'board constraint' and _h2h_decl < _h2h_fab:
-        # Never SILENTLY relaxed -- the whole point of the guard is that a
-        # board file cannot lower a fab floor without saying so. A user who
-        # genuinely has a finer fab declares it with --fab-tier/--fab-overrides,
-        # which is what fab_floor_min reads.
-        print(f"  Board min_hole_to_hole {_h2h_decl:g}mm is below the "
-              f"{_h2h_fab:g}mm fab hole-to-hole floor; using {_h2h:g}mm.")
+    # plane_obstacle_builder.py:1208) -- the resolver below is that wrap,
+    # since a GUI caller's value never passes the CLI's enforce_fab_floors.
+    #
+    # #2106: the one fan-out resolver (shared with bga_fanout): the caller's
+    # floor (qfn_fanout.py --hole-to-hole-clearance, the GUI tab's), else the
+    # board's, else the fixed default, raised to the fab floor; announced
+    # once per run with its source and recorded in LAST_HOLE_TO_HOLE, which
+    # the step's writeback records (fanout_fix_kwargs).
+    from list_nets import resolve_fanout_hole_to_hole
+    _h2h, _h2h_decl, _h2h_src = resolve_fanout_hole_to_hole(
+        pcb_data, hole_to_hole_clearance, _copper, said=LAST_HOLE_TO_HOLE)
     _drilled_pad_holes = [(hx, hy, hd)
                           for p in foreign_pads if p.drill and p.drill > 0
                           for (hx, hy, hd) in _pdc(p)]
@@ -2252,6 +2250,12 @@ def _generate_qfn_fanout_all(footprint: Footprint,
                         # Default class via, or the fallback), so the
                         # underpad ladder may step it down.
                         via_from_class: bool = False,
+                        # #2106: the drill hole-to-hole floor of every via
+                        # the underpad escape places (qfn_fanout.py's
+                        # --hole-to-hole-clearance, the GUI tab's); None =
+                        # the board's own min_hole_to_hole, else the fixed
+                        # default. Raised to the fab floor either way.
+                        hole_to_hole_clearance: Optional[float] = None,
                         ) -> Tuple[List[Dict], List[Dict], List[str]]:
     """
     Generate QFN fanout tracks for a footprint.
@@ -2326,6 +2330,7 @@ def _generate_qfn_fanout_all(footprint: Footprint,
     LAST_POWER_STUBS_AT_WIDTH.clear()   # #1743
     LAST_BOARD_SETUP_VIAS.clear()   # #1775
     LAST_HOLE_RULES.clear()         # #1853
+    LAST_HOLE_TO_HOLE.clear()       # #2106
     _RULES_SAID.clear()             # #1565: said once per call
     # #619: and the erased-set report, for the same reason. `generate_qfn_fanout`
     # returns early on several paths that never reach `_underpad_via_escape`
@@ -2562,7 +2567,8 @@ def _generate_qfn_fanout_all(footprint: Footprint,
                                         board_edge_clearance=board_edge_clearance,
                                         progress_callback=progress_callback,
                                         net_clearances=_nc, fanned_net_ids=_nets,
-                                        same_net_pad_clearance=same_net_pad_clearance or 0.0)
+                                        same_net_pad_clearance=same_net_pad_clearance or 0.0,
+                                        hole_to_hole_clearance=hole_to_hole_clearance)
         res = _drop_run(clearance)
         res_pads = list(LAST_UNDERPAD_REPORT.get('dropped_pads', ()))
         # #1328: the underpad escape escalates as the surface stub does. Its
@@ -3353,6 +3359,12 @@ def main():
     parser.add_argument('--via-drill', type=float, default=None,
                         help="Underpad escape via drill diameter (mm, default the board's "
                              "Default net-class drill, else 0.25)")
+    # #2106: as route.py's; the floor used is recorded in the output project
+    parser.add_argument('--hole-to-hole-clearance', type=float, default=None,
+                        help="Minimum clearance between drill holes for the underpad "
+                             "escape vias in mm (default: the board min_hole_to_hole, "
+                             f"else {defaults.HOLE_TO_HOLE_CLEARANCE}); written to the "
+                             "output project when the step places a via")
     parser.add_argument('--board-edge-clearance', type=float, default=defaults.BOARD_EDGE_CLEARANCE,
                         help='Min clearance from stub/via copper to the Edge.Cuts '
                              'outline in mm (default 0 = use --clearance). Stubs '
@@ -3574,6 +3586,7 @@ def main():
             # at the ceiling when one was given, as route.py's map is.
             clearance_ceiling=getattr(args, 'clearance_ceiling', None),
             via_from_class=not _vs_explicit,                     # #1795
+            hole_to_hole_clearance=args.hole_to_hole_clearance,  # #2106
         )
     except _SpanError as exc:
         print(f"Error: {exc}")
@@ -3656,6 +3669,7 @@ def main():
     # the ladder was allowed to reach -- and fix_project_for_output's #1160
     # record discloses a Default class lowered by that descent.
     from fix_kicad_drc_settings import fanout_fix_kwargs
+    from list_nets import hole_floor_used
     # The one fanout writeback decision (fix_kicad_drc_settings), which the GUI
     # fanout tab applies to the live board. #1195: None when this run drew no
     # copper; the via floors only when it drew a via (stub mode never does, and
@@ -3669,7 +3683,11 @@ def main():
                                 # about the board's via minimums
                                 via_size=None if _micro_span else getattr(args, 'via_size', None),
                                 via_drill=None if _micro_span else getattr(args, 'via_drill', None),
-                                clearance_ceiling=getattr(args, 'clearance_ceiling', None))
+                                clearance_ceiling=getattr(args, 'clearance_ceiling', None),
+                                # #2106: the drill floor its vias were spaced
+                                # at, as the engine resolved it
+                                hole_to_hole=None if _micro_span else
+                                hole_floor_used(LAST_HOLE_TO_HOLE))
     if out_path and os.path.isfile(out_path) and _fix_kw is None:
         # #1195: a run that changed no copper writes no floors -- the board
         # went through unchanged, so its project does too (with every other
@@ -3756,6 +3774,9 @@ def main():
         # Smallest copper clearance any step actually routed at; downstream steps
         # and check_drc grade the board at this floor.
         'min_clearance_used': eff_clearance,
+        # #2106: the drill hole-to-hole floor this step's via sites were
+        # spaced at (None: no via site was resolved)
+        'hole_to_hole_used': hole_floor_used(LAST_HOLE_TO_HOLE),
         # #1328: the stubs escaped below `clearance` (pad, net, the rung each
         # cleared at); their rows are also in design_rules.
         'escalated': list(LAST_ESCALATED),

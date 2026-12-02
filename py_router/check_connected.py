@@ -1790,7 +1790,7 @@ def check_net_connectivity(net_id: int, segments: List[Segment], vias: List[Via]
     # its net's own filled B.Cu gr_poly). Anything reaching the interior
     # from outside crosses the outline, which the stroke rules above already credit, so
     # point containment is the one case left. A circle is tested on its true
-    # radius, not the parser's inscribed 16-gon.
+    # radius, not the parser's inscribed polygon.
     # Keyed by the ring OBJECT, which every segment of one shape shares (both
     # parse paths build it once per shape): hashing the vertex tuple per
     # segment would cost a many-vertex shape quadratic time on every call.

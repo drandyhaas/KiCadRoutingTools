@@ -126,17 +126,7 @@ def _is_number(text: str) -> bool:
     return True
 
 
-def split_keep_away_specs(specs) -> List[str]:
-    """One token per rule. A CLI value or the GUI's text may hold several
-    rules separated by whitespace or ';'."""
-    if not specs:
-        return []
-    if isinstance(specs, str):
-        specs = [specs]
-    out = []
-    for s in specs:
-        out.extend(t for t in re.split(r'[;\s]+', s or '') if t)
-    return out
+from keep_away_specs import split_keep_away_specs
 
 
 def parse_keep_away_rules(specs) -> Tuple[KeepAwayRule, ...]:

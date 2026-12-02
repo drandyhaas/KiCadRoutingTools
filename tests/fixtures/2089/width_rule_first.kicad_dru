@@ -1,0 +1,10 @@
+(version 1)
+(rule "xw"
+  (constraint track_width (min 0.2mm))
+  (condition "A.insideArea('XR')"))
+(rule "yc"
+  (constraint clearance (min 0.1mm))
+  (condition "A.insideArea('YR')"))
+(rule "xc"
+  (constraint clearance (min 0.5mm))
+  (condition "A.insideArea('XR')"))

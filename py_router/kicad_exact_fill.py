@@ -832,6 +832,48 @@ def point_in_poly(x: float, y: float,
     return inside
 
 
+# Elements per (points x edges) temporary in points_in_poly: 8 MB per float64
+# array, however large the island or the batch.
+_PIP_CHUNK_ELEMS = 1 << 20
+
+
+def points_in_poly(xs, ys, poly: List[Tuple[float, float]]):
+    """`point_in_poly` over many points at once: a numpy bool array, element
+    k equal to point_in_poly(xs[k], ys[k], poly) bit for bit (same float64
+    operations in the same order, `<` on the boundary as there).
+
+    A point below every vertex or at/above every vertex crosses no edge, so
+    only the points inside the poly's y-span are evaluated (all of them when
+    a vertex is NaN), in chunks of _PIP_CHUNK_ELEMS elements so peak memory
+    stays bounded."""
+    import numpy as np
+    X = np.asarray(xs, dtype=float).reshape(-1)
+    Y = np.asarray(ys, dtype=float).reshape(-1)
+    out = np.zeros(X.size, dtype=bool)
+    if X.size == 0 or len(poly) == 0:
+        return out
+    pv = np.asarray(poly, dtype=float).reshape(-1, 2)
+    x1, y1 = pv[:, 0], pv[:, 1]
+    x2, y2 = np.roll(x1, -1), np.roll(y1, -1)
+    dx, dy = x2 - x1, y2 - y1
+    if np.isnan(y1).any():
+        cand = np.arange(X.size)
+    else:
+        cand = np.nonzero((Y >= y1.min()) & (Y < y1.max()))[0]
+    if cand.size == 0:
+        return out
+    step = max(1, _PIP_CHUNK_ELEMS // len(pv))
+    with np.errstate(divide='ignore', invalid='ignore'):
+        for lo in range(0, cand.size, step):
+            idx = cand[lo:lo + step]
+            yc = Y[idx][:, None]
+            # xc is read only where the edge straddles yc, so dy != 0 there.
+            xc = x1 + (yc - y1) * dx / dy
+            cross = ((y1 > yc) != (y2 > yc)) & (X[idx][:, None] < xc)
+            out[idx] = (np.count_nonzero(cross, axis=1) & 1) == 1
+    return out
+
+
 def exact_clusters(pcb_data, net_id: int, islands,
                    tolerance: float = 0.06):
     """Deterministic KiCad-truth connectivity clusters for one net.
@@ -900,18 +942,35 @@ def exact_clusters(pcb_data, net_id: int, islands,
             _samples_cache[ii] = sample_poly_edges(islands[ii][1], cap=2000)
         return _samples_cache[ii]
 
-    # Island <-> copper components.
+    # Island <-> copper components: a segment joins an island on its own
+    # layer when either end lies inside; a via joins any island it lies in.
+    # One points_in_poly call per island tests the layer's segment ends and
+    # every via together.
+    import numpy as _np
+    segs_by_layer: dict = {}
+    for i, s in enumerate(segs):
+        segs_by_layer.setdefault(s.layer, []).append(i)
+    via_xy = [(v.x, v.y) for v in vias]
+    layer_pts: dict = {}
     for ii, (layer, poly) in enumerate(islands):
         inode = ('i', ii)
         parent.setdefault(inode, inode)
-        for i, s in enumerate(segs):
-            if s.layer != layer:
-                continue
-            if point_in_poly(s.start_x, s.start_y, poly) \
-                    or point_in_poly(s.end_x, s.end_y, poly):
+        lidx = segs_by_layer.get(layer, [])
+        if layer not in layer_pts:
+            pts = ([(segs[i].start_x, segs[i].start_y) for i in lidx]
+                   + [(segs[i].end_x, segs[i].end_y) for i in lidx]
+                   + via_xy)
+            layer_pts[layer] = (_np.array([p[0] for p in pts], dtype=float),
+                                _np.array([p[1] for p in pts], dtype=float))
+        if not layer_pts[layer][0].size:
+            continue
+        ins = points_in_poly(*layer_pts[layer], poly).tolist()
+        n = len(lidx)
+        for k, i in enumerate(lidx):
+            if ins[k] or ins[n + k]:
                 union(inode, ('c', comp_of_seg[i]))
-        for j, v in enumerate(vias):
-            if point_in_poly(v.x, v.y, poly):
+        for j in range(len(via_xy)):
+            if ins[2 * n + j]:
                 union(inode, ('c', comp_of_via[j]))
 
     # Pads <-> copper (position lookup through the authoritative comps) and

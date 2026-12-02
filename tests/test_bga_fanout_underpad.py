@@ -155,10 +155,12 @@ def _q7_drill_floor_reads_the_board():
     out.append(("#Q7 a sub-fab 0.10 is pinned to the fab floor, not obeyed",
                 sub_gap is not None and sub_gap >= 0.2 - 1e-9
                 and "below the" in sub_said))
-    # CONTROL: a board declaring nothing must be byte-identical to before.
+    # CONTROL: a board declaring nothing keeps its copper; since #2106 the
+    # floor it used is announced as the fixed default rather than left unsaid.
     out.append(("#Q7 a board declaring nothing is unchanged",
                 base_gap is not None and abs(base_gap - 0.3657) < 0.01
-                and base_n == 224 and 'ole-to-hole' not in base_said))
+                and base_n == 224 and '[fixed default]' in base_said
+                and "from the board's own" not in base_said))
     return out
 
 

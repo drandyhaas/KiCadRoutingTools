@@ -1632,6 +1632,35 @@ def _polygon_grid_cells(points_mm, coord: GridCoord):
     return set(zip(gx_sel.tolist(), gy_sel.tolist()))
 
 
+# #2096: the production keep-out path keeps cells as ONE packed int64 per cell
+# instead of boxed Python tuples in a set. Bias makes the signed coordinates
+# non-negative; the stride exceeds any (gy_max - gy_min) of a keep-out raster,
+# so numeric key order is the (gx, gy) lexicographic order of sorted tuples.
+_KEY_OFFSET = 1 << 24      # grid coords stay within +/-2^23
+_KEY_STRIDE = 1 << 25      # > any (gy_max - gy_min), so key sort == (gx, gy) sort
+
+
+def _pack_cells(gx, gy):
+    return ((gx.astype(np.int64) + _KEY_OFFSET) * _KEY_STRIDE
+            + gy.astype(np.int64) + _KEY_OFFSET)
+
+
+def _unpack_keys(keys):
+    gx = keys // _KEY_STRIDE - _KEY_OFFSET
+    gy = keys % _KEY_STRIDE - _KEY_OFFSET
+    return np.column_stack([gx, gy]).astype(np.int32)
+
+
+def _polygon_grid_cells_packed(points_mm, coord: GridCoord):
+    """Packed-key counterpart of _polygon_grid_cells for the production path."""
+    gx_lo, gy_lo, nx, ny, inside, _ = _rasterize_polygon_box(
+        points_mm, coord, margin=0.0)
+    if inside is None:
+        return np.empty(0, dtype=np.int64)
+    gx_sel, gy_sel = _box_masked_cells(gx_lo, gy_lo, nx, inside)
+    return _pack_cells(gx_sel, gy_sel)
+
+
 def add_user_keepout_obstacles(obstacles: GridObstacleMap, pcb_data: PCBData,
                                config: GridRouteConfig, coord: GridCoord, num_layers: int,
                                extra_clearance: float = 0.0):
@@ -1652,9 +1681,11 @@ def add_user_keepout_obstacles(obstacles: GridObstacleMap, pcb_data: PCBData,
     if not config.keepout_enabled or not pcb_data.keepout_zones:
         return
 
-    interior = set()
+    interior = np.empty(0, dtype=np.int64)
     for zone in pcb_data.keepout_zones:
-        interior |= _polygon_grid_cells(zone.points, coord)
+        zone_keys = _polygon_grid_cells_packed(zone.points, coord)
+        if len(zone_keys):
+            interior = np.union1d(interior, zone_keys)
 
     _memo = {}
 
@@ -1662,7 +1693,7 @@ def add_user_keepout_obstacles(obstacles: GridObstacleMap, pcb_data: PCBData,
         extra = float(extra)
         if extra in _memo:
             return _memo[extra]
-        all_cells = set(interior)
+        keys = interior
         if extra > 0:
             for zone in pcb_data.keepout_zones:
                 gx_lo, gy_lo, nx, _ny, inside, edge_dist = _rasterize_polygon_box(
@@ -1670,8 +1701,8 @@ def add_user_keepout_obstacles(obstacles: GridObstacleMap, pcb_data: PCBData,
                 if inside is not None:
                     band_x, band_y = _box_masked_cells(
                         gx_lo, gy_lo, nx, edge_dist < extra - GRID_TIE_EPS)
-                    all_cells |= set(zip(band_x.tolist(), band_y.tolist()))
-        _memo[extra] = np.array(sorted(all_cells), dtype=np.int32).reshape(-1, 2)
+                    keys = np.union1d(keys, _pack_cells(band_x, band_y))
+        _memo[extra] = _unpack_keys(keys)
         return _memo[extra]
 
     names = [config.layers[i] if i < len(config.layers) else None

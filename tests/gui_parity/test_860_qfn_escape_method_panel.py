@@ -160,6 +160,28 @@ def main():
           "escape_method='stub' clears underpad_escape "
           "(the mapping is reversible, not set-only)")
 
+    # --- 3b. A method the QFN panel cannot express is REPORTED, not faked ----
+    # (#2100)
+    # The checkbox has two states, 'underpad' and 'stub'. Any other value (a
+    # BGA method such as 'channel' written on a QFN step of a plan) has no
+    # control on this panel. The executor used to clear the under-pad box and
+    # answer "set escape_method=channel": a stub fanout replayed under the
+    # requested method's name. The BGA branch already answers "no control"
+    # for a value outside its ESCAPE_METHODS; the QFN branch must too.
+    step_other = dict(step_stub, params=dict(step_stub['params'],
+                                             escape_method='channel'))
+    qfn.underpad_escape.SetValue(True)
+    notes = apply_step_params(step_other, dlg)
+    check(not any('set escape_method' in n for n in notes),
+          "a QFN step with escape_method='channel' is NOT reported as set",
+          f"notes={notes}")
+    check(any('escape_method' in n and 'ignored' in n for n in notes),
+          "it is reported as having no control",
+          f"notes={notes}")
+    check(qfn.underpad_escape.GetValue() is True,
+          "and the under-pad box is left as it was, not cleared")
+    qfn.underpad_escape.SetValue(False)
+
     # --- 4. The BGA path is not broken by the fix ----------------------------
     bga_step = manifest_to_plan.parse_command(
         ['python3', 'bga_fanout.py', 'in.kicad_pcb', 'out.kicad_pcb',

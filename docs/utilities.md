@@ -2230,7 +2230,8 @@ It reads two tiers of rules and combines them with the JLCPCB fab floor:
   `track_width`, `via_diameter`, `via_drill`, `diff_pair_gap`, `diff_pair_width`.
   These are KiCad *drawing defaults*; only `clearance` is a DRC minimum.
   Membership is read in every form KiCad reads: explicit
-  `netclass_assignments`, `netclass_patterns` globs, and a KiCad 6 project's
+  `netclass_assignments`, `netclass_patterns` (each read as KiCad reads it, an
+  anchored regular expression or a `*`/`?` wildcard, #2102), and a KiCad 6 project's
   `classes[].nets` lists, which count while the project's `net_settings` schema
   is 0-2 (KiCad migrates them on load; from schema 3 it no longer reads the
   key, #1304). `design_rules.project_class_membership` is the one parser, so
@@ -3709,7 +3710,9 @@ class would leave the board flagging 0.2 mm clearance everywhere.
 a new violation or silently strengthen a rule you set looser. The one exception
 is copper-to-edge, which is pinned UP to the fab's 0.20 mm floor when the board
 declares less (#441): copper closer to the milled edge than the fab can make is
-a hard defect. `clearance` shorts
+a hard defect. A declared rule is raised to that floor and no further: a
+`--board-edge-clearance` above the rule keeps the step's copper further away
+without making KiCad grade the board's own pads at it (#2105). `clearance` shorts
 and `unconnected_items` are left untouched (KiCad shows unconnected items in
 their own tab).
 
@@ -3783,7 +3786,9 @@ mid-run copy of it, the #650 in-run floor sync, is skipped with it, #1285), or
 `--relax-drc-severities` to ALSO lower the non-routing severities (off by
 default, #856; `--keep-thermal` is accepted as a deprecated no-op). Every routing step
 that writes the project prints one `PROJECT_WRITES_JSON: {...}` line listing
-what it changed, so a harness can see it without grepping prose.
+what it changed, so a harness can see it without grepping prose. Its `writes`
+include what route.py's in-run floor sync wrote earlier in the step, which
+`inrun_writes` lists again on its own (#2105).
 
 A step writes only the floors of copper it drew. A fanout writes its via
 floors only when it placed a via and nothing when it drew nothing (#1195,

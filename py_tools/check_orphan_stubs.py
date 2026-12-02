@@ -19,12 +19,15 @@ anchor used to be excused as well; KiCad's DRC reports such an end
 These represent traces that end without a proper connection point.
 
 Without --layer it scans every copper layer the board declares; --layer
-narrows it to one. Exit 1 when orphans are found (with a second file, when it
-has new ones; or when --compare is given without one), else 0.
+narrows it to one. `--layer all` scans the whole copper stack in ONE parse and
+prints one machine-readable `LAYER <name>: <count>` line per declared layer
+(check_complete.py reconstructs its per-layer exit map from those lines).
+Exit 1 when orphans are found (with a second file, when it has new ones; or
+when --compare is given without one), else 0.
 
 Usage:
     python3 py_tools/check_orphan_stubs.py input.kicad_pcb [compare.kicad_pcb]
-        [--net NET_NAME] [--layer LAYER] [--compare]
+        [--net NET_NAME] [--layer LAYER|all] [--compare]
 
 Examples:
     python3 py_tools/check_orphan_stubs.py board.kicad_pcb
@@ -164,13 +167,18 @@ def _endpoint_connected(pt: Tuple[float, float], segments: List[Dict],
 
 
 def find_orphan_stubs(filename: str, net_name: Optional[str] = None,
-                      layer: Optional[str] = None) -> Dict[str, Dict[str, Set[Tuple[float, float]]]]:
+                      layer: Optional[str] = None,
+                      pcb_data=None) -> Dict[str, Dict[str, Set[Tuple[float, float]]]]:
     """
     Find all orphan stubs in a PCB file.
 
-    Returns dict of net_name -> {layer: set of orphan positions}
+    Returns dict of net_name -> {layer: set of orphan positions}. An already
+    parsed `pcb_data` may be passed by a caller (the `--layer all` batch) that
+    also needs the board's layer table from the same parse; detection is
+    identical either way.
     """
-    pcb_data = load_pcb_data(filename)
+    if pcb_data is None:
+        pcb_data = load_pcb_data(filename)
 
     # Build lookup structures once
     # Vias by net_id, with copper size (vias connect on all layers)
@@ -282,6 +290,24 @@ def find_orphan_stubs(filename: str, net_name: Optional[str] = None,
     return results
 
 
+def batch_layer_counts(pcb_data, net_name: Optional[str] = None):
+    """-> (declared_copper_layers, {layer: orphan_point_count}).
+
+    The single-parse counterpart of the old per-layer CLI sweep: one
+    `find_orphan_stubs` call over the board's own declared copper layers, then
+    the per-layer orphan totals summed across nets. Layers with no orphans are
+    still in the map with 0 so every declared layer gets a report line.
+    """
+    orphans = find_orphan_stubs(None, net_name, None, pcb_data=pcb_data)
+    declared = list(pcb_data.board_info.copper_layers or [])
+    counts = {ly: 0 for ly in declared}
+    for _net, layers in orphans.items():
+        for lyr, pts in layers.items():
+            if lyr in counts:
+                counts[lyr] += len(pts)
+    return declared, counts
+
+
 def compare_orphans(file1: str, file2: str, net_name: Optional[str] = None,
                    layer: Optional[str] = None) -> Dict:
     """Compare orphan stubs between two files."""
@@ -327,7 +353,22 @@ def main():
 
     args = parser.parse_args()
 
-    if args.compare_file or args.compare:
+    if args.layer == 'all':
+        # One parse for the whole copper stack. `check_complete.py` reads the
+        # LAYER lines below and rebuilds its per-layer exit map from them.
+        try:
+            pcb_data = load_pcb_data(args.input)
+            declared, counts = batch_layer_counts(pcb_data, args.net)
+        except Exception:                                       # noqa: BLE001
+            # Fail closed: a broken instrument must not read as "clean" or as
+            # the ordinary "orphans found" verdict. Exit 2, never 0/1.
+            print("PARSE_FAILED")
+            sys.exit(2)
+        for ly in declared:
+            print(f"LAYER {ly}: {counts.get(ly, 0)}")
+        if any(counts.get(ly, 0) for ly in declared):
+            sys.exit(1)
+    elif args.compare_file or args.compare:
         if not args.compare_file:
             print("Error: --compare requires two input files")
             sys.exit(1)

@@ -3098,7 +3098,7 @@ def _try_route_direction(src, tgt, pcb_data, config, obstacles, base_obstacles,
     # Route using pose-based A* with Dubins heuristic
     # Use 8x iterations for diff pairs due to larger pose-based search space
     # Pass via spacing in grid units so router can check P/N via positions
-    via_spacing_grid = max(1, int(via_spacing / config.grid_step + 0.5))
+    via_spacing_grid = _via_probe_cells(via_spacing, config)
     max_iters = max_iterations_override if max_iterations_override is not None else config.max_iterations * 8
 
     # Try angle combinations - only during probe phase (max_iterations_override set)
@@ -3614,6 +3614,230 @@ def _connector_grazes_foreign_copper(new_segments, pcb_data, p_net_id, n_net_id,
     return None
 
 
+# #2077: a P/N transition via is graded where it LANDS, to KiCad's own
+# epsilon. The pose router clears each via site on the grid (whole cells off
+# the centreline), but _process_via_positions lays the vias at the exact
+# _pair_via_offset, off the grid, so a site the router cleared can put a via
+# inside a foreign item's clearance. There is no grid quantisation left to
+# forgive at the landing: the positions are the ones written.
+_VIA_LANDING_TOL = 0.0005
+
+#: Re-routes a pair may take with its rejected via sites blocked (#2077)
+#: before the rejection stands.
+_VIA_SITE_ROUNDS = 4
+
+
+def _via_item_shortfall(x, y, via, kind, obj, config, routing_layers, own=()):
+    """mm by which ``via`` (its size, drill, net and layer span), laid at
+    (x, y), falls short of what check_drc / KiCad grade it at against one
+    board item -- ``kind`` 'via', 'pad' or 'track' -- or 0.0 (#2077). Only
+    an item with copper on a layer the via spans meets it: a micro via's
+    span (#1842) is not the whole stack.
+
+    Copper is priced as the segment gate prices it (`pair_clearance`, a pad's
+    `pad_pair_clearance`, the partner at a rule binding the pair), plus the
+    `.kicad_dru` hole_clearance growth (`via_hole_extra`) and the board's
+    copper-to-hole floor from either hole. Hole-to-hole is net-blind, as the
+    fab rule is (#671): an own-net drill counts too, unless it is the via's
+    own position (a re-emitted via)."""
+    from check_drc import point_to_pad_distance, npth_via_clearance, _expand_cu
+    from geometry_utils import via_on_layer, point_to_segment_distance
+    h2h = max(getattr(config, 'hole_to_hole_clearance', 0.0) or 0.0, 0.0)
+    hc = max(getattr(config, 'via_hole_clearance', 0.0) or 0.0,
+             getattr(config, 'hole_clearance', 0.0) or 0.0)
+    net_id = via.net_id
+    r, dr = via.size / 2.0, (via.drill or 0.0) / 2.0
+    short = 0.0
+    if kind == 'via':
+        if not any(via_on_layer(obj, l) and via_on_layer(via, l)
+                   for l in routing_layers):
+            return short
+        d = math.hypot(x - obj.x, y - obj.y)
+        odr = (getattr(obj, 'drill', 0.0) or 0.0) / 2.0
+        osz = (getattr(obj, 'size', 0.0) or 0.0) / 2.0
+        if obj.net_id != net_id:
+            clr = config.pair_clearance(net_id, obj.net_id, kind='stack')
+            clr += config.via_hole_extra(clr, other_via=obj)
+            short = max(short, r + osz + clr - d)
+            if hc > 0:
+                short = max(short, dr + hc + osz - d, odr + hc + r - d)
+        if odr > 0 and (obj.net_id != net_id or d > 1e-3):
+            short = max(short, dr + odr + h2h - d)
+        return short
+    if kind == 'pad':
+        pad = obj
+        if not any(l.endswith('.Cu') and via_on_layer(via, l)
+                   for l in _expand_cu(pad.layers or [], routing_layers)):
+            return short
+        if pad.drill and pad.drill > 0:
+            from kicad_parser import pad_drill_capsule
+            (ax, ay), (bx, by), prad = pad_drill_capsule(pad)
+            dh = point_to_segment_distance(x, y, ax, ay, bx, by)
+            if pad.net_id != net_id or dh > 1e-3:
+                short = max(short, dr + prad + h2h - dh)
+            if pad.pad_type == 'np_thru_hole' and pad.net_id != net_id:
+                clr = config.pair_clearance(net_id, pad.net_id, kind='stack')
+                short = max(short, r + prad + npth_via_clearance(
+                    getattr(pad, 'local_clearance', 0.0), clr, hc) - dh)
+        if pad.pad_type == 'np_thru_hole' or pad.net_id == net_id:
+            return short
+        cv = (config.coupled_pair_value(net_id, pad.net_id, 'stack')
+              if pad.net_id in own else None)
+        pc = (config.pad_override_clearance(cv, pad) if cv is not None else
+              config.pad_pair_clearance(pad, net_id, other_type='via'))
+        pc += config.via_hole_extra(pc, pad=pad)
+        dp = point_to_pad_distance(x, y, pad)
+        short = max(short, r + pc - dp)
+        if hc > 0:
+            short = max(short, dr + hc - dp)
+        return short
+    # a track (or graphic stroke) on a layer the via spans
+    from check_drc import copper_width
+    if (obj.net_id == net_id or not obj.layer.endswith('.Cu')
+            or not via_on_layer(via, obj.layer)):
+        return short
+    d = point_to_segment_distance(x, y, obj.start_x, obj.start_y,
+                                  obj.end_x, obj.end_y) - copper_width(obj) / 2.0
+    clr = config.pair_clearance(net_id, obj.net_id, obj.layer)
+    clr += config.via_hole_extra(clr)
+    short = max(short, r + clr - d)
+    if hc > 0:
+        short = max(short, dr + hc - d)
+    return short
+
+
+def _pair_via_landing_conflicts(new_vias, pcb_data, p_net_id, n_net_id, config):
+    """Every P/N via in ``new_vias`` that lands inside the clearance of a board
+    item, as [(via, kind, item, shortfall_mm)], worst item per via (#2077).
+
+    The board items are ``pcb_data``'s -- foreign vias, pads and tracks, the
+    partner's own included, as `_connector_grazes_foreign_copper` reads them
+    for the pair's segments. The pair's other new copper is not an item here:
+    its spacing is the via placer's (`_pair_via_offset`)."""
+    own = (p_net_id, n_net_id)
+    pvias = [v for v in new_vias if v.net_id in own]
+    if not pvias or pcb_data is None:
+        return []
+    routing_layers = _routing_copper_layers(pcb_data, config)
+    reach = config.max_pair_clearance() + max(
+        getattr(config, 'hole_to_hole_clearance', 0.0) or 0.0,
+        getattr(config, 'via_hole_clearance', 0.0) or 0.0,
+        getattr(config, 'hole_clearance', 0.0) or 0.0, 0.0)
+    pads = [p for ps in (getattr(pcb_data, 'pads_by_net', None) or {}).values()
+            for p in ps]
+    out = []
+    for v in pvias:
+        worst = None
+        vr = v.size / 2.0 + reach
+
+        def _try(kind, item, x0, y0, x1, y1, ext):
+            # coarse box reject before the exact measure
+            nonlocal worst
+            m = vr + ext
+            if (max(x0, x1) < v.x - m or min(x0, x1) > v.x + m
+                    or max(y0, y1) < v.y - m or min(y0, y1) > v.y + m):
+                return
+            s = _via_item_shortfall(v.x, v.y, v, kind, item, config,
+                                    routing_layers, own)
+            if s > _VIA_LANDING_TOL and (worst is None or s > worst[3]):
+                worst = (v, kind, item, s)
+
+        for o in (getattr(pcb_data, 'vias', None) or ()):
+            _try('via', o, o.x, o.y, o.x, o.y, (getattr(o, 'size', 0.0) or 0.0) / 2.0)
+        for p in pads:
+            _try('pad', p, p.global_x, p.global_y, p.global_x, p.global_y,
+                 max(p.size_x, p.size_y, p.drill or 0.0)
+                 + (getattr(p, 'local_clearance', 0.0) or 0.0))
+        for s in (getattr(pcb_data, 'segments', None) or ()):
+            if s.net_id != v.net_id:
+                _try('track', s, s.start_x, s.start_y, s.end_x, s.end_y,
+                     (s.width or 0.0) / 2.0)
+        if worst is not None:
+            out.append(worst)
+    return out
+
+
+def chain_via_landing_conflicts(pcb_data, leg_results, p_net_id, n_net_id, config):
+    """`_pair_via_landing_conflicts` for a multipoint chain's committed legs,
+    after the chain seam re-ask (#2077). The legs are already on the board, so
+    the board is read without them: the pair's own new copper is not an item
+    here, as for one leg."""
+    from types import SimpleNamespace
+    mine = {id(x) for r in leg_results
+            for x in (r.get('new_vias') or []) + (r.get('new_segments') or [])}
+    view = SimpleNamespace(
+        vias=[v for v in (getattr(pcb_data, 'vias', None) or ()) if id(v) not in mine],
+        segments=[s for s in (getattr(pcb_data, 'segments', None) or ())
+                  if id(s) not in mine],
+        pads_by_net=getattr(pcb_data, 'pads_by_net', None) or {})
+    return _pair_via_landing_conflicts(
+        [v for r in leg_results for v in (r.get('new_vias') or [])], view,
+        p_net_id, n_net_id, config)
+
+
+def _via_probe_cells(via_spacing, config):
+    """The whole cells off the centreline at which the pose router tests each
+    P/N via site (its ``diff_pair_via_spacing``), along the heading's grid
+    perpendicular -- so sqrt(2) times as far on a diagonal. The vias land at
+    the exact ``via_spacing`` instead (#2077)."""
+    return max(1, int(via_spacing / config.grid_step + 0.5))
+
+
+def _via_site_block_cells(conflicts, simplified_path, coord, config, own,
+                          routing_layers, probe_cells):
+    """The centreline cells to forbid a layer change at, for the via
+    conflicts `_pair_via_landing_conflicts` found (#2077).
+
+    Each rejected via belongs to one layer change of the centreline; its cell
+    is always forbidden. Around it, so a re-route does not step one cell
+    along and land on the same item again, every cell is forbidden whose via
+    along the same axis would land on that item while the router's probe
+    for it (``probe_cells`` whole cells along the heading's grid
+    perpendicular) clears it -- the cells the router cannot tell apart. A
+    cell whose probe meets the item is the router's own to refuse, and is
+    left alone: a forbidden cell is forbidden to every via the router tests
+    there, a P/N probe of another site included."""
+    sites = [simplified_path[i][:2] for i in range(len(simplified_path) - 1)
+             if simplified_path[i][2] != simplified_path[i + 1][2]]
+    if not sites:
+        return []
+    cells = []
+    seen = set()
+    for via, kind, item, _s in conflicts:
+        gx, gy = min(sites, key=lambda c: math.hypot(
+            coord.to_float(*c)[0] - via.x, coord.to_float(*c)[1] - via.y))
+        cx, cy = coord.to_float(gx, gy)
+        ux, uy = via.x - cx, via.y - cy
+        if (gx, gy) not in seen:
+            seen.add((gx, gy))
+            cells.append((gx, gy))
+        if math.hypot(ux, uy) < 1e-9:
+            continue
+        ext = (getattr(item, 'size', 0.0) or 0.0 if kind == 'via' else
+               max(item.size_x, item.size_y, item.drill or 0.0) if kind == 'pad'
+               else (item.width or 0.0))
+        # the router's probe for this via: the heading's grid perpendicular
+        m = max(abs(ux), abs(uy))
+        px = round(ux / m) * probe_cells * config.grid_step
+        py = round(uy / m) * probe_cells * config.grid_step
+        span = via.size + 2 * config.max_pair_clearance() + ext
+        w = min(20, int(math.ceil(span / config.grid_step)) + 1)
+
+        def _hit(x, y):
+            return _via_item_shortfall(x, y, via, kind, item, config,
+                                       routing_layers, own) > _VIA_LANDING_TOL
+        for dx in range(-w, w + 1):
+            for dy in range(-w, w + 1):
+                c = (gx + dx, gy + dy)
+                if c in seen:
+                    continue
+                fx, fy = coord.to_float(*c)
+                if _hit(fx + ux, fy + uy) and not _hit(fx + px, fy + py):
+                    seen.add(c)
+                    cells.append(c)
+    return cells
+
+
 def _pad_obstacle_segments(pad, layer_names):
     """Represent a pad as capsule segment(s) -- one per copper layer -- so it can be
     fed to a leg's TRACK-obstacle list (add_segments_list_as_obstacles). A coupled
@@ -3687,7 +3911,7 @@ _LEGS_UNATTACHED = "terminal legs could not attach to the coupled middle"
               lambda a: (a['obstacles'],), centerline=True)
 def _route_direct_coupled_middle(pcb_data, diff_pair, config, obstacles, layer_names,
                                  leg_obstacles=None, endpoints=None, terminal_pads=None,
-                                 leg_fallback=None):
+                                 leg_fallback=None, defer_via_landing=False):
     """Hybrid coupled middle (last resort): route a clean parallel P/N pair
     straight from the source via-midpoint to the target via-midpoint on the
     open layer -- no escape-direction setback, no connectors, no polarity stage.
@@ -4437,6 +4661,17 @@ def _route_direct_coupled_middle(pcb_data, diff_pair, config, obstacles, layer_n
                           f"{_best_joint[0]:.1f})")
                     all_segs = _best_joint[1]
                     all_vias = _best_joint[2]
+            # #2077: the vias this candidate ships, where they land -- judged
+            # on the finished candidate, since the seam re-ask above can
+            # replace the middle's own vias. A chain leg defers it: the chain
+            # seam re-ask can still replace the leg, so the chain judges its
+            # legs once that has run (`chain_via_landing_conflicts`).
+            _vz = (None if defer_via_landing else
+                   _pair_via_landing_conflicts(all_vias, pcb_data, p_net_id,
+                                               n_net_id, config))
+            if _vz:
+                _v, _k, _o, _sh = _vz[0]
+                return None, "assembled route via " + _graze_reason((_k, _o, _v, _sh))
             length = sum(math.hypot(s.end_x - s.start_x, s.end_y - s.start_y) for s in all_segs)
             return {'p_sign': ps, 'all_segs': all_segs, 'all_vias': all_vias,
                     'leg_segs': leg_segs, 'iters': iters + leg_iters,
@@ -5741,6 +5976,46 @@ def route_diff_pair_with_obstacles(pcb_data: PCBData, diff_pair: DiffPairNet,
                                     *args, **kwargs) -> Optional[dict]:
     """Route a differential pair; see `_route_diff_pair_with_obstacles_impl`.
 
+    A route whose P/N transition via lands inside foreign copper's clearance
+    is rejected with the centreline cells that put it there
+    (``via_site_cells``, #2077). Those cells are forbidden to vias in
+    ``obstacles`` and the pair is routed again, up to `_VIA_SITE_ROUNDS`
+    times -- a failed via site, as the router treats one it sees -- and the
+    cells are released when the pair is done. A route with no such via is
+    never re-routed.
+    """
+    blocked = []
+    spent = 0
+    try:
+        for _round in range(_VIA_SITE_ROUNDS + 1):
+            result = _route_diff_pair_keepouts(pcb_data, diff_pair, config, obstacles,
+                                               *args, **kwargs)
+            cells = result.pop('via_site_cells', None) if isinstance(result, dict) else None
+            if isinstance(result, dict):
+                spent += result.get('iterations', 0) or 0
+                result['iterations'] = spent
+            if not cells or _round == _VIA_SITE_ROUNDS:
+                return result
+            have = set(blocked)
+            new = [c for c in cells if c not in have]
+            if not new:
+                return result
+            print(f"  Re-routing the pair with {len(new)} via site(s) forbidden "
+                  f"(issue #2077)")
+            obstacles.add_blocked_vias_batch(np.array(new, dtype=np.int32))
+            blocked.extend(new)
+        return result
+    finally:
+        if blocked:
+            obstacles.remove_blocked_vias_batch(np.array(blocked, dtype=np.int32))
+
+
+def _route_diff_pair_keepouts(pcb_data: PCBData, diff_pair: DiffPairNet,
+                              config: GridRouteConfig,
+                              obstacles: GridObstacleMap,
+                              *args, **kwargs) -> Optional[dict]:
+    """One route of the pair (`_route_diff_pair_with_obstacles_impl`).
+
     Net-filtered keep-outs binding EITHER member are stamped for the
     duration of the route (the pair is laid as one centreline, so a region
     forbidden to one member is forbidden to the pair) and removed afterwards
@@ -6731,6 +7006,38 @@ def _route_diff_pair_with_obstacles_impl(pcb_data: PCBData, diff_pair: DiffPairN
             # later (#246): there are no blocked cells to analyse here -- the route
             # SUCCEEDED but was rejected post-hoc -- so name the blocker explicitly.
             'graze_net_id': getattr(obj, 'net_id', None),
+        }
+
+    # #2077: the P/N transition vias, where they land. The router cleared each
+    # via site on the grid, but the vias sit at the exact _pair_via_offset off
+    # the centreline, which is not where it looked. A via that lands inside a
+    # foreign item's clearance fails its site: the caller re-routes with that
+    # site (and its neighbours that would land on the same item) forbidden
+    # (`route_diff_pair_with_obstacles`).
+    via_hits = _pair_via_landing_conflicts(result.get('new_vias', []), swap_view,
+                                           p_net_id, n_net_id, config)
+    if via_hits:
+        via, kind, obj, short = via_hits[0]
+        if kind == 'pad':
+            what = f"pad {obj.component_ref}.{obj.pad_number} (net {obj.net_name})"
+        else:
+            net = pcb_data.nets.get(obj.net_id)
+            what = (f"{kind} (net {net.name if net else obj.net_id}) at "
+                    f"({getattr(obj, 'x', getattr(obj, 'start_x', 0.0)):.3f},"
+                    f"{getattr(obj, 'y', getattr(obj, 'start_y', 0.0)):.3f})")
+        print(f"  Layer-change via at ({via.x:.3f},{via.y:.3f}) lands {short:.3f}mm "
+              f"inside the clearance of {what}"
+              + (f" (+{len(via_hits) - 1} more)" if len(via_hits) > 1 else "")
+              + " - rejecting the via site (issue #2077)")
+        return {
+            'failed': True,
+            'iterations': result.get('iterations', 0),
+            'connector_graze': True,
+            'graze_net_id': getattr(obj, 'net_id', None),
+            'via_site_cells': _via_site_block_cells(
+                via_hits, simplified_path, coord, config, (p_net_id, n_net_id),
+                _routing_copper_layers(swap_view, config),
+                _via_probe_cells(via_spacing, config)),
         }
 
     return result

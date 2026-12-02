@@ -1851,7 +1851,8 @@ def project_class_membership(net_settings) -> Tuple[Dict[str, List[str]],
       most ``KICAD6_MEMBERS_MAX_SCHEMA`` (#1304). Those are exact net names:
       KiCad's migration makes each a pattern, and a pattern spelled as a whole
       net name matches that net.
-    * ``patterns`` -- [(glob, class)] from ``netclass_patterns``, file order.
+    * ``patterns`` -- [(pattern, class)] from ``netclass_patterns``, file order,
+      matched with ``netclass_pattern_matches`` (#2102).
     """
     ns = net_settings if isinstance(net_settings, dict) else {}
     assignments: Dict[str, List[str]] = {}
@@ -1888,6 +1889,176 @@ def project_class_membership(net_settings) -> Tuple[Dict[str, List[str]],
         except (AttributeError, TypeError):
             continue
     return assignments, patterns
+
+
+# --------------------------------------------------------------------------
+# Matching a netclass_patterns entry against a net name (#2102)
+# --------------------------------------------------------------------------
+#
+# KiCad reads every pattern TWO ways and either one puts the net in the
+# class (an EDA_COMBINED_MATCHER asked whether it matches at the start of
+# the name). Measured on pcbnew 10.0.6, one pattern per project:
+#
+# * a regular expression, anchored by prepending '^' unless the pattern
+#   starts with one and appending '$' unless it ends with one, then matched
+#   at the START of the name -- so only the OUTER ends of a top-level '|'
+#   are anchored: 'DP2|FOREIGN' takes every net starting DP2 plus FOREIGN,
+#   'X|_N' takes nothing. Case-sensitive; '\d', lookahead, POSIX bracket
+#   terms ('[[:alpha:]]') and inline flags ('(?i)', applying from where they
+#   stand) all work, and a pattern that is not a valid expression adds
+#   nothing through this reading.
+# * a wildcard, anchored at both ends, whose only metacharacters are '*'
+#   (any run, '/' included) and '?' (one character); every other character
+#   is literal, '[' included, so 'DP[12]_?' matches no net named DP1_N.
+#
+# fnmatch read neither: '[...]' as a set in a wildcard, and a regular
+# expression not at all, so the nets behind '/LED_.' routed and graded as
+# Default while KiCad held them to their class.
+
+_POSIX_CLASSES = {
+    'alnum': 'a-zA-Z0-9', 'alpha': 'a-zA-Z', 'ascii': r'\x00-\x7f',
+    'blank': r' \t', 'cntrl': r'\x00-\x1f\x7f', 'digit': '0-9',
+    'graph': r'\x21-\x7e', 'lower': 'a-z', 'print': r'\x20-\x7e',
+    'punct': r'\x21-\x2f\x3a-\x40\x5b-\x60\x7b-\x7e',
+    'space': r' \t\n\r\x0b\x0c', 'upper': 'A-Z', 'word': r'\w',
+    'xdigit': '0-9A-Fa-f',
+}
+# Python's messages for patterns KiCad cannot compile either: such a pattern
+# adds nothing through its regular-expression reading in KiCad as here, and
+# is usually a wildcard ('*_N', '(?i)*_n'), so it is not worth a note.
+_SHARED_REGEX_ERRORS = ('nothing to repeat', 'multiple repeat',
+                        'missing ), unterminated subpattern',
+                        'unbalanced parenthesis', 'unterminated character set',
+                        'bad character range')
+_LEADING_FLAGS = re.compile(r'\(\?[imsx]+\)')
+_NETCLASS_PATTERNS: Dict[str, Tuple[Optional['re.Pattern'], 're.Pattern',
+                                    Optional[str]]] = {}
+
+
+def _netclass_regex_body(body: str) -> Tuple[str, Optional[str]]:
+    """``body`` (a pattern with its leading flags removed) in Python's
+    dialect: POSIX bracket terms spelled out, a literal '[' inside a bracket
+    escaped. Returns (text, problem); a problem is a construct KiCad reads
+    that this translation does not (a flag group past the start, a negated or
+    unknown POSIX term), and the caller then cannot evaluate the reading."""
+    out: List[str] = []
+    problem = None
+    i, n = 0, len(body)
+    while i < n:
+        c = body[i]
+        if c == '\\':
+            out.append(body[i:i + 2])
+            i += 2
+            continue
+        if c == '(' and body.startswith('(?', i):
+            m = re.match(r'\(\?[a-zA-Z-]+\)', body[i:])
+            if m:
+                problem = (f"flag group '{m.group(0)}' (only a leading i, m, "
+                           f"s or x flag group is read)")
+        if c != '[':
+            out.append(c)
+            i += 1
+            continue
+        seg = ['[']
+        j = i + 1
+        if j < n and body[j] == '^':
+            seg.append('^')
+            j += 1
+        if j < n and body[j] == ']':
+            seg.append(r'\]')
+            j += 1
+        while j < n:
+            ch = body[j]
+            if ch == '\\':
+                seg.append(body[j:j + 2])
+                j += 2
+                continue
+            if ch == '[' and body.startswith('[:', j):
+                k = body.find(':]', j + 2)
+                name = body[j + 2:k] if k > 0 else ''
+                if name in _POSIX_CLASSES:
+                    seg.append(_POSIX_CLASSES[name])
+                    j = k + 2
+                    continue
+                if k > 0:
+                    problem = f"POSIX bracket term '[:{name}:]'"
+            if ch == '[':
+                seg.append(r'\[')
+                j += 1
+                continue
+            seg.append(ch)
+            j += 1
+            if ch == ']':
+                break
+        out.extend(seg)
+        i = j
+    return ''.join(out), problem
+
+
+def _compile_netclass_pattern(pattern: str):
+    hit = _NETCLASS_PATTERNS.get(pattern)
+    if hit is not None:
+        return hit
+    wildcard = re.compile(''.join(
+        '.*' if ch == '*' else '.' if ch == '?' else re.escape(ch)
+        for ch in pattern) + r'\Z', re.DOTALL)
+    # KiCad's anchoring is decided on the pattern as written; Python wants
+    # its leading flags ahead of the '^' KiCad would put in front of them.
+    m = re.match(r'(?:%s)+' % _LEADING_FLAGS.pattern, pattern)
+    flags, body = (m.group(0), pattern[m.end():]) if m else ('', pattern)
+    body, problem = _netclass_regex_body(body)
+    text = (flags + ('' if pattern.startswith('^') else '^') + body
+            + ('' if pattern.endswith('$') else '$'))
+    regex = None
+    if problem is None:
+        import warnings
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore')
+                regex = re.compile(text)
+        except re.error as e:
+            msg = str(getattr(e, 'msg', e))
+            if not msg.startswith(_SHARED_REGEX_ERRORS):
+                problem = msg
+    if problem is not None:
+        problem = (f"netclass pattern '{pattern}': its regular-expression "
+                   f"reading cannot be evaluated here ({problem}); it is "
+                   f"matched as a wildcard only, and KiCad may put more nets "
+                   f"in its class")
+    hit = (regex, wildcard, problem)
+    _NETCLASS_PATTERNS[pattern] = hit
+    return hit
+
+
+def netclass_pattern_matches(pattern: str, name: str) -> bool:
+    """Does the .kicad_pro ``netclass_patterns`` entry ``pattern`` put the net
+    ``name`` in its class, the way KiCad decides it (see above). The one
+    matcher every membership reader uses; compiled patterns are cached."""
+    if not pattern or not isinstance(pattern, str):
+        return False
+    regex, wildcard, _problem = _compile_netclass_pattern(pattern)
+    return (wildcard.match(name) is not None
+            or (regex is not None and regex.match(name) is not None))
+
+
+def netclass_pattern_problem(pattern: str) -> Optional[str]:
+    """A one-line note when ``pattern`` uses regular-expression syntax KiCad
+    reads and this matcher cannot (its wildcard reading still applies), else
+    None."""
+    if not pattern or not isinstance(pattern, str):
+        return None
+    return _compile_netclass_pattern(pattern)[2]
+
+
+_WARNED_NETCLASS_PATTERNS: Set[str] = set()
+
+
+def warn_netclass_pattern(pattern: str) -> None:
+    """Print ``netclass_pattern_problem`` once per pattern per process."""
+    note = netclass_pattern_problem(pattern)
+    if note and pattern not in _WARNED_NETCLASS_PATTERNS:
+        _WARNED_NETCLASS_PATTERNS.add(pattern)
+        print(f"WARNING: {note}")
 
 
 # --------------------------------------------------------------------------
@@ -2117,17 +2288,17 @@ class DesignRules:
             except Exception:                                  # noqa: BLE001
                 pass
         # memberships: explicit assignment UNION every matching pattern (KiCad
-        # merges), the same rule list_nets.net_class_memberships applies.
+        # merges), the same rule list_nets.net_class_memberships applies, read
+        # as KiCad reads a pattern (#2102: a regular expression or a wildcard).
+        for pat, _cname in patterns:
+            note = netclass_pattern_problem(pat)
+            if note and note not in self.notes:
+                self.notes.append(note)
         for nid, name in self.net_names.items():
             cand = set(assignments.get(name, []))
             for pat, cname in patterns:
-                if not pat:
-                    continue
-                try:
-                    if fnmatch.fnmatchcase(name, pat):
-                        cand.add(cname)
-                except Exception:                              # noqa: BLE001
-                    pass
+                if netclass_pattern_matches(pat, name):
+                    cand.add(cname)
             cand = {c for c in cand if c in self.classes or c == 'Default'}
             if cand:
                 self.memberships[nid] = frozenset(cand)

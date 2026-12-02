@@ -593,12 +593,89 @@ def effective_protection_map(pcb_data, input_file: Optional[str] = None
     return {n: r for n, r in m.items() if never_lifts(r) or n not in lifted}
 
 
+def _class_chars(body: str) -> Optional[Set[str]]:
+    """The characters an fnmatch class body ('P/', ' -!', '--') admits, or
+    None when it is too wide to spell one character of a name."""
+    chars: Set[str] = set()
+    k = 0
+    while k < len(body):
+        if k + 2 < len(body) and body[k + 1] == '-':
+            lo, hi = ord(body[k]), ord(body[k + 2])
+            if hi - lo > 1:
+                return None
+            chars.update(chr(c) for c in range(lo, hi + 1))
+            k += 3
+        else:
+            chars.add(body[k])
+            k += 1
+    return chars
+
+
+def single_net_name(pattern: str) -> Optional[str]:
+    """The one net name PATTERN can select, or None (#2088).
+
+    A pattern with no glob character is its own name. A pattern that spells
+    one name with fnmatch classes -- autoroute's `_glob` form: 'D_[P/]',
+    '[--]BAT[T/]', '[ -!]RESE[T/]', '/A[*]' -- names that net exactly too:
+    each class holds one character, except that a class in the LAST position
+    may also hold '/' and a class in the FIRST position a space, since a net
+    name never ends in '/' or starts with a space. '*', '?', a negated class
+    or a class that leaves two characters ('D_[PN]') is a real glob: None."""
+    if not pattern:
+        return None
+    if not (_GLOB_CHARS & set(pattern)):
+        return pattern
+    n = len(pattern)
+    tokens = []                       # (chars, is_class)
+    i = 0
+    while i < n:
+        c = pattern[i]
+        if c in '*?':
+            return None
+        if c != '[':
+            tokens.append(({c}, False))
+            i += 1
+            continue
+        j = i + 1
+        if j < n and pattern[j] == '!':
+            return None
+        if j < n and pattern[j] == ']':
+            j += 1
+        while j < n and pattern[j] != ']':
+            j += 1
+        if j >= n:                    # no closing ']': fnmatch reads a literal '['
+            tokens.append(({'['}, False))
+            i += 1
+            continue
+        chars = _class_chars(pattern[i + 1:j])
+        if chars is None:
+            return None
+        tokens.append((chars, True))
+        i = j + 1
+    name = []
+    last = len(tokens) - 1
+    for k, (chars, is_class) in enumerate(tokens):
+        if is_class:
+            if k == last:
+                chars = chars - {'/'}
+            if k == 0:
+                chars = chars - {' '}
+        if len(chars) != 1:
+            return None
+        name.append(next(iter(chars)))
+    return ''.join(name)
+
+
 def exact_names(patterns: Optional[Iterable[str]]) -> Set[str]:
-    """The non-glob entries of a pattern list: naming a net exactly is the
-    deliberate-override signal that lifts its protection for this step."""
+    """The names a pattern list spells exactly: naming a net exactly is the
+    deliberate-override signal that lifts its protection for this step. A
+    single-net class spelling such as autoroute's 'D_[P/]' counts as naming
+    'D_P' (`single_net_name`, #2088); a real glob ('D_*', 'D_[PN]') does
+    not."""
     if not patterns:
         return set()
-    return {p for p in patterns if p and not (_GLOB_CHARS & set(p))}
+    names = (single_net_name(p) for p in patterns if p)
+    return {n for n in names if n}
 
 
 def stash_rip_overrides(pcb_data, patterns: Optional[Iterable[str]]) -> Set[str]:
