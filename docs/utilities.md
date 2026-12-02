@@ -2230,7 +2230,8 @@ It reads two tiers of rules and combines them with the JLCPCB fab floor:
   `track_width`, `via_diameter`, `via_drill`, `diff_pair_gap`, `diff_pair_width`.
   These are KiCad *drawing defaults*; only `clearance` is a DRC minimum.
   Membership is read in every form KiCad reads: explicit
-  `netclass_assignments`, `netclass_patterns` globs, and a KiCad 6 project's
+  `netclass_assignments`, `netclass_patterns` (each read as KiCad reads it, an
+  anchored regular expression or a `*`/`?` wildcard, #2102), and a KiCad 6 project's
   `classes[].nets` lists, which count while the project's `net_settings` schema
   is 0-2 (KiCad migrates them on load; from schema 3 it no longer reads the
   key, #1304). `design_rules.project_class_membership` is the one parser, so
