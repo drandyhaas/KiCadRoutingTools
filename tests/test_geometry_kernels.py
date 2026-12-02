@@ -323,10 +323,43 @@ def test_conn():
     _ok('edge cache follows a grown edge list', not r1['connected'] and r2['connected'])
 
 
+
+def test_guards():
+    """What the Python refused, the kernels refuse, rather than looping over
+    an unbounded lattice with the GIL held or dropping the obstacle; and an
+    excluded id outside the graph is ignored, as the union-find ignored it."""
+    inf, nan = float('inf'), float('nan')
+    bad_args = [(inf, 0, 1, 1, 0.2, 0.1), (0, 0, 1, 1, inf, 0.1),
+                (nan, 0, 1, 1, 0.2, 0.1), (0, 0, 1, 1, nan, 0.1),
+                (0, 0, 1, 1, 0.2, 0.0), (0, 0, 1, 1, 0.2, -0.1),
+                (1e300, 0, 1e300, 1, 0.2, 0.1)]
+    refused = 0
+    for fn in (capsule_spans, capsule_cells):
+        for a in bad_args:
+            try:
+                fn(*a, GRID_TIE_EPS)
+            except ValueError:
+                refused += 1
+    _ok('capsule kernels refuse non-finite, zero-step and out-of-index boxes',
+        refused == 2 * len(bad_args), '%d of %d refused' % (refused, 2 * len(bad_args)))
+    g = {'num_points': 4, 'pad_ids': [0, 1], 'pad_locations': [(0, 0, 'a', 'F'), (1, 1, 'b', 'F')],
+         'edges': [(0, 2), (2, 1)], 'num_segments': 1, 'via_point_ids': {}, 'via_index_repr': {}}
+    for ex in ([5], [-1], [100]):
+        old = analyze_conn_excluding(g, ex, set(), return_uf=True)
+        old.pop('uf')
+        try:
+            new = analyze_conn_excluding(g, ex, set())
+        except ValueError as e:
+            new = str(e)
+        _ok('excluded segment %r outside the graph: kernel path == union-find' % ex,
+            new == old, '' if new == old else 'new=%r old=%r' % (new, old))
+
+
 if __name__ == '__main__':
     test_capsule()
     test_point_segment()
     test_block_poly()
     test_conn()
+    test_guards()
     print('ALL PASS' if not FAILS else '%d FAILED' % len(FAILS))
     sys.exit(1 if FAILS else 0)

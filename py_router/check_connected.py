@@ -1960,6 +1960,9 @@ def _analyze_conn_labels(graph, excl, excluded, excluded_vias):
         num_points = max(max(q), max(excl, default=-1),
                          max((max(a, b) for a, b in graph['edges']),
                              default=-1)) + 1
+    # The Python union-find ignores an excluded id outside the graph; the
+    # kernel refuses one.
+    excl = [v for v in excl if 0 <= v < num_points]
     labels = component_labels(
         int(num_points), _edges_array(graph['edges']),
         np.fromiter(excl, dtype=np.int64, count=len(excl)),

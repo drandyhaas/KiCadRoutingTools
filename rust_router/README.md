@@ -5,7 +5,7 @@ The compiled half of KiCad Routing Tools: the Python extension module
 searches and obstacle map, the placer's per-move kernels, and the grid searches
 of the `awx/` whole-route bus router. The rest is Python that calls in here.
 
-**Current Version: 0.25.0** (the crate version in `Cargo.toml`)
+**Current Version: 0.24.3** (the crate version in `Cargo.toml`)
 
 > **Release note:** the newest published release is
 > [v0.24.1](https://github.com/drandyhaas/KiCadRoutingTools/releases/tag/v0.24.1)
@@ -455,7 +455,7 @@ src/
 
 ## Version History
 
-### 0.25.0 (2026-11-28)
+### 0.24.3 (2026-12-02)
 - **Geometry kernels** (`geometry_kernels.rs`) for three pure-compute Python
   loops of the route, each the computation it replaces operation for
   operation (same float expressions in the same order, CPython's `min`/`max`
@@ -468,7 +468,9 @@ src/
   `check_connected.analyze_conn_excluding`. `point_segment_distances` is
   `geometry_utils.point_to_segment_distance` over arrays.
   `tests/test_geometry_kernels.py` holds each to the Python on thousands of
-  seeded random cases.
+  seeded random cases. The capsule kernels refuse (ValueError) a non-finite
+  argument, a step that is not positive and a lattice box past the i32 grid
+  index, where the Python raised, instead of looping over the box.
 - **CountGrid** (`count_grid.rs`): blocked cells, via blocks and via rungs
   move from refcount hash maps to tiled dense u16 counts. Stamp, unstamp and
   lookup are an index; clone and merge copy tiles. `CountGrid::sub` saturates

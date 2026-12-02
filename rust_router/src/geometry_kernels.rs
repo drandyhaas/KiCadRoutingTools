@@ -83,6 +83,41 @@ fn capsule_for_each<F: FnMut(i64, i64)>(
     }
 }
 
+/// Refuses what the numpy original refused (a non-finite argument raised in
+/// `int()`, a zero step divided by zero) and a lattice box past the i32
+/// index the members are cast to, instead of looping over it with the GIL
+/// held or returning no cells for an obstacle.
+#[allow(clippy::too_many_arguments)]
+fn check_capsule_args(
+    name: &str,
+    x1: f64,
+    y1: f64,
+    x2: f64,
+    y2: f64,
+    margin: f64,
+    grid_step: f64,
+    tie_eps: f64,
+) -> PyResult<()> {
+    let args = [x1, y1, x2, y2, margin, grid_step, tie_eps];
+    if args.iter().any(|v| !v.is_finite()) || !(grid_step > 0.0) {
+        return Err(PyValueError::new_err(format!(
+            "{}: arguments must be finite and grid_step > 0", name)));
+    }
+    let inv = 1.0 / grid_step;
+    let lim = i32::MAX as f64;
+    let bounds = [
+        (py_min(x1, x2) - margin) * inv,
+        (py_max(x1, x2) + margin) * inv,
+        (py_min(y1, y2) - margin) * inv,
+        (py_max(y1, y2) + margin) * inv,
+    ];
+    if bounds.iter().any(|b| !(b.abs() < lim)) {
+        return Err(PyValueError::new_err(format!(
+            "{}: the capsule's lattice box is past the i32 grid index", name)));
+    }
+    Ok(())
+}
+
 /// `routing_utils.segment_blocked_spans` uncached body: (M, 3) int32
 /// (gx, gy_lo, gy_hi), one row per column with any member, gx ascending.
 /// Errors when a column is not one contiguous run (the Python assertion).
@@ -98,6 +133,7 @@ pub fn capsule_spans(
     grid_step: f64,
     tie_eps: f64,
 ) -> PyResult<Py<PyArray2<i32>>> {
+    check_capsule_args("capsule_spans", x1, y1, x2, y2, margin, grid_step, tie_eps)?;
     let mut rows: Vec<[i32; 3]> = Vec::new();
     let mut count: i64 = 0;
     capsule_for_each(x1, y1, x2, y2, margin, grid_step, tie_eps, |gx, gy| {
@@ -131,6 +167,7 @@ pub fn capsule_cells(
     grid_step: f64,
     tie_eps: f64,
 ) -> PyResult<Py<PyArray2<i32>>> {
+    check_capsule_args("capsule_cells", x1, y1, x2, y2, margin, grid_step, tie_eps)?;
     let mut flat: Vec<i32> = Vec::new();
     capsule_for_each(x1, y1, x2, y2, margin, grid_step, tie_eps, |gx, gy| {
         flat.push(gx as i32);
