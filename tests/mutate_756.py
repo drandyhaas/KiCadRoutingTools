@@ -81,7 +81,8 @@ _ROOT = os.path.dirname(_TESTS)
 
 FC = os.path.join(_ROOT, 'py_placer', 'placement', 'fanout_clearance.py')
 BGA = os.path.join(_ROOT, 'py_router', 'bga_fanout', '__init__.py')
-TARGETS = {'fc': FC, 'bga': BGA}
+LN = os.path.join(_ROOT, 'py_router', 'list_nets.py')
+TARGETS = {'fc': FC, 'bga': BGA, 'ln': LN}
 
 T756 = os.path.join(_TESTS, 'test_756_fanout_clearance_drill_floors.py')
 T750 = os.path.join(_TESTS, 'test_750_fanout_clearance_via_drill.py')
@@ -270,28 +271,31 @@ ROWS = [
      '            if d < vdr + prad + HOLE_TO_HOLE_CLEARANCE - 1e-6:',
      (T756, T370), 'KILLED'),
 
-    ('bga-drops-the-fab-wrap', 'bga',
-     '    _h2h = max(_h2h_decl, _h2h_fab)',
-     '    _h2h = _h2h_decl',
+    # #2106: the floor is resolved in list_nets.resolve_fanout_hole_to_hole,
+    # which every fan-out engine (this one included) calls.
+    ('bga-drops-the-fab-wrap', 'ln',
+     '    floor = max(declared, fab)',
+     '    floor = declared',
      (T756, T370), 'KILLED'),
 
-    ('bga-never-reads-the-board', 'bga',
-     "        _h2h_decl, _h2h_src = _board_floor(_src_path, 'hole_to_hole', "
-     "None,\n                                           "
-     "HOLE_TO_HOLE_CLEARANCE)",
-     "        _h2h_decl, _h2h_src = HOLE_TO_HOLE_CLEARANCE, 'fixed default'",
+    ('bga-never-reads-the-board', 'ln',
+     "        declared, src = board_floor(path, 'hole_to_hole', explicit,\n"
+     "                                    HOLE_TO_HOLE_CLEARANCE)",
+     "        declared, src = ((float(explicit), 'cli') if explicit is not None"
+     " else\n                        (float(HOLE_TO_HOLE_CLEARANCE),"
+     " 'fixed default'))",
      (T756,), 'KILLED'),
 
     # The HIGH finding a review caught: without this the GUI's unsaved board
     # reads the process CWD's .kicad_pro as its own rules.
-    ('bga-cwd-probe-guard-dropped', 'bga',
-     '    elif not _src_path or os.path.isdir(_src_path):',
-     '    elif False:',
+    ('bga-cwd-probe-guard-dropped', 'ln',
+     '    if explicit is None and (not path or os.path.isdir(path)):',
+     '    if False:',
      (T756,), 'KILLED'),
 
     ('bga-announces-on-a-call-with-no-routes', 'bga',
-     "    if routes and _h2h_src == 'board constraint':",
-     "    if _h2h_src == 'board constraint':",
+     "        said=LAST_HOLE_TO_HOLE if routes else None)",
+     "        said=LAST_HOLE_TO_HOLE)",
      (T756,), 'KILLED'),
 
     # The tidy-up #756 explicitly refused: charging the nudger's 0.45 pad-hole
