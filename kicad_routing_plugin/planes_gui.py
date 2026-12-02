@@ -1500,6 +1500,17 @@ class PlanesTab(wx.Panel):
         if gfx_moved:
             print(f"Moved {gfx_moved} copper graphic(s)/logo(s) to silkscreen")
 
+        # Board text off copper (#2104), as the CLI plane writer does with
+        # move_copper_text_to_silkscreen: F.Cu/B.Cu text to silkscreen, inner
+        # text to Cmts.User. Gated on the shared "Move copper text" box,
+        # exactly as the Route tab's apply is, so the two tabs agree.
+        if (getattr(self, '_plane_drc_config', None) or {}).get(
+                'move_copper_text', True):
+            from .gui_utils import move_copper_text_off_copper_board
+            text_moved = move_copper_text_off_copper_board(board)
+            if text_moved:
+                print(f"Moved {text_moved} text element(s) off copper layers")
+
         # Delete the tracks/vias of nets that were ripped to clear a blocked pad
         # repair - their re-routed copper is in _new_segments/_new_vias below, so
         # the old (blocking) copper must go first or it would short the repair.

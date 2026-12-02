@@ -796,6 +796,12 @@ def move_copper_graphics_to_silkscreen_board(board):
         # graphics (unified onto PCB_SHAPE in modern KiCad).
         if not isinstance(item, pcbnew.PCB_SHAPE):
             return
+        # A text box is a PCB_SHAPE in pcbnew's class tree, but it is TEXT:
+        # the text mover decides it (#2104), as the CLI's graphics mover
+        # never matches gr_text_box. Moving it here moved it with the
+        # "Move copper text" box unchecked, on the Planes tab.
+        if item.GetClass() in ('PCB_TEXTBOX', 'PCB_TEXT'):
+            return
         # #337: a NET-TIED copper graphic is functional copper the router models
         # as an immutable obstacle -- LEAVE it (moving it deletes a real
         # connection). Only net-less decoration (a copper logo) is relocated.

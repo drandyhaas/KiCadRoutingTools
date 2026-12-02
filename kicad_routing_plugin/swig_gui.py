@@ -2222,6 +2222,10 @@ class RoutingDialog(wx.Dialog):
                 # for the create path, but nothing ever supplied it, so the
                 # checkbox was dead here. Both plane modes get it now.
                 'add_teardrops': self.add_teardrops_check.GetValue(),
+                # #2104: the one "Move copper text to silkscreen" box decides
+                # for the Planes tab's apply too (route_planes' writer always
+                # moves board text off copper, as route.py's does).
+                'move_copper_text': self.move_text_check.GetValue(),
                 # #424: route_planes.py passes --ripup-blocker-select to
                 # create_plane; the shared Basic-tab dropdown must reach the plane
                 # engine too or a non-default blocker strategy applies to signal

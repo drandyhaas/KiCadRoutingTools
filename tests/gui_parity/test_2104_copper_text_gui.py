@@ -20,6 +20,14 @@ layer with the same knockout flag, that the layer is the expected one, and
 that no text is left on a copper layer. Then it saves the GUI board and
 checks KiCad reads it back the same way.
 
+Then it drives the REAL apply of both tabs on a headless RoutingDialog (no
+routing: empty results), with the shared "Move copper text to silkscreen"
+box checked and unchecked: the Route tab's `_apply_results_to_board_body`
+and the Planes tab's, with the config its own run would have stored
+(`_build_mode_config`, the one assembly point). Checked, each must land every
+text where the CLI writer does (the CLI plane writer, plane_io, moves text
+unconditionally); unchecked, each must leave every text where it was.
+
 Needs KiCad's pcbnew; exits 2 (NOT a pass) when none is found.
 
     python3 tests/gui_parity/test_2104_copper_text_gui.py
@@ -29,6 +37,8 @@ import os
 import subprocess
 import sys
 import tempfile
+
+os.environ.setdefault('WXSUPPRESS_SIZER_FLAGS_CHECK', '1')
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(REPO, 'py_router'))
@@ -96,12 +106,39 @@ def _texts(board):
     return out
 
 
+def _apply_arm(p_in, tab, box):
+    """Load `p_in` in a headless RoutingDialog, set the Move copper text box
+    to `box`, run `tab`'s real apply with nothing to add, and return the
+    board's texts."""
+    import pcbnew
+    from kicad_parser import build_pcb_data_from_board
+    from kicad_routing_plugin import swig_gui
+    board = pcbnew.LoadBoard(p_in)
+    pcbnew.GetBoard = lambda: board
+    dialog = swig_gui.RoutingDialog(None, build_pcb_data_from_board(board), p_in)
+    try:
+        dialog.move_text_check.SetValue(box)
+        if tab == 'route':
+            dialog._apply_results_to_board_body({}, 0, 0, 0.0,
+                                                dialog._build_routing_config([], []))
+        else:
+            planes = dialog.planes_tab
+            # What _run_create_planes stores for its apply.
+            planes._plane_drc_config = dict(planes._build_mode_config())
+            planes._apply_results_to_board_body()
+        return _texts(board)
+    finally:
+        dialog.Destroy()
+
+
 def main():
     try:
         import pcbnew  # noqa: F401
+        import wx  # noqa: F401
     except ImportError:
         _reexec()
     import pcbnew
+    import wx
     sys.path.insert(0, REPO)
     sys.path.insert(0, os.path.join(REPO, 'py_router'))
     from kicad_writer import move_copper_text_to_silkscreen
@@ -146,6 +183,12 @@ def main():
         pcbnew.SaveBoard(p_gui, board)
         saved = _texts(pcbnew.LoadBoard(p_gui))
 
+        app = wx.App(False)  # noqa: F841 - must outlive the dialogs
+        wx.Log.SetActiveTarget(wx.LogStderr())
+        wx.MessageBox = lambda *a, **k: wx.OK
+        applied = {(tab, box): _apply_arm(p_in, tab, box)
+                   for tab in ('route', 'planes') for box in (True, False)}
+
     for key, (_b, want_layer, want_ko) in TEXTS.items():
         u = _uuid(key)
         want = (want_layer, want_ko)
@@ -154,6 +197,11 @@ def main():
         check(f'{key}: GUI board saved and reloaded {want}', saved.get(u) == want,
               repr(saved.get(u)))
     check('CLI and GUI agree on every text', cli == gui, f'cli={cli} gui={gui}')
+    for (tab, box), got in applied.items():
+        want = cli if box else before
+        check(f'{tab} tab apply, Move copper text {"on" if box else "off"}: '
+              f'texts {"as the CLI writer" if box else "where they were"}',
+              got == want, f'got={got} want={want}')
     for name, got in (('CLI', cli), ('GUI', gui)):
         on_cu = sorted(u for u, (lay, _k) in got.items() if lay.endswith('.Cu'))
         check(f'{name}: no board text left on copper', not on_cu, repr(on_cu))

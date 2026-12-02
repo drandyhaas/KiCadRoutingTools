@@ -131,10 +131,11 @@ Live-board writeback and records: `test_900_live_class_clearance.py`,
 `test_1133_staged_save_widths.py` (all described below), and
 `test_ui_thread_save.py` — `save_board_on_ui_thread` marshals a save from a
 worker thread, and gives up instead of blocking when the UI thread is not
-pumping (#688). `test_2104_copper_text_gui.py` — the route tab's apply-step
-movers take board text off every copper layer to the same layer, knockout
-flag kept, as the CLI writer's `move_copper_text_to_silkscreen` (#2104).
-Seconds to run.
+pumping (#688). `test_2104_copper_text_gui.py` — the Route and Planes tabs'
+real apply take board text off every copper layer to the same layer, knockout
+flag kept, as the CLI writer's `move_copper_text_to_silkscreen`, and leave it
+where it was with the shared Move copper text box unchecked (#2104). Seconds
+to run.
 
 The live model's re-sync between steps: `test_footprint_position_sync.py` and
 `test_1279_sense_branch_live.py` (below), `test_726_gui_sync.py` (both blocks
