@@ -1934,7 +1934,11 @@ def _late_dangling_via_sweep1166(pcb_data, output_file, return_results,
         gone = {id(x) for x in removed + dropped}
         # #1372: a via that was the only thing joining two track ends is
         # removed with a connector track joining the ends; it is new copper.
+        # #2112: a tee tail is cut at its body anchor, which replaces the
+        # input segment with the shortened copy.
         welded = list(_stats.get('added') or [])
+        trims = list(_stats.get('trim_added') or [])
+        added = welded + trims
         if return_results:
             for r in rd.get('results') or []:
                 for key in ('new_segments', 'new_vias'):
@@ -1953,7 +1957,12 @@ def _late_dangling_via_sweep1166(pcb_data, output_file, return_results,
                 rd.setdefault('results', []).append({
                     'new_segments': welded, 'new_vias': [],
                     'cleanup': 'dangling_via_weld'})
-                pcb_data.segments.extend(welded)
+            if trims:
+                rd.setdefault('results', []).append({
+                    'new_segments': trims, 'new_vias': [],
+                    'cleanup': 'tee_tail_trim'})
+            if added:
+                pcb_data.segments.extend(added)
             bump_copper_epoch(pcb_data)
             n_s, n_v = len(removed), len(dropped)
         else:
@@ -1963,7 +1972,7 @@ def _late_dangling_via_sweep1166(pcb_data, output_file, return_results,
                 print(f"  WARNING: dangling-via sweep (#1166): chose "
                       f"{len(removed)} segment(s) and {len(dropped)} via(s), "
                       f"found {n_s} and {n_v} in the written file")
-            if welded:
+            if added:
                 from kicad_parser import board_uses_name_nets
                 from kicad_writer import generate_segment_sexpr
                 with open(output_file, 'r', encoding='utf-8') as _f:
@@ -1972,7 +1981,7 @@ def _late_dangling_via_sweep1166(pcb_data, output_file, return_results,
                 _sx = [generate_segment_sexpr(
                     (w.start_x, w.start_y), (w.end_x, w.end_y), w.width, w.layer,
                     w.net_id, name_of.get(w.net_id) if _v10 else None)
-                    for w in welded]
+                    for w in added]
                 _lp = _content.rfind(')')
                 _content = _content[:_lp] + '\n'.join(_sx) + '\n' + _content[_lp:]
                 with open(output_file, 'w', encoding='utf-8') as _f:
@@ -1985,7 +1994,9 @@ def _late_dangling_via_sweep1166(pcb_data, output_file, return_results,
               + (f" ({_tails} of the segments were dead tails on finished "
                  f"nets, #1372)" if _tails else "")
               + (f"; welded {len(welded)} pair(s) of track ends that met "
-                 f"inside a removed via's barrel (#1372)" if welded else ""))
+                 f"inside a removed via's barrel (#1372)" if welded else "")
+              + (f"; trimmed {len(trims)} tee tail(s) back to their body "
+                 f"anchor (#2112)" if trims else ""))
         return n_s, n_v
     except Exception as _e:                                     # noqa: BLE001
         print(f"  (end-of-run dangling-via sweep skipped: "
