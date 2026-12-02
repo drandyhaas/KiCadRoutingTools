@@ -7308,9 +7308,12 @@ def extract_segments(content: str, name_to_id: Dict[str, int] = None) -> List[Se
                         if c and e:
                             r = math.hypot(e[0] - c[0], e[1] - c[1])
                             _gc = _g(*c)
+                            # Vertices in the BOARD frame (board angle 0,
+                            # 360/n, ...) about the transformed centre, as the
+                            # live path builds them, so a footprint at any
+                            # rotation gives both paths one outline.
                             _emit_outline(
-                                [_g(*_p) for _p in
-                                 circle_outline_points(c[0], c[1], r)],
+                                circle_outline_points(_gc[0], _gc[1], r),
                                 w, layer, nid, uuid,
                                 kind='circle', circle=(_gc[0], _gc[1], r),
                                 filled=_shape_filled(blk, 'circle', w))
