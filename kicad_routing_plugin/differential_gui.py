@@ -897,6 +897,8 @@ class DifferentialTab(wx.Panel):
             return
 
         routing_config = self.get_routing_config()
+        # The shared "Move copper text" box, read where the apply can see it.
+        self._move_copper_text = routing_config.get('move_copper_text', True)
         if not routing_config.get('layers'):
             wx.MessageBox(
                 "Please select at least one layer on the Basic tab.",
@@ -1413,6 +1415,12 @@ class DifferentialTab(wx.Panel):
         # modifications BEFORE adding new tracks - the routes were created
         # assuming these swaps, so skipping them leaves shorts at swapped pads
         apply_swaps_to_board(board, results_data)
+
+        # Board text and copper graphics off copper, as route_diff.py's writer
+        # (output_writer.write_routed_output) does.
+        from .gui_utils import move_copper_off_copper_board
+        move_copper_off_copper_board(
+            board, move_text=getattr(self, '_move_copper_text', True))
 
         tracks_added = 0
         vias_added = 0

@@ -2348,6 +2348,13 @@ class FanoutTab(wx.Panel):
 
         self._fanout_status("Applying fanout copper to the board...")
 
+        # Board text and copper graphics off copper, as the fanout writers
+        # (kicad_writer.add_tracks_and_vias_to_pcb) do.
+        from .gui_utils import move_copper_off_copper_board
+        _shared = self.get_shared_params() if self.get_shared_params else {}
+        move_copper_off_copper_board(
+            board, move_text=_shared.get('move_copper_text', True))
+
         # Get layer mappings
         name_to_id, _ = _build_layer_mappings()
 

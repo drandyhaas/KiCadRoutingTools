@@ -2043,6 +2043,9 @@ class RoutingDialog(wx.Dialog):
             # weights fill cheaper layers first. Empty/invalid -> [].
             layer_costs = self._selected_layer_costs()
             return {
+                # #2104: the one "Move copper text to silkscreen" box decides
+                # for the fanout apply too (the fanout writers always move it).
+                'move_copper_text': self.move_text_check.GetValue(),
                 'track_width': self._effective_track_width(),
                 # #861: where that width came from, so the fanout log can say
                 # "0.2 mm from the board's Default net class" instead of

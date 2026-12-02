@@ -763,6 +763,21 @@ def move_copper_text_off_copper_board(board):
     return moved
 
 
+def move_copper_off_copper_board(board, move_text=True):
+    """The CLI writers' text and graphic relocation on a live board, for a
+    tab's apply: net-less copper logos and graphics always (a pad-less logo
+    is no obstacle, so the copper just applied could short it; #146), board
+    text when the shared "Move copper text" box is on (#2104: F.Cu/B.Cu to
+    silkscreen, inner layers to Cmts.User)."""
+    gfx = move_copper_graphics_to_silkscreen_board(board)
+    if gfx:
+        print(f"Moved {gfx} copper graphic(s)/logo(s) to silkscreen")
+    text = move_copper_text_off_copper_board(board) if move_text else 0
+    if text:
+        print(f"Moved {text} text element(s) off copper layers")
+    return text, gfx
+
+
 def move_copper_graphics_to_silkscreen_board(board):
     """Move copper graphic shapes (logos / artwork drawn as polys, lines, arcs,
     circles, rects, curves) from F.Cu/B.Cu to the matching silkscreen layer on the
