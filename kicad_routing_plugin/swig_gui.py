@@ -998,8 +998,16 @@ class RoutingDialog(wx.Dialog):
         tier = self.fab_tier.GetString(self.fab_tier.GetSelection())
         path = self.fab_overrides_path.GetValue().strip()
         ovr = parse_fab_overrides(path) if path and os.path.isfile(path) else {}
-        return via_size_for_annular_ring(val, self._effective_via_drill(),
-                                         ncu, tier, ovr)
+        # #2113: the fab floor pins an explicit drill up, so the pair is no
+        # longer what was asked; hold the board's declared ring too, as the
+        # CLI's enforce_fab_floors now does. A pair that needs no pin is left
+        # exactly as asked.
+        eff_drill = self._effective_via_drill()
+        pinned = (abs(eff_drill - self.via_drill.GetValue()) > 1e-9
+                  or abs(val - self.via_size.GetValue()) > 1e-9)
+        min_ring = self._board_floor_dict().get('annular') if pinned else None
+        return via_size_for_annular_ring(val, eff_drill, ncu, tier, ovr,
+                                         min_ring=min_ring)
 
     def _effective_via_drill(self, laser=False):
         return self._effective_geometry_floor('via_drill', laser=laser)
