@@ -35,7 +35,12 @@ vias, several failed nets asked for at two copper epochs):
   9. with KICAD_NET_MAP_VERIFY=1, copper edited without bump_copper_epoch
      raises, naming the contract;
  10. a power net's rungs (its own width override popped) are bases of
-     their own that do not evict the rungs every other net shares.
+     their own that do not evict the rungs every other net shares;
+ 11. a copper-to-hole floor that changes between epochs (a step's
+     writeback, or the GUI's live design settings) rebuilds the base, so an
+     NPTH hole's keep-out follows the new floor;
+ 12. so does a keep-out added to the board's keep-out list in place;
+ 13. a GUI live re-sync drops the cached bases with the other copper memos.
 
     python3 tests/test_2078_incremental_rescue_maps.py
 """
@@ -339,6 +344,56 @@ def _power_net_churn():
 
 
 _power_net_churn()
+
+
+# 11-12. Inputs read off the board rather than held in an object the
+# fingerprint compares by identity.
+def _off_board(label, change):
+    pcb = board()
+    # An NPTH hole between nets 3 and 4: its track keep-out is priced at the
+    # board's copper-to-hole floor.
+    pcb.pads_by_net.setdefault(0, []).append(
+        make_pad(0, 5.25, 7.0, ref='H1', num='', size_x=1.0, size_y=1.0,
+                 shape='circle', layers=('F.Cu', 'B.Cu'), drill=1.0,
+                 pad_type='np_thru_hole'))
+    floor = {'v': None}
+    pcb.live_rules_provider = lambda: (
+        {'min_hole_clearance': floor['v']} if floor['v'] else {})
+    cfg = GridRouteConfig(layers=list(LAYERS))
+    name = f'{label}: the next epoch rebuilds, equal to a fresh build'
+    env_knobs.NET_MAP_VERIFY = True
+    try:
+        net_rescue._pristine_rescue_map(pcb, pcb, cfg, 2, {}, ('full',))
+        change(pcb, floor)
+        pcb.segments.append(make_seg(3.0, 2.0, 3.0, 12.0, net_id=2))
+        bump_copper_epoch(pcb)
+        got = net_rescue._pristine_rescue_map(pcb, pcb, cfg, 6, {}, ('full',))
+        fresh = obstacle_map.build_base_obstacle_map(pcb, cfg, [6], net_clearances={})
+        ok(name, digest(got) is not None and digest(got) == digest(fresh))
+    except AssertionError as exc:
+        ok(name, False, str(exc))
+    finally:
+        env_knobs.NET_MAP_VERIFY = False
+
+
+def _hole_floor_raised(pcb, floor):
+    floor['v'] = 1.0
+
+
+def _keepout_added(pcb, floor):
+    pcb.board_info.keepouts = list(pcb.board_info.keepouts) + [dict(
+        polygon=[(6.5, 4.0), (8.5, 4.0), (8.5, 9.0), (6.5, 9.0)],
+        layers={'F.Cu', 'B.Cu'}, tracks_allowed=False, vias_allowed=False,
+        copper_pour_allowed=True, pads_allowed=True, footprints_allowed=True,
+        owner=None, name='K1')]
+
+
+_off_board('11 copper-to-hole floor raised', _hole_floor_raised)
+_off_board('12 keep-out added to the board in place', _keepout_added)
+
+from kicad_parser import LIVE_COPPER_MEMOS  # noqa: E402
+ok('13: a live re-sync drops the cached rescue bases',
+   '_rescue_base_cache' in LIVE_COPPER_MEMOS)
 
 print(f'\n{len(fails)} failure(s)' if fails else '\nall passed')
 sys.exit(1 if fails else 0)

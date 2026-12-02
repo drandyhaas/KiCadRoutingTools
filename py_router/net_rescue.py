@@ -517,11 +517,22 @@ def _pads_digest(pads_by_net, keep):
                      for nid, lst in pads_by_net.items())
 
 
+def _value_digest(obj, keep):
+    """`obj` by content: a digest of its pickle, else the field walk."""
+    import hashlib
+    import pickle
+    try:
+        return hashlib.blake2b(pickle.dumps(obj, protocol=5), digest_size=20).digest()
+    except Exception:
+        return _fp_value(obj, keep)
+
+
 def _non_copper_fingerprint(pcb, cfg):
     """What a no-net base depends on besides tracks and vias, as
     (config part, board part, keep): every config field; every pad by
-    content; the footprints, zones, keep-outs, nets and board_info by
-    identity. `keep` holds every object compared by identity, so none of them
+    content; the copper-to-hole floor, the mask flag and the board's
+    keep-outs by value; the footprints, zones, keep-out zones, nets and
+    board_info by identity. `keep` holds every object compared by identity, so none of them
     can be freed and its address reused while the cache entry stands. A base
     carried to a new copper epoch (`rebase_no_net_map`) is stamped with copper
     only, so it is valid only while both parts are unchanged."""
@@ -541,6 +552,15 @@ def _non_copper_fingerprint(pcb, cfg):
         obj = getattr(pcb, k, None)
         keep.append(obj)
         board_fp.append((k, id(obj), len(obj) if hasattr(obj, '__len__') else -1))
+    # Read off the board rather than held in an object: the copper-to-hole
+    # floor comes from the project file or, on the GUI, the live design
+    # settings, and a step's writeback changes it between steps; the mask
+    # flag and the keep-outs are set in place on the same board_info.
+    from obstacle_map import resolve_hole_clearance
+    bi = getattr(pcb, 'board_info', None)
+    board_fp.append(('hole_floor', resolve_hole_clearance(pcb, cfg)))
+    board_fp.append(('mask_keepouts', getattr(bi, 'mask_keepouts', None)))
+    board_fp.append(('keepouts', _value_digest(getattr(bi, 'keepouts', None), keep)))
     return (c, extra), (pads, tuple(board_fp)), keep
 
 
