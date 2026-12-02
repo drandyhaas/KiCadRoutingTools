@@ -1371,20 +1371,30 @@ def enforce_fab_floors(copper_layer_count, tier=None, overrides=None, **params):
         pinned[name] = floor
     # #1433: the size and drill floors hold one value at a time; the via must
     # also keep a copper ring around its hole.
+    # #2113: when the fab floor pins a value, the pair is no longer what the
+    # operator asked; grow the size to hold the BOARD's declared ring too, so
+    # a drill pinned up does not manufacture annular_width DRC against the
+    # input project. A pair that needs no pin is left exactly as asked.
     if 'via_size' in params and 'via_drill' in params:
         vs = pinned.get('via_size', params.get('via_size'))
         vd = pinned.get('via_drill', params.get('via_drill'))
+        fab_ring = min_via_annular_ring(copper_layer_count, tier, overrides)
+        board_ring = _BOARD_FLOORS.get('annular') if pinned else None
+        ring = max(fab_ring or 0.0, board_ring or 0.0)
         new_vs = via_size_for_annular_ring(vs, vd, copper_layer_count, tier,
-                                           overrides)
+                                           overrides, min_ring=ring)
         if new_vs is not None and vs is not None and new_vs > vs:
-            ring = min_via_annular_ring(copper_layer_count, tier, overrides)
+            if board_ring and board_ring > (fab_ring or 0.0):
+                why = (f"{ring:.4g} mm the board's min_via_annular_width "
+                       f"declares")
+            else:
+                why = (f"{ring:.4g} mm the physical fab floor's via implies "
+                       f"(a drill wider than its pad has no ring at all)")
             print(f"  WARNING: --via-size {vs} with --via-drill {vd} leaves an "
                   f"annular ring of {(vs - vd) / 2.0:.4g} mm, below the "
-                  f"{ring:.4g} mm the physical fab floor's via implies (a "
-                  f"drill wider than its pad has no ring at all); pinning "
-                  f"--via-size up to {new_vs}. Pass --fab-overrides to "
-                  f"declare a smaller fab capability, or give a via that "
-                  f"holds its drill to silence this.")
+                  f"{why}; pinning --via-size up to {new_vs}. Pass "
+                  f"--fab-overrides to declare a smaller fab capability, or "
+                  f"give a via that holds its drill to silence this.")
             pinned['via_size'] = new_vs
     return pinned
 
@@ -1407,7 +1417,7 @@ def min_via_annular_ring(copper_layer_count, tier=None, overrides=None):
 
 
 def via_size_for_annular_ring(via_size, via_drill, copper_layer_count,
-                              tier=None, overrides=None):
+                              tier=None, overrides=None, min_ring=None):
     """`via_size`, pinned UP so the via keeps the floor's annular ring (#1433).
 
     The size/drill floors are checked one value at a time, so a via could pass
@@ -1416,10 +1426,15 @@ def via_size_for_annular_ring(via_size, via_drill, copper_layer_count,
     the caller asked for, so the pad grows to drill + 2 x ring. Returns the
     value unchanged when either is None or the ring already holds. Shared by
     the CLIs' enforce_fab_floors and the GUI's effective via size.
+
+    ``min_ring`` raises the ring the size must hold above the physical
+    floor's (the board's own `min_via_annular_width`, #2113).
     """
     if via_size is None or via_drill is None:
         return via_size
     ring = min_via_annular_ring(copper_layer_count, tier, overrides)
+    if min_ring is not None:
+        ring = max(ring or 0.0, float(min_ring))
     if ring is None or (via_size - via_drill) / 2.0 >= ring - 1e-9:
         return via_size
     # Rounded UP to the 0.1 um grid, never to nearest: an imperial drill

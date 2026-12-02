@@ -950,8 +950,12 @@ The selected tier and the board's own minimums bound what the router may descend
 on its own, never an explicit request: `--via-size 0.3` under the hard `standard` tier
 is routed at 0.3 as asked (no automatic descent below it), exactly as a request below a
 stock Board Setup minimum is. The GUI pins the corresponding Basic-tab spin control the
-same way. Grade verification (`check_drc.py`) grades sizes at the board's own minimums
-and rules (what KiCad grades) raised to the same physical floor.
+same way. When the floor does pin one value of an explicit via pair, the other grows to
+hold the BOARD's `min_via_annular_width` (the drill pinned up from 0.1 to 0.15 on a
+0.25 mm via grows it to 0.30, not to a 0.05 mm ring the board grades short, #2113); a
+pair that needs no pin is left exactly as asked. Grade verification (`check_drc.py`)
+grades sizes at the board's own minimums and rules (what KiCad grades) raised to the
+same physical floor.
 
 ### Post-Route DRC Settings
 
