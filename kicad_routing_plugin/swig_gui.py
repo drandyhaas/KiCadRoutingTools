@@ -2076,6 +2076,11 @@ class RoutingDialog(wx.Dialog):
                 # #1262: what KiCad grades a Default net at when the DRC
                 # settings writeback is off (fix_drc_settings False).
                 'default_class_clearance': self._default_class_clearance(),
+                # #2106: the drill hole-to-hole floor of every via the
+                # escape places, resolved exactly as the Route tab's
+                # (bga_fanout.py / qfn_fanout.py --hole-to-hole-clearance);
+                # the floor used is written back when the step places a via.
+                'hole_to_hole_clearance': self._effective_hole_to_hole_clearance(),
                 # Edge.Cuts keep-out for QFN escape stubs/vias (issue #288);
                 # 0 = fall back to the copper clearance inside generate_qfn_fanout.
                 'board_edge_clearance': self._effective_board_edge_clearance(),

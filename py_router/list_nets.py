@@ -698,6 +698,66 @@ def resolve_cli_floor(pcb_path, name, explicit, fallback, flag):
     return value
 
 
+_HOLE_FLOOR_WHERE = {
+    'cli': "as given",
+    'board constraint': "from the board's own min_hole_to_hole",
+    'fixed default': "the board declares no min_hole_to_hole",
+    'unreadable project': "the board's project could not be read",
+}
+
+
+def resolve_fanout_hole_to_hole(pcb_data, explicit, copper_layer_count,
+                                said=None):
+    """The hole-to-hole floor a fan-out engine spaces its new drills at,
+    ``(floor, declared, source)`` (#2106).
+
+    The caller's value (bga_fanout.py / qfn_fanout.py --hole-to-hole-clearance,
+    the GUI fanout tab's, the route step's rescue, #1070) wins, else the board's
+    own ``min_hole_to_hole``, else ``routing_defaults.HOLE_TO_HOLE_CLEARANCE``:
+    `board_floor`'s precedence and source words. It is a DRILL floor, so it is
+    raised to the fab hole-to-hole floor (`board_floor` is not raise-only). A
+    board with no file path (``build_pcb_data_from_board`` on an unsaved board)
+    is not read: ``board_floor("")`` would read a project beside the process
+    CWD as this board's.
+
+    ``said`` is the engine's per-run record (its ``LAST_HOLE_TO_HOLE``). A
+    floor not yet in it is printed once, with its source in the
+    ``[board constraint]`` / ``[fixed default]`` words `resolve_cli_floor`
+    uses, and appended -- so the step's writeback records the floor its drills
+    were spaced at (:func:`hole_floor_used`, ``fanout_fix_kwargs``) rather
+    than deriving it again. ``None``: resolve only."""
+    from fab_tiers import fab_floor_min
+    from routing_defaults import HOLE_TO_HOLE_CLEARANCE
+    fab = fab_floor_min(copper_layer_count).get('hole_to_hole',
+                                                HOLE_TO_HOLE_CLEARANCE)
+    path = getattr(pcb_data, 'source_path', "") or ""
+    if explicit is None and (not path or os.path.isdir(path)):
+        declared, src = float(HOLE_TO_HOLE_CLEARANCE), 'fixed default'
+    else:
+        declared, src = board_floor(path, 'hole_to_hole', explicit,
+                                    HOLE_TO_HOLE_CLEARANCE)
+    floor = max(declared, fab)
+    entry = (floor, declared, src)
+    if said is not None and entry not in said:
+        said.append(entry)
+        if declared < fab - 1e-9:
+            what = ("Board min_hole_to_hole" if src == 'board constraint'
+                    else "Hole-to-hole")
+            print(f"  {what} {declared:g}mm [{src}] is below the {fab:g}mm "
+                  f"fab hole-to-hole floor; using {floor:g}mm.")
+        else:
+            print(f"  Hole-to-hole {floor:g}mm "
+                  f"({_HOLE_FLOOR_WHERE.get(src, src)}) [{src}]")
+    return floor, declared, src
+
+
+def hole_floor_used(said):
+    """The smallest hole-to-hole floor in an engine's per-run record
+    (:func:`resolve_fanout_hole_to_hole`), or None when no via site was
+    resolved -- the value a fan-out step's writeback records (#2106)."""
+    return min((e[0] for e in said or ()), default=None)
+
+
 def net_clearance_map_by_id(pcb_path, nets, design_rules=None):
     """Resolve each net to its net-class clearance (mm) from the sibling
     .kicad_pro netclasses, for the routing CLIs' cross-class clearance map.
