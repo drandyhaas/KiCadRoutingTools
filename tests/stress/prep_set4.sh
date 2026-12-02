@@ -20,6 +20,7 @@ MAP=(
   "rp2040_dev|Dee24r__rp2040Dev"
   "rp2350_dev|rubey4112__rp2350-devboard"
   "eurorack_pmod|apfaudio__eurorack-pmod-r35"
+  "fpga_sdram|Rahul9-spb__FPGA-1__"
   "icepi_zero|cheyao__icepi_zero"
   "kuchen|machdyne__kuchen"
   "zynq_ad9364|kangyuzhe__zynq7020_ad9364"

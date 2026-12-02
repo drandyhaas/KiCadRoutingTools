@@ -12,8 +12,12 @@ extreme sets "set3monster" too, not just an integer.
 Re-running is idempotent: a pre-existing manifest entry survives unless the new
 curation re-adds the same `short_name`. (This used to be "keep entries WITHOUT a
 short_name", which was really a stand-in for set4's one hand-written board and
-would have silently dropped every entry in an already-populated set.)"""
-import argparse, json, os, shutil, subprocess
+would have silently dropped every entry in an already-populated set.)
+A pre-existing entry with NO short_name is refused by name before anything is
+written (#2108): the regenerated prep MAP could give it no row. The hand-written
+prep scripts whose manifests carry no short_name at all are therefore never
+overwritten by a curation that adds to their set."""
+import argparse, json, os, shutil, subprocess, sys
 from pathlib import Path
 
 # It takes no arguments and writes the corpus as soon as it runs; parsing
@@ -327,6 +331,26 @@ def copy_local_siblings(src_path, src_dir, slug):
 
 by_set = {}
 for b in cur: by_set.setdefault(str(b["set"]), []).append(b)
+
+# The prep MAP regenerated below names each board by its manifest `short_name`
+# (the name its recorded chain uses). A pre-existing entry with none would get
+# no row: fetch_setN.py still downloads it, prep never strips it, and its chain
+# has no input board (#2108). Refuse before anything is written, naming every
+# such entry -- the fix is to give it its short_name, never to guess one.
+nameless = []
+for s in sorted(by_set):
+    prev = STRESS_TESTS / f"manifest_{s}.json"
+    if prev.exists():
+        nameless += [f"{s}: {e.get('file', '?')}" for e in json.load(open(prev))
+                     if not e.get("short_name")]
+if nameless:
+    print("assemble_corpus: REFUSED -- manifest entries with no \"short_name\" would "
+          "get no row in the regenerated prep MAP and never be prepped:", file=sys.stderr)
+    for n in nameless:
+        print(f"  {n}", file=sys.stderr)
+    print("Add each entry's \"short_name\" (the board name of its prep row / "
+          "recorded chain) and re-run. Nothing was written.", file=sys.stderr)
+    sys.exit(2)
 
 for s in sorted(by_set):
     src_dir = STRESS / f"sources/github_{s}"
