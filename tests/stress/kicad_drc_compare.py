@@ -359,7 +359,7 @@ def _graphic_owners(descriptions):
 
 
 def run_check_drc(board: str, clearance: float = None, netclasses: bool = True,
-                  baseline: str = None):
+                  baseline: str = None, edge: float = None):
     """Run check_drc.run_drc, return counted violations (post warning-split)
     as {type, nets:frozenset, pos:(x,y)}.
 
@@ -374,7 +374,8 @@ def run_check_drc(board: str, clearance: float = None, netclasses: bool = True,
     `--clearance-ceiling` does, in the project itself, since #530), so
     grading the board at one clearance listed every pair a stricter class
     breaks as KICAD-ONLY. `netclasses=False` keeps the single-clearance
-    grade for a caller that asks for it."""
+    grade for a caller that asks for it. `edge` replaces the board's own
+    project edge rule (a --baseline graded at its final's rule, #2107)."""
     from check_drc import run_drc
     kw = {"clearance": clearance} if clearance else {}
     # _staged_copy forces copper_edge_clearance severity to "error" on the
@@ -391,7 +392,8 @@ def run_check_drc(board: str, clearance: float = None, netclasses: bool = True,
     kw["severity_overrides"] = {k: "error" for k in KICAD_COPPER_TYPES}
     try:
         from fix_kicad_drc_settings import read_project_edge_clearance
-        edge = read_project_edge_clearance(board)
+        if edge is None:
+            edge = read_project_edge_clearance(board)
         if edge:
             kw["board_edge_clearance"] = edge
     except Exception:
@@ -828,7 +830,32 @@ def _smallest_pad_override(board: str):
     return val
 
 
-def _staged_copy(board: str, clearance: float):
+def _staged_edge_from_rules(board: str, rules: dict, clearance: float) -> float:
+    """The copper-to-edge rule _staged_copy stages for `board`, from the
+    project's `rules`: the recorded rule (else the grading clearance), pinned
+    up to the fab copper-to-edge floor. See _staged_copy's edge comment."""
+    from fix_kicad_drc_settings import fab_edge_floor
+    try:
+        rec = float(rules.get("min_copper_edge_clearance"))
+    except (TypeError, ValueError):
+        rec = None
+    return max(rec if rec is not None else float(clearance),
+               fab_edge_floor(board))
+
+
+def _staged_edge(board: str, clearance: float) -> float:
+    """The copper-to-edge rule `_staged_copy(board, clearance)` stages KiCad's
+    grade of `board` at, read from its own sibling .kicad_pro (#2107)."""
+    pro = os.path.splitext(board)[0] + ".kicad_pro"
+    try:
+        cfg = json.load(open(pro)) if os.path.exists(pro) else {}
+    except Exception:
+        cfg = {}
+    rules = (((cfg or {}).get("board") or {}).get("design_settings") or {}).get("rules") or {}
+    return _staged_edge_from_rules(board, rules, clearance)
+
+
+def _staged_copy(board: str, clearance: float, edge: float = None):
     """Copy board + sibling .kicad_pro into a temp dir, staged so KiCad grades at
     the routed floor. `clearance` here is the caller's RESOLVED grading clearance,
     which compare_board_data now sets to the board's OWN recorded floor (#439), so
@@ -927,11 +954,17 @@ def _staged_copy(board: str, clearance: float):
     #    max(cli, board rule, 0.20) to the edge (effective_board_edge_clearance).
     # A recorded rule ABOVE the fab floor (e.g. 0.5) is preserved as a real design
     # constraint via the max().
-    from fix_kicad_drc_settings import fab_edge_floor
-    _fab_edge = fab_edge_floor(board)
-    _rec_edge = _f(rules.get("min_copper_edge_clearance"), None)
-    rules["min_copper_edge_clearance"] = max(
-        _rec_edge if _rec_edge is not None else clearance, _fab_edge)
+    #
+    # `edge` (#2107): a --baseline board is staged at the edge rule its FINAL
+    # is graded at (`_staged_edge(final, clearance)`), never at its own. The
+    # route step may record a different edge rule than the input declares
+    # (--board-edge-clearance on an input with no rule), and grading each
+    # board at its own rule lists the input's untouched pads between the two
+    # values as KICAD-ONLY copper of the run -- the severity forcing below
+    # already does the same for the edge SEVERITY.
+    rules["min_copper_edge_clearance"] = (
+        float(edge) if edge is not None
+        else _staged_edge_from_rules(board, rules, clearance))
     # Silk checks are OUT OF SCOPE (results are filtered to copper classes)
     # but DRC_TEST_PROVIDER_SILK_CLEARANCE dominates wall time on art-heavy
     # boards -- lily58's keyboard legends made kicad-cli spin >10 MINUTES at
@@ -992,12 +1025,13 @@ def _pro_clearance(board: str):
     return None
 
 
-def kicad_items_for(board: str, clearance: float = None):
+def kicad_items_for(board: str, clearance: float = None, edge: float = None):
     """kicad-cli copper items for a board, staged the same way compare_board
-    stages (netclasses clamped to the routed clearance when known). Returns
-    (items, err)."""
+    stages (netclasses clamped to the routed clearance when known). `edge`
+    stages the copper-to-edge rule at that value instead of the board's own
+    (a --baseline graded at its final's rule, #2107). Returns (items, err)."""
     if clearance:
-        _tmpd, board_k = _staged_copy(board, clearance)
+        _tmpd, board_k = _staged_copy(board, clearance, edge=edge)
     else:
         _tmpd, board_k = None, board
     try:
@@ -1147,7 +1181,12 @@ def compare_board_data(board: str, label: str = None, clearance: float = None,
         courtyard = {"error": str(e)[:150], "kicad": len(court_items)}
     pre = web_pre = thermal_pre = dangling_pre = 0
     if baseline and os.path.exists(baseline):
-        base_items, berr = kicad_items_for(baseline, clearance)
+        # #2107: the baseline is graded at the FINAL's edge rule, so an input
+        # pad between the input's rule and the one the route step recorded
+        # is pre-existing on both sides rather than KICAD-ONLY.
+        base_items, berr = kicad_items_for(
+            baseline, clearance,
+            edge=_staged_edge(board, clearance) if clearance else None)
         if not berr and base_items:
             base_web = [v for v in base_items if v["type"] in KICAD_WEB_TYPES]
             base_thermal = [v for v in base_items
@@ -1169,6 +1208,11 @@ def compare_board_data(board: str, label: str = None, clearance: float = None,
     # cannot consume KiCad's matching finding below.
     cd = run_check_drc(board, clearance, netclasses=True,
                        baseline=baseline if baseline and os.path.exists(baseline) else None)
+    try:
+        from fix_kicad_drc_settings import read_project_edge_clearance
+        _final_edge = read_project_edge_clearance(board)
+    except Exception:  # noqa: BLE001 -- run_check_drc's own fallback then
+        _final_edge = None
     # check_drc 'accepted' edge items (track covered by an edge-exempt pad): not
     # check_drc failures -- split them out of the counted list, and use them to drop
     # the matching kicad copper_edge_clearance finding below (respect check_drc's
@@ -1219,7 +1263,9 @@ def compare_board_data(board: str, label: str = None, clearance: float = None,
     cd_pre = cd_own_pads_pre
     if baseline and os.path.exists(baseline):
         try:
-            cd_base = run_check_drc(baseline, clearance, netclasses=True)
+            # #2107: at the final's edge rule, as the kicad-cli side above
+            cd_base = run_check_drc(baseline, clearance, netclasses=True,
+                                    edge=_final_edge)
         except Exception:  # noqa: BLE001 -- best-effort, tolerate a bad input
             cd_base = None
         cd_base = [c for c in (cd_base or []) if c["type"] not in CD_VIA_PASTE_TYPES
