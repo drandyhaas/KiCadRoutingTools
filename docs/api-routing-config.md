@@ -713,7 +713,9 @@ assert config.obstacle_clearance(some_default_net) == 0.15  # not in the map -> 
 - The map is **auto-read** from the sibling `.kicad_pro` netclasses by `route.py` /
   `route_diff.py` / the fanout and plane CLIs (and inside `batch_route` for any other
   caller). Only non-Default classes appear, so an all-Default board yields `{}`.
-  A net's classes come from `netclass_assignments`, the `netclass_patterns` globs
+  A net's classes come from `netclass_assignments`, the `netclass_patterns`
+  (matched as KiCad matches them, as an anchored regular expression or a
+  `*`/`?` wildcard, by `design_rules.netclass_pattern_matches`, #2102)
   and, on a KiCad 6 project (`net_settings` schema 0-2), its `classes[].nets`
   lists (#1304), all through `design_rules.project_class_membership`. To override
   the map, pass `--net-clearances FILE` to `route.py`, `route_diff.py`, or

@@ -202,7 +202,7 @@ def main():
               and drc_c.get('count') == 1, str(drc_c))
         import kicad_drc_compare as kdc
         _real = kdc.kicad_items_for
-        kdc.kicad_items_for = lambda b, c: ([], None)
+        kdc.kicad_items_for = lambda b, c, **kw: ([], None)
         try:
             d = kdc.compare_board_data(b1)
         finally:

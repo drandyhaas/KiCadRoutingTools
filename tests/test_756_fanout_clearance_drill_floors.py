@@ -1076,6 +1076,13 @@ class TestTheBgaSibling(_TmpCase):
         # DECLARING board: an undeclared one takes the 'fixed default'
         # branch and would pass with the `routes` guard removed, which
         # is how the first draft of this arm let that mutation survive.
+        # Since #2106 a floor is announced once per RUN (the engine's
+        # LAST_HOLE_TO_HOLE record, cleared at each generate_bga_fanout), so
+        # an earlier arm's record of the same floor would silence this call
+        # whatever the guard does: start it from an empty record, and require
+        # the record to stay empty (a call with no routes records nothing).
+        import bga_fanout
+        bga_fanout.LAST_HOLE_TO_HOLE.clear()
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             manage_vias([], make_pcb(board_info=_bi(),
@@ -1085,6 +1092,8 @@ class TestTheBgaSibling(_TmpCase):
                         'F.Cu', 0.45, 0.2, 0.1)
         self.assertEqual(buf.getvalue().strip(), '',
                          'a call with no routes still announces a floor')
+        self.assertEqual(bga_fanout.LAST_HOLE_TO_HOLE, [],
+                         'a call with no routes still records a floor')
     # MUTATION: 2 rows -- the guard dropped, and the `routes` guard dropped.
 
     def test_it_did_NOT_adopt_the_nudgers_045_pad_floor(self):

@@ -139,7 +139,7 @@ def main():
               str(kdc.unclassified_error_types(data)))
         saved = kdc.kicad_items_for
 
-        def fake(board, clearance=None):
+        def fake(board, clearance=None, **kw):
             kdc.LAST_UNCLASSIFIED.clear()
             kdc.LAST_UNCLASSIFIED.update({'track_width': 20})
             return [], None

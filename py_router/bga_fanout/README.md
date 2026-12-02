@@ -93,6 +93,7 @@ board written, as `route.py` refuses one.
 | `--clearance` | Track clearance (mm) | 0.25 |
 | `--via-size` | Via outer diameter (mm) | the board's Default class, else 0.5 |
 | `--via-drill` | Via drill size (mm) | the board's Default class, else 0.3 |
+| `--hole-to-hole-clearance` | Drill hole-to-hole floor of every via the step places (mm); the step prints the floor and its source, and records it as the output project's `min_hole_to_hole` when it places a via (#2106) | the board's `min_hole_to_hole`, else 0.2 |
 | `--nets`, `-n` | Net patterns to include | All nets |
 | `--diff-pairs`, `-d` | Differential pair patterns | None |
 | `--diff-pair-gap` | Gap between P/N traces (mm) | 0.1 |

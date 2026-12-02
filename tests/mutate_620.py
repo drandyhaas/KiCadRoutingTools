@@ -66,7 +66,8 @@ _ROOT = os.path.dirname(_TESTS)
 GEO = os.path.join(_ROOT, 'py_router', 'bga_fanout', 'geometry.py')
 BGA = os.path.join(_ROOT, 'py_router', 'bga_fanout', '__init__.py')
 UP = os.path.join(_ROOT, 'py_router', 'bga_fanout', 'underpad.py')
-TARGETS = {'geo': GEO, 'bga': BGA, 'up': UP}
+LN = os.path.join(_ROOT, 'py_router', 'list_nets.py')
+TARGETS = {'geo': GEO, 'bga': BGA, 'up': UP, 'ln': LN}
 
 T620 = os.path.join(_TESTS, 'test_620_pending_via_pairs.py')
 T618 = os.path.join(_TESTS, 'test_618_coupled_via_site_gate.py')
@@ -401,9 +402,11 @@ ROWS = [
      '                    + HOLE_TO_HOLE_CLEARANCE - 1e-6:',
      (T756, T620), 'KILLED'),
 
-    ('bga-drops-the-fab-wrap', 'bga',
-     '    _h2h = max(_h2h_decl, _h2h_fab)',
-     '    _h2h = _h2h_decl',
+    # #2106: the floor is resolved in list_nets.resolve_fanout_hole_to_hole,
+    # which every fan-out engine (this one included) calls.
+    ('bga-drops-the-fab-wrap', 'ln',
+     '    floor = max(declared, fab)',
+     '    floor = declared',
      (T756, T370), 'KILLED'),
 ]
 

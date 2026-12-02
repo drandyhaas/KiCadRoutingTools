@@ -303,7 +303,7 @@ def main():
         # 6 -- kicad_drc_compare: a labelled channel, off the copper match
         import kicad_drc_compare as kdc
         _real = kdc.kicad_items_for
-        kdc.kicad_items_for = lambda b, c: ([], None)
+        kdc.kicad_items_for = lambda b, c, **kw: ([], None)
         try:
             d1 = kdc.compare_board_data(b1)
             d2 = kdc.compare_board_data(b2)
