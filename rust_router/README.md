@@ -474,7 +474,10 @@ src/
 - **CountGrid** (`count_grid.rs`): blocked cells, via blocks and via rungs
   move from refcount hash maps to tiled dense u16 counts. Stamp, unstamp and
   lookup are an index; clone and merge copy tiles. `CountGrid::sub` saturates
-  at zero like the hash map's removal.
+  at zero like the hash map's removal. A count saturates at the top of its
+  u16 range and stays there (a cell stamped that often stays blocked rather
+  than wrapping to free), and `has_saturated_counts` makes the incremental
+  rescue maps refuse such a base.
 - `GridObstacleMap.subtract_counts` (one map's counts off another, for the
   incremental rescue maps) and `content_digest` (a hash of a map's cells,
   for `KICAD_NET_MAP_VERIFY=1`).
