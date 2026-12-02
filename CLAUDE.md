@@ -965,7 +965,7 @@ pcb = parse_kicad_pcb('path/to/file.kicad_pcb')
   over one vertex of esp_prog U2's tab used to waive its own short. #962 adds what a
   MEASUREMENT needs: `segment.drawn_width`
   (the stroke as drawn -- `width` models a stroke-0 fill at the track width),
-  `graphic_kind`, `graphic_circle` (the true circle; the outline is a 16-gon)
+  `graphic_kind`, `graphic_circle` (the true circle; the outline is an inscribed polygon)
   and `graphic_filled`, and `pcb.graphic_copper_unmeasured` names the copper
   the parser skips (logos, bezier curves, copper text) so a grade can say what
   it did not see. The own-pad lift below does NOT make that copper free to

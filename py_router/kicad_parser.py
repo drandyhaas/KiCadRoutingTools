@@ -811,9 +811,9 @@ class Segment:
     drawn_width: Optional[float] = None
     # #962: the primitive this graphic segment came from ('line', 'arc',
     # 'poly', 'rect', 'circle'; '' for tracks), and for a circle its TRUE
-    # geometry, global (cx, cy, r). The outline emitter draws a circle as a
-    # 16-gon whose chord midpoints sit 1.9% of r inside the real curve, so a
-    # measurement taken on the chords under-reads a circle's reach.
+    # geometry, global (cx, cy, r). The outline emitter draws a circle as an
+    # inscribed n-gon (`circle_outline_points`, sagitta <= 5 um, #2110) whose
+    # chords still sit inside the real curve, so a reach measurement reads this.
     graphic_kind: str = ""
     graphic_circle: Optional[Tuple[float, float, float]] = None
     # #962: a closed graphic (poly/rect/circle) whose INTERIOR is copper, by
@@ -2880,6 +2880,31 @@ def extract_stackup(content: str) -> List[StackupLayer]:
 #: What asks whether a ring fits the bounds reads the bounds at the ring's sag
 #: (`floorplan.outline_state`).
 BOUNDS_CHORD_EPS = 0.005
+
+
+def circle_outline_points(cx: float, cy: float, r: float,
+                          eps: float = 0.005) -> List[Tuple[float, float]]:
+    """The vertices of a copper circle's outline: an INSCRIBED n-gon about
+    (cx, cy), first vertex at angle 0.
+
+    A fixed 16-gon left its chord midpoints 1.9% of r inside the real curve
+    (#2110): a via KiCad measures 0.172 mm from a 1.6 mm circle read 0.203 mm
+    off the chords, so the router placed it and check_drc graded it clean at
+    clearance 0.2. n is chosen for a sagitta of at most `eps` (5 um, as
+    `_arc_to_segments` and the pad anchor circle use), never fewer than 16,
+    rounded up to a multiple of 8 so a vertex still sits at every 45 degrees,
+    and capped at 512 as `_arc_to_segments` is. The polygon stays inscribed --
+    it never exceeds the real copper, so it adds no phantom graze. n is
+    computed from r rounded to 1 um, so the text and pcbnew parse paths, whose
+    radii differ in the last float bits, pick the same n.
+    """
+    rq = round(r, 3)
+    n = 16
+    if rq > eps:
+        n = max(16, int(math.ceil(math.pi / math.acos(1.0 - eps / rq))))
+        n = min(512, -(-n // 8) * 8)
+    return [(cx + r * math.cos(2.0 * k * math.pi / n),
+             cy + r * math.sin(2.0 * k * math.pi / n)) for k in range(n)]
 
 
 def _arc_to_segments(start: Tuple[float, float], mid: Tuple[float, float],
@@ -7097,9 +7122,8 @@ def extract_segments(content: str, name_to_id: Dict[str, int] = None) -> List[Se
                     c, e = _xy(blk, 'center'), _xy(blk, 'end')
                     if c and e:
                         r = math.hypot(e[0] - c[0], e[1] - c[1])
-                        _emit_outline([(c[0] + r * math.cos(k * math.pi / 8),
-                                        c[1] + r * math.sin(k * math.pi / 8))
-                                       for k in range(16)], w, layer, nid, uuid,
+                        _emit_outline(circle_outline_points(c[0], c[1], r),
+                                      w, layer, nid, uuid,
                                       kind='circle', circle=(c[0], c[1], r),
                                       filled=_shape_filled(blk, 'circle', w))
 
@@ -7204,9 +7228,9 @@ def extract_segments(content: str, name_to_id: Dict[str, int] = None) -> List[Se
                             r = math.hypot(e[0] - c[0], e[1] - c[1])
                             _gc = _g(*c)
                             _emit_outline(
-                                [_g(c[0] + r * math.cos(k * math.pi / 8),
-                                    c[1] + r * math.sin(k * math.pi / 8))
-                                 for k in range(16)], w, layer, nid, uuid,
+                                [_g(*_p) for _p in
+                                 circle_outline_points(c[0], c[1], r)],
+                                w, layer, nid, uuid,
                                 kind='circle', circle=(_gc[0], _gc[1], r),
                                 filled=_shape_filled(blk, 'circle', w))
             # Tag afterwards rather than threading an owner through
@@ -9249,9 +9273,7 @@ def pcbnew_graphic_copper(board, live_fps, live_keys, get_layer_name, to_mm):
                             _c = _d.GetCenter(); _cx, _cy = to_mm(_c.x), to_mm(_c.y)
                             _r = to_mm(_d.GetRadius())
                             _emit_outline_b(
-                                [(_cx + _r * math.cos(k * math.pi / 8),
-                                  _cy + _r * math.sin(k * math.pi / 8))
-                                 for k in range(16)], _ow,
+                                circle_outline_points(_cx, _cy, _r), _ow,
                                 kind='circle', circle=(_cx, _cy, _r))
                     except Exception:
                         pass

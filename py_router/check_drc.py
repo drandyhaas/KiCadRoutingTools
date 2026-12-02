@@ -1338,7 +1338,7 @@ class FilledGraphic:
 
     def contains(self, x, y) -> bool:
         """Is (x, y) inside the copper? A circle by its TRUE radius (the ring is
-        an inscribed 16-gon), anything else by even-odd on the ring."""
+        an inscribed polygon), anything else by even-odd on the ring."""
         x0, y0, x1, y1 = self._bbox
         if self.circle is not None:
             cx, cy, r = self.circle
@@ -4264,7 +4264,7 @@ def _graphic_samples(shape, step: float = 0.05):
     Uses the stroke AS DRAWN (`drawn_width`), not the obstacle width: a filled
     shape drawn at stroke 0 is modelled at TRACK_WIDTH, which would add a
     phantom 0.15 mm reach. A circle is sampled on its TRUE curve, because the
-    16-gon's chord midpoints sit 1.9%·r inside it.
+    inscribed polygon's chord midpoints sit inside it.
     """
     segs = shape['segs']
     s0 = segs[0]
