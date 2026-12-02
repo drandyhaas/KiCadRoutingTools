@@ -20,13 +20,16 @@ layer with the same knockout flag, that the layer is the expected one, and
 that no text is left on a copper layer. Then it saves the GUI board and
 checks KiCad reads it back the same way.
 
-Then it drives the REAL apply of both tabs on a headless RoutingDialog (no
-routing: empty results), with the shared "Move copper text to silkscreen"
-box checked and unchecked: the Route tab's `_apply_results_to_board_body`
-and the Planes tab's, with the config its own run would have stored
-(`_build_mode_config`, the one assembly point). Checked, each must land every
+Then it drives the REAL apply of every tab that lays copper on a headless
+RoutingDialog (no routing: empty results), with the shared "Move copper text
+to silkscreen" box checked and unchecked: the Route tab's
+`_apply_results_to_board_body`, the Planes tab's (with the config its own run
+would have stored, `_build_mode_config`, the one assembly point), the
+Differential tab's `_apply_results_to_board` and the Fanout tab's
+`_apply_fanout_results`. Checked, each must land every
 text where the CLI writer does (the CLI plane writer, plane_io, moves text
-unconditionally); unchecked, each must leave every text where it was.
+unconditionally, as do route_diff.py's and the fanout writers); unchecked,
+each must leave every text where it was.
 
 Needs KiCad's pcbnew; exits 2 (NOT a pass) when none is found.
 
@@ -116,16 +119,30 @@ def _apply_arm(p_in, tab, box):
     board = pcbnew.LoadBoard(p_in)
     pcbnew.GetBoard = lambda: board
     dialog = swig_gui.RoutingDialog(None, build_pcb_data_from_board(board), p_in)
+    # Run the dialog's deferred init now, while it exists: the Differential
+    # and Fanout applies process events, which would otherwise run it after
+    # an earlier arm's dialog is destroyed.
+    import wx
+    wx.GetApp().ProcessPendingEvents()
     try:
         dialog.move_text_check.SetValue(box)
         if tab == 'route':
             dialog._apply_results_to_board_body({}, 0, 0, 0.0,
                                                 dialog._build_routing_config([], []))
-        else:
+        elif tab == 'planes':
             planes = dialog.planes_tab
             # What _run_create_planes stores for its apply.
             planes._plane_drc_config = dict(planes._build_mode_config())
             planes._apply_results_to_board_body()
+        elif tab == 'diff':
+            diff = dialog.differential_tab
+            # What _on_route reads from the routing config for its apply.
+            diff._move_copper_text = diff.get_routing_config().get(
+                'move_copper_text', True)
+            diff._apply_results_to_board({})
+        else:
+            # The fanout apply reads the box through its shared params.
+            dialog.fanout_tab._apply_fanout_results([], [])
         return _texts(board)
     finally:
         dialog.Destroy()
@@ -187,7 +204,8 @@ def main():
         wx.Log.SetActiveTarget(wx.LogStderr())
         wx.MessageBox = lambda *a, **k: wx.OK
         applied = {(tab, box): _apply_arm(p_in, tab, box)
-                   for tab in ('route', 'planes') for box in (True, False)}
+                   for tab in ('route', 'planes', 'diff', 'fanout')
+                   for box in (True, False)}
 
     for key, (_b, want_layer, want_ko) in TEXTS.items():
         u = _uuid(key)

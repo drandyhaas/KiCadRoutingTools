@@ -10646,7 +10646,7 @@ LIVE_COPPER_MEMOS = (
     '_foreign_seg_arr_cache', '_foreign_seg_arr_trust',
     '_foreign_via_arr_cache', '_gopn_cache', '_net_graph_cache',
     '_pourable_anchor_cache', '_tap_spatial_index_cache', '_attach_pts_memo',
-    '_blockid_geom_memo', '_via_place_fail_memo')
+    '_blockid_geom_memo', '_via_place_fail_memo', '_rescue_base_cache')
 
 
 def _pcbnew_paste_setup(board, board_info, to_mm) -> None:

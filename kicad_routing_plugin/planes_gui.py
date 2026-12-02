@@ -820,6 +820,17 @@ class PlanesTab(wx.Panel):
             wx.MessageBox(_ncl_err, "Invalid Net Clearances File",
                           wx.OK | wx.ICON_WARNING)
             return
+        # #2066: the stitch pass reads the design brief's keep_away; a
+        # malformed one is refused before the run, as route_planes.py refuses
+        # it at argparse time, not after the pours as a failed operation.
+        if config.get('stitch_vias') or config.get('stitch_edge_fence'):
+            try:
+                from keep_away import read_brief_keep_away
+                read_brief_keep_away(self.board_filename)
+            except ValueError as e:
+                wx.MessageBox(str(e), "Invalid Keep-away Rule",
+                              wx.OK | wx.ICON_WARNING)
+                return
 
         # Disable UI
         self.action_btn.Disable()
