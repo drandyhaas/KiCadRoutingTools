@@ -527,6 +527,16 @@ def _value_digest(obj, keep):
         return _fp_value(obj, keep)
 
 
+def _branches_digest(branches, keep):
+    """Sense branches by content. Attributes with a leading underscore are
+    left out: a map build memoizes on the branch, which changes nothing."""
+    if not branches:
+        return None
+    return _value_digest(
+        [{k: v for k, v in vars(b).items() if not k.startswith('_')}
+         if hasattr(b, '__dict__') else b for b in branches], keep)
+
+
 def _non_copper_fingerprint(pcb, cfg):
     """What a no-net base depends on besides tracks and vias, as
     (config part, board part, keep): every config field; every pad by

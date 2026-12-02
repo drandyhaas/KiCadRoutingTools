@@ -21,6 +21,9 @@ from __future__ import annotations
 import copy
 import math
 import os
+import dataclasses
+import hashlib
+import marshal
 from collections import OrderedDict
 from dataclasses import dataclass, replace, field
 from typing import List, Dict, Optional, Tuple, Set
@@ -45,6 +48,7 @@ from routing_defaults import (
     FINE_TAP_SEARCH_RADIUS,
 )
 from list_nets import fab_floors
+from design_rules import DesignRules
 
 _DIST_TOL = 1e-3                  # mm - tolerance so exactly-0.65mm pitch qualifies
 
@@ -520,6 +524,54 @@ _TAP_MAP_CACHE_SIZE = int(os.environ.get('KRT_TAP_MAP_CACHE', '96'))
 _SCALARS = (int, float, str, bool, type(None))
 
 
+# The config part of a memo key. repr(config) costs ~2.5 MB of text per call on
+# a board with many rule-area keep-outs, nearly all of it rules.net_keepouts.
+# The key is the same per-field reprs (so equal keys still mean equal reprs),
+# except that the keep-out list's repr is kept against a content fingerprint:
+# marshal walks the list ~10x faster than repr and yields different bytes for
+# any edit, a nested in-place one included (a polygon point, an appended
+# keep-out). Equal content can fingerprint differently (set order); that only
+# costs one more repr.
+_KEEPOUTS_REPR: tuple = (b'', '[]')
+
+
+def _keepouts_repr(ko) -> str:
+    global _KEEPOUTS_REPR
+    if not ko:
+        return repr(ko)
+    try:
+        fp = marshal.dumps(ko, 2)
+    except ValueError:              # a value marshal cannot take: no memo
+        return repr(ko)
+    held, r = _KEEPOUTS_REPR
+    if held != fp:
+        r = repr(ko)
+        _KEEPOUTS_REPR = (fp, r)
+    return r
+
+
+def _fields_key(obj, special) -> tuple:
+    out = [type(obj).__qualname__]
+    for f in dataclasses.fields(obj):
+        if not f.repr:
+            continue
+        v = getattr(obj, f.name)
+        fn = special.get(f.name)
+        out.append((f.name, fn(v) if fn is not None else repr(v)))
+    return tuple(out)
+
+
+def _config_key(config):
+    rules = getattr(config, 'rules', None)
+    if type(config) is not GridRouteConfig or type(rules) is not DesignRules:
+        return repr(config)
+    return _fields_key(config, {'rules': _rules_key})
+
+
+def _rules_key(rules):
+    return _fields_key(rules, {'net_keepouts': _keepouts_repr})
+
+
 def _attr_key(v, parent_v, refs):
     """Key for one window attribute. A value the window shares with the parent
     board keys on identity and size; a list the window rebuilt (filtered) keys
@@ -566,7 +618,26 @@ def _tap_window_key(local: PCBData, parent: PCBData):
                  for k, v in sorted(vars(local).items())
                  if not k.startswith('_')
                  and k not in ('segments', 'vias', 'pads_by_net', 'board_info'))
-    return (segs, vias, tuple(pads), bkey, rest), refs
+    # In-place edits the identities above cannot see: a keep-out rule area
+    # changed where it stands in the list.
+    # ... a board cutout's vertices moved, or a sense branch's fields changed.
+    from net_rescue import _branches_digest, _value_digest
+    kov = (_keepouts_value(bi),
+           _value_digest(getattr(bi, 'board_cutouts', None) or None, refs),
+           _branches_digest(getattr(local, 'sense_branches', None), refs))
+    return (segs, vias, tuple(pads), bkey, rest, kov), refs
+
+
+def _keepouts_value(board_info):
+    """board_info.keepouts by content (a digest), or the list itself where it
+    cannot be digested (it then compares by value in the key)."""
+    ko = getattr(board_info, 'keepouts', None)
+    if not ko:
+        return None
+    try:
+        return hashlib.blake2b(marshal.dumps(ko, 2), digest_size=20).digest()
+    except ValueError:
+        return repr(ko)
 
 
 def _memo_window_build(parent: PCBData, builder, wkey, local: PCBData, config,
@@ -578,8 +649,15 @@ def _memo_window_build(parent: PCBData, builder, wkey, local: PCBData, config,
     cache = parent.__dict__.get('_tap_map_cache')
     if cache is None:
         cache = parent.__dict__['_tap_map_cache'] = OrderedDict()
-    key = (builder.__name__, wkey[0], repr(config), net_id, args,
-           tuple(sorted(kwargs.items())))
+    # The copper-to-hole floor is read off the project file (or the live
+    # design settings), not held in the window or the config: a writeback
+    # changes it under an unchanged board.
+    # Likewise the mask default a board with mask_keepouts unset falls back to.
+    from obstacle_map import resolve_hole_clearance
+    import routing_defaults
+    key = (builder.__name__, wkey[0], _config_key(config), net_id, args,
+           tuple(sorted(kwargs.items())), resolve_hole_clearance(local, config),
+           routing_defaults.MASK_KEEPOUTS)
     hit = cache.get(key)
     if hit is not None:
         cache.move_to_end(key)
