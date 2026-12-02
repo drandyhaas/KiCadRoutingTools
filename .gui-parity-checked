@@ -1,3 +1,43 @@
+364a2466d1cd4ec93b6d0141b0ea769c452276cf 2026-12-02 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Audit of a4bd19216..364a2466d: the work since v0.24.2 -- the #2039-#2111
+issue rounds, PRs #2040-#2101, #2003's Rust geometry kernels and #2079's
+incremental rescue maps (grid_router 0.24.3) (159 commits, merges
+included), macOS, KiCad 10.0.6.
+(A) Flags: bga_fanout.py / qfn_fanout.py add --hole-to-hole-clearance
+  (#2106); none removed, no default changed. The Fanout tab passes the Basic
+  tab's resolved hole-to-hole to both engines and writes the engine's
+  LAST_HOLE_TO_HOLE back as the CLI does (none on a micro span);
+  manifest_to_plan maps it. No dialog control added, so no settings or
+  reset_params change. Signatures: generate_qfn_fanout gains
+  hole_to_hole_clearance; _repair_planes_all gains net_track_widths /
+  net_layer_widths / join_design_rules / netclass_width_floors, which
+  route.py's plane finalize passes on both legs. batch_route,
+  batch_route_diff_pairs and create_plane unchanged.
+(B) Post-passes and results data: report_below_project_rules (--escalation
+  off, writeback off) is report-only and registered CLI-only. The #2105
+  edge rule, escalation-off RunMinima and #2060 record have their
+  update_live_drc_floors halves; free vias (#2067) have apply_via_free on
+  every apply path and the GetIsFree parse twin; trapezoid pads (#2103),
+  copper circles (#2110) and netclass_patterns (#2102) are on both parse
+  paths. _rescue_base_cache (#2079) is in LIVE_COPPER_MEMOS, so a live
+  re-sync drops it.
+  FIXED in db264db86: a stub layer switch's new_width is applied on the live
+  board (board_swaps._apply_segment_layer_mods, #2084); the Differential and
+  Fanout tabs move board text and graphics off copper as the CLI writers do
+  (gui_utils.move_copper_off_copper_board, #2104); the Planes tab refuses a
+  malformed design brief before the run when stitching is on (#2066).
+  KNOWN DIVERGENCE, recorded here: route.py's CLI leg discloses keep-away
+  pour bands on KiCad's refill of the written file when one exists, the GUI
+  leg on zone outlines (disclosure only; pricing identical). The Planes
+  tab's board-text move follows the shared "Move copper text" box, the CLI
+  writer always moves it.
+GATES: tests/gui_parity/run_gui_parity.py on db264db86, 96 passed, 0 failed,
+0 declared SKIP; test_gui_engine_parity copper sets IDENTICAL (799 segments,
+128 vias, 0 DRC both fronts). db264db86..364a2466d changes only the Rust
+CountGrid saturation, incremental_net_map / rebase_no_net_map's refusal of
+a saturated base, and their tests (no CLI or GUI layer). Modal suite on
+44892c977 (tree of 364a2466d) 1477 passed / 0 failed (+44 self-skipped).
+
 a4bd19216d0510d50a7048c3e1af452b38a27c82 2026-11-22 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
 Audit of 501ec2a5..a4bd19216: the work since v0.24.1, #2021's autoroute size
 ladder and #2031 (126 commits, merges included), macOS, KiCad 10.0.6.
