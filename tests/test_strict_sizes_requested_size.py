@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""#2114: the `--strict-sizes` line names the size a net was measured against.
+"""The `--strict-sizes` line names the size a net was measured against.
 
 `route.py --track-width 0.1 --strict-sizes` on the CM4 carrier exited 3 with
 
@@ -13,7 +13,7 @@ positive. The ledger row was real: HDMI_CEC is in the board's Default class
 correct; only its wording hid which request it measured. The line now prints
 the requested size beside the delivered one.
 
-    python3 tests/test_2114_strict_sizes_requested_size.py
+    python3 tests/test_strict_sizes_requested_size.py
 """
 
 import os

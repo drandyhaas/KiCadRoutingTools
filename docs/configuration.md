@@ -878,7 +878,7 @@ fab, --fab-tier auto]: 7 feature(s) on 3 net(s) delivered below the requested
 size (smallest track width 0.1667 mm vs 0.2 mm requested)`). "Requested" is the
 size the recorded copper was measured against -- the net's wider class / power /
 input width, or an impedance width, not necessarily the run's `--track-width`; the
-row in `design_rules.narrowed` names the net and the site (#2114).
+row in `design_rules.narrowed` names the net and the site.
 `--strict-sizes` makes that line a non-zero exit. Every routing CLI
 prints the line and honours the flag; the non-route CLIs add `design_rules` to their
 `JSON_SUMMARY` only when the run narrowed something, and the GUI's diff, planes and
@@ -956,7 +956,7 @@ is routed at 0.3 as asked (no automatic descent below it), exactly as a request 
 stock Board Setup minimum is. The GUI pins the corresponding Basic-tab spin control the
 same way. When the floor does pin one value of an explicit via pair, the other grows to
 hold the BOARD's `min_via_annular_width` (the drill pinned up from 0.1 to 0.15 on a
-0.25 mm via grows it to 0.30, not to a 0.05 mm ring the board grades short, #2113); a
+0.25 mm via grows it to 0.30, not to a 0.05 mm ring the board grades short); a
 pair that needs no pin is left exactly as asked. Grade verification (`check_drc.py`)
 grades sizes at the board's own minimums and rules (what KiCad grades) raised to the
 same physical floor.

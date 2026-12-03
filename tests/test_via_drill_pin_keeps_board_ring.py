@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""#2113: pinning an explicit via drill up to the fab floor keeps the board's
+"""Pinning an explicit via drill up to the fab floor keeps the board's
 annular ring.
 
 `--via-size 0.25 --via-drill 0.1 --escalation off --fab-tier advanced` on a
@@ -14,7 +14,7 @@ copper below the BOARD's declared ring. The size now grows to hold that ring,
 like the #502 aspect-ratio drill raise; an explicit pair that needs no pin is
 left exactly as asked.
 
-    python3 tests/test_2113_via_drill_pin_keeps_board_ring.py
+    python3 tests/test_via_drill_pin_keeps_board_ring.py
 """
 
 import contextlib

@@ -998,7 +998,7 @@ class RoutingDialog(wx.Dialog):
         tier = self.fab_tier.GetString(self.fab_tier.GetSelection())
         path = self.fab_overrides_path.GetValue().strip()
         ovr = parse_fab_overrides(path) if path and os.path.isfile(path) else {}
-        # #2113: the fab floor pins an explicit drill up, so the pair is no
+        # via ring: the fab floor pins an explicit drill up, so the pair is no
         # longer what was asked; hold the board's declared ring too, as the
         # CLI's enforce_fab_floors now does. A pair that needs no pin is left
         # exactly as asked.

@@ -3019,7 +3019,7 @@ def sweep_dangling_via_branches(board, net_ids, protected_ids=frozenset(),
     whose pads are all joined, when the removal leaves every pad as joined and
     adds no dangling end, dangling via or soft joint. ``stats['tails']`` counts
     them. A track that runs PAST a same-net tee is cut back to that anchor
-    (#2112) when the whole-segment prune would take copper a pad still needs;
+    when the whole-segment prune would take copper a pad still needs;
     the shortened copy replaces it in ``stats['trim_added']``."""
     from collections import defaultdict
     from check_weird import (via_support_parts, _check_dangles,
@@ -3031,7 +3031,7 @@ def sweep_dangling_via_branches(board, net_ids, protected_ids=frozenset(),
     import copy as _copy
     removed_s, removed_v = [], []
     tails = []
-    added_s = []                 # weld connectors (#1372) + tee trims (#2112)
+    added_s = []                 # weld connectors (#1372) + tee trims
     _trim_ids = set()            # which added_s are tee trims, not welds
     tol = 1e-3
     # #1784: a weld's connector lies in copper already there, so no clearance
@@ -3227,7 +3227,7 @@ def sweep_dangling_via_branches(board, net_ids, protected_ids=frozenset(),
                     removed_s.extend(dead)
                     tails.extend(dead)
                     progressed = True
-            # A tee tail (#2112): a track with one free end whose body a
+            # A tee tail: a track with one free end whose body a
             # same-net via / segment end / crossing anchors. The whole-segment
             # prune above proposes the track, but it still carries a pad, so
             # the gate refuses it and the copper past the anchor ships as

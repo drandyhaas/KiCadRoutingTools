@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""#2112: the end-of-run sweep cuts a dead tail that runs past a tee.
+"""The end-of-run sweep cuts a dead tail that runs past a tee.
 
 `sweep_dangling_via_branches`' dead-tail pass removes a chain rooted at a
 vertex (`prune_dead_end_segments`), but a track that runs PAST a same-net tee
@@ -18,7 +18,7 @@ joint, and locked or keep-input copper untouched.
 Board for every case: pad A at (10, 10), pad B at (30, 20); a track from A to
 (25, 10) with a tee at (15, 10) feeding B. The 10 mm run past the tee is dead.
 
-    python3 tests/test_2112_late_tee_tail_sweep.py
+    python3 tests/test_late_tee_tail_sweep.py
 """
 
 import os
@@ -142,7 +142,7 @@ def test_an_unfinished_net_keeps_its_tail():
 
 def test_route_py_ships_the_board_without_the_tee_tail(tmp_path=None):
     if tmp_path is None:
-        tmp_path = Path(tempfile.mkdtemp(prefix='t2112_'))
+        tmp_path = Path(tempfile.mkdtemp(prefix='tee_tail_'))
     bd = RoutingBoard(w=40, h=30)
     bd.pad('A', 10, 10, 'N1')
     bd.pad('B', 30, 20, 'N1')

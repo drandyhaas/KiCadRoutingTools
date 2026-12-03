@@ -1934,7 +1934,7 @@ def _late_dangling_via_sweep1166(pcb_data, output_file, return_results,
         gone = {id(x) for x in removed + dropped}
         # #1372: a via that was the only thing joining two track ends is
         # removed with a connector track joining the ends; it is new copper.
-        # #2112: a tee tail is cut at its body anchor, which replaces the
+        # A tee tail is cut at its body anchor, which replaces the
         # input segment with the shortened copy.
         welded = list(_stats.get('added') or [])
         trims = list(_stats.get('trim_added') or [])
@@ -1996,7 +1996,7 @@ def _late_dangling_via_sweep1166(pcb_data, output_file, return_results,
               + (f"; welded {len(welded)} pair(s) of track ends that met "
                  f"inside a removed via's barrel (#1372)" if welded else "")
               + (f"; trimmed {len(trims)} tee tail(s) back to their body "
-                 f"anchor (#2112)" if trims else ""))
+                 f"anchor" if trims else ""))
         return n_s, n_v
     except Exception as _e:                                     # noqa: BLE001
         print(f"  (end-of-run dangling-via sweep skipped: "

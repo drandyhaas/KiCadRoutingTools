@@ -1371,7 +1371,7 @@ def enforce_fab_floors(copper_layer_count, tier=None, overrides=None, **params):
         pinned[name] = floor
     # #1433: the size and drill floors hold one value at a time; the via must
     # also keep a copper ring around its hole.
-    # #2113: when the fab floor pins a VIA value, the pair is no longer what
+    # via ring: when the fab floor pins a VIA value, the pair is no longer what
     # the operator asked; grow the size to hold the BOARD's declared ring too,
     # so a drill pinned up does not manufacture annular_width DRC against the
     # input project. A pair that needs no pin is left exactly as asked -- a pin
@@ -1430,7 +1430,7 @@ def via_size_for_annular_ring(via_size, via_drill, copper_layer_count,
     the CLIs' enforce_fab_floors and the GUI's effective via size.
 
     ``min_ring`` raises the ring the size must hold above the physical
-    floor's (the board's own `min_via_annular_width`, #2113).
+    floor's (the board's own `min_via_annular_width`).
     """
     if via_size is None or via_drill is None:
         return via_size
@@ -1829,7 +1829,7 @@ def escalation_report_line():
         def _requested(vals):
             """The request(s) this kind was measured against. More than one is
             kept explicit: a single number would misread as THE run's request
-            (the #2114 CM4 line: the input track's 0.2 mm, not --track-width
+            (the CM4 line: the input track's 0.2 mm, not --track-width
             0.1)."""
             u = sorted(vals)
             if len(u) == 1:
