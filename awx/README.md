@@ -505,13 +505,10 @@ array, at the very place an escape's run turns on an inner layer, was
 otherwise the state's to choose, and the whole field was refused with no bus
 routed.
 
-The passives beneath the arrays are moved off the field once it is laid (the
-chain's cap nudge, `place_fanout_clearance.py --beneath-only`: a part beneath
-a BGA moves only where it stays beneath it, one beside the array stays where
-it is), the buses' pull pads off their nets and each lane's way out laid for
-the nudge meanwhile, so no part is moved onto an exit (`write_field`). The
-board's DRC then measures the field, and a violation the fanout made is the
-model's to answer ([the group's ends](#the-groups-ends-group_endspy), below).
+No part is moved once the field is laid (`write_field`): the menus measured
+every track and via round the passives where they stand. The board's DRC
+then measures the field, and a violation the fanout made is the model's to
+answer ([the group's ends](#the-groups-ends-group_endspy), below).
 
 `zynq_ad9364` (`boards/`: its source, license and changes in
 `boards/NOTICE.md`), its planes poured as the stress run poured them, and its
@@ -970,7 +967,8 @@ alone on its array a group of one:
    lane, whether a lane a refusal names is too short between its two ends
    for a change of layer at the run's via and has room at a rung's
    (`group_ends.room_on_a_rung`); a lane named so twice, the model's answer
-   between, ends the model there -- nothing laid, its end kept -- and the
+   between -- by the search's own checks of its state or by the checks after
+   it -- ends the model there -- nothing laid, its end kept -- and the
    group is routed a rung down from that end (`--rungs-below`). THE BUSES
    THAT FAILED ALONE (`_failed_buses`, `_bus_rung`): where the board that
    stands has nets open by some of the group's buses and nothing else
@@ -1070,7 +1068,14 @@ on its array is a group of one. The step:
    went round three faces of the array at a side face's price) --,
    and a pair's berth on its destination's far face, each leg's, since the
    geometry fails to lay a pair wound round its destination past a face of
-   berths. The module docstring names each rule.
+   berths. The module docstring names each rule. The search is the model's
+   own large-neighbourhood search (`ends_lns.py`; `GROUP_ENDS_LNS=0` for
+   CP-SAT's own): the model is read once, each round frees a few units -- one
+   bus's ends on one side, a lane and its nearest, a costly ball and what
+   stands round it -- and that neighbourhood's own model, built by the
+   router's compiled builder (`EndsNbhd`), is solved on one worker. Each
+   bus's lane plan is improved the same way (`lane_lns.py`; `LANE_LNS=0` for
+   CP-SAT's own).
 3. **Checked.** Each bus's ends go to its own whole solve, under its strict
    rules, on the board as the model fanned it out. A refusal teaches the
    model (a lane held to one layer, a set of crossings not all crossed
@@ -1090,32 +1095,10 @@ on its array is a group of one. The step:
    solve may break at a price, and its refusal names the end whose layer
    cannot hold beside the area -- ends whose lane has no way off that layer
    before the area were passed, and the lane was never laid.
-4. **The field.** The arrays are fanned out exactly as chosen and the cap
-   nudge runs on them, each bus lane's way out held clear for it while it
-   does. The board's DRC measures the field: a violation the fanout made is
-   the model's to answer (a lesson: an end not taken again, a part the nudge
-   could not clear held where it came), and the model is solved again.
-   A part the nudge could not move clear of the lanes' **ways out** is a
-   finding too, each lane whose way out one of its pads is left standing in
-   (`stuck_in_ways`, read off the nudge's own "Stuck" and "Unresolved"
-   lines): the ways out are laid for the nudge alone and taken up again, so
-   a part left in them breaks no rule of the board's and the field's check
-   is clean. A two-layer memory bus's decoupling capacitor in front of its
-   array's face -- the corner it had gone to on other ends taken by a via
-   on these -- was left in three lanes' ways out; the lanes were planned
-   through it, the loop stopped with its ends crowded, and one net shipped
-   open (`tests/test_622_stuck_in_ways.py`).
-   A part the nudge moved and still could not clear is **held where it
-   came**, and from there on it is copper to the model: no via, no track on
-   its pads' layer and no bus lane's way out -- the run the nudge is given --
-   within the clearance of a pad of its of another net (`held_hits`), the
-   lanes that stand on it freed for the repair, and the nudge told to leave
-   it (`--lock`). Held against the vias alone, a decoupling capacitor just
-   past its array's rim, in two lanes' ways out, was moved off them at every
-   laying into the gap between a pair's tracks, where it grazed one: that
-   lane's end was ruled out, another with the same track took its place, and
-   after six laps the model ended on a field that broke the board's rules,
-   nothing routed (`tests/test_622_held_part.py`).
+4. **The field.** The arrays are fanned out exactly as chosen, no part
+   moved. The board's DRC measures the field: a violation the fanout made is
+   the model's to answer (a lesson: an end not taken again), and the model
+   is solved again.
    Then **the field's ties** (`field_ties.py`): the pads on a poured net
    that stand beneath the group's parts -- a decap at an array's edge, a
    pull-up's supply pad under a destination part -- and those beside them,

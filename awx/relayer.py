@@ -129,16 +129,44 @@ def clashes(pcb, runs, layers, clear, why=None):
     R = {k: arr(segs) for k, (_n, segs) in runs.items()}
     RN = {k: np.array([s.net_id for s in segs]) for k, (_n, segs) in runs.items()}
     ban, sep = {}, []
+    # (each run's box, and the widest half track on it: the copper of the layer is asked only where it comes within
+    # the rule of that box -- a segment or a pad farther off on either axis is farther than the rule from every
+    # segment of the run, so the answers, and the first copper `why` names, are the ones asking all of it gives.
+    # Asked of all of it, a bus's measures before its search spent most of their time here, every run against every
+    # segment and pad of the bus's whole board)
+    RB = {k: (min(a0[:, 0].min(), a1[:, 0].min()), min(a0[:, 1].min(), a1[:, 1].min()),
+              max(a0[:, 0].max(), a1[:, 0].max()), max(a0[:, 1].max(), a1[:, 1].max()), ah.max())
+          for k, (a0, a1, ah) in R.items() if len(ah)}
     for L in layers:
         fixed = [s for s in pcb.segments if s.layer == L and id(s) not in moving]
         # (a pad on the layer: its rectangle's four sides, its copper inside them -- a run's end inside one is in it)
         pads = [p for fp in pcb.footprints.values() for p in fp.pads
                 if (L in p.layers or '*.Cu' in p.layers) and p.pad_type != 'np_thru_hole']
+        F0, F1, FH = arr(fixed)
+        FN = np.array([s.net_id for s in fixed])
+        FB = (np.minimum(F0[:, 0], F1[:, 0]), np.minimum(F0[:, 1], F1[:, 1]),
+              np.maximum(F0[:, 0], F1[:, 0]), np.maximum(F0[:, 1], F1[:, 1]))
+        # (a pad's reach from its centre: its half diagonal, whatever its tilt)
+        PX = np.array([p.global_x for p in pads], float)
+        PY = np.array([p.global_y for p in pads], float)
+        PR = np.array([math.hypot(p.size_x / 2, p.size_y / 2) for p in pads], float)
         for k, (nids, _segs) in runs.items():
             a0, a1, ah = R[k]
             an = RN[k]
-            oth = [s for s in fixed if not (len(nids) == 1 and s.net_id in nids)]
-            b0, b1, bh = arr(oth)
+            if k in RB:
+                x0_, y0_, x1_, y1_, hm_ = RB[k]
+                gap_ = hm_ + FH + clear + 1e-6
+                near_ = (FB[0] <= x1_ + gap_) & (FB[2] >= x0_ - gap_) & (FB[1] <= y1_ + gap_) & (FB[3] >= y0_ - gap_)
+                gp_ = hm_ + clear + PR + 1e-6
+                pnear_ = (PX >= x0_ - gp_) & (PX <= x1_ + gp_) & (PY >= y0_ - gp_) & (PY <= y1_ + gp_)
+            else:
+                near_ = np.ones(len(fixed), bool)
+                pnear_ = np.ones(len(pads), bool)
+            if len(nids) == 1:
+                near_ &= ~np.isin(FN, list(nids)) if len(FN) else near_
+            ix_ = np.nonzero(near_)[0]
+            oth = [fixed[i_] for i_ in ix_]
+            b0, b1, bh = F0[ix_], F1[ix_], FH[ix_]
             foreign = an[:, None] != np.array([s.net_id for s in oth])[None, :]
             close_ = ((seg_seg_dist(a0, a1, b0, b1) < ah[:, None] + bh[None, :] + clear - SLACK) & foreign) \
                 if len(oth) else None
@@ -151,9 +179,11 @@ def clashes(pcb, runs, layers, clear, why=None):
                                f'({o_.start_x:.2f},{o_.start_y:.2f})-({o_.end_x:.2f},{o_.end_y:.2f}) w {o_.width:.3f}; '
                                f'run ({a0[i_][0]:.2f},{a0[i_][1]:.2f})-({a1[i_][0]:.2f},{a1[i_][1]:.2f}); centre gap '
                                f'{g_:.3f} < {ah[i_] + bh[j_] + clear - SLACK:.3f}')
-            for p in pads:
+            for p, pn_ in zip(pads, pnear_):
                 if hit:
                     break
+                if not pn_:
+                    continue
                 own = an == p.net_id
                 if own.all():
                     continue

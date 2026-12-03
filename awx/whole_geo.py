@@ -35,6 +35,7 @@ try:
 except Exception:
     _hs = None
 import detmath
+import lp_memo
 import whole_ctx
 import whole_frame
 import route_layers
@@ -1104,8 +1105,15 @@ def _widened(basis, was, now):
 def _highs_dual(cd, Aub, bub, Aeq, beq, warm=None):
     """(the row duals of Aub's rows, of Aeq's, the basis (column, row statuses)) of min cd'y, Aub y <= bub, Aeq y = beq,
     y >= 0 -- by HiGHS's interior point and crossover with linprog's own settings for 'highs-ipm' (the same answer bit
-    for bit), or, from the basis `warm` of the same model, by its primal simplex; None where it does not end optimal"""
+    for bit), or, from the basis `warm` of the same model, by its primal simplex; None where it does not end optimal.
+    An LP solved before in this process on the same arrays is answered as it was (lp_memo)"""
     A = vstack([Aub, Aeq]).tocsc()
+    return lp_memo.solved(lp_memo.key('highs_dual', IPM_ITERS, np.asarray(cd, float), A, bub, beq, Aub.shape[0],
+                                      None if warm is None else tuple(warm)),
+                          lambda: _highs_dual_run(cd, Aub, bub, Aeq, beq, A, warm))
+
+
+def _highs_dual_run(cd, Aub, bub, Aeq, beq, A, warm):
     lp = _hs.HighsLp()
     lp.num_col_, lp.num_row_ = A.shape[1], A.shape[0]
     lp.col_cost_ = np.asarray(cd, float)

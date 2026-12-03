@@ -40,6 +40,140 @@ def _write(jd, bus, doc):
     with open(tmp, 'w') as f:
         json.dump(doc, f)
     os.replace(tmp, os.path.join(d, f'{bus}.json'))
+    # (...and KEPT, numbered: a reader reads the version a mark names (pins), never whichever was written last)
+    vd = _vdir(jd, bus)
+    os.makedirs(vd, exist_ok=True)
+    n = _nver(vd) + 1
+    tmp = os.path.join(vd, f'.{n:06d}.json.tmp')
+    with open(tmp, 'w') as f:
+        json.dump(doc, f)
+    os.replace(tmp, os.path.join(vd, f'{n:06d}.json'))
+
+
+# ------------------------------------------------------------------------------------------------ pinned reads
+# WHICH VERSION OF A PEER'S LANES A STAGE READS, decided by the protocol, never by the clock. Every publication is kept
+# numbered (BUS.v/NNNNNN.json); every place a bus passes in the negotiation is MARKED with the number of its last
+# publication then (BUS.v/marks.jsonl: [key, n]). A key is (round, loop, i, k), END standing past every loop and
+# re-solve, and the marks of one bus come in this order:
+#   (r, 0, 0, 0)        its round r begun (whole_route.joint_round_start), before anything of the round;
+#   (r, 0, 0, 1)        the round's coupled solve asked (joint_pos), (r, 0, 0, 2) its coupled plans published;
+#   (r, L, i, 0)        its loop L's round i polished and published (joint_step_sync);
+#   (r, L, i, 1)        the loop's exchange after round i (joint_pos), (r, L, END, 1) the loop ended, and
+#   (r, END, END, 1)    every loop of the round ended;
+#   (r, END, END, 2)    its turn to lay taken (joint_lay_turn) -- every bus before it has laid the round;
+#   (r, END, END, 3)    its round r laid (joint_lay_done);
+#   (END, 0, 0, 0)      its whole route ended (whole_route.chain).
+# A peer's version at a cut is the one its FIRST mark at or past the cut names: what it had published when it passed
+# that place. A BARRIER is a place every bus passes before any goes on (an exchange of the round's loops, the round's
+# coupled plans): a peer is past this bus's last barrier as soon as this bus is, so a pin there waits for nobody. A
+# reader resolves its pins before its stages run (whole_route), waiting only for a peer not yet past its cut; the
+# stages read the pinned files (JOINT_PINS), which never change.
+
+END = 10 ** 6       # (whole_route.LOOP_END) a loop's position once it has ended: past every re-solve of it
+
+
+def _vdir(jd, bus):
+    return os.path.join(jd, 'lanes', f'{bus}.v')
+
+
+def _nver(vd):
+    try:
+        return sum(1 for f in os.listdir(vd) if f.endswith('.json') and f[:6].isdigit())
+    except OSError:
+        return 0
+
+
+def mark(jd, bus, key):
+    """this bus passes `key` (round, loop, i, k): recorded with the number of its last publication"""
+    vd = _vdir(jd, bus)
+    os.makedirs(vd, exist_ok=True)
+    with open(os.path.join(vd, 'marks.jsonl'), 'a') as f:
+        f.write(json.dumps([[int(x) for x in key], _nver(vd)]) + '\n')
+
+
+def marks(jd, bus):
+    """[(key, n)] the bus's marks, in the order made"""
+    out = []
+    try:
+        with open(os.path.join(_vdir(jd, bus), 'marks.jsonl')) as f:
+            for ln in f:
+                try:
+                    k, n = json.loads(ln)
+                    out.append((tuple(k), int(n)))
+                except ValueError:
+                    break                       # (a line being written: the marks before it)
+    except OSError:
+        pass
+    return out
+
+
+def has_mark(jd, bus, key):
+    """whether this bus has passed `key`"""
+    return any(k == tuple(key) for k, _n in marks(jd, bus))
+
+
+def last_barrier(jd, bus):
+    """the key of this bus's last mark at a BARRIER (an exchange of the round's loops -- (r, L, i, 1), i short of END
+    -- or the round's coupled solve, (r, 0, 0, 1) and (r, 0, 0, 2)): never its own steps, a loop's end, its lay, which
+    the buses after it pass later. None before the first"""
+    m = [k for k, _n in marks(jd, bus) if k[-1] in (1, 2) and k[2] < END]
+    return m[-1] if m else None
+
+
+def first_at(jd, peer, cut):
+    """(key, n): `peer`'s first mark at or past `cut`, or None while it has none there"""
+    for k, n in marks(jd, peer):
+        if k >= tuple(cut):
+            return k, n
+    return None
+
+
+def at_cut(jd, peer, cut):
+    """the number of `peer`'s version at `cut`: its first mark at or past the cut's; None while it has none there (a
+    peer whose process ended with no mark there: its last version)"""
+    got = first_at(jd, peer, cut)
+    if got is not None:
+        return got[1]
+    if os.path.isfile(os.path.join(jd, f'{peer}.finished')):
+        return _nver(_vdir(jd, peer))
+    return None
+
+
+def ended_before(jd, peer, r):
+    """whether `peer`'s whole route ended before its round `r` began: its first mark at or past (r, 0, 0, 0) is its
+    route's end (END, 0, 0, 0) -- or its process ended with no mark there. None while neither is known"""
+    got = first_at(jd, peer, (int(r), 0, 0, 0))
+    if got is not None:
+        return got[0][0] >= END
+    return True if os.path.isfile(os.path.join(jd, f'{peer}.finished')) else None
+
+
+def version_path(jd, peer, n):
+    return os.path.join(_vdir(jd, peer), f'{n:06d}.json') if n else ''
+
+
+def pins(jd, bus, peers, cut, early=None, ended=(), wait=3600.0 * 4, poll=0.5, say=None):
+    """'peer=path;...': each peer's version at `cut` -- at `early` for a peer whose PLANNED lanes this bus reads (it
+    stands against this bus: stands), where given; and a peer whose whole route ENDED before this round (`ended`) at
+    its end, its copper final -- waiting for a peer not yet past its cut (an empty path: the peer had published
+    nothing)"""
+    import time
+    ordr = order()
+    out, t0 = [], time.time()
+    for p_ in sorted(peers):
+        c_ = (END, 0, 0, 0) if p_ in ended else early if early is not None and stands(p_, bus, ordr) else cut
+        while True:
+            n = at_cut(jd, p_, c_)
+            if n is not None:
+                break
+            if time.time() - t0 > wait:
+                n = _nver(_vdir(jd, p_))
+                if say:
+                    say(f'  pinned reads: {p_} not past {c_} after {wait:.0f} s -- its last version')
+                break
+            time.sleep(poll)
+        out.append(f'{p_}={version_path(jd, p_, n)}')
+    return ';'.join(out)
 
 
 def publish(plan_path, stage):
@@ -217,14 +351,23 @@ def foreign(pcb):
     w_pair = _pairs.pitch(R.track) + R.track
     ordr = order()
     n_ = 0
+    # (pinned reads, JOINT_PINS: each peer's version the protocol names, else the last it published)
+    pinned = None
+    if awx_settings.get('JOINT_PINS') is not None:
+        pinned = dict(kv.split('=', 1) for kv in awx_settings.get('JOINT_PINS').split(';') if '=' in kv)
     for f in sorted(os.listdir(d)):
         if not f.endswith('.json') or f.startswith('.') or f == f'{bus}.json':
             continue
         if mode == 'finished' and (f[:-len('.json')] not in fin if fin is not None else
                                    not os.path.isfile(os.path.join(jd, f[:-len('.json')] + '.finished'))):
             continue
+        src_ = os.path.join(d, f)
+        if pinned is not None and f[:-len('.json')] in pinned:
+            src_ = pinned[f[:-len('.json')]]
+            if not src_:
+                continue                        # (the peer had published nothing by then)
         try:
-            doc = json.load(open(os.path.join(d, f)))
+            doc = json.load(open(src_))
         except (OSError, ValueError):
             continue
         bench = doc.get('bench') or {}

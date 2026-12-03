@@ -82,6 +82,7 @@ SQ2 = math.sqrt(2.0)
 INF = float('inf')
 MAX_PADS = 6           # a net of more pads is a rail: left to the router
 ROUNDS = 60
+STALL = 25             # ...and a pass ends sooner where this many rounds found no fewer routes on shared ground
 # What a route pays for standing on another's ground, by what it takes to part the two (the module's text):
 SQUEEZE = 5            # a via among another route's tracks costs 1/SQUEEZE of a via for each such route
 CROSS = 600            # a step onto another route's line costs CROSS cells within its pitch
@@ -90,6 +91,12 @@ KEPT = set()           # the names of the nets this process's run routed by its 
 TAP_REACH = 1.0        # (mm) how far from its pad a supply pad's via may stand
 CUT_PASSES = 4         # the most passes that give a via to the supply pads the routes cut off their pour
 WALL = 1.0e6           # another route's ground, priced for a search asked for a way that keeps off every route
+WIN_MM = 5.0           # (mm) a search's window: the box of its net's copper and targets, this much wider each side...
+WIN_SPAN = 0.5         # ...or this share of the box's longer side, the larger -- and one more of it for each two
+                       # rounds a route has stood on shared ground (WIN_GROW): a way round is within reach of a
+                       # route the rounds cannot settle, a route they settle is searched near its own
+WIN_GROW = 2
+WIN_MAX = 4            # ...up to this many times the first margin
 
 
 def _on(layers_of, name):
@@ -435,6 +442,9 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         OWN_A = np.ascontiguousarray(own.reshape(-1), dtype=np.int32)
         VOWN_A = np.ascontiguousarray(vown.reshape(-1), dtype=np.int32)
         INZ_A = np.ascontiguousarray(inz.reshape(-1), dtype=np.uint8)
+        INZ2 = INZ_A.reshape(H, W)
+        WIN_A = np.zeros_like(INZ_A)      # (a search's window of the board: INZ inside it, 0 out -- search_leg's)
+        WIN2 = WIN_A.reshape(H, W)
         USE_A, VUSE_A = np.zeros(nL * N, dtype=np.int32), np.zeros(N, dtype=np.int32)
         HIST_A, VHIST_A = np.zeros(nL * N, dtype=np.float64), np.zeros(N, dtype=np.float64)
     del own, vown, blk, vblk
@@ -731,7 +741,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             try:
                 while left:
                     path = search_leg(s['nid'], pf / SQUEEZE, src, set().union(*(t for t, _x in left)),
-                                      [xy for _t, x in left for xy in x])
+                                      [xy for _t, x in left for xy in x], s.get('contested', 0))
                     if path is None or len(path) < 2:
                         break
                     out += ([None] if out else []) + path
@@ -747,10 +757,50 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         s['full'] = bool(out) and not left and not lost
         return out or None
 
-    def search_leg(nid, pf, src, tgt, txy):
+    def window(src, tgt, grow=0):
+        """A SEARCH'S WINDOW: the box of a leg's sources and targets on the grid, WIN_MM wider each side (or WIN_SPAN of
+        its longer side): (i0, j0, i1, j1). The plan's way for a leg lies within it, or the leg is the router's -- as a
+        route the rounds cannot settle is. Unbounded, a leg with no way, or one whose least way crosses another route's
+        line (CROSS), searched the whole board first: twelve such searches were 43 s of a 342-route round's 66 s, and
+        the same ten or so, each a whole board's worth, 45 s of every round after"""
+        ii = [u % N % W for u in src] + [u % N % W for u in tgt]
+        jj = [u % N // W for u in src] + [u % N // W for u in tgt]
+        m = max(int(math.ceil(WIN_MM / h)), int(WIN_SPAN * max(max(ii) - min(ii), max(jj) - min(jj))))
+        m *= min(WIN_MAX, 1 + grow // WIN_GROW)
+        return max(0, min(ii) - m), max(0, min(jj) - m), min(W - 1, max(ii) + m), min(H - 1, max(jj) + m)
+
+    no_way = set()      # (a net and its leg's targets the whole board has no way to: searched again, the same answer)
+
+    def search_leg(nid, pf, src, tgt, txy, grow=0):
+        # (NO WAY IN ITS WINDOW: asked again in its widest, once -- the window a route the rounds cannot settle grows
+        # to (WIN_MAX). A route its first window boxed in was never on shared ground, so its window never grew, and it
+        # read "no way" where a way round stood a little wider: five of thirteen such nets of a board had one. Asked of
+        # the whole board instead, each such search was a whole board's worth, a pass after pass: the plan three times
+        # as long. No way there is that net's for those targets from then on: the cells a route may take do not change
+        # in the rounds, only their prices -- but for the drill floor round its own vias of the legs before, which a
+        # leg's order can move; a leg boxed in once is not asked again)
+        key = (nid, hash(frozenset(tgt)))
+        if key in no_way:
+            return None
+        win_ = window(src, tgt, grow)
+        way = search_leg_in(nid, pf, src, tgt, txy, win_)
+        wide_ = window(src, tgt, WIN_GROW * (WIN_MAX - 1))
+        if way is None and wide_ != win_:
+            way = search_leg_in(nid, pf, src, tgt, txy, wide_)
+            if way is None:
+                no_way.add(key)
+        return way
+
+    def search_leg_in(nid, pf, src, tgt, txy, win):
+        wi0, wj0, wi1, wj1 = win
         if fast is not None:
-            return fast(OWN_A, VOWN_A, USE_A, VUSE_A, HIST_A, VHIST_A, INZ_A, LC, W, nid, h, cmin, via_mm * cmin, pf,
-                        list(src), list(tgt), list(txy), [])
+            # (the board's cells outside the window read as off the board for this search, and put back after)
+            WIN2[wj0:wj1 + 1, wi0:wi1 + 1] = INZ2[wj0:wj1 + 1, wi0:wi1 + 1]
+            try:
+                return fast(OWN_A, VOWN_A, USE_A, VUSE_A, HIST_A, VHIST_A, WIN_A, LC, W, nid, h, cmin, via_mm * cmin,
+                            pf, list(src), list(tgt), list(txy), [])
+            finally:
+                WIN2[wj0:wj1 + 1, wi0:wi1 + 1] = 0
 
         def hf(idx):
             j, i = divmod(idx, W)
@@ -786,7 +836,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                         continue
                 gv = gu + sl * lc * (1.0 + hist.get(v, 0.0)) * (1.0 + pf * USE[v])
                 vi = idx + d
-                if not INZ[vi]:
+                if not INZ[vi] or not (wi0 <= vi % W <= wi1 and wj0 <= vi // W <= wj1):
                     continue
                 if gv < g.get(v, INF):
                     g[v] = gv
@@ -885,9 +935,16 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     def negotiate(first):
         """the rounds: the routes `first` found, then each route on shared ground found again, a round at a time"""
         pf = 0.5
+        low, low_at = None, 0       # (the fewest routes on shared ground a round has left, and when)
         for it in range(rounds):
             todo = list(first) if it == 0 else [s for s in starts if s['path'] and shared(s)]
             if not todo:
+                break
+            if it - low_at >= STALL:
+                # (A PASS THAT HAS STALLED: STALL rounds with no fewer routes on shared ground than the fewest before.
+                # A pass that settles its last two routes took 18 rounds from its low to 0; on a board whose routes
+                # cannot all be settled the count stood within a few of 14 from round 44 to 60, and 45 rounds in a row
+                # in the pass after -- the routes still sharing then are left to the router, as at the last round)
                 break
             rep['rounds'] += 1
             for s in todo:
@@ -901,6 +958,8 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                     stamp(s, +1)
             n_sh = n_x = 0
             for s in starts:
+                if s['path'] and shared(s):
+                    s['contested'] = s.get('contested', 0) + 1      # (its window the wider: window)
                 if s['path']:
                     n_x += sum(1 for u in s['path'] if u is not None and u not in s['mine'] and CORE[u] >= 2)
                 for u in shared(s):
@@ -911,6 +970,9 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                         else:
                             HIST_A[u] = hist[u]
                     n_sh += 1
+            n_on = sum(1 for s in starts if s['path'] and shared(s))
+            if low is None or n_on < low:
+                low, low_at = n_on, it
             log(f"  plan round {rep['rounds']}: {len(todo)} route(s) found, {n_sh} shared cell(s), {n_x} of them on "
                 f"another route's line, {sum(1 for s in starts if s['path'] and shared(s))} route(s) on shared "
                 f'ground, {time.time() - t0:.1f} s')

@@ -23,7 +23,9 @@ A pad here is its place and its layers; a track its two ends and its layer; a vi
 7. a track that passes a pad without ending on it is none of it;
 8. the array's rules ask it of every move, a run keeping the layers that join; the field's check asks the same;
 9. the array's rules ask it with the move's own ball among the pads: a ball over a pad of its net on the other side
-   keeps its moves.
+   keeps its moves;
+10. the field is written as checked, no part moved: write_field runs no nudge (the menus measured every track and
+    via round the passives where they stand).
 """
 import ast
 import math
@@ -82,8 +84,11 @@ check('7. a track that passes a pad without ending on it is none of it',
 
 rules = SRC[SRC.index('def array_rules(pcb, A):'):SRC.index('    A.dead = dead')]
 check('8. the array\'s rules ask it of every move: a run keeps the layers that join',
-      'joined = lambda L: not loose_ends(pads_, [(a, b, L if Lg == je.RUN else Lg)' in rules
+      'def joined(L, mv=mv, vias_=vias_, pads_=pads_, jm_=jm_):' in rules
+      and 'not loose_ends(pads_, [(a, b, L if Lg == je.RUN else Lg) for a, b, Lg in mv.legs],' in rules
       and 'and joined(L))' in rules, True)
+check('8. ...each move\'s answer kept by layer for that move and its copper alone (asked again, the same)',
+      'if jm_ is None or jm_[0] is not mv or jm_[1] is not pc_:' in rules, True)
 check('8. ...of the other parts\' pads of its net (the array\'s own balls are lanes here, joined by their own copper)',
       "and p_.component_ref != A.ref:" in rules, True)
 STUB = [((5.0, 0.0), (5.25, 0.25), 'F.Cu')]
@@ -99,6 +104,9 @@ field = SRC[SRC.index('def write_field('):]
 check('8. the field\'s check before it is written asks the same question',
       'in loose_ends(pads_.get(nid_, ()), by_net[nid_],' in field
       and 'whose only stub runs on a layer the pad has no' in field, True)
+body = field.split('\ndef ', 1)[0]
+check('10. the field is written as checked, no part moved: write_field runs no nudge',
+      'place_fanout_clearance' not in body and 'subprocess' not in body and '--lock' not in body, True)
 
 print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)

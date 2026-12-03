@@ -36,16 +36,23 @@ def _load(path):
         return parse_kicad_pcb(path)
 
 
-def beneath(pcb, parts, nets):
+def beneath(pcb, parts, nets, ring=False):
     """the pads to tie: [(pad)] of the parts that are none of `parts`, surface pads on one of `nets` (ids), standing
-    within the box of the pads of one of `parts`"""
+    within the box of the pads of one of `parts` -- `ring`: a ball array's box grown by half its pitch, out to the
+    gap sites past its edge rows (the lattice its vias stand on reaches that far, and a pad between two of those
+    sites is walled in as one under the array is)"""
     boxes = []
     for r in parts:
         f = pcb.footprints.get(r)
         if f is None or not f.pads:
             continue
         xs, ys = [p.global_x for p in f.pads], [p.global_y for p in f.pads]
-        boxes.append((min(xs), min(ys), max(xs), max(ys)))
+        g = 0.0
+        if ring:
+            ux, uy = sorted({round(x, 3) for x in xs}), sorted({round(y, 3) for y in ys})
+            if len(ux) > 2 and len(uy) > 2:         # (a grid of pads: a ball array)
+                g = min(min(b - a for a, b in zip(ux, ux[1:])), min(b - a for a, b in zip(uy, uy[1:]))) / 2.0
+        boxes.append((min(xs) - g, min(ys) - g, max(xs) + g, max(ys) + g))
     got = []
     for ref, f in pcb.footprints.items():
         if ref in parts:
@@ -402,7 +409,7 @@ def lay_after(board, arrays, log=None, packs=(), lanes=()):
     poured = {z.net_id for z in (a.zones or []) if z.net_id}
     cu = list(a.board_info.copper_layers)
     inner = {z.net_id for z in (a.zones or []) if z.net_id and z.layer not in (cu[0], cu[-1])}
-    pads = [p for p in beneath(a, set(arrays), poured & inner) if not joined(a, p)]
+    pads = [p for p in beneath(a, set(arrays), poured & inner, ring=True) if not joined(a, p)]
     # ...AND THE RAIL PADS OF THE PACKS (`packs`: the parts a lane's net ends on beside its two arrays -- a termination
     # pack, a pull-up): each pad of theirs on a poured net that no copper of its net joins, wherever the pack stands
     # and on whatever layer its rail is poured. The lanes' own stubs come in at the pack's other pads, a third of a

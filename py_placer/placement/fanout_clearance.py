@@ -883,8 +883,8 @@ def movable_cap_refs(pcb_data, pcb_file, cap_prefix=DEFAULT_CAP_PREFIX,
                      near_margin=DEFAULT_NEAR_MARGIN, extra_locked=(), beneath_only=False,
                      near_refs=()) -> Set[str]:
     """The refs this step would move on `pcb_data` (is_near_bga_cap, at the
-    step's defaults): what a step BEFORE it -- the fanout's joint planning
-    (awx joint_escape.movable_refs) -- may treat as not there. `pcb_file`
+    step's defaults): what a step BEFORE it -- the BGA fanout's deferred
+    grazes (bga_fanout.geometry.decap_deferred_refs) -- leaves to it. `pcb_file`
     supplies the courtyards and the locks, as the step reads them; without one
     each part's own box and lock flag stand in. `near_refs`: those near these
     parts instead of a BGA's (the step's --near), nothing beneath held."""

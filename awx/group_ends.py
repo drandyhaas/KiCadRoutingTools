@@ -81,8 +81,10 @@ little. Then THE EPOCHS: the lanes round the source in STRETCHES of some EPOCH_L
 the balls round each COSTLY BALL with them (a plane ball fanned out; the source ball of a lane with a tooth on its far
 face, the dearest end); the model built again from the state, which stands on it as it was (every lane keeps the move
 it took; where a rebuilt bus model refuses a few ends, the state nearest it, the ends moved named); rounds that free
-lanes of the stretch -- about a costly ball first, else at random or about one lane and its neighbours -- each other
-lane held at the best state, until EPOCH_STALL rounds gain less than a via. A SWEEP is every stretch once; one that
+lanes of the stretch -- about a costly ball first (its round, then ITS OWN QUESTION: a state with that ball cleared
+and the top rank lower, the lanes and balls a refusal names in its way let go -- tier_search's way_clear), else at
+random or about one lane and its neighbours -- each other lane held at the best state, until EPOCH_STALL rounds of
+the stretch's own gain less than a via. A SWEEP is every stretch once; one that
 gained a hundredth of the objective is followed by another, its stretches drawn at random (EPOCH_SWEEPS at most).
 ON TWO ROUTING LAYERS a state is judged with what the model does not count: the changes of layer the ORDER of its
 crossings forces (whole_ends.route_floor -- a lane with both ends on one layer goes down and back under one it meets
@@ -115,11 +117,15 @@ and berths, on the board as the model fanned it out -- no bus step between. --lo
 the shared array alone fanned out (a bench's: each bus's own step fans out its destination from it)."""
 KRT_TOOL = {'scope': [], 'kind': 'actor'}   # a research tool (awx), catalogued, shown at no door
 
+import array
 import bisect
 import collections
 import contextlib
 import copy
+import functools
 import gc
+import heapq
+import hashlib
 import io
 import itertools
 import json
@@ -130,7 +136,6 @@ import shutil
 import random
 import re
 import sys
-import threading
 import time
 import types
 
@@ -192,6 +197,40 @@ TIER_OVER = 50.0    # ...a lane past them priced this many vias in the start alo
 TIER_MENU = 3
 EPOCH_LANES = 16
 EPOCH_STALL = 12
+# THE OWN-MODEL SEARCH (the setting GROUP_ENDS_LNS: on unless it is 0; at 0, none of what follows -- CP-SAT's own
+# search of the whole model): tier_search answered by the ends'
+# own-model LNS (ends_lns: each round's neighbourhood model built compiled, rust_router's EndsNbhd, solved on one
+# CP-SAT worker), which keeps its model -- and with it the four below, set by main together:
+# THE EPOCHS' MODEL BUILT ONCE: at the first stretch the SUPERSET is built -- every ball on its whole menu (a ball still
+# on its pattern keeps that pattern's moves in it too), no lane held, every plane ball offered its fan-out -- and every
+# stretch after it is that same model with what the stretch's own model would not offer HELD AT 0 (tier_search's meta
+# 'off'): a narrowed ball's moves past its first tiers but the one its lane holds, a ball still on its pattern its
+# other moves, a lane outside the stretch's reach its other options, a plane ball's fan-out outside the offer, a far
+# tooth of a lane on its pattern. The menus themselves stay whole through the epochs; each ball's narrowing and
+# widening is the same bookkeeping as the stretches' own (narrowed, wide), and the menus are put back where it says
+# before any model is built again. Rebuilt a stretch, the same epochs built a 170-200k model sixteen times over, 13 to
+# 25 s each
+BUILD_ONCE = False
+# THE CHECKS' RULES BEFORE THE CHECK (with BUILD_ONCE): after each stretch the state is measured as the check measures
+# it (state_rules: a lane's room for a change, its places under a via cut, the keep-outs on its way), what that
+# teaches is added to the superset's rules (tier_search's meta 'rows+') and the search answers it at once -- and after
+# the last stretch the state is measured again, and answered, until it teaches nothing new: the checks then ask a
+# state their own measure has nothing against
+RULES_FIRST = False
+# THE CHECK ITSELF BEFORE THE CHECKS (with RULES_FIRST, GROUP_LAYERS=free): after each sweep's last stretch (and each
+# search that answers what it taught) every bus whose ends moved is asked of the whole solve's check (bus_check, as the
+# checks ask it; asked after every stretch, a four-bus group's 110 checks were half its ends' time, and a 50-lane bus's
+# ten undecided ones four fifths of it) -- a refusal taught as the checks teach it
+# (`learned`) and made the superset's rules: the crossings of each core with no window not all again, a lane no change
+# fits in or named for its hands held to one layer and its hands, an end off a layer it cannot hold, the refused ends
+# not all again -- and answered at once by a search of its own, every lane of the group free to it (none held on its
+# ends by the stretch's offer: a lane round the one ruled off held its end, and no neighbourhood could hold the rule)
+CHECK_FIRST = False
+# THE FIRST STATE ON THE SUPERSET (with BUILD_ONCE): no rounds of the pattern widened by need -- the superset built at
+# once (every ball on its whole menu, no lane held, every plane ball offered its fan-out) and its state asked of it;
+# the start searched on it whole, and the stretches on it as BUILD_ONCE has them (each bus ball booked on its first
+# tiers and the move the start left it on)
+FIRST_SUPER = False
 EPOCH_SWEEPS = 12   # a sweep that gained a hundredth of the objective is followed by another, its stretches drawn
 EPOCH_GAIN = 0.01
 COSTLY_TRIES = 2    # a costly ball left by a later model (a repair, a lesson of the field laid): its lanes searched again,
@@ -202,7 +241,12 @@ LNS_K = 8           # a round of the search frees this many lanes on their whole
 LNS_NEAR = 2.5      # mm: another ball this near a freed lane's balls, or the costly ball a round is about, is freed too
 LNS_STALL = 12      # the search ends where this many rounds in a row gained less than a via's worth together
 LNS_BATCHES = 24    # a round's deterministic batches (a round frees a few lanes, not the model)
-LNS_HOT = 3         # rounds about one costly ball (fanned out, walled) with no gain before the search lets it be
+# the start's tries about one costly ball, each LNS_K lanes wider (in the rounds after it a costly ball has one round
+# of LNS_K lanes, then its own question)
+LNS_HOT = 3
+# A COSTLY BALL'S OWN QUESTION (tier_search's way_clear): asked of the LNS_K * LNS_HOT lanes nearest it, a pass of it
+# this many deterministic seconds on one worker (a pass: the question asked once, a refusal's names let go after it)
+WAY_WORK = 20.0
 # THE LAYERS A ROUND LEAVES FREE: the freed lanes' and those of the LNS_LAYERS lanes nearest them by their balls -- every
 # other lane's two ends keep the layers they stand on, as they keep their moves. With every lane's layers free a round
 # was the whole group's layers solved again with a few lanes' moves: of one stretch's 28 rounds on a four-bus group 22
@@ -279,8 +323,9 @@ def lane_points(b, l_):
 def stretch_reach(buses, stretch, costly=()):
     """THE LANES A STRETCH'S ROUNDS CAN FREE (tier_search with `pool` the stretch): the stretch's own, each one's
     LNS_K - 1 nearest by their balls -- a round frees lanes of the stretch, or one of them and its nearest -- and the
-    LNS_K nearest each costly ball (`costly`: their places). Every other lane keeps its ends through the stretch
-    whatever its rounds draw, and its model is built with those lanes HELD on them (whole_ends._joint_model's `only`).
+    LNS_K * LNS_HOT nearest each costly ball (`costly`: their places). Every other lane keeps its ends through the
+    stretch whatever its rounds draw, and its model is built with those lanes HELD on them (whole_ends._joint_model's
+    `only`).
     {(bus, lane)}; the lanes in the search's own order, a tie at a distance broken as the search breaks it"""
     names = [(b.name, str(l_)) for b in buses for l_, _lg in b.E.lanes]
     pts = [[tuple(p) for e_ in lane_points(b, l_) for p in e_] for b in buses for l_, _lg in b.E.lanes]
@@ -294,7 +339,9 @@ def stretch_reach(buses, stretch, costly=()):
             out.add(j0)
             out.update(nearest(pts[j0], LNS_K - 1, but=(j0,)))
     for p in costly:
-        out.update(nearest([tuple(p)], LNS_K))
+        # (...the lanes a costly ball's own question may let go, tier_search's way_clear: held by the model, a lane
+        # that stands in the ball's way could not be named)
+        out.update(nearest([tuple(p)], LNS_K * LNS_HOT))
     return {names[j] for j in out}
 
 
@@ -342,7 +389,11 @@ def tier_search(m, meta, log, seed=1, hint=None, pool=None):
     NEIGHBOURHOOD SEARCH: rounds that free LNS_K lanes on their whole menus -- about a costly ball still in the state
     (fanned out, walled: the lanes nearest it), else a random LNS_K, else a lane and its nearest -- every other ball
     within LNS_NEAR of theirs freed with them, everything else held at the best state, that state hinted; a better state
-    kept. It ends where LNS_STALL rounds in a row gained less than a via's worth together. Reproducible: one seed, each
+    kept. A COSTLY BALL its round does not clear is asked ITS OWN QUESTION next (way_clear): a state with that ball
+    cleared and the top rank lower, each lane and ball round it -- and each a rule sets in its way, wherever it
+    stands (way_mates) -- held by an assumption, the ones a refusal names let
+    go -- and the round that frees those, from that state. It ends where LNS_STALL rounds OF ITS OWN in a row -- the
+    rounds about a costly ball are none of them -- gained less than a via's worth together. Reproducible: one seed, each
     solve bounded by deterministic batches, never by a clock. On two boards' models, searched 240 s each way, such
     rounds ended 2 and 5 % below one search of the whole menus, and on one of them 16 % below the pattern's alone; freeing the
     costliest lane and those it crosses instead, a tier at a time or all at once, ended between the two.
@@ -381,6 +432,62 @@ def tier_search(m, meta, log, seed=1, hint=None, pool=None):
     top = sorted({v for v, c in obj if v >= 0 and c >= W_TOP and v in at_of} | {v for v in meta.get('far', ()) if v in at_of})
 
     dist = lambda ps, qs: min((math.hypot(p[0] - q[0], p[1] - q[1]) for p in ps for q in qs), default=1e9)  # noqa: E731
+    # (THE TOP RANK: the variables priced as a walled ball, each with how many it counts for -- a state's sum of them
+    # is its count of costly balls -- and the ones among them the search knows the place of)
+    wtop = [(v, int(c // W_TOP)) for v, c in obj if c >= W_TOP]
+    walled = {v for v, _n in wtop if v >= 0 and v in at_of}
+    # (a variable -> the UNITS it is of: ('x', j) lane j's two ends, ('y', j) their layers, ('o', i) another ball's
+    # choice -- what a round holds or frees whole)
+    unit_of = collections.defaultdict(set)
+    for j, e in enumerate(lanes):
+        for k_ in (0, 1):
+            for v in e['x'][k_]:
+                if v >= 0:
+                    unit_of[v].add(('x', j))
+            for v in e['y'][k_]:
+                if v >= 0:
+                    unit_of[v].add(('y', j))
+    for i, o in enumerate(others):
+        for v in o['vars']:
+            unit_of[v].add(('o', i))
+
+    no_way = set()      # (the costly balls with no state cleared among the lanes round them: way_clear)
+    # (...and those whose question in a search before found none, by array and key: main's, carried -- an other ball's
+    # unit is ('o', its index), the same ball by (array, key) whatever its index in the model built again)
+    none_before = meta.get('none_before')
+    if none_before is None:
+        none_before = set()
+    ball_key = lambda u: (others[u[1]].get('ref'), others[u[1]].get('ball')) if u[0] == 'o' else None   # noqa: E731
+    way_rows = meta.get('way') or {}
+
+    def way_mates(b0, inc):
+        """THE UNITS A RULE SETS IN A BALL'S WAY IN STATE `inc`, WHEREVER THEY STAND: for another ball `b0` (a plane
+        ball, a supply pad), by the arrays' own rows (array_rows' `way`, of its drops, straps and ties) -- the lanes
+        and the other balls whose choice in the state cannot stand with one of those: an escape whose copper the
+        drop cannot be laid beside or in whose way out its via stands, a drop on its site, a run a tie crosses on
+        its layer; and those one of them NEEDS and has not: the ball whose drop a tie shares, the ball a strap joins.
+        A ball's question reached by DISTANCE alone -- the lanes nearest it, the other balls near theirs. A ground
+        ball on an array's edge row was left fanned out by every search, its question refused in no time, where
+        the state with it dropped stood one move away: another signal's ball 4 mm off, whose surface escape ran up
+        the column past the ball's two free sites -- held where it was, in no round's reach.
+        {a unit}; none for a lane's ball (its question is of the lanes round it)"""
+        out = set()
+        if b0[0] == 'o':
+            for d in others[b0[1]]['vars']:
+                for kind, ws in way_rows.get(d, ()):
+                    if kind == 'need':
+                        if not any(inc[w] for w in ws):
+                            out.update(u for w in ws for u in unit_of.get(w, ()))
+                    elif kind == 'all':
+                        if all(inc[w] for w in ws):
+                            out.update(u for w in ws for u in unit_of.get(w, ()))
+                    else:
+                        out.update(u for w in ws if inc[w] for u in unit_of.get(w, ()))
+        return out - {b0}
+
+    def unit_name(u):
+        return f"{lanes[u[1]]['bus']}:{lanes[u[1]]['lane']}" + (' (its layers)' if u[0] == 'y' else '') \
+            if u[0] != 'o' else f"{others[u[1]].get('ref')}:{others[u[1]].get('ball')}"
 
     def nearest(ps, k, but=()):
         return [j for _d, j in sorted((dist(pts_of[j], ps), j) for j in range(len(lanes)) if j not in but)[:k]]
@@ -434,6 +541,139 @@ def tier_search(m, meta, log, seed=1, hint=None, pool=None):
         r = s.Solve(mc)
         return (list(s.ResponseProto().solution)[:nv] if r in (cp_model.OPTIMAL, cp_model.FEASIBLE) else None), \
             s.StatusName(r)
+
+    def held_sig(fix):
+        # (a held state's signature: its variables and their values, in the order they are held in)
+        return hashlib.blake2b(array.array('q', [x for kv in fix.items() for x in kv]).tobytes(), digest_size=16).digest()
+
+    def way_clear(v0, inc):
+        """A COSTLY BALL'S OWN QUESTION: is there a state with the ball of `v0` CLEARED -- none of its costly choices
+        -- and THE TOP RANK LOWER than state `inc` has it (each costly choice by its weight: a ball cleared may
+        leave pads untied, fewer than it weighs). Asked alone: no objective, one worker, WAY_WORK
+        deterministic seconds a pass. Of the widest round about the ball -- the LNS_K * LNS_HOT lanes nearest it, the
+        other balls within LNS_NEAR of theirs, the layers of the LNS_LAYERS lanes nearest those -- AND OF WHAT A RULE
+        SETS IN ITS WAY WHEREVER IT STANDS (way_mates), with everything
+        outside it at the state's. Inside it each lane's ends, each lane's layers and each other ball's choice is
+        HELD by a literal of its own, as the first tiers' state is asked for (main), and the state asked for is the
+        one with the FEWEST of them let go -- one solve, the units in the ball's way the ones it lets go (a lane let
+        go at its ends let go on its layers too). Asked as a run of refusals -- each hold an assumption, the units
+        a refusal named let go, asked again -- a question took seven to nine passes of the whole model where it
+        had a state, 70 s; one that ends in its work with no state takes the state with nothing held.
+        ASKED FIRST WITH NOTHING OF THE ROUND HELD: no state then, and there is none wherever its lanes go -- one
+        solve, and the ball is let be for the rest of this search (`no_way`). Asked with the holds alone, a supply pad
+        no tie of which can stand took ten to thirteen passes, 74 to 88 s, to let everything round it go and
+        learn that; four such pads stood in every state of a four-bus group.
+        A round frees the lanes NEAREST the ball for the whole objective. What stands in a plane ball's drops' way
+        is the lanes that RUN PAST it, whose balls may stand rows away, and each of them moves only where a lane
+        beyond it makes room: a ground ball two rows inside a face had its two free sites on a line three lanes ran
+        down on three layers, and a state with it dropped, two more costly balls cleared and every other term of the
+        objective lower stood -- reached once the ball was barred from fanning out -- while the rounds about it left
+        it fanned out through the start and four stretches.
+        Returns (the state, a value per variable, or None; the units let go; the passes asked; a word why not)"""
+        mine = set(unit_of[v0])
+        centre = list(at_of[v0])
+        reg = set(nearest(centre, LNS_K * LNS_HOT))
+        ps = [p for j in reg for p in pts_of[j]] + centre
+        lay = reg | set(nearest(ps, LNS_LAYERS, but=tuple(reg)))
+        # (...and what a rule sets in the ball's way in this state, wherever it stands: those lanes, their layers,
+        # those balls)
+        by_rule = way_mates(min(mine), inc)
+        reg = reg | {j for k, j in by_rule if k != 'o'}
+        lay = lay | {j for k, j in by_rule if k != 'o'}
+        fix, hold = {}, {}          # the far units' variables at the state's; a unit of the round -> its variables at 1
+        for j, e in enumerate(lanes):
+            for key, inside in (('x', j in reg), ('y', j in lay)):
+                vs = [v for k_ in (0, 1) for v in e[key][k_] if v >= 0]
+                if inside and (key, j) not in mine:
+                    hold[(key, j)] = [v for v in vs if inc[v]]
+                elif not inside:
+                    fix.update((v, inc[v]) for v in vs)
+        for i, o in enumerate(others):
+            if dist([tuple(o['at'])], ps) > LNS_NEAR and ('o', i) not in by_rule:
+                fix.update((v, inc[v]) for v in o['vars'])
+            elif ('o', i) not in mine:
+                hold[('o', i)] = [v for v in o['vars'] if inc[v]]
+        fix.update((v, 0) for v in walled if unit_of[v] & mine)
+        count = sum(n * (inc[v] if v >= 0 else 1 - inc[-v - 1]) for v, n in wtop)
+        mc = m.Clone()
+        Pc = mc.Proto()
+        for v, x in fix.items():
+            d = Pc.variables[v].domain
+            d.clear()
+            d.extend([x, x])
+        Pc.clear_solution_hint()
+        Pc.solution_hint.vars.extend(range(len(inc)))
+        Pc.solution_hint.values.extend(inc)
+        mc.ClearObjective()
+        mc.Add(sum(n * (mc.GetBoolVarFromProtoIndex(v) if v >= 0 else mc.GetBoolVarFromProtoIndex(-v - 1).Not())
+                   for v, n in wtop) <= count - 1)
+
+        def ask():
+            s = cp_seed.solver()
+            s.parameters.num_workers = 1
+            s.parameters.max_deterministic_time = WAY_WORK
+            bus_events.watch_solve(s, 'ends', 'a costly ball\'s own question', 1000, bus=None)
+            return s, s.Solve(mc)
+        s, r = ask()
+        if r == cp_model.INFEASIBLE:
+            no_way.add(min(mine))
+            return None, set(), 1, 'none among the lanes round it, wherever they go'
+        # (...a state with nothing held: the one taken should the holds' question end in its work, every unit let go)
+        st0 = list(s.ResponseProto().solution)[:nv] if r in (cp_model.OPTIMAL, cp_model.FEASIBLE) else None
+        # (each unit's hold a literal -- its variables at the state's where it is set -- and the fewest unset: a
+        # lane let go at its ends is let go on its layers too, as a round frees it)
+        hs = {}
+        for u in sorted(hold):
+            if hold[u]:
+                h = mc.NewBoolVar('')
+                for v in hold[u]:
+                    mc.AddImplication(h, mc.GetBoolVarFromProtoIndex(v))
+                hs[u] = h
+        for (k, j), h in sorted(hs.items()):
+            if k == 'y' and ('x', j) in hs:
+                mc.AddImplication(h, hs[('x', j)])
+        mc.Minimize(sum(1 - h for _u, h in sorted(hs.items())))
+        s, r = ask()
+        if r in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+            gone = {u for u, h in hs.items() if not s.Value(h)}
+            return list(s.ResponseProto().solution)[:nv], gone | {('y', j) for k, j in gone if k == 'x'}, 2, ''
+        if st0 is not None:
+            return st0, set(hold), 2, ''
+        return None, set(), 2, f'neither a state nor a refusal in its work [{s.StatusName(r)}]'
+
+    def way_round(v0, inc, layers_held, cuts=None):
+        """THE ROUND ABOUT A COSTLY BALL FROM ITS OWN QUESTION'S STATE (way_clear): the lanes nearest the ball freed
+        as its round frees them, and with them every lane, lane's layers and other ball the question let go --
+        the state the question found its hint, so the round starts a costly ball down and solves what it freed for
+        the whole objective. `layers_held`: the far lanes' layers held as a stretch's round holds them; `cuts`: the
+        dives a round can see (two routing layers).
+        Returns (the state -- the round's, or the question's where the round has none better -- or None where the
+        question has none; the lanes freed; a line for the log)"""
+        t1 = time.time()
+        st1, gone, n_pass, why = way_clear(v0, inc)
+        who = unit_name(min(unit_of[v0]))
+        if st1 is None:
+            return None, set(), (f'    {who}\'s own question, {n_pass} pass(es), {len(gone)} let go: {why} '
+                                 f'({time.time() - t1:.0f} s)')
+        centre = list(at_of[v0])
+        free = set(nearest(centre, LNS_K)) | {j for k, j in gone if k == 'x'}
+        fix = {v: inc[v] for j, e in enumerate(lanes) if j not in free for k_ in (0, 1) for v in e['x'][k_] if v >= 0}
+        ps = [p for j in free for p in pts_of[j]] + centre
+        fix.update((v, inc[v]) for i, o in enumerate(others)
+                   if ('o', i) not in gone and dist([tuple(o['at'])], ps) > LNS_NEAR for v in o['vars'])
+        if layers_held:
+            lay = free | set(nearest(ps, LNS_LAYERS, but=tuple(free))) | {j for k, j in gone if k == 'y'}
+            fix.update((v, inc[v]) for j, e in enumerate(lanes) if j not in lay for k_ in (0, 1) for v in e['y'][k_]
+                       if v >= 0)
+        got, _st = run(fix, st1, LNS_BATCHES, label='a round about a costly ball, its way cleared', once=layers_held,
+                       lns=not two, extra=(lambda mc_: cuts(mc_, {(lanes[j_]['bus'], lanes[j_]['lane']) for j_ in free},
+                                                            inc)) if cuts else None)
+        if got is None or value(got) > value(st1):
+            got = st1
+        return got, free, (
+            f'    {who}\'s own question, {n_pass} pass(es): a state with it cleared and the top rank lower, '
+            f'{len(gone)} let go -- ' + (', '.join(sorted(unit_name(u) for u in gone))[:400] or 'none')
+            + f'; its round [{_st}]: {show(value(inc))} -> {show(value(got))} ({time.time() - t1:.0f} s)')
 
     def over(mc):
         # (the start's price on a lane past its first tiers: a literal each, set by any option past them)
@@ -509,13 +749,30 @@ def tier_search(m, meta, log, seed=1, hint=None, pool=None):
             inc = list(hint)
             best = b0 = value(inc)
             n_pr = n_h0 = 0
+            # (the start's rounds about a costly ball hold the far lanes' layers as a round of the search does:
+            # LNS_LAYERS, on more routing layers than two)
+            hold0 = LNS_LAYERS > 0 and max((len(e['y'][0]) for e in lanes), default=0) > 2
             while True:
+                start_asked = set()         # (the balls asked their question in this pass: once a pass)
                 c0 = sum(1 for v in top if inc[v])
                 inc, best, n_ = end_turns(inc, best, priced=True, passes=1)
                 n_pr += n_
                 for try_ in range(LNS_HOT):
                     for v0 in [v for v in top if inc[v]]:
                         if not inc[v0]:
+                            continue
+                        if try_ and v0 in walled:
+                            # (A BALL OF THE TOP RANK ITS FIRST TRY DID NOT CLEAR: its own question, once a pass --
+                            # the wider tries asked as a yes or no; none, and the ball is let be for the start)
+                            if min(unit_of[v0]) in no_way or min(unit_of[v0]) in start_asked:
+                                continue
+                            start_asked.add(min(unit_of[v0]))
+                            got, _free, line_ = way_round(v0, inc, LNS_LAYERS > 0 and max(
+                                (len(e['y'][0]) for e in lanes), default=0) > 2)
+                            log(line_)
+                            n_h0 += 1
+                            if got is not None and value(got) < best:
+                                inc, best = got, value(got)
                             continue
                         centre = list(at_of[v0])
                         free = set(nearest(centre, LNS_K * (try_ + 1)))
@@ -524,7 +781,14 @@ def tier_search(m, meta, log, seed=1, hint=None, pool=None):
                         ps = [p for j in free for p in pts_of[j]] + centre
                         fix.update((v, inc[v]) for o in others if dist([tuple(o['at'])], ps) > LNS_NEAR
                                    for v in o['vars'])
-                        got, _st = run(fix, inc, LNS_BATCHES, label='a round about a costly ball', lns=not two)
+                        if hold0:
+                            # (the layers a round leaves free: those of the lanes it frees and of the LNS_LAYERS
+                            # nearest them -- every other lane's ends keep theirs)
+                            lay_ = free | set(nearest(ps, LNS_LAYERS, but=tuple(free)))
+                            fix.update((v, inc[v]) for j, e in enumerate(lanes) if j not in lay_ for k_ in (0, 1)
+                                       for v in e['y'][k_] if v >= 0)
+                        got, _st = run(fix, inc, LNS_BATCHES, label='a round about a costly ball', once=hold0,
+                                       lns=not two)
                         n_h0 += 1
                         if got is not None and value(got) < best:
                             inc, best = got, value(got)
@@ -555,18 +819,102 @@ def tier_search(m, meta, log, seed=1, hint=None, pool=None):
     # crosses and the two must trade layers wherever they stand)
     hold_y = LNS_LAYERS > 0 and not groups and max((len(e['y'][0]) for e in lanes), default=0) > 2
     # (a round asked again of the state it was asked of -- the same lanes freed about the same place -- is the same
-    # solve with the same answer, which bettered nothing: counted as the round it is, not solved. A round about a
-    # costly ball that gains nothing frees the same nearest lanes at its next two tries)
+    # solve with the same answer, which bettered nothing: counted as the round it is, not solved)
+    # (A COSTLY BALL'S ROUNDS ARE NONE OF THE SEARCH'S OWN: the rule that ends it -- `stall` rounds that gain less
+    # than a via -- counts the rounds that free lanes of the pool (`own`), and a costly ball has its round, then its
+    # own question (way_clear), then is let be until a round frees a lane near it. Counted with them, four costly
+    # balls no round cleared were twelve rounds -- eight of them not solved -- and ended every stretch of a four-bus
+    # group before one lane of the stretch was freed: 32 stretches of three runs, not one round of their own)
     asked, n_same = set(), 0
+    own, n_way, near_k, way_asked = [best], [0, 0], {}, set()
+    proved = {}         # (the lanes a round freed -> the held states it ended proved best of: held_sig)
+    dirty = [set(), 0]          # the lanes changed since the costly balls near them last had their round; the gain
+    # (a costly BALL's counts are the ball's, whichever of its costly choices it stands on -- a plane ball fanned out
+    # is a variable a way out, and a round near one that left it on another way out made it a new variable: its
+    # round, and its question, again at every such change)
+    ball = lambda v: min(unit_of[v])        # noqa: E731
+    # (...THE BALLS OF THE TOP RANK, re-armed by any via's worth gained near them; a tooth on a far face only where the
+    # top rank fell near it -- `top_dirty`, the lanes that moved with such a fall: a tooth taken off its face by a
+    # round again came after one, and one stretch's 324 rounds again about one bus's far-face teeth after the lanes'
+    # layer gains alone, 3044 s, took no tooth off its face)
+    top_balls = {ball(v) for v in walled}
+    top_dirty = set()
+
+    def moved(was, now, gain):
+        # (A BETTER STATE: no round is the round it was -- and, once the states since are better by a via's worth
+        # together (the measure the rule that ends the search has), each costly ball with a lane that changed
+        # among the LNS_K * LNS_HOT nearest it has its round again: one of the lanes its round frees, or one of
+        # those held round them. A costly ball no lane moved near keeps its count -- its round would free the same
+        # lanes among the same held ones -- and one its own question found no state for wherever the lanes round it
+        # go (`no_way`) is let be: no round about it clears it. Every costly ball again at every better state,
+        # their rounds were paid at each gain of a stretch's own)
+        asked.clear()
+        ch_ = {j for j, e in enumerate(lanes)
+               if any(v >= 0 and was[v] != now[v] for k_ in (0, 1) for v in e['x'][k_] + e['y'][k_])}
+        dirty[0] |= ch_
+        dirty[1] += gain
+        if sum(n * (now[v] if v >= 0 else 1 - now[-v - 1]) for v, n in wtop) < \
+                sum(n * (was[v] if v >= 0 else 1 - was[-v - 1]) for v, n in wtop):
+            top_dirty.update(ch_)       # (the top rank fell: the lanes that moved with it)
+        if dirty[1] < 1000:
+            return
+        for b in list(hot_n):
+            if b not in no_way and near_k.get(b, set()) & (dirty[0] if b in top_balls else top_dirty):
+                del hot_n[b]
+        dirty[:] = [set(), 0]
+        top_dirty.clear()
     while True:
         rnd += 1
-        hot = [v for v in top if inc[v] and hot_n[v] < LNS_HOT]
+        hot = [v for v in top if inc[v] and hot_n[ball(v)] < LNS_HOT]
         centre = []
+        if hot and hot_n[ball(hot[0])]:
+            # (its round gained nothing, and asked again it is the same solve: ITS OWN QUESTION -- once a search:
+            # its answer is of everything beyond the lanes round the ball, which no round near it changes -- and
+            # the ball let be until a lane near it moves)
+            hot_n[ball(hot[0])] = LNS_HOT
+            if hot[0] not in walled or ball(hot[0]) in way_asked:
+                rnd -= 1
+                continue
+            way_asked.add(ball(hot[0]))
+            n_hot += 1
+            n_way[0] += 1
+            got, free, line_ = way_round(hot[0], inc, hold_y, meta.get('cuts') if pool else None)
+            log(line_)
+            if ball_key(ball(hot[0])) is not None:
+                # (its answer, for the next search: none, or a way -- then its round comes first again)
+                if ball(hot[0]) in no_way:
+                    none_before.add(ball_key(ball(hot[0])))
+                else:
+                    none_before.discard(ball_key(ball(hot[0])))
+            if got is not None and more and pool:
+                # (two routing layers: taken where it is better WITH what the model does not count)
+                x_ = more(got)
+                n_more[0] += 1
+                if x_ is not None and (best_m == math.inf or value(got) + x_ < best + best_m):
+                    was_, gain_ = inc, (math.inf if best_m == math.inf else best + best_m - value(got) - x_)
+                    inc, best, best_m = got, value(got), x_
+                    n_more[1] += 1
+                    n_way[1] += 1
+                    moved(was_, inc, gain_)
+            elif got is not None and value(got) < best:
+                was_, gain_ = inc, best - value(got)
+                inc, best = got, value(got)
+                n_way[1] += 1
+                moved(was_, inc, gain_)
+            hist.append(best + (best_m if more and pool and best_m != math.inf else 0))
+            continue
         if hot:
-            hot_n[hot[0]] += 1
+            hot_n[ball(hot[0])] += 1
+            if hot[0] in walled and ball_key(ball(hot[0])) in none_before:
+                # (ITS LAST QUESTION FOUND NO WAY: asked again first -- its round frees lanes its question frees,
+                # and no state there clears it with the top rank lower. The round follows where it says otherwise)
+                rnd -= 1
+                continue
             n_hot += 1
             centre = list(at_of[hot[0]])
             free = set(nearest(centre, LNS_K))
+            if ball(hot[0]) not in near_k:
+                near_k[ball(hot[0])] = set(nearest(centre, LNS_K * LNS_HOT))
         elif groups and rng.random() < 2 / 3:
             # (two routing layers) A GROUP BY WHAT CROSSES: a lane the order of the crossings forces to dive, or a
             # lane of the stretch drawn by how many it crosses -- and the lanes it crosses, as many as the round
@@ -620,33 +968,47 @@ def tier_search(m, meta, log, seed=1, hint=None, pool=None):
                             if v >= 0:
                                 fix[v] = inc[v]
         ask_ = (frozenset(free), tuple(centre))
-        if ask_ in asked:
+        xcut = meta.get('cuts') if pool else None      # (the dives a round can see: main's `dive_cuts`)
+        # (A ROUND PROVED BEST, ASKED AGAIN OF THE SAME HELD STATE -- the same lanes freed, every variable it holds
+        # where it was: the same model, whose optimum it proved and the state already is -- any state since is that
+        # model's own, and no better. Not solved, as a round asked again of the very state is not. A better state
+        # clears `asked`, and a costly ball's own proved round was asked again straight after it gained. Not on
+        # two routing layers, where a round's model is of the state it starts from and a state is judged with
+        # what the model does not count)
+        sig_ = held_sig(fix) if not xcut and not (more and pool) else None
+        if ask_ in asked or (sig_ is not None and sig_ in proved.get(ask_[0], ())):
             got, n_same = None, n_same + 1
         else:
             asked.add(ask_)
-            xcut = meta.get('cuts') if pool else None      # (the dives a round can see: main's `dive_cuts`)
             got, _st = run(fix, inc, LNS_BATCHES, once=hold_y, lns=not two, extra=(
                 lambda mc_: xcut(mc_, {(lanes[j_]['bus'], lanes[j_]['lane']) for j_ in free}, inc)) if xcut else None)
+            if _st == 'OPTIMAL' and sig_ is not None:
+                proved.setdefault(ask_[0], set()).add(sig_)
         if got is not None and more and pool:
             # (a state is taken where it is better WITH what the model does not count)
             if value(got) < best + (0 if best_m == math.inf else best_m):
                 x_ = more(got)
                 n_more[0] += 1
                 if x_ is not None and (best_m == math.inf or value(got) + x_ < best + best_m):
+                    was_, gain_ = inc, (math.inf if best_m == math.inf else best + best_m - value(got) - x_)
                     inc, best, best_m = got, value(got), x_
                     n_more[1] += 1
-                    hot_n.clear()
-                    asked.clear()
+                    moved(was_, inc, gain_)
         elif got is not None and value(got) < best:
+            was_, gain_ = inc, best - value(got)
             inc, best = got, value(got)
-            hot_n.clear()
-            asked.clear()
+            moved(was_, inc, gain_)
         hist.append(best + (best_m if more and pool and best_m != math.inf else 0))
+        if hot:
+            continue
+        own.append(hist[-1])
         stall = EPOCH_STALL if pool else LNS_STALL
-        if len(hist) > stall and hist[-1 - stall] - hist[-1] < 1000:
+        if len(own) > stall and own[-1 - stall] - own[-1] < 1000:
             break
     n_top = sum(inc[v] for v in top)
     return inc, (f'{rnd} rounds of {LNS_K} lanes ({n_hot} about a costly ball'
+                 + (f', {n_way[0]} of them a costly ball\'s own question and {n_way[1]} of those cleared'
+                    if n_way[0] else '')
                  + (f', {n_same} asked before and not solved again' if n_same else '')
                  + f'): {(hist[0] + off) / 1000:.1f} -> '
                  f'{(best + off) / 1000:.1f}, {n_top} costly balls left ({time.time() - t0:.0f} s)'
@@ -890,6 +1252,40 @@ def keep_outs(pcb):
     return track_banned, via_banned
 
 
+#: (layer, net name) of each SUPPLY ISLAND a round before cut off a load of its (route_bus.supply_cuts' file, read from
+#: --feedback): a run of another net's there not on its layer again (array_rules, island_runs)
+CUT_ISLANDS = set()
+
+
+def island_runs(pcb, only=None):
+    """run_cuts(a, b, layer, half width, net id): a track of `net id` from a to b on `layer` standing in a supply island
+    of another net's there (route_bus.supply_islands; `only` (layer, net name) those alone) -- in it, or within its
+    half width and the copper clearance of its edge"""
+    import joint_escape as je
+    import route_bus as rb
+    isl = getattr(pcb, '_supply_islands', None)
+    if isl is None:
+        isl = pcb._supply_islands = rb.supply_islands(pcb)
+    if only is not None:
+        isl = [t for t in isl if (t[0], pcb.nets[t[1]].name if t[1] in pcb.nets else None) in only]
+    import rules as _rules
+    cl = _rules.active().clearance
+
+    def run_cuts(a, b, layer, hw, nid):
+        r = hw + cl
+        for L, n, poly, box in isl:
+            if L != layer or n == nid:
+                continue
+            if max(a[0], b[0]) < box[0] - r or min(a[0], b[0]) > box[2] + r or \
+                    max(a[1], b[1]) < box[1] - r or min(a[1], b[1]) > box[3] + r:
+                continue
+            if _in_poly(a, poly) or _in_poly(b, poly) or \
+                    any(je._seg_seg(a, b, u, v) < r for u, v in zip(poly, poly[1:] + poly[:1])):
+                return True
+        return False
+    return run_cuts
+
+
 def _menus(pcb, ref, nets, only=None, pattern=True, lines=False):
     """joint_escape.build_menus for the balls of `nets` on array `ref`, every face -- the pattern's moves, or (`only`:
     those balls) their whole menus"""
@@ -897,6 +1293,59 @@ def _menus(pcb, ref, nets, only=None, pattern=True, lines=False):
     with contextlib.redirect_stdout(io.StringIO()):
         return je.build_menus(pcb, ref, nets, [], [], all_faces=True, escape_to={n: ref for n in nets}, only=only,
                               pattern=ROWS if pattern else False, lines=lines)
+
+
+EDGE_DROPS = 2      # a plane ball's this many shortest via-less escapes, each a drop more: a via past its exit
+EDGE_STEPS = (0.0, 0.25, 0.5)       # mm past the exit (and a via's room) that via stands, the first that is clear
+
+
+def edge_drops(pcb, A):
+    """A PLANE BALL DROPPED PAST THE ARRAY'S FACE: for each plane ball of `A` (A.drops' keys, before the ties join
+    them) its EDGE_DROPS shortest via-less escapes -- the surface moves of its whole menu -- each a DROP more: the
+    escape's run to its exit, a step straight on, and a via there that lands on the ball's own plane
+    (joint_escape.on_own_plane), clear of the board's copper as a tie's via is, in no keep-out. A.edge {(ball, its
+    drop's index): the run's length}, array_rows' price of it. A ball fanned out is a stub left for a later step with
+    no place kept for the via it still needs; this is that via, chosen with everything else"""
+    import braid as te
+    import joint_escape as je
+    from escape_moves import DIRS
+    A.edge = {}
+    keys = sorted(A.drops)
+    if not keys:
+        return
+    bm, sz = A.bm, A.bm.sz
+    wm = _menus(pcb, A.ref, A.nets, only=set(keys), pattern=False)
+    track_banned, via_banned = keep_outs(pcb)
+    regions = je.zone_regions(pcb)
+    hw, vr, vdr, cl = sz['tw'] / 2, sz['vr'], sz['vdr'], sz['cl']
+    cache = {}
+
+    def obs(nid, layer, via=False):
+        if (nid, layer) not in cache:
+            cache[(nid, layer)] = te.build_obstacles(pcb, nid, {nid}, layer, margin=cl + hw, skip_refs=())
+        return cache[(nid, layer)]
+    for k in keys:
+        nm, p = bm.items[k]
+        cands = []
+        for i, mv in enumerate(wm.menu.get(k) or ()):
+            pc = wm.opts[k][i][2]
+            u = DIRS.get(getattr(mv, 'direction', None))
+            if mv.layer == je.RUN or pc.vias or u is None or getattr(mv, 'exit_pt', None) is None:
+                continue
+            ex, L = tuple(mv.exit_pt), mv.layer
+            if any(track_banned(a, b, Lg, hw) for a, b, Lg in pc.legs):
+                continue
+            for st in EDGE_STEPS:
+                q = (ex[0] + u[0] * (vr + cl + st), ex[1] + u[1] * (vr + cl + st))
+                if je.on_own_plane(regions, p.net_id, q) and not via_banned(q, vr) and \
+                        je._via_clear(pcb, obs, p.net_id, q, vr, sz) and obs(p.net_id, L).seg_clear(ex, q) and \
+                        not track_banned(ex, q, L, hw):
+                    cands.append((sum(math.dist(a, b) for a, b, _L in pc.legs) + math.dist(ex, q), i, q, ex, L, pc))
+                    break
+        for run, _i, q, ex, L, pc in sorted(cands, key=lambda c: c[:2])[:EDGE_DROPS]:
+            A.drops[k].append((je.Drop(q, (ex, q), L, False, vr, vdr),
+                               je.Piece(nm, list(pc.legs) + [(ex, q, L)], [(q, vr, vdr)], list(pc.balls))))
+            A.edge[(k, len(A.drops[k]) - 1)] = run
 
 
 def build_array(pcb, ref, bus_of):
@@ -939,13 +1388,419 @@ def build_array(pcb, ref, bus_of):
                                    if q.component_ref != ref and q.pad_type != 'np_thru_hole']
     A.far = {k: (sum(x for x, _y in off_[nm]) / len(off_[nm]), sum(y for _x, y in off_[nm]) / len(off_[nm]))
              for k, (nm, _p) in bm.items.items() if off_.get(nm)}
+    edge_drops(pcb, A)
+    tie_items(pcb, A, sn_)
     array_rules(pcb, A)
     return A
+
+
+TIE_SITE_REACH = 0.8    # mm: a gap site of the array this near a supply pad's centre is the first step of its tie
+TIE_APART = 3.0         # mm: ...and no tie's copper this near the pads of another array of the group (its escapes, its
+#                         lanes' berths: copper only that array's rows see)
+
+
+def ties_apart(A, refs, pcb):
+    """array `A`'s supply pads' ties (tie_items) less those whose copper -- a run's ends, a via -- stands within TIE_APART
+    of the box of the pads of another of `refs` (the group's arrays): that array's escapes and its lanes' berths are its
+    own rows', which no tie of this one is tested against. A pad left no tie is the tie pass's, as before"""
+    tie_ = getattr(A, 'tie_pads', {})
+    if not tie_:
+        return
+    boxes = []
+    for r in refs:
+        f = pcb.footprints.get(r)
+        if r == A.ref or f is None or not f.pads:
+            continue
+        xs, ys = [p.global_x for p in f.pads], [p.global_y for p in f.pads]
+        boxes.append((min(xs) - TIE_APART, min(ys) - TIE_APART, max(xs) + TIE_APART, max(ys) + TIE_APART))
+    if not boxes:
+        return
+    near = lambda q: any(b[0] <= q[0] <= b[2] and b[1] <= q[1] <= b[3] for b in boxes)    # noqa: E731
+    bm = A.bm
+    for k in sorted(tie_):
+        keep = [j for j, (_d, pc) in enumerate(A.drops[k])
+                if not any(near(a) or near(b) for a, b, _L in pc.legs) and not any(near(c) for c, _r, _dr in pc.vias)]
+        if len(keep) == len(A.drops[k]):
+            continue
+        need = {jn: A.tie_need[(k, j)] for jn, j in enumerate(keep) if (k, j) in A.tie_need}
+        for j in range(len(A.drops[k])):
+            A.tie_need.pop((k, j), None)
+        A.tie_need.update({(k, jn): v for jn, v in need.items()})
+        A.drops[k] = [A.drops[k][j] for j in keep]
+        if not keep:
+            del A.drops[k], tie_[k], bm.items[k], bm.balls[k], bm.menu[k], bm.opts[k]
+            A.offer.pop(k, None)
+    A.okeys = sorted(k for k in A.okeys if k in bm.items)
+TIE_OPTIONS = 24        # ...and a pad offered, besides its own vias, its this many shortest ties through a drop (124 a ground pad had)
+
+
+PACK_REACH = 5.5        # mm: a lane's net's pad on another part this near its ball is the array's model's to tie
+PACK_SITE_RUNS = 3      # ...its this many shortest runs to each site, of each kind (through a move's via, behind a via of
+#                         its own): the shortest of all alone were all to the nearest site or two, and a pack's four
+#                         pads then had no set of sites whose runs do not cross
+
+
+def stub_runs(c, g, e):
+    """the runs offered from a pad's centre `c` to the via site `g`, each a list of points: straight; and, from the pad
+    or from a step `e` straight out of it by each side, the octilinear ways there -- the longer axis' run then the
+    diagonal, the diagonal then the run, the diagonal between the run's two halves. A run that turns back on itself is
+    none"""
+    def octi(a, b):
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        d = min(abs(dx), abs(dy))
+        if d < 1e-6 or abs(abs(dx) - abs(dy)) < 1e-6:
+            return [[a, b]]
+        sx, sy = (1 if dx > 0 else -1), (1 if dy > 0 else -1)
+        ax = (sx * (abs(dx) - d), 0.0) if abs(dx) > abs(dy) else (0.0, sy * (abs(dy) - d))
+        out = []
+        for t in (1.0, 0.0, 0.5):
+            p1 = (a[0] + t * ax[0], a[1] + t * ax[1])
+            p2 = (p1[0] + sx * d, p1[1] + sy * d)
+            out.append([a, p1, p2, b])
+        return out
+    runs, seen = [], set()
+    for st in [[c]] + [[c, (c[0] + ux * e, c[1] + uy * e)] for ux, uy in ((1, 0), (-1, 0), (0, 1), (0, -1))]:
+        for tail in ([[st[-1], g]] if len(st) == 1 else []) + octi(st[-1], g):
+            pts = []
+            for q in st[:-1] + tail:
+                if not pts or math.dist(pts[-1], q) > 1e-6:
+                    pts.append(q)
+            i = 1
+            while i < len(pts) - 1:     # (two legs in one line: one)
+                (x0, y0), (x1, y1), (x2, y2) = pts[i - 1], pts[i], pts[i + 1]
+                if abs((x1 - x0) * (y2 - y1) - (y1 - y0) * (x2 - x1)) < 1e-9 and \
+                        (x1 - x0) * (x2 - x1) + (y1 - y0) * (y2 - y1) > 0:
+                    del pts[i]
+                else:
+                    i += 1
+            if len(pts) < 2 or any((b[0] - a[0]) * (c_[0] - b[0]) + (b[1] - a[1]) * (c_[1] - b[1]) < -1e-9
+                                   for a, b, c_ in zip(pts, pts[1:], pts[2:])):
+                continue
+            sig = tuple((round(x, 4), round(y, 4)) for x, y in pts)
+            if sig not in seen:
+                seen.add(sig)
+                runs.append(pts)
+    return runs
+
+
+PACK_ROUTED = 4         # ...and its this many SEARCHED runs to each site that go another way than those (routed_runs)
+PACK_GRID = 4           # (the search's grid: this many steps to the array's pitch)
+
+
+def routed_runs(c, sites, clear, h, box, half, kept, n, tol):
+    """THE WAYS ROUND, from a pad's centre `c` to each via site of `sites`: octilinear runs searched on a grid of step
+    `h` laid through the sites, inside `box`, every step clear of the fixed copper (`clear(a, b)`, as a run of
+    stub_runs is tested) -- the shortest, a turn of 45 degrees counted half a step and none sharper than a right
+    angle. ANOTHER WAY each time: a step beside a run kept already (`kept` {site: [runs]}, and each run found here)
+    costs a step more for each such run, so the search leaves their line where it can; a run is taken only where it
+    goes another way than every run kept to its site (runs_apart, `tol`: a track beside it is another way), and a site is done
+    at its `n`-th or when its best run is one of those it has. The run starts at a grid point on the pad (`half` its
+    half sizes; the nearest ones where it holds none), joined straight to the centre.
+    {site: [a run, its points from the pad to the site, ...]}"""
+    x0, y0 = sites[0]
+    node = lambda q: (x0 + q[0] * h, y0 + q[1] * h)       # noqa: E731
+    ia, ib = math.ceil((box[0] - x0) / h - 1e-9), math.floor((box[2] - x0) / h + 1e-9)
+    ja, jb = math.ceil((box[1] - y0) / h - 1e-9), math.floor((box[3] - y0) / h + 1e-9)
+    dirs = ((1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1))
+    step = [h * math.hypot(dx, dy) for dx, dy in dirs]
+    ok, pen = {}, collections.Counter()
+
+    def free(a, b):
+        key = (a, b) if a <= b else (b, a)
+        if key not in ok:
+            ok[key] = clear(node(a), node(b))
+        return ok[key]
+
+    def beside(run):
+        # (the grid points beside a run kept: a step there costs more from here on)
+        for u, v in zip(run, run[1:]):
+            for i in range(math.floor((min(u[0], v[0]) - tol - x0) / h), math.ceil((max(u[0], v[0]) + tol - x0) / h) + 1):
+                for j in range(math.floor((min(u[1], v[1]) - tol - y0) / h),
+                               math.ceil((max(u[1], v[1]) + tol - y0) / h) + 1):
+                    if _seg_pt(node((i, j)), u, v) <= tol:
+                        near_.add((i, j))
+    for runs in kept.values():
+        for run in runs:
+            near_ = set()
+            beside(run)
+            pen.update(near_)
+    ic, jc = (c[0] - x0) / h, (c[1] - y0) / h
+    cand = [(i, j) for i in range(math.floor(ic - half[0] / h) - 1, math.ceil(ic + half[0] / h) + 2)
+            for j in range(math.floor(jc - half[1] / h) - 1, math.ceil(jc + half[1] / h) + 2)
+            if ia <= i <= ib and ja <= j <= jb]
+    on = [q for q in cand if abs(node(q)[0] - c[0]) <= half[0] + 1e-9 and abs(node(q)[1] - c[1]) <= half[1] + 1e-9]
+    starts = [q for q in (on or cand) if math.dist(node(q), c) < 1e-6 or clear(c, node(q))]
+    out = collections.defaultdict(list)
+    for g in sites:
+        gq = (int(round((g[0] - x0) / h)), int(round((g[1] - y0) / h)))
+        while len(out[g]) < n:
+            best, prev, heap, end = {}, {}, [], None
+            for q in starts:
+                d0 = math.dist(node(q), c)
+                for d in range(8):
+                    best[(q, d)] = d0
+                    heap.append((d0, q, d))
+            heapq.heapify(heap)
+            while heap:
+                cost, q, d = heapq.heappop(heap)
+                if cost > best.get((q, d), math.inf) + 1e-12:
+                    continue
+                if q == gq:
+                    end = (q, d)
+                    break
+                for t in (0, 1, -1, 2, -2):
+                    d2 = (d + t) % 8
+                    q2 = (q[0] + dirs[d2][0], q[1] + dirs[d2][1])
+                    if not (ia <= q2[0] <= ib and ja <= q2[1] <= jb) or not free(q, q2):
+                        continue
+                    c2 = cost + step[d2] + 0.5 * h * abs(t) + h * pen[q2]
+                    if c2 < best.get((q2, d2), math.inf) - 1e-12:
+                        best[(q2, d2)] = c2
+                        prev[(q2, d2)] = (q, d)
+                        heapq.heappush(heap, (c2, q2, d2))
+            if end is None:
+                break
+            st, pts = end, [g]
+            while st in prev and len(pts) <= len(best):
+                st = prev[st]
+                pts.append(node(st[0]))
+            if st in prev:
+                break
+            pts.reverse()
+            # (from the pad's centre straight to the last of its points still on the pad: no turn on the pad itself)
+            last = max((i for i, q in enumerate(pts) if abs(q[0] - c[0]) <= half[0] + 1e-9
+                        and abs(q[1] - c[1]) <= half[1] + 1e-9), default=0)
+            pts = ([] if math.dist(pts[last], c) < 1e-6 else [c]) + pts[last:]
+            i = 1
+            while i < len(pts) - 1:     # (two legs in one line: one)
+                (xa, ya), (xb, yb), (xc, yc) = pts[i - 1], pts[i], pts[i + 1]
+                if abs((xb - xa) * (yc - yb) - (yb - ya) * (xc - xb)) < 1e-9:
+                    del pts[i]
+                else:
+                    i += 1
+            if len(pts) < 2 or not all(runs_apart(pts, q_, tol) for q_ in kept[g]):
+                break
+            kept[g].append(pts)
+            out[g].append(pts)
+            near_ = set()
+            beside(pts)
+            pen.update(near_)
+    return out
+
+
+def runs_apart(p, q, tol):
+    """two runs (points) go DIFFERENT WAYS: some point of one is more than `tol` from the other"""
+    def off(a, b):
+        worst = 0.0
+        for u, v in zip(a, a[1:]):
+            n = max(1, int(math.dist(u, v) / tol))
+            for i in range(n + 1):
+                w = (u[0] + (v[0] - u[0]) * i / n, u[1] + (v[1] - u[1]) * i / n)
+                worst = max(worst, min(_seg_pt(w, x, y) for x, y in zip(b, b[1:])))
+        return worst
+    return max(off(p, q), off(q, p)) > tol
+
+
+def _seg_pt(w, u, v):
+    ux, uy = v[0] - u[0], v[1] - u[1]
+    L2 = ux * ux + uy * uy
+    t = 0.0 if L2 < 1e-18 else max(0.0, min(1.0, ((w[0] - u[0]) * ux + (w[1] - u[1]) * uy) / L2))
+    return math.hypot(w[0] - u[0] - t * ux, w[1] - u[1] - t * uy)
+
+
+def tie_items(pcb, A, sn_):
+    """THE SUPPLY PADS BESIDE AND BENEATH ARRAY `A`, each an ITEM of its model (A.tie_pads {key NET#REF.PAD: the pad}):
+    a surface pad of another part on a poured net within the array's box of pads or field_ties.TIE_BESIDE of it, with no
+    copper of its net on it yet (field_ties.beneath / beside / joined: the pads the tie pass ties after the lanes). Its
+    TIES are its options, kept with the plane balls' drops (A.drops[key], each a Drop and its copper's Piece, tested
+    against every other option's copper as theirs are): a run on its layer to a gap site of the array's lattice within
+    TIE_SITE_REACH of it (or straight out from it, a via's room past its edge) and a via there that lands on its own
+    plane (joint_escape.on_own_plane); or a run on through such a site to a site a pitch beside it, or straight to a
+    site within reach, where a DROP of a ball of its net stands -- the tie sharing that drop's via, and laid only with
+    it (A.tie_need {(key, its index): (that ball, the drop's index)}). The menus' tracks clear every passive where it
+    stands and their vias every one too: the ties are planned round the same copper. A pad with no tie at all is left to
+    the tie pass, as before"""
+    import braid as te
+    import escape_moves as em
+    import field_ties as ft
+    import joint_escape as je
+    A.tie_pads, A.tie_need = {}, {}
+    bm, sz = A.bm, A.bm.sz
+    foot = pcb.footprints[A.ref]
+    poured = {z.net_id for z in (pcb.zones or []) if z.net_id}
+    # (BENEATH the array alone: a pad beside it stands where the lanes leave the array, and its tie, laid before
+    # them, took their room -- the tie pass's, after the lanes)
+    pads = [p for p in ft.beneath(pcb, [A.ref], poured, ring=True) if not ft.joined(pcb, p)]
+    # (...and A LANE'S NET'S PAD ON ANOTHER PART BY THE ARRAY: on the far face, within PACK_REACH of the net's ball)
+    # (...and AN OTHER SIGNAL'S the same: `sig_of` every signal ball of the array by its net -- the buses' balls and
+    # the others', not a plane ball -- a net with two balls here by the first)
+    sig_of = dict(A.ball_of)
+    for k_ in A.okeys:
+        if k_ not in A.drops:
+            sig_of.setdefault(bm.items[k_][0], k_)
+    bc_of = {nm_: (bm.items[k_][1].global_x, bm.items[k_][1].global_y) for nm_, k_ in sig_of.items()}
+    A.pack_pads = set()
+    packs_ = [p for r_ in sorted(pcb.footprints) if r_ != A.ref for p in pcb.footprints[r_].pads
+              if p.net_id and p.net_name and sn_(p.net_name) in bc_of and not p.drill and p.pad_type != 'np_thru_hole'
+              and '*.Cu' not in p.layers and foot.layer not in p.layers
+              and math.dist((p.global_x, p.global_y), bc_of[sn_(p.net_name)]) <= PACK_REACH
+              and not ft.joined(pcb, p)]
+    if not pads and not packs_:
+        return
+    grid = em.grid_of(foot, pcb)
+    track_banned, via_banned = keep_outs(pcb)
+    regions = je.zone_regions(pcb)
+    hw, vr, vdr, cl = sz['tw'] / 2, sz['vr'], sz['vdr'], sz['cl']
+    cache = {}
+
+    def obs(nid, layer, via=False):
+        if (nid, layer) not in cache:
+            cache[(nid, layer)] = te.build_obstacles(pcb, nid, {nid}, layer, margin=cl + hw, skip_refs=())
+        return cache[(nid, layer)]
+    xs_, ys_ = sorted(grid.xs), sorted(grid.ys)
+    nx = int(round((xs_[-1] - xs_[0]) / grid.pitch_x)) if grid.pitch_x else 0
+    ny = int(round((ys_[-1] - ys_[0]) / grid.pitch_y)) if grid.pitch_y else 0
+    gx = [xs_[0] - grid.pitch_x / 2 + i * grid.pitch_x for i in range(nx + 2)]
+    gy = [ys_[0] - grid.pitch_y / 2 + i * grid.pitch_y for i in range(ny + 2)]
+    step = 1.05 * max(grid.pitch_x, grid.pitch_y)
+    drops_of = collections.defaultdict(list)        # (a net's balls' drops: ball key, its index, its site, its via)
+    for k, ds in A.drops.items():
+        for j, (d, _pc) in enumerate(ds):
+            drops_of[bm.items[k][0]].append((k, j, tuple(d.site), (d.r, d.dr)))
+    rnd = lambda q: (round(q[0], 4), round(q[1], 4))       # noqa: E731
+    for p in pads:
+        nm = sn_(p.net_name)
+        L = next((L_ for L_ in pcb.board_info.copper_layers if L_ in p.layers), None)
+        if L is None:
+            continue
+        c = (p.global_x, p.global_y)
+        inside = lambda q, _c=c, _p=p: abs(q[0] - _c[0]) <= _p.size_x / 2 + vr and abs(q[1] - _c[1]) <= _p.size_y / 2 + vr  # noqa: E731
+        clear = lambda a, b, _n=p.net_id, _L=L: obs(_n, _L).seg_clear(a, b) and not track_banned(a, b, _L, hw)  # noqa: E731
+        out_ = max(p.size_x, p.size_y) / 2 + vr + cl
+        sites = [(x, y) for x in gx for y in gy if math.dist((x, y), c) <= TIE_SITE_REACH and not inside((x, y))] + \
+            [(c[0] + ux * out_, c[1] + uy * out_) for ux, uy in ((1, 0), (-1, 0), (0, 1), (0, -1))]
+        opts, seen = [], set()
+
+        def add(drop, legs, vias, need):
+            sig = (tuple(sorted((rnd(a), rnd(b)) for a, b, _L in legs)), bool(vias), need)
+            if sig not in seen:
+                seen.add(sig)
+                opts.append((drop, je.Piece(nm, legs, vias, [c]), need))
+        for s in sites:
+            if not clear(c, s):
+                continue
+            if je.on_own_plane(regions, p.net_id, s) and not via_banned(s, vr) and \
+                    je._via_clear(pcb, obs, p.net_id, s, vr, sz):
+                add(je.Drop(s, (c, s), L, False, vr, vdr), [(c, s, L)], [(s, vr, vdr)], None)
+            # (a tie through a drop's via: its piece carries that via, the drop's own, so the copper test reads
+            # one barrel -- laid and priced as its run alone)
+            for k, j, g, (r_, dr_) in drops_of.get(nm, ()):
+                if 1e-6 < math.dist(s, g) <= step and clear(s, g):
+                    add(je.Drop(g, (c, s), L, False, r_, dr_), [(c, s, L), (s, g, L)], [(g, r_, dr_)], (k, j))
+        for k, j, g, (r_, dr_) in drops_of.get(nm, ()):
+            if math.dist(c, g) <= TIE_SITE_REACH and not inside(g) and clear(c, g):
+                add(je.Drop(g, (c, g), L, False, r_, dr_), [(c, g, L)], [(g, r_, dr_)], (k, j))
+        if not opts:
+            continue
+        opts = [o_ for o_ in opts if o_[2] is None] + sorted(
+            (o_ for o_ in opts if o_[2] is not None), key=lambda o_: sum(math.dist(a_, b_) for a_, b_, _L in o_[1].legs))[:TIE_OPTIONS]
+        key = f'{nm}#{p.component_ref}.{p.pad_number}'
+        A.tie_pads[key] = p
+        bm.items[key], bm.balls[key], bm.menu[key], bm.opts[key] = (nm, p), c, [], []
+        A.drops[key] = [(d, pc) for d, pc, _n in opts]
+        for j, (_d, _pc, need) in enumerate(opts):
+            if need is not None:
+                A.tie_need[(key, j)] = need
+    hx_, hy_ = grid.pitch_x / 2.0, grid.pitch_y / 2.0
+    LA = foot.layer
+    for p in packs_:
+        nm = sn_(p.net_name)
+        kb = sig_of[nm]
+        L = next((L_ for L_ in pcb.board_info.copper_layers if L_ in p.layers), None)
+        if L is None:
+            continue
+        c, bc = (p.global_x, p.global_y), bc_of[nm]
+        inside = lambda q, _c=c, _p=p: abs(q[0] - _c[0]) <= _p.size_x / 2 + vr and abs(q[1] - _c[1]) <= _p.size_y / 2 + vr  # noqa: E731
+        clear = lambda a, b, _n=p.net_id, _L=L: obs(_n, _L).seg_clear(a, b) and not track_banned(a, b, _L, hw)  # noqa: E731
+        out_ = max(p.size_x, p.size_y) / 2 + vr + cl
+        opts, seen = [], set()
+        for sx in (-1, 1):
+            for sy in (-1, 1):
+                g = (bc[0] + sx * hx_, bc[1] + sy * hy_)
+                if inside(g):
+                    continue
+                own = not via_banned(g, vr) and je._via_clear(pcb, obs, p.net_id, g, vr, sz) and \
+                    obs(p.net_id, LA).seg_clear(bc, g) and not track_banned(bc, g, LA, hw)
+                for pts in stub_runs(c, g, out_):
+                    if not all(clear(a, b) for a, b in zip(pts, pts[1:])):
+                        continue
+                    legs = [(a, b, L) for a, b in zip(pts, pts[1:])]
+                    sig = tuple(sorted((rnd(a), rnd(b)) for a, b, _L in legs))
+                    if sig in seen:
+                        continue
+                    seen.add(sig)
+                    d_ = je.Drop(g, (c, pts[1]), L, False, vr, vdr)
+                    # (through the via of a move of the ball's there; or behind a via of its own, the ball's dog-bone)
+                    opts.append((d_, je.Piece(nm, legs, [(g, vr, vdr)], [c]), ('x', kb, rnd(g))))
+                    if own:
+                        opts.append((d_, je.Piece(nm, [(bc, g, LA)] + legs, [(g, vr, vdr)], [c, bc]), None))
+        def pack_routed(kept):
+            # (THE WAYS ROUND, routed_runs: to each site its PACK_ROUTED shortest searched runs that go another way
+            # than every run kept there -- the family's, and those taken before it -- each offered as the family's
+            # are: through the via of a move of the ball's there, and behind a via of its own where one stands)
+            sites_ = [g for g in ((bc[0] + sx * hx_, bc[1] + sy * hy_) for sx in (-1, 1) for sy in (-1, 1))
+                      if not inside(g)]
+            if not sites_:
+                return []
+            g_of = {rnd(g): g for g in sites_}
+            h_ = min(grid.pitch_x, grid.pitch_y) / PACK_GRID
+            xs2, ys2 = [q[0] for q in sites_ + [c]], [q[1] for q in sites_ + [c]]
+            m_ = 2 * max(grid.pitch_x, grid.pitch_y)
+            at_ = collections.defaultdict(list)
+            for d0_, pc0_, _n in kept:
+                on_ = [(a_, b_) for a_, b_, L_ in pc0_.legs if L_ == L]
+                at_[g_of[rnd(d0_.site)]].append([on_[0][0]] + [b_ for _a, b_ in on_])
+            box_ = (min(xs2) - m_, min(ys2) - m_, max(xs2) + m_, max(ys2) + m_)
+            tol_ = 0.9 * max(h_, 2 * hw + cl)
+            found = routed_runs(c, sites_, clear, h_, box_, (p.size_x / 2, p.size_y / 2), at_, PACK_ROUTED, tol_)
+            more = []
+            for g in sites_:
+                own = not via_banned(g, vr) and je._via_clear(pcb, obs, p.net_id, g, vr, sz) and \
+                    obs(p.net_id, LA).seg_clear(bc, g) and not track_banned(bc, g, LA, hw)
+                for pts in found.get(g, ()):
+                    legs = [(a, b, L) for a, b in zip(pts, pts[1:])]
+                    d_ = je.Drop(g, (c, pts[1]), L, False, vr, vdr)
+                    more.append((d_, je.Piece(nm, legs, [(g, vr, vdr)], [c]), ('x', kb, rnd(g))))
+                    if own:
+                        more.append((d_, je.Piece(nm, [(bc, g, LA)] + legs, [(g, vr, vdr)], [c, bc]), None))
+            return more
+        if not opts:
+            opts = pack_routed([])
+        if not opts:
+            continue
+        run_ = lambda o_: sum(math.dist(a_, b_) for a_, b_, L_ in o_[1].legs if L_ == L)     # noqa: E731
+        by_ = collections.defaultdict(list)
+        for o_ in opts:
+            by_[(rnd(o_[0].site), o_[2] is None)].append(o_)
+        opts = [o_ for key_ in sorted(by_) for o_ in sorted(by_[key_], key=run_)[:PACK_SITE_RUNS]]
+        opts += pack_routed(opts)
+        key = f'{nm}#{p.component_ref}.{p.pad_number}'
+        A.tie_pads[key] = p
+        A.pack_pads.add(key)
+        bm.items[key], bm.balls[key], bm.menu[key], bm.opts[key] = (nm, p), c, [], []
+        A.drops[key] = [(d, pc) for d, pc, _n in opts]
+        for j, (_d, _pc, need) in enumerate(opts):
+            if need is not None:
+                A.tie_need[(key, j)] = need
+    A.okeys = sorted(set(A.okeys) | set(A.tie_pads))
 
 
 def widen(pcb, A, keys):
     """the balls `keys` of array `A` offered their WHOLE menus from here: built now (every site, every side-step), in
     place of their pattern's moves, and the array's rules' data made again"""
+    keys = [k for k in keys if k not in getattr(A, 'tie_pads', {})]       # (a supply pad's ties: no menu)
+    if not keys:
+        return
     wm = _menus(pcb, A.ref, A.nets, only=set(keys), pattern=False)
     for k in sorted(keys):
         A.bm.menu[k], A.bm.opts[k] = wm.menu[k], wm.opts[k]
@@ -957,6 +1812,9 @@ def expand(pcb, A, keys):
     """the balls `keys` of array `A` offered THE LINES from here: from the pattern's one via site, every line it can
     leave along by each face (joint_escape.escape_field_moves `lines`: some thirty moves a ball, a bus's own escape
     menu's size) -- built now, in place of their pattern's moves"""
+    keys = [k for k in keys if k not in getattr(A, 'tie_pads', {})]       # (a supply pad's ties: no menu)
+    if not keys:
+        return
     lm = _menus(pcb, A.ref, A.nets, only=set(keys), lines=True)
     for k in sorted(keys):
         A.bm.menu[k], A.bm.opts[k] = lm.menu[k], lm.opts[k]
@@ -992,36 +1850,53 @@ def array_rules(pcb, A):
     the move's there (loose_ends: the field's own check before it is written) -- a run keeps the layers that pad has
     copper on, and a move left with none is no option either: an escape whose run turned on an inner layer exactly
     under a test point of its own net on the back was the state's, and the field was refused whole, no bus routed
-    (the array's other balls are not asked: each is a lane here, joined by its own copper, which the field's check
-    reads with the run's at that place -- the move's OWN ball is: a pad of its net under it on the far side is one
-    place with it, which the ball's copper joins, and asked without the ball every move of that ball ended loose);
+    (the array's own balls are not asked: each is a lane here, joined by its own copper, which the field's check
+    reads with the run's at that place);
     `offer` {ball: the indices offered}; the vias' groups (via_groups) and the points of its lines (run_points)"""
     import joint_escape as je
     bm = A.bm
     track_banned, via_banned = keep_outs(pcb)
+    # (...and THE SUPPLY ISLANDS A ROUND BEFORE CUT, CUT_ISLANDS: a run keeps the layers it stands in none of another
+    # net's on, a leg on a layer it stands in one on is no option)
+    run_cuts = island_runs(pcb, only=CUT_ISLANDS) if CUT_ISLANDS else None
     hw, dead = bm.sz['tw'] / 2, set()
     own_ = collections.defaultdict(list)
     for f_ in pcb.footprints.values():
         for p_ in f_.pads:
             if p_.net_id and p_.pad_type != 'np_thru_hole' and p_.component_ref != A.ref:
                 own_[p_.net_id].append(p_)
+    # (each move's loose ends, by layer, kept with the move and its copper: the same move asked again in a later
+    # model -- its ball's menu offered again -- has the same answer)
+    if getattr(A, 'loose_memo', None) is None:
+        A.loose_memo = {}
     for k, ms in bm.menu.items():
         # (...with the move's OWN ball: a pad of its net under it on the other side is one place with it, which the
         # ball's copper joins -- loose_ends reads a place by every pad standing there)
         pads_ = list(own_.get(bm.items[k][1].net_id, ())) + [bm.items[k][1]]
         for i, mv in enumerate(ms):
             mv.gid = (A.ref, k, i)
-            vias_ = [(c, r) for c, r, _dr in bm.opts[k][i][2].vias]
-            joined = lambda L: not loose_ends(pads_, [(a, b, L if Lg == je.RUN else Lg)              # noqa: E731
-                                                      for a, b, Lg in mv.legs], vias_)
+            pc_ = bm.opts[k][i][2]
+            vias_ = [(c, r) for c, r, _dr in pc_.vias]
+            jm_ = A.loose_memo.get(id(mv))
+            if jm_ is None or jm_[0] is not mv or jm_[1] is not pc_:
+                jm_ = A.loose_memo[id(mv)] = (mv, pc_, {})
+
+            def joined(L, mv=mv, vias_=vias_, pads_=pads_, jm_=jm_):
+                if L not in jm_[2]:
+                    jm_[2][L] = not loose_ends(pads_, [(a, b, L if Lg == je.RUN else Lg) for a, b, Lg in mv.legs],
+                                               vias_)
+                return jm_[2][L]
+            nid_ = bm.items[k][1].net_id
+            cuts_ = (lambda a, b, L, nid_=nid_: run_cuts(a, b, L, hw, nid_)) if run_cuts else (lambda a, b, L: False)
             if mv.layer == je.RUN:
                 mv.runs_on = tuple(L for L in mv.runs_on
-                                   if not any(track_banned(a, b, L, hw) for a, b, Lg in mv.legs if Lg == je.RUN)
+                                   if not any(track_banned(a, b, L, hw) or cuts_(a, b, L)
+                                              for a, b, Lg in mv.legs if Lg == je.RUN)
                                    and joined(L))
             elif not joined(None):
                 dead.add((k, i))
             if (mv.layer == je.RUN and not mv.runs_on) or \
-                    any(track_banned(a, b, Lg, hw) for a, b, Lg in mv.legs if Lg != je.RUN) or \
+                    any(track_banned(a, b, Lg, hw) or cuts_(a, b, Lg) for a, b, Lg in mv.legs if Lg != je.RUN) or \
                     any(via_banned(c, r) for c, r, _dr in bm.opts[k][i][2].vias):
                 dead.add((k, i))
     A.dead = dead
@@ -1030,6 +1905,17 @@ def array_rules(pcb, A):
     A.offer = {k: [i for i in range(len(ms)) if (k, i) not in dead] for k, ms in bm.menu.items()}
     A.cliques, A.bicliques = via_groups(bm)
     A.pts = run_points(bm)
+
+
+def _hits(C, sz, pairs):
+    """[bool] for [(P, Q, same, the layer Q's runs are read on or None)]: joint_escape._hit(P, Q, same, sz) each,
+    COMPILED (ghit: grid_router's PrepHits, its store kept in C, an array's drop_hits cache) -- the same answers
+    (ghit's note)"""
+    import ghit
+    H = C.get('gh')
+    if H is None:
+        H = C['gh'] = ghit.Hits(sz)
+    return H.hits(pairs)
 
 
 def drop_hits(A, offered):
@@ -1046,7 +1932,6 @@ def drop_hits(A, offered):
     # (a plane ball's drops and, after them, its straps: one list, as array_rows' literals are)
     drops = {k: list(A.drops[k]) + list(A.straps.get(k, ())) for k in A.drops}
     C = A.hits
-    geo = C.setdefault('geo', {})
     apart = lambda a, b: a[0] > b[2] or b[0] > a[2] or a[1] > b[3] or b[1] > a[3]    # noqa: E731
 
     def cells(b):
@@ -1065,15 +1950,18 @@ def drop_hits(A, offered):
         for k in sorted(drops):
             net = bm.items[k][0]
             for j, (_d, pc) in enumerate(drops[k]):
-                b0, drs, seen = dbox[(k, j)], set(), set()
+                b0, drs, seen, cand = dbox[(k, j)], set(), set(), []
                 for c_ in cells(b0):
                     for k2, j2 in dgrid.get(c_, ()):
                         if k2 <= k or (k2, j2) in seen:
                             continue
                         seen.add((k2, j2))
-                        if not apart(b0, dbox[(k2, j2)]) and \
-                                je._hit(pc, drops[k2][j2][1], bm.items[k2][0] == net, sz, geo):
-                            drs.add((k2, j2))
+                        if not apart(b0, dbox[(k2, j2)]):
+                            cand.append((k2, j2))
+                for (k2, j2), h_ in zip(cand, _hits(C, sz, [(pc, drops[k2][j2][1], bm.items[k2][0] == net, None)
+                                                                  for k2, j2 in cand])):
+                    if h_:
+                        drs.add((k2, j2))
                 dd[(k, j)] = drs
         C['dbox'], C['dgrid'], C['dd'] = dbox, dgrid, dd
     dbox, dgrid, dd = C['dbox'], C['dgrid'], C['dd']
@@ -1085,108 +1973,24 @@ def drop_hits(A, offered):
             pc2 = bm.opts[k2][i][2]
             g = esc_hits.get(id(pc2))
             if g is None or g[0] is not pc2:
-                b2, hs, seen = je._box(pc2, sz['grow']), [], set()
+                b2, cand, seen = je._box(pc2, sz['grow']), [], set()
                 for c_ in cells(b2):
                     for k, j in dgrid.get(c_, ()):
                         if k == k2 or (k, j) in seen:
                             continue
                         seen.add((k, j))
-                        if not apart(dbox[(k, j)], b2) and \
-                                je._hit(drops[k][j][1], pc2, bm.items[k][0] == net2, sz, geo):
-                            hs.append((k, j))
+                        if not apart(dbox[(k, j)], b2):
+                            cand.append((k, j))
+                hs = [kj for kj, h_ in zip(cand, _hits(C, sz, [(drops[k][j][1], pc2, bm.items[k][0] == net2, None)
+                                                                     for k, j in cand])) if h_]
                 g = esc_hits[id(pc2)] = (pc2, tuple(sorted(hs)))
             for kj in g[1]:
                 out[kj][0].add((k2, i))
     return out
 
 
-def rect_seg_gap(px, py, hx, hy, a, b):
-    """the gap between a pad's rectangle (its centre, its half sizes) and the centre line of the run a-b: 0 where the
-    run crosses the rectangle"""
-    (ax, ay), (bx, by) = a, b
-    t0, t1 = 0.0, 1.0           # (the run clipped to the rectangle: any of it inside?)
-    for p_, q_ in ((ax - bx, ax - (px - hx)), (bx - ax, (px + hx) - ax), (ay - by, ay - (py - hy)),
-                   (by - ay, (py + hy) - ay)):
-        if abs(p_) < 1e-12:
-            if q_ < 0:
-                break
-        elif p_ < 0:
-            t0 = max(t0, q_ / p_)
-        else:
-            t1 = min(t1, q_ / p_)
-    else:
-        if t0 <= t1:
-            return 0.0
-    L2 = (bx - ax) ** 2 + (by - ay) ** 2
-
-    def to_run(x, y):
-        t = 0.0 if L2 < 1e-18 else max(0.0, min(1.0, ((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / L2))
-        return math.hypot(ax + t * (bx - ax) - x, ay + t * (by - ay) - y)
-    # (apart, the nearest two points of a rectangle and a run have a corner of the one or an end of the other)
-    return min([math.hypot(max(abs(x - px) - hx, 0.0), max(abs(y - py) - hy, 0.0)) for x, y in (a, b)]
-               + [to_run(px + sx * hx, py + sy * hy) for sx in (-1, 1) for sy in (-1, 1)])
-
-
-def pad_on(ly, L):
-    """whether a held pad of layers `ly` (() where they are not known: every layer) has copper on the layer L"""
-    return not ly or L in ly or '*.Cu' in ly
-
-
-def held_hits(held, pc, net, tw, cl, run, way=None):
-    """WHAT A PART HELD WHERE IT CAME RULES OUT of one option's copper `pc` (joint_escape.Piece) of the net `net`:
-    (whether the option cannot stand whatever layer its run takes -- a via within the clearance `cl` of a pad of
-    another net, or a leg on a layer of its own, `tw` wide, that near a pad with copper there -- and the layers [a
-    tuple a pad, pad_on] of the pads a leg on its lane's own layer (`run`: joint_escape.RUN) comes that near, or its
-    lane's way out `way` ((its start, its end), its width: way_of)). `held` [(a pad's centre x, y, its half sizes,
-    its net, its layers)]"""
-    dead, on = False, []
-    for px, py, hx, hy, pn, *ly in held:
-        if pn == net:
-            continue
-        ly = tuple(ly[0]) if ly else ()
-        if any(math.hypot(max(abs(c[0] - px) - hx, 0.0), max(abs(c[1] - py) - hy, 0.0)) - r < cl - 1e-6
-               for c, r, _dr in pc.vias):
-            dead = True
-        for a, b, Lg in pc.legs:
-            if rect_seg_gap(px, py, hx, hy, a, b) - tw / 2 < cl - 1e-6:
-                if Lg == run:
-                    on.append(ly)
-                elif pad_on(ly, Lg):
-                    dead = True
-        if way is not None and rect_seg_gap(px, py, hx, hy, *way[0]) - way[1] / 2 < cl - 1e-6:
-            on.append(ly)
-    return dead, on
-
-
-def standing(pads, laid, ways, name_of, buses, cl):
-    """THE LANES THAT STAND ON A PART HELD WHERE IT CAME: {a bus's name: its lanes} whose copper AS LAID (`laid`
-    [(a net's id, its copper, its run's layer, its track, its array)]: the field's pieces) or whose way out (`ways`
-    [(a net's id, an exit, its direction, its layer)]) the part's pads `pads` rule out (held_hits) -- the repair's
-    to free. `name_of`: a net's name by its id; a bus's lanes by its nets' names (its `leg_lane`). Read off what was
-    laid and not off the menus: a ball's menu is narrowed back to its first tiers once the search ends, and a
-    state's option was then no index of it"""
-    import joint_escape as je
-    on_it = set()
-    for nid, pc, L, tw, _ref in laid:
-        dead_, on_ = held_hits(pads, pc, name_of(nid), tw, cl, je.RUN)
-        if dead_ or any(pad_on(ly, L) for ly in on_):
-            on_it.add(name_of(nid))
-    for nid, ex, d, L in ways:
-        w = wayout_runs([(nid, tuple(ex), d, L)], [L])
-        if w and any(pad_on(ly, L) for ly in held_hits(pads, je.Piece(None, [], [], []), name_of(nid), 0.0, cl,
-                                                       je.RUN, ((w[0]['start'], w[0]['end']), w[0]['width']))[1]):
-            on_it.add(name_of(nid))
-    return {b.name: {b.leg_lane[n_] for n_ in on_it if n_ in b.leg_lane} for b in buses}
-
-
 WALL_VIAS = 2       # (field_walls) the most of the field's vias round a walled pad one lesson gives other sites
 WALL_CANDS = 10     # (field_walls) the field's vias nearest such a pad asked of, alone and two at a time
-
-
-def copper_pads(pcb, ref):
-    """the pads of part `ref` that are copper: a paste aperture drawn as a pad of its own (no copper layer) is none"""
-    cu = set(pcb.board_info.copper_layers or ())
-    return [p for p in pcb.footprints[ref].pads if '*.Cu' in p.layers or cu & set(p.layers)]
 
 
 def walled_on(before, after, refs, bus, prot):
@@ -1214,7 +2018,7 @@ def walled_on(before, after, refs, bus, prot):
     return ff, rung, [k for k in now if k not in was]
 
 
-def field_walls(bare, bare_path, field, refs, bus, held=()):
+def field_walls(bare, bare_path, field, refs, bus):
     """THE PADS THE FIELD WALLS IN, and each one's lesson: the pads later routes must reach beside the arrays `refs`
     and beneath them (route_bus._cage_pads -- a decoupling capacitor's, a test point's) that the step's own cage test
     (route_bus._caged, at the fab ladder's finest rung) finds walled in on the laid `field` and free on the bare board
@@ -1222,16 +2026,13 @@ def field_walls(bare, bare_path, field, refs, bus, held=()):
     walls are the bus's nets (`bus`, full names), the poured nets and the protected -- under an array, the lattice of
     the plane balls' drops, each a via on a site between four balls: two vias a pitch apart leave less room than a
     track and its clearances, and a capacitor's supply pad in a cell of them with no via of its own net beside it was
-    reached from nowhere, its net shipped open. The menus measure their vias as if the movable passives were not there.
+    reached from nowhere, its net shipped open.
     The human board runs a short track from such a pad through sites its drops leave empty to a via of the pad's own
-    net half a millimetre to a millimetre off. Each such pad's lesson, the first that frees it:
-    'hold' -- its part MOVED by the nudge and free where it came, with no copper of another net on its pads there (as
-    a part held where it came has none, array_rows): the part is held there (`what`: its reference). Parts in `held`
-    are held already;
+    net half a millimetre to a millimetre off. Each such pad's lesson:
     'sites' -- the fewest of the field's vias of other nets round it (WALL_CANDS nearest within WALL_NEAR, one, else
     WALL_VIAS of them, the nearest first; no bus net's, no locked one) whose sites, left to no other net's drop, free it
     (`what`: their centres) -- the balls dropped there take another site, share a via of their net or are strapped;
-    None -- neither frees it (`what`: why).
+    None -- no such sites free it (`what`: why).
     [(the pad 'REF.PAD', its net, kind, what)]"""
     import copy
     import itertools
@@ -1245,34 +2046,15 @@ def field_walls(bare, bare_path, field, refs, bus, held=()):
     cl = rung[2]
 
     def gap(o, p):
-        """the copper of track or via `o` to pad `p`'s rectangle"""
+        """the copper of via `o` to pad `p`'s rectangle"""
         hx, hy = p.size_x / 2, p.size_y / 2
-        if hasattr(o, 'start_x'):
-            return rect_seg_gap(p.global_x, p.global_y, hx, hy, (o.start_x, o.start_y),
-                                (o.end_x, o.end_y)) - o.width / 2
         return math.hypot(max(abs(o.x - p.global_x) - hx, 0.0), max(abs(o.y - p.global_y) - hy, 0.0)) - o.size / 2
 
     out = []
     for k in walled:
         r, n = k.split('.', 1)
         pad = next(p for p in f.footprints[r].pads if p.pad_number == n)
-        ff_, fb_ = f.footprints[r], bare.footprints.get(r)
-        if fb_ is not None and r not in held and (abs(ff_.x - fb_.x) + abs(ff_.y - fb_.y) > 1e-3
-                                                  or abs((ff_.rotation - fb_.rotation) % 360) > 1e-3):
-            # (the part where it came, as a hold leaves it: no other net's via on its pads, nor track on their layer)
-            c = copy.copy(rb._cropped(f, fb_))
-            c.footprints = dict(c.footprints)
-            c.footprints[r] = fb_
-            cps = copper_pads(bare, r)
-            c.vias = [v for v in c.vias if not any(q.net_id != v.net_id and gap(v, q) < cl for q in cps)]
-            c.segments = [s for s in c.segments
-                          if not any(q.net_id != s.net_id and (s.layer in q.layers or '*.Cu' in q.layers)
-                                     and gap(s, q) < cl for q in cps)]
-            q0 = next((q for q in fb_.pads if q.pad_number == n), None)
-            if q0 is not None and not rb._caged(rb._walls(c, ff, q0.net_id, is_immutable_copper), q0, *rung):
-                out.append((k, pad.net_name, 'hold', r))
-                continue
-        crop = rb._cropped(f, ff_)
+        crop = rb._cropped(f, f.footprints[r])
         cands = sorted(((gap(v, pad), i) for i, v in enumerate(crop.vias)
                         if v.net_id != pad.net_id and v.net_id in ff and f.nets[v.net_id].name not in bus
                         and not is_immutable_copper(v)), key=lambda t: t[0])
@@ -1288,9 +2070,7 @@ def field_walls(bare, bare_path, field, refs, bus, held=()):
                 hit = [(round(cands[i].x, 4), round(cands[i].y, 4)) for i in c_]
                 break
         out.append((k, pad.net_name, 'sites', hit) if hit else
-                   (k, pad.net_name, None, f'no {WALL_VIAS} of the {len(cands)} vias of other nets round it free it'
-                    + (' (nor its part where it came)' if fb_ is not None and r not in held
-                       and abs(ff_.x - fb_.x) + abs(ff_.y - fb_.y) > 1e-3 else '')))
+                   (k, pad.net_name, None, f'no {WALL_VIAS} of the {len(cands)} vias of other nets round it free it'))
     return out
 
 
@@ -1393,13 +2173,6 @@ def tie_walls(untied, tied, ties, refs, bus, prot):
         named.append((key, f'a tie of {b.nets[ts[next(iter(by_pc[hit][0]))].net_id].name if by_pc[hit][0] else "its net"} '
                            'round it taken out'))
     return out_s, out_v, named
-
-
-def way_of(g0, L):
-    """((its start, its end), its width) of the way out of the menu move `g0`'s exit on the layer L, as the nudge is
-    given it (wayout_runs), or None where its exit has no direction"""
-    w = wayout_runs([(0, tuple(g0.exit_pt), g0.direction, L)], [L])
-    return ((w[0]['start'], w[0]['end']), w[0]['width']) if w else None
 
 
 def prefer_rows(m, buses, NL, pk):
@@ -1512,55 +2285,15 @@ def wayout_runs(wayouts, layers, reach=None):
     return wo
 
 
-def stuck_in_ways(field, caps, wayouts):
-    """THE PARTS THE NUDGE LEFT IN THE LANES' WAYS OUT, as findings: [{'type': 'way-out', 'layer', 'net1', 'net2': None,
-    'pad_ref', 'closest_pt'}], one for each lane's way out (`wayouts`, wayout_runs) a pad of such a part stands in
-    on the laid `field` -- the parts the nudge's own lines (`caps`: write_field's) name as stuck or unresolved, a pad
-    within the clearance of the way out's run on its layer. The ways out are laid for the nudge alone and taken up
-    again: a part left standing in them breaks no rule of the board's, and the field's check finds nothing"""
-    import rules as _rules
-    from kicad_parser import parse_kicad_pcb
-    refs = sorted({r_ for ln in caps if ln.startswith(('Stuck', 'Unresolved')) and ':' in ln
-                   for r_ in re.findall(r'[A-Za-z_]+\d+\w*', ln.rsplit(':', 1)[1])})
-    if not refs or not wayouts:
-        return []
-    with contextlib.redirect_stdout(io.StringIO()):
-        pf = parse_kicad_pcb(field)
-    cu = pf.board_info.copper_layers
-    cl = _rules.active().clearance
-    out = []
-    for w in wayout_runs(wayouts, cu):
-        (ax, ay), (bx, by) = w['start'], w['end']
-        L2 = (bx - ax) ** 2 + (by - ay) ** 2
-        for r_ in refs:
-            for p_ in (pf.footprints[r_].pads if r_ in pf.footprints else ()):
-                if p_.net_id == w['net_id'] or not (w['layer'] in p_.layers or '*.Cu' in p_.layers):
-                    continue
-                # (the pad's rectangle to the run's line: the nearest of the run's points to the pad's centre)
-                t = 0.0 if L2 < 1e-12 else max(0.0, min(1.0, ((p_.global_x - ax) * (bx - ax)
-                                                             + (p_.global_y - ay) * (by - ay)) / L2))
-                d = math.hypot(max(abs(ax + t * (bx - ax) - p_.global_x) - p_.size_x / 2, 0.0),
-                               max(abs(ay + t * (by - ay) - p_.global_y) - p_.size_y / 2, 0.0)) - w['width'] / 2
-                if d < cl - 1e-6:
-                    out.append({'type': 'way-out', 'layer': w['layer'], 'net1': pf.nets[w['net_id']].name,
-                                'net2': None, 'pad_ref': f'{r_}.{p_.pad_number}', 'closest_pt': [ax, ay]})
-                    break
-    return out
-
-
-def write_field(board, out, laid, ties_of=(), tie_sites=(), pulls=(), wayouts=(), locked=()):
+def write_field(board, out, laid, ties_of=(), tie_sites=()):
     """the arrays FANNED OUT as the model chose them, on a copy of the bare `board` (its project beside it): each
     piece of `laid` [(its net's id, its copper: joint_escape.Piece, the layer its run takes, the fan track)] as its own
     legs and its vias at the sizes the menu measured them at -- nothing planned again, nothing moved; two balls of one
     net dropped at one site share its via. With them THE TIE VIAS at the sites the menus were measured round
     (`tie_sites` [(the stand-in via, its ball (x, y, radius))]: fanout_from_plan.tie_stand_ins), each unless a via of
-    its net is laid in its ball. Then the passives beneath the arrays are nudged off it (place_fanout_clearance
-    --beneath-only), THE BUSES' PULL PADS OFF THEIR NETS meanwhile (`pulls`: route_bus.pulled_nets' stub pads, as in
-    each bus's own step), and off THE LANES' WAYS OUT (`wayouts` [(net id, an exit, its direction, its layer)]: each
-    exit's straight run out to where its lane can turn -- two lanes' bars on, its stub's mouth and a bar past it --
-    laid for the nudge alone at the route's track and a grid step, a lane's bar off it at the clearance, and taken up
-    after); the parts `locked` (main's `held`: the model keeps every option off their pads where they came) are left
-    where they are. Returns (tracks written, vias written, the nudge's lines)"""
+    its net is laid in its ball, and the destinations' ties under their balls (`ties_of`). No part is moved: the menus
+    measured every track and via round the passives where they stand (joint_escape.build_menus). Returns (tracks
+    written, vias written, the tie pass's lines)"""
     import joint_escape as je
     import fanout_from_plan as fp
     import ship_vias
@@ -1579,9 +2312,8 @@ def write_field(board, out, laid, ties_of=(), tie_sites=(), pulls=(), wayouts=()
                 seen.append((nid, c))
                 vias.append({'x': c[0], 'y': c[1], 'size': 2 * r, 'drill': 2 * dr, 'layers': ['F.Cu', 'B.Cu'],
                              'net_id': nid})
-    # (THE TIE VIAS, laid here at the sites every menu was measured round, before the passives are nudged: laid after
-    # it at a site read again from the nudged pad, one stood on a neighbour's run -- the site the plans kept clear was
-    # the other one. One whose ball has a via of its net laid in it is tied by that via)
+    # (THE TIE VIAS, laid here at the sites every menu was measured round. One whose ball has a via of its net laid in
+    # it is tied by that via)
     for v_, (bx_, by_, rb_) in tie_sites:
         if not any(n2 == v_.net_id and math.hypot(c2[0] - bx_, c2[1] - by_) <= rb_ for n2, c2 in seen):
             vias.append({'x': v_.x, 'y': v_.y, 'size': v_.size, 'drill': v_.drill, 'layers': ['F.Cu', 'B.Cu'],
@@ -1607,65 +2339,12 @@ def write_field(board, out, laid, ties_of=(), tie_sites=(), pulls=(), wayouts=()
     if loose:
         raise SystemExit(f'group_ends: write_field: {len(loose)} pad(s) whose only stub runs on a layer the pad has no '
                          f'copper on, no via there: ' + ', '.join(sorted(loose)[:12]))
-    # (THE LANES' WAYS OUT, for the nudge alone: a decap the nudge moved off a stub moved 0.2 mm into the straight run
-    # out of the next ball's exit, which the ends had been chosen clear of -- the lane stood 0.021 mm short of its bar
-    # there, in every round of its bus's loop. Held off the whole front a single lane's end is priced on, 1.2 mm, a
-    # decap under the array had nowhere to go but onto the next balls' stubs: five lessons, a field laid six times)
-    wo = wayout_runs(wayouts, pcb.board_info.copper_layers)
-    w_wo = wo[0]['width'] if wo else None
     with contextlib.redirect_stdout(io.StringIO()):
-        add_tracks_and_vias_to_pcb(board, out, tracks + wo, vias, [],
+        add_tracks_and_vias_to_pcb(board, out, tracks, vias, [],
                                    net_id_to_name={i: n.name for i, n in pcb.nets.items()})
         fp.copy_pro(board, out)
         ship_vias.stamp(out, 'group ends')      # (a via in a pad or under solder declared filled and capped)
-    # (the passives beneath the arrays nudged off the fanout, as every fanout's step does after it: the menus' vias were
-    # measured as if those parts were not there -- joint_escape.movable_refs, the cap step's own set of them)
-    # (...THE BUSES' PULL PADS OFF THEIR NETS meanwhile, as in each bus's own step (route_bus: a pulled net is laid
-    # two-ended, its stub the rest of the chain's): on its net, a pull's pad was drawn by the nudge under its own
-    # net's ball 1.4 mm off -- the net then read as one served by a via at that ball, which no plan had kept a site
-    # for; the tie stood on a neighbour's run, was not laid, and the bus's route graded the net open)
-    import subprocess
-    import rules as _rules
-    import route_bus as rb
-    held = []
-    if pulls:
-        with open(out, encoding='utf-8') as f:
-            txt_ = f.read()
-        txt_, held = rb.unpull(txt_, pulls)
-        with open(out, 'w', encoding='utf-8') as f:
-            f.write(txt_)
-    r = subprocess.run([sys.executable, os.path.join(HERE, '..', 'py_router', 'place_fanout_clearance.py'), out, out,
-                        '--clearance', str(_rules.active().clearance), '--beneath-only']
-                       # (a part HELD where it came stays there: moved for a neighbour's sake, it left the pads the
-                       # model had kept clear and stood 1.4 mm off, on copper no rule had kept from it)
-                       + (['--lock'] + sorted(locked) if locked else []),
-                       env=awx_settings.environ(), capture_output=True, text=True)
-    with open(out[:-len('.kicad_pcb')] + '.caps.log', 'w', encoding='utf-8') as f:
-        f.write(r.stdout + r.stderr)
-    if wo:
-        # (...the ways out taken up again, every one of them, or the run stops: they are no copper of the field's)
-        from kicad_writer import remove_segments_from_content
-        with open(out, encoding='utf-8') as f:
-            txt_ = f.read()
-        txt_, n_wo = remove_segments_from_content(
-            txt_, [types.SimpleNamespace(start_x=t_['start'][0], start_y=t_['start'][1], end_x=t_['end'][0],
-                                         end_y=t_['end'][1], layer=t_['layer'], net_id=t_['net_id'], width=w_wo)
-                   for t_ in wo], net_id_to_name={i: n.name for i, n in pcb.nets.items()}, match_width=True)
-        if n_wo != len(wo):
-            raise SystemExit(f'group_ends: write_field: {len(wo) - n_wo} of the {len(wo)} ways out laid for the '
-                             f'nudge not found again to take up')
-        with open(out, 'w', encoding='utf-8') as f:
-            f.write(txt_)
-    if held:
-        with open(out, encoding='utf-8') as f:
-            txt_ = f.read()
-        txt_, missed_ = rb.repull(txt_, held)
-        if missed_:
-            raise SystemExit(f'group_ends: write_field: the pull pads {missed_} not found again to put back on their nets')
-        with open(out, 'w', encoding='utf-8') as f:
-            f.write(txt_)
-    caps = [ln.strip() for ln in (r.stdout + r.stderr).splitlines() if ln.startswith(('Moved', 'Stuck', '  Unresolved',
-                                                                                     'WARNING'))]
+    caps = []           # (the tie pass's lines, below)
     # (...and THE TIE VIAS, last: a destination ball with a pad of its OWN net under it on the other side -- a
     # termination's under a clock ball -- is tied to it by a via at the ball, as every fanout's destination pass ties
     # them on the board it ships (fanout_from_plan.tie_vias_under: checked clear of foreign copper and drills, a
@@ -1689,7 +2368,7 @@ def write_field(board, out, laid, ties_of=(), tie_sites=(), pulls=(), wayouts=()
             fp._drop_tie_siblings(tmp)
             with contextlib.redirect_stdout(io.StringIO()):
                 ship_vias.stamp(out, 'group ties')
-    return len(tracks), len(vias) + len(ties), caps + ([f'the nudge exited {r.returncode}'] if r.returncode else [])
+    return len(tracks), len(vias) + len(ties), caps
 
 
 def way_out(box, ball, exit_pt, far):
@@ -2073,7 +2752,7 @@ def kept_copper(bpcb, cpcb, arrays):
     return out
 
 
-def load_bus(name, cap, arrays, log, cut=None, rank=False, feedback=None, bare_ids=None, board_cu=None):
+def load_bus(name, cap, arrays, log, cut=None, rank=False, feedback=None, bare_ids=None, board_cu=None, parts=None):
     """a bus's ends model from its capture, under its own run's settings, its ends at the group's ARRAYS (`arrays`
     {ref: build_array's}: its source, and its destination where that is one) chosen from their menus: each such array
     bare in its board (its own fanout's copper there left out), the moves its balls are offered there (A.offer: the
@@ -2089,6 +2768,27 @@ def load_bus(name, cap, arrays, log, cut=None, rank=False, feedback=None, bare_i
         pads = {p.pad_number: (p.global_x, p.global_y) for p in st['pcb'].footprints[st['sref']].pads}
         F, G = frame_map(pads, arr[0].pads), frame_map(arr[0].pads, pads)   # (the bus's frame to the board's, and back)
         pcb = copy.copy(st['pcb'])
+        # (EVERY PART WHERE THE GROUP'S BOARD HAS IT -- `parts`, that board's footprints, each pad turned into the
+        # bus's frame: the capture's board is the bus's own step's, whose fanout alone had its cap step move the
+        # passives off its own vias, and the field is laid on the group's board, where they stand as that board has
+        # them. A lane's taut path is drawn round the pads on its bundle's layer and the solve's cuts at other parts'
+        # pads read that path: on the capture's parts one decap stood 0.28 mm from its place on the field, a lane's
+        # path came out 0.4 mm aside, two of its cuts were not made -- the check said a plan, and the bus's first
+        # solve on the field, the same model but for those, had none)
+        for ref_, g_ in (parts or {}).items():
+            f_ = pcb.footprints.get(ref_)
+            if f_ is None or len(f_.pads) != len(g_.pads):
+                continue
+            at_ = [G.pt((p_.global_x, p_.global_y)) for p_ in g_.pads]
+            if all(math.hypot(a_[0] - q_.global_x, a_[1] - q_.global_y) < 1e-4 for a_, q_ in zip(at_, f_.pads)):
+                continue
+            f_.x, f_.y = G.pt((g_.x, g_.y))
+            for a_, q_, p_ in zip(at_, f_.pads, g_.pads):
+                q_.global_x, q_.global_y = a_
+                q_.size_x, q_.size_y = (p_.size_y, p_.size_x) if G.k % 2 else (p_.size_x, p_.size_y)
+                q_.rect_rotation = p_.rect_rotation
+                if p_.hole_x is not None:
+                    q_.hole_x, q_.hole_y = G.pt((p_.hole_x, p_.hole_y))
         n0 = (len(pcb.segments), len(pcb.vias))
         for A in arr.values():
             if A is None:
@@ -2347,14 +3047,62 @@ def lane_run(b, l_, i, j):
         ((ob[1][0] - ot[1][0]) * ux + (ob[1][1] - ot[1][1]) * uy) / n_
 
 
-def array_rows(m, A, users, gate, RL, pk, off, log, wide=(), dropped=False, oth_ban=(), held=()):
+def merge_boxes(boxes, lead=1):
+    """THE EXACT ROW MERGE, on rows not made yet. A BOX (`lead` keys, then one set a UNIT -- a lane end's options, its
+    layers, another ball's choice, each of which takes at most one of its variables) stands for the row that forbids one
+    variable of every set taken together: the sets' variables summed, at most one fewer than the sets. Two such rows
+    equal but for one unit's set say exactly what one row over the union of the two says -- the unit takes one variable,
+    in one set or the other, or in neither -- so boxes with the same keys, equal on every other unit, are merged over each
+    unit in turn until none merges. The boxes returned forbid exactly the choices the given ones did, each set a sorted
+    tuple, in an order of their own (the keys' repr, then the sets): one model whatever order the rows came in"""
+    cur = {tuple(bx[:lead]) + tuple(frozenset(s) for s in bx[lead:]) for bx in boxes}
+    n = len(next(iter(cur))) if cur else 0
+    a, stale = lead, 0
+    while cur and stale < n - lead:
+        by = {}
+        for bx in cur:
+            r = bx[:a] + bx[a + 1:]
+            s = by.get(r)
+            by[r] = bx[a] if s is None else s | bx[a]
+        if len(by) < len(cur):
+            cur = {r[:a] + (s,) + r[a:] for r, s in by.items()}
+            stale = 0
+        else:
+            stale += 1
+        a = lead + (a + 1 - lead) % (n - lead)
+    return sorted((bx[:lead] + tuple(tuple(sorted(s)) for s in bx[lead:]) for bx in cur),
+                  key=lambda bx: (repr(bx[:lead]), bx[lead:]))
+
+
+def lns_rows(f):
+    """a ROW BUILDER (array_rows, region_rows, between_rows) as the own-model LNS reads it: on its model
+    (ends_lns.TaggedModel, GROUP_ENDS_LNS) each call recorded -- the builder's name, its array, the ranges of the
+    variables and rows it made, from which the LNS reads the regions' and straps' families. On any other model the
+    call as it is"""
+    @functools.wraps(f)
+    def call(m, A, *a, **k):
+        rec_ = getattr(m, 'row_calls', None)
+        if rec_ is None:
+            return f(m, A, *a, **k)
+        P = m.Proto()
+        nv0, nc0 = len(P.variables), len(P.constraints)
+        r = f(m, A, *a, **k)
+        rec_.append((f.__name__, getattr(A, 'ref', None), nv0, len(P.variables), nc0, len(P.constraints)))
+        return r
+    return call
+
+
+@lns_rows
+def array_rows(m, A, users, gate, RL, pk, off, log, wide=(), dropped=False, oth_ban=(), fan_ok=None):
     """ONE ARRAY's rules, added to the model `m`: `users` [(bus, end)] the buses with lanes at array `A` and by which
     end (0 their teeth, 1 their berths). Every lane at the array alike -- the buses', and the array's other balls',
     made lanes here (each served: fanned out by a move of the menu, a plane's ball that or dropped) -- is held by the
     VIAS' groups and a POINT one lane a layer, and a drop clear of every option it cannot be laid beside. `gate(*name,
     lanes=)`: a rule's assumption. Returns a namespace: `others` {ball: (its literals by menu index, its layer's, its
     drops')}, `cost` and `plane` (the other balls' terms of the objective), `lits` (sets of literals of which one is
-    taken: the weights' bound), `stuck` (the bus lanes (bus, lane, end) with no option left among the moves offered)"""
+    taken: the weights' bound), `stuck` (the bus lanes (bus, lane, end) with no option left among the moves offered).
+    `fan_ok` (main's): the plane balls (array, ball) offered their FAN-OUT, the fallback -- None: every plane ball;
+    else a plane ball with a drop of its own outside it is served by its drops and straps alone"""
     import joint_escape as je
     import whole_ends as we
     bm, NL, oname = A.bm, len(RL), f'{OTHER}:{A.ref}'
@@ -2382,10 +3130,60 @@ def array_rows(m, A, users, gate, RL, pk, off, log, wide=(), dropped=False, oth_
             dead.update((key, i) for i, c_ in (b.E.front.get((lane, k_)) or {}).items()
                         if c_ == we.FRONT_BLOCKED and i in xs[key])
     # ---- the array's OTHER balls: lanes at the array as the buses' are
-    others, cost, plane, lits, fans = {}, [], [], [], []
+    others, cost, plane, lits, fans, untied = {}, [], [], [], [], []
+    tie_u = {}
+    # (WHAT STANDS IN A VIA'S WAY, AND WHAT IT NEEDS, as the rows below say it -- the search's reach, tier_search's
+    # way_mates: an other ball's drop, strap or tie (its variable) -> [('any', variables any one of which cannot stand
+    # with it), ('all', variables that cannot all stand with it), ('need', variables one of which it needs)])
+    way, x_ix = collections.defaultdict(list), {}
+    v_ix = lambda v: v.Index() if hasattr(v, 'Index') else -1        # noqa: E731
+
+    def opt_ix(key, o):
+        # (a lane's options `o` there, as variables: the live ones)
+        out = []
+        for i in sorted(o):
+            if (key, i) not in x_ix:
+                x_ix[(key, i)] = -1 if (key, i) in dead else v_ix(xs[key][i])
+            if x_ix[(key, i)] >= 0:
+                out.append(x_ix[(key, i)])
+        return tuple(out)
+
+    def in_way(d, kind, ws):
+        if v_ix(d) >= 0 and ws:
+            way[v_ix(d)].append((kind, tuple(ws)))
+    n_nofan = 0
     for k in A.okeys:
         key = (oname, k, 0)
+        if k in getattr(A, 'tie_pads', {}):
+            # (A SUPPLY PAD BESIDE THE ARRAY, tie_items: one of its ties, or none at a walled ball's price -- its via a
+            # via's worth, its run at the ride's rate)
+            import select_moves as sm_
+            dv = [m.NewBoolVar('') for _ in A.drops[k]]
+            u_ = m.NewBoolVar('')
+            m.Add(sum(dv) + u_ == 1)
+            untied.append(u_)
+            xs[key], ys[key] = {}, []
+            cost += [int(round(1000 * (0 if (k, j_) in A.tie_need else len(pc_.vias))
+                               + 1000 * sum(math.dist(a_, b_) for a_, b_, _L in pc_.legs) / sm_.VIA_MM)) * v
+                     for j_, ((_d, pc_), v) in enumerate(zip(A.drops[k], dv))]
+            lits.append(dv + [u_])
+            tie_u[k] = u_           # (its "no tie": main's meta gives it the pad's place, for the search)
+            others[k] = ({}, [], dv)
+            for r_, k2_, how_, what_ in oth_ban:
+                if r_ == A.ref and k2_ == k and how_ == 'd':
+                    for v in dv[what_:what_ + 1]:
+                        m.Add(v == 0).OnlyEnforceIf(gate('laid', A.ref, k, lanes={key}))
+            continue
         offered = A.offer[k]
+        if fan_ok is not None and A.drops.get(k) and (A.ref, k) not in fan_ok:
+            # (THE FALLBACK FOR A CONTESTED PLANE BALL ALONE: one the state before dropped is served by its drops and
+            # straps -- its fan-out moves, and every row of theirs, not built. Offered to every plane ball with a drop,
+            # those moves and their rows were half of a stretch's model -- 679 thousand of its 1.39 million rows --
+            # and a search's end fanned none of them out; a state fanning one out would trade one costly ball for
+            # another, the top rank no lower. Where no state stands without it, the ball's 'served' rule is named
+            # and main gives it back)
+            offered = ()
+            n_nofan += 1
         xs[key] = {i: m.NewBoolVar('') for i in offered}
         ys[key] = [m.NewBoolVar('') for _ in range(NL)]
         for i in offered:
@@ -2403,9 +3201,18 @@ def array_rows(m, A, users, gate, RL, pk, off, log, wide=(), dropped=False, oth_
         m.Add(sum(xs[key].values()) + sum(dv) <= 1)
         m.Add(sum(xs[key].values()) + sum(dv) >= 1).OnlyEnforceIf(gate('served', A.ref, k, lanes={key}))
         m.Add(sum(ys[key]) == sum(xs[key].values()))
+        # (the layers whose options are the same: one row -- the ball takes one layer at most, merge_boxes' rule; a
+        # layer with none, its own row, the variable fixed)
+        on_q = {}
         for q in range(NL):
-            m.Add(ys[key][q] <= sum(v for i, v in xs[key].items()
-                                    if (dom[(key, i)][0] == q if dom[(key, i)][0] is not None else q in dom[(key, i)][2])))
+            on_ = tuple(i for i in xs[key] if (dom[(key, i)][0] == q if dom[(key, i)][0] is not None
+                                               else q in dom[(key, i)][2]))
+            if on_:
+                on_q.setdefault(on_, []).append(q)
+            else:
+                m.Add(ys[key][q] <= 0)
+        for on_, qs_ in on_q.items():
+            m.Add(sum(ys[key][q] for q in qs_) <= sum(xs[key][i] for i in on_))
         # (a via each; a plane's ball fanned out still goes down to its plane somewhere: one more)
         cost += [1000 * (bm.menu[k][i].vias + (1 if k in A.drops else 0)) * v for i, v in xs[key].items()]
         # ...and THE WAY ROUND, as a bus lane's is priced (the ride, at the one exchange rate): another signal's escape
@@ -2414,12 +3221,24 @@ def array_rows(m, A, users, gate, RL, pk, off, log, wide=(), dropped=False, oth_
         if k not in A.drops and k in getattr(A, 'far', {}) and awx_settings.get('GROUP_OTHER_WAY', '1') != '0':
             import select_moves as sm_
             ball_ = (bm.items[k][1].global_x, bm.items[k][1].global_y)
+            # (each move's way out, kept with the move: the same move asked again in a later model -- its ball's menu
+            # offered again -- has the same price)
+            wm_ = A.__dict__.setdefault('way_memo', {})
             for i, v in xs[key].items():
-                c_ = int(round(1000 * way_out(A.box, ball_, bm.menu[k][i].exit_pt, A.far[k]) / sm_.VIA_MM))
+                mv_ = bm.menu[k][i]
+                g_ = wm_.get((k, id(mv_)))
+                if g_ is None or g_[0] is not mv_:
+                    g_ = wm_[(k, id(mv_))] = (mv_, int(round(1000 * way_out(A.box, ball_, mv_.exit_pt, A.far[k])
+                                                             / sm_.VIA_MM)))
+                c_ = g_[1]
                 if c_:
                     cost.append(c_ * v)
         nd_ = len(A.drops.get(k, ()))
         cost += [(1000 if j < nd_ else int(round(1000 * STRAP_VIAS))) * v for j, v in enumerate(dv)]
+        if getattr(A, 'edge', None):
+            # (a drop past the array's face, edge_drops: its run too, at the ride's rate)
+            import select_moves as sm_
+            cost += [int(round(1000 * A.edge[(k, j)] / sm_.VIA_MM)) * v for j, v in enumerate(dv) if (k, j) in A.edge]
         plane += [(pk[q], ys[key][q]) for q in range(NL) if pk[q]]
         if k in A.drops:        # (a plane ball fanned out: the fallback, with the changes of layer)
             plane += [(int(round(1000 * PLANE_FAN)), v) for v in xs[key].values()]
@@ -2443,37 +3262,36 @@ def array_rows(m, A, users, gate, RL, pk, off, log, wide=(), dropped=False, oth_
                           else dv[what_:what_ + 1]):
                     m.Add(v == 0).OnlyEnforceIf(gate('laid', A.ref, k, lanes={key}))
 
-    # ---- A PART HELD WHERE IT CAME (`held` [(a pad's centre x, y, its half sizes, its net, its layers)]: main's
-    # teach_laid -- a passive beneath the array the nudge could not clear of the fanout): no copper within the
-    # clearance of a pad of its of another net -- a move's via, every lane's alike, or a drop's; a leg on the pad's
-    # layer; and a bus lane's WAY OUT of its exit there, which the nudge keeps the passives off as it does the copper
-    # (held_hits). The menus measure their copper as if the movable passives were not there; one the nudge cannot
-    # move clear is copper, as any fixed pad is. Held against the vias alone, a capacitor in two lanes' ways out was
-    # moved off them at every laying, into a nook where it grazed a third lane's run: that lane's end ruled out,
-    # another took its place, and the model stopped on a field that broke the board's rules
-    if held:
-        import rules as _rules
-        cl_, tw_ = _rules.active().clearance, bm.sz['tw']
-        for (k, i), us in where.items():
-            hits = {}
-            for key, i_ in us:
-                bus_ = key[0] != oname          # (an other ball's escape ends at its exit: no way out is laid for it)
-                if bus_ not in hits:
-                    hits[bus_] = held_hits(held, bm.opts[k][i][2], bm.items[k][1].net_name, tw_, cl_, je.RUN,
-                                           way_of(bm.menu[k][i], RL[0]) if bus_ else None)
-                dead_, on_ = hits[bus_]
-                qs = [] if dead_ else [q for q in range(NL) if any(pad_on(ly, RL[q]) for ly in on_)]
-                if dead_ or qs:
-                    g_ = gate('held', A.ref, k, lanes={key})
-                    if dead_:
-                        m.Add(xs[key][i_] == 0).OnlyEnforceIf(g_)
-                    for q in qs:                # (the option, but not with its lane's end on the pad's layer)
-                        m.Add(xs[key][i_] + ys[key][q] <= 1).OnlyEnforceIf(g_)
-        for k in A.okeys:
-            for j, (_s, pc_) in enumerate(list(A.drops.get(k, ())) + list(A.straps.get(k, ()))):
-                dead_, on_ = held_hits(held, pc_, bm.items[k][1].net_name, tw_, cl_, je.RUN)
-                if dead_ or on_:
-                    m.Add(others[k][2][j] == 0).OnlyEnforceIf(gate('held', A.ref, k, lanes={(oname, k, 0)}))
+    # ---- a supply pad's tie through a drop's via: laid only with that drop
+    # (the pad's ties that need the same thing: one row -- the pad takes one tie at most, merge_boxes' rule)
+    need_rows = {}
+    for (k, j), need_ in sorted(getattr(A, 'tie_need', {}).items(), key=lambda t_: t_[0]):
+        if k in others and need_[0] == 'x':
+            # (through the via of a move of its net's ball: only with an option of a lane's -- a bus's, or the ball's
+            # own where it is another signal's -- whose move there has its via at the site, at the tie's own size:
+            # one barrel)
+            _x, kb, g_ = need_
+            ms_ = {}
+            for (k2, i), us in where.items():
+                if k2 == kb and any(math.dist(c_, g_) < je.SHARE_TOL and abs(r_ - bm.sz['vr']) < 1e-9
+                                    for c_, r_, _dr in bm.opts[k2][i][2].vias):
+                    ms_.update({(key, i_): xs[key][i_] for key, i_ in us})
+            if ms_:
+                need_rows.setdefault((k, 'x', tuple(sorted(ms_, key=repr))), (list(ms_.values()), []))[1].append(j)
+                in_way(others[k][2][j], 'need', [v_ix(v) for v in ms_.values() if v_ix(v) >= 0])
+            else:
+                m.Add(others[k][2][j] == 0)
+            continue
+        kb, jb = need_
+        if k in others:
+            to_ = others.get(kb)
+            if to_ is None or jb >= len(to_[2]):
+                m.Add(others[k][2][j] == 0)
+            else:
+                need_rows.setdefault((k, 'd', kb, jb), ([to_[2][jb]], []))[1].append(j)
+                in_way(others[k][2][j], 'need', [v_ix(to_[2][jb])])
+    for nk_, (ms_, js_) in need_rows.items():
+        m.Add(sum(others[nk_[0]][2][j] for j in js_) <= sum(ms_))
 
     # ---- a STRAP joins a ball that is itself joined to the plane -- dropped, or strapped on -- and a chain of straps
     # climbs to a dropped ball, never round in a ring (joint_escape.plan_array's own rule)
@@ -2486,14 +3304,24 @@ def array_rows(m, A, users, gate, RL, pk, off, log, wide=(), dropped=False, oth_
                 m.Add(v == 0)
                 continue
             m.Add(v <= sum(to[2]))
+            in_way(v, 'need', [v_ix(t_) for t_ in to[2]])
             m.Add(lvl[k] >= (lvl[s_.to] if s_.to in lvl else 0) + 1).OnlyEnforceIf(v)
 
     def by_lane(members):
-        """{lane: {option: the members it lays}} of a set of menu moves"""
-        d = collections.defaultdict(lambda: collections.defaultdict(set))
+        """{lane: {option: the members it lays}} of a set of menu moves (plain dicts, filled in the order the members
+        and their lanes come -- the same as ever; every caller reads a lane or an option it was given)"""
+        d, get_ = {}, where.get
         for g in members:
-            for key, i in where.get(tuple(g), ()):
-                d[key][i].add(tuple(g))
+            g = tuple(g)
+            for key, i in get_(g, ()):
+                dk = d.get(key)
+                if dk is None:
+                    dk = d[key] = {}
+                s_ = dk.get(i)
+                if s_ is None:
+                    dk[i] = {g}
+                else:
+                    s_.add(g)
         return d
     lane_sum = lambda key, o: sum(xs[key][i] for i in sorted(o) if (key, i) not in dead)   # noqa: E731
     tag = lambda key: f'{key[0]}:{key[1]}'                   # noqa: E731
@@ -2526,13 +3354,16 @@ def array_rows(m, A, users, gate, RL, pk, off, log, wide=(), dropped=False, oth_
     A.trace_vias = {}
     stuck = sorted(key for key in xs if key[0] != oname and all((key, i) in dead for i in xs[key]))
     n_via = 0
+    # (a group's lanes -> its cliques, each the lanes' live options in it: the cliques of the same lanes merged --
+    # merge_boxes -- and made after the loop, one row each)
+    cliq_ = {}
     for kind, da, db in via_rows:
         A.trace_vias.setdefault(' / '.join(sorted(tag(k) for k in (set(da) | set(db or {})))), []).append((
             kind, {key: sorted(o) for key, o in da.items()}, {key: sorted(o) for key, o in (db or {}).items()}))
         if kind == 'clique':
-            m.Add(sum(lane_sum(key, o) for key, o in sorted(da.items())) <= 1).OnlyEnforceIf(
-                gate('vias', A.ref, ' / '.join(sorted(tag(k) for k in da)), lanes=da))
-            n_via += 1
+            ks_ = tuple(sorted(da))
+            cliq_.setdefault(ks_, []).append((0,) + tuple(
+                frozenset(i for i in da[key] if (key, i) not in dead) for key in ks_))
             continue
         # (every move of one side against every move of the other: a side's literal, raised by any lane on it; a move
         # on both sides stands against both)
@@ -2551,6 +3382,11 @@ def array_rows(m, A, users, gate, RL, pk, off, log, wide=(), dropped=False, oth_
         m.Add(sum(sides) + sum(xs[key][i] for key, i in sorted(both) if (key, i) not in dead) <= 1).OnlyEnforceIf(
             gate('vias', A.ref, ' / '.join(sorted(tag(k) for k in set(da) | set(db))), lanes=set(da) | set(db)))
         n_via += 1
+    for ks_, bxs_ in cliq_.items():
+        g_ = gate('vias', A.ref, ' / '.join(sorted(tag(k) for k in ks_)), lanes=ks_)
+        for bx_ in merge_boxes(bxs_):
+            m.Add(sum(xs[key][i] for key, o in zip(ks_, bx_[1:]) for i in o) <= 1).OnlyEnforceIf(g_)
+            n_via += 1
     used = {}                   # (lane, its options through a point) -> [the lane takes one of them]
     occ = {}                    # (that, layer) -> [the lane's run stands at the point on the layer]
 
@@ -2585,18 +3421,98 @@ def array_rows(m, A, users, gate, RL, pk, off, log, wide=(), dropped=False, oth_
     for k2, i in where:
         offered_all[k2].add(i)
     n_dh = 0
+    # (each drop against a lane's options its copper cannot be laid beside, a box of the ball's drops and the lane's
+    # options: the ball's drops against the same options one row -- merge_boxes -- made after the loop)
+    drop_bx = []
     for (k, j), (esc_, drs_) in sorted(drop_hits(A, {k2: sorted(v) for k2, v in offered_all.items()}).items()):
         for key, o in sorted(by_lane(esc_).items()):
-            m.Add(others[k][2][j] + lane_sum(key, o) <= 1).OnlyEnforceIf(
-                gate('drop', A.ref, k, tag(key), lanes={key, (oname, k, 0)}))
-            n_dh += 1
+            drop_bx.append(((k, key), (j,), [i for i in o if (key, i) not in dead]))
+            in_way(others[k][2][j], 'any', opt_ix(key, o))
         for k2, j2 in sorted(drs_):
             m.AddBoolOr([others[k][2][j].Not(), others[k2][2][j2].Not()])
+            in_way(others[k][2][j], 'any', [v_ix(others[k2][2][j2])])
+            in_way(others[k2][2][j2], 'any', [v_ix(others[k][2][j])])
+            n_dh += 1
+    for (k, key), js_, is_ in merge_boxes(drop_bx):
+        m.Add(sum(others[k][2][j] for j in js_) + sum(xs[key][i] for i in is_) <= 1).OnlyEnforceIf(
+            gate('drop', A.ref, k, tag(key), lanes={key, (oname, k, 0)}))
+        n_dh += 1
+    # ---- a supply pad's TIE across an escape's run that its lane's end puts on the tie's layer: _hit reads a run on no
+    # one layer yet (joint_escape.RUN) on none, and a tie's run on B.Cu was laid across such a run put there. Each
+    # escape with a run tested against the ties near it as if the run stood on each tie's layer (A.hits['tierun'], by
+    # the escape's piece, as drop_hits keeps its answers): the tie, that move and its lane's end on that layer not all
+    tie_ = getattr(A, 'tie_pads', {})
+    if tie_ and 'dgrid' in A.hits:
+        dgrid_, tr_ = A.hits['dgrid'], A.hits.setdefault('tierun', {})
+        dbox_ = A.hits['dbox']
+        tie_hit = collections.defaultdict(lambda: collections.defaultdict(set))    # (lane, pad) -> option -> {(tie, layer)}
+        apart_ = lambda a, b: a[0] > b[2] or b[0] > a[2] or a[1] > b[3] or b[1] > a[3]    # noqa: E731
+        cells_ = lambda b: [(gx, gy) for gx in range(math.floor(b[0] / DROP_CELL), math.floor(b[2] / DROP_CELL) + 1)   # noqa: E731
+                            for gy in range(math.floor(b[1] / DROP_CELL), math.floor(b[3] / DROP_CELL) + 1)]
+        for k2, is_ in sorted(offered_all.items()):
+            if k2 in tie_:
+                continue
+            for i in sorted(is_):
+                pc2 = bm.opts[k2][i][2]
+                if not any(Lg == je.RUN for _a, _b, Lg in pc2.legs):
+                    continue
+                g = tr_.get(id(pc2))
+                if g is None or g[0] is not pc2:
+                    # (each tie drop near the escape -- one whose box stands apart from the escape's is no hit, as
+                    # drop_hits takes it -- asked against the escape with its run on each layer of the drop's)
+                    cand_, seen_ = [], set()
+                    b2_ = je._box(pc2, bm.sz['grow'])
+                    for c_ in cells_(b2_):
+                        for k, j in dgrid_.get(c_, ()):
+                            if k not in tie_ or (k, j) in seen_:
+                                continue
+                            seen_.add((k, j))
+                            if apart_(dbox_[(k, j)], b2_):
+                                continue
+                            pc_ = A.drops[k][j][1]
+                            for L_ in sorted({L_ for _a, _b, L_ in pc_.legs}):
+                                cand_.append((k, j, L_))
+                    hs = [c_ for c_, h_ in zip(cand_, _hits(A.hits, bm.sz, [
+                        (A.drops[k][j][1], pc2, bm.items[k][0] == bm.items[k2][0], L_) for k, j, L_ in cand_])) if h_]
+                    g = tr_[id(pc2)] = (pc2, tuple(hs))
+                for k, j, L_ in g[1]:
+                    if L_ not in RL:
+                        continue
+                    q = RL.index(L_)
+                    for key, i_ in where.get((k2, i), ()):
+                        if (key, i_) in dead or dom[(key, i_)][0] is not None or q not in (dom[(key, i_)][2] or ()):
+                            continue
+                        tie_hit[(key, k)][i_].add((j, q))
+                        if v_ix(xs[key][i_]) >= 0 and v_ix(ys[key][q]) >= 0:
+                            in_way(others[k][2][j], 'all', [v_ix(xs[key][i_]), v_ix(ys[key][q])])
+        # (the rows, one a box of the pad's ties, the lane's options and its layers -- the tie, the option and the layer
+        # not all three: each option's (tie, layer) pairs, the options with the same pairs together, their ties with
+        # the same layers together, then merge_boxes over the three)
+        tie_bx = []
+        for (key, k), by_i in tie_hit.items():
+            cls_ = collections.defaultdict(list)
+            for i_, s_ in by_i.items():
+                cls_[frozenset(s_)].append(i_)
+            for s_, is_ in cls_.items():
+                qs_ = collections.defaultdict(set)
+                for j, q in s_:
+                    qs_[j].add(q)
+                js_ = collections.defaultdict(list)
+                for j, q_ in qs_.items():
+                    js_[frozenset(q_)].append(j)
+                tie_bx += [((key, k), j_, is_, q_) for q_, j_ in js_.items()]
+        for (key, k), js_, is_, qs_ in merge_boxes(tie_bx):
+            m.Add(sum(others[k][2][j] for j in js_) + sum(xs[key][i] for i in is_) + sum(ys[key][q] for q in qs_) <= 2)
             n_dh += 1
     # ---- WAYS OUT: no via in a bus lane's way out of its tooth -- the lane goes on from its exit, straight out past
     # the face, at the lane's own track and the router's clearance (joint_escape.exit_ray_conflicts, the whole-array
     # fanout's own measure): a plane ball's drop, or the via of another lane's escape, a barrel through every layer
     n_way = 0
+    # (each row a box of the two lanes' choices -- the first lane's (a drop of an other ball's: ('d', its index); an
+    # option: ('x', its index)) and the second's -- by the two lanes, a way's and a pair's way's alike: the boxes of the
+    # same two lanes merged -- merge_boxes -- and made after both, one row each)
+    way_bx = []
+    alive_ = lambda key, o: [('x', i) for i in o if (key, i) not in dead]     # noqa: E731
     if 'ways' not in off:
         esc = {k2: sorted(v) for k2, v in offered_all.items()}
         opts_ = {k2: [('escape', bm.menu[k2][i], None) for i in esc.get(k2, ())]
@@ -2608,15 +3524,15 @@ def array_rows(m, A, users, gate, RL, pk, off, log, wide=(), dropped=False, oth_
         for (k, i), ms in sorted(blocked.items()):
             ne = len(esc.get(k, ()))
             # (the via's own literal: a drop's, or its lanes' options that lay the escape)
-            left = [((oname, k, 0), others[k][2][i - ne])] if i >= ne else \
-                [(key, lane_sum(key, o)) for key, o in sorted(by_lane({(k, esc[k][i])}).items())]
+            left = [((oname, k, 0), [('d', i - ne)])] if i >= ne else \
+                [(key, alive_(key, o)) for key, o in sorted(by_lane({(k, esc[k][i])}).items())]
             for key1, lit in left:
                 for key2, o in sorted(by_lane(ms).items()):
                     if key2 == key1:
                         continue            # (a pair's two legs: its own options', laid together)
-                    m.Add(lit + lane_sum(key2, o) <= 1).OnlyEnforceIf(
-                        gate('ways', A.ref, tag(key1), tag(key2), lanes={key1, key2}))
-                    n_way += 1
+                    way_bx.append(((key1, key2), lit, alive_(key2, o)))
+                    if i >= ne:
+                        in_way(others[k][2][i - ne], 'any', opt_ix(key2, o))
         # ...and a PAIR's way out: one lane to the route, from the middle of its two exits on, its two tracks and their
         # gap wide -- the legs' own rays pass either side of a via standing between them. A GND drop 0.135 mm inside
         # the berths' line, midway between a strobe pair's two berths 0.8 mm apart, was 0.4 mm from each leg's ray and
@@ -2640,6 +3556,14 @@ def array_rows(m, A, users, gate, RL, pk, off, log, wide=(), dropped=False, oth_
         for _k2, _i2, site_, r_ in vias_:
             if (site_[0], site_[1], r_) not in ring_:
                 ring_[(site_[0], site_[1], r_)] = je._ring(site_, r_)
+        # (...and the vias BY THE CELLS of a coarse grid: an option asks the cells within its reach of its exits'
+        # middle, a cell more each way -- every via its reach takes is in them, and each is asked as before. Asked of
+        # every via, each pair option's question was the whole array's vias, eleven million tests a build)
+        WCELL = 1.0
+        vgrid_ = collections.defaultdict(list)
+        for e_ in vias_:
+            vgrid_[(math.floor(e_[2][0] / WCELL), math.floor(e_[2][1] / WCELL))].append(e_)
+        left_of = {}                # (a via's ball, its option there) -> its literals' keys, as `left` reads them
         agg_ = {}
         for b, k_ in users:
             opts = b.E.T if k_ == 0 else b.E.B
@@ -2661,25 +3585,36 @@ def array_rows(m, A, users, gate, RL, pk, off, log, wide=(), dropped=False, oth_
                     reach_ = max(back, je.LANE_REACH) + bar_p + 1.0
                     own_ = {mv.gid[1] for mv in opts[lane][i][0]}
                     ax_ = 1 if u[0] else 0          # (the axis ACROSS the way)
-                    for k2, i2, site, r_ in vias_:
-                        if k2 in own_ or abs(site[0] - mid[0]) > reach_ or abs(site[1] - mid[1]) > reach_:
-                            continue
-                        rg_ = ring_[(site[0], site[1], r_)]
-                        if abs(site[ax_] - mid[ax_]) - rg_ >= bar_p + 1e-6 or \
-                                je._pt_seg(site, a, e) - rg_ >= bar_p - 1e-9:
-                            continue
-                        ne = len(esc.get(k2, ()))
-                        left = [((oname, k2, 0), ('drop', k2, i2 - ne))] if i2 >= ne else \
-                            [(key2, ('lane', tuple(sorted(o)))) for key2, o in
-                             sorted(by_lane({(k2, esc[k2][i2])}).items())]
-                        for key2, lid in left:
-                            if key2 != key:
-                                agg_.setdefault((key, key2, lid), set()).add(i)
+                    cx0_, cx1_ = math.floor((mid[0] - reach_) / WCELL) - 1, math.floor((mid[0] + reach_) / WCELL) + 1
+                    cy0_, cy1_ = math.floor((mid[1] - reach_) / WCELL) - 1, math.floor((mid[1] + reach_) / WCELL) + 1
+                    for gx_ in range(cx0_, cx1_ + 1):
+                        for gy_ in range(cy0_, cy1_ + 1):
+                            for k2, i2, site, r_ in vgrid_.get((gx_, gy_), ()):
+                                if k2 in own_ or abs(site[0] - mid[0]) > reach_ or abs(site[1] - mid[1]) > reach_:
+                                    continue
+                                rg_ = ring_[(site[0], site[1], r_)]
+                                if abs(site[ax_] - mid[ax_]) - rg_ >= bar_p + 1e-6 or \
+                                        je._pt_seg(site, a, e) - rg_ >= bar_p - 1e-9:
+                                    continue
+                                left = left_of.get((k2, i2))
+                                if left is None:
+                                    ne = len(esc.get(k2, ()))
+                                    left = left_of[(k2, i2)] = [((oname, k2, 0), ('drop', k2, i2 - ne))] if i2 >= ne \
+                                        else [(key2, ('lane', tuple(sorted(o)))) for key2, o in
+                                              sorted(by_lane({(k2, esc[k2][i2])}).items())]
+                                for key2, lid in left:
+                                    if key2 != key:
+                                        agg_.setdefault((key, key2, lid), set()).add(i)
         for (key, key2, lid), is_ in sorted(agg_.items(), key=repr):
-            lit = others[lid[1]][2][lid[2]] if lid[0] == 'drop' else lane_sum(key2, set(lid[1]))
-            m.Add(sum(xs[key][i] for i in sorted(is_)) + lit <= 1).OnlyEnforceIf(
-                gate('ways', A.ref, tag(key), tag(key2), lanes={key, key2}))
-            n_way += 1
+            way_bx.append(((key, key2), [('x', i) for i in is_],
+                           [('d', lid[2])] if lid[0] == 'drop' else alive_(key2, lid[1])))
+            if lid[0] == 'drop':
+                in_way(others[lid[1]][2][lid[2]], 'any', opt_ix(key, is_))
+    unit_sum = lambda key, us: sum(others[key[1]][2][j] if c_ == 'd' else xs[key][j] for c_, j in us)   # noqa: E731
+    for (key1, key2), a_, b_ in merge_boxes(way_bx):
+        m.Add(unit_sum(key1, a_) + unit_sum(key2, b_) <= 1).OnlyEnforceIf(
+            gate('ways', A.ref, tag(key1), tag(key2), lanes={key1, key2}))
+        n_way += 1
     # ---- PAIRS WHOLE: no other lane's exit between a pair's two exits on the pair's layer there -- a pair is one lane
     # to the route (whole_frame's PairSplit: a memory bus's data net left on the surface between a strobe pair's two
     # surface teeth, and the bus's step refused the board)
@@ -2707,6 +3642,7 @@ def array_rows(m, A, users, gate, RL, pk, off, log, wide=(), dropped=False, oth_
         for d_ in by_face:
             by_face[d_].sort()
         at_face = {d_: [e_[0] for e_ in es_] for d_, es_ in by_face.items()}
+        pw_bx = []
         for (key, lo, hi, a0_, a1_), mine in sorted(spans.items()):
             between = collections.defaultdict(set)          # another lane -> its options with an exit between the two
             for _p, k2, j in every_[bisect.bisect_right(pos_, lo):bisect.bisect_left(pos_, hi)]:
@@ -2721,9 +3657,12 @@ def array_rows(m, A, users, gate, RL, pk, off, log, wide=(), dropped=False, oth_
                     on = [j for j in sorted(js) if q in lay_of(k2, j)]
                     here = [i for i in mine if q in lay_of(key, i)]
                     if on and here:
-                        m.Add(sum(xs[key][i] for i in here) + sum(xs[k2][j] for j in on) + ys[key][q] + ys[k2][q]
-                              <= 3).OnlyEnforceIf(gate('pairs', A.ref, tag(key), tag(k2), lanes={key, k2}))
-                        n_pw += 1
+                        pw_bx.append(((key, k2, q), here, on))
+        # (each a box of the pair's options and the other lane's on one layer: merge_boxes, one row each)
+        for (key, k2, q), here, on in merge_boxes(pw_bx):
+            m.Add(sum(xs[key][i] for i in here) + sum(xs[k2][j] for j in on) + ys[key][q] + ys[k2][q]
+                  <= 3).OnlyEnforceIf(gate('pairs', A.ref, tag(key), tag(k2), lanes={key, k2}))
+            n_pw += 1
     # ---- A BLOCKED FRONT'S VIA: a single lane's exit that meets copper straight ahead on its layer changes layer
     # BEFORE it (whole_ends FRONT_VIA; bus_plan tells the solve where) -- a via in its own way out, a barrel through
     # every layer, right outside the array. No other lane leaves by an exit within a via's room of that way out, on
@@ -2735,6 +3674,7 @@ def array_rows(m, A, users, gate, RL, pk, off, log, wide=(), dropped=False, oth_
         # (a via's radius, the clearance and half the lane's track: the array's own sizes -- bm.sz, the menus')
         R_ = int(round(1000 * (bm.sz['vr'] + bm.sz['cl'] + bm.sz['tw'] / 2)))
         every_ = sorted((d_, p_, key, i) for (key, i), es in exits.items() if (key, i) not in dead for p_, d_ in es)
+        fv_bx = []
         for b, k_ in users:
             opts = b.E.T if k_ == 0 else b.E.B
             for lane, lg in b.E.lanes:
@@ -2753,17 +3693,23 @@ def array_rows(m, A, users, gate, RL, pk, off, log, wide=(), dropped=False, oth_
                         if d_ == d0 and key2 != key and abs(p_ - p0) < R_:
                             beside[key2].add(j)
                     for key2, js in sorted(beside.items()):
-                        m.Add(xs[key][i] + lane_sum(key2, js) <= 1).OnlyEnforceIf(
-                            gate('fronts', A.ref, tag(key), tag(key2), lanes={key, key2}))
-                        n_fv += 1
+                        fv_bx.append(((key, key2), (i,), [j for j in js if (key2, j) not in dead]))
+        # (each a box of the lane's option and the other lane's beside it: merge_boxes, one row each)
+        for (key, key2), is_, js_ in merge_boxes(fv_bx):
+            m.Add(sum(xs[key][i] for i in is_) + sum(xs[key2][j] for j in js_) <= 1).OnlyEnforceIf(
+                gate('fronts', A.ref, tag(key), tag(key2), lanes={key, key2}))
+            n_fv += 1
     log(f'  {A.ref}: {sum(len(b.E.lanes) for b, _k in users)} bus lanes and {len(A.okeys)} other balls, each served -- '
         f'{n_via} groups of vias, {n_pt} points on a layer one lane each ({len(used)} lane-at-point literals), '
         f'{sum(len(o[2]) for o in others.values())} drops in {n_dh} rows, {n_way} ways out kept clear of a via, '
         f'{n_fv} rows keeping a blocked front\'s via clear of the exits beside it, '
-        f'{n_pw} rows keeping a pair\'s exits together, {len(dead)} options not offered')
-    return types.SimpleNamespace(others=others, cost=cost, plane=plane, lits=lits, stuck=stuck, fans=fans)
+        f'{n_pw} rows keeping a pair\'s exits together, {len(dead)} options not offered'
+        + (f', {n_nofan} plane balls offered no fan-out (the state before drops them)' if n_nofan else ''))
+    return types.SimpleNamespace(others=others, cost=cost, plane=plane, lits=lits, stuck=stuck, fans=fans, tie_u=tie_u,
+                                 untied=untied, way=way)
 
 
+@lns_rows
 def region_rows(m, A, users, gate, RL, P):
     """THE REGIONS at array `A`, added to `m`: on each layer, each bus's exits ONE stretch round the array with no
     other bus's among them -- every other bus's exits there outside the stretch its own span, or its own round theirs,
@@ -2863,6 +3809,7 @@ def lane_heads(m, A, b, k_, way_b, P):
     return out
 
 
+@lns_rows
 def between_rows(m, A, users, gate, RL):
     """THE MEETINGS BETWEEN BUSES at array `A`, added to `m`. Each lane runs round `A` from its exit to where it is
     headed (lane_heads), the nearer way from its own bus's face (as the bus's own model unrolls its exits from the
@@ -3206,6 +4153,231 @@ def short_named(chk, state, rungs):
             and rooms.get(l_) and room_on_a_rung(rooms[l_], rungs)}
 
 
+def prior_rules(b, learned, log):
+    """THE RULES THE CHECKS REFUSE ON, HELD BEFORE THE SEARCH, of bus `b`: measured once, by the whole solve's own
+    reading (whole_solve.solve's `measure`) of each lane's room for a change and of each keep-out on its way, on its
+    start's ends (B.own) and on the start with each end of every lane moved to its nearest option on each face of its
+    array -- an end read with no via of its own at its stub's end, the array's edge as crowded as every refusal of
+    these found it. Taught as those refusals teach, before any of them: a lane with NO PLACE FOR A CHANGE -- its
+    window empty, a length (`room_prior`: every lane of its kind as short), or every place in it under a via cut at
+    the parts' pads along its way (`cut_prior`: the lane on ends of the kind) -- changes no layer on such ends; an end
+    with A KEEP-OUT ON ITS WAY before the lane's first place for a change is not on the keep-out's layers, on that
+    face (`endface`). Returns (short, cut out, keep-out ends) taught, or None where nothing could be measured"""
+    import braid as bd
+    import joint_escape as je
+    import rules as _rules
+    import whole_frame
+    import whole_solve
+    E, own = b.E, getattr(b, 'own', None)
+    if not own:
+        return None
+    RL = E.RL
+    lgs_ = dict(E.lanes)
+    t0 = time.time()
+
+    def layers_of(state):
+        # (the measure's own layers: an end's fixed layer, else its neck's, else any it may take)
+        lay = {}
+        for l_, lg in E.lanes:
+            q_ = []
+            for k_, opts in ((0, E.T), (1, E.B)):
+                fx_, nk_, ok_ = E.end_domain(opts[l_][state[l_][k_]], k_, lg)
+                q_.append(fx_ if fx_ is not None else nk_ if nk_ is not None else (min(ok_) if ok_ else 0))
+            lay[l_] = tuple(q_)
+        return lay
+
+    def measure_(state):
+        """(the measure of `state`, the plan's frame sign), or (None, None) where no frame stands on it"""
+        lay = layers_of(state)
+        was_ = getattr(b, 'plan', None)
+        try:
+            for _t in range(8):
+                b.plan, row_ = bus_plan(b, state, lay, RL)
+                chi_ = int(b.plan.get('chi') or 1)
+                # (the bus's own ends laid as the checks lay them -- each lane's moves at an array, a row part's berths
+                # with their vias: an end on a via of its own is a via end, its layer the solve's, as on the checks'
+                # benches. Laid bare, no end was one, and a lane's end between a pair's tips split the pair)
+                laid_ = [(b.to_bare[nid_], je.Piece(None, [(b.F.pt(p_), b.F.pt(q_), L_) for p_, q_, L_ in legs_],
+                                                    [(b.F.pt(site_), bd.VIA_SIZE / 2, bd.VIA_DRILL / 2)]
+                                                    if site_ is not None else [], []), None, _rules.active().fan_track,
+                          E.st['dref']) for nid_, legs_, site_ in row_ if nid_ in b.to_bare]
+                for k_ in (0, 1):
+                    A_ = b.arr[k_]
+                    for l_, lg in (E.lanes if A_ is not None else ()):
+                        for mv_ in (E.T, E.B)[k_][l_][state[l_][k_]][0]:
+                            if getattr(mv_, 'gid', None) is not None:
+                                _r, kk_, ii_ = mv_.gid
+                                laid_.append((A_.bm.items[kk_][1].net_id, A_.bm.opts[kk_][ii_][2], RL[lay[l_][k_]],
+                                              A_.bm.sz['tw'], A_.ref))
+                try:
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        ctx = bus_bench(b, laid_, RL)
+                        if ctx is None:
+                            return None, None
+                        return whole_solve.solve(ctx, bus_dest(E.st), front=b.plan.get('front') or {}, check=True,
+                                                 measure=True), chi_
+                except whole_frame.PairSplit as e_:
+                    # (a lane's end left between a pair's tips on the pair's layer splits the pair, which the frame
+                    # refuses: each such end moved to another layer it may take, and asked again. The model's own
+                    # states never split a pair; the rooms and the keep-outs are not of those layers)
+                    moved_ = False
+                    for p_, w_, bs_ in e_.splits:
+                        k_ = 0 if w_ == 'tooth' else 1
+                        qp_ = lay[p_][k_] if p_ in lay else None
+                        for o_ in bs_:
+                            if o_ not in lay:
+                                continue
+                            fx_, _nk, ok_ = E.end_domain((E.T, E.B)[k_][o_][state[o_][k_]], k_, lgs_[o_])
+                            alt_ = [q_ for q_ in sorted(ok_ or ()) if q_ != qp_] if fx_ is None else []
+                            if alt_ and lay[o_][k_] != alt_[0]:
+                                lay[o_] = tuple(alt_[0] if kk_ == k_ else lay[o_][kk_] for kk_ in (0, 1))
+                                moved_ = True
+                    if not moved_:
+                        return None, None
+            return None, None
+        except (SystemExit, Exception):         # (a far face, a pair split no layer answers: no frame)
+            return None, None
+        finally:
+            b.plan = was_
+    # (the start, and the start with each end of every lane moved to its nearest clean option on each face of its
+    # array: a keep-out is in the way of a face, and a lane whose start leaves by another face is measured there too --
+    # measured on the start alone, a lane's tooth the search later moved onto the face before the keep-out was
+    # refused for it at a check)
+    variants = [('the start', own)]
+    for k_, opts, box_ in ((0, E.T, b.boxes[0]), (1, E.B, b.boxes[1])):
+        fc_ = {(l_, i_): whole_frame.face(o_[1], box_) for l_ in lgs_ for i_, o_ in enumerate(opts[l_]) if not o_[4]}
+        for f_ in sorted(set(fc_.values())):
+            st_, n_ = {}, 0
+            for l_ in lgs_:
+                i0_ = own[l_][k_]
+                c_ = [i_ for i_ in range(len(opts[l_])) if fc_.get((l_, i_)) == f_]
+                if fc_.get((l_, i0_)) == f_ or not c_:
+                    st_[l_] = own[l_]
+                    continue
+                i_ = min(c_, key=lambda i_: (math.dist(opts[l_][i_][1], opts[l_][i0_][1]), i_))
+                st_[l_] = (i_, own[l_][1]) if k_ == 0 else (own[l_][0], i_)
+                n_ += 1
+            if n_:
+                variants.append((f'{("teeth", "berths")[k_]} on {f_}', st_))
+    L_ = learned.setdefault(b.name, {'nochg': set(), 'nocross': set(), 'nogoods': [], 'xl': {}, 'hands': set(),
+                                     'endlay': []})
+    rp_, cp_, ef_ = L_.setdefault('room_prior', {}), L_.setdefault('cut_prior', set()), L_.setdefault('endface', [])
+    short_, cut_, ends_, said_ = set(), set(), [], []
+    for vn_, st_ in variants:
+        Mz, chi_ = measure_(st_)
+        said_.append(vn_ + ('' if Mz is not None else ' (no frame)'))
+        if Mz is None:
+            continue
+        for l_ in Mz['short']:
+            if l_ in lgs_:
+                kd_, ln_ = lane_run(b, l_, st_[l_][0], st_[l_][1])
+                rp_[kd_] = max(rp_.get(kd_, -1e9), ln_)
+                short_.add(l_)
+        for l_ in Mz['cutout']:
+            if l_ in lgs_:
+                cp_.add((l_, lane_run(b, l_, st_[l_][0], st_[l_][1])[0]))
+                cut_.add(l_)
+        for l_, k_, ls_, _lo, _hi, isl_ in Mz['islands']:
+            if l_ not in lgs_:
+                continue
+            f_ = whole_frame.face((E.T, E.B)[k_][l_][st_[l_][k_]][1], b.boxes[k_])
+            for L_n in ls_:
+                L_n = bd.other_layer(L_n) if chi_ < 0 else L_n     # (a plan in the turned-over pair frame: named back)
+                e_ = (l_, k_, f_, RL.index(L_n)) if L_n in RL else None
+                if e_ is not None and e_ not in ef_:
+                    ef_.append(e_)
+                    ends_.append(f'{l_} {("tooth", "berth")[k_]} {f_} off {L_n} ({isl_[len("chan "):]})')
+    # (...and EVERY KIND A SHORT LANE CAN TAKE -- its tooth's face and its berth's -- at the LONGEST pair of its
+    # options of the kind, and at the shortest where the longest has a window: the start and one face moved at a time
+    # stand on a few kinds, and a kind none of them stands on had no rule. Seed 6: a pair lane's 54 option pairs of
+    # one kind, 1.76 to 2.57 mm, none measured; the search's end took one 1.90 mm long, and the check refused it for
+    # no room, its repair and the search after it some 400 s of the run)
+    n_kind = 0
+    kinds_ = collections.defaultdict(dict)          # kind -> {short lane: [(length, tooth, berth) of the kind]}
+    for l_ in sorted(short_):
+        for i_ in range(len(E.T[l_])):
+            if E.T[l_][i_][4]:
+                continue
+            for j_ in range(len(E.B[l_])):
+                if not E.B[l_][j_][4]:
+                    kd_, ln_ = lane_run(b, l_, i_, j_)
+                    kinds_[kd_].setdefault(l_, []).append((ln_, i_, j_))
+    for kd_ in sorted(kinds_, key=str):
+        for pick_ in (max, min):
+            st_, at_ = dict(own), {}
+            for l_, ps_ in sorted(kinds_[kd_].items()):
+                ln_, i_, j_ = pick_(ps_)
+                if rp_.get(kd_, -1e9) < ln_ - 1e-6:         # (not covered at this length already)
+                    st_[l_], at_[l_] = (i_, j_), ln_
+            if not at_:
+                continue
+            Mz, _chi = measure_(st_)
+            if Mz is None:
+                continue
+            for l_ in Mz['short']:
+                if l_ in at_:
+                    rp_[kd_] = max(rp_.get(kd_, -1e9), at_[l_])
+                    n_kind += 1
+            for l_ in Mz['cutout']:
+                if l_ in at_:
+                    cp_.add((l_, kd_))
+    if kinds_:
+        said_.append(f'{len(kinds_)} kinds of the short lanes\' ends at their longest and shortest ({n_kind} short)')
+    log(f'  {b.name}: the rules held before the search ({time.time() - t0:.0f} s), measured on {", ".join(said_)}: '
+        f'{len(short_)} lane(s) with no window for a change' + (f' ({", ".join(sorted(short_)[:8])})' if short_ else '')
+        + f', {len(cut_)} with every place in it under a via cut' + (f' ({", ".join(sorted(cut_)[:8])})' if cut_ else '')
+        + f', {len(ends_)} end(s) off a keep-out\'s layer on their face' + (f' ({"; ".join(ends_[:8])})' if ends_ else ''))
+    return len(short_), len(cut_), len(ends_)
+
+
+def state_rules(b, laid, RL, learned):
+    """THE CHECKS' RULES READ OFF A STATE BEFORE THE CHECK (a search that keeps its model, RULES_FIRST): bus `b`'s ends
+    as the state has them (b.state, its plan b.plan) on the field as `laid`, measured by the whole solve's own reading
+    -- each lane's room for a change, every place in it under a via cut, each keep-out on its way before its first
+    place for a change (whole_solve.solve's `measure`, as prior_rules measures the start) -- and taught as prior_rules
+    teaches them. Returns the lessons new to `learned`: [('room', kind, the length held before, the length now),
+    ('cut', (lane, kind)), ('face', (lane, end, face, layer))]"""
+    import braid as bd
+    import whole_frame
+    import whole_solve
+    E = b.E
+    L_ = learned.setdefault(b.name, {'nochg': set(), 'nocross': set(), 'nogoods': [], 'xl': {}, 'hands': set(),
+                                     'endlay': []})
+    rp_, cp_, ef_ = L_.setdefault('room_prior', {}), L_.setdefault('cut_prior', set()), L_.setdefault('endface', [])
+    with contextlib.redirect_stdout(io.StringIO()):
+        ctx = bus_bench(b, laid, RL)
+        if ctx is None:
+            return []
+        Mz = whole_solve.solve(ctx, bus_dest(E.st), front=b.plan.get('front') or {}, check=True, measure=True)
+    if not Mz:
+        return []
+    chi_ = int(b.plan.get('chi') or 1)
+    st_, lgs_, new = b.state, dict(E.lanes), []
+    for l_ in Mz['short']:
+        if l_ in lgs_:
+            kd_, ln_ = lane_run(b, l_, st_[l_][0], st_[l_][1])
+            if ln_ > rp_.get(kd_, -1e9) + 1e-6:
+                new.append(('room', kd_, rp_.get(kd_), ln_))
+                rp_[kd_] = ln_
+    for l_ in Mz['cutout']:
+        if l_ in lgs_:
+            e_ = (l_, lane_run(b, l_, st_[l_][0], st_[l_][1])[0])
+            if e_ not in cp_:
+                cp_.add(e_)
+                new.append(('cut', e_))
+    for l_, k_, ls_, _lo, _hi, _isl in Mz['islands']:
+        if l_ not in lgs_:
+            continue
+        f_ = whole_frame.face((E.T, E.B)[k_][l_][st_[l_][k_]][1], b.boxes[k_])
+        for L_n in ls_:
+            L_n = bd.other_layer(L_n) if chi_ < 0 else L_n
+            e_ = (l_, k_, f_, RL.index(L_n)) if L_n in RL else None
+            if e_ is not None and e_ not in ef_:
+                ef_.append(e_)
+                new.append(('face', e_))
+    return new
+
+
 def bus_check(b, laid, RL, save=None, plans=None):
     """THE WHOLE SOLVE'S VERDICT on bus `b`'s ends as the model chose them (whole_ends.solve_check's, `exact`, on the
     group's own bench -- bus_bench): {'plan', 'status', 'core' (pairs of lanes whose crossing has no window), 'lanes'
@@ -3251,8 +4423,10 @@ def _bus_check(b, ctx, dest_, RL, buf_, whole_frame, whole_solve, hint_=None):
     """bus_check's verdict, the solve's console in `buf_`"""
     with contextlib.redirect_stdout(buf_):
         try:
+            t_v = time.time()
             J = whole_solve.solve(ctx, dest_, front=b.plan.get('front') or {}, check=True, core=True, hint=hint_,
                                   cores=True)
+            print(f'   bus_check: the verdict\'s solve [{(J or {}).get("status")}] {time.time() - t_v:.0f}s')
         except whole_frame.PairSplit as e:
             at_ = {}
             for p_, w_, bs_ in e.splits:
@@ -3267,6 +4441,12 @@ def _bus_check(b, ctx, dest_, RL, buf_, whole_frame, whole_solve, hint_=None):
                'core': [tuple(k_) for k_ in (J or {}).get('core') or []], 'lanes': [],
                'nochange': list((J or {}).get('nochange') or []), 'ends_y': (J or {}).get('ends_y') or {},
                'short': list((J or {}).get('nochange') or [])}
+        # (...and a lane whose window for a change HAS places, every one of them under a via cut -- the solve's
+        # `cutout`: no change fits in it on these ends either, and it is held to one layer as one whose window is
+        # empty is. Not its length's doing, so not among the `short`. The cuts are no assumption of the check's, and
+        # neither core names the lane: a lane with its ends on two layers and its 0.73 mm of room wholly cut was a
+        # refusal of no lane and no rule, twice running, and the model ended with no plan and nothing to learn)
+        out['nochange'] = sorted(set(out['nochange']) | set((J or {}).get('cutout') or []))
         if (J or {}).get('hint'):
             out['hint'] = J['hint']         # (the plan itself: bus_check keeps it for the bus's next check)
         out['vban'] = [(n_, int(k_), list(ls_)) for n_, k_, ls_ in (J or {}).get('vban') or []]
@@ -3297,7 +4477,10 @@ def _bus_check(b, ctx, dest_, RL, buf_, whole_frame, whole_solve, hint_=None):
             # -- which rule of a lane cannot hold, a pair's hands among them -- and the crossings their core names
             # with them. Asked once: the lanes' own core, every rule of a lane as one, was a second solve as long
             # that named lanes this one names by their rules)
+            t_v = time.time()
             Jr = whole_solve.solve(ctx, dest_, front=b.plan.get('front') or {}, check=True, core=True, rules=True)
+            print(f'   bus_check: the rules\' solve [{(Jr or {}).get("status")}] {time.time() - t_v:.0f}s, '
+                  f'{len((Jr or {}).get("rules") or [])} rule(s)')
             out['core'] = [tuple(k_) for k_ in (Jr or {}).get('core') or []]
             out['rules'] = sorted({(r_[0], r_[1]) for r_ in (Jr or {}).get('rules') or []})
             out['lanes'] = sorted({l_ for l_, _f in out['rules']} | {l_ for k_ in out['core'] for l_ in k_})
@@ -3317,13 +4500,46 @@ def _bus_check(b, ctx, dest_, RL, buf_, whole_frame, whole_solve, hint_=None):
                 # are, and taught as they are. Unnamed, the refusal taught nothing: the repair held every lane, the
                 # same ends were refused again, and the model ended with no plan and nothing to learn -- on ends its
                 # own objective ranked a tenth better than the state a run before it had been laid on)
+                t_v = time.time()
                 Jc = whole_solve.solve(ctx, dest_, front=b.plan.get('front') or {}, crowd=True, check=True)
+                print(f'   bus_check: the crowd diagnosis (no lane named) {time.time() - t_v:.0f}s')
                 out['crowded'] = sorted((Jc or {}).get('crowded') or [])
                 out['lanes'] = list(out['crowded'])
+                crowd_cores(out, Jc)
+        elif not out['plan'] and out['status'] == 'UNKNOWN' and not out['core']:
+            # (NO VERDICT IN THE CHECK'S TIME AND NO CROSSING NAMED: the crowd diagnosis, as the bus's own step asks it
+            # of a solve with no plan in its time (whole_solve's SOLVE_CROWD) -- the lanes it names are the ones that
+            # step leaves open, so they are the refusal's here, taught as a rules core's are. Read as undecided, it
+            # taught nothing: a 50-lane bus's four most-crossed lanes held one layer each, the check undecided after
+            # every search, the ends stood, and the step left those four open, crowded, as its own diagnosis named them.
+            # A diagnosis naming EVERY lane that crosses another found no plan of any crossing in its time -- it says
+            # nothing of these ends, and the check stays undecided: a 53-lane bus's named all 52 of its lanes with a
+            # crossing, unproved, bound 0)
+            t_v = time.time()
+            Jc = whole_solve.solve(ctx, dest_, front=b.plan.get('front') or {}, crowd=True, check=True)
+            print(f'   bus_check: the crowd diagnosis (undecided) {time.time() - t_v:.0f}s')
+            cr_ = sorted((Jc or {}).get('crowded') or [])
+            xl_ = {n_ for k_ in ((Jc or {}).get('cross') or {}) for n_ in k_.split('|')}
+            if cr_ and not xl_ <= set(cr_):
+                out['crowded'] = cr_
+                out['lanes'] = list(cr_)
+                crowd_cores(out, Jc)
     return out
 
 
-def repair_holds(mg, buses, fresh, prev_x, held_idx, let_go=True, refused=False, work=20.0):
+def crowd_cores(out, Jc):
+    """THE STRETCHES WHERE A CROWDED LANE IS CROWDED, a check's lesson (bus_check): each run of its crossings the crowd
+    diagnosis' plan stands too close (whole_solve's `crowd_cores`) a core of crossings, `cores`, taught as a core with
+    no window is -- those crossings not all again, wherever the ends that make them stand, and priced (`core`) -- so the
+    ends search leaves that kind of state, not only those ends: told the refused ends alone, it moved one of them over
+    and made the same crowding again, three checks running"""
+    cs_ = [[tuple(k_) for k_ in c_] for c_ in (Jc or {}).get('crowd_cores') or () if len(c_) > 1]
+    if cs_:
+        out['cores'] = cs_
+        out['core'] = sorted({k_ for c_ in cs_ for k_ in c_})
+
+
+def repair_holds(mg, buses, fresh, prev_x, held_idx, let_go=True, refused=False, work=20.0, apart=()):
     """THE REPAIR'S HELD ENDS, after a check's refusal: every lane the refusal did not name -- nor that crossed one it
     named -- held on the ends its last state had (`held_idx`), on model `mg` (every rule's gate set). The held lanes
     that CANNOT stand with what the refusal taught are let go too: asked with each held end an assumption, a "no
@@ -3333,7 +4549,12 @@ def repair_holds(mg, buses, fresh, prev_x, held_idx, let_go=True, refused=False,
     the lanes left free, where under assumptions it searches the whole of it; the assumptions are asked only where
     that has no state, for the names -- and not at all without `let_go` (a model whose held lanes are offered the one
     option: none can be let go on it). `refused`: the held ends are KNOWN to have no state (the repair's own search
-    proved it): the names asked for at once, each solve in `work` deterministic seconds. Returns (the lanes left free, {a held end's variable: its (bus, lane)}, the
+    proved it): the names asked for at once, each solve in `work` deterministic seconds. `apart`: the buses whose
+    refusal was read from its CROSSINGS ALONE (bus_check's `crossing`) -- the lanes of those crossings are free, and
+    the lanes that cross them stay held: the core says those crossings' windows cannot hold together, which the
+    lanes of them answer by their ends -- freed with their crossers, a lane across a whole bus took every lane of it
+    into the repair, 43 of 47 freed for a refusal naming seven. Where the held ones cannot stand with what it
+    taught, they are let go as ever. Returns (the lanes left free, {a held end's variable: its (bus, lane)}, the
     lanes let go, {bus: {lane: why it is free}}, the last answer's solver, its status)"""
     from ortools.sat.python import cp_model
     import cp_seed
@@ -3342,12 +4563,13 @@ def repair_holds(mg, buses, fresh, prev_x, held_idx, let_go=True, refused=False,
         fr_ = set(fresh.get(b.name, ()))
         ri_ = info.setdefault(b.name, {})
         ri_.update({l_: 'named' for l_ in fr_ if l_ in b.J.lanes})
-        for pr_ in prev_x.get(b.name, ()):
+        px_ = () if b.name in apart else prev_x.get(b.name, ())
+        for pr_ in px_:
             if fr_ & set(pr_):
                 for l2_ in pr_:
                     if l2_ not in fr_ and l2_ in b.J.lanes:
                         ri_.setdefault(l2_, 'crossed ' + '/'.join(sorted(set(pr_) & fr_)))
-        fr_ |= {l2_ for pr_ in prev_x.get(b.name, ()) if fr_ & set(pr_) for l2_ in pr_}
+        fr_ |= {l2_ for pr_ in px_ if fr_ & set(pr_) for l2_ in pr_}
         n_free += len(fr_ & set(b.J.lanes))
         for l_ in b.J.lanes:
             if l_ in fr_:
@@ -3595,6 +4817,29 @@ def main():
     off = {f[len('--no-'):] for f in flags if f.startswith('--no-')}       # (a rule left out: --no-vias/runs/region)
     os.makedirs(os.path.join(out, 'source'), exist_ok=True)
     log = lambda *a: print(*a, flush=True)   # noqa: E731
+    # (THE SUPPLY ISLANDS THE ROUND BEFORE CUT, route_bus.supply_cuts' file in its work: no run of another net's on
+    # their layer inside them in this round's menus -- array_rules, before the arrays are built)
+    global CUT_ISLANDS
+    fb0_ = next((a.split('=', 1)[1] for a in flags if a.startswith('--feedback=')), None)
+    sc0_ = os.path.join(fb0_, 'supply_cuts.json') if fb0_ else None
+    if sc0_ and os.path.isfile(sc0_):
+        CUT_ISLANDS = {tuple(t_) for t_ in json.load(open(sc0_)).get('islands') or ()}
+        log(f'  the round before cut {len(CUT_ISLANDS)} supply island(s) off a load of theirs: '
+            + ', '.join(f'{nm_.split("/")[-1]} on {L_}' for L_, nm_ in sorted(CUT_ISLANDS))
+            + ' -- no run of another net\'s on their layer inside them this round')
+    # (THE OWN-MODEL SEARCH, GROUP_ENDS_LNS unset or 1 -- every tier_search call answered by ends_lns on a model it
+    # reads whole, and with it the four that keep that model: BUILD_ONCE, RULES_FIRST, CHECK_FIRST, FIRST_SUPER.
+    # GROUP_ENDS_LNS=0: none of them, CP-SAT's own search of the whole model)
+    global BUILD_ONCE, RULES_FIRST, CHECK_FIRST, FIRST_SUPER
+    lns_ = awx_settings.get('GROUP_ENDS_LNS') or '1'
+    if lns_ not in ('0', '1'):
+        raise SystemExit(f'group_ends: GROUP_ENDS_LNS={lns_!r} -- 1 (the own-model search, the default) or 0')
+    BUILD_ONCE = RULES_FIRST = CHECK_FIRST = lns_ == '1'      # (FIRST_SUPER stays off: on the two largest boards its
+    # one first-state question on the whole superset ended UNKNOWN and the group had no state -- the prepare finds one)
+    own_search = None
+    if lns_ == '1':
+        import ends_lns
+        own_search = ends_lns.Search(out, log)
     est_parts = {}              # (two routing layers) bus -> its state's estimate: its end vias and its forced changes
     caps = {}
     for f in sorted(os.listdir(cap_dir)):
@@ -3611,6 +4856,7 @@ def main():
                                'board': os.path.abspath(board), 'flags': flags})
     TR = run_trace.Trace(os.path.join(out, 'checks.jsonl'))
     trace_prev = {}             # bus -> {lane: ((its tooth's signature, layer), (its berth's ...))}: the state before
+    none_before = set()         # (array, ball): the costly balls whose own question last found no way (tier_search)
     first = next(iter(caps.values()))
     srefs = {cap['st']['sref'] for cap in caps.values()}
     if len(srefs) != 1:
@@ -3684,20 +4930,6 @@ def main():
         from coherent_nets import by_key
         byk0 = by_key(bpcb)
         ties_of, tie_sites = [], []
-        # (THE PULLS: each bus's nets with other pads beside their two ends, as its own step reads them
-        # (route_bus.pulled_nets) -- their stub pads off their nets while the field's passives are nudged, write_field)
-        import make_bench as mb
-        pulls = []
-        for nm, cap in caps.items():
-            st = cap['st']
-            mine_ = {byk0[n][1].name for n in st['launch'] if n in byk0}
-            for d_ in st.get('dests') or [st['dref']]:
-                for n_, ps_ in sorted(rb.pulled_nets(bpcb, sref, d_, mb.pair_nets(bpcb, sref, d_)).items()):
-                    if n_ in mine_:
-                        pulls += [p_ for p_ in ps_ if p_ not in pulls]
-        if pulls:
-            log(f'  {len(pulls)} pull pad(s) of the buses\' nets, off their nets while the field\'s passives are nudged: '
-                + ', '.join(sorted(f'{p_.component_ref}.{p_.pad_number}' for p_ in pulls)[:24]))
         for nm, cap in caps.items():
             st = cap['st']
             if len(st.get('dests') or [st['dref']]) == 1 and not em.row_part(bpcb.footprints[st['dref']]):
@@ -3722,6 +4954,7 @@ def main():
         for ref, bus_of in at.items():
             t0 = time.time()
             A = arrays[ref] = build_array(bpcb, ref, bus_of)
+            ties_apart(A, at, bpcb)
             n0_ = sorted(len(A.offer[k]) for k in A.bm.items)
             log(f'  {ref}: {len(A.ball_of)} bus balls, {sum(1 for k in A.okeys if k not in A.drops)} other signal '
                 f'balls' + (f' ({len(A.served)} more served already, their copper the board\'s)' if A.served else '')
@@ -3912,8 +5145,8 @@ def main():
     # refused (each lane's two ends by their signature, so that they stand on a menu built again)
     learned = {}
     oth_ban = set()             # (array, ball, 'x' a fan-out / 'd' a drop, which): an other ball's choice ruled out
+    fan_named = set()           # (array, ball): a plane ball a refusal named, given its fan-out back (array_rows' fan_ok)
     from_first = False          # (--from) the first model built from the run before: its last state the ends wanted
-    held = {}                   # a part the nudge could not clear -> its pads where it came: no copper on them (array_rows)
     # ---- FROM A RUN BEFORE (--from=ITS OUT) and WHAT ITS BUSES' STEPS FOUND (--feedback=THEIR OUT): the model as that
     # run left it -- the balls widened, the buses on the lines, what the checks taught, each bus's cut, the last state
     # -- solved again with the ends a step's audits found crowded RULED OUT: a lane's end at the very place (and, an
@@ -4032,7 +5265,6 @@ def main():
         found_at = dict(prev_bus)       # (each bus's state as the run before left it: `prev_bus` moves on with this run)
         layers_want = R_['layers_want']
         oth_ban |= set(R_.get('oth_ban') or ())
-        held.update(R_.get('held') or {})
         cuts.update(R_['cuts'])
         if not feedback or at_point == '--at-end':
             searched |= set(R_['searched'])     # (with findings to answer, the ends are searched whole again: many
@@ -4101,37 +5333,22 @@ def main():
                own_process=True)
         return wr.drc_count(jp)[0], jp
 
-    def lay_and_measure(laid, wayouts=()):
+    def lay_and_measure(laid):
         with awx_settings.given(genv):
             nt_, nv_, caps_ = write_field(board, os.path.join(out, 'shared_field.kicad_pcb'), laid, ties_of=ties_of,
-                                          tie_sites=tie_sites, pulls=pulls, wayouts=wayouts, locked=sorted(held))
+                                          tie_sites=tie_sites)
             d_f, jp_f = field_drc(os.path.join(out, 'shared_field.kicad_pcb'), 'field')
             if 'bare' not in measured:
                 measured['bare'] = field_drc(board, 'bare')[0]
         d_b = measured['bare']
         bad_ = d_f is None or d_b is None or d_f > d_b
         items = [i_ for i_ in (json.load(open(jp_f)).get('items') or []) if not i_.get('accepted')] if bad_ and d_f else []
-        # (...and A PART THE NUDGE COULD NOT MOVE CLEAR OF THE LANES' WAYS OUT: each lane whose way out it is left
-        # standing in, a finding as a violation is -- that lane's end at fault, teach_laid. The nudge said so and
-        # nothing read it: a memory bus's decoupling capacitor in front of its array's face, the corner it had gone
-        # to on other ends taken by a via on these, was left in three lanes' ways out with the field's check clean;
-        # the lanes were planned through it, the loop stopped with its ends crowded, and one net shipped open)
-        with awx_settings.given(genv):
-            items += stuck_in_ways(os.path.join(out, 'shared_field.kicad_pcb'), caps_, wayouts)
-        moved = set()               # (the parts the nudge moved from where the board has them)
-        if items:
-            if 'poses' not in measured:
-                measured['poses'] = wr.footprint_poses(board)
-            now_ = wr.footprint_poses(os.path.join(out, 'shared_field.kicad_pcb'))
-            moved = {r_ for r_, p_ in now_.items() if measured['poses'].get(r_, p_) != p_}
-        return dict(nt=nt_, nv=nv_, caps=caps_, d_f=d_f, d_b=d_b, bad=bad_, items=items, moved=moved)
+        return dict(nt=nt_, nv=nv_, caps=caps_, d_f=d_f, d_b=d_b, bad=bad_, items=items)
 
-    def teach_laid(items, buses, moved=(), laid_=(), ways_=()):
+    def teach_laid(items, buses):
         """how many lessons the violations `items` (check_drc's) newly give: for each, the bus lanes of its nets --
-        but a pad's own net, which stood there before the fanout -- each at its end nearer the violation; but a
-        violation at a pad of a part the nudge MOVED (`moved`) holds that part where it came instead, the lanes
-        that stand on it there (`laid_`, `ways_`: the field's copper and the ways out, as laid) the repair's"""
-        n, new_held = 0, set()
+        but a pad's own net, which stood there before the fanout -- each at its end nearer the violation"""
+        n = 0
         for it in items:
             sl_ = it.get('seg_loc')
             # (...two tracks' own: where they cross, else where they come nearest -- read without these, two runs
@@ -4152,26 +5369,6 @@ def main():
                 ref_, num_ = it['pad_ref'].rsplit('.', 1)
                 f_ = bpcb.footprints.get(ref_)
                 static = next((p_.net_name for p_ in f_.pads if p_.pad_number == num_), None) if f_ else None
-                # (...a PART THE NUDGE MOVED and could not clear: what moved it is the fanout's copper on its pads
-                # where it came -- a via, a track, a lane's way out -- not the copper it was moved against: that
-                # lane ruled out, another's took its place and the part was moved onto it again, a lap of the model
-                # a net. The part is HELD where it came: no copper and no way out within the clearance of its pads
-                # from here on, any lane's -- array_rows -- and the lanes that stand on it now are the repair's to
-                # free, `standing`)
-                # (held already and moved again: its lanes' ends are what is left to answer, as before)
-                if f_ and ref_ in moved and ref_ not in held:
-                    held[ref_] = [(p_.global_x, p_.global_y, p_.size_x / 2, p_.size_y / 2, p_.net_name,
-                                   tuple(p_.layers)) for p_ in f_.pads]
-                    new_held.add(ref_)
-                    n += 1
-                    import rules as _rules
-                    with awx_settings.given(genv):
-                        on_it = standing(held[ref_], laid_, ways_, lambda i_: bpcb.nets[i_].name if i_ in bpcb.nets
-                                         else None, buses, _rules.active().clearance)
-                    for bn_, ls_ in on_it.items():
-                        fresh.setdefault(bn_, set()).update(ls_)
-                if ref_ in new_held:
-                    continue
             for b in buses:
                 for nm_ in (it.get('net1'), it.get('net2')):
                     l_ = b.leg_lane.get(nm_)
@@ -4195,7 +5392,7 @@ def main():
                     continue
                 near_ = [(math.hypot(A.bm.balls[k][0] - P[0], A.bm.balls[k][1] - P[1]), ref, k)
                          for ref, A in arrays.items() for k in A.okeys
-                         if A.bm.items[k][1].net_name == nm_ and (ref, k) in prev_oth]
+                         if A.bm.items[k][1].net_name == nm_ and prev_oth.get((ref, k), ('u',))[0] != 'u']
                 if near_:
                     _d, ref, k = min(near_, key=lambda t: t[0])
                     e_ = (ref, k, prev_oth[(ref, k)][0], prev_oth[(ref, k)][1])
@@ -4203,10 +5400,9 @@ def main():
                         oth_ban.add(e_)
                         n += 1
         return n
-    def teach_walled(buses, laid_=(), ways_=()):
-        """how many lessons THE PADS THE FIELD WALLS IN newly give (field_walls, on the field as laid): a part the nudge
-        moved into the cage is HELD where it came, as teach_laid holds one (its lanes standing on it the repair's to
-        free); else the sites of the field's vias round the pad that free it are left to no other net's drop -- every
+    def teach_walled(buses):
+        """how many lessons THE PADS THE FIELD WALLS IN newly give (field_walls, on the field as laid): the sites of
+        the field's vias round the pad that free it are left to no other net's drop -- every
         drop of another net's ball there, and an escape whose via stands there, not again ('laid', as a choice whose
         copper broke the board's rules) -- and those balls take another site, share a via of their net or are strapped.
         A pad neither frees is named, and the field goes on as laid"""
@@ -4214,22 +5410,9 @@ def main():
         bus_ = sorted({cap['st']['byname'][n_][1].name for cap in caps.values() for n_ in cap['st']['launch']
                        if n_ in cap['st']['byname']})
         with awx_settings.given(genv):
-            got = field_walls(bpcb, board, os.path.join(out, 'shared_field.kicad_pcb'), sorted(arrays), bus_,
-                              held=set(held))
+            got = field_walls(bpcb, board, os.path.join(out, 'shared_field.kicad_pcb'), sorted(arrays), bus_)
         n, said = 0, []
         for key_, net_, kind_, what_ in got:
-            if kind_ == 'hold':
-                held[what_] = [(p_.global_x, p_.global_y, p_.size_x / 2, p_.size_y / 2, p_.net_name, tuple(p_.layers))
-                               for p_ in copper_pads(bpcb, what_)]
-                import rules as _rules
-                with awx_settings.given(genv):
-                    on_it = standing(held[what_], laid_, ways_, lambda i_: bpcb.nets[i_].name if i_ in bpcb.nets
-                                     else None, buses, _rules.active().clearance)
-                for bn_, ls_ in on_it.items():
-                    fresh.setdefault(bn_, set()).update(ls_)
-                n += 1
-                said.append(f'{key_} ({net_}): {what_} held where it came')
-                continue
             if kind_ != 'sites':
                 said.append(f'{key_} ({net_}): NO WAY KEPT -- {what_}')
                 continue
@@ -4257,6 +5440,7 @@ def main():
             log(f'  the field walls in {len(got)} pad(s) later routes must reach -- ' + '; '.join(said))
         TR.rec('walled', check=chk_try + 1, pads=[list(g_[:3]) for g_ in got], lessons=n)
         return n
+
     no_plan = []
     # (GROUP_LAYERS=free: a bus ALONE on its arrays -- no other bus of the group at either -- has its via ends' layers
     # chosen by its own solve, among the routing layers at their prices; the model's layers are where it starts)
@@ -4271,6 +5455,8 @@ def main():
     # ends' on the lines, as a bus's own ends had them)
     chk_try, spent, n_taught, adopts = -1, 0, 0, 0
     fresh, prev_x = {}, {}      # bus -> the lanes its last check's refusal named; bus -> its last state's crossings
+    apart_ = set()              # (the buses whose last refusal was read from its crossings alone: repair_holds' `apart`)
+    priored = set()             # (the buses the rules held before the search were measured for: prior_rules)
     if frm and any(fed.values()):
         # (A RUN'S FINDINGS ARE ANSWERED BY THE REPAIR, as a check's refusal is: every lane held on its last state's
         # ends but those the findings name and those that crossed one. Started near that state and searched whole
@@ -4298,6 +5484,11 @@ def main():
     # its whole menus now, `in_epoch` a model built for one)
     stretches, epoch, in_epoch, sweep, sweep_v0, epoch_balls = None, -1, False, 0, None, set()
     epoch_fan = []              # (the costly balls of the state a stretch starts from: its rounds' reach, stretch_reach)
+    # (BUILD_ONCE: the superset's own -- None until the first stretch builds it; `building` the build under way, `go`
+    # a stretch searched on it with no build, `vals` the search's last state on it, `keep` each narrowed ball's move,
+    # `pattern` the moves of each ball still on its pattern when the superset was built, `restore` the menus to put
+    # back before the next build)
+    sup = None
     kept_last = None            # (each bus ball's move in the search's last state, by its tier signature)
     more_last = 0               # (two routing layers) what the model does not count of the search's last state
     costly_tries = collections.Counter()    # (a costly ball (array, ball) -> the searches after a repair it has had)
@@ -4307,6 +5498,428 @@ def main():
     mouth_said = None          # (the mouths offered to more lanes than they hold: said once a count)
     walk_said = None            # (the places on a group's walk offered to more lanes than they hold: the same)
     whole_q = False             # (a repair had no state: the whole model's question asked, the model built again)
+    def sup_begin(first_):
+        """BUILD_ONCE's superset, at the first stretch: every bus ball's whole menu (its first tiers' bookkeeping, `narrowed`,
+        kept as it is), every other ball widened -- one still on its pattern keeping its pattern's moves beside the whole
+        menu's (`pattern`: their signatures, the offer it keeps until the bookkeeping widens it). `first_` the first
+        stretch's own widening, booked as `whole` books it. The menus are not changed again until sup_restore"""
+        import source_realize as sr_
+        import types as types_          # (main imports `types` itself further down: its own name there)
+        S_ = types_.SimpleNamespace(building=True, go=False, vals=None, keep={}, pattern={}, wholes={}, snap={},
+                                   restore=False, rows_plus=[], fix_lanes=set(), fixing=False, asked={}, n_checks=0,
+                                   n_refused=0, tight={}, refusals={}, no_room={})
+        narrowed.difference_update(first_)
+        t0_ = time.time()
+        for ref in sorted(arrays):
+            A_ = arrays[ref]
+            bus_ = [k for k in A_.bm.items if (ref, k) in whole_opts]
+            for k in bus_:
+                A_.bm.opts[k] = list(whole_opts[(ref, k)])
+                A_.bm.menu[k] = [o_ for kd_, o_, _pc in A_.bm.opts[k] if kd_ == 'escape']
+            oth_ = [k for k in A_.bm.items if (ref, k) not in whole_opts and (ref, k) not in wide
+                    and k not in getattr(A_, 'tie_pads', {})]
+            snap_ = {k: (list(A_.bm.menu[k]), list(A_.bm.opts[k])) for k in oth_}
+            if oth_:
+                with awx_settings.given(genv):
+                    widen(bpcb, A_, oth_)
+            n_add = 0
+            for k in oth_:
+                S_.snap[(ref, k)] = snap_[k]
+                S_.wholes[(ref, k)] = (list(A_.bm.menu[k]), list(A_.bm.opts[k]))
+                S_.pattern[(ref, k)] = {sr_.move_sig(o_) for kd_, o_, _pc in snap_[k][1] if kd_ == 'escape'}
+                have_ = {sr_.move_sig(o_) for kd_, o_, _pc in A_.bm.opts[k] if kd_ == 'escape'}
+                add_ = [x_ for x_ in snap_[k][1] if x_[0] == 'escape' and sr_.move_sig(x_[1]) not in have_]
+                if add_:
+                    A_.bm.opts[k] = list(A_.bm.opts[k]) + add_
+                    A_.bm.menu[k] = [o_ for kd_, o_, _pc in A_.bm.opts[k] if kd_ == 'escape']
+                    n_add += len(add_)
+            array_rules(bpcb, A_)
+            retier(ref, bus_)
+            for k in bus_ + oth_:
+                mver[(ref, k)] += 1
+            log(f'    {ref}: the superset -- {len(bus_)} bus balls on their whole menus ({len([k for k in bus_ if (ref, k) in narrowed])} '
+                f'of them booked on their first tiers), {len(oth_)} balls on their pattern widened (their {n_add} pattern '
+                f'moves the whole menu lacked kept beside it), {sum(len(A_.bm.menu[k]) for k in A_.bm.items)} moves')
+        log(f'  BUILD ONCE: the superset\'s menus ({time.time() - t0_:.0f} s)')
+        return S_
+
+    def sup_mask(buses_, rows_):
+        """the variables of the superset the stretch's own model would not offer -- each HELD AT 0 for the stretch's
+        search: a narrowed ball's moves past its first tiers but the one its lane keeps, a lane outside the stretch's
+        reach on any option but its own, a plane ball's fan-out outside the offer (array_rows' fan_ok), a far tooth of
+        a lane still on its pattern (the 'far' rule), a ball still on its pattern its other moves. The state stands on
+        what is left: a variable it sets is never one of these"""
+        import source_realize as sr_
+        off_ = set()
+        reach_ = None
+        if stretches and 0 <= epoch < len(stretches) and stretches[epoch] and len(buses_[0].E.RL) > 2 and prev_bus:
+            reach_ = stretch_reach(buses_, stretches[epoch], [arrays[r_].bm.balls[k] for r_, k in epoch_fan])
+        n_ = collections.Counter()
+        for b in buses_:
+            for l_, lg in b.E.lanes:
+                only_ = None
+                P_ = prev_bus.get(b.name, {}).get(l_)
+                if reach_ is not None and (b.name, str(l_)) not in reach_ and P_ and \
+                        not (sup.fixing and ((b.name, str(l_)) in sup.fix_lanes or CHECK_FIRST)):
+                    ij_ = [next((i for i, o in enumerate(opts_[l_]) if not o[4] and we._opt_sig(o) == P_[k_][0]), None)
+                           for k_, opts_ in enumerate((b.E.T, b.E.B))]
+                    if None not in ij_:
+                        only_ = ij_
+                src_ = {(b.arr[0].ref, b.arr[0].ball_of[leg]) for leg in (b.E.legs_of.get(l_) or (l_,))} \
+                    if b.arr[0] is not None else set()
+                for k_ in (0, 1):
+                    A_ = b.arr[k_]
+                    opts_ = (b.E.T, b.E.B)[k_][l_]
+                    for i, x_ in b.J.xs[k_][l_].items():
+                        if not hasattr(x_, 'Index'):
+                            continue
+                        if only_ is not None and i != only_[k_]:
+                            off_.add(x_.Index())
+                            n_['held'] += 1
+                            continue
+                        if k_ == 0 and A_ is not None and far_tooth(b.E, l_, opts_[i]) and not src_ <= wide:
+                            off_.add(x_.Index())
+                            n_['far'] += 1
+                            continue
+                        for mv in (opts_[i][0] if A_ is not None else ()):
+                            g_ = getattr(mv, 'gid', None)
+                            if g_ is None or (A_.ref, g_[1]) not in narrowed:
+                                continue
+                            key_ = (A_.ref, g_[1])
+                            if tier_of[key_][g_[2]] <= TIER_MENU or \
+                                    tier_sig[key_][1](A_.bm.menu[g_[1]][g_[2]]) == sup.keep.get(key_):
+                                continue
+                            off_.add(x_.Index())
+                            n_['tiers'] += 1
+                            break
+        fan_ok_ = fan_named | {key_ for key_, v_ in prev_oth.items() if v_ and v_[0] == 'x'}
+        for ref, r_ in rows_.items():
+            A_ = arrays[ref]
+            for k, (xo_, _yo, _dv) in r_.others.items():
+                if k in getattr(A_, 'tie_pads', {}):
+                    continue
+                if A_.drops.get(k) and (ref, k) not in fan_ok_:
+                    off_.update(v_.Index() for v_ in xo_.values())
+                    n_['fan'] += len(xo_)
+                    continue
+                if (ref, k) in sup.pattern and (ref, k) not in wide:
+                    pat_ = sup.pattern[(ref, k)]
+                    for i, v_ in xo_.items():
+                        if sr_.move_sig(A_.bm.menu[k][i]) not in pat_:
+                            off_.add(v_.Index())
+                            n_['pattern'] += 1
+        # (...and never what the state holds: a run FROM another's end -- a group's next round -- stands on choices the
+        # stretches of the run before offered, and a stretch's offer that left them out refused the run outright)
+        bad_ = [v_ for v_ in off_ if sup.vals is not None and sup.vals[v_]] if sup.vals is not None else []
+        if bad_:
+            off_ -= set(bad_)
+            n_['kept, the state\'s'] = len(bad_)
+        log(f'  BUILD ONCE: stretch {epoch + 1}\'s offer on the superset -- {len(off_)} variables held at 0 ('
+            + ', '.join(f'{k_} {v_}' for k_, v_ in sorted(n_.items())) + ')')
+        return sorted(off_)
+
+    def check_first(b, laid_, rows_, named_, row_le, row_lanes_, said_):
+        """CHECK FIRST (sup_rules'): bus `b` asked of the check itself where its ends moved since it was last asked; a
+        refusal taught as the checks teach it (`learned` left as they leave it) and each lesson new to it made the
+        superset's rows -- appended to `rows_`, the lanes each is of in `row_lanes_` by its index, each lane in
+        `named_`, what it says in `said_`. Returns the room lessons, as state_rules gives them ('room', kind, the length
+        held before, the length now): sup_rules makes their rows"""
+        import whole_frame as wfr_
+        sig_ = tuple(sorted((str(l_), tuple(b.state[l_]), tuple(b.lay[l_])) for l_ in b.J.lanes))
+        if sup.asked.get(b.name) == sig_:
+            return []
+        if sup.refusals.get(b.name, 0) >= we.JOINT_TRIES:
+            # (refused JOINT_TRIES times in a row, no plan between: the bus is the checks' own from here -- their
+            # tries, their NO ROOM and NO PLAN. Asked on, a bus whose sizes leave no room was refused after every
+            # answer, the same core each time, its search spent answering it)
+            return []
+        sup.asked[b.name] = sig_
+        t1_ = time.time()
+        with awx_settings.given(b.env):
+            chk = bus_check(b, laid_, RL, plans=check_plans,
+                            save=os.path.join(out, 'checks', f'{b.name}.first{sup.n_checks + 1}.solve.log'))
+        sup.n_checks += 1
+        if chk is None or chk.get('plan') or (chk.get('status') == 'UNKNOWN' and not chk.get('lanes')
+                                              and not chk.get('core')):
+            log(f'  CHECK FIRST: {b.name}: ' + ('not asked' if chk is None else 'a plan' if chk.get('plan')
+                                                else 'undecided [UNKNOWN]') + f' ({time.time() - t1_:.0f} s)')
+            sup.refusals[b.name] = 0
+            return []
+        sup.n_refused += 1
+        sup.refusals[b.name] = sup.refusals.get(b.name, 0) + 1
+        if sup.refusals[b.name] >= we.JOINT_TRIES:
+            log(f'  CHECK FIRST: {b.name}: refused {sup.refusals[b.name]} times in a row -- left to the checks from here')
+        s_, out_, said1_, n0_ = b.state, [], [], len(rows_)
+        # (THE CHECKS' NO ROOM RULE, read off a refusal here as the checks read it -- the lanes it names too short
+        # here for a change with room for one on a rung below (short_named), and which of them a refusal before named
+        # so, the search's answer between: NAMED AGAIN, the bus has no room at these sizes (sup.no_room), and the
+        # search ends there for the group's escalation. Left to the checks after the search, the same lane named again
+        # by them: a 38-lane bus named one so at two of the search's checks, and the search, the checks after it, a
+        # repair and a model solved again took 27 minutes more to say the same)
+        short_ = short_named(chk, s_, rungs_below)
+        again_ = sorted(short_ & sup.tight.setdefault(b.name, set()), key=str)
+        sup.tight[b.name] |= short_
+        if short_:
+            log(f'  CHECK FIRST: {b.name}: short here with room on a rung below: {sorted(short_, key=str)}'
+                + (f' -- NAMED AGAIN: {again_}' if again_ else ''))
+        if again_:
+            sup.no_room[b.name] = again_
+        L_ = learned.setdefault(b.name, {'nochg': set(), 'nocross': set(), 'nogoods': [], 'xl': {}, 'hands': set(),
+                                         'endlay': []})
+        ovs_ = getattr(b.J, 'ov', {}) or {}
+
+        def add(expr_, hi_, lanes_):
+            rows_.append(row_le(expr_, hi_))
+            row_lanes_[len(rows_) - 1] = {(b.name, str(l_)) for l_ in lanes_}
+            named_.update((b.name, str(l_)) for l_ in lanes_)
+        if chk.get('lanes') or [l_ for l_ in chk.get('nochange') or () if l_ in s_]:
+            # (as the checks teach it -- main's: no room for a change by the lane's length; an end off its layer, on
+            # every option of its face where a keep-out is why; the layers the copper bans a named lane's end; the
+            # lanes no change fits in held to one layer; the pairs named for their hands; each core of crossings not
+            # all again, and its crossings priced; the refused ends not all again)
+            rm_ = L_.setdefault('room', {})
+            for l_ in chk.get('short') or ():
+                if l_ in s_:
+                    kd_, ln_ = lane_run(b, l_, s_[l_][0], s_[l_][1])
+                    if ln_ > rm_.get(kd_, -1e9) + 1e-6:
+                        out_.append(('room', kd_, rm_.get(kd_), ln_))
+                        rm_[kd_] = ln_
+            ends_ = []
+            for l_, k_ in chk.get('endlay') or ():
+                e_ = (l_, k_, we._opt_sig((b.E.T, b.E.B)[k_][l_][s_[l_][k_]]), b.lay[l_][k_]) if l_ in s_ else None
+                if e_ is not None and e_ not in L_['endlay']:
+                    L_['endlay'].append(e_)
+                    ends_.append(e_)
+            kof_ = {l_ for l_, f_ in chk.get('rules') or () if f_ == 'keepout'}
+            faces_ = []
+            for l_, k_ in chk.get('endlay') or ():
+                if l_ in s_ and l_ in kof_:
+                    e_ = (l_, k_, wfr_.face((b.E.T, b.E.B)[k_][l_][s_[l_][k_]][1], b.boxes[k_]), b.lay[l_][k_])
+                    if e_ not in L_.setdefault('endface', []):
+                        L_['endface'].append(e_)
+                        faces_.append(e_)
+            for l_, k_, ls_ in chk.get('vban') or ():
+                if l_ in s_ and l_ in chk['lanes']:
+                    for L_b in ls_:
+                        if L_b in RL:
+                            e_ = (l_, k_, we._opt_sig((b.E.T, b.E.B)[k_][l_][s_[l_][k_]]), RL.index(L_b))
+                            if e_ not in L_['endlay']:
+                                L_['endlay'].append(e_)
+                                ends_.append(e_)
+            for l_, k_, sg_, q_ in ends_:
+                opts_ = (b.E.T, b.E.B)[k_]
+                for i, v in (b.J.xs[k_].get(l_) or {}).items():
+                    if we._opt_sig(opts_[l_][i]) == sg_:
+                        add(v + b.J.y[k_][l_][q_], 1, [l_])
+                said1_.append(f'{l_} {("tooth", "berth")[k_]} off {RL[q_]}')
+            for l_, k_, f_, q_ in faces_:
+                opts_ = (b.E.T, b.E.B)[k_]
+                for i, v in (b.J.xs[k_].get(l_) or {}).items():
+                    if wfr_.face(opts_[l_][i][1], b.boxes[k_]) == f_:
+                        add(v + b.J.y[k_][l_][q_], 1, [l_])
+                said1_.append(f'{l_} {("tooth", "berth")[k_]} {f_} off {RL[q_]}')
+            nochg_ = {l_ for l_ in chk.get('nochange') or () if l_ in s_} | \
+                ({l_ for l_ in chk['lanes'] if l_ in s_ and b.lay[l_][0] != b.lay[l_][1]}
+                 if not chk.get('crossing') else set())
+            hands_ = {l_ for l_ in chk.get('hands') or () if l_ in s_}
+            for l_ in sorted(nochg_ - L_['nochg'], key=str):
+                add(b.J.chg[l_], 0, [l_])
+                said1_.append(f'{l_} one layer')
+            for l_ in sorted((nochg_ - L_['nochg']) | (hands_ - L_['hands']), key=str):
+                # (a pair held to one layer or named for its hands: no crossover -- _joint_model's hard_)
+                if l_ in ovs_ and not isinstance(ovs_[l_], int):
+                    add(ovs_[l_], 0, [l_])
+                    if l_ in hands_ - L_['hands']:
+                        said1_.append(f'{l_} its hands')
+            L_['nochg'] |= nochg_
+            L_['hands'] |= hands_
+            cores_ = {we.core_of(c_) for c_ in chk.get('cores') or [chk.get('core') or ()] if c_}
+            Xf_ = {frozenset(k_): v_ for k_, v_ in b.J.X.items()}
+            for prs_ in we.cores_in_order(cores_ - L_['nocross']):
+                xs_ = [Xf_.get(pr_) for pr_ in prs_]
+                if any(v_ is None or (isinstance(v_, int) and v_ == 0) for v_ in xs_):
+                    continue            # (a pair of it that never crosses: the core met already)
+                var_ = [v_ for v_ in xs_ if not isinstance(v_, int)]
+                if var_:
+                    add(sum(var_), len(var_) - 1, sorted({l_ for pr_ in prs_ for l_ in pr_}, key=str))
+                    said1_.append(f'{len(prs_)} crossing(s) not all again')
+            L_['nocross'] |= cores_
+            for k_ in chk.get('core') or ():
+                k_ = frozenset(k_)
+                L_['xl'][k_] = 2 * L_['xl'][k_] if k_ in L_['xl'] else we.JOINT_LEARN
+            at_ = chk.get('at') or {}
+            for g_ in chk.get('groups') or [list(chk['lanes'])]:
+                ng_ = {l_: tuple(None if at_.get(l_) not in (None, k_) else
+                                 we._opt_sig((b.E.T, b.E.B)[k_][l_][s_[l_][k_]]) for k_ in (0, 1))
+                       for l_ in g_ if l_ in s_}
+                if ng_:
+                    L_['nogoods'].append(ng_)
+                    xs_ = [b.J.xs[k_][l_][s_[l_][k_]] for l_, sg2_ in ng_.items() for k_ in (0, 1)
+                           if sg2_[k_] is not None]
+                    add(sum(xs_), len(xs_) - 1, list(ng_))
+                    said1_.append(f'the ends of {len(ng_)} lane(s) not all again')
+        log(f'  CHECK FIRST: {b.name}: NO plan [{chk.get("status")}], core {chk.get("core")}, lanes {chk.get("lanes")}'
+            + (f' (the rules: {", ".join(f"{l_} {f_}" for l_, f_ in chk["rules"])})' if chk.get('rules') else '')
+            + (' (the crowd diagnosis\')' if chk.get('crowded') else '')
+            + f', no room for a change {chk.get("nochange")} -- {len(rows_) - n0_} row(s)'
+            + (f', {len(out_)} room lesson(s)' if out_ else '') + ': ' + ('; '.join(said1_[:12]) or 'nothing new')
+            + f' ({time.time() - t1_:.0f} s)')
+        said_ += [f'{b.name}: {x_}' for x_ in said1_]
+        return out_
+
+    def sup_rules(buses_, laid_, ask=True):
+        """RULES_FIRST: each bus's state measured as the check measures it (state_rules) -- each lesson new to `learned`
+        made the rows the model built again would hold (prior_rows' and endlay_rows' own, every gate set), on the
+        superset's variables: [(variables, coefficients, low, high)], and the lanes they name [(bus, lane)]. `ask`:
+        CHECK_FIRST's check asked too (a sweep's last stretch searched)"""
+        from ortools.sat.python import cp_model_helper
+        import whole_frame as wfr_
+        rows_, named_, said_ = [], set(), []
+        row_lanes_ = {}             # (CHECK FIRST: a check's row -> the lanes it is of)
+        t0_ = time.time()
+        INF_ = 1 << 60
+
+        def row_le(expr, hi):
+            f_ = cp_model_helper.FlatIntExpr(expr)
+            return ([v_.index for v_ in f_.vars], [int(c_) for c_ in f_.coeffs], -INF_, int(hi - f_.offset))
+        for b in buses_:
+            with awx_settings.given(b.env):
+                new_ = state_rules(b, laid_, RL, learned)
+            if CHECK_FIRST and FREE and ask:
+                new_ = list(new_) + check_first(b, laid_, rows_, named_, row_le, row_lanes_, said_)
+            ov_ = lambda l_: (getattr(b.J, 'ov', {}) or {}).get(l_, 0)      # noqa: E731
+            off_ = (learned.get(b.name) or {}).get('prior_off') or set()
+            for ls_ in new_:
+                n0_ = len(rows_)
+                if ls_[0] == 'face':
+                    l_, k_, f_, q_ = ls_[1]
+                    opts_ = (b.E.T, b.E.B)[k_]
+                    y_ = b.J.y[k_][l_][q_]
+                    for i, v in (b.J.xs[k_].get(l_) or {}).items():
+                        if wfr_.face(opts_[l_][i][1], b.boxes[k_]) == f_:
+                            rows_.append(row_le(v + y_, 1))
+                    named_.add((b.name, str(l_)))
+                    said_.append(f'{b.name}:{l_} {("tooth", "berth")[k_]} {f_} off {RL[q_]}')
+                else:
+                    if ls_[0] == 'room':
+                        kd0_, lo0_, hi0_ = ls_[1], (-1e9 if ls_[2] is None else ls_[2]), ls_[3]
+                        lanes_ = [l_ for l_ in b.J.lanes if l_ not in off_]
+                    else:
+                        (l1_, kd0_), lo0_, hi0_ = ls_[1], -1e9, 1e9
+                        lanes_ = [ls_[1][0]] if ls_[1][0] in b.J.lanes and ls_[1][0] not in off_ else []
+                    (sx0, sy0, sx1, sy1), (dx0, dy0, dx1, dy1) = b.boxes
+                    ux_, uy_ = (dx0 + dx1 - sx0 - sx1) / 2, (dy0 + dy1 - sy0 - sy1) / 2
+                    nu_ = math.hypot(ux_, uy_) or 1.0
+                    for l_ in lanes_:
+                        # (lane_run's kind and length, by the options' places along the way: each tooth option of the
+                        # kind with the berth options of the kind whose length lies past the length held before)
+                        pb_ = sorted(((ob_[1][0] * ux_ + ob_[1][1] * uy_) / nu_, j)
+                                     for j, ob_ in ((j, b.E.B[l_][j]) for j in b.J.xs[1][l_])
+                                     if (len(ob_[0]), ob_[0][0].direction) == (kd0_[0], kd0_[2]))
+                        pv_ = [p_ for p_, _j in pb_]
+                        for i, xt_ in b.J.xs[0][l_].items():
+                            ot_ = b.E.T[l_][i]
+                            if (len(ot_[0]), ot_[0][0].direction) != (kd0_[0], kd0_[1]):
+                                continue
+                            pt_ = (ot_[1][0] * ux_ + ot_[1][1] * uy_) / nu_
+                            a_ = bisect.bisect_left(pv_, pt_ + lo0_ - 1e-3)
+                            z_ = bisect.bisect_right(pv_, pt_ + hi0_ + 1e-3)
+                            js_ = [j for p_, j in pb_[a_:z_] if lo0_ + 1e-6 < p_ - pt_ <= hi0_ + 1e-6]
+                            if js_:
+                                rows_.append(row_le(xt_ + sum(b.J.xs[1][l_][j] for j in js_) + b.J.chg[l_] + ov_(l_), 2))
+                                named_.add((b.name, str(l_)))
+                    said_.append(f'{b.name}: {"no window" if ls_[0] == "room" else "every place cut"} for '
+                                 + (f'{ls_[1]} up to {ls_[3]:.2f} mm' if ls_[0] == 'room' else f'{ls_[1][0]} of {ls_[1][1]}'))
+                if len(rows_) == n0_:
+                    said_[-1] += ' (no option of it)'
+        # (the rows the state breaks, and the lanes of their options: what the search of its own answers)
+        lane_of_ = {x_.Index(): (b.name, str(l_)) for b in buses_ for k_ in (0, 1) for l_ in b.J.lanes
+                    for x_ in b.J.xs[k_][l_].values() if hasattr(x_, 'Index')}
+        broke_ = set()
+        for i_r, (vs_, cs_, lo_r, hi_) in enumerate(rows_):
+            if sup.vals is not None and not (lo_r <= sum(c_ * sup.vals[v_] for v_, c_ in zip(vs_, cs_)) <= hi_):
+                broke_ |= {lane_of_[v_] for v_ in vs_ if v_ in lane_of_ and sup.vals[v_]}
+                # (...a check's row, its own lanes: a crossing's, a change's or a crossover's literal is no lane's option)
+                broke_ |= row_lanes_.get(i_r, set())
+        if said_:
+            log(f'  RULES FIRST: the state measured as the check measures it -- {len(said_)} new lesson(s), '
+                f'{len(rows_)} row(s) on {len(named_)} lane(s), the state breaking them on {len(broke_)} '
+                f'({time.time() - t0_:.0f} s): ' + '; '.join(said_[:12]))
+        else:
+            log(f'  RULES FIRST: the state measured as the check measures it -- nothing new ({time.time() - t0_:.0f} s)')
+        return rows_, broke_
+
+    def sup_field(buses_, laid_):
+        """RULES FIRST, the FIELD's own check before the checks: the state's field laid and measured as the checks'
+        field is (lay_and_measure: the board's rules on the copper; then the pads it walls in, teach_walled) and what
+        that teaches -- an other ball's choice ruled out (oth_ban), an end ruled out (learned 'endban') -- made the
+        superset's rows: [(variables, coefficients, low, high)], and the lanes the search of its own frees"""
+        import source_realize as sr_
+        t0_ = time.time()
+        ob0_ = set(oth_ban)
+        eb0_ = {nm_: list((L_ or {}).get('endban') or ()) for nm_, L_ in learned.items()}
+        fr0_ = {nm_: set(v_) for nm_, v_ in fresh.items()}
+        Mf_ = lay_and_measure(laid_)
+        n_ = teach_laid(Mf_['items'], buses_) if Mf_['items'] else 0
+        if not Mf_['items'] and not Mf_['bad']:
+            n_ += teach_walled(buses_)
+        # (the lanes a lesson names are the search's here, not a repair's)
+        fresh.clear()
+        fresh.update(fr0_)
+        rows_, named_ = [], set()
+        INF_ = 1 << 60
+        for ref, k, how_, what_ in sorted(oth_ban - ob0_, key=repr):
+            r_ = rows.get(ref)
+            if r_ is None or k not in r_.others:
+                continue
+            xo_, _yo, dv_ = r_.others[k]
+            vs_ = [dv_[what_]] if how_ == 'd' and what_ < len(dv_) else \
+                [v_ for i, v_ in xo_.items() if sr_.move_sig(arrays[ref].bm.menu[k][i]) == what_] if how_ == 'x' else []
+            for v_ in vs_:
+                if hasattr(v_, 'Index'):
+                    rows_.append(([v_.Index()], [1], -INF_, 0))
+            # (...and the LNS_K lanes nearest the ball, by their balls)
+            p_ = arrays[ref].bm.balls[k]
+            dl_ = sorted((min(math.dist(p_, q_) for e_ in lane_points(b, l_) for q_ in e_), b.name, str(l_))
+                         for b in buses_ for l_ in b.J.lanes if any(lane_points(b, l_)))
+            named_ |= {(bn_, l_) for _d, bn_, l_ in dl_[:LNS_K]}
+        for b in buses_:
+            for l_, k_, sg_ in [e_ for e_ in (learned.get(b.name) or {}).get('endban') or ()
+                                if e_ not in eb0_.get(b.name, [])]:
+                for i, v_ in (b.J.xs[k_].get(l_) or {}).items():
+                    if hasattr(v_, 'Index') and we._opt_sig((b.E.T, b.E.B)[k_][l_][i]) == sg_:
+                        rows_.append(([v_.Index()], [1], -INF_, 0))
+                named_.add((b.name, str(l_)))
+        log(f'  RULES FIRST: the field as laid -- DRC {Mf_["d_f"]} (bare {Mf_["d_b"]}), {n_} lesson(s): {len(rows_)} '
+            f'row(s), {len(named_)} lane(s) freed for them ({time.time() - t0_:.0f} s)')
+        return rows_, named_
+
+    def sup_restore():
+        """the epochs over and a model to be built: the menus as the stretches' bookkeeping leaves them -- each narrowed
+        bus ball on its first tiers and its kept move (narrow), a ball still on its pattern back on it, one the
+        bookkeeping widened on its whole menu alone"""
+        nonlocal sup
+        nar_ = {key_ for key_ in narrowed if key_ in whole_opts}
+        if nar_:
+            narrow(nar_, sup.keep)
+        refs_ = set()
+        for key_, pat_ in sup.pattern.items():
+            ref, k = key_
+            A_ = arrays[ref]
+            # (widened by the bookkeeping: the whole menu as widen built it; else the pattern as it stood)
+            A_.bm.menu[k], A_.bm.opts[k] = (list(x_) for x_ in (sup.wholes if key_ in wide else sup.snap)[key_])
+            mver[key_] += 1
+            refs_.add(ref)
+        for ref in sorted(refs_):
+            array_rules(bpcb, arrays[ref])
+        log(f'  BUILD ONCE: the epochs over -- the menus put back: {len(nar_)} bus balls on their first tiers, '
+            f'{sum(1 for k_ in sup.pattern if k_ not in wide)} balls on their pattern, '
+            f'{sum(1 for k_ in sup.pattern if k_ in wide)} widened by the stretches')
+        sup = None
+    if BUILD_ONCE and FIRST_SUPER and not frm:
+        # (FIRST_SUPER: the superset from the start -- every ball booked whole, its pattern no offer of its own)
+        sup = sup_begin(set())
+        wide |= set(sup.pattern)
     again, small_r = False, True    # (the same check's model built again; the repair's model built small, first)
     while True:
         if not again:
@@ -4314,8 +5927,17 @@ def main():
         chk_try += 0 if in_epoch or again else 1
         again = False
         rnd, deferred = 0, False
+        reused = False
         while True:
             rnd += 1
+            if sup is not None and sup.go:
+                # (BUILD_ONCE: a stretch on the superset as it stands -- no model built, the state the search's own)
+                sup.go, reused = False, True
+                narrow_vals, state_known, small_now, probe = list(sup.vals), True, False, None
+                break
+            if sup is not None and sup.restore:
+                # (...the epochs over and a model to build: the menus put back where the stretches' bookkeeping says)
+                sup_restore()
             buses, more = [], set()
             for nm, cap in caps.items():
                 st = cap['st']
@@ -4329,7 +5951,8 @@ def main():
                     built[(nm, mine, nm in lined)] = load_bus(
                         nm, cap, arrays, log, cut=cuts.get((nm, nm in lined)),
                         rank=nm in lined, feedback=feedback.get(nm),
-                        bare_ids={n_.name: i_ for i_, n_ in bpcb.nets.items() if n_.name}, board_cu=board_cu)
+                        bare_ids={n_.name: i_ for i_, n_ in bpcb.nets.items() if n_.name}, board_cu=board_cu,
+                        parts=bpcb.footprints)
                 b = built[(nm, mine, nm in lined)]
                 teach(b)
                 buses.append(b)
@@ -4349,11 +5972,21 @@ def main():
             stuck = sorted(f'{b.name}:{l_}' for b in buses for l_, _k in b.bare)
             if stuck:
                 raise SystemExit(f'group_ends: no option in the whole menu for {stuck}')
+            # ---- THE RULES THE CHECKS REFUSE ON, HELD BEFORE THE SEARCH (prior_rules): each bus measured once, on its
+            # start's ends, by the whole solve's own reading of a lane's room for a change and of the keep-outs on its
+            # way. Left to the checks, a lane with no place for a change, its ends on two layers, and a surface tooth
+            # on a keep-out's layer before the face band ends, were each a refusal after the whole search -- one to
+            # four of them a run, each a repair and the search again from it
+            for b in buses:
+                if b.name not in priored:
+                    priored.add(b.name)
+                    with awx_settings.given(b.env):
+                        prior_rules(b, learned, log)
             # ---- ONE model: each bus's own, then each array's rules over every lane there alike. Every rule is HARD --
             # nothing is priced in place of a rule that cannot hold. Each stands behind an assumption for one purpose: where
             # no state holds them all, the rules that cannot hold together are NAMED
-            m = cp_model.CpModel()
-            room_rows, endlay_rows = [], []
+            m = cp_model.CpModel() if own_search is None else own_search.new_model()
+            room_rows, endlay_rows, prior_rows = [], [], []
             # (A STRETCH'S MODEL, built small: a round of its search frees lanes of the stretch, or one of them and its
             # nearest -- stretch_reach -- and every other lane keeps its two ends through the stretch whatever the
             # rounds draw. Those lanes are HELD: offered the one option they have at each end, so no row or term of
@@ -4362,8 +5995,9 @@ def main():
             # reading of all of it. On more routing layers than two: on two, a round also frees a lane with whatever
             # it crosses, any lane of its bus)
             reach, small_now = None, False
+            building_sup = sup is not None and sup.building       # (BUILD_ONCE's superset: no lane held)
             if in_epoch and stretches and 0 <= epoch < len(stretches) and stretches[epoch] \
-                    and len(buses[0].E.RL) > 2 and prev_bus:
+                    and len(buses[0].E.RL) > 2 and prev_bus and not building_sup:
                 reach = stretch_reach(buses, stretches[epoch], [arrays[r_].bm.balls[k] for r_, k in epoch_fan])
             elif fresh and small_r and not in_epoch and not whole_q and all(prev_bus.get(nm_) for nm_ in caps):
                 # (A REPAIR'S MODEL, built small as a stretch's: the repair holds every lane on its ends but those a
@@ -4376,10 +6010,16 @@ def main():
                 reach = set()
                 for nm_ in caps:
                     fr_ = set(fresh.get(nm_) or ())
-                    fr_ |= {l2_ for pr_ in prev_x.get(nm_, ()) if fr_ & set(pr_) for l2_ in pr_}
+                    fr_ |= {l2_ for pr_ in (() if nm_ in apart_ else prev_x.get(nm_, ())) if fr_ & set(pr_)
+                            for l2_ in pr_}
                     reach |= {(nm_, str(l_)) for l_ in fr_}
                 small_now = True
             n_only = 0
+            # (...and a PAIR's crossover on such ends, where its hands are opposite: a crossover is a dive, a change
+            # of layer -- the solve's own rule -- so ends with no room for a change have none for it either. Held to
+            # the change alone, a pair whose every place was under a via cut was taken to opposite hands at the
+            # search's end, and its check refused it for its hands: the repair, and the search after it)
+            ov_ = lambda b_, l_: (getattr(b_.J, 'ov', {}) or {}).get(l_, 0)      # noqa: E731
             for b in buses:
                 only_ = None
                 if reach is not None and prev_bus.get(b.name):
@@ -4410,7 +6050,7 @@ def main():
                             if kd_ in rm_ and ln_ <= rm_[kd_] + 1e-6:
                                 js_.append(j)
                         if js_:
-                            room_rows.append((b, l_, xt_ + sum(b.J.xs[1][l_][j] for j in js_) + b.J.chg[l_] <= 2))
+                            room_rows.append((b, l_, xt_, tuple(js_)))
                             n_rm += 1
                 # (what a check taught of an END on its layer: not that end on that layer again -- the whole solve
                 # named the lane for it, and a state refused by its two ends together came back with the one moved
@@ -4420,6 +6060,32 @@ def main():
                     for i, v in (b.J.xs[k_].get(l_) or {}).items():
                         if we._opt_sig(opts_[l_][i]) == sg_:
                             endlay_rows.append((b, l_, k_, [v.Not(), b.J.y[k_][l_][q_].Not()]))
+                # (...and an end with a KEEP-OUT on its way (prior_rules, or a check's refusal for it): every option of
+                # the lane there on the same face, not on the keep-out's layer -- behind the end's own assumption)
+                import whole_frame as wfr_
+                for l_, k_, f_, q_ in (learned.get(b.name) or {}).get('endface', ()):
+                    opts_ = (b.E.T, b.E.B)[k_]
+                    for i, v in (b.J.xs[k_].get(l_) or {}).items():
+                        if wfr_.face(opts_[l_][i][1], b.boxes[k_]) == f_:
+                            endlay_rows.append((b, l_, k_, [v.Not(), b.J.y[k_][l_][q_].Not()]))
+                # (...and a lane with NO PLACE FOR A CHANGE, held before the search (prior_rules): no change of layer
+                # on ends of its kind no longer than the one measured with none (`room_prior`, every lane of the
+                # kind), nor on its own ends of the kind where every place was under a via cut (`cut_prior`) -- behind
+                # an assumption of their own, taken back where no state holds them)
+                rp_ = (learned.get(b.name) or {}).get('room_prior') or {}
+                cp_ = (learned.get(b.name) or {}).get('cut_prior') or set()
+                off_ = (learned.get(b.name) or {}).get('prior_off') or set()
+                for l_ in (b.J.lanes if rp_ or cp_ else ()):
+                    if l_ in off_:
+                        continue
+                    for i, xt_ in b.J.xs[0][l_].items():
+                        js_ = []
+                        for j in b.J.xs[1][l_]:
+                            kd_, ln_ = lane_run(b, l_, i, j)
+                            if (kd_ in rp_ and ln_ <= rp_[kd_] + 1e-6) or (l_, kd_) in cp_:
+                                js_.append(j)
+                        if js_:
+                            prior_rows.append((b, l_, xt_, tuple(js_)))
             if small_now:
                 log(f'  the repair\'s model: {len(reach)} lanes a refusal named or that crossed one, the other {n_only} '
                     f'each held on its two ends')
@@ -4439,8 +6105,15 @@ def main():
                     gates[name] = m.NewBoolVar('')
                 gate_lanes[name].update(lanes)
                 return gates[name]
-            for b_, l_, row_ in room_rows:
-                m.Add(row_).OnlyEnforceIf(gate('room', b_.name, l_, lanes={(b_.name, l_, 0), (b_.name, l_, 1)}))
+            # (a lane's tooth options with the same berths ruled out with them: one row -- the lane takes one tooth
+            # option, merge_boxes' rule)
+            for rm_kind_, rm_rows_ in (('room', room_rows), ('roomp', prior_rows)):
+                rm_grp_ = {}
+                for b_, l_, xt_, js_ in rm_rows_:
+                    rm_grp_.setdefault((b_.name, l_, js_), (b_, []))[1].append(xt_)
+                for (_n, l_, js_), (b_, xts_) in rm_grp_.items():
+                    m.Add(sum(xts_) + sum(b_.J.xs[1][l_][j] for j in js_) + b_.J.chg[l_] + ov_(b_, l_) <= 2) \
+                        .OnlyEnforceIf(gate(rm_kind_, b_.name, l_, lanes={(b_.name, l_, 0), (b_.name, l_, 1)}))
             # (...each behind an assumption, as every rule: with none, the model built after a check's lessons had no
             # state and no rule to name for it)
             for b_, l_, k_, cl_ in endlay_rows:
@@ -4451,9 +6124,12 @@ def main():
                     for i, v in (b.J.xs[k_].get(l_) or {}).items():
                         if we._opt_sig((b.E.T, b.E.B)[k_][l_][i]) == sg_:
                             m.Add(v == 0).OnlyEnforceIf(gate('laid', b.name, l_, k_, lanes={(b.name, l_, k_)}))
+            if prior_rows and rnd == 1:
+                log(f'  no change of layer on ends with no place for one, held before the search: {len(prior_rows)} '
+                    f'tooth options of {len({(b_.name, l_) for b_, l_, _x, _j in prior_rows})} lanes')
             if room_rows and rnd == 1:
                 log(f'  no change of layer on ends that leave a lane as short as the solve found too short: '
-                    f'{len(room_rows)} tooth options of {len({(b_.name, l_) for b_, l_, _r in room_rows})} lanes')
+                    f'{len(room_rows)} tooth options of {len({(b_.name, l_) for b_, l_, _x, _j in room_rows})} lanes')
             # WHAT A BUS'S STEP FOUND at its ends (--feedback), ruled out: an end at the very place it was found crowded
             # (the ends model's own table of the findings, E.fb_avoid: a weight of 1 or more is the place itself, on
             # the layer named unless the route chooses that end's layer), and two ends found crowded together
@@ -4526,7 +6202,13 @@ def main():
                 with awx_settings.given(genv):
                     rows[ref] = array_rows(m, A, users, gate, RL, pk, off, log, wide=wide,
                                            dropped='--dropped' in flags, oth_ban=sorted(oth_ban, key=repr),
-                                           held=[p_ for r_ in sorted(held) for p_ in held[r_]])
+                                           # (pruned only in a model built to hold or finish a state that
+                                           # stands: a stretch's, a repair's built small -- a model asked for a
+                                           # state anew keeps every fallback, its refusals naming a ball or two
+                                           # a round otherwise)
+                                           fan_ok=(None if not prev_oth or not (in_epoch or small_now) or building_sup
+                                                   else fan_named | {key_ for key_, v_ in prev_oth.items()
+                                                                     if v_ and v_[0] == 'x'}))
                 if len(users) > 1 and 'between' not in off:
                     bx_, bc_, bk_ = between_rows(m, A, users, gate, RL)
                     between[ref], between_cost, between_const = bx_, between_cost + bc_, between_const + bk_
@@ -4810,6 +6492,16 @@ def main():
                     h_ = prev_oth.get((ref, k)) or (('d', 0) if dv else None)
                     if not h_:
                         continue
+                    if k in r_.tie_u:
+                        # (a supply pad, tie_items: the tie it had -- or NONE, where the state before left it untied;
+                        # its "no tie" is a variable of the state as its ties are)
+                        j_ = h_[1] if h_[0] == 'd' and h_[1] < len(dv) else None
+                        if j_ is None and h_[0] != 'u':
+                            continue
+                        for j, v in enumerate(dv):
+                            m.AddHint(v, int(j == j_))
+                        m.AddHint(r_.tie_u[k], int(j_ is None))
+                        continue
                     if h_[0] == 'x':
                         i_ = next((i for i in xo_ if sr_.move_sig(arrays[ref].bm.menu[k][i]) == h_[1]), None)
                         if i_ is None:
@@ -4823,7 +6515,7 @@ def main():
                     elif h_[1] < len(dv):
                         for i, v in xo_.items():
                             m.AddHint(v, 0)
-                        for q in range(NL):
+                        for q in range(len(yo_)):       # (a supply pad's tie: no layer of its own to hint)
                             m.AddHint(yo_[q], 0)
                         for j, v in enumerate(dv):
                             m.AddHint(v, int(j == h_[1]))
@@ -4934,7 +6626,7 @@ def main():
                 mg_ = m.Clone()
                 for g_ in gates.values():
                     mg_.Add(mg_.GetBoolVarFromProtoIndex(g_.Index()) == 1)
-                got_ = repair_holds(mg_, buses, fresh, prev_x, held_idx, let_go=not small_now)
+                got_ = repair_holds(mg_, buses, fresh, prev_x, held_idx, let_go=not small_now, apart=apart_)
                 if got_[5] in (cp_model.OPTIMAL, cp_model.FEASIBLE):
                     probe, sc, qc = got_[:4], got_[4], got_[5]
                     narrow_vals = list(sc.ResponseProto().solution)[:len(m.Proto().variables)]
@@ -4979,11 +6671,12 @@ def main():
                             past_ = [b.J.xs[k_][l_][i_].Index() for i_, t_ in sorted(ts_.items()) if t_ > TIER_START]
                             if past_:
                                 held_[(b.name, l_, k_)] = past_
-            # (each end held by an ASSUMPTION of its own, as each rule is: a refusal names the ends it cannot do
-            # without -- an end whose first tiers' options other rules rule out, say -- and those are let go)
+            # (each end HELD by a literal of its own -- its options past the first tiers off where it is set -- and
+            # the question's state the one with the fewest of them unset: the ends the rules cannot do without on
+            # their first tiers, an end whose first tiers' options other rules rule out, say, let go)
             n_held, n_freed, nv_m = len(held_), 0, len(mc.Proto().variables)
-            # (the holds added to the model once, each asked by its assumption while it is held -- one end let go is
-            # one assumption dropped. A copy of the model a try, a three-array model's footprint rose 0.6 GB in it)
+            # (the holds added to the model once. A copy of the model a try, a three-array model's footprint rose
+            # 0.6 GB in it)
             gl_ = [mc.GetBoolVarFromProtoIndex(g_.Index()) for g_ in gates.values()]
             hold_of = {}
             for key in sorted(held_, key=repr):
@@ -5001,82 +6694,49 @@ def main():
                 if lin_ is not None:
                     s_.parameters.linearization_level = lin_
                 return s_
-            # (THE TWO QUESTIONS AT ONCE, where ends are held: THE WHOLE MODEL's -- every rule assumed, no end held,
-            # on a copy of this one -- asked beside the first tiers', a worker each. Its refusal is the first tiers'
-            # too, which are then not waited for; a state on the first tiers ends its question; and with neither, its
-            # answer is the one it gave when asked after them, the same model under the same count of work. Asked
-            # one after the other, a group's six rounds with no state spent 229 s on first tiers the whole model
-            # then refused in 60)
-            # (without the LP first -- a four-bus model's state in a quarter of the time with it -- then with it: a
-            # bus held to what four checks had taught had neither a state nor its refusal without, in the same work)
-            both_ = None
+            # (THE WHOLE MODEL'S QUESTION AFTER THE FIRST TIERS': every rule assumed, no end held -- asked only where the
+            # first tiers have no state, where its refusal names the rules that cannot hold together. Asked beside
+            # them, a worker each, it was the core of every round with no state, and its CPU all spent for nothing
+            # where they had one: the last round of each prepare, 26 to 28 CPU s of a seven- to nine-round one, and
+            # the whole of a one-round one, 54 s, a fifth of its CPU -- on a machine running six jobs, CPU is the time)
+            # (THE FIRST TIERS' QUESTION ASKED AS ONE: every rule SET -- each gate at 1; the whole model's question
+            # after it assumes them and names them where they cannot hold -- and each held end SOFT:
+            # the state with the FEWEST ends let go past their first tiers. Asked as a run of refusals -- each held
+            # end an assumption, the ends a refusal named let go, asked again -- every pass read the whole model
+            # again: seed 8's last round took ten solves and 147 s to a state with 58 ends let go, where asked as
+            # one it had its state in 24 s with 22 let go, proved the fewest)
             if held_:
-                both_ = {'m': mc.Clone(), 'ask': [ask_(0), ask_(None)], 'sc': None, 'qc': cp_model.UNKNOWN,
-                         'refused': False, 'stop': False, 'first': None, 'err': None}
-
-                def ask_whole(w_=both_):
-                    try:
-                        for s_ in w_['ask']:
-                            w_['sc'] = s_
-                            if w_['stop']:
-                                return
-                            w_['qc'] = s_.Solve(w_['m'])
-                            if w_['qc'] != cp_model.UNKNOWN or w_['stop']:
-                                break
-                        if w_['qc'] == cp_model.INFEASIBLE and not w_['stop']:
-                            w_['refused'] = True
-                            if w_['first'] is not None:
-                                w_['first'].StopSearch()
-                    except BaseException as e_:         # noqa: B902 (raised again where it is waited for)
-                        w_['err'] = e_
-                both_['thread'] = threading.Thread(target=ask_whole, daemon=True)
-                both_['thread'].start()
-            refused_ = lambda: both_ is not None and both_['refused']      # noqa: E731
-            while held_:
+                pg_ = mc.Proto()
+                for g_ in gl_:
+                    d_ = pg_.variables[g_.Index()].domain
+                    d_.clear()
+                    d_.extend([1, 1])
                 mc.ClearAssumptions()
-                mc.AddAssumptions(gl_ + [mc.GetBoolVarFromProtoIndex(lit_of[key]) for key in sorted(held_, key=repr)])
+                mc.Minimize(sum(1 - mc.GetBoolVarFromProtoIndex(lit_of[key]) for key in sorted(held_, key=repr)))
                 for lin_ in (0, None):
                     sc = ask_(lin_)
-                    both_['first'] = sc
-                    if refused_():
-                        break
                     qc = sc.Solve(mc)
-                    if qc != cp_model.UNKNOWN or refused_():
+                    if qc != cp_model.UNKNOWN:
                         break
-                if refused_():
-                    break
                 if qc in (cp_model.OPTIMAL, cp_model.FEASIBLE):
                     narrow_vals = list(sc.ResponseProto().solution)[:nv_m]
-                    break
-                if qc != cp_model.INFEASIBLE:
-                    break
-                keys_ = sorted({hold_of[i_] for i_ in sc.SufficientAssumptionsForInfeasibility() if i_ in hold_of},
-                               key=repr)
-                if not keys_:
-                    break                   # (the rules alone refuse: the whole model's answer names them)
-                for key in keys_:
-                    del held_[key]
-                n_freed += len(keys_)
+                    n_freed = int(round(sc.ObjectiveValue()))
+                mc.ClearObjective()
+                for g_ in gl_:
+                    d_ = pg_.variables[g_.Index()].domain
+                    d_.clear()
+                    d_.extend([0, 1])
             if n_held:
                 log(f'  round {rnd}: a state on the lanes\' first {TIER_START + 1} tiers ({n_held} ends held to them, '
-                    f'{n_freed} let go where a refusal named them): '
-                    + ('not waited for, the whole model refusing' if refused_() else f'[{sc.StatusName(qc)}]')
+                    + (f'{n_freed} let go, the fewest a state allows' if qc == cp_model.OPTIMAL and narrow_vals is not None
+                       else f'{n_freed} let go' if narrow_vals is not None else 'no state on them') + '): '
+                    + f'[{sc.StatusName(qc)}]'
                     + f' ({time.time() - t0:.0f} s)')
             mc.ClearAssumptions()
             mc.AddAssumptions(gl_)          # (the whole model: every rule assumed, no end held)
-            if both_ is not None:
-                if narrow_vals is not None:
-                    both_['stop'] = True
-                while both_['thread'].is_alive():
-                    if both_['stop'] and both_['sc'] is not None:
-                        both_['sc'].StopSearch()
-                    both_['thread'].join(0.2)
-                if both_['err'] is not None:
-                    raise both_['err']
-                if narrow_vals is None:
-                    sc, qc = both_['sc'], both_['qc']
-                both_ = None
-            else:
+            if narrow_vals is None:
+                # (THE WHOLE MODEL'S QUESTION, after the first tiers' had no state -- or where no end is held: every
+                # rule assumed, its refusal naming the rules that cannot hold together)
                 for lin_ in (0, None):
                     sc = ask_(lin_)
                     qc = sc.Solve(mc)
@@ -5095,6 +6755,16 @@ def main():
                         break
                     ms_ = m.Clone()
                     ms_.ClearObjective()
+                    # (...EVERY OTHER RULE OFF, its gate at 0: a gate is a row's enforcement and nothing else, so a
+                    # rule off and a rule no assumption enforces are one question -- and the solver's presolve drops
+                    # the rows of a gate at 0 as it reads them, where a gate left free kept the whole model in its
+                    # reading: 7 to 10 s a pass, the eight passes of a 219-rule set 67 s)
+                    in_ = {idx_[name] for name in core_}
+                    pz_ = ms_.Proto()
+                    for i_ in sorted(set(idx_.values()) - in_):
+                        d_ = pz_.variables[i_].domain
+                        d_.clear()
+                        d_.extend([0, 0])
                     ms_.AddAssumptions([ms_.GetBoolVarFromProtoIndex(idx_[name]) for name in core_])
                     ss_ = cp_seed.solver()
                     ss_.parameters.num_workers = 1
@@ -5110,6 +6780,23 @@ def main():
                 # whole line of balls -- and the ones the rules cannot hold together are those they share. Every lane
                 # of every rule widened, a core of two rules over two of a bus's balls took sixteen balls' whole
                 # menus, the next eighteen, and 152 of an array's 364 before a state stood)
+                # (A PLANE BALL OFFERED NO FAN-OUT, its 'served' rule among them: its fallback given back -- that
+                # ball's alone, the model built again -- before any ball is widened: with it the model is the one a
+                # state before would have had)
+                fan_more = {(n_[1], n_[2]) for n_ in core_ if n_[0] == 'served' and prev_oth and (in_epoch or small_now)
+                            and n_[1] in arrays
+                            and arrays[n_[1]].drops.get(n_[2]) and n_[2] not in getattr(arrays[n_[1]], 'tie_pads', {})
+                            and (n_[1], n_[2]) not in fan_named
+                            and (prev_oth.get((n_[1], n_[2])) or ('d',))[0] != 'x'}
+                if fan_more:
+                    fan_named |= fan_more
+                    log(f'  round {rnd}: no state ({time.time() - t0:.0f} s) with {len(fan_more)} plane ball(s) served by '
+                        f'their drops alone, their rule named: their fan-out offered again -- '
+                        + ', '.join(f'{r_}:{k_}' for r_, k_ in sorted(fan_more)))
+                    release(buses)
+                    m = mc = rows = gates = None
+                    whole_q = False
+                    continue
                 cnt_ = collections.Counter(key for name in core_ for key in gate_lanes[name])
                 more = set()
                 # (...and a plane ball named for its drop last of all: what stands in its drops' way moves first)
@@ -5184,12 +6871,21 @@ def main():
                 # lesson cannot be held, and is taken back. It was a reading of one refusal, no rule of the board's: a
                 # lane's berth on a row part, fixed on its pad's layer, was taught "not on that layer again", the
                 # lane had no other end, and the model stopped. The state refused stays refused)
-                if core_ and all(n_[0] == 'endlay' for n_ in core_):
-                    for _kd, bn_, l_, k_ in core_:
-                        learned[bn_]['endlay'] = [e_ for e_ in learned[bn_]['endlay'] if (e_[0], e_[1]) != (l_, k_)]
+                if core_ and all(n_[0] in ('endlay', 'roomp') for n_ in core_):
+                    # (...and so is a rule held before the search, prior_rules: a measure of the start's ends, no rule
+                    # of the board's -- its lane's no-change rows left out from here)
+                    for n_ in core_:
+                        if n_[0] == 'roomp':
+                            learned[n_[1]].setdefault('prior_off', set()).add(n_[2])
+                            continue
+                        _kd, bn_, l_, k_ = n_
+                        learned[bn_]['endlay'] = [e_ for e_ in learned[bn_].get('endlay') or () if (e_[0], e_[1]) != (l_, k_)]
+                        learned[bn_]['endface'] = [e_ for e_ in learned[bn_].get('endface') or ()
+                                                   if (e_[0], e_[1]) != (l_, k_)]
                     log(f'  round {rnd}: no state ({time.time() - t0:.0f} s) -- what a check taught cannot be held, and '
-                        'is taken back: ' + ', '.join(f'{bn_}:{l_} its {("tooth", "berth")[k_]} off its layer'
-                                                      for _kd, bn_, l_, k_ in core_))
+                        'is taken back: ' + ', '.join(
+                            f'{n_[1]}:{n_[2]} no change held before the search' if n_[0] == 'roomp' else
+                            f'{n_[1]}:{n_[2]} its {("tooth", "berth")[n_[3]]} off its layer' for n_ in core_))
                     whole_q = False
                     continue
                 log(f'group ends: NO STATE holds every rule ({time.time() - t0:.0f} s), the lanes named offered their '
@@ -5287,63 +6983,72 @@ def main():
                 raise SystemExit(f'group_ends: a state not found nor ruled out [{sc.StatusName(qc)}] in '
                                  f'{time.time() - t0:.0f} s')
             break
-        log(f'  round {rnd}: ' + (f'a state holding every rule: [{sc.StatusName(qc)}]' if state_known else
-                                  f'a state neither found nor ruled out [{sc.StatusName(qc)}] -- left to the repair')
-            + f' ({time.time() - t0:.0f} s); {len(wide)} of {len(every)} balls on their whole menu')
-        for g_ in gates.values():
-            m.Add(g_ == 1)
-        # ---- the objective: the buses' own, summed -- a walled ball first; then the changes of layer and the runs on a
-        # plane's layer, together, a run there at the router's own price in vias (route_layers.run_price: it cuts the plane
-        # under its neighbours, and is taken only where it saves that many vias -- ranked below the changes, a lane rode a
-        # ground plane end to end to save one); then the rest
-        cost = [t for b in buses for t in b.J.cost] + [t for r_ in rows.values() for t in r_.cost] + between_cost + \
-            [c_ * x_ for c_, x_ in ride]
-        const = sum(b.J.const for b in buses) + between_const
-        chg = [t for b in buses for t in b.J.chg_cost]
-        # (...and a PLANE BALL FANNED OUT with the walled ones, the top rank: a stub left for a later step is a ball
-        # on no pour of its net, as a walled one is -- the board's grade counts both. Ranked with the changes of layer,
-        # at a hundred of them, a search that ended short of its optimum left one fanned out on a board it routed with
-        # no net open)
-        fans = [v for r_ in rows.values() for v in r_.fans]
-        walls = [t for b in buses for t in b.J.walls] + fans
-        # (a change of layer is priced CHANGE_VIAS vias, a run on a plane's layer at the router's price, both in the
-        # rest's own currency: everything below a walled ball is one sum)
-        W_LEX = int(round(1000 * CHANGE_VIAS))
-        below = W_LEX * sum(chg) + sum(c_ * (W_LEX // 1000) * v_ for c_, v_ in plane) + sum(cost) + const
-        m.Minimize(below)
-        # (A WALLED BALL OUTWEIGHS EVERYTHING BELOW IT -- the most that sum can COME TO, and no more: of the options of
-        # one lane's end, of its layers, of another ball's moves or layers, of one pair of ends' priced meetings, one
-        # is taken, so the dearest of each counts once; every other term whole; and the start's price on a lane past
-        # its first tiers (tier_search's `over`), added to this objective there, a lane each. A state's value read
-        # by that weight -- its walled balls the quotient, the rest the remainder -- needs the rest below it, never
-        # more. Weighed as if every change of layer and every run on a plane cost what all the rest together could,
-        # the weight stood at 2e14 to 8e14, and on menus a little wider -- 334 of 522 balls whole -- that weight on
-        # each option of each plane ball overflowed the objective's sum: the solver called the model invalid, and
-        # the run stopped with no state)
-        one_of = {}
-        groups = [list(b.J.xs[k_][l_].values()) for b in buses for k_ in (0, 1) for l_ in b.J.lanes] + \
-            [list(b.J.y[k_][l_]) for b in buses for k_ in (0, 1) for l_ in b.J.lanes] + \
-            [g_ for r_ in rows.values() for g_ in r_.lits] + [g_ for b in buses for g_ in b.J.fb_one]
-        for n_, g_ in enumerate(groups):
-            for v_ in g_:
-                one_of[v_.Index()] = n_
-        pr_ = m.Proto()
-        ob_ = pr_.floating_point_objective if len(pr_.floating_point_objective.vars) else pr_.objective
-        top_, low_, more_, less_ = collections.defaultdict(float), collections.defaultdict(float), 0.0, 0.0
-        for v_, c_ in zip(ob_.vars, ob_.coeffs):
-            i_, c_ = (v_, c_) if v_ >= 0 else (-v_ - 1, -c_)
-            g_ = one_of.get(i_)
-            if g_ is None:
-                more_, less_ = more_ + max(c_, 0), less_ + min(c_, 0)
-            else:
-                top_[g_], low_[g_] = max(top_[g_], c_), min(low_[g_], c_)
-        hi_ = ob_.offset + more_ + sum(top_.values()) + \
-            int(round(1000 * TIER_OVER)) * sum(len(b.J.lanes) for b in buses)
-        lo_ = ob_.offset + less_ + sum(low_.values())
-        W_TOP = int(math.ceil(max(hi_, hi_ - lo_))) + 1
-        W_TOP += -W_TOP % 1000              # (a thousandth of it whole: the prices are in thousandths of a via)
-        m.Minimize(W_TOP * sum(walls) + below)
-        log(f'  the objective: a change {W_LEX}, a walled ball {W_TOP}')
+        if not reused:
+            # (BUILD_ONCE: a stretch on the superset as it stands keeps its rules set and its objective)
+            log(f'  round {rnd}: ' + (f'a state holding every rule: [{sc.StatusName(qc)}]' if state_known else
+                                      f'a state neither found nor ruled out [{sc.StatusName(qc)}] -- left to the repair')
+                + f' ({time.time() - t0:.0f} s); {len(wide)} of {len(every)} balls on their whole menu')
+            for g_ in gates.values():
+                m.Add(g_ == 1)
+            # ---- the objective: the buses' own, summed -- a walled ball first; then the changes of layer and the runs on a
+            # plane's layer, together, a run there at the router's own price in vias (route_layers.run_price: it cuts the plane
+            # under its neighbours, and is taken only where it saves that many vias -- ranked below the changes, a lane rode a
+            # ground plane end to end to save one); then the rest
+            cost = [t for b in buses for t in b.J.cost] + [t for r_ in rows.values() for t in r_.cost] + between_cost + \
+                [c_ * x_ for c_, x_ in ride]
+            const = sum(b.J.const for b in buses) + between_const
+            chg = [t for b in buses for t in b.J.chg_cost]
+            # (...and a PLANE BALL FANNED OUT with the walled ones, the top rank: a stub left for a later step is a ball
+            # on no pour of its net, as a walled one is -- the board's grade counts both. Ranked with the changes of layer,
+            # at a hundred of them, a search that ended short of its optimum left one fanned out on a board it routed with
+            # no net open)
+            fans = [v for r_ in rows.values() for v in r_.fans]
+            untied_ = [v for r_ in rows.values() for v in r_.untied]
+            walls = [t for b in buses for t in b.J.walls] + fans + untied_
+            # (THE TOP RANK: A BALL WITH NO WAY DOWN -- walled in, or a plane ball fanned out -- OUTRANKS EVERY PAD LEFT
+            # UNTIED TOGETHER. Priced alike, a state that tied one more pad by taking a supply ball's only via stood equal
+            # to the state with the ball served; and a pad left untied still has the step's tie pass and the chain after
+            # it, a ball beneath an array nothing)
+            K_TOP = len(untied_) + 1
+            top_rank = K_TOP * (sum(t for b in buses for t in b.J.walls) + sum(fans)) + sum(untied_)
+            # (a change of layer is priced CHANGE_VIAS vias, a run on a plane's layer at the router's price, both in the
+            # rest's own currency: everything below a walled ball is one sum)
+            W_LEX = int(round(1000 * CHANGE_VIAS))
+            below = W_LEX * sum(chg) + sum(c_ * (W_LEX // 1000) * v_ for c_, v_ in plane) + sum(cost) + const
+            m.Minimize(below)
+            # (A WALLED BALL OUTWEIGHS EVERYTHING BELOW IT -- the most that sum can COME TO, and no more: of the options of
+            # one lane's end, of its layers, of another ball's moves or layers, of one pair of ends' priced meetings, one
+            # is taken, so the dearest of each counts once; every other term whole; and the start's price on a lane past
+            # its first tiers (tier_search's `over`), added to this objective there, a lane each. A state's value read
+            # by that weight -- its walled balls the quotient, the rest the remainder -- needs the rest below it, never
+            # more. Weighed as if every change of layer and every run on a plane cost what all the rest together could,
+            # the weight stood at 2e14 to 8e14, and on menus a little wider -- 334 of 522 balls whole -- that weight on
+            # each option of each plane ball overflowed the objective's sum: the solver called the model invalid, and
+            # the run stopped with no state)
+            one_of = {}
+            groups = [list(b.J.xs[k_][l_].values()) for b in buses for k_ in (0, 1) for l_ in b.J.lanes] + \
+                [list(b.J.y[k_][l_]) for b in buses for k_ in (0, 1) for l_ in b.J.lanes] + \
+                [g_ for r_ in rows.values() for g_ in r_.lits] + [g_ for b in buses for g_ in b.J.fb_one]
+            for n_, g_ in enumerate(groups):
+                for v_ in g_:
+                    one_of[v_.Index()] = n_
+            pr_ = m.Proto()
+            ob_ = pr_.floating_point_objective if len(pr_.floating_point_objective.vars) else pr_.objective
+            top_, low_, more_, less_ = collections.defaultdict(float), collections.defaultdict(float), 0.0, 0.0
+            for v_, c_ in zip(ob_.vars, ob_.coeffs):
+                i_, c_ = (v_, c_) if v_ >= 0 else (-v_ - 1, -c_)
+                g_ = one_of.get(i_)
+                if g_ is None:
+                    more_, less_ = more_ + max(c_, 0), less_ + min(c_, 0)
+                else:
+                    top_[g_], low_[g_] = max(top_[g_], c_), min(low_[g_], c_)
+            hi_ = ob_.offset + more_ + sum(top_.values()) + \
+                int(round(1000 * TIER_OVER)) * sum(len(b.J.lanes) for b in buses)
+            lo_ = ob_.offset + less_ + sum(low_.values())
+            W_TOP = int(math.ceil(max(hi_, hi_ - lo_))) + 1
+            W_TOP += -W_TOP % 1000              # (a thousandth of it whole: the prices are in thousandths of a via)
+            m.Minimize(W_TOP * top_rank + below)
+            log(f'  the objective: a change {W_LEX}, a walled ball {W_TOP}')
         def _search(stall=None):
             # (reproducible, as the joint ends' own: a count of interleaved batches, no clauses shared)
             s_ = cp_seed.solver()
@@ -5392,7 +7097,8 @@ def main():
         if fresh and not whole_q and all(b.name in held_idx for b in buses):
             t0 = time.time()
             # (the held ends: the ones the state above was asked with, where it was the repair's own)
-            n_free, hold_, n_let, repair_info = probe or repair_holds(m, buses, fresh, prev_x, held_idx)[:4]
+            n_free, hold_, n_let, repair_info = probe or repair_holds(m, buses, fresh, prev_x, held_idx,
+                                                                     apart=apart_)[:4]
             mh = m.Clone()
             for i_ in sorted(hold_):
                 mh.Add(mh.GetBoolVarFromProtoIndex(i_) == 1)
@@ -5450,7 +7156,8 @@ def main():
                 # seconds of the search, the question first asked of them had none either way in its twenty, no lane
                 # was let go, and the whole model's question after it stood unanswered through its work)
                 t1_ = time.time()
-                got2_ = repair_holds(m, buses, fresh, prev_x, held_idx, refused=True, work=START_WORK)
+                got2_ = repair_holds(m, buses, fresh, prev_x, held_idx, refused=True, work=START_WORK,
+                                     apart=apart_)
                 if got2_[2]:
                     n_free, hold_, n_let, repair_info = got2_[:4]
                     log(f'  the repair: the held ends proved unable to stand -- {n_let} lane(s) in their way let go '
@@ -5511,8 +7218,18 @@ def main():
                 for k, (xs_o, ys_o, dv_o) in r_.others.items():
                     p_ = arrays[ref_].bm.items[k][1]
                     vs_ = list(xs_o.values() if isinstance(xs_o, dict) else xs_o) + list(ys_o) + list(dv_o)
+                    # (...and a pad's "no tie", tie_items: a costly ball of the search's where it is taken -- tier_search
+                    # knows one by a variable it knows the place of)
+                    vs_ += [r_.tie_u[k]] if k in r_.tie_u else []
                     meta_['others'].append({'ref': ref_, 'ball': k, 'at': [p_.global_x, p_.global_y],
                                             'vars': [ix_(v_) for v_ in vs_ if ix_(v_) >= 0]})
+            # (...and what stands in each via's way, and what it needs, as the arrays' rows say it: way_mates)
+            meta_['way'] = {d_: ws_ for r_ in rows.values() for d_, ws_ in r_.way.items()}
+            if own_search is not None:
+                # (...and each supply pad's ties: its "no tie" -> its ties' variables, the own-model search's tie step)
+                meta_['ties'] = {ix_(r_.tie_u[k]): [ix_(v_) for v_ in r_.others[k][2]] for r_ in rows.values()
+                                 for k in r_.tie_u if ix_(r_.tie_u[k]) >= 0}
+            meta_['none_before'] = none_before
             true_more = None
             if NL == 2:
                 # (two routing layers) what the model does not count of a state, in its objective's units: the changes
@@ -5562,14 +7279,35 @@ def main():
                 json.dump(meta_, open(os.path.join(out, 'tiers.json'), 'w'))
             # (THE EPOCHS, at the first check: the start alone on the first tiers, then each stretch's rounds)
             pool_ = None
-            if in_epoch and narrow_vals is not None:
+            if in_epoch and narrow_vals is not None and stretches and 0 <= epoch < len(stretches):
                 st_ = set(stretches[epoch])
                 pool_ = [j_ for j_, e_ in enumerate(meta_['lanes']) if (e_['bus'], e_['lane']) in st_]
             elif chk_try == 0:
                 pool_ = []
-            vals_, line_ = tier_search(m, meta_, log, hint=narrow_vals, pool=pool_)
+            if sup is not None and (in_epoch or (FIRST_SUPER and epoch < 0)) and (sup.building or reused):
+                # (BUILD_ONCE: the superset, the stretch's offer as what it holds at 0 -- built anew, or the same again;
+                # FIRST_SUPER's start: nothing held)
+                meta_['super'] = 'new' if sup.building else 'again'
+                meta_['off'] = sup_mask(buses, rows) if epoch >= 0 else []
+                # (the whole group's side and layer pass: on a model built anew, and at a sweep's last stretch -- the
+                # stretches before it search their own lanes; asked at each, it gained next to nothing past the first)
+                meta_['side'] = sup.building or not stretches or epoch >= len(stretches) - 1
+                sup.building = False
+                if sup.rows_plus:
+                    # (RULES FIRST: what the measures taught since the last search, the superset's rules too)
+                    meta_['rows+'], sup.rows_plus = sup.rows_plus, []
+                if sup.fixing:
+                    # (...and broken by the state: a search of its own first, the lanes it breaks them on its pool)
+                    meta_['fix'] = True
+                    pool_ = [j_ for j_, e_ in enumerate(meta_['lanes']) if (e_['bus'], e_['lane']) in sup.fix_lanes]
+            if own_search is not None:
+                vals_, line_ = own_search(m, meta_, hint=narrow_vals, pool=pool_)
+            else:
+                vals_, line_ = tier_search(m, meta_, log, hint=narrow_vals, pool=pool_)
             if vals_ is None:
                 raise SystemExit(f'group_ends: no state on the tiers -- {line_}')
+            if sup is not None and meta_.get('super'):
+                sup.vals = list(vals_)
             log(f'  the search: {line_}')
             if true_more is not None:
                 more_last = true_more(vals_) or 0
@@ -5605,7 +7343,7 @@ def main():
             # anywhere -- on a far face, seven of a four-bus group's)
             upper_ = 1000 * sum(chg) + sum(c_ * v_ for c_, v_ in plane)
             from ortools.sat.python import cp_model_helper
-            then_ = upper_ + (int(sum(abs(c_) for c_ in cp_model_helper.FlatIntExpr(upper_).coeffs)) + 1) * sum(walls)
+            then_ = upper_ + (int(sum(abs(c_) for c_ in cp_model_helper.FlatIntExpr(upper_).coeffs)) + 1) * top_rank
             got = we.nearest_start(m, want_, ends_, hints=[(m.GetIntVarFromProtoIndex(i_), x_) for i_, x_ in hv_.items()
                                                            if i_ not in ei_], work=START_WORK, lin=0, rest=False,
                                    then=then_, export=os.path.join(out, f'near_{chk_try}.pb.txt')
@@ -5661,14 +7399,14 @@ def main():
                 # ...THEN THE REST ALONE, under the walled balls and the upper rank it reached, from its state: the weighted
                 # search is still moving the upper rank when its budget ends, each such move dealing the crossings again -- a
                 # bus's ends had three times the crossings its own run's ends had
-                ua_, wa_ = int(round(sv.Value(upper_))), sum(sv.Value(w) for w in walls)
+                ua_, wa_ = int(round(sv.Value(upper_))), sv.Value(top_rank)
                 ra_ = sv.Value(sum(cost) + const)
                 va_ = [sv.Value(m.GetIntVarFromProtoIndex(i_)) for i_ in range(len(m.Proto().variables))]
                 m.ClearHints()
                 for i_, v_ in enumerate(va_):
                     m.AddHint(m.GetIntVarFromProtoIndex(i_), v_)
                 m.Add(upper_ <= ua_)
-                m.Add(sum(walls) <= wa_)
+                m.Add(top_rank <= wa_)
                 m.Minimize(sum(cost) + const)
                 t1_ = time.time()
                 s2 = _search(stall=SEARCH_STALL)
@@ -5685,8 +7423,9 @@ def main():
         log(f'group ends: [{sv.StatusName(r)}] in {time.time() - t0:.0f} s, the rest '
             f'{sv.Value(sum(cost) + const) / 1000:.1f}'
             + ('' if quick else f' (bound {sv.BestObjectiveBound() / 1000:.1f})')
-            + f'; {sum(sv.Value(w) for w in walls) - sum(sv.Value(v) for v in fans)} walled balls, '
-            f'{sum(sv.Value(v) for v in fans)} plane balls fanned out, '
+            + f'; {sum(sv.Value(w) for w in walls) - sum(sv.Value(v) for v in fans) - sum(sv.Value(v) for v in untied_)}'
+            f' walled balls, {sum(sv.Value(v) for v in fans)} plane balls fanned out, '
+            f'{sum(sv.Value(v) for v in untied_)} of {len(untied_)} supply pads beside the arrays untied, '
             f'{sum(sv.Value(c_) for b in buses for c_ in b.J.chg.values())} lanes changing layer, '
             f'{(sum(c_ * sv.Value(v_) for c_, v_ in plane) - sum(c_ * sv.Value(v_) for c_, v_ in far)) / 1000:.1f} '
             f'vias\' worth of runs on a '
@@ -5883,6 +7622,29 @@ def main():
         for ref, A in arrays.items():
             how = collections.Counter()
             for k, (xo_, yo_, dv) in rows[ref].others.items():
+                if k in getattr(A, 'tie_pads', {}):
+                    j = next((j for j, v in enumerate(dv) if sv.Value(v)), None)
+                    if j is None:
+                        how[('pack pads' if k in getattr(A, 'pack_pads', ()) else 'supply pads', 'untied')] += 1
+                        # (UNTIED is its choice in this state, kept as a tie is: with none kept, the model built
+                        # next read the pad as "no state before" and started it TIED by its first tie -- and a
+                        # stretch's model, which holds every choice of the state before where it stood, held that
+                        # tie against the lanes whose copper had ruled it out: the state before "broke" on a model
+                        # that only offered more, was looked for again from nothing, and came back with dozens of
+                        # plane balls fanned out)
+                        prev_oth[(ref, k)] = ('u',)
+                        continue
+                    prev_oth[(ref, k)] = ('d', j)
+                    how[('pack pads' if k in getattr(A, 'pack_pads', ()) else 'supply pads', 'tied')] += 1
+                    pc_ = A.drops[k][j][1]
+                    if (k, j) in A.tie_need:        # (the drop's via is the drop's to lay)
+                        pc_ = je.Piece(pc_.net, pc_.legs, [], pc_.balls)
+                    laid.append((A.tie_pads[k].net_id, pc_, None, A.bm.sz['tw'], ref))
+                    rep['arrays'][ref].setdefault('ties', []).append(
+                        {'pad': k, 'net': A.bm.items[k][0], 'site': list(A.drops[k][j][0].site),
+                         'legs': [[list(a_), list(b_), L_] for a_, b_, L_ in A.drops[k][j][1].legs],
+                         'shares': list(A.tie_need[(k, j)]) if (k, j) in A.tie_need else None})
+                    continue
                 kind_ = 'planes' if k in A.drops else 'other signals'
                 i = next((i for i, v in xo_.items() if sv.Value(v)), None)
                 if i is not None:
@@ -5923,7 +7685,11 @@ def main():
             # (the COSTLY BALLS of the state: a plane ball fanned out, and the source's ball of every lane with a tooth
             # on its far face, the dearest end)
             fan_ = [(ref, k) for ref, A in arrays.items() for k in rows[ref].others if k in A.drops
-                    and (prev_oth.get((ref, k)) or ('d',))[0] == 'x']
+                    and k not in getattr(A, 'tie_pads', {}) and (prev_oth.get((ref, k)) or ('d',))[0] == 'x']
+            # (...and a SUPPLY PAD LEFT UNTIED, tie_items: priced as a walled ball, its neighbours on their pattern
+            # menus left it so with ties on the board)
+            fan_ += [(ref, k) for ref, A in arrays.items() for k in rows[ref].others
+                     if k in getattr(A, 'tie_pads', {}) and prev_oth.get((ref, k), ('u',))[0] == 'u']
             farl_ = [(b, l_) for b in buses if b.arr[0] is not None for l_ in b.J.lanes
                      if far_tooth(b.E, l_, b.E.T[l_][b.state[l_][0]])]
             return fan_ + [(b.arr[0].ref, b.arr[0].ball_of[leg]) for b, l_ in farl_
@@ -5938,7 +7704,7 @@ def main():
             # (a state's price for the sweeps' rule: its walled balls and plane balls fanned out as a COUNT, and the
             # rest of its objective apart -- the weight on one such ball, W_TOP, is each model's own, grown with the
             # menus it was built on, so two builds' whole objectives differ by it where one such ball stands in both)
-            n_ = sum(sv.Value(w_) for w_ in walls)
+            n_ = sv.Value(top_rank)
             return n_, sv.ObjectiveValue() - W_TOP * n_ + more_last
         # (...the state's price below its costly balls, held against the state before's -- A DEAR REPAIR, below)
         v_now_ = sweep_value()[1]
@@ -5948,8 +7714,59 @@ def main():
         if chk_try == 0 and tier_of and (not repaired or at_point == '--at-start'):
             fresh = {}
             stale_ = set()          # (the arrays whose menus the stretch searched was taken back on, their rules' data due)
+            if sup is not None and RULES_FIRST:
+                # (RULES FIRST: the state just searched measured as the check measures it; what that teaches is
+                # answered at once by a search of its own on the superset -- the lanes it names free, their balls on
+                # their whole menus for it (booked back with the stretch's) -- and measured again, before the stretch
+                # is done with)
+                # (...and CHECK_FIRST's check, once the sweep's last stretch is searched)
+                rows_r_, named_r_ = sup_rules(buses, laid, ask=stretches is None or epoch >= len(stretches) - 1)
+                if sup.no_room:
+                    # (NO ROOM AT THESE SIZES at the search's own check (check_first): the state just searched is the
+                    # run's end, for the group's escalation to start from)
+                    no_room, no_plan = dict(sup.no_room), []
+                    for nm_, ls_ in sorted(no_room.items()):
+                        log(f'group ends: NO ROOM AT THESE SIZES for {nm_} at the search\'s check -- {len(ls_)} lane(s) '
+                            f'named again, the search\'s answer between, as too short between their two ends for a '
+                            f'change of layer here, with room for one on a rung below: ' + ', '.join(map(str, ls_[:12]))
+                            + (' ...' if len(ls_) > 12 else ''))
+                    bus_events.emit('ends', 'no_room', group=sref, bus=None, check=chk_try + 1, buses=sorted(no_room))
+                    break
+                sup.rows_plus += rows_r_
+                if named_r_:
+                    sup.fix_lanes = set(named_r_)
+                    # (...their balls on their whole menus for it, and those of the lanes round them its widest
+                    # neighbourhood frees: held to their first tiers, a lane's end ruled off a face had nowhere to go)
+                    near_r_ = set(named_r_)
+                    pts_r_ = {(b.name, str(l_)): [tuple(p_) for e_ in lane_points(b, l_) for p_ in e_]
+                              for b in buses for l_ in b.J.lanes}
+                    for key_ in sorted(named_r_):
+                        near_r_ |= set(sorted((k2_ for k2_ in pts_r_ if pts_r_[k2_] and pts_r_.get(key_)),
+                                              key=lambda k2_: (min(math.dist(p_, q_) for p_ in pts_r_[key_]
+                                                                   for q_ in pts_r_[k2_]), k2_))[:LNS_K * LNS_HOT])
+                    nb_ = {(A_.ref, A_.ball_of[leg]) for b in buses for l_, lg in b.E.lanes
+                           if (b.name, str(l_)) in near_r_ for A_ in b.arr.values() if A_ is not None
+                           for leg in lg if leg in A_.ball_of}
+                    narrowed.difference_update(nb_)
+                    epoch_balls = set(epoch_balls) | nb_
+                    sup.fixing = sup.go = in_epoch = True
+                    continue
+                sup.fixing = False
             if stretches is None:
                 stretches, sweep_v0 = lane_stretches(buses), sweep_value()
+            if sup is not None and FIRST_SUPER and epoch < 0:
+                # (FIRST_SUPER: the start searched on whole menus -- each bus ball booked on its first tiers keeps the
+                # move the start left it on)
+                for b in buses:
+                    for k_ in (0, 1):
+                        A_ = b.arr[k_]
+                        if A_ is None:
+                            continue
+                        for l_, lg in b.E.lanes:
+                            for leg, mv in zip(lg, (b.E.T, b.E.B)[k_][l_][b.state[l_][k_]][0]):
+                                key_ = (A_.ref, mv.gid[1])
+                                if key_ in tier_sig and key_ in narrowed:
+                                    sup.keep[key_] = tier_sig[key_][1](A_.bm.menu[mv.gid[1]][mv.gid[2]])
             if 0 <= epoch < len(stretches):
                 keep_ = {}
                 for b in buses:
@@ -5967,7 +7784,11 @@ def main():
                 # larger, its footprint 8.8 GB where the stretches alone peaked at 4.7)
                 back_ = (epoch_balls | stretch_balls(buses, stretches[epoch])) & (wide - narrowed) & set(keep_)
                 kept_last = dict(keep_)     # (every bus ball's move in the state: the search's end, search.pkl)
-                if back_:
+                if back_ and sup is not None:
+                    # (BUILD_ONCE: booked back on their first tiers and the move kept -- the superset's menus as they are)
+                    narrowed.update(back_)
+                    sup.keep.update({key_: keep_[key_] for key_ in back_})
+                elif back_:
                     # (the arrays' rules' data made once for the two changes of menu a switch of stretch is -- this
                     # one's balls back, the next one's whole -- by `whole` below: made here too, each switch worked
                     # out an array's groups of vias and its lines' points for menus no model was built on)
@@ -6002,9 +7823,22 @@ def main():
                     + (f'; {len(near_)} more round {len(fan_)} costly ball(s) (plane balls fanned out, teeth on a '
                        f'far face)' if near_ else ''))
                 wide |= near_
+                if sup is not None:
+                    # (BUILD_ONCE: the next stretch on the superset as it stands -- its balls booked on their whole
+                    # menus, as `whole` books them, no menu touched and no model built)
+                    narrowed.difference_update(more_ | near_)
+                    epoch_balls = more_ | near_
+                    epoch_fan = list(fan_)
+                    in_epoch = True
+                    sup.go = True
+                    continue
                 release(buses)
                 m = mc = mh = sv = rows = gates = None
-                whole(more_ | near_)
+                if BUILD_ONCE and sweep == 0 and epoch == 0:
+                    # (BUILD_ONCE: the first stretch builds the superset, every stretch after searches on it)
+                    sup = sup_begin(more_ | near_)
+                else:
+                    whole(more_ | near_)
                 for ref in sorted(stale_ - {r_ for r_, _k in more_ | near_}):
                     array_rules(bpcb, arrays[ref])
                 epoch_balls = more_ | near_
@@ -6013,6 +7847,17 @@ def main():
                 continue
             for ref in sorted(stale_):
                 array_rules(bpcb, arrays[ref])
+            if sup is not None and RULES_FIRST:
+                # (RULES FIRST: the field's own check before the checks -- what it teaches answered on the superset by
+                # a search of its own, and measured again)
+                rows_f_, named_f_ = sup_field(buses, laid)
+                if rows_f_:
+                    sup.rows_plus += rows_f_
+                    sup.fix_lanes = set(named_f_)
+                    sup.fixing = sup.go = in_epoch = True
+                    continue
+            if sup is not None:
+                sup.restore = True      # (BUILD_ONCE: the menus put back before any model is built again)
             in_epoch = False
         elif in_epoch:
             in_epoch = False            # (a costly ball's stretch searched: on to the checks)
@@ -6100,12 +7945,13 @@ def main():
                          'learned': copy.deepcopy(learned), 'cuts': dict(cuts),
                          'layers_want': copy.deepcopy(layers_want), 'searched': set(searched),
                          'feedback': feedback, 'hard': hard, 'oth_ban': set(oth_ban),
-                         'held': dict(held), 'prev_x': {nm: sorted(x_) for nm, x_ in prev_x.items()},
+                         'prev_x': {nm: sorted(x_) for nm, x_ in prev_x.items()},
                          'narrowed': set(narrowed), 'keep': kept_last},
                         open(os.path.join(out, 'search.pkl'), 'wb'))
         unplanned, taught, more, newly, n_taught, adopted = [], False, set(), False, 0, False
         no_room = {}
         fresh, progressed = {}, False
+        apart_ = set()
         for b in buses:
             t0 = time.time()
             L0_ = copy.deepcopy(learned.get(b.name) or {})         # (what it knew before this check: a trace's)
@@ -6244,6 +8090,18 @@ def main():
                     if e_ is not None and e_ not in L_['endlay']:
                         L_['endlay'].append(e_)
                         el_new_ = True
+                # (...and an end refused on its layer FOR A KEEP-OUT -- the rules core names the lane's 'keepout' beside
+                # its 'toothlay' / 'berthlay', where the rules before the search had not seen it: taught of every option
+                # of the lane at that end ON THE SAME FACE, on that layer. Taught of the one option, the next state took
+                # its neighbour a ball pitch along the face, on the same layer, and the next check refused it again)
+                import whole_frame as wfr_
+                kof_ = {l_ for l_, f_ in chk.get('rules') or () if f_ == 'keepout'}
+                for l_, k_ in chk.get('endlay') or ():
+                    if l_ in s_ and l_ in kof_:
+                        e_ = (l_, k_, wfr_.face((b.E.T, b.E.B)[k_][l_][s_[l_][k_]][1], b.boxes[k_]), b.lay[l_][k_])
+                        if e_ not in L_.setdefault('endface', []):
+                            L_['endface'].append(e_)
+                            el_new_ = True
                 # (...and, of a lane the refusal NAMES, each end's layers the copper beside its run BANS it (the
                 # solve's own list, whatever layer the model had it on): that end not on those layers again. Named
                 # for "vban" alone, the model learned the lane and not which layers, and gave it another banned one)
@@ -6274,6 +8132,8 @@ def main():
                 # layer -- is progress, of which there is only so much: it is none of the tries)
                 # (each core of crossings: not all of them again -- whole_ends._joint_model)
                 cores_ = {we.core_of(c_) for c_ in chk.get('cores') or [chk.get('core') or ()] if c_}
+                if chk.get('crossing'):
+                    apart_.add(b.name)
                 progressed = progressed or el_new_ or rm_new or bool(nochg_ - L_['nochg']) or \
                     bool({l_ for l_ in chk.get('hands') or () if l_ in s_} - L_['hands']) or \
                     bool(cores_ - L_['nocross'])
@@ -6332,21 +8192,19 @@ def main():
             no_plan = unplanned
             break
         if not unplanned:
-            M_ = lay_and_measure(laid, wayouts)
-            n_held = len(held)
-            n_ban = teach_laid(M_['items'], buses, M_['moved'], laid, wayouts) \
-                if M_['items'] and laid_try < we.JOINT_TRIES else 0
+            M_ = lay_and_measure(laid)
+            n_ban = teach_laid(M_['items'], buses) if M_['items'] and laid_try < we.JOINT_TRIES else 0
             # (...and on a field that breaks none of the board's rules, THE PADS IT WALLS IN: each one's way out kept
             # -- teach_walled -- answered by the same repair)
             if not M_['items'] and not M_['bad'] and laid_try < we.JOINT_TRIES:
-                n_ban += teach_walled(buses, laid, wayouts)
+                n_ban += teach_walled(buses)
             TR.rec('field', check=chk_try + 1, drc_field=M_['d_f'], drc_bare=M_['d_b'], items=M_['items'][:60],
-                   moved=M_['moved'], lessons=n_ban, held_parts=sorted(held))
+                   lessons=n_ban)
             if not n_ban:
                 break
             # (a lesson of the laid field is answered by THE REPAIR, as a check's refusal is: every lane held on its
             # ends but the ones it named, and whatever stands on what it ruled out let go by the rules themselves --
-            # a held part, another ball's choice name no lane. With none named the model was solved whole again, a
+            # another ball's choice names no lane. With none named the model was solved whole again, a
             # start and a search of five to ten minutes for one capacitor)
             for b in buses:
                 fresh.setdefault(b.name, set())
@@ -6354,10 +8212,7 @@ def main():
             bus_events.emit('ends', 'field', group=sref, bus=None, check=chk_try + 1, drc=M_['d_f'], drc_bare=M_['d_b'],
                             lessons=n_ban)
             log(f'  the field as laid, measured: DRC {M_["d_f"]} (the bare board {M_["d_b"]}) -- {n_ban} lesson(s): '
-                f'{n_ban - (len(held) - n_held)} end(s) or other ball\'s choice(s) at fault ruled out'
-                + (f', {len(held) - n_held} part(s) the nudge could not clear held where they came, no via, track or '
-                   f'way out on their pads again ({", ".join(sorted(held))} held in all)' if len(held) > n_held else '')
-                + '; the model solved again')
+                f'{n_ban} end(s) or other ball\'s choice(s) at fault ruled out; the model solved again')
             for it in M_['items'][:12]:
                 log('    ' + ', '.join(f'{k_} {it[k_]}' for k_ in ('type', 'layer', 'net1', 'net2', 'pad_ref')
                                        if it.get(k_) is not None)[:200])
@@ -6389,7 +8244,7 @@ def main():
     pickle.dump({'wide': set(wide), 'lined': set(lined), 'prev_bus': prev_bus, 'prev_oth': prev_oth, 'learned': learned,
                  'cuts': dict(cuts), 'layers_want': layers_want, 'searched': set(searched),
                  'feedback': feedback, 'hard': hard, 'oth_ban': set(oth_ban),
-                 'held': dict(held), 'prev_x': {nm: sorted(x_) for nm, x_ in prev_x.items()},
+                 'prev_x': {nm: sorted(x_) for nm, x_ in prev_x.items()},
                  'narrowed': set(narrowed), 'below': v_last, 'sizes': list(sizes_now)},
                 open(os.path.join(out, 'resume.pkl'), 'wb'))
     if no_room:
@@ -6400,7 +8255,7 @@ def main():
         log(f'group ends: {time.time() - t_all:.0f} s in all -- no answer at these sizes: a rung below')
         raise SystemExit(NO_ROOM)
     if M_ is None or no_plan:
-        M_ = lay_and_measure(laid, wayouts)
+        M_ = lay_and_measure(laid)
     log(f'  the arrays fanned out as chosen: {M_["nt"]} tracks and {M_["nv"]} vias -> '
         f'{os.path.join(out, "shared_field.kicad_pcb")}')
     for ln in M_['caps']:
@@ -6482,8 +8337,7 @@ def main():
     if '--source-field' in flags:
         # (a bench's: the shared array alone fanned out, each bus's own step to fan out its destination from it)
         with awx_settings.given(genv):
-            write_field(board, os.path.join(out, 'source', 'shared_field.kicad_pcb'), [p_ for p_ in laid if p_[4] == sref],
-                        locked=sorted(held))
+            write_field(board, os.path.join(out, 'source', 'shared_field.kicad_pcb'), [p_ for p_ in laid if p_[4] == sref])
     # ---- CHECKED: each bus's ends read by the whole route's own frame, as its step's fanout audit will read its
     # board -- an end the route would refuse is the model's to answer, here, not a bus step's to find
     bad = []

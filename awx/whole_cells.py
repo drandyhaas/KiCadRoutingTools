@@ -94,6 +94,7 @@ class Pieces:
     """a free space cut into its pieces: `geoms` (polygons), each a connected part of it"""
 
     def __init__(self, free):
+        self.free = free
         self.geoms = [g for g in getattr(free, 'geoms', [free]) if isinstance(g, Polygon) and not g.is_empty]
         self._tree = shapely.STRtree(self.geoms) if self.geoms else None
 
@@ -161,7 +162,58 @@ def mouth(P, pt, d, reach, step):
     return int(pc[hit[0]]) if len(hit) else -1
 
 
-def walls(ctx, Fr, LNAME, refs, entry, end, ends, trk, clr, via, pitch, band, log=None):
+def site_windows(us, xy, fixed, wb, vbar, reach, lane_free, more=(), lines=()):
+    """[[u0, u1]]: the stretches of a lane's reference line (rows `us`, `xy`) with a place for a via of its own BESIDE
+    the line: a point every layer's fixed copper (`fixed`, inside the window box `wb`) stands a via's bar `vbar` off
+    -- and outside every shape of `more`, copper already grown by its bar -- within `reach` of the line's point
+    there, and reached from that point with no copper between on any layer the lane may be on at it
+    (`lane_free[L](region)`: the pieces of layer L's free space for the lane's centreline) and across none of
+    `lines`, the bus's other lanes' reference lines: a place the far side of another lane is that lane's side, and a
+    via set there stands across its run wherever the two share a layer. The line's own points stand inside a via's
+    bar of the copper under or over it wherever another layer is laid along the lane's way; the via's place is a
+    fact of the board in two dimensions, a step aside from them"""
+    from shapely.geometry import LineString
+    if len(xy) < 2:
+        return []
+    reg = LineString(xy).buffer(reach + vbar).intersection(wb)
+    bars = [_box(x0 - vbar, y0 - vbar, x1 + vbar, y1 + vbar) for (x0, y0, x1, y1, _ls, _lab) in fixed
+            if not (x1 + vbar < reg.bounds[0] or x0 - vbar > reg.bounds[2] or y1 + vbar < reg.bounds[1]
+                    or y0 - vbar > reg.bounds[3])] + [g for g in more if g.intersects(reg)]
+    vf = reg.difference(unary_union(bars)) if bars else reg
+    if vf.is_empty:
+        return []
+    pts = shapely.points(np.asarray(xy, float))
+    sl = shapely.shortest_line(pts, vf)
+    d = shapely.length(sl)
+    ok = d <= reach
+    step = d > 1e-9                         # (a sample that is a via's place itself is reached)
+    if (ok & step).any():
+        for L in range(len(lane_free)):
+            P = lane_free[L](reg)
+            if P.free is None or P.free.is_empty:
+                continue
+            on = P.at(xy) >= 0
+            idx = np.nonzero(ok & step & on)[0]
+            if len(idx):
+                ok[idx] &= shapely.covers(P.free.buffer(1e-6), sl[idx])
+    for ln in lines:
+        idx = np.nonzero(ok & step)[0]
+        if len(idx):
+            ok[idx] &= ~shapely.crosses(sl[idx], ln)
+    out, i = [], 0
+    while i < len(us):
+        if not ok[i]:
+            i += 1
+            continue
+        j = i
+        while j + 1 < len(us) and ok[j + 1]:
+            j += 1
+        out.append([float(us[i]), float(us[j])])
+        i = j + 1
+    return out
+
+
+def walls(ctx, Fr, LNAME, refs, entry, end, ends, trk, clr, via, pitch, band, log=None, sites=None):
     """the layer cuts the pieces give a bus's lanes BEFORE any plan: [{'lane', 'island', 'layer', 'box', 'blocked',
     'span', 'firm'}] -- whole_route.layer_cut's form with the lane's own stretch of route u, as whole_solve reads a
     round's.
@@ -184,7 +236,16 @@ def walls(ctx, Fr, LNAME, refs, entry, end, ends, trk, clr, via, pitch, band, lo
     `entry` / `end`: each lane's route u at its ends. A cut's `span` is the COPPER's own stretch, as a round's cut
     gives an island's: whole_solve holds the lane off the layer a track's bar either side of it (to the two free
     places the wall was read between) and its changes a via's bar -- so a wall at an end is written a via's bar from
-    it, and a change AT the end stays the lane's to make. A pair's lane by its own bar, its legs' half width more"""
+    it, and a change AT the end stays the lane's to make. A pair's lane by its own bar, its legs' half width more.
+
+    `sites` (a dict to fill; more layers than two): {a walled single lane: the stretches of its line with a place
+    for a via beside it} (site_windows) -- clear of every other net's copper on every layer, the bus's other lanes'
+    stubs and vias among it. A wall says the lane cannot RUN on its layer there; its line stands inside a via's bar of
+    that layer's copper, and a via ON the line would stand on it. A via a step aside may not -- and where another
+    layer is shut ahead of the lane inside that stretch, the change off its own layer has no other place: three lanes
+    left one exit stacked on three layers, an earlier bus's tracks under their line on two more for 3 mm and across
+    one of the three after it; with every change kept out of the two layers' walls the lane on the third had no
+    change before its wall, the plan broke the wall, and no geometry lays that"""
     import pairs as _pairs
     from shapely.geometry import LineString
     M = list(Fr.M)
@@ -197,6 +258,17 @@ def walls(ctx, Fr, LNAME, refs, entry, end, ends, trk, clr, via, pitch, band, lo
     b = ctx.pcb.board_info.board_bounds
     win = (b[0] + cen.EDGE, b[1] + cen.EDGE, b[2] - cen.EDGE, b[3] - cen.EDGE)
     hw = {n: (_pairs.pitch(trk) / 2 / math.cos(math.pi / 8) + g2 if n in prs else 0.0) for n in M}
+    vbar = via / 2 + clr + g2               # a via's centre off fixed copper (whole_embed's VIA_ST)
+    wb = _box(*win)
+    ids = {n: {ctx.byname[n][0]} | {ctx.byname[leg][0] for leg in prs.get(n, ()) if leg in ctx.byname} for n in M}
+    bus_ids = set().union(*ids.values()) if ids else set()
+    # (the bus's own copper on the bench -- its stubs, their vias -- each grown by a via's bar, by net)
+    own_cu = [(s.net_id, LineString([(s.start_x, s.start_y), (s.end_x, s.end_y)]).buffer(s.width / 2 + vbar))
+              for s in ctx.base_segments if s.net_id in bus_ids] + \
+             [(v_.net_id, shapely.Point(v_.x, v_.y).buffer(v_.size / 2 + vbar)) for v_ in ctx.base_vias
+              if v_.net_id in bus_ids] if sites is not None else []
+    ref_ln = {m: LineString(np.asarray(refs[m], float)[:, 1:3]) for m in M
+              if sites is not None and np.asarray(refs[m], float).ndim == 2 and len(refs[m]) >= 2}
     free = {}                               # a lane's half width -> the free space at its bar
     asked = set(ends)
     out = []
@@ -213,6 +285,7 @@ def walls(ctx, Fr, LNAME, refs, entry, end, ends, trk, clr, via, pitch, band, lo
         stub = {e: (ctx.ends[n][e], (ctx.tooth_dir if e == 0 else ctx.stub_dir).get(n))
                 for e in (0, 1) if (n, e) in asked}
         seen = set()
+        n0 = len(out)
         for L in range(NL):
             P = F.pieces(L)
             pc = P.at(xy)
@@ -274,4 +347,13 @@ def walls(ctx, Fr, LNAME, refs, entry, end, ends, trk, clr, via, pitch, band, lo
                                 f'its tooth\'s piece ({P.geoms[pa].area:.2f} mm2)' if ea else
                                 f'its berth\'s piece ({P.geoms[pb].area:.2f} mm2)' if eb else 'two pieces on its way')
                         log(f'      {n} on {LNAME[L]}: {what} -- off it over {s0 - t:.2f}..{s1 + t:.2f}')
+        if sites is not None and NL > 2 and n not in prs and len(out) > n0:
+            # (the via's reach off the line: its own barred width -- a via clear of one standing on the line itself
+            # -- and a lane's pitch, the lane's own place off its reference line where lanes leave an exit together)
+            ws = site_windows(us, xy, fixed, wb, vbar, 2 * vbar + pitch,
+                              [(lambda reg, L=L: F.pieces(L, reg)) for L in range(NL)],
+                              more=[g for i, g in own_cu if i not in ids[n]],
+                              lines=[g for m, g in ref_ln.items() if m != n])
+            if ws:
+                sites[n] = ws
     return out

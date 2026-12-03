@@ -31,12 +31,17 @@ sys.path.insert(0, os.path.join(ROOT, 'py_router'))
 PITCH = 1.0             # the array's pitch, mm
 CX, CY = 20.0, 15.0     # the array's middle ball
 RING = 0.5              # the ring's half side round the middle ball: between it and its neighbours
+# a gap's north and south sides (x from, x to), stopped at the ball's column: the way out runs east from the ball and
+# turns down the channel between the columns. Ending at the ring's corners, they left 0.304 mm between a side's end
+# and the east neighbour's pad -- 4 um over a 0.1 mm track and its clearance either side, and short of the cell the
+# cage test asks to spare either side of a track (a site that close was no way out on a real board)
+GAP_SIDES = {0: (CX - RING, CX), 2: (CX, CX - RING)}
 
 
 def board(rings=(), gap=None):
     """a two-layer board: U1, a 3x3 array of 0.5 mm pads (the middle one on SIG, the rest on no net), R1's pad on SIG
     10 mm off, and on each layer of `rings` a closed square of BUS1's track round the middle ball -- on `gap`'s layer
-    its east side left out"""
+    its east side left out and its north and south sides stopped at the ball's column (GAP_SIDES)"""
     nets = ['', 'SIG', 'BUS1']
     pads = []
     for i in range(3):
@@ -58,8 +63,10 @@ def board(rings=(), gap=None):
     n = 0
     for layer in rings:
         for side, ((x1, y1), (x2, y2)) in enumerate(zip(corners, corners[1:] + corners[:1])):
-            if layer == gap and side == 1:
-                continue                        # (the east side)
+            if layer == gap:
+                if side == 1:
+                    continue                    # (the east side)
+                x1, x2 = GAP_SIDES.get(side, (x1, x2))
             n += 1
             items.append(f'  (segment (start {x1} {y1}) (end {x2} {y2}) (width 0.1) (layer "{layer}") (net 2) '
                          f'(uuid "ring-{n}"))')

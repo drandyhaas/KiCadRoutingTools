@@ -44,13 +44,6 @@ def check(ok, what):
     print(('ok   ' if ok else 'FAIL ') + what)
 
 
-def said(got):
-    """a run, briefly"""
-    if isinstance(got, tuple):
-        got = got[0]
-    return 'no run' if got is None else f'{len(got)} track(s)'
-
-
 def board(pads, segs, vias):
     """a board of the nets 1 and 2 with these pads, tracks and vias"""
     nets = {1: make_net(1, 'A'), 2: make_net(2, 'B')}
@@ -63,29 +56,29 @@ def board(pads, segs, vias):
 stub = make_seg(0.0, 0.0, 1.0, 0.0, width=0.1)
 pcb = board([], [stub], [make_via(1.0, 0.0, size=0.3)])
 got = rl.run_to_via(pcb, 1, (0.0, 0.0), 'F.Cu')
-check(got == [stub], f'1. a stub that runs back to a via is a via end, the stub its run -- {said(got)}')
+check(got == [stub], f'1. a stub that runs back to a via is a via end, the stub its run -- {got}')
 
 # ---- 2, 3. a pad between the stub and its neck's via
 pad = make_pad(1, 1.0, 0.0, size_x=0.3, size_y=0.3, net_name='A')
 neck = make_seg(1.0, 0.0, 1.4, 0.4, width=0.1)
 pcb = board([pad], [stub, neck], [make_via(1.4, 0.4, size=0.3)])
 got = rl.run_to_via(pcb, 1, (0.0, 0.0), 'F.Cu')
-check(got is None, f"2. a stub that reaches its net's surface pad is no via end, whatever leaves the pad beyond -- {said(got)}")
+check(got is None, f"2. a stub that reaches its net's surface pad is no via end, whatever leaves the pad beyond -- {got}")
 got = rl.run_to_via(pcb, 1, (1.4, 0.4), 'F.Cu', with_via=True)
 check(got is None or got[0] == [],
-      f"3. read from the via, nothing is a run to it either: no free end stands there -- {said(got)}")
+      f"3. read from the via, nothing is a run to it either: no free end stands there -- {got}")
 
 # ---- 4. a through-hole pin is a barrel
 pin = make_pad(1, 1.0, 0.0, size_x=0.6, size_y=0.6, net_name='A', layers=('*.Cu',), drill=0.3, pad_type='thru_hole')
 pcb = board([pin], [stub], [])
 got = rl.run_to_via(pcb, 1, (0.0, 0.0), 'F.Cu')
-check(got == [stub], f'4. a stub that runs back to a through-hole pin is a via end still -- {said(got)}')
+check(got == [stub], f'4. a stub that runs back to a through-hole pin is a via end still -- {got}')
 
 # ---- 5. another net's pad on the line
 other = make_pad(2, 0.5, 0.0, size_x=0.2, size_y=0.2, net_name='B')
 pcb = board([other], [stub], [make_via(1.0, 0.0, size=0.3)])
 got = rl.run_to_via(pcb, 1, (0.0, 0.0), 'F.Cu')
-check(got == [stub], f"5. another net's pad on the stub's line does not end the chain -- {said(got)}")
+check(got == [stub], f"5. another net's pad on the stub's line does not end the chain -- {got}")
 
 # ---- 6. a keep-out's own clearance
 sq = lambda x0, y0, s: [(x0, y0), (x0 + s, y0), (x0 + s, y0 + s), (x0, y0 + s)]  # noqa: E731

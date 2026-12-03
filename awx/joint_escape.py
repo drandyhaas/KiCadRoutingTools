@@ -484,7 +484,7 @@ def escape_field_moves(p, grid, home, layers, faces, copper, site_clear, stub_cl
 
 def _via_clear(pcb, obs, nid, q, r, sz):
     """a via of radius `r` at q clear of the board's static copper on every layer (the model is inflated by the
-    clearance and half the fan track) -- a via's model: `obs(nid, layer, True)`, the movable passives left out"""
+    clearance and half the fan track) -- a via's model: `obs(nid, layer, True)`"""
     return all(not (obs(nid, L, True).point_violation(q, pad=r - sz['tw'] / 2) or [0])[0]
                for L in pcb.board_info.copper_layers)
 
@@ -746,39 +746,6 @@ def _drops(pcb, grid, p, obs, sz, foot=None, rays=(), regions=None, fine=False):
     return out
 
 
-def movable_refs(pcb, ref, nets=()):
-    """the movable passives: the parts the cap placement step that follows moves (place_fanout_clearance, by its own
-    rule: placement.fanout_clearance.movable_cap_refs -- unlocked two-pad C/R/FB parts within its near margin of a
-    BGA's ball field), so the joint escape plans and lays its VIAS as if they were not there (its tracks go round
-    them: build_menus); every other passive -- the
-    channel's, a terminating resistor between the arrays -- is copper nothing will move. None where the board says
-    nothing will move them (`_fanout_all_foreign_immovable`, which the engine reads too:
-    geometry.immovable_foreign_pads). Read apart from the engine under that mark, a plan ran CTRL_OUT0 through RX10's B
-    pad under zynq U1, the engine refused it and laid it a gap over, through the via site the same plan kept for
-    TX_FRAME_P, whose ball was left bare"""
-    if getattr(pcb, '_fanout_all_foreign_immovable', False):
-        return frozenset()
-    if os.path.join(HERE, '..', 'py_placer') not in sys.path:
-        sys.path.insert(0, os.path.join(HERE, '..', 'py_placer'))
-    from placement.fanout_clearance import movable_cap_refs
-    path = getattr(pcb, 'source_path', '') or None
-    key = None
-    if path and os.path.isfile(path):
-        st_ = os.stat(path)
-        key = (path, st_.st_mtime_ns, st_.st_size)
-    got = _MOVABLE.get(key) if key else None
-    if got is None:
-        with contextlib.redirect_stdout(io.StringIO()):
-            # (the whole route's cap step moves only the parts beneath a BGA: --beneath-only, whole_route)
-            got = frozenset(movable_cap_refs(pcb, path, beneath_only=True))
-        if key:
-            _MOVABLE[key] = got
-    return got - {ref} - tied_passives(pcb, got, nets)
-
-
-_MOVABLE = {}       # (a board file, its mtime and size) -> its movable caps: the courtyards read off it once
-
-
 def tied_passives(pcb, refs, nets):
     """the passives among `refs` served THROUGH A BALL: a pad of theirs, of a signal, under a ball of its own net on the
     other layer (pairs.under_pad -- a terminating resistor on the back under a DDR clock pair's balls), of one of the
@@ -964,18 +931,14 @@ def build_menus(pcb, ref, bus, others, other_layers, far=None, drops=(), climb=C
     oth_s = {sn(n) for n in others}
     drop_s = {sn(n) for n in drops} - bus_s - oth_s
     sz = _sizes(pcb, foot)
-    skip = movable_refs(pcb, ref, bus)
     cache = {}
 
     def obs(nid, layer, via=False):
-        # (a track clears every passive where it stands, a via only those that will not move: the cap step that
-        # follows nudges a part only where it stays beneath its BGA (whole_route), off a via a little way, never off
-        # a track run under its pads -- planned through, the zynq's decoupling caps under U1 were left on the others'
-        # B.Cu escapes, four of them, and three balls had no way out round them after)
+        # (a track and a via alike clear every passive where it stands: the menus plan round the parts as they are.
+        # `via`: the model a via is asked of, _via_clear's -- the same copper as a track's)
         key = (nid, layer, via)
         if key not in cache:
-            cache[key] = te.build_obstacles(pcb, nid, {nid}, layer, margin=sz['cl'] + sz['tw'] / 2,
-                                            skip_refs=skip if via else ())
+            cache[key] = te.build_obstacles(pcb, nid, {nid}, layer, margin=sz['cl'] + sz['tw'] / 2)
         return cache[key]
     seg_memo = {}
 

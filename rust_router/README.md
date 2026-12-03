@@ -451,6 +451,20 @@ src/
 
 ## Version History
 
+### 0.24.7 (2026-12-02)
+
+- **`EndsNbhd`: the bus step's ends search's neighbourhood models, built compiled** (`awx/ends_lns.py`, the group's
+  own-model search). For one round of the search -- the units it frees -- the neighbourhood's own CP-SAT model: the
+  freed units' options, every aux whose definitions read them, the rows any of those is in, every other variable a
+  constant at the state's value, written straight out as a serialized `CpModelProto` with the state as its hint; a
+  variable no row can push off its cheaper bound is fixed there (exact dual fixing).
+- **`PrepHits` / `prep_hypot`: the group's array copper test** (`awx/ghit.py`, `group_ends`' drop and tie rows):
+  whether two options' copper can both be laid, each piece registered once and asked one against many, with the
+  Python's own arithmetic so every answer is the Python's bit for bit.
+- **`cage_test`: the bus step's cage test** (`awx/route_bus.py` `_caged`): whether no track of the finest rung gets
+  from a ball to the rest of its net within the cage's view, changing layers where a via fits -- the Python raster's
+  answer cell for cell.
+
 ### 0.24.6 (2026-11-24)
 
 - **`plan_search`: the search of a run's nets planned together** (`py_router/plan_together.py`,

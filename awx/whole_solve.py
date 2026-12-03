@@ -261,6 +261,17 @@ def freed_of_hold(lcuts, held, own, end_layers, lane_of=None):
     return freed
 
 
+def others_laid():
+    """(negotiated buses, JOINT_DIR) True where EVERY other bus of the negotiation (JOINT_PEERS) stands as COPPER for
+    this solve: read as laid (JOINT_FOREIGN 'finished') and named among the buses whose copper stands (JOINT_FINISHED:
+    its whole route ended, or its round laid -- whole_route's joint_final). False for a bus alone, and wherever one
+    other bus is still a plan"""
+    bus, fin = awx_settings.get('JOINT_BUS'), awx_settings.get('JOINT_FINISHED')
+    peers = {p_ for p_ in (awx_settings.get('JOINT_PEERS') or '').split(',') if p_ and p_ != bus}
+    return bool(awx_settings.get('JOINT_DIR') and bus and peers and fin is not None
+                and awx_settings.get('JOINT_FOREIGN') == 'finished' and peers <= {b_ for b_ in fin.split(',') if b_})
+
+
 def _seg_seg(a_, b_, c_, d_):
     """two segments' least distance: 0 where they cross, else an end's against the other"""
     def orient(p, q, r):
@@ -325,7 +336,7 @@ def blocked_spans(blocked, step):
 
 
 def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, front=None, check=False,
-          core=False, rules=False, lanecore=False, joint=None, cores=False):
+          core=False, rules=False, lanecore=False, joint=None, cores=False, measure=False):
     """the solve of the bench ctx (whole_ctx.plan()) round the destination part `dest`: the JSON
     whole_geo reads (crossings, changes, each lane's route coordinate), or None when CP-SAT finds no plan or none it
     proves optimal in its vias. `cuts`
@@ -334,7 +345,10 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
     their room along it (their spacing, and the stack of crossers at one point) and the layers they need (kept()), the
     plan's only price the lanes that do, so it breaks it on the fewest lanes there can be, named in the JSON's
     'crowded': the lanes whose crossings the ends leave no room for. Its plan is no plan to lay. `joint` (a namespace
-    with `m`, a shared CpModel): the model built into it and not solved -- a part of a JOINT solve, whole_joint.py"""
+    with `m`, a shared CpModel): the model built into it and not solved -- a part of a JOINT solve, whole_joint.py.
+    `measure`: no model at all -- each lane's ROOM as this solve reads it and the KEEP-OUTS on its way (measured_rooms'
+    dict), an end read with NO via of its own at its stub's end (no tooth via, no berth via): group_ends' rules held
+    before the search"""
     Fr = whole_frame.build(ctx, dest)          # the whole route's own frame (whole_frame.py)
     prs = getattr(ctx, 'pairs', {}) or {}
     M = list(Fr.M)
@@ -409,12 +423,22 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
             {n: {tli[n], dli[n]} | ({LAYN.index(L_) for L_ in ctx.pair_layers[n]} if n in prs else set())
              for n in held_}, {leg: n for n in prs for leg in prs[n]})
         held_ -= freed_
+        # (...and NO lane is held once every other bus of the negotiation is COPPER for this solve (others_laid): the
+        # hold keeps two buses' lanes apart while both are plans, by the layers the group chose for their ends. Laid,
+        # the other buses' lanes are tracks this solve reads layer by layer before any plan -- the layer walls, and
+        # each via end's run against the copper beside it (the runs' test below) -- and a lane held to an end layer
+        # those tracks lie across can leave it nowhere: a later bus's solve on an earlier bus's laid copper, nine lanes
+        # held, broke 11 of its 93 walls; with none held, 3)
+        laid_ = bool(held_) and others_laid()
+        if laid_:
+            held_ = set()
         VEND = {(n, k_): True for n in M for k_ in (0, 1) if n not in held_ and via_end(n, k_)}
         print(f'   {NL} routing layers {",".join(LAYN)}; via ends, their layers the solve\'s: '
               f'{sum(1 for k_ in VEND if k_[1] == 0)} teeth, {sum(1 for k_ in VEND if k_[1] == 1)} berths of {len(M)} lanes'
               + (f' ({len(held_)} lanes held to the group\'s layers)' if held_ else '')
               + (f'; {len(freed_)} freed of the group\'s layers, another net\'s copper across them there: '
-                 f'{", ".join(sorted(freed_))}' if freed_ else ''))
+                 f'{", ".join(sorted(freed_))}' if freed_ else '')
+              + ('; none held to the group\'s layers, every other bus laid' if laid_ else ''))
     # ...where their runs can lie: a via end's run (its stub from the via out, as the relayer moves it) on another
     # layer lies beside the copper there -- another net's stub or pad within the rule bans that layer, and two runs
     # within the rule of each other (crossing, laid on two layers) end on different layers (the ns3_rev synth: two
@@ -638,6 +662,7 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
     # on the other layer across the island's box on the trunk, a track's clearance either side, its changes a via's
     # clearance off it
     CHAN_CUTS, CHAN_T0 = set(), set()
+    CHAN_WALL = set()    # the cuts that are layer walls (whole_cells.walls)
     # (each by its whole cut: one island's name stands at several places -- a foreign net's tracks, an audit's cuts --
     # and keyed by the lane and the name, a later cut's layers overwrote an earlier one's)
     CHAN_BLK = {}             # cut -> the island's layers (more than two: the run held off each)
@@ -711,6 +736,7 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
     # pair's end run across the trunk, a group lane's landing), on every layer -- a via end's layer is the plan's, and
     # a laid end may change at its stub. The round's own solves only: a candidate's check (the ends model's, `front`
     # given) is not told them -- the pieces are cut again for every solve, and an ends search asks dozens
+    LANE_SITES = {}      # a walled lane -> the stretches of its route with a via's place beside its line
     if front is None:
         import whole_cells
         import whole_passages as _wpw
@@ -718,10 +744,11 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
                   [(n_, 1) for n_ in M if Fr.land[n_] == Fr.bend[n_]]
         _band = sum(PITCH + (_pairs.pitch(TRK) if n_ in prs else 0.0) for n_ in M)
         _walls = whole_cells.walls(ctx, Fr, LAYN, _wpw.references(ctx, Fr, G, rs, end, PITCH, TRK, CLR), entry, end,
-                                   _ends_w, TRK, CLR, VIA, PITCH, band=_band)
+                                   _ends_w, TRK, CLR, VIA, PITCH, band=_band, sites=LANE_SITES)
         _under += _walls
         print(f'   layer walls: {len(_walls)} on {len({c_["lane"] for c_ in _walls})} lane(s) -- the pieces of each '
-              f'layer\'s free space within {_band:.2f} mm of a lane\'s line')
+              f'layer\'s free space within {_band:.2f} mm of a lane\'s line; a via\'s place beside its line on '
+              f'{len(LANE_SITES)} of the lane(s), {sum(len(w_) for w_ in LANE_SITES.values())} stretch(es)')
     for fn_ in [None] + list(cuts) + list(soft_cuts):
         for c_ in (_under if fn_ is None else json.load(open(fn_)).get('lcuts', [])):
             n_ = c_['lane']
@@ -807,6 +834,8 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
                     CHAN_BLK[cut_] = blk_
                 if c_.get('firm'):
                     CHAN_FIRM.add(cut_)
+                if blk_ is not None and fn_ is None and str(c_['island']).startswith('wall '):
+                    CHAN_WALL.add(cut_)
     CHAN_CUTS = sorted(CHAN_CUTS, key=lambda c_: c_[:7])
     XO = {n for n in prs if n in M and _pairs.opposite_hands(ctx, n)}
     for n in XO:
@@ -866,14 +895,16 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
     # others' copper -- a lane changing layer 0.22 mm from where its neighbour's inner-layer stub ends with its own left
     # the neighbour, laid after it, not one step to take; on four DDR buses, 12 to 18 of 14 to 25 surface teeth
     # were so. Such a tooth's change keeps its end room and its stagger, as any lane's
-    TVIA = {n for n in M if not via_end(n, 0) and n not in FAR and (n in prs or site_clear(n, 0))} if NL > 2 else set()
+    TVIA = {n for n in M if not via_end(n, 0) and n not in FAR and (n in prs or site_clear(n, 0))} \
+        if NL > 2 and not measure else set()
     for n in TVIA:
         if n not in prs:
             VIN0[n] = 0.0
     # ...and BERTH VIAS, the same at the destination: a single lane whose berth is a surface escape may change layer
     # right at it, where a via at its stub's end is measured clear -- no end room, and in its window no stagger and no
     # built-in via cut (a surface berth kept its whole end room, and its lane's last change stood that far back)
-    BVIA = {n for n in M if n not in prs and not via_end(n, 1) and site_clear(n, 1)} if NL > 2 else set()
+    BVIA = {n for n in M if n not in prs and not via_end(n, 1) and site_clear(n, 1)} if NL > 2 and not measure \
+        else set()
     for n in BVIA:
         VIN1[n] = 0.0
     print('classes:', dict(collections.Counter(bname.get(n, 'W') for n in M)), 'W ends', sorted(round(end[n], 2) for n in M if n not in bname))
@@ -1105,6 +1136,55 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
         VCUTS += [{'lane': n, 'u': (a_ + b_) / 2, 'w': (b_ - a_) / 2 + G} for a_, b_ in blocked_spans(blocked, G)]
     if len(VCUTS) > NVC3:
         print(f'   built-in via cuts where a pair\'s dive meets the copper in front of its tooth: {len(VCUTS) - NVC3}')
+    if measure:
+        # (MEASURED: each lane's change domain as the rows below have it -- its first place past its tooth's end room
+        # and the face band (a blocked front's and an island's own window aside), its last before its berth's end room
+        # -- and whether a change has a place in it at all, the built-in via cuts taken out; each KEEP-OUT on its way
+        # whose span stands before that first place (or past that last), with no via of its own clear before it on
+        # its escape: an end on the keep-out's layers there has no plan)
+        T0m = {c_[0] for c_ in LAYER_CUTS if c_[1] == 0} | CHAN_T0
+        DOGm = collections.defaultdict(list)
+        for c_ in LAYER_CUTS + [c_ for c_ in CHAN_CUTS if c_[7] is not None]:
+            DOGm[c_[0]].append((Q(c_[7]), Q(c_[8])))
+        BAND_m = float(spine.project_pt((Fr.SB[2], (Fr.SB[1] + Fr.SB[3]) / 2))[0]) + FACE_ROOM
+        out_ = {'rooms': {}, 'short': [], 'cutout': [], 'islands': [], 'band': BAND_m, 'grid': G}
+        for n in M:
+            lo_q = Q(max(entry[n] + VIN0[n], BAND_m if n not in T0m else entry[n] + VIN0[n]))
+            if NL > 2:
+                lo_q = max(lo_q, QU(entry[n]))
+            hi_q = Q(end[n] - VIN1[n])
+            out_['rooms'][n] = [float(entry[n]), float(end[n]), float(VIN0[n]), float(VIN1[n]), lo_q * G, hi_q * G]
+            if lo_q >= hi_q + 1:
+                out_['short'].append(n)
+                continue
+            may_ = [True] * (hi_q - lo_q + 1)
+            for c_ in VCUTS:
+                if c_['lane'] != n:
+                    continue
+                for x_ in range(max(lo_q, Q(c_['u'] - c_['w']) + 1), min(hi_q, Q(c_['u'] + c_['w']) - 1) + 1):
+                    if not (c_.get('built', 0) and any(a_ <= x_ <= b_ for a_, b_ in DOGm.get(n, ()))):
+                        may_[x_ - lo_q] = False
+            if not any(may_):
+                out_['cutout'].append(n)
+        for c_ in sorted(CHAN_CUTS, key=lambda c_: c_[:7]):
+            n_, isl_, _L, _lu, _hu, lo_c, hi_c, _w0, _w1 = c_
+            if not str(isl_).startswith('chan keepout') or n_ not in out_['rooms']:
+                continue
+            blk_ = [LAYN[q_] for q_ in CHAN_BLK.get(c_, [])]
+            _e, _d, _v0, _v1, lo_, hi_ = out_['rooms'][n_]
+            for k_, ahead_ in ((0, lo_c < lo_), (1, hi_c > hi_)):
+                if not ahead_:
+                    continue
+                # (a single's own window before the island, as the rows above open one: a via of its own clear on
+                # its escape -- the tooth's always, the berth's on a trunk lane -- its change stands there)
+                if n_ not in prs and k_ == 0 and lo_c < entry[n_] + VIN0[n_] + G and \
+                        via_room(n_, 0, lo_c - entry[n_]) is not None:
+                    continue
+                if n_ not in prs and k_ == 1 and n_ not in bname and hi_c > end[n_] - VIN1[n_] - G and \
+                        via_room(n_, 1, end[n_] - hi_c) is not None:
+                    continue
+                out_['islands'].append([n_, k_, blk_, float(lo_c), float(hi_c), str(isl_)])
+        return out_
     # ---- the braid rule over every triple
     nt = 0
     for i, j, k in itertools.combinations(Ln, 3):
@@ -1213,6 +1293,7 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
     MM_GROUPS = ([(PW_IDX, PW_MM)] if PW_IDX else []) + ([(PF_IDX, PF_MM)] if PF_IDX else [])
     chg, tot = {}, {}
     CDOM = {}                 # each lane's change places: (first, last) in steps of G
+    EARLY_W = {}              # a walled lane -> the via's places beside its line before those, each (first, last)
     T0 = {c_[0] for c_ in LAYER_CUTS if c_[1] == 0} | CHAN_T0 | TVIA   # (a blocked tooth's change may stand in the face's band)
     for n in M:
         # (more layers than two: never before the lane's own entry -- a tooth via's window starts AT the tooth, no end
@@ -1226,11 +1307,26 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
         # end was no domain at all, and CP-SAT refused the whole model. The zynq LVDS on the human's ends: RX_D1, a pair
         # 1.14 mm of route u from its tooth to its berth, a dive room of 0.69 at each end)
         lo_n = min(lo_n, hi_n + 1)
-        cs_ = [m.NewIntVar(lo_n, hi_n + 1, f'c_{n}_{k}') for k in range(KMAX)]
+        # (a WALLED lane's change may stand before that too -- in its end's room, in the face's band -- at a via's
+        # place measured beside its line there (whole_cells.site_windows), and nowhere else before it: the room and
+        # the band keep a change off places where its neighbours have not spread, and the place is measured clear of
+        # them. A lane whose layer is shut a little past the band has its change there or none. Only there: where
+        # the lanes have not spread a lane's line IS its reference line, the one the place was measured from --
+        # farther on the plan sets it among its neighbours, a place beside the reference line may be the far side of
+        # one of them, and a wall's cut keeps the lane's changes out of its stretch as ever)
+        early_ = [(max(QU(a_), QU(entry[n])), min(Q(b_), lo_n - 1)) for a_, b_ in LANE_SITES.get(n, ())]
+        early_ = EARLY_W[n] = sorted({w_ for w_ in early_ if w_[0] <= w_[1]})
+        cs_ = [m.NewIntVar(min([lo_n] + [w_[0] for w_ in early_]), hi_n + 1, f'c_{n}_{k}') for k in range(KMAX)]
         CDOM[n] = (lo_n, hi_n + 1)
         act = [m.NewBoolVar('') for _ in range(KMAX)]
         for k in range(KMAX):
             m.Add(cs_[k] <= hi_n).OnlyEnforceIf(act[k]); m.Add(cs_[k] == hi_n + 1).OnlyEnforceIf(act[k].Not())
+            if early_:
+                at_e = [m.NewBoolVar('') for _ in range(len(early_) + 1)]
+                m.Add(cs_[k] >= lo_n).OnlyEnforceIf(at_e[0])
+                for (a_, b_), e_ in zip(early_, at_e[1:]):
+                    m.Add(cs_[k] >= a_).OnlyEnforceIf(e_); m.Add(cs_[k] <= b_).OnlyEnforceIf(e_)
+                m.AddBoolOr(at_e)
             if k:
                 m.Add(cs_[k] >= cs_[k - 1] + Q(Dv[n])).OnlyEnforceIf(act[k]); m.AddImplication(act[k], act[k - 1])
         # a change's room from each of its lane's crossings, along s: a STAYER's via is passed by a steep mover at an
@@ -1590,12 +1686,29 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
         cs_l, act_l = chg[n_]
         br_ = m.NewBoolVar('')
         bef = []
+        # (a WALL's cut and a via's place beside the lane's line near its tooth, EARLY_W: a change may stand at such
+        # a place inside the wall's stretch, and the run it begins is held off the wall's layer as the run before the
+        # stretch is)
+        sites_ = EARLY_W.get(n_, ()) if cut_ in CHAN_WALL else ()
+        ins_l = []
         for x_, a_ in zip(cs_l, act_l):
             lo_b, hi_b, b_ = m.NewBoolVar(''), m.NewBoolVar(''), m.NewBoolVar('')
             m.Add(x_ <= Q(lo_c)).OnlyEnforceIf(lo_b); m.Add(x_ >= QU(hi_c)).OnlyEnforceIf(hi_b)
-            m.AddBoolOr([lo_b, hi_b, a_.Not(), br_])
+            at_ = []
+            for a0_, a1_ in sites_:
+                s_b = m.NewBoolVar('')
+                m.Add(x_ >= a0_).OnlyEnforceIf(s_b); m.Add(x_ <= a1_).OnlyEnforceIf(s_b)
+                at_.append(s_b)
+            m.AddBoolOr([lo_b, hi_b, a_.Not(), br_] + at_)
             m.Add(x_ <= Q(lo_u)).OnlyEnforceIf(b_); m.Add(x_ > Q(lo_u)).OnlyEnforceIf(b_.Not())
             bef.append(b_)
+            if at_:
+                past_, in_ = m.NewBoolVar(''), m.NewBoolVar('')
+                m.Add(x_ > Q(hi_u)).OnlyEnforceIf(past_); m.Add(x_ <= Q(hi_u)).OnlyEnforceIf(past_.Not())
+                m.AddBoolOr([b_, past_, in_]); m.AddImplication(in_, b_.Not()); m.AddImplication(in_, past_.Not())
+                ins_l.append((in_, a_))
+            else:
+                ins_l.append(None)
         if NL > 2:
             # (more layers than two: off the BLOCKED layers across the span -- a front's, its end's own; an island's,
             # every layer it stands on -- on any other)
@@ -1603,6 +1716,9 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
             run_ = run_at(n_, bef)
             for blk_ in blks_:
                 m.Add(run_ != blk_).OnlyEnforceIf(br_.Not())
+                for i_x, in_a in enumerate(ins_l):
+                    if in_a is not None:
+                        m.Add(YL[n_][i_x + 1] != blk_).OnlyEnforceIf([in_a[0], in_a[1], br_.Not()])
             # (a KEEP-OUT area's cut FIRM: the router stamps the area exactly, so a lane planned through it is a lane not
             # laid, dearer than any vias -- soft, sdi_mipi_conv's SDI_D1 on four layers was planned through the area
             # round U15 every round, its changes off In2.Cu and back dearer than the break, and never laid; firm, the
@@ -2339,6 +2455,41 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
         if CROWD:
             J['crowded'] = [n for n in M if sv.Value(CROWD[n])]
             print(f"   crowded: {len(J['crowded'])} lane(s) whose crossings break their room -- {', '.join(J['crowded'])}")
+            # (WHERE each crowded lane is crowded: its crossings in this plan, in order along it, that stand closer than a
+            # crossing's width or leave its change no room -- each run of them, a stretch of the lane, a CORE of
+            # crossings (lane pairs) the ends model is told not to make all again, wherever their ends stand: the
+            # crowding of that stretch, not the ends that made it -- told only those, the ends moved one end over and
+            # made it again, three checks running)
+            if NL == 2:
+                J['crowd_cores'] = []
+                for n in J['crowded']:
+                    xs_ = sorted((sv.Value(t[k_]), k_, (w_move if sv.Value(MV[k_]) == (k_[0] == n) else w_stay),
+                                  QU((1.0 if sv.Value(MV[k_]) == (k_[0] == n) else VR_STAY) * Dv[n] / 2))
+                                 for k_ in ev.get(n) or () if k_ in t)
+                    bad_ = set()
+                    for (u1_, k1_, w1_, _h1), (u2_, k2_, _w2, _h2) in zip(xs_, xs_[1:]):
+                        if u2_ - u1_ < w1_:
+                            bad_ |= {k1_, k2_}
+                    cs_, act_ = chg[n]
+                    for c_, a_ in zip(cs_, act_):
+                        if sv.Value(a_):
+                            bad_ |= {k_ for u_, k_, _w, h_ in xs_ if abs(sv.Value(c_) - u_) < h_}
+                    run_, last_ = [], None
+                    for u_, k_, w_, _h in xs_:
+                        if k_ not in bad_:
+                            continue
+                        if last_ is not None and u_ - last_ > 2 * max(w_move, w_stay):
+                            if len(run_) > 1:
+                                J['crowd_cores'].append(run_)
+                            run_ = []
+                        run_.append(list(k_))
+                        last_ = u_
+                    if len(run_) > 1:
+                        J['crowd_cores'].append(run_)
+                if J['crowd_cores']:
+                    print(f"   crowded where: {len(J['crowd_cores'])} stretch(es) of crossings too close -- "
+                          + '; '.join(f'{len(c_)} on ' + '/'.join(sorted({l_ for k_ in c_ for l_ in k_} & set(J['crowded'])))
+                                      for c_ in J['crowd_cores']))
         if REG_ON:
             if MONO:
                 # (a lane's bit set one way: the plan's own runs at its points say whether it is there)
@@ -2383,6 +2534,32 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
                              'bound_over': int(math.floor(sv.BestObjectiveBound() / W_OVER))}
         return J
 
+    def _lane_map():
+        """the plan model's lanes for its own neighbourhood search (lane_lns): each lane's own variables, each crossing's,
+        the lanes in entry order, their paths"""
+        idx_ = lambda v_: v_.Index() if hasattr(v_, 'Index') else None   # noqa: E731
+        own_ = {}
+        for n in M:
+            vs_ = [idx_(v_) for v_ in list(chg[n][0]) + list(chg[n][1]) + list(YL.get(n, ()))]
+            vs_ += [idx_(z_) for (n2_, _j), zs_ in ZL.items() if n2_ == n for z_ in zs_]
+            own_[n] = [v_ for v_ in vs_ if v_ is not None]
+        cross_ = []
+        for key, tv_ in t.items():
+            vs_ = [idx_(tv_), idx_(MV.get(key))]
+            for n in key:
+                bf_ = ev.get(n)
+                if isinstance(bf_, dict):
+                    vs_ += [idx_(b_) for b_ in bf_.get(key, ())]
+            for L_ in LAB.get(key, ()):
+                vs_ += [idx_(x_) for x_ in L_] if isinstance(L_, (list, tuple)) else [idx_(L_)]
+            cross_.append([key[0], key[1], [v_ for v_ in vs_ if v_ is not None]])
+        paths_ = {}
+        for n in M:
+            pp_ = (getattr(ctx, 'paths', None) or {}).get(n) or []
+            paths_[n] = [[float(p_[0]), float(p_[1])] for p_ in pp_]
+        return {'lanes': sorted(M, key=lambda n: (entry[n], n)), 'entry': {n: float(entry[n]) for n in M},
+                'end': {n: float(end[n]) for n in M}, 'own': own_, 'cross': cross_, 'W_V': W_V, 'NL': NL,
+                'paths': paths_, 'nv': [NV0, NV1]}
     if joint is not None:
         # (JOINT: the model built into the shared one, the solve the caller's -- whole_joint.py: each bus's part,
         # its objective, its plan's write-out, and what couples its lanes to another bus's)
@@ -2395,6 +2572,7 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
         import types
         return types.SimpleNamespace(OBJ=OBJ, finish=_finish, M=M, chg=chg, YL=YL, layer_lits=layer_lits, Q=Q, QU=QU,
                                      u_of=u_of, entry=entry, end=end, Fr=Fr, prs=prs, ctx=ctx, LAYN=LAYN,
+                                     lanemap=_lane_map,
                                      nv=(NV0, NV1), VNEED=VNEED, VIN0=VIN0, VIN1=VIN1, t=t, KMAX=KMAX, G=G,
                                      terms={'vias': W_V * VIAS, 'over two': W_OVER * sum(over.values()),
                                             'soft cuts': W_SOFT * sum(soft_broken.values()), 'priced': sum(cost),
@@ -2442,6 +2620,8 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
                 s_, st_ = sh_, sth_
         if st_ is None:
             st_ = s_.Solve(m)
+            print(f'   check: the verdict [{s_.StatusName(st_)}] {s_.WallTime():.0f}s ({len(M)} lanes, {len(t)} crossings, '
+                  f'{len(m.Proto().variables)} variables)')
         if st_ == cp_model.UNKNOWN and WLIT and not RLIT:
             # NO VERDICT on the core's one worker: asked again as the solve itself searches -- its workers
             # interleaved, every window held outright, no assumption -- for its first plan, in CHECK_BATCHES. A state
@@ -2469,6 +2649,24 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
         # (the lanes with no room for a change on these ends -- each a fact of its own tooth and berth alone: those two
         # ends on one layer, whatever the rest; whole_ends' joint loop holds such a lane to one layer)
         out_['nochange'] = sorted(n_ for n_ in M if CDOM[n_][0] >= CDOM[n_][1])
+
+        def cut_out(n_):
+            # (the places lane n_'s changes may stand -- its window, less its via cuts, a built-in one giving way in
+            # its blocked end's windows and a filed firm one where it may break, as the model's own rows have them --
+            # are none, of a window that has places)
+            lo_w, hi_w = CDOM[n_][0], CDOM[n_][1] - 1
+            may_ = [True] * max(0, hi_w - lo_w + 1)
+            for c_ in VCUTS:
+                if c_['lane'] != n_ or (FIRM and not c_.get('built', 0)
+                                        and (c_['lane'], round(c_['u'], 3), round(c_['w'], 3)) in filed):
+                    continue
+                for x_ in range(max(lo_w, Q(c_['u'] - c_['w']) + 1), min(hi_w, Q(c_['u'] + c_['w']) - 1) + 1):
+                    if not (c_.get('built', 0) and any(lo_d <= x_ <= hi_d for lo_d, hi_d in DOG.get(n_, ()))):
+                        may_[x_ - lo_w] = False
+            return bool(may_) and not any(may_)
+        # (...and those whose window HAS places, every one under a via cut: no room for a change on these ends
+        # either, and nothing names them -- a cut is no window's assumption and no rule's)
+        out_['cutout'] = sorted(n_ for n_ in M if cut_out(n_))
         # (...and each lane's room as measured: its entry and its end along the frame, each end's room, the change's own)
         out_['rooms'] = {n_: [float(entry[n_]), float(end[n_]), float(VIN0[n_]), float(VIN1[n_]), float(Dv[n_]),
                               int(CDOM[n_][0]), int(CDOM[n_][1]), float(G)] for n_ in M}
@@ -2527,14 +2725,19 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
                 inv_ = {v_.Index(): k_ for k_, v_ in RLIT.items()}
                 keep_ = [inv_[i_] for i_ in suff_ if i_ in inv_]
                 wl_ = [m.GetBoolVarFromProtoIndex(i_) for i_ in sorted(WLIT)]
+                t_r, n_r0, st_r = time.time(), len(keep_), collections.Counter()
                 for k_ in list(keep_)[:CHECK_RULES_MAX]:
                     m.ClearAssumptions()
                     m.AddAssumptions(wl_ + [RLIT[k2_] for k2_ in keep_ if k2_ != k_])
                     s2_ = cp_seed.solver()
                     s2_.parameters.num_workers = 1
                     s2_.parameters.max_deterministic_time = CHECK_WORK / 6
-                    if s2_.Solve(m) == cp_model.INFEASIBLE:
+                    st2_ = s2_.Solve(m)
+                    st_r[s2_.StatusName(st2_)] += 1
+                    if st2_ == cp_model.INFEASIBLE:
                         keep_.remove(k_)
+                print(f'   check: the rules core {n_r0} -> {len(keep_)} by {sum(st_r.values())} solves {dict(st_r)} '
+                      f'{time.time() - t_r:.0f}s')
                 # ...and the cores after it while each is small (a lane's own rule or two: a crossed pair's HANDS with
                 # no place to cross over): set free in turn, as many as there are -- the zynq LVDS K47's RX_D1 and RX_D4
                 # each a core of its hands alone, and a sweep that settled one left the model as infeasible as before
@@ -2582,10 +2785,15 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
     # twenty of a search are never thinned by the log's rate limit; a probe has far fewer) and a new plan or a rise of
     # the bound sets it back (each said to the reader as it happens: the bound by its callback, as the '#Bound' lines
     # are thinned past twenty).
+    first_only = [False]                # (LANE_LNS: the plan-finders' search stopped at its first plan)
+
     def once(subs, batches, known_, model=None, keep=None):
         s_ = cp_seed.solver()
         s_.parameters.num_workers = SOLVE_WORKERS
         s_.parameters.subsolvers.extend(subs)
+        if first_only[0]:
+            # (LANE_LNS: the plan-finders to their first plan, the own neighbourhood search on from it)
+            s_.parameters.stop_after_first_solution = True
         # REPRODUCIBLE: stopped by a count of interleaved batches, the workers sharing no clauses. Measured on this
         # model (OR-tools 9.15): bounded by deterministic time, four solves of one model gave four answers (36051281 ..
         # 36051642); by batches with clause sharing on, two gave two; by batches with sharing off, two concurrent
@@ -2677,12 +2885,14 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
     # over two, no plan). Laid out here -- every hinted value held, the rest completed by one worker -- it is kept,
     # and taken only when the search proves no plan of its own: where the search proves one, nothing changes
     warm = None
+    sw, st_w = None, None
     if hint and root is not None:
         sw = cp_seed.solver()
         sw.parameters.num_workers = 1
         sw.parameters.fix_variables_to_their_hinted_value = True
         sw.parameters.max_deterministic_time = WARM_WORK
-        if sw.Solve(m) in (cp_model.OPTIMAL, cp_model.FEASIBLE) and \
+        st_w = sw.Solve(m)
+        if st_w in (cp_model.OPTIMAL, cp_model.FEASIBLE) and \
                 math.floor(sw.ObjectiveValue() / W_V) <= root['obj']:
             warm = sw
     # ...and the warm start laid out whole is EVERY variable's hint: the round before's plan hints its crossings,
@@ -2691,11 +2901,17 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
     # there), the search has a plan from its first batch
     vals_h = None
     if hint:
-        sh = cp_seed.solver()
-        sh.parameters.num_workers = 1
-        sh.parameters.fix_variables_to_their_hinted_value = True
-        sh.parameters.max_deterministic_time = WARM_WORK
-        st_h = sh.Solve(m)
+        if sw is not None:
+            # (the very solve just asked -- the same model, its hints, one worker, the seed and the work: its answer,
+            # not the solve again. A loop's held re-solve whose warm start ran to its work twice took 293 s, 0 s of
+            # them the search)
+            sh, st_h = sw, st_w
+        else:
+            sh = cp_seed.solver()
+            sh.parameters.num_workers = 1
+            sh.parameters.fix_variables_to_their_hinted_value = True
+            sh.parameters.max_deterministic_time = WARM_WORK
+            st_h = sh.Solve(m)
         if st_h in (cp_model.OPTIMAL, cp_model.FEASIBLE):
             vals_h = [sh.Value(m.GetIntVarFromProtoIndex(i_)) for i_ in range(len(m.Proto().variables))]
             m.ClearHints()
@@ -2937,7 +3153,18 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
                 time.time() - t0_)
     windowed = awx_settings.get('SOLVE_WINDOWS') == '1' and vals_h is not None and \
         not awx_settings.get('SOLVE_HOLD') and not CROWD and not check
-    if windowed:
+    LNS_ = (awx_settings.get('LANE_LNS') or '1') == '1'
+    if windowed and LNS_:
+        # (LANE_LNS, on unless it is 0: the re-solve by the lanes' own neighbourhood search from its warm start laid
+        # out whole, in place of the windows and the whole model's batches after them -- lane_lns)
+        import lane_lns
+        sv, _S = lane_lns.search(m, vals_h, {'': _lane_map()}, seed=int(awx_settings.get('BUS_SEED') or 0),
+                                 say=print, label='the re-solve: the lanes\' own search', unit=W_V)
+        st, known, secs = cp_model.FEASIBLE, sv.BestObjectiveBound(), sv.WallTime()
+        proved = math.floor(sv.ObjectiveValue() / W_V) <= math.floor(known / W_V)
+        solve_secs = secs
+        proved = proved or warm is not None
+    elif windowed:
         sv, st, proved, known, secs = windows(vals_h, sh)
         solve_secs = secs
         # (a warm start at the root's floor proves the windows' plan too: it is no dearer, and the floor holds it;
@@ -2971,7 +3198,34 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
         # eight-layer bus kept 82 vias' worth unproved against 68; alone they left it at 92. The second search, from
         # the first's plan and bound, keeps two neighbourhood workers beside them)
         split_ = finders_split(NL)
-        sv, st, proved, known, secs = run(FALLBACK, FIND_LNS_BATCHES if split_ else SOLVE_BATCHES, known)
+        if LNS_:
+            # (LANE_LNS: from the probe's plan -- else the plan-finders' first, their search stopped there -- the
+            # lanes' own neighbourhood search, in place of the plan-finders' batches -- lane_lns)
+            import lane_lns
+            t_l = time.time()
+            OK_ = (cp_model.OPTIMAL, cp_model.FEASIBLE)
+            start_ = None
+            if st in OK_:
+                start_ = [int(sv.Value(m.GetIntVarFromProtoIndex(i_))) for i_ in range(len(m.Proto().variables))]
+            else:
+                first_only[0] = True
+                s1_, st1_ = once(FALLBACK, FIND_LNS_BATCHES if split_ else SOLVE_BATCHES, known)
+                first_only[0] = False
+                print(f'   plan-finding workers to their first plan: [{s1_.StatusName(st1_)}] {time.time() - t_l:.0f}s'
+                      + (f', {s1_.ObjectiveValue():.0f}' if st1_ in OK_ else ''))
+                if st1_ in OK_:
+                    start_ = [int(s1_.Value(m.GetIntVarFromProtoIndex(i_))) for i_ in range(len(m.Proto().variables))]
+                else:
+                    sv, st = s1_, st1_
+            if start_ is not None:
+                sv, _S = lane_lns.search(m, start_, {'': _lane_map()}, seed=int(awx_settings.get('BUS_SEED') or 0),
+                                         bound=known, say=print, label='the plan-finders: the lanes\' own search', unit=W_V)
+                st, known = cp_model.FEASIBLE, sv.BestObjectiveBound()
+                proved = math.floor(sv.ObjectiveValue() / W_V) <= math.floor(known / W_V)
+            secs = time.time() - t_l
+            split_ = False                  # (the own search is one search: no second after it)
+        else:
+            sv, st, proved, known, secs = run(FALLBACK, FIND_LNS_BATCHES if split_ else SOLVE_BATCHES, known)
         if split_ and not proved:
             print(f'   plan-finding workers, {FIND_LNS_BATCHES} batches: [{sv.StatusName(st)}] {secs:.0f}s' +
                   (f', best {sv.ObjectiveValue():.0f}' if st in (cp_model.OPTIMAL, cp_model.FEASIBLE) else ', no plan') +

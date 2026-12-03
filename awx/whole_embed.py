@@ -41,9 +41,11 @@ crosses nothing. The way taken has room to spare, and passes no other lane's via
 
 --ref=GEO.json: the layout it starts from and reads each run's cells off (a whole_geo.py geometry of the same solve).
 Where that layout stands inside a bar of fixed copper its line is read out to the free space, the runs kept in the
-order its own line has them and put a pitch apart. Where it crosses fixed copper no free cells of the layer lead
-round, the run is read as it stands -- a BREACH, two fixed points either side of the copper: no geometry can lay
-that lane on that layer there.
+order its own line has them and put a pitch apart. A via it has where a via has no room is set at the nearest place
+of the vias' space that keeps the plan's order -- its step there across no other lane's run of its two layers, nor
+their fixed copper (site_in_order) -- and only where there is none at the nearest place. Where it crosses fixed
+copper no free cells of the layer lead round, the run is read as it stands -- a BREACH, two fixed points either side
+of the copper: no geometry can lay that lane on that layer there.
 
 OUT.json is written as whole_geo writes a geometry -- the polish, the audit and the snap read it as they read that.
 Its findings for the solve: a via cut for each via that stands short of its room, or inside a bar of fixed copper;
@@ -81,6 +83,7 @@ import shapely
 from shapely.geometry import box as _box, Point, LineString, Polygon
 from shapely.ops import unary_union
 from scipy.optimize import linprog
+import lp_memo
 from scipy.sparse import coo_matrix
 from scipy.spatial import cKDTree
 import whole_ctx
@@ -699,14 +702,95 @@ if DIVES:
             got = fit_dive(vk, VIA[vk], dive_headings(RUN[vk]['ref'][::-1], RUN[(vk[0], vk[1] + 1)]['ref'])[:3])
             if got is not None:
                 VH[vk], VIA[vk] = got
+# (how far off its planned place a via is set: the bus's own width, all its lanes side by side -- the solve's own
+# judgement of how far the geometry takes a lane off its line, whole_cells.walls' band)
+SITE_REACH = sum(P_MIN + (PP if n in prs else 0.0) for n in M)
+_CU = {}             # a layer -> (its fixed copper's boxes, their tree)
+
+
+def copper_across(L_, step):
+    """the straight line `step` passes through a piece of layer L_'s fixed copper it does not start on: a track along
+    it would stand on that copper"""
+    if L_ not in _CU:
+        bs = [_box(x0, y0, x1, y1) for (x0, y0, x1, y1, ls, _lab) in FIXED if L_ in ls]
+        _CU[L_] = (bs, shapely.STRtree(bs) if bs else None)
+    bs, tr = _CU[L_]
+    p0 = Point(step.coords[0])
+    return tr is not None and any(step.distance(bs[i]) < TW / 2 and p0.distance(bs[i]) >= TW / 2
+                                  for i in tr.query(step.buffer(TW / 2), predicate='intersects'))
+
+
+def site_in_order(vk, vm_):
+    """(the place, its cell) in the vias' free space `vm_` for via vk, planned where a via has no room: the nearest
+    place that KEEPS THE PLAN'S ORDER -- the straight step to it from the planned place crosses no other lane's run
+    on either of the via's two layers and no fixed copper of them, and a run the plan has beside the via ON its line
+    (lanes leaving one exit stacked) passes it on the side the braid says -- within SITE_REACH; None where there is
+    none. The nearest place whatever its side stood, once or twice in every round of a bus of 47, across a lane the
+    via's own never crosses: its two runs then crossed that lane's on one layer, a crossing no solve made and no row
+    of the LP takes out -- the round's finding, a via cut for that one change, and the next round's plan with
+    another change in such a place"""
+    P = VIA[vk]
+    Ls = (RUN[vk]['L'], RUN[(vk[0], vk[1] + 1)]['L'])
+    keys = [k_ for k_ in KEYS if k_[0] != vk[0] and RUN[k_]['L'] in Ls and len(RUN[k_]['ref']) > 1]
+    if not keys:
+        return None
+    lines = [LineString(RUN[k_]['ref']) for k_ in keys]
+    tree = shapely.STRtree(lines)
+    on = [(k_, RUN[k_]['ref']) for k_, ln_ in zip(keys, lines) if ln_.distance(Point(P)) < GS]
+    cand = []
+    for ti in vm_._tree.query(Point(P).buffer(SITE_REACH), predicate='intersects'):
+        q = shapely.ops.nearest_points(vm_._tree.geometries[ti], Point(P))[0]
+        c = vm_.cen[ti]
+        q = (float(q.x + (c[0] - q.x) * 1e-3), float(q.y + (c[1] - q.y) * 1e-3))
+        cand.append((math.hypot(q[0] - P[0], q[1] - P[1]), q, int(ti)))
+    for d, q, ti in sorted(cand):
+        if d > SITE_REACH:
+            break
+        step = LineString([P, q])
+        if any(step.crosses(lines[i]) for i in tree.query(step, predicate='intersects')):
+            continue
+        if any(copper_across(L_, step) for L_ in set(Ls)):
+            continue
+        ok = True
+        for k_, ref in on:
+            side = via_bit(vk[0], vk[1], k_[0], k_[1])
+            if not side:
+                continue
+            # (the run's stretch nearest the place: which side of it the place stands)
+            best = None
+            for a_, b_ in zip(ref, ref[1:]):
+                hx, hy = b_[0] - a_[0], b_[1] - a_[1]
+                hl = math.hypot(hx, hy)
+                if hl < 1e-9:
+                    continue
+                w = ((q[0] - a_[0]) * hx + (q[1] - a_[1]) * hy) / hl
+                w = min(max(w, 0.0), hl)
+                dq = math.hypot(a_[0] + hx * w / hl - q[0], a_[1] + hy * w / hl - q[1])
+                if best is None or dq < best[0]:
+                    best = (dq, (-hy / hl) * (a_[0] - q[0]) + (hx / hl) * (a_[1] - q[1]))
+            if best is not None and best[0] > 1e-6 and (1 if best[1] > 0 else -1) != side:
+                ok = False
+                break
+        if ok:
+            return q, ti
+    return None
+
+
+NVIA_ORDER = 0
 for vk in VKEYS:
     vm_ = vmesh(vk)
     t = int(vm_.locate([VIA[vk]])[0])
     if t < 0:
+        got = site_in_order(vk, vm_)
         q = shapely.ops.nearest_points(vm_.free, Point(VIA[vk]))[0]
         t = int(vm_._tree.nearest(q))
         c = vm_.cen[t]
-        VIA[vk] = (float(q.x + (c[0] - q.x) * 1e-3), float(q.y + (c[1] - q.y) * 1e-3))
+        near = (float(q.x + (c[0] - q.x) * 1e-3), float(q.y + (c[1] - q.y) * 1e-3))
+        if got is not None:
+            NVIA_ORDER += math.hypot(got[0][0] - near[0], got[0][1] - near[1]) > GS
+            VIA[vk], t = got
+        else:
+            VIA[vk] = near
     TV[vk] = t
 NVIA_MOVED = sum(1 for k in VKEYS if VIA[k] != VIA_REF[k])
 
@@ -995,7 +1079,8 @@ if BREACH:
         log(f'   {k_[0]}.{k_[1]} on {LNAME[RUN[k_]["L"]]} at ({pa_[0]:.2f}, {pa_[1]:.2f}) -> ({pb_[0]:.2f}, {pb_[1]:.2f}): '
             + (', '.join(labs_[:4]) or 'no copper named'))
 _deep = sorted(((RUN[k_]['pushed'], k_) for k_ in KEYS if RUN[k_]['pushed'] > TW / 2 + 0.02), reverse=True)
-log(f'lanes {len(M)}, runs {len(RUN)}, vias {len(VIA)} ({NVIA_MOVED} moved into the vias\' free space); points: '
+log(f'lanes {len(M)}, runs {len(RUN)}, vias {len(VIA)} ({NVIA_MOVED} moved into the vias\' free space'
+    + (f', {NVIA_ORDER} of them past its nearest place to one that keeps the plan\'s order' if NVIA_ORDER else '') + '); points: '
     f'{sum(1 for k_ in KEYS for p_ in RUN[k_]["pts"] if p_["k"] == "P")} on cell edges, '
     f'{sum(1 for k_ in KEYS for p_ in RUN[k_]["pts"] if p_["k"] == "F")} free; the reference inside the fixed copper\'s '
     f'bar by more than a track\'s half and 0.02: {len(_deep)} run(s)'
@@ -1674,7 +1759,8 @@ class LP:
     def _run(self, A):
         res = None
         for meth in ('highs-ipm', 'highs-ds'):   # (interior point: a third of the dual simplex's time on the largest)
-            res = linprog(self.c, A_ub=A, b_ub=self.b if self.b else None, bounds=list(zip(self.lo, self.hi)), method=meth)
+            res = lp_memo.linprog(self.c, A_ub=A, b_ub=self.b if self.b else None, bounds=list(zip(self.lo, self.hi)),
+                                  method=meth)
             if res.status == 0:
                 break
         return res

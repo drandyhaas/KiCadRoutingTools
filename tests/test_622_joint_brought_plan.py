@@ -90,7 +90,7 @@ with tempfile.TemporaryDirectory() as td:
 check('5. a round\'s request and a loop\'s each bring their plan',
       SRC.count("run(['whole_joint.py', '--plan', plan_], env") == 2 and SRC.count("'plan': plan_ if os.path.isfile") == 2)
 body = SRC[SRC.index('def joint_sync('):SRC.index('def round_edits(')]
-check('5. every wait of the negotiation sleeps JOINT_POLL', len(re.findall(r'time\.sleep\(JOINT_POLL\)', body)) == 8
+check('5. every wait of the negotiation sleeps JOINT_POLL', len(re.findall(r'time\.sleep\(JOINT_POLL\)', body)) == 9
       and not re.search(r'time\.sleep\(\d', body), re.findall(r'time\.sleep\([^)]*\)', body))
 import whole_route  # noqa: E402
 check('5. ...half a second', whole_route.JOINT_POLL == 0.5, whole_route.JOINT_POLL)

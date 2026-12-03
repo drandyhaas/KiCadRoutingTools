@@ -202,8 +202,9 @@ check('7. no plan there: this round\'s plan stands as it was, and the log says s
 check('7. the plan that passes is asked before it is said to pass',
       "keep_ways(i, plan)\n            log(f\"=== the plan passes: {plan}\")" in src)
 
-# 9. the lay and the pack
-ch = inspect.getsource(wr.chain)
+# 9. the lay and the pack (the chain's own body, _chain: `chain` runs it with its stages answered from the memo)
+check('9. the chain runs _chain', 'return _chain(K, o, R, base, dest, settings, F)' in inspect.getsource(wr.chain))
+ch = inspect.getsource(wr._chain)
 check('9. the lay takes the ways up from the board it writes, before it is graded',
       ch.index("ways_up(bench, seq,") < ch.index("res_ = graded(r, d, seq, lanes, tag)"))
 check('9. ...and so does the pack', "ways_up(laid['bench'], out_p," in ch

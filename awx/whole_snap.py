@@ -176,11 +176,14 @@ def static_masks(n, i0, j0, band, width=None):
 
 def read_cells(real, cells, layer):
     """blocked flags of the map at grid cells [(gx, gy)] on a layer (None: a via's)"""
+    # (the cells as plain integers at once -- each row of the array turned into two ints one at a time was most of the
+    # snap's own time: 20 million reads in a memory bus's round)
+    cl = np.asarray(cells).tolist()
     if layer is None:
         f = real.is_via_blocked
-        return np.fromiter((f(int(a), int(b)) for a, b in cells), bool, len(cells))
+        return np.array([f(a, b) for a, b in cl], bool).reshape(len(cl))
     f = real.is_blocked
-    return np.fromiter((f(int(a), int(b), layer) for a, b in cells), bool, len(cells))
+    return np.array([f(a, b, layer) for a, b in cl], bool).reshape(len(cl))
 
 
 def seg_pts_dist(P, Q, X, Y):
@@ -845,6 +848,11 @@ def build(n, neck=False):
             for (bx_, by_) in LANE[m]['barrels']:
                 for L in soft:
                     share(soft[L], ring_n, pt_d(bx_, by_), (bx_, by_, bx_, by_))
+                # ...and near a kept place hard, on every layer, as the single's line is on its own: the via's room
+                # in the smooth plan (a share alone was a price the pair paid again)
+                if KEEP and min(math.hypot(kx - bx_, ky - by_) for (kx, ky) in KEEP) < 3 * bd.LANE_MIN:
+                    for L in bad:
+                        mark(bad[L], (bx_, by_, bx_, by_), ring_n, pt_d(bx_, by_))
     snap_('shares')
     return dict(i0=i0, j0=j0, xs=xs, ys=ys, dist=dist, arc=arc, band=band, bad=bad, vbad=vbad, xroom=xroom, soft=soft,
                 tol=tol, stages=stages_)

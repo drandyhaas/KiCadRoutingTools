@@ -2189,6 +2189,7 @@ def _joint_model(E, hint, learned=None, log=print, boxes=None, soft=(), core=Fal
     # E._nochg, the group's E._samehands): a crossover is a dive, a change of layer -- the solve's own rule -- and a
     # pair held to one layer that paid for one was refused for its hands at the next check, and the one after)
     hard_ = set(getattr(E, '_nochg', ())) | set(getattr(E, '_samehands', ()))
+    ovs = {}                # (a pair -> its crossover's literal, where it may pay for one: the group's rows read it)
     for l_ in lanes:
         if npair[l_] == 2:
             ov_ = None
@@ -2201,6 +2202,8 @@ def _joint_model(E, hint, learned=None, log=print, boxes=None, soft=(), core=Fal
                     m.Add(xs[0][l_][i] + sum(xs[1][l_][j] for j in js) <= 1 + ov_)
                 elif js:
                     m.Add(xs[0][l_][i] + sum(xs[1][l_][j] for j in js) <= 1)
+            if ov_ is not None:
+                ovs[l_] = ov_
     # ...and a pair's two ends that face each other with no room for a pair between them (_pair_room): never both
     for l_ in lanes:
         if npair[l_] == 2:
@@ -2509,7 +2512,7 @@ def _joint_model(E, hint, learned=None, log=print, boxes=None, soft=(), core=Fal
             m.AddBoolOr([alive[b_], wl_] + outs)
             walls_.append(wl_)
     assert len(cost_tag) == len(cost), f'{len(cost_tag)} cost tags for {len(cost)} cost terms'
-    return types.SimpleNamespace(m=m, lanes=lanes, LG=LG, npair=npair, idx=idx, OT=OT, OB=OB, O_=O_, xs=xs, y=y, chg=chg,
+    return types.SimpleNamespace(m=m, lanes=lanes, LG=LG, npair=npair, idx=idx, OT=OT, OB=OB, O_=O_, xs=xs, y=y, chg=chg, ov=ovs,
                                  cost=cost, cost_tag=cost_tag, chg_cost=chg_cost, walls=walls_, const=const, X=X,
                                  fb_one=fb_one,
                                  held=held, dom=dom, pos=pos, before=before, before1=before1,

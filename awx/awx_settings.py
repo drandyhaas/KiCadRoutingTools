@@ -15,6 +15,9 @@ import contextlib
 import os
 
 _GIVEN = []                 # a stack of the values given: the innermost answers
+# the names read while a stage runs in this process and its run is recorded (stage_memo): each set gets every name
+# asked for, and '*' for a copy of them all
+_WATCH = []
 
 
 def _source():
@@ -23,16 +26,22 @@ def _source():
 
 def get(name, default=None):
     """the value NAME has, else DEFAULT (os.environ.get)"""
+    for w_ in _WATCH:
+        w_.add(name)
     return _source().get(name, default)
 
 
 def req(name):
     """the value NAME has, a KeyError when it has none (os.environ[name])"""
+    for w_ in _WATCH:
+        w_.add(name)
     return _source()[name]
 
 
 def environ():
     """a copy of every value: a child process's environment, or a key made of every variable"""
+    for w_ in _WATCH:
+        w_.add('*')
     return dict(_source())
 
 

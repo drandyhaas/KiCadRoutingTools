@@ -36,6 +36,7 @@ from scipy.optimize import linprog
 
 import awx_settings
 import detmath
+import lp_memo
 import whole_ctx
 import plan_audit as pa
 import pairs as _pairs
@@ -1087,7 +1088,7 @@ def solve_round(rows, trust):
     from scipy.sparse import coo_matrix
     Aub = coo_matrix((np.concatenate(vv), (np.concatenate(ri), np.concatenate(ci))), shape=(len(b), cols)).tocsr()
     # one optimum, not a face, and without the solver's last bits: the same polish on every run (detmath)
-    res = linprog(cost + detmath.lp_tie_break(len(cost)), A_ub=Aub, b_ub=b, bounds=bounds, method='highs')
+    res = lp_memo.linprog(cost + detmath.lp_tie_break(len(cost)), A_ub=Aub, b_ub=b, bounds=bounds, method='highs')
     if res.status != 0:
         log(f'  LP status {res.status}: {res.message}')
         return None
@@ -1314,10 +1315,22 @@ def standing(bad):
 # rounds run again (SA6 overshot its berth and doubled back 114 degrees; the scale measure alone read 82). The best
 # state any round reached is the one written: the last round's is not always it
 BEST = None
+ROBBED = []
 for cycle in range(1, CYCLES + 1):
     rows = gather()
     cnt, bad = measure(rows)
     log(f'round 0: {sum(cnt.values())} short ({dict(cnt)})')
+    if cycle == 1 and HELD:
+        # WHERE THE LAID PAIRS LEFT A SINGLE SHORT, before a vertex moves: each single's own point of a rule short
+        # against a held lane -- its via, its piece's ends -- written with the plan ('robbed', as the gate writes a hot
+        # place), for the pairs laid again to keep that single's room (whole_snap SNAP_KEEP). The rounds answer such a
+        # row by moving the single, the single moves the next one, and the finding the audit names stands lanes away
+        # on another layer: a pair laid a hundredth of a millimetre nearer a single's via pushed that via, it the
+        # next single's via, and that a third single into a pad's bar; kept only at the pad, the pair was laid again
+        # in the same place, and a plan with no finding went back to the solve
+        ROBBED = sorted({(round(float(LANES[n_]['X'][i_][0]), 4), round(float(LANES[n_]['X'][i_][1]), 4), r[2], n_)
+                         for r in bad if r[2] in ('pitch', 'via-lane', 'dive-lane') and any(t_[0] in HELD for t_ in r[0])
+                         for (n_, i_, _c) in r[0] if n_ not in HELD})
     if BEST is None or standing(bad) < BEST[0]:
         BEST = (standing(bad), snapshot())
     for rd in range(1, ROUNDS + 1):
@@ -1460,5 +1473,10 @@ if LCUT:
     log(f'layer cuts for the solve: {[(c_["lane"], c_["island"]) for c_ in LCUT]}')
 if VCUT:
     log(f'via cuts for the solve: {[(c_["lane"], round(c_["u"], 2), round(c_["w"], 3)) for c_ in VCUT]}')
+if HELD:
+    res['robbed'] = [[x_, y_, k_.upper(), [n_]] for x_, y_, k_, n_ in ROBBED]
+    if ROBBED:
+        log(f'the laid pairs left {len({r_[3] for r_ in ROBBED})} single(s) short at {len(ROBBED)} point(s) before a '
+            f'vertex moved: {sorted({r_[3] for r_ in ROBBED})}')
 json.dump(res, open(OUT, 'w'))
 log(f'wrote {OUT}: {len(res["lanes"])} lanes, {len(res["vias"])} vias')

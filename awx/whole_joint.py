@@ -412,20 +412,32 @@ def main():
     # neighbourhood worker on, the complete searches -- the only ones that raise the bound -- had a quarter of the
     # work, and the gap sat in the buses' own objectives. The second, from the first's plan and bound, keeps
     # whole_solve.FIND_LNS_KEEP alone beside them)
-    s_, st = search(ws.FIND_LNS_BATCHES)
-    bound_ = s_.BestObjectiveBound() if st in ok else -math.inf
-    if st != cp_model.OPTIMAL:
-        if st in ok:
-            m.ClearHints()
-            for i_ in range(len(m.Proto().variables)):
-                m.AddHint(m.GetIntVarFromProtoIndex(i_), s_.Value(m.GetIntVarFromProtoIndex(i_)))
-        if bound_ > -math.inf:
-            m.Add(OBJ >= int(math.ceil(bound_ - 1e-6)))
-        s2_, st2 = search(BATCHES - ws.FIND_LNS_BATCHES, ws.FIND_LNS_KEEP)
-        if st2 in ok:
-            bound_ = max(bound_, s2_.BestObjectiveBound())
-            if st not in ok or s2_.ObjectiveValue() <= s_.ObjectiveValue():
-                s_, st = s2_, st2
+    if (awx_settings.get('LANE_LNS') or '1') == '1' and st_h in ok:
+        # (LANE_LNS, on unless it is 0: the lanes' own neighbourhood search from the buses' own plans laid out whole,
+        # in place of CP-SAT's two searches -- lane_lns; the bound it reports the objective's domain bound: it proves
+        # none)
+        import lane_lns
+        seed_ = int(awx_settings.get('BUS_SEED') or 0)
+        s_, _S = lane_lns.search(m, vals_h, {b_: p_.lanemap() for b_, p_ in parts.items()}, seed=seed_,
+                                 say=print, label='coupled: the lanes\' own search', unit=W_V,
+                                 det_per=lane_lns.COUPLED_PER)
+        st = cp_model.FEASIBLE
+        bound_ = s_.BestObjectiveBound()
+    else:
+        s_, st = search(ws.FIND_LNS_BATCHES)
+        bound_ = s_.BestObjectiveBound() if st in ok else -math.inf
+        if st != cp_model.OPTIMAL:
+            if st in ok:
+                m.ClearHints()
+                for i_ in range(len(m.Proto().variables)):
+                    m.AddHint(m.GetIntVarFromProtoIndex(i_), s_.Value(m.GetIntVarFromProtoIndex(i_)))
+            if bound_ > -math.inf:
+                m.Add(OBJ >= int(math.ceil(bound_ - 1e-6)))
+            s2_, st2 = search(BATCHES - ws.FIND_LNS_BATCHES, ws.FIND_LNS_KEEP)
+            if st2 in ok:
+                bound_ = max(bound_, s2_.BestObjectiveBound())
+                if st not in ok or s2_.ObjectiveValue() <= s_.ObjectiveValue():
+                    s_, st = s2_, st2
     secs = time.time() - t0
     bus_events.emit('coupled', 'search', bus=None, round=key, status=s_.StatusName(st), secs=round(secs),
                     couplings=len(brk), buses=sorted(parts),
