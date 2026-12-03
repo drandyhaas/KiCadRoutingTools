@@ -181,10 +181,11 @@ def find_orphan_stubs(filename: str, net_name: Optional[str] = None,
         pcb_data = load_pcb_data(filename)
 
     # Build lookup structures once
-    # Vias by net_id, with copper size (vias connect on all layers)
-    vias_by_net: Dict[int, List[Tuple[float, float, float]]] = defaultdict(list)
+    # Vias by net_id; keep Via objects so partial vias (blind/buried/micro)
+    # are filtered per layer via geometry_utils.via_on_layer below.
+    vias_by_net: Dict[int, List] = defaultdict(list)
     for via in pcb_data.vias:
-        vias_by_net[via.net_id].append((via.x, via.y, getattr(via, 'size', 0.0)))
+        vias_by_net[via.net_id].append(via)
 
     # Segments by (net_id, layer)
     segments_by_net_layer: Dict[Tuple[int, str], List[Dict]] = defaultdict(list)
@@ -225,6 +226,8 @@ def find_orphan_stubs(filename: str, net_name: Optional[str] = None,
         list(pcb_data.board_info.copper_layers or [])
         or sorted({lyr for _, lyr in segments_by_net_layer}))
 
+    from geometry_utils import via_on_layer
+
     results = {}
 
     for net_id, net in nets_to_check:
@@ -241,6 +244,12 @@ def find_orphan_stubs(filename: str, net_name: Optional[str] = None,
             segments = segments_by_net_layer.get((net_id, lyr), [])
             if not segments:
                 continue
+
+            layer_vias = [
+                (via.x, via.y, getattr(via, 'size', 0.0))
+                for via in vias
+                if via_on_layer(via, lyr)
+            ]
 
             # Find single endpoints (degree-1 nodes)
             endpoints = Counter()
@@ -277,7 +286,7 @@ def find_orphan_stubs(filename: str, net_name: Optional[str] = None,
 
             orphans = {pt for pt in single_endpoints
                        if not _endpoint_connected(
-                           pt, segments, vias, through_hole_pads, layer_pads,
+                           pt, segments, layer_vias, through_hole_pads, layer_pads,
                            end_half_width=end_half.get(pt, 0.0))
                        and not _in_same_net_zone(pt)}
 
