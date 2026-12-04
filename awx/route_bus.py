@@ -1948,6 +1948,16 @@ def _route(board, out, src, dest, k, rounds, inproc, log, run_rules, json_out=No
         q_.component_ref for n_ in names if n_ in by_name_ for q_ in by_name_[n_].pads}
     for d in ([] if group else dests):
         clear_row_escapes(base, d, names, sorted(keep_ - {src, d}), work, log)
+    # (THE LATTICE'S CAPTURE, GROUP_ENDS_LATTICE=1 under ENDS_CAPTURE: the group's lattice reads each net's pads, the
+    # bus's frame and a row part's escapes -- none of the source's fanout -- so the capture is written from the base
+    # board here and the run ends: lattice_capture)
+    if not group and awx_settings.get('ENDS_CAPTURE') and (awx_settings.get('GROUP_ENDS_LATTICE') or '0') == '1':
+        import lattice_capture
+        rc_ = lattice_capture.capture(base, src, dest, names, short,
+                                      {**awx_settings.environ(), **(settings or {}), **STEP_SETTINGS,
+                                       _rules.SETTING: _rules.as_setting(run_rules),
+                                       'ROUND_EDITS_BUS': f'{src}:{dest}'}, work, log)
+        raise SystemExit(rc_)
 
     # 2. the source fanned out, the project floor, the ladder
     log(f'  rules: clearance {te.SPEC_CLEARANCE}, track {te.TRACK}, fanout {sr.FAN_TRACK}/{sr.FAN_CLEAR}, '

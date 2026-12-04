@@ -491,6 +491,8 @@ def route_grouped(board, out, buses, k=None, rounds=4, inproc=False, log=print, 
             + ' -- nothing routed')
         return 1, []
     R = max(1, int(rounds or 1))
+    if (awx_settings.get('GROUP_ENDS_LATTICE') or '0') == '1':
+        R = 1               # (the lattice's ends take no round's findings yet: one round, its board the step's)
     best, done, prev = None, [], None            # prev: (the round before's group, its buses' work)
     for r in range(1, R + 1):
         t_r = time.time()

@@ -4922,6 +4922,14 @@ def main():
             J_ = _ft.lay_beneath(prep, arr_, bus_, log)
         if J_ and J_['nets']:
             board = prep
+        # ---- THE ENDS ON THE BALL LATTICE (GROUP_ENDS_LATTICE=1): on the board prepared above, every bus's ends found
+        # by the lattice (lattice_group.solve) in place of the menus and the model below -- the same result written
+        # (OUT/shared_field.kicad_pcb, OUT/group.json: each bus's plan, its frame, its cuts) for the same lay
+        if (awx_settings.get('GROUP_ENDS_LATTICE') or '0') == '1':
+            import lattice_group
+            rc_ = lattice_group.solve(cap_dir, board, out)
+            log(f'group ends: {time.time() - t_all:.0f} s in all -> {os.path.join(out, "group.json")} (the lattice)')
+            sys.exit(rc_)
         with contextlib.redirect_stdout(io.StringIO()):
             bpcb = parse_kicad_pcb(board)
         # (THE TIE VIAS' SITES, stood in on the board the menus are measured on -- each its own net's via, so that
