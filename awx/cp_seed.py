@@ -24,7 +24,9 @@ abort ended two bus steps with nothing routed. The solver's own log says it firs
 line, written as it proves it -- so the solver() gives watches for that line in such a solve and stops the search
 there: the hint search sees the stop and returns, and the solve answers INFEASIBLE, the answer the proof gave. Only a
 proof made while loading writes that line; no other solve is touched, and its answer is the same, its log read
-(log_search_progress on, to no output of its own) for that solve alone."""
+(log_search_progress on, to no output of its own) for that solve alone. Every deterministic search of several
+workers is such a solve, hinted or not: each is given a hint, an empty one where its model has none, as the bus
+step's searches were measured with (Solver.solve's note)."""
 import json
 import os
 import re
@@ -50,8 +52,15 @@ def _solver_class():
         class Solver(cp_model.CpSolver):
             def solve(self, model, solution_callback=None):
                 p = self.parameters
-                if not (p.interleave_search and p.num_workers > 1 and len(model.proto.solution_hint.vars)):
+                if not (p.interleave_search and p.num_workers > 1):
                     return super().solve(model, solution_callback)
+                # (EVERY such search watched, its model given a hint -- an empty one where it has none. READING a
+                # model's solution_hint makes one, and this test once read it to ask whether there was one: every bus
+                # step since ran such searches with CP-SAT's quick hint search in each worker's first chunk, and the
+                # unhinted ones unwatched -- a model a worker proved infeasible as it loaded it aborted, the bus with
+                # it. The search kept as the steps were measured with it: without the hint search a 45-net bus's
+                # first solve planned 32 vias for 25)
+                model.proto.solution_hint                   # noqa: B018  (made where there was none)
                 was_log, was_out, was_cb = p.log_search_progress, p.log_to_stdout, self.log_callback
 
                 def watch(line):

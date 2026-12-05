@@ -15,7 +15,12 @@ held true to one held false, the presolve off so that the load is where the proo
    the proof's among them;
 3. on a hinted model WITH states, the same deterministic search answers the same -- status, objective, every value --
    through the bus step's solver as through a plain one, and the solver's parameters and log reader are as they were;
-4. a one-worker search and an unhinted one are left as they are: their log is not turned on.
+4. a one-worker search is left as it is: its log is not turned on; an unhinted search of four workers is watched as a
+   hinted one is;
+5. an UNHINTED model a worker proves infeasible as it loads it: the bus step's solver answers INFEASIBLE, alive, its
+   model given an empty hint (the search the bus step was measured with). The control: the same model with its hint
+   only READ (`proto.solution_hint.vars`, which makes an empty one) dies as a hinted one does -- the guard's own test
+   once read it so, left such a model unwatched, and a bus died on its first plan.
 """
 import os
 import subprocess
@@ -52,8 +57,11 @@ for a, b in zip(xs, xs[1:]):
 m.Add(xs[0] == 1)
 m.Add(xs[-1] == 0)
 m.Minimize(sum(xs))
-for x in xs:
-    m.AddHint(x, 0)
+if sys.argv[3] == 'hint':
+    for x in xs:
+        m.AddHint(x, 0)
+elif sys.argv[3] == 'read':
+    len(m.proto.solution_hint.vars)         # (only READ: makes an empty hint)
 s = cp_seed.solver() if sys.argv[1] == 'seed' else cp_model.CpSolver()
 s.parameters.num_workers = 4
 s.parameters.subsolvers.extend(['no_lp', 'core'])
@@ -68,12 +76,13 @@ if sys.argv[1] == 'seed':
 r = s.Solve(m)
 print('STATUS', s.StatusName(r))
 print('LINES', len(lines), sum(1 for l_ in lines if l_.startswith('#Done') and '[loading]' in l_))
+print('HINTED', m.proto.has_solution_hint())
 '''
 
 
-def child(kind):
-    return subprocess.run([sys.executable, '-c', CHILD, kind, AWX], capture_output=True, text=True, errors='replace',
-                          timeout=300)
+def child(kind, hint='hint'):
+    return subprocess.run([sys.executable, '-c', CHILD, kind, AWX, hint], capture_output=True, text=True,
+                          errors='replace', timeout=300)
 
 
 # ---- 1. the control: the library's abort
@@ -176,9 +185,24 @@ try:
         sp.Solve(mm)
 finally:
     cp_model.CpSolver.solve = orig
-check(seen.get('one-worker:inner') is False and seen.get('unhinted:inner') is False,
-      f'4. a one-worker search and an unhinted one: their log left off -- {seen}')
-check(seen.get('hinted:inner') is True, f'4. (and the hinted search of four workers had it on, to read) -- {seen}')
+check(seen.get('one-worker:inner') is False, f'4. a one-worker search: its log left off -- {seen}')
+check(seen.get('hinted:inner') is True and seen.get('unhinted:inner') is True,
+      f'4. a search of four workers, hinted or not, had it on, to read -- {seen}')
+
+# ---- 5. an unhinted model a worker proves infeasible as it loads it
+p = child('plain', 'read')
+if p.returncode == 0:
+    print('note 5. control: this CP-SAT no longer aborts on an empty hint -- ' + p.stdout.strip().replace('\n', '; '))
+else:
+    check('fixed_search' in p.stderr, f'5. control: its hint only read, a plain solver dies on it ({p.returncode}) '
+          f'for the library\'s reason')
+p = child('seed', 'none')
+out = dict((ln.split(' ', 1) + [''])[:2] for ln in p.stdout.splitlines() if ln[:6] in ('STATUS', 'HINTED'))
+check(p.returncode == 0 and out.get('STATUS') == 'INFEASIBLE',
+      f'5. unhinted, the bus step\'s solver answers INFEASIBLE, alive -- exit {p.returncode}, {out.get("STATUS")}'
+      + ('' if p.returncode == 0 else f'; {[ln for ln in p.stderr.splitlines() if "Check failed" in ln][:1]}'))
+check(out.get('HINTED') == 'True', f'5. ...its model given a hint, empty (the search as measured) -- '
+      f'{out.get("HINTED")}')
 
 print(f'{"FAILED" if fails else "passed"}: {len(fails)} failure(s)')
 sys.exit(1 if fails else 0)
