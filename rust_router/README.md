@@ -436,7 +436,7 @@ src/
 ├── lane_search.rs        # awx whole-route snap: a single lane's grid search
 ├── pair_search.rs        # awx whole-route snap: a pair's grid search
 ├── cage.rs               # awx bus step: the cage tests of its walled grade, near and far
-└── lattice_route.rs      # awx lattice ends: one lane's way out of a ball array
+└── lattice_route.rs      # awx lattice ends: an array's live state, a lane's way out, the other balls' plan
 ```
 
 ### Key Components
@@ -452,6 +452,24 @@ src/
 - **Placement kernels**: the trees and gap trees keep the Python's float expressions in order; the crossing and pad-hit kernels skip pairs whose boxes cannot meet; the congestion kernels sum a move's change over the cells it reaches, so their totals can differ from a whole-window Python sum in the last bits
 
 ## Version History
+
+### 0.24.10 (2026-12-05)
+
+- **`LatticeState`: an array's live state for the lattice ends, kept between calls** (`awx/lattice_ends.py`, the bus
+  step's optional lattice ends). `lattice_route` read the array's state off the Python dicts at every call -- each
+  layer's tracks, the vias -- and the step asked which other balls a change cut off (`serve`) and which kept sites
+  stood under copper (`taken`) in Python after every lane put. A `LatticeState`, one an array, keeps the tracks and
+  vias as arrays by the routes' version: a lane put or taken off is followed point by point (`put` / `rip`), a state
+  gone back to undoes them (`back`), and wherever the arrays are not at the version asked they are read off the
+  dicts again; the kept sites are read at every call, as before. `route` is `lattice_route`'s search on it -- owners
+  classed by number, a point's price asked once a search, a step that cannot better a point not priced -- and a
+  lane routed again with everything its search read unchanged has that search's exits priced again in the same order
+  rather than searched again (a search kept a lane, 32 MB an array at most). `unserved` is `serve`'s plan of the
+  other balls' copper, its tests in its order, returning the balls left; `taken_of` the kept sites under copper, in
+  the dict's order. Same routes, same balls, same sites: `lattice_route` stays as the dict-reading reference, and
+  `tests/test_622_lattice_state.py` holds the two together. `lattice_ends` asks for the class and says to rebuild
+  where the loaded binary lacks it; nothing else reads it. One start of the search on a three-bus group: 2896 G
+  instructions before, 1485 G after.
 
 ### 0.24.9 (2026-12-05)
 

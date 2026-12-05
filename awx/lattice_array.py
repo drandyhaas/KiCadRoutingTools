@@ -12,6 +12,8 @@ import math
 import os
 import sys
 
+import numpy as np
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 for _p in (HERE, os.path.join(HERE, '..', 'py_router')):
     if _p not in sys.path:
@@ -103,19 +105,45 @@ class Array:
             for l_ in layers:
                 if thru or l_ in p.layers or '*.Cu' in p.layers:
                     on[l_].append(p)
+        # (EVERY POINT AGAINST EVERY PAD, a row of points at once: a pad whose copper cannot come within far_ of a point
+        # is not measured there -- pad_gap answers with a distance past far_, clear of both bars below -- and so with a
+        # via or a hole that far off. Those are told from the rest by their centres' distances, a whole row together;
+        # only the rest are measured, each as before)
+        t_trk, t_via = trk / 2 + clr - 1e-6, via / 2 + clr - 1e-6
+        lim_p, lim_v = max(far_, t_trk, t_via) + 1e-9, max(t_trk, t_via) + 1e-9
+        on_a = {l_: [np.array([getattr(p, a_) for p in on[l_]]) for a_ in ('global_x', 'global_y')] + [np.array([rch[id(p)] for p in on[l_]])]
+                for l_ in layers}
+        v_a = [np.array([v_[k_] for v_ in vias]) for k_ in range(3)]
+        h_a = [np.array([h_[k_] for h_ in holes]) for k_ in range(3)]
+        ys = (self.y0 + np.arange(self.nj) * self.hy)[:, None]
+
+        def by_point(xq, cx, cy, cr, items):
+            """{j: the items within their reach `cr` (more) of the point (xq, ys[j])}, each j's in the items' order"""
+            out = {}
+            if items:
+                jj, kk = np.nonzero(np.hypot(xq - cx[None, :], ys - cy[None, :]) <= cr[None, :])
+                for j_, k_ in zip(jj.tolist(), kk.tolist()):
+                    out.setdefault(j_, []).append(items[k_])
+            return out
         for i in range(self.ni):
+            xq = self.x0 + i * self.hx
+            near_p = {l_: by_point(xq, on_a[l_][0], on_a[l_][1], on_a[l_][2] + lim_p, on[l_]) for l_ in layers}
+            near_v = by_point(xq, v_a[0], v_a[1], v_a[2] + lim_v, vias)
+            near_h = by_point(xq, h_a[0], h_a[1], h_a[2] + 1e-9, holes)
             for j in range(self.nj):
                 q = self.xy((i, j))
                 blk = set()
+                vs_ = near_v.get(j, ())
+                # (no via: the old reading's 9.0 against the bar)
+                v_ok = all(math.hypot(q[0] - vx, q[1] - vy) - vr >= t_trk for vx, vy, vr, _n in vs_) if vias else 9.0 >= t_trk
                 for l_ in layers:
-                    g = min((gap(p, q) for p in on[l_]), default=9.0)
-                    gv = min((math.hypot(q[0] - vx, q[1] - vy) - vr for vx, vy, vr, _n in vias), default=9.0)
-                    if g >= trk / 2 + clr - 1e-6 and gv >= trk / 2 + clr - 1e-6:
+                    ps_ = near_p[l_].get(j, ())
+                    if (all(gap(p, q) >= t_trk for p in ps_) if on[l_] else 9.0 >= t_trk) and v_ok:
                         self.free[l_].add((i, j))
-                    blk |= {p.net_id for p in on[l_] if gap(p, q) < via / 2 + clr - 1e-6}
-                    blk |= {n_ for vx, vy, vr, n_ in vias if math.hypot(q[0] - vx, q[1] - vy) - vr < via / 2 + clr - 1e-6}
+                    blk |= {p.net_id for p in ps_ if gap(p, q) < t_via}
+                    blk |= {n_ for vx, vy, vr, n_ in vs_ if math.hypot(q[0] - vx, q[1] - vy) - vr < t_via}
                 # (a hole too near another's: no net's site -- but the via's own place, which its net may take as its own)
-                if any(1e-3 <= math.hypot(q[0] - vx, q[1] - vy) < rr_ - 1e-6 for vx, vy, rr_ in holes):
+                if any(1e-3 <= math.hypot(q[0] - vx, q[1] - vy) < rr_ - 1e-6 for vx, vy, rr_ in near_h.get(j, ())):
                     blk.add(0)
                 if not blk:
                     self.site_ok.add((i, j))

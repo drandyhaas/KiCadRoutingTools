@@ -26,10 +26,10 @@ for _p in (HERE, os.path.join(HERE, '..', 'py_router')):
 import lattice_array as RE  # noqa: E402
 import numpy as np  # noqa: E402
 sys.path.insert(0, os.path.abspath(os.path.join(HERE, '..', 'rust_router')))
-try:                     # one lane's way out of an array, in Rust (route)
-    from grid_router import lattice_route as _lattice_route  # noqa: E402
+try:                     # an array's live state as arrays, in Rust: one lane's way out (route), the gate's readings (settle)
+    from grid_router import LatticeState as _LatticeState  # noqa: E402
 except ImportError as exc:
-    raise SystemExit(f'lattice_ends: grid_router has no lattice_route ({exc}) -- rebuild it: python3 build_router.py')
+    raise SystemExit(f'lattice_ends: grid_router has no LatticeState ({exc}) -- rebuild it: python3 build_router.py')
 
 # ================================ THE ONE SETTING ================================
 # Every rule below is on for every board.
@@ -393,6 +393,9 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
     R.vias = {}
     R.routes = {}
     R.ver = next(_VER)
+    # (the same state as arrays, kept by that version: what every lane laid asks of it -- its way out, the gate's
+    # readings -- is answered off them, compiled)
+    R.lat = _LatticeState(R.ni, R.nj, list(layers), bool(R.tight), list(R.vnear))
     R.sign = sign
     # (the board's own tracks: a point beside one is closed on its layer, and to a via)
     x0, y0 = R.xy((0, 0))
@@ -571,7 +574,21 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
     R.plane_nets = set(plane_nets)
     R.sup = {R.ball[p.pad_number]: net for net, pads in by.items() if OTHERS_VIA or net in plane_nets or len(pads) > 1 for p in pads}
     R.free0 = set(R.free[R.pad_layer])
+    _give_balls(R)
     R.un0 = unserved(R)
+
+
+def _give_balls(R):
+    """what serve() reads that never changes once the array is prepared, given to the compiled plan
+    (LatticeState.unserved): each ball of a net that ties, with its sites in the order serve() asks them and
+    serve()'s own tests of each that the state does not move -- a via of the ball's net fits there (R.valid), and it
+    stands on the ball's plane where it must (serve's okp)"""
+    need, balls = R.plane_need, []
+    for b, net in R.sup.items():
+        okp = (lambda s, net=net: bool(R.on_plane(s, net))) if b in need else (lambda s: True)
+        balls.append((b, net, net in R.plane_nets, b in R.inpad, bool(R.valid(b, net)), okp(b),
+                      [(s, bool(R.valid(s, net)), okp(s)) for s in sites_of(R, b)]))
+    R.lat.set_balls(R.pad_layer, [(0, 0)] + balls_by(R, (0, 0)), balls, list(R.free0))
 
 
 def serve(R):
@@ -703,8 +720,9 @@ def serve(R):
 
 def unserved(R):
     """the balls of the nets that tie that are CUT OFF as the lattice stands: the balls its supply copper, planned
-    (serve), leaves without a via and without a strap to a ball that has one"""
-    return set(serve(R)[2])
+    (serve), leaves without a via and without a strap to a ball that has one -- serve()'s third answer, from the
+    compiled plan (the same tests in the same order, on the state as arrays)"""
+    return set(R.lat.unserved(R.ver, R.occ, R.vias, R.resv.match))
 
 
 # AN ARRAY'S ROUTES HAVE A VERSION (R.ver): a number no other set of routes of any array has had in this process -- a
@@ -723,6 +741,7 @@ def restore(R, sn):
     """the array as it stood at `sn` -- exactly: every lane, every point, every kept site"""
     R.routes, R.occ, R.vias, R.resv.match = dict(sn[0]), {L: dict(o) for L, o in sn[1].items()}, dict(sn[2]), dict(sn[3])
     R.ver = sn[4][1] if (len(sn) > 4 and sn[4][0] is _HERE) else next(_VER)
+    R.lat.back(R.ver)
 
 
 def settle(R, hold=()):
@@ -734,7 +753,8 @@ def settle(R, hold=()):
     keep = dict(R.resv.match)
     # (EVERY kept site the copper now keeps a via off, read off the state itself -- not only those the caller knows its
     # change stands on: a new via past another lane's track closes the kept site on that track's other side)
-    hold = set(hold) | {s for s in R.resv.match if taken(R, s)}
+    # (...taken() of each, off the arrays: the sites themselves, in the kept sites' own order)
+    hold = set(hold) | {s for s in R.lat.taken_of(R.ver, R.occ, R.vias, R.resv.match)}
     if hold and not R.resv.give_up(hold, lambda s: taken(R, s)):
         return False, set()
     cut = unserved(R) - R.un0
@@ -766,6 +786,9 @@ def audit(R):
     if vias != R.vias:
         d_ = [p for p in set(vias) | set(R.vias) if vias.get(p) != R.vias.get(p)]
         bad.append(f'{len(d_)} via(s) recorded otherwise than the lanes stand, {[(p, vias.get(p), R.vias.get(p)) for p in sorted(d_)[:3]]}')
+    n_ = R.lat.differs(R.ver, R.occ, R.vias)
+    if n_:
+        bad.append(f'{n_} point(s) of the compiled state otherwise than recorded')
     under = [s for s in sorted(R.resv.match) if taken(R, s)]
     if under:
         bad.append(f'{len(under)} kept site(s) under a lane\'s copper, {under[:4]}')
@@ -817,6 +840,7 @@ def supply_copper(R, rules):
             tracks.append({'start': pm2, 'end': tuple(pb), 'width': rules['fan_track'], 'layer': pl, 'net_id': net})
         else:
             tracks.append({'start': tuple(pa), 'end': tuple(pb), 'width': rules['fan_track'], 'layer': pl, 'net_id': net})
+    R.ver = next(_VER)          # (the vias and straps marked above: the state is no longer the lanes' alone)
     left = [b for b in pending if drawn(b)]
     if left and WHY:
         num = {R.ball[p.pad_number]: p.pad_number for p in R.pads}
@@ -995,7 +1019,7 @@ def _route_static(R, layers):
 def route(R, leg, pad, net, layers, pl, inner, exit_cost, forbid, push=False, keep=()):
     """the cheapest path of `leg` from its ball to the array's edge under exit_cost(layer, edge point); None, or
     {'cost', 'pts': [(layer, point)..], 'via': point or None, 'exit': (layer, point)}. The search is grid_router's
-    lattice_route (Rust), on the array's live state as it stands: a step along a row or column, the ball's first also
+    (Rust: LatticeState.route), on the array's live state as it stands: a step along a row or column, the ball's first also
     on the diagonal, a via from the pads' layer to each other; what another lane's or another net's copper in the way
     costs -- a lane's own way out of `keep` never moved; with `push`, another bus lane moved at a price; another net's
     escape always gives way to a bus lane -- a track between two vias, a pattern's site another ball wants, the ring
@@ -1008,10 +1032,10 @@ def route(R, leg, pad, net, layers, pl, inner, exit_cost, forbid, push=False, ke
     vc = lr['via'].get(net)
     if vc is None:
         vc = lr['via'][net] = np.zeros(R.ni * R.nj, np.uint8)
-    got = _lattice_route(R.ni, R.nj, ball, lay, list(layers), lr['free'], lr['cut'], lr['pat'], vc, R.valid, net,
-                         R.occ, R.vias, R.resv.match, forbid, keep, leg, push, R.tight, list(R.vnear), R.step,
-                         [dear.get(L, 0.0) for L in lay], RING, SOFT, RIP, SITEC, VIA, INPAD, PAT, pat_site(R, ball),
-                         VIA_BESIDE, exit_cost)
+    got = R.lat.route(R.ver, R.occ, R.vias, ball, lay, list(layers), lr['free'], lr['cut'], lr['pat'], vc, R.valid, net,
+                      R.resv.match, forbid, keep, leg, push, R.step,
+                      [dear.get(L, 0.0) for L in lay], RING, SOFT, RIP, SITEC, VIA, INPAD, PAT, pat_site(R, ball),
+                      VIA_BESIDE, exit_cost)
     if got is None:
         return None
     cost, pts, via, (xl, xi, xj) = got
@@ -1054,19 +1078,23 @@ def put(R, leg, r):
     if r['via'] is not None:
         R.vias[r['via']] = leg
     R.routes[leg] = r
+    was = R.ver
     R.ver = next(_VER)
+    R.lat.put(was, R.ver, leg, r['pts'], r['via'])
 
 
 def rip(R, leg):
     r = R.routes.pop(leg, None)
     if r is None:
         return None
+    was = R.ver
     R.ver = next(_VER)
     for L, p in r['pts'][1:]:
         if R.occ[L].get(p) == leg:
             del R.occ[L][p]
     if r['via'] is not None and R.vias.get(r['via']) == leg:
         del R.vias[r['via']]
+    R.lat.rip(was, R.ver, leg, r['pts'], r['via'])
     return r
 
 
@@ -1474,12 +1502,11 @@ def solve_pair(cap, Bp, rules, layers, passes=6, ban=None, start=0, laid=None):
         return c
 
     def snap():
-        return [(dict(R.routes), {L: dict(o) for L, o in R.occ.items()}, dict(R.vias), dict(R.resv.match)) for R in Rs]
+        return [state(R) for R in Rs]
 
     def back(sn):
-        for R, (ro, oc, vi, ma) in zip(Rs, sn):
-            R.routes, R.occ, R.vias, R.resv.match = ro, oc, vi, ma
-            R.ver = next(_VER)
+        for R, st_ in zip(Rs, sn):
+            restore(R, st_)
 
     def est():
         """the whole state's worth, least first: what must not be (legs not out, pairs split, other nets walled in by

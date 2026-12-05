@@ -1358,7 +1358,7 @@ python3 tests/stress/bus_boards.py --cases kintex,h616 --set GROUP_ENDS_LATTICE=
   layer, other vias by the via's size and the clearance, and no filled copper
   drawing of another net (`check_drc.FilledCopperGate`).
 - **A lane** (`lattice_ends.route`, the search itself in the Rust module's
-  `lattice_route`) is the cheapest path from its ball to the array's edge:
+  `LatticeState`) is the cheapest path from its ball to the array's edge:
   along the pads' layer, at most one via, then another layer. Its cost is in
   vias: its own via, a change of layer between its two ends, how far it
   leaves from where its other end points, each lane on its layer it would
@@ -1379,6 +1379,17 @@ python3 tests/stress/bus_boards.py --cases kintex,h616 --set GROUP_ENDS_LATTICE=
   the state passes one gate (`settle`), which reads every such ball again and
   takes the change back where one is cut off; an audit and a reading of the
   drawn copper say so independently.
+- **The state, compiled** (`grid_router.LatticeState`). Each array's tracks
+  and vias are kept as arrays in the Rust module too, by the version the
+  Python gives every set of the array's routes: a lane put or taken off is
+  followed point by point, a state gone back to is reached by undoing those
+  steps, and anything else is read off the Python's own dicts again. A
+  lane's search, the kept sites its copper stands on and the balls its copper
+  leaves with none are answered off those arrays, the same answers as the
+  Python's (`serve` stays the reference, `tests/test_622_lattice_state.py`).
+  A lane laid again on a state that has not moved -- a pass that moves
+  nothing lays every lane again -- is not searched again: the search kept
+  from last time has its exits priced in the order it came to them.
 - **A group** (`lattice_group.py`). The source array first, every bus's lanes
   together; then each destination array and the row parts' ends (a pad's own
   escapes, taken pad by pad); then the source once more. A pair is one lane:
