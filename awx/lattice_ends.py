@@ -90,6 +90,7 @@ BACK = 0           # (off: the step's own price keeps a lane from crawling to an
 PADVIA = True           # a via in a pad where the fab ladder has one that fits
 VIA_BESIDE = True    # a via beside a track by the rule a track beside a via has
 EDGEVIA = True         # an outer-row ball's via straight off the edge, as the standard field drops it
+FARPAD = True          # a pad beneath an array that the field walled in keeps a via site of its own net (prepare)
 OTHERS_VIA = True    # every other signal ball a via of its own, as a supply ball's
 SUPPLY_DRAWN = True     # the supply balls' (and the other balls') copper drawn with the lanes'
 SURF = True               # the lanes on the pads' layer at both ends chosen exactly first
@@ -484,6 +485,39 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
     # by. On a layer split among several supplies a via beside the ball can stand in another rail's island, joined to
     # no pour once the board is filled. A ball with no such place for a via keeps every place: it is a signal's then,
     # a via for a track to reach)
+    # (A PAD OF ANOTHER PART BENEATH THE ARRAY, ON ANOTHER FACE, THAT THE FIELD WALLED IN -- a decoupling capacitor's,
+    # named by the step's own cage test of the field as laid (R.far_keep: 'REF.PAD', lattice_group.solve): the way to
+    # it is a via of its own net on it or a clearance beside it, on a place its copper already leaves to no other
+    # net (site_nets). A ball of its net takes such a place for its own via before any other (the sites' order
+    # below), and the one via serves the ball and the pad, as a hand lays it. With the ball's via on another of its
+    # places, a lane's track on the far layer ran between the pad and every place a via of its net could stand: the
+    # pad shipped walled in, and the step's lesson for a walled pad -- other nets' vias to move -- had none to name.
+    # Only the pads the field walls: kept for every such pad of an array before any field was laid, the places took
+    # the lanes' ways on the far layer, and a two-layer board's lanes crossed half as often again)
+    npads = collections.Counter(q.net_id for fp in pcb.footprints.values() for q in fp.pads)
+    far_, pad_s = [], collections.defaultdict(set)
+    far_keep = getattr(R, 'far_keep', None) or ()
+    if FARPAD and far_keep:
+        own_n = {p.net_id for p in R.pads if (R.ref, p.pad_number) in bus_pads}
+        (xa_, ya_), (xb_, yb_) = R.xy((0, 0)), R.xy((R.ni - 1, R.nj - 1))
+        had_ = set()
+        for fp_ in pcb.footprints.values():
+            if fp_.reference == R.ref:
+                continue
+            for p in fp_.pads:
+                if f'{fp_.reference}.{p.pad_number}' not in far_keep \
+                        or not p.net_id or p.net_id in own_n or npads[p.net_id] < 2 or p.drill or p.pad_type == 'np_thru_hole' \
+                        or R.pad_layer in p.layers or '*.Cu' in p.layers \
+                        or not (min(xa_, xb_) <= p.global_x <= max(xa_, xb_) and min(ya_, yb_) <= p.global_y <= max(ya_, yb_)):
+                    continue
+                near_ = sorted((RE.pad_gap(p, R.xy(s_)), s_) for s_, n_ in R.site_nets.items()
+                               if n_ == p.net_id and valid(s_, p.net_id))
+                cand_ = tuple(s_ for g_, s_ in near_ if g_ < via / 2 + clr - 1e-6)
+                # (two pads of one net on the same places: one via there serves both)
+                if cand_ and (p.net_id, cand_) not in had_:
+                    had_.add((p.net_id, cand_))
+                    far_.append((p.net_id, ('pad', fp_.reference, p.pad_number), cand_))
+                    pad_s[p.net_id].update(cand_)
     import joint_escape as je
     regions_ = je.zone_regions(pcb)
     onp_ = {}
@@ -495,7 +529,6 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
         return onp_[key]
     R.on_plane, R.plane_need = on_plane, set()
     by = collections.defaultdict(list)
-    npads = collections.Counter(q.net_id for fp in pcb.footprints.values() for q in fp.pads)
     for p in R.pads:
         # (a net of one pad on the whole board joins nothing: a ball left unconnected wants no way out)
         if p.net_id and (R.ref, p.pad_number) not in bus_pads and npads[p.net_id] > 1:
@@ -534,13 +567,16 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
                     cand_ = {s_ for s_ in cand_ if on_plane(s_, net)}
                     inp_ = [b for b in inp_ if on_plane(b, net)]
                     R.plane_need.update(grp)
-                R.resv.items[(net, b0)] = sorted(cand_, key=lambda s_: (s_ not in own_, s_)) + inp_
+                on_ = pad_s.get(net, ())
+                R.resv.items[(net, b0)] = sorted(cand_, key=lambda s_: (s_ not in on_, s_ not in own_, s_)) + inp_
         elif OTHERS_VIA:
             # (every ball of another signal net a via site of its own, as a poured ball that ties to none)
             for p in pads:
                 b = R.ball[p.pad_number]
                 own_ = {pat_site(R, b)} if PAT else set()
-                R.resv.items[(net, b)] = sorted({s_ for s_ in sites_of(R, b) if valid(s_, net)}, key=lambda s_: (s_ not in own_, s_))
+                on_ = pad_s.get(net, ())
+                R.resv.items[(net, b)] = sorted({s_ for s_ in sites_of(R, b) if valid(s_, net)},
+                                                key=lambda s_: (s_ not in on_, s_ not in own_, s_))
                 if PADVIA and b in R.inpad and valid(b, net):
                     R.resv.items[(net, b)].append(b)
         else:
@@ -569,6 +605,34 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
                 for s_ in sites_of(R, b_)[4:] + ([b_] if b_ in R.inpad else []):
                     if valid(s_, p.net_id):
                         R.pat_of.setdefault(s_, b_)
+    if far_:
+        # (...KEPT, each pad's place: no lane's copper stands on every one of them on any layer -- settle. A pad a
+        # ball group of its net reaches shares that group's one site: the group is held to the places that serve them
+        # both; a pad none reaches keeps a site of its own. Each only where the bare array still gives every group
+        # and pad kept before it a site -- a site of its own for every pad took one from the lanes for each, and the
+        # search ran five times as long and left a lane no end)
+        def short_of(items):
+            """how many of `items` the bare array leaves no site: its matching, built as prepare builds it"""
+            rv = Resv()
+            rv.items = items
+            return sum(1 for it_ in items if not rv.aug(it_, set(), lambda s_: False))
+        base_ = short_of(dict(R.resv.items))
+        shared_ = set()
+        for net_, key_, cand_ in far_:
+            done = False
+            for it_ in [it_ for it_, ss_ in R.resv.items.items() if it_[0] == net_ and it_ not in shared_ and any(s_ in ss_ for s_ in cand_)]:
+                trial = dict(R.resv.items)
+                trial[it_] = [s_ for s_ in trial[it_] if s_ in cand_]
+                if short_of(trial) <= base_:
+                    R.resv.items[it_] = trial[it_]
+                    shared_.add(it_)
+                    done = True
+                    break
+            if not done:
+                trial = dict(R.resv.items)
+                trial[(net_, key_)] = list(cand_)
+                if short_of(trial) <= base_:
+                    R.resv.items[(net_, key_)] = list(cand_)
     R.unserved0 = [it for it in R.resv.items if not R.resv.aug(it, set(), lambda s: False)]
     R.valid = valid
     R.plane_nets = set(plane_nets)
@@ -1109,7 +1173,7 @@ def rivers(st):
     return {n_: i_ for i_, n_ in enumerate(lad)}
 
 
-def solve_pair(cap, Bp, rules, layers, passes=6, ban=None, start=0, laid=None):
+def solve_pair(cap, Bp, rules, layers, passes=6, ban=None, start=0, laid=None, far=()):
     """ONE BUS BETWEEN TWO BALL ARRAYS: the bus of capture `cap` on the board `Bp` (parsed), its lanes LINED UP -- a
     lane's cost at an array is how far its place round it is from its place round the other, each in its array's own
     spread, so the lanes keep one order at both -- routed one at a time and again, in passes, until none moves; the
@@ -1178,6 +1242,7 @@ def solve_pair(cap, Bp, rules, layers, passes=6, ban=None, start=0, laid=None):
     pads = {l_: (st['src_pad'][l_], st['dst_pad'][l_]) for l_ in legs}
     nid = {l_: st['byname'][l_][0] for l_ in legs}
     bus_pads = {(Rs[k].ref, pads[l_][k].pad_number) for l_ in legs for k in (0, 1)}
+    A.far_keep = B.far_keep = frozenset(far)       # (the pads beneath them the field walled in: prepare)
     prepare(A, pcb, layers, rules, bus_pads, plane_nets, 1.0)
     prepare(B, pcb, layers, rules, bus_pads, plane_nets, -1.0)
     WY = Ways(cap['env'], pcb, layers, pl, rules, {A.ref, B.ref}) if WAY else None

@@ -1384,6 +1384,25 @@ python3 tests/stress/bus_boards.py --cases kintex,h616 --set GROUP_ENDS_LATTICE=
   the state passes one gate (`settle`), which reads every such ball again and
   takes the change back where one is cut off; an audit and a reading of the
   drawn copper say so independently.
+- **A pad the field walls in** (the step's own cage test of the field as
+  laid: a decoupling capacitor's pad beneath an array, a test point's) has
+  its lesson read and the field laid again, three times at most. Where other
+  nets' vias wall it, their sites are left to no other net's via. Where
+  there are none to move -- a lane's own track runs between the pad and
+  every place a via of its net could stand -- the pad keeps a place for a
+  via of its own net. **Beneath an array** that is a site its copper already
+  leaves to no other net, on it or a clearance beside it: a ball group of
+  its net that reaches such a site is held to the sites that serve them both
+  (one via, the ball's and the pad's, as a hand lays it), a pad no group
+  reaches keeps a site of its own, each only where the bare array still
+  serves every group it served; no lane's copper then stands on every one of
+  them (`settle`). **Within a row part's own box**, on the face its pins are
+  not -- a capacitor between a connector's two rows -- it is the place of a
+  via in the pad: an end whose copper stands within a via's bar of it on any
+  layer is set aside as one that meets the board's own copper is. Only the
+  pads found walled: kept for every such pad of an array before any field
+  was laid, the places took the lanes' ways on the far layer, and a
+  two-layer board's lanes crossed half as often again.
 - **The state, compiled** (`grid_router.LatticeState`). Each array's tracks
   and vias are kept as arrays in the Rust module too, by the version the
   Python gives every set of the array's routes: a lane put or taken off is
@@ -1436,7 +1455,7 @@ one machine, the fifth alone):
 | h616, 45 nets | 311 s | 5 s | 33 s | 58 | 1009 mm | clean |
 | orangecrab, 50 nets | 326 s | 5 s | 51 s | 74 | 833 mm | clean (187 of its 188 plane balls joined to their pour) |
 | h3, two layers, 53 nets | 447 s | 5 s | 33 s | 74 | 1328 mm | 0 open, 0 DRC; **1 reference pad walled in** |
-| zynq7020, 4 buses, 230 nets | 1313 s | 20 s | 139 s | 354 | 2786 mm | 0 open, 0 DRC; **3 capacitor ground pads walled in** |
+| zynq7020, 4 buses, 230 nets | 1264 s | 20 s | 144 s | 360 | 2768 mm | 0 open, 0 DRC; **1 capacitor pad walled in** |
 
 The standard model on the first three, measured when the lattice was first
 added: 1207 s, 759 s and 2038 s, its ends 768 s, 594 s and 1341 s of that, at
@@ -1444,10 +1463,11 @@ added: 1207 s, 759 s and 2038 s, its ends 768 s, 594 s and 1341 s of that, at
 
 What it does not do yet:
 
-- **Pads the field walls in.** The other balls' vias and stubs can leave a
-  small part's supply pad under an array no way out (zynq7020, above):
-  the field is laid again for the pads its lesson names, at most three times,
-  and what is left is reported, not mended.
+- **Pads the field walls in.** Each laying for a walled pad's lesson is a new
+  search, and can wall another pad: on zynq7020 the four layings walled 2,
+  2, 1 and 1 pads, never the same ones, and the last is reported, not
+  mended. A repair of the laid field round the pad, the rest as it stood,
+  is not built.
 - **The time of the lanes' own solves on a large array.** On the four-bus
   board one bus's plan takes 6.5 of its 22 minutes and the solve that holds
   the four buses' plans together another 6, over 99 places where two buses'

@@ -95,7 +95,7 @@ def solve(cap_dir, board, out, passes=4):
     import contextlib
     import io
     import group_ends as ge
-    ban, rc, chosen = {}, 1, None
+    ban, far, rc, chosen = {}, set(), 1, None
     for rnd in range(WALL_ROUNDS + 1):
         seen, laid = None, None
         if chosen is None and STARTS > 1 and STARTS_AT_ONCE > 1:
@@ -112,22 +112,28 @@ def solve(cap_dir, board, out, passes=4):
                   f'({START_NAMES[chosen]})  [{time.time() - t_:.1f} s]', flush=True)
         # (a lay after the first -- the field laid again for a walled pad -- takes the start the first chose)
         rc, Bp, refs, bus_names, s_got, w_got = _solve(cap_dir, board, out, passes, ban,
-                                                       starts=None if chosen is None else [chosen], laid=laid)
+                                                       starts=None if chosen is None else [chosen], laid=laid, far=far)
         if seen is not None and list(w_got) != list(seen[chosen]):
             # (the state put on this process's arrays is not worth what its own process measured: the two prepared
             # them differently -- said, and the start searched here as it would have been)
             print(f'  START {chosen} HERE IS NOT AS ITS OWN PROCESS FOUND IT: {tuple(w_got[:3])} against '
                   f'{tuple(seen[chosen][:3])} -- searched again here', flush=True)
-            rc, Bp, refs, bus_names, s_got, w_got = _solve(cap_dir, board, out, passes, ban, starts=[chosen])
+            rc, Bp, refs, bus_names, s_got, w_got = _solve(cap_dir, board, out, passes, ban, starts=[chosen], far=far)
         chosen = s_got
         t0 = time.time()
         with contextlib.redirect_stdout(io.StringIO()):
             got = ge.field_walls(Bp, board, os.path.join(out, 'shared_field.kicad_pcb'), sorted(refs), bus_names)
         by_name = {n_.name: i_ for i_, n_ in Bp.nets.items() if n_.name}
-        new, said = {}, []
+        new, pads_, said = {}, set(), []
         for key_, net_, kind_, what_ in got:
             if kind_ != 'sites':
-                said.append(f'{key_} ({net_}): NO WAY KEPT -- {what_}')
+                # (no other net's vias to move: the pad keeps a place for a via of its own -- beneath an array a
+                # site of its net's, FL.prepare; within a row part's box the place in it, choose_berths)
+                if key_ in far:
+                    said.append(f'{key_} ({net_}): NO WAY KEPT -- {what_}; its own via\'s place kept already, walled all the same')
+                else:
+                    said.append(f'{key_} ({net_}): {what_} -- a place kept for its own via')
+                    pads_.add(key_)
                 continue
             fresh = {(round(x_, 3), round(y_, 3)): by_name.get(net_, 0) for x_, y_ in what_
                      if (round(x_, 3), round(y_, 3)) not in ban}
@@ -136,10 +142,12 @@ def solve(cap_dir, board, out, passes=4):
             new.update(fresh)
         print(f'  the field walls in {len(got)} pad(s) later routes must reach'
               + (' -- ' + '; '.join(said) if got else '') + f'  [{time.time() - t0:.1f} s]', flush=True)
-        if not new or rnd == WALL_ROUNDS:
+        if not (new or pads_) or rnd == WALL_ROUNDS:
             break
         ban.update(new)
-        print(f'  ...the field laid again with {len(new)} more site(s) left to those pads\' own nets (round {rnd + 2})', flush=True)
+        far |= pads_
+        print(f'  ...the field laid again with {len(new)} more site(s) left to those pads\' own nets'
+              + (f' and {len(pads_)} pad(s)\' own via places kept' if pads_ else '') + f' (round {rnd + 2})', flush=True)
     return rc
 
 
@@ -177,7 +185,7 @@ def _measure_starts(cap_dir, board, out, passes, ban):
     return seen, kept
 
 
-def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, laid=None, keep=None):
+def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, laid=None, keep=None, far=()):
     """one laying of the group's ends (solve): `ban` {(x, y): net} the points no via of another net may stand on;
     `starts` the starts searched (START_NAMES; all where None), the best by its worth laid. Returns (0 or 1, the board
     parsed, the arrays' references, the bus nets' full names, the start laid, its worth) -- or, `measure_only`,
@@ -313,6 +321,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                         R.site_ok.discard((i_, j_))
                         R.site_nets[(i_, j_)] = bn_
         bus_pads = {(ref, pads[k][e].pad_number) for k in lanes for e in (0, 1) if pads[k][e].component_ref == ref}
+        R.far_keep = frozenset(far)         # (the pads beneath it the field walled in: FL.prepare)
         FL.prepare(R, Bp, layers, rules, bus_pads, plane_nets, 1.0)
         R.s_of, R.toward, R.P = ring(R)
         R.s = {n: R.s_of(R.xy(n)) for i in range(R.ni) for j in range(R.nj) for n in [(i, j)] if R.edge(n)}
@@ -324,6 +333,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
             R.dear = {l_: FL.PLANE for l_ in pour_}
         arrays[ref] = R
     nid = {k: pads[k][0].net_id for k in lanes}
+    n_pads = collections.Counter(q_.net_id for fp_ in Bp.footprints.values() for q_ in fp_.pads)
     # (THE WAY BETWEEN A LANE'S EXITS on the pads' layer, FL.WAY: keep-outs and parts of more than two pads -- no pad of
     # the group's own parts)
     own_refs = {sref} | {r_ for cap in caps.values() for r_ in (cap['st'].get('dests') or [cap['st']['dref']])}
@@ -1524,6 +1534,39 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                         if RE.pad_gap(p_, q_, rch_) < trk / 2 + clr - 1e-6:
                             return True
             return False
+        # (A PAD OF ANOTHER PART WITHIN A ROW PART'S OWN BOX, ON ANOTHER FACE, THAT THE FIELD WALLED IN (`far`) -- a
+        # capacitor between a connector's two rows, on the side its pins are not: its way out is a via of its own net
+        # in it, through every layer. The place is kept: an end whose copper, on any layer, stands within a via's bar
+        # of it is set aside as one that meets the board's own copper is. Unkept, every pin of the far row took a via
+        # between the rows and a track across to the source's side, one a pin pitch, and no via fitted anywhere among
+        # them: the pad shipped walled in, with no other net's via beside it for the step's lesson to name)
+        kept_ = []
+        if FL.FARPAD and far:
+            bus_nets_ = set(nid.values())
+            for r_ in sorted(refs_):
+                ps_ = Bp.footprints[r_].pads
+                on_ = {l_ for p_ in ps_ for l_ in p_.layers}
+                x0_, x1_ = min(p_.global_x for p_ in ps_), max(p_.global_x for p_ in ps_)
+                y0_, y1_ = min(p_.global_y for p_ in ps_), max(p_.global_y for p_ in ps_)
+                for p_, _rch, dr_, ls_, pn_ in stat_:
+                    if f'{p_.component_ref}.{p_.pad_number}' not in far \
+                            or not pn_ or pn_ in bus_nets_ or dr_ or (ls_ & on_) or p_.component_ref in refs_ or n_pads[pn_] < 2 \
+                            or not (x0_ <= p_.global_x <= x1_ and y0_ <= p_.global_y <= y1_):
+                        continue
+                    q_ = (p_.global_x, p_.global_y)
+                    if all(o_n == pn_ or RE.pad_gap(o_p, q_, o_r) >= via_s / 2 + clr - 1e-6 for o_p, o_r, _d, _l, o_n in stat_):
+                        kept_.append((q_, pn_))
+
+        def place_clash(tr, via, net):
+            """this copper stands within a via's bar of a place kept for another net's pad (kept_)"""
+            for q_, pn_ in kept_:
+                if pn_ == net:
+                    continue
+                if via is not None and math.hypot(via[0] - q_[0], via[1] - q_[1]) < via_s + clr - 1e-6:
+                    return True
+                if any(FL.seg_dist(q_, a_, b_) < via_s / 2 + clr + trk_l / 2 - 1e-6 for a_, b_, _L in tr):
+                    return True
+            return False
         order = sorted(mine, key=lambda k: (pads[k][1].component_ref, sum(1 for c_, _i, m_, L_ in options(k)[1] if c_ < 3.0 and not m_.vias) > 0,
                                              round(pads[k][1].global_x, 3), round(pads[k][1].global_y, 3)))
         for k in order:
@@ -1538,7 +1581,8 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
 
         def static_ok(k, i_, m, L):
             if (k, id(m), L) not in berth_ok:
-                berth_ok[(k, id(m), L)] = not static_clash(*copper(k, i_, m, L), nid[k])
+                cu_ = copper(k, i_, m, L)
+                berth_ok[(k, id(m), L)] = not static_clash(*cu_, nid[k]) and not place_clash(*cu_, nid[k])
             return berth_ok[(k, id(m), L)]
 
         def put(k, c_, m, L, tr, via):
@@ -1673,7 +1717,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
         # array (lattice_ends.solve_pair) -- where a group's lanes each aim at their own other end
         best_, seen_ = None, {}
         for start_ in starts_:
-            A_, B_, w_ = FL.solve_pair(caps[one_], Bp, rules, layers, ban=ban, start=start_, laid=laid)
+            A_, B_, w_ = FL.solve_pair(caps[one_], Bp, rules, layers, ban=ban, start=start_, laid=laid, far=far)
             seen_[start_] = list(w_)
             print(f'  START {start_} ({START_NAMES[start_]}): (what must not be, vias + 2 x dips, crossings) {w_[:3]}'
                   + ('  -- its state as its own process found it, put on the arrays here' if laid is not None else ''), flush=True)
