@@ -827,9 +827,13 @@ open, violations, balls or pads walled in) and the route step's own plan
 still has a way for every net it had one for (`plan_boxed`: the first round
 of the plan the chain's route step makes of its nets together, on its grid
 and at its sizes, ended before it routes; a net with no way in it is walled
-in for that step, whatever a finer measure reads). Where a tie walls a pad
-in or leaves a net no way, the ties round it are taken out and the rest
-graded again (`field_ties.clear_of`: the pieces with copper within
+in for that step, whatever a finer measure reads). The plan is asked of the
+board as it stood and of the tied board while the tied board is graded --
+each check a process of its own beside the step's (`plan_boxed_start`,
+`beside`: `SIDE_PROCS` of them at most, a grade's three `check_drc` runs
+among them), since none of the three reads another's answer. Where a tie
+walls a pad in or leaves a net no way, the ties round it are taken out and
+the rest graded again (`field_ties.clear_of`: the pieces with copper within
 `TIE_REACH` of the walled pad or of the net's free ends, a rail run pad to
 pad a piece a span), `TIE_LAPS` times at most. The nets that plan has no
 way for on the group's board as its lanes left it are named in the log

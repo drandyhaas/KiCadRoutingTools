@@ -81,6 +81,7 @@ import os
 import re
 import sys
 import tempfile
+import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -1222,42 +1223,95 @@ def _free_ends(pcb, nid):
     return out
 
 
+#: the step's side processes at once, at most (beside): with the process that starts them, a job's share of a
+#: machine -- four
+SIDE_PROCS = 3
+_SIDE = threading.BoundedSemaphore(SIDE_PROCS)
+
+
+def beside(fn):
+    """FN() STARTED on a thread of its own, at most SIDE_PROCS of them running at once; returns the call that waits
+    for it and gives what it returned (and raises what it raised). For a piece of the step's work that waits on a
+    PROCESS of its own -- a checker, route.py's plan asked of a board -- while the step does other work that reads
+    nothing of it: a group's supply ties asked the route step's plan of two boards and graded one of them, each
+    waiting for the one before, the plan 100 s a board on a three-bus board with the other cores idle. FN runs its
+    process and reads that process's files, no more: the step's settings (awx_settings.given), its rules and a
+    redirected stdout are this whole process's, not a thread's -- whatever FN needs of them is read before it is
+    started"""
+    got = {}
+
+    def run():
+        with _SIDE:
+            try:
+                got['value'] = fn()
+            except BaseException as e:      # noqa: BLE001  (raised again where the answer is asked for)
+                got['error'] = e
+    t = threading.Thread(target=run)
+    t.start()
+
+    def wait():
+        t.join()
+        if 'error' in got:
+            raise got['error']
+        return got['value']
+    return wait
+
+
 def plan_boxed(path):
     """THE NETS THE ROUTE STEP'S PLAN FINDS NO WAY FOR on the board `path` {net name}: the chain's route step plans
     its nets together before it routes any (plan_together), and a net with no way at all in that plan -- on its
     grid, at its sizes, the planes priced as the chain prices them after a bus step -- is walled in for it, whatever
     a finer measure says. route.py's own first round of that plan, ended before it routes (KICAD_PLAN_ONLY). None
     where the check did not run"""
+    return plan_boxed_start(path)()
+
+
+def plan_boxed_start(path):
+    """plan_boxed's check of the board `path` STARTED, its route.py running beside the caller (beside); returns the
+    call that waits for it and gives plan_boxed's answer. The board is read and the run's rules and settings taken
+    here, by the caller; the process and its report are all that runs beside it. What reading the board prints (the
+    parser's warning of a board's net-tagged art) is printed by that call, before its answer -- where plan_boxed
+    printed it: a run's lines keep the order they had with one check after another"""
+    import shutil
     import subprocess
     import autoroute as ar
     import awx_settings
     import field_ties
     import rules as _rules
     from kicad_parser import pour_zones
-    pcb = parse_kicad_pcb_quiet(path)
+    said = io.StringIO()
+    with contextlib.redirect_stdout(said):
+        pcb = parse_kicad_pcb_quiet(path)
     R = _rules.active()
     layers = list(pcb.board_info.copper_layers)
     solid = {z.layer for z in pour_zones(pcb.zones or []) if not z.in_footprint and z.net_name} - {layers[0], layers[-1]}
     costs = [1.0, 1.5] if len(layers) == 2 else [ar.PLANE_FALLBACK_COST if L in solid else 1.0 for L in layers]
     fine = any(t and p is not None and p <= ar.GRID_FINE_PITCH for t, p, _w in ar.fanout_census(pcb).values())
     tmp = tempfile.mkdtemp(prefix='plan_boxed.', dir=os.path.dirname(os.path.abspath(path)))
-    try:
-        rep = os.path.join(tmp, 'plan.json')
-        argv = [sys.executable, '-X', 'utf8', os.path.join(field_ties.PYR, 'route.py'), path, '--output',
-                os.path.join(tmp, 'out.kicad_pcb'), '--nets', '*', '--no-bga-zones', '--layers', *layers,
-                '--layer-costs', *(f'{c:g}' for c in costs), '--grid-step', '0.05' if fine else '0.1',
-                '--clearance-ceiling', f'{R.clearance:g}', '--track-width', f'{R.track:g}',
-                '--via-size', f'{R.via_size:g}', '--via-drill', f'{R.via_drill:g}']
-        subprocess.run(argv, env=dict(awx_settings.environ(), KICAD_PLAN_TOGETHER='1', KICAD_PLAN_ROUNDS='1',
-                                      KICAD_PLAN_ONLY=rep), capture_output=True, text=True)
+    rep = os.path.join(tmp, 'plan.json')
+    argv = [sys.executable, '-X', 'utf8', os.path.join(field_ties.PYR, 'route.py'), path, '--output',
+            os.path.join(tmp, 'out.kicad_pcb'), '--nets', '*', '--no-bga-zones', '--layers', *layers,
+            '--layer-costs', *(f'{c:g}' for c in costs), '--grid-step', '0.05' if fine else '0.1',
+            '--clearance-ceiling', f'{R.clearance:g}', '--track-width', f'{R.track:g}',
+            '--via-size', f'{R.via_size:g}', '--via-drill', f'{R.via_drill:g}']
+    env = dict(awx_settings.environ(), KICAD_PLAN_TOGETHER='1', KICAD_PLAN_ROUNDS='1', KICAD_PLAN_ONLY=rep)
+
+    def run():
         try:
-            with open(rep, encoding='utf-8') as f:
-                return set(json.load(f).get('boxed') or ())
-        except (OSError, ValueError):
-            return None
-    finally:
-        import shutil
-        shutil.rmtree(tmp, ignore_errors=True)
+            subprocess.run(argv, env=env, capture_output=True, text=True)
+            try:
+                with open(rep, encoding='utf-8') as f:
+                    return set(json.load(f).get('boxed') or ())
+            except (OSError, ValueError):
+                return None
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    wait = beside(run)
+
+    def answer():
+        sys.stdout.write(said.getvalue())
+        return wait()
+    return answer
 
 
 def _packs(path, sj, parts):
@@ -1307,15 +1361,28 @@ def _supply_ties(board, step_out, step_json, sj, grp, log):
     # THE ROUTE STEP'S OWN MEASURE beside the grade's (plan_boxed): the nets its plan finds no way for, on the board
     # as it stood and with the ties. The grade's walled check passed a board on which that plan began with eight nets
     # walled in, six of them by the ties.
-    boxed0 = plan_boxed(step_out)
-    if boxed0:
-        log(f"route_bus: the route step's plan finds no way for {len(boxed0)} net(s) on the group's board as it stands: "
-            f"{', '.join(sorted(n.split('/')[-1] for n in boxed0))}")
+    # (...ASKED OF BOTH BOARDS WHILE THE TIED ONE IS GRADED, plan_boxed_start: the three wait on none of each other,
+    # and one after another they were most of the ties' time -- 228 s of a three-bus group's 367, 42 of a small
+    # board's 55. None is started before the ties are laid: a pass that ties nothing asks neither)
+    ask0, boxed0 = plan_boxed_start(step_out), None
     took, lap, new_w, new_b = [], 0, [], []
     while True:
-        g = board_grade(board, tied_b, bus, os.path.join(os.path.dirname(step_out), 'ties'), log=lambda *a_: None,
-                        tag=f'ties{lap or ""}', field=sj.get('field'), router=router)
-        boxed = plan_boxed(tied_b) if boxed0 is not None else None
+        ask = plan_boxed_start(tied_b) if ask0 or boxed0 is not None else None
+        # (what the first grade writes of its own -- a parser's warnings of the board's parts -- held until the plan's
+        # line below is logged: the run's lines keep the order they had with one check after another)
+        held = io.StringIO()
+        with contextlib.redirect_stderr(held if ask0 else sys.stderr):
+            g = board_grade(board, tied_b, bus, os.path.join(os.path.dirname(step_out), 'ties'),
+                            log=lambda *a_: None, tag=f'ties{lap or ""}', field=sj.get('field'), router=router)
+        if ask0:
+            boxed0, ask0 = ask0(), None
+            if boxed0:
+                log(f"route_bus: the route step's plan finds no way for {len(boxed0)} net(s) on the group's board as "
+                    f"it stands: {', '.join(sorted(n.split('/')[-1] for n in boxed0))}")
+            sys.stderr.write(held.getvalue())
+        boxed = ask() if ask else None
+        if boxed0 is None:
+            boxed = None        # (no verdict on the board as it stood: the tied board's is read against nothing)
         new_b = sorted((boxed or set()) - (boxed0 or set()))
         new_w = sorted(set(g['walled']['walled']) - set(g0['walled']['walled'])) if g0 is not None else []
         if g0 is None or not (new_w or new_b) or rank(g)[:2] > rank(g0)[:2] or lap >= TIE_LAPS:
@@ -1636,11 +1703,17 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
         route step's plan could not be asked of the lay"""
         t = time.time()
         bus = [(r_['src'], r_['dest'].split('+'), sorted(_bus_nets(r_) or ())) for r_ in lay['sj'].get('buses') or ()]
+        # (the route step's plan asked of the lay and of the round's board while that board is graded: the three wait
+        # on none of each other -- plan_boxed_start, as the supply ties ask theirs)
+        ask_lay = plan_boxed_start(lay['out']) if lay['out'] not in lay_boxed else None
+        ask_out = plan_boxed_start(out) if ask_lay or lay_boxed[lay['out']] is not None else None
         g = board_grade(board, out, bus, work, log=log, tag=f'r{r}', router=parts)
-        if lay['out'] not in lay_boxed:
-            lay_boxed[lay['out']] = plan_boxed(lay['out'])
+        if ask_lay:
+            lay_boxed[lay['out']] = ask_lay()
         had = lay_boxed[lay['out']]
-        now = plan_boxed(out) if had is not None else None
+        now = ask_out() if ask_out else None
+        if had is None:
+            now = None          # (no verdict on the lay: the round's board's is read against nothing)
         g['boxed'] = sorted(keys.get(n, n) for n in now - had) if now is not None else []
         secs['grade'] += time.time() - t
         return g, router_round_key(g, g['boxed'])
@@ -2898,11 +2971,19 @@ def board_grade(board, routed, buses, work, log=print, tag='board', field=None, 
         jp = os.path.join(work, f'{tag}_drc_{sub}.json')
         if os.path.exists(jp):
             os.remove(jp)
-        wr.run([checker('check_drc.py'), path, '--clearance-margin', '0.1', '--max-print', '0', '--json', jp, *more],
-               awx_settings.environ(), log_path=jp[:-len('.json')] + '.log', own_process=True)
-        return wr.drc_count(jp)[0]
-    d_bus, d_out, d_in = drc(routed, 'bus', '--nets', *pats), drc(routed, 'board'), drc(board, 'input')
-    d_router = drc(routed, 'router', '--nets', *net_patterns(rnames, keys)) if rnames else None
+        env = awx_settings.environ()
+
+        def run():
+            wr.run([checker('check_drc.py'), path, '--clearance-margin', '0.1', '--max-print', '0', '--json', jp,
+                    *more], env, log_path=jp[:-len('.json')] + '.log', own_process=True)
+            return wr.drc_count(jp)[0]
+        return beside(run)
+    # (the checks AT ONCE, each a process of its own that reads its board and writes its own files: one after
+    # another they were 3.7 s of a four-bus board's 12.5 s grade)
+    asked = [drc(routed, 'bus', '--nets', *pats), drc(routed, 'board'), drc(board, 'input')]
+    ask_r = drc(routed, 'router', '--nets', *net_patterns(rnames, keys)) if rnames else None
+    d_bus, d_out, d_in = (ask() for ask in asked)
+    d_router = ask_r() if ask_r else None
     # (the violations the step made: the board's past those it came with, of which the bus nets' own are a part -- the
     # larger of the two, never their sum, which counted a bus net's new violation twice)
     n_drc = None if None in (d_bus, d_out, d_in) else max(d_bus, d_out - d_in, 0)

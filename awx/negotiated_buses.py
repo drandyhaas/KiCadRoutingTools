@@ -53,7 +53,10 @@ import awx_settings  # noqa: E402
 import bus_events  # noqa: E402
 from coherent_nets import block_net_name  # noqa: E402
 
-POLL = 5.0          # (s) between looks at the buses' processes
+POLL = 5.0          # (s) between looks at the buses' processes while their ends models are captured
+# ...and while they route (_run_all): the merge waits for the last bus's process to end and for no more. At POLL it
+# waited up to 5 s past that end, each time a group's buses were routed -- a round, a rung
+EXIT_POLL = 0.25
 RESERVED = 'reserved'   # (the protection a bus's nets carry on the shared field until the merge)
 FIELD_NUDGE = 0.5       # (merge) mm: a field via a bus moved -- a crowded end's room (ends_nudge) -- stands this near
 
@@ -114,7 +117,7 @@ def _run_all(jobs, log, ended=None, src=None):
                 bus_events.emit('bus', 'exit', group=src, bus=f'{src}:{name}', exit=p.returncode,
                                 secs=int(time.time() - t0), log=next(lp for n_, _a, _e, lp in jobs if n_ == name))
             if len(codes) < len(procs):
-                time.sleep(POLL)
+                time.sleep(EXIT_POLL)
         return codes
     finally:
         for p, f in procs.values():

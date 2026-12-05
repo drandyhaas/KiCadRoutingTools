@@ -2092,8 +2092,12 @@ def ties_boxed(out, tied, ties, genv, log):
     if os.path.isfile(pro):
         shutil.copy(pro, unt[:-len('.kicad_pcb')] + '.kicad_pro')
     with awx_settings.given(genv):
-        was = rb.plan_boxed(unt)
-        now = rb.plan_boxed(tied) if was is not None else None
+        # (the plan asked of the two fields at once, each in a process of its own -- route_bus.plan_boxed_start: neither
+        # waits on the other, and one after the other they were the check's time twice)
+        ask_was, ask_now = rb.plan_boxed_start(unt), rb.plan_boxed_start(tied)
+        was, now = ask_was(), ask_now()
+        if was is None:
+            now = None          # (no verdict on the field untied: the tied field's is read against nothing)
     new = sorted((now or set()) - (was or set()))
     if not new:
         return set(), set()
