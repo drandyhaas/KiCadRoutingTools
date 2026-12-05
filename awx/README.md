@@ -1385,7 +1385,9 @@ python3 tests/stress/bus_boards.py --cases kintex,h616 --set GROUP_ENDS_LATTICE=
 - **Five orders of the lanes** are searched side by side, each in a process
   of its own (four at once), and the state worth the most is laid: by name,
   by place across the trunk (at the source, either way, and at the
-  destination), by rivers.
+  destination), by rivers. The process that found it hands its state over;
+  the step puts it on its own arrays, measures it again and lays it --
+  nothing is searched twice.
 - **A lane's two ends chosen together**, where its parts stand too near for a
   change: a lane left on two layers, or out of order on one with a
   neighbour, is laid on one layer at both ends -- a pair's two legs together
@@ -1405,16 +1407,16 @@ python3 tests/stress/bus_boards.py --cases kintex,h616 --set GROUP_ENDS_LATTICE=
   its base board, each ball given a stub of no reach in memory: no comb, no
   rescue of refused balls, no passives moved, no pairs planned again.
 
-Measured with the command above (one board a run, up to four runs at once on
-one machine):
+Measured with the command above (one board a run; the first four at once on
+one machine, the fifth alone):
 
 | board | bus step | captures | ends | bus vias | bus copper | result |
 |---|---|---|---|---|---|---|
-| kintex, 3 buses, 74 nets | 369 s | 5 s | 31 s | 82 | 1888 mm | clean |
-| h616, 45 nets | 384 s | 5 s | 41 s | 58 | 1009 mm | clean |
-| orangecrab, 50 nets | 412 s | 5 s | 60 s | 74 | 833 mm | clean (187 of its 188 plane balls joined to their pour) |
-| h3, two layers, 53 nets | 461 s | 5 s | 30 s | 74 | 1328 mm | 0 open, 0 DRC; **2 supply pads walled in** |
-| zynq7020, 4 buses, 230 nets | 2587 s | 20 s | 230 s | 355 | 2785 mm | 0 open, 0 DRC; **3 capacitor ground pads walled in** |
+| kintex, 3 buses, 74 nets | 212 s | 5 s | 28 s | 82 | 1888 mm | clean |
+| h616, 45 nets | 311 s | 5 s | 33 s | 58 | 1009 mm | clean |
+| orangecrab, 50 nets | 326 s | 5 s | 51 s | 74 | 833 mm | clean (187 of its 188 plane balls joined to their pour) |
+| h3, two layers, 53 nets | 398 s | 5 s | 33 s | 74 | 1325 mm | 0 open, 0 DRC; **2 supply pads walled in** |
+| zynq7020, 4 buses, 230 nets | 1318 s | 20 s | 139 s | 354 | 2786 mm | 0 open, 0 DRC; **3 capacitor ground pads walled in** |
 
 The standard model on the first three, measured when the lattice was first
 added: 1207 s, 759 s and 2038 s, its ends 768 s, 594 s and 1341 s of that, at
@@ -1426,10 +1428,10 @@ What it does not do yet:
   small part's supply pad under an array no way out (h3, zynq7020, above):
   the field is laid again for the pads its lesson names, at most three times,
   and what is left is reported, not mended.
-- **The time of the coupled solve.** With every bus of a four-bus array
-  planned, the solve that holds the buses' plans together ran 19 of that
-  board's 43 minutes, over 99 places where two buses' lanes cross or pass
-  close.
+- **The time of the lanes' own solves on a large array.** On the four-bus
+  board one bus's plan takes 6.5 of its 22 minutes and the solve that holds
+  the four buses' plans together another 6, over 99 places where two buses'
+  lanes cross or pass close; the other three buses wait for both.
 - **A bus between two arrays a few millimetres apart at coarse sizes**
   (zynq's 54-lane bus across 3 mm at a 0.45 mm via): for most of its pairs
   there is no way to lay both legs on one layer at both arrays, and the
@@ -1437,13 +1439,14 @@ What it does not do yet:
   fab ladder's next rung the refused one, laid again alone beside them, is
   left with 6 nets open, and on the two rungs after that a lane with no way
   out between the kept vias ends the lattice with nothing routed (135 bus
-  nets, 6 open, 3452 s).
+  nets, 6 open).
 - **sdi**: three of its four buses come out clean; the fourth's lanes' route
   does not finish within the hour.
 - It answers no round's findings: with it the step runs one round.
 - Its own time on a large shared array: the five orders are each searched
-  whole and the chosen one searched again, and the price of a lane's end is
-  asked of Python at every point of the edge the search reaches.
+  whole, the fifth after the first four, and most of a search is Python
+  reading the array's state after each lane (the plan of every other ball's
+  copper, the lanes' exits).
 
 ### Building the zynq article
 

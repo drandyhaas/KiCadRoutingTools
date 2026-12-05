@@ -3046,7 +3046,8 @@ def _caged_on(pcb, keys, fixed, rung, near=None, far=False):
     out = []
     # (a poured net's pad is its pour's to join -- plane_balls_grade's question, not a track's)
     poured_ = {z_.net_id for z_ in (pcb.zones or ()) if z_.net_id}
-    far_memo = {}
+    keep = lambda o: o.net_id in fixed or is_immutable_copper(o) or _peer(o)       # noqa: E731
+    asked, order = collections.defaultdict(list), {}        # (the far questions: a net and part's balls, one raster)
     for r in keys:
         foot = pcb.footprints.get(r)
         if foot is None:
@@ -3058,8 +3059,9 @@ def _caged_on(pcb, keys, fixed, rung, near=None, far=False):
         arr = None
         for n in keys[r]:
             if n in by_num:
+                order[f'{r}.{n}'] = len(order)
                 if arr is None:
-                    arr = _CageCrop(crop, lambda o: o.net_id in fixed or is_immutable_copper(o) or _peer(o))
+                    arr = _CageCrop(crop, keep)
                 if _caged(crop, by_num[n], *rung, arrays=arr):
                     out.append(f'{r}.{n}')
                     continue
@@ -3074,88 +3076,68 @@ def _caged_on(pcb, keys, fixed, rung, near=None, far=False):
                        if o.component_ref != r]
                 if not far or not far_ or min(far_, key=lambda t_: t_[0])[0] <= CAGE_VIEW or q.net_id in poured_:
                     continue
-                if _far_caged(pcb, q, fixed, rung, [o for _d, o in far_], memo=far_memo):
-                    out.append(f'{r}.{n}')
+                asked[(q.net_id, r)].append((q, [o for _d, o in far_]))
+    if asked:
+        whole = _CageCrop(pcb, keep)
+        for balls in asked.values():
+            for q, caged in zip([q for q, _to in balls], _far_caged(whole, [q for q, _to in balls], rung, balls[0][1])):
+                if caged:
+                    out.append(f'{q.component_ref}.{q.pad_number}')
+        out.sort(key=order.__getitem__)
     return out
 
 
-def _far_caged(pcb, pad, fixed, rung, to, memo=None):
-    """no track of `rung` gets from `pad` to any of its net's pads `to` (those off its part, the nearest past
-    CAGE_VIEW) -- in the box of them all and the ball's part grown by a view (a way out of an array runs round it: a
-    VREF ball's out through the array's middle and round its far side), `fixed`'s copper the walls (_walls), the
-    layers joined where a via of `rung` fits on every layer on the route step's tap grid (_tap_cells): ball_way's raster
-    (placement.reachability.slack_field), each layer's room labelled and the labels joined at the via sites. Unlike
-    _caged's, the box's edge is NO way out: the far pad is in it, and a ball whose way reached the edge two millimetres
-    past its stub, inside the bus's trunk, read free"""
+def _far_caged(a, balls, rung, to):
+    """for each of `balls` -- pads of ONE net on ONE part -- whether no track of `rung` gets from it to any of its
+    net's pads `to` (those off its part, the nearest past CAGE_VIEW) -- in the box of them all and the part grown by a
+    view (a way out of an array runs round it: a VREF ball's out through the array's middle and round its far side),
+    the walls those of `a` (_CageCrop of the whole board, its `keep` the walls' filter: _walls), the layers joined
+    where a via of `rung` fits on every layer on the route step's tap grid (_tap_cells). Unlike _caged's, the box's
+    edge is NO way out: the far pad is in it, and a ball whose way reached the edge two millimetres past its stub,
+    inside the bus's trunk, read free.
+    The raster is the slack field's (placement.reachability, a cell CAGE_STEP or, past CAGE_FAR_CELLS of them across,
+    coarser): a cell free where a track has its bare room -- no cell to spare, as _caged asks one: with that margin a
+    gap of exactly a track and its clearances between two of an array's balls read closed in the far view and open in
+    the near one --, the layers' free rooms joined at the via sites, a target every free cell in a far pad's own
+    window on a layer it stands on. Compiled (grid_router.far_cage_test, the cells the
+    slack field's own): the raster of a net and part is one, and one walk of its room from the targets answers each
+    of its balls"""
     import numpy as np
-    key_ = (pad.net_id, pad.component_ref)
-    if memo is not None and key_ in memo:
-        labs, find, cell, layers, tgt = memo[key_]
-    else:
-        labs, find, cell, layers, tgt = _far_field(pcb, pad, fixed, rung, to)
-        if memo is not None:
-            memo[key_] = (labs, find, cell, layers, tgt)
-    sy, sx = cell(pad.global_x, pad.global_y)
-    start = {find(int(labs[i][sy, sx])) for i, L in enumerate(layers) if labs[i][sy, sx]
-             and (L in pad.layers or '*.Cu' in pad.layers)}
-    return not (start & tgt)
-
-
-def _far_field(pcb, pad, fixed, rung, to):
-    """_far_caged's raster for `pad`'s net and part: (each layer's room labelled, the labels' join, the cell of a
-    point, the layers, the joined labels the net's pads `to` stand in)"""
-    import numpy as np
-    from scipy import ndimage
-    from kicad_parser import is_immutable_copper
-    if os.path.join(HERE, '..', 'py_placer') not in sys.path:
-        sys.path.insert(0, os.path.join(HERE, '..', 'py_placer'))
-    from placement.reachability import slack_field
+    rr_ = os.path.abspath(os.path.join(HERE, '..', 'rust_router'))
+    if rr_ not in sys.path:
+        sys.path.insert(0, rr_)
+    try:
+        from grid_router import far_cage_test
+    except ImportError as exc:
+        raise SystemExit(f'route_bus: grid_router has no far_cage_test ({exc}) -- rebuild it: python3 build_router.py')
+    from routing_defaults import FINE_TAP_GRID_STEP as g
     track, via, clearance = rung
-    g = CAGE_VIEW
-    part_ = pcb.footprints[pad.component_ref].pads
+    pad = balls[0]
+    part_ = a.pcb.footprints[pad.component_ref].pads
     xs_ = [pad.global_x] + [o.global_x for o in to] + [p_.global_x for p_ in part_]
     ys_ = [pad.global_y] + [o.global_y for o in to] + [p_.global_y for p_ in part_]
-    view = (min(xs_) - g, min(ys_) - g, max(xs_) + g, max(ys_) + g)
+    view = (min(xs_) - CAGE_VIEW, min(ys_) - CAGE_VIEW, max(xs_) + CAGE_VIEW, max(ys_) + CAGE_VIEW)
     step = max(CAGE_STEP, max(view[2] - view[0], view[3] - view[1]) / CAGE_FAR_CELLS)
-    walls = _walls(pcb, fixed, pad.net_id, is_immutable_copper)
-    layers = list(pcb.board_info.copper_layers)
-    # (a cell free and a via's place as _caged reads them, the view's own question at the same width: with a margin of
-    # two cells besides, a gap of exactly a track and its clearances between two of an array's balls read closed in the
-    # far view and open in the near one)
-    labs, via_ok, base, nlab = [], None, [], 0
-    for L in layers:
-        s, _o, D = slack_field(walls, pad.net_id, L, view, clearance, None, step)
-        lab, n = ndimage.label(s >= track)
-        labs.append(np.where(lab > 0, lab + nlab, 0))
-        nlab += n
-        via_ok = (D >= via / 2.0) if via_ok is None else via_ok & (D >= via / 2.0)
-    H, W = via_ok.shape
-    via_ok &= _tap_cells(view, W, H, step)
-    parent = list(range(nlab + 1))
-
-    def find(a):
-        while parent[a] != a:
-            parent[a] = parent[parent[a]]
-            a = parent[a]
-        return a
-    ys, xs = np.nonzero(via_ok)
-    if len(ys):
-        rows = np.unique(np.stack([lb[ys, xs] for lb in labs], axis=1), axis=0)
-        for row in rows:
-            row = [int(v) for v in row if v]
-            for a, b in zip(row, row[1:]):
-                parent[find(a)] = find(b)
-    cell = lambda x, y: (min(H - 1, max(0, int((y - view[1]) / step))), min(W - 1, max(0, int((x - view[0]) / step))))   # noqa: E731
-    # (the net's pads off the part -- a ball of the part that reaches one stands in its label already)
-    tgt = set()
-    for o in to:
-        oy, ox = cell(o.global_x, o.global_y)
-        r_ = max(1, int(min(o.size_x, o.size_y) / 2 / step))
-        for i, L in enumerate(layers):
-            if L in o.layers or '*.Cu' in o.layers or (o.drill or 0) > 0:
-                win = labs[i][max(0, oy - r_):oy + r_ + 1, max(0, ox - r_):ox + r_ + 1]
-                tgt |= {find(int(v)) for v in np.unique(win) if v}
-    return labs, find, cell, layers, tgt
+    w = int(math.ceil((view[2] - view[0]) / step))
+    h = int(math.ceil((view[3] - view[1]) / step))
+    layers = a.layers
+    room = max(view[2] - view[0], view[3] - view[1])
+    # (the route step's tap grid: the via sites, _tap_cells)
+    cx = [int((i * g - view[0]) / step) for i in range(int(math.ceil(view[0] / g)), int(math.floor(view[2] / g)) + 1)]
+    cy = [int((j * g - view[1]) / step) for j in range(int(math.ceil(view[1] / g)), int(math.floor(view[3] / g)) + 1)]
+    cx, cy = [c for c in cx if 0 <= c < w], [c for c in cy if 0 <= c < h]
+    if not (cx and cy):
+        cx, cy = [], []
+    cell = lambda x, y: (min(w - 1, max(0, int((x - view[0]) / step))), min(h - 1, max(0, int((y - view[1]) / step))))   # noqa: E731
+    mask = lambda on: sum(1 << i for i, L in enumerate(layers) if on(L))        # noqa: E731
+    tgt = [(*cell(o.global_x, o.global_y), max(1, int(min(o.size_x, o.size_y) / 2 / step)),
+            mask(lambda L, o=o: L in o.layers or '*.Cu' in o.layers or (o.drill or 0) > 0)) for o in to]
+    starts = [(*cell(q.global_x, q.global_y), mask(lambda L, q=q: L in q.layers or '*.Cu' in q.layers))
+              for q in balls]
+    return far_cage_test(view, w, h, step, len(layers), a.segs, a.seg_layer, a.seg_net, a.seg_keep, a.vias, a.via_net,
+                         a.via_keep, a.holes, a.pads, a.pad_mask, a.pad_net, a.keepouts, int(pad.net_id),
+                         float(clearance), float(track), float(via), room, 2.0 * room + 1.0, cx, cy,
+                         np.array(tgt, dtype=np.int64).reshape(-1, 4), np.array(starts, dtype=np.int64).reshape(-1, 3))
 
 
 def _peer(o):

@@ -177,6 +177,7 @@ fn grid_router(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(pair_search::pair_search, m)?)?;
     m.add_function(wrap_pyfunction!(plan_search::plan_search, m)?)?;
     m.add_function(wrap_pyfunction!(cage::cage_test, m)?)?;
+    m.add_function(wrap_pyfunction!(cage::far_cage_test, m)?)?;
     m.add_function(wrap_pyfunction!(lattice_route::lattice_route, m)?)?;
     Ok(())
 }

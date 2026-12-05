@@ -435,6 +435,7 @@ src/
 ├── placement_kernels.rs  # the placer's per-move kernels
 ├── lane_search.rs        # awx whole-route snap: a single lane's grid search
 ├── pair_search.rs        # awx whole-route snap: a pair's grid search
+├── cage.rs               # awx bus step: the cage tests of its walled grade, near and far
 └── lattice_route.rs      # awx lattice ends: one lane's way out of a ball array
 ```
 
@@ -451,6 +452,17 @@ src/
 - **Placement kernels**: the trees and gap trees keep the Python's float expressions in order; the crossing and pad-hit kernels skip pairs whose boxes cannot meet; the congestion kernels sum a move's change over the cells it reaches, so their totals can differ from a whole-window Python sum in the last bits
 
 ## Version History
+
+### 0.24.9 (2026-12-05)
+
+- **`far_cage_test`: the bus step's far cage test** (`awx/route_bus.py` `_far_caged`, the second question of the
+  step's walled grade): whether no track of the finest rung gets from a ball to any of its net's pads off its part,
+  over the box of them all, the box's edge no way out. `cage_test`'s raster (the slack field's cells, one layer after
+  another -- the two now share it) with the far question's own thresholds; the free room is walked once from the
+  far pads' windows toward each ball asked, the cells nearest the ball first, and no further than the ball. One call
+  answers every ball of a net and part. The verdicts are the Python raster's (its labels joined at the via sites),
+  which `tests/test_622_lanes_speed.py` keeps as the reference. `route_bus` asks for it and says to rebuild where the
+  loaded binary lacks it; nothing else reads it.
 
 ### 0.24.8 (2026-12-04)
 

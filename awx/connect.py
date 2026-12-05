@@ -770,7 +770,15 @@ def _virtual_via_cells(virtual, cfg, v_track):
         ii, jj = np.nonzero(d < R - 1e-9)
         if len(ii):
             out.append(np.stack([gx[ii], gy[jj]], axis=1))
-    return np.unique(np.concatenate(out), axis=0).astype(np.int32) if out else np.empty((0, 2), dtype=np.int32)
+    if not out:
+        return np.empty((0, 2), dtype=np.int32)
+    # (each cell once, in np.unique's own order of the rows -- by one number a cell: sorted as rows they were a third
+    # of a lane's lay)
+    a = np.concatenate(out).astype(np.int64)
+    x0, y0 = int(a[:, 0].min()), int(a[:, 1].min())
+    span = int(a[:, 1].max()) - y0 + 1
+    key = np.unique((a[:, 0] - x0) * span + (a[:, 1] - y0))
+    return np.stack([key // span + x0, key % span + y0], axis=1).astype(np.int32)
 
 
 def _h2h(cfg):

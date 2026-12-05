@@ -10,7 +10,13 @@ awx/lp_memo.py: the LPs of whole_geo, whole_embed and whole_polish).
    width on every layer, vias, a rule area no track crosses, the board's own tilted pads and drills): each ball against
    three wall sets and three rungs, by _caged_on (a crop's arrays built once) and by _caged on a _walls copy, and some
    balls must come out caged and some free, or the test proves nothing.
-2. THE LP MEMO: the same LP asked again in a process is answered as it was -- a hit, the very values -- and a copy (the
+2. THE FAR CAGE TEST compiled (grid_router.far_cage_test): the question asked of a ball free in its own view whose
+   net lies past it -- no way to any of its net's pads off its part, over the box of them all -- answered as the
+   Python raster answered it (each layer's free room labelled, the labels joined at the via sites, the far pads'
+   windows the targets: kept here as the reference). On the same strewn board, balls of the array whose nets have
+   pads off it, against two wall sets and three rungs; the balls of one net asked in one call answered as one by
+   one; and both verdicts must appear.
+3. THE LP MEMO: the same LP asked again in a process is answered as it was -- a hit, the very values -- and a copy (the
    caller may write to it); one value changed by an ulp is a miss; an answer of arrays in a tuple (whole_geo's duals
    and basis) is kept and handed back alike.
 """
@@ -130,6 +136,57 @@ def caged_ref(pcb, pad, track, via, clearance):
     return not any(ffind(int(i)) == root for lab, t in zip(flabs, tgt) for i in np.unique(lab[t & (lab > 0)]))
 
 
+def far_caged_ref(pcb, pad, fixed, rung, to):
+    """the far cage test as the Python ran it before it was compiled (route_bus._far_field and _far_caged, word for
+    word)"""
+    from placement.reachability import slack_field
+    track, via, clearance = rung
+    g = rb.CAGE_VIEW
+    part_ = pcb.footprints[pad.component_ref].pads
+    xs_ = [pad.global_x] + [o.global_x for o in to] + [p_.global_x for p_ in part_]
+    ys_ = [pad.global_y] + [o.global_y for o in to] + [p_.global_y for p_ in part_]
+    view = (min(xs_) - g, min(ys_) - g, max(xs_) + g, max(ys_) + g)
+    step = max(rb.CAGE_STEP, max(view[2] - view[0], view[3] - view[1]) / rb.CAGE_FAR_CELLS)
+    walls = rb._walls(pcb, fixed, pad.net_id, is_immutable_copper)
+    layers = list(pcb.board_info.copper_layers)
+    labs, via_ok, nlab = [], None, 0
+    for L in layers:
+        s, _o, D = slack_field(walls, pad.net_id, L, view, clearance, None, step)
+        lab, n = ndimage.label(s >= track)
+        labs.append(np.where(lab > 0, lab + nlab, 0))
+        nlab += n
+        via_ok = (D >= via / 2.0) if via_ok is None else via_ok & (D >= via / 2.0)
+    H, W = via_ok.shape
+    via_ok &= rb._tap_cells(view, W, H, step)
+    parent = list(range(nlab + 1))
+
+    def find(a):
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+    ys, xs = np.nonzero(via_ok)
+    if len(ys):
+        rows = np.unique(np.stack([lb[ys, xs] for lb in labs], axis=1), axis=0)
+        for row in rows:
+            row = [int(v) for v in row if v]
+            for a, b in zip(row, row[1:]):
+                parent[find(a)] = find(b)
+    cell = lambda x, y: (min(H - 1, max(0, int((y - view[1]) / step))), min(W - 1, max(0, int((x - view[0]) / step))))   # noqa: E731
+    tgt = set()
+    for o in to:
+        oy, ox = cell(o.global_x, o.global_y)
+        r_ = max(1, int(min(o.size_x, o.size_y) / 2 / step))
+        for i, L in enumerate(layers):
+            if L in o.layers or '*.Cu' in o.layers or (o.drill or 0) > 0:
+                win = labs[i][max(0, oy - r_):oy + r_ + 1, max(0, ox - r_):ox + r_ + 1]
+                tgt |= {find(int(v)) for v in np.unique(win) if v}
+    sy, sx = cell(pad.global_x, pad.global_y)
+    start = {find(int(labs[i][sy, sx])) for i, L in enumerate(layers) if labs[i][sy, sx]
+             and (L in pad.layers or '*.Cu' in pad.layers)}
+    return not (start & tgt)
+
+
 def strewn_board():
     """a bus fixture with copper strewn over its largest array from a fixed seed: (board, the array's reference)"""
     d = tempfile.mkdtemp()
@@ -191,6 +248,44 @@ def test_cage():
     check(f'the cases both ways: {caged} caged, {free} free', caged >= 20 and free >= 20)
 
 
+def test_far_cage():
+    pcb, ref = strewn_board()
+    foot = pcb.footprints[ref]
+    # (the balls whose nets have pads off the array, by net: the far question's)
+    by_net = {}
+    for q in foot.pads:
+        if q.net_id and q.net_id in pcb.nets and any(o.component_ref != ref for o in pcb.nets[q.net_id].pads):
+            by_net.setdefault(q.net_id, []).append(q)
+    nets = sorted(by_net, key=lambda i: (-len(by_net[i]), i))
+    asked = [by_net[i][0] for i in nets[2::9]][:6]
+    walls = {'every net': set(pcb.nets), 'half the nets': {i for i in pcb.nets if i % 2 == 0}}
+    rungs = [rb._cage_rung(pcb), (0.2, 0.6, 0.15), (0.4, 1.0, 0.25)]
+    caged = free = 0
+    for wn, fixed in walls.items():
+        whole = rb._CageCrop(pcb, lambda o, fixed=fixed: o.net_id in fixed or is_immutable_copper(o) or rb._peer(o))
+        for rung in rungs:
+            ref_, got = [], []
+            for q in asked:
+                to = [o for o in pcb.nets[q.net_id].pads if o.component_ref != ref]
+                ref_.append(far_caged_ref(pcb, q, fixed, rung, to))
+                got.append(bool(rb._far_caged(whole, [q], rung, to)[0]))
+            check(f'far, {wn}, rung {rung}: {len(asked)} balls, {sum(ref_)} caged -- the compiled verdicts the Python\'s',
+                  got == ref_, [q.pad_number for q, a, b in zip(asked, got, ref_) if a != b][:6])
+            caged += sum(ref_)
+            free += len(ref_) - sum(ref_)
+    # (the balls of one net and part in one call: each answered as alone)
+    fixed = walls['half the nets']
+    whole = rb._CageCrop(pcb, lambda o: o.net_id in fixed or is_immutable_copper(o) or rb._peer(o))
+    many = [by_net[i] for i in nets[:3] if i not in fixed][:2]
+    for qs in many:
+        to = [o for o in pcb.nets[qs[0].net_id].pads if o.component_ref != ref]
+        qs = qs[::max(1, len(qs) // 8)][:8]
+        one = [bool(rb._far_caged(whole, [q], rungs[0], to)[0]) for q in qs]
+        check(f'far: {len(qs)} balls of one net in one call, {sum(one)} caged: each answered as alone',
+              [bool(v) for v in rb._far_caged(whole, qs, rungs[0], to)] == one)
+    check(f'far: the cases both ways: {caged} caged, {free} free', caged >= 4 and free >= 4)
+
+
 def test_lp_memo():
     import lp_memo
     from scipy.sparse import random as sprandom
@@ -220,6 +315,7 @@ def test_lp_memo():
 
 if __name__ == '__main__':
     test_cage()
+    test_far_cage()
     test_lp_memo()
     print(f'\n{N[0] - len(BAD)} of {N[0]} checks passed')
     if BAD:

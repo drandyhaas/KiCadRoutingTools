@@ -21,7 +21,8 @@ constants only, which val kept), and its objective is the whole model's.
 
 THE SEARCH: GRAPH neighbourhoods (a seed lane -- by its share of the objective half the time, else any -- and the
 lanes met breadth first in the lanes' graph, two lanes adjacent where a crossing, a shared aux or a scheduling
-constraint joins them, in a random order) and WINDOWS (K lanes in a row of a bus's entry order), in turn. K adapts per
+constraint joins them, in a random order) and WINDOWS (K lanes in a row of a bus's entry order), in turn; once
+STALL_MIN calls in a row have gained no unit, each round a lane least seen since the last such gain. K adapts per
 kind: a call proved optimal within its work grows it, one stopped by its work shrinks it. Each call a deterministic
 work limit (DET) on one worker with its own seed, the draw seeded: the same model and start give the same plan on any
 machine at any load. It ENDS -- on events of the search, never a clock -- where STALL_MIN calls in a row gained less
@@ -446,12 +447,27 @@ class Search:
 
     def _pick(self, kind, K):
         rng, lanes = self.rng, self.M.lanes
+        # (ONCE STALL_MIN CALLS IN A ROW HAVE GAINED NO UNIT the search only waits for every lane to have been in COVER
+        # neighbourhoods since its last such gain -- and drawn blind, the last lane of a few hundred took four times
+        # the calls its turn would have: a coupled search of four buses made its last gain of a unit at call 35 and
+        # ended at call 216. From there each neighbourhood is drawn ROUND A LANE LEAST SEEN since that gain, any of
+        # them; until there the draws are what they were, call for call)
+        least = None
+        if self.stall >= STALL_MIN:
+            low = min(self.cover.values())
+            least = rng.choice([k for k in lanes if self.cover[k] == low])
         if kind == 'window':
-            ls = self.bus_lanes[rng.choice(sorted(self.bus_lanes))]
+            ls = self.bus_lanes[least[0] if least is not None else rng.choice(sorted(self.bus_lanes))]
             K = min(K, len(ls))
-            i = rng.randrange(0, len(ls) - K + 1)
+            if least is not None:
+                at = ls.index(least)
+                i = rng.randrange(max(0, at - K + 1), min(at, len(ls) - K) + 1)
+            else:
+                i = rng.randrange(0, len(ls) - K + 1)
             return ls[i:i + K]
-        if rng.random() < 0.5:
+        if least is not None:
+            seed = least
+        elif rng.random() < 0.5:
             oc = self.M.ocoef
             w = np.array([max(float(np.dot(oc[self.lfree[k]], self.val[self.lfree[k]])), 0.0) for k in lanes]) + 1e-9
             seed = lanes[min(len(lanes) - 1, int(np.searchsorted(np.cumsum(w) / w.sum(), rng.random())))]

@@ -97,23 +97,28 @@ def solve(cap_dir, board, out, passes=4):
     import group_ends as ge
     ban, rc, chosen = {}, 1, None
     for rnd in range(WALL_ROUNDS + 1):
-        seen = None
+        seen, laid = None, None
         if chosen is None and STARTS > 1 and STARTS_AT_ONCE > 1:
-            # (THE STARTS, SIDE BY SIDE: each searched in a process of its own, its worth alone kept; the best is
-            # searched again here -- the same search, so the same state -- and laid)
+            # (THE STARTS, SIDE BY SIDE: each searched in a process of its own; each process keeps the state of its
+            # best, and the best of them all is laid here FROM THAT STATE -- put on the arrays as this process prepares
+            # them and measured again, nothing searched twice)
             t_ = time.time()
-            seen = _measure_starts(cap_dir, board, out, passes, ban)
+            seen, kept = _measure_starts(cap_dir, board, out, passes, ban)
             for s_ in sorted(seen):
                 print(f'  START {s_} ({START_NAMES[s_]}): (what must not be, vias + 2 x dips, crossings) {tuple(seen[s_][:3])}', flush=True)
             chosen = min(seen, key=lambda s_: (tuple(seen[s_]), s_))
+            laid = kept.get(chosen)
             print(f'  the best of {len(seen)} starts, searched {min(STARTS_AT_ONCE, len(seen))} at once: {chosen} '
                   f'({START_NAMES[chosen]})  [{time.time() - t_:.1f} s]', flush=True)
         # (a lay after the first -- the field laid again for a walled pad -- takes the start the first chose)
         rc, Bp, refs, bus_names, s_got, w_got = _solve(cap_dir, board, out, passes, ban,
-                                                       starts=None if chosen is None else [chosen])
+                                                       starts=None if chosen is None else [chosen], laid=laid)
         if seen is not None and list(w_got) != list(seen[chosen]):
+            # (the state put on this process's arrays is not worth what its own process measured: the two prepared
+            # them differently -- said, and the start searched here as it would have been)
             print(f'  START {chosen} HERE IS NOT AS ITS OWN PROCESS FOUND IT: {tuple(w_got[:3])} against '
-                  f'{tuple(seen[chosen][:3])}', flush=True)
+                  f'{tuple(seen[chosen][:3])} -- searched again here', flush=True)
+            rc, Bp, refs, bus_names, s_got, w_got = _solve(cap_dir, board, out, passes, ban, starts=[chosen])
         chosen = s_got
         t0 = time.time()
         with contextlib.redirect_stdout(io.StringIO()):
@@ -139,9 +144,10 @@ def solve(cap_dir, board, out, passes=4):
 
 
 def _measure_starts(cap_dir, board, out, passes, ban):
-    """{start: its worth (the search's est)} -- every start searched, at most STARTS_AT_ONCE processes side by side
-    (lattice_group.py --measure, each a share of the starts), on the captures and the board as given, nothing laid;
-    each process's console in OUT/starts/<i>.log"""
+    """({start: its worth (the search's est)}, {start: its state}) -- every start searched, at most STARTS_AT_ONCE
+    processes side by side (lattice_group.py --measure, each a share of the starts), on the captures and the board as
+    given, nothing laid; each process's console in OUT/starts/<i>.log, and the state of the best of its starts (the
+    arrays', the ends at the row parts: _solve's `keep`) in OUT/starts/<i>.pkl, read back here"""
     import subprocess
     wd = os.path.join(out, 'starts')
     os.makedirs(wd, exist_ok=True)
@@ -157,7 +163,7 @@ def _measure_starts(cap_dir, board, out, passes, ban):
         procs.append((subprocess.Popen([sys.executable, '-u', '-X', 'utf8', os.path.abspath(__file__), '--measure', cap_dir,
                                         board, res, jb, str(passes), ','.join(str(s_) for s_ in all_[i::n])],
                                        stdout=log_, stderr=subprocess.STDOUT), res, log_))
-    seen = {}
+    seen, kept = {}, {}
     for p_, res, log_ in procs:
         rc_ = p_.wait()
         log_.close()
@@ -165,14 +171,19 @@ def _measure_starts(cap_dir, board, out, passes, ban):
             raise SystemExit(f'lattice_group: a process of starts ended {rc_} -- {log_.name}')
         with open(res) as f:
             seen.update({int(k_): v_ for k_, v_ in json.load(f).items()})
-    return seen
+        with open(res[:-len('.json')] + '.pkl', 'rb') as f:
+            k_ = pickle.load(f)
+        kept[k_['start']] = k_['state']
+    return seen, kept
 
 
-def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False):
+def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, laid=None, keep=None):
     """one laying of the group's ends (solve): `ban` {(x, y): net} the points no via of another net may stand on;
     `starts` the starts searched (START_NAMES; all where None), the best by its worth laid. Returns (0 or 1, the board
     parsed, the arrays' references, the bus nets' full names, the start laid, its worth) -- or, `measure_only`,
-    {start: its worth} and nothing laid"""
+    {start: its worth} and nothing laid, the best start and its state left in `keep` ({'start', 'state'}).
+    `laid`: such a state of the one start named, found by another process on the same captures, board and `ban` -- put
+    on the arrays as prepared here and measured, nothing searched"""
     starts_ = list(range(STARTS)) if starts is None else list(starts)
     os.makedirs(out, exist_ok=True)
     from kicad_parser import parse_kicad_pcb
@@ -340,7 +351,12 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False):
     # model reads it -- a lane's end there costs a via more, or is barred where none fits before the block)
     FR = FL.Fronts(env, Bp, set(nid.values())) if FL.FRONT else None
     fskip = {(bus, e): FR.skip(cap['st'], e) for bus, cap in caps.items() for e in (0, 1)} if FR else {}
-    key_name = lambda k: f'{k[0]}:{k[1]}'
+    class _Names(dict):
+        """a lane's name in an array's routes, made once"""
+        def __missing__(self, k):
+            v = self[k] = f'{k[0]}:{k[1]}'
+            return v
+    key_name = _Names().__getitem__
     name_key = {key_name(k): k for k in lanes}
     circ = lambda R, x, y: ((x - y + R.P / 2) % R.P) - R.P / 2
 
@@ -399,6 +415,8 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False):
         a_, b_ = (g1[0], g2[0]) if k < m2 else (g2[0], g1[0])
         return FL.hand_sign(g1[1], a_, b_, arriving=(e == 1))
 
+    EXIT_MEMO, EXIT_N, EXIT_MEMO_MAX = {}, [0, 0], 40000    # (make_exit: a lane's prices by all they are read off)
+
     def solve_array(R, e, mine, log, start=0, measure=False, one=None):
         """every lane of `mine` routed out of array R (their end e), then again in passes; the state kept by est().
         `measure`: nothing routed -- the array's worth as it stands, against the lanes' other ends as they stand now.
@@ -438,9 +456,25 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False):
             r2 = R2.routes.get(key_name(k)) if R2 is not None else None
             return r2 is not None and r2['via'] is None
 
+        ex_at = [None, None, None]      # (the routes' version; each lane's exit at it; the faces' counts at it)
+
+        def exits():
+            """{lane of `mine`: its exit here (layer, place round the array, a via?), None where it has no route} -- read
+            once a version of the array's routes"""
+            if ex_at[0] != R.ver:
+                rts, s_, d_ = R.routes, R.s, {}
+                for k_ in mine:
+                    r = rts.get(key_name(k_))
+                    d_[k_] = None if r is None else (r['exit'][0], s_[r['exit'][1]], 1 if r['via'] is not None else 0)
+                ex_at[:] = [R.ver, d_, None]
+            return ex_at[1]
+
         def exit_of(k):
-            r = R.routes.get(key_name(k))
-            return None if r is None else (r['exit'][0], R.s[r['exit'][1]], 1 if r['via'] is not None else 0)
+            try:
+                return exits()[k]
+            except KeyError:        # (a lane of none of `mine`)
+                r = R.routes.get(key_name(k))
+                return None if r is None else (r['exit'][0], R.s[r['exit'][1]], 1 if r['via'] is not None else 0)
 
         def between_(E_, p_, n_):
             """another lane's exit on the pair's layer BETWEEN its two exits -- a pair is one lane: the braid's own test of
@@ -465,12 +499,23 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False):
 
         def face_count(but=None):
             """the lanes each face of this array holds: {(face, None): on every layer, (face, layer): on that layer}"""
-            cnt = collections.Counter()
-            for j in mine:
-                r_ = R.routes.get(key_name(j))
-                if r_ is not None and j != but:
-                    cnt[(R.face(r_['exit'][1]), None)] += 1
-                    cnt[(R.face(r_['exit'][1]), r_['exit'][0])] += 1
+            exits()
+            if ex_at[2] is None:
+                # (every lane's, read once a version of the routes; lane `but`'s own two taken off a copy)
+                cnt = collections.Counter()
+                for j in mine:
+                    r_ = R.routes.get(key_name(j))
+                    if r_ is not None:
+                        cnt[(R.face(r_['exit'][1]), None)] += 1
+                        cnt[(R.face(r_['exit'][1]), r_['exit'][0])] += 1
+                ex_at[2] = cnt
+            cnt = collections.Counter(ex_at[2])
+            r_ = R.routes.get(key_name(but)) if but is not None else None
+            if r_ is not None:
+                for key_ in ((R.face(r_['exit'][1]), None), (R.face(r_['exit'][1]), r_['exit'][0])):
+                    cnt[key_] -= 1
+                    if not cnt[key_]:
+                        del cnt[key_]
             return cnt
 
         def over_room():
@@ -527,6 +572,31 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False):
                 ea, eb = exit_of(p_), exit_of(n_)
                 if ea and eb and ea[0] == eb[0]:
                     gaps[ea[0]].append((abs(circ(R, ea[1], eb[1])), ea[1], eb[1]))
+            # (THE PRICES OF A LANE WHOSE EVERYTHING STANDS AS IT STOOD -- its other end, its mate's, the other lanes'
+            # ends here and their targets, the faces' counts: taken as they were priced then, EXIT_MEMO, with the
+            # function that priced them (what it reads is what the key holds). A pass that moves nothing lays every
+            # lane again to the same prices, and a lane tried on a layer and taken back is laid again as before. Not a
+            # lane held to a layer: its price reads the array's free points as they stand)
+            tbl = key_ = None
+            if k not in only:
+                key_ = (R.ref, e, k, tgt[k], want[k], far[k], oxy, em_, hfar, short_, far_rg, g2_, tuple(oth), tuple(oth_t),
+                        tuple(oth_w), None if cn_ is None else frozenset(cn_.items()),
+                        tuple((L_, tuple(v_)) for L_, v_ in gaps.items()))
+                had = EXIT_MEMO.get(key_)
+                EXIT_N[0] += 1
+                if had is not None:
+                    EXIT_N[1] += 1
+                    tbl_, price_ = had
+
+                    def cost_had(L, p):
+                        c = tbl_.get((L, p))
+                        if c is None:
+                            c = tbl_[(L, p)] = price_(L, p)
+                        return c
+                    return cost_had
+                if len(EXIT_MEMO) >= EXIT_MEMO_MAX:
+                    EXIT_MEMO.clear()
+                tbl = {}
             # (THE CROSSINGS A PLACE MAKES with the bus's other lanes of its layer, counted by position: a lane whose
             # target stands on one side of this lane's and whose exit would stand on the other -- the same count as
             # lane by lane, read off two sorted lists a layer)
@@ -575,7 +645,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False):
                     n += ahead if pos_ else (len(xs) - ahead - (r0 - bisect.bisect_left(xs, s0)))
                 return n
 
-            def cost(L, p):
+            def price(L, p):
                 s_ = R.s[p]
                 # (WHAT ASKS A LANE FOR A CHANGE OF LAYER -- a via before a blocked front, a pair's crossover, a part in
                 # a rigid end's way, its ends on two layers, a crossing on one -- costs FL.TIGHT more where the lane has
@@ -633,6 +703,15 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False):
                 for w_, sa, sb in gaps.get(L, ()):
                     if abs(((s_ - sa + hP_) % P_) - hP_) + abs(((s_ - sb + hP_) % P_) - hP_) <= w_ + 1e-6:
                         c += 50.0
+                return c
+            if tbl is None:
+                return price
+            EXIT_MEMO[key_] = (tbl, price)
+
+            def cost(L, p):
+                c = tbl.get((L, p))
+                if c is None:
+                    c = tbl[(L, p)] = price(L, p)
                 return c
             return cost
 
@@ -746,7 +825,17 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False):
                 FL.put(R, name, old)
             return False
 
+        est_at = {}
+
         def est():
+            """the array's worth as it stands (est_now) -- read once a version of its routes: while this array is
+            laid nothing else it is read off moves (the lanes' other ends, the ends at the row parts)"""
+            v_ = est_at.get(R.ver)
+            if v_ is None:
+                v_ = est_at[R.ver] = est_now()
+            return v_
+
+        def est_now():
             miss = sum(1 for k in mine if key_name(k) not in R.routes)
             lost = sum(1 for key in R.others if key not in R.routes and key not in walled0)
             cutn = 0        # (no supply ball is cut off in any state: the one gate every change passes holds that, FL.settle)
@@ -907,9 +996,35 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False):
         if not hasattr(R, 'walled0'):
             R.walled0 = [key for key in R.others if key not in R.routes and not escape(key)]    # (on the bare array, once)
         walled0 = R.walled0
+        def rooms():
+            """{lane: room2 finds it a lane} -- every lane's crossings with no room at once: room2's own test of each
+            two lanes, circ's operations on arrays as est() counts the lanes out of order"""
+            E_ = exits()
+            ks = [k for k in mine if E_[k]]
+            if not FL.SHORT or len(ks) < 2:
+                return {}
+            hP_ = R.P / 2
+            s_ = np.array([E_[k][1] for k in ks])
+            t_ = np.array([tgt[k] for k in ks])
+            l_ = np.array([lay_ix[E_[k][0]] for k in ks])
+            T_ = np.array([is_short[k] for k in ks])
+            # (a lane that arrives on a layer at a row part: that layer -- with one of those on it, a crossing whatever
+            # the two leave here on)
+            w_ = np.array([lay_ix[want[k]] if (row_bus[k] and want[k] is not None) else -1 for k in ks])
+            m_ = ((l_[:, None] == l_[None, :]) | ((w_[:, None] >= 0) & (w_[:, None] == w_[None, :]))) \
+                & (T_[:, None] | T_[None, :]) \
+                & ((((s_[:, None] - s_[None, :] + hP_) % R.P) - hP_) * (((t_[:, None] - t_[None, :] + hP_) % R.P) - hP_) < 0)
+            if not BETWEEN:
+                b_ = np.array([bus_ix[bus_of[k]] for k in ks])
+                m_ &= b_[:, None] == b_[None, :]
+            return dict(zip(ks, m_.any(axis=1).tolist()))
+
         if measure:
             # (...'who': with the lanes that have a change or a crossing with no room for it here)
-            return (est(), {k for k in mine if short2(k) or room2(k) or ask2(k)}) if measure == 'who' else est()
+            if measure != 'who':
+                return est()
+            w_all, rm_ = est(), rooms()
+            return w_all, {k for k in mine if short2(k) or rm_.get(k, False) or ask2(k)}
         if one is not None:
             # (ONE LANE LAID ON ONE LAYER -- its end here; the caller lays its other end on the same layer and keeps
             # the two where the whole state is worth more: a lane's two ends chosen together)
@@ -1518,16 +1633,20 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False):
         # array (lattice_ends.solve_pair) -- where a group's lanes each aim at their own other end
         best_, seen_ = None, {}
         for start_ in starts_:
-            A_, B_, w_ = FL.solve_pair(caps[one_], Bp, rules, layers, ban=ban, start=start_)
+            A_, B_, w_ = FL.solve_pair(caps[one_], Bp, rules, layers, ban=ban, start=start_, laid=laid)
             seen_[start_] = list(w_)
-            print(f'  START {start_} ({START_NAMES[start_]}): (what must not be, vias + 2 x dips, crossings) {w_[:3]}', flush=True)
+            print(f'  START {start_} ({START_NAMES[start_]}): (what must not be, vias + 2 x dips, crossings) {w_[:3]}'
+                  + ('  -- its state as its own process found it, put on the arrays here' if laid is not None else ''), flush=True)
             if best_ is None or w_ < best_[0]:
                 best_ = (w_, start_, A_, B_)
         if measure_only:
+            if keep is not None:
+                keep.update(start=best_[1], state=(FL.state(best_[2]), FL.state(best_[3])))
             return seen_
         w_, s_best, A_, B_ = best_
         for R_ in (A_, B_):
             R_.routes = {(k_ if str(k_).startswith('#') else key_name((one_, k_))): r_ for k_, r_ in R_.routes.items()}
+            R_.ver = next(FL._VER)
         arrays = {sref: A_, caps[one_]['st']['dref']: B_}
         print(f'PAIR OF ARRAYS {sref} -> {", ".join(drefs)}: {len(lanes)} legs; the best of {len(starts_)} start(s) {s_best} ({START_NAMES[s_best]}), {w_[:3]}; '
               f'not out {sum(1 for k in lanes for R_ in (A_, B_) if key_name(k) not in R_.routes)}; ENDS FOUND IN {time.time() - t0:.1f} s')
@@ -1538,6 +1657,30 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False):
             for ref, R in arrays.items():
                 FL.restore(R, base_[ref])
             berth.clear()
+            if laid is not None:
+                # (the start's state as its own process found it: the arrays', the ends at the row parts -- put here,
+                # and the whole measured as that process measured it. Each array read bare first, as a search reads
+                # it: the other nets it walls in before any lane are told from those the lanes wall in)
+                solve_array(S0, 0, src_l, log, start_, measure=True)
+                for bus in caps:
+                    if arr_bus[bus]:
+                        ref = caps[bus]['st']['dref']
+                        solve_array(arrays[ref], 1, [k for k in lanes if k[0] == bus], log, start_, measure=True)
+                for ref, R in arrays.items():
+                    FL.restore(R, laid[0][ref])
+                berth.update(laid[1])
+                res = dict(laid[2])
+                for bus in caps:
+                    if arr_bus[bus]:
+                        ref = caps[bus]['st']['dref']
+                        res[ref] = solve_array(arrays[ref], 1, [k for k in lanes if k[0] == bus], log, start_, measure=True)
+                res[sref] = solve_array(S0, 0, src_l, log, start_, measure=True)
+                w_ = tuple(sum(v[i] for v in res.values()) for i in range(4))
+                seen_[start_] = list(w_)
+                print(f'  START {start_} ({START_NAMES[start_]}): (what must not be, vias + 2 x dips, crossings) {w_[:3]}'
+                      '  -- its state as its own process found it, put on the arrays here', flush=True)
+                best_ = (w_, start_, {ref: FL.state(R) for ref, R in arrays.items()}, dict(berth), dict(res))
+                continue
             n_start_ = FL.N_ROUTE[0]
             r0 = solve_array(S0, 0, src_l, log, start_)
             res = {sref: r0}
@@ -1711,10 +1854,15 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False):
                 log(f'  lanes laid again with their two ends on one layer, chosen together: {n_tog} kept; '
                     f'lanes to row parts laid again at the source, their bus\'s ends chosen again: {n_row} kept')
             seen_[start_] = list(w_)
+            log(f'  routes asked for: {FL.N_ROUTE[0] - n_start_}; lanes priced {EXIT_N[0]}, {EXIT_N[1]} of them with everything '
+                f'their prices are read off as it stood before -- those prices taken again')
+            EXIT_N[:] = [0, 0]
             print(f'  START {start_} ({START_NAMES[start_]}): (what must not be, vias + 2 x dips, crossings) {w_[:3]}', flush=True)
             if best_ is None or w_ < best_[0]:
                 best_ = (w_, start_, {ref: FL.state(R) for ref, R in arrays.items()}, dict(berth), dict(res))
         if measure_only:
+            if keep is not None:
+                keep.update(start=best_[1], state=tuple(best_[2:]))
             return seen_
         w_, s_best, st_, bt_, res = best_
         for ref, R in arrays.items():
@@ -1873,7 +2021,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False):
 if __name__ == '__main__' and sys.argv[1:2] == ['--measure']:
     # (a process of starts, _measure_starts: CAP_DIR BOARD RESULT.json BAN.json PASSES START,START.. -- under the
     # group's settings as the step's group_ends sets them before its ends, the starts named searched, their worths
-    # written)
+    # written, and beside them the state of the best of them)
     cap_dir_, board_, res_, jb_, passes_, sts_ = sys.argv[2:8]
     import awx_settings
     import group_ends as ge_
@@ -1888,7 +2036,10 @@ if __name__ == '__main__' and sys.argv[1:2] == ['--measure']:
         we_.FRONT_REACH = fp_.PAIR_EXIT_REACH = ge_.EXIT_REACH
         with open(jb_) as f_:
             ban_ = {(x_, y_): n_ for x_, y_, n_ in json.load(f_)}
+        keep_ = {}
         seen_ = _solve(cap_dir_, board_, os.path.dirname(res_), int(passes_), ban_,
-                       starts=[int(s_) for s_ in sts_.split(',')], measure_only=True)
+                       starts=[int(s_) for s_ in sts_.split(',')], measure_only=True, keep=keep_)
+    with open(res_[:-len('.json')] + '.pkl', 'wb') as f_:
+        pickle.dump(keep_, f_)
     with open(res_, 'w') as f_:
         json.dump({str(k_): v_ for k_, v_ in seen_.items()}, f_)

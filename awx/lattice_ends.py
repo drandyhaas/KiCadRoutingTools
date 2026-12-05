@@ -12,6 +12,7 @@ front, something between a rigid end's exits, a face with no room, a lane too sh
 by Fronts, Ways, Rooms and short_len, each as the bus step's own later stages read it."""
 import collections
 import heapq
+import itertools
 import json
 import math
 import os
@@ -391,6 +392,7 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
     R.occ = {L: {} for L in layers}
     R.vias = {}
     R.routes = {}
+    R.ver = next(_VER)
     R.sign = sign
     # (the board's own tracks: a point beside one is closed on its layer, and to a via)
     x0, y0 = R.xy((0, 0))
@@ -705,14 +707,22 @@ def unserved(R):
     return set(serve(R)[2])
 
 
+# AN ARRAY'S ROUTES HAVE A VERSION (R.ver): a number no other set of routes of any array has had in this process -- a
+# new one at each lane put or taken off, and a state gone back to (restore) has the one it had. What is read off the
+# routes alone (the lanes' exits, the faces' counts) is read once a version.
+_VER = itertools.count(1)
+_HERE = object()        # (this process: a state read in another -- a start's, handed over -- is new here)
+
+
 def state(R):
     """the array's whole state, to go back to (restore)"""
-    return (dict(R.routes), {L: dict(o) for L, o in R.occ.items()}, dict(R.vias), dict(R.resv.match))
+    return (dict(R.routes), {L: dict(o) for L, o in R.occ.items()}, dict(R.vias), dict(R.resv.match), (_HERE, R.ver))
 
 
 def restore(R, sn):
     """the array as it stood at `sn` -- exactly: every lane, every point, every kept site"""
     R.routes, R.occ, R.vias, R.resv.match = dict(sn[0]), {L: dict(o) for L, o in sn[1].items()}, dict(sn[2]), dict(sn[3])
+    R.ver = sn[4][1] if (len(sn) > 4 and sn[4][0] is _HERE) else next(_VER)
 
 
 def settle(R, hold=()):
@@ -924,16 +934,30 @@ def held_by(R, r):
 def taken(R, s, but=None):
     """site s can carry no reserved via: a lane's track on some layer, a lane's via on it or a step beside it -- or,
     where the rules leave no room beside a via, a lane's track a step beside it"""
-    if any(R.occ[L].get(s) not in (None, but) for L in R.occ):
-        return True
+    occs = R.occ.values()
+    for o in occs:
+        v = o.get(s)
+        if v is not None and v != but:
+            return True
+    vias = R.vias
     if R.tight:
+        match = R.resv.match
         for a_, c_ in ORTH:
-            nb, far = (s[0] + a_, s[1] + c_), (s[0] + 2 * a_, s[1] + 2 * c_)
-            if (far in R.vias or far in R.resv.match) and any(R.occ[L].get(nb) not in (None, but) for L in R.occ):
-                return True
-    if R.vias.get(s) not in (None, but):
+            far = (s[0] + 2 * a_, s[1] + 2 * c_)
+            if far in vias or far in match:
+                nb = (s[0] + a_, s[1] + c_)
+                for o in occs:
+                    v = o.get(nb)
+                    if v is not None and v != but:
+                        return True
+    v = vias.get(s)
+    if v is not None and v != but:
         return True
-    return any(R.vias.get((s[0] + a_, s[1] + c_)) not in (None, but) for a_, c_ in R.vnear)
+    for a_, c_ in R.vnear:
+        v = vias.get((s[0] + a_, s[1] + c_))
+        if v is not None and v != but:
+            return True
+    return False
 
 
 N_ROUTE = [0]           # the lanes' routes asked for so far: the measure of the search's work (a count, not a clock)
@@ -1030,12 +1054,14 @@ def put(R, leg, r):
     if r['via'] is not None:
         R.vias[r['via']] = leg
     R.routes[leg] = r
+    R.ver = next(_VER)
 
 
 def rip(R, leg):
     r = R.routes.pop(leg, None)
     if r is None:
         return None
+    R.ver = next(_VER)
     for L, p in r['pts'][1:]:
         if R.occ[L].get(p) == leg:
             del R.occ[L][p]
@@ -1055,7 +1081,7 @@ def rivers(st):
     return {n_: i_ for i_, n_ in enumerate(lad)}
 
 
-def solve_pair(cap, Bp, rules, layers, passes=6, ban=None, start=0):
+def solve_pair(cap, Bp, rules, layers, passes=6, ban=None, start=0, laid=None):
     """ONE BUS BETWEEN TWO BALL ARRAYS: the bus of capture `cap` on the board `Bp` (parsed), its lanes LINED UP -- a
     lane's cost at an array is how far its place round it is from its place round the other, each in its array's own
     spread, so the lanes keep one order at both -- routed one at a time and again, in passes, until none moves; the
@@ -1063,7 +1089,10 @@ def solve_pair(cap, Bp, rules, layers, passes=6, ban=None, start=0):
     the two arrays, which are returned (the source's, the destination's): each lane's route under its name there.
     `ban` {(x, y): net}: the points no via of another net may stand on (a walled pad's lesson). `start`: the order the
     lanes are taken in -- 0 by name, 1 by their balls' place across the trunk at the source, 2 the same the other way,
-    3 by their place at the destination, 4 by the capture's rivers. Returns (the source's array, the destination's, the state's worth: est())"""
+    3 by their place at the destination, 4 by the capture's rivers. `laid` (the source's array's state, the
+    destination's: state()): a search of this start made elsewhere on the same captures and board -- the two arrays are
+    prepared as the search prepares them and that state put on them, nothing searched. Returns (the source's array, the
+    destination's, the state's worth: est())"""
     import pickle  # noqa: F401
     st = dict(cap['st'])
 
@@ -1450,6 +1479,7 @@ def solve_pair(cap, Bp, rules, layers, passes=6, ban=None, start=0):
     def back(sn):
         for R, (ro, oc, vi, ma) in zip(Rs, sn):
             R.routes, R.occ, R.vias, R.resv.match = ro, oc, vi, ma
+            R.ver = next(_VER)
 
     def est():
         """the whole state's worth, least first: what must not be (legs not out, pairs split, other nets walled in by
@@ -1562,6 +1592,10 @@ def solve_pair(cap, Bp, rules, layers, passes=6, ban=None, start=0):
             print(f'  {R.ref}: other nets with NO way out on the bare array ({len(walled0[R.ref])} of {len(R.others)}): '
                   + ', '.join(f'{pcb.nets[R.others[k_][0]].name} ({"/".join(p_.pad_number for p_ in R.others[k_][1])})'
                               for k_ in walled0[R.ref][:12]), flush=True)
+    if laid is not None:
+        restore(A, laid[0])
+        restore(B, laid[1])
+        return A, B, est()
     if WHY:
         # (WHY another net has no way out on the bare array: its cheapest way, what it holds, which supply ball it
         # cuts off and what that ball's sites and straps then are)
