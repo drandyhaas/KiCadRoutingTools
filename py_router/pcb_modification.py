@@ -3234,10 +3234,14 @@ def sweep_dangling_via_branches(board, net_ids, protected_ids=frozenset(),
             # KiCad `track_dangling`. Cut it at the anchor instead.
             via_pts, pad_pts, degree, seg_index = _body_anchor_models(
                 segs, vias, pads, 1.0)
-            for x in [x for x in segs if id(x) not in _fixed_ids]:
+            # Each end on its own: a refused trim at one end must not hide
+            # the other end's tail.
+            for x, _end in [(x, e) for x in segs if id(x) not in _fixed_ids
+                            for e in (True, False)]:
                 _tr = trim_tail_at_body_anchor(
                     x, segs, vias, pads, via_pts=via_pts, pad_pts=pad_pts,
-                    degree=degree, seg_index=seg_index, cell=1.0)
+                    degree=degree, seg_index=seg_index, cell=1.0,
+                    ends=(_end,))
                 if _tr is None:
                     continue
                 trimmed, _free_is_start = _tr
@@ -3868,7 +3872,8 @@ def _body_anchor_models(all_net_segs, vias, pads_n, cell):
 
 def trim_tail_at_body_anchor(s, all_net_segs, vias, pads_n, tol: float = None,
                              zones_n=(), via_pts=None, pad_pts=None,
-                             degree=None, seg_index=None, cell: float = 1.0):
+                             degree=None, seg_index=None, cell: float = 1.0,
+                             ends=(True, False)):
     """The Segment to keep when ``s`` carries a dead tail past a body anchor.
 
     ``s`` has one free end (degree 1, not on a pad/via/another same-net track)
@@ -3881,6 +3886,10 @@ def trim_tail_at_body_anchor(s, all_net_segs, vias, pads_n, tol: float = None,
     None when there is no such tail: no degree-1 free end, no body anchor, or
     the anchor's copper still touches the free end (KiCad does not report a
     dangling end there, #1870).
+
+    ``ends`` names the ends to try (``True`` = the start end), first proposal
+    wins. A caller that gates the proposal asks one end at a time, so a refused
+    trim at one end still lets the other end's tail be cut.
 
     Pure: no mutation. ``via_pts`` / ``pad_pts`` / ``degree`` / ``seg_index``
     may be passed when a caller already built the net's models (the cleanup
@@ -3903,7 +3912,7 @@ def trim_tail_at_body_anchor(s, all_net_segs, vias, pads_n, tol: float = None,
     L2 = dx * dx + dy * dy
     if L2 < 1e-9:
         return None
-    for free_is_start in (True, False):
+    for free_is_start in ends:
         fx, fy = (s.start_x, s.start_y) if free_is_start else (s.end_x, s.end_y)
         if degree[key(fx, fy, s.layer)] != 1:
             continue
@@ -4036,51 +4045,53 @@ def trim_dangles_past_body_anchor(results, pcb_data: PCBData, scope_net_ids=None
             all_net_segs, vias, pads_n, _CELL)
 
         for s in list(net_segs):
-            _trim = trim_tail_at_body_anchor(
-                s, all_net_segs, vias, pads_n, tol=tol, zones_n=zones_n,
-                via_pts=via_pts, pad_pts=pad_pts, degree=degree,
-                seg_index=seg_index, cell=_CELL)
-            if _trim is None:
-                continue
-            _twin, _free_is_start = _trim
-            # Connectivity gate (parity with every other subtractive
-            # pass): the trim must not strand a pad under the
-            # authoritative model INCLUDING zones. The anchor heuristics
-            # are a proposal; this is the safety.
-            if base_disc is None:
-                _zcv_t = None
-                if zones_n:
-                    from check_connected import make_real_fill_validator
-                    _zcv_t = make_real_fill_validator(pcb_data, net_id)
-                _trim_zcv = _zcv_t
-                _base_r = check_net_connectivity(
-                    net_id, all_net_segs, vias, pads_n, zones_n,
-                    zone_credit_validator=_trim_zcv, return_graph=True)
-                base_disc = len(_base_r['disconnected_pads'])
-                _tprot_roots, _tprot_uf = \
-                    _base_disconnected_component_ids(_base_r.get('graph'))
-            if _tprot_roots and _tprot_uf is not None:
-                try:
-                    _si = all_net_segs.index(s)
-                    if _tprot_uf.find(2 * _si) in _tprot_roots:
-                        continue  # protected component: never trim
-                except ValueError:
-                    pass
-            _trial = [x for x in all_net_segs if x is not s] + [_twin]
-            if len(check_net_connectivity(
-                    net_id, _trial, vias, pads_n, zones_n,
-                    zone_credit_validator=_trim_zcv)['disconnected_pads']) \
-                    > base_disc:
-                continue
-            if id(s) in routed_seg_ids:
-                s.start_x, s.start_y = _twin.start_x, _twin.start_y
-                s.end_x, s.end_y = _twin.end_x, _twin.end_y
-            else:
-                originals_to_strip.append(s)
-                replacements.append(_twin)
-                pcb_data.segments = [x for x in pcb_data.segments if x is not s]
-                pcb_data.segments.append(_twin)
-            n_trimmed += 1
+            for _end in (True, False):
+                _trim = trim_tail_at_body_anchor(
+                    s, all_net_segs, vias, pads_n, tol=tol, zones_n=zones_n,
+                    via_pts=via_pts, pad_pts=pad_pts, degree=degree,
+                    seg_index=seg_index, cell=_CELL, ends=(_end,))
+                if _trim is None:
+                    continue
+                _twin, _free_is_start = _trim
+                # Connectivity gate (parity with every other subtractive
+                # pass): the trim must not strand a pad under the
+                # authoritative model INCLUDING zones. The anchor heuristics
+                # are a proposal; this is the safety.
+                if base_disc is None:
+                    _zcv_t = None
+                    if zones_n:
+                        from check_connected import make_real_fill_validator
+                        _zcv_t = make_real_fill_validator(pcb_data, net_id)
+                    _trim_zcv = _zcv_t
+                    _base_r = check_net_connectivity(
+                        net_id, all_net_segs, vias, pads_n, zones_n,
+                        zone_credit_validator=_trim_zcv, return_graph=True)
+                    base_disc = len(_base_r['disconnected_pads'])
+                    _tprot_roots, _tprot_uf = \
+                        _base_disconnected_component_ids(_base_r.get('graph'))
+                if _tprot_roots and _tprot_uf is not None:
+                    try:
+                        _si = all_net_segs.index(s)
+                        if _tprot_uf.find(2 * _si) in _tprot_roots:
+                            continue  # protected component: never trim
+                    except ValueError:
+                        pass
+                _trial = [x for x in all_net_segs if x is not s] + [_twin]
+                if len(check_net_connectivity(
+                        net_id, _trial, vias, pads_n, zones_n,
+                        zone_credit_validator=_trim_zcv)['disconnected_pads']) \
+                        > base_disc:
+                    continue
+                if id(s) in routed_seg_ids:
+                    s.start_x, s.start_y = _twin.start_x, _twin.start_y
+                    s.end_x, s.end_y = _twin.end_x, _twin.end_y
+                else:
+                    originals_to_strip.append(s)
+                    replacements.append(_twin)
+                    pcb_data.segments = [x for x in pcb_data.segments if x is not s]
+                    pcb_data.segments.append(_twin)
+                n_trimmed += 1
+                break  # one trim per segment per pass
 
     if replacements:
         results.append({'new_segments': replacements, 'new_vias': [],
