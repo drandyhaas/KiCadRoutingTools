@@ -1414,7 +1414,7 @@ one machine):
 | h616, 45 nets | 384 s | 5 s | 41 s | 58 | 1009 mm | clean |
 | orangecrab, 50 nets | 412 s | 5 s | 60 s | 74 | 833 mm | clean (187 of its 188 plane balls joined to their pour) |
 | h3, two layers, 53 nets | 461 s | 5 s | 30 s | 74 | 1328 mm | 0 open, 0 DRC; **2 supply pads walled in** |
-| zynq7020, 4 buses, 230 nets | 2829 s | 20 s | 308 s | 355 | 2785 mm | 0 open, 0 DRC; **3 capacitor ground pads walled in** |
+| zynq7020, 4 buses, 230 nets | 2587 s | 20 s | 230 s | 355 | 2785 mm | 0 open, 0 DRC; **3 capacitor ground pads walled in** |
 
 The standard model on the first three, measured when the lattice was first
 added: 1207 s, 759 s and 2038 s, its ends 768 s, 594 s and 1341 s of that, at
@@ -1427,9 +1427,9 @@ What it does not do yet:
   the field is laid again for the pads its lesson names, at most three times,
   and what is left is reported, not mended.
 - **The time of the coupled solve.** With every bus of a four-bus array
-  planned, the solve that holds the buses' plans together ran 21 of that
-  board's 47 minutes; the ends put more lanes of two buses near each other
-  than the model's do.
+  planned, the solve that holds the buses' plans together ran 19 of that
+  board's 43 minutes, over 99 places where two buses' lanes cross or pass
+  close.
 - **A bus between two arrays a few millimetres apart at coarse sizes**
   (zynq's 54-lane bus across 3 mm at a 0.45 mm via): for most of its pairs
   there is no way to lay both legs on one layer at both arrays, and the
