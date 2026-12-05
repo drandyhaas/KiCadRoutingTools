@@ -1357,7 +1357,10 @@ def enforce_fab_floors(copper_layer_count, tier=None, overrides=None, **params):
     (issue #237). The fab physically can't make sub-floor geometry, so rather
     than abort the run we clamp each out-of-range value to the floor and print
     a warning. Neither the selected tier nor a board minimum pins an explicit
-    request: those bound automatic descents only.
+    request: those bound automatic descents only. The one exception is the
+    via ring: once the floor pins one value of a via pair, the pair is no
+    longer the one asked for, so its size also grows to hold the board's
+    declared ``min_via_annular_width`` (#2113).
 
     Each CLI passes the params it accepts (track_width, clearance,
     clearance_ceiling, via_size, via_drill, hole_to_hole_clearance); None values
@@ -1829,8 +1832,8 @@ def escalation_report_line():
         def _requested(vals):
             """The request(s) this kind was measured against. More than one is
             kept explicit: a single number would misread as THE run's request
-            (the CM4 line: the input track's 0.2 mm, not --track-width
-            0.1)."""
+            (a net measured against its input track's 0.2 mm while the run
+            asked --track-width 0.1)."""
             u = sorted(vals)
             if len(u) == 1:
                 return f"{u[0]:g}"

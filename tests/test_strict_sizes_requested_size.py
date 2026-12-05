@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The `--strict-sizes` line names the size a net was measured against.
 
-`route.py --track-width 0.1 --strict-sizes` on the CM4 carrier exited 3 with
+`route.py --track-width 0.1 --strict-sizes` on a carrier board exited 3 with
 
     1 feature(s) on 1 net(s) delivered below the requested size
     (smallest track width 0.1667 mm)

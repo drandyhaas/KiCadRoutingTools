@@ -177,7 +177,11 @@ Validate routed boards against the *real* spec, with the right checker — most
     controls select them from the same constants. An explicit `--track-width` /
     `--via-size` / `--clearance` is drawn as asked, floored only at the PHYSICAL fab
     floor; a request below a stock Board Setup minimum marks that minimum stale for
-    the run (said so on the console) rather than being pinned up to it. The one
+    the run (said so on the console) rather than being pinned up to it. When the
+    physical floor DOES pin one value of an explicit via pair, the size also
+    grows to hold the board's declared `min_via_annular_width` (#2113, both
+    fronts: `enforce_fab_floors`, the GUI's `_effective_via_size`); a pair
+    that needs no pin is drawn as asked. The other
     exception is a `.kicad_dru` `track_width` rule (#2014): where a layer's rule
     window excludes the explicit `--track-width`, the net draws it clamped into
     that window on that layer (down to the rule's max; up only to a CUSTOM
