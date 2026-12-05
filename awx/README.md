@@ -2615,6 +2615,19 @@ still lacks is in the
   eleven runs of a bus and laid the group 2.3% shorter on each of two
   seeds, the same nets connected and no more time. `--no-shorter` leaves it
   out.
+- **A run through another's point.** The count of crossings every one of
+  those moves is held to reads a run that goes through a POINT of another
+  run of its layer as crossed with it (`through_points`): come from one side
+  of the other's line there and gone on the other. Two pieces alone do not
+  show it -- a piece that ends on another piece touches it -- and a run laid
+  along a cell edge passes every place another run has on that edge in just
+  that way. A lane taken the shorter way round a row part's column of stub
+  vias was laid so across the lane that ends on one of them, the layout read
+  as crossing nothing, and the two stood on one place through every round
+  after: the bus's loop stopped on that finding with one lane laid short.
+  A run that ends on the point, or touches the other and turns back, has
+  crossed nothing; one that lies along the other for a stretch is read
+  where it leaves the other's line, once.
 - **Written clean.** The written lines are cleared of folds and notches by
   the audit's own measures (a turn of more than 100 degrees; two opposite
   turns of 60 degrees or more nearer than a track and a grid step): a point

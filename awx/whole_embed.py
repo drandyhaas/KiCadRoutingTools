@@ -1136,14 +1136,84 @@ log(f'lanes {len(M)}, runs {len(RUN)}, vias {len(VIA)} ({NVIA_MOVED} moved into 
     + f'  ({time.time() - T0:.1f} s)')
 
 
+def through_points(PL, segs, at, tree, same, eps=1e-6):
+    """[(run, run, (x, y))]: where a run of the layout PL ({run: its points}) goes THROUGH A POINT of another -- a
+    crossing no two pieces show. A piece that ends ON another's piece touches it and crosses nothing, as two pieces
+    are read; yet the run it belongs to goes on from that point on the piece's far side. A run laid along a cell
+    edge passes so through every point another run has on that edge, and a run taken the other side of fixed copper
+    was laid there across a lane that ends on that copper, the layout read as crossing nothing.
+    `segs` [(run, piece)], `at` (each piece's place in its run) and `tree` over the pieces are
+    same_layer_crossings' own; `same(a, b)`: two runs of two lanes on one layer. At each point of a run that is no
+    end of it and lies on a piece of another, the run is asked where it comes from and where it goes on to, between
+    the other's two ways from that point: come and gone between them on two sides, it has crossed. A run that lies
+    ALONG the other for a stretch is read where it leaves the other's line, once, at the stretch's start; one that
+    ends on the point crosses nothing; a point on the other's own corner is read between the other's two pieces
+    there."""
+    out, seen, pts, own = [], set(), [], []
+    for k_ in dict.fromkeys(k_ for k_, _s in segs):
+        for j in range(1, len(PL[k_]) - 1):
+            pts.append(PL[k_][j])
+            own.append((k_, j))
+    if not pts:
+        return out
+
+    def way(P, j, step, V, qs):
+        # (the run's way from V, and whether it lay along the other first: its first point on from there that is
+        # neither at V nor along one of the other's two ways -- there its side of the other's line shows)
+        n, lay = j + step, False
+        while 0 <= n < len(P):
+            dx, dy = P[n][0] - V[0], P[n][1] - V[1]
+            if math.hypot(dx, dy) > eps:
+                if not any(abs(qx * dy - qy * dx) <= eps * math.hypot(qx, qy) and qx * dx + qy * dy > 0
+                           for qx, qy in qs):
+                    return math.atan2(dy, dx), lay
+                lay = True
+            n += step
+        return None, lay
+
+    ip, js = tree.query(shapely.points(np.array(pts, dtype=float)), predicate='dwithin', distance=eps)
+    for i, s in zip(ip.tolist(), js.tolist()):
+        (kr, j), (kq, seg) = own[i], segs[s]
+        if not same(kq, kr):
+            continue
+        V, (A, B) = PL[kr][j], seg.coords
+        if math.hypot(V[0] - B[0], V[1] - B[1]) <= eps:
+            continue                # (the other's next piece starts there: read with it, or the other ends there)
+        q1 = (A[0] - V[0], A[1] - V[1])
+        if math.hypot(*q1) <= eps:
+            # (on the other's own corner: its way back from there is its piece before)
+            n = at[s] - 1
+            while n >= 0 and math.hypot(PL[kq][n][0] - V[0], PL[kq][n][1] - V[1]) <= eps:
+                n -= 1
+            if n < 0:
+                continue            # (the other starts there)
+            q1 = (PL[kq][n][0] - V[0], PL[kq][n][1] - V[1])
+        qs = (q1, (B[0] - V[0], B[1] - V[1]))
+        (r1, lay), (r2, _l) = way(PL[kr], j, -1, V, qs), way(PL[kr], j, 1, V, qs)
+        if r1 is None or r2 is None or lay:
+            continue                # (a run that ends there; a stretch along the other is read once, where it starts)
+        a1 = math.atan2(qs[0][1], qs[0][0])
+        span = (math.atan2(qs[1][1], qs[1][0]) - a1) % (2 * math.pi)
+        t1, t2 = (r1 - a1) % (2 * math.pi), (r2 - a1) % (2 * math.pi)
+        if min(t1, t2, abs(t1 - span), abs(t2 - span)) < 1e-9 or (t1 < span) == (t2 < span):
+            continue
+        key = (frozenset((kq, kr)), round(V[0], 4), round(V[1], 4))
+        if key not in seen:
+            seen.add(key)
+            out.append((kq, kr, (round(V[0], 3), round(V[1], 3))))
+    return out
+
+
 def same_layer_crossings(PL):
-    """[(run, run, (x, y))]: where two runs of one layer, of two lanes, cross in the layout PL (never allowed)"""
-    segs = []
+    """[(run, run, (x, y))]: where two runs of one layer, of two lanes, cross in the layout PL (never allowed): two
+    of their pieces across each other, or one run through a point of the other (through_points)"""
+    segs, at = [], []
     for key in KEYS:
         pts = PL[key]
         for i in range(len(pts) - 1):
             if pts[i] != pts[i + 1]:
                 segs.append((key, LineString([pts[i], pts[i + 1]])))
+                at.append(i)
     tree = shapely.STRtree([s_ for _, s_ in segs])
     out = []
     for ia, (ka, sa) in enumerate(segs):
@@ -1152,6 +1222,10 @@ def same_layer_crossings(PL):
             if ib > ia and kb[0] != ka[0] and RUN[kb]['L'] == RUN[ka]['L']:
                 c = sa.intersection(segs[ib][1])
                 out.append((ka, kb, (round(c.centroid.x, 3), round(c.centroid.y, 3))))
+    for x_ in through_points(PL, segs, at, tree, lambda a_, b_: a_[0] != b_[0] and RUN[a_]['L'] == RUN[b_]['L']):
+        if not any({c_[0], c_[1]} == {x_[0], x_[1]} and math.hypot(c_[2][0] - x_[2][0], c_[2][1] - x_[2][1]) < 2e-3
+                   for c_ in out):
+            out.append(x_)
     return out
 
 
