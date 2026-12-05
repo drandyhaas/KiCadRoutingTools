@@ -3019,8 +3019,12 @@ def sweep_dangling_via_branches(board, net_ids, protected_ids=frozenset(),
     whose pads are all joined, when the removal leaves every pad as joined and
     adds no dangling end, dangling via or soft joint. ``stats['tails']`` counts
     them. A track that runs PAST a same-net tee is cut back to that anchor
-    when the whole-segment prune would take copper a pad still needs;
-    the shortened copy replaces it in ``stats['trim_added']``."""
+    when the whole-segment prune would take copper a pad still needs,
+    whatever its kept end leads to (a pad, junction, via or another track's
+    body; a track whose kept end is free too is cut at both ends or not at
+    all). The shortened copy is in ``stats['trim_added']`` and the segment
+    it replaces in ``stats['trimmed']``; that segment is also in the returned
+    strip list, so a caller counting REMOVED copper subtracts it."""
     from collections import defaultdict
     from check_weird import (via_support_parts, _check_dangles,
                              _check_unsupported_vias)
@@ -3033,6 +3037,7 @@ def sweep_dangling_via_branches(board, net_ids, protected_ids=frozenset(),
     tails = []
     added_s = []                 # weld connectors (#1372) + tee trims
     _trim_ids = set()            # which added_s are tee trims, not welds
+    _trim_of = {}                # id(trim copy) -> the segment it shortens
     tol = 1e-3
     # #1784: a weld's connector lies in copper already there, so no clearance
     # shrinks; but that copper was a VIA, and a rule area may forbid tracks
@@ -3102,6 +3107,21 @@ def sweep_dangling_via_branches(board, net_ids, protected_ids=frozenset(),
 
     def keep_out(item):
         return _locked(item) or id(item) in protected_ids
+
+    def _end_is_free(s, at_start, orig, segs, vias, pads, degree, seg_index):
+        """Does ``s``'s end join nothing (check_weird's dangling-end test)?
+        ``orig`` is the net's segment ``s`` stands in for in the models."""
+        px, py = (s.start_x, s.start_y) if at_start else (s.end_x, s.end_y)
+        if degree[(round(px, 3), round(py, 3), s.layer)] >= 2:
+            return False
+        r = s.width / 2
+        if any(endpoint_reaches_pad(px, py, r, (s.layer,), p) for p in pads):
+            return False
+        if any(endpoint_reaches_via(px, py, r, v, (s.layer,), copper)
+               for v in vias):
+            return False
+        return not _point_anchored(px, py, s.layer, (), (), seg_index, 1.0,
+                                   orig, COINCIDENCE_TOL)
 
     def chain_from(v, s0, layer, segs, vias, pads, zones):
         """The segments a dangling via's one layer carries away, or None."""
@@ -3245,20 +3265,23 @@ def sweep_dangling_via_branches(board, net_ids, protected_ids=frozenset(),
                 if _tr is None:
                     continue
                 trimmed, _free_is_start = _tr
-                # The track's other end must lead somewhere: a pad, or a
-                # junction to a continuing track. A via-rooted branch belongs
-                # to the via sweep above, whose #1166 gate keeps a branch
-                # another track tees into whole (the via's landing).
-                _root = ((trimmed.end_x, trimmed.end_y) if _free_is_start
-                         else (trimmed.start_x, trimmed.start_y))
-                _root_deg = degree[(round(_root[0], 3), round(_root[1], 3),
-                                    trimmed.layer)]
-                if _root_deg < 2 and not any(
-                        endpoint_reaches_pad(_root[0], _root[1],
-                                             trimmed.width / 2,
-                                             (trimmed.layer,), p)
-                        for p in pads):
-                    continue
+                # The kept end may lead anywhere -- a pad, a junction, a via,
+                # or a tee on another track's body. A via-rooted cut leaves
+                # the via its branch up to the anchor, so the via sweep's
+                # #1166 gate (it keeps a branch another track tees into) is
+                # untouched; a via the cut leaves dangling is the next
+                # round's candidate there. Only a kept end that is itself
+                # FREE needs more: cutting one end alone would just move the
+                # dangle, so that track is cut at both ends or not at all.
+                if _end_is_free(trimmed, not _free_is_start, x, segs, vias,
+                                pads, degree, seg_index):
+                    _rest = [y for y in segs if y is not x] + [trimmed]
+                    _tr2 = trim_tail_at_body_anchor(
+                        trimmed, _rest, vias, pads, cell=1.0,
+                        ends=(not _free_is_start,))
+                    if _tr2 is None:
+                        continue
+                    trimmed = _tr2[0]
                 t_segs = [y for y in segs if y is not x] + [trimmed]
                 after = grade(nid, t_segs, vias, pads, zones)
                 if (after[0] > base[0] or (after[1] - base[1])
@@ -3268,7 +3291,8 @@ def sweep_dangling_via_branches(board, net_ids, protected_ids=frozenset(),
                 removed_s.append(x)
                 added_s.append(trimmed)
                 _trim_ids.add(id(trimmed))
-                tails.append(x)
+                # a copy cut again still stands for the board's segment
+                _trim_of[id(trimmed)] = _trim_of.get(id(x), x)
                 progressed = True
                 break           # one trim per net per round
         if removed_s or removed_v:
@@ -3292,6 +3316,9 @@ def sweep_dangling_via_branches(board, net_ids, protected_ids=frozenset(),
                              + final_added})
         stats['tails'] = len([t for t in tails if id(t) not in _born])
         stats['trim_added'] = [a for a in final_added if id(a) in _trim_ids]
+        # the board's segments those copies replace: SHORTENED, not removed,
+        # though each is in the returned strip list (the writer replaces it)
+        stats['trimmed'] = [_trim_of[id(a)] for a in stats['trim_added']]
         stats['added'] = [a for a in final_added if id(a) not in _trim_ids]
         stats['welds'] = len(stats['added'])
     return removed_s, removed_v
