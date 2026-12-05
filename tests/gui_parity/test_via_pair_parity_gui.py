@@ -17,7 +17,10 @@ routing) on the same board file, for:
   1. the class via (no override): drill below the floor, declared ring held;
   2. the same with a declared ring wider than the class via's own;
   3. only the drill given (`--via-drill` / its box), the size from the class;
-  4. both given, as a plan step sets them;
+  4. both given, as a plan step sets them -- and the same EXPLICIT pair on
+     a board declaring a ring above the pair's own (0.10 against 0.075):
+     the explicit pair holds its own ring (0.30), while the class pair of
+     case 2 holds the declared one (0.35);
   5. a project declaring no ring, the writeback off under the default
      escalation: the CLI's floors hold no board ring, so neither may the
      GUI -- and under `board` they hold KiCad's factory ring, which KiCad
@@ -50,6 +53,9 @@ CASES = (
     ('drill given, size from the class', 0.075, ['--via-drill', '0.1'],
      {'via_drill': 0.1}, {}, (0.30, 0.15)),
     ('both given', 0.075, ['--via-size', '0.25', '--via-drill', '0.1'],
+     {'via_size': 0.25, 'via_drill': 0.1}, {}, (0.30, 0.15)),
+    ('both given, wider declared ring', 0.10,
+     ['--via-size', '0.25', '--via-drill', '0.1'],
      {'via_size': 0.25, 'via_drill': 0.1}, {}, (0.30, 0.15)),
     ('no declared ring, writeback off', None, ['--no-fix-drc-settings'], {},
      {'fix_drc_check': False}, (0.25, 0.15)),

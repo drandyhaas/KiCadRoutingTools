@@ -4684,6 +4684,9 @@ Examples:
     from list_nets import (board_default_netclass_clearance, board_default_netclass_param,
                            resolve_cli_floor)
     _vs_explicit = args.via_size is not None or args.via_drill is not None
+    # #2113: an EXPLICIT pair (both given) -- its own ring caps the board
+    # ring held when the fab floor pins it (fab_tiers.resolve_via_pair)
+    _vp_explicit = args.via_size is not None and args.via_drill is not None
     for _pname, _nckey, _fallback in (('track_width', 'track_width', defaults.TRACK_WIDTH),
                                       ('via_size', 'via_diameter', defaults.VIA_SIZE),
                                       ('via_drill', 'via_drill', defaults.VIA_DRILL)):
@@ -4735,6 +4738,7 @@ Examples:
     __import__('fab_tiers').set_policy_from_args(args, args.input_file)  # #857
     _pinned_floors = enforce_fab_floors(
         count_copper_layers_in_file(args.input_file),
+        via_explicit=_vp_explicit,
         track_width=getattr(args, 'track_width', None),
         clearance=getattr(args, 'clearance', None),
         clearance_ceiling=getattr(args, 'clearance_ceiling', None),

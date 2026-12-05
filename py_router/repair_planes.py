@@ -4083,6 +4083,9 @@ Examples:
     _span_layers, _span_type, _micro_span = __import__('via_span').resolve_cli(
         parser, args, args.input_file)
     _vs_explicit = args.via_size is not None or args.via_drill is not None
+    # #2113: an EXPLICIT pair (both given) -- its own ring caps the board
+    # ring held when the fab floor pins it (fab_tiers.resolve_via_pair)
+    _vp_explicit = args.via_size is not None and args.via_drill is not None
     # An explicit --track-width holds for every non-power net (as in route.py);
     # omitted, each plane net's region joins read its own class width.
     _tw_explicit = args.track_width is not None
@@ -4139,6 +4142,7 @@ Examples:
     __import__('fab_tiers').set_policy_from_args(args, args.input_file)  # #857
     _pinned_floors = enforce_fab_floors(
         count_copper_layers_in_file(args.input_file),
+        via_explicit=_vp_explicit,
         track_width=getattr(args, 'track_width', None),
         # The strap NECK floor must also be manufacturable (#513 item 9).
         min_track_width=getattr(args, 'min_track_width', None),

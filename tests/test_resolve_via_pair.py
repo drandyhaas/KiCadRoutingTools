@@ -10,9 +10,13 @@ The CLIs reach it through ``enforce_fab_floors``, the GUI through
      Default net class -- the GUI used to skip the rule unless both via
      override boxes were checked -- and ``enforce_fab_floors`` draws the
      same via through it.
-  2. A pair the floor does not pin is drawn as asked, and a pin of an
+  2. An EXPLICIT pair (both --via-size and --via-drill, or both GUI
+     override boxes) caps the board ring it holds at the ring it asked
+     for: max(fab ring, min(board ring, asked ring)). A class or
+     self-sized pair holds the board ring as declared.
+  3. A pair the floor does not pin is drawn as asked, and a pin of an
      unrelated parameter leaves it alone.
-  3. A floor that declares no via and pins nothing leaves the pair alone: a
+  4. A floor that declares no via and pins nothing leaves the pair alone: a
      drill wider than its pad is not grown to drill + 0.
 
     python3 tests/test_resolve_via_pair.py
@@ -83,6 +87,29 @@ def test_through_enforce_fab_floors():
           pinned == {'via_drill': 0.15, 'via_size': 0.30}, pinned)
 
 
+def test_an_explicit_pair_holds_its_own_ring():
+    pair = ft.resolve_via_pair(0.25, 0.10, 4, board_ring=0.10, explicit=True)
+    check('explicit 0.25/0.10 under a 0.10 board ring holds its own 0.075',
+          (pair.size, pair.drill) == (0.30, 0.15), pair)
+    pair = ft.resolve_via_pair(0.25, 0.10, 4, board_ring=0.075, explicit=True)
+    check('...and under a 0.075 board ring the same',
+          (pair.size, pair.drill) == (0.30, 0.15), pair)
+    pair = ft.resolve_via_pair(0.25, 0.10, 4, board_ring=0.10, explicit=False)
+    check('a class pair 0.25/0.10 under a 0.10 board ring holds it',
+          (pair.size, pair.drill) == (0.35, 0.15), pair)
+    pair = ft.resolve_via_pair(0.20, 0.10, 4, board_ring=0.10, explicit=True)
+    check('an explicit pair asking less than the fab ring holds the fab ring',
+          (pair.size, pair.drill) == (0.25, 0.15), pair)
+    ft.set_escalation_policy('fab', {'annular': 0.10})
+    pinned, log = enforce(via_size=0.25, via_drill=0.10, via_explicit=True)
+    check('enforce_fab_floors: an explicit pair holds its own ring',
+          pinned == {'via_drill': 0.15, 'via_size': 0.30}, pinned)
+    check('...and says why', 'pair itself asked for' in log, log)
+    pinned, _ = enforce(via_size=0.25, via_drill=0.10, via_explicit=False)
+    check('enforce_fab_floors: a class pair holds the board ring',
+          pinned == {'via_drill': 0.15, 'via_size': 0.35}, pinned)
+
+
 def test_no_fab_via_and_no_pin_leaves_the_pair():
     real = ft.min_via_annular_ring
     ft.min_via_annular_ring = lambda *a, **k: None
@@ -104,6 +131,7 @@ def main():
     policy, floors = ft.get_escalation_policy()
     try:
         for test in (test_the_shared_rule, test_through_enforce_fab_floors,
+                     test_an_explicit_pair_holds_its_own_ring,
                      test_no_fab_via_and_no_pin_leaves_the_pair):
             ft.set_default_fab_tier(tier, overrides)
             try:

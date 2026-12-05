@@ -960,6 +960,13 @@ grows it to 0.30, not to a 0.05 mm ring the board grades short); a pair that nee
 pin is left exactly as asked. The pair may be explicit or the Default net class's (an
 omitted `--via-size` / `--via-drill`, or an unchecked GUI override box, is read off the
 class first), and both fronts draw it through one rule, `fab_tiers.resolve_via_pair`.
+For an EXPLICIT pair -- both `--via-size` and `--via-drill`, or both GUI via override
+boxes checked -- the ring held is `max(fab ring, min(declared ring, (size - drill) / 2))`:
+a declared ring above the ring the pair itself asks for is stale for the run, as a request
+below any other Board Setup minimum is (`--via-size 0.25 --via-drill 0.1` on a board
+declaring 0.10 draws 0.30/0.15). A pair filled from the class, or one a step sizes itself,
+holds the declared ring (0.35/0.15 there); the descent floors and the `--escalation board`
+raise of a self-sized via (#1775) are unchanged.
 Grade verification (`check_drc.py`)
 grades sizes at the board's own minimums and rules (what KiCad grades) raised to the
 same physical floor.

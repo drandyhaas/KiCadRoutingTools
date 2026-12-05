@@ -994,7 +994,9 @@ class RoutingDialog(wx.Dialog):
         ``fab_tiers.resolve_via_pair``, the rule the CLIs' enforce_fab_floors
         calls -- each value pinned at the physical fab floor, the size grown
         to keep the floor's annular ring (#1433), and, once a value is
-        pinned, the board's declared ring too (#2113, `_board_via_ring`).
+        pinned, the board's declared ring too (#2113, `_board_via_ring`),
+        capped at the pair's own ring when both override boxes are checked
+        (an explicit pair, as both flags are on the CLI).
         A board-derived pair or a single override goes through it as the CLI's
         does: an omitted --via-size / --via-drill is filled from the class
         before the floor is enforced. ``laser`` (the route tab's via span is
@@ -1012,7 +1014,10 @@ class RoutingDialog(wx.Dialog):
             self._requested_geometry('via_size'),
             self._requested_geometry('via_drill'), ncu, tier, ovr,
             board_ring=self._board_via_ring(),
-            thickness=self._board_thickness()).size
+            thickness=self._board_thickness(),
+            # the CLI's explicit pair: both --via-size and --via-drill
+            explicit=(self.via_size_check.GetValue()
+                      and self.via_drill_check.GetValue())).size
 
     def _board_via_ring(self):
         """The board ring the CLIs' enforce_fab_floors holds a pinned via to:

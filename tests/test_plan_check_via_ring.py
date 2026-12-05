@@ -11,7 +11,10 @@ predicted at 0.25 while route_planes draws 0.30. It now calls
 the board's project, so the prediction is the run's:
 
   1. a declared ring is held once the pair's drill is pinned;
-  2. a pair the floor does not pin is drawn as asked, ring or no ring.
+  2. for an EXPLICIT pair (both --via-size and --via-drill) a declared ring
+     above the pair's own is capped at the pair's ring, while a pair read
+     off the Default class holds the declared ring;
+  3. a pair the floor does not pin is drawn as asked, ring or no ring.
 
     python3 tests/test_plan_check_via_ring.py
 """
@@ -47,15 +50,20 @@ def ok(label, cond, detail=''):
         failures.append(label)
 
 
-def board_with_ring(td, ring):
+def board_with_ring(td, ring, class_via=None):
     """A copy of the fixture whose project declares `ring` as its
-    min_via_annular_width."""
-    dst = os.path.join(td, f'ring{ring}.kicad_pcb')
+    min_via_annular_width (and `class_via`, a (diameter, drill), as its
+    Default class via)."""
+    dst = os.path.join(td, f'ring{ring}{"c" if class_via else ""}.kicad_pcb')
     copy_board(SRC, dst)
     pro = os.path.splitext(dst)[0] + '.kicad_pro'
     with open(pro, encoding='utf-8') as fh:
         proj = json.load(fh)
     proj['board']['design_settings']['rules']['min_via_annular_width'] = ring
+    if class_via:
+        for c in proj['net_settings']['classes']:
+            if c.get('name') == 'Default':
+                c['via_diameter'], c['via_drill'] = class_via
     with open(pro, 'w', encoding='utf-8') as fh:
         json.dump(proj, fh, indent=2)
     return evidence(dst, 'fixture board')
@@ -89,6 +97,7 @@ def main():
     with tempfile.TemporaryDirectory() as td:
         held = board_with_ring(td, 0.075)
         wide = board_with_ring(td, 0.10)
+        wide_class = board_with_ring(td, 0.10, class_via=(0.25, 0.10))
         # 0.25/0.10: the drill is pinned to 0.15. Holding the declared 0.075
         # ring draws 0.30, so the floor is 3 x (0.30 + 0.15) = 1.350.
         st, why = r15(td, held, '--via-size 0.25 --via-drill 0.1 '
@@ -99,10 +108,15 @@ def main():
         st, why = r15(td, held, '--via-size 0.25 --via-drill 0.1 '
                                 '--gnd-via-distance 1.35')
         ok('...and 1.35 clears it', st == 'ok', f'{st} {why}')
-        # A declared 0.10 grows the same pinned pair to 0.35: 1.500.
+        # A declared 0.10 is above the explicit pair's own 0.075 ring: the
+        # pair holds its own, 0.30 (1.350), not 0.35 (1.500).
         st, why = r15(td, wide, '--via-size 0.25 --via-drill 0.1 '
                                 '--gnd-via-distance 1.4')
-        ok('a wider declared ring grows it further: 1.4 refused at 1.500',
+        ok('an explicit pair caps a wider declared ring at its own: 1.4 '
+           'clears 1.350', st == 'ok', f'{st} {why}')
+        # The same 0.25/0.10 read off the Default class holds the 0.10 ring.
+        st, why = r15(td, wide_class, '--gnd-via-distance 1.4')
+        ok('a class pair holds the wider declared ring: 1.4 refused at 1.500',
            st == 'FAIL' and why and 'via 0.35 [' in why[0]
            and '= 1.500' in why[0], f'{st} {why}')
         # Nothing pinned: 0.30/0.15 is drawn as asked, below the 0.10 ring.

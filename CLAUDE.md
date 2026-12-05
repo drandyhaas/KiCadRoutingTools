@@ -183,7 +183,12 @@ Validate routed boards against the *real* spec, with the right checker — most
     board's declared `min_via_annular_width` (#2113; one rule for both
     fronts, `fab_tiers.resolve_via_pair`, which `enforce_fab_floors` and the
     GUI's `_effective_via_size` call); a pair that needs no pin is drawn as
-    asked. The other
+    asked. For an EXPLICIT pair (both `--via-size` and `--via-drill`, or
+    both GUI via override boxes) the ring held is max(fab ring, min(declared
+    ring, the pair's own `(size - drill) / 2`)): a declared ring above what
+    the pair asked for is stale for the run. A class-filled or self-sized
+    pair holds the declared ring, and #1775's raise, `drop_stale_board_floors`
+    and the descent floors do not change. The other
     exception is a `.kicad_dru` `track_width` rule (#2014): where a layer's rule
     window excludes the explicit `--track-width`, the net draws it clamped into
     that window on that layer (down to the rule's max; up only to a CUSTOM

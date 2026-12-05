@@ -1352,7 +1352,7 @@ def fab_floor_pin_warning(name, val, floor):
 
 def enforce_fab_floors(copper_layer_count, tier=None, overrides=None,
                        board_ring=_INSTALLED, thickness=_INSTALLED,
-                       announce=True, **params):
+                       announce=True, via_explicit=False, **params):
     """CLI guard: pin any routing parameter that is below the PHYSICAL fab
     floor (``fab_floor_for_param`` -> ``physical_fab_floor``: the advanced rung,
     or the ``--fab-overrides`` file) UP to that floor, warn, and keep running
@@ -1363,7 +1363,9 @@ def enforce_fab_floors(copper_layer_count, tier=None, overrides=None,
     via ring: once the floor pins one value of a via pair, the pair is no
     longer the one asked for, so its size also grows to hold the board's
     declared ``min_via_annular_width`` (#2113; :func:`resolve_via_pair`,
-    which the GUI calls too).
+    which the GUI calls too) -- capped, for an EXPLICIT pair
+    (``via_explicit``: both --via-size and --via-drill given), at the ring
+    the pair itself asked for.
 
     Each CLI passes the params it accepts (track_width, clearance,
     clearance_ceiling, via_size, via_drill, hole_to_hole_clearance); None values
@@ -1395,12 +1397,17 @@ def enforce_fab_floors(copper_layer_count, tier=None, overrides=None,
         vd = pinned.get('via_drill', params.get('via_drill'))
         pair = resolve_via_pair(params.get('via_size'), params.get('via_drill'),
                                 copper_layer_count, tier, overrides,
-                                board_ring=board_ring, thickness=thickness)
+                                board_ring=board_ring, thickness=thickness,
+                                explicit=via_explicit)
         if pair.size is not None and vs is not None and pair.size > vs + 1e-12:
             if pair.board_ring is not None \
                     and pair.board_ring > (pair.fab_ring or 0.0):
                 why = (f"{pair.ring:.4g} mm the board's min_via_annular_width "
-                       f"declares")
+                       f"declares" if pair.board_ring >= (board_ring or 0.0)
+                       - 1e-9 else
+                       f"{pair.ring:.4g} mm the pair itself asked for (the "
+                       f"board's min_via_annular_width {board_ring:g} mm is "
+                       f"above it, so an explicit pair holds its own)")
             else:
                 why = (f"{pair.ring:.4g} mm the physical fab floor's via implies "
                        f"(a drill wider than its pad has no ring at all)")
@@ -1423,7 +1430,8 @@ ViaPair = collections.namedtuple(
 
 
 def resolve_via_pair(via_size, via_drill, copper_layer_count, tier=None,
-                     overrides=None, board_ring=None, thickness=_INSTALLED):
+                     overrides=None, board_ring=None, thickness=_INSTALLED,
+                     explicit=False):
     """The via a run draws for an ASKED pair -- the one rule both fronts call
     (``enforce_fab_floors`` on the CLIs, ``_effective_via_size`` in the GUI),
     whether the pair was given explicitly or read off the board's Default
@@ -1437,6 +1445,14 @@ def resolve_via_pair(via_size, via_drill, copper_layer_count, tier=None,
        for, so the size also holds ``board_ring``, the board's declared
        ``min_via_annular_width`` (#2113). A pair that needs no pin is drawn
        as asked.
+    4. For an ``explicit`` pair -- the operator's own (both --via-size and
+       --via-drill, or both GUI override boxes), not one filled from the
+       net class or sized by a step -- the board ring held is capped at the
+       ring the pair asked for, ``(via_size - via_drill) / 2``: a request
+       below a Board Setup minimum marks it stale for the run, as for the
+       other sizes. So the ring held is max(fab ring, min(board ring, asked
+       ring)). A class or self-sized pair holds the board ring as declared
+       (#1775 raises such a via to it under ``board``).
 
     ``board_ring`` is the ring as the run's floors hold it (the CLIs'
     installed board floors; the GUI reads the same off the live board).
@@ -1456,6 +1472,10 @@ def resolve_via_pair(via_size, via_drill, copper_layer_count, tier=None,
     fab_ring = min_via_annular_ring(copper_layer_count, tier, overrides,
                                     thickness=thickness)
     held = float(board_ring) if pinned and board_ring else None
+    if held is not None and explicit:
+        held = min(held, (float(via_size) - float(via_drill)) / 2.0)
+        if held <= 0:
+            held = None   # the pair asked for no ring: the fab's alone
     # Nothing to hold beyond the floor's own ring: pass None, so a floor that
     # declares no via leaves the pair alone (a 0.0 ring would still grow a
     # drill wider than its pad to drill + 0).

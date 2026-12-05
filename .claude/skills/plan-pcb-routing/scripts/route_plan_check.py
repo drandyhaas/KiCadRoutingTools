@@ -667,7 +667,8 @@ def r_gnd_via_distance(p):
         count; the step's `--fab-overrides` is read): a value below the floor
         is placed at the floor, and a via whose drill leaves no annular ring
         grows, to the board's declared `min_via_annular_width` once a value
-        of the pair is pinned (#2113; the board floors the step's
+        of the pair is pinned -- capped at the pair's own ring when the step
+        gives both `--via-size` and `--via-drill` (#2113; the board floors the step's
         `--escalation` and `--no-fix-drc-settings` give, read off `--board`'s
         project, and its thickness).
 
@@ -699,7 +700,7 @@ def r_gnd_via_distance(p):
     def _via(argv):
         return scalar(argv, '--via-size')
 
-    def _pin(cwd, argv, **vals):
+    def _pin(cwd, argv, via_explicit=False, **vals):
         """enforce_fab_floors' pin-up of `vals`, at the step's overrides:
         (the values as placed, the names it pinned)."""
         if not layers:
@@ -716,7 +717,7 @@ def r_gnd_via_distance(p):
         pinned = enforce_fab_floors(
             layers, None, ov, board_ring=floors.get('annular'),
             thickness=board_thickness_of_file(p.board_path), announce=False,
-            **vals)
+            via_explicit=via_explicit, **vals)
         return dict(vals, **pinned), set(pinned)
 
     steps = _step_io(p)
@@ -753,7 +754,9 @@ def r_gnd_via_distance(p):
         ceiling = scalar(argv, '--clearance-ceiling')
         if ceiling is not None and ceiling < clr:
             clr, clr_src = ceiling, 'this step'
-        got, pinned = _pin(cwd, argv, clearance=clr, via_size=vs, via_drill=vd)
+        got, pinned = _pin(cwd, argv, clearance=clr, via_size=vs, via_drill=vd,
+                           via_explicit=(_via(argv) is not None and
+                                         scalar(argv, '--via-drill') is not None))
         if 'clearance' in pinned:
             clr, clr_src = got['clearance'], clr_src + ', pinned to the fab floor'
         if 'via_size' in pinned:

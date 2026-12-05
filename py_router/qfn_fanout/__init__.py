@@ -3456,6 +3456,9 @@ def main():
     _span_layers, _span_type, _micro_span = __import__('via_span').resolve_cli(
         parser, args, args.pcb)
     _vs_explicit = args.via_size is not None or args.via_drill is not None
+    # #2113: an EXPLICIT pair (both given) -- its own ring caps the board
+    # ring held when the fab floor pins it (fab_tiers.resolve_via_pair)
+    _vp_explicit = args.via_size is not None and args.via_drill is not None
     from list_nets import board_default_netclass_param
     for _pname, _nckey, _fallback in (('via_size', 'via_diameter', 0.45),
                                       ('via_drill', 'via_drill', 0.25)):
@@ -3476,6 +3479,7 @@ def main():
         args.via_size, args.via_drill = via_for_board_setup(args.via_size, args.via_drill)
     _pinned_floors = enforce_fab_floors(
         count_copper_layers_in_file(args.pcb),
+        via_explicit=_vp_explicit,
         track_width=getattr(args, 'track_width', None),
         clearance=getattr(args, 'clearance', None),
         clearance_ceiling=getattr(args, 'clearance_ceiling', None),
