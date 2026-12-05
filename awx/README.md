@@ -1432,9 +1432,12 @@ What it does not do yet:
   than the model's do.
 - **A bus between two arrays a few millimetres apart at coarse sizes**
   (zynq's 54-lane bus across 3 mm at a 0.45 mm via): for most of its pairs
-  there is no way to lay both legs on one layer at both arrays, the lanes'
-  route refuses the bus, and it is routed only at a finer rung of the fab
-  ladder.
+  there is no way to lay both legs on one layer at both arrays, and the
+  lanes' route refuses the bus. zynq's other two buses come out clean; on the
+  fab ladder's next rung the refused one, laid again alone beside them, is
+  left with 6 nets open, and on the two rungs after that a lane with no way
+  out between the kept vias ends the lattice with nothing routed (135 bus
+  nets, 6 open, 3452 s).
 - **sdi**: three of its four buses come out clean; the fourth's lanes' route
   does not finish within the hour.
 - It answers no round's findings: with it the step runs one round.
