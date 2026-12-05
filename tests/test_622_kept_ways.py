@@ -81,7 +81,14 @@ plan = {'lanes': {
     'DP1': {'pieces': [[1.0, 3.0, 3.0, 3.0, 'F.Cu']], 'vias': [[3.0, 3.0]],
             'ends': [{'handover': [[1.0, 2.85], [1.0, 3.15]]}, {'handover': [[3.0, 2.88], [3.0, 3.12]]}]},
     'NOT_A_NET': {'pieces': [[0.0, 0.0, 1.0, 0.0, 'F.Cu']], 'vias': []}}}
-segs, vias, soft = kw.lanes_copper(pcb, plan, NETS, TRACK, VIA, DRILL)
+segs, vias, soft, ends = kw.lanes_copper(pcb, plan, NETS, TRACK, VIA, DRILL, 0.11)
+check('1. a single\'s two ends, which no plan moves, are dots of the radius asked on their layers, named for no lane; '
+      'a pair has none',
+      sorted((s.net_id, round(s.start_x, 3), round(s.start_y, 3), s.layer, round(s.width, 6)) for s in ends)
+      == sorted([(ids['INT1'], 1.0, 1.0, 'F.Cu', 0.22), (ids['INT1'], 2.5, 1.5, 'B.Cu', 0.22),
+                 (ids['INT2'], 1.0, 2.0, 'F.Cu', 0.22), (ids['INT2'], 3.0, 2.0, 'F.Cu', 0.22)])
+      and not any(id(s) in soft for s in ends),
+      [(s.net_id, s.start_x, s.start_y, s.layer, s.width) for s in ends])
 by_net = {}
 for s in segs:
     by_net.setdefault(s.net_id, []).append(s)

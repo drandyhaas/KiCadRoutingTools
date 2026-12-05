@@ -54,12 +54,15 @@ def ways_file(board):
     return _stem(board) + '.ways.json'
 
 
-def lanes_copper(pcb, plan, nets, track, via_size, via_drill):
-    """THE PLAN'S LANES AS COPPER on `pcb`'s nets: ([Segment], [Via], {id of a single's piece or via: its lane}).
+def lanes_copper(pcb, plan, nets, track, via_size, via_drill, end_r=0.0):
+    """THE PLAN'S LANES AS COPPER on `pcb`'s nets: ([Segment], [Via], {id of a single's piece or via: its lane},
+    [Segment] the singles' ends).
     A single's pieces are `track` wide, its changes of layer vias of the run's size. A pair is ONE track along its
     line as wide as its two legs stand (their spread where they hand over, and a track) and its changes one via as
     wide: the pairs are laid first and held, a wall to every way, so their copper is named for no lane. `nets` the
-    bench's nets by the whole route's names (a pair's two legs)"""
+    bench's nets by the whole route's names (a pair's two legs).
+    A SINGLE'S TWO ENDS, where it takes over from the fanout's copper, are the plan's to move nowhere: each a dot
+    `end_r` in radius on its layer, named for no lane -- a wall to a way, as a pair is (find)"""
     from kicad_parser import Segment, Via
     from coherent_nets import by_key
     import pairs as _pairs
@@ -67,7 +70,7 @@ def lanes_copper(pcb, plan, nets, track, via_size, via_drill):
     legs = _pairs.pair_names(list(nets))
     cu = list(pcb.board_info.copper_layers)
     through = [cu[0], cu[-1]]
-    segs, vias, soft = [], [], {}
+    segs, vias, soft, ends = [], [], {}, []
     for lane, L in sorted(plan.get('lanes', {}).items()):
         pair = legs.get(lane)
         name = pair[0] if pair else lane
@@ -86,13 +89,17 @@ def lanes_copper(pcb, plan, nets, track, via_size, via_drill):
             segs.append(s)
             if not pair:
                 soft[id(s)] = lane
+        if not pair and end_r > 0 and L.get('pieces'):
+            a_, b_ = L['pieces'][0], L['pieces'][-1]
+            for x_, y_, layer in ((a_[0], a_[1], a_[4]), (b_[2], b_[3], b_[4])):
+                ends.append(Segment(float(x_), float(y_), float(x_) + 1e-4, float(y_), 2 * end_r, layer, nid))
         for v_ in L.get('vias') or ():
             v = Via(float(v_[0]), float(v_[1]), via_size + (wide - track if pair else 0.0), via_drill, list(through), nid,
                     tenting_attrs={})
             vias.append(v)
             if not pair:
                 soft[id(v)] = lane
-    return segs, vias, soft
+    return segs, vias, soft, ends
 
 
 def bus_parts(pcb, bus_ids, dest):
@@ -126,7 +133,18 @@ def find(bench, plan, nets, dest):
     full = sorted({byk[n][1].name for n in nets if n in byk})
     bus_ids = [byk[n][0] for n in nets if n in byk]
     refs = bus_parts(pcb, bus_ids, dest)
-    segs, vias, soft = lanes_copper(pcb, plan, nets, R.track, R.via_size, R.via_drill)
+    rung = rb._cage_rung(pcb)
+    # (A LANE'S END IS HELD OFF A WAY BY THE LANE'S OWN BAR. The loop that runs on the ways' bench parts the lanes from
+    # a way wherever they can move, and audits each against it at its bar to static copper -- half its track, the
+    # lanes' clearance and half a grid step from its line to the way's edge. Its two ends cannot move: a way laid nearer
+    # one than that is a finding no round mends, and the loop stops there with the ball still walled in. The channel
+    # is asked for through the least room that has to be made, the lanes soft, and it had passed a lane's end 0.03 mm
+    # inside that bar in a gap between two ends with 0.1 mm to spare on its other side. So each end stands in the
+    # channel's question as a wall of that bar's radius: less the rung's clearance, which the channel keeps from a
+    # wall itself, and two of its raster's cells for the cell the way is drawn through and the corners it is
+    # straightened by)
+    end_r = max(0.0, R.track / 2.0 + R.hug + R.grid / 2.0 - rung[2] + 2 * rb.CAGE_STEP)
+    segs, vias, soft, ends = lanes_copper(pcb, plan, nets, R.track, R.via_size, R.via_drill, end_r)
     if not segs:
         return [], []
     board = with_copper(pcb, segs, vias)
@@ -135,15 +153,15 @@ def find(bench, plan, nets, dest):
     if not walled:
         return [], []
     fixed = rb._fixed_nets(board, bench, full)
-    rung = rb._cage_rung(board)
     wide = rung[0] + 2 * rb.CAGE_STEP
+    asked = with_copper(board, ends, [])
     cu = list(pcb.board_info.copper_layers)
     out, none = [], []
     for k in sorted(walled):
         r, n = k.split('.', 1)
         pad = next(p for p in pcb.footprints[r].pads if p.pad_number == n)
         with contextlib.redirect_stdout(io.StringIO()):
-            ch = rb.ball_channel(board, pad, fixed, rung, soft)
+            ch = rb.ball_channel(asked, pad, fixed, rung, soft)
         if ch is None:
             none.append((k, 'no way out between the lanes'))
             continue

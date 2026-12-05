@@ -603,7 +603,12 @@ a lane at a time and each in its band, cannot. The plan that passes there
 stands; the lay routes round the way as round any copper and takes it up
 from the board it leaves, every piece or the run stops. Where no plan passes
 with the way kept, or a ball has no way, the round's own plan stands and the
-lay's guard is left to it, said in the round's log. A ball whose way out ran
+lay's guard is left to it, said in the round's log. A lane's two ends, which
+no plan moves, stand in the way's question as walls of the lanes' own bar
+to static copper: asked for through the least room that has to be made, the
+lanes soft, a way had passed one lane's end 0.03 mm inside that bar with a
+tenth to spare on its other side -- a finding no round mends, and the loop
+stopped with the ball walled in. A ball whose way out ran
 between a lane and a fixed pad a tenth of a millimetre short of a track's
 room shipped walled in: the lay routed the lane again to the bare clearance
 of the way, a raster cell short of what the cage test asks, and the lane
@@ -1430,7 +1435,7 @@ one machine, the fifth alone):
 | kintex, 3 buses, 74 nets | 212 s | 5 s | 28 s | 82 | 1888 mm | clean |
 | h616, 45 nets | 311 s | 5 s | 33 s | 58 | 1009 mm | clean |
 | orangecrab, 50 nets | 326 s | 5 s | 51 s | 74 | 833 mm | clean (187 of its 188 plane balls joined to their pour) |
-| h3, two layers, 53 nets | 398 s | 5 s | 33 s | 74 | 1325 mm | 0 open, 0 DRC; **2 supply pads walled in** |
+| h3, two layers, 53 nets | 447 s | 5 s | 33 s | 74 | 1328 mm | 0 open, 0 DRC; **1 reference pad walled in** |
 | zynq7020, 4 buses, 230 nets | 1313 s | 20 s | 139 s | 354 | 2786 mm | 0 open, 0 DRC; **3 capacitor ground pads walled in** |
 
 The standard model on the first three, measured when the lattice was first
@@ -1440,7 +1445,7 @@ added: 1207 s, 759 s and 2038 s, its ends 768 s, 594 s and 1341 s of that, at
 What it does not do yet:
 
 - **Pads the field walls in.** The other balls' vias and stubs can leave a
-  small part's supply pad under an array no way out (h3, zynq7020, above):
+  small part's supply pad under an array no way out (zynq7020, above):
   the field is laid again for the pads its lesson names, at most three times,
   and what is left is reported, not mended.
 - **The time of the lanes' own solves on a large array.** On the four-bus
@@ -1459,9 +1464,8 @@ What it does not do yet:
   does not finish within the hour.
 - It answers no round's findings: with it the step runs one round.
 - Its own time on a large shared array: the five orders are each searched
-  whole, the fifth after the first four, and most of a search is Python
-  reading the array's state after each lane (the plan of every other ball's
-  copper, the lanes' exits).
+  whole, the fifth after the first four, and most of what is left of a
+  search is the price of a lane's end, asked exit by exit in Python.
 
 ### Building the zynq article
 
