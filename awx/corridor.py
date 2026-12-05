@@ -699,6 +699,30 @@ def held_interval(iv, ref: float, was, term):
     return min(iv, key=lambda q: min(abs(ref - q[0]), abs(ref - q[1])))
 
 
+def inside_rings(k0: int, k1: int, end: Optional[float], rings):
+    """[(column, sign, offset)]: the columns of a trunk lane that goes ON TO THE DESTINATION'S NEAR FACE at which it
+    is held inside a ring's start, each a row sign * o <= sign * offset of whole_geo's. The lane's trunk piece runs
+    over the columns k0..k1 and ends at the offset `end` (None: no end fixed); `rings` {ring: (the sign of the side
+    its lanes stand on, its start's offset on the handoff line, the handoff's column)}.
+    From its ring's handoff on, a ring's lane is in its ring's columns, not the trunk's: no row of either frame holds
+    it apart from a trunk lane still on its way to the near face. So each such lane keeps, from the handoff's column
+    to its own end, to the near face's side of every ring's start -- where the frame stacks that ring's lanes a pitch
+    and more beyond. A lane from a side face of the source came in aslant across a ring's stack and was still on the
+    ring's side of it at the handoff; a ring lane that had crossed it on another layer, as the plan has it, took its
+    layer a millimetre into the ring, on the wrong side of it, and the two stood across each other on that layer
+    (a bus between two arrays three millimetres apart: four such pairs in one round, others in each round after).
+    Not its first column (the tooth's, the board's), not its last (its berth's); and no row against a ring whose
+    start its own end stands beyond -- that is the frame's to place, not a row's to move"""
+    out = []
+    if end is None:
+        return out
+    for sg, o0, kh in rings.values():
+        if sg * (end - o0) > 0:
+            continue
+        out += [(k, sg, o0) for k in range(max(kh, k0 + 1), k1)]
+    return out
+
+
 def _unit(v: Pt) -> Pt:
     h = math.hypot(v[0], v[1])
     return (v[0] / h, v[1] / h) if h > 1e-12 else (1.0, 0.0)

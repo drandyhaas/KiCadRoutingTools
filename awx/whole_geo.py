@@ -1021,6 +1021,17 @@ def build_and_solve(sides, prev=None):
             d2 = newvar(W_BEND)
             le([(jR1, 1.0), (jR, -1.0), (jT, -beta), (jT0, beta), (d2, -1.0)], 0.0)
             le([(jR1, -1.0), (jR, 1.0), (jT, beta), (jT0, -beta), (d2, -1.0)], 0.0)
+    # ...and a lane that goes ON TO THE NEAR FACE stays, from the handoff line on, inside each ring's start
+    # (corridor.inside_rings): there the ring's lanes have left the trunk's columns, and no row holds the two apart
+    rings_ = {f_: (sg_, o0_, int(round(HK[f_] / G))) for f_, (sg_, o0_) in RING_OUT.items()}
+    for n in M:
+        if n in cls:
+            continue
+        vT = PIECE[('T', n)]
+        for k, sg_, o0_ in _cor.inside_rings(vT['k0'], vT['k1'], vT['o1'], rings_):
+            j = var.get(('T', n, k))
+            if j is not None:
+                le([(j, sg_)], sg_ * o0_, ('ringside', 'T', k, n))
     # static copper sides
     for (f, n, k, lo_, hi_, side, what) in (sides or []):
         j = var.get((f, n, k))

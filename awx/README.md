@@ -2350,7 +2350,14 @@ starts from its layout where that stage is run.
 - **Trunk to ring:** a ring lane's trunk ends on its ring's side of the
   ring's start (`ringside`, elastic): the frame starts each ring outside the
   destination's corner and the parts hugging it, and a trunk end inside it
-  lies behind the ring's first column, where the ring cannot see it. The ring
+  lies behind the ring's first column, where the ring cannot see it. A lane
+  that goes on to the near face keeps to the other side of every ring's start
+  from the handoff's column to its own end (`corridor.inside_rings`, the same
+  rows): past the handoff a ring's lanes are in their ring's columns, and no
+  row of either frame holds them apart from a lane still in the trunk's. One
+  that came in aslant from a side face of the source was still on the ring's
+  side of the start there, and a ring lane that had crossed it on another
+  layer took its layer a millimetre into the ring, across it. The ring
   piece enters where its trunk ends, re-anchored after the first pass, its
   offset tied to the trunk's end offset at the trunk's last column; the
   columns the re-anchoring adds are held off the parts like every other, at
