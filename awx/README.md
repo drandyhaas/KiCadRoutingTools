@@ -1444,6 +1444,18 @@ python3 tests/stress/bus_boards.py --cases kintex,h616 --set GROUP_ENDS_LATTICE=
   away from the source, every nearer escape standing on one taken before it
   -- takes a cheaper one, and the lanes that stood on it move along the row
   in their turn; kept where the bus's ends cost less in all.
+- **Each end's front is told to the bus's own solve** (`told_front`), as the
+  standard model tells it. For an end on a via, the layers its exit's front
+  reads clear on (the plan's `end_layers`: the solve keeps that end off
+  every other layer; none clear, nothing is told). For a single lane's
+  surface end with room for a via before what blocks its front, the front's
+  span (the plan's `front`: the solve's layer cut there, from its first
+  plan). The lattice read those fronts for its own prices and wrote neither
+  down, so the solve took ends onto layers with a part's pads in front of
+  them and learned each one from a round of its loop. Told, a 45-net bus's
+  solve took 19 s for 32 and planned 25 changes of layer for 31; its second
+  loop passed in its first round where both had stopped on findings at its
+  ends, and it was laid with 52 vias for 58.
 - **The pads the field walls in** (`group_ends.field_walls`, the step's own
   cage test): the sites its lesson names are left to that pad's own net and
   the field is laid again, at most three times.

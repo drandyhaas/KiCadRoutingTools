@@ -2025,6 +2025,17 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
             plan['tooth_layer'][nm], plan['dest_layer'][nm] = e[0][1], e[1][1]
             plan['tooth_dir'][nm], plan['stub_dir'][nm] = [int(round(v)) for v in e[0][2]], [int(round(v)) for v in e[1][2]]
             plan['end_layers'][nm] = [None, None]
+            for e_ in (0, 1):
+                # (each end's front, told to the bus's own solve: FL.told_front)
+                R_ = arrays.get(pads[(bus, nm)][e_].component_ref) if (e_ == 0 or arr_bus[bus]) else None
+                r_ = R_.routes.get(key_name((bus, nm))) if R_ is not None else None
+                if r_ is None:
+                    continue
+                plan['end_layers'][nm][e_], sp_ = FL.told_front(
+                    FR, R_, fskip.get((bus, e_)), nid[(bus, nm)], r_['via'] is not None, (bus, nm) not in mate,
+                    r_['exit'][0], r_['exit'][1], layers)
+                if sp_ is not None:
+                    plan['front'].setdefault(nm, {})[str(e_)] = sp_
         # (THE CUTS, as the group's model gives them to the bus's own frame, each read off the bus's own board: the shared
         # source's far face's -- its middle, by the one side every reader takes; the destination's -- a ball array's
         # middle, a row part's the one its own capture's run chose; and to a destination of SEVERAL PARTS each lane's

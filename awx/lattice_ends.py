@@ -163,6 +163,31 @@ def box_gap(a, b):
     they overlap. A lane's length as the lanes' route measures its window -- outside both its parts, along the way
     between them, not along the lane"""
     return max(b[0] - a[2], a[0] - b[2], b[1] - a[3], a[1] - b[3], 0.0)
+def told_front(FR, R, skip, net, via, single, L, p, layers):
+    """WHAT THE BUS'S OWN SOLVE IS TOLD OF ONE END'S FRONT, as the standard group model tells it (group_ends.bus_plan's
+    `end_layers` and `front`): (the layers the end may leave on, or None; a blocked front's span, or None) for the
+    end of a lane of net `net` that leaves array R at the edge point p on layer L -- `via`: it has a via (its layer
+    is the solve's to choose), `single`: it is no pair's leg; `layers` the routing layers, FR the lattice's reading
+    of the fronts (Fronts; None: no reading, nothing told).
+    The lattice reads what stands in front of every exit, a layer, prices it and lays its ends by it; the solve
+    reads only the copper beside a run INSIDE its array. Untold, it took ends onto layers with a capacitor's pads
+    half a millimetre in front of them, and ran lanes on their teeth's layer across the pads of the parts round an
+    array: findings of every round of its loop.
+    An end with a via: the layers its exit's front is CLEAR on (level 0) -- the solve keeps it to them; none clear:
+    no reading, the end's laid layer its own. A single lane's end with NO via whose straight run out meets copper a
+    via's room before it (level 1, the change of layer the lattice priced there, FRONT): where the via stands and how
+    far the copper reaches (Fronts.span) -- the solve's LAYER cut. A pair's leg with no via, a clear front, a front
+    blocked with no room for a via: nothing"""
+    if FR is None:
+        return None, None
+    if via:
+        return [l_ for l_ in layers if FR.level(R, skip, net, l_, p) == 0] or None, None
+    if single and FR.level(R, skip, net, L, p) == 1:
+        sp = FR.span(R, skip, net, L, p)
+        return None, (None if sp is None else [float(v_) for v_ in sp])
+    return None, None
+
+
 def hand_sign(d, p_pt, n_pt, arriving=False):
     """+1 / -1: the side of the travel the P leg lies on at a pair's end -- leaving along the escape direction d, or
     arriving against it (pairs.hand); 0 undecided"""
@@ -260,6 +285,20 @@ class Fronts:
         self.n += 1
         self.t += time.time() - t_
         return lev
+
+    def span(self, R, skip, net, L, p):
+        """(via_near, via_far, near, far), mm from the exit: where a via stands before what blocks the straight run
+        out of p on L and how far that copper reaches -- the standard ends model's own reading (whole_ends.front_span);
+        None where the run is clear, or no via answers the block"""
+        import types
+        m = types.SimpleNamespace(direction=FACE_DIR[R.face(p)], exit_pt=R.xy(p), layer=L, kind='surface')
+        with self.given():
+            was_ = self.we.FRONT_REACH
+            self.we.FRONT_REACH = self.front_reach
+            try:
+                return self.we.front_span(self.pcb, net, m, self.kids, skip)
+            finally:
+                self.we.FRONT_REACH = was_
 
     def level(self, R, skip, net, L, p):
         key = (R.ref, skip, L, p)
