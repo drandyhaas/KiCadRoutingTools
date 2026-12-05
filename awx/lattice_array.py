@@ -84,6 +84,11 @@ class Array:
         self.site_ok = set()
         self.site_nets = {}                         # a site a via fits on but for pads / vias of these nets alone
         vias = [(v.x, v.y, v.size / 2, v.net_id) for v in pcb.vias if bx[0] <= v.x <= bx[2] and bx[1] <= v.y <= bx[3]]
+        # (...and each one's HOLE: no new via's hole within the board's hole-to-hole rule of it, whatever the two nets --
+        # copper of one net may overlap, drills may not. A via of its net laid one site from a via the board already
+        # carried was a hole-to-hole violation the same-net test let by)
+        hh_ = rules.get('hole_to_hole', 0.0) + rules.get('via_drill', 0.0) / 2
+        holes = [(v.x, v.y, v.drill / 2 + hh_) for v in pcb.vias if bx[0] <= v.x <= bx[2] and bx[1] <= v.y <= bx[3]] if hh_ > 0 else []
 
         rch = {id(p): pad_reach(p) for p in near}
         far_ = via / 2 + clr + 0.01
@@ -109,6 +114,9 @@ class Array:
                         self.free[l_].add((i, j))
                     blk |= {p.net_id for p in on[l_] if gap(p, q) < via / 2 + clr - 1e-6}
                     blk |= {n_ for vx, vy, vr, n_ in vias if math.hypot(q[0] - vx, q[1] - vy) - vr < via / 2 + clr - 1e-6}
+                # (a hole too near another's: no net's site -- but the via's own place, which its net may take as its own)
+                if any(1e-3 <= math.hypot(q[0] - vx, q[1] - vy) < rr_ - 1e-6 for vx, vy, rr_ in holes):
+                    blk.add(0)
                 if not blk:
                     self.site_ok.add((i, j))
                 elif len(blk) == 1 and 0 not in blk:

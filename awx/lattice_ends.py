@@ -23,6 +23,12 @@ for _p in (HERE, os.path.join(HERE, '..', 'py_router')):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 import lattice_array as RE  # noqa: E402
+import numpy as np  # noqa: E402
+sys.path.insert(0, os.path.abspath(os.path.join(HERE, '..', 'rust_router')))
+try:                     # one lane's way out of an array, in Rust (route)
+    from grid_router import lattice_route as _lattice_route  # noqa: E402
+except ImportError as exc:
+    raise SystemExit(f'lattice_ends: grid_router has no lattice_route ({exc}) -- rebuild it: python3 build_router.py')
 
 # ================================ THE ONE SETTING ================================
 # Every rule below is on for every board.
@@ -50,6 +56,10 @@ RIGID = 2.0                         # JUDGEMENT: an end the lanes' route must re
 # (THE FRONT OF AN EXIT -- its straight run out of the array on its layer, read as the standard ends model reads it,
 # whole_ends._front: blocked with room for a via before the block, FRONT; with none, FRONT2)
 FRONT, FRONT2 = RIGID, 50
+# ...read this far out of the exit: from the board's own sizes, 'board' -- clear through the braid's face zone, where no
+# change of layer may stand, and a via's room past it for the change (whole_solve's FACE_ZONE + VNEED: 4 x via_need +
+# lane_min) -- or a fixed number of mm
+FRONT_REACH = 'board'
 # (THE WAY BETWEEN A LANE'S TWO EXITS on the pads' layer: an end there with no via is rigid, and costs this where a
 # keep-out of that layer, or a part of more than two pads on it -- JUDGEMENT -- stands in the box the two exits span)
 WAY = RIGID
@@ -65,10 +75,15 @@ CROWD = 1.0
 # (NO RUN ALONG THE ARRAY'S OUTSIDE: in the ring round the balls a step along the face costs a via -- a lane leaves
 # straight out; one step sideways brings a pair's tips together)
 RING = 1.0
-# (A SHORT LANE CHANGES NO LAYER: a change stands outside both arrays' face zones with a via's room of its own -- the
-# lanes' route's own sizes, short_len. A lane whose exits are nearer than that, MEASURED ALONG THE WAY BETWEEN ITS TWO
-# PARTS as the route measures a lane's window, has no place for one: its ends on two layers cost SHORT_COST)
-SHORT, SHORT_COST = 1.0, 30.0
+# (A CHANGE OF LAYER NEEDS ROOM: it stands outside both arrays' face zones with a via's room of its own -- the lanes'
+# route's own sizes, short_len. A lane whose two parts stand nearer than that -- the gap between their boxes, box_gap,
+# as the route measures a lane's window -- has no place for one, and the route makes it at an array's edge where it
+# can: its ends on two layers cost TIGHT more than a change with room. AND SO A CROSSING: two lanes out of order that
+# share a layer are on two where they cross, so one changes before it -- where either is such a short lane that
+# change has no room either, and the crossing costs TIGHT more. A PRICE, not a rule: a few such crossings may be the
+# best a tight place allows, or all it allows. TIGHT: as an end the route must repair, RIGID)
+SHORT = 1.0
+TIGHT = RIGID
 BACK = 0           # (off: the step's own price keeps a lane from crawling to an exit behind its ball)
 # -- the structure
 PADVIA = True           # a via in a pad where the fab ladder has one that fits
@@ -127,7 +142,7 @@ def behind(R, p, ball_xy, to_xy):
 
 
 def short_len(rules, pair=False):
-    """the least length between a lane's two exits, along the way between its two parts, that leaves a change of layer
+    """the least gap between a lane's two parts (box_gap) that leaves a change of layer
     a place -- the lanes' route's own sizes: braid.VIA_NEED and LANE_MIN, whole_solve's FACE_ZONE at each end (three via
     rooms and a lane pitch) and a change's own room (two via rooms; a pair's, its own pitch more)"""
     vneed = rules['via_size'] / 2 + rules['clearance'] + 0.005 + rules['track'] / 2 + 0.03
@@ -135,10 +150,17 @@ def short_len(rules, pair=False):
     return SHORT * (8 * vneed + 2 * pitch + (pitch if pair else 0.0))
 
 
-def along(a, b, d):
-    """how far point b stands from point a along the unit direction d (mm, unsigned): a lane's length as the lanes'
-    route measures its window -- along the way between its two parts, not along the lane"""
-    return abs((b[0] - a[0]) * d[0] + (b[1] - a[1]) * d[1])
+def box_of(R):
+    """array R's box on the board, (x0, y0, x1, y1): the ring its lanes leave it by"""
+    (x0, y0), (x1, y1) = R.xy((0, 0)), R.xy((R.ni - 1, R.nj - 1))
+    return (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+
+
+def box_gap(a, b):
+    """how far two boxes (x0, y0, x1, y1) stand apart (mm): the gap between them across or along, the larger; 0 where
+    they overlap. A lane's length as the lanes' route measures its window -- outside both its parts, along the way
+    between them, not along the lane"""
+    return max(b[0] - a[2], a[0] - b[2], b[1] - a[3], a[1] - b[3], 0.0)
 def hand_sign(d, p_pt, n_pt, arriving=False):
     """+1 / -1: the side of the travel the P leg lies on at a pair's end -- leaving along the escape direction d, or
     arriving against it (pairs.hand); 0 undecided"""
@@ -195,6 +217,8 @@ class Fronts:
             import rules as _rules
             _rules.install_defaults()
             import whole_ends
+            r_ = _rules.active()
+            self.front_reach = 4 * r_.via_need + r_.lane_min if FRONT_REACH == 'board' else float(FRONT_REACH)
         self.we, self.pcb, self.kids = whole_ends, pcb, frozenset(kids)
         self.memo, self.n, self.t = {}, 0, 0.0
         # (a net's own pads on the board, a part: only a net with one beside an exit reads that exit otherwise than
@@ -204,7 +228,7 @@ class Fronts:
             for q in fp.pads:
                 if q.net_id:
                     self.own[q.net_id].append((ref, q.global_x, q.global_y, max(q.size_x, q.size_y) / 2))
-        self.reach = whole_ends.FRONT_REACH + 0.5
+        self.reach = self.front_reach + 0.5
 
     def skip(self, st, k):
         """the parts a lane of the bus `st` runs to from its end k: their pads no block to it (whole_ends.own_parts)"""
@@ -216,7 +240,13 @@ class Fronts:
         t_ = time.time()
         m = types.SimpleNamespace(direction=FACE_DIR[R.face(p)], exit_pt=R.xy(p), layer=L, kind='surface')
         with self.given():
-            lev = self.we._front(self.pcb, net, m, self.kids, skip)[0]
+            # (read at the lattice's own reach -- the step around it reads its own, whole_ends.FRONT_REACH as it set it)
+            was_ = self.we.FRONT_REACH
+            self.we.FRONT_REACH = self.front_reach
+            try:
+                lev = self.we._front(self.pcb, net, m, self.kids, skip)[0]
+            finally:
+                self.we.FRONT_REACH = was_
         self.n += 1
         self.t += time.time() - t_
         return lev
@@ -444,6 +474,21 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
     R.others = {}
     R.local = {}
     valid = lambda s, net: (s in R.site_ok or R.site_nets.get(s) == net) and not in_fill(s, net)
+    # (A POURED NET'S BALL IS DROPPED TO ITS PLANE: its via stands inside the outline of a pour of its net, where no
+    # pour of another net fills before it -- joint_escape.on_own_plane, the test the group's model drops a plane ball
+    # by. On a layer split among several supplies a via beside the ball can stand in another rail's island, joined to
+    # no pour once the board is filled. A ball with no such place for a via keeps every place: it is a signal's then,
+    # a via for a track to reach)
+    import joint_escape as je
+    regions_ = je.zone_regions(pcb)
+    onp_ = {}
+
+    def on_plane(s_, net):
+        key = (s_, net)
+        if key not in onp_:
+            onp_[key] = je.on_own_plane(regions_, net, R.xy(s_))
+        return onp_[key]
+    R.on_plane, R.plane_need = on_plane, set()
     by = collections.defaultdict(list)
     npads = collections.Counter(q.net_id for fp in pcb.footprints.values() for q in fp.pads)
     for p in R.pads:
@@ -476,12 +521,15 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
                         if TIES == 1 and (b[0] + 2 * a_, b[1] + 2 * c_) in pts:
                             R.free[R.pad_layer].discard((b[0] + a_, b[1] + c_))     # (the strap between two tied balls)
                 own_ = {pat_site(R, b) for b in grp} if PAT else set()
-                R.resv.items[(net, b0)] = sorted({s_ for b in grp for s_ in sites_of(R, b) if valid(s_, net)},
-                                                 key=lambda s_: (s_ not in own_, s_))
-                if PADVIA:
-                    # (PADVIA: ...or a via IN one of its balls' pads, as the standard field drops a plane ball's --
-                    # asked for after the sites beside the balls)
-                    R.resv.items[(net, b0)] += sorted(b for b in grp if b in R.inpad and valid(b, net))
+                cand_ = {s_ for b in grp for s_ in sites_of(R, b) if valid(s_, net)}
+                # (PADVIA: ...or a via IN one of its balls' pads, as the standard field drops a plane ball's --
+                # asked for after the sites beside the balls)
+                inp_ = sorted(b for b in grp if b in R.inpad and valid(b, net)) if PADVIA else []
+                if any(on_plane(s_, net) for s_ in cand_) or any(on_plane(b, net) for b in inp_):
+                    cand_ = {s_ for s_ in cand_ if on_plane(s_, net)}
+                    inp_ = [b for b in inp_ if on_plane(b, net)]
+                    R.plane_need.update(grp)
+                R.resv.items[(net, b0)] = sorted(cand_, key=lambda s_: (s_ not in own_, s_)) + inp_
         elif OTHERS_VIA:
             # (every ball of another signal net a via site of its own, as a poured ball that ties to none)
             for p in pads:
@@ -597,13 +645,17 @@ def serve(R):
                 mids[mid] = nb
                 stack.append(nb)
 
+    need = R.plane_need
+    okp = lambda s, b, net: b not in need or R.on_plane(s, net)       # noqa: E731  (a plane ball's via on its plane)
+
     def site_for(b, net):
         sites = sites_of(R, b)
-        got = next((s for s in sites if vnet.get(s) == net), None)
+        got = next((s for s in sites if vnet.get(s) == net and okp(s, b, net)), None)
         if got is None:
-            got = next((s for s in sites if s not in vnet and valid(s, net) and match.get(s, (net,))[0] == net
+            got = next((s for s in sites if s not in vnet and valid(s, net) and okp(s, b, net) and match.get(s, (net,))[0] == net
                         and free(s) and spaced(s) and not closes(s)), None)
-        if got is None and b in inpad and b not in vnet and valid(b, net) and match.get(b, (net,))[0] == net and free(b) and spaced(b):
+        if got is None and b in inpad and b not in vnet and valid(b, net) and okp(b, b, net) and match.get(b, (net,))[0] == net \
+                and free(b) and spaced(b):
             got = b
         return got
     # 1. (the kept sites: the matching the lanes were routed under)
@@ -611,7 +663,7 @@ def serve(R):
         net = it[0]
         b = next((b_ for b_ in ([s_] + balls_by(R, s_))
                   if sup.get(b_) == net and b_ not in own and (b_ != s_ or b_ in inpad) and (b_ == s_ or s_ in sites_of(R, b_))), None)
-        if b is not None and valid(s_, net) and free(s_) and spaced(s_):
+        if b is not None and valid(s_, net) and okp(s_, b, net) and free(s_) and spaced(s_):
             vnet[s_] = net
             own[b] = s_
     # 2. (the straps from them)
@@ -621,7 +673,8 @@ def serve(R):
     rest = [b for b in sup if b not in own]
     if rest:
         n_opt = {b: sum(1 for s in sites_of(R, b)
-                        if vnet.get(s, sup[b]) == sup[b] and valid(s, sup[b]) and match.get(s, (sup[b],))[0] == sup[b] and (s in vnet or free(s)))
+                        if vnet.get(s, sup[b]) == sup[b] and valid(s, sup[b]) and okp(s, b, sup[b])
+                        and match.get(s, (sup[b],))[0] == sup[b] and (s in vnet or free(s)))
                  for b in rest}
         for b in sorted(rest, key=lambda b_: (sup[b_] not in R.plane_nets, n_opt[b_], b_)):
             if b in own:
@@ -886,141 +939,59 @@ def taken(R, s, but=None):
 N_ROUTE = [0]           # the lanes' routes asked for so far: the measure of the search's work (a count, not a clock)
 
 
+DIR8 = ORTH + DIAG       # (a cut step's bit in a point's mask, as the compiled route reads them)
+
+
+def _route_static(R, layers):
+    """the array's fixed facts as the compiled route reads them (built once an array, after prepare): a layer's points
+    a track may stand on, and the steps out of each point that do not clear a pad (a bit of DIR8 a point); the
+    pattern's sites (the flat index of the ball each is the site of, else -1); and each net's via sites, asked as the
+    route comes to them (0 not yet asked, 1 a via may stand there, 2 not)"""
+    key = tuple((L, len(R.free.get(L, ()))) for L in layers) + (len(R.pat_of),)
+    lr = getattr(R, '_route_static', None)
+    if lr is None or lr['key'] != key:
+        n = R.ni * R.nj
+        free, cut = {}, {}
+        for L in layers:
+            a = np.zeros(n, np.uint8)
+            for i, j in R.free.get(L, ()):
+                a[i * R.nj + j] = 1
+            free[L] = a
+            c = np.zeros(n, np.uint8)
+            for p, q in R.cut.get(L, ()):
+                c[p[0] * R.nj + p[1]] |= 1 << DIR8.index((q[0] - p[0], q[1] - p[1]))
+            cut[L] = c
+        pat = np.full(n, -1, np.int32)
+        for s_, b_ in R.pat_of.items():
+            pat[s_[0] * R.nj + s_[1]] = b_[0] * R.nj + b_[1]
+        lr = R._route_static = {'key': key, 'free': free, 'cut': cut, 'pat': pat, 'via': {}}
+    return lr
+
+
 def route(R, leg, pad, net, layers, pl, inner, exit_cost, forbid, push=False, keep=()):
     """the cheapest path of `leg` from its ball to the array's edge under exit_cost(layer, edge point); None, or
-    {'cost', 'pts': [(layer, point)..], 'via': point or None, 'exit': (layer, point)}"""
+    {'cost', 'pts': [(layer, point)..], 'via': point or None, 'exit': (layer, point)}. The search is grid_router's
+    lattice_route (Rust), on the array's live state as it stands: a step along a row or column, the ball's first also
+    on the diagonal, a via from the pads' layer to each other; what another lane's or another net's copper in the way
+    costs -- a lane's own way out of `keep` never moved; with `push`, another bus lane moved at a price; another net's
+    escape always gives way to a bus lane -- a track between two vias, a pattern's site another ball wants, the ring
+    and a layer's dearness"""
     N_ROUTE[0] += 1
     ball = R.ball[pad.pad_number]
-    pat = pat_site(R, ball)
-    lay = [pl] + inner
+    lay = [pl] + list(inner)
     dear = getattr(R, 'dear', None) or {}
-
-    bus = leg[0] != '#'
-
-    def hard(v):
-        return v is not None and v != leg and (v in keep or not (bus and (push or v[0] == '#')))
-
-    def soft(v):
-        # (another net's escape gives way to a bus lane; with `push`, so does another bus lane, at a price)
-        if not bus or v is None or v == leg:
-            return 0.0
-        return 1.0 if v[0] == '#' else (RIP / SOFT if push else 0.0)
-
-    vias_, match_, pat_of_, tight_ = R.vias, R.resv.match, R.pat_of, R.tight
-    cut_ = R.cut
-    ni1_, nj1_ = R.ni - 1, R.nj - 1
-    step_ = R.step
-
-    def cell(L, m):
-        """None where a track of this lane cannot stand on m of layer L; else what standing there costs more"""
-        if m in forbid or m not in R.free[L]:
-            return None
-        o, v = R.occ[L].get(m), vias_.get(m)
-        if o is None and v is None:
-            x = 0.0
-        elif hard(o) or hard(v):
-            return None
-        else:
-            x = SOFT * (soft(o) + soft(v))
-        if pat_of_ and pat_of_.get(m, ball) != ball:
-            x += SITEC
-        if tight_:
-            # (the real room: a track passes beside ONE via, drawn a hair off it; between TWO it does not fit)
-            for n1, n2 in (((m[0] + 1, m[1]), (m[0] - 1, m[1])), ((m[0], m[1] + 1), (m[0], m[1] - 1))):
-                w1 = vias_.get(n1)
-                if not ((w1 is not None and w1 != leg) or n1 in match_):
-                    continue
-                v1 = True
-                w2 = vias_.get(n2)
-                v2 = (w2 is not None and w2 != leg) or n2 in match_
-                if v1 and v2:
-                    if hard(w1) and hard(w2):
-                        return None
-                    x += SOFT * (soft(w1) + soft(w2) + (n1 in R.resv.match) + (n2 in R.resv.match)) + (RIP if hard(w1) or hard(w2) else 0.0) * 0
-                    if (hard(w1) and not (n2 in R.resv.match or soft(w2))) or (hard(w2) and not (n1 in R.resv.match or soft(w1))):
-                        return None
-        return x
-
-    def via_at(p):
-        """None where this lane's via cannot stand on p; else what it costs more"""
-        if p in forbid or not R.valid(p, net) or hard(R.vias.get(p)):
-            return None
-        x = SOFT * soft(R.vias.get(p))
-        for L in layers:
-            o = R.occ[L].get(p)
-            if hard(o):
-                return None
-            x += SOFT * soft(o)
-        for a_, c_ in R.vnear:
-            nb = (p[0] + a_, p[1] + c_)
-            w = R.vias.get(nb)
-            if hard(w):
-                return None
-            x += SOFT * (soft(w) + (nb in R.resv.match))
-        for a_, c_ in ORTH:
-            nb = (p[0] + a_, p[1] + c_)
-            if R.tight:
-                # (a track beside ONE via stands, drawn a hair off it -- whichever of the two came first; between TWO
-                # it does not fit: a via here beside another lane's track only where no via, and no kept site, stands
-                # on that track's other side)
-                far = (p[0] + 2 * a_, p[1] + 2 * c_)
-                squeezed = VIA_BESIDE and (far in R.vias or far in R.resv.match)
-                for L in layers:
-                    o = R.occ[L].get(nb)
-                    if hard(o) and (squeezed or not VIA_BESIDE):
-                        return None
-                    x += SOFT * (soft(o) + (1.0 if hard(o) else 0.0))
-        return x
-
-    dist, prev = {(0, ball): 0.0}, {}
-    hq = [(0.0, 0, ball)]
-    best = None
-    while hq:
-        d, li, p = heapq.heappop(hq)
-        if d > dist.get((li, p), 1e18) + 1e-12:
-            continue
-        if best is not None and d >= best[0]:
-            break
-        if R.edge(p):
-            c = d + exit_cost(lay[li], p)
-            if best is None or c < best[0]:
-                best = (c, li, p)
-            continue
-        steps = [(li, (p[0] + a_, p[1] + c_), step_ + dear.get(lay[li], 0.0)) for a_, c_ in ORTH]
-        if RING:
-            dp_ = min(p[0], ni1_ - p[0], p[1], nj1_ - p[1])
-            if dp_ <= 1:
-                steps = [(lj_, m_, w_ + (RING if min(m_[0], ni1_ - m_[0], m_[1], nj1_ - m_[1]) == dp_ else 0.0)) for lj_, m_, w_ in steps]
-        if li == 0 and p == ball:
-            steps += [(0, (p[0] + a_, p[1] + c_), step_ * 1.4) for a_, c_ in DIAG]
-        for lj, m, w in steps:
-            if not (0 <= m[0] < R.ni and 0 <= m[1] < R.nj) or (p, m) in cut_[lay[lj]]:
-                continue
-            cx_ = cell(lay[lj], m)
-            if cx_ is None:
-                continue
-            w += cx_
-            if d + w < dist.get((lj, m), 1e18):
-                dist[(lj, m)] = d + w
-                prev[(lj, m)] = (li, p)
-                heapq.heappush(hq, (d + w, lj, m))
-        vx_ = via_at(p) if li == 0 else None
-        if vx_ is not None:
-            w = VIA + (INPAD if p == ball else 0.0) + vx_ + (PAT if PAT and p != pat else 0.0)
-            for lj in range(1, len(lay)):
-                if d + w < dist.get((lj, p), 1e18):
-                    dist[(lj, p)] = d + w
-                    prev[(lj, p)] = (li, p)
-                    heapq.heappush(hq, (d + w, lj, p))
-    if best is None:
+    lr = _route_static(R, list(dict.fromkeys(list(layers) + lay)))
+    vc = lr['via'].get(net)
+    if vc is None:
+        vc = lr['via'][net] = np.zeros(R.ni * R.nj, np.uint8)
+    got = _lattice_route(R.ni, R.nj, ball, lay, list(layers), lr['free'], lr['cut'], lr['pat'], vc, R.valid, net,
+                         R.occ, R.vias, R.resv.match, forbid, keep, leg, push, R.tight, list(R.vnear), R.step,
+                         [dear.get(L, 0.0) for L in lay], RING, SOFT, RIP, SITEC, VIA, INPAD, PAT, pat_site(R, ball),
+                         VIA_BESIDE, exit_cost)
+    if got is None:
         return None
-    pts, k = [], (best[1], best[2])
-    while k is not None:
-        pts.append((lay[k[0]], k[1]))
-        k = prev.get(k)
-    pts = pts[::-1]
-    via = next((b[1] for a, b in zip(pts, pts[1:]) if a[0] != b[0]), None)
-    return {'cost': best[0], 'pts': pts, 'via': via, 'exit': (lay[best[1]], best[2])}
+    cost, pts, via, (xl, xi, xj) = got
+    return {'cost': cost, 'pts': [(lay[li], (i, j)) for li, i, j in pts], 'via': via, 'exit': (lay[xl], (xi, xj))}
 
 
 def moved_by(R, leg, r, layers):
@@ -1071,3 +1042,1022 @@ def rip(R, leg):
     if r['via'] is not None and R.vias.get(r['via']) == leg:
         del R.vias[r['via']]
     return r
+
+
+def rivers(st):
+    """the place of each net of the plan state `st` in its RIVERS -- the nets whose taut paths run together
+    (fanout_from_plan.plan_state's buses), largest first, the rest after them, a pair whole: the order the standard
+    step's ladder gives a bus (make_bench.write_ladder). {net: place}"""
+    import make_bench as _mb
+    bs_ = sorted((list(b_) for b_ in st.get('buses') or ()), key=len, reverse=True)
+    in_ = {n_ for b_ in bs_ for n_ in b_}
+    lad = [n_ for rv_ in _mb.pairs_whole(bs_ + [[n_] for n_ in st['launch'] if n_ not in in_]) for n_ in rv_]
+    return {n_: i_ for i_, n_ in enumerate(lad)}
+
+
+def solve_pair(cap, Bp, rules, layers, passes=6, ban=None, start=0):
+    """ONE BUS BETWEEN TWO BALL ARRAYS: the bus of capture `cap` on the board `Bp` (parsed), its lanes LINED UP -- a
+    lane's cost at an array is how far its place round it is from its place round the other, each in its array's own
+    spread, so the lanes keep one order at both -- routed one at a time and again, in passes, until none moves; the
+    lanes on the pads' layer at both ends chosen exactly first; the last repairs as the group's. The state is left in
+    the two arrays, which are returned (the source's, the destination's): each lane's route under its name there.
+    `ban` {(x, y): net}: the points no via of another net may stand on (a walled pad's lesson). `start`: the order the
+    lanes are taken in -- 0 by name, 1 by their balls' place across the trunk at the source, 2 the same the other way,
+    3 by their place at the destination, 4 by the capture's rivers. Returns (the source's array, the destination's, the state's worth: est())"""
+    import pickle  # noqa: F401
+    st = dict(cap['st'])
+
+    def same(pad):
+        return next(q for q in Bp.footprints[pad.component_ref].pads if q.pad_number == pad.pad_number)
+    st['src_pad'] = {l_: same(p_) for l_, p_ in cap['st']['src_pad'].items()}
+    st['dst_pad'] = {l_: same(p_) for l_, p_ in cap['st']['dst_pad'].items()}
+    st['byname'] = dict(cap['st']['byname'])
+    for l_, p_ in st['src_pad'].items():
+        st['byname'][l_] = (p_.net_id, Bp.nets[p_.net_id])
+    st['pcb'] = Bp
+    pcb = Bp
+    t0 = time.time()
+    drefs = sorted({p.component_ref for p in st['dst_pad'].values()})
+    if len(drefs) != 1:
+        raise SystemExit(f'lattice: {st["sref"]}: {len(drefs)} destination parts -- one array each end only, here')
+
+    def centre(ref):
+        ps = pcb.footprints[ref].pads
+        return ((min(p.global_x for p in ps) + max(p.global_x for p in ps)) / 2,
+                (min(p.global_y for p in ps) + max(p.global_y for p in ps)) / 2)
+    # (the capture's board carries the bus's own earlier copper inside the arrays: off, the balls as they come)
+    import copy
+    own = {st['byname'][l_][0] for l_ in st['src_pad'] if l_ in st['dst_pad']}
+    n_own = (sum(1 for s_ in pcb.segments if s_.net_id in own), sum(1 for v_ in pcb.vias if v_.net_id in own))
+    pcb = copy.copy(pcb)
+    pcb.segments = [s_ for s_ in pcb.segments if s_.net_id not in own]
+    pcb.vias = [v_ for v_ in pcb.vias if v_.net_id not in own]
+    A = RE.Array(pcb, st['sref'], layers, rules, centre(drefs[0]))
+    B = RE.Array(pcb, drefs[0], layers, rules, centre(st['sref']))
+    # (the sites a walled pad's lesson names: a via there of that pad's own net alone)
+    for (bx_, by_), bn_ in (ban or {}).items():
+        for R_ in (A, B):
+            for i_ in range(R_.ni):
+                for j_ in range(R_.nj):
+                    q_ = R_.xy((i_, j_))
+                    if math.hypot(q_[0] - bx_, q_[1] - by_) < 0.01:
+                        R_.site_ok.discard((i_, j_))
+                        R_.site_nets[(i_, j_)] = bn_
+    legs = [l_ for l_ in st['src_pad'] if l_ in st['dst_pad']]
+    pl = A.pad_layer
+    zones = getattr(pcb, 'zones', []) or []
+    plane_nets = {z.net_id for z in zones}
+    # (the planes step's pours, read as the chain reads them: an INNER layer with a pour is a plane, kept off; a
+    # pour on an outer layer is a fill round the routing there, and the layer is the lanes' as any other)
+    cu_ = list(pcb.board_info.copper_layers)
+    inner = [l_ for l_ in layers if l_ != pl and l_ not in {z.layer for z in zones if z.layer not in (cu_[0], cu_[-1])}]
+    if not inner:
+        inner = [l_ for l_ in layers if l_ != pl]       # (two layers: the poured one is the only other)
+    elif PLANE:
+        pour_ = [l_ for l_ in layers if l_ != pl and l_ not in inner]
+        inner = inner + pour_
+        A.dear = B.dear = {l_: PLANE for l_ in pour_}
+    Rs = (A, B)
+    pads = {l_: (st['src_pad'][l_], st['dst_pad'][l_]) for l_ in legs}
+    nid = {l_: st['byname'][l_][0] for l_ in legs}
+    bus_pads = {(Rs[k].ref, pads[l_][k].pad_number) for l_ in legs for k in (0, 1)}
+    prepare(A, pcb, layers, rules, bus_pads, plane_nets, 1.0)
+    prepare(B, pcb, layers, rules, bus_pads, plane_nets, -1.0)
+    WY = Ways(cap['env'], pcb, layers, pl, rules, {A.ref, B.ref}) if WAY else None
+
+    def other_xy(l_, k):
+        # (where lane l_'s other end stands: its exit there as laid, else its ball)
+        r_ = Rs[1 - k].routes.get(l_)
+        return Rs[1 - k].xy(r_['exit'][1]) if r_ is not None else (pads[l_][1 - k].global_x, pads[l_][1 - k].global_y)
+    # (a rigid end -- on the pads' layer, no via -- with something between it and the lane's other end)
+    wcost = lambda l_, k, L, p: WAY if WY and L == pl and WY.between(Rs[k].xy(p), other_xy(l_, k)) else 0.0
+    wlev = lambda l_, k: bool(WY and l_ in Rs[k].routes and Rs[k].routes[l_]['exit'][0] == pl
+                              and WY.between(Rs[k].xy(Rs[k].routes[l_]['exit'][1]), other_xy(l_, k)))
+
+    def pair_hand(l_, k, p=None):
+        """the hand of lane l_'s pair at array k as its two legs stand there -- l_'s own exit at p where given"""
+        m2 = mate.get(l_)
+        R = Rs[k]
+        if m2 is None or m2 not in R.routes or (p is None and l_ not in R.routes):
+            return 0
+        mine_ = p if p is not None else R.routes[l_]['exit'][1]
+        a_, b_ = (mine_, R.routes[m2]['exit'][1]) if l_ < m2 else (R.routes[m2]['exit'][1], mine_)
+        return hand_sign(NRMV[R.face(mine_)], R.xy(a_), R.xy(b_), arriving=(k == 1))
+    hcost = lambda l_, k, p: HANDS if HANDS and pair_hand(l_, k, p) * pair_hand(l_, 1 - k) < 0 else 0.0
+
+    # (the length every lane of the bus has for a change of layer: the gap between the two arrays' boxes, whatever
+    # faces it leaves and arrives by -- a lane off a side face runs along that face to the gap and has the gap, no
+    # more. Not its two exits' distance along the line between the arrays' centres: where they stand askew that reads a
+    # lane across a narrow gap, its ends apart along the faces, as long enough)
+    apart = box_gap(box_of(Rs[0]), box_of(Rs[1]))
+
+    def is_short(l_, k, p=None):
+        """lane l_ (out of array k, or leaving it at p) with less room between the two arrays than a change of layer
+        asks"""
+        if not SHORT or (p is None and l_ not in Rs[k].routes):
+            return False
+        return apart < short_len(rules, l_ in mate)
+    # (the ends that want a via: a pad of the net on another part, not on the pads' layer and not drilled, beside
+    # the ball)
+    pull = set()
+    if PULL:
+        for l_ in legs:
+            for k in (0, 1):
+                R_ = Rs[k]
+                (bx0, by0), (bx1, by1) = R_.xy((2, 2)), R_.xy((R_.ni - 3, R_.nj - 3))
+                if any(q.net_id == nid[l_] and not q.drill and pl not in q.layers and '*.Cu' not in q.layers
+                       and bx0 - R_.ptx <= q.global_x <= bx1 + R_.ptx and by0 - R_.pty <= q.global_y <= by1 + R_.pty
+                       for ref_, fp_ in pcb.footprints.items() if ref_ not in (A.ref, B.ref) for q in fp_.pads):
+                    pull.add((l_, k))
+    RM = Rooms(pcb, rules, {A.ref, B.ref}) if CROWD else None
+    if RM is not None and WY is not None:
+        RM.keepouts(pl, WY.boxes)
+
+    def crowd(k, but=None, plus=None):
+        """what the faces of array k hold over their room, as the lanes stand -- lane `but` left out, an exit
+        `plus` (layer, point) counted in: {(face, None or layer): lanes over}"""
+        R = Rs[k]
+        cnt = collections.Counter()
+        for l_ in legs:
+            r_ = R.routes.get(l_)
+            if r_ is None or l_ == but:
+                continue
+            cnt[(R.face(r_['exit'][1]), None)] += 1
+            cnt[(R.face(r_['exit'][1]), r_['exit'][0])] += 1
+        if plus is not None:
+            cnt[(R.face(plus[1]), None)] += 1
+            cnt[(R.face(plus[1]), plus[0])] += 1
+        return {key: n_ - RM.cap(R, key[0], key[1]) for key, n_ in cnt.items() if n_ > RM.cap(R, key[0], key[1])}
+    FR = Fronts(cap['env'], pcb, own) if FRONT else None
+    fskip = [FR.skip(st, k) for k in (0, 1)] if FR else None
+    fcost = lambda l_, k, L, p: (0.0, FRONT, FRONT2)[FR.level(Rs[k], fskip[k], nid[l_], L, p)] if FR else 0.0
+    flev = lambda l_, k: FR.level(Rs[k], fskip[k], nid[l_], *Rs[k].routes[l_]['exit']) if FR and l_ in Rs[k].routes else 0
+    far_face = [min((('E', (1, 0)), ('W', (-1, 0)), ('N', (0, -1)), ('S', (0, 1))),
+                    key=lambda fn: fn[1][0] * R.d[0] + fn[1][1] * R.d[1])[0] for R in Rs]
+    import pairs as _pairs
+    _nm, prs = _pairs.members(list(st['launch']))
+    mate = {}
+    for pn, nn in prs.values():
+        if pn in pads and nn in pads:
+            mate[pn], mate[nn] = nn, pn
+    nat = {l_: (A.off(pads[l_][0]), -B.off(pads[l_][1])) for l_ in legs}
+    sig = [max(1e-6, (sum(v[k] ** 2 for v in nat.values()) / len(nat) - (sum(v[k] for v in nat.values()) / len(nat)) ** 2) ** 0.5)
+           for k in (0, 1)]
+    mean = [sum(v[k] for v in nat.values()) / len(nat) for k in (0, 1)]
+    u_nat = {l_: tuple((nat[l_][k] - mean[k]) / sig[k] for k in (0, 1)) for l_ in legs}
+
+    def end_of(l_, k):
+        r = Rs[k].routes.get(l_)
+        return None if r is None else (r['exit'][0], (Rs[k].t[r['exit'][1]] - mean[k]) / sig[k], 1 if r['via'] is not None else 0)
+
+    def make_exit(leg, k):
+        R, o = Rs[k], 1 - k
+        eo = end_of(leg, o)
+        tgt = eo[1] if eo else u_nat[leg][o]
+        others = []
+        for j in legs:
+            if j == leg:
+                continue
+            ek, ej = end_of(j, k), end_of(j, o)
+            if ek and ej and eo and (XPART or ej[0] == eo[0]):
+                others.append((ek[0], ek[1], ej[1], ej[0], is_short(j, k)))
+        short_at = {}           # (this lane too short for a change, by the place it would leave from)
+        m_ = mate.get(leg)
+        em = end_of(m_, k) if m_ else None
+        tm = R.t[R.routes[m_]['exit'][1]] if em else None
+        oth = [(R.t[r_['exit'][1]], outside(R, R.t[r_['exit'][1]], but=leg)) for l2, r_ in R.routes.items() if FENCE and l2[0] == '#' and not R.local.get(l2)]
+        # (the pairs standing at this array: no other lane's end between a pair's two tips on their layer)
+        gaps = []
+        for pn_, nn_ in prs.values():
+            if leg in (pn_, nn_) or pn_ not in R.routes or nn_ not in R.routes:
+                continue
+            ra, rb = R.routes[pn_]['exit'], R.routes[nn_]['exit']
+            if ra[0] == rb[0]:
+                gaps.append((ra[0], min(R.t[ra[1]], R.t[rb[1]]), max(R.t[ra[1]], R.t[rb[1]])))
+
+        banned = ban.get((leg, k))
+        wanted = want.get((leg, k))
+        # (the lanes each face holds now, this one aside: what this lane pays for leaving by a face over its room)
+        if RM is not None:
+            cn_ = collections.Counter()
+            for l2 in legs:
+                r2 = R.routes.get(l2)
+                if r2 is not None and l2 != leg:
+                    cn_[(R.face(r2['exit'][1]), None)] += 1
+                    cn_[(R.face(r2['exit'][1]), r2['exit'][0])] += 1
+        one_ = only.get((leg, k))
+        bxy, oball = (pads[leg][k].global_x, pads[leg][k].global_y), (pads[leg][1 - k].global_x, pads[leg][1 - k].global_y)
+
+        def cost(L, p):
+            u = (R.t[p] - mean[k]) / sig[k]
+            c = ALIGN * abs(u - tgt) + (200.0 if L == banned else 0.0) + (5.0 if wanted and R.face(p) != wanted else 0.0)
+            if one_ is not None:
+                # (a pair laid together: on the one layer asked, and its first leg where the second has a place
+                # beside it -- a free point of the edge two steps off at most, by the same face)
+                if L != one_:
+                    c += 200.0
+                elif not em and not any(
+                        q_ != p and R.edge(q_) and R.face(q_) == R.face(p) and q_ in R.free[L] and R.occ[L].get(q_) is None
+                        for d_ in (-2, -1, 1, 2) for q_ in ((p[0] + d_, p[1]), (p[0], p[1] + d_))):
+                    c += 30.0
+            c += fcost(leg, k, L, p) + wcost(leg, k, L, p) + hcost(leg, k, p)
+            if L == pl and (leg, k) in pull:
+                c += PULL
+            if BACK and behind(R, p, bxy, oball) > BACK:
+                c += 100.0
+            if RM is not None:
+                f_ = R.face(p)
+                c += CROWD * (max(0.0, cn_[(f_, None)] + 1 - RM.cap(R, f_)) + max(0.0, cn_[(f_, L)] + 1 - RM.cap(R, f_, L)))
+            if k == 0 and R.face(p) == far_face[0]:
+                c += 100.0              # (the braid's frame takes no tooth on the source's far face)
+            sh_ = short_at.get(p)
+            if sh_ is None:
+                sh_ = short_at[p] = is_short(leg, k, p)
+            if eo and L != eo[0]:
+                c += CHANGE + (TIGHT if sh_ else 0.0)
+            if eo and not XPART:
+                c += CROSS * sum(1 for Lj, uj, uo, _Lo, _sj in others if Lj == L and (u - uj) * (eo[1] - uo) < 0)
+            elif eo:
+                # (every lane it stands out of order with between the arrays: a crossing where the two run on one
+                # layer -- or the same two -- throughout; where they share a layer at some end, one of them must
+                # be off it where they cross, XPART)
+                # (A CROSSING NEEDS ROOM: the one that is off the shared layer changes before they cross, and they
+                # cross before the shorter of the two ends -- where either is too short for a change of layer, its
+                # whole length inside the arrays' face zones, that change has no room: TIGHT more)
+                mine_ = {L, eo[0]}
+                for Lj, uj, uo, Lo, sj in others:
+                    if (u - uj) * (eo[1] - uo) < 0 and (Lj in mine_ or Lo in mine_):
+                        c += (CROSS if mine_ == {Lj, Lo} else XPART) + (TIGHT if (sh_ or sj) else 0.0)
+            if em:
+                # (a pair's two tips side by side on one layer: two lattice steps apart at most)
+                c += (50.0 if L != em[0] else 0.0) + (50.0 if abs(R.t[p] - tm) > 2.2 * max(R.hx, R.hy) else 0.0)
+                c += 50.0 * sum(1 for j in legs if j not in (leg, m_) and j in R.routes and R.routes[j]['exit'][0] == L
+                                and min(R.t[p], tm) < R.t[R.routes[j]['exit'][1]] < max(R.t[p], tm))
+            c += 50.0 * sum(1 for Lg, lo_, hi_ in gaps if Lg == L and lo_ < R.t[p] < hi_)
+            # (a lane leaving farther round fences the other nets' ways out it passes: dear where it closes one)
+            tp = R.t[p]
+            for to_, lo2 in oth:
+                if to_ * tp > 0 and abs(tp) > abs(to_) and L not in lo2 and len(lo2) + 1 >= nlay:
+                    c += 3.0
+            return c
+        return cost
+
+    nlay = 1 + len(inner)
+
+    def outside(R, t, but=None, plus=None):
+        """the layers of the bus's lanes that pass OUTSIDE a way out at place t round the array: those leaving
+        it farther round on the same side, on their way to the other array"""
+        ls = {r_['exit'][0] for l2, r_ in R.routes.items() if l2[0] != '#' and l2 != but
+              and R.t[r_['exit'][1]] * t > 0 and abs(R.t[r_['exit'][1]]) > abs(t)}
+        if plus is not None:
+            ls.add(plus)
+        return ls
+
+    def fence(R, key=None):
+        near_ = R.local.get(key) if key else None
+        if not FENCE:
+            return lambda L, p: 0.0
+        if near_:
+            # (a net that only goes to a part beside the array: out toward that part)
+            return lambda L, p: 0.3 * min(math.hypot(R.xy(p)[0] - g[0], R.xy(p)[1] - g[1]) for g in near_)
+        return lambda L, p: 100.0 if len(outside(R, R.t[p])) >= nlay else 0.2 * len(outside(R, R.t[p]))
+
+    def escape(R, key):
+        """another net's own lane: the cheapest way out from any of its balls, on any layer -- and not behind the
+        bus's lanes on every layer (it would leave its array only to be fenced in)"""
+        net, pds = R.others[key]
+        best = None
+        for pad in pds:
+            r = route(R, key, pad, net, layers, pl, inner, lambda L, p: 0.0, set())
+            if r is not None and (best is None or r['cost'] < best['cost']):
+                best = r
+        forbid = set()
+        for _ in range(4):
+            best = None
+            for pad in pds:
+                r = route(R, key, pad, net, layers, pl, inner, fence(R, key), forbid)
+                if r is not None and (best is None or r['cost'] < best['cost']):
+                    best = r
+            if best is None or best['cost'] >= 100.0:
+                return False
+            hold = held_by(R, best)
+            put(R, key, best)
+            ok_, cut = settle(R, hold)
+            if ok_:
+                return True
+            rip(R, key)
+            hold = hold | {(b_[0] + a_, b_[1] + c_) for b_ in cut for a_, c_ in DIAG + ORTH}
+            forbid |= {p for _L, p in best['pts'][1:]} & (hold | {(h_[0] + a_, h_[1] + c_) for h_ in hold for a_, c_ in ORTH})
+            if best['via'] is not None:
+                forbid.add(best['via'])
+        return False
+
+    ban = {}            # (leg, array) -> a layer its end may not leave on (the relayer move's)
+    only = {}           # (leg, array) -> the one layer its end may leave on (a pair laid together, pair_fix)
+    want = {}           # (leg, array) -> the face its end is asked to leave by (the seeding's)
+
+    def do(leg, k, deep=0, inn=None):
+        R = Rs[k]
+        inn = inner if inn is None else inn
+        old = rip(R, leg)
+        forbid = set()
+        ballp = R.ball[pads[leg][k].pad_number]
+        for attempt in range(8):
+            push = attempt >= 5 and deep <= depth[0] and budget[0] > 0   # (no way past the others: push bus lanes aside)
+            r = route(R, leg, pads[leg][k], nid[leg], layers, pl, inn, make_exit(leg, k), forbid, push=push)
+            if r is None:
+                if attempt < 5 and deep <= depth[0] and budget[0] > 0:
+                    forbid = set()
+                    r = route(R, leg, pads[leg][k], nid[leg], layers, pl, inn, make_exit(leg, k), forbid, push=True)
+                    if r is None:
+                        break
+                else:
+                    break
+            eo_ = end_of(leg, 1 - k)
+            if attempt == 0 and not push and deep == 0 and budget[0] > 0 and eo_ and r['exit'][0] != eo_[0] and r['cost'] < 40.0:
+                # (ITS OTHER END'S LAYER KEPT FROM IT BY ANOTHER LANE: where its way through the lanes is cheaper
+                # than the way round them onto another layer, that lane is moved -- and laid again after it)
+                r2 = route(R, leg, pads[leg][k], nid[leg], layers, pl, inn, make_exit(leg, k), forbid, push=True)
+                if r2 is not None and r2['exit'][0] == eo_[0] and r2['cost'] < r['cost'] - 0.5:
+                    r = r2
+            if r['cost'] >= 40.0 and not push and deep <= depth[0] and budget[0] > 0:
+                # (a pair's tip kept from its mate's side by another lane: that lane is pushed aside)
+                r2 = route(R, leg, pads[leg][k], nid[leg], layers, pl, inn, make_exit(leg, k), forbid, push=True)
+                if r2 is not None and r2['cost'] < r['cost'] - 1.0:
+                    r = r2
+            if any(v_[0] != '#' for v_ in moved_by(R, leg, r, layers)):
+                budget[0] -= 1
+            mv = moved_by(R, leg, r, layers)
+            tn, Ln = R.t[r['exit'][1]], r['exit'][0]
+            # (...and the other nets this lane would fence in: they look for another way out)
+            mv |= {l2 for l2, r_ in R.routes.items() if FENCE and l2[0] == '#' and not R.local.get(l2) and R.t[r_['exit'][1]] * tn > 0
+                   and abs(tn) > abs(R.t[r_['exit'][1]])
+                   and len(outside(R, R.t[r_['exit'][1]], but=leg, plus=Ln)) >= nlay}
+            sn_ = state(R)
+            olds = {m_: rip(R, m_) for m_ in mv}
+            used = {p for _L, p in r['pts']} | ({r['via']} if r['via'] is not None else set())
+            hold = held_by(R, r)
+            put(R, leg, r)
+            ok, cut = settle(R, hold)
+            if cut:
+                # (a supply ball cut off: the lane stays off the points round it)
+                hold = hold | {(b_[0] + a_, b_[1] + c_) for b_ in cut for a_, c_ in DIAG + ORTH}
+            if ok:
+                for m_ in sorted(mv, key=lambda v: (v[0] == '#', v)):
+                    if not (escape(R, m_) if m_[0] == '#' else do(m_, k, deep + 1)):
+                        ok = False
+                        break
+            if ok:
+                return True
+            # (undo, exactly: the array as it stood before this try -- every lane it moved, and every lane those
+            # moved in turn -- and this lane off the points it could not have)
+            restore(R, sn_)
+            clash = {p for o_ in olds.values() if o_ for _L, p in o_['pts'][1:]} | {o_['via'] for o_ in olds.values() if o_ and o_['via']}
+            beside = {(h_[0] + a_, h_[1] + c_) for h_ in hold for a_, c_ in ORTH}
+            forbid |= ((used & (hold | beside | clash)) - {ballp}) or ({r['via']} if r['via'] is not None else used - {ballp})
+        if old is not None:
+            put(R, leg, old)
+        return False
+
+    budget = [400]
+    depth = [1]         # (how many lanes deep a push may go)
+
+    def lane_cost(l_):
+        """what a lane costs as it stands, in vias: its vias, a change where its ends stand on two layers, a crossing
+        for each lane of its layer it crosses, its ends' places apart, its length"""
+        ea, eb = end_of(l_, 0), end_of(l_, 1)
+        if not (ea and eb):
+            return 1e6
+        c = ea[2] + eb[2] + ((CHANGE + (TIGHT if is_short(l_, 0) else 0.0)) if ea[0] != eb[0] else 0.0) + ALIGN * abs(ea[1] - eb[1])
+        c += sum((0.0, FRONT, FRONT2)[flev(l_, k_)] + (WAY if wlev(l_, k_) else 0.0) for k_ in (0, 1))
+        c += Rs[0].step * len(Rs[0].routes[l_]['pts']) + Rs[1].step * len(Rs[1].routes[l_]['pts'])
+        if ea[0] == eb[0] and not XPART:
+            for j in legs:
+                ja, jb = end_of(j, 0), end_of(j, 1)
+                if j != l_ and ja and jb and ja[0] == jb[0] == ea[0] and (ea[1] - ja[1]) * (eb[1] - jb[1]) < 0:
+                    c += CROSS
+        elif XPART:
+            for j in legs:
+                ja, jb = end_of(j, 0), end_of(j, 1)
+                if j != l_ and ja and jb and (ea[1] - ja[1]) * (eb[1] - jb[1]) < 0 and {ea[0], eb[0]} & {ja[0], jb[0]}:
+                    # (...TIGHT more where the change it asks has no room)
+                    c += (CROSS if {ea[0], eb[0]} == {ja[0], jb[0]} else XPART) + (TIGHT if (is_short(l_, 0) or is_short(j, 0)) else 0.0)
+        return c
+
+    def snap():
+        return [(dict(R.routes), {L: dict(o) for L, o in R.occ.items()}, dict(R.vias), dict(R.resv.match)) for R in Rs]
+
+    def back(sn):
+        for R, (ro, oc, vi, ma) in zip(Rs, sn):
+            R.routes, R.occ, R.vias, R.resv.match = ro, oc, vi, ma
+
+    def est():
+        """the whole state's worth, least first: what must not be (legs not out, pairs split, other nets walled in by
+        the lanes); the vias it predicts (vias, changes, two for each lane that must dip); then how far the lanes'
+        ends stand apart and how long they run in the arrays"""
+        v, x, cover, miss = total()
+        # (no supply ball is cut off in any state: the one gate every change passes holds that, settle)
+        bad = miss + len(splits()) + len(lost()) + n_front[1] + n_pull[0]
+        fine = 0.0
+        for l_ in legs:
+            ea, eb = end_of(l_, 0), end_of(l_, 1)
+            if ea and eb:
+                fine += ALIGN * abs(ea[1] - eb[1]) + Rs[0].step * len(Rs[0].routes[l_]['pts']) + Rs[1].step * len(Rs[1].routes[l_]['pts'])
+        # (an end with a blocked front, or a rigid end with something between, weighs what its exit is charged --
+        # more than the one via it predicts: left so, it is what the lanes' route fails on)
+        return (bad, v + 2 * cover + XPART * n_part[0] + TIGHT * (n_short[0] + n_room[0]) + max(FRONT - 1, 0) * n_front[0] + max(WAY - 1, 0) * n_way[0]
+                + (CROWD * sum(sum(crowd(k_).values()) for k_ in (0, 1)) if RM is not None else 0.0), x, round(fine, 6))
+
+    def both_on_top(l_):
+        """the lane's two ends tried on the pads' layer together, no via: kept where the lane then costs less"""
+        was, sn = est(), snap()
+        ok = do(l_, 1, inn=[]) and do(l_, 0, inn=[]) and do(l_, 1, inn=[])
+        if ok and est() < was:
+            return True
+        back(sn)
+        return False
+
+    # (THE START: the order the lanes are taken in -- by name (0), whatever order the capture gives them in; by their
+    # balls' place across the trunk at the source (1), the other way (2), at the destination (3); by the capture's
+    # rivers (4); a pair at its first leg's. The exact surface's model is built in that order, and the passes, laid
+    # from the trunk's middle out, take lanes standing as far from it in that order)
+    river = rivers(st)
+
+    def start_key(l_):
+        g_ = min(l_, mate.get(l_, l_))
+        if start == 4:
+            return (river.get(l_, len(river)), l_)
+        if not start:
+            return (g_, l_)
+        u_ = nat[g_][0] if start in (1, 2) else nat[g_][1]
+        return (-u_ if start == 2 else u_, g_, l_)
+    legs = sorted(legs, key=start_key)
+    order = list(legs)
+    order.sort(key=lambda l_: abs(u_nat[min(l_, mate.get(l_, l_))][0]))
+
+    n_part = [0]
+    n_front = [0, 0]        # (the ends whose front is blocked: with room for a via, with none)
+    n_way = [0]             # (the rigid ends with something between them and their lane's other end)
+    n_pull = [0]            # (the ends with no via whose net has a pad on another layer beside the ball)
+    n_hand = [0]            # (the pairs whose legs stand in opposite order at the two arrays)
+    n_short = [0]           # (the lanes too short for a change whose ends stand on two layers)
+    n_room = [0]            # (the lanes out of order that share a layer, one of the two too short for a change)
+
+    def total():
+        v = x = 0
+        E = {l_: (end_of(l_, 0), end_of(l_, 1)) for l_ in legs}
+        n_front[0] = n_front[1] = 0
+        for l_, (ea, eb) in E.items():
+            if ea and eb:
+                v += ea[2] + eb[2] + (1 if ea[0] != eb[0] else 0)
+            for k_ in (0, 1):
+                lv_ = flev(l_, k_)
+                if lv_:
+                    n_front[lv_ - 1] += 1
+        v += n_front[0]                         # (a via the route adds before the block)
+        n_way[0] = sum(1 for l_ in legs for k_ in (0, 1) if wlev(l_, k_))
+        n_pull[0] = sum(1 for l_, k_ in pull if l_ in Rs[k_].routes and Rs[k_].routes[l_]['via'] is None)
+        v += n_pull[0]                          # (the via the rest of the chain must add there)
+        n_short[0] = sum(1 for l_, (ea, eb) in E.items() if ea and eb and ea[0] != eb[0] and is_short(l_, 0))
+        n_hand[0] = sum(1 for l_ in legs if l_ in mate and l_ < mate[l_] and pair_hand(l_, 0) * pair_hand(l_, 1) < 0) if HANDS else 0
+        v += 2 * n_hand[0]                      # (a crossover: the pair's dive and its way back)
+        v += n_way[0]                           # (...and one where a rigid end's lane must leave its layer on the way)
+        ok = [l_ for l_ in legs if E[l_][0] and E[l_][1] and (XPART or E[l_][0][0] == E[l_][1][0])]
+        lay2 = {l_: {E[l_][0][0], E[l_][1][0]} for l_ in ok}
+        inv_ = [(i, j) for n_, i in enumerate(ok) for j in ok[n_ + 1:] if (E[i][0][1] - E[j][0][1]) * (E[i][1][1] - E[j][1][1]) < 0]
+        edges = [(i, j) for i, j in inv_ if lay2[i] == lay2[j]]
+        n_part[0] = sum(1 for i, j in inv_ if lay2[i] != lay2[j] and lay2[i] & lay2[j]) if XPART else 0
+        sh_ = {l_: is_short(l_, 0) for l_ in ok} if SHORT else {}
+        n_room[0] = sum(1 for i, j in inv_ if lay2[i] & lay2[j] and (sh_[i] or sh_[j])) if SHORT else 0
+        x = len(edges)
+        cover, es = 0, list(edges)
+        while es:                               # (greedy cover: the lane in most crossings dips)
+            cnt = collections.Counter(n_ for e in es for n_ in e)
+            top = cnt.most_common(1)[0][0]
+            es = [e for e in es if top not in e]
+            cover += 1
+        return v, x, cover, sum(1 for l_ in legs if not (E[l_][0] and E[l_][1]))
+    walled0 = {R.ref: [] for R in Rs}
+    def splits():
+        out_ = []
+        for b_, (pn_, nn_) in prs.items():
+            for k, R in enumerate(Rs):
+                if pn_ in R.routes and nn_ in R.routes:
+                    ra, rb = R.routes[pn_]['exit'], R.routes[nn_]['exit']
+                    lo_, hi_ = sorted((R.t[ra[1]], R.t[rb[1]]))
+                    if ra[0] != rb[0] or hi_ - lo_ > 2.2 * max(R.hx, R.hy) or any(
+                            j not in (pn_, nn_) and j in R.routes and R.routes[j]['exit'][0] == ra[0]
+                            and lo_ < R.t[R.routes[j]['exit'][1]] < hi_ for j in legs):
+                        out_.append((b_, k, pn_, nn_))
+        return out_
+    def lost():
+        """the other nets with no way out now that had one on the bare array"""
+        return [(k, key) for k, R in enumerate(Rs) for key in R.others if key not in R.routes and key not in walled0[R.ref]]
+
+    log = []
+    seed = []
+    walled0 = {R.ref: [k_ for k_ in R.others if not escape(R, k_)] for R in Rs}
+    for R in Rs:
+        if walled0[R.ref]:
+            print(f'  {R.ref}: other nets with NO way out on the bare array ({len(walled0[R.ref])} of {len(R.others)}): '
+                  + ', '.join(f'{pcb.nets[R.others[k_][0]].name} ({"/".join(p_.pad_number for p_ in R.others[k_][1])})'
+                              for k_ in walled0[R.ref][:12]), flush=True)
+    if WHY:
+        # (WHY another net has no way out on the bare array: its cheapest way, what it holds, which supply ball it
+        # cuts off and what that ball's sites and straps then are)
+        for R in Rs:
+            num = {R.ball[p_.pad_number]: p_.pad_number for p_ in R.pads}
+            for key in walled0[R.ref][:12]:
+                net, pds = R.others[key]
+                for pad in pds[:2]:
+                    r = route(R, key, pad, net, layers, pl, inner, lambda L, p: 0.0, set())
+                    if r is None:
+                        print(f'     WHY {pcb.nets[net].name} ({pad.pad_number}) has no way out: NO PATH on the lattice', flush=True)
+                        continue
+                    sn_ = state(R)
+                    hold = held_by(R, r)
+                    put(R, key, r)
+                    gave = not hold or R.resv.give_up(set(hold), lambda s_: taken(R, s_))
+                    vn_, own_, left_ = serve(R)
+                    cut = sorted(set(left_) - R.un0)
+                    say = []
+                    for b_ in cut[:3]:
+                        n2 = R.sup[b_]
+                        st_ = []
+                        for a_, c_ in DIAG:
+                            s_ = (b_[0] + a_, b_[1] + c_)
+                            st_.append('no via fits' if not R.valid(s_, n2) else f'kept for net {R.resv.match[s_][0]}' if s_ in R.resv.match and R.resv.match[s_][0] != n2
+                                       else f'a via of net {vn_[s_]}' if s_ in vn_ else 'under the way' if taken(R, s_) else 'free')
+                        nb_ = [f'{num.get((b_[0] + 2 * a_, b_[1] + 2 * c_))}:{"lane on the strap" if R.occ[pl].get((b_[0] + a_, b_[1] + c_)) else "no room" if (b_[0] + a_, b_[1] + c_) not in R.free0 else "served" if (b_[0] + 2 * a_, b_[1] + 2 * c_) in own_ else "unserved"}'
+                               for a_, c_ in ORTH if R.sup.get((b_[0] + 2 * a_, b_[1] + 2 * c_)) == n2]
+                        say.append(f'{num.get(b_)} ({pcb.nets[n2].name}): sites {st_}, in its pad {"a via fits" if b_ in R.inpad else "none"}, neighbours {nb_}')
+                    print(f'     WHY {pcb.nets[net].name} ({pad.pad_number}) has no way out: its way {[(L_[:2], p_) for L_, p_ in r["pts"]]} via {r["via"]}; '
+                          f'kept sites it holds {sorted(hold)} {"given up" if gave else "CANNOT be given up"}; cuts off {len(cut)}: ' + ' | '.join(say), flush=True)
+                    restore(R, sn_)
+    n_surf = None
+    if SURF:
+        # (THE SURFACE, CHOSEN EXACTLY: which lanes run on the pads' layer at both ends, no via -- each end's ways
+        # out there found on the lattice as the board leaves it, a few by each face, and one small model takes the
+        # most lanes whose ways stand clear of each other at both arrays and leave in one order at both. The lanes
+        # it takes are laid first; the rest are routed as before, and may push them)
+        from ortools.sat.python import cp_model
+        KS = 3
+        t_s = time.time()
+        cand = {}
+        for l_ in legs:
+            for k, R in enumerate(Rs):
+                got, seen = [], set()
+                for fc in 'ENWS':
+                    if fc == far_face[k]:
+                        continue
+                    forbid = set()
+                    for _i in range(KS):
+                        r = route(R, l_, pads[l_][k], nid[l_], layers, pl, [],
+                                  (lambda L, p, fc=fc, R=R, l_=l_, k=k: (0.0 if R.face(p) == fc else 1e6)
+                                   + (1e6 if fcost(l_, k, L, p) else 0.0)), forbid)
+                        if r is None or r['cost'] > 1e5 or r['via'] is not None:
+                            break
+                        mid = [p_ for _L, p_ in r['pts'][1:-1]]
+                        forbid |= set(mid[len(mid) // 3: 2 * len(mid) // 3 + 1]) or set(mid)
+                        key_ = tuple(p_ for _L, p_ in r['pts'])
+                        if key_ not in seen:
+                            seen.add(key_)
+                            got.append(r)
+                cand[(l_, k)] = got
+        m_ = cp_model.CpModel()
+        sv = {l_: m_.NewBoolVar(f's{i_}') for i_, l_ in enumerate(legs)}
+        xv, pos = {}, {}
+        for l_ in legs:
+            for k, R in enumerate(Rs):
+                vs = [m_.NewBoolVar('') for _r in cand[(l_, k)]]
+                for i_, v_ in enumerate(vs):
+                    xv[(l_, k, i_)] = v_
+                m_.Add(sum(vs) == sv[l_])
+                pos[(l_, k)] = [(R.t[r['exit'][1]] - mean[k]) / sig[k] for r in cand[(l_, k)]]
+        if WY:
+            for l_ in legs:
+                for i_, ra in enumerate(cand[(l_, 0)]):
+                    for j_, rb in enumerate(cand[(l_, 1)]):
+                        if WY.between(Rs[0].xy(ra['exit'][1]), Rs[1].xy(rb['exit'][1])):
+                            m_.AddBoolOr([xv[(l_, 0, i_)].Not(), xv[(l_, 1, j_)].Not()])
+        for a_, b_ in mate.items():
+            if a_ < b_:
+                m_.Add(sv[a_] == sv[b_])
+                for k, R in enumerate(Rs):
+                    for i_, ra in enumerate(cand[(a_, k)]):
+                        for j_, rb in enumerate(cand[(b_, k)]):
+                            pa_, pb_ = ra['exit'][1], rb['exit'][1]
+                            if abs(pa_[0] - pb_[0]) + abs(pa_[1] - pb_[1]) > 2:
+                                m_.AddBoolOr([xv[(a_, k, i_)].Not(), xv[(b_, k, j_)].Not()])
+        for k, R in enumerate(Rs):
+            at = collections.defaultdict(list)
+            for l_ in legs:
+                for i_, r in enumerate(cand[(l_, k)]):
+                    for _L, p_ in r['pts'][1:]:
+                        at[p_].append((l_, xv[(l_, k, i_)]))
+                    for (_La, pa_), (_Lb, pb_) in zip(r['pts'], r['pts'][1:]):
+                        if pa_[0] != pb_[0] and pa_[1] != pb_[1]:
+                            at[('x', min(pa_[0], pb_[0]), min(pa_[1], pb_[1]))].append((l_, xv[(l_, k, i_)]))
+            for p_, lst in at.items():
+                if len({l_ for l_, _v in lst}) > 1:
+                    m_.AddAtMostOne([v_ for _l, v_ in lst])
+            # (...and THE SUPPLY BALLS' VIA SITES: each group that holds a site now keeps one no lane's way stands on)
+            ys = collections.defaultdict(list)
+            for it_ in sorted(set(R.resv.match.values()), key=repr):
+                free_ = [s_ for s_ in R.resv.items[it_] if not taken(R, s_)]
+                if not free_:
+                    continue
+                vs = [m_.NewBoolVar('') for _s in free_]
+                m_.AddExactlyOne(vs)
+                for s_, v_ in zip(free_, vs):
+                    ys[s_].append(v_)
+            for s_, vs in ys.items():
+                if len(vs) > 1:
+                    m_.AddAtMostOne(vs)
+                for _l, xp_ in at.get(s_, ()):
+                    for v_ in vs:
+                        m_.AddImplication(xp_, v_.Not())
+        for n_, a_ in enumerate(legs):
+            for b_ in legs[n_ + 1:]:
+                if not (cand[(a_, 0)] and cand[(a_, 1)] and cand[(b_, 0)] and cand[(b_, 1)]):
+                    continue
+                # (ONE ORDER AT BOTH ARRAYS: o_, a before b -- each pair of their ways out at an array says which)
+                o_ = m_.NewBoolVar('')
+                for k in (0, 1):
+                    for i_, ua in enumerate(pos[(a_, k)]):
+                        for j_, ub in enumerate(pos[(b_, k)]):
+                            m_.AddBoolOr([xv[(a_, k, i_)].Not(), xv[(b_, k, j_)].Not(), o_ if ua < ub else o_.Not()])
+        m_.Maximize(sum(1000 * v_ for v_ in sv.values())
+                    - sum(len(cand[(l_, k)][i_]['pts']) * v_ for (l_, k, i_), v_ in xv.items()))
+        sol = cp_model.CpSolver()
+        sol.parameters.num_workers = 1          # (one worker: the same answer every run)
+        sol.parameters.random_seed = 0
+        # (its limit the solver's own count of work, never a clock: the same answer every run)
+        sol.parameters.max_deterministic_time = 10.0
+        st_ = sol.Solve(m_)
+        took, why_ = [], {}
+        if st_ in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+            for l_ in order:
+                if not sol.Value(sv[l_]) or l_ in took:
+                    continue
+                grp = [l_] + ([mate[l_]] if l_ in mate else [])
+                sn = snap()
+                good = True
+                for g_ in grp:
+                    for k, R in enumerate(Rs):
+                        r = next(cand[(g_, k)][i_] for i_ in range(len(cand[(g_, k)])) if sol.Value(xv[(g_, k, i_)]))
+                        mv = moved_by(R, g_, r, layers)
+                        if any(v_[0] != '#' for v_ in mv):
+                            good, why_[g_] = False, f'on a bus lane {[v_ for v_ in mv if v_[0] != "#"]}'
+                            break
+                        for v_ in mv:
+                            rip(R, v_)
+                        hold = held_by(R, r)
+                        put(R, g_, r)
+                        ok_, cut_ = settle(R, hold)
+                        if not ok_:
+                            good, why_[g_] = False, (f'{R.ref}: cuts off supply ball(s) {sorted(cut_)[:3]}' if cut_ else
+                                                     f'{R.ref}: takes {len(hold)} via site(s) kept for supply balls, none other left')
+                            break
+                        bad_ = [v_ for v_ in sorted(mv) if not escape(R, v_)]
+                        if bad_:
+                            good, why_[g_] = False, f'{R.ref}: walls in other net(s) {bad_[:3]}'
+                            break
+                    if not good:
+                        break
+                if good:
+                    took += grp
+                else:
+                    back(sn)
+        n_surf = (sum(len(v_) for v_ in cand.values()), sol.StatusName(st_),
+                  sum(1 for l_ in legs if st_ in (cp_model.OPTIMAL, cp_model.FEASIBLE) and sol.Value(sv[l_])), len(took),
+                  round(time.time() - t_s, 1))
+        print(f'  the surface, chosen exactly: {n_surf[0]} ways out on the pads\' layer for {2 * len(legs)} ends; [{n_surf[1]}] '
+              f'{n_surf[2]} lanes on it at both ends, {n_surf[3]} laid ({n_surf[4]} s)', flush=True)
+        for g_, w_ in sorted(why_.items()):
+            print(f'     not laid: {g_} -- {w_}', flush=True)
+    for l_, fa_, fb_ in seed:
+        want[(l_, 0)], want[(l_, 1)] = fa_, fb_
+        do(l_, 1, inn=[])
+        do(l_, 0, inn=[])
+    n_seed = (len(seed), sum(1 for l_, _a, _b in seed if l_ in Rs[0].routes and l_ in Rs[1].routes))
+    dbg_ = WHY
+    if dbg_:
+        print('  [surface laid] cut off: ' + str({R.ref: sorted(unserved(R) - R.un0) for R in Rs}), flush=True)
+    for leg in order:
+        for k in (1, 0):
+            if leg not in Rs[k].routes:
+                c0_ = unserved(Rs[k]) - Rs[k].un0 if dbg_ else None
+                do(leg, k)
+                if dbg_ and (unserved(Rs[k]) - Rs[k].un0) - c0_:
+                    r_ = Rs[k].routes.get(leg)
+                    print(f'  [first lay] {leg} at {Rs[k].ref} CUTS OFF {sorted((unserved(Rs[k]) - Rs[k].un0) - c0_)}: its way {r_ and r_["pts"]}, via {r_ and r_["via"]}', flush=True)
+    log.append(total())
+    bot_tried = {}      # lane -> the state's worth when its two ends were last tried on the pads' layer in vain
+
+    def improve_():
+        for _p in range(passes):
+            moved = 0
+            for leg in order:
+                for k in (1, 0):
+                    before = Rs[k].routes.get(leg)
+                    was, sn = est(), snap()
+                    do(leg, k)
+                    if est() > was:
+                        back(sn)
+                    moved += Rs[k].routes.get(leg) is not before and (before is None or Rs[k].routes[leg]['pts'] != before['pts'])
+            for leg in order:
+                ea, eb = end_of(leg, 0), end_of(leg, 1)
+                if not (ea and eb and ea[2] == 0 and eb[2] == 0 and ea[0] == eb[0]):
+                    # (tried on the state as it stands once: asked again only when the state has moved since)
+                    e_now = est()
+                    if bot_tried.get(leg) == e_now:
+                        continue
+                    if both_on_top(leg):
+                        moved += 1
+                    else:
+                        bot_tried[leg] = e_now
+            # (the lanes that cross a lane of their own layer at both ends: each end tried on another layer)
+            for leg in order:
+                ea, eb = end_of(leg, 0), end_of(leg, 1)
+                if not (ea and eb and ea[0] == eb[0]):
+                    continue
+                if not any(j != leg and end_of(j, 0) and end_of(j, 1) and end_of(j, 0)[0] == end_of(j, 1)[0] == ea[0]
+                           and (ea[1] - end_of(j, 0)[1]) * (eb[1] - end_of(j, 1)[1]) < 0 for j in legs):
+                    continue
+                for k in (0, 1):
+                    was, sn = est(), snap()
+                    ban[(leg, k)] = ea[0]
+                    do(leg, k)
+                    del ban[(leg, k)]
+                    if est() < was:
+                        moved += 1
+                        break
+                    back(sn)
+            log.append(total())
+            if not moved:
+                break
+
+    def pair_fix():
+        """A PAIR WITH A DEFECT AT AN ARRAY, LAID TOGETHER there: its legs not side by side, an end with a blocked
+        front or with something between it and the pair's other end, or its legs in opposite order at the two
+        arrays. Both legs are taken off and laid on one layer -- each layer in turn, each leg first in turn, the
+        first where the second has a place beside it; the best state is kept where it is worth more than the one
+        it came from (est). One leg moved alone only ever parts the pair"""
+        n_ok = 0
+        for a_ in order:
+            b_ = mate.get(a_)
+            if b_ is None or not a_ < b_:
+                continue
+            for k, R in enumerate(Rs):
+                if not (any(a_ in (pn_, nn_) and k2 == k for _b, k2, pn_, nn_ in splits()) or flev(a_, k) or flev(b_, k)
+                        or wlev(a_, k) or wlev(b_, k) or (HANDS and pair_hand(a_, 0) * pair_hand(a_, 1) < 0)):
+                    continue
+                was, sn = est(), snap()
+                best_ = None
+                for Lp in [pl] + inner:
+                    for first, second in ((a_, b_), (b_, a_)):
+                        for R2, st_ in zip(Rs, sn):
+                            restore(R2, st_)
+                        rip(R, first)
+                        rip(R, second)
+                        only[(first, k)] = only[(second, k)] = Lp
+                        budget[0] = 100
+                        ok_ = do(first, k) and do(second, k)
+                        del only[(first, k)], only[(second, k)]
+                        if ok_ and first in R.routes and second in R.routes:
+                            e_ = est()
+                            if best_ is None or e_ < best_[0]:
+                                best_ = (e_, snap())
+                        if WHY:
+                            print(f'       pair {a_}/{b_} at {R.ref} on {Lp}, {first} first: {"laid" if ok_ else "NOT laid"}'
+                                  + (f', est {est()[:3]} (was {was[:3]}); exits {[(R.routes[x_]["exit"][0], R.routes[x_]["exit"][1], R.routes[x_]["via"]) for x_ in (first, second) if x_ in R.routes]}' if ok_ else
+                                     f'; out: {[x_ for x_ in (first, second) if x_ in R.routes]}'), flush=True)
+                keep_ = best_ is not None and best_[0] < was
+                for R2, st_ in zip(Rs, best_[1] if keep_ else sn):
+                    restore(R2, st_)
+                n_ok += keep_
+        return n_ok
+
+    def repair_():
+        # ---- the last repairs: every leg out of both arrays, every pair's tips side by side -- pushing deeper
+        for rnd in range(4):
+            gone = [(l_, k) for l_ in legs for k in (0, 1) if l_ not in Rs[k].routes]
+            sp = splits()
+            ls = lost()
+            if not gone and not sp and not ls:
+                break
+            # (another net walled in by the lanes: it takes its way through them, and they are routed again)
+            for k, key in ls:
+                R = Rs[k]
+                if escape(R, key):
+                    continue
+                net_, pds_ = R.others[key]
+                cand = [route(R, 'x' + key, pd_, net_, layers, pl, inner, fence(R, key), set(), push=True) for pd_ in pds_]
+                cand = [r_ for r_ in cand if r_ is not None and r_['cost'] < 100.0]
+                cand = [r_ for r_ in cand if r_ is not None]
+                if not cand:
+                    continue
+                r = min(cand, key=lambda r_: r_['cost'])
+                mv = moved_by(R, key, r, layers)
+                for m_ in mv:
+                    rip(R, m_)
+                hold = held_by(R, r)
+                put(R, key, r)
+                if not settle(R, hold)[0]:
+                    rip(R, key)
+                for m_ in sorted(mv, key=lambda v_: (v_[0] == '#', v_)):
+                    if m_[0] == '#':
+                        escape(R, m_)
+                    else:
+                        do(m_, k)
+            gone = [(l_, k) for l_ in legs for k in (0, 1) if l_ not in Rs[k].routes]
+            depth[0], budget[0] = 2 + rnd, 300
+            # (a leg still in: it takes its way through the others, and each lane it throws out is routed again -- or
+            # takes its own way in turn; a leg once forced stays)
+            queue, kept = list(gone), [set(), set()]
+            for _it in range(40):
+                if not queue:
+                    break
+                l_, k = queue.pop(0)
+                R = Rs[k]
+                if do(l_, k):
+                    continue
+                r = route(R, l_, pads[l_][k], nid[l_], layers, pl, inner, make_exit(l_, k), set(), push=True, keep=kept[k])
+                if r is None:
+                    continue
+                mv = moved_by(R, l_, r, layers)
+                for m_ in mv:
+                    rip(R, m_)
+                hold = held_by(R, r)
+                put(R, l_, r)
+                if not settle(R, hold)[0]:
+                    rip(R, l_)
+                    for m_ in sorted(mv, key=lambda v_: (v_[0] == '#', v_)):
+                        (escape(R, m_) if m_[0] == '#' else do(m_, k))
+                    continue
+                kept[k].add(l_)
+                for m_ in sorted(mv, key=lambda v_: (v_[0] == '#', v_)):
+                    if m_[0] == '#':
+                        escape(R, m_)
+                    elif not do(m_, k):
+                        queue.append((m_, k))
+            for b_, k, pn_, nn_ in sp:
+                first, second = (pn_, nn_) if rnd % 2 == 0 else (nn_, pn_)
+                rip(Rs[k], second)
+                do(first, k)
+                do(second, k)
+                do(first, k)
+    # (the lanes improved, then every leg forced out and every pair's tips side by side; and both ONCE MORE: a leg
+    # forced out stands where it could, across the lanes of its layer -- left so, the state shipped its crossings)
+    n_audit = [0]
+
+    def why_(tag):
+        # (THE STATE READ BACK at each stage's end: said aloud where it does not hold)
+        for R in Rs:
+            bad_ = audit(R)
+            n_audit[0] += len(bad_)
+            for b_ in bad_[:6]:
+                print(f'  AUDIT FAILED [{tag}] {R.ref}: {b_}', flush=True)
+        if WHY:
+            print(f'  [{tag}] est {est()}', flush=True)
+    why_('first lay')
+    improve_()
+    why_('improve 1')
+    repair_()
+    why_('repair 1')
+    depth[0] = 1
+    improve_()
+    why_('improve 2')
+    repair_()
+    why_('repair 2')
+    depth[0] = 1
+    # (the pairs with a defect laid together, and the lanes beside them once more)
+    n_pair = pair_fix()
+    why_('pairs')
+    if n_pair:
+        improve_()
+        repair_()
+        n_pair += pair_fix()
+        why_('improve 3')
+        depth[0] = 1
+    log.append(total())
+    dt = time.time() - t0
+    v, x, cover, missing = log[-1]
+    E = {l_: (end_of(l_, 0), end_of(l_, 1)) for l_ in legs}
+    wholly = sum(1 for l_ in legs if E[l_][0] and E[l_][1] and E[l_][0][0] == pl == E[l_][1][0] and not E[l_][0][2] and not E[l_][1][2])
+    print(f'  (the bus\'s own copper on the capture\'s board, taken off: {n_own[0]} tracks, {n_own[1]} vias)')
+    print(f'{st["dref"]}: {len(legs)} legs, pitch {A.ptx:.2f}x{A.pty:.2f} / {B.ptx:.2f}x{B.pty:.2f} (beside a via: {"closed" if A.tight else "open"}/'
+          f'{"closed" if B.tight else "open"}), layers {[pl] + inner}  [{dt:.1f} s, {len(log) - 1} pass(es)]')
+    print('  by pass (vias, crossings on one layer, lanes that must dip, legs not out): ' + ' -> '.join(str(t_) for t_ in log))
+    print(f'  the pads\' layer first: {n_seed[0]} legs can stand in one order on it, {n_seed[1]} laid so at the start')
+    print(f'  legs wholly on {pl} with no via: {wholly}; legs not out of an array: {missing} '
+          + str([f'{l_} at {Rs[k].ref}.{pads[l_][k].pad_number}' for l_ in legs for k in (0, 1) if not E[l_][k]]))
+    newly = {}
+    for k, R in enumerate(Rs):
+        byl = collections.Counter(E[l_][k][0] for l_ in legs if E[l_][k])
+        un = [it for it in R.resv.items if it not in R.resv.match.values()]
+        wl = [k_ for k_ in R.others if k_ not in R.routes]
+        newly[R.ref] = [k_ for k_ in wl if k_ not in walled0[R.ref]]
+        print(f'  {R.ref}: ends by layer {dict(byl)}; poured nets\' ball groups wanting a via site {len(R.resv.items)}, without '
+              f'one {len(un)} ({len(R.unserved0)} even on the bare array); other nets wanting a way out {len(R.others)}, '
+              f'walled {len(wl)} ({len(walled0[R.ref])} even on the bare array)')
+    split = [f'{b_} at {Rs[k].ref}' for b_, k, _p, _n in splits()]
+    print(f'  pairs not side by side: {split}; other nets walled in by the lanes: {sum(len(v_) for v_ in newly.values())}; '
+          f'supply balls cut off by the lanes: {sum(len(unserved(R) - R.un0) for R in Rs)} '
+          f'(cut off on the bare array: {sum(len(R.un0) for R in Rs)} of {sum(len(R.sup) for R in Rs)})')
+    print(f'  pairs with a defect laid together: {n_pair} kept')
+    runs_ = sorted(((len(R.routes[l_]['pts']), l_, R.ref) for R in Rs for l_ in legs if l_ in R.routes), reverse=True)
+    print(f'  the lanes\' runs inside the arrays: {sum(r_[0] for r_ in runs_)} lattice points in all (a lane\'s end {sum(r_[0] for r_ in runs_) / max(1, len(runs_)):.1f}); '
+          f'the longest: {[(l_, ref_, n_) for n_, l_, ref_ in runs_[:6]]}')
+    print(f'  VIAS THIS PREDICTS: {v} + 2 x {cover} = {v + 2 * cover}' + (f'; lanes out of order that share a layer at an end: {n_part[0]} pair(s)' if XPART else ''))
+    if RM is not None:
+        for k_, R in enumerate(Rs):
+            cnt_ = collections.Counter((R.face(R.routes[l_]['exit'][1]), R.routes[l_]['exit'][0]) for l_ in legs if l_ in R.routes)
+            print(f'  ROOM IN FRONT OF {R.ref}\'s FACES (lanes it holds: on every layer / on {pl}; lanes leaving by it, by layer; over): '
+                  + '; '.join(f'{f_} {min(RM.cap(R, f_), 999):.1f} / {min(RM.cap(R, f_, pl), 999):.1f}, {dict((L_, n_) for (f2, L_), n_ in sorted(cnt_.items()) if f2 == f_)}, '
+                              f'over {sum(v_ for (f2, _L), v_ in crowd(k_).items() if f2 == f_):.1f}' for f_ in 'NESW'))
+    if PULL:
+        total()
+        print(f'  ENDS WHOSE NET HAS A PAD ON ANOTHER LAYER BESIDE THE BALL: {len(pull)}; with no via there: {n_pull[0]} '
+              + str([f'{l_} at {Rs[k_].ref}' for l_, k_ in sorted(pull) if l_ in Rs[k_].routes and Rs[k_].routes[l_]['via'] is None][:10]))
+    if BACK:
+        bk_ = [(l_, Rs[k_].ref, round(behind(Rs[k_], Rs[k_].routes[l_]['exit'][1], (pads[l_][k_].global_x, pads[l_][k_].global_y),
+                                              (pads[l_][1 - k_].global_x, pads[l_][1 - k_].global_y)), 1))
+               for l_ in legs for k_ in (0, 1) if l_ in Rs[k_].routes]
+        print(f'  ENDS BEHIND THEIR BALL by more than {BACK} mm: {[b_ for b_ in bk_ if b_[2] > BACK]}; the farthest behind: {sorted(bk_, key=lambda b_: -b_[2])[:4]}')
+    if SHORT:
+        total()
+        print(f'  LANES TOO SHORT FOR A CHANGE (exits under {short_len(rules):.2f} mm apart, a pair\'s {short_len(rules, True):.2f}) with ends on two layers: {n_short[0]} '
+              + str([l_ for l_ in legs if end_of(l_, 0) and end_of(l_, 1) and end_of(l_, 0)[0] != end_of(l_, 1)[0] and is_short(l_, 0)][:10]))
+        print(f'  the two arrays {apart:.2f} mm apart: lanes too short for a change {sum(1 for l_ in legs if end_of(l_, 0) and end_of(l_, 1) and is_short(l_, 0))} of {len(legs)}; '
+              f'out of order with one of them on a shared layer -- CROSSINGS WITH NO ROOM: {n_room[0]}')
+    if HANDS:
+        total()
+        print(f'  PAIRS WITH OPPOSITE HANDS at their two ends: {n_hand[0]} '
+              + str([l_ for l_ in legs if l_ in mate and l_ < mate[l_] and pair_hand(l_, 0) * pair_hand(l_, 1) < 0]))
+    if WY:
+        total()
+        print(f'  RIGID ENDS WITH SOMETHING BETWEEN THE LANE\'S EXITS on {pl}: {n_way[0]} '
+              + str([f'{l_} at {Rs[k_].ref} ({", ".join(WY.between(Rs[k_].xy(Rs[k_].routes[l_]["exit"][1]), other_xy(l_, k_))[:3])})'
+                     for l_ in legs for k_ in (0, 1) if wlev(l_, k_)][:10]) + f'; what stands on {pl}: {[b_[4] for b_ in WY.boxes][:16]}')
+    if FR:
+        total()
+        print(f'  ENDS WITH A BLOCKED FRONT: {n_front[0]} with room for a via before the block, {n_front[1]} with none '
+              + str([f'{l_} at {Rs[k_].ref} on {Rs[k_].routes[l_]["exit"][0]} (level {flev(l_, k_)})' for l_ in legs for k_ in (0, 1) if flev(l_, k_)][:12])
+              + f'  [{FR.n} fronts read, {FR.t:.1f} s]')
+        for k_, R in enumerate(Rs):
+            byf = collections.Counter((R.face(p_), L_, lv_) for (ref_, _sk, L_, p_, *rest), lv_ in FR.memo.items() if ref_ == R.ref and not rest)
+            print(f'     {R.ref}: exits read, by face and layer: ' + ', '.join(
+                f'{fc} {L_} {sum(byf[(fc, L_, x_)] for x_ in (0, 1, 2))} ({byf[(fc, L_, 1)]} via, {byf[(fc, L_, 2)]} blocked)'
+                for fc in 'NESW' for L_ in layers if any(byf[(fc, L_, x_)] for x_ in (0, 1, 2))))
+        if WHY:
+            # (WHY an end keeps a blocked front: its cheapest way with every blocked exit barred, the lanes as they
+            # stand, and through them -- against what it costs now)
+            for l_ in legs:
+                for k_ in (0, 1):
+                    if not flev(l_, k_):
+                        continue
+                    R = Rs[k_]
+                    ex_ = make_exit(l_, k_)
+                    bar_ = lambda L, p, l_=l_, k_=k_, ex_=ex_: ex_(L, p) - fcost(l_, k_, L, p) + (1e4 if fcost(l_, k_, L, p) else 0.0)
+                    now_ = R.routes[l_]
+                    old_ = rip(R, l_)
+                    r1 = route(R, l_, pads[l_][k_], nid[l_], layers, pl, inner, bar_, set())
+                    r2 = route(R, l_, pads[l_][k_], nid[l_], layers, pl, inner, bar_, set(), push=True)
+                    put(R, l_, old_)
+                    say = lambda r_: 'NO WAY' if r_ is None or r_['cost'] >= 1e4 else (
+                        f'cost {r_["cost"]:.2f}, exit {r_["exit"][0]} {R.face(r_["exit"][1])} at {R.xy(r_["exit"][1])[0]:.2f},{R.xy(r_["exit"][1])[1]:.2f}, via {r_["via"]}, '
+                        f'moves {sorted(moved_by(R, l_, r_, layers))[:6]}, holds {len(held_by(R, r_))} supply site(s)')
+                    b0_ = R.ball[pads[l_][k_].pad_number]
+                    st_ = []
+                    for a2_, c2_ in DIAG:
+                        s_ = (b0_[0] + a2_, b0_[1] + c2_)
+                        beside_ = sorted({str(R.occ[L_].get((s_[0] + x_, s_[1] + y_))) for x_, y_ in ORTH for L_ in R.occ if R.occ[L_].get((s_[0] + x_, s_[1] + y_)) not in (None, l_)})
+                        st_.append(f'{s_}: ' + ('no via fits' if not R.valid(s_, nid[l_]) else f'kept for net {R.resv.match[s_][0]}' if s_ in R.resv.match
+                                                else f'a via of {R.vias[s_]}' if s_ in R.vias else f'a track of {[R.occ[L_].get(s_) for L_ in R.occ if R.occ[L_].get(s_)]}' if any(R.occ[L_].get(s_) for L_ in R.occ)
+                                                else 'free') + (f', beside it {beside_}' if beside_ else ''))
+                    print(f'       its ball {b0_}: sites {st_}; in its pad {"a via fits" if b0_ in R.inpad else "none"}')
+                    print(f'     WHY {l_} at {R.ref} (ball {pads[l_][k_].pad_number}) keeps it: now exit {now_["exit"][0]} {R.face(now_["exit"][1])} at '
+                          f'{R.xy(now_["exit"][1])[0]:.2f},{R.xy(now_["exit"][1])[1]:.2f}, {len(now_["pts"])} points, via {now_["via"]}, exit cost {ex_(*now_["exit"]):.2f}; '
+                          f'with blocked exits barred: {say(r1)}; through the lanes: {say(r2)}')
+    cutn = {R.ref: sorted(unserved(R) - R.un0) for R in Rs}
+    if any(cutn.values()):
+        print('  SUPPLY BALLS CUT OFF: ' + str({ref: [(next(p.pad_number for p in R.pads if R.ball[p.pad_number] == b_), pcb.nets[R.sup[b_]].name) for b_ in bs]
+                                               for (ref, bs), R in zip(cutn.items(), Rs) if bs}))
+    if WHY:
+        # (the lanes that stand most out of order between the arrays, with the layers of their ends)
+        okl = [l_ for l_ in legs if E[l_][0] and E[l_][1]]
+        cnt = collections.Counter()
+        shr = collections.Counter()
+        for n_, i in enumerate(okl):
+            for j in okl[n_ + 1:]:
+                if (E[i][0][1] - E[j][0][1]) * (E[i][1][1] - E[j][1][1]) < 0:
+                    cnt[i] += 1; cnt[j] += 1
+                    if {E[i][0][0], E[i][1][0]} & {E[j][0][0], E[j][1][0]}:
+                        shr[i] += 1; shr[j] += 1
+        print(f'  OUT OF ORDER between the arrays: {sum(cnt.values()) // 2} pair(s), {sum(shr.values()) // 2} sharing a layer; the lanes in most:')
+        for l_, c_ in shr.most_common(10):
+            print(f'     {l_}: out of order with {cnt[l_]} lanes, {c_} sharing a layer; its ends {E[l_][0][0]} at {E[l_][0][1]:+.2f}, {E[l_][1][0]} at {E[l_][1][1]:+.2f} '
+                  f'(balls {pads[l_][0].pad_number} / {pads[l_][1].pad_number}; its own places {u_nat[l_][0]:+.2f} / {u_nat[l_][1]:+.2f})')
+    return A, B, est()

@@ -544,6 +544,9 @@ def lay_beneath(board, arrays, skip=(), log=None):
         rest = [q for q in ps if q.component_ref not in arrays]
         if len(balls) != 1 or len(rest) != 1:
             continue                        # (one ball and one pad under it: any other is fanned out as a signal)
+        if joined(a, balls[0]) and joined(a, rest[0]):
+            del nets[name]                  # (joined on this board already -- one that keeps an earlier lay's copper)
+            continue
         f = a.footprints[balls[0].component_ref]
         xs = sorted({round(p.global_x, 4) for p in f.pads})
         ys = sorted({round(p.global_y, 4) for p in f.pads})

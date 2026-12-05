@@ -1353,14 +1353,23 @@ python3 tests/stress/bus_boards.py --cases kintex,h616 --set GROUP_ENDS_LATTICE=
   measured too. A via may stand on a point that clears the pads of every
   layer, other vias by the via's size and the clearance, and no filled copper
   drawing of another net (`check_drc.FilledCopperGate`).
-- **A lane** (`lattice_ends.route`) is the cheapest path from its ball to the
-  array's edge: along the pads' layer, at most one via, then another layer.
-  Its cost is in vias: its own via, a change of layer between its two ends,
-  how far it leaves from where its other end points, each lane of its bus and
-  layer it would cross, and what its end costs the lay -- a blocked front, a
-  keep-out or a part between a rigid end's exits, a face with no room in
-  front of it, a lane too short for a change of layer, a pair whose legs
-  arrive in the other order.
+- **A lane** (`lattice_ends.route`, the search itself in the Rust module's
+  `lattice_route`) is the cheapest path from its ball to the array's edge:
+  along the pads' layer, at most one via, then another layer. Its cost is in
+  vias: its own via, a change of layer between its two ends, how far it
+  leaves from where its other end points, each lane on its layer it would
+  cross -- of its own bus or another -- and what its end costs the lay: a
+  blocked front, a keep-out or a part between a rigid end's exits, a face
+  with no room in front of it, a pair whose legs arrive in the other order.
+- **A change of layer needs room.** Two parts nearer than the lanes' route
+  needs for a change between them (`lattice_ends.short_len`, from the
+  board's own sizes; the gap between the two parts' boxes) leave their lanes
+  none. There, whatever asks a lane for a change -- its ends on two layers, a
+  crossing on one layer, a via before a blocked front, a pair's crossover, an
+  end turned away from the source -- costs `TIGHT` more: a price, not a rule.
+  One case is priced as an end that cannot be laid at all (a front blocked
+  with no room for a via): such a lane on two layers with one end that cannot
+  leave its layer.
 - **Every other ball** is served by one plan (`lattice_ends.serve`): a kept
   via site, a strap to a served neighbour, a via in its pad. Every change of
   the state passes one gate (`settle`), which reads every such ball again and
@@ -1373,6 +1382,20 @@ python3 tests/stress/bus_boards.py --cases kintex,h616 --set GROUP_ENDS_LATTICE=
   that layer (the lay's own test). One that is not has its neighbourhood laid
   again with the pair first; those repairs get at most as many routes as the
   array's own passes asked for -- a count, not a clock.
+- **Five orders of the lanes** are searched side by side, each in a process
+  of its own (four at once), and the state worth the most is laid: by name,
+  by place across the trunk (at the source, either way, and at the
+  destination), by rivers.
+- **A lane's two ends chosen together**, where its parts stand too near for a
+  change: a lane left on two layers, or out of order on one with a
+  neighbour, is laid on one layer at both ends -- a pair's two legs together
+  -- and the state kept where it is worth more. A lane that ends at a row
+  part is laid at the source on each layer and its bus's ends there chosen
+  again to it.
+- **A row part's ends have a way back**: a lane left a dear end -- turned
+  away from the source, every nearer escape standing on one taken before it
+  -- takes a cheaper one, and the lanes that stood on it move along the row
+  in their turn; kept where the bus's ends cost less in all.
 - **The pads the field walls in** (`group_ends.field_walls`, the step's own
   cage test): the sites its lesson names are left to that pad's own net and
   the field is laid again, at most three times.
@@ -1382,29 +1405,42 @@ python3 tests/stress/bus_boards.py --cases kintex,h616 --set GROUP_ENDS_LATTICE=
   its base board, each ball given a stub of no reach in memory: no comb, no
   rescue of refused balls, no passives moved, no pairs planned again.
 
-Measured with the command above (one board a run, four runs at once on one
-machine; the standard model on the same code beside it):
+Measured with the command above (one board a run, up to four runs at once on
+one machine):
 
-| board | ends by | bus step | captures | ends | bus vias | bus copper | result |
-|---|---|---|---|---|---|---|---|
-| kintex, 3 buses, 74 nets | lattice | 348 s | 5 s | 23 s | 82 | 1883 mm | clean |
-| | model | 1207 s | 170 s | 768 s | 84 | 1814 mm | clean |
-| h616, 45 nets | lattice | 290 s | 5 s | 8 s | 68 | 884 mm | clean |
-| | model | 759 s | 25 s | 594 s | 77 | 852 mm | clean |
-| orangecrab, 50 nets | lattice | 313 s | 5 s | 14 s | 90 | 740 mm | 0 open, 0 walled; **9 plane balls on no pour of their net** |
-| | model | 2038 s | 100 s | 1341 s | 95 | 916 mm | 0 open; **1 pad walled in** |
+| board | bus step | captures | ends | bus vias | bus copper | result |
+|---|---|---|---|---|---|---|
+| kintex, 3 buses, 74 nets | 369 s | 5 s | 31 s | 82 | 1888 mm | clean |
+| h616, 45 nets | 384 s | 5 s | 41 s | 58 | 1009 mm | clean |
+| orangecrab, 50 nets | 412 s | 5 s | 60 s | 74 | 833 mm | clean (187 of its 188 plane balls joined to their pour) |
+| h3, two layers, 53 nets | 461 s | 5 s | 30 s | 74 | 1328 mm | 0 open, 0 DRC; **2 supply pads walled in** |
+| zynq7020, 4 buses, 230 nets | 2829 s | 20 s | 308 s | 355 | 2785 mm | 0 open, 0 DRC; **3 capacitor ground pads walled in** |
+
+The standard model on the first three, measured when the lattice was first
+added: 1207 s, 759 s and 2038 s, its ends 768 s, 594 s and 1341 s of that, at
+84, 77 and 95 bus vias.
 
 What it does not do yet:
 
-- A two-layer board (h3) and the boards with several buses off one large
-  array (sdi, zynq, zynq7020) do not come out clean with it: bus nets are
-  left open there.
-- A supply ball's via is not held to where its net is poured: on a board
-  whose inner layers are split between rails a ball can end on no pour
-  (orangecrab, above).
+- **Pads the field walls in.** The other balls' vias and stubs can leave a
+  small part's supply pad under an array no way out (h3, zynq7020, above):
+  the field is laid again for the pads its lesson names, at most three times,
+  and what is left is reported, not mended.
+- **The time of the coupled solve.** With every bus of a four-bus array
+  planned, the solve that holds the buses' plans together ran 21 of that
+  board's 47 minutes; the ends put more lanes of two buses near each other
+  than the model's do.
+- **A bus between two arrays a few millimetres apart at coarse sizes**
+  (zynq's 54-lane bus across 3 mm at a 0.45 mm via): for most of its pairs
+  there is no way to lay both legs on one layer at both arrays, the lanes'
+  route refuses the bus, and it is routed only at a finer rung of the fab
+  ladder.
+- **sdi**: three of its four buses come out clean; the fourth's lanes' route
+  does not finish within the hour.
 - It answers no round's findings: with it the step runs one round.
-- On the largest shared source arrays some pairs are still left split when
-  the repairs' budget runs out.
+- Its own time on a large shared array: the five orders are each searched
+  whole and the chosen one searched again, and the price of a lane's end is
+  asked of Python at every point of the edge the search reaches.
 
 ### Building the zynq article
 

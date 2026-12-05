@@ -24,6 +24,7 @@ mod cage;
 mod ends_kernel;
 mod prep_geom;
 mod ends_nbhd;
+mod lattice_route;
 
 pub use obstacle_map::GridObstacleMap;
 pub use router::GridRouter;
@@ -176,5 +177,6 @@ fn grid_router(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(pair_search::pair_search, m)?)?;
     m.add_function(wrap_pyfunction!(plan_search::plan_search, m)?)?;
     m.add_function(wrap_pyfunction!(cage::cage_test, m)?)?;
+    m.add_function(wrap_pyfunction!(lattice_route::lattice_route, m)?)?;
     Ok(())
 }

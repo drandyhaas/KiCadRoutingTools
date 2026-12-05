@@ -3283,6 +3283,12 @@ def main():
             rules_ = [list(r_) for r_ in (Jr or {}).get('rules') or []]
             if rules_:
                 print(f'   rules core: {rules_}')
+            # (...and what no rule of a lane's names: the lanes with no place for a change of layer on these ends, and
+            # the crossings whose windows the check could not hold together -- a model with no plan and an empty rules
+            # core said nothing of either, and its round's log named no cause)
+            noch_, xcore_ = list((Jr or {}).get('nochange') or []), [list(c_) for c_ in (Jr or {}).get('core') or []]
+            if noch_ or xcore_:
+                print(f'   crossings core: {xcore_}; lanes with no place for a change of layer: {noch_}')
             if (Jc is not None and Jc.get('crowded')) or rules_:
                 json.dump({'crowded': (Jc or {}).get('crowded') or [], 'rules': rules_},
                           open(out[:-len('.json')] + '.crowded.json', 'w'), indent=0)

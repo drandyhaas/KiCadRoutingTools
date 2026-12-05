@@ -3881,7 +3881,7 @@ def _chain(K, o, R=4, base=None, dest=None, settings=None, F=0):
         bus_events.emit('solve', 'start', round=r, log=os.path.join(d, 'solve.log'))
         run(['whole_solve.py', solve], {**env, 'SOLVE_UNPROVED': '1', 'SOLVE_CROWD': '1', **jfin, **ecut_env},
             log_path=os.path.join(d, 'solve.log'))
-        for ln in grep(os.path.join(d, 'solve.log'), r'whole_solve:|workers:|crowded:|rules core:'):
+        for ln in grep(os.path.join(d, 'solve.log'), r'whole_solve:|workers:|crowded:|rules core:|crossings core:'):
             say(ln[:200])
         jcuts = None
         # (the coupled solve's couplings held through the loop: joint_sync -- the env read at each loop's call, after
@@ -3910,7 +3910,7 @@ def _chain(K, o, R=4, base=None, dest=None, settings=None, F=0):
             os.replace(crowded_f, crowded_f[:-len('.json')] + '0.json')
             run(['whole_solve.py', solve], {**env, 'SOLVE_UNPROVED': '1', 'SOLVE_CROWD': '1', **jfin, **ecut_env},
                 log_path=os.path.join(d, 'solve_layers.log'))
-            for ln in grep(os.path.join(d, 'solve_layers.log'), r'whole_solve:|workers:|crowded:|rules core:'):
+            for ln in grep(os.path.join(d, 'solve_layers.log'), r'whole_solve:|workers:|crowded:|rules core:|crossings core:'):
                 say(ln[:200])
             if env.get('JOINT_DIR') and env.get('JOINT_BUS'):
                 jcuts = joint_sync({**env, 'SOLVE_UNPROVED': '1', 'SOLVE_CROWD': '1', **jfin}, r, solve, say, home=env)
@@ -3927,7 +3927,7 @@ def _chain(K, o, R=4, base=None, dest=None, settings=None, F=0):
             os.replace(crowded_f, crowded_f[:-len('.json')] + '1.json')
             run(['whole_solve.py', solve], {**env, 'SOLVE_UNPROVED': '1', 'SOLVE_CROWD': '1', **jfin, **ecut_env},
                 log_path=os.path.join(d, 'solve_berths.log'))
-            for ln in grep(os.path.join(d, 'solve_berths.log'), r'whole_solve:|workers:|crowded:|rules core:'):
+            for ln in grep(os.path.join(d, 'solve_berths.log'), r'whole_solve:|workers:|crowded:|rules core:|crossings core:'):
                 say(ln[:200])
             if env.get('JOINT_DIR') and env.get('JOINT_BUS'):
                 jcuts = joint_sync({**env, 'SOLVE_UNPROVED': '1', 'SOLVE_CROWD': '1', **jfin}, r, solve, say, home=env)

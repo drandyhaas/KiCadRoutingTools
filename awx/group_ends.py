@@ -2350,6 +2350,19 @@ def write_field(board, out, laid, ties_of=(), tie_sites=()):
     # them on the board it ships (fanout_from_plan.tie_vias_under: checked clear of foreign copper and drills, a
     # via-in-pad escape ties it by itself). `ties_of` [(the bus's nets, its destination array)]. Without them a bus's
     # clock pair and its reset were laid end to end and left open at their terminations, three nets of the board)
+    ties = lay_ties(out, ties_of, caps)
+    return len(tracks), len(vias) + len(ties), caps
+
+
+def lay_ties(out, ties_of, said):
+    """THE TIE VIAS laid on the field OUT, in place: for each of `ties_of` [(a bus's nets, its destination array)], a
+    via at every ball of that array with a pad of its own net under it on the other side
+    (fanout_from_plan.tie_vias_under: checked clear of foreign copper and drills; a via-in-pad escape ties it by
+    itself). Its lines are added to `said`. Returns the vias laid"""
+    import fanout_from_plan as fp
+    import ship_vias
+    from kicad_parser import parse_kicad_pcb
+    from kicad_writer import add_tracks_and_vias_to_pcb
     ties = []
     if ties_of:
         from coherent_nets import by_key
@@ -2359,7 +2372,7 @@ def write_field(board, out, laid, ties_of=(), tie_sites=()):
         for names_, dref in ties_of:
             nms_ = [n for n in names_ if n in byk]
             dpad_ = {n: next((p for p in byk[n][1].pads if p.component_ref == dref), None) for n in nms_}
-            ties += fp.tie_vias_under(pf, nms_, byk, dpad_, ties, log=lambda *a: caps.append(' '.join(map(str, a)).strip()))
+            ties += fp.tie_vias_under(pf, nms_, byk, dpad_, ties, log=lambda *a: said.append(' '.join(map(str, a)).strip()))
         if ties:
             tmp = out[:-len('.kicad_pcb')] + '_tie.kicad_pcb'
             with contextlib.redirect_stdout(io.StringIO()):
@@ -2368,7 +2381,7 @@ def write_field(board, out, laid, ties_of=(), tie_sites=()):
             fp._drop_tie_siblings(tmp)
             with contextlib.redirect_stdout(io.StringIO()):
                 ship_vias.stamp(out, 'group ties')
-    return len(tracks), len(vias) + len(ties), caps
+    return ties
 
 
 def way_out(box, ball, exit_pt, far):

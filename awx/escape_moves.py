@@ -459,7 +459,15 @@ def _row_inward(pad, grid: Grid, d: str, home: str, others: Sequence[str], clear
     out: List[Move] = []
     for k in sorted(range(-iw.spread, iw.spread + 1), key=lambda k: (abs(k), k)):
         dl = k * grid.pitch_x
-        for c in range(iw.columns):
+        n_k, c = 0, -1
+        while True:
+            c += 1
+            # (A PAD WITH NO VIA PLACE ON ITS OWN LINE in the columns behind its row -- a part on the board's other
+            # face stands over them -- is offered the next ones along that line, to the part's middle: two pads side
+            # by side under a capacitor had only their neighbours' places, an end too few for the row, and one lane
+            # took the stub turned away from the source)
+            if c >= iw.columns and not (k == 0 and n_k == 0 and mid is not None):
+                break
             depth = reach + c * step
             site = (tin[0] + di[0] * depth + lat[0] * dl, tin[1] + di[1] * depth + lat[1] * dl)
             if mid is not None and (site[ax] - mid) * di[ax] > 1e-9:
@@ -488,6 +496,7 @@ def _row_inward(pad, grid: Grid, d: str, home: str, others: Sequence[str], clear
                 if clear(site, e, L):
                     out.append(Move(net, 'dogbone', iw.face, L, e, 1, stub + [(site, e, L)], site=site, inner=1))
                     got = True
+            n_k += got
     # ...and (`iw.along`) the surface lanes along the strip: in from the pad to a lane a lane's room (and k pitches
     # more) past the row's inner ends, along it out of either end of the part -- the pads farther from that end on
     # the deeper lanes, as the conflict test sorts them

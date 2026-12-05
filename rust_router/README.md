@@ -434,7 +434,8 @@ src/
 ├── pose_router.rs        # PoseRouter: orientation-aware A* for diff-pair centerlines
 ├── placement_kernels.rs  # the placer's per-move kernels
 ├── lane_search.rs        # awx whole-route snap: a single lane's grid search
-└── pair_search.rs        # awx whole-route snap: a pair's grid search
+├── pair_search.rs        # awx whole-route snap: a pair's grid search
+└── lattice_route.rs      # awx lattice ends: one lane's way out of a ball array
 ```
 
 ### Key Components
@@ -450,6 +451,16 @@ src/
 - **Placement kernels**: the trees and gap trees keep the Python's float expressions in order; the crossing and pad-hit kernels skip pairs whose boxes cannot meet; the congestion kernels sum a move's change over the cells it reaches, so their totals can differ from a whole-window Python sum in the last bits
 
 ## Version History
+
+### 0.24.8 (2026-12-04)
+
+- **`lattice_route`: one lane's way out of a ball array on the lattice** (`awx/lattice_ends.py` `route()`, the bus
+  step's optional lattice ends, `GROUP_ENDS_LATTICE=1`). Dijkstra over (layer, lattice point) from the lane's ball to
+  the array's edge -- a step along a row or column, the ball's first step on the diagonal too, a via to each other
+  layer -- its end priced by the caller's `exit_cost`, asked of each edge point in the order the search reaches it.
+  Exact: the same doubles in the same order as the Python search and the heap ordered as its tuples are, so the same
+  path comes back; the array's live state is read off the Python's own dicts at each call. `lattice_ends` asks for it
+  when it is imported and says to rebuild where the loaded binary lacks it; nothing else reads it.
 
 ### 0.24.7 (2026-12-02)
 
