@@ -1,6 +1,7 @@
 """lane_lns.py -- THE LANES' OWN NEIGHBOURHOOD SEARCH: a lanes-stage plan model (whole_solve's, whole_joint's coupled
-one) improved from a plan of it by solving, one at a time, the small model of a NEIGHBOURHOOD OF LANES -- every other
-variable a constant at the plan's value -- on one CP-SAT worker, and keeping a better answer.
+one) improved from a plan of it by solving the small model of a NEIGHBOURHOOD OF LANES -- every other variable a
+constant at the plan's value -- on one CP-SAT worker, and keeping a better answer; one such call at a time while
+calls find, several at the same time where they do not (THE ROUNDS).
 
 Why: CP-SAT's own neighbourhood workers build each of theirs from the WHOLE presolved model (60k variables, 81k
 constraints on a coupled solve of four buses); a call there costs about a second and a half of a worker, and a search
@@ -28,12 +29,37 @@ work limit (DET) on one worker with its own seed, the draw seeded: the same mode
 machine at any load. It ENDS -- on events of the search, never a clock -- where STALL_MIN calls in a row gained less
 than a unit (a via) and every lane was in COVER neighbourhoods since the last such gain; or where a call that freed
 every variable proved its answer optimal (the model's optimum); or where the plan is within a unit of a bound the
-caller's own search proved on this model (the stop CP-SAT's plan-finders make, absolute_gap_limit a unit less one)."""
+caller's own search proved on this model (the stop CP-SAT's plan-finders make, absolute_gap_limit a unit less one).
+
+THE ROUNDS. A call is CP-SAT's time (97% of the search's), and one after another on one thread they left the solve's
+other threads waiting: the calls of a ROUND are drawn together from the plan as it stands and solved at the same time,
+AT_ONCE on a thread each -- every call still one worker under its own work limit, its seed its number. Their answers
+are taken in a fixed order, never the order they ended in: first those that FOUND NOTHING, each the look at the plan
+that a call alone is; then those that found a better plan, in the order drawn. One of these goes on the plan where
+every variable its model held constant still has the value it was solved with (the round's first always): the
+constraints it kept read its own variables and those constants, every other constraint none of its variables, so the
+plan with it keeps them all, and its objective is read off the whole model. Where an answer before it changed one of
+its constants, it is not taken: its neighbourhood is solved again, first in the next round, and the search does not
+end while one waits. A round is one call, and one more for every two in a row that last found nothing, ROUND at most:
+while calls find, the search is the one it was, each call from the plan the one before left; where they stop finding
+-- the STALL_MIN calls its end waits for most of all -- the round fills the threads. Each answer taken is a CALL,
+counted as it is taken (the calls, the stall count, the lanes' cover): a round's calls that found nothing are counted
+before the one that found, as made first -- where that one gains a unit they are wiped with every count before it,
+having looked at the plan before the gain; where it gains less they stand, as any call before a tie-break's gain does.
+K: a kind's draws of one round are at its K and at the size a step beside it in turn -- the two sizes it moves
+between, one call at a time, where it has found its place -- and the round's answers move it as they would have one at
+a time, each from the size it was drawn at: proved at K or above, K goes a step above that size; stopped by its work
+at K or below, a step below it.
+The finds stay one after another because a found answer does change what the others read: in a bus's own model every
+two lanes are joined by a constraint that reads a free variable of each (three buses of 47 to 53 lanes: all pairs),
+and every one of 208 found answers changed a constant of the neighbourhood drawn next; in two coupled models of four
+buses 16 of 29 and 29 of 29 did. The rounds carry the calls that find nothing."""
 import ctypes
 import math
 import os
 import random
 import tempfile
+import threading
 import time
 
 import numpy as np
@@ -49,6 +75,11 @@ DET_MAX = 16.0
 K0 = 6                  # a kind's first neighbourhood: this many lanes
 STALL_MIN = 40          # the search ends where this many calls in a row gained less than a UNIT (a via, the callers')...
 COVER = 3               # ...and every lane was in this many neighbourhoods since the last such gain
+AT_ONCE = 4             # a round's calls are solved this many at the same time, a thread each -- the solve's own
+#                         count of workers: its other stages' (the step's other threads wait for the search)
+ROUND = 2 * AT_ONCE     # a round's calls, at most: twice the threads -- three calls in five end proved within a
+#                         fraction of their work, and a thread that ends one takes the round's next
+STACK = 64 << 20        # a solving thread's stack: each call ran on the main thread's before; a thread's can be 512 kB
 ARITY = 64              # the shared aux are met through constraints of at most this many variables
 ADOPT = 8               # ...and adopted through those of at most this many
 DEG_MAX = 64            # a shared aux read by more constraints than this is freed, never walked through
@@ -111,6 +142,41 @@ def solve_bytes(model_bytes, **params):
         return cp_model_pb2.CpSolverResponse.FromString(ctypes.string_at(res, n.value))
     finally:
         libc.free(res)
+
+
+def solve_many(jobs):
+    """the responses of `jobs` [(model bytes, params)], in their order, solved AT_ONCE at a time, each on a thread
+    (the C entry runs outside the interpreter's lock); a thread takes the next job as it ends one. Every job is waited
+    for: nothing read here depends on which ended first"""
+    _lib()                              # (loaded once, here, before two threads would each load it)
+    out, nxt, lock = [None] * len(jobs), [0], threading.Lock()
+
+    def run():
+        while True:
+            with lock:
+                i = nxt[0]
+                nxt[0] += 1
+            if i >= len(jobs):
+                return
+            try:
+                out[i] = solve_bytes(jobs[i][0], **jobs[i][1])
+            except BaseException as e:      # (raised again below, on the caller's thread)
+                out[i] = e
+
+    old = threading.stack_size(STACK)
+    try:
+        ts = [threading.Thread(target=run) for _ in range(min(AT_ONCE, len(jobs)) - 1)]
+        for t in ts:
+            t.start()
+    finally:
+        threading.stack_size(old)
+    run()
+    for t in ts:
+        t.join()
+    for r in out:
+        if isinstance(r, BaseException):
+            raise r
+    return out
 
 
 # ---------------------------------------------------------------------------------------------- the model read
@@ -180,6 +246,7 @@ class Model:
             self.cbytes.append(_ld(3, c.SerializeToString()))
         self.cv_p = np.array(cv_p, dtype=np.int64)
         self.cv_v = np.array(cv_v, dtype=np.int64)
+        self.cv_n = np.diff(self.cv_p)
         self.sched_vars = {}
         for i, iv in self.civ.items():
             s = set()
@@ -340,6 +407,14 @@ class Model:
                     inc[j] = True
         return inc
 
+    def reads(self, free, inc):
+        """the variables a neighbourhood's model READS (a mask): its free ones, and every variable of a constraint it
+        keeps (`inc`) -- a scheduling constraint's through its intervals, which are kept with it. Two plans that agree
+        on these give the same model but for the objective's offset"""
+        m = free.copy()
+        m[self.cv_v[np.repeat(inc, self.cv_n)]] = True
+        return m
+
     def build(self, val, free, inc=None):
         """(the neighbourhood model's bytes, its free variables' count)"""
         fv = np.nonzero(free)[0]
@@ -407,7 +482,11 @@ class Search:
         self.seed = seed
         self.kinds = ['graph', 'window']
         self.K = {k: float(K0) for k in self.kinds}
+        self.grew = {k: False for k in self.kinds}      # (a kind's K last GREW: the size beside it is the one below)
         self.calls, self.stall, self.gains = 0, 0, 0
+        # (the rounds: the CP-SAT calls made, each call's seed its number; the calls in a row that found no better
+        # plan; the neighbourhoods drawn; those to solve again, first in the next round)
+        self.rounds, self.solved, self.quiet, self.drawn, self.again = 0, 0, 0, 0, []
         self.proved = False             # (a call that freed EVERY variable proved its answer optimal: the model's)
         # (a bound the caller's own search PROVED on this model -- the probe's: the plan within a unit of it is proved
         # in whole units, the stop CP-SAT's own plan-finders make, absolute_gap_limit = W_V - 1)
@@ -445,7 +524,7 @@ class Search:
                     adj[a].update(ls - {a})
         self.adj = {k: sorted(v) for k, v in adj.items()}
 
-    def _pick(self, kind, K):
+    def _pick(self, kind, K, stall, cover):
         rng, lanes = self.rng, self.M.lanes
         # (ONCE STALL_MIN CALLS IN A ROW HAVE GAINED NO UNIT the search only waits for every lane to have been in COVER
         # neighbourhoods since its last such gain -- and drawn blind, the last lane of a few hundred took four times
@@ -453,9 +532,9 @@ class Search:
         # ended at call 216. From there each neighbourhood is drawn ROUND A LANE LEAST SEEN since that gain, any of
         # them; until there the draws are what they were, call for call)
         least = None
-        if self.stall >= STALL_MIN:
-            low = min(self.cover.values())
-            least = rng.choice([k for k in lanes if self.cover[k] == low])
+        if stall >= STALL_MIN:
+            low = min(cover.values())
+            least = rng.choice([k for k in lanes if cover[k] == low])
         if kind == 'window':
             ls = self.bus_lanes[least[0] if least is not None else rng.choice(sorted(self.bus_lanes))]
             K = min(K, len(ls))
@@ -489,41 +568,117 @@ class Search:
         return out
 
     def step(self):
-        kind = self.kinds[self.calls % len(self.kinds)]
-        K = max(1, min(len(self.M.lanes), int(round(self.K[kind]))))
-        picked = self._pick(kind, K)
-        free = self.M.free_of(picked)
-        data, nf = self.M.build(self.val, free)
-        r = solve_bytes(data, num_workers=1, max_deterministic_time=self.det(nf),
-                        random_seed=self.seed * 100003 + self.calls, **CALL)
-        _sane(r)
-        gain = 0.0
-        if r.status in (2, 4) and r.objective_value < self.obj - 0.5:
-            sol = np.array(r.solution, dtype=np.int64)
-            new = self.val.copy()
-            new[free] = sol[free]
-            o2 = self.M.value_obj(new)
-            if abs(o2 - r.objective_value) > 0.5:
-                raise RuntimeError(f'lane_lns: a neighbourhood answered {r.objective_value}, the whole model reads {o2}')
-            gain, self.val, self.obj = self.obj - o2, new, o2
-        if r.status == 4:
-            self.K[kind] = min(len(self.M.lanes), self.K[kind] * 1.15 + 0.2)
-            if free.all():
-                self.proved = True
-        elif r.status in (0, 2):
-            self.K[kind] = max(1.0, self.K[kind] / 1.15)
-        self.calls += 1
-        self.gains += gain > 0
-        # (a gain below a unit -- a tie-break's -- is kept, and counts as none towards the end)
-        if self.obj <= self.ref - self.unit:
-            self.ref, self.stall = self.obj, 0
-            self.cover = {k: 0 for k in self.cover}
-            self.last = (self.calls, time.time() - self.t0)
-        else:
-            self.stall += 1
+        """ONE ROUND (the module docstring's): its calls drawn, solved at the same time from the plan as it stands,
+        and their answers taken in a fixed order; the round's gain"""
+        M, base, base_obj = self.M, self.val, self.obj
+        # one call, and one more for every two in a row that last found nothing: while calls find, one at a time --
+        # each from the plan the one before left, the search it was --; where they stop finding, a round the threads
+        # are all at work on. (A find follows a find: over 17 recorded searches of five models a call found a better
+        # plan 28 to 67% of the time right after one that found nothing, 10 to 33% after two, 1 to 8% after twelve
+        # -- and each call drawn behind a find in its round looked at the plan before it, or is solved again)
+        n = min(ROUND, 1 + self.quiet // 2)
+        picks, rest = self.again[:n], self.again[n:]
+        # (each new neighbourhood is drawn as if every call before it gained no unit: the stall count and the cover
+        # the draw reads, and the round is no longer than the calls the end still asks for if none of them gains)
+        stall, cover = self.stall, dict(self.cover)
+        for _kind, picked, _size in self.again:
+            stall += 1
             for k in picked:
-                self.cover[k] += 1
-        return gain
+                cover[k] += 1
+        seen = {k: 0 for k in self.kinds}
+        while len(picks) < n and not (stall >= STALL_MIN and min(cover.values()) >= COVER):
+            kind = self.kinds[self.drawn % len(self.kinds)]
+            self.drawn += 1
+            # (K ADAPTS BY EACH ANSWER, and a round's are not in yet: where K rests, a call at it is proved and
+            # the next, a step up, is stopped by its work, turn about -- so a kind's draws of one round are at K
+            # and at the size beside it in turn, the one a step back the way K last moved: the sizes it would
+            # have taken one call at a time, never four calls at one size and four steps at once after them)
+            size = self.K[kind] if seen[kind] % 2 == 0 else self._shrunk(self.K[kind]) if self.grew[kind] \
+                else self._grown(self.K[kind])
+            seen[kind] += 1
+            picked = self._pick(kind, max(1, min(len(M.lanes), int(round(size)))), stall, cover)
+            picks.append((kind, picked, size))
+            stall += 1
+            for k in picked:
+                cover[k] += 1
+        models, jobs = [], []
+        for kind, picked, _size in picks:
+            # (what its lanes free: Model.free_of of them together, which is what each frees alone, all of it --
+            # the walk to the shared aux from many lanes reaches what the walks from each do -- without the walk)
+            free = np.zeros(M.nv, dtype=bool)
+            for k in picked:
+                free[self.lfree[k]] = True
+            inc = M.kept(free)
+            data, nf = M.build(base, free, inc)
+            models.append((free, M.reads(free, inc) & ~free if len(picks) > 1 else None))
+            jobs.append((data, dict(num_workers=1, max_deterministic_time=self.det(nf),
+                                    random_seed=self.seed * 100003 + self.solved + len(jobs), **CALL)))
+        self.rounds += 1
+        self.solved += len(jobs)
+        rs = solve_many(jobs)
+        for r in rs:
+            _sane(r)
+        found = [r.status in (2, 4) and r.objective_value < base_obj - 0.5 for r in rs]
+        total, self.again = 0.0, rest
+        # THE ANSWERS THAT FOUND NOTHING FIRST, each the look at the plan as it stands that a call alone is; then those
+        # that found a better plan, in the order drawn
+        for i in sorted(range(len(rs)), key=lambda i: found[i]):
+            (kind, picked, size), (free, const), r = picks[i], models[i], rs[i]
+            gain = 0.0
+            if found[i]:
+                # (an answer goes on the plan where every variable its model held CONSTANT is what it was solved
+                # with -- the round's first always, a later one where those before it changed nothing its model
+                # reads: every constraint it kept reads its own variables and those constants, every other none of
+                # its variables. Else its neighbourhood is solved again from the plan as it now stands)
+                if self.val is not base and not np.array_equal(self.val[const], base[const]):
+                    self.again.append((kind, picked, size))
+                    self.quiet = 0
+                    continue
+                sol = np.array(r.solution, dtype=np.int64)
+                new = self.val.copy()
+                new[free] = sol[free]
+                o2 = M.value_obj(new)
+                # (what its answer says of the plan as it stands: its own objective, the gains taken since it was
+                # solved, less the terms of its own variables those gains had already moved)
+                want = r.objective_value + (self.obj - base_obj) \
+                    - float(M.obj_scale * int(np.dot(M.ocoef[free], self.val[free] - base[free])))
+                if abs(o2 - want) > 0.5:
+                    raise RuntimeError(f'lane_lns: a neighbourhood answered {r.objective_value} from {base_obj}, the '
+                                       f'whole model reads {o2} from {self.obj} where that gives {want}')
+                if o2 < self.obj - 0.5:
+                    gain, self.val, self.obj = self.obj - o2, new, o2
+            if r.status == 4 and free.all():
+                self.proved = True
+            self.calls += 1
+            self.gains += gain > 0
+            self.quiet = 0 if found[i] else self.quiet + 1
+            total += gain
+            # (a gain below a unit -- a tie-break's -- is kept, and counts as none towards the end)
+            if self.obj <= self.ref - self.unit:
+                self.ref, self.stall = self.obj, 0
+                self.cover = {k: 0 for k in self.cover}
+                self.last = (self.calls, time.time() - self.t0)
+            else:
+                self.stall += 1
+                for k in picked:
+                    self.cover[k] += 1
+        # K, by the round's answers as they would have moved it one at a time, each from the size it was drawn at: a
+        # call proved at K or above it puts K a step above that size, one stopped by its work at K or below it a step
+        # below; proved below K or stopped above it, it says nothing K has not already moved on (a round of one call:
+        # the step that call always made)
+        for (kind, _picked, size), r in zip(picks, rs):
+            if r.status == 4 and size >= self.K[kind]:
+                self.K[kind], self.grew[kind] = self._grown(size), True
+            elif r.status in (0, 2) and size <= self.K[kind]:
+                self.K[kind], self.grew[kind] = self._shrunk(size), False
+        return total
+
+    def _grown(self, K):
+        return min(len(self.M.lanes), K * 1.15 + 0.2)
+
+    @staticmethod
+    def _shrunk(K):
+        return max(1.0, K / 1.15)
 
     def det(self, nfree):
         """a call's work: DET; in a coupled model scaled with its free variables (COUPLED_PER), to DET_MAX"""
@@ -531,8 +686,10 @@ class Search:
 
     def done(self):
         """the plan proved optimal (a call freed every variable), or within a unit of the caller's proved bound, or
-        STALL_MIN calls in a row gained less than a unit and every lane was in COVER neighbourhoods since"""
-        return self.proved or self.met() or (self.stall >= STALL_MIN and min(self.cover.values()) >= COVER)
+        STALL_MIN calls in a row gained less than a unit and every lane was in COVER neighbourhoods since -- and no
+        neighbourhood waits to be solved again: its answer had found a better plan"""
+        return self.proved or self.met() or (self.stall >= STALL_MIN and min(self.cover.values()) >= COVER
+                                             and not self.again)
 
     def met(self):
         """the plan within a unit of the caller's proved bound (its whole units proved)"""
@@ -566,7 +723,8 @@ def search(m, start, maps, seed=0, bound=None, say=None, label='the lanes\' own 
     S.run()
     w = time.time() - t0
     if say:
-        say(f'   {label}: {S.calls} neighbourhoods of lanes, {S.gains} gaining, {o0:.0f} -> {S.obj:.0f} in {w:.0f}s '
+        say(f'   {label}: {S.calls} neighbourhoods of lanes in {S.rounds} rounds ({S.solved - S.calls} solved again), '
+            f'{S.gains} gaining, {o0:.0f} -> {S.obj:.0f} in {w:.0f}s '
             f'(K {", ".join(f"{k} {v:.0f}" for k, v in S.K.items())}; the last gain of a unit at call {S.last[0]}, '
             f'{S.last[1]:.0f}s' + ('; PROVED optimal, every variable free' if S.proved else '')
             + ('; within a unit of the proved bound' if S.met() else '') + ')')

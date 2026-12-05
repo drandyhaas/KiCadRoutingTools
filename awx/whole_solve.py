@@ -1136,6 +1136,27 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
         VCUTS += [{'lane': n, 'u': (a_ + b_) / 2, 'w': (b_ - a_) / 2 + G} for a_, b_ in blocked_spans(blocked, G)]
     if len(VCUTS) > NVC3:
         print(f'   built-in via cuts where a pair\'s dive meets the copper in front of its tooth: {len(VCUTS) - NVC3}')
+    # ...and at the board's KEEP-OUT areas (plan_audit.keepout_areas: the rule areas with tracks not allowed, the mask
+    # artwork): a via stands on every layer, so a lane whose reference route passes within a via's reach of one -- its
+    # half size, the area's own clearance, a pair's barrel offset, and a lane pitch the geometry may move it -- keeps
+    # its changes off that stretch, whatever layer it runs on there, as it does at another part's pad. Not a built-in
+    # cut: a tooth's own via has no place in a keep-out either. Unread, a logo in the mask a millimetre in front of an
+    # array's face had three changes planned in the strip between the two, where four lanes of the face's layer fit and
+    # no via beside them: the embedding moved each via out of the area to the nearest free place, on the wrong side of
+    # a lane the plan keeps it clear of, and two lanes of one layer stood across each other for every round after
+    NVC4 = len(VCUTS)
+    if NL > 2 and _kos:
+        for (nm_a, pa_, ha_, _la, _ba, _na), ck_ in zip(_kos, _paa.keepout_clearances(ctx.pcb, ctx.cfg.layers)):
+            for n in M:
+                ra_ = _refa.get(n, ())
+                if not len(ra_):
+                    continue
+                near_k = _paa.keepout_dist(ra_[:, 1:3], pa_, ha_) < VIA / 2 + (CLR if ck_ is None else ck_) + off_[n] + PITCH
+                us_ = sorted(float(u_) for u_ in ra_[near_k, 0] if entry[n] <= u_ <= end[n])
+                VCUTS += [{'lane': n, 'u': (a_ + b_) / 2, 'w': (b_ - a_) / 2 + G} for a_, b_ in blocked_spans(us_, G)]
+    if len(VCUTS) > NVC4:
+        print(f'   via cuts at the board\'s keep-out areas: {len(VCUTS) - NVC4} -- ' + ', '.join(
+            f"{c_['lane']} {c_['u'] - c_['w']:.2f}..{c_['u'] + c_['w']:.2f}" for c_ in VCUTS[NVC4:][:12]))
     if measure:
         # (MEASURED: each lane's change domain as the rows below have it -- its first place past its tooth's end room
         # and the face band (a blocked front's and an island's own window aside), its last before its berth's end room

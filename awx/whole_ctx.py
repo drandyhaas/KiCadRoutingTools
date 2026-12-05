@@ -142,6 +142,18 @@ def passive_regions(ctx, skip, boxes, pitch):
         b_ = isl.setdefault((lab_, ls_), [math.inf, math.inf, -math.inf, -math.inf])
         b_[0], b_[1] = min(b_[0], p_.global_x - p_.size_x / 2), min(b_[1], p_.global_y - p_.size_y / 2)
         b_[2], b_[3] = max(b_[2], p_.global_x + p_.size_x / 2), max(b_[3], p_.global_y + p_.size_y / 2)
+    # ...and the board's KEEP-OUT areas on some routing layers only (the rule areas with tracks not allowed, the mask
+    # artwork: whole_passages.keepout_pieces, the census's reading): no copper, but an island of those layers to a
+    # lane all the same. Left out, a logo in the mask a millimetre in front of an array's face was open board to the
+    # plan: it sent six lanes of the face's layer and three changes through the strip between the two, where four
+    # lanes fit and no via beside them
+    import whole_passages as _wp
+    for _i, lab_, la_, bxs_ in _wp.keepout_pieces(ctx.pcb, LAYN, pitch):
+        ls_ = frozenset(LAYN.index(L_) for L_ in la_)
+        if len(ls_) == NL:
+            continue
+        isl[(lab_, ls_)] = [min(b_[0] for b_ in bxs_), min(b_[1] for b_ in bxs_),
+                            max(b_[2] for b_ in bxs_), max(b_[3] for b_ in bxs_)]
     inbox = lambda b_, B_: b_[0] >= B_[0] and b_[2] <= B_[2] and b_[1] >= B_[1] and b_[3] <= B_[3]
     isl = {k_: b_ for k_, b_ in isl.items() if not any(inbox(b_, B_) for B_ in boxes)}
     keys = sorted(isl)

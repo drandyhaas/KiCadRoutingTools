@@ -289,6 +289,24 @@ for ref, fp in ctx.pcb.footprints.items():
                 _cor.round_cover(p.global_x, p.global_y, hx, hy)
                 if (p.pad_type == 'np_thru_hole' or p.shape == 'circle') and abs(hx - hy) < 1e-9 else
                 [(p.global_x - hx, p.global_y - hy, p.global_x + hx, p.global_y + hy)])
+# ...and the board's KEEP-OUT areas -- the rule areas with tracks not allowed and the mask artwork, no copper but no
+# lane's way on their layers -- each an island on those layers, in the pieces the census cuts it into
+# (whole_passages.keepout_pieces), grown from the copper clearance to the area's own where it has one
+# (plan_audit.keepout_clearances: the bar the router and the audit hold a lane to there). Unknown here, a logo in the
+# mask a millimetre in front of an array's face was open board to this layout: four lanes of the face's layer were
+# laid up to 0.9 mm inside it, the embedding read each out to the nearest free place on its own -- the strip between
+# the array and the logo, or round the logo's far corner -- and two lanes the plan keeps apart stood across each
+# other, which no round of it mends: a pitch finding two rounds running, and the lane left open
+import plan_audit as _pa_ko
+import whole_passages as _wp_ko
+_koc = _pa_ko.keepout_clearances(ctx.pcb, LNAME)
+for i_, lab_, la_, bxs_ in _wp_ko.keepout_pieces(ctx.pcb, LNAME, P_MIN):
+    d_ = (_koc[i_] - CL) if _koc[i_] is not None else 0.0
+    bxs_ = [(min(x0_ - d_, (x0_ + x1_) / 2), min(y0_ - d_, (y0_ + y1_) / 2),
+             max(x1_ + d_, (x0_ + x1_) / 2), max(y1_ + d_, (y0_ + y1_) / 2)) for x0_, y0_, x1_, y1_ in bxs_]
+    bxs_ = [b_ for b_ in bxs_ if b_[2] > BX0 and b_[0] < BX1 and b_[3] > BY0 and b_[1] < BY1]
+    if bxs_:
+        ISL.setdefault((lab_, frozenset(F(L_) for L_ in la_)), []).extend(bxs_)
 for (ref, Ls), bxs in ISL.items():
     STATIC.append((min(b[0] for b in bxs), min(b[1] for b in bxs), max(b[2] for b in bxs), max(b[3] for b in bxs),
                    set(Ls), ref))

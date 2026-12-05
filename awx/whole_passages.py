@@ -25,6 +25,37 @@ import math
 import numpy as np
 
 
+def keepout_pieces(pcb, layn, pmin):
+    """[(its index, its label, its layers of `layn`, its boxes)] for each of the board's KEEP-OUT areas that keeps
+    tracks off a routing layer (plan_audit.keepout_areas, in its order: the index is the audit's, the label the name
+    the audit gives it), as the pieces a lane goes round: the box round an area that fills more than half of it (a
+    logo's blob, a rounded square: straight sides for the lanes to stand along), a sparser shape in slabs `pmin` deep.
+    One reading for everything that lays lanes -- the census (the solve's passages, the embedding's fixed copper) and
+    the frame geometry's static copper"""
+    import plan_audit as _pa
+    from shapely.geometry import Polygon, box as _sbox
+    out = []
+    for i_, (P_, H_, la_, _bb) in enumerate(_pa.keepout_areas(pcb, layn)):
+        la_ = [L_ for L_ in layn if L_ in la_]
+        g_ = Polygon(P_, [h_ for h_ in H_]).buffer(0)
+        if not la_ or g_.is_empty:
+            continue
+        gx0, gy0, gx1, gy1 = g_.bounds
+        if 2 * g_.area > (gx1 - gx0) * (gy1 - gy0):
+            out.append((i_, f'keepout K{i_}', la_, [(gx0, gy0, gx1, gy1)]))
+            continue
+        n_ = max(1, int(math.ceil((gy1 - gy0) / pmin)))
+        bxs_ = []
+        for j_ in range(n_):
+            sl_ = g_.intersection(_sbox(gx0, gy0 + (gy1 - gy0) * j_ / n_, gx1, gy0 + (gy1 - gy0) * (j_ + 1) / n_))
+            for part in getattr(sl_, 'geoms', [sl_]):
+                if not part.is_empty and part.area > 0:
+                    bxs_.append(tuple(part.bounds))
+        if bxs_:
+            out.append((i_, f'keepout K{i_}', la_, bxs_))
+    return out
+
+
 class Census:
     """the fixed copper a bus's lanes go round, per routing layer (its index in LAYN), read across a frame's columns:
     the arrays' boxes (the source's on every layer; the destination's where whole_solve's dest_boxes puts them), each
@@ -96,23 +127,10 @@ class Census:
         # millimetre in front of it read as open board: the geometry laid lanes out through the area, the audit found
         # one, the loop cut that lane off the layer there, the next round's layout sent the lane beside it through,
         # and the loop ended not converging
-        import plan_audit as _pa
-        from shapely.geometry import Polygon, box as _sbox
-        for i_, (P_, H_, la_, _bb) in enumerate(_pa.keepout_areas(ctx.pcb, self.LAYN)):
-            ls_ = frozenset(LI[L_] for L_ in la_ if L_ in LI)
-            g_ = Polygon(P_, [h_ for h_ in H_]).buffer(0)
-            if not ls_ or g_.is_empty:
-                continue
-            gx0, gy0, gx1, gy1 = g_.bounds
-            if 2 * g_.area > (gx1 - gx0) * (gy1 - gy0):
-                obs.append((gx0, gy0, gx1, gy1, ls_, f'keepout K{i_}'))
-                continue
-            n_ = max(1, int(math.ceil((gy1 - gy0) / self.PMIN)))
-            for j_ in range(n_):
-                sl_ = g_.intersection(_sbox(gx0, gy0 + (gy1 - gy0) * j_ / n_, gx1, gy0 + (gy1 - gy0) * (j_ + 1) / n_))
-                for part in getattr(sl_, 'geoms', [sl_]):
-                    if not part.is_empty and part.area > 0:
-                        obs.append(tuple(part.bounds) + (ls_, f'keepout K{i_}'))
+        for _i, lab_, la_, bxs_ in keepout_pieces(ctx.pcb, self.LAYN, self.PMIN):
+            ls_ = frozenset(LI[L_] for L_ in la_)
+            for b_ in bxs_:
+                obs.append(tuple(b_) + (ls_, lab_))
         # (what a box covers is left out: a via inside one that stands on EVERY layer, a track inside one on its own --
         # a group's part open on a layer leaves the vias and tracks under it there in the way)
         inbox = lambda x, y, bs: any(B_[0] <= x <= B_[2] and B_[1] <= y <= B_[3] for B_ in bs)   # noqa: E731

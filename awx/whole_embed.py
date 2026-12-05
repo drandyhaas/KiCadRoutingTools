@@ -776,7 +776,51 @@ def site_in_order(vk, vm_):
     return None
 
 
+def lanes_round(vk, P, q):
+    """A single's via with NO place that keeps the plan's order within its reach stands at the nearest free place
+    `q` all the same -- and THE LANES BETWEEN GO WITH IT: each run of its two layers that the straight step from its
+    planned place `P` crosses has its reference line taken round `q`, on the far side from `P` -- the first crossed
+    a via's room beyond the place, the next a lane pitch beyond that: the sides and the order the braid has them
+    in. -> the runs taken round. A via planned inside a keep-out area three lanes deep (the frame's layout knows
+    no room there) had the strip in front of the area for its nearest place, two lanes of its own layer between: set
+    there with those lanes left where they were, its run began on their wrong side, and the two stood across it on
+    one layer -- what no round of the LP takes out, a pitch finding of every round after, the lane left open"""
+    step = LineString([P, q])
+    ln = step.length
+    if ln < 1e-9:
+        return []
+    d = ((q[0] - P[0]) / ln, (q[1] - P[1]) / ln)
+    Ls = (RUN[vk]['L'], RUN[(vk[0], vk[1] + 1)]['L'])
+    hits = []
+    for k_ in KEYS:
+        if k_[0] == vk[0] or RUN[k_]['L'] not in Ls or len(RUN[k_]['ref']) < 2:
+            continue
+        x_ = step.intersection(LineString(RUN[k_]['ref']))
+        at = [step.project(g_) for g_ in getattr(x_, 'geoms', [x_]) if g_.geom_type == 'Point']
+        if len(at) % 2:                    # (an even number of times: there and back, on its own side still)
+            hits.append((min(at), k_))
+    out = []
+    for i_, (s_, k_) in enumerate(sorted(hits)):
+        ref = [tuple(map(float, p_)) for p_ in RUN[k_]['ref']]
+        line = LineString(ref)
+        room = VS[k_[0]] + i_ * (P_MIN + (PP if k_[0] in prs else 0.0))    # (a single's via: its room off that lane)
+        tip = (q[0] + d[0] * room, q[1] + d[1] * room)
+        a_ = line.project(Point(P[0] + d[0] * s_, P[1] + d[1] * s_))
+        w_ = ln - s_ + room                # (out to the tip and back at 45 degrees)
+        acc, head, tail = 0.0, [], []
+        for j_, p_ in enumerate(ref):
+            if j_:
+                acc += math.hypot(p_[0] - ref[j_ - 1][0], p_[1] - ref[j_ - 1][1])
+            (head if acc < a_ - w_ else tail if acc > a_ + w_ else []).append(p_)
+        lo_, hi_ = line.interpolate(max(a_ - w_, 0.0)), line.interpolate(min(a_ + w_, line.length))
+        RUN[k_]['ref'] = (head or [ref[0]]) + ([(lo_.x, lo_.y)] if a_ - w_ > 0 else []) + [tip] \
+            + ([(hi_.x, hi_.y)] if a_ + w_ < line.length else []) + (tail or [ref[-1]])
+        out.append(k_)
+    return out
+
+
 NVIA_ORDER = 0
+VIA_ROUND = {}            # a via set across the lanes between: the runs taken round it (lanes_round)
 for vk in VKEYS:
     vm_ = vmesh(vk)
     t = int(vm_.locate([VIA[vk]])[0])
@@ -790,6 +834,8 @@ for vk in VKEYS:
             NVIA_ORDER += math.hypot(got[0][0] - near[0], got[0][1] - near[1]) > GS
             VIA[vk], t = got
         else:
+            if vk not in VH:
+                VIA_ROUND[vk] = lanes_round(vk, VIA[vk], near)
             VIA[vk] = near
     TV[vk] = t
 NVIA_MOVED = sum(1 for k in VKEYS if VIA[k] != VIA_REF[k])
@@ -1080,7 +1126,9 @@ if BREACH:
             + (', '.join(labs_[:4]) or 'no copper named'))
 _deep = sorted(((RUN[k_]['pushed'], k_) for k_ in KEYS if RUN[k_]['pushed'] > TW / 2 + 0.02), reverse=True)
 log(f'lanes {len(M)}, runs {len(RUN)}, vias {len(VIA)} ({NVIA_MOVED} moved into the vias\' free space'
-    + (f', {NVIA_ORDER} of them past its nearest place to one that keeps the plan\'s order' if NVIA_ORDER else '') + '); points: '
+    + (f', {NVIA_ORDER} of them past its nearest place to one that keeps the plan\'s order' if NVIA_ORDER else '')
+    + (f', {sum(1 for v_ in VIA_ROUND.values() if v_)} with no place in order within reach, the '
+       f'{sum(len(v_) for v_ in VIA_ROUND.values())} run(s) between taken round it' if any(VIA_ROUND.values()) else '') + '); points: '
     f'{sum(1 for k_ in KEYS for p_ in RUN[k_]["pts"] if p_["k"] == "P")} on cell edges, '
     f'{sum(1 for k_ in KEYS for p_ in RUN[k_]["pts"] if p_["k"] == "F")} free; the reference inside the fixed copper\'s '
     f'bar by more than a track\'s half and 0.02: {len(_deep)} run(s)'

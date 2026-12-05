@@ -1084,7 +1084,9 @@ on its array is a group of one. The step:
    stands round it -- and that neighbourhood's own model, built by the
    router's compiled builder (`EndsNbhd`), is solved on one worker. Each
    bus's lane plan is improved the same way (`lane_lns.py`; `LANE_LNS=0` for
-   CP-SAT's own).
+   CP-SAT's own); there the calls that find no better plan are solved several
+   at the same time on the solve's other threads, and their answers taken in
+   a fixed order, so the plan is the same at any load.
 3. **Checked.** Each bus's ends go to its own whole solve, under its strict
    rules, on the board as the model fanned it out. A refusal teaches the
    model (a lane held to one layer, a set of crossings not all crossed
@@ -1451,10 +1453,10 @@ one machine, the fifth alone):
 
 | board | bus step | captures | ends | bus vias | bus copper | result |
 |---|---|---|---|---|---|---|
-| kintex, 3 buses, 74 nets | 212 s | 5 s | 28 s | 82 | 1888 mm | clean |
-| h616, 45 nets | 311 s | 5 s | 33 s | 58 | 1009 mm | clean |
-| orangecrab, 50 nets | 326 s | 5 s | 51 s | 74 | 833 mm | clean (187 of its 188 plane balls joined to their pour) |
-| h3, two layers, 53 nets | 447 s | 5 s | 33 s | 74 | 1328 mm | 0 open, 0 DRC; **1 reference pad walled in** |
+| kintex, 3 buses, 74 nets | 184 s | 5 s | 21 s | 82 | 1888 mm | clean |
+| h616, 45 nets | 292 s | 5 s | 28 s | 58 | 1009 mm | clean |
+| orangecrab, 50 nets | 298 s | 5 s | 42 s | 76 | 828 mm | clean (187 of its 188 plane balls joined to their pour) |
+| h3, two layers, 53 nets | 362 s | 5 s | 29 s | 74 | 1328 mm | 0 open, 0 DRC; **1 reference pad walled in** |
 | zynq7020, 4 buses, 230 nets | 1264 s | 20 s | 144 s | 360 | 2768 mm | 0 open, 0 DRC; **1 capacitor pad walled in** |
 
 The standard model on the first three, measured when the lattice was first
@@ -1479,7 +1481,7 @@ What it does not do yet:
   fab ladder's next rung the refused one, laid again alone beside them, is
   left with 6 nets open, and on the two rungs after that a lane with no way
   out between the kept vias ends the lattice with nothing routed (135 bus
-  nets, 6 open, 2353 s).
+  nets, 7 open, 1272 s).
 - **sdi**: three of its four buses come out clean; the fourth's lanes' route
   does not finish within the hour.
 - It answers no round's findings: with it the step runs one round.
@@ -2109,6 +2111,14 @@ once, proved optimal in its vias.
   each ring, by each lane's own place in its ring's stack: the lanes that
   berth sooner peel off sooner, so the ones still on the ring run inside them,
   and a pad cuts the lanes whose place stands within its reach.
+- Every lane's changes stay off the stretch where its reference passes within
+  a via's reach of a **keep-out area** (`plan_audit.keepout_areas`: the rule
+  areas with tracks not allowed, the mask artwork) -- a via's half size, the
+  area's own clearance and a lane pitch -- whatever layer the lane runs on
+  there: a via stands on every layer. It is not waived at a tooth's own via,
+  which has no place in a keep-out either. A logo in the mask a millimetre in
+  front of an array's face had three changes planned in the strip between the
+  two, where four lanes of the face's layer fit and no via beside them.
 - A pair whose tooth is a surface stub may change layer in the face band, at
   its tooth (its dive room kept). There the arrays' ends stand thick, so at
   each step of that window its **dive** as the pair router lays it -- two
@@ -2437,6 +2447,19 @@ still lacks is in the
   round; one its lane has come to fold at is taken up and its heading read
   again. The sizes are the polish's own, each from the same rule of
   `pairs.py`, so what the polish lays there stands as laid.
+- **A via with no place in order.** A via whose planned place has no room
+  is set at the nearest place of the vias' free space that keeps the solve's
+  order: the straight step there crosses no other lane's run on the via's
+  two layers. Where there is none within reach -- the planned place inside a
+  keep-out area, lanes of the via's layers between it and the area's edge --
+  a single's via stands at the nearest free place all the same, and **the
+  lanes between go round it** (`lanes_round`): each run the step crosses has
+  its line taken round the new place on the far side from the planned one,
+  the first a via's room beyond it, the next a lane pitch beyond that -- the
+  sides and the order the solve has them in. Set there with those lanes left
+  where they were, the via's run began on their wrong side, and the two stood
+  across it on one layer in every round after
+  (`tests/test_622_lanes_round_via.py`).
 - **One LP a round** (HiGHS, the interior point first) places every via and
   every lane's points together: the shortest and straightest lanes -- length
   as the snap will lay it, on the router's eight headings, and a price on a
@@ -3317,7 +3340,12 @@ taken only with more routing layers than two. Every via is a through via.
   artwork, as the router stamps them -- each a piece on its layers: the box
   round a compact area, a sparser one in slabs a lane pitch deep. So the
   solve's rows, the layer walls and the geometry in board xy all go round
-  them.
+  them. The frame geometry holds the same pieces
+  (`whole_passages.keepout_pieces`) as islands of its static copper, each at
+  the area's own clearance. Without them its layout stood up to a millimetre
+  inside a logo in front of an array's face, and the geometry in board xy
+  began from lanes it had to read out of the area one by one
+  (`tests/test_622_keepout_known.py`).
 - **Passive regions** (`whole_solve`'s `REGION_W`, 2 vias, and
   `REGION_REACH`, 3 lane pitches). Parts whose pads stand on some
   routing layers only -- decoupling caps, an RF network's 0402s -- within a
@@ -3335,6 +3363,9 @@ taken only with more routing layers than two. Every via is a through via.
   the plan ran lanes on F.Cu in the 1.2 mm between U5's south face and its
   row of caps, a dive 0.33 mm off C151; with the regions the first fanout
   round lays every lane (69 vias), where three rounds had left a net open.
+  A keep-out area that stands on some routing layers only is an island of
+  such a region too, in the pieces the census cuts it into
+  (`whole_ctx.passive_regions`).
 - **A pair's dive, in millimetres along its lane.** Whether a pair's dive is
   at its end, and how long its straight run is, the geometry counts along the
   lane's laid copper, not in the frame's columns. A lane running down a
