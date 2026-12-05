@@ -662,10 +662,14 @@ def r_gnd_via_distance(p):
         `--clearance-ceiling` back into the project it hands on (lower-only;
         `--no-fix-drc-settings` writes nothing) -- else `routing_defaults`;
         then this step's `--clearance-ceiling` caps it (`min(base, ceiling)`);
-      * then the physical fab floor pins each up, as `enforce_fab_floors`
-        does (needs `--board` for its layer count; the step's
-        `--fab-overrides` is read): a value below the floor is placed at the
-        floor, and a via whose drill leaves no annular ring grows.
+      * then the physical fab floor pins each up -- by calling
+        `enforce_fab_floors` itself, quietly (needs `--board` for its layer
+        count; the step's `--fab-overrides` is read): a value below the floor
+        is placed at the floor, and a via whose drill leaves no annular ring
+        grows, to the board's declared `min_via_annular_width` once a value
+        of the pair is pinned (#2113; the board floors the step's
+        `--escalation` and `--no-fix-drc-settings` give, read off `--board`'s
+        project, and its thickness).
 
     The reason names each source. Without `--board` a floor resting on
     `routing_defaults` is not what the step routes at (it reads the board),
@@ -679,8 +683,10 @@ def r_gnd_via_distance(p):
     places, and reading it refused a correct 2.0 (#941).
     """
     from list_nets import board_default_netclass_param
-    from fab_tiers import (check_param_floors, count_copper_layers_in_file,
-                           parse_fab_overrides, via_size_for_annular_ring)
+    from types import SimpleNamespace
+    from fab_tiers import (board_thickness_of_file, count_copper_layers_in_file,
+                           enforce_fab_floors, parse_fab_overrides,
+                           policy_floors_from_args)
     here = os.path.dirname(os.path.abspath(p.path))
     layers = (count_copper_layers_in_file(p.board_path)
               if p.board_path is not None else 0)
@@ -701,15 +707,17 @@ def r_gnd_via_distance(p):
         path = (values(argv, '--fab-overrides') or [None])[0]
         path = _resolve_board(here, cwd, path) if path else None
         ov = parse_fab_overrides(path) if path and os.path.isfile(path) else {}
-        pinned = {n: f for n, _v, f in
-                  check_param_floors(layers, None, ov, **vals)}
-        got = dict(vals, **pinned)
-        if got.get('via_size') is not None and got.get('via_drill') is not None:
-            grown = via_size_for_annular_ring(got['via_size'], got['via_drill'],
-                                              layers, None, ov)
-            if grown is not None and grown > got['via_size']:
-                got['via_size'] = pinned['via_size'] = grown
-        return got, set(pinned)
+        # the floors the step's own set_policy_from_args installs, then the
+        # same enforce_fab_floors its main calls, with them passed in
+        run = SimpleNamespace(
+            escalation=(values(argv, '--escalation') or [None])[0],
+            no_fix_drc_settings='--no-fix-drc-settings' in argv, **vals)
+        floors = policy_floors_from_args(run, p.board_path, announce=False)
+        pinned = enforce_fab_floors(
+            layers, None, ov, board_ring=floors.get('annular'),
+            thickness=board_thickness_of_file(p.board_path), announce=False,
+            **vals)
+        return dict(vals, **pinned), set(pinned)
 
     steps = _step_io(p)
     bad = []
