@@ -79,6 +79,10 @@ def refresh() -> None:
     # exact-fill source carries the geometry. =0 restores the pure exact
     # source for A/B.
     g['ORACLE_UNION'] = _s('KICAD_ORACLE_UNION', '1') != '0'
+    # oracle_reconnect's base obstacle map is EXTENDED with the copper each
+    # landed link adds instead of rebuilt (IncrementalBaseMap); =0 rebuilds
+    # it on every board change, the old behaviour, for A/B.
+    g['ORACLE_BASE_INCREMENTAL'] = _s('KICAD_ORACLE_BASE_INCREMENTAL', '1') != '0'
     # #650 in-run DRC floor sync: before anything grades the board mid-run,
     # lower the output's sibling .kicad_pro to the COPPER floors this run
     # routed to, so the in-run audit fills the pours the way the SHIPPED

@@ -213,6 +213,9 @@ COMPOSED_INSIDE = {
 # not compose (they are not stamp paths of their own)
 INTERMEDIATE = {
     'plane_obstacle_builder.py:block_via_position': 'same-net stitching via spacing',
+    'plane_region_connector.py:extend_base_obstacles':
+        'refuses a config with area rules (returns False); the caller then '
+        'rebuilds through build_base_obstacles',
 }
 
 
