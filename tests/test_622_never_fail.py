@@ -25,7 +25,9 @@ those decisions rest on, without a bench to route:
    loaded past LOAD_OK, then its most crossed -- both ends of each to avoid, the lanes kept in 'named' in the order
    named, and nothing new once every tier is spent;
 6. partial_drops: the last resort's sets of lanes left out, each larger -- the named, then to a quarter, then to half
-   by crossings -- and never every lane;
+   by crossings -- and never every lane; core_next: a refused set's next, one lane more -- the one its rules core
+   names most, a lane its crowd diagnosis named first, then by name -- and none where the core names no lane not
+   already out or the file is missing;
 7. route_bus.drc_nets: the nets check_drc's log names in its violations -- both sides of a line between two items
    (a kind prefix, a pad's ref, a [SHORT], a measurement stripped), a net's own line -- and none from before the
    violations or from the warnings after them: the nets route_bus puts back rather than refuse the whole bus.
@@ -212,6 +214,33 @@ def main():
         got = wr.partial_drops(['L0', 'L1'], xs, ['L0', 'L1'])
         if got != [['L0']]:
             fails.append(f'partial_drops (two lanes, both named): {got} -- never every lane')
+        # ...and a refused set's next, from its own rules core
+        cj = os.path.join(td, 'solve.crowded.json')
+        legs = {f'L{i}': (f'L{i}',) for i in range(10)}
+        json.dump({'crowded': [], 'rules': [['L3', 'vban'], ['L3', 'vsep'], ['L5', 'tips'], ['L5', 'vban'],
+                                            ['L5', 'vsep'], ['L7', 'vban'], ['LX', 'vban'], ['LX', 'vsep'],
+                                            ['LX', 'tips'], ['LX', 'layers']]}, open(cj, 'w'))
+        got = wr.core_next(cj, ['L7'], legs)
+        if got != ['L7', 'L5']:
+            fails.append(f'core_next (L5 named most, L7 already out, LX no lane): {got}')
+        got = wr.core_next(cj, ['L5'], legs)
+        if got != ['L5', 'L3']:
+            fails.append(f'core_next (L5 out: L3 next): {got}')
+        json.dump({'crowded': ['L7'], 'rules': [['L3', 'vban'], ['L3', 'vsep'], ['L7', 'vban']]}, open(cj, 'w'))
+        got = wr.core_next(cj, [], legs)
+        if got != ['L7']:
+            fails.append(f'core_next (the crowded lane first): {got}')
+        json.dump({'crowded': ['L2'], 'rules': [['L3', 'vban']]}, open(cj, 'w'))
+        got = wr.core_next(cj, ['L3'], legs)
+        if got != ['L3', 'L2']:
+            fails.append(f'core_next (a crowded lane the rules do not name): {got}')
+        json.dump({'crowded': [], 'rules': [['L3', 'vban'], ['LX', 'vsep']]}, open(cj, 'w'))
+        got = wr.core_next(cj, ['L3'], legs)
+        if got is not None:
+            fails.append(f'core_next (no lane named not already out): {got}, want None')
+        got = wr.core_next(os.path.join(td, 'none.crowded.json'), ['L3'], legs)
+        if got is not None:
+            fails.append(f'core_next (no file): {got}, want None')
     for f in fails:
         print(f'  FAIL: {f}')
     if fails:

@@ -71,6 +71,18 @@ def ring(R):
     return s_of, toward, P
 
 
+def frame_order(s, cut, P, arriving):
+    """where a place s round an array of perimeter P stands in its bus's frame order (whole_frame.perim_s, perim_c):
+    unrolled from the far face's cut there, `cut` -- the source's one way round, the destination's (`arriving`) the
+    other, so a bus whose lanes keep their order from one array to the other reads the same order at both"""
+    return (cut - s) % P if arriving else (s - cut) % P
+
+
+def frame_crossed(here_k, here_j, there_k, there_j):
+    """two lanes of one bus out of order: their frame orders here and at their other ends disagree"""
+    return (here_k - here_j) * (there_k - there_j) < 0
+
+
 # THE STARTS: a search lands where the order it takes the lanes in leads it -- on one board the same search on the same
 # ends ranged from 53 to 148 crossings by that order alone. Each search is run from each of these orders, every one
 # from the same prepared arrays, and the state its own measure rates best is kept (est(): what must not be, then the
@@ -333,6 +345,28 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
             R.dear = {l_: FL.PLANE for l_ in pour_}
         arrays[ref] = R
     nid = {k: pads[k][0].net_id for k in lanes}
+    # (THE FRAME'S OWN ORDERS, whole_frame: the lanes' route unrolls a bus's teeth round the source from its far
+    # face's cut (perim_s) and its berths round the destination from its far face's (perim_c), and two lanes cross
+    # where the two orders disagree. A bus between two arrays is judged here by those orders -- each array's edge
+    # unrolled from the cut's place on it, the source's one way round and the destination's the other -- not by each
+    # lane's place against the place facing its other end, the short way round. Between two arrays far apart the
+    # two readings agree; between two that stand close, the places facing the other ends crowd onto one stretch of
+    # each array and say little of the order the route will lay the lanes in: a bus of 38 lanes over a gap of three
+    # millimetres was handed ends its route's first plan priced at 1130 vias-worth, and at 538 judged this way; the
+    # board's other array bus at 86, and 68)
+    ORD = {}
+    for bus, cap in caps.items():
+        if arr_bus[bus]:
+            fp_, dref_ = cap['st']['pcb'], cap['st']['dref']
+            SBf, DBf = wf.box_of(fp_, sref), wf.box_of(fp_, dref_)
+            ORD[bus] = (arrays[sref].s_of(to_board(bus, (SBf[0], (SBf[1] + SBf[3]) / 2 + we.SRC_TIE))),
+                        arrays[dref_].s_of(to_board(bus, (DBf[2], (DBf[1] + DBf[3]) / 2))))
+
+    def frame_key(k, e_, s_):
+        """where lane k's end e_ stands in its bus's frame order, by its place s_ round that end's array: unrolled from
+        the far face's cut there, the source's one way round and the destination's the other (whole_frame.perim_s,
+        perim_c)"""
+        return frame_order(s_, ORD[k[0]][e_], arrays[pads[k][e_].component_ref].P, e_ == 1)
     n_pads = collections.Counter(q_.net_id for fp_ in Bp.footprints.values() for q_ in fp_.pads)
     # (THE WAY BETWEEN A LANE'S EXITS on the pads' layer, FL.WAY: keep-outs and parts of more than two pads -- no pad of
     # the group's own parts)
@@ -441,6 +475,41 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
             # (no way out by the face turned away from where the lane goes)
             st_ = tgt[k]
             far[k] = (st_ + R.P / 2) % R.P
+        # (a lane between two arrays: its OTHER end's place in its bus's frame order -- where that end is laid, its
+        # exit's; else its ball's, seen from that array's middle)
+        okt = {}
+        for k in mine:
+            if k[0] in ORD:
+                R2_ = arrays[pads[k][1 - e].component_ref]
+                r2_ = R2_.routes.get(key_name(k))
+                okt[k] = frame_key(k, 1 - e, R2_.s[r2_['exit'][1]] if r2_ is not None else
+                                   R2_.toward((pads[k][1 - e].global_x, pads[k][1 - e].global_y)))
+
+        def framed(k, j):
+            """whether lanes k and j are read by their bus's frame order: one bus's, between two arrays"""
+            return k in okt and j in okt and k[0] == j[0]
+
+        def crossed(k, sk, j, sj):
+            """whether lanes k and j, leaving here at the places sk and sj, are out of order: by their bus's frame
+            (frame_key) where they are one bus's between two arrays, else by each one's place against the place
+            facing its other end, the short way round"""
+            if framed(k, j):
+                return frame_crossed(frame_key(k, e, sk), frame_key(j, e, sj), okt[k], okt[j])
+            return circ(R, sk, sj) * circ(R, tgt[k], tgt[j]) < 0
+
+        def crossed_all(ks, s_):
+            """crossed() of every two of the lanes ks at the places s_ (an array), a matrix"""
+            hP_ = R.P / 2
+            t_ = np.array([tgt[k] for k in ks])
+            m_ = ((((s_[:, None] - s_[None, :] + hP_) % R.P) - hP_) * (((t_[:, None] - t_[None, :] + hP_) % R.P) - hP_) < 0)
+            fr_ = np.array([k in okt for k in ks])
+            if fr_.any():
+                g_ = np.array([bus_ix[bus_of[k]] for k in ks])
+                u_ = np.array([frame_key(k, e, s) if k in okt else 0.0 for k, s in zip(ks, s_.tolist())])
+                o_ = np.array([okt.get(k, 0.0) for k in ks])
+                m_ = np.where(fr_[:, None] & fr_[None, :] & (g_[:, None] == g_[None, :]),
+                              (u_[:, None] - u_[None, :]) * (o_[:, None] - o_[None, :]) < 0, m_)
+            return m_
         pl, inner = R.pad_layer, R.inner
         nlay = 1 + len(inner)
         # (A CROSSING NEEDS ROOM: two lanes out of order on one layer are on two where they cross, so one of them
@@ -567,7 +636,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                 if j != k and (BETWEEN or bus_of[j] == bus_of[k]):
                     ej_ = exit_of(j)
                     if ej_:
-                        oth.append((ej_, tgt[j]))
+                        oth.append((ej_, tgt[j], okt[j] if framed(k, j) else None))
                         oth_t.append(tight(j))
                         oth_w.append(want[j] if row_bus[j] else None)
             short_ = is_short[k]
@@ -594,7 +663,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
             # lane held to a layer: its price reads the array's free points as they stand)
             tbl = key_ = None
             if k not in only:
-                key_ = (R.ref, e, k, tgt[k], want[k], far[k], oxy, em_, hfar, short_, far_rg, g2_, tuple(oth), tuple(oth_t),
+                key_ = (R.ref, e, k, tgt[k], okt.get(k), want[k], far[k], oxy, em_, hfar, short_, far_rg, g2_, tuple(oth), tuple(oth_t),
                         tuple(oth_w), None if cn_ is None else frozenset(cn_.items()),
                         tuple((L_, tuple(v_)) for L_, v_ in gaps.items()))
                 had = EXIT_MEMO.get(key_)
@@ -621,7 +690,16 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
             # changes before they cross, FL.XPART)
             xw_, xwt_ = {}, {}
             wk_ = want[k] if row_bus[k] else None
-            for (ej, tj), sj_, wj_ in zip(oth, oth_t, oth_w):
+            for (ej, tj, oj), sj_, wj_ in zip(oth, oth_t, oth_w):
+                if oj is not None:
+                    # (a lane of this one's bus between two arrays: by the frame's order -- its place unrolled, under
+                    # its layer and which of the two comes first at their other ends)
+                    a_ = okt[k] - oj
+                    if a_:
+                        xs_.setdefault((ej[0], a_ > 0, 0), []).append(frame_key(k, e, ej[1]))
+                        if sj_:
+                            xt_.setdefault((ej[0], a_ > 0, 0), []).append(frame_key(k, e, ej[1]))
+                    continue
                 a_ = circ(R, tgt[k], tj)
                 if a_:
                     xs_.setdefault((ej[0], a_ > 0), []).append(ej[1] % R.P)
@@ -642,7 +720,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                 # once a route, not at each point the route prices)
                 e1_ = em_[1]
                 bet_ = collections.defaultdict(list)
-                for ej, _t in oth:
+                for ej, _t, _o in oth:
                     bet_[ej[0]].append((ej[1], abs(((ej[1] - e1_ + hP_) % P_) - hP_)))
 
             def ncross(L, s_, of=xs_):
@@ -658,6 +736,15 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                     # (ahead: the exits within half the way round after this place; a lane whose target is after this
                     # lane's crosses it where its exit is NOT ahead -- and the other way about)
                     n += ahead if pos_ else (len(xs) - ahead - (r0 - bisect.bisect_left(xs, s0)))
+                if k in okt:
+                    # (...and its own bus's lanes between the two arrays, by the frame's order: one whose other end
+                    # comes before this lane's crosses it where it stands after this place here, and the other way)
+                    u0 = frame_key(k, e, s_)
+                    xa, xb = of.get((L, True, 0)), of.get((L, False, 0))
+                    if xa:
+                        n += len(xa) - bisect.bisect_right(xa, u0)
+                    if xb:
+                        n += bisect.bisect_left(xb, u0)
                 return n
 
             def price(L, p):
@@ -676,8 +763,9 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                     f_ = R.face(p)
                     c += FL.CROWD * (max(0.0, cn_[(f_, None)] + 1 - RM.cap(R, f_)) + max(0.0, cn_[(f_, L)] + 1 - RM.cap(R, f_, L)))
                 if FL.HANDS and hfar and em_ and hand_at(p) * hfar < 0:
-                    # (its pair's legs in opposite order at the two ends: a crossover)
-                    c += FL.HANDS + (FL.TIGHT if short_ else 0.0)
+                    # (its pair's legs in opposite order at the two ends: a crossover -- a short lane's pair has no
+                    # room for one, FL.HANDS)
+                    c += FL.FRONT2 if short_ else FL.HANDS
                 if WY is not None and L == pl and WY.between(R.xy(p), oxy):
                     # (a rigid end with a keep-out or a part between it and the lane's other end)
                     c += FL.WAY + (FL.TIGHT if short_ else 0.0)
@@ -787,6 +875,16 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                     r2 = FL.route(R, name, pads[k][e], nid[k], layers, pl, inn, make_exit(k), forbid, push=True)
                     if r2 is not None and r2['exit'][0] == want[k] and r2['cost'] < r['cost'] - 0.5:
                         r = r2
+                if attempt == 0 and not push and deep == 0 and budget[0] > 0 and r['cost'] >= FL.FRONT2:
+                    # (ITS CHEAPEST WAY STANDS ON WHAT MUST NOT BE -- a short pair's legs in opposite order at its two
+                    # ends, a front blocked -- with every other way through another lane's copper: the others are
+                    # asked to move, where its way through them is the cheaper. Without it a short pair's leg held to
+                    # an inner layer came back on the pads' layer each time, the price of the layer it was held to
+                    # paid: its via had a place only where its mate and another lane stood, and the route never
+                    # moved them)
+                    r2 = FL.route(R, name, pads[k][e], nid[k], layers, pl, inn, make_exit(k), forbid, push=True)
+                    if r2 is not None and r2['cost'] < r['cost'] - 0.5:
+                        r = r2
                 mv = FL.moved_by(R, name, r, layers)
                 if any(v_[0] != '#' for v_ in mv):
                     budget[0] -= 1
@@ -874,8 +972,9 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                     v += 1
                     nblk += 1                   # (a via that must be: only this step can leave that pad one)
                 if FL.HANDS and k in mate and k < mate[k] and pair_hand(k, e) * pair_hand(k, 1 - e) < 0:
-                    v += 2
-                    asks_ += 1
+                    # (a crossover; a short lane's pair has no room for one -- what must not be, not a change asked)
+                    v += FL.FRONT2 if is_short[k] else 2
+                    asks_ += 0 if is_short[k] else 1
                 if asks_ and is_short[k]:
                     v += FL.TIGHT * asks_           # (each change of layer asked of a lane with no room for one)
                     if want[k] is not None and ek[0] != want[k] and (ek[2] == 0 or far_rigid(k)):
@@ -885,12 +984,10 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
             # pairs in the order the lanes stand in `mine`)
             ks = [k for k in mine if E[k]]
             if len(ks) > 1:
-                hP_ = R.P / 2
                 s_ = np.array([E[k][1] for k in ks])
-                t_ = np.array([tgt[k] for k in ks])
                 l_ = np.array([lay_ix[E[k][0]] for k in ks])
-                m_ = (l_[:, None] == l_[None, :]) \
-                    & ((((s_[:, None] - s_[None, :] + hP_) % R.P) - hP_) * (((t_[:, None] - t_[None, :] + hP_) % R.P) - hP_) < 0)
+                x_ = crossed_all(ks, s_)
+                m_ = (l_[:, None] == l_[None, :]) & x_
                 b_ = np.array([bus_ix[bus_of[k]] for k in ks])
                 if not BETWEEN:
                     m_ &= b_[:, None] == b_[None, :]
@@ -903,8 +1000,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                     # (...and the lanes out of order that leave here on two layers and ARRIVE ON ONE AT A ROW PART: one
                     # change between the two, FL.XPART -- with no room for it, FL.TIGHT more)
                     w_ = np.array([lay_ix[want[k]] if (row_bus[k] and want[k] is not None) else -1 - i_ for i_, k in enumerate(ks)])
-                    mw_ = (l_[:, None] != l_[None, :]) & (w_[:, None] == w_[None, :]) \
-                        & ((((s_[:, None] - s_[None, :] + hP_) % R.P) - hP_) * (((t_[:, None] - t_[None, :] + hP_) % R.P) - hP_) < 0)
+                    mw_ = (l_[:, None] != l_[None, :]) & (w_[:, None] == w_[None, :]) & x_
                     if not BETWEEN:
                         mw_ &= b_[:, None] == b_[None, :]
                     ii_, jj_ = np.nonzero(np.triu(mw_, 1))
@@ -997,7 +1093,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
             wk_ = want[k] if row_bus[k] else None
             return [j for j in mine if j != k and (BETWEEN or bus_of[j] == bus_of[k]) and (tk_ or tight(j))
                     for ej in (exit_of(j),) if ej and (ej[0] == ek[0] or (wk_ is not None and row_bus[j] and want[j] == wk_))
-                    and circ(R, ek[1], ej[1]) * circ(R, tgt[k], tgt[j]) < 0]
+                    and crossed(k, ek[1], j, ej[1])]
 
         def ask2(k):
             """lane k too short for a change of layer and asked for one here some other way: a via before a blocked
@@ -1018,17 +1114,14 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
             ks = [k for k in mine if E_[k]]
             if not FL.SHORT or len(ks) < 2:
                 return {}
-            hP_ = R.P / 2
             s_ = np.array([E_[k][1] for k in ks])
-            t_ = np.array([tgt[k] for k in ks])
             l_ = np.array([lay_ix[E_[k][0]] for k in ks])
             T_ = np.array([is_short[k] for k in ks])
             # (a lane that arrives on a layer at a row part: that layer -- with one of those on it, a crossing whatever
             # the two leave here on)
             w_ = np.array([lay_ix[want[k]] if (row_bus[k] and want[k] is not None) else -1 for k in ks])
             m_ = ((l_[:, None] == l_[None, :]) | ((w_[:, None] >= 0) & (w_[:, None] == w_[None, :]))) \
-                & (T_[:, None] | T_[None, :]) \
-                & ((((s_[:, None] - s_[None, :] + hP_) % R.P) - hP_) * (((t_[:, None] - t_[None, :] + hP_) % R.P) - hP_) < 0)
+                & (T_[:, None] | T_[None, :]) & crossed_all(ks, s_)
             if not BETWEEN:
                 b_ = np.array([bus_ix[bus_of[k]] for k in ks])
                 m_ &= b_[:, None] == b_[None, :]

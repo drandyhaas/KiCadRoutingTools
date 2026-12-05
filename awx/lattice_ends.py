@@ -67,7 +67,11 @@ WAY = RIGID
 # (A BUS NET WITH A PAD OF ANOTHER PART ON ANOTHER LAYER INSIDE THE ARRAY'S OWN BOX -- a termination or a pull under the
 # array: only this step can leave that pad a via to join, so the end there HAS one: no price, a thing that must be)
 PULL = 30
-# (A PAIR'S HANDS: its P leg on one side of its travel leaving, the other arriving, is a crossover -- a dive and back)
+# (A PAIR'S HANDS: its P leg on one side of its travel leaving, the other arriving, is a crossover -- a dive and back.
+# A SHORT lane's pair (is_short: no room between its parts for a change of layer) has no room for that dive either:
+# its crossover is what must not be, FRONT2, as a blocked front with no room for a via. Priced at HANDS, a short pair
+# between two arrays three millimetres apart kept its legs in opposite order at its two ends whatever else the
+# search offered, and the lanes' route refused that pair alone, the whole bus with it)
 HANDS = 2.0
 # (THE ROOM IN FRONT OF A FACE: the lanes leaving by a face turn along it side by side in the depth between it and what
 # stands in front -- drilled pads on every layer, pads and keep-outs on their layer. A face holds depth / lane pitch
@@ -1335,7 +1339,7 @@ def solve_pair(cap, Bp, rules, layers, passes=6, ban=None, start=0, laid=None, f
         mine_ = p if p is not None else R.routes[l_]['exit'][1]
         a_, b_ = (mine_, R.routes[m2]['exit'][1]) if l_ < m2 else (R.routes[m2]['exit'][1], mine_)
         return hand_sign(NRMV[R.face(mine_)], R.xy(a_), R.xy(b_), arriving=(k == 1))
-    hcost = lambda l_, k, p: HANDS if HANDS and pair_hand(l_, k, p) * pair_hand(l_, 1 - k) < 0 else 0.0
+    hcost = lambda l_, k, p: (FRONT2 if is_short(l_, k, p) else HANDS) if HANDS and pair_hand(l_, k, p) * pair_hand(l_, 1 - k) < 0 else 0.0
 
     # (the length every lane of the bus has for a change of layer: the gap between the two arrays' boxes, whatever
     # faces it leaves and arrives by -- a lane off a side face runs along that face to the gap and has the gap, no
@@ -1713,6 +1717,10 @@ def solve_pair(cap, Bp, rules, layers, passes=6, ban=None, start=0, laid=None, f
         n_short[0] = sum(1 for l_, (ea, eb) in E.items() if ea and eb and ea[0] != eb[0] and is_short(l_, 0))
         n_hand[0] = sum(1 for l_ in legs if l_ in mate and l_ < mate[l_] and pair_hand(l_, 0) * pair_hand(l_, 1) < 0) if HANDS else 0
         v += 2 * n_hand[0]                      # (a crossover: the pair's dive and its way back)
+        if HANDS and SHORT:
+            # (...a short pair's, with no room for that dive: what must not be, as hcost prices it)
+            v += (FRONT2 - 2) * sum(1 for l_ in legs if l_ in mate and l_ < mate[l_] and E[l_][0] and E[l_][1]
+                                    and pair_hand(l_, 0) * pair_hand(l_, 1) < 0 and is_short(l_, 0))
         v += n_way[0]                           # (...and one where a rigid end's lane must leave its layer on the way)
         ok = [l_ for l_ in legs if E[l_][0] and E[l_][1] and (XPART or E[l_][0][0] == E[l_][1][0])]
         lay2 = {l_: {E[l_][0][0], E[l_][1][0]} for l_ in ok}

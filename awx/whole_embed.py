@@ -349,7 +349,9 @@ class Mesh:
             if (bx - ax) * (cy - ay) - (by - ay) * (cx - ax) < 0:
                 ids = [ids[0], ids[2], ids[1]]
             T.append(ids)
-        self.V, self.T = np.array(V, float), np.array(T, int)
+        # (shaped even where there is no free space at all -- a pair's via with every heading's place taken by fixed
+        # copper: the mesh is then EMPTY, which its readers ask, len(T), and not an error)
+        self.V, self.T = np.array(V, float).reshape(-1, 2), np.array(T, int).reshape(-1, 3)
         edge = collections.defaultdict(list)
         for ti, t in enumerate(self.T):
             for i in range(3):

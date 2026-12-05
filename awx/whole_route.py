@@ -2498,6 +2498,22 @@ def lay_rounds(loopd, d, env, res, lay_, say, plan=None):
     return best
 
 
+def core_next(crowded_json, dr, legs):
+    """the last resort's next set: `dr` and the one lane besides that a refused partial plan's rules core
+    (OUT.crowded.json, whole_solve SOLVE_CROWD) names most -- a lane its crowd diagnosis named first, then by how many
+    of the core's rules are the lane's, then by name. None where it names no lane of `legs` not already out"""
+    try:
+        cj = json.load(open(crowded_json))
+    except (OSError, ValueError):
+        return None
+    crowded = set(cj.get('crowded') or [])
+    cnt = collections.Counter(r_[0] for r_ in cj.get('rules') or [] if r_[0] in legs and r_[0] not in dr)
+    cnt.update({ln: 0 for ln in crowded if ln in legs and ln not in dr and ln not in cnt})
+    if not cnt:
+        return None
+    return list(dr) + [min(cnt, key=lambda ln: (ln not in crowded, -cnt[ln], ln))]
+
+
 def partial_drops(named, xs, lanes):
     """the last resort's sets of lanes to leave out, each larger than the one before: the lanes the rounds named
     (else the three most crossed), then the most crossed besides to a quarter of the lanes, then to half -- never every
@@ -3612,7 +3628,10 @@ def _chain(K, o, R=4, base=None, dest=None, settings=None, F=0):
         named = [ln for ln in ((json.load(open(FB)).get('named') if os.path.isfile(FB) else None) or []) if ln in legs]
         named = list(dict.fromkeys([ln for ln in refused_ if ln in legs] + named))
         drops = partial_drops(named, xs, list(legs))
-        for j, dr in enumerate(drops, 1):
+        j = 0
+        while drops:
+            dr = drops.pop(0)
+            j += 1
             dj = os.path.join(o, f'partial{j}')
             os.makedirs(dj, exist_ok=True)
             keep = {n for ln, lg in legs.items() if ln not in dr for n in lg}
@@ -3623,11 +3642,20 @@ def _chain(K, o, R=4, base=None, dest=None, settings=None, F=0):
                 f"lanes left out: {', '.join(dr)}")
             env_ = {**env, 'BENCH': bench, 'NETS': ','.join(sub), 'DEST': dest}
             solve = os.path.join(dj, 'solve.json')
-            run(['whole_solve.py', solve], {**env_, 'SOLVE_UNPROVED': '1'}, log_path=os.path.join(dj, 'solve.log'))
-            for ln in grep(os.path.join(dj, 'solve.log'), r'whole_solve:|workers:'):
+            run(['whole_solve.py', solve], {**env_, 'SOLVE_UNPROVED': '1', 'SOLVE_CROWD': '1'},
+                log_path=os.path.join(dj, 'solve.log'))
+            for ln in grep(os.path.join(dj, 'solve.log'), r'whole_solve:|workers:|rules core'):
                 say(ln[:200])
             if not os.path.isfile(solve):
                 say("  no plan from the solve")
+                # (ITS OWN CORE NAMES THE NEXT LANE: these lanes left out and one more, the lane its rules core names
+                # most -- the crowded lane first -- asked before the larger sets. Those are chosen by crossings, or by
+                # name where the plan has no count of them: a set that left out the lane the round named met a second
+                # core, and a quarter and a half of the lanes were refused after it, nothing laid; the one lane that
+                # second core named most, left out besides, made the plan -- 36 of 38 lanes laid)
+                nxt = core_next(os.path.join(dj, 'solve.crowded.json'), dr, legs)
+                if nxt and (not drops or len(nxt) < len(drops[0])):
+                    drops.insert(0, nxt)
                 continue
             # (its via ends onto the solve's layers, as a round's: laid on the fanout's own bench, the plan met stubs
             # still on the layers it had moved them off)

@@ -1383,9 +1383,22 @@ python3 tests/stress/bus_boards.py --cases kintex,h616 --set GROUP_ENDS_LATTICE=
   none. There, whatever asks a lane for a change -- its ends on two layers, a
   crossing on one layer, a via before a blocked front, a pair's crossover, an
   end turned away from the source -- costs `TIGHT` more: a price, not a rule.
-  One case is priced as an end that cannot be laid at all (a front blocked
+  Two cases are priced as an end that cannot be laid at all (a front blocked
   with no room for a via): such a lane on two layers with one end that cannot
-  leave its layer.
+  leave its layer, and such a lane's pair with its legs in the other order at
+  its two ends -- there is no room for its crossover either. A lane whose
+  cheapest way out stands on such a price is searched once more with the
+  other lanes in its way allowed to move: a short pair's leg held to an inner
+  layer otherwise came back on the pads' layer each time, its via's only
+  place taken by its mate and another lane.
+- **Two lanes of a bus between two arrays are out of order by the frame's
+  own orders** (`lattice_group.frame_order`): each array's edge unrolled from
+  the far face's cut, the source's one way round and the destination's the
+  other, as the lanes' route reads them -- not by each lane's place against
+  the place facing its other end. Between two arrays a few millimetres apart
+  those places crowd onto one stretch of each array: judged by them, a
+  38-lane bus was handed ends its route's first plan priced at 1130
+  vias-worth, judged by the frame's orders at 538.
 - **Every other ball** is served by one plan (`lattice_ends.serve`): a kept
   via site, a strap to a served neighbour, a via in its pad. Every change of
   the state passes one gate (`settle`), which reads every such ball again and
@@ -3148,7 +3161,12 @@ for some of the lanes exists:
 - when no round laid anything, the **last resort** is a partial plan on the
   last ends laid: the lanes the rounds named left out (else the three most
   crossed), then more, to a quarter and to half of the lanes -- never every
-  lane;
+  lane. A set whose solve is refused names the next itself: the lane its own
+  rules core names most is left out besides, and that set is asked before the
+  larger ones (`whole_route.core_next`). Past the named lanes the larger sets
+  go by the ends model's crossings, which the lattice's plan does not carry:
+  on a 38-lane bus they went by name, and every one was refused; the core's
+  one lane more laid 36 lanes;
 - a round whose plan lays connected and DRC-clean ends the rounds, whether
   or not its loop passed and whether or not its solve proved the plan: a
   later round could change only the ends its audits named, which the lay
