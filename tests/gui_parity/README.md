@@ -76,6 +76,10 @@ Engine parameters and defaults:
   reaches is gated on "Fix DRC settings" (#693).
 - `test_966_unset_clearance.py` — clearance resolution in every tab's shared
   config (#966).
+- `test_via_pair_parity_gui.py` — the via pair in every tab's shared config
+  against the one route.py hands `batch_route`: a class or explicit via whose
+  drill the fab floor pins holds the board's annular ring on both fronts
+  (#2113, `fab_tiers.resolve_via_pair`).
 - `test_1691_ceiling_fab_floor_gui.py` — a plan's Clearance ceiling below the
   physical fab floor is held at it: each tab's config, and the classes the route
   step writes, against the CLI's (#1691).

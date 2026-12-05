@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""The one via-pair rule both fronts call: ``fab_tiers.resolve_via_pair``.
+
+The CLIs reach it through ``enforce_fab_floors``, the GUI through
+``_effective_via_size`` (its real-dialog half is
+``tests/gui_parity/test_via_pair_parity_gui.py``). Checked here, wx-free:
+
+  1. A pair whose drill the physical floor pins holds the board's declared
+     annular ring (#2113), whether it was asked for or read off the board's
+     Default net class -- the GUI used to skip the rule unless both via
+     override boxes were checked -- and ``enforce_fab_floors`` draws the
+     same via through it.
+  2. A pair the floor does not pin is drawn as asked, and a pin of an
+     unrelated parameter leaves it alone.
+  3. A floor that declares no via and pins nothing leaves the pair alone: a
+     drill wider than its pad is not grown to drill + 0.
+
+    python3 tests/test_resolve_via_pair.py
+"""
+
+import contextlib
+import io
+import os
+import sys
+
+TESTS = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(TESTS)
+sys.path.insert(0, TESTS)
+sys.path.insert(0, os.path.join(REPO, 'py_router'))
+
+import fab_tiers as ft  # noqa: E402
+
+FAILS = []
+
+
+def check(label, cond, detail=''):
+    print(f"{'PASS' if cond else 'FAIL'} {label}"
+          + ('' if cond else f': {detail}'))
+    if not cond:
+        FAILS.append(label)
+
+
+def enforce(**kw):
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        pinned = ft.enforce_fab_floors(4, **kw)
+    return pinned, out.getvalue()
+
+
+def quiet(fn, *a, **kw):
+    with contextlib.redirect_stdout(io.StringIO()):
+        return fn(*a, **kw)
+
+
+def test_the_shared_rule():
+    pair = ft.resolve_via_pair(0.25, 0.10, 4, board_ring=0.075)
+    check('a pinned drill holds the declared ring',
+          (pair.size, pair.drill) == (0.30, 0.15) and pair.board_ring == 0.075,
+          pair)
+    pair = ft.resolve_via_pair(0.25, 0.15, 4, board_ring=0.075)
+    check('a pair the floor does not pin is drawn as asked',
+          (pair.size, pair.drill, pair.pinned) == (0.25, 0.15, {}), pair)
+    pair = ft.resolve_via_pair(0.25, 0.10, 4, board_ring=None)
+    check('with no board ring only the fab ring is held',
+          (pair.size, pair.drill) == (0.25, 0.15), pair)
+
+
+def test_through_enforce_fab_floors():
+    ft.set_escalation_policy('fab', {'annular': 0.10})
+    pinned, log = enforce(via_size=0.25, via_drill=0.10)
+    check('the CLI guard draws the shared rule\'s via',
+          pinned == {'via_drill': 0.15, 'via_size': 0.35}, pinned)
+    check('...and names the board ring', 'min_via_annular_width' in log, log)
+    pinned, _ = enforce(via_size=0.35, via_drill=0.10)
+    check('a pinned pair that already holds the board ring only moves its '
+          'drill', pinned == {'via_drill': 0.15}, pinned)
+    pinned, _ = enforce(track_width=0.05, via_size=0.25, via_drill=0.15)
+    check('an unrelated pin leaves the via pair alone',
+          set(pinned) == {'track_width'}, pinned)
+    pinned, _ = enforce(via_size=0.25, via_drill=0.10, board_ring=0.075,
+                        announce=False)
+    check('an explicit board ring outranks the installed one',
+          pinned == {'via_drill': 0.15, 'via_size': 0.30}, pinned)
+
+
+def test_no_fab_via_and_no_pin_leaves_the_pair():
+    real = ft.min_via_annular_ring
+    ft.min_via_annular_ring = lambda *a, **k: None
+    try:
+        ft.set_escalation_policy('fab', {})
+        pinned, _ = enforce(via_size=0.30, via_drill=0.35)
+        check('no fab via ring and no pin: a drill wider than its pad is '
+              'left alone', pinned == {}, pinned)
+        ft.set_escalation_policy('fab', {'annular': 0.075})
+        pinned, _ = enforce(via_size=0.30, via_drill=0.35)
+        check('... and the board ring is not held without a pin',
+              pinned == {}, pinned)
+    finally:
+        ft.min_via_annular_ring = real
+
+
+def main():
+    tier, overrides = ft.get_default_fab_tier()
+    policy, floors = ft.get_escalation_policy()
+    try:
+        for test in (test_the_shared_rule, test_through_enforce_fab_floors,
+                     test_no_fab_via_and_no_pin_leaves_the_pair):
+            ft.set_default_fab_tier(tier, overrides)
+            try:
+                test()
+            except Exception as exc:                            # noqa: BLE001
+                check(f'{test.__name__} ran', False,
+                      f'{type(exc).__name__}: {exc}')
+    finally:
+        ft.set_default_fab_tier(tier, overrides)
+        ft.set_escalation_policy(policy, floors)
+    if FAILS:
+        print(f'\nFAIL ({len(FAILS)})')
+        return 1
+    print('\nAll checks passed')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

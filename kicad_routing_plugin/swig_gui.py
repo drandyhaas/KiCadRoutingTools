@@ -917,6 +917,15 @@ class RoutingDialog(wx.Dialog):
         board Constraint for the hole floor. Clearance falls back to the shared
         CLI default only when absent; other unavailable values use the control.
         Every result is pinned UP to the fab floor."""
+        return self._fab_floored(name, self._requested_geometry(name),
+                                 laser=laser)
+
+    def _requested_geometry(self, name):
+        """The value `_effective_geometry_floor` floors: what the run ASKS
+        for, before the fab floor pins it -- the CLI's argument after its
+        omitted value is filled from the board, and before
+        ``enforce_fab_floors``. The via pair needs it unfloored to know
+        whether the floor pinned it (`_effective_via_size`)."""
         if getattr(self, name + '_check').GetValue():
             val = getattr(self, name).GetValue()
             # #530 (decision 2): the Min Clearance override is the DEFAULT
@@ -940,7 +949,7 @@ class RoutingDialog(wx.Dialog):
             # An ABSENT class value uses the same constant as those CLIs; a
             # stale control from an earlier override must not supply a default.
             if name == 'clearance':
-                return self._fab_floored(name, self._board_clearance())
+                return self._board_clearance()
             # A declared 0 is UNSET for the other geometry controls. KiCad writes 0 into
             # these fields for "not configured". In particular, the CLI hole
             # resolver (resolve_cli_floor) substitutes its fixed default.
@@ -956,7 +965,7 @@ class RoutingDialog(wx.Dialog):
             if board_val is not None and board_val <= 0:
                 board_val = None
             val = board_val if board_val is not None else getattr(self, name).GetValue()
-        return self._fab_floored(name, val, laser=laser)
+        return val
 
     def _board_clearance(self):
         """The clearance a run naming none starts from, as the routing CLIs
@@ -980,34 +989,53 @@ class RoutingDialog(wx.Dialog):
         return self.same_net_pad_clearance.GetValue()
 
     def _effective_via_size(self, laser=False):
-        """Pinned up so the via keeps the fab floor's annular ring around the
-        effective drill (#1433) -- parity with the CLI's enforce_fab_floors,
-        through the same fab_tiers.via_size_for_annular_ring. Like the CLI,
-        which pins only when --via-size AND --via-drill are both given, this
-        pins only when both override checkboxes are checked; a board-derived
-        value is the board's own and is left as it is. ``laser`` (the route
-        tab's via span is a laser-drilled micro via's, `_via_span_laser`):
-        neither the floor nor the ring pins it, as route.py's main passes
-        enforce_fab_floors no via for one (#1842)."""
-        val = self._effective_geometry_floor('via_size', laser=laser)
-        if laser or not (self.via_size_check.GetValue()
-                         and self.via_drill_check.GetValue()):
-            return val
-        from fab_tiers import via_size_for_annular_ring, parse_fab_overrides
+        """The via size to route with: the asked pair (the override controls,
+        else the board's Default net class, `_requested_geometry`) through
+        ``fab_tiers.resolve_via_pair``, the rule the CLIs' enforce_fab_floors
+        calls -- each value pinned at the physical fab floor, the size grown
+        to keep the floor's annular ring (#1433), and, once a value is
+        pinned, the board's declared ring too (#2113, `_board_via_ring`).
+        A board-derived pair or a single override goes through it as the CLI's
+        does: an omitted --via-size / --via-drill is filled from the class
+        before the floor is enforced. ``laser`` (the route tab's via span is
+        a laser-drilled micro via's, `_via_span_laser`): neither the floor
+        nor the ring pins it, as route.py's main passes enforce_fab_floors no
+        via for one (#1842)."""
+        if laser:
+            return self._effective_geometry_floor('via_size', laser=True)
+        from fab_tiers import resolve_via_pair, parse_fab_overrides
         ncu = len(self.pcb_data.board_info.copper_layers) or 2
         tier = self.fab_tier.GetString(self.fab_tier.GetSelection())
         path = self.fab_overrides_path.GetValue().strip()
         ovr = parse_fab_overrides(path) if path and os.path.isfile(path) else {}
-        # via ring: the fab floor pins an explicit drill up, so the pair is no
-        # longer what was asked; hold the board's declared ring too, as the
-        # CLI's enforce_fab_floors now does. A pair that needs no pin is left
-        # exactly as asked.
-        eff_drill = self._effective_via_drill()
-        pinned = (abs(eff_drill - self.via_drill.GetValue()) > 1e-9
-                  or abs(val - self.via_size.GetValue()) > 1e-9)
-        min_ring = self._board_floor_dict().get('annular') if pinned else None
-        return via_size_for_annular_ring(val, eff_drill, ncu, tier, ovr,
-                                         min_ring=min_ring)
+        return resolve_via_pair(
+            self._requested_geometry('via_size'),
+            self._requested_geometry('via_drill'), ncu, tier, ovr,
+            board_ring=self._board_via_ring(),
+            thickness=self._board_thickness()).size
+
+    def _board_via_ring(self):
+        """The board ring the CLIs' enforce_fab_floors holds a pinned via to:
+        the ``annular`` of the floors set_policy_from_args installs -- the
+        ring the project DECLARES, or, only under ``board`` with the
+        writeback off, what KiCad grades the unchanged project at
+        (board_policy_floors). `_board_floor_dict` reads the graded ring
+        whenever the writeback is off, for the descents and the Board Setup
+        disclosure (#1579, #1775), so under any other policy a ring nothing
+        declared is left out here."""
+        ring = self._board_floor_dict().get('annular')
+        fix = getattr(self, 'fix_drc_check', None)
+        if ring is None or self._escalation_policy() == 'board' \
+                or fix is None or fix.GetValue():
+            return ring
+        try:
+            import pcbnew
+            from fix_kicad_drc_settings import live_declared_rules
+            declared = live_declared_rules(pcbnew.GetBoard(),
+                                           ('min_via_annular_width',)) or {}
+        except Exception:                                       # noqa: BLE001
+            return ring
+        return ring if 'min_via_annular_width' in declared else None
 
     def _effective_via_drill(self, laser=False):
         return self._effective_geometry_floor('via_drill', laser=laser)
