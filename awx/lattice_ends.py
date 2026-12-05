@@ -200,6 +200,14 @@ class Resv:
         return True
 
 
+def seg_gap(p, q, a, b):
+    """the least distance between the segments p-q and a-b: 0 where they cross"""
+    o = lambda u, v, w: (v[0] - u[0]) * (w[1] - u[1]) - (v[1] - u[1]) * (w[0] - u[0])   # noqa: E731
+    if o(p, q, a) * o(p, q, b) < 0 and o(a, b, p) * o(a, b, q) < 0:
+        return 0.0
+    return min(seg_dist(p, a, b), seg_dist(q, a, b), seg_dist(a, p, q), seg_dist(b, p, q))
+
+
 def seg_dist(q, a, b):
     vx, vy = b[0] - a[0], b[1] - a[1]
     L2 = vx * vx + vy * vy
@@ -418,6 +426,29 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
                 if dq < via / 2 + clr - 1e-6:
                     R.site_ok.discard((i, j))
                     R.site_nets.pop((i, j), None)
+        # (...and THE STEP BETWEEN two points that both clear it is closed where the step does not: a track off the
+        # lattice's lines -- a ball joined to its pad beneath the array by a straight track, a kept lane's diagonal --
+        # passes between two points half a pitch apart, a track's bar off each, and a lane stepping from one to the
+        # other is laid across it. Array.cut, as for a pad off the lattice. One board's field had a ball's way out
+        # laid across another net's join beneath the array: the lane failed its grade, was put back as it came and
+        # shipped open from the bus step, and three rungs of the fab ladder were tried for it)
+        if s.layer in R.cut:
+            thr_ = s.width / 2 + trk / 2 + clr - 1e-6
+            i0, i1 = int((min(a[0], b[0]) - thr_ - x0) / R.hx) - 1, int((max(a[0], b[0]) + thr_ - x0) / R.hx) + 2
+            j0, j1 = int((min(a[1], b[1]) - thr_ - y0) / R.hy) - 1, int((max(a[1], b[1]) + thr_ - y0) / R.hy) + 2
+            for i in range(max(i0, 0), min(i1, R.ni - 1) + 1):
+                for j in range(max(j0, 0), min(j1, R.nj - 1) + 1):
+                    for di, dj in ((1, 0), (0, 1), (1, 1), (1, -1)):
+                        p_, q_ = (i, j), (i + di, j + dj)
+                        if not (0 <= q_[0] < R.ni and 0 <= q_[1] < R.nj) or (p_, q_) in R.cut[s.layer]:
+                            continue
+                        # (a step out of the track's own copper -- its net going on from its end -- is not measured
+                        # against it, as a ball's first step is not against its own pad)
+                        if min(seg_dist(R.xy(p_), a, b), seg_dist(R.xy(q_), a, b)) <= s.width / 2 + 1e-9:
+                            continue
+                        if seg_gap(R.xy(p_), R.xy(q_), a, b) < thr_:
+                            R.cut[s.layer].add((p_, q_))
+                            R.cut[s.layer].add((q_, p_))
     off_ = [l_ for l_ in all_cu if l_ not in R.free]
     if off_:
         for fp_ in pcb.footprints.values():

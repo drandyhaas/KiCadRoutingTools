@@ -1361,9 +1361,14 @@ python3 tests/stress/bus_boards.py --cases kintex,h616 --set GROUP_ENDS_LATTICE=
   lattice a layer. A point is open to a track where the board's own sizes
   leave a track's centre room there, each pad measured as the board is graded
   (`check_drc.point_to_pad_distance`); the track between two open points is
-  measured too. A via may stand on a point that clears the pads of every
-  layer, other vias by the via's size and the clearance, and no filled copper
-  drawing of another net (`check_drc.FilledCopperGate`).
+  measured too -- against a pad off the lattice, and against a track the
+  board already carries: a ball joined to its pad beneath the array by a
+  straight track passes between two points half a pitch apart, a track's bar
+  off each, and a lane stepping from one to the other was laid across it
+  (`tests/test_622_lattice_step_cut.py`). A via may stand on a point that
+  clears the pads of every layer, other vias by the via's size and the
+  clearance, and no filled copper drawing of another net
+  (`check_drc.FilledCopperGate`).
 - **A lane** (`lattice_ends.route`, the search itself in the Rust module's
   `LatticeState`) is the cheapest path from its ball to the array's edge:
   along the pads' layer, at most one via, then another layer. Its cost is in
@@ -1457,7 +1462,7 @@ one machine, the fifth alone):
 | h616, 45 nets | 292 s | 5 s | 28 s | 58 | 1009 mm | clean |
 | orangecrab, 50 nets | 298 s | 5 s | 42 s | 76 | 828 mm | clean (187 of its 188 plane balls joined to their pour) |
 | h3, two layers, 53 nets | 362 s | 5 s | 29 s | 74 | 1328 mm | 0 open, 0 DRC; **1 reference pad walled in** |
-| zynq7020, 4 buses, 230 nets | 1264 s | 20 s | 144 s | 360 | 2768 mm | 0 open, 0 DRC; **1 capacitor pad walled in** |
+| zynq7020, 4 buses, 230 nets | 1549 s | 20 s | 125 s | 362 | 2800 mm | clean |
 
 The standard model on the first three, measured when the lattice was first
 added: 1207 s, 759 s and 2038 s, its ends 768 s, 594 s and 1341 s of that, at
@@ -1466,14 +1471,17 @@ added: 1207 s, 759 s and 2038 s, its ends 768 s, 594 s and 1341 s of that, at
 What it does not do yet:
 
 - **Pads the field walls in.** Each laying for a walled pad's lesson is a new
-  search, and can wall another pad: on zynq7020 the four layings walled 2,
-  2, 1 and 1 pads, never the same ones, and the last is reported, not
+  search, and can wall another pad: zynq7020's second laying mends the two
+  pads its first walled, but on an earlier field of it four layings walled
+  2, 2, 1 and 1 pads, never the same ones, and the last was reported, not
   mended. A repair of the laid field round the pad, the rest as it stood,
   is not built.
 - **The time of the lanes' own solves on a large array.** On the four-bus
-  board one bus's plan takes 6.5 of its 22 minutes and the solve that holds
-  the four buses' plans together another 6, over 99 places where two buses'
-  lanes cross or pass close; the other three buses wait for both.
+  board one bus's plan takes 2.5 to 3.5 of its 21 to 26 minutes and the solve
+  that holds the four buses' plans together 7 to 15, over 130 places where
+  two buses' lanes cross or pass close -- it starts from the buses' own
+  plans put together and mends them a neighbourhood at a time; the other
+  three buses wait for both.
 - **A bus between two arrays a few millimetres apart at coarse sizes**
   (zynq's 54-lane bus across 3 mm at a 0.45 mm via): for most of its pairs
   there is no way to lay both legs on one layer at both arrays, and the
