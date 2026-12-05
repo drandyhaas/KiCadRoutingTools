@@ -15,7 +15,8 @@ return):
 
   * the StickHub shape: via + spur gone, the trunk and the net intact
   * via to via: both go, the second on the next round (a fixed point)
-  * a removal that would leave a new dangling end is refused
+  * a removal that would leave a new dangling end is refused (a tail past
+    the tee is still cut, and a chain that cut exposes goes whole)
   * a healthy via, a locked via and protected (input) copper are untouched
   * route.py ships the board without it, and check_weird reads clean
 
@@ -106,10 +107,27 @@ print('C. the gate refuses a removal that would leave a dangle')
 V = via(15, 20)
 LINK = seg(15, 20, 25, 20)                 # the via's branch
 STUB = seg(20, 20, 20, 10)                 # tees LINK's body to the trunk
+# STUB is input copper held read-only, so nothing can take it: the dead
+# tail past the tee is cut back to it, but the via's branch up to the tee
+# stays, because taking it would free STUB's end.
 b = board([TRUNK, LINK, STUB], [V], PADS)
-rs, rv = sweep_dangling_via_branches(b, {1})
+rs, rv = sweep_dangling_via_branches(b, {1}, protected_ids={id(STUB)})
+_link = [s for s in b.segments if s is not TRUNK and s is not STUB]
 check('a branch another track tees into is not taken (nor its via)',
-      not rs and not rv and len(b.segments) == 3, f'{len(rs)} segs, {len(rv)} vias')
+      rs == [LINK] and not rv and len(b.vias) == 1 and STUB in b.segments
+      and len(_link) == 1
+      and {(_link[0].start_x, _link[0].start_y),
+           (_link[0].end_x, _link[0].end_y)} == {(15, 20), (20.0, 20.0)},
+      f'{len(rs)} segs, {len(rv)} vias')
+# Nothing held: once the tail is cut, via, branch and STUB are one dead
+# chain off the trunk, and they go together, leaving no dangle.
+LINK = seg(15, 20, 25, 20)
+STUB = seg(20, 20, 20, 10)
+b = board([TRUNK, LINK, STUB], [via(15, 20)], PADS)
+rs, rv = sweep_dangling_via_branches(b, {1})
+check('...and a dead chain the tee cut exposes goes whole',
+      b.segments == [TRUNK] and not b.vias and weird(b) == [],
+      f'{len(rs)} segs, {len(rv)} vias')
 
 print('D. what is never touched')
 H = via(20, 10)                            # on the trunk (B.Cu) ...

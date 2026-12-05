@@ -1987,8 +1987,11 @@ def _late_dangling_via_sweep1166(pcb_data, output_file, return_results,
                 with open(output_file, 'w', encoding='utf-8') as _f:
                     _f.write(_content)
         _tails = _stats.get('tails', 0)
+        # A trimmed segment is stripped and its shortened copy written, so
+        # it is in n_s; it was shortened, not removed.
+        n_cut = max(n_s - len(trims), 0)
         print(f"  Dangling vias (#1166, end of run): removed {n_v} "
-              f"via(s) joining fewer than two layers and {n_s} "
+              f"via(s) joining fewer than two layers and {n_cut} "
               f"segment(s) of the branches they ended, on "
               f"{_stats.get('nets', 0)} net(s)"
               + (f" ({_tails} of the segments were dead tails on finished "
