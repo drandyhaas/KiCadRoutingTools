@@ -1416,7 +1416,7 @@ one machine, the fifth alone):
 | h616, 45 nets | 311 s | 5 s | 33 s | 58 | 1009 mm | clean |
 | orangecrab, 50 nets | 326 s | 5 s | 51 s | 74 | 833 mm | clean (187 of its 188 plane balls joined to their pour) |
 | h3, two layers, 53 nets | 398 s | 5 s | 33 s | 74 | 1325 mm | 0 open, 0 DRC; **2 supply pads walled in** |
-| zynq7020, 4 buses, 230 nets | 1318 s | 20 s | 139 s | 354 | 2786 mm | 0 open, 0 DRC; **3 capacitor ground pads walled in** |
+| zynq7020, 4 buses, 230 nets | 1313 s | 20 s | 139 s | 354 | 2786 mm | 0 open, 0 DRC; **3 capacitor ground pads walled in** |
 
 The standard model on the first three, measured when the lattice was first
 added: 1207 s, 759 s and 2038 s, its ends 768 s, 594 s and 1341 s of that, at
@@ -1439,7 +1439,7 @@ What it does not do yet:
   fab ladder's next rung the refused one, laid again alone beside them, is
   left with 6 nets open, and on the two rungs after that a lane with no way
   out between the kept vias ends the lattice with nothing routed (135 bus
-  nets, 6 open).
+  nets, 6 open, 2353 s).
 - **sdi**: three of its four buses come out clean; the fourth's lanes' route
   does not finish within the hour.
 - It answers no round's findings: with it the step runs one round.
