@@ -1490,10 +1490,24 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
     fans = []
     rungs = a.get('size_rungs') or [dict(name='floor', clearance=a['clearance'],
                                          track=a['track'])]
+    # (a differential pair's pins on a part the bus step served: the pair
+    # step's, which leaves them side by side -- the four-sided fanout splays
+    # each pin's stub its own way, and a pair escaped so did not couple)
+    names_ = h['names'] if h else []
+    pair_excl = [f'!{g}' if _selects_exactly(g, n, names_) else f'!{n}'
+                 for n in a['pair_nets'] for g in (_glob(n),)]
     for ref, tool, pitch in a['parts']:
-        if ref in served:
+        # (a ball array the bus step served is its field's: every ball fanned
+        # out, the bus's on their lanes and the others' beside them. A
+        # four-sided package it served carries only its bus's lanes, to the
+        # bus's pins: its other pins are fanned out here, the nets the step
+        # handed on and the pairs' left out. Left bare, a supply pin whose
+        # cap sits just beyond it had a pair's run laid across its end by the
+        # pair step, and shipped open)
+        if ref in served and tool != 'qfn':
             ch.skip(f'fanout_{ref}', 'the bus step served every ball of it')
             continue
+        excl_ = list(dict.fromkeys(excl + pair_excl)) if ref in served else excl
         fine = pitch <= FINE_VIA_PITCH
         v, d = (a['fine_via'], a['fine_drill']) if fine else (a['via'], a['drill'])
 
@@ -1516,7 +1530,7 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
                             out[-1][1] + ', dogbone'))
                 return out
             base = ['{IN}', '--output', '{OUT}', '--component', ref,
-                    '--nets', '*', *excl, '--width', tw,
+                    '--nets', '*', *excl_, '--width', tw,
                     '--grid-step', str(a['grid']),
                     # the ceiling too, as on the route steps: qfn_fanout
                     # honours and keeps the net classes without one (#1529)

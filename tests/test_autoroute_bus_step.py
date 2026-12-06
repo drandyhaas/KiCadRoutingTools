@@ -16,8 +16,10 @@
    that ranks no lower is kept. The command is the plan skill's: the step's
    default --rounds (routing_defaults.BUS_ROUNDS), --inproc, the chain's clearance ceiling and track, the bus's via.
 4. `run_plan` with a scripted chain: after a kept bus step no fanout runs on
-   an array it served, every other fanout excludes the nets it handed on
-   protected, a pair it handed on is not given to route_diff, the decap step
+   a ball array it served, every other fanout excludes the nets it handed on
+   protected, a four-sided package it served is fanned out for its other
+   pins with the pairs' left out too, a pair it handed on is not given to
+   route_diff, the decap step
    moves only the parts by the ball arrays the chain fanned out (--near; none
    when the bus step served them all, the step skipped), and every step
    after it prices the planes the plan forbids (the bus step's lanes cross
@@ -268,6 +270,25 @@ def test_run_plan():
         expect(not [t for _, t, _ in ch2.calls if t == 'decap']
                and 'served every ball array' in ch2.skipped.get('decap', ''),
                f"every ball array served: the decap step is skipped ({ch2.skipped.get('decap')!r})")
+        # a four-sided package the bus step served: its lanes reach only the bus's pins, so the chain fans out its
+        # other pins -- the nets the step handed on and every pair's left out (the pair step keeps a pair's two
+        # pins side by side; the four-sided fanout splays each its own way)
+        qfn = next(r for r, tool, _p in a['parts'] if tool == 'qfn')
+        AP.bus_handoff = lambda before, after, arrays: {
+            'served': ['U3', 'U4', qfn], 'nets': ['RAM_D13'] + pair, 'names': names}
+        _quiet(AP.run_plan, 'in', 'out', a, '.', effort_factor=2.0)
+        ch3 = made[-1]
+        fq = next((args for kind, t, args in ch3.calls if t == f'fanout_{qfn}'), None)
+        others = [n for n in a['pair_nets'] if n not in pair]
+        expect(fq is not None and f'fanout_{qfn}' not in ch3.skipped,
+               f"a four-sided package the bus step served is fanned out ({qfn}: {ch3.skipped.get(f'fanout_{qfn}')!r})")
+        expect(fq is not None and '!' + AP._glob('RAM_D13') in fq
+               and all('!' + AP._glob(n) in fq for n in a['pair_nets']),
+               "...its fanout leaving out the nets the step handed on and every pair's")
+        fu1 = next(args for kind, t, args in ch3.calls if t == 'fanout_U1')
+        expect(others and not any('!' + AP._glob(n) in fu1 for n in others),
+               "...where a part the step did not serve keeps the pairs' pins")
+        expect('served' in ch3.skipped.get('fanout_U3', ''), "...and a ball array it served is still not fanned out")
         AP.bus_handoff = lambda before, after, arrays: {
             'served': ['U3', 'U4'], 'nets': ['RAM_D13'] + pair, 'names': names}
 
