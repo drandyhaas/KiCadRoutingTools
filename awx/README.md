@@ -1467,6 +1467,19 @@ python3 tests/stress/bus_boards.py --cases kintex,h616 --set GROUP_ENDS_LATTICE=
   away from the source, every nearer escape standing on one taken before it
   -- takes a cheaper one, and the lanes that stood on it move along the row
   in their turn; kept where the bus's ends cost less in all.
+- **Two buses' lanes that meet round the array they share** are priced as
+  the group's own model counts them (`group_ends.between_rows`): a lane runs
+  round the array from its exit to where it is headed, the way that does not
+  pass its bus's cut (`lattice_group.sweep`), and meets a lane of another
+  bus where the two stretches overlap (`meets`), whatever layers the two
+  leave on -- each bus's lanes' route chooses its own lanes' layers, so every
+  meeting is one more place for the solve between the buses to bring onto two
+  layers. A meeting costs what that model charges one clear of any via
+  (`lattice_ends.MEET`); two on one layer with their exits near each other
+  (`near`) a change with no room more, and two with no via, on the one layer
+  neither can leave, an end that cannot be laid. Unpriced, the lanes of a bus
+  that leaves the far side of a shared array rode round it past every lane
+  of the others (`tests/test_622_lattice_bus_meetings.py`).
 - **Each end's front is told to the bus's own solve** (`told_front`), as the
   standard model tells it. For an end on a via, the layers its exit's front
   reads clear on (the plan's `end_layers`: the solve keeps that end off

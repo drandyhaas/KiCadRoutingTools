@@ -83,6 +83,29 @@ def frame_crossed(here_k, here_j, there_k, there_j):
     return (here_k - here_j) * (there_k - there_j) < 0
 
 
+def sweep(P, s, t, c):
+    """how far round an array (mm, signed; P mm round it) a lane that leaves at s runs to where it is headed, t: the way
+    that does not pass its bus's cut c -- a number each, or an array of them"""
+    return ((t - c) % P) - ((s - c) % P)
+
+
+def meets(P, sa, da, sb, db, tie):
+    """which lanes of one row MEET which of another round an array (a matrix; P mm round it), as the group's own model
+    reads two buses' lanes (group_ends.between_rows): each runs round the array from its exit (sa, sb) to where it is
+    headed (da, db mm on: sweep), and two meet where those stretches overlap by more than `tie` -- they cross, one
+    runs past the other's way out beside it, or the two ride one stretch of the edge. Two lanes out of one place, or
+    into one heading, within a tie of each other, meet no one there"""
+    la, lb = np.minimum(sa, sa + da) % P, np.minimum(sb, sb + db) % P
+    a0, a1, b0, b1 = la[:, None] + tie, (la + np.abs(da))[:, None], lb[None, :] + tie, (lb + np.abs(db))[None, :]
+    # (...b's stretch as it stands, a whole way round on, or one back)
+    return ((a0 < b1) & (b0 < a1)) | (b0 + P < a1) | (a0 + P < b1)
+
+
+def near(P, sa, sb, reach):
+    """which exits of one row stand within `reach` (mm round the array, either way) of which of another (a matrix)"""
+    return np.abs(((sa[:, None] - sb[None, :] + P / 2) % P) - P / 2) <= reach
+
+
 # THE STARTS: a search lands where the order it takes the lanes in leads it -- on one board the same search on the same
 # ends ranged from 53 to 148 crossings by that order alone. Each search is run from each of these orders, every one
 # from the same prepared arrays, and the state its own measure rates best is kept (est(): what must not be, then the
@@ -209,6 +232,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
     from kicad_parser import parse_kicad_pcb
     import escape_moves as em
     import pairs as _pairs
+    import group_ends as ge
     import whole_ends as we
     import whole_frame as wf
     Bp = parse_kicad_pcb(board)
@@ -343,7 +367,18 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
             pour_ = [l_ for l_ in layers if l_ != R.pad_layer and l_ not in R.inner]
             R.inner = R.inner + pour_
             R.dear = {l_: FL.PLANE for l_ in pour_}
+        R.at = {n: i_ for i_, n in enumerate(R.s)}  # (...and the edge's points in a row, their places round it beside them)
+        R.s_row = np.array([R.s[n] for n in R.s])
         arrays[ref] = R
+    # (WHICH WAY ROUND THE SOURCE each bus's lanes go: the cut on the face turned from the bus's part -- a lane that
+    # leaves by that face on one side of it goes round the source by that side. A y of the bus's own frame, the plan's
+    # `src_cut` -- the face's middle, the one side every reader of a far-face tooth takes -- and its place round the
+    # source's lattice)
+    scut, cut_s = {}, {}
+    for bus, cap in caps.items():
+        sb_ = wf.box_of(cap['st']['pcb'], sref)
+        scut[bus] = float((sb_[1] + sb_[3]) / 2 + we.SRC_TIE)
+        cut_s[bus] = arrays[sref].s_of(to_board(bus, (sb_[0], scut[bus])))
     nid = {k: pads[k][0].net_id for k in lanes}
     # (THE FRAME'S OWN ORDERS, whole_frame: the lanes' route unrolls a bus's teeth round the source from its far
     # face's cut (perim_s) and its berths round the destination from its far face's (perim_c), and two lanes cross
@@ -520,6 +555,18 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
         bus_ix = {b_: i_ for i_, b_ in enumerate(sorted({bus_of[k] for k in mine}))}
         is_short = {k: bool(FL.SHORT) and off(R, k, e) < FL.short_len(rules, k in mate) for k in mine}
         row_bus = {k: e == 0 and not arr_bus[k[0]] for k in mine}       # (the lanes that end at a row part, seen from the source)
+        # (TWO BUSES' LANES MEET ROUND THE ARRAY THEY SHARE, FL.MEET: the source, where more buses than one leave it)
+        meet = e == 0 and len(bus_ix) > 1
+
+        def met(s_, t_, ks, b_, l_, r_):
+            """the meetings of two buses' lanes round this array as they stand, counted -- (all of them; those of two
+            lanes that leave it on one layer, their exits near each other; of those, the ones where neither has a via:
+            FL.MEET): the lanes `ks`, their exits' places s_, where they are headed t_, their buses b_, their layers
+            l_, whether each has no via r_ (arrays, in the lanes' order)"""
+            d_ = sweep(R.P, s_, t_, np.array([cut_s[bus_of[k]] for k in ks]))
+            m_ = np.triu(meets(R.P, s_, d_, s_, d_, wf.TIE_MM) & (b_[:, None] != b_[None, :]), 1)
+            n_ = m_ & near(R.P, s_, s_, ge.NEAR_EXITS) & (l_[:, None] == l_[None, :])
+            return int(m_.sum()), int(n_.sum()), int((n_ & r_[:, None] & r_[None, :]).sum())
 
         def tight(k):
             """lane k, out of this array, too short for a change of layer (False where it has no route)"""
@@ -632,6 +679,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
             # (the bus's other lanes' ends here; which of those lanes are too short for a change; the layer each
             # arrives on at a row part, None for one that ends at an array)
             oth, oth_t, oth_w = [], [], []
+            ob_ = []            # (...and of the OTHER buses' lanes: where each leaves, how far round it runs, its layer, has it no via)
             for j in mine:
                 if j != k and (BETWEEN or bus_of[j] == bus_of[k]):
                     ej_ = exit_of(j)
@@ -639,6 +687,9 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                         oth.append((ej_, tgt[j], okt[j] if framed(k, j) else None))
                         oth_t.append(tight(j))
                         oth_w.append(want[j] if row_bus[j] else None)
+                        if meet and bus_of[j] != bus_of[k]:
+                            ob_.append((ej_[1], sweep(R.P, ej_[1], tgt[j], cut_s[bus_of[j]]), lay_ix[ej_[0]], not ej_[2]))
+            xb_ = []            # (the meetings each place of the edge would make, counted when the first is asked for)
             short_ = is_short[k]
             far_rg = short_ and far_rigid(k)
             # (the pair's hand with this leg's end at p: pair_hand's own arithmetic, its mate's end read once -- it
@@ -786,6 +837,23 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                     c += CHANGE + ((FL.FRONT2 if (L == pl or far_rg) else FL.TIGHT) if short_ else 0.0)
                 nx_ = ncross(L, s_)
                 c += CROSS * nx_
+                if ob_:
+                    # (THE OTHER BUSES' LANES IT WOULD MEET on its way round the array from here: each, whatever the
+                    # two's layers, FL.MEET; one on this lane's layer with its exit near, a change of layer with no
+                    # room for it, FL.TIGHT more -- and where neither has a via, an end that cannot be laid, FL.FRONT2)
+                    if not xb_:
+                        so_ = np.array([o_[0] for o_ in ob_])
+                        mt_ = meets(R.P, R.s_row, sweep(R.P, R.s_row, tgt[k], cut_s[bus_of[k]]), so_,
+                                    np.array([o_[1] for o_ in ob_]), wf.TIE_MM)
+                        nr_ = mt_ & near(R.P, R.s_row, so_, ge.NEAR_EXITS)
+                        lo_ = np.array([o_[2] for o_ in ob_])
+                        xb_.extend((mt_.sum(axis=1).tolist(),
+                                    [(nr_ & (lo_ == i_)[None, :]).sum(axis=1).tolist() for i_ in range(nlay)],
+                                    (nr_ & ((lo_ == 0) & np.array([o_[3] for o_ in ob_]))[None, :]).sum(axis=1).tolist()))
+                    at_ = R.at[p]
+                    c += FL.MEET * xb_[0][at_] + FL.TIGHT * xb_[1][lay_ix[L]][at_]
+                    if L == pl:
+                        c += (FL.FRONT2 - FL.TIGHT) * xb_[2][at_]
                 if nx_ and (short_ or xt_):
                     # (...and a crossing with no room for the change it asks: FL.TIGHT more)
                     c += FL.TIGHT * (nx_ if short_ else ncross(L, s_, xt_))
@@ -993,6 +1061,13 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                     m_ &= b_[:, None] == b_[None, :]
                 ii_, jj_ = np.nonzero(np.triu(m_, 1))
                 edges = [(ks[i_], ks[j_]) for i_, j_ in zip(ii_.tolist(), jj_.tolist())]
+                if meet:
+                    # (...and the lanes of two buses that meet round the array, as their exits are charged: FL.MEET
+                    # each whatever their layers; on one layer with their exits near, FL.TIGHT more; neither with a
+                    # via, FL.FRONT2)
+                    t_ = np.array([tgt[k] for k in ks])
+                    n_met, n_near, n_rig = met(s_, t_, ks, b_, l_, np.array([E[k][0] == pl and not E[k][2] for k in ks]))
+                    v += FL.MEET * n_met + FL.TIGHT * n_near + (FL.FRONT2 - FL.TIGHT) * n_rig
                 if FL.SHORT and edges:
                     T = {k: tight(k) for k in {n_ for ed in edges for n_ in ed}}
                     v += FL.TIGHT * sum(1 for k, j in edges if T[k] or T[j])   # (crossings with no room for their change)
@@ -1094,6 +1169,27 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
             return [j for j in mine if j != k and (BETWEEN or bus_of[j] == bus_of[k]) and (tk_ or tight(j))
                     for ej in (exit_of(j),) if ej and (ej[0] == ek[0] or (wk_ is not None and row_bus[j] and want[j] == wk_))
                     and crossed(k, ek[1], j, ej[1])]
+
+        near_at = {}
+
+        def near2(k):
+            """lane k runs round this array past the way out of a lane of ANOTHER bus on its own layer, their exits
+            near each other (FL.MEET): a crossing with no room for its change, as room2's -- read once a version of
+            the array's routes, every lane's at once"""
+            if not meet:
+                return False
+            v_ = near_at.get(R.ver)
+            if v_ is None:
+                E_ = exits()
+                ks = [j for j in mine if E_[j]]
+                s_ = np.array([E_[j][1] for j in ks])
+                d_ = sweep(R.P, s_, np.array([tgt[j] for j in ks]), np.array([cut_s[bus_of[j]] for j in ks]))
+                l_, b_ = np.array([lay_ix[E_[j][0]] for j in ks]), np.array([bus_ix[bus_of[j]] for j in ks])
+                m_ = meets(R.P, s_, d_, s_, d_, wf.TIE_MM) & near(R.P, s_, s_, ge.NEAR_EXITS) \
+                    & (b_[:, None] != b_[None, :]) & (l_[:, None] == l_[None, :]) & (np.abs(d_)[:, None] >= np.abs(d_)[None, :])
+                near_at.clear()
+                v_ = near_at[R.ver] = {j for j, a_ in zip(ks, m_.any(axis=1).tolist()) if a_}
+            return k in v_
 
         def ask2(k):
             """lane k too short for a change of layer and asked for one here some other way: a via before a blocked
@@ -1237,13 +1333,13 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
             bad = [('leg', k) for k in mine if key_name(k) not in R.routes] \
                 + [('other', key) for key in R.others if key not in R.routes and key not in walled0] \
                 + [('short', k) for k in mine if short2(k)] \
-                + [('room', k) for k in mine if room2(k)] \
+                + [('room', k) for k in mine if room2(k) or near2(k)] \
                 + ([('pair', k) for k in mine if mate.get(k) and k < mate[k] and split_now(k)] if rnd < 2 else [])
             if not bad:
                 break
             for kind, it in bad:
                 if (it in R.routes if kind == 'other' else (key_name(it) in R.routes) if kind == 'leg'
-                        else not split_now(it) if kind == 'pair' else not room2(it) if kind == 'room' else not short2(it)):
+                        else not split_now(it) if kind == 'pair' else not (room2(it) or near2(it)) if kind == 'room' else not short2(it)):
                     continue
                 if kind in ('pair', 'room') and (failed_at.get(it) == ver[0] or work_pair[0] >= work_pass):
                     continue
@@ -1390,7 +1486,10 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
             x2_ = (l_[:, None] == l_[None, :]) & (b_[:, None] != b_[None, :]) \
                 & ((((s_[:, None] - s_[None, :] + R.P / 2) % R.P) - R.P / 2) * (((t_[:, None] - t_[None, :] + R.P / 2) % R.P) - R.P / 2) < 0)
             log(f'     lanes of two buses out of order on one layer here: {int(np.triu(x2_, 1).sum())} pair(s)'
-                + ('' if BETWEEN else ' (not counted in the state\'s worth)'))
+                + ('' if BETWEEN else ' (not counted in the state\'s worth)')
+                + ('; meetings of two buses\' lanes round it, whatever their layers: {}; on one layer, their exits near: {}; of those, '
+                   'neither with a via: {}'.format(*met(s_, t_, ks_, b_, l_, np.array([E[k][0] == pl and not E[k][2] for k in ks_])))
+                   if meet else ''))
         if FL.SHORT:
             nr_ = sorted({tuple(sorted((key_name(k), key_name(j)))) for k in mine for j in room2(k)})
             log(f'     lanes too short for a change of layer (their two parts under {FL.short_len(rules):.2f} mm apart): '
@@ -2153,7 +2252,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
         # WAY IN: the place on the group's walk nearest its berth)
         fpcb = st['pcb']
         sb_ = wf.box_of(fpcb, sref)
-        plan['src_cut'] = float((sb_[1] + sb_[3]) / 2 + we.SRC_TIE)
+        plan['src_cut'] = scut[bus]
         dests_ = list(st.get('dests') or [st['dref']])
         if arr_bus[bus]:
             db_ = wf.box_of(fpcb, st['dref'])

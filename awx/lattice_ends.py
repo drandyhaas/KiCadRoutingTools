@@ -51,6 +51,15 @@ CROSS = 1.0       # two lanes out of order on one layer throughout: one of them 
 XPART = 0.5       # two lanes out of order that share a layer at an end: ONE change of layer between
 #                                     the two, half to each
 CHANGE = 1.0     # a lane's ends on two layers: its change of layer
+# (TWO BUSES' LANES THAT MEET ROUND THE ARRAY THEY SHARE, as the group's own model counts them, group_ends.between_rows:
+# a lane runs round the array from its exit to where it is headed, and meets a lane of another bus where the two
+# stretches overlap -- whatever layers the two leave on. Each bus's lanes' route chooses its own lanes' layers and knows
+# nothing of the other bus's, so every meeting is one more place for the solve between the buses to bring onto two
+# layers: that model's price of one clear of any via, whole_ends.X_TRUNK. And its one rule there, as prices: two
+# that meet ON ONE LAYER with their exits near each other round the array (group_ends.NEAR_EXITS) meet before any via
+# fits -- a change of layer with no room for it, TIGHT more; and where NEITHER HAS A VIA, on the one layer neither
+# can leave: an end that cannot be laid, priced as a front blocked with no room for a via, FRONT2)
+MEET = 0.2
 # -- what an end costs the rest of the chain
 RIGID = 2.0                         # JUDGEMENT: an end the lanes' route must repair costs the via it adds there and
 #                                     as much again -- that end has no layer of its own to give
