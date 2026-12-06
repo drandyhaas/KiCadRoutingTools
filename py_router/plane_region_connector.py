@@ -1619,8 +1619,58 @@ def npth_floor_ok(x, y, pcb_data, track_half: float, config=None) -> bool:
     return True
 
 
+class _FillPointCopper:
+    """The foreign copper `_real_fill_point` tests a point against -- every
+    other net's vias, its segments on the plane layer, its pads with copper
+    there -- held as reach boxes, so a point reads only the items whose box
+    its margin meets and runs the exact tests on those. The per-point scan of
+    the whole board was 348 s of one route step on a board with 89k copper art
+    segments. Valid while the board's copper stands still:
+    route_disconnected_regions keeps its straps in its own lists."""
+    _EPS = 1e-9
+
+    def __init__(self, pcb_data, net_id, plane_layer):
+        from check_drc import _pad_reach_box
+        self.vias = [v for v in pcb_data.vias if v.net_id != net_id]
+        self.v_x = np.array([v.x for v in self.vias], dtype=float)
+        self.v_y = np.array([v.y for v in self.vias], dtype=float)
+        self.v_r = np.array([v.size / 2 for v in self.vias], dtype=float)
+        self.segs = [s for s in pcb_data.segments
+                     if s.net_id != net_id and s.layer == plane_layer]
+        hw = np.array([s.width / 2 for s in self.segs], dtype=float)
+        ax = np.array([s.start_x for s in self.segs], dtype=float)
+        ay = np.array([s.start_y for s in self.segs], dtype=float)
+        bx = np.array([s.end_x for s in self.segs], dtype=float)
+        by = np.array([s.end_y for s in self.segs], dtype=float)
+        self.s_box = (np.minimum(ax, bx) - hw, np.minimum(ay, by) - hw,
+                      np.maximum(ax, bx) + hw, np.maximum(ay, by) + hw)
+        self.pads = [p for pads in pcb_data.pads_by_net.values() for p in pads
+                     if p.net_id != net_id
+                     and not (p.drill <= 0 and plane_layer not in p.layers
+                              and '*.Cu' not in p.layers)]
+        boxes = np.array([_pad_reach_box(p) for p in self.pads], dtype=float).reshape(-1, 4)
+        self.p_box = (boxes[:, 0], boxes[:, 1], boxes[:, 2], boxes[:, 3])
+
+    def _near(self, box, x, y, m):
+        m = m + self._EPS
+        return np.nonzero((box[0] - m <= x) & (x <= box[2] + m)
+                          & (box[1] - m <= y) & (y <= box[3] + m))[0]
+
+    def vias_near(self, x, y, m):
+        r = self.v_r + (m + self._EPS)
+        idx = np.nonzero((np.abs(self.v_x - x) <= r) & (np.abs(self.v_y - y) <= r))[0]
+        return [self.vias[i] for i in idx]
+
+    def segs_near(self, x, y, m):
+        return [self.segs[i] for i in self._near(self.s_box, x, y, m)]
+
+    def pads_near(self, x, y, m):
+        return [self.pads[i] for i in self._near(self.p_box, x, y, m)]
+
+
 def _real_fill_point(pt, net_id, pcb_data, zone_polys, plane_layer,
-                     margin: float, npth_track_half: float = 0.0) -> bool:
+                     margin: float, npth_track_half: float = 0.0,
+                     copper: Optional[_FillPointCopper] = None) -> bool:
     """True when a disc of radius `margin` around pt provably sits in REAL
     zone fill: fully inside one outline and at least `margin` clear of every
     foreign copper item on the plane layer (the coarse flood model blurs the
@@ -1629,7 +1679,11 @@ def _real_fill_point(pt, net_id, pcb_data, zone_polys, plane_layer,
 
     `npth_track_half` is the half-width of the track that will terminate at
     an accepted point: the NPTH-to-track fab floor is enforced at that width
-    and is NOT subject to the caller's margin relaxation (#390)."""
+    and is NOT subject to the caller's margin relaxation (#390).
+
+    `copper`: the foreign copper of (net_id, plane_layer) as a
+    `_FillPointCopper` built on this board's current copper; the items
+    tested are then those whose reach meets the margin, the verdict the same."""
     if not npth_floor_ok(pt[0], pt[1], pcb_data, npth_track_half):
         return False
     from check_connected import point_in_polygon
@@ -1663,11 +1717,11 @@ def _real_fill_point(pt, net_id, pcb_data, zone_polys, plane_layer,
                for poly in zone_polys):
         return False
     m2 = margin
-    for v in pcb_data.vias:
+    for v in (pcb_data.vias if copper is None else copper.vias_near(x, y, m2)):
         if v.net_id != net_id and \
                 math.hypot(x - v.x, y - v.y) < v.size / 2 + m2:
             return False
-    for s in pcb_data.segments:
+    for s in (pcb_data.segments if copper is None else copper.segs_near(x, y, m2)):
         if s.net_id == net_id or s.layer != plane_layer:
             continue
         dx, dy = s.end_x - s.start_x, s.end_y - s.start_y
@@ -1676,7 +1730,8 @@ def _real_fill_point(pt, net_id, pcb_data, zone_polys, plane_layer,
         if math.hypot(x - (s.start_x + t * dx), y - (s.start_y + t * dy)) < s.width / 2 + m2:
             return False
     from check_drc import point_to_pad_distance
-    for pads in pcb_data.pads_by_net.values():
+    for pads in (pcb_data.pads_by_net.values() if copper is None
+                 else (copper.pads_near(x, y, m2),)):
         for p in pads:
             if p.net_id == net_id:
                 continue
@@ -2722,6 +2777,7 @@ def route_disconnected_regions(
         proximity_heuristic_cost=config.get_proximity_heuristic_cost()
     )
 
+    _fill_copper: Dict[str, _FillPointCopper] = {}
     while len(comp_roots) > 1 and fail_budget > 0:
         if cancel_check and cancel_check():
             print("    (cancelled)")
@@ -2755,17 +2811,26 @@ def route_disconnected_regions(
                        and getattr(z, 'polygon', None)]
         _margin = zone_clearance + min_track_width / 2
 
+        # the board's copper stands still through this loop: one set of
+        # arrays per plane layer serves every join
+        _fcopper = _fill_copper.get(_plane_layer_name)
+        if _fcopper is None:
+            _fcopper = _fill_copper[_plane_layer_name] = _FillPointCopper(
+                pcb_data, net_id, _plane_layer_name)
+
         def _valid_fill(pt):
             return _real_fill_point(pt, net_id, pcb_data, _zone_polys,
                                     _plane_layer_name, _margin,
-                                    npth_track_half=min_track_width / 2)
+                                    npth_track_half=min_track_width / 2,
+                                    copper=_fcopper)
 
         def _valid_fill_relaxed(pt):
             # Relaxes the fill margin only -- the NPTH fab floor inside
             # _real_fill_point stays enforced at full track width (#390).
             return _real_fill_point(pt, net_id, pcb_data, _zone_polys,
                                     _plane_layer_name, zone_clearance,
-                                    npth_track_half=min_track_width / 2)
+                                    npth_track_half=min_track_width / 2,
+                                    copper=_fcopper)
 
         def _cells_for(root, near_pt):
             # Nearest fill cells across ALL member regions of the component.

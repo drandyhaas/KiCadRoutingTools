@@ -19,6 +19,7 @@ on large boards.
 from __future__ import annotations
 
 import copy
+import heapq
 import math
 import os
 import dataclasses
@@ -315,22 +316,85 @@ def _cells_for_bbox(min_x, min_y, max_x, max_y):
             yield (cx, cy)
 
 
+def _seg_index_cells(s):
+    """The index cells segment `s` is filed under."""
+    r = s.width / 2
+    bb = (min(s.start_x, s.end_x) - r, min(s.start_y, s.end_y) - r,
+          max(s.start_x, s.end_x) + r, max(s.start_y, s.end_y) + r)
+    ring_bb = _filled_ring_bbox(s)
+    if ring_bb is not None:
+        # #1545: a filled shape's edge is found by every window its
+        # interior reaches (see make_local_window).
+        bb = (min(bb[0], ring_bb[0]), min(bb[1], ring_bb[1]),
+              max(bb[2], ring_bb[2]), max(bb[3], ring_bb[3]))
+    return _cells_for_bbox(*bb)
+
+
+def _tap_art_buckets(pcb_data: PCBData, art):
+    """The cell -> segments map of the board's copper ART (`art`, its graphic
+    segments in board order): input graphics no pass moves or edits (#337),
+    so it is built once and kept while the same objects stand in the same
+    order. A board with tens of thousands of art segments (a strip-array
+    detector board: 89k, 7,564 filled shapes) rebuilt them all at every copper
+    change: 236 rebuilds, 616 s of one route step."""
+    key = tuple(map(id, art))
+    memo = getattr(pcb_data, '_tap_art_index', None)
+    if memo is not None and memo[0] == key:
+        return memo[1]
+    art_b: Dict[Tuple[int, int], list] = {}
+    for s in art:
+        for k in _seg_index_cells(s):
+            art_b.setdefault(k, []).append(s)
+    # the memo holds the segments, so their ids cannot be reused while it lives
+    pcb_data._tap_art_index = (key, art_b, art)
+    return art_b
+
+
+class _SplitSegBuckets:
+    """A cell -> segments map kept as two -- the art's (`_tap_art_buckets`)
+    and every other segment's -- and read as one: a cell's list is both maps'
+    rows merged in board list order, which is exactly the list one map built
+    over every segment held."""
+    __slots__ = ('art', 'rest', 'segs', '_pos', '_merged')
+
+    def __init__(self, art, rest, segs):
+        self.art, self.rest, self.segs = art, rest, segs
+        self._pos = None
+        self._merged = {}
+
+    def get(self, k, default=()):
+        m = self._merged.get(k)
+        if m is not None:
+            return m
+        a, b = self.art.get(k), self.rest.get(k)
+        if not a and not b:
+            return default
+        if not b:
+            m = a
+        elif not a:
+            m = b
+        else:
+            if self._pos is None:
+                self._pos = {id(s): i for i, s in enumerate(self.segs)}
+            pos = self._pos
+            m = list(heapq.merge(a, b, key=lambda s: pos[id(s)]))
+        self._merged[k] = m
+        return m
+
+
 def _build_tap_spatial_index(pcb_data: PCBData):
-    seg_b: Dict[Tuple[int, int], list] = {}
     via_b: Dict[Tuple[int, int], list] = {}
     pad_b: Dict[Tuple[int, int], list] = {}
-    for s in pcb_data.segments:
-        r = s.width / 2
-        bb = (min(s.start_x, s.end_x) - r, min(s.start_y, s.end_y) - r,
-              max(s.start_x, s.end_x) + r, max(s.start_y, s.end_y) + r)
-        ring_bb = _filled_ring_bbox(s)
-        if ring_bb is not None:
-            # #1545: a filled shape's edge is found by every window its
-            # interior reaches (see make_local_window).
-            bb = (min(bb[0], ring_bb[0]), min(bb[1], ring_bb[1]),
-                  max(bb[2], ring_bb[2]), max(bb[3], ring_bb[3]))
-        for k in _cells_for_bbox(*bb):
-            seg_b.setdefault(k, []).append(s)
+    segs = pcb_data.segments
+    art = [s for s in segs if getattr(s, 'graphic', False)]
+    rest_b: Dict[Tuple[int, int], list] = {}
+    for s in segs:
+        if getattr(s, 'graphic', False):
+            continue
+        for k in _seg_index_cells(s):
+            rest_b.setdefault(k, []).append(s)
+    seg_b = (_SplitSegBuckets(_tap_art_buckets(pcb_data, art), rest_b, segs)
+             if art else rest_b)
     for v in pcb_data.vias:
         r = v.size
         for k in _cells_for_bbox(v.x - r, v.y - r, v.x + r, v.y + r):
@@ -460,7 +524,7 @@ def make_local_window(pcb_data: PCBData, cx: float, cy: float,
     # rebound segments, so it inherits no such promise and must re-earn the
     # #803 digest.
     for _cattr in ('_foreign_pad_arr_cache', '_foreign_seg_arr_cache',
-                   '_foreign_seg_arr_trust',
+                   '_foreign_seg_arr_trust', '_foreign_seg_arr_fixed', '_foreign_seg_arr_pin',
                    '_foreign_via_arr_cache', '_foreign_hole_cap_cache',
                    '_edge_grid_cache', '_edge_mask_cache',
                    '_cutout_mask_cache', '_tap_spatial_index_cache',

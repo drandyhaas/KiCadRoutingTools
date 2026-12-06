@@ -872,6 +872,24 @@ def close_same_net_via_pairs(vias_by_net, is_new, hole_to_hole, net_name):
     return out
 
 
+_RING_BBOX: Dict[int, tuple] = {}
+
+
+def _ring_bbox(ring):
+    """(min_x, min_y, max_x, max_y) of a filled graphic's ring, memoised by
+    identity (the entry holds the ring, so its id is never reused under it)."""
+    hit = _RING_BBOX.get(id(ring))
+    if hit is not None and hit[0] is ring:
+        return hit[1]
+    if len(_RING_BBOX) > 200000:
+        _RING_BBOX.clear()
+    xs = [p[0] for p in ring]
+    ys = [p[1] for p in ring]
+    bb = (min(xs), min(ys), max(xs), max(ys))
+    _RING_BBOX[id(ring)] = (ring, bb)
+    return bb
+
+
 def via_support_parts(v, net_segs, net_pads, net_zones, copper_layers):
     """WHICH copper reaches via ``v``'s barrel, split so a caller can re-derive
     the support after removing segments (#1063: collapse_strict_redundant must
@@ -894,18 +912,29 @@ def via_support_parts(v, net_segs, net_pads, net_zones, copper_layers):
     # vias while this check reported none, because every one of them had
     # copper on exactly one end.
     by_seg = {}
+    # A filled shape's edges share one ring: the barrel is inside it or not
+    # once per ring, and only within its bounding box (a strip-array board's
+    # nets carry ~2000 art edges, each tested against every via).
+    ring_in: Dict[int, bool] = {}
     for i, s in enumerate(net_segs):
         if s.layer not in span:
             continue
         if _pt_seg_dist(v.x, v.y, s.start_x, s.start_y,
                         s.end_x, s.end_y) < r + s.width / 2 - 1e-6:
             by_seg[i] = s.layer
-        elif (getattr(s, 'graphic_filled', False) and getattr(s, 'graphic_ring', None)
-              and point_in_polygon(v.x, v.y, list(s.graphic_ring))):
-            # a FILLED graphic conducts through its whole interior (#337,
-            # #1181), as check_connected grades it: a barrel inside it is
-            # joined on that layer though no stroke reaches it
-            by_seg[i] = s.layer
+        elif getattr(s, 'graphic_filled', False) and getattr(s, 'graphic_ring', None):
+            ring = s.graphic_ring
+            inside = ring_in.get(id(ring))
+            if inside is None:
+                bb = _ring_bbox(ring)
+                inside = ring_in[id(ring)] = (
+                    bb[0] <= v.x <= bb[2] and bb[1] <= v.y <= bb[3]
+                    and point_in_polygon(v.x, v.y, list(ring)))
+            if inside:
+                # a FILLED graphic conducts through its whole interior (#337,
+                # #1181), as check_connected grades it: a barrel inside it is
+                # joined on that layer though no stroke reaches it
+                by_seg[i] = s.layer
     fixed = set()
     for p in net_pads:
         if getattr(p, 'pad_type', '') == 'np_thru_hole':

@@ -3728,14 +3728,24 @@ def remove_orphan_islands(results, pcb_data: PCBData, scope_net_ids=None,
     removed_via_ids = set()
     originals: List[Segment] = []
     original_vias: List = []
+    # Each net's items in board order, grouped in one pass (a pass per net
+    # over every segment was 729 x 104k checks per call on a large board).
+    segs_by_net = defaultdict(list)
+    for s in pcb_data.segments:
+        segs_by_net[s.net_id].append(s)
+    vias_by_net = defaultdict(list)
+    for v in pcb_data.vias:
+        vias_by_net[v.net_id].append(v)
+    zones_by_net = defaultdict(list)
+    for z in (getattr(pcb_data, 'zones', []) or []):
+        zones_by_net[z.net_id].append(z)
     for net_id in net_ids:
         pads = pcb_data.pads_by_net.get(net_id, [])
         if not pads:
             continue
-        net_segs = [s for s in pcb_data.segments if s.net_id == net_id]
-        net_vias = [v for v in pcb_data.vias if v.net_id == net_id]
-        net_zones = [z for z in (getattr(pcb_data, 'zones', []) or [])
-                     if z.net_id == net_id]
+        net_segs = list(segs_by_net.get(net_id, ()))
+        net_vias = list(vias_by_net.get(net_id, ()))
+        net_zones = list(zones_by_net.get(net_id, ()))
         if not net_segs and not net_vias:
             continue
         r = check_net_connectivity(net_id, net_segs, net_vias, pads,
@@ -6360,6 +6370,8 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
     pcb_data._foreign_seg_arr_trust = True
     try:
         for net_id in sorted(segs_by_net.keys()):
+            # a cache pinned to the last net serves no other (see the splice)
+            pcb_data._foreign_seg_arr_pin = None
             if net_id in skip_net_ids:
                 continue
             net_segs = segs_by_net[net_id]
@@ -6849,14 +6861,21 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                         # chains/nets must see this one's copper at its new place.
                         pcb_data.segments = [s for s in pcb_data.segments
                                              if id(s) not in _rm] + new_chain_segs
-                        if hasattr(pcb_data, '_foreign_seg_arr_cache'):
-                            pcb_data._foreign_seg_arr_cache = None
+                        # Only this net's copper moved, and every clearance
+                        # query of its chains masks this net's own rows: the
+                        # foreign-segment cache stays exact for it, so it is
+                        # pinned to the net rather than dropped (a rebuild of
+                        # every segment after each splice was 55 ms x 1023 on
+                        # a 104k-segment board). A query about another net,
+                        # or the next net, checks and rebuilds as usual.
+                        pcb_data._foreign_seg_arr_pin = net_id
                         net_segs = trial
                         net_changed = True
             if net_changed:
                 nets_changed += 1
     finally:
         pcb_data._foreign_seg_arr_trust = _trust_prev
+        pcb_data._foreign_seg_arr_pin = None
         if hasattr(pcb_data, '_foreign_seg_arr_cache'):
             pcb_data._foreign_seg_arr_cache = None
     if removed_ids:

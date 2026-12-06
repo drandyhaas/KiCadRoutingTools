@@ -2077,8 +2077,12 @@ _STUB_ENDS_MEMO_MAX = 4096
 def _net_stub_ends_key(net_segments, net_vias, net_pads):
     """Every input `_net_stub_ends` reads, in order: segment ends and layers
     (grouping, free ends), the filled-graphic fields (`_in_own_fill`), via
-    positions and spans, pad centres (`find_stub_free_ends`)."""
-    return (tuple((s.start_x, s.start_y, s.end_x, s.end_y, s.layer,
+    positions and spans, pad centres (`find_stub_free_ends`). A copper
+    graphic is input art no pass edits (#337), so it stands by its identity
+    -- the memo keeps the segments alive, so an id is never reused under it;
+    reading every field of 89k art segments per ask was most of the cost."""
+    return (tuple(id(s) if getattr(s, 'graphic', False) else
+                  (s.start_x, s.start_y, s.end_x, s.end_y, s.layer,
                    getattr(s, 'graphic_ring', None), getattr(s, 'graphic_kind', ''),
                    getattr(s, 'graphic_circle', None), getattr(s, 'owner_ref', ''))
                   for s in net_segments),
@@ -2105,7 +2109,8 @@ def _net_stub_ends(net_id, net_segments, net_vias, net_pads):
         if inside is not None:
             ends = [e for k, e in enumerate(ends) if not inside[k]]
     ends = tuple(ends)
-    _STUB_ENDS_MEMO[net_id] = (key, ends)
+    # the segments ride along so the art's ids in the key stay theirs
+    _STUB_ENDS_MEMO[net_id] = (key, ends, tuple(net_segments))
     _STUB_ENDS_MEMO.move_to_end(net_id)
     while len(_STUB_ENDS_MEMO) > _STUB_ENDS_MEMO_MAX:
         _STUB_ENDS_MEMO.popitem(last=False)

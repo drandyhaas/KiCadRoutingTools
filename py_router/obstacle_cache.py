@@ -1037,7 +1037,8 @@ def _precompute_net_obstacles(pcb_data: PCBData, net_id: int, config: GridRouteC
         from obstacle_map import filled_graphic_interior_runs, _interior_run_rows
         if _net_filled is None:
             from check_drc import filled_graphic_shapes
-            _net_filled = [_sh for _sh in filled_graphic_shapes(pcb_data)
+            # the net's own segments hold every shape tagged with it
+            _net_filled = [_sh for _sh in filled_graphic_shapes(pcb_data, _net_segments)
                            if _sh.net_id == net_id]
         for _sh in _net_filled:
             _runs = filled_graphic_interior_runs(

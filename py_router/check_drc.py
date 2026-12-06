@@ -1451,7 +1451,7 @@ class FilledGraphic:
         return best
 
 
-def filled_graphic_shapes(pcb_data) -> List[FilledGraphic]:
+def filled_graphic_shapes(pcb_data, segments=None) -> List[FilledGraphic]:
     """Every FILLED copper graphic on the board, one record each (#1181).
 
     A filled shape is parsed into its perimeter segments (`Segment.graphic_ring`
@@ -1460,9 +1460,13 @@ def filled_graphic_shapes(pcb_data) -> List[FilledGraphic]:
     shield, esp_prog U2's tab) and check_drc, measuring only to the strokes,
     graded the short clean. The obstacle map stamps these interiors and
     check_drc grades containment in them.
+
+    `segments`: read these instead of every segment on the board -- a subset in
+    board order (one net's) gives exactly the shapes of the whole-board answer
+    whose members it holds, in the same order.
     """
     out: Dict[tuple, FilledGraphic] = {}
-    for sg in pcb_data.segments:
+    for sg in (pcb_data.segments if segments is None else segments):
         ring = getattr(sg, 'graphic_ring', None)
         if not ring or len(ring) < 3:
             continue

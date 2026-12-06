@@ -724,7 +724,7 @@ def _seg_foreign_pad_dist(pcb_data, net_id, x1, y1, x2, y2, layer,
     return min(best, best_custom)
 
 
-def _foreign_seg_arrays(pcb_data, layer):
+def _foreign_seg_arrays(pcb_data, layer, net_id=None):
     """Cached per-layer numpy arrays (net_id, x1, y1, x2, y2, half_width) for every
     routed SEGMENT on `layer`, plus every VIA folded in as a degenerate (zero-length)
     segment of half_width = via radius. Unlike pads, copper changes as nets route, so
@@ -745,12 +745,17 @@ def _foreign_seg_arrays(pcb_data, layer):
     # the fields the arrays are BUILT from, so an in-place edit moves the
     # signature.
     segs, vias = pcb_data.segments, pcb_data.vias
-    tail = segs[-1] if segs else None
-    vtail = vias[-1] if vias else None
-    sig = (len(segs), len(vias), id(segs), id(vias),
-           (tail.start_x, tail.start_y, tail.end_x, tail.end_y,
-            tail.layer, tail.width, tail.net_id) if tail is not None else None,
-           (vtail.x, vtail.y, vtail.size, vtail.net_id) if vtail is not None else None)
+    cache = getattr(pcb_data, '_foreign_seg_arr_cache', None)
+    # A pass that edits only one net's copper may pin the cache to that net
+    # (`_foreign_seg_arr_pin`, smooth_octolinear_chains): for a query about
+    # that net its arrays are
+    # still exact -- the net's own rows are the ones every query masks out,
+    # and nothing else moved -- so they serve without a check or a rebuild.
+    if (net_id is not None and cache is not None
+            and getattr(pcb_data, '_foreign_seg_arr_pin', None) == net_id):
+        sig = cache[0]
+    else:
+        sig = _foreign_seg_base_sig(pcb_data)
     # The whole-list digest below is O(segments) per call. A caller that
     # never edits copper in place and DROPS the cache itself at every
     # splice (smooth_octolinear_chains: `_foreign_seg_arr_cache = None`
@@ -760,13 +765,18 @@ def _foreign_seg_arrays(pcb_data, layer):
     # that was never stale (2026-09-06). The identity of the list, its
     # length and its tail are still checked. Unset (the default), every
     # call pays the #803 digest as before.
-    if not getattr(pcb_data, '_foreign_seg_arr_trust', False):
-        # attrgetter builds the same tuple as a generator over sg.layer at C
-        # speed -- this digest runs on every call (2026-10-08: 227 us of a
-        # 746 us query on an 8.9k-segment board).
-        sig = sig + (sum(map(id, segs)), sum(map(id, vias)),
-                     hash(tuple(map(_LAYER_OF, segs))))
-    cache = getattr(pcb_data, '_foreign_seg_arr_cache', None)
+    # Inside a `fixed_copper` scope the digest was taken once, at its entry,
+    # and the copper has not changed since: the cache built or checked there
+    # is current while the cheap part above still matches it.
+    if cache is not None and sig is cache[0]:
+        pass                                    # pinned (above)
+    elif getattr(pcb_data, '_foreign_seg_arr_trust', False):
+        pass
+    elif (cache is not None and getattr(pcb_data, '_foreign_seg_arr_fixed', None) == sig
+          and cache[0][:len(sig)] == sig):
+        sig = cache[0]
+    else:
+        sig = sig + _foreign_seg_digest(segs, vias)
     if cache is None or cache[0] != sig:
         cache = (sig, {})
         pcb_data._foreign_seg_arr_cache = cache
@@ -838,6 +848,66 @@ def _foreign_seg_arrays(pcb_data, layer):
                                       np.minimum(_ay, _by) - _hw,
                                       np.maximum(_ay, _by) + _hw)
     return arr
+
+
+def _foreign_seg_base_sig(pcb_data):
+    """The cheap part of _foreign_seg_arrays' cache key: the copper lists'
+    identity and lengths, and their last items' geometry."""
+    segs, vias = pcb_data.segments, pcb_data.vias
+    tail = segs[-1] if segs else None
+    vtail = vias[-1] if vias else None
+    return (len(segs), len(vias), id(segs), id(vias),
+            (tail.start_x, tail.start_y, tail.end_x, tail.end_y,
+             tail.layer, tail.width, tail.net_id) if tail is not None else None,
+            (vtail.x, vtail.y, vtail.size, vtail.net_id) if vtail is not None else None)
+
+
+def _foreign_seg_digest(segs, vias):
+    """The O(copper) part (#803): which items, and each segment's layer.
+    attrgetter builds the layer tuple at C speed (2026-10-08: 227 us of a
+    746 us query on an 8.9k-segment board)."""
+    return (sum(map(id, segs)), sum(map(id, vias)), hash(tuple(map(_LAYER_OF, segs))))
+
+
+@contextmanager
+def fixed_copper(pcb_data):
+    """A stretch of code that QUERIES the copper and never edits it: the
+    foreign-segment cache's digest is taken once, here, instead of on every
+    query. On a 104k-segment board 63k queries spent 590 s of a route step
+    re-taking it, between edits that never came. The cheap part of the key
+    (the lists, their lengths and tails) is still compared on every query,
+    and any mismatch there falls back to the full check. Nests."""
+    if getattr(pcb_data, '_foreign_seg_arr_fixed', None) is not None:
+        yield
+        return
+    base = _foreign_seg_base_sig(pcb_data)
+    full = base + _foreign_seg_digest(pcb_data.segments, pcb_data.vias)
+    cache = getattr(pcb_data, '_foreign_seg_arr_cache', None)
+    if cache is None or cache[0] != full:
+        pcb_data._foreign_seg_arr_cache = (full, {})
+    pcb_data._foreign_seg_arr_fixed = base
+    try:
+        yield
+    finally:
+        pcb_data._foreign_seg_arr_fixed = None
+
+
+def _queries_copper(fn):
+    """Run FN, which reads the copper and never edits it, in a `fixed_copper`
+    scope on its `pcb_data` argument."""
+    import functools
+    import inspect
+    pos = list(inspect.signature(fn).parameters).index('pcb_data')
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        pcb = kwargs.get('pcb_data') if 'pcb_data' in kwargs else (
+            args[pos] if pos < len(args) else None)
+        if pcb is None:
+            return fn(*args, **kwargs)
+        with fixed_copper(pcb):
+            return fn(*args, **kwargs)
+    return wrapper
 
 
 def _cached_own_pad_nets(pcb_data, sig):
@@ -1010,7 +1080,7 @@ def _seg_foreign_seg_dist(pcb_data, net_id, x1, y1, x2, y2, layer,
     `own_type` item ('track', or 'via' for a via probed as a zero-length
     segment). A pass that MOVES copper must pass it, or it can lay copper
     inside a rule the router held (a 0.6 mm HV-to-HV rule smoothed to 0.2)."""
-    nid, fax, fay, fbx, fby, fhw = _foreign_seg_arrays(pcb_data, layer)
+    nid, fax, fay, fbx, fby, fhw = _foreign_seg_arrays(pcb_data, layer, net_id)
     if nid.size == 0:
         return 1e9
     n = max(2, int(math.hypot(x2 - x1, y2 - y1) / 0.02) + 1)
@@ -1365,6 +1435,7 @@ def _pair_floor(config, net_id, layer=None):
     return own, (getattr(config, 'net_clearances', None) or None)
 
 
+@_queries_copper
 def _unblock_via_refit(pcb_data, net_id, x, y, rec, config):
     """Re-validate a registered #189 unblock via against CURRENT copper (#339).
 
@@ -1605,6 +1676,7 @@ def _touches_terminal(s, term_pts):
     return False
 
 
+@_queries_copper
 def _terminal_room(s, term_pts, pcb_data, net_id, config):
     """The room terminal segment `s` has, for `_neck_terminal_grazes` and the
     forced-link graze test: ``(own_l, d, edge_room, sense_d)``.
@@ -1651,6 +1723,7 @@ def _terminal_room(s, term_pts, pcb_data, net_id, config):
     return own_l, d, d_edge - edge_clr, sense_d
 
 
+@_queries_copper
 def _terminal_short_by(s, term_pts, pcb_data, net_id, config):
     """(short_by, own_l, d, edge_room, sense_d) of terminal segment `s`, the
     worst over the pieces it ships as (#1843: a track that leaves a tightened
@@ -1673,6 +1746,7 @@ def _terminal_short_by(s, term_pts, pcb_data, net_id, config):
     return worst
 
 
+@_queries_copper
 def terminal_graze(segments, term_pts, pcb_data, net_id, config):
     """The worst clearance graze a route's terminal copper still has, AFTER
     its neck: ``(short_by mm, segment)``, or None when every terminal segment
@@ -1695,6 +1769,7 @@ def terminal_graze(segments, term_pts, pcb_data, net_id, config):
     return worst
 
 
+@_queries_copper
 def _neck_terminal_grazes(segments, term_pts, pcb_data, net_id, config, floor=None,
                           area_neck=True):
     """Neck a TERMINAL-connection segment that grazes foreign copper, down to `floor`.
@@ -5402,6 +5477,7 @@ def _with_tap_copper(result, taps):
     return result
 
 
+@_queries_copper
 def _pour_launch_region_cells(pcb_data, net_id, pad_info, pad_components,
                               layer_names, coord, island_cells, config):
     """#544/#562 POUR-LAUNCH ladder v3: per-REGION fill launch cells.
@@ -5603,6 +5679,7 @@ def _pour_launch_region_cells(pcb_data, net_id, pad_info, pad_components,
     return out
 
 
+@_queries_copper
 def _pour_launch_pair_anchors(pcb_data, net_id, sources, targets,
                               layer_names, coord, config, bounds=None):
     """#544: fill anchors for the 2-group endpoint path.
@@ -8003,6 +8080,7 @@ def _reusable_same_net_via(pcb_data, net_id, x, y, new_drill, config,
     return best[1] if best else None
 
 
+@_queries_copper
 def _path_to_segments_vias(
     path: List[Tuple[int, int, int]],
     coord: GridCoord,
