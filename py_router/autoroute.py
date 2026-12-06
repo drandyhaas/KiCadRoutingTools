@@ -23,7 +23,10 @@ congestion before the router starts:
                    In1+In4 on 6, In1+In3+In6 on 8): GND, then the dominant
                    rail, then GND again; GND on B.Cu on 2-layer boards;
                    poured first, and signals kept off the inner planes
-                   until the route step's later passes
+                   until the route step's later passes. A pour the board
+                   already has of that net on that layer, covering half the
+                   board or more, is kept as drawn (its holes, its setback
+                   from the edge); a smaller one is redrawn to the full pour
   3. fanout        every grid array with interior depth or fine pitch
                    (bga_fanout) and every fine-pitch four-sided perimeter
                    package (qfn_fanout), and every dense mezzanine (a
@@ -426,6 +429,44 @@ def plane_layers(n):
     return list(range(1, n - 1))
 
 
+#: A pour the board already has, of a planned net on its planned layer, that
+#: covers at least this share of the board is that plane as the designer drew
+#: it; a smaller one is a local fill.
+PLANE_POUR_SHARE = 0.5
+
+
+def _polygon_area(poly):
+    return abs(sum(x1 * y2 - x2 * y1 for (x1, y1), (x2, y2)
+                   in zip(poly, list(poly[1:]) + list(poly[:1])))) / 2.0
+
+
+def kept_pours(planes, zones, board_area):
+    """The planned (net, layer) planes the board has already poured, for the
+    planes step to keep as drawn (its outline, its holes, its setback from
+    the edge) rather than redraw to the board's bounds; [] to redraw them
+    all. A planned plane whose only same-net pour on its layer is a local
+    fill (under PLANE_POUR_SHARE of the board) needs the full pour, and the
+    step keeps all or none, so then none is kept. ZONES are the board's own
+    pours (no footprint's, no teardrop)."""
+    if not board_area:
+        return []
+    share = {}
+    for z in zones:
+        key = (z.net_name, z.layer)
+        if key in planes:
+            share[key] = max(share.get(key, 0.0), _polygon_area(z.polygon) / board_area)
+    if any(s < PLANE_POUR_SHARE for s in share.values()):
+        return []
+    return sorted(share)
+
+
+def _board_area(board_info):
+    if len(board_info.board_outline or ()) >= 3:
+        return _polygon_area(board_info.board_outline)
+    b = board_info.board_bounds
+    return (b[2] - b[0]) * (b[3] - b[1]) if b else 0.0
+
+
 def _board_rule_sizes(rules, floor):
     """The sizes a --board-rules run routes at: the board's Default net class
     (clearance, track width, via, diff-pair gap and width), each held at the
@@ -532,6 +573,9 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
     # route_planes takes EXACT names: a name argparse cannot carry stays a
     # power net (passed as a pattern) instead of a plane.
     planes = [(n, l) for n, l in planes if _exact_ok(n)]
+    keep = kept_pours(planes, [z for z in pour_zones(pcb.zones)
+                               if not z.in_footprint and z.net_name],
+                      _board_area(pcb.board_info))
     plane_nets = list(dict.fromkeys(n for n, _ in planes))
     power_nets = plane_nets + [n for n, _ in rails if n not in plane_nets]
     power_nets += [n for n, _ in gnd[1:] if n not in power_nets]
@@ -587,7 +631,7 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
                 drill=drill, fine_via=fine_via, fine_drill=fine_drill,
                 pair_gap=pair_gap, pair_width=pair_width, board_rules=bool(board_rules),
                 floor_first=bool(floor_first), size_rungs=rungs,
-                planes=planes,
+                planes=planes, kept_pours=[] if finish else keep,
                 plane_nets=plane_nets, power_nets=power_nets,
                 layer_costs=layer_costs, parts=parts, grid=grid,
                 congested=congested, n_nets=n_nets, pair_nets=pairs,
@@ -968,10 +1012,12 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
             'it is itself a candidate: a route pass ships only if it beats it')
     else:
         if a['planes']:
+            kept = ''.join(f'; the board already pours {n} on {l}, kept as drawn'
+                           for n, l in a.get('kept_pours') or ())
             row('planes', 'planes', f'pour {pours}',
-                'a GND pour on the bottom of a 2-layer board' if len(a['layers']) == 2
-                else 'the fewest inner planes that put one next to every signal '
-                     'layer; GND, then the dominant rail')
+                ('a GND pour on the bottom of a 2-layer board' if len(a['layers']) == 2
+                 else 'the fewest inner planes that put one next to every signal '
+                      'layer; GND, then the dominant rail') + kept)
         for ref, tool, pitch in a['parts']:
             row(f'fanout_{ref}', 'bga' if tool == 'bga' else 'qfn',
                 f"fan out {ref} with {'bga_fanout' if tool == 'bga' else 'qfn_fanout'}"
@@ -1065,6 +1111,7 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
         out, _, _ = ch.run('planes', [
             '{IN}', '{OUT}', '--nets', *[n for n, _ in a['planes']],
             '--plane-layers', *[l for _, l in a['planes']],
+            *(['--skip-existing-zones'] if a.get('kept_pours') else []),
             '--clearance', str(a['clearance']),
             *(['--escalation', 'board'] if a.get('board_rules') else [])], 'planes')
         ch.accept(out)

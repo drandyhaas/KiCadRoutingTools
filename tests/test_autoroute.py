@@ -12,7 +12,9 @@
    form neither shape are not.
 3. `analyze` on in-repo boards: planes on B.Cu for 2 layers and on the first
    two inner layers for 4+, plane layers priced up, fine-pitch parts fanned
-   out on the fine grid.
+   out on the fine grid. `kept_pours`: a pour the board already has of a
+   planned plane is kept as drawn when it covers half the board or more,
+   and a planned plane with only a local fill redraws them all.
 4. `route_passes` with a scripted chain: a pass is kept when it ranks above
    the best so far, fewer open nets first, then fewer DRC; --finish keeps the input
    unless a pass beats it; the iteration budget is a forecast from reported
@@ -255,6 +257,33 @@ def test_analyze():
     c = AP.analyze(os.path.join(ROOT, 'kicad_files', 'glasgow_revC.kicad_pcb'))
     expect({'/IO_Banks/VIOA', '/IO_Banks/VIOB'} <= set(c['power_nets']),
            f"glasgow: IO bank supplies no pattern names are rails by their power pins ({c['power_nets']})")
+
+
+def test_kept_pours():
+    """A board's own pour of a planned plane is kept as drawn when it covers
+    half the board or more; a local fill of a planned plane redraws them all."""
+    print("kept pours")
+
+    def Z(net, layer, w, h):
+        return SimpleNamespace(net_name=net, layer=layer,
+                               polygon=[(0, 0), (w, 0), (w, h), (0, h)])
+    planes = [('GND', 'B.Cu')]
+    expect(AP.kept_pours(planes, [Z('GND', 'B.Cu', 90, 90)], 100 * 100) == planes,
+           "a pour over 81% of the board is the plane: kept")
+    expect(AP.kept_pours(planes, [Z('GND', 'B.Cu', 10, 10)], 100 * 100) == [],
+           "a 1% local fill: redrawn")
+    expect(AP.kept_pours(planes, [Z('GND', 'B.Cu', 10, 10), Z('GND', 'B.Cu', 90, 90)],
+                         100 * 100) == planes,
+           "a local fill beside the plane-sized pour: the plane is there, kept")
+    expect(AP.kept_pours(planes, [Z('GND', 'F.Cu', 90, 90), Z('VCC', 'B.Cu', 90, 90)],
+                         100 * 100) == [],
+           "another layer's pour or another net's: nothing to keep")
+    p4 = [('GND', 'In1.Cu'), ('VCC', 'In2.Cu')]
+    expect(AP.kept_pours(p4, [Z('GND', 'In1.Cu', 90, 90), Z('VCC', 'In2.Cu', 20, 20)],
+                         100 * 100) == [],
+           "one planned plane only a local fill: none kept, the step keeps all or none")
+    a = AP.analyze(BOARD)
+    expect(a['kept_pours'] == [], f"splitflap: no pour of its own to keep ({a['kept_pours']})")
 
 
 class ScriptedChain(AP.ChainEvents):
@@ -555,6 +584,7 @@ def main():
     test_glob()
     test_fanout_parts()
     test_analyze()
+    test_kept_pours()
     test_passes()
     test_plane_layers()
     test_effort_factor()
