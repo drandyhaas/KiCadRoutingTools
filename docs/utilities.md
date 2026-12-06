@@ -2801,6 +2801,35 @@ it: the grade carries `ungraded_rules` (how many) and `ungraded_rule_names`,
 and the lines add `; 2 .kicad_dru rule(s) NOT GRADED (...)`. The run's last
 prose line, `AUTOROUTE: shipped <step>: N open, ...`, says both.
 
+Three variables of the environment change the route passes; each is off
+unless set, and with none set the chain is as described above:
+
+- `KICAD_PLAN_FEED_PASSES=N` -- a size rung's first route pass is run again,
+  up to N times, from the board it started on, with the supply pads it left
+  stranded named to its plan (`KICAD_PLAN_TAPS_PADS`, in that run's
+  environment alone): the pads its plane finalize found on an island of their
+  pour, and the pads its last grade leaves not joined. The pass's plan gives a
+  via to the pads it can see its own routes cut off (`KICAD_PLAN_TAPS_CUT`,
+  docs/configuration.md); it cannot see what is laid after it, and a pad
+  those routes strand gets its via only by a route being taken up. Named, the
+  pad has its copper before any route is laid. The pads add up from run to
+  run, since a run that joins the pads named may strand another, and a run
+  starts only while the best board has an open net and the last run named a
+  pad not named before. Of the pass and its runs the one kept ranks first by
+  open nets, then violations, then the joins the open nets still need (one
+  for each piece of a net beyond its first; the grade carries it as `joins`),
+  so a run that joins a pad inside a net that stays open for another is kept.
+  Each run is a step of its own (`route_fb1`, ...) with the pass as its
+  `parent`, and its event carries the pads as `env`. It needs the route
+  step's plan and its supply-pad vias (`KICAD_PLAN_TOGETHER=1
+  KICAD_PLAN_TAPS=1`): without them nothing reads the pads named.
+- `KICAD_AUTOROUTE_LATER_RIP=1` -- a pass after a rung's first may rip any
+  copper the passes before it laid (`--rip-existing-nets '*'`: the pattern
+  never selects a protected net nor locked copper, and a ripped net's copper
+  comes back if its reroute fails).
+- `KICAD_AUTOROUTE_LATER_ITERATIONS=N` -- such a pass searches from a budget
+  of N iterations (`--max-iterations N`).
+
 ### Usage
 
 ```bash
@@ -2865,7 +2894,7 @@ follow it (the plugin's Autorouter sub-tab reads nothing else):
 |------|------|-----------------|
 | `AUTOROUTE_ANALYSIS` | first | everything `analyze()` read off the board, including where the rules came from (`rules_source`), why each part is fanned out (`fanout_why`) and why the larger ones are not (`not_fanned`), and the grounds and rails it found |
 | `AUTOROUTE_PLAN` | after the analysis | the design rules and `rules_why`, planes, parts, pairs, power nets, and `steps`: one `{tag, tool, what, why, optional}` row per step it means to run; an optional row runs only if what comes before calls for it |
-| `AUTOROUTE_STEP` | each step start and end | `state` `running`, then `done` or `failed` (one of each per step run), or `skipped` with its `reason` for a planned step that never ran. An ending carries `seconds`, `rc`, a one-line `result`, the step's own `summary` (escapes, caps moved, pairs routed, routed/failed/vias), the `cmd` and `log`, a route pass's `grade` (open nets, real DRC) and whether it was `kept`, and on failure `error_tail`, the last lines of its log. A step the plan did not list (a fanout's next rung, a re-fan, the pair re-route) names its planned row as `parent` |
+| `AUTOROUTE_STEP` | each step start and end | `state` `running`, then `done` or `failed` (one of each per step run), or `skipped` with its `reason` for a planned step that never ran. An ending carries `seconds`, `rc`, a one-line `result`, the step's own `summary` (escapes, caps moved, pairs routed, routed/failed/vias), the `cmd` and `log`, a route pass's `grade` (open nets, real DRC) and whether it was `kept`, and on failure `error_tail`, the last lines of its log. A step the plan did not list (a fanout's next rung, a re-fan, the pair re-route, a first route pass run again with pads named) names its planned row as `parent` |
 | `AUTOROUTE_DECISION` | when the chain chooses | `{tag, kept, why}`: the fanout rung kept, a re-fan or a route pass kept or not, the pair nets ripped or re-routed |
 | `AUTOROUTE_SUMMARY` | last | the shipped step (`final_step`, `final_tag`), `output`, `open`, `open_nets`, `drc`, `drc_items`, what the `drc` count is not (`relaxed_rules`, `ungraded_rules`, `ungraded_rule_names`, #2060), `seconds`; with `error` when nothing shipped |
 
