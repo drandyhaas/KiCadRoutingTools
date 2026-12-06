@@ -122,13 +122,98 @@ A net earns a zone on a shared layer if it has **any** connection point there �
 
 A net with **no copper at all** on the layer still earns one. Because pours run before routing (#562), a virgin *inner* layer carries neither vias nor pads — every pad is SMD on an outer layer — so a requested inner split plane used to produce **zero zones** for *both* nets, with only a buried `no vias or pads on layer, skipping zone` warning to show for it (issue #598). Such a net is now seeded from its pads **projected onto the layer** (their x/y, whatever layer the copper sits on, off-board pads excluded): those positions exist regardless of routing state, they are where the route step's pour-launch vias come down, and they partition the layer the way the components themselves are spread over the board. These are partition seeds only — they never enter the via list, so no MST edge or spine is invented for them, and a net that has seeds of its own is untouched. (A pad the route step drops to this plane is a virtual via on the net's spines already, so the projection seeds only a net with none.)
 
+### Fewest Plane Layers (`--fewest-plane-layers`)
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--fewest-plane-layers` | off | Pack the plan's supplies onto the fewest of their layers that still serve every BGA ball, the rest of those layers left free for signals (`plane_packing.py`) |
+
+The `--nets` / `--plane-layers` pairs are the plan; with this option its
+**supplies** -- every plane net but the ground family, whose planes stand as
+named -- are moved onto as few of the layers the plan gave them as will serve
+them. First fit, the supplies with the most BGA balls first: each goes onto the
+first layer already in use that still serves every supply on it, else onto the
+next of the plan's layers. A layer is tried by a dry run of this step on that
+layer alone (the same split, the same settings), and it serves its supplies
+when every BGA ball of each, and every other pad of the net its pour covers, is
+reached by that net's pour through copper **no narrower than the net's declared
+power width** (`--power-nets` / `--power-nets-widths`): the net's share of the
+layer (its pours less the pours above them, grown by their clearance), shrunk
+by half that width, still reaches within half the width of each. A neck or a
+finger narrower than the width vanishes, and a pad behind one is unserved. A
+net with no declared width is held to reaching its balls at all.
+
+The layers taken **last** are the ones beside a ground plane in the stackup
+(the plan's ground-family layers), so the layers freed for signals each have a
+ground plane beside them, as the outer signal layers do. The run names the
+packing (`fewest planes: ...`), the freed layers and any freed layer with no
+ground plane beside it; `JSON_SUMMARY.plane_zones` lists the pairs poured and
+`JSON_SUMMARY.fewest_plane_layers` the record. Each trial is a dry run of the
+step on one layer, so the option costs a few of the step's own runs.
+
+The GUI planes tab exposes it as the "Fewest plane layers" checkbox, unticked by
+default as on the CLI.
+
+### Auto Rails (`--auto-rails`)
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--auto-rails` | off | Add the rails `--nets` does not name: a net with no pour, no ground, feeding at least 6 balls of one ball grid array, each on the shared supply layer of the call where its balls' area is least another net's |
+
+A plan names the nets it pours. A supply it leaves out that feeds many balls of
+one array -- a memory's core and I/O rails beside a processor's -- then has no
+plane, and each of those balls needs a track of its own out of the array. With
+this option such a net is added to the call:
+
+- **Which nets.** A net with no pour on the board, not named in `--nets`, not a
+  ground, with six or more balls on one ball grid array (the fanout's own
+  count for a ball it drops to a plane).
+- **Which layer.** A layer of the call that **several supplies share** (two or
+  more nets, none of them a ground). Among those, the one where the box round
+  the net's balls (grown 1 mm) holds the fewest pads of the layer's other
+  nets, its background net aside; ties go to the layer with fewer nets, then
+  to stack order. A call with no such layer adds nothing.
+
+Each added net is named (`Auto rail: '<net>' on <layer> (...)`, with the count
+that chose the layer) and poured through the layer's split like a named one.
+With `--fewest-plane-layers` the packing runs on the named nets first.
+
+### Islands at Loads (`--islands-at-loads`)
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--islands-at-loads` | off | On a shared layer, a cluster of fewer than 3 small pads away from the rest of its net gets no island and no corridor; the route step joins it by a track |
+
+On a layer several nets share, every cluster of a net's connection points gets
+an island and the clusters are joined by corridors (see *Multi-Net Layer Zone
+Generation* below). A pad or two far from the net's loads -- a lone decoupling
+capacitor, a reference pin and its capacitor beside another part -- then draws
+a corridor across the layer, over the area another part's rails need. With
+this option:
+
+- a cluster of fewer than 3 connection points, each a **small pad** (copper
+  under 1 mm^2) of a net that is **no ground**, gets no island;
+- a net's **largest** cluster keeps its island whatever its size, so no net
+  loses its pour;
+- a corridor joins two islands of its net only, never an island to a pad left
+  out.
+
+A ground's scattered pads (a connector's shield, an RF connector's) and a large
+pad (a regulator's tab, an inductor's) keep their islands. The run counts the
+clusters left out (`N cluster(s) of fewer than 3 anchors far from their net's
+loads left to the route step`); the route step joins those pads as it joins
+any pad its net's pour does not reach.
+
+The GUI planes tab exposes the two as the "Auto rails" and "Islands at loads"
+checkboxes, unticked by default as on the CLI.
+
 ### Re-routing Options (accepted, no effect on the pour)
 
 | Option | Default | Description |
 |--------|---------|-------------|
 | `--no-bga-zone`, `--no-bga-zones` | off | Was: disable BGA auto-exclusion zones when re-routing ripped nets |
-| `--power-nets` | - | Was: glob patterns for power nets to re-route with wider tracks |
-| `--power-nets-widths` | - | Was: track widths in mm for each power-net pattern |
+| `--power-nets` | - | Was: glob patterns for power nets to re-route with wider tracks. With `--fewest-plane-layers`, the supplies whose declared width the packing holds their pours to |
+| `--power-nets-widths` | - | Was: track widths in mm for each power-net pattern. With `--fewest-plane-layers`, each supply's declared width: its pour must reach every ball and covered pad through copper no narrower |
 | `--ripup-blocker-select` | `count` | Blocker selection algorithm for a rip-up ladder ([rip-up-reroute.md](rip-up-reroute.md)) |
 
 These are still parsed, so recorded commands keep working, but the pour has
@@ -636,6 +721,7 @@ The plane generation code is organized into several modules:
 | `plane_zone_geometry.py` | Voronoi cells for a shared layer's split, polygon clipping, route sampling for the cells' seeds |
 | `plane_split_raster.py` | The shared layer's raster finishing: regions on one label grid, fills modelled as KiCad pours them, octilinear outlines |
 | `plane_resistance.py` | Resistance analysis - calculates plane resistance and max current capacity |
+| `plane_packing.py` | `--fewest-plane-layers`: the plan's supplies packed onto the fewest of their layers that serve every BGA ball through copper no narrower than each net's declared width, the layers beside a ground plane freed first |
 
 ### Key Functions
 

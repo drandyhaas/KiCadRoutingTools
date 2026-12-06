@@ -1074,6 +1074,19 @@ def route_plane_connection(
 
 SPLIT_INFLATE_MM = 2.0   # a cluster's octagon grown by this (and its corridors 1.5x it wide) ...
 SPLIT_LINK_MM = 5.0      # ... a cluster: a net's anchors within this of one another
+# ISLANDS AT LOADS (--islands-at-loads): a cluster of FEWER anchors than this gets no island and no corridor: a pad
+# or two far from the rest -- a decoupling cap, a test point, a reference ball beside another rail's array -- is the
+# route step's to tap by a track, as a hand does; its corridor ran across another part's field (a reference net's two
+# pads beside a memory array drew a corridor over the whole array, the area its rails needed). A net's largest
+# cluster keeps its island whatever its size
+SPLIT_ISLAND_MIN = 3
+# ... and only where every anchor of the cluster is a SMALL PAD (copper under this) of a net that is no ground: a
+# ground's scattered pads -- an RF connector's, a shield's -- and a big pad -- a regulator's tab, an inductor's -- keep
+# their island whatever their count (a 2-anchor cluster of a shield's 4 mm2 pads lost its region with the count alone)
+SPLIT_LIGHT_PAD_MM2 = 1.0
+# AUTO RAILS (--auto-rails): a net feeding this many balls of one ball grid array is a rail (bga_fanout's
+# plane_min_pads, the fanout's own rule for a ball it drops to a plane)
+RAIL_BALLS = 6
 
 
 def _clusters(points, link=SPLIT_LINK_MM):
@@ -1121,6 +1134,71 @@ def _spine_samples(route_path, other_tree, interval, floor):
         if run >= min(interval, max(floor, di / 4.0)):
             out.append(b)
             run = 0.0
+    return out
+
+
+def _small_pads(pcb_data, nids):
+    """{net id: the places of its SMALL pads (copper under SPLIT_LIGHT_PAD_MM2)} for each net of `nids` that is no
+    ground (find_power_nets' ground names): the anchors a light cluster may consist of"""
+    from list_nets import find_power_nets
+    gnd = {n for n, _ in find_power_nets(pcb_data)[0]}
+    out = {}
+    for nid in nids:
+        net = pcb_data.nets.get(nid)
+        if net is None or net.name in gnd:
+            continue
+        out[nid] = {(round(q.global_x, 3), round(q.global_y, 3)) for q in pcb_data.pads_by_net.get(nid, [])
+                    if q.size_x * q.size_y < SPLIT_LIGHT_PAD_MM2}
+    return out
+
+
+def _auto_rails(pcb_data, net_names, plane_layers):
+    """[(net name, layer, why)]: the RAILS the call did not name -- a net with no pour, no ground, that feeds RAIL_BALLS
+    or more balls of one ball grid array (bga_fanout's plane_min_pads) -- each on the split POWER layer of the call (a
+    layer it gives several nets, none of them a ground) where the balls' box holds the fewest pads of the layer's other
+    split nets, its background aside (whose sheet the rail is carved from anyway); ties by fewer nets, then stack order.
+    Without a split power layer in the call, none"""
+    import collections as _c
+    from kicad_parser import _is_ball_grid, pour_zones
+    from list_nets import find_power_nets
+    named = set(net_names)
+    gnd = {n for n, _ in find_power_nets(pcb_data)[0]}
+    poured = {z.net_name for z in pour_zones(pcb_data.zones or []) if z.net_name}
+    by_layer = _c.defaultdict(list)
+    for n, l in zip(net_names, plane_layers):
+        by_layer[l].append(n)
+    split = [l for l, ns in by_layer.items() if len(ns) > 1 and not (set(ns) & gnd)]
+    if not split:
+        return []
+    order = list(getattr(pcb_data.board_info, 'copper_layers', None) or ())
+    pads_of = {nid: [(p.global_x, p.global_y) for p in net.pads] for nid, net in pcb_data.nets.items()}
+    nid_of = {net.name: nid for nid, net in pcb_data.nets.items() if net.name}
+    bb = getattr(pcb_data.board_info, 'board_bounds', None) or (0, 0, 1, 1)
+    out = []
+    for ref, fp in sorted(pcb_data.footprints.items()):
+        if not _is_ball_grid(fp.pads):
+            continue
+        per = _c.Counter(p.net_name for p in fp.pads if p.net_name)
+        for net, k in sorted(per.items()):
+            if k < RAIL_BALLS or net in named or net in gnd or net in poured or net in {n for n, _l, _w in out}:
+                continue
+            balls = [(p.global_x, p.global_y) for p in fp.pads if p.net_name == net]
+            x0, y0 = min(x for x, _ in balls), min(y for _, y in balls)
+            x1, y1 = max(x for x, _ in balls), max(y for _, y in balls)
+
+            def cost(l):
+                ns = [n for n in by_layer[l] if n in nid_of]
+                if not ns:
+                    return (0, 0, order.index(l) if l in order else 99)
+                bg = _background_net({nid_of[n]: pads_of[nid_of[n]] for n in ns},
+                                     {nid_of[n]: pads_of[nid_of[n]] for n in ns}, bb)
+                inside = sum(1 for n in ns if nid_of[n] != bg for x, y in pads_of[nid_of[n]]
+                             if x0 - 1.0 <= x <= x1 + 1.0 and y0 - 1.0 <= y <= y1 + 1.0)
+                return (inside, len(ns), order.index(l) if l in order else 99)
+            best = min(split, key=cost)
+            out.append((net, best, f'{k} balls on {ref}; {best} has {cost(best)[0]} other split pad(s) under them'
+                        + ''.join(f', {l} {cost(l)[0]}' for l in split if l != best)))
+            by_layer[best].append(net)
     return out
 
 
@@ -1251,14 +1329,17 @@ def _shape_grid_cells(kind, shp, coord):
 
 
 def _reach_and_sheet(dom, raw_cells, anchors_by_net, routes, zone_polygon, min_thickness, name_of, geom,
-                     must_hold=True):
+                     must_hold=True, small=None):
     """The background rail (_background_net: board-wide reach x consumers) becomes the whole layer's sheet; every
     other net keeps its Voronoi share only within its REACH -- islands round its anchors (vias, virtual vias, pads:
     clusters SPLIT_LINK_MM apart, each the chamfered octagon round them grown SPLIT_INFLATE_MM) joined by its spines
     as corridors (1.5x the inflation wide) -- the rest going to the sheet beneath it: nearest-seed Voronoi otherwise
     hands a reference net a plane. Every piece is held to invariant 3b (#662): the sheet, less the pieces each
     widened by the fill's clearance band (carve_mm), stays one region -- an island that would sever it shrinks (half
-    its inflation, then none) and else is left to the route step, a corridor that would is refused. The
+    its inflation, then none) and else is left to the route step, a corridor that would is refused. With `small`
+    (--islands-at-loads: {net id: the places of its small pads}, _small_pads) a cluster of fewer than SPLIT_ISLAND_MIN
+    anchors, each a small pad, gets no island -- the net's largest cluster aside -- and a corridor joins two islands
+    only. The
     background's own cells inside another net's reach stay its pockets, so its balls there keep their plane (a
     background out of the split has none). The sheet is judged as the fill will pour it, on the layer model `geom` (_layer_geometry): inside the
     board's real shape -- its cutouts out -- less the edge clearance, and round what no fill crosses (other nets'
@@ -1310,10 +1391,17 @@ def _reach_and_sheet(dom, raw_cells, anchors_by_net, routes, zone_polygon, min_t
         return True
     others = [nid for nid in share if nid != dom]
     region = {nid: [] for nid in others}
-    shrunk = demoted = refused = 0
+    shrunk = demoted = refused = light = 0
     import plane_split_raster as _psr
     for nid in others:
-        for cl in _clusters(list(dict.fromkeys(anchors_by_net.get(nid, ()))), link=SPLIT_LINK_MM):
+        cls_ = _clusters(list(dict.fromkeys(anchors_by_net.get(nid, ()))), link=SPLIT_LINK_MM)
+        big_ = max(range(len(cls_)), key=lambda i_: (len(cls_[i_]), i_)) if cls_ else None
+        for i_, cl in enumerate(cls_):
+            sm_ = (small or {}).get(nid)
+            if len(cl) < SPLIT_ISLAND_MIN and i_ != big_ and sm_ is not None \
+                    and all((round(x_, 3), round(y_, 3)) in sm_ for x_, y_ in cl):
+                light += 1          # (a pad or two far from the net's loads: the route step's, by a track)
+                continue
             for r in (SPLIT_INFLATE_MM, SPLIT_INFLATE_MM / 2.0, 0.0):
                 # (the cluster's octagon -- the chamfered rectangle a human draws round a group of parts; never
                 # thinner than a minimum-width neck either side)
@@ -1331,6 +1419,11 @@ def _reach_and_sheet(dom, raw_cells, anchors_by_net, routes, zone_polygon, min_t
                             key=lambda t: LineString(t[1]).length):
         tube = _psr.mitred_band(path, half)
         have = unary_union(region[nid]) if region[nid] else None
+        # (islands at loads: a corridor joins two islands of its net, never an island to a pad left to the route
+        # step)
+        if small is not None and (have is None or not all(
+                have.buffer(min_thickness).contains(_Pt(path[k][0], path[k][1])) for k in (0, -1))):
+            continue
         piece = share[nid].intersection(tube)
         new = piece.difference(have) if have is not None else piece
         if new.area < 0.05 or admit(piece):
@@ -1381,6 +1474,8 @@ def _reach_and_sheet(dom, raw_cells, anchors_by_net, routes, zone_polygon, min_t
           f"of their {cut:.0f} mm^2 Voronoi share inside their islands and spines"
           + (f"; to keep the background one region {shrunk} island(s) shrunk" if shrunk else "")
           + (f", {demoted} left to the route step" if demoted else "")
+          + (f"; {light} cluster(s) of fewer than {SPLIT_ISLAND_MIN} anchors far from their net's loads left to the "
+             f"route step" if light else "")
           + (f", {refused} corridor(s) refused" if refused else "")
           + (f"; parallel corridors run together for {merged} net(s)" if merged else "")
           + f"; finished on a {g_mm:.3f} mm grid: {fstats['dead_pieces']} piece(s) nothing feeds"
@@ -1409,6 +1504,7 @@ def _generate_multinet_layer_zones(
     thermal_relief: bool = False,
     priority_offset: int = 0,
     served_elsewhere: frozenset = frozenset(),
+    islands_at_loads: bool = False,
     background_from: frozenset = frozenset()
 ) -> Tuple[List[str], List[str], List[Dict]]:
     """
@@ -1834,7 +1930,8 @@ def _generate_multinet_layer_zones(
         [(nid, path) for nid, lyr, path in connection_routes if lyr == layer],
         zone_polygon, min_thickness,
         {nid: (pcb_data.nets[nid].name if nid in pcb_data.nets else str(nid)) for nid in augmented_vias_by_net},
-        _geom, must_hold=not _bg_elsewhere)
+        _geom, must_hold=not _bg_elsewhere,
+        small=_small_pads(pcb_data, augmented_vias_by_net) if islands_at_loads else None)
 
     # Voronoi cells are NOT guaranteed disjoint -- usp_obc_v7's In1.Cu came out
     # with the whole Net-(U5-GND) pour nested inside the GND cell. Overlapping
@@ -3169,6 +3266,17 @@ def _stitch_plane_area_vias(
 _LAST_PAD_TALLY: dict = {}
 
 
+_LAST_PLANE_PACKING: Dict = {}
+
+
+def consume_plane_packing() -> dict:
+    """the last create_plane's --fewest-plane-layers record (plane_packing.pack_plane_layers: the poured pairs, the
+    layers each supply went to, the layers freed), then cleared; {} when it did not pack"""
+    out = dict(_LAST_PLANE_PACKING)
+    _LAST_PLANE_PACKING.clear()
+    return out
+
+
 def consume_pad_tally() -> dict:
     """Take (and clear) the last pour's pad tally."""
     global _LAST_PAD_TALLY
@@ -3337,6 +3445,9 @@ def create_plane(
     stitch_fence_pitch: Optional[float] = None,
     stitch_inset: Optional[float] = None,
     stitch_max_freq: Optional[float] = None,
+    fewest_plane_layers: bool = False,
+    auto_rails: bool = False,
+    islands_at_loads: bool = False,
 ) -> Union[Tuple[int, int, int],
            Tuple[int, int, int, list, list, list, int, list]]:
     """
@@ -3383,6 +3494,7 @@ def create_plane(
         _empty_plane_results (never a short tuple).
     """
     _dump_engine_config('create_plane', dict(locals()))
+    _args0 = dict(locals())                 # (the call's own arguments: a packing's trial splits run on them)
     if all_layers is None:
         all_layers = ['F.Cu', 'B.Cu']
 
@@ -3417,6 +3529,19 @@ def create_plane(
     # Whether the CALLER handed us live board state decides who is authoritative
     # about existing zones further down (see Step 2).
     _live_pcb_data = pcb_data is not None
+    _LAST_PLANE_PACKING.clear()
+    if fewest_plane_layers:
+        # FEWEST PLANE LAYERS (plane_packing): the plan's supplies packed onto the fewest of the layers it gave them
+        # that still serve every BGA ball through copper no narrower than each net's declared power width, the layers
+        # beside a ground plane freed first -- each layer tried by a dry run of this engine on that layer alone, at
+        # this call's own settings (a caller's live board copied for each). The run then pours the packed pairs
+        import copy as _copy
+        from plane_packing import pack_plane_layers, PACK_OWN_ARGS
+        net_names, plane_layers, layer_nets, _rec = pack_plane_layers(
+            input_file, list(net_names), list(plane_layers),
+            {k: v for k, v in _args0.items() if k not in PACK_OWN_ARGS},
+            pcb_data=_copy.deepcopy(pcb_data) if _live_pcb_data else None)
+        _LAST_PLANE_PACKING.update(_rec)
     if pcb_data is None:
         print(f"Loading PCB from {input_file}...")
         pcb_data = parse_kicad_pcb(input_file)
@@ -3479,6 +3604,17 @@ def create_plane(
     # (this call's virtual vias, filled per net below: none carried over from an earlier call on the same pcb_data)
     pcb_data._deferred_pad_seeds = {}
 
+    # AUTO RAILS (_auto_rails): the rails the call did not name, each on a split power layer of the call
+    if auto_rails:
+        _rails = _auto_rails(pcb_data, list(net_names), list(plane_layers))
+        for _n, _l, _why in _rails:
+            print(f"Auto rail: '{_n}' on {_l} ({_why})")
+        if _rails:
+            net_names = list(net_names) + [n for n, _l, _w in _rails]
+            plane_layers = list(plane_layers) + [l for _n, l, _w in _rails]
+            layer_nets = {k: list(v) for k, v in (layer_nets or {}).items()}
+            for _n, _l, _w in _rails:
+                layer_nets.setdefault(_l, []).append(_n)
     # Resolve all net IDs upfront
     net_ids = []
     for net_name in net_names:
@@ -4155,6 +4291,7 @@ def create_plane(
 
                 zone_sexprs, debug_line_sexprs, zone_data = _generate_multinet_layer_zones(
                     thermal_relief=thermal_relief,
+                    islands_at_loads=islands_at_loads,
                     layer=layer,
                     nets_on_layer=nets_on_layer,
                     pcb_data=pcb_data,
@@ -4616,6 +4753,19 @@ Examples:
                              "via-in-pad. Default: the project's recorded value, else -1.")
 
     # Debug options
+    parser.add_argument("--fewest-plane-layers", action="store_true",
+                        help="Pack the supplies (every plane net but the ground family, whose planes stand as named) "
+                             "onto the FEWEST of the layers --plane-layers gives them that still serve every BGA ball "
+                             "of each, the rest of those layers left free for signals (plane_packing)")
+    parser.add_argument("--auto-rails", action="store_true",
+                        help="Add the RAILS --nets does not name -- a net with no pour, no ground, feeding at least "
+                             f"{RAIL_BALLS} balls of one ball grid array -- each to the split power layer of this call "
+                             "where its balls' area is least another split net's")
+    parser.add_argument("--islands-at-loads", action="store_true",
+                        help="On a layer several nets share, a net's islands only round its loads: a cluster of "
+                             f"fewer than {SPLIT_ISLAND_MIN} small pads away from the rest of its net (a lone "
+                             "decoupling cap, a reference ball and its cap) gets no island and no corridor, and "
+                             "the route step taps it by a track")
     parser.add_argument("--dry-run", action="store_true", help="Analyze without writing output")
     parser.add_argument("--skip-existing-zones", action="store_true",
                         help="Keep an existing same-net zone (don't recreate); "
@@ -4847,9 +4997,10 @@ Examples:
     create_plane(
         input_file=args.input_file,
         output_file=args.output_file,
-        ripup_blocker_select=args.ripup_blocker_select,
         net_names=net_names,
         plane_layers=plane_layers,
+        layer_nets=layer_nets,
+        ripup_blocker_select=args.ripup_blocker_select,
         via_size=args.via_size,
         via_drill=args.via_drill,
         via_from_class=not _vs_explicit,
@@ -4870,7 +5021,6 @@ Examples:
         all_layers=args.layers,
         verbose=args.verbose,
         dry_run=args.dry_run,
-        layer_nets=layer_nets,
         board_edge_clearance=args.board_edge_clearance,
         voronoi_seed_interval=args.voronoi_seed_interval,
         plane_max_iterations=args.plane_max_iterations,
@@ -4885,7 +5035,14 @@ Examples:
         clamp_netclasses=args._clamp_netclasses,
         clearance_ceiling=args._clearance_ceiling,
         net_clearances=_explicit_nc,
+        fewest_plane_layers=args.fewest_plane_layers,
+        auto_rails=args.auto_rails,
+        islands_at_loads=args.islands_at_loads,
     )
+    # (--fewest-plane-layers: the pairs the engine packed and poured)
+    _pack = consume_plane_packing() or None
+    if _pack and _pack.get('pairs'):
+        net_names, plane_layers = [p_[0] for p_ in _pack['pairs']], [p_[1] for p_ in _pack['pairs']]
 
     _wrote_output = bool(args.output_file) and os.path.isfile(args.output_file) and (
         _out_before is None or os.path.getmtime(args.output_file) != _out_before)
@@ -5158,13 +5315,10 @@ Examples:
     # the record entirely. Run 14 poured GND on both inner layers and its
     # summary said `"plane_nets": ["GND"]`. Keep that key as it was -- consumers
     # read it -- and state the actual zones alongside.
-    try:
-        _layers = list(getattr(args, 'plane_layers', None) or [])
-        _summary["plane_zones"] = [
-            {"net": _n, "layer": (_layers[_i] if _i < len(_layers) else None)}
-            for _i, _n in enumerate(args.nets)]
-    except Exception:                                       # noqa: BLE001
-        pass
+    # (the pairs POURED: --fewest-plane-layers moves supplies off the layers --plane-layers named)
+    _summary["plane_zones"] = [{"net": _n, "layer": _L} for _n, _L in zip(net_names, plane_layers)]
+    if _pack is not None:
+        _summary["fewest_plane_layers"] = _pack
     # #487: the plane resistance/ampacity numbers used to live only in stdout
     # ("report-only ... print and discard"). Fold the per-net results the
     # engine noted into the machine-readable summary so chains/graders/skills
