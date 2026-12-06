@@ -241,44 +241,15 @@ def _via_site_consensus_blocker(pad, pcb_data, blocker_config, net_id,
 # set KICAD_PLANE_PARTIAL_RESTORE=1 to A/B the old policy on a corpus replay.
 _PLANE_PARTIAL_RESTORE = env_knobs.PLANE_PARTIAL_RESTORE
 
-# #517 arm 3 (#480): most-constrained-first repair ordering + immediate
-# reconnect of ripped nets (ordering and window-shrinking are one knob).
-# 'order-only' keeps the net ordering + two-phase pad schedule but SKIPS the
-# per-pad immediate reconnect: repeated in-process batch_route calls route
-# against a stale world (arm-D spartan6 hit 885 DRC from grazes all over the
-# board; the write-list purge fixed the re-rip double-emission but not this).
-# The window-shrink half needs its own debugging session; the ordering half
-# is measurable without it.
-# #517: repair ordering + reconnect timing. DEFAULT is 'adaptive' -- the
-# arm-I winner from the 2026-07-30 A/B ladder: most-constrained-first net
-# order, two-phase pads (free-space taps first, rip-requiring pads last),
-# and immediate reconnects only when the phase-2 rip queue is SHORT at
-# phase start. The G/H split was cleanly predicted by rip pressure: boards
-# whose phases held <=12 rip pads won with immediate reconnects (astro +5,
-# zynq2 +4, apple2e full), boards with >=19 lost hard (spartan6 -15,
-# allwinner -12: each early reconnect locks routes into a still-evolving
-# world). Corpus gate (sets 1-5, 75 boards): completion flat, drc -7,
-# rips -58%, refusals -49%, ~15% faster.
-# KICAD_PLANE_REPAIR_ORDERING: 'adaptive' (default) | 'order-only' (no
-# immediate reconnects) | '1'/'full' (always-immediate). Any other value is
-# 'adaptive'.
-# WHEN the nets a tap ripped are reconnected is no longer this knob's: a tap
-# that rips is one transaction with its victims' reconnects
-# (`_repair_planes_all`'s `_rip_tap`), in every mode -- the victims are
-# routed again at once, round the tap, and a tap one of them cannot be
-# routed round is undone. No net is off the board between two pads, so
-# there is no queue of casualties to defer and none for a sibling's
-# reconnect to lock out (#540's gate); the knob keeps the net and pad order.
-_ORDERING_MODE = os.environ.get('KICAD_PLANE_REPAIR_ORDERING', 'adaptive') \
-    .strip().lower() or 'adaptive'
-_PLANE_IMMEDIATE_RECONNECT = _ORDERING_MODE in ('1', 'full')
-_PLANE_ADAPTIVE_RECONNECT = _ORDERING_MODE not in ('1', 'full', 'order-only',
-                                                   'orderonly')
-try:
-    _PLANE_IMMEDIATE_MAX_PENDING = int(os.environ.get(
-        'KICAD_PLANE_IMMEDIATE_MAX_PENDING', '14') or 14)
-except ValueError:
-    _PLANE_IMMEDIATE_MAX_PENDING = 14
+# #517 (#480): repair ORDER -- most-constrained-first net order, and two
+# phases of pads (free-space taps first, rip-requiring pads last; the
+# 2026-07-30 A/B ladder's winner, sets 1-5: completion flat, drc -7, rips
+# -58%, refusals -49%). WHEN the nets a tap ripped are reconnected is the
+# tap's own: a tap that rips is one transaction with its victims'
+# reconnects (`_repair_planes_all`'s `_rip_tap`) -- they are routed again
+# at once, round the tap, and a tap one of them cannot be routed round is
+# undone. No net is off the board between two pads, so there is no queue
+# of casualties to defer and no reconnect timing to choose.
 
 # #540: the rip-pressure count above cannot see CORRIDOR COUPLING. A short
 # phase whose rips are bus siblings (allwinner_h3_ddr3: a 9-pad DDR phase, all
@@ -295,6 +266,8 @@ except ValueError:
 # '/TX1' live in the root sheet and do not couple) or shared digit-stripped
 # name stem (>=3 nets, stem >=2 chars, power-rail names excluded so +1V8/+1V0
 # never couple). KICAD_PLANE_IMMEDIATE_COUPLING=0 restores the pure count gate.
+# (The pad loop no longer consults it: a tap's victims reconnect inside
+# the tap's transaction, before another pad can rip a sibling.)
 _PLANE_IMMEDIATE_COUPLING = os.environ.get(
     'KICAD_PLANE_IMMEDIATE_COUPLING', '1').strip().lower() \
     not in ('0', 'off', 'no')
