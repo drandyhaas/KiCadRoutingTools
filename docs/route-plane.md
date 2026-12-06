@@ -831,10 +831,22 @@ no same-net via is within the close-reuse radius, it routes a trace to the
 nearest same-net pad/via reachable on the pad's layer. If a signal net crosses
 that corridor, it is **ripped** (up to `--max-rip-nets`; never a net that pours
 anywhere on the board, a protected or locked net, or -- in a route step's
-finalize -- a net the step's `--nets` negates, #1620/#1621), the pad connected, and
-the ripped net reconnected in the same run: restore-first, then an end-of-run
-reconnect pass, with custody restore of its original copper if that fails
-(#517). Pass `--power-nets`/`--power-nets-widths` so the reconnect routes
+finalize -- a net the step's `--nets` negates, #1620/#1621) and the tap is looked
+for again. **A tap that rips is one transaction with the reconnects of the
+nets it ripped**: each is routed again at once, round the tap, and the tap is
+kept only if every one of them -- and every other net whose copper that
+reconnect moved -- ends no worse joined than it was. Otherwise the tap is
+undone (its via and tracks off the board and out of the output, every net as
+it was), the nets that could not be routed round it are barred from being
+ripped for this pad, and the repair looks for another tap; a tap that fails
+after ripping leaves the board as it found it too. A pad no tap serves without
+costing a net its route is left unserved and listed (`Pads still unconnected`):
+a supply pad joined at the price of a routed net is no repair. A net that was
+open before the rip and stays so is still a casualty at the end of the run:
+it is tried restore-first (put back as the input wrote it where that copper is
+still clear; whatever its reconnect laid in between is then off the board and
+out of the output), then by an end-of-run reconnect pass, with custody
+restore of its original copper if that fails (#517). Pass `--power-nets`/`--power-nets-widths` so the reconnect routes
 power nets at their proper width, and `--no-bga-zone` if the signal run used
 it. Example:
 

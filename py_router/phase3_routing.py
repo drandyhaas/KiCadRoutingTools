@@ -303,9 +303,15 @@ def _phase3_abandon_retry(metric, pcb_data, config, state, net_id,
                    - len(retry_result.get('failed_pads_info', [])))
     base_detail = f"lost {pads_lost} pad(s) to gain {pads_gained}"
     if metric == 'stranded':
-        # Original #85 rule: only fully-stranded victims count against the
-        # retry; partial victim regressions are greedy churn that recovers.
-        return pads_lost > pads_gained, base_detail
+        # Only fully-stranded victims count against the retry; partial victim
+        # regressions are greedy churn that recovers. A victim left with NO
+        # route vetoes the retry whatever the root gained: the original #85
+        # rule weighed pads (keep unless more were lost than gained), and so
+        # kept a retry that joined three pads of a rail that stayed open at
+        # the price of a routed two-pad net -- one more open net on the
+        # board, which is graded by its open nets first. Pads joined on one
+        # net are no payment for another net's whole route.
+        return bool(stranded), base_detail
 
     tree_ids = list(subtree_before.keys())
     lost_either_way = set()
