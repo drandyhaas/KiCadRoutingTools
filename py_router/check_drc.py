@@ -1002,6 +1002,63 @@ def _segment_to_polys_distance(x1: float, y1: float, x2: float, y2: float, polys
 _GRAPHIC_EFFECTIVE_NETS = None  # set per check run by _build_graphic_unification
 
 
+_GRID_EPS = 1e-5   # mm: a box is grown past any rounding of the distance it stands for
+
+
+class _BoxGrid:
+    """A uniform grid of axis-aligned boxes. `near(box)` yields, once each, every
+    item whose box shares a cell with `box` -- a superset of the items whose
+    boxes overlap it, which the caller then tests exactly."""
+
+    def __init__(self, cell=2.0):
+        self.cell = cell
+        self.cells = {}
+
+    def _span(self, box):
+        c = self.cell
+        return (range(int(math.floor(box[0] / c)), int(math.floor(box[2] / c)) + 1),
+                range(int(math.floor(box[1] / c)), int(math.floor(box[3] / c)) + 1))
+
+    def add(self, item, box):
+        xs, ys = self._span(box)
+        for i in xs:
+            for j in ys:
+                self.cells.setdefault((i, j), []).append(item)
+
+    def near(self, box):
+        xs, ys = self._span(box)
+        seen = set()
+        for i in xs:
+            for j in ys:
+                for item in self.cells.get((i, j), ()):
+                    if id(item) not in seen:
+                        seen.add(id(item))
+                        yield item
+
+
+def _seg_box(s, reach):
+    """A segment's bounding box grown by `reach` (plus `_GRID_EPS`): anything
+    within `reach` of the segment lies inside it."""
+    r = reach + _GRID_EPS
+    return (min(s.start_x, s.end_x) - r, min(s.start_y, s.end_y) - r,
+            max(s.start_x, s.end_x) + r, max(s.start_y, s.end_y) + r)
+
+
+def _pad_reach_box(pad):
+    """A box holding all of a pad's copper as `point_to_pad_distance` models
+    it: its custom polygons' vertices, else its (possibly tilted, possibly
+    rounded) rect, which lies within hypot(half sizes) of its centre."""
+    polys = getattr(pad, 'polygons', None)
+    if polys:
+        xs = [x for poly in polys for x, _ in poly]
+        ys = [y for poly in polys for _, y in poly]
+        if xs:
+            return (min(xs) - _GRID_EPS, min(ys) - _GRID_EPS,
+                    max(xs) + _GRID_EPS, max(ys) + _GRID_EPS)
+    r = math.hypot(pad.size_x / 2.0, pad.size_y / 2.0) + _GRID_EPS
+    return (pad.global_x - r, pad.global_y - r, pad.global_x + r, pad.global_y + r)
+
+
 def _build_graphic_unification(pcb_data):
     """Set the module-level map `check_drc` reads. See `graphic_effective_nets`."""
     global _GRAPHIC_EFFECTIVE_NETS, _GRAPHIC_OWN_PAD_NETS, _FOOTPRINT_OWN_COPPER_NETS
@@ -1098,9 +1155,15 @@ def graphic_effective_nets(pcb_data, include_mutable=True):
             i = parent[i]
         return i
 
-    for i in range(len(graphics)):
-        for j in range(i + 1, len(graphics)):
-            if seg_seg_touch(graphics[i], graphics[j]):
+    # Only pairs whose boxes, each grown by its own reach, can meet are tested
+    # (`_BoxGrid`); every test that could pass still runs, exactly as before.
+    # All pairs was 4e9 tests on a board of 89k art segments.
+    by_layer = {}
+    for i, g in enumerate(graphics):
+        by_layer.setdefault(g.layer, _BoxGrid()).add(i, _seg_box(g, g.width / 2.0 + 1e-6))
+    for i, g in enumerate(graphics):
+        for j in by_layer[g.layer].near(_seg_box(g, g.width / 2.0 + 1e-6)):
+            if j > i and seg_seg_touch(g, graphics[j]):
                 parent[find(i)] = find(j)
 
     clusters = {}
@@ -1114,6 +1177,21 @@ def graphic_effective_nets(pcb_data, include_mutable=True):
         for _fsh in filled_graphic_shapes(pcb_data):
             for _fm in _fsh.members:
                 shape_of[id(_fm)] = _fsh
+
+    # The copper a graphic can touch, indexed once: each candidate below still
+    # takes the exact test it always did, so the answer is unchanged.
+    track_grid = {}
+    for sg in pcb_data.segments:
+        if not getattr(sg, 'graphic', False):
+            track_grid.setdefault(sg.layer, _BoxGrid()).add(sg, _seg_box(sg, sg.width / 2.0))
+    via_grid = _BoxGrid()
+    for v in pcb_data.vias:
+        r = (v.size or 0.5) / 2.0
+        via_grid.add(v, (v.x - r, v.y - r, v.x + r, v.y + r))
+    pad_grid = _BoxGrid()
+    for pads in pcb_data.pads_by_net.values():
+        for pd in pads:
+            pad_grid.add(pd, _pad_reach_box(pd))
 
     for root, members in clusters.items():
         eff = {g.net_id for g in members}
@@ -1144,7 +1222,8 @@ def graphic_effective_nets(pcb_data, include_mutable=True):
                 # the clearance violation KiCad reports.
                 chw = copper_width(g) / 2.0
                 # touching routed/input segments
-                for sg in pcb_data.segments:
+                _grid = track_grid.get(g.layer)
+                for sg in (_grid.near(_seg_box(g, chw + 1e-6)) if _grid else ()):
                     if getattr(sg, 'graphic', False) or sg.layer != g.layer:
                         continue
                     if _seg_seg_distance(g, sg) <= chw + sg.width / 2.0 + 1e-6:
@@ -1156,7 +1235,7 @@ def graphic_effective_nets(pcb_data, include_mutable=True):
                             continue
                         eff.add(sg.net_id)
                 # touching vias (barrel spans all layers)
-                for v in pcb_data.vias:
+                for v in via_grid.near(_seg_box(g, chw + 1e-6)):
                     if _pt_seg_d(v.x, v.y, g) <= chw + (v.size or 0.5) / 2.0 + 1e-6:
                         if _sh is not None and _sh.contains(v.x, v.y):
                             continue
@@ -1173,17 +1252,16 @@ def graphic_effective_nets(pcb_data, include_mutable=True):
             if _owner:
                 _own_pads = ({id(p) for p in _ofp.pads} if _ofp is not None
                              else set())
-            for pads in pcb_data.pads_by_net.values():
-                for pd in pads:
-                    if _own_pads is not None and id(pd) not in _own_pads:
-                        continue
-                    lys = pd.layers or []
-                    if g.layer not in lys and '*.Cu' not in lys:
-                        continue
-                    mid_d = min(point_to_pad_distance(g.start_x, g.start_y, pd),
-                                point_to_pad_distance(g.end_x, g.end_y, pd))
-                    if mid_d <= hw + 1e-6:
-                        eff.add(pd.net_id)
+            for pd in pad_grid.near(_seg_box(g, hw + 1e-6)):
+                if _own_pads is not None and id(pd) not in _own_pads:
+                    continue
+                lys = pd.layers or []
+                if g.layer not in lys and '*.Cu' not in lys:
+                    continue
+                mid_d = min(point_to_pad_distance(g.start_x, g.start_y, pd),
+                            point_to_pad_distance(g.end_x, g.end_y, pd))
+                if mid_d <= hw + 1e-6:
+                    eff.add(pd.net_id)
         eff = frozenset(eff)
         for g in members:
             out[id(g)] = eff
