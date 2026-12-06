@@ -1465,6 +1465,37 @@ def recheck_cap_moves(pcb_data, moves, config, log=print, avoid_vias=()) -> list
     return keep
 
 
+def queue_cap_moves(pcb_data, tap_results, config, log=print) -> None:
+    """#666: queue the cap moves of a rescue's escapes that SHIP, on the run's
+    ledger (`pcb_data._pending_cap_moves`), each checked again against the
+    model as it now is (`recheck_cap_moves`: the rescue's own copper laid
+    since it was verified).
+
+    A move is made for its escape's vias (they are what land on the cap), so
+    an escape whose vias were withdrawn makes room for nothing. The run's
+    sequence points check the vias again (`_take_shipped666`) and the place
+    again (`recheck_cap_moves`) before they move the cap, and only then mirror
+    it into the model. Queued, the cap stays where it stands in the model, as
+    in the file: a move dropped or refused at the sequence point, or a queue
+    rolled back with a plane tap's transaction (repair_planes._BoardState),
+    leaves no cap moved in the model that the file does not move."""
+    for _r in tap_results or ():
+        if not (_r.get('cap_moves') and _r.get('new_vias')):
+            continue
+        _pend = getattr(pcb_data, '_pending_cap_moves', None)
+        if _pend is None:
+            _pend = pcb_data._pending_cap_moves = []
+        recheck_cap_moves(pcb_data, _r['cap_moves'], config, log=log,
+                          avoid_vias=_r.get('new_vias') or ())
+        _pend.extend(_r['cap_moves'])
+        for _mv in _r['cap_moves']:
+            if _mv.get('_666_done') == 'refused':
+                continue
+            log(f"    bare-ball escape: cap {_mv['reference']} move "
+                f"to ({_mv['new_x']:.2f},{_mv['new_y']:.2f}) "
+                f"queued for post-write (#666)")
+
+
 def _cap_move_net_names(pcb_data, moves) -> list:
     """Sorted names of the nets of every queued cap move's pads (#666).
 
@@ -2202,35 +2233,8 @@ def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
             tap_results = _withdraw_unused_escapes(pcb_data, net_id,
                                                    tap_results, config,
                                                    with_traces=True)
-        # #666: queue the cap moves of the escapes that SHIP. A move is made
-        # for its escape's vias (they are what land on the cap), so an escape
-        # whose vias were withdrawn above makes room for nothing. The run's
-        # sequence points check the vias again before moving the cap: a later
-        # pass can still take them out.
-        for _r in tap_results:
-            if _r.get('cap_moves') and _r.get('new_vias'):
-                _pend = getattr(pcb_data, '_pending_cap_moves', None)
-                if _pend is None:
-                    _pend = pcb_data._pending_cap_moves = []
-                # (...each checked again against the model as it now is --
-                # the rescue's own copper laid since it was verified -- and
-                # then the cap AT its new place in the model from here on:
-                # every later pass of the run (the rescue's next nets, the
-                # terminal escalation) builds its map from the model, and
-                # routes round it. Moved only at the write, a net the
-                # escalation routed later laid a via where the cap was going,
-                # a supply track another, and the cap shipped shorted)
-                _rc = recheck_cap_moves(pcb_data, _r['cap_moves'], config,
-                                        avoid_vias=_r.get('new_vias') or ())
-                _pend.extend(_r['cap_moves'])
-                for _mv in _r['cap_moves']:
-                    if _mv.get('_666_done') == 'refused':
-                        continue
-                    print(f"    bare-ball escape: cap {_mv['reference']} move "
-                          f"to ({_mv['new_x']:.2f},{_mv['new_y']:.2f}) "
-                          f"queued for post-write (#666)")
-                if _rc:
-                    mirror_cap_moves(pcb_data, _rc)
+        # #666: queue the cap moves of the escapes that SHIP (queue_cap_moves).
+        queue_cap_moves(pcb_data, tap_results, config)
         elapsed = time.time() - net_start
         if not edge_results and not tap_results:
             summary['unchanged'].append(net_name)

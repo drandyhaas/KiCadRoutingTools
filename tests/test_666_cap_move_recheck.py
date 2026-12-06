@@ -12,7 +12,12 @@ another net's via laid since, and the board shipped shorted. Now:
   3. a cap with no legal place left is not moved, and is marked refused;
   4. a TILTED neighbour pad (a part at 45 degrees) is tested edge to edge,
      as check_drc grades it: its board-space size is no box of it, and the
-     box test passed a cap's pad into the neighbour's clearance.
+     box test passed a cap's pad into the neighbour's clearance;
+  5. a queued move leaves the cap where it stands in the model until a
+     sequence point applies it (net_rescue.queue_cap_moves): mirrored at
+     the queue, a move dropped, refused, or rolled back with a plane tap's
+     transaction (repair_planes._BoardState) left the model's cap where the
+     file's is not.
 
     python3 tests/test_666_cap_move_recheck.py
 """
@@ -124,6 +129,28 @@ def main():
         check('...and where it goes, check_drc finds no clearance violation', not bad, f'pads {bad}')
     else:
         check('the cap is not moved into the violation', True)
+
+    print('5. a queued move leaves the cap where it stands until it is applied:')
+    # (the rescue's queue, net_rescue.queue_cap_moves, inside a plane tap's transaction -- the reconnect sub-run
+    # runs the rescue -- and the transaction undone, repair_planes._BoardState)
+    from net_rescue import queue_cap_moves
+    from repair_planes import _BoardState
+    c = cap()
+    pcb = board(c)
+    escape = make_via(0.5, 0.0, net_id=FOREIGN, size=0.6)    # the escape via on pad 2 the move makes room for
+    mv = move(0.0, 2.0)
+    was = _BoardState(pcb)
+    logs = []
+    queue_cap_moves(pcb, [{'new_segments': [], 'new_vias': [escape], 'cap_moves': [mv]}], cfg(), log=logs.append)
+    poses = lambda: (c.x, c.y, [(p.global_x, p.global_y) for p in c.pads])  # noqa: E731
+    check('the move is queued', getattr(pcb, '_pending_cap_moves', None) == [mv], f'{logs}')
+    check('...and the cap is where it stands in the model, as in the file', poses() == (0.0, 0.0, [(-0.5, 0.0),
+                                                                                              (0.5, 0.0)]),
+          f'{poses()}')
+    was.restore()
+    check('the transaction undone: the queue is as it was', not getattr(pcb, '_pending_cap_moves', None),
+          f"{getattr(pcb, '_pending_cap_moves', None)}")
+    check('...and so is the cap', poses() == (0.0, 0.0, [(-0.5, 0.0), (0.5, 0.0)]), f'{poses()}')
 
     if FAILED:
         print(f'{len(FAILED)} FAILED: ' + '; '.join(FAILED))
