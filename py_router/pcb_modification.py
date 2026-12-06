@@ -7708,6 +7708,11 @@ def nudge_grazing_microshift(results, pcb_data: PCBData, scope_net_ids=None,
                        if (not keep_input_copper or id(s) in routed_seg_result
                            or id(s) in added_ids)
                        and not _locked(s)   # #1261
+                       # copper graphics are immutable input art (#337), as the
+                       # cycle prune and the collinear merge hold them; art
+                       # drawn at a tight gap reads as grazing everywhere, and
+                       # searching a shift for each segment of it moved none
+                       and not getattr(s, 'graphic', False)
                        and grazes(s)]
             offenders = [(s, _seg_worst_offender(pcb_data, net_id, s, eff_clr(net_id),
                                                  net_clearances=net_clearances,

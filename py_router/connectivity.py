@@ -2061,18 +2061,105 @@ def get_stub_endpoints(pcb_data: PCBData, net_ids: List[int]) -> List[Tuple[floa
         net_segments = segs_by_net.get(net_id, [])
         if len(net_segments) < 2:
             continue
-        net_vias = vias_by_net.get(net_id, [])
-        groups = find_connected_groups(net_segments, vias=net_vias)
-        if len(groups) < 2:
-            continue
-        net_pads = pcb_data.pads_by_net.get(net_id, [])
-        for group in groups:
-            free_ends = find_stub_free_ends(group, net_pads)
-            if free_ends:
-                # Include all free ends with their layers (for same-layer filtering)
-                for fe_x, fe_y, fe_layer in free_ends:
-                    stubs.append((fe_x, fe_y, fe_layer))
+        stubs.extend(_net_stub_ends(net_id, net_segments, vias_by_net.get(net_id, []),
+                                    pcb_data.pads_by_net.get(net_id, [])))
     return stubs
+
+
+# net_id -> (key, free ends): a net's stub ends are a pure function of the
+# values `_net_stub_ends_key` reads, and every prepare asks for every unrouted
+# net's, so a net whose copper did not change since it was last asked is
+# answered from here (a strip of copper art is ~0.02 s of grouping per ask).
+_STUB_ENDS_MEMO: "OrderedDict[int, tuple]" = OrderedDict()
+_STUB_ENDS_MEMO_MAX = 4096
+
+
+def _net_stub_ends_key(net_segments, net_vias, net_pads):
+    """Every input `_net_stub_ends` reads, in order: segment ends and layers
+    (grouping, free ends), the filled-graphic fields (`_in_own_fill`), via
+    positions and spans, pad centres (`find_stub_free_ends`)."""
+    return (tuple((s.start_x, s.start_y, s.end_x, s.end_y, s.layer,
+                   getattr(s, 'graphic_ring', None), getattr(s, 'graphic_kind', ''),
+                   getattr(s, 'graphic_circle', None), getattr(s, 'owner_ref', ''))
+                  for s in net_segments),
+            tuple((v.x, v.y, tuple(v.layers or ()), getattr(v, 'via_type', ''))
+                  for v in net_vias),
+            tuple((p.global_x, p.global_y) for p in net_pads))
+
+
+def _net_stub_ends(net_id, net_segments, net_vias, net_pads):
+    """The free ends of one net's stubs (see get_stub_endpoints)."""
+    key = _net_stub_ends_key(net_segments, net_vias, net_pads)
+    hit = _STUB_ENDS_MEMO.get(net_id)
+    if hit is not None and hit[0] == key:
+        _STUB_ENDS_MEMO.move_to_end(net_id)
+        return hit[1]
+    ends = []
+    groups = find_connected_groups(net_segments, vias=net_vias)
+    if len(groups) >= 2:
+        for group in groups:
+            # Include all free ends with their layers (for same-layer filtering)
+            ends.extend(find_stub_free_ends(group, net_pads) or ())
+    if ends:
+        inside = _in_own_fill(net_segments, net_vias, ends)
+        if inside is not None:
+            ends = [e for k, e in enumerate(ends) if not inside[k]]
+    ends = tuple(ends)
+    _STUB_ENDS_MEMO[net_id] = (key, ends)
+    _STUB_ENDS_MEMO.move_to_end(net_id)
+    while len(_STUB_ENDS_MEMO) > _STUB_ENDS_MEMO_MAX:
+        _STUB_ENDS_MEMO.popitem(last=False)
+    return ends
+
+
+def _in_own_fill(net_segments, net_vias, ends):
+    """Per free end ``(x, y, layer)``: whether it lies inside one of the net's
+    own FILLED copper graphics (#1181) -- on its layer, or, for an end at one
+    of the net's vias, on any layer the via reaches. None when the net has no
+    filled graphic (nothing to test).
+
+    Such an end is not free: the copper continues there, through a fill the
+    segment graph cannot see. A strip of copper art bridged on the other layer
+    (two vias per bridge, each landing in a filled diamond) otherwise reads as
+    hundreds of two-ended stubs per net, every one a proximity source on every
+    prepare (15,129 on a 43-strip board, where 173 are real ends)."""
+    if not any(getattr(s, 'graphic_ring', None) for s in net_segments):
+        return None
+    from check_drc import filled_graphic_shapes
+    from check_connected import points_in_polygon_mask
+    from geometry_utils import via_copper_layers
+
+    class _Segs:
+        segments = net_segments
+    shapes = [sh for sh in filled_graphic_shapes(_Segs) if len(sh.ring) >= 3]
+    if not shapes:
+        return None
+    fill_layers = sorted({sh.layer for sh in shapes})
+    via_layers = {}
+    for v in net_vias:
+        via_layers.setdefault((round(v.x, 3), round(v.y, 3)), set()).update(
+            via_copper_layers(v, fill_layers) or fill_layers)
+    xs = np.array([e[0] for e in ends], dtype=np.float64)
+    ys = np.array([e[1] for e in ends], dtype=np.float64)
+    # which layers each end reaches: its own, and its via's
+    on = {ly: np.array([e[2] == ly or ly in via_layers.get((round(e[0], 3), round(e[1], 3)), ())
+                        for e in ends]) for ly in fill_layers}
+    inside = np.zeros(len(ends), dtype=bool)
+    for sh in shapes:
+        ring = np.asarray(sh.ring, dtype=np.float64)
+        x0, y0 = ring.min(axis=0)
+        x1, y1 = ring.max(axis=0)
+        cand = np.flatnonzero(on[sh.layer] & ~inside & (ys >= y0) & (ys <= y1)
+                              & (xs >= x0 - 1e-6) & (xs <= x1 + 1e-6))
+        if not len(cand):
+            continue
+        if sh.circle:       # set only for a circle (filled_graphic_shapes)
+            cx, cy, r = sh.circle
+            hit = np.array([math.hypot(xs[k] - cx, ys[k] - cy) <= r for k in cand])
+        else:
+            hit = points_in_polygon_mask(xs[cand], ys[cand], list(sh.ring))
+        inside[cand[hit]] = True
+    return inside
 
 
 def segments_intersect(a1: Tuple[float, float], a2: Tuple[float, float],

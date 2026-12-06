@@ -1377,8 +1377,9 @@ def _verified_pour_reaudit(snap, scope, custody, pcb_data, output_file,
             return CopperView(pcb_data,
                               [s for _l in segs.values() for s in _l],
                               [v for _l in vias.values() for v in _l])
-        bmap = net_connectivity_map(_view(_verified_pour_snapshot_rd(snap)))
-        amap = net_connectivity_map(_view(results_data))
+        _bv = _view(_verified_pour_snapshot_rd(snap))
+        bmap = net_connectivity_map(_bv)
+        amap = net_connectivity_map(_view(results_data), reuse=(_bv, bmap))
         nb = pcb_data
         moved = snap['poses'] != _footprint_poses(pcb_data)
         swapped = len(results_data.get('pad_swaps') or ()) > len(
@@ -1387,7 +1388,7 @@ def _verified_pour_reaudit(snap, scope, custody, pcb_data, output_file,
         bp = parse_kicad_pcb(snap['file'])
         nb = parse_kicad_pcb(output_file)
         bmap = net_connectivity_map(bp)
-        amap = net_connectivity_map(nb)
+        amap = net_connectivity_map(nb, reuse=(bp, bmap))
         moved = _footprint_poses(bp) != _footprint_poses(nb)
         swapped = False
     ids = {n.name: i for i, n in nb.nets.items()}
@@ -10632,12 +10633,13 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                                            for s in _l],
                                           [v for _l in _orig_via_by_net.values()
                                            for v in _l]))
-                _before_map = net_connectivity_map(
-                    CopperView(pcb_data, _b_segs, _b_vias))
+                _before_view = CopperView(pcb_data, _b_segs, _b_vias)
+                _before_map = net_connectivity_map(_before_view)
                 _after_map = net_connectivity_map(
                     CopperView(pcb_data,
                                [s for _l in _after_s.values() for s in _l],
-                               [v for _l in _after_v.values() for v in _l]))
+                               [v for _l in _after_v.values() for v in _l]),
+                    reuse=(_before_view, _before_map))
                 _name_of = (lambda nid: (pcb_data.nets[nid].name
                                          if nid in pcb_data.nets
                                          else f"Net {nid}"))
@@ -10646,7 +10648,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                 _before_pcb = _pk600(input_file)
                 _after_pcb = _pk600(output_file)
                 _before_map = net_connectivity_map(_before_pcb)
-                _after_map = net_connectivity_map(_after_pcb)
+                _after_map = net_connectivity_map(
+                    _after_pcb, reuse=(_before_pcb, _before_map))
                 _name_of = (lambda nid: (_after_pcb.nets[nid].name
                                          if nid in _after_pcb.nets
                                          else f"Net {nid}"))

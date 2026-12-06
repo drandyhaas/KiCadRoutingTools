@@ -1803,19 +1803,41 @@ def check_net_connectivity(net_id: int, segments: List[Segment], vias: List[Via]
                                       getattr(seg, 'graphic_circle', None),
                                       ring))[0]
             _union(_rep, seg_idx * 2)
+    # The net's points per layer are gathered once, not once per shape (a
+    # strip of copper art is ~200 filled shapes over ~5,000 points), and a
+    # polygon tests only the points in its bounding box: one above, below or
+    # right of the box crosses no edge, one left of it crosses an even number
+    # (the ring is closed), so the ray cast answers False for all of them.
+    # The box is widened in x by far more than the intercept's rounding.
+    import numpy as np
+    _on_layer = {}
     for (_rid, layer), (_rep, circle, ring) in _fills.items():
-        _on = [p for p in all_points if p[2] == layer]
+        if layer not in _on_layer:
+            _pts = [p for p in all_points if p[2] == layer]
+            _on_layer[layer] = (_pts, np.array([p[0] for p in _pts], dtype=np.float64),
+                                np.array([p[1] for p in _pts], dtype=np.float64))
+        _on, _xs, _ys = _on_layer[layer]
         if not _on:
             continue
         if circle:
             _cx, _cy, _r = circle
             _inside = [math.hypot(p[0] - _cx, p[1] - _cy) <= _r for p in _on]
-        else:
-            _inside = points_in_polygon_mask([p[0] for p in _on],
-                                             [p[1] for p in _on], list(ring))
-        for _in, p in zip(_inside, _on):
-            if _in:
-                _union(_rep, p[3])
+            for _in, p in zip(_inside, _on):
+                if _in:
+                    _union(_rep, p[3])
+            continue
+        _ring = np.asarray(ring, dtype=np.float64)
+        if len(_ring) < 3:
+            continue
+        _x0, _y0 = _ring.min(axis=0)
+        _x1, _y1 = _ring.max(axis=0)
+        _cand = np.flatnonzero((_ys >= _y0) & (_ys <= _y1)
+                               & (_xs >= _x0 - 1e-6) & (_xs <= _x1 + 1e-6))
+        if not len(_cand):
+            continue
+        _inside = points_in_polygon_mask(_xs[_cand], _ys[_cand], list(ring))
+        for _k in _cand[_inside]:
+            _union(_rep, _on[_k][3])
 
     # Optional reusable graph for exclusion re-evaluation (see _union note).
     # pad_index_repr maps each input pad's INDEX to a representative point id,
