@@ -28,7 +28,7 @@ from bga_fanout import (single_pad_net_ids, net_filter_misses,
                         filter_miss_lines)
 from net_queries import matches_net_filter, literal_net_patterns, board_net_names
 from qfn_fanout.layout import analyze_qfn_layout, analyze_pad, single_line_reason
-from qfn_fanout.geometry import calculate_fanout_stub
+from qfn_fanout.geometry import calculate_fanout_stub, fan_angle_tan
 
 # #621: nets whose escape was never ATTEMPTED because this run's own
 # `cancel_check` stopped it -- in practice the GUI's Cancel button or the plan
@@ -2704,6 +2704,17 @@ def _generate_qfn_fanout_all(footprint: Footprint,
     # Build stubs
     stubs: List[FanoutStub] = []
 
+    # The steepest fan the pitch allows. A fan leaning further passes its
+    # neighbour's straight escape within clearance, so the pass below shortens
+    # it back to its bend and leaves that pin's end boxed in behind the
+    # neighbour's tip: on a 0.4 mm pitch at 0.2 mm track and 0.15 mm
+    # clearance, 20 of 48 fans ended so and their nets routed worst.
+    fan_tan = fan_angle_tan(layout.pad_pitch, track_width + clearance)
+    if fan_tan < 1.0:
+        print(f"  Fan angle capped at {math.degrees(math.atan(fan_tan)):.0f} deg: "
+              f"{layout.pad_pitch:g} mm pitch, {track_width:g} mm track + "
+              f"{clearance:g} mm clearance")
+
     # Max diagonal length for corner pads = chip_width / 3
     max_diagonal_length = max(layout.width, layout.height) / 3
 
@@ -2757,7 +2768,8 @@ def _generate_qfn_fanout_all(footprint: Footprint,
         straight_length = pad_info.pad_width / 2 + extension
         corner_pos, stub_end = calculate_fanout_stub(
             pad_info, layout, straight_length, max_diagonal_length, grid_step,
-            angle_ref_off=side_max_off.get(pad_info.side, 0.0)
+            angle_ref_off=side_max_off.get(pad_info.side, 0.0),
+            max_angle_tan=fan_tan
         )
 
         stub = FanoutStub(
@@ -3115,7 +3127,8 @@ def _generate_qfn_fanout_all(footprint: Footprint,
                     _sl = pad_info.pad_width / 2 + extension * _t
                     _c2, _e2 = calculate_fanout_stub(
                         pad_info, layout, _sl, max_diagonal_length, grid_step,
-                        angle_ref_off=side_max_off.get(pad_info.side, 0.0))
+                        angle_ref_off=side_max_off.get(pad_info.side, 0.0),
+                        max_angle_tan=fan_tan)
                     if not _seg_grazes(stub.pad_pos, _c2, nid, cl):
                         stub.corner_pos, stub.stub_end = _c2, _e2
                         stub_cl = cl
@@ -3245,6 +3258,20 @@ def _generate_qfn_fanout_all(footprint: Footprint,
             })
 
     print(f"  Generated {len(tracks)} track segments ({len(stubs)} stubs x 2 segments)")
+
+    # The tips the route step launches from that are off the routing grid (a
+    # stub ending on a same-net pad has none). autoroute routes a fine-pitch
+    # part's board on the coarser grid only when its fanout leaves none.
+    if grid_step and grid_step > 0:
+        def _on_grid(v):
+            return abs(v / grid_step - round(v / grid_step)) < 1e-6
+        LAST_STUB_REPORT['off_grid_ends'] = [
+            f"{footprint.reference}.{s.pad.pad_number}" for s in stubs
+            if not s.joined_pad and not (_on_grid(s.stub_end[0]) and _on_grid(s.stub_end[1]))]
+        if LAST_STUB_REPORT['off_grid_ends']:
+            print(f"  {len(LAST_STUB_REPORT['off_grid_ends'])} stub end(s) off the "
+                  f"{grid_step:g} mm grid: "
+                  + ', '.join(LAST_STUB_REPORT['off_grid_ends'][:12]))
 
     # Fine-pitch escape warning (issue #97): the corner stubs reach a full
     # 45 deg fan, so the tightest adjacent pair sits about pitch/sqrt(2) apart
@@ -3800,6 +3827,10 @@ def main():
     # #1804/#1834: the run's PADS, surface fan and via-drop together
     # (requested/escaped/failed count NETS)
     summary.update(pad_counts(footprint.reference))
+    if 'off_grid_ends' in LAST_STUB_REPORT:
+        # the surface fan's tips off --grid-step ("U1.5"); absent when no
+        # surface fan ran
+        summary['off_grid_ends'] = list(LAST_STUB_REPORT['off_grid_ends'])
     try:                       # #653: env knobs into the machine-readable
         import env_knobs as _ek653   # summary, so a harness can detect a
         summary['env_knobs'] = _ek653.active_env_knobs()   # dirty baseline
