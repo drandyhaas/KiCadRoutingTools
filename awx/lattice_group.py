@@ -114,7 +114,10 @@ START_NAMES = ('by name', 'by place across the trunk at the source', 'the same, 
                'by place across the trunk at the destination', 'by rivers')
 STARTS = len(START_NAMES)
 STARTS_AT_ONCE = 4      # the starts searched side by side, each in a process of its own (a step's cap of four)
-WALL_ROUNDS = 3         # the field laid again at most this often for the pads it walls in
+WALL_ROUNDS = 5         # the field laid again at most this often for the pads it walls in
+FULL_AGAIN = 1          # ...of those, searched again from every start at most this often (a round laid again where it
+                        # walls left more that must not be)
+local_ = [None]         # (_solve's `prev`: the names of the routes a round laid again where it walls took off)
 MORE_ROUNDS = 3         # the arrays laid in turn again at most this often while something that must not be is left
 
 
@@ -124,40 +127,79 @@ def solve(cap_dir, board, out, passes=4):
     OUT/shared_field.kicad_pcb and OUT/group.json. Returns 0, or 1 where a bus net is left with no end.
 
     THE PADS THE FIELD WALLS IN (group_ends.field_walls, the step's own cage test: a decoupling capacitor's pad beneath
-    an array, a test point's, caged by the vias the other balls were given): each one's lesson is the group's model's
-    own -- the sites named are left to no other net's via -- and the field is laid again with them, at most
-    WALL_ROUNDS times; a pad no sites free is named, and the field goes on as laid"""
+    an array, a test point's, caged by the field's copper): each one's lesson is the group's model's own -- the sites
+    named are left to no other net's via, or the pad keeps a place for its own via -- and the field is laid again with
+    them, at most WALL_ROUNDS times.
+    LAID AGAIN WHERE IT WALLS, NOT EVERYWHERE: a round after the first starts from the field the round before laid --
+    its lanes, its other nets' ways, its kept sites -- and takes off only what stands on the places now kept or ruled
+    out, and lays that again round them (_solve's `prev`). Laid again from its start, one place kept beneath a
+    capacitor's pad moved lanes across the whole array: the next field walled in another capacitor's pad four
+    millimetres off, and the round after it left one of the bus's lanes with no way out.
+    ...AND FROM EVERY START WHERE THAT CANNOT SERVE: a round laid again where it walls that leaves more that must not
+    be (a lane with no way out, a pair apart) than the field it came from is not taken; the field is searched again
+    from every start with every place kept so far kept from the outset -- the order the lanes leave in is the search's,
+    and a lane the places leave no room for in one start's order has it in another's -- at most FULL_AGAIN times.
+    The field laid at the end is the one worth the most of all the rounds laid: the fewest that must not be, then the
+    fewest pads walled in, then its worth; its walled pads named"""
     import contextlib
     import io
     import group_ends as ge
     ban, far, rc, chosen = {}, set(), 1, None
+    prev = None         # (the last round taken: its state, worth, walled pads, and what it was laid with)
+    best = None         # (the round worth the most so far)
+    full, n_full = True, 0      # (this round searched from every start; how often after the first)
     for rnd in range(WALL_ROUNDS + 1):
         seen, laid = None, None
-        if chosen is None and STARTS > 1 and STARTS_AT_ONCE > 1:
+        if full and STARTS > 1 and STARTS_AT_ONCE > 1:
             # (THE STARTS, SIDE BY SIDE: each searched in a process of its own; each process keeps the state of its
             # best, and the best of them all is laid here FROM THAT STATE -- put on the arrays as this process prepares
             # them and measured again, nothing searched twice)
             t_ = time.time()
-            seen, kept = _measure_starts(cap_dir, board, out, passes, ban)
+            seen, kept = _measure_starts(cap_dir, board, out, passes, ban, far)
             for s_ in sorted(seen):
                 print(f'  START {s_} ({START_NAMES[s_]}): (what must not be, vias + 2 x dips, crossings) {tuple(seen[s_][:3])}', flush=True)
             chosen = min(seen, key=lambda s_: (tuple(seen[s_]), s_))
             laid = kept.get(chosen)
             print(f'  the best of {len(seen)} starts, searched {min(STARTS_AT_ONCE, len(seen))} at once: {chosen} '
                   f'({START_NAMES[chosen]})  [{time.time() - t_:.1f} s]', flush=True)
-        # (a lay after the first -- the field laid again for a walled pad -- takes the start the first chose)
-        rc, Bp, refs, bus_names, s_got, w_got = _solve(cap_dir, board, out, passes, ban,
-                                                       starts=None if chosen is None else [chosen], laid=laid, far=far)
+        # (a round laid again where it walls takes the start the round before chose, from the field it laid)
+        rc, Bp, refs, bus_names, s_got, w_got, fin = _solve(cap_dir, board, out, passes, ban,
+                                                            starts=None if (full and seen is None) else [chosen],
+                                                            laid=laid, far=far,
+                                                            prev=None if full else prev['fin'])
+        if not full and FL.CARRIED[0] is False:
+            # (...NOTHING of the field before stands on the places now kept or ruled out: the lattice is as it was, and
+            # the lesson -- a site ruled out the field drew a via of another net on -- is not in it. The start searched
+            # whole with it. Laid where it walls, the field stood unchanged; drawn with the lesson it walled nothing,
+            # but the bus's loop on it never passed, and an array ball was left walled in)
+            print('  ...the start searched whole with them', flush=True)
+            rc, Bp, refs, bus_names, s_got, w_got, fin = _solve(cap_dir, board, out, passes, ban, starts=[chosen], far=far)
         if seen is not None and list(w_got) != list(seen[chosen]):
             # (the state put on this process's arrays is not worth what its own process measured: the two prepared
             # them differently -- said, and the start searched here as it would have been)
             print(f'  START {chosen} HERE IS NOT AS ITS OWN PROCESS FOUND IT: {tuple(w_got[:3])} against '
                   f'{tuple(seen[chosen][:3])} -- searched again here', flush=True)
-            rc, Bp, refs, bus_names, s_got, w_got = _solve(cap_dir, board, out, passes, ban, starts=[chosen], far=far)
+            rc, Bp, refs, bus_names, s_got, w_got, fin = _solve(cap_dir, board, out, passes, ban, starts=[chosen], far=far)
         chosen = s_got
         t0 = time.time()
         with contextlib.redirect_stdout(io.StringIO()):
             got = ge.field_walls(Bp, board, os.path.join(out, 'shared_field.kicad_pcb'), sorted(refs), bus_names)
+        cur = {'fin': fin, 'w': list(w_got), 'walled': {k_ for k_, *_r in got}, 'far': set(far), 'ban': dict(ban),
+               'start': chosen, 'rnd': rnd + 1}
+        cur['key'] = (cur['w'][0], len(cur['walled'])) + tuple(cur['w'][1:])
+        if best is None or cur['key'] < best['key']:
+            best = cur
+        if not full and cur['w'][0] > prev['w'][0]:
+            # (THE ROUND LEFT MORE THAT MUST NOT BE -- a lane with no way out, a pair apart -- than the field it was laid
+            # from: not taken. Searched again from every start with every place kept so far, while that is allowed)
+            again_ = n_full < FULL_AGAIN and rnd < WALL_ROUNDS
+            print(f'  the field laid again where it walls leaves more that must not be ({cur["w"][0]} against '
+                  f'{prev["w"][0]}) -- not taken'
+                  + ('; the field searched again from every start with the places kept so far' if again_ else ''), flush=True)
+            if not again_:
+                break
+            full, n_full = True, n_full + 1
+            continue
         by_name = {n_.name: i_ for i_, n_ in Bp.nets.items() if n_.name}
         new, pads_, said = {}, set(), []
         for key_, net_, kind_, what_ in got:
@@ -177,26 +219,34 @@ def solve(cap_dir, board, out, passes=4):
             new.update(fresh)
         print(f'  the field walls in {len(got)} pad(s) later routes must reach'
               + (' -- ' + '; '.join(said) if got else '') + f'  [{time.time() - t0:.1f} s]', flush=True)
+        prev, full = cur, False
         if not (new or pads_) or rnd == WALL_ROUNDS:
             break
         ban.update(new)
         far |= pads_
-        print(f'  ...the field laid again with {len(new)} more site(s) left to those pads\' own nets'
+        print(f'  ...the field laid again where it walls them with {len(new)} more site(s) left to those pads\' own nets'
               + (f' and {len(pads_)} pad(s)\' own via places kept' if pads_ else '') + f' (round {rnd + 2})', flush=True)
+    if best is not cur:
+        # (the field worth the most is a round's before the last: laid again as it stood)
+        print(f'  the field worth the most is round {best["rnd"]}\'s ({best["w"][0]} that must not be, '
+              f'{len(best["walled"])} pad(s) walled in: {", ".join(sorted(best["walled"])) or "none"}) -- laid as it stood', flush=True)
+        rc = _solve(cap_dir, board, out, passes, best['ban'], starts=[best['start']], laid=best['fin'], far=best['far'])[0]
+    elif best['walled']:
+        print(f'  walled in all the same: {", ".join(sorted(best["walled"]))}', flush=True)
     return rc
 
 
-def _measure_starts(cap_dir, board, out, passes, ban):
+def _measure_starts(cap_dir, board, out, passes, ban, far=()):
     """({start: its worth (the search's est)}, {start: its state}) -- every start searched, at most STARTS_AT_ONCE
     processes side by side (lattice_group.py --measure, each a share of the starts), on the captures and the board as
-    given, nothing laid; each process's console in OUT/starts/<i>.log, and the state of the best of its starts (the
+    given (`ban`, `far`: _solve's), nothing laid; each process's console in OUT/starts/<i>.log, and the state of the best of its starts (the
     arrays', the ends at the row parts: _solve's `keep`) in OUT/starts/<i>.pkl, read back here"""
     import subprocess
     wd = os.path.join(out, 'starts')
     os.makedirs(wd, exist_ok=True)
     jb = os.path.join(wd, 'ban.json')
     with open(jb, 'w') as f:
-        json.dump([[x_, y_, n_] for (x_, y_), n_ in sorted(ban.items())], f)
+        json.dump({'ban': [[x_, y_, n_] for (x_, y_), n_ in sorted(ban.items())], 'far': sorted(far)}, f)
     all_ = list(range(STARTS))
     n = min(STARTS_AT_ONCE, len(all_))
     procs = []
@@ -220,14 +270,19 @@ def _measure_starts(cap_dir, board, out, passes, ban):
     return seen, kept
 
 
-def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, laid=None, keep=None, far=()):
+def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, laid=None, keep=None, far=(), prev=None):
     """one laying of the group's ends (solve): `ban` {(x, y): net} the points no via of another net may stand on;
     `starts` the starts searched (START_NAMES; all where None), the best by its worth laid. Returns (0 or 1, the board
-    parsed, the arrays' references, the bus nets' full names, the start laid, its worth) -- or, `measure_only`,
-    {start: its worth} and nothing laid, the best start and its state left in `keep` ({'start', 'state'}).
+    parsed, the arrays' references, the bus nets' full names, the start laid, its worth, its state as `laid` takes it)
+    -- or, `measure_only`, {start: its worth} and nothing laid, the best start and its state left in `keep`
+    ({'start', 'state'}).
     `laid`: such a state of the one start named, found by another process on the same captures, board and `ban` -- put
-    on the arrays as prepared here and measured, nothing searched"""
+    on the arrays as prepared here and measured, nothing searched.
+    `prev`: the state a round before laid with less kept (`far`) or ruled out (`ban`) -- put on the arrays as prepared
+    here, what stands on a place now kept or ruled out taken off, and only that laid again (the start named's search
+    otherwise as it runs, its passes over the lanes taken off alone)"""
     starts_ = list(range(STARTS)) if starts is None else list(starts)
+    local_[0] = FL.CARRIED[0] = None
     os.makedirs(out, exist_ok=True)
     from kicad_parser import parse_kicad_pcb
     import escape_moves as em
@@ -1264,6 +1319,10 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
             if key_name(k) not in R.routes:
                 do(k)
         hist = [est()]
+        if local_[0] is not None:
+            # (A ROUND LAID AGAIN WHERE IT WALLS: the passes over the lanes it took off alone -- every other lane
+            # stands as the round before laid it)
+            order = [k for k in order if key_name(k) in local_[0]]
         for _p in range(passes):
             moved = 0
             for k in order:
@@ -1929,7 +1988,8 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
         # array (lattice_ends.solve_pair) -- where a group's lanes each aim at their own other end
         best_, seen_ = None, {}
         for start_ in starts_:
-            A_, B_, w_ = FL.solve_pair(caps[one_], Bp, rules, layers, ban=ban, start=start_, laid=laid, far=far)
+            A_, B_, w_ = FL.solve_pair(caps[one_], Bp, rules, layers, ban=ban, start=start_, laid=laid, far=far,
+                                        prev=prev if laid is None else None)
             seen_[start_] = list(w_)
             print(f'  START {start_} ({START_NAMES[start_]}): (what must not be, vias + 2 x dips, crossings) {w_[:3]}'
                   + ('  -- its state as its own process found it, put on the arrays here' if laid is not None else ''), flush=True)
@@ -1940,6 +2000,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                 keep.update(start=best_[1], state=(FL.state(best_[2]), FL.state(best_[3])))
             return seen_
         w_, s_best, A_, B_ = best_
+        fin_ = (FL.state(A_), FL.state(B_))        # (as solve_pair's `laid` takes it: before the lanes are renamed)
         for R_ in (A_, B_):
             R_.routes = {(k_ if str(k_).startswith('#') else key_name((one_, k_))): r_ for k_, r_ in R_.routes.items()}
             R_.ver = next(FL._VER)
@@ -1953,6 +2014,29 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
             for ref, R in arrays.items():
                 FL.restore(R, base_[ref])
             berth.clear()
+            if prev is not None and laid is None:
+                # (A ROUND LAID AGAIN WHERE IT WALLS: each array read bare first, as a search reads it; then the field
+                # the round before laid put on it, the kept sites it matched carried where they still stand, the
+                # places now kept -- a walled pad's own via's -- cleared of every route standing on them or a via's bar
+                # from them, and the vias ruled out taken off; the items matched again; and only what was taken off
+                # laid again below, the passes over it alone)
+                solve_array(S0, 0, src_l, log, start_, measure=True)
+                for bus in caps:
+                    if arr_bus[bus]:
+                        ref = caps[bus]['st']['dref']
+                        solve_array(arrays[ref], 1, [k for k in lanes if k[0] == bus], log, start_, measure=True)
+                gone_, said_ = set(), []
+                for ref, R in arrays.items():
+                    new_, got_, un_ = FL.carry_over(R, prev[0][ref], ban, {key_name(k_): key_name(m_) for k_, m_ in mate.items()})
+                    gone_ |= got_
+                    if new_ or got_:
+                        said_.append(f'{ref}: {len(new_)} kept item(s) new, {len(got_)} route(s) taken off'
+                                     + (f', unmatched still {un_}' if un_ else ''))
+                berth.update(prev[1])
+                local_[0] = gone_
+                print(f'  the field the round before laid, put on the arrays and laid again where it walls: '
+                      + ('; '.join(said_) or 'nothing stands on the places kept'), flush=True)
+                FL.CARRIED[0] = bool(said_)
             if laid is not None:
                 # (the start's state as its own process found it: the arrays', the ends at the row parts -- put here,
                 # and the whole measured as that process measured it. Each array read bare first, as a search reads
@@ -2161,6 +2245,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                 keep.update(start=best_[1], state=tuple(best_[2:]))
             return seen_
         w_, s_best, st_, bt_, res = best_
+        fin_ = (st_, dict(bt_), dict(res))         # (as the `laid` path takes it)
         for ref, R in arrays.items():
             FL.restore(R, st_[ref])
         berth.clear()
@@ -2326,7 +2411,8 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
     bus_names = sorted({cap['st']['byname'][n_][1].name for cap in caps.values() for n_ in cap['st']['launch']
                         if n_ in cap['st']['byname']})
     rc = 0 if all(len(gb_['plan']['nets']) == len(caps[b_]['st']['launch']) for b_, gb_ in out_g['buses'].items()) else 1
-    return rc, Bp, list(arrays), bus_names, s_best, list(w_)
+    local_[0] = None
+    return rc, Bp, list(arrays), bus_names, s_best, list(w_), fin_
 
 
 if __name__ == '__main__' and sys.argv[1:2] == ['--measure']:
@@ -2346,10 +2432,11 @@ if __name__ == '__main__' and sys.argv[1:2] == ['--measure']:
         we_.JOINT_X_LAYERS = True
         we_.FRONT_REACH = fp_.PAIR_EXIT_REACH = ge_.EXIT_REACH
         with open(jb_) as f_:
-            ban_ = {(x_, y_): n_ for x_, y_, n_ in json.load(f_)}
+            d_ = json.load(f_)
+        ban_ = {(x_, y_): n_ for x_, y_, n_ in d_['ban']}
         keep_ = {}
         seen_ = _solve(cap_dir_, board_, os.path.dirname(res_), int(passes_), ban_,
-                       starts=[int(s_) for s_ in sts_.split(',')], measure_only=True, keep=keep_)
+                       starts=[int(s_) for s_ in sts_.split(',')], measure_only=True, keep=keep_, far=set(d_['far']))
     with open(res_[:-len('.json')] + '.pkl', 'wb') as f_:
         pickle.dump(keep_, f_)
     with open(res_, 'w') as f_:

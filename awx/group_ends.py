@@ -2042,7 +2042,8 @@ def field_walls(bare, bare_path, field, refs, bus):
     with contextlib.redirect_stdout(io.StringIO()):
         f = parse_kicad_pcb(field)
     bus = set(bus)
-    ff, rung, walled = walled_on(bare, f, refs, bus, read_protected_nets(pro_path_for_board(bare_path)))
+    prot = set(read_protected_nets(pro_path_for_board(bare_path)))
+    ff, rung, walled = walled_on(bare, f, refs, bus, prot)
     cl = rung[2]
 
     def gap(o, p):
@@ -2050,27 +2051,49 @@ def field_walls(bare, bare_path, field, refs, bus):
         hx, hy = p.size_x / 2, p.size_y / 2
         return math.hypot(max(abs(o.x - p.global_x) - hx, 0.0), max(abs(o.y - p.global_y) - hy, 0.0)) - o.size / 2
 
-    out = []
-    for k in walled:
+    def lesson(k, walls):
+        """(the pad, the sites of the fewest of the field's vias of other nets round it -- `walls`' nets, no bus net's,
+        no locked one -- whose moving frees it, or None; how many were asked)"""
         r, n = k.split('.', 1)
         pad = next(p for p in f.footprints[r].pads if p.pad_number == n)
         crop = rb._cropped(f, f.footprints[r])
         cands = sorted(((gap(v, pad), i) for i, v in enumerate(crop.vias)
-                        if v.net_id != pad.net_id and v.net_id in ff and f.nets[v.net_id].name not in bus
+                        if v.net_id != pad.net_id and v.net_id in walls and f.nets[v.net_id].name not in bus
                         and not is_immutable_copper(v)), key=lambda t: t[0])
         cands = [crop.vias[i] for d_, i in cands if d_ <= rb.WALL_NEAR][:WALL_CANDS]
         combos = sorted((c_ for size in range(1, WALL_VIAS + 1)
                          for c_ in itertools.combinations(range(len(cands)), size)), key=lambda c_: (len(c_), sum(c_)))
-        hit = None
         for c_ in combos:
             gone = {id(cands[i]) for i in c_}
             w = copy.copy(crop)
             w.vias = [v for v in crop.vias if id(v) not in gone]
-            if not rb._caged(rb._walls(w, ff, pad.net_id, is_immutable_copper), pad, *rung):
-                hit = [(round(cands[i].x, 4), round(cands[i].y, 4)) for i in c_]
-                break
+            if not rb._caged(rb._walls(w, walls, pad.net_id, is_immutable_copper), pad, *rung):
+                return pad, [(round(cands[i].x, 4), round(cands[i].y, 4)) for i in c_], len(cands)
+        return pad, None, len(cands)
+
+    out = []
+    for k in walled:
+        pad, hit, nc = lesson(k, ff)
         out.append((k, pad.net_name, 'sites', hit) if hit else
-                   (k, pad.net_name, None, f'no {WALL_VIAS} of the {len(cands)} vias of other nets round it free it'))
+                   (k, pad.net_name, None, f'no {WALL_VIAS} of the {nc} vias of other nets round it free it'))
+    # (...AND A PAD THE FIELD'S COPPER, ALL OF IT, WALLS IN, THAT NO MOVE OF A FEW OF ITS OTHER NETS' VIAS FREES: the
+    # walls above are the copper no later step moves -- the bus's, the protected nets', the poured nets' -- and the
+    # other nets' copper the field laid, their balls' escapes, is a later route's to move. Under an array it is not
+    # moved: a capacitor's supply pad beneath one, between two of a bus's lanes on its own face, had its one way out
+    # past another ball's escape via, and its only via site, between four balls of its net, under a lane on the
+    # array's face; the route step's tap found no site and would not rip the escape, and the net shipped open. Such a
+    # pad keeps a place for its own via, as one the bus's copper alone walls in. One that moving a via or two of
+    # other nets frees is left to the route: its net's own copper is laid again round them)
+    allc = {o.net_id for o in list(f.segments) + list(f.vias) if o.net_id}
+    names = {f.nets[i].name for i in allc if i in f.nets and f.nets[i].name}
+    fa, _r, walled_a = walled_on(bare, f, refs, bus, prot | names)
+    for k in walled_a:
+        if k in walled:
+            continue
+        pad, hit, nc = lesson(k, fa)
+        if hit is None:
+            out.append((k, pad.net_name, None, f'the field\'s copper, all of it, walls it in, and no {WALL_VIAS} of the '
+                                               f'{nc} vias of other nets round it free it'))
     return out
 
 

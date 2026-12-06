@@ -3888,7 +3888,7 @@ def ball_channel(pcb, pad, fixed, rung, soft):
     home = next((L for L in layers if L in pad.layers), layers[0])
     layers = [home] + [L for L in layers if L != home]
     need = track / 2.0 + step
-    ok, price, own, room = [], [], [], []
+    ok, price, own, room, hroom = [], [], [], [], []
     for L in layers:
         _s, o, D = slack_field(walls, nid, L, view, clearance, None, step)
         Dh = slack_field(hard, nid, L, view, clearance, None, step)[2]
@@ -3897,8 +3897,27 @@ def ball_channel(pcb, pad, fixed, rung, soft):
         price.append(np.where(o, 0.01, 1.0 + CHANNEL_SHORT * np.clip((need - D) / (need + clearance), 0.0, 1.0)))
         own.append(o)
         room.append(D)
+        hroom.append(Dh)
     h, w = ok[0].shape
-    via_ok = np.logical_and.reduce([D >= via / 2.0 for D in room])
+    # (A CHANGE OF LAYER WHERE THE CAGE TEST TAKES ONE: a cell of the route step's tap grid with a via's room and a
+    # cell to spare on every layer -- _caged's own via site. Taken anywhere the bare room was, the way changed layer
+    # off that grid where neither the test that walled the ball nor a later route step puts a via: its lanes were
+    # read as asked to move none of them, nothing was lifted, and the ball shipped walled in)
+    from routing_defaults import FINE_TAP_GRID_STEP as g_
+    tap_ = np.zeros((h, w), dtype=bool)
+    tx_ = [c for c in (int((i * g_ - view[0]) / step) for i in range(int(math.ceil(view[0] / g_)),
+                                                                     int(math.floor(view[2] / g_)) + 1)) if 0 <= c < w]
+    ty_ = [c for c in (int((j * g_ - view[1]) / step) for j in range(int(math.ceil(view[1] / g_)),
+                                                                     int(math.floor(view[3] / g_)) + 1)) if 0 <= c < h]
+    if tx_ and ty_:
+        tap_[np.ix_(ty_, tx_)] = True
+    # (a site the lanes crowd is one as a cell of track is: taken, dearer by what the lanes leave it short of -- as
+    # they leave a track short over a via's width -- and the lanes it is short of are asked to part round it. Taken
+    # only where room was, a ball beside its own via site took a way 4 mm long between the lanes instead)
+    vneed = via / 2.0 + step
+    via_ok = tap_ & np.logical_and.reduce([Dh >= vneed for Dh in hroom])
+    vroom = np.minimum.reduce(room)
+    via_hop = CHANNEL_VIA + CHANNEL_SHORT * via * np.clip((vneed - vroom) / (vneed + clearance), 0.0, 1.0)
     own_via = set()
     for v in walls.vias:
         cx, cy = int((v.x - view[0]) / step), int((v.y - view[1]) / step)
@@ -3945,7 +3964,7 @@ def ball_channel(pcb, pad, fixed, rung, soft):
             if d1 < dist.get((li, y1, x1), 9e18):
                 dist[(li, y1, x1)], prev[(li, y1, x1)] = d1, (li, y, x)
                 heapq.heappush(heap, (d1, li, y1, x1))
-        hop = 0.0 if (y, x) in own_via else CHANNEL_VIA if via_ok[y, x] else None
+        hop = 0.0 if (y, x) in own_via else float(via_hop[y, x]) if via_ok[y, x] else None
         if hop is not None:
             for lj in range(len(layers)):
                 if lj != li and ok[lj][y, x] and d + hop < dist.get((lj, y, x), 9e18):
@@ -3978,7 +3997,7 @@ def ball_channel(pcb, pad, fixed, rung, soft):
             k = max(range(len(d)), key=d.__getitem__)
             return [] if d[k] <= 1.5 * step else keep(i, i + 1 + k) + [i + 1 + k] + keep(i + 1 + k, j)
         return [pts[i] for i in [0] + keep(0, len(pts) - 1) + ([len(pts) - 1] if len(pts) > 1 else [])]
-    lines, vias_, run = [], [], [way[0]]
+    lines, vias_, vcells, run = [], [], set(), [way[0]]
     for c in way[1:] + [None]:
         if c is not None and c[0] == run[-1][0]:
             run.append(c)
@@ -3989,23 +4008,32 @@ def ball_channel(pcb, pad, fixed, rung, soft):
         if c is not None:
             if (run[-1][1], run[-1][2]) not in own_via:
                 vias_.append(at(run[-1]))
+                vcells.add((run[-1][1], run[-1][2]))
             run = [c]
-    # the lanes it is short of its clearance to: their copper within a track's room of a cell of it with none as laid
-    short = [c for c in way if not own[c[0]][c[1], c[2]] and room[c[0]][c[1], c[2]] < need]
+    # the lanes it is short of its clearance to: their copper within a track's room of a cell of it with none as laid,
+    # on the cell's layer -- and within a via's room of a via of it with none as laid, on every layer
+    short, seen_v = [], set()
+    for i, c in enumerate(way):
+        if not own[c[0]][c[1], c[2]] and room[c[0]][c[1], c[2]] < need:
+            short.append((i, c, need, layers[c[0]]))
+        if (c[1], c[2]) in vcells and (c[1], c[2]) not in seen_v:
+            seen_v.add((c[1], c[2]))
+            if vroom[c[1], c[2]] < vneed:
+                short.append((i, c, vneed, None))
     first = {}
-    for i, c in enumerate(short):
+    for i, c, reach, layer in short:
         px, py = at(c)
         for s in lanes.segments:
-            if s.layer != layers[c[0]] or soft[id(s)] in first:
+            if (layer is not None and s.layer != layer) or soft[id(s)] in first:
                 continue
             ax, ay, dx, dy = s.start_x, s.start_y, s.end_x - s.start_x, s.end_y - s.start_y
             L2 = dx * dx + dy * dy
             t = 0.0 if L2 == 0 else max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / L2))
-            if math.hypot(px - ax - t * dx, py - ay - t * dy) < need + clearance + s.width / 2.0:
+            if math.hypot(px - ax - t * dx, py - ay - t * dy) < reach + clearance + s.width / 2.0:
                 first[soft[id(s)]] = i
         for v in lanes.vias:
             if soft[id(v)] not in first and \
-                    math.hypot(px - v.x, py - v.y) < need + clearance + v.size / 2.0:
+                    math.hypot(px - v.x, py - v.y) < reach + clearance + v.size / 2.0:
                 first[soft[id(v)]] = i
     last = cells[-1]
     return dict(lines=lines, vias=vias_, lanes=sorted(first, key=lambda m: (first[m], str(m))),

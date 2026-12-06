@@ -61,12 +61,14 @@ TOP, END, MOUTH, FAR = CY - 0.5, CY + 1.0, CY + 0.5, CY + 5.0       # the fence'
 LEFT, RIGHT = CX - 0.4, CX + 0.4                                    # the two lanes' lines at the stub's end
 
 
-def board(right_to, hairpin=False, more=()):
+def board(right_to, hairpin=False, more=(), half=None, gap=0.0):
     """a two-layer board: U1, a 3x3 array of 0.5 mm pads, its bottom-middle ball on SIG with a stub straight out to
     END and R1's pad on SIG 15 mm off; FENCE's copper round the ball inside the array, down to MOUTH either side;
     lane LA straight down the left of the stub from MOUTH, lane LB down the right and over to x = `right_to` past the
-    stub's end (`hairpin`: LA alone instead, down the left, across under the stub's end and up the right); the back
-    layer full of BACK's tracks, a quarter millimetre apart. `more`: [(x1, y1, x2, y2, net)] on the front"""
+    stub's end (`hairpin`: LA alone instead, down the left, across under the stub's end and up the right, `half` off
+    the stub where given); the back layer full of BACK's tracks, a quarter millimetre apart (`gap`: each stops that
+    far either side of the stub's line, a strip of the back layer free under it). `more`: [(x1, y1, x2, y2, net)] on
+    the front"""
     nets = ['', 'SIG', 'FENCE', 'LA', 'LB', 'BACK']
     pads = []
     for i in range(3):
@@ -86,8 +88,9 @@ def board(right_to, hairpin=False, more=()):
     front = [(CX, CY, CX, END, 1),                                              # the ball's stub
              (LEFT, MOUTH, LEFT, TOP, 2), (LEFT, TOP, RIGHT, TOP, 2), (RIGHT, TOP, RIGHT, MOUTH, 2)]
     if hairpin:
-        front += [(LEFT, MOUTH, LEFT, END + 0.5, 3), (LEFT, END + 0.5, RIGHT, END + 0.5, 3),
-                  (RIGHT, END + 0.5, RIGHT, MOUTH, 3)]
+        hl, hr = (CX - half, CX + half) if half else (LEFT, RIGHT)
+        front += [(hl, MOUTH, hl, END + 0.5, 3), (hl, END + 0.5, hr, END + 0.5, 3),
+                  (hr, END + 0.5, hr, MOUTH, 3)]
     else:
         d = RIGHT - right_to
         front += [(LEFT, MOUTH, LEFT, FAR, 3),
@@ -101,8 +104,9 @@ def board(right_to, hairpin=False, more=()):
                      f'(net {net}) (uuid "f-{n}"))')
     for k in range(int(12 / 0.25) + 1):
         y = CY - 6 + 0.25 * k
-        items.append(f'  (segment (start {CX - 6} {y:.4f}) (end {CX + 6} {y:.4f}) (width 0.1) (layer "B.Cu") (net 5) '
-                     f'(uuid "b-{k}"))')
+        for i, (xa, xb) in enumerate(((CX - 6, CX - gap), (CX + gap, CX + 6)) if gap else ((CX - 6, CX + 6),)):
+            items.append(f'  (segment (start {xa:.4f} {y:.4f}) (end {xb:.4f} {y:.4f}) (width 0.1) (layer "B.Cu") '
+                         f'(net 5) (uuid "b-{k}-{i}"))')
     head = ('(kicad_pcb (version 20241229) (generator "synth") (generator_version "9.0")\n'
             '  (general (thickness 1.6) (legacy_teardrops no))\n  (paper "A4")\n'
             '  (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (37 "F.SilkS" user) (39 "F.Mask" user) '
@@ -195,6 +199,35 @@ if ch is not None:
     check('5. ...its whole room off the standing lane where they run side by side',
           bool(low) and all(LEFT < x <= CLOSED - room + 0.03 for x in low), low)
 check('5. both standing: no way', rb.ball_channel(pcb, ball, fixed, RUNG, {}) is None)
+
+# 6-7. no way out on the ball's layer (LA round the stub's end, a lane's width closer to it than in 2, and FENCE
+# closer inside the array): a strip of the back layer is free under the stub, so the way changes layer there
+import routing_defaults  # noqa: E402
+VFENCE = [(CX - 0.25, TOP, CX - 0.25, CY + 0.3, 2), (CX + 0.25, TOP, CX + 0.25, CY + 0.3, 2)]
+pcb = load(board(None, hairpin=True, half=0.25, gap=0.35, more=VFENCE))
+ball, fixed, soft = asked(pcb)
+check('6-7. the lane round the stub\'s end and the fences cage the ball', caged(pcb, ball, fixed))
+# 6. it changes layer where the cage test takes a via: a site of the route step's tap grid. (A coarse grid for the
+# call, so a site off it shows: taken wherever a via had room, the way changed layer where neither the test that
+# walled the ball nor a later route step puts a via, and the lay read it as asking no lane to move)
+g0, G = routing_defaults.FINE_TAP_GRID_STEP, 0.5
+routing_defaults.FINE_TAP_GRID_STEP = G
+try:
+    ch = rb.ball_channel(pcb, ball, fixed, RUNG, soft)
+finally:
+    routing_defaults.FINE_TAP_GRID_STEP = g0
+on = lambda v: abs(v - G * round(v / G)) <= rb.CAGE_STEP + 1e-6   # noqa: E731
+check('6. on a coarse tap grid the way changes layer at a site of it alone',
+      ch is not None and ch['vias'] and all(on(x) and on(y) for x, y in ch['vias']), ch and ch['vias'])
+# 7. every site under the stub is crowded by LA (a via's room with a cell to spare off the fences and the back
+# layer's tracks, not off the lane): the way takes one all the same, and names the lane, which the lay lifts and
+# routes again round it -- with only the sites that had room taken, there was no way at all, or one 4 mm long
+ch = rb.ball_channel(pcb, ball, fixed, RUNG, soft)
+check('7. a via site the lane crowds: a way is given, changing layer to the free strip',
+      ch is not None and len(ch['vias']) >= 1 and 'B.Cu' in {L for _a, _b, L in ch['lines']},
+      ch and (ch['vias'], {L for _a, _b, L in ch['lines']}))
+check('7. ...and the lane crowding its site named', ch is not None and ch['lanes'] == ['LA'], ch and ch['lanes'])
+check('7. ...with the lane standing, no way', rb.ball_channel(pcb, ball, fixed, RUNG, {}) is None)
 
 print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)

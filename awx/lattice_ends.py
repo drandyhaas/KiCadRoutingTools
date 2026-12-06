@@ -906,6 +906,48 @@ def restore(R, sn):
     R.lat.back(R.ver)
 
 
+CLEAR_REACH = 2         # (carry_over: a route this many lattice steps from a place now kept is taken off)
+CARRIED = [None]        # (a round laid again where it walls: whether carrying the field over changed anything)
+
+
+def carry_over(R, sn, ban, mate=None):
+    """(A ROUND LAID AGAIN WHERE IT WALLS) the array, prepared with more kept (a walled pad's own via's places) or ruled
+    out (`ban` {(x, y): net}), given the state `sn` a round before laid with less: that state put on it, the kept sites it
+    matched carried where they are still the items' own; every route -- a lane, another net's way -- with a point or a
+    via within CLEAR_REACH steps of the places of an item the array now keeps and that state does not match, and every
+    via of another net on a point `ban` rules out, taken off -- a pair's leg with its mate (`mate` {route's name: its
+    mate's}): laid again alone, a leg goes where it can and the pair is left apart; those items matched again.
+    Returns (the items new, the
+    names of the routes taken off, the items new still unmatched) -- the caller lays the routes taken off again"""
+    want = set(R.resv.match.values())        # (the items the array as prepared matches)
+    restore(R, sn)
+    R.resv.match = {s_: it_ for s_, it_ in R.resv.match.items() if it_ in R.resv.items and s_ in R.resv.items[it_]}
+    have = set(R.resv.match.values())
+    new = sorted((it_ for it_ in want if it_ not in have), key=str)
+    sites = {s_ for it_ in new for s_ in R.resv.items[it_]}
+    gone = set()
+    for nm_, r_ in list(R.routes.items()):
+        pts_ = [p_ for _L, p_ in r_['pts']] + ([r_['via']] if r_['via'] is not None else [])
+        hit_ = any(max(abs(p_[0] - s_[0]), abs(p_[1] - s_[1])) <= CLEAR_REACH for p_ in pts_ for s_ in sites)
+        if not hit_ and r_['via'] is not None and ban:
+            # (a point ruled out is a via as drawn, which may stand a hair off its site: within a tenth of a millimetre)
+            net_ = R.others[nm_][0] if nm_ in R.others else None
+            x_, y_ = R.xy(r_['via'])
+            hit_ = any(math.hypot(x_ - bx_, y_ - by_) < 0.1 and bn_ != net_ for (bx_, by_), bn_ in ban.items())
+        if hit_:
+            rip(R, nm_)
+            gone.add(nm_)
+    for nm_ in list(gone):
+        m_ = (mate or {}).get(nm_)
+        if m_ is not None and m_ in R.routes:
+            rip(R, m_)
+            gone.add(m_)
+    for it_ in new:
+        R.resv.aug(it_, set(), lambda s_: taken(R, s_))
+    matched = set(R.resv.match.values())
+    return new, gone, [it_ for it_ in new if it_ not in matched]
+
+
 def settle(R, hold=()):
     """THE ONE GATE a change of the lattice's state passes -- a lane put, another net's way put: the kept sites it
     stands on (`hold`) are given up for others, and then EVERY supply ball is read again on the state as it now
@@ -1274,7 +1316,7 @@ def rivers(st):
     return {n_: i_ for i_, n_ in enumerate(lad)}
 
 
-def solve_pair(cap, Bp, rules, layers, passes=6, ban=None, start=0, laid=None, far=()):
+def solve_pair(cap, Bp, rules, layers, passes=6, ban=None, start=0, laid=None, far=(), prev=None):
     """ONE BUS BETWEEN TWO BALL ARRAYS: the bus of capture `cap` on the board `Bp` (parsed), its lanes LINED UP -- a
     lane's cost at an array is how far its place round it is from its place round the other, each in its array's own
     spread, so the lanes keep one order at both -- routed one at a time and again, in passes, until none moves; the
@@ -1284,8 +1326,10 @@ def solve_pair(cap, Bp, rules, layers, passes=6, ban=None, start=0, laid=None, f
     lanes are taken in -- 0 by name, 1 by their balls' place across the trunk at the source, 2 the same the other way,
     3 by their place at the destination, 4 by the capture's rivers. `laid` (the source's array's state, the
     destination's: state()): a search of this start made elsewhere on the same captures and board -- the two arrays are
-    prepared as the search prepares them and that state put on them, nothing searched. Returns (the source's array, the
-    destination's, the state's worth: est())"""
+    prepared as the search prepares them and that state put on them, nothing searched. `prev` (the same): the state a
+    round before laid with less kept (`far`) or ruled out (`ban`) -- put on the arrays as prepared here, what stands on a
+    place now kept or ruled out taken off (carry_over), and only that laid again, the passes over it alone. Returns (the
+    source's array, the destination's, the state's worth: est())"""
     import pickle  # noqa: F401
     st = dict(cap['st'])
 
@@ -1317,7 +1361,8 @@ def solve_pair(cap, Bp, rules, layers, passes=6, ban=None, start=0, laid=None, f
     A = RE.Array(pcb, st['sref'], layers, rules, centre(drefs[0]))
     B = RE.Array(pcb, drefs[0], layers, rules, centre(st['sref']))
     # (the sites a walled pad's lesson names: a via there of that pad's own net alone)
-    for (bx_, by_), bn_ in (ban or {}).items():
+    ban_pts = dict(ban or {})
+    for (bx_, by_), bn_ in ban_pts.items():
         for R_ in (A, B):
             for i_ in range(R_.ni):
                 for j_ in range(R_.nj):
@@ -1793,6 +1838,20 @@ def solve_pair(cap, Bp, rules, layers, passes=6, ban=None, start=0, laid=None, f
         restore(A, laid[0])
         restore(B, laid[1])
         return A, B, est()
+    local = None
+    if prev is not None:
+        # (A ROUND LAID AGAIN WHERE IT WALLS: the field the round before laid, put on the arrays; what stands on the
+        # places now kept taken off -- and laid again below, the passes over it alone)
+        local, said_ = set(), []
+        for R, sn_ in zip(Rs, prev):
+            new_, got_, un_ = carry_over(R, sn_, ban_pts, mate)
+            local |= got_
+            if new_ or got_:
+                said_.append(f'{R.ref}: {len(new_)} kept item(s) new, {len(got_)} route(s) taken off'
+                             + (f', unmatched still {un_}' if un_ else ''))
+        print('  the field the round before laid, put on the arrays and laid again where it walls: '
+              + ('; '.join(said_) or 'nothing stands on the places kept'), flush=True)
+        CARRIED[0] = bool(said_)
     if WHY:
         # (WHY another net has no way out on the bare array: its cheapest way, what it holds, which supply ball it
         # cuts off and what that ball's sites and straps then are)
@@ -1826,7 +1885,7 @@ def solve_pair(cap, Bp, rules, layers, passes=6, ban=None, start=0, laid=None, f
                           f'kept sites it holds {sorted(hold)} {"given up" if gave else "CANNOT be given up"}; cuts off {len(cut)}: ' + ' | '.join(say), flush=True)
                     restore(R, sn_)
     n_surf = None
-    if SURF:
+    if SURF and local is None:
         # (THE SURFACE, CHOSEN EXACTLY: which lanes run on the pads' layer at both ends, no via -- each end's ways
         # out there found on the lattice as the board leaves it, a few by each face, and one small model takes the
         # most lanes whose ways stand clear of each other at both arrays and leave in one order at both. The lanes
@@ -1985,6 +2044,8 @@ def solve_pair(cap, Bp, rules, layers, passes=6, ban=None, start=0, laid=None, f
                     print(f'  [first lay] {leg} at {Rs[k].ref} CUTS OFF {sorted((unserved(Rs[k]) - Rs[k].un0) - c0_)}: its way {r_ and r_["pts"]}, via {r_ and r_["via"]}', flush=True)
     log.append(total())
     bot_tried = {}      # lane -> the state's worth when its two ends were last tried on the pads' layer in vain
+    if local is not None:
+        order = [l_ for l_ in order if l_ in local]     # (the passes over the lanes taken off alone)
 
     def improve_():
         for _p in range(passes):
