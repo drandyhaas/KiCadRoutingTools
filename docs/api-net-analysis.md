@@ -17,7 +17,7 @@ import path: `PYTHONPATH=py_router python3 <your script>` (see the
 #### `matches_net_filter`
 
 ```python
-matches_net_filter(net_name: str, patterns: List[str]) -> bool
+matches_net_filter(net_name: str, patterns: List[str], net_names=None) -> bool
 ```
 
 fnmatch-style wildcards (`*`, `?`), with `!` prefix for exclusion. A name
@@ -36,7 +36,13 @@ bus member `D[3]` selects itself, where fnmatch alone reads `[3]` as a class
 such a pattern -- no `*` or `?`, spelling a net in `known_net_names` --
 select that net only (not `D3`); `literal_net_patterns(patterns,
 board_net_names(pcb))` rewrites a filter that way for any fnmatch matcher
-(the fanouts do), and `expand_net_patterns` applies the same rule.
+(the fanouts do), and `expand_net_patterns` applies the same rule. With the
+board's names, a literal with no `/` that is itself a net's WHOLE name names
+that net alone (`named_net`): `ENABLE` is the net `ENABLE`, never also a
+sheet's `TEST/ENABLE`, and `GND` is not also a sheet-local `/Expansion/GND`
+that is a separate net; a name no net carries whole keeps the sheet-path
+reach. `matches_net_filter(name, patterns, net_names)` takes the board's
+names the same way, and every caller holding the board passes them.
 
 #### `expand_net_patterns`
 

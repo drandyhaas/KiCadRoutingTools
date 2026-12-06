@@ -2442,6 +2442,7 @@ def _generate_qfn_fanout_all(footprint: Footprint,
     # QFN fan used to escape them, and on a CM5 module 33 of 70 new vias were
     # on such nets. Same predicate, same disclosure.
     nc_net_ids = single_pad_net_ids(footprint, pcb_data)
+    _bnames = board_net_names(pcb_data)     # (a literal names the net it is: net_queries.named_net)
     if nc_net_ids:
         print(f"  Skipping {len(nc_net_ids)} single-pad/NC net(s) "
               f"(nothing to connect to)")
@@ -2462,7 +2463,7 @@ def _generate_qfn_fanout_all(footprint: Footprint,
         if pad.net_id in nc_net_ids:
             continue
 
-        if net_filter and not matches_net_filter(pad.net_name, net_filter):
+        if net_filter and not matches_net_filter(pad.net_name, net_filter, _bnames):
             continue
 
         pad_info = analyze_pad(pad, layout)
