@@ -98,6 +98,10 @@ def _route(pcb, **kwargs):
             via_size=0.5, via_drill=0.3, grid_step=0.1,
             ordering_strategy='original',
             final_reconcile=False,
+            # the main pass as a top-level run routes it: pre-existing nets
+            # (the WALL) are rip candidates there (e2ffa29), and a run
+            # without a final reconciliation takes none unless asked
+            rip_preexisting=True,
             return_results=True, pcb_data=pcb, **kwargs)
     out = buf.getvalue()
     sys.stdout.write(out)

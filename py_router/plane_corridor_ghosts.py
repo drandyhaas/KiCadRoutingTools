@@ -86,6 +86,14 @@ class CorridorGhosts:
     def drop_net(self, net_id: int):
         self._nets.pop(net_id, None)
 
+    def held(self) -> Dict[int, Tuple[list, list]]:
+        """The ghosts armed now, to hand back to `hold` (a tap's
+        transaction undone puts the registry back as it stood)."""
+        return dict(self._nets)
+
+    def hold(self, nets: Dict[int, Tuple[list, list]]) -> None:
+        self._nets = dict(nets)
+
     def net_ids(self) -> List[int]:
         return sorted(self._nets)
 

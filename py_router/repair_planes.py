@@ -241,109 +241,15 @@ def _via_site_consensus_blocker(pad, pcb_data, blocker_config, net_id,
 # set KICAD_PLANE_PARTIAL_RESTORE=1 to A/B the old policy on a corpus replay.
 _PLANE_PARTIAL_RESTORE = env_knobs.PLANE_PARTIAL_RESTORE
 
-# #517 arm 3 (#480): most-constrained-first repair ordering + immediate
-# reconnect of ripped nets (ordering and window-shrinking are one knob).
-# 'order-only' keeps the net ordering + two-phase pad schedule but SKIPS the
-# per-pad immediate reconnect: repeated in-process batch_route calls route
-# against a stale world (arm-D spartan6 hit 885 DRC from grazes all over the
-# board; the write-list purge fixed the re-rip double-emission but not this).
-# The window-shrink half needs its own debugging session; the ordering half
-# is measurable without it.
-# #517: repair ordering + reconnect timing. DEFAULT is 'adaptive' -- the
-# arm-I winner from the 2026-07-30 A/B ladder: most-constrained-first net
-# order, two-phase pads (free-space taps first, rip-requiring pads last),
-# and immediate reconnects only when the phase-2 rip queue is SHORT at
-# phase start. The G/H split was cleanly predicted by rip pressure: boards
-# whose phases held <=12 rip pads won with immediate reconnects (astro +5,
-# zynq2 +4, apple2e full), boards with >=19 lost hard (spartan6 -15,
-# allwinner -12: each early reconnect locks routes into a still-evolving
-# world). Corpus gate (sets 1-5, 75 boards): completion flat, drc -7,
-# rips -58%, refusals -49%, ~15% faster.
-# KICAD_PLANE_REPAIR_ORDERING: 'adaptive' (default) | 'order-only' (no
-# immediate reconnects) | '1'/'full' (always-immediate). Any other value is
-# 'adaptive'.
-_ORDERING_MODE = os.environ.get('KICAD_PLANE_REPAIR_ORDERING', 'adaptive') \
-    .strip().lower() or 'adaptive'
-_PLANE_IMMEDIATE_RECONNECT = _ORDERING_MODE in ('1', 'full')
-_PLANE_ADAPTIVE_RECONNECT = _ORDERING_MODE not in ('1', 'full', 'order-only',
-                                                   'orderonly')
-try:
-    _PLANE_IMMEDIATE_MAX_PENDING = int(os.environ.get(
-        'KICAD_PLANE_IMMEDIATE_MAX_PENDING', '14') or 14)
-except ValueError:
-    _PLANE_IMMEDIATE_MAX_PENDING = 14
-
-# #540: the rip-pressure count above cannot see CORRIDOR COUPLING. A short
-# phase whose rips are bus siblings (allwinner_h3_ddr3: a 9-pad DDR phase, all
-# victims /DDR3 16x1/SDQ*, SA*, ...) passes the <=14 gate, and each immediate
-# reconnect then locks the shared corridor against the siblings ripped by the
-# NEXT pad (44 complete vs 53 under order-only). zynq2's 12-pad phase of
-# INDEPENDENT signals (+1V8, PL_CLK, /TX_EN, ...) is a genuine immediate win
-# (+4), so the fix is per-net, not a phase flip: a ripped net whose name is
-# bus-coupled to any PENDING casualty (an earlier phase's deferred batch) or
-# to any net this phase already ripped (even ones whose immediate reconnect
-# succeeded -- daisho's one-sibling-per-pad rip sequence) defers to the
-# end-of-run batch (where siblings negotiate the corridor together);
-# uncoupled nets keep reconnecting immediately. Coupling = shared NON-ROOT sheet prefix (>=2 nets -- '/A5' and
-# '/TX1' live in the root sheet and do not couple) or shared digit-stripped
-# name stem (>=3 nets, stem >=2 chars, power-rail names excluded so +1V8/+1V0
-# never couple). KICAD_PLANE_IMMEDIATE_COUPLING=0 restores the pure count gate.
-_PLANE_IMMEDIATE_COUPLING = os.environ.get(
-    'KICAD_PLANE_IMMEDIATE_COUPLING', '1').strip().lower() \
-    not in ('0', 'off', 'no')
-_POWER_RAIL_RE = re.compile(r'^[+-]|^(vcc|vdd|vss|vbus|vbat|gnd)', re.IGNORECASE)
-_BUS_STEM_STRIP_RE = re.compile(r'(?:[0-9]+|[PN])+$')
-
-
-def _bus_group_keys(name: str) -> List[Tuple[str, str]]:
-    """Coupling-group keys for one net name: its hierarchical sheet path (if
-    not the root sheet) and its trailing-index-stripped stem (SDQ5/SDQ14 ->
-    'SDQ', SDQS0P/SDQS0N -> 'SDQS'; names without a trailing index have no
-    stem key -- SCAS/SRAS only couple through their sheet)."""
-    keys: List[Tuple[str, str]] = []
-    base = name
-    if '/' in name:
-        pfx, base = name.rsplit('/', 1)
-        if pfx:
-            keys.append(('sheet', pfx))
-    if base and not _POWER_RAIL_RE.match(base):
-        stem = _BUS_STEM_STRIP_RE.sub('', base)
-        if len(stem) >= 2 and stem != base:
-            keys.append(('stem', stem))
-    return keys
-
-
-def _corridor_coupled_ids(candidate_ids, pending_rip_ids, pcb_data) -> Set[int]:
-    """#540: the subset of candidate_ids that are bus-coupled to another net
-    in pending_rip_ids (which includes the candidates themselves). The
-    population must be the UNION of two histories:
-    - every net currently off the board awaiting reconnect, including earlier
-      phases' deferred batches (allwinner's lone VCC-DRAM-phase rip of SDQ1
-      had no phase sibling, but dozens of /DDR3 siblings from the GND phase
-      sat ripped, and its immediate reconnect claimed their corridors with
-      maximum freedom), and
-    - every net ripped earlier in THIS phase even if its immediate reconnect
-      SUCCEEDED (daisho ripped /ddr2/A1, VREF, DQ11 one pad at a time with a
-      successful reconnect between each -- pending-only sees a population of
-      one at every decision and never fires, yet each reconnect locks the
-      corridor against the sibling the next pad rips)."""
-    if not _PLANE_IMMEDIATE_COUPLING:
-        return set()
-
-    def _nm(nid):
-        return pcb_data.nets[nid].name if nid in pcb_data.nets else ''
-
-    counts: Dict[Tuple[str, str], int] = {}
-    for nid in set(pending_rip_ids):
-        for k in _bus_group_keys(_nm(nid)):
-            counts[k] = counts.get(k, 0) + 1
-    coupled = set()
-    for nid in set(candidate_ids):
-        for k in _bus_group_keys(_nm(nid)):
-            if counts.get(k, 0) >= (2 if k[0] == 'sheet' else 3):
-                coupled.add(nid)
-                break
-    return coupled
+# #517 (#480): repair ORDER -- most-constrained-first net order, and two
+# phases of pads (free-space taps first, rip-requiring pads last; the
+# 2026-07-30 A/B ladder's winner, sets 1-5: completion flat, drc -7, rips
+# -58%, refusals -49%). WHEN the nets a tap ripped are reconnected is the
+# tap's own: a tap that rips is one transaction with its victims'
+# reconnects (`_repair_planes_all`'s `_rip_tap`) -- they are routed again
+# at once, round the tap, and a tap one of them cannot be routed round is
+# undone. No net is off the board between two pads, so there is no queue
+# of casualties to defer and no reconnect timing to choose.
 
 # #517 arm 4, DEFAULT ON: at the end-of-run reconnect, try a verbatim
 # identity-restore of each casualty's ORIGINAL copper before re-routing it
@@ -417,6 +323,99 @@ def _ghost_kwargs(corridor_ghosts, batch_net_ids):
 def _seg_piece_key(x0, y0, x1, y1, layer):
     a, b = (round(x0, 4), round(y0, 4)), (round(x1, 4), round(y1, 4))
     return (min(a, b), max(a, b), layer)
+
+
+class _BoardState:
+    """The board's copper and the run's books as they stand, to put back
+    exactly: the undo of a tap's transaction (`_repair_planes_all`'s
+    `_rip_tap`). Every track and via with its own values (a sub-run may move
+    an end in place), the engine's lists and records in place (their holders
+    keep their references), the run's ledgers a nested route shares
+    (rip_up_reroute.RUN_LEDGERS), the corridor ghosts, and what the run
+    discloses of its copper: the smallest clearance it used (the board's
+    `min_clearance_used` and clearance_ledger, which set the output's DRC
+    floor) and fab_tiers' narrowings -- copper an undone transaction laid
+    does not ship, so it lowers no floor and is named in no disclosure.
+    Restoring it also invalidates what was computed from the copper in
+    between."""
+
+    @staticmethod
+    def _copy(v):
+        one = lambda x: (list(x) if isinstance(x, list) else set(x) if isinstance(x, set)  # noqa: E731
+                         else dict(x) if isinstance(x, dict) else x)
+        return {k: one(x) for k, x in v.items()} if isinstance(v, dict) else one(v)
+
+    def __init__(self, pcb_data, lists=(), records=(), ghosts=None):
+        from rip_up_reroute import RUN_LEDGERS
+        self.pcb = pcb_data
+        self.segments = [(o, dict(vars(o))) for o in pcb_data.segments]
+        self.vias = [(o, dict(vars(o))) for o in pcb_data.vias]
+        self.lists = [(l, list(l)) for l in lists]
+        self.records = [(d, dict(d)) for d in records]
+        self.names = RUN_LEDGERS
+        self.ledgers = {n: self._copy(getattr(pcb_data, n)) for n in RUN_LEDGERS
+                        if hasattr(pcb_data, n)}
+        self.ghosts = ghosts
+        self.ghost_nets = ghosts.held() if ghosts is not None else None
+        import clearance_ledger
+        import fab_tiers
+        self.min_used = pcb_data.board_info.min_clearance_used
+        self.ledger_min = clearance_ledger.get_min()
+        led = fab_tiers._LEDGER
+        self.fab_ledger = {'narrowed': [dict(r) for r in led['narrowed']],
+                           'fab_tier': list(led['fab_tier']),
+                           'ceiling_lowered': {k: dict(r) for k, r in
+                                               led['ceiling_lowered'].items()}}
+
+    def copper(self, net_id):
+        """(tracks, vias) the net had when the state was taken"""
+        return ([o for o, _d in self.segments if o.net_id == net_id],
+                [o for o, _d in self.vias if o.net_id == net_id])
+
+    def restore(self):
+        for o, d in self.segments + self.vias:
+            vars(o).clear()
+            vars(o).update(d)
+        self.pcb.segments = [o for o, _d in self.segments]
+        self.pcb.vias = [o for o, _d in self.vias]
+        for l, was in self.lists:
+            l[:] = was
+        for d, was in self.records:
+            d.clear()
+            d.update(was)
+        for n in self.names:
+            now = getattr(self.pcb, n, None)
+            if n not in self.ledgers:
+                if hasattr(now, 'clear'):
+                    now.clear()             # (made since: empty, as a run begins)
+                elif now is not None:
+                    delattr(self.pcb, n)
+                continue
+            was = self._copy(self.ledgers[n])
+            if isinstance(now, list) and isinstance(was, list):
+                now[:] = was
+            elif isinstance(now, (dict, set)) and type(now) is type(was):
+                now.clear()
+                now.update(was)
+            else:
+                setattr(self.pcb, n, was)
+        if self.ghosts is not None:
+            self.ghosts.hold(self.ghost_nets)
+        import clearance_ledger
+        import fab_tiers
+        self.pcb.board_info.min_clearance_used = self.min_used
+        clearance_ledger._min_clearance = self.ledger_min
+        fab_tiers._LEDGER['narrowed'] = [dict(r) for r in self.fab_ledger['narrowed']]
+        fab_tiers._LEDGER['fab_tier'] = list(self.fab_ledger['fab_tier'])
+        fab_tiers._LEDGER['ceiling_lowered'] = {
+            k: dict(r) for k, r in self.fab_ledger['ceiling_lowered'].items()}
+        bump_copper_epoch(self.pcb)
+        try:
+            from plane_fill_model import _CACHE_ATTR
+            if hasattr(self.pcb, _CACHE_ATTR):
+                delattr(self.pcb, _CACHE_ATTR)
+        except ImportError:
+            pass
 
 
 def _return_purged_copper(write_lists, purged, keep_segs, keep_vias):
@@ -1915,17 +1914,182 @@ def _repair_planes_all(
                 if plane_oracle.n_floating_items:
                     print(f"    (plane oracle: {plane_oracle.n_floating_items} "
                           f"floating same-net item(s) excluded as tap targets)")
+
+                def _rip_tap(pad, pad_layer, first_failure):
+                    """A TAP THAT RIPS IS ONE TRANSACTION WITH ITS VICTIMS'
+                    RECONNECTS. The tap is found with nets ripped for it
+                    (`_tap_pad_with_ripup`); the nets it left off the board
+                    are routed again at once, round the tap; and the tap
+                    stands only if every one of them -- and every other net
+                    whose copper that reconnect moved -- ends no worse
+                    joined than it was. Otherwise the board and the run's books go
+                    back as they were before the rip (`_BoardState`: the
+                    tap's via and tracks off the board and off the write
+                    lists, every victim as it was, whatever the reconnect
+                    moved besides), the nets that could not be routed round
+                    the tap are barred from being ripped for this pad, and
+                    the tap is looked for again -- another site, another
+                    set of victims. A pad no tap serves without costing a
+                    net its route is left unserved and named: a supply pad
+                    joined at the price of a routed net is no repair.
+
+                    A tap that FAILS after ripping leaves the board as it
+                    found it too: it laid nothing, so the state before the
+                    rip is the exact one, and no net stays off the board
+                    for a later pad's copper to take its corridor.
+
+                    It used to be committed as soon as the tap alone
+                    succeeded. The victim's reconnect then failed against
+                    the tap's own copper in its corridor, its original
+                    copper was refused for the same reason at the end of
+                    the run, and the board shipped the net open: one supply
+                    pad's via bought with a whole routed signal (measured:
+                    a refusal naming the pad's tap as the only occupier,
+                    the same in every pass of the chain).
+
+                    -> the tap's result for the caller to lay, or None."""
+                    from check_connected import check_net_connectivity
+                    live = return_results or not dry_run
+                    barred: Set[int] = set()
+                    zones = list(getattr(pcb_data, 'zones', None) or [])
+                    label = f"{pad.component_ref}.{pad.pad_number}"
+
+                    def _open(nid, segs, vias):
+                        """how many of the net's pads its copper leaves off"""
+                        res = check_net_connectivity(
+                            nid, [s for s in segs if s.net_id == nid],
+                            [v for v in vias if v.net_id == nid],
+                            pcb_data.pads_by_net.get(nid, []),
+                            [z for z in zones if z.net_id == nid],
+                            pcb_data=pcb_data)
+                        return 0 if res.get('connected') else max(
+                            1, len(res.get('disconnected_pads') or ()))
+
+                    while True:
+                        # (a CLI dry run reconnects nothing: it shows the
+                        # taps, and writes none of this)
+                        was = _BoardState(
+                            pcb_data,
+                            lists=(all_new_segments, all_new_vias, ripped_net_ids,
+                                   inplace_reconnected_ids, partial_restores,
+                                   file_strip_segments, file_strip_vias),
+                            records=(_copper_provenance,),
+                            ghosts=corridor_ghosts) if live else None
+                        n0, p0 = len(ripped_net_ids), len(partial_restores)
+                        rr = _tap_pad_with_ripup(
+                            pad, pad_layer, net_id, pcb_data, tap_config, config,
+                            max_search_radius, via_size, via_drill, max_rip_nets,
+                            plane_net_ids | barred, first_failure,
+                            ripped_net_ids, verbose,
+                            distant_trace_radius=distant_radius,
+                            shared_via_maps=shared_maps,
+                            partial_restores=(partial_restores
+                                              if _PLANE_PARTIAL_RESTORE
+                                              else None),
+                            plane_oracle=plane_oracle,
+                            corridor_ghosts=corridor_ghosts,
+                            write_lists=(all_new_segments, all_new_vias))
+                        if not live:
+                            return rr
+                        off = list(dict.fromkeys(
+                            ripped_net_ids[n0:]
+                            + [e[0] for e in partial_restores[p0:]]))
+                        if rr is None:
+                            if off:
+                                was.restore()
+                                shared_maps.drop_maps()
+                            return None
+                        if not off:
+                            return rr       # (every net it ripped is back whole)
+                        names = ', '.join(pcb_data.nets[n].name for n in off
+                                          if n in pcb_data.nets)
+                        before = {n: _open(n, *was.copper(n)) for n in off}
+                        # the tap's copper stands while its victims are routed
+                        # round it
+                        std_v, std_s, std_o = [], [], []
+                        if rr.via is not None:
+                            all_new_vias.append(rr.via)
+                            std_v.append(rr.via)
+                            std_o.append(Via(
+                                x=rr.via['x'], y=rr.via['y'], size=rr.via['size'],
+                                drill=rr.via['drill'], layers=['F.Cu', 'B.Cu'],
+                                net_id=net_id))
+                            pcb_data.vias.append(std_o[-1])
+                        for s in rr.segments:
+                            all_new_segments.append(s)
+                            std_s.append(s)
+                            std_o.append(Segment(
+                                start_x=s['start'][0], start_y=s['start'][1],
+                                end_x=s['end'][0], end_y=s['end'][1],
+                                width=s['width'], layer=s['layer'],
+                                net_id=s['net_id']))
+                            pcb_data.segments.append(std_o[-1])
+                        print(f"tap found; {len(off)} net(s) it ripped "
+                              f"routed again before it is kept: {names}")
+                        _reconnect_ripped_now(off)
+                        on_board = {id(o) for o in pcb_data.segments} | {
+                            id(o) for o in pcb_data.vias}
+                        # (the nets judged: the tap's victims, and any net the
+                        # reconnect took copper from or laid copper for)
+                        had = {id(o) for o, _d in was.segments + was.vias}
+                        moved = {o.net_id for o, _d in was.segments + was.vias
+                                 if id(o) not in on_board}
+                        moved |= {o.net_id for o in
+                                  list(pcb_data.segments) + list(pcb_data.vias)
+                                  if id(o) not in had}
+                        for n in sorted(moved - {net_id, 0} - set(off)):
+                            if n in pcb_data.nets:
+                                before[n] = _open(n, *was.copper(n))
+                        worse = [n for n in before
+                                 if _open(n, pcb_data.segments, pcb_data.vias)
+                                 > before[n]]
+                        if not worse and all(id(o) in on_board for o in std_o):
+                            # kept: the caller lays the tap's copper once
+                            gone = {id(o) for o in std_o}
+                            pcb_data.segments = [o for o in pcb_data.segments
+                                                 if id(o) not in gone]
+                            pcb_data.vias = [o for o in pcb_data.vias
+                                             if id(o) not in gone]
+                            gone = {id(d) for d in std_v + std_s}
+                            all_new_vias[:] = [d for d in all_new_vias
+                                               if id(d) not in gone]
+                            all_new_segments[:] = [d for d in all_new_segments
+                                                   if id(d) not in gone]
+                            # The reconnect laid the victims' new copper
+                            # without telling the shared via maps, and the
+                            # caller's note_pass_copper re-syncs their copper
+                            # counts: kept, the next pad's tap read a map
+                            # without that copper and could put its via on
+                            # a victim's new track. Built again on demand.
+                            shared_maps.drop_maps()
+                            print(f"    Pad {label} ({pad_layer})...",
+                                  end=" ", flush=True)
+                            return rr
+                        was.restore()
+                        shared_maps.drop_maps()
+                        # (the nets left worse off are barred; where none of
+                        # them is a net this tap ripped -- the harm was done
+                        # to a third -- the ripped ones are too, so that the
+                        # next try is never this one again)
+                        barred.update(worse)
+                        if not set(worse) & set(off):
+                            barred.update(off)
+                        lost = ', '.join(pcb_data.nets[n].name
+                                         for n in (worse or off)
+                                         if n in pcb_data.nets)
+                        print(f"    Pad {label} ({pad_layer})... {YELLOW}tap "
+                              f"undone: {lost} cannot be routed round it; "
+                              f"the board is as it was{RESET}...",
+                              end=" ", flush=True)
+
                 # #517 arm 3: pads run in two phases: phase 1 tries every
                 # pad WITHOUT rips (free-space claims first, none of them
                 # contested); pads that would need a rip are deferred to
-                # phase 2, where each rip's nets reconnect IMMEDIATELY after
-                # the tap commits, so at most one vacated corridor is ever
-                # open.
+                # phase 2, where each tap that rips is a transaction with
+                # its victims' reconnects (`_rip_tap`), so no vacated
+                # corridor is open between two pads.
                 _pad_queue = [(p, l, False) for (p, l) in unconnected]
                 _deferred_rip: List = []
-                _phase2_immediate = False
-                _phase_rip_ids: List[int] = []  # #540: phase rip history,
-                #   kept even after a successful immediate reconnect
                 # Progress counts each PHASE on its own (#1751): a deferred
                 # pad is tried again in phase 2, so one count over
                 # `unconnected` reached 3/2.
@@ -1934,18 +2098,10 @@ def _repair_planes_all(
                 _pr_phase = ""
                 while _pad_queue or _deferred_rip:
                     if not _pad_queue:
-                        _phase2_immediate = _PLANE_IMMEDIATE_RECONNECT or (
-                            _PLANE_ADAPTIVE_RECONNECT
-                            and len(_deferred_rip)
-                            <= _PLANE_IMMEDIATE_MAX_PENDING)
-                        _mode_note = ""
-                        if _PLANE_ADAPTIVE_RECONNECT:
-                            _mode_note = (" [adaptive: immediate]"
-                                          if _phase2_immediate else
-                                          " [adaptive: deferred to end batch]")
                         print(f"    (#517 ordering: phase 2 -- "
-                              f"{len(_deferred_rip)} rip-requiring pad(s)"
-                              f"{_mode_note})")
+                              f"{len(_deferred_rip)} rip-requiring pad(s), "
+                              f"each tap one transaction with the nets it "
+                              f"rips)")
                         _pad_queue = [(p, l, True) for (p, l) in _deferred_rip]
                         _deferred_rip = []
                         _pr_idx = -1
@@ -1974,7 +2130,6 @@ def _repair_planes_all(
                         plane_oracle=plane_oracle,
                         corridor_ghosts=corridor_ghosts,
                         plane_tap=True)  # #1179
-                    _rips_before = len(ripped_net_ids)
                     if (not result.success and rip_blocker_nets
                             and _protection_read):
                         if not _allow_rip:
@@ -1987,18 +2142,7 @@ def _repair_planes_all(
                             continue
                         # Rip the signal net(s) blocking this pad's trace and retry
                         # (the ripped nets are re-routed after the repair pass).
-                        rr = _tap_pad_with_ripup(
-                            pad, pad_layer, net_id, pcb_data, tap_config, config,
-                            max_search_radius, via_size, via_drill, max_rip_nets,
-                            plane_net_ids, result, ripped_net_ids, verbose,
-                            distant_trace_radius=distant_radius,
-                            shared_via_maps=shared_maps,
-                            partial_restores=(partial_restores
-                                              if _PLANE_PARTIAL_RESTORE
-                                              else None),
-                            plane_oracle=plane_oracle,
-                            corridor_ghosts=corridor_ghosts,
-                            write_lists=(all_new_segments, all_new_vias))
+                        rr = _rip_tap(pad, pad_layer, result)
                         if rr is not None:
                             result = rr
                     if result.success:
@@ -2044,34 +2188,6 @@ def _repair_planes_all(
                     else:
                         failed_repair_pads.append(f"{pad.component_ref}.{pad.pad_number} ({net_name})")
                         print(f"{RED}FAILED{RESET}")
-                    if (_phase2_immediate and _allow_rip
-                            and len(ripped_net_ids) > _rips_before
-                            and (return_results or not dry_run)):
-                        # #517 arm 3: this pad's rips (tap committed OR failed
-                        # with unrestorable pieces) reconnect NOW, while their
-                        # corridors are still exactly as the rip left them.
-                        # #540: EXCEPT nets bus-coupled to a PENDING casualty
-                        # (any phase's deferred batch) or to ANY net this
-                        # phase already ripped -- an early sibling's
-                        # reconnect locks the shared corridor against the
-                        # rest, so coupled nets wait and negotiate it
-                        # together in the end-of-run batch.
-                        _newly = list(ripped_net_ids[_rips_before:])
-                        _phase_rip_ids.extend(_newly)
-                        _coupled = _corridor_coupled_ids(
-                            _newly, set(ripped_net_ids) | set(_phase_rip_ids),
-                            pcb_data)
-                        if _coupled:
-                            _cnames = sorted(
-                                pcb_data.nets[_n].name for _n in _coupled
-                                if _n in pcb_data.nets)
-                            print(f"    (#540 coupling: deferred "
-                                  f"{len(_coupled)} bus-coupled net(s) to end "
-                                  f"batch: {', '.join(_cnames)})")
-                        _uncoupled = [_n for _n in _newly
-                                      if _n not in _coupled]
-                        if _uncoupled:
-                            _reconnect_ripped_now(_uncoupled)
 
         # Build obstacle map for this net
         if progress_callback:
@@ -2306,6 +2422,19 @@ def _repair_planes_all(
                 continue
             pcb_data.segments.extend(_osegs4)
             pcb_data.vias.extend(_ovias4)
+            # The net is back as the input wrote it and the writer keeps that
+            # text: what a FAILED immediate reconnect of it laid is off the
+            # board (dropped with the ripped nets' copper just above) and must
+            # leave the write lists too. The net leaves every list the
+            # write-list reconcile below scopes itself by, so nothing after
+            # this withdraws it: the partial reroute, found while another
+            # casualty was off the board, shipped on top of the original --
+            # across the stub that casualty's refused restore then kept
+            # (measured: a via against a track, KiCad shorting_items).
+            all_new_segments[:] = [d for d in all_new_segments
+                                   if d.get('net_id') != _cid]
+            all_new_vias[:] = [d for d in all_new_vias
+                               if d.get('net_id') != _cid]
             for _po in _osegs4:
                 _prov_seg(_po.net_id, _po.layer, _po.start_x, _po.start_y,
                           _po.end_x, _po.end_y, 'restore-first')

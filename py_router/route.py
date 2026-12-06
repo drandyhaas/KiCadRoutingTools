@@ -4622,9 +4622,19 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     # unrecoverable victims were term3_ecp5's +1V1//PF37+//PE26+ opens.
     # The sub-run falls back to hinted #103 authority only (explicitly
     # ripped nets join its routing scope as first-class targets).
+    # So EVERY run without a final reconciliation of its own takes no
+    # candidate unless its caller says so. (Its casualty reconcile still
+    # runs, but only puts a victim's copper back where it is still clear,
+    # else keeps a stub; the reconciliation's retries are what it lacks.)
+    # The plane repair's sub-runs (a tap's immediate
+    # reconnect, the end-of-run reconnect, a region join's strap) pass
+    # final_reconcile=False too, and one of them -- reconnecting the net a
+    # supply pad's via had taken up -- took up a third net's escape and left
+    # it a stub: the tap stood, counted as one net routed again, and the
+    # third net shipped open.
     if (rip_preexisting
             if rip_preexisting is not None
-            else os.environ.get('KICAD_RIP_PREEXISTING', '1') != '0'):
+            else final_reconcile and os.environ.get('KICAD_RIP_PREEXISTING', '1') != '0'):
         from net_queries import split_net_patterns, net_pattern_matches
         _pe_to_route = set(all_net_ids_to_route)
         _pe_zone_nids = {z.net_id for z in pour_zones(pcb_data.zones)}
@@ -7478,6 +7488,11 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     def _cap_moves_to_file666(board_file, where):
         """CLI: apply every unapplied queued move to `board_file`."""
         _pend = _take_shipped666(_cap_moves_pending666(), where, board_file)
+        if _pend:
+            # (...each checked again against the board as it now is: a net
+            # routed after it was queued may have taken its place)
+            from net_rescue import recheck_cap_moves
+            _pend = recheck_cap_moves(pcb_data, _pend, config)
         if not _pend:
             return
         try:
@@ -7576,6 +7591,11 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         staged board, at the CLI's sequence point; with no staged board the
         re-weld is the applier's (marked so in pending_cap_moves)."""
         _pend = _take_shipped666(_cap_moves_pending666(), where)
+        if _pend:
+            # (...each checked again against the board as it now is, as the
+            # CLI's are: net_rescue.recheck_cap_moves)
+            from net_rescue import recheck_cap_moves
+            _pend = recheck_cap_moves(pcb_data, _pend, config)
         if not _pend:
             return
         from net_rescue import mirror_cap_moves, cap_move_reweld_spec

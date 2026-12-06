@@ -1283,7 +1283,7 @@ def _fold_into_result(state, prev, merged):
 
 
 def _find_cap_relocation(pcb_data, fp, extra_avoid_vias, extra_avoid_segs,
-                         clearance, max_disp=3.0, config=None):
+                         clearance, max_disp=3.0, config=None, first=None):
     """#666/IO_9: nearest legal position for a 2-pad movable passive whose
     pad conflicts with a rescue via -- minimal displacement, rotation kept,
     exact-checked (pads vs all foreign copper incl. the pending escape
@@ -1296,7 +1296,8 @@ def _find_cap_relocation(pcb_data, fp, extra_avoid_vias, extra_avoid_segs,
     clearance check_drc grades the pair at (#1136,
     `pad_pair_clearance_before_override`: the track's layer, or the copper
     the two share), starting from `clearance`; without one, at `clearance`.
-    A same-net pad keeps `clearance`."""
+    A same-net pad keeps `clearance`. `first` (x, y): a place asked before
+    the nearest ones -- a queued move's own, kept while it is still legal."""
     import math as _m
     from geometry_utils import point_to_segment_distance as _p2s
 
@@ -1326,6 +1327,8 @@ def _find_cap_relocation(pcb_data, fp, extra_avoid_vias, extra_avoid_segs,
             cands.append((r, fp.x + r * _m.cos(th), fp.y + r * _m.sin(th)))
         r += step
     cands.sort(key=lambda c: c[0])
+    if first is not None:
+        cands.insert(0, (0.0, first[0], first[1]))
 
     def _pad_ok(px, py, pad):
         half = max(pad.size_x, pad.size_y) / 2.0
@@ -1358,7 +1361,34 @@ def _find_cap_relocation(pcb_data, fp, extra_avoid_vias, extra_avoid_segs,
                 # a same-net (through-hole) pad keeps the flat value
                 _c2 = (clearance if p2.net_id == pad.net_id and p2.net_id
                        else _clr(pad, p2.net_id, other_pad=p2))
-                if _m.hypot(max(_gx, 0.0), max(_gy, 0.0)) < _c2:
+                if not (getattr(p2, 'rect_rotation', 0.0)
+                        or getattr(pad, 'rect_rotation', 0.0)):
+                    if _m.hypot(max(_gx, 0.0), max(_gy, 0.0)) < _c2:
+                        return False
+                    continue
+                # ...a TILTED pad (a part at 45 degrees): its board-space
+                # size is no box of it, and that test passed a decap's pad
+                # 0.1 mm into a tilted neighbour's. The exact edge-to-edge
+                # test check_drc grades it by, where the two can be near
+                if _m.hypot(p2.global_x - px, p2.global_y - py) >= \
+                        _m.hypot(p2.size_x, p2.size_y) / 2.0 \
+                        + _m.hypot(pad.size_x, pad.size_y) / 2.0 + _c2:
+                    continue
+                import copy as _cp
+                from check_drc import check_pad_pad_overlap
+                _q = _cp.copy(pad)
+                _q.global_x, _q.global_y = px, py
+                if getattr(pad, 'polygons', None):
+                    # (a chamfered, trapezoid or custom pad's outline is in
+                    # board coordinates: it moves with the copy, or the test
+                    # measures the pad where it stands)
+                    _ox, _oy = px - pad.global_x, py - pad.global_y
+                    _q.polygons = [[(x + _ox, y + _oy) for x, y in _poly]
+                                   for _poly in pad.polygons]
+                if check_pad_pad_overlap(
+                        _q, p2, _c2,
+                        list(pcb_data.board_info.copper_layers or ()),
+                        clearance_margin=0.0)[0]:
                     return False
         bb = pcb_data.board_info.board_bounds
         if bb and not (bb[0] + 0.55 <= px <= bb[2] - 0.55
@@ -1399,6 +1429,78 @@ def _cap_conflicts(pcb_data, fan_vias, net_id, config) -> dict:
                             p2, net_id)):
                     conf[f2.reference] = f2
     return conf
+
+
+def recheck_cap_moves(pcb_data, moves, config, log=print, avoid_vias=()) -> list:
+    """#666: each queued cap move checked again at the SEQUENCE POINT that
+    applies it, against the board as it now is (`pcb_data`, the model every
+    route of the run was added to), its cap still where it stood.
+
+    A move is verified when the rescue queues it, and the run goes on: a net
+    routed after that knows nothing of the cap's new place, and lays its
+    copper there. Applied as queued, a decoupling cap moved off a rescue via
+    landed on a supply track and another net's via laid since (0.15 mm into
+    each), and the board shipped shorted. So the move goes where
+    `_find_cap_relocation` finds the nearest legal place NOW -- the place
+    queued, while nothing has come to it since -- and a cap with none left
+    is not moved, said so. Returns the moves to apply; a refused one is
+    marked `_666_done` 'refused'. `avoid_vias`: vias not on the model yet (a
+    rescue's escape, at the queue) the cap must clear too."""
+    import math as _m
+    keep = []
+    for mv in moves or []:
+        fp = pcb_data.footprints.get(mv['reference'])
+        if fp is None:
+            keep.append(mv)
+            continue
+        np_ = _find_cap_relocation(pcb_data, fp, list(avoid_vias), [],
+                                   config.clearance, config=config,
+                                   first=(mv['new_x'], mv['new_y']))
+        if np_ is None:
+            mv['_666_done'] = 'refused'
+            log(f"  #666 scoped cap move: {mv['reference']} NOT moved -- "
+                f"its place ({mv['new_x']:.2f},{mv['new_y']:.2f}) is taken "
+                f"by copper laid since it was queued, and no legal place is "
+                f"left")
+            continue
+        if _m.hypot(np_[0] - mv['new_x'], np_[1] - mv['new_y']) > 1e-6:
+            log(f"  #666 scoped cap move: {mv['reference']} -- its place "
+                f"({mv['new_x']:.2f},{mv['new_y']:.2f}) taken by copper laid "
+                f"since it was queued; to ({np_[0]:.2f},{np_[1]:.2f}) instead")
+            mv['new_x'], mv['new_y'] = np_
+        keep.append(mv)
+    return keep
+
+
+def queue_cap_moves(pcb_data, tap_results, config, log=print) -> None:
+    """#666: queue the cap moves of a rescue's escapes that SHIP, on the run's
+    ledger (`pcb_data._pending_cap_moves`), each checked again against the
+    model as it now is (`recheck_cap_moves`: the rescue's own copper laid
+    since it was verified).
+
+    A move is made for its escape's vias (they are what land on the cap), so
+    an escape whose vias were withdrawn makes room for nothing. The run's
+    sequence points check the vias again (`_take_shipped666`) and the place
+    again (`recheck_cap_moves`) before they move the cap, and only then mirror
+    it into the model. Queued, the cap stays where it stands in the model, as
+    in the file: a move dropped or refused at the sequence point, or a queue
+    rolled back with a plane tap's transaction (repair_planes._BoardState),
+    leaves no cap moved in the model that the file does not move."""
+    for _r in tap_results or ():
+        if not (_r.get('cap_moves') and _r.get('new_vias')):
+            continue
+        _pend = getattr(pcb_data, '_pending_cap_moves', None)
+        if _pend is None:
+            _pend = pcb_data._pending_cap_moves = []
+        recheck_cap_moves(pcb_data, _r['cap_moves'], config, log=log,
+                          avoid_vias=_r.get('new_vias') or ())
+        _pend.extend(_r['cap_moves'])
+        for _mv in _r['cap_moves']:
+            if _mv.get('_666_done') == 'refused':
+                continue
+            log(f"    bare-ball escape: cap {_mv['reference']} move "
+                f"to ({_mv['new_x']:.2f},{_mv['new_y']:.2f}) "
+                f"queued for post-write (#666)")
 
 
 def _cap_move_net_names(pcb_data, moves) -> list:
@@ -1457,6 +1559,7 @@ def mirror_cap_moves(pcb_data, moves) -> list:
     board outline (#829) stays where it is, as `write_placed_output` refuses
     to move it. Returns the sorted names of the queued caps' nets: the scope
     of the re-weld."""
+    moved = False
     for mv in moves or []:
         fp = pcb_data.footprints.get(mv['reference'])
         if fp is None or getattr(fp, 'owns_board_outline', False):
@@ -1468,6 +1571,15 @@ def mirror_cap_moves(pcb_data, moves) -> list:
         for p in fp.pads:
             p.global_x += dx
             p.global_y += dy
+        moved = moved or abs(dx) > 1e-12 or abs(dy) > 1e-12
+    if moved:
+        # (...and every memo of the model's pads and copper dropped: the
+        # foreign-pad arrays are versioned on the pad dict and its count,
+        # neither of which a move changes, and the smoothing that read them
+        # after a cap was moved straightened a supply track straight through
+        # the pad's new place)
+        from via_span import _forget_copper
+        _forget_copper(pcb_data)
     return _cap_move_net_names(pcb_data, moves)
 
 
@@ -2128,21 +2240,8 @@ def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
             tap_results = _withdraw_unused_escapes(pcb_data, net_id,
                                                    tap_results, config,
                                                    with_traces=True)
-        # #666: queue the cap moves of the escapes that SHIP. A move is made
-        # for its escape's vias (they are what land on the cap), so an escape
-        # whose vias were withdrawn above makes room for nothing. The run's
-        # sequence points check the vias again before moving the cap: a later
-        # pass can still take them out.
-        for _r in tap_results:
-            if _r.get('cap_moves') and _r.get('new_vias'):
-                _pend = getattr(pcb_data, '_pending_cap_moves', None)
-                if _pend is None:
-                    _pend = pcb_data._pending_cap_moves = []
-                _pend.extend(_r['cap_moves'])
-                for _mv in _r['cap_moves']:
-                    print(f"    bare-ball escape: cap {_mv['reference']} move "
-                          f"to ({_mv['new_x']:.2f},{_mv['new_y']:.2f}) "
-                          f"queued for post-write (#666)")
+        # #666: queue the cap moves of the escapes that SHIP (queue_cap_moves).
+        queue_cap_moves(pcb_data, tap_results, config)
         elapsed = time.time() - net_start
         if not edge_results and not tap_results:
             summary['unchanged'].append(net_name)
