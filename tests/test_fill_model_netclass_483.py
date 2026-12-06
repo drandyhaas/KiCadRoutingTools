@@ -6,7 +6,9 @@ foreign net with a LOOSER class carves more copper than the zone clearance
 alone -- a model stamping flat zc predicts fill the refill does not produce.
 Mirrors _neck_plane_segments' _pair_clearance: both sides of the pair count.
 
-Item 6 (neighbour-zone pullback) is NOT modelled on main: it was measured at
+Item 6 (neighbour-zone pullback between pours of the SAME priority; a
+higher-priority pour's kept fill does carve, see
+tests/test_fill_model_higher_priority.py) is NOT modelled on main: it was measured at
 scale on a deterministic grader (A/A gate flat first) and REJECTED -- a full
 trigger-set wave improved 3 boards, regressed 3, left 2 neutral, aggregate
 incomplete +2 / DRC +5 / connection-width -1, perturbing -91 to +366 segments
