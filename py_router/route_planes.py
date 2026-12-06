@@ -4982,7 +4982,12 @@ Examples:
     # GUI's (the planes tab's Cancel button); the CLI passes neither. There is
     # deliberately no wall-clock budget -- no result this tool produces may
     # depend on timing.
-    plane_kw = dict(
+    create_plane(
+        input_file=args.input_file,
+        output_file=args.output_file,
+        net_names=net_names,
+        plane_layers=plane_layers,
+        layer_nets=layer_nets,
         ripup_blocker_select=args.ripup_blocker_select,
         via_size=args.via_size,
         via_drill=args.via_drill,
@@ -5022,8 +5027,6 @@ Examples:
         auto_rails=args.auto_rails,
         islands_at_loads=args.islands_at_loads,
     )
-    create_plane(input_file=args.input_file, output_file=args.output_file, net_names=net_names,
-                 plane_layers=plane_layers, layer_nets=layer_nets, **plane_kw)
     # (--fewest-plane-layers: the pairs the engine packed and poured)
     _pack = consume_plane_packing() or None
     if _pack and _pack.get('pairs'):
