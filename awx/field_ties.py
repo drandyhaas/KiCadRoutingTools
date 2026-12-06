@@ -586,6 +586,138 @@ def lay_beneath(board, arrays, skip=(), log=None):
     return out
 
 
+def rails_before(pcb, parts, lanes):
+    """the pads lay_rails ties: of each PACK -- a part none of `parts` with a pad on one of `lanes` (net names): a
+    pull, a termination, a series part a bus's lane ends on, as route_bus._packs reads them -- each surface pad on a
+    net poured on none of the pad's own layers (it reaches its pour by a via and nothing else), with another pad,
+    that no copper of its net joins yet (joined)"""
+    poured = collections.defaultdict(set)
+    for z in pcb.zones or ():
+        if z.net_id:
+            poured[z.net_id].add(z.layer)
+    lanes = set(lanes)
+    packs = {p.component_ref for f in pcb.footprints.values() for p in f.pads if p.net_name in lanes} - set(parts)
+    got = []
+    for r in sorted(packs):
+        for p in pcb.footprints[r].pads:
+            n = p.net_id
+            if not n or p.net_name in lanes or not poured.get(n) or p.drill or p.pad_type == 'np_thru_hole' \
+                    or '*.Cu' in p.layers or poured[n] & set(p.layers) or len(pcb.nets[n].pads) < 2 or joined(pcb, p):
+                continue
+            got.append(p)
+    return got
+
+
+def lay_rails(board, parts, lanes, log=None):
+    """THE PACKS' RAIL PADS TIED BEFORE THE LANES, on `board` in place: each pad of rails_before -- a pull-up's supply
+    pad, its rail poured on an inner layer alone -- given a dog-bone: a track on its own layer from the pad to a via of
+    its net beside it, the via standing on its rail's pour. Tied after the lanes (lay_after), it was too late: a pull
+    beside a destination's pins has the lanes running to those pins round it on every layer, and its rail pad had no
+    via place left -- the pass then tied two such pads to EACH OTHER, an island no pour reached, and the rail shipped
+    open at both. Laid here, the via is the board's copper to the ends and to every bus's lanes, which go round it,
+    and it is handed on with the board.
+
+    A via site is tried round the pad, nearest first and away from the part's other pads first: clear of every other
+    net's copper on every layer (braid.build_obstacles), of the board's gates (copper_gates), of every other hole by
+    the hole-to-hole floor, and inside a pour of its net. The sites are chosen pad by pad, the pad with the fewest
+    first, each clear of those chosen before it. Returns {'pads', 'tied': [REF.PAD], 'left': [REF.PAD], 'segments',
+    'vias', 'secs'} -- None with no such pad"""
+    import time
+    import types
+    import braid as te
+    import copper_gates
+    import rules as _rules
+    from shapely.geometry import Point, Polygon
+    t0 = time.time()
+    a = _load(board)
+    pads = rails_before(a, parts, lanes)
+    if not pads:
+        return None
+    R = _rules.active()
+    tw, cl, vsz, vdr = R.fan_track, R.clearance, R.via_size, R.via_drill
+    h2h = R.hole_to_hole or 0.0
+    layers = list(a.board_info.copper_layers)
+    gates = copper_gates.Gates(a)
+    pours = collections.defaultdict(list)
+    for z in a.zones or ():
+        if z.net_id and len(z.polygon or ()) >= 3:
+            g = Polygon(z.polygon)
+            pours[z.net_id].append(g if g.is_valid else g.buffer(0))
+    holes = [(v.x, v.y, v.drill or 0.0) for v in a.vias] + \
+        [(q.hole_x if q.hole_x is not None else q.global_x, q.hole_y if q.hole_y is not None else q.global_y, q.drill)
+         for f in a.footprints.values() for q in f.pads if (q.drill or 0) > 0]
+    cache = {}
+
+    def obs(nid, layer):
+        if (nid, layer) not in cache:
+            cache[nid, layer] = te.build_obstacles(a, nid, {nid}, layer, margin=cl + tw / 2)
+        return cache[nid, layer]
+
+    def via_ok(nid, q):
+        if not any(g.buffer(-vsz / 2).contains(Point(q)) for g in pours.get(nid, ())):
+            return False
+        if any(math.hypot(q[0] - x, q[1] - y) < (vdr + d) / 2 + h2h - 1e-9 for x, y, d in holes):
+            return False
+        return gates.via_ok(q, vsz, nid, cl) and all(
+            not (obs(nid, L).point_violation(q, pad=vsz / 2 - tw / 2) or [0])[0] for L in layers)
+
+    def menu(p):
+        """the pad's dog-bones, the cheapest first: (cost, [(a, b, layer)], the via's site)"""
+        nid, L = p.net_id, next(L_ for L_ in layers if L_ in p.layers)
+        c = (p.global_x, p.global_y)
+        rest = [q for q in a.footprints[p.component_ref].pads if q is not p]
+        ox, oy = (c[0] - sum(q.global_x for q in rest) / len(rest), c[1] - sum(q.global_y for q in rest) / len(rest)) \
+            if rest else (1.0, 0.0)
+        o = math.atan2(oy, ox) if math.hypot(ox, oy) > 1e-9 else 0.0
+        out = []
+        for k in range(16):
+            t = o + k * math.pi / 8
+            dx, dy = math.cos(t), math.sin(t)
+            # (the via's rim off the pad: its centre past the pad's edge along the heading by half a via)
+            edge = min(p.size_x / 2 / abs(dx) if abs(dx) > 1e-9 else math.inf,
+                       p.size_y / 2 / abs(dy) if abs(dy) > 1e-9 else math.inf)
+            for i in range(13):
+                d = edge + vsz / 2 + 0.05 * i
+                q = (round(c[0] + dx * d, 4), round(c[1] + dy * d, 4))
+                if via_ok(nid, q) and obs(nid, L).seg_clear(c, q) and gates.track_ok(c, q, L, tw, nid, cl):
+                    out.append((d + 0.1 * min(k, 16 - k), [(c, q, L)], q))
+                    break
+        return sorted(out, key=lambda o_: (o_[0], o_[2]))
+
+    def clash(o1, n1, o2, n2):
+        """two dog-bones nearer than the board's rules let them stand"""
+        if math.hypot(o1[2][0] - o2[2][0], o1[2][1] - o2[2][1]) < max(vdr + h2h, 0.0 if n1 == n2 else vsz + cl) - 1e-9:
+            return True
+        if n1 == n2:
+            return False
+        for x, y in ((o1, o2), (o2, o1)):
+            if any(_on(x[2], types.SimpleNamespace(start_x=u[0], start_y=u[1], end_x=v[0], end_y=v[1]),
+                       vsz / 2 + cl + tw / 2 - 1e-9) for u, v, _L in y[1]):
+                return True
+        return any(L1 == L2 and _seg_gap(u1, v1, u2, v2) < tw + cl - 1e-9
+                   for u1, v1, L1 in o1[1] for u2, v2, L2 in o2[1])
+
+    menus = {id(p): menu(p) for p in pads}
+    got = []
+    for p in sorted(pads, key=lambda p_: (len(menus[id(p_)]), p_.component_ref, p_.pad_number)):
+        o = next((o for o in menus[id(p)] if not any(clash(o, p.net_id, o2, n2) for o2, n2, _p in got)), None)
+        if o is not None:
+            got.append((o, p.net_id, p))
+    tracks = [{'start': u, 'end': v, 'width': tw, 'layer': L, 'net_id': n} for o, n, _p in got for u, v, L in o[1]]
+    vs = [{'x': o[2][0], 'y': o[2][1], 'size': vsz, 'drill': vdr, 'layers': [layers[0], layers[-1]], 'net_id': n}
+          for o, n, _p in got]
+    relay(board, tracks, vs)
+    name = lambda p_: f'{p_.component_ref}.{p_.pad_number}'      # noqa: E731
+    tied = sorted(name(p_) for _o, _n, p_ in got)
+    out = dict(pads=pads, tied=tied, left=sorted(set(map(name, pads)) - set(tied)), segments=len(tracks),
+               vias=len(vs), secs=time.time() - t0)
+    if log:
+        log(f'  the packs\' rail pads tied before the lanes: {len(tied)} of {len(pads)} (a via of its rail beside each, '
+            f'its pour an inner layer\'s alone): {", ".join(tied) or "none"}'
+            + (f'; no via place: {", ".join(out["left"])}' if out['left'] else '') + f' ({out["secs"]:.1f} s)')
+    return out
+
+
 def lay(field, parts, wayouts=(), log=None, ways=()):
     """the pads beneath `parts` (the group's: its arrays and every bus's destinations) on a poured net tied on the
     board `field`, in place. `wayouts` [{'start', 'end', 'width', 'layer', 'net_id'}]: the lanes' ways out, laid on

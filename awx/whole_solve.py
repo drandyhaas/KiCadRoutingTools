@@ -64,6 +64,11 @@ FIRST_BATCHES = (100, 50, 100)          # a fresh solve's FIRST PLAN in two step
 PLANE_BATCHES = 20                     # the plane tie's search (_plane_tie), batches at most
 REGION_W = 2                           # a lane priced on a passive region's layer, in whole vias
 REGION_REACH = 3.0                     # ...a lane within this many lane pitches of the region
+PIN_W = 100                            # a lane on an outer layer across another part's pin's front, in vias a pin:
+                                       # W_FIRM's, the pin's only way out on its layer gone (a passage overfilled)
+PIN_PARTS = 8                          # ...a part of this many pads or more (an IC, a connector -- not a passive)
+PIN_ASPECT = 1.5                       # ...a pin this many times as long as it is wide (a row's -- not a ball)
+PIN_ROWS = 2                           # ...its front this many via sites deep (a fine-pitch row's vias stand in two)
 SOLVE_WORKERS = 4
 CHECK_WORK = 30.0                       # a check's deterministic work limit (solve(check=True)): past it, no verdict
 CHECK_WORK_BATCHES = 8                  # ...the same check on the solve's workers, its interleaved batches: CHECK_WORK's
@@ -2157,6 +2162,74 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
         if REGION:
             print(f'   passive regions: {len(REGION)} region-layers, {len(REG_ON)} lanes priced -- ' + '; '.join(
                 f'{r_[0]} {r_[1]} room {r_[2]:.2f}: {len(r_[3])}' for r_ in REGION[:12]) + (' ...' if len(REGION) > 12 else ''))
+    # ---- THE FRONTS OF OTHER PARTS' PINS (more routing layers than two): a pin on an outer layer -- a QFN's, a
+    # connector's: a part of PIN_PARTS pads or more, the pin PIN_ASPECT times as long as it is wide -- of a net none of
+    # the bus's, with another pad and no copper of its net on it yet, leaves its part by a run straight out of its row
+    # on its own layer to a via a site or two beyond (its FRONT: PIN_ROWS via sites deep). A lane run along the row on
+    # that layer takes every front it passes, and the pin has no way out left; the human runs the bus on the inner
+    # layers there. A lane whose reference route (the passive regions' reading) passes within a lane pitch of a pin's
+    # front, at a part none of its own net's pads stand on, is priced PIN_W vias for each such pin, on the pin's layer
+    # there: a FIRM price, as a passage overfilled -- the pin left no way out on its layer is a net left open, and the
+    # solve pays it only where it has no plan without it. Unpriced, a connector's lane ran round three sides of a QFN
+    # on the top layer, the outer layer costing it nothing the inner ones did not, and three of the QFN's pins' nets
+    # shipped open; at a via a pin it stayed there, its dive costing the plan nine vias' worth elsewhere
+    PIN_ON = []                                        # ((part, layer, lane, pins), its bit, pins)
+    PIN_SAMP = {}                                      # (MONO) a priced stretch's points
+    if NL > 2 and PIN_W > 0:
+        fronts_ = whole_ctx.pin_fronts(ctx.pcb, set(getattr(ctx, 'kids', ()) or ()), {Fr.src}, (LAYN[0], LAYN[-1]),
+                                       PIN_ROWS * (VIA + CLR), PIN_PARTS, PIN_ASPECT)
+        if fronts_:
+            hits_ = {}                                 # (lane, part, layer) -> [(u at, u to, front)]
+            for n in M:
+                own_ = {q_.component_ref for l_ in (prs.get(n) or (n,)) if l_ in ctx.byname
+                        for q_ in ctx.byname[l_][1].pads}
+                for (ref_, Lnm_), hs_ in whole_ctx.front_hits(REF[n], fronts_, own_, widr_[n] / 2 + CLR + PITCH).items():
+                    hits_[(n, ref_, LAYN.index(Lnm_))] = hs_
+            for (n, ref_, L_), hs_ in sorted(hits_.items()):
+                ua_, ub_ = max(min(h_[0] for h_ in hs_), entry[n]), min(max(h_[1] for h_ in hs_), end[n])
+                if ub_ < ua_:
+                    continue
+                k_pins = len({h_[2] for h_ in hs_})
+                qs_ = sorted({round(ua_, 3), round((ua_ + ub_) / 2, 3), round(ub_, 3)})
+                on_ = m.NewBoolVar('')
+                if MONO:
+                    # (one way, as a passive region's bit: set wherever a sample point's run is on the layer)
+                    for u_ in qs_:
+                        if (n, u_) not in RBITS:
+                            bef_ = []
+                            for x_, _a in zip(*chg[n]):
+                                c_ = m.NewBoolVar('')
+                                m.Add(x_ <= Q(u_)).OnlyEnforceIf(c_)
+                                m.Add(x_ > Q(u_)).OnlyEnforceIf(c_.Not())
+                                bef_.append(c_)
+                            for j_ in range(1, len(bef_)):
+                                m.AddImplication(bef_[j_], bef_[j_ - 1])
+                            RBITS[(n, u_)] = bef_
+                        bef_ = RBITS[(n, u_)]
+                        for j_ in range(len(bef_) + 1):
+                            m.AddBoolOr([e_.Not() for e_ in run_enf(bef_, j_)] + [run_lits(n, j_)[L_].Not(), on_])
+                    PIN_SAMP[(ref_, LAYN[L_], n, k_pins)] = (n, [Q(u_) for u_ in qs_], L_)
+                else:
+                    ons_ = []
+                    for u_ in qs_:
+                        bef_ = []
+                        for x_, _a in zip(*chg[n]):
+                            c_ = m.NewBoolVar('')
+                            m.Add(x_ <= Q(u_)).OnlyEnforceIf(c_)
+                            m.Add(x_ > Q(u_)).OnlyEnforceIf(c_.Not())
+                            bef_.append(c_)
+                        e_ = m.NewBoolVar('')
+                        r_ = run_at(n, bef_)
+                        m.Add(r_ == L_).OnlyEnforceIf(e_)
+                        m.Add(r_ != L_).OnlyEnforceIf(e_.Not())
+                        ons_.append(e_)
+                    m.AddMaxEquality(on_, ons_)
+                PIN_ON.append(((ref_, LAYN[L_], n, k_pins), on_, k_pins))
+        if PIN_ON:
+            print(f'   pin fronts: {len(fronts_)} pin(s) of other parts on the outer layers, {len(PIN_ON)} lane '
+                  f'stretch(es) priced {PIN_W:g} via(s) a pin -- ' + '; '.join(
+                      f'{k_[2][:16]} {k_[1]} at {k_[0]}: {k_[3]}' for k_, _v, _p in PIN_ON[:10])
+                  + (' ...' if len(PIN_ON) > 10 else ''))
     # ---- HISTORY congestion (negotiated, as PathFinder prices a resource that was overused before): HIST=HOT.json,.. are
     # the audits' findings of earlier rounds (whole_gate --hot: where a plan was short -- a dive, a pitch, a static, a
     # shape), one file per audit. A finding marks the bins of route within a via's room of it, on the frame whose spine is
@@ -2395,6 +2468,8 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
         + W_FIRM * sum(v_ for _k, v_ in PASS_OVER)
     if REG_ON:
         OBJ = OBJ + W_REGION * sum(v_ for _k, v_ in REG_ON) + W_FIRM * sum(v_ for _k, v_ in REG_OVER)
+    if PIN_ON:
+        OBJ = OBJ + int(round(PIN_W * W_V)) * sum(k_ * v_ for _k, v_, k_ in PIN_ON)
     # (the root's floor on the WHOLE objective, in whole vias: a re-solve's objective is the root's and more -- its cuts
     # narrow the plans, its history and its cuts' prices add -- so no plan of it is cheaper. On the nets over two and the
     # vias ALONE it was no floor: the root's plan had paid vias to keep the regions' and gates' prices down,
@@ -2522,6 +2597,20 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
             else:
                 J['regions'] = sorted([k_[0], k_[1], k_[2]] for k_, v_ in REG_ON if sv.Value(v_))
             J['region_over'] = [[k_[0], k_[1], int(sv.Value(v_))] for k_, v_ in REG_OVER if sv.Value(v_)]
+        if PIN_ON:
+            if MONO:
+                def _pin_plan(k_):
+                    n_, qs_, L_ = PIN_SAMP[k_]
+                    cs_v = [sv.Value(x_) for x_ in chg[n_][0]]
+                    return any(sv.Value(YL[n_][sum(1 for x_ in cs_v if x_ <= q_)]) == L_ for q_ in qs_)
+                J['pin_fronts'] = sorted(list(k_) for k_, _v, _p in PIN_ON if _pin_plan(k_))
+            else:
+                J['pin_fronts'] = sorted(list(k_) for k_, v_, _p in PIN_ON if sv.Value(v_))
+            print(f"   pin fronts: {len(J['pin_fronts'])} of {len(PIN_ON)} priced stretch(es) left on a pin's layer, "
+                  f"{sum(k_[3] for k_ in J['pin_fronts'])} pin(s)"
+                  + (f" -- {', '.join(f'{k_[2][:16]} {k_[1]} at {k_[0]}: {k_[3]}' for k_ in J['pin_fronts'][:10])}"
+                     if J['pin_fronts'] else ''))
+        if REG_ON:
             print(f"   passive regions: {len(J['regions'])} of {len(REG_ON)} priced lane(s) on a region's layer"
                   + (f" -- {', '.join(f'{a_} {b_} {c_}' for a_, b_, c_ in J['regions'][:12])}" if J['regions'] else '')
                   + (f"; over half the room: {J['region_over']}" if J['region_over'] else ''))
@@ -2601,7 +2690,9 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
                                             'gates': W_FIRM * sum(v_ for _k, v_ in GATE_OVER),
                                             'passages': W_FIRM * sum(v_ for _k, v_ in PASS_OVER),
                                             'regions': (W_REGION * sum(v_ for _k, v_ in REG_ON) +
-                                                        W_FIRM * sum(v_ for _k, v_ in REG_OVER)) if REG_ON else 0})
+                                                        W_FIRM * sum(v_ for _k, v_ in REG_OVER)) if REG_ON else 0,
+                                            'pin fronts': int(round(PIN_W * W_V)) * sum(k_ * v_ for _k, v_, k_ in PIN_ON)
+                                            if PIN_ON else 0})
     m.Minimize(OBJ)
     if check and not CROWD:
         # (whole_ends.solve_check: has this model a plan at all? Its first plan ends the search -- the verdict alone)

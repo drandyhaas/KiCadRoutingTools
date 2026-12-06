@@ -122,6 +122,76 @@ def part_islands(ctx, skip=(), split=None):
     return out
 
 
+def pin_fronts(pcb, kids, skip, outer, depth, parts=8, aspect=1.5):
+    """[(part, layer, a, b, half width)]: THE FRONTS OF OTHER PARTS' PINS. A pin of a part of `parts` pads or more (an
+    IC, a connector; none of `skip`) on one of the `outer` layers alone, `aspect` times as long as it is wide and set
+    square to the board (a row's pin, not a ball), with no hole, of a net none of `kids` (net ids) with another pad
+    and no copper of its own on it yet (connectivity.endpoint_reaches_pad, the graders' reading of a pad reached),
+    leaves its part straight out of its row on its own layer: its front is the run from its outer end `depth` on,
+    along its long side, away from its part's centre -- the room its way out to a via takes"""
+    from connectivity import endpoint_reaches_pad
+    from geometry_utils import via_copper_layers
+    cu = list(pcb.board_info.copper_layers)
+    held = collections.defaultdict(list)          # each net's copper, as the graders read a pad reached
+    for s in pcb.segments:
+        held[s.net_id] += [(s.start_x, s.start_y, s.width / 2, [s.layer]), (s.end_x, s.end_y, s.width / 2, [s.layer])]
+    for v in pcb.vias:
+        held[v.net_id].append((v.x, v.y, v.size / 2, via_copper_layers(v, cu)))
+    out = []
+    for ref, fp in pcb.footprints.items():
+        pads = [p for p in fp.pads if p.pad_type != 'np_thru_hole']
+        if ref in skip or len(pads) < parts:
+            continue
+        cx, cy = sum(p.global_x for p in pads) / len(pads), sum(p.global_y for p in pads) / len(pads)
+        for p in pads:
+            net = pcb.nets.get(p.net_id) if p.net_id else None
+            if net is None or p.net_id in kids or len(net.pads) < 2 or p.drill or getattr(p, 'rect_rotation', 0.0):
+                continue
+            on = [L for L in p.layers if L in outer]
+            if len(on) != 1 or max(p.size_x, p.size_y) < aspect * min(p.size_x, p.size_y):
+                continue
+            if any(endpoint_reaches_pad(x, y, r, ls, p) for x, y, r, ls in held.get(p.net_id, ())):
+                continue
+            if p.size_x > p.size_y:
+                if abs(p.global_x - cx) < 1e-6:
+                    continue
+                d = (math.copysign(1.0, p.global_x - cx), 0.0)
+                a = (p.global_x + d[0] * p.size_x / 2, p.global_y)
+            else:
+                if abs(p.global_y - cy) < 1e-6:
+                    continue
+                d = (0.0, math.copysign(1.0, p.global_y - cy))
+                a = (p.global_x, p.global_y + d[1] * p.size_y / 2)
+            out.append((ref, on[0], a, (a[0] + d[0] * depth, a[1] + d[1] * depth), min(p.size_x, p.size_y) / 2))
+    return out
+
+
+def front_hits(P, fronts, own, reach):
+    """{(part, layer): [(u from, u to, front's index)]}: where a lane's reference route `P` (rows u, x, y) passes
+    within `reach` of a front of pin_fronts (beyond the pin's half width), at a part none of `own` (the parts its own
+    net's pads stand on)"""
+    hits = collections.defaultdict(list)
+    if not fronts or not len(P):
+        return hits
+    FA = np.array([f[2] for f in fronts])
+    FB = np.array([f[3] for f in fronts])
+    gap = np.array([f[4] for f in fronts]) + reach
+    lo, hi = np.minimum(FA, FB), np.maximum(FA, FB)
+    x0, y0, x1, y1 = P[:, 1].min(), P[:, 2].min(), P[:, 1].max(), P[:, 2].max()
+    near = np.nonzero((lo[:, 0] - gap <= x1) & (hi[:, 0] + gap >= x0) & (lo[:, 1] - gap <= y1) & (hi[:, 1] + gap >= y0))[0]
+    for k in near.tolist():
+        ref, L, a, b, _w = fronts[k]
+        if ref in own:
+            continue
+        vx, vy = b[0] - a[0], b[1] - a[1]
+        t = np.clip(((P[:, 1] - a[0]) * vx + (P[:, 2] - a[1]) * vy) / (vx * vx + vy * vy), 0.0, 1.0)
+        hit = np.hypot(P[:, 1] - a[0] - t * vx, P[:, 2] - a[1] - t * vy) < gap[k]
+        if hit.any():
+            us = P[hit, 0]
+            hits[(ref, L)].append((float(us.min()), float(us.max()), k))
+    return hits
+
+
 def passive_regions(ctx, skip, boxes, pitch):
     """([(label, box, layer indices)], {(island label, layer indices): its box}): the PASSIVE REGIONS a bus's lanes
     pass. Every part's pads but `skip` (the arrays) that stand on some routing layers only -- no hole, not every layer

@@ -4939,6 +4939,14 @@ def main():
             J_ = _ft.lay_beneath(prep, arr_, bus_, log)
         if J_ and J_['nets']:
             board = prep
+        # ---- ...and THE PACKS' RAIL PADS TIED (field_ties.lay_rails): a pull's supply pad whose rail pours on an inner
+        # layer alone given its via beside it now, on the board every bus's ends and lanes are read on, so they go
+        # round it -- tied after the lanes it had no via place left
+        with awx_settings.given(genv):
+            P_ = _ft.lay_rails(prep, {sref} | {d_ for cap in caps.values()
+                                               for d_ in (cap['st'].get('dests') or [cap['st']['dref']])}, bus_, log)
+        if P_ and P_['tied']:
+            board = prep
         # ---- THE ENDS ON THE BALL LATTICE (GROUP_ENDS_LATTICE=1): on the board prepared above, every bus's ends found
         # by the lattice (lattice_group.solve) in place of the menus and the model below -- the same result written
         # (OUT/shared_field.kicad_pcb, OUT/group.json: each bus's plan, its frame, its cuts) for the same lay
