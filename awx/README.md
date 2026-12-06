@@ -1010,6 +1010,20 @@ alone on its array a group of one:
    line. The Bus tab passes the shared Escalation choice
    (`tests/test_622_group_escalation.py`,
    `tests/test_622_no_room_rung.py`).
+   THE SUPPLY CUTS TIED FIRST (`cuts_first`, `_cut_ties`): a group whose
+   grade fails on nothing but supply loads its lanes cut off their island
+   (`supply_cuts`) is not routed again a rung down. Its cut loads are tied
+   where they stand -- route.py on their nets, every other net protected
+   (`field_ties._pass`), and of what it lays, every piece in the box
+   between the load's piece of its net and its island's balls' piece kept
+   (`supply_cuts`' `at`, `_cut_box`), at the sizes the group stands at and
+   then on each finer rung for those ties alone, the project's minimums
+   lowered to what they draw (`field_ties.floors_to_drawn`). Clean, the
+   board stands; else the escalation goes on as before. A few square
+   millimetres of a pour took a four-bus group a whole rung down -- its
+   lay done again at finer sizes -- where a few millimetres of track at the
+   step's own sizes joined each load
+   (`tests/test_622_supply_cut_ties.py`).
 
 The groups go in turn, each on the board the one before handed on. Each bus
 is its own routing step, with its own process and its own pool of threads,

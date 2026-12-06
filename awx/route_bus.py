@@ -745,7 +745,17 @@ def _route_buses(board, out, work, buses, k, rounds, inproc, log, json_out, feed
                     log(f'route_bus: the router left the group {_group_key(pre_[3])} -- thrown away, the fab '
                         f'escalation as before')
                     pre_ = None
-            if pre_ is None:
+            # (...AND THE SUPPLY CUTS FIRST, cuts_first: a group whose grade fails only on loads its lanes cut off a
+            # supply island has them tied where they stand, at its own sizes and then at finer ones for those ties alone
+            # (_cut_ties) -- left clean, it stands and no rung is tried)
+            cut_ = None
+            if pre_ is None and os.path.isfile(step_out) and cuts_first(sj_):
+                log(f'route_bus: {len(cuts_first(sj_))} supply load(s) cut off their island and nothing else -- tied '
+                    f'where they stand, before the fab escalation')
+                cut_ = _cut_ties(cur, step_out, step_json, sj_, grp, log, sizes)
+            if cut_ is not None:
+                step_out, step_json, sj_ = cut_
+            elif pre_ is None:
                 step_out, step_json, code, sj_ = _escalated(cur, step_out, step_json, code, sj_, grp, k, rounds,
                                                             inproc, log, feedback_rounds, negotiated_buses, sizes)
             else:
@@ -1460,6 +1470,86 @@ def _supply_ties(board, step_out, step_json, sj, grp, log):
     log(f'route_bus: supply ties: {said}; the board grades {rank(g)} (nets open, violations, walled), kept '
         f'({int(time.time() - t0)} s)')
     return tied_b, js_new, sj_new
+
+
+def cuts_first(sj):
+    """THE SUPPLY CUTS BEFORE THE FAB ESCALATION: the loads (supply_cuts' 'REF.PAD (net)') of a group whose grade (its
+    summary SJ) fails on nothing else -- no net open, the router buses' none, no violation, no plane ball off its pour,
+    every ball walled in one of those loads; else None (the escalation's, as before)"""
+    g = sj.get('grade')
+    if not g or g.get('dead') or g['drc']['n'] != 0 or g['open'] or (g.get('router') or {}).get('open') \
+            or (g.get('plane_balls') or {}).get('off'):
+        return None
+    cut = g['walled'].get('supply_cut') or []
+    if not cut or set(g['walled']['walled']) - {c.split(' ', 1)[0] for c in cut}:
+        return None
+    return cut
+
+
+def _cut_ties(board, step_out, step_json, sj, grp, log, sizes):
+    """THE LOADS A GROUP'S LANES CUT OFF THEIR SUPPLY ISLAND, TIED WHERE THEY STAND (cuts_first): on a copy of the
+    group's board STEP_OUT (its summary SJ; BOARD the board the group came in with), route.py on the cut loads' nets,
+    every other net protected (field_ties._pass), and of what it lays, every piece in the box between a load's piece
+    of its net and its island's balls' piece (supply_cuts' `at`) kept -- at the sizes the group stands at, then on each
+    rung of the fab ladder below them for those ties alone, the project's minimums lowered to what they draw
+    (field_ties.floors_to_drawn). A few square millimetres of an island cut by the lanes took the whole group a rung
+    down -- its ends, fanout and every bus's lanes laid again, 1500 s and more -- where a track of the step's own sizes
+    joined each load.
+
+    KEPT where the board then grades clean (board_grade: nothing open, no violation, nothing walled). Returns (OUT,
+    its summary's path, its summary) of the kept board, its summary the group's with the new `grade` and `cut_ties`
+    {cut, rung, tracks, vias, secs}; None where no try left the board clean (the escalation's)"""
+    import field_ties
+    from copy_board import copy_board
+    t0 = time.time()
+    g0 = sj['grade']
+    cut = cuts_first(sj) or []
+    at = g0['walled'].get('supply_cut_at') or {}
+    if not cut or set(cut) - set(at):
+        return None
+    stem = step_out[:-len('.kicad_pcb')]
+    out_b, js_new = stem + '.cuts.kicad_pcb', stem + '.cuts.summary.json'
+    bus = [(r_['src'], r_['dest'].split('+'), sorted(_bus_nets(r_) or ())) for r_ in sj.get('buses') or ()]
+    router = [(b_['src'], b_['dest'].split('+'), b_['nets']) for b_ in (sj.get('router') or {}).get('buses') or ()]
+    nets = sorted({c.split(' ', 1)[1][1:-1] for c in cut})
+    keys = [c.split(' ', 1)[0] for c in cut]
+    rules0, _sz = _standing_sizes(board, sj, sizes)
+    _r, _pol, rungs = _ladder(board, sizes)
+    i0 = int((sj.get('escalation') or {}).get('kept') or 0)
+    tries = [(i0, rules0)] + [(i0 + 1 + j, rr) for j, rr in enumerate(rungs[i0:])]
+    for i, rr in tries:
+        with contextlib.redirect_stdout(io.StringIO()):
+            copy_board(step_out, out_b)
+        pcb = parse_kicad_pcb_quiet(out_b)
+        pads = [q for k_ in keys if k_.rsplit('.', 1)[0] in pcb.footprints
+                for q in pcb.footprints[k_.rsplit('.', 1)[0]].pads if q.pad_number == k_.rsplit('.', 1)[1]]
+        with _installed(rr):
+            got = field_ties._pass(out_b, nets, pads, (), within=[at[c] for c in cut], local=True)
+        if not (got['segments'] or got['vias']):
+            log(f'route_bus: supply cuts: {", ".join(keys)} -- no tie at track {rr.track} via {rr.via_size}/'
+                f'{rr.via_drill} (rung {i})')
+            continue
+        if i > i0:
+            field_ties.floors_to_drawn(out_b, got['tracks'], got['vs'])
+        g = board_grade(board, out_b, bus, os.path.join(os.path.dirname(step_out), 'cuts'), log=lambda *a_: None,
+                        tag=f'cuts{i}', field=sj.get('field'), router=router)
+        key = _group_key(dict(grade=g))
+        clean = key == (0, 0, 0) and not (g.get('router') or {}).get('open') \
+            and not (g.get('plane_balls') or {}).get('off')
+        said = (f'{", ".join(keys)} tied at track {rr.track} via {rr.via_size}/{rr.via_drill} (rung {i}) -- '
+                f'{got["segments"]} tracks, {got["vias"]} vias')
+        if not clean:
+            log(f'route_bus: supply cuts: {said}; the board grades {key} (nets open, violations, walled) -- not kept')
+            continue
+        sj_new = dict(sj, grade=g, cut_ties=dict(cut=cut, rung=i, tracks=got['segments'], vias=got['vias'],
+                                                 secs=int(time.time() - t0)))
+        with open(js_new, 'w', encoding='utf-8') as f:
+            json.dump(sj_new, f, indent=1)
+        log(f'route_bus: supply cuts: {said}; the board grades clean -- kept, no fab escalation '
+            f'({int(time.time() - t0)} s)')
+        return out_b, js_new, sj_new
+    log(f'route_bus: supply cuts: no tie left the board clean ({int(time.time() - t0)} s) -- the fab escalation')
+    return None
 
 
 def router_round_key(grade, boxed=()):
@@ -2719,9 +2809,11 @@ def supply_cuts(routed, board, log=print, work=None):
     r = _rules.active()
     arrays = {ref for ref, f in pcb0.footprints.items() if is_array(f)}
 
-    def reach(path):
+    def reach(path, where=None):
         """{(layer, net name): {'REF.PAD' of its loads its balls' piece reaches}} on the board at `path`, None without
-        KiCad"""
+        KiCad. With `where` {}: for each load it does not reach, (layer, net name) -> 'REF.PAD' -> the box (x0, y0, x1,
+        y1) of the piece the load is on -- its pads, copper and fill -- grown by its distance to the balls' piece and a
+        via with its clearance: where a tie joins the two (_cut_ties)"""
         fill, st = kf.refill_islands_ex(path)
         if fill is None:
             return None
@@ -2736,6 +2828,7 @@ def supply_cuts(routed, board, log=print, work=None):
             il = [(L_, P) for (n_, L_), ps in fill.items() if n_ == nm for P in ps]
             with contextlib.redirect_stdout(io.StringIO()):
                 cl = kf.exact_clusters(pcb, nid, il) if il else []
+            cl_all = cl
             cl = [c for c in cl if c.get('islands')]
             if not cl:
                 out[(L, nm)] = set()
@@ -2744,10 +2837,16 @@ def supply_cuts(routed, board, log=print, work=None):
                                           len(c.get('islands') or ())))
             mpolys = [(il[k][0], il[k][1]) for k in main.get('islands') or ()]
             polys = [P for L_, P in mpolys if L_ == L]
+            # (a load in the balls' piece's own cluster -- its copper and fill joined to them -- is reached, however
+            # far its pad stands from the piece: a tie's track and via into the piece join it)
+            joined_ = {(q.component_ref, q.pad_number) for q in main.get('pads') or ()}
             fixed = None
             got = set()
             for p in pcb.nets[nid].pads:
                 if p.component_ref in arrays or not _in_poly_((p.global_x, p.global_y), poly):
+                    continue
+                if (p.component_ref, p.pad_number) in joined_:
+                    got.add(f'{p.component_ref}.{p.pad_number}')
                     continue
                 R = math.hypot(p.size_x, p.size_y) / 2 + r.via_size + r.clearance
                 c = (p.global_x, p.global_y)
@@ -2766,28 +2865,56 @@ def supply_cuts(routed, board, log=print, work=None):
                     near = _pour_reach(pcb, p, fixed, (r.track, r.via_size, r.clearance), mpolys)
                 if near:
                     got.add(f'{p.component_ref}.{p.pad_number}')
+                elif where is not None:
+                    where.setdefault((L, nm), {})[f'{p.component_ref}.{p.pad_number}'] = \
+                        _cut_box(p, cl_all, il, polys, r)
             out[(L, nm)] = got
         return out
-    after = reach(routed)
+    where_ = {}
+    after = reach(routed, where_)
     if after is None:
         return dict(skipped='no KiCad to pour with', secs=round(time.time() - t0, 1))
     bare_dir = work or os.path.dirname(os.path.abspath(routed))
     bare = os.path.join(bare_dir, 'supply_cuts.bare.kicad_pcb')
     _bare_board(routed, board, bare)
     before = reach(bare) or {}
-    cut, islands = [], []
+    cut, islands, at = [], [], {}
     for (L, nm), got0 in sorted(before.items()):
         lost = sorted(got0 - after.get((L, nm), set()))
         if lost:
             cut += [f'{k} ({nm})' for k in lost]
             islands.append([L, nm])
+            at.update({f'{k} ({nm})': where_[(L, nm)][k] for k in lost if k in where_.get((L, nm), {})})
     if cut:
         log(f'  SUPPLY LOADS CUT OFF THEIR ISLAND by the step\'s runs: {", ".join(cut)} -- on '
             + ', '.join(f'{nm.split("/")[-1]} {L}' for L, nm in islands))
         if sc_:
             with open(sc_, 'w', encoding='utf-8') as f:
                 json.dump(dict(islands=islands, cut=cut), f, indent=1)
-    return dict(cut=cut, islands=islands, secs=round(time.time() - t0, 1))
+    return dict(cut=cut, islands=islands, at=at, secs=round(time.time() - t0, 1))
+
+
+def _cut_box(pad, clusters, il, main, r):
+    """the box (x0, y0, x1, y1) a tie of the load `pad` to its island's balls' piece stands in (supply_cuts): the
+    piece of its net it is on (of `clusters`, exact_clusters' over the fill `il` [(layer, polygon)]) -- its pads, the
+    points of its copper and its fill -- grown by that piece's distance to the balls' piece (`main`, its polygons on
+    the island's layer), a via with its clearance and a step of the tie pass's grid (`r` the rules: a tie's end lands
+    on that grid, and one 7 um past a box drawn to the via's edge was thrown out)"""
+    from shapely.geometry import MultiPoint, Polygon
+    from shapely.ops import unary_union
+    me = next((c for c in clusters if any(q is pad or (q.component_ref, q.pad_number) ==
+                                          (pad.component_ref, pad.pad_number) for q in c.get('pads') or ())), None)
+    pts = [(pad.global_x, pad.global_y)]
+    shapes = []
+    if me is not None:
+        pts += [(q.global_x, q.global_y) for q in me.get('pads') or ()] + [tuple(t[:2]) for t in me.get('points') or ()]
+        shapes = [Polygon([tuple(q[:2]) for q in il[k][1]]) for k in me.get('islands') or ()]
+    geo = unary_union([MultiPoint(pts)] + [s_ for s_ in shapes if s_.is_valid])
+    tgt = unary_union([s_ for s_ in (Polygon([tuple(q[:2]) for q in P]) for P in main) if s_.is_valid])
+    d = geo.distance(tgt) if not tgt.is_empty else 0.0
+    g = d + r.via_size + r.clearance + 2 * r.grid
+    x0, y0, x1, y1 = geo.bounds
+    return [round(x0 - g, 3), round(y0 - g, 3), round(x1 + g, 3), round(y1 + g, 3)]
 
 
 def _pour_reach(pcb, pad, fixed, rung, polys):
@@ -3041,7 +3168,7 @@ def board_grade(board, routed, buses, work, log=print, tag='board', field=None, 
     sup = supply_cuts(routed, board, log, work=work)
     if sup.get('cut'):
         walled = dict(walled, walled=list(walled['walled']) + [k_.split(' ', 1)[0] for k_ in sup['cut']],
-                      supply_cut=sup['cut'])
+                      supply_cut=sup['cut'], supply_cut_at=sup.get('at') or {})
     ok = not open_ and not r_open and n_drc == 0 and not walled['walled'] and not off_
     # (a ball of a router bus's net walled in: of the walls' grade, named for the router buses as well)
     net_at = {f'{r}.{p_.pad_number}': p_.net_name for r in refs if r in pcb.footprints for p_ in pcb.footprints[r].pads}

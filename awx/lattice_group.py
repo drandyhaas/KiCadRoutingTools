@@ -2316,25 +2316,11 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
     if os.path.isfile(bare2[:-10] + '.kicad_pro') and not os.path.isfile(fld[:-10] + '.kicad_pro'):
         shutil.copyfile(bare2[:-10] + '.kicad_pro', fld[:-10] + '.kicad_pro')
     # (THE PROJECT'S MINIMUMS FOLLOW WHAT WAS DRAWN, lower only -- a via laid in a pad on a finer rung of the fab ladder is
-    # graded at its own size, as a route step's writeback does for one it lays)
-    pro_ = fld[:-10] + '.kicad_pro'
-    if (vias_ or tracks) and os.path.isfile(pro_):
-        pj_ = json.load(open(pro_))
-        ru_ = pj_.get('board', {}).get('design_settings', {}).get('rules')
-        if ru_ is not None:
-            was_ = {k_: ru_.get(k_) for k_ in ('min_via_diameter', 'min_via_annular_width', 'min_through_hole_diameter',
-                                               'min_track_width')}
-            # (...and a track's width: on a finer rung of the fab ladder, laid on a board that keeps an earlier rung's
-            # copper and its project, the ends' own stubs stood below the project's minimum)
-            for k_, v_ in ([('min_via_diameter', min(x_['size'] for x_ in vias_)),
-                            ('min_via_annular_width', min((x_['size'] - x_['drill']) / 2 for x_ in vias_)),
-                            ('min_through_hole_diameter', min(x_['drill'] for x_ in vias_))] if vias_ else []) \
-                    + ([('min_track_width', min(x_['width'] for x_ in tracks))] if tracks else []):
-                if ru_.get(k_) is not None and v_ < ru_[k_] - 1e-9:
-                    ru_[k_] = round(v_, 4)
-            if {k_: ru_.get(k_) for k_ in was_} != was_:
-                json.dump(pj_, open(pro_, 'w'), indent=2)
-                print(f'  the project\'s minimums lowered to what was drawn: {was_} -> { {k_: ru_.get(k_) for k_ in was_} }')
+    # graded at its own size, as a route step's writeback does for one it lays: field_ties.floors_to_drawn)
+    import field_ties as ft_
+    low_ = ft_.floors_to_drawn(fld, tracks, vias_)
+    if low_:
+        print(f'  the project\'s minimums lowered to what was drawn: {low_[0]} -> {low_[1]}')
     json.dump(out_g, open(os.path.join(out, 'group.json'), 'w'), indent=1)
     print(f'  drawn: {len(tracks)} tracks, {len(vias_)} vias -> {fld}; plans -> {out}/group.json  [{time.time() - t0:.1f} s in all]')
     bus_names = sorted({cap['st']['byname'][n_][1].name for cap in caps.values() for n_ in cap['st']['launch']

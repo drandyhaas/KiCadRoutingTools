@@ -233,13 +233,16 @@ def joined(pcb, p):
                for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y)))
 
 
-def _pass(field, nets, pads, wayouts, within=None, outer=False, bare_outer=False, bare_nets=(), together=False):
+def _pass(field, nets, pads, wayouts, within=None, outer=False, bare_outer=False, bare_nets=(), together=False,
+          local=False):
     """the pass itself: route.py on the nets `nets` (names) of a copy of `field` -- the ways out laid on it, every
     other net with copper protected -- and of the copper it adds, the pieces
     that reach one of `pads` laid on `field` in place; with `within` [(x0, y0, x1, y1)] only those whose every end
     and via stands in one of the boxes; with `outer` the pass has the two outer layers alone and only pieces with
-    no run on an inner one are kept. Returns {'tied': [(ref, pad)], 'segments', 'vias', 'tracks', 'vs' (the copper
-    kept), 'strayed': the pieces left out for leaving the boxes or the outer layers, 'exit': the pass's}"""
+    no run on an inner one are kept; with `local` (and `within`) EVERY piece in the boxes is kept, one that reaches no
+    pad as well -- a join of a load's sliver of pour to the rest starts in the pour. Returns {'tied': [(ref, pad)],
+    'segments', 'vias', 'tracks', 'vs' (the copper kept), 'strayed': the pieces left out for leaving the boxes or the
+    outer layers, 'exit': the pass's}"""
     import rules as _rules
     import awx_settings
     import ship_vias
@@ -306,6 +309,34 @@ def _pass(field, nets, pads, wayouts, within=None, outer=False, bare_outer=False
                 if _at(k, o, p):
                     keep.add(pc)
                     tied.add((p.component_ref, p.pad_number))
+        # (...and a piece that meets the copper ALREADY ON one of `pads` -- a via in the pad, the run from it -- ties
+        # that pad as one ending in it does: a capacitor whose via in its pad stood on a sliver of its pour, cut off
+        # the rest, was joined by the pass's route to that via, and the piece was thrown away for missing the pad)
+        olds = pieces([s for s in b.segments if not getattr(s, 'graphic', False) and nm(b, s.net_id) in want
+                       and key(b, s) in had],
+                      [v for v in b.vias if nm(b, v.net_id) in want and (nm(b, v.net_id), round(v.x, 3), round(v.y, 3))
+                       in hadv])
+        on_old = collections.defaultdict(set)
+        for k, o, pc in olds:
+            for p in by_name.get(nm(b, o.net_id), ()):
+                if _at(k, o, p):
+                    on_old[pc].add((p.component_ref, p.pad_number))
+        through = collections.defaultdict(set)
+        if on_old and its:
+            olds = [t for t in olds if t[2] in on_old]
+            both = {id(o): pc for _k, o, pc in pieces([o for k, o, _pc in its + olds if k == 's'],
+                                                      [o for k, o, _pc in its + olds if k == 'v'])}
+            pads_at = collections.defaultdict(set)
+            for _k, o, pc in olds:
+                pads_at[both[id(o)]] |= on_old[pc]
+            for _k, o, pc in its:
+                through[pc] |= pads_at.get(both[id(o)], set())
+            for pc, ps in through.items():
+                if ps:
+                    keep.add(pc)
+                    tied |= ps
+        if local and within is not None:
+            keep |= {pc for _k, _o, pc in its}
         strayed = set()
         if outer:
             strayed = {pc for k, o, pc in its if pc in keep and k == 's' and o.layer not in layers}
@@ -324,7 +355,8 @@ def _pass(field, nets, pads, wayouts, within=None, outer=False, bare_outer=False
             keep -= strayed
         if strayed:
             tied = {(p.component_ref, p.pad_number) for k, o, pc in its if pc in keep
-                    for p in by_name.get(nm(b, o.net_id), ()) if _at(k, o, p)}
+                    for p in by_name.get(nm(b, o.net_id), ()) if _at(k, o, p)} \
+                | {t for pc, ps in through.items() if pc in keep for t in ps}
         ids = {n.name: i for i, n in a.nets.items()}
         tracks = [{'start': (o.start_x, o.start_y), 'end': (o.end_x, o.end_y), 'width': o.width, 'layer': o.layer,
                    'net_id': ids[nm(b, o.net_id)]} for k, o, pc in its if k == 's' and pc in keep]
@@ -338,6 +370,36 @@ def _pass(field, nets, pads, wayouts, within=None, outer=False, bare_outer=False
                 'vs': vs, 'strayed': len(strayed)}
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def floors_to_drawn(board, tracks, vias):
+    """THE PROJECT'S MINIMUMS FOLLOW WHAT WAS DRAWN, lower only: the minimum via diameter, annular width, hole and track
+    width of the `board`'s sibling .kicad_pro lowered to the smallest of the copper `tracks` [{'width'}] and `vias`
+    [{'size', 'drill'}] laid on it -- copper laid on a finer rung of the fab ladder graded at its own sizes, as a route
+    step's writeback grades what it lays. (was, now) where a minimum was lowered, else None"""
+    import json
+    pro = board[:-len('.kicad_pcb')] + '.kicad_pro'
+    if not (tracks or vias) or not os.path.isfile(pro):
+        return None
+    with open(pro, encoding='utf-8') as f:
+        pj = json.load(f)
+    ru = pj.get('board', {}).get('design_settings', {}).get('rules')
+    if ru is None:
+        return None
+    was = {k: ru.get(k) for k in ('min_via_diameter', 'min_via_annular_width', 'min_through_hole_diameter',
+                                  'min_track_width')}
+    for k, v in ([('min_via_diameter', min(x['size'] for x in vias)),
+                  ('min_via_annular_width', min((x['size'] - x['drill']) / 2 for x in vias)),
+                  ('min_through_hole_diameter', min(x['drill'] for x in vias))] if vias else []) \
+            + ([('min_track_width', min(x['width'] for x in tracks))] if tracks else []):
+        if ru.get(k) is not None and v < ru[k] - 1e-9:
+            ru[k] = round(v, 4)
+    now = {k: ru.get(k) for k in was}
+    if now == was:
+        return None
+    with open(pro, 'w', encoding='utf-8') as f:
+        json.dump(pj, f, indent=2)
+    return was, now
 
 
 def clear_of(tracks, vs, pts, reach, cut=None):
