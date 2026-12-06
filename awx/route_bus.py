@@ -2829,7 +2829,7 @@ def _seg_pt(p, a, b):
     return p[0] - ax - t * dx, p[1] - ay - t * dy
 
 
-def plane_balls_grade(routed, refs, log=print, board=None):
+def plane_balls_grade(routed, refs, log=print, board=None, ask=()):
     """the PLANE BALLS of the step's arrays `refs` on the board `routed`, POURED FOR REAL: its zones filled by KiCad's
     own filler (kicad_exact_fill.refill_islands_ex), each ball on a net with a pour read as joined to an island of it
     (exact_clusters: the fill's own geometry, no model of it) or not -- a ball fanned out as a signal and left a stub,
@@ -2842,8 +2842,10 @@ def plane_balls_grade(routed, refs, log=print, board=None):
     after. Joined to SOME island is not joined to its net: on a two-layer board a memory bus's runs across its array
     left 19 of its ground's 20 pieces cut off, every ball read joined. A rail poured in islands at its loads (route_
     planes --islands-at-loads) is pieces before the step too, which the chain joins: only a piece the step split counts.
-    {balls, joined, off: ['REF.PAD (net)'], cut: ['REF.PAD (net)'], islands: {net: count}, secs}; with no KiCad to pour
-    with, {skipped: why}"""
+    ...and of the pads `ask` ('REF.PAD', any part's: a row part's pin too, which the plane balls leave out), those the
+    same fill joins to a pour of their net: `on_pour`.
+    {balls, joined, off: ['REF.PAD (net)'], cut: ['REF.PAD (net)'], islands: {net: count}, on_pour: ['REF.PAD'], secs};
+    with no KiCad to pour with, {skipped: why}"""
     import kicad_exact_fill as kf
     t0 = time.time()
     pcb, pieces = _pieces(routed, kf)
@@ -2890,8 +2892,9 @@ def plane_balls_grade(routed, refs, log=print, board=None):
                         and k_ not in cl[keep_][0]]
         islands[net.name] = len(cl)
     cut = sorted(set(cut))
+    on_ = {k_ for cl_ in pieces.values() for ps_, a_ in cl_ if a_ > 0 for k_ in ps_}
     out = dict(balls=n, joined=n - len(off) - len(cut), off=sorted(off), cut=cut, islands=islands,
-               secs=round(time.time() - t0, 1))
+               on_pour=sorted(k_ for k_ in set(ask) if k_ in on_), secs=round(time.time() - t0, 1))
     log(f'  plane balls, poured for real: {n - len(off) - len(cut)} of {n} joined to their net\'s pour'
         + (f' -- ON NO POUR: {", ".join(sorted(off)[:12])}{" ..." if len(off) > 12 else ""}' if off else '')
         + (f' -- CUT OFF by the step\'s runs: {", ".join(cut[:12])}{" ..." if len(cut) > 12 else ""}' if cut else '')
@@ -2988,16 +2991,15 @@ def board_grade(board, routed, buses, work, log=print, tag='board', field=None, 
     # larger of the two, never their sum, which counted a bus net's new violation twice)
     n_drc = None if None in (d_bus, d_out, d_in) else max(d_bus, d_out - d_in, 0)
     walled = walled_grade(board, routed, refs, names, log, field=field)
-    plane_balls = plane_balls_grade(routed, refs, log, board=board)
+    plane_balls = plane_balls_grade(routed, refs, log, board=board, ask=walled.get('walled') or ())
     # (a ball JOINED TO A POUR of its net is served: it needs no way out, and is not walled in -- the walls' grade
     # asks for a track from the ball out of its window, and named a plane ball whose drop stood among a bus's lanes,
-    # on its pour all the while)
-    if walled.get('walled') and plane_balls.get('islands') is not None:
-        nets_ = {f'{r}.{p_.pad_number}': p_.net_name for r in refs if r in pcb.footprints
-                 for p_ in pcb.footprints[r].pads}
-        off_p = set(plane_balls.get('off') or [])
-        on_pour = [k_ for k_ in walled['walled'] if nets_.get(k_) in plane_balls['islands']
-                   and f'{k_} ({nets_.get(k_)})' not in off_p]
+    # on its pour all the while. Joined as the fill reads it, each pad asked: a row part's pin, which the plane balls
+    # leave out, was excused by its net's having a pour at all -- a connector's ground pins on the outer layer, the
+    # ground poured inside, shipped open)
+    if walled.get('walled') and plane_balls.get('on_pour') is not None:
+        on_p = set(plane_balls['on_pour'])
+        on_pour = [k_ for k_ in walled['walled'] if k_ in on_p]
         if on_pour:
             walled = dict(walled, walled=[k_ for k_ in walled['walled'] if k_ not in on_pour], on_pour=on_pour)
             log(f'  not walled in, joined to a pour of their net: {", ".join(on_pour)}')

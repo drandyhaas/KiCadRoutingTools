@@ -1495,6 +1495,17 @@ python3 tests/stress/bus_boards.py --cases kintex,h616 --set GROUP_ENDS_LATTICE=
 - **The pads the field walls in** (`group_ends.field_walls`, the step's own
   cage test): the sites its lesson names are left to that pad's own net and
   the field is laid again, at most three times.
+- **A row part's own supply pin keeps its via place** from the first lay
+  (`choose_berths`): a pin on a poured net that pours on none of the pin's
+  layers -- a fine-pitch connector's ground pin between its signal pins, the
+  ground poured inside -- is joined by a via in the pin, as the human board
+  joins nearly every such pin, so no end of the bus's stands within a via's
+  bar of it. Unkept, the ends took the column under the pin for an inner
+  pin's run back past the row, and the net shipped open. The step's grade
+  excuses a walled pad as "on a pour of its net" only where KiCad's fill
+  joins that pad (`plane_balls_grade`'s `on_pour`): the excuse had been read
+  off the net, and a row part's pin is never among the plane balls it reads
+  (`tests/test_622_walled_pin_on_pour.py`).
 - **The capture** (`lattice_capture.py`). The lattice reads each net's two
   pads, the bus's frame and a row part's escapes -- none of the source's
   fanout -- so under this setting a bus's capture is its plan state built on

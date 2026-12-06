@@ -1748,6 +1748,26 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                     q_ = (p_.global_x, p_.global_y)
                     if all(o_n == pn_ or RE.pad_gap(o_p, q_, o_r) >= via_s / 2 + clr - 1e-6 for o_p, o_r, _d, _l, o_n in stat_):
                         kept_.append((q_, pn_))
+        # (...AND A ROW PART'S OWN SUPPLY PIN whose net pours on none of the pin's layers -- a ground pin of a fine-pitch
+        # connector between its signal pins, the plane on an inner layer: its way to its net is a via of its own IN the
+        # pin, through every layer, and the place is kept from the first lay, as the human board keeps it (a via in
+        # nearly every such pin). Unkept, the ends took the column under the pin -- the one no signal pin of the row
+        # needs -- for an inner pin's run back past the row on an inner layer: no via fitted in the pin or beside it,
+        # and its net shipped open)
+        poured_ = collections.defaultdict(set)
+        for z_ in Bp.zones or ():
+            if z_.net_id:
+                poured_[z_.net_id].add(z_.layer)
+        bus_nets_ = set(nid.values())
+        for r_ in sorted(refs_):
+            for p_ in Bp.footprints[r_].pads:
+                pn_ = p_.net_id
+                if not pn_ or pn_ in bus_nets_ or not poured_.get(pn_) or n_pads[pn_] < 2 or p_.drill \
+                        or p_.pad_type == 'np_thru_hole' or poured_[pn_] & set(p_.layers):
+                    continue
+                q_ = (p_.global_x, p_.global_y)
+                if all(o_n == pn_ or RE.pad_gap(o_p, q_, o_r) >= via_s / 2 + clr - 1e-6 for o_p, o_r, _d, _l, o_n in stat_):
+                    kept_.append((q_, pn_))
 
         def place_clash(tr, via, net):
             """this copper stands within a via's bar of a place kept for another net's pad (kept_)"""
