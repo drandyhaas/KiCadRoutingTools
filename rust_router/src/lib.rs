@@ -21,6 +21,7 @@ mod lane_search;
 mod placement_kernels;
 mod pair_search;
 mod geometry_kernels;
+mod plan_search;
 
 pub use obstacle_map::GridObstacleMap;
 pub use router::GridRouter;
@@ -172,5 +173,6 @@ fn grid_router(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(geometry_kernels::point_segment_distances, m)?)?;
     m.add_function(wrap_pyfunction!(geometry_kernels::poly_keepout_cells, m)?)?;
     m.add_function(wrap_pyfunction!(geometry_kernels::component_labels, m)?)?;
+    m.add_function(wrap_pyfunction!(plan_search::plan_search, m)?)?;
     Ok(())
 }
