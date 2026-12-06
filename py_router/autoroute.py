@@ -122,11 +122,14 @@ TOOLS = {
     'bga': os.path.join(HERE, 'bga_fanout.py'),
     'qfn': os.path.join(HERE, 'qfn_fanout.py'),
     'decap': os.path.join(REPO, 'py_placer', 'place_fanout_clearance.py'),
+    'pose': os.path.join(REPO, 'py_placer', 'place_pose.py'),
     'diff': os.path.join(HERE, 'route_diff.py'),
     'route': os.path.join(HERE, 'route.py'),
 }
 
 GRID_FINE_PITCH = 0.5        # a part at or under this pitch routes on 0.05
+GRID_COARSE = 0.1            # the grid a board routes on
+GRID_FINE = 0.05             # ... with a fine-pitch part whose escapes cannot end on GRID_COARSE
 CONGESTED_NETS = 150         # skill: CONGESTED = fine BGA or > 150 nets
 RAIL_WIDTH = 0.3
 PLANE_LAYER_COST = -1.0      # inner planes stay solid; a positive price lets signals cross
@@ -416,6 +419,86 @@ def fanout_parts(pcb):
 NOT_FANNED_MIN_PADS = 16
 
 
+def _row_offset(vals, grid):
+    """The move (mm) that puts every coordinate in VALS on a GRID line, the
+    shorter way; 0.0 for none given; None when they sit at different
+    offsets from the grid, so no one move puts them all on it."""
+    if not vals:
+        return 0.0
+    rs = []
+    for v in vals:
+        r = v / grid - math.floor(v / grid)
+        rs.append(0.0 if r > 1 - 1e-6 else r)
+    if max(rs) - min(rs) > 1e-6:
+        return None
+    r = rs[0] * grid
+    return -r if r <= grid / 2 + 1e-9 else grid - r
+
+
+def _pads_carry_copper(pcb, fp):
+    """True when a track end or via of a pad's own net lies on one of FP's
+    pads: moving the part would leave that copper behind."""
+    pads = [p for p in fp.pads if p.net_id]
+    nets = {p.net_id for p in pads}
+
+    def on(x, y, nid):
+        return any(p.net_id == nid and abs(x - p.global_x) <= p.size_x / 2 + 1e-6
+                   and abs(y - p.global_y) <= p.size_y / 2 + 1e-6 for p in pads)
+    return (any(s.net_id in nets and not getattr(s, 'graphic', False)
+                and (on(s.start_x, s.start_y, s.net_id) or on(s.end_x, s.end_y, s.net_id))
+                for s in pcb.segments)
+            or any(v.net_id in nets and on(v.x, v.y, v.net_id) for v in pcb.vias))
+
+
+def lattice_plan(pcb, fine_parts, grid, may_move=True):
+    """How every fine-pitch part to fan out (FINE_PARTS, [(ref, tool)]) gets
+    its pins onto GRID, so its fanout can end every escape there:
+    ({ref: [dx, dy]} for the parts to move -- empty when all are on it
+    already -- , '') or (None, why) when one cannot: a grid array (its
+    escapes are vias between balls, not stubs), a part whose pin rows are not
+    along the grid or not one move off it, or one off it that is locked, has
+    copper on its pads, or may not move (MAY_MOVE False, --keep-placement).
+    Only the pin rows' positions ALONG each row matter: a stub runs out
+    from its pin and can stop at any grid line."""
+    from qfn_fanout.layout import analyze_qfn_layout, analyze_pad
+    moves = {}
+    for ref, tool in fine_parts:
+        fp = pcb.footprints[ref]
+        if tool != 'qfn':
+            return None, f"{ref} is fanned out by {'bga_fanout' if tool == 'bga' else 'a via-drop'}"
+        lay = analyze_qfn_layout(fp)
+        if lay is None:
+            return None, f"{ref}'s pin rows could not be read"
+        xs, ys = [], []
+        for pad in fp.pads:
+            if pad.pad_type == 'np_thru_hole':
+                continue
+            info = analyze_pad(pad, lay)
+            if info.side == 'center':
+                continue
+            ex, ey = info.escape_direction
+            if abs(ex) < 1e-6:
+                xs.append(pad.global_x)        # a row along x, escaping along y
+            elif abs(ey) < 1e-6:
+                ys.append(pad.global_y)
+            else:
+                return None, f"{ref} sits at an angle to the grid"
+        dx, dy = _row_offset(xs, grid), _row_offset(ys, grid)
+        if dx is None or dy is None:
+            return None, f"{ref}'s pin pitch is not a whole number of {grid:g} mm steps"
+        if abs(dx) < 1e-6 and abs(dy) < 1e-6:
+            continue
+        off = f"{ref}'s pins are {max(abs(dx), abs(dy)):g} mm off the {grid:g} mm grid"
+        if not may_move:
+            return None, off + ' and --keep-placement holds it'
+        if getattr(fp, 'locked', False):
+            return None, off + ' and it is locked'
+        if _pads_carry_copper(pcb, fp):
+            return None, off + ' and copper already ends on its pads'
+        moves[ref] = [round(dx, 6) + 0.0, round(dy, 6) + 0.0]   # no -0.0
+    return moves, ''
+
+
 def plane_layers(n):
     """Indices of the fewest inner layers of an N-layer stack such that
     every other layer is next to one: each signal layer then has a reference
@@ -493,7 +576,7 @@ def _board_rule_sizes(rules, floor):
 
 
 def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
-            floor_first=False):
+            floor_first=False, keep_placement=False):
     from kicad_parser import parse_kicad_pcb, pour_zones
     from list_nets import (read_design_rules, effective_floors,
                            find_power_nets, find_differential_pairs,
@@ -604,8 +687,18 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
          for n in [sum(1 for p in fp.pads if p.pad_type != 'np_thru_hole')]
          if n >= NOT_FANNED_MIN_PADS),
         key=lambda d: (-d['pads'], d['ref']))
-    fine = any(p <= GRID_FINE_PITCH for _, _, p in parts)
-    grid = 0.05 if fine else 0.1
+    # A fine-pitch part routes the board on the fine grid, unless every such
+    # part is a four-sided package whose pins are on the coarse grid or can
+    # be nudged onto it (lattice_plan): then it is fanned out on the coarse
+    # grid, and the board routes there when every escape ends on it
+    # (run_plan decides, after the fanouts).
+    fine_parts = [(ref, t) for ref, t, p in parts if p <= GRID_FINE_PITCH]
+    moves, fine_why = (lattice_plan(pcb, fine_parts, GRID_COARSE, may_move=not keep_placement)
+                       if fine_parts and not finish else ({}, ''))
+    grid = GRID_FINE if moves is None else GRID_COARSE
+    lattice_parts = [ref for ref, _t in fine_parts] if moves is not None else []
+    poses = {ref: [pcb.footprints[ref].x, pcb.footprints[ref].y, pcb.footprints[ref].rotation]
+             for ref in moves or {}}
     n_nets = sum(1 for n in pcb.nets.values() if n.name and len(n.pads) >= 2)
     congested = n_nets > CONGESTED_NETS or any(t == 'bga' and p <= 0.8 for _, t, p in parts)
 
@@ -634,6 +727,13 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
                 planes=planes, kept_pours=[] if finish else keep,
                 plane_nets=plane_nets, power_nets=power_nets,
                 layer_costs=layer_costs, parts=parts, grid=grid,
+                # the fine-pitch parts whose fanout must end every escape on
+                # the grid for the board to route there, the moves that put
+                # their pins on it ({ref: [dx, dy, x, y, rot]}), and why a
+                # board routes on the fine grid from the start
+                lattice_parts=lattice_parts,
+                moves={ref: d + poses[ref] for ref, d in (moves or {}).items()},
+                fine_why=fine_why,
                 congested=congested, n_nets=n_nets, pair_nets=pairs,
                 globs=globs,
                 # Why, for a reader (AUTOROUTE_PLAN, the plugin's tab): where
@@ -730,6 +830,14 @@ def step_summary(kind, text, summary, summary_min):
         zones = [f"{z.get('net')} on {z.get('layer')}" for z in s.get('plane_zones') or ()]
         d = {'zones': zones, 'status': s.get('status')}
         return d, ('poured ' + ', '.join(zones)) if zones else 'no zone poured'
+    if kind == 'pose':
+        if not s:
+            return {}, 'no pose summary printed'
+        refs = [str(m.get('ref', m)) if isinstance(m, dict) else str(m)
+                for m in s.get('moved') or ()]
+        d = {'moved': len(refs), 'moved_refs': refs, 'legal': s.get('legal')}
+        return d, (f"moved {', '.join(refs) or 'nothing'}"
+                   + (f", legal {d['legal']}" if d['legal'] is not None else ''))
     if kind == 'decap':
         m = _DECAP_MOVED.search(text or '')
         if not m:
@@ -1007,6 +1115,11 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
         rows.append({'tag': tag, 'tool': tool, 'what': what, 'why': why,
                      'optional': optional})
     pours = ', '.join(f'{n} on {l}' for n, l in a['planes'])
+    if a.get('moves') and not finish:
+        row('align', 'pose', 'nudge ' + ', '.join(
+                f'{ref} by ({dx:g}, {dy:g}) mm' for ref, (dx, dy, *_r) in sorted(a['moves'].items())),
+            f'its pins then sit on the {GRID_COARSE:g} mm grid, so its fanout ends every '
+            f'escape on the grid the board routes on')
     if finish:
         row('input', 'grade', 'grade the input board',
             'it is itself a candidate: a route pass ships only if it beats it')
@@ -1041,6 +1154,9 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
                 'left in a DRC violation is routed again single-ended')
     row('route', 'route', 'route every net' + (' still open' if finish else ''),
         f"grid {a['grid']:g} mm"
+        + (f" ({GRID_FINE:g} if an escape of {', '.join(a['lattice_parts'])} ends off it)"
+           if a.get('lattice_parts') and not finish else '')
+        + (f" ({a['fine_why']})" if a.get('fine_why') and not finish else '')
         + (', power nets ' + ', '.join(a['power_nets'][:6])
            + (' ...' if len(a['power_nets']) > 6 else '') + f' at {RAIL_WIDTH:g} mm'
            if a['power_nets'] else '')
@@ -1105,6 +1221,24 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
     costs = [str(c) for c in a['layer_costs']]
     if finish:
         return route_passes(ch, a, L, costs, effort_factor, finish=True)
+
+    # 1b. the fine-pitch parts' pins onto the coarse grid, so their fanouts
+    # end every escape there; refused, the board fans out and routes fine
+    if a.get('moves'):
+        ops = []
+        for ref, (dx, dy, x, y, _rot) in sorted(a['moves'].items()):
+            ops += ['set', ref, f'{x + dx:.6f}', f'{y + dy:.6f}']
+        what = ', '.join(f'{ref} by ({dx:g}, {dy:g}) mm'
+                         for ref, (dx, dy, *_r) in sorted(a['moves'].items()))
+        out, _, _ = ch.run('pose', ['{IN}', '{OUT}', *ops, '--allow-routed'], 'align')
+        if out:
+            ch.accept(out)
+            ch.decide('align', True, f'moved {what}: its pins sit on the '
+                                     f'{GRID_COARSE:g} mm grid', board=out)
+        else:
+            a['grid'], a['lattice_parts'] = GRID_FINE, []
+            ch.decide('align', False, f'place_pose refused moving {what}; the board '
+                                      f'fans out and routes on {GRID_FINE:g} mm')
 
     # 2. planes, first
     if a['planes']:
@@ -1188,6 +1322,28 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
                       'no rung produced a board; the route step routes the part '
                       'from its pads')
 
+    # 3b. the grid the board routes on: the coarse one when every fine-pitch
+    # part's escapes end on it, else the fine one
+    if a.get('lattice_parts'):
+        off, unsaid = [], []
+        for f in fans:
+            if f['ref'] in a['lattice_parts']:
+                og = (f['best'] or {}).get('off_grid')
+                if og is None:
+                    unsaid.append(f['ref'])
+                else:
+                    off += og
+        parts_ = ', '.join(a['lattice_parts'])
+        if off or unsaid:
+            a['grid'] = GRID_FINE
+            ch.decide('grid', False, (f"{len(off)} escape(s) end off the {GRID_COARSE:g} mm "
+                                      f"grid ({', '.join(off[:6])})" if off else
+                                      f"no fanout of {', '.join(unsaid)} says where its "
+                                      f"escapes end") + f": the board routes on {GRID_FINE:g} mm")
+        else:
+            ch.decide('grid', True, f"every escape of {parts_} ends on the "
+                                    f"{GRID_COARSE:g} mm grid: the board routes on it")
+
     # 4. decaps, once, after the fanouts -- and again after a re-fan that
     # holds the parts it left shorted
     if fanned and keep_placement:
@@ -1264,7 +1420,10 @@ def fan_ladder(ch, fan, rungs=None, hold=(), tag=''):
         grazes = rung_grazes(s)
         if best is None or (escaped, -grazes) > (best['escaped'], -best['grazes']):
             best = {'escaped': escaped, 'failed': failed, 'grazes': grazes,
-                    'out': out, 'rung': i}
+                    'out': out, 'rung': i,
+                    # the escapes off --grid-step, or None when the run did
+                    # not say (a via-drop, a grid array)
+                    'off_grid': (s or {}).get('off_grid_ends')}
         if s is not None and failed == 0 and grazes == 0:
             break
     return best
@@ -1775,7 +1934,8 @@ def main():
         ap.error('--board-rules and --floor-first pick different starting sizes; '
                  'pass one')
     a = analyze(args.input_file, finish=args.finish, plane_cost=args.plane_layer_cost,
-                board_rules=args.board_rules, floor_first=args.floor_first)
+                board_rules=args.board_rules, floor_first=args.floor_first,
+                keep_placement=args.keep_placement)
     print("AUTOROUTE_ANALYSIS: " + json.dumps(a, sort_keys=True), flush=True)
     plan = plan_steps(a, finish=args.finish, effort_factor=args.effort_factor,
                       keep_placement=args.keep_placement)

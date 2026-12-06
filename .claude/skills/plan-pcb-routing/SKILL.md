@@ -3009,6 +3009,30 @@ pads (often a diff pair) are grazing at the wrist — re-run with a thinner
 `--width` toward the fab floor until it's 0 (issue #179; see the `drc_grazes`
 bullet under Step 1). All pads keep escaping (`failed` stays 0).
 
+**Pins on the routing grid: a fine-pitch QFN goes onto the grid, the board
+does not go down to it.** A four-sided part at <=0.5 mm pitch used to put
+every step of the chain on `--grid-step 0.05`. Make the choices
+`autoroute.py` makes (`autoroute.lattice_plan`):
+
+1. **Are its pins on the 0.1 mm grid?** Only each pin's position ALONG its
+   row matters: a stub runs out from its pin and stops on any grid line. A
+   0.4 or 0.5 mm pitch puts a whole row one move off the grid. When the part
+   is unlocked and no copper ends on its pads yet, nudge it there first,
+   before the planes step:
+   `python3 py_placer/place_pose.py IN.kicad_pcb OUT.kicad_pcb set U3 X Y --allow-routed`
+   (at most 0.05 mm on each axis). Stay on 0.05 for the whole chain, as
+   before, when the part is locked off the grid (ask the user to move it --
+   one whose place is mechanical is theirs to move), when it is a grid array
+   (`bga_fanout.py`), or when its pitch is not whole 0.1 mm steps.
+2. **Fan it out with `--grid-step 0.1`.** Where the pitch cannot take a
+   45-degree fan beside the track width plus clearance, the fan is capped
+   (`Fan angle capped at N deg`) and each tip still lands on the grid.
+3. **Read `JSON_SUMMARY.off_grid_ends`.** Empty: every later step (diff
+   pairs, route) runs at `--grid-step 0.1`. Any entry: those steps at 0.05.
+
+The grid is whole-board, so halving it quadruples its cells: on a large board
+the 0.05 mm chain is the one that runs out of memory.
+
 ### Power Net Width Options
 
 Instead of routing power separately, use `--power-nets` with signal routing:
@@ -3192,7 +3216,7 @@ bound, not a plan.)
 | `--no-smoothing` | (smoothing is ON) | Disables #536 octolinear smoothing. A/B only — OFF measured ~20 nets worse across 147 boards |
 | `--heuristic-weight 2.3` | 2.3 | >1 = faster but may miss tight routes, 1.0 = optimal. 2.3 = the corpus dose-response peak (#586: 1.7 and 3.0 both worse; do not "tune it down for quality" -- measured, not intuitive) |
 | `--via-cost 75` | 75 | Higher = fewer vias, longer paths. 75 = corpus-measured default (#586); 25 and 100 both measured WORSE |
-| `--grid-step 0.1` | 0.1 | Smaller = finer routing but slower; 0.05 for fine-pitch |
+| `--grid-step 0.1` | 0.1 | Smaller = finer routing but slower and more memory; a fine-pitch QFN goes onto the grid rather than the board down to 0.05 (QFN/QFP Components, "Pins on the routing grid") |
 
 Leave these at their defaults: `--direction-preference-cost` (default: 250)
 and `--turn-cost` (default: 1000) were measured on the corpus and no other

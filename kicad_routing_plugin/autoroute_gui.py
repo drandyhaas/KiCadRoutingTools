@@ -184,7 +184,8 @@ class AutorouteOptionsPanel(wx.Panel):
         self.keep_placement = wx.CheckBox(self, label="Keep placement (--keep-placement)")
         self.keep_placement.SetToolTip(
             "No step moves a part: the decap step, which moves decoupling caps off "
-            "the fanout copper, is not run.")
+            "the fanout copper, is not run, nor the step that nudges a fine-pitch "
+            "part onto the routing grid (that board then routes on the fine grid).")
         grid.Add(self.keep_placement, 0, wx.ALIGN_CENTER_VERTICAL)
         grid.AddSpacer(0)
         self.write_fill = wx.CheckBox(self, label="Write filled zones (--write-fill)")
@@ -895,7 +896,8 @@ class AutorouteTab(wx.Panel):
         except OSError:
             pass
         moved = sum(int((r.get('summary') or {}).get('moved') or 0)
-                    for r in self.rows if r.get('tool') == 'decap' and r.get('state') == 'done')
+                    for r in self.rows
+                    if r.get('tool') in ('decap', 'pose') and r.get('state') == 'done')
         open_nets = s.get('open_nets') or []
         lines = [f"Ships {s.get('final_step')} ({s.get('final_tag')}): "
                  f"{s.get('open')} open net(s)"
@@ -905,8 +907,8 @@ class AutorouteTab(wx.Panel):
         if counts:
             lines.append(
                 f"Apply makes the open board match it: {counts['tracks'] + counts['arcs']} "
-                f"track(s), {counts['vias']} via(s), {counts['zones']} zone(s); the decap "
-                f"step moved {moved} part(s). The confirmation lists every change.")
+                f"track(s), {counts['vias']} via(s), {counts['zones']} zone(s); the steps "
+                f"that move parts moved {moved}. The confirmation lists every change.")
         return "\n".join(lines)
 
     # ------------------------------------------------------------- apply
