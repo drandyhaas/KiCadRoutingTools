@@ -4622,8 +4622,11 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     # unrecoverable victims were term3_ecp5's +1V1//PF37+//PE26+ opens.
     # The sub-run falls back to hinted #103 authority only (explicitly
     # ripped nets join its routing scope as first-class targets).
-    # So EVERY run without a reconcile of its own takes no candidate unless
-    # its caller says so: the plane repair's sub-runs (a tap's immediate
+    # So EVERY run without a final reconciliation of its own takes no
+    # candidate unless its caller says so. (Its casualty reconcile still
+    # runs, but only puts a victim's copper back where it is still clear,
+    # else keeps a stub; the reconciliation's retries are what it lacks.)
+    # The plane repair's sub-runs (a tap's immediate
     # reconnect, the end-of-run reconnect, a region join's strap) pass
     # final_reconcile=False too, and one of them -- reconnecting the net a
     # supply pad's via had taken up -- took up a third net's escape and left
