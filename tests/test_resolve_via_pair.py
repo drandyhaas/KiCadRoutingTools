@@ -18,6 +18,11 @@ The CLIs reach it through ``enforce_fab_floors``, the GUI through
      unrelated parameter leaves it alone.
   4. A floor that declares no via and pins nothing leaves the pair alone: a
      drill wider than its pad is not grown to drill + 0.
+  5. A via the rule grows is SAID on both fronts in the same words: the CLI
+     guard prints ``via_ring_pin_warning``'s line, a pair that does not grow
+     has none, and the GUI's ``_effective_via_size`` passes the same line to
+     the run's log (``note_for_the_log``) -- it used to draw the grown via
+     silently.
 
     python3 tests/test_resolve_via_pair.py
 """
@@ -126,13 +131,33 @@ def test_no_fab_via_and_no_pin_leaves_the_pair():
         ft.min_via_annular_ring = real
 
 
+def test_a_grown_via_is_said_on_both_fronts():
+    import ast
+    ft.set_escalation_policy('fab', {'annular': 0.10})
+    _, log = enforce(via_size=0.25, via_drill=0.10)
+    pair = ft.resolve_via_pair(0.25, 0.10, 4, board_ring=0.10)
+    line = ft.via_ring_pin_warning(0.25, pair.drill, pair, 0.10)
+    check('the CLI guard prints the shared line', bool(line) and line in log, (line, log))
+    pair = ft.resolve_via_pair(0.25, 0.15, 4, board_ring=0.10)
+    check('a pair that does not grow has no line',
+          ft.via_ring_pin_warning(0.25, pair.drill, pair, 0.10) is None, pair)
+    src = open(os.path.join(REPO, 'kicad_routing_plugin', 'swig_gui.py'), encoding='utf-8').read()
+    fn = next(n for n in ast.walk(ast.parse(src))
+              if isinstance(n, ast.FunctionDef) and n.name == '_effective_via_size')
+    calls = {c.func.id if isinstance(c.func, ast.Name) else getattr(c.func, 'attr', '')
+             for c in ast.walk(fn) if isinstance(c, ast.Call)}
+    check("the GUI's _effective_via_size says it in the run's log",
+          {'via_ring_pin_warning', 'note_for_the_log'} <= calls, sorted(calls))
+
+
 def main():
     tier, overrides = ft.get_default_fab_tier()
     policy, floors = ft.get_escalation_policy()
     try:
         for test in (test_the_shared_rule, test_through_enforce_fab_floors,
                      test_an_explicit_pair_holds_its_own_ring,
-                     test_no_fab_via_and_no_pin_leaves_the_pair):
+                     test_no_fab_via_and_no_pin_leaves_the_pair,
+                     test_a_grown_via_is_said_on_both_fronts):
             ft.set_default_fab_tier(tier, overrides)
             try:
                 test()

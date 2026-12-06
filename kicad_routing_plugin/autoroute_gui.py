@@ -2,8 +2,8 @@
 KiCad Routing Tools - Autorouter sub-tab (Auto tab notebook).
 
 Runs the CLI's `py_router/autoroute.py` -- the deterministic chain it builds
-from the board itself (planes, fanouts, decap clearance, diff pairs, route
-passes) -- as a subprocess on a SNAPSHOT of the open board, and shows what it
+from the board itself (fine-pitch parts aligned to the routing grid,
+planes, fanouts, decap clearance, diff pairs, route passes) -- as a subprocess on a SNAPSHOT of the open board, and shows what it
 is doing from the machine-readable lines it prints:
 
   AUTOROUTE_PLAN      -> the Plan pane (design rules and where they came
@@ -295,8 +295,8 @@ class AutorouteTab(wx.Panel):
                                      size=(-1, 136))
         self.plan_text.SetValue(
             "Run Autorouter routes a snapshot of this board with py_router/"
-            "autoroute.py: it reads the board, plans its chain (planes, fanouts, "
-            "decap clearance, diff pairs, route passes) and shows it here.")
+            "autoroute.py: it reads the board, plans its chain (grid alignment, planes, "
+            "fanouts, decap clearance, diff pairs, route passes) and shows it here.")
         plan_sizer.Add(self.plan_text, 1, wx.EXPAND | wx.ALL, 3)
         left.Add(plan_sizer, 0, wx.EXPAND)
 

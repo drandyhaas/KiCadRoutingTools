@@ -18,6 +18,11 @@ congestion before the router starts:
                    on aspirational rules (#2021); all from
                    list_nets.read_design_rules. --floor-first starts every
                    step at the fab floor (#1522)
+  1b. align       a fine-pitch QFN/QFP whose pin rows stand off the 0.1 mm
+                   routing grid is nudged onto it (place_pose), so its
+                   escapes end on the grid; not under --keep-placement, nor
+                   for a locked part, one with copper on its pads, a BGA, or
+                   a pitch the grid cannot hold
   2. planes        on 4+ layer boards the fewest inner layers that put a
                    plane next to every signal layer (In1+In2 on 4 layers,
                    In1+In4 on 6, In1+In3+In6 on 8): GND, then the dominant
@@ -49,7 +54,8 @@ congestion before the router starts:
                    again single-ended
   6. route         route.py over every net with the poured nets and rails as
                    power nets, a first pass that keeps signals off the planes,
-                   a finer grid around fine-pitch parts, deeper rip-up on
+                   on the 0.1 mm grid when every fine-pitch part's escapes
+                   end on it, else on 0.05 mm, deeper rip-up on
                    congested boards, and leave to rip the stubs of any pair
                    route_diff could not couple; up to two further passes on the result
                    while nets are left open, which may cross the planes at
@@ -1336,12 +1342,12 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
         parts_ = ', '.join(a['lattice_parts'])
         if off or unsaid:
             a['grid'] = GRID_FINE
-            ch.decide('grid', False, (f"{len(off)} escape(s) end off the {GRID_COARSE:g} mm "
+            ch.decide('route', False, (f"{len(off)} escape(s) end off the {GRID_COARSE:g} mm "
                                       f"grid ({', '.join(off[:6])})" if off else
                                       f"no fanout of {', '.join(unsaid)} says where its "
                                       f"escapes end") + f": the board routes on {GRID_FINE:g} mm")
         else:
-            ch.decide('grid', True, f"every escape of {parts_} ends on the "
+            ch.decide('route', True, f"every escape of {parts_} ends on the "
                                     f"{GRID_COARSE:g} mm grid: the board routes on it")
 
     # 4. decaps, once, after the fanouts -- and again after a re-fan that

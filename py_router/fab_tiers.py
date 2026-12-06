@@ -1399,25 +1399,35 @@ def enforce_fab_floors(copper_layer_count, tier=None, overrides=None,
                                 copper_layer_count, tier, overrides,
                                 board_ring=board_ring, thickness=thickness,
                                 explicit=via_explicit)
-        if pair.size is not None and vs is not None and pair.size > vs + 1e-12:
-            if pair.board_ring is not None \
-                    and pair.board_ring > (pair.fab_ring or 0.0):
-                why = (f"{pair.ring:.4g} mm the board's min_via_annular_width "
-                       f"declares" if pair.board_ring >= (board_ring or 0.0)
-                       - 1e-9 else
-                       f"{pair.ring:.4g} mm the pair itself asked for (the "
-                       f"board's min_via_annular_width {board_ring:g} mm is "
-                       f"above it, so an explicit pair holds its own)")
-            else:
-                why = (f"{pair.ring:.4g} mm the physical fab floor's via implies "
-                       f"(a drill wider than its pad has no ring at all)")
-            say(f"  WARNING: --via-size {vs} with --via-drill {vd} leaves an "
-                f"annular ring of {(vs - vd) / 2.0:.4g} mm, below the "
-                f"{why}; pinning --via-size up to {pair.size}. Pass "
-                f"--fab-overrides to declare a smaller fab capability, or "
-                f"give a via that holds its drill to silence this.")
+        line = via_ring_pin_warning(vs, vd, pair, board_ring)
+        if line:
+            say(line)
             pinned['via_size'] = pair.size
     return pinned
+
+
+def via_ring_pin_warning(vs, vd, pair, board_ring):
+    """The line saying a via pair's SIZE grew to hold an annular ring (#1433,
+    #2113), or None when it did not: ``vs``/``vd`` the pair after each value's
+    own floor, ``pair`` what :func:`resolve_via_pair` drew, ``board_ring`` the
+    board ring the run holds. Both fronts say it in these words
+    (enforce_fab_floors, the GUI's ``_effective_via_size``)."""
+    if pair.size is None or vs is None or not pair.size > vs + 1e-12:
+        return None
+    if pair.board_ring is not None and pair.board_ring > (pair.fab_ring or 0.0):
+        why = (f"{pair.ring:.4g} mm the board's min_via_annular_width "
+               f"declares" if pair.board_ring >= (board_ring or 0.0) - 1e-9 else
+               f"{pair.ring:.4g} mm the pair itself asked for (the "
+               f"board's min_via_annular_width {board_ring:g} mm is "
+               f"above it, so an explicit pair holds its own)")
+    else:
+        why = (f"{pair.ring:.4g} mm the physical fab floor's via implies "
+               f"(a drill wider than its pad has no ring at all)")
+    return (f"  WARNING: --via-size {vs} with --via-drill {vd} leaves an "
+            f"annular ring of {(vs - vd) / 2.0:.4g} mm, below the "
+            f"{why}; pinning --via-size up to {pair.size}. Pass "
+            f"--fab-overrides to declare a smaller fab capability, or "
+            f"give a via that holds its drill to silence this.")
 
 
 #: What :func:`resolve_via_pair` draws for one asked via pair: ``size`` and

@@ -1005,19 +1005,30 @@ class RoutingDialog(wx.Dialog):
         via for one (#1842)."""
         if laser:
             return self._effective_geometry_floor('via_size', laser=True)
-        from fab_tiers import resolve_via_pair, parse_fab_overrides
+        from fab_tiers import resolve_via_pair, parse_fab_overrides, via_ring_pin_warning
         ncu = len(self.pcb_data.board_info.copper_layers) or 2
         tier = self.fab_tier.GetString(self.fab_tier.GetSelection())
         path = self.fab_overrides_path.GetValue().strip()
         ovr = parse_fab_overrides(path) if path and os.path.isfile(path) else {}
-        return resolve_via_pair(
-            self._requested_geometry('via_size'),
-            self._requested_geometry('via_drill'), ncu, tier, ovr,
-            board_ring=self._board_via_ring(),
+        asked_size = self._requested_geometry('via_size')
+        asked_drill = self._requested_geometry('via_drill')
+        board_ring = self._board_via_ring()
+        pair = resolve_via_pair(
+            asked_size, asked_drill, ncu, tier, ovr,
+            board_ring=board_ring,
             thickness=self._board_thickness(),
             # the CLI's explicit pair: both --via-size and --via-drill
             explicit=(self.via_size_check.GetValue()
-                      and self.via_drill_check.GetValue())).size
+                      and self.via_drill_check.GetValue()))
+        # Say a grown via in the run's log, as the CLIs' enforce_fab_floors
+        # does, once per pair drawn.
+        line = (via_ring_pin_warning(self._fab_floored('via_size', asked_size),
+                                     pair.drill, pair, board_ring)
+                if asked_size is not None and asked_drill is not None else None)
+        if line and (asked_size, asked_drill, pair.size) != getattr(self, '_via_pin_said', None):
+            self._via_pin_said = (asked_size, asked_drill, pair.size)
+            note_for_the_log(line)
+        return pair.size
 
     def _board_via_ring(self):
         """The board ring the CLIs' enforce_fab_floors holds a pinned via to:
