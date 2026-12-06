@@ -183,10 +183,12 @@ def _inflated_pad(pad, mx: float, my: float):
       margin. A positive margin grows the polygons. A negative one leaves them
       un-shrunk, which is a superset (a via can only be flagged more, never
       less), and the caller discloses it.
-    - chamfered rect (#1450), the other pad carrying `polygons`: a positive
-      margin is the grown box with its grown radius, without the outline, a
-      superset of KiCad's grown chamfer. At zero or a negative margin the
-      opening is the copper outline, un-shrunk (a superset, disclosed).
+    - chamfered rect (#1450) and trapezoid (#2103), the other pads carrying
+      `polygons`: a positive margin is the grown box (with its grown radius
+      for a chamfered rect), without the outline, a superset of KiCad's grown
+      shape -- a trapezoid's box already holds the copper its `rect_delta`
+      adds. At zero or a negative margin the opening is the copper outline,
+      un-shrunk (a superset, disclosed).
     """
     if getattr(pad, 'shape', '') == 'custom':
         polys = getattr(pad, 'polygons', None)
@@ -261,7 +263,8 @@ def pad_aperture(pad, fp, board_info, layer: str) -> Optional[PasteAperture]:
     if custom and mx < 0:
         approx = approx + ('custom pad paste reduction not applied (superset)',)
     elif not custom and getattr(pad, 'polygons', None) and (mx < 0 or my < 0):
-        approx = approx + ('chamfered pad paste reduction not applied (superset)',)
+        approx = approx + ('%s pad paste reduction not applied (superset)'
+                           % ('trapezoid' if pad.shape == 'trapezoid' else 'chamfered'),)
     return PasteAperture(
         owner_ref=getattr(pad, 'component_ref', '') or '',
         layer=layer,

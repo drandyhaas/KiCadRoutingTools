@@ -135,7 +135,8 @@ REFUSED_TOOLS = {
         'format has no hand-join step. Run it on the CLI and start the plan '
         'from its output'),
     'autoroute.py': (
-        'builds its OWN chain of plane, fanout, decap, diff-pair and route '
+        'builds its OWN chain of grid-alignment, plane, fanout, decap, '
+        'diff-pair and route '
         'steps from the board and runs it; the plan format has no step that '
         're-derives a chain. Run it on the CLI and start the plan from its '
         'output (the steps it ran are in <output>.autoroute/plan.json)'),

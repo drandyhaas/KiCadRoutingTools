@@ -19,8 +19,12 @@ on large boards.
 from __future__ import annotations
 
 import copy
+import heapq
 import math
 import os
+import dataclasses
+import hashlib
+import marshal
 from collections import OrderedDict
 from dataclasses import dataclass, replace, field
 from typing import List, Dict, Optional, Tuple, Set
@@ -45,6 +49,7 @@ from routing_defaults import (
     FINE_TAP_SEARCH_RADIUS,
 )
 from list_nets import fab_floors
+from design_rules import DesignRules
 
 _DIST_TOL = 1e-3                  # mm - tolerance so exactly-0.65mm pitch qualifies
 
@@ -311,22 +316,85 @@ def _cells_for_bbox(min_x, min_y, max_x, max_y):
             yield (cx, cy)
 
 
+def _seg_index_cells(s):
+    """The index cells segment `s` is filed under."""
+    r = s.width / 2
+    bb = (min(s.start_x, s.end_x) - r, min(s.start_y, s.end_y) - r,
+          max(s.start_x, s.end_x) + r, max(s.start_y, s.end_y) + r)
+    ring_bb = _filled_ring_bbox(s)
+    if ring_bb is not None:
+        # #1545: a filled shape's edge is found by every window its
+        # interior reaches (see make_local_window).
+        bb = (min(bb[0], ring_bb[0]), min(bb[1], ring_bb[1]),
+              max(bb[2], ring_bb[2]), max(bb[3], ring_bb[3]))
+    return _cells_for_bbox(*bb)
+
+
+def _tap_art_buckets(pcb_data: PCBData, art):
+    """The cell -> segments map of the board's copper ART (`art`, its graphic
+    segments in board order): input graphics no pass moves or edits (#337),
+    so it is built once and kept while the same objects stand in the same
+    order. A board with tens of thousands of art segments (a strip-array
+    detector board: 89k, 7,564 filled shapes) rebuilt them all at every copper
+    change: 236 rebuilds, 616 s of one route step."""
+    key = tuple(map(id, art))
+    memo = getattr(pcb_data, '_tap_art_index', None)
+    if memo is not None and memo[0] == key:
+        return memo[1]
+    art_b: Dict[Tuple[int, int], list] = {}
+    for s in art:
+        for k in _seg_index_cells(s):
+            art_b.setdefault(k, []).append(s)
+    # the memo holds the segments, so their ids cannot be reused while it lives
+    pcb_data._tap_art_index = (key, art_b, art)
+    return art_b
+
+
+class _SplitSegBuckets:
+    """A cell -> segments map kept as two -- the art's (`_tap_art_buckets`)
+    and every other segment's -- and read as one: a cell's list is both maps'
+    rows merged in board list order, which is exactly the list one map built
+    over every segment held."""
+    __slots__ = ('art', 'rest', 'segs', '_pos', '_merged')
+
+    def __init__(self, art, rest, segs):
+        self.art, self.rest, self.segs = art, rest, segs
+        self._pos = None
+        self._merged = {}
+
+    def get(self, k, default=()):
+        m = self._merged.get(k)
+        if m is not None:
+            return m
+        a, b = self.art.get(k), self.rest.get(k)
+        if not a and not b:
+            return default
+        if not b:
+            m = a
+        elif not a:
+            m = b
+        else:
+            if self._pos is None:
+                self._pos = {id(s): i for i, s in enumerate(self.segs)}
+            pos = self._pos
+            m = list(heapq.merge(a, b, key=lambda s: pos[id(s)]))
+        self._merged[k] = m
+        return m
+
+
 def _build_tap_spatial_index(pcb_data: PCBData):
-    seg_b: Dict[Tuple[int, int], list] = {}
     via_b: Dict[Tuple[int, int], list] = {}
     pad_b: Dict[Tuple[int, int], list] = {}
-    for s in pcb_data.segments:
-        r = s.width / 2
-        bb = (min(s.start_x, s.end_x) - r, min(s.start_y, s.end_y) - r,
-              max(s.start_x, s.end_x) + r, max(s.start_y, s.end_y) + r)
-        ring_bb = _filled_ring_bbox(s)
-        if ring_bb is not None:
-            # #1545: a filled shape's edge is found by every window its
-            # interior reaches (see make_local_window).
-            bb = (min(bb[0], ring_bb[0]), min(bb[1], ring_bb[1]),
-                  max(bb[2], ring_bb[2]), max(bb[3], ring_bb[3]))
-        for k in _cells_for_bbox(*bb):
-            seg_b.setdefault(k, []).append(s)
+    segs = pcb_data.segments
+    art = [s for s in segs if getattr(s, 'graphic', False)]
+    rest_b: Dict[Tuple[int, int], list] = {}
+    for s in segs:
+        if getattr(s, 'graphic', False):
+            continue
+        for k in _seg_index_cells(s):
+            rest_b.setdefault(k, []).append(s)
+    seg_b = (_SplitSegBuckets(_tap_art_buckets(pcb_data, art), rest_b, segs)
+             if art else rest_b)
     for v in pcb_data.vias:
         r = v.size
         for k in _cells_for_bbox(v.x - r, v.y - r, v.x + r, v.y + r):
@@ -456,7 +524,7 @@ def make_local_window(pcb_data: PCBData, cx: float, cy: float,
     # rebound segments, so it inherits no such promise and must re-earn the
     # #803 digest.
     for _cattr in ('_foreign_pad_arr_cache', '_foreign_seg_arr_cache',
-                   '_foreign_seg_arr_trust',
+                   '_foreign_seg_arr_trust', '_foreign_seg_arr_fixed', '_foreign_seg_arr_pin',
                    '_foreign_via_arr_cache', '_foreign_hole_cap_cache',
                    '_edge_grid_cache', '_edge_mask_cache',
                    '_cutout_mask_cache', '_tap_spatial_index_cache',
@@ -520,6 +588,54 @@ _TAP_MAP_CACHE_SIZE = int(os.environ.get('KRT_TAP_MAP_CACHE', '96'))
 _SCALARS = (int, float, str, bool, type(None))
 
 
+# The config part of a memo key. repr(config) costs ~2.5 MB of text per call on
+# a board with many rule-area keep-outs, nearly all of it rules.net_keepouts.
+# The key is the same per-field reprs (so equal keys still mean equal reprs),
+# except that the keep-out list's repr is kept against a content fingerprint:
+# marshal walks the list ~10x faster than repr and yields different bytes for
+# any edit, a nested in-place one included (a polygon point, an appended
+# keep-out). Equal content can fingerprint differently (set order); that only
+# costs one more repr.
+_KEEPOUTS_REPR: tuple = (b'', '[]')
+
+
+def _keepouts_repr(ko) -> str:
+    global _KEEPOUTS_REPR
+    if not ko:
+        return repr(ko)
+    try:
+        fp = marshal.dumps(ko, 2)
+    except ValueError:              # a value marshal cannot take: no memo
+        return repr(ko)
+    held, r = _KEEPOUTS_REPR
+    if held != fp:
+        r = repr(ko)
+        _KEEPOUTS_REPR = (fp, r)
+    return r
+
+
+def _fields_key(obj, special) -> tuple:
+    out = [type(obj).__qualname__]
+    for f in dataclasses.fields(obj):
+        if not f.repr:
+            continue
+        v = getattr(obj, f.name)
+        fn = special.get(f.name)
+        out.append((f.name, fn(v) if fn is not None else repr(v)))
+    return tuple(out)
+
+
+def _config_key(config):
+    rules = getattr(config, 'rules', None)
+    if type(config) is not GridRouteConfig or type(rules) is not DesignRules:
+        return repr(config)
+    return _fields_key(config, {'rules': _rules_key})
+
+
+def _rules_key(rules):
+    return _fields_key(rules, {'net_keepouts': _keepouts_repr})
+
+
 def _attr_key(v, parent_v, refs):
     """Key for one window attribute. A value the window shares with the parent
     board keys on identity and size; a list the window rebuilt (filtered) keys
@@ -566,7 +682,26 @@ def _tap_window_key(local: PCBData, parent: PCBData):
                  for k, v in sorted(vars(local).items())
                  if not k.startswith('_')
                  and k not in ('segments', 'vias', 'pads_by_net', 'board_info'))
-    return (segs, vias, tuple(pads), bkey, rest), refs
+    # In-place edits the identities above cannot see: a keep-out rule area
+    # changed where it stands in the list.
+    # ... a board cutout's vertices moved, or a sense branch's fields changed.
+    from net_rescue import _branches_digest, _value_digest
+    kov = (_keepouts_value(bi),
+           _value_digest(getattr(bi, 'board_cutouts', None) or None, refs),
+           _branches_digest(getattr(local, 'sense_branches', None), refs))
+    return (segs, vias, tuple(pads), bkey, rest, kov), refs
+
+
+def _keepouts_value(board_info):
+    """board_info.keepouts by content (a digest), or the list itself where it
+    cannot be digested (it then compares by value in the key)."""
+    ko = getattr(board_info, 'keepouts', None)
+    if not ko:
+        return None
+    try:
+        return hashlib.blake2b(marshal.dumps(ko, 2), digest_size=20).digest()
+    except ValueError:
+        return repr(ko)
 
 
 def _memo_window_build(parent: PCBData, builder, wkey, local: PCBData, config,
@@ -578,8 +713,15 @@ def _memo_window_build(parent: PCBData, builder, wkey, local: PCBData, config,
     cache = parent.__dict__.get('_tap_map_cache')
     if cache is None:
         cache = parent.__dict__['_tap_map_cache'] = OrderedDict()
-    key = (builder.__name__, wkey[0], repr(config), net_id, args,
-           tuple(sorted(kwargs.items())))
+    # The copper-to-hole floor is read off the project file (or the live
+    # design settings), not held in the window or the config: a writeback
+    # changes it under an unchanged board.
+    # Likewise the mask default a board with mask_keepouts unset falls back to.
+    from obstacle_map import resolve_hole_clearance
+    import routing_defaults
+    key = (builder.__name__, wkey[0], _config_key(config), net_id, args,
+           tuple(sorted(kwargs.items())), resolve_hole_clearance(local, config),
+           routing_defaults.MASK_KEEPOUTS)
     hit = cache.get(key)
     if hit is not None:
         cache.move_to_end(key)
@@ -1284,6 +1426,19 @@ def try_tap_pad(
     # Imported lazily: route_planes imports this module at top level.
     from route_planes import (find_via_position, route_via_to_pad,
                               route_multi_source_to_pad)
+
+    # The tap trace runs on ``pad_layer`` at config.track_width, a scalar the
+    # caller (or a fine rung) chose layer-blind. A .kicad_dru width rule is
+    # per layer (0.18 outside, 0.102 inside): clamp the scalar into the pad
+    # layer's window BEFORE the search, so the A* clearance matches the drawn
+    # width. No rules: unchanged.
+    if pad_layer:
+        try:
+            _tw = config.rule_width_bounds(net_id, pad_layer, config.track_width)
+        except Exception:                                      # noqa: BLE001
+            _tw = config.track_width
+        if abs(_tw - config.track_width) > 1e-9:
+            config = replace(config, track_width=_tw)
 
     def _gate(res: TapResult) -> TapResult:
         """T6 oracle-strict terminal rung: a success the oracle cannot tie to

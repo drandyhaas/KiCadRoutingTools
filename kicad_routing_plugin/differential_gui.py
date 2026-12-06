@@ -28,7 +28,7 @@ for _sib in ('py_placer', 'py_tools'):
 
 import routing_defaults as defaults
 from kicad_parser import mm_to_iu
-from keep_away import split_keep_away_specs
+from keep_away_specs import split_keep_away_specs
 from .gui_utils import StdoutRedirector, board_minima_from_live
 
 
@@ -897,6 +897,8 @@ class DifferentialTab(wx.Panel):
             return
 
         routing_config = self.get_routing_config()
+        # The shared "Move copper text" box, read where the apply can see it.
+        self._move_copper_text = routing_config.get('move_copper_text', True)
         if not routing_config.get('layers'):
             wx.MessageBox(
                 "Please select at least one layer on the Basic tab.",
@@ -1410,6 +1412,12 @@ class DifferentialTab(wx.Panel):
         # assuming these swaps, so skipping them leaves shorts at swapped pads
         apply_swaps_to_board(board, results_data)
 
+        # Board text and copper graphics off copper, as route_diff.py's writer
+        # (output_writer.write_routed_output) does.
+        from .gui_utils import move_copper_off_copper_board
+        move_copper_off_copper_board(
+            board, move_text=getattr(self, '_move_copper_text', True))
+
         tracks_added = 0
         vias_added = 0
         tracks_removed = 0
@@ -1616,8 +1624,10 @@ class DifferentialTab(wx.Panel):
             set_via_layers(pcb_via, top_layer, bot_layer,
                            getattr(via, 'via_type', None))
         # Keep a re-placed via's own tenting/plugging/filling (#489 §8).
-        from .gui_utils import apply_via_protection
+        from .gui_utils import apply_via_protection, apply_via_free
         apply_via_protection(pcb_via, getattr(via, 'tenting_attrs', None))
+        # The pair's GND return vias are free, as the CLI writes them (#2067).
+        apply_via_free(pcb_via, getattr(via, 'free', False))
         board.Add(pcb_via)
 
     def get_polarity_swap_nets(self):

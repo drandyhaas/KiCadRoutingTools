@@ -653,12 +653,14 @@ def create_single_ended_route(
     )
 
 
-# Keyed on (path, resolved, declared), because `manage_vias` runs once per
-# RETRY pass and the floor cannot change between them -- four identical
-# lines per fanout is noise, not information. PROCESS-wide, like
-# obstacle_map's `_HOLE_CLR_ANNOUNCED`, and with the same trap: an
-# in-process A/B sees the line on ONE arm only.
-_H2H_ANNOUNCED = set()
+#: #2106: the hole-to-hole floor(s) this run's via sites were spaced at,
+#: ``(floor, declared, source)`` per distinct floor
+#: (`list_nets.resolve_fanout_hole_to_hole`), in the order first resolved.
+#: Cleared per call; `list_nets.hole_floor_used` of it is what the step's
+#: writeback records as min_hole_to_hole (fanout_fix_kwargs), on both fronts.
+#: Also the once-per-run announcement record: `manage_vias` runs once per
+#: RETRY pass and the floor cannot change between them.
+LAST_HOLE_TO_HOLE: List[Tuple[float, float, str]] = []
 
 
 def _board_copper(pcb_data, net_ids):
@@ -875,7 +877,6 @@ def manage_vias(
     # #370 B4: physical validation the body-overlap test above misses,
     # mirroring check_drc / _bare_pad_pair_vias_fit. Precomputed once: pads
     # are static and manage_vias runs before any of ITS vias exist.
-    from routing_defaults import HOLE_TO_HOLE_CLEARANCE
     from kicad_parser import pad_drill_capsule
     # #756: DRILL FLOOR, board-first and RAISE-only. `via_in_pad_conflict`
     # below spaced every drill it places at the flat HOLE_TO_HOLE_CLEARANCE and
@@ -885,12 +886,9 @@ def manage_vias(
     # while check_drc graded them at 0.3 (`_pin_up`, check_drc.py:3686) and
     # flagged the pairs this pass had just placed.
     #
-    # Shape follows the sibling that already does it -- `underpad.py`'s
-    # `_h2h_decl`/`_h2h_fab`/`max` block -- so a reviewer diffs the two and
-    # sees one rule. NOT verbatim, and an earlier draft of this comment said
-    # it was: underpad spells the fab lookup `.get('hole_to_hole', 0.0)` and
-    # this one defaults to the packaged floor instead, which is the safer
-    # miss. RAISE-ONLY IN THE CODE, not only in this comment: `board_floor`
+    # One rule for this pass, `underpad.py` and qfn_fanout's underpad escape
+    # since #2106 (`list_nets.resolve_fanout_hole_to_hole`).
+    # RAISE-ONLY IN THE CODE, not only in this comment: `board_floor`
     # is board-AUTHORITATIVE and will happily hand back a declared 0.10, so
     # the fab floor is wrapped in explicitly.
     #
@@ -928,46 +926,21 @@ def manage_vias(
     #
     # Layer count off `board_info`, matching the `copper` this function already
     # derives for `fab_floor_ladder` below -- one board, one count.
-    from list_nets import board_floor as _board_floor
+    #
+    # #2106: ONE resolver for every fan-out engine (`list_nets.
+    # resolve_fanout_hole_to_hole`): the caller's floor (#1070: the route
+    # step's rescue; the fanout CLIs' --hole-to-hole-clearance and the GUI
+    # tab's), else the board's own min_hole_to_hole, else the fixed default,
+    # raised to the fab floor. An unsaved board (`source_path` "") is not read:
+    # `board_floor("")` would read a project beside the process CWD. Recorded
+    # in LAST_HOLE_TO_HOLE, which the step's writeback reads, and announced
+    # once per run with its source -- only when there are routes to place
+    # (`manage_vias([])` is a real call shape).
+    from list_nets import resolve_fanout_hole_to_hole
     _cu_n = len(getattr(pcb_data.board_info, 'copper_layers', None) or []) or 4
-    _h2h_fab = fab_floor_min(_cu_n).get('hole_to_hole', HOLE_TO_HOLE_CLEARANCE)
-    # GUARDED, unlike the qfn/underpad twins. `board_floor("")` ->
-    # `read_design_rules("")` -> `splitext("")[0] + '.kicad_pro'`, probed
-    # relative to the PROCESS CWD, so a stray file of that name is read as
-    # this board's rules -- and `build_pcb_data_from_board` yields
-    # `source_path=""` for an unsaved board, which is the GUI fanout path.
-    # Measured before the guard: a CWD project declaring 5.0 made this pass
-    # announce "Hole-to-hole 5mm (from the board's own min_hole_to_hole)"
-    # for a board it had never read. `isdir` too, for a directory-shaped
-    # path, which `splitext` leaves intact.
-    _src_path = getattr(pcb_data, 'source_path', "") or ""
-    if hole_to_hole_clearance is not None:
-        # #1070: the CALLER's floor (the route step's --hole-to-hole-clearance
-        # when its rescue runs this engine), never re-read from the board --
-        # still raised to the fab floor below.
-        _h2h_decl, _h2h_src = float(hole_to_hole_clearance), 'cli'
-    elif not _src_path or os.path.isdir(_src_path):
-        _h2h_decl, _h2h_src = HOLE_TO_HOLE_CLEARANCE, 'fixed default'
-    else:
-        _h2h_decl, _h2h_src = _board_floor(_src_path, 'hole_to_hole', None,
-                                           HOLE_TO_HOLE_CLEARANCE)
-    _h2h = max(_h2h_decl, _h2h_fab)
-    # `routes` guard: `manage_vias([])` is a real call shape and used to
-    # read the project and announce a floor for a pass with nothing to
-    # place. The dedupe is because this runs once per RETRY pass.
-    if routes and _h2h_src == 'board constraint':
-        _key = (_src_path, _h2h, _h2h_decl)
-        if _key in _H2H_ANNOUNCED:
-            pass
-        elif _h2h_decl > _h2h_fab:
-            _H2H_ANNOUNCED.add(_key)
-            print(f"  Hole-to-hole {_h2h:g}mm (from the board's own "
-                  f"min_hole_to_hole)")
-        elif _h2h_decl < _h2h_fab:
-            _H2H_ANNOUNCED.add(_key)
-            print(f"  Board min_hole_to_hole {_h2h_decl:g}mm is below the "
-                  f"{_h2h_fab:g}mm fab hole-to-hole floor; using "
-                  f"{_h2h:g}mm.")
+    _h2h, _h2h_decl, _h2h_src = resolve_fanout_hole_to_hole(
+        pcb_data, hole_to_hole_clearance, _cu_n,
+        said=LAST_HOLE_TO_HOLE if routes else None)
     drill_capsules = []
     for _pads in pcb_data.pads_by_net.values():
         for _p in _pads:
@@ -5392,9 +5365,11 @@ def _generate_bga_fanout_all(footprint: Footprint,
                         same_net_pad_clearance: Optional[float] = None,
                         # #1070: drill hole-to-hole floor for every via this
                         # call places. None = the board's own
-                        # min_hole_to_hole (the fanout CLI and GUI tab pass
-                        # None, so the two fronts agree); the route step's
-                        # rescue passes its --hole-to-hole-clearance.
+                        # min_hole_to_hole, else the fixed default; the
+                        # route step's rescue passes its
+                        # --hole-to-hole-clearance, the fanout CLI its own
+                        # and the GUI tab the Basic tab's (#2106). The floor
+                        # used is in LAST_HOLE_TO_HOLE.
                         hole_to_hole_clearance: Optional[float] = None,
                         # progress_callback(current, total, label) -- the fanout
                         # tab used to pulse ONE static "Running BGA fanout..."
@@ -5550,6 +5525,7 @@ def _generate_bga_fanout_all(footprint: Footprint,
     LAST_ESCAPE_BUDGET.clear()
     LAST_BOARD_SETUP_VIAS.clear()   # #1775
     LAST_HOLE_RULES.clear()         # #1853
+    LAST_HOLE_TO_HOLE.clear()       # #2106
     LAST_FILTER_MISSES.clear()
     LAST_FILTER_MISSES.extend(net_filter_misses(footprint, pcb_data, net_filter))
     for _line in filter_miss_lines(LAST_FILTER_MISSES):
@@ -5857,6 +5833,12 @@ def main():
     parser.add_argument('--via-drill', type=float, default=None,
                         help="Via drill size in mm (default: the board's Default "
                              f"net-class drill, else {defaults.BGA_VIA_DRILL})")
+    # #2106: as route.py's; the floor used is recorded in the output project
+    parser.add_argument('--hole-to-hole-clearance', type=float, default=None,
+                        help="Minimum clearance between drill holes in mm "
+                             "(default: the board min_hole_to_hole, else "
+                             f"{defaults.HOLE_TO_HOLE_CLEARANCE}); written to "
+                             "the output project when the step places a via")
     parser.add_argument('--nets', '-n', nargs='*',
                         help='Net patterns to include')
     parser.add_argument('--diff-pairs', '-d', nargs='*',
@@ -5969,6 +5951,9 @@ def main():
     _span_layers, _span_type, _micro_span = __import__('via_span').resolve_cli(
         parser, args, args.pcb)
     _vs_explicit = args.via_size is not None or args.via_drill is not None
+    # #2113: an EXPLICIT pair (both given) -- its own ring caps the board
+    # ring held when the fab floor pins it (fab_tiers.resolve_via_pair)
+    _vp_explicit = args.via_size is not None and args.via_drill is not None
     from list_nets import board_default_netclass_param
     for _pname, _nckey, _fallback in (('via_size', 'via_diameter', defaults.BGA_VIA_SIZE),
                                       ('via_drill', 'via_drill', defaults.BGA_VIA_DRILL)):
@@ -5990,6 +5975,7 @@ def main():
         args.via_size, args.via_drill = via_for_board_setup(args.via_size, args.via_drill)
     _pinned_floors = enforce_fab_floors(
         count_copper_layers_in_file(args.pcb),
+        via_explicit=_vp_explicit,
         track_width=getattr(args, 'track_width', None),
         clearance=getattr(args, 'clearance', None),
         clearance_ceiling=getattr(args, 'clearance_ceiling', None),
@@ -6104,6 +6090,8 @@ def main():
         # #1529: the board's classes (read from pcb_data.source_path), capped
         # at the ceiling when one was given, as route.py's map is.
         clearance_ceiling=getattr(args, 'clearance_ceiling', None),
+        # #2106: None = the board's own min_hole_to_hole, else the default
+        hole_to_hole_clearance=args.hole_to_hole_clearance,
     )
     # #1641: a --nets list naming no net on the board is refused, as route.py
     # refuses one; a pattern naming a net with no ball here is in `unmatched`.
@@ -6182,6 +6170,7 @@ def main():
             from fix_kicad_drc_settings import (fix_project_for_output,
                                                 fanout_fix_kwargs,
                                                 step_hole_clearance)
+            from list_nets import hole_floor_used
             # The one fanout writeback decision, which the GUI fanout tab
             # applies to the live board. #1529: the escape is spaced at the
             # net classes, so they are kept -- or capped at
@@ -6189,7 +6178,7 @@ def main():
             # writeback does.
             fix_project_for_output(
                 out_path, input_pcb=args.pcb,
-                **fanout_fix_kwargs('bga', None, None,
+                **fanout_fix_kwargs('bga', tracks, vias_to_add,
                                     clearance=eff_clearance,
                                     track_width=args.track_width,
                                     # #1842: a micro via's size is no statement
@@ -6202,7 +6191,12 @@ def main():
                                     # HELD, lowered only to what its own copper
                                     # needs (route.py's #1493 writeback)
                                     hole_clearance=step_hole_clearance(
-                                        args.pcb, out_path, eff_clearance)))
+                                        args.pcb, out_path, eff_clearance),
+                                    # #2106: the drill floor its vias were
+                                    # spaced at, as the engine resolved it;
+                                    # a micro via is no statement about it
+                                    hole_to_hole=None if _micro_span else
+                                    hole_floor_used(LAST_HOLE_TO_HOLE)))
         except Exception as _e:
             print(f"  (skipped DRC-settings fix: {_e})")
         # #581: record an ACTIVE same-net pad via clearance so later chain
@@ -6283,6 +6277,9 @@ def main():
         # Smallest copper clearance any step actually routed at; downstream steps
         # and check_drc grade the board at this floor.
         'min_clearance_used': eff_clearance,
+        # #2106: the drill hole-to-hole floor this step's vias were spaced
+        # at (None: no via site was resolved), recorded in the project
+        'hole_to_hole_used': __import__('list_nets').hole_floor_used(LAST_HOLE_TO_HOLE),
         # #472: nets deliberately DEFERRED from fanout (surface-reachable,
         # direct-routed by a later step). Not failures. The route steps'
         # bare-ball zone exemption keeps them routable automatically.

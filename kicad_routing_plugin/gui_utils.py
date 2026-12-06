@@ -338,6 +338,23 @@ class StdoutRedirector:
             self.original.flush()
 
 
+def apply_via_free(pcb_via, free):
+    """Mark a pcbnew PCB_VIA free when the engine's via is (#2067): the GUI
+    twin of the writer's `(free yes)`, so both fronts write the same via.
+
+    A free via keeps its net: KiCad's connectivity pass never re-nets it from
+    the copper it touches. The engine sets it on a via whose only connection
+    is its pour (stitching and fence vias, the GND return vias). A via that is
+    not free is left as pcbnew built it. Returns True when it was set."""
+    if not free:
+        return False
+    try:
+        pcb_via.SetIsFree(True)
+        return True
+    except AttributeError:
+        return False
+
+
 def apply_via_protection(pcb_via, tenting_attrs):
     """Put a Via's parsed protection spec back onto a pcbnew PCB_VIA (#489 §8).
 
@@ -715,6 +732,52 @@ def sync_footprint_positions_from_board(board, pcb_data):
         return 0
 
 
+def move_copper_text_off_copper_board(board):
+    """Move board-level text (PCB_TEXT, PCB_TEXTBOX) off copper layers on the
+    live pcbnew board -- the GUI twin of
+    kicad_writer.move_copper_text_to_silkscreen (#2104).
+
+    Both fronts ask `kicad_parser.copper_text_destination` with the layer's
+    file token: F.Cu -> F.SilkS, B.Cu -> B.SilkS, any inner copper layer
+    -> Cmts.User. A knockout text keeps its knockout flag (SetLayer does not
+    touch it). Matched by GetClass, never isinstance: a PCB_TEXTBOX is a
+    PCB_SHAPE and a dimension is a PCB_TEXT in pcbnew's class tree. Footprint
+    text is not touched. Returns the number of texts moved.
+    """
+    from kicad_parser import copper_text_destination, pcbnew_layer_maps
+
+    # The FILE tokens (F.Cu, In1.Cu, F.SilkS, Cmts.User) both ways, never the
+    # display names: a layer may be renamed, and KiCad's own standard names
+    # for the technical layers are the long forms (F.Silkscreen).
+    _cu, id_to_name, get_layer_name = pcbnew_layer_maps(board)
+    by_name = {name: lid for lid, name in id_to_name.items()}
+
+    moved = 0
+    for drawing in board.GetDrawings():
+        if drawing.GetClass() not in ('PCB_TEXT', 'PCB_TEXTBOX'):
+            continue
+        dest = copper_text_destination(get_layer_name(drawing.GetLayer()))
+        if dest and dest in by_name:
+            drawing.SetLayer(by_name[dest])
+            moved += 1
+    return moved
+
+
+def move_copper_off_copper_board(board, move_text=True):
+    """The CLI writers' text and graphic relocation on a live board, for a
+    tab's apply: net-less copper logos and graphics always (a pad-less logo
+    is no obstacle, so the copper just applied could short it; #146), board
+    text when the shared "Move copper text" box is on (#2104: F.Cu/B.Cu to
+    silkscreen, inner layers to Cmts.User)."""
+    gfx = move_copper_graphics_to_silkscreen_board(board)
+    if gfx:
+        print(f"Moved {gfx} copper graphic(s)/logo(s) to silkscreen")
+    text = move_copper_text_off_copper_board(board) if move_text else 0
+    if text:
+        print(f"Moved {text} text element(s) off copper layers")
+    return text, gfx
+
+
 def move_copper_graphics_to_silkscreen_board(board):
     """Move copper graphic shapes (logos / artwork drawn as polys, lines, arcs,
     circles, rects, curves) from F.Cu/B.Cu to the matching silkscreen layer on the
@@ -747,6 +810,12 @@ def move_copper_graphics_to_silkscreen_board(board):
         # PCB_SHAPE covers gr_line/poly/arc/circle/rect/curve, and footprint
         # graphics (unified onto PCB_SHAPE in modern KiCad).
         if not isinstance(item, pcbnew.PCB_SHAPE):
+            return
+        # A text box is a PCB_SHAPE in pcbnew's class tree, but it is TEXT:
+        # the text mover decides it (#2104), as the CLI's graphics mover
+        # never matches gr_text_box. Moving it here moved it with the
+        # "Move copper text" box unchecked, on the Planes tab.
+        if item.GetClass() in ('PCB_TEXTBOX', 'PCB_TEXT'):
             return
         # #337: a NET-TIED copper graphic is functional copper the router models
         # as an immutable obstacle -- LEAVE it (moving it deletes a real
@@ -1265,6 +1334,10 @@ def update_live_drc_floors(board, *, clearance=None, track_width=None,
     deliberately does not pass -- which would have added the generic
     "floors relaxed" line to every fanout run as a side effect of a clamp fix.
 
+    Under ``--escalation off`` (fix_kicad_drc_settings._rules_are_promised)
+    the floors follow the step's own values only, never the live board's
+    smallest objects, which hold the input's (the CLI's ``RunMinima``).
+
     Best-effort: never raises."""
     persist_live_tool_records(board, same_net_pad_clearance)
     _clamped = []
@@ -1352,6 +1425,15 @@ def update_live_drc_floors(board, *, clearance=None, track_width=None,
         except Exception:
             pass
 
+        try:
+            from fix_kicad_drc_settings import _rules_are_promised
+            if _rules_are_promised():
+                # --escalation off: the live board's smallest objects include
+                # the input's own, which must not lower a declared rule
+                min_w = min_via = min_drill = min_ann = min_hole = None
+        except Exception:                                    # noqa: BLE001
+            pass
+
         from fix_kicad_drc_settings import (
             LIVE_RULE_ATTR, DEFAULT_CLASS_CLEARANCE_KEY, live_declared_rules,
             live_declares_default_class, note_live_declared,
@@ -1382,6 +1464,11 @@ def update_live_drc_floors(board, *, clearance=None, track_width=None,
         # floor outranks custom rules, so leaving it above a relaxing rule
         # re-manufactures phantom violations on that rule's layer.
         _clr_floor = clearance
+        # #1369: the floor WITHOUT the .kicad_dru cap here or the pad-override
+        # cap below -- the clearance the step routed at -- for the provenance
+        # record: a dru rule binds only its own items, so it is not the board's
+        # minimum for every other net (#2060).
+        _mc_uncapped = float(_clr_floor) if _clr_floor is not None else None
         try:
             from kicad_dru import min_rule_clearance
             _dru_min = min_rule_clearance(board.GetFileName() or "")
@@ -1390,9 +1477,8 @@ def update_live_drc_floors(board, *, clearance=None, track_width=None,
                 _clr_floor = _dru_min
         except Exception:
             pass
-        # #1369: the floor WITHOUT the pad-override cap below, and the rule
-        # the board declared before this writer, for the provenance record.
-        _mc_uncapped = float(_clr_floor) if _clr_floor is not None else None
+        # #1369: the rule the board declared before this writer, for the
+        # provenance record.
         _mc_before = (bds.m_MinClearance / 1e6
                       if 'min_clearance' in _declared else None)
         # #530: never above the smallest pad override the run honoured (KiCad
@@ -1428,16 +1514,20 @@ def update_live_drc_floors(board, *, clearance=None, track_width=None,
         # step", NOT "lower the rule to zero". Unlike every other floor here,
         # copper-to-edge is PINNED UP to the fab minimum (0.20 mm): a board
         # declaring a sub-fab (or 0) edge rule would otherwise grade clean while
-        # copper runs to the milled edge. Raise to max(routed edge, fab floor);
-        # a board rule already above the fab floor (e.g. 0.5) is preserved.
-        from fix_kicad_drc_settings import fab_edge_floor
-        _edge_pin = max(edge_clearance or 0.0, fab_edge_floor())
-        if _edge_pin > 0:
+        # copper runs to the milled edge. A declared rule is raised to the fab
+        # floor and no further, else only loosened to the routed edge; one the
+        # board leaves out takes max(routed edge, fab floor) (#2105, the file
+        # writer's edge_rule_floor).
+        from fix_kicad_drc_settings import fab_edge_floor, edge_rule_floor
+        _edge_new = edge_rule_floor(
+            (getattr(bds, 'm_CopperEdgeClearance', 0) / 1e6
+             if 'min_copper_edge_clearance' in _declared else None),
+            edge_clearance, fab_edge_floor())
+        if _edge_new is not None:
             note_live_declared(board, ('min_copper_edge_clearance',))
-            _pin_iu = mm_to_iu(float(_edge_pin))
-            if getattr(bds, 'm_CopperEdgeClearance', 0) < _pin_iu \
-                    or 'min_copper_edge_clearance' not in _declared:
-                bds.m_CopperEdgeClearance = _pin_iu
+            _new_iu = mm_to_iu(float(_edge_new))
+            if getattr(bds, 'm_CopperEdgeClearance', 0) != _new_iu:
+                bds.m_CopperEdgeClearance = _new_iu
         try:
             _nc = default_netclass(board)
             if _nc is not None:

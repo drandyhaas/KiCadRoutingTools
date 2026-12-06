@@ -70,7 +70,7 @@ def main():
     base_items = kdc.parse_kicad_report({'violations': [
         thermal('IC2', '4', 145.25, 77.35)]})
     saved = kdc.kicad_items_for
-    kdc.kicad_items_for = lambda b, c=None: (
+    kdc.kicad_items_for = lambda b, c=None, **kw: (
         (base_items if b.endswith('base.kicad_pcb') else final_items), None)
     try:
         with contextlib.redirect_stdout(io.StringIO()):

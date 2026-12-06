@@ -353,6 +353,49 @@ class FragilityField:
             costs,
         ])
 
+    def _regen_rows_window(self, st, wj0, wj1, wi0, wi1):
+        """`_regen_rows` over one window of the state, for `refresh`.
+
+        Reproduces the whole-state rebuild cell for cell: every grid cell in
+        [wj0,wj1) x [wi0,wi1) is re-evaluated from the CURRENT mask/dist, and
+        rows outside it are kept -- `_carve_window` writes st.mask only inside
+        its window and refresh writes st.dist only inside the write window, so
+        nothing outside moved. `_regen_rows` reads st.dist, so the caller
+        passes the COMPUTE window (mask window plus the erosion depth margin).
+        """
+        sub_mask = st.mask[wj0:wj1, wi0:wi1]
+        sub_dist = st.dist[wj0:wj1, wi0:wi1]
+        emitted = sub_mask & (sub_dist > 0)
+        jj, ii = np.nonzero(emitted)
+        if len(jj):
+            frag = 1.0 - (sub_dist[jj, ii].astype(np.float64) - 1) / self.depth
+            costs = np.maximum(1, (frag * self.cell_cost
+                                    * fragility_layer_scale(
+                                        st.layer, st.net_name)).astype(np.int32))
+            new = np.column_stack([
+                np.full(len(jj), st.li, dtype=np.int32),
+                (ii + wi0 + st.gx0).astype(np.int32),
+                (jj + wj0 + st.gy0).astype(np.int32),
+                costs,
+            ])
+        else:
+            new = None
+        old = st.rows
+        if old is None or len(old) == 0:
+            st.rows = new
+            return
+        gx_lo, gx_hi = st.gx0 + wi0, st.gx0 + wi1
+        gy_lo, gy_hi = st.gy0 + wj0, st.gy0 + wj1
+        keep = ~((old[:, 2] >= gy_lo) & (old[:, 2] < gy_hi)
+                 & (old[:, 1] >= gx_lo) & (old[:, 1] < gx_hi))
+        kept = old[keep]
+        if new is None:
+            st.rows = kept
+        elif len(kept):
+            st.rows = np.concatenate([kept, new])
+        else:
+            st.rows = new
+
     def refresh(self, pcb_data, segments, vias):
         """Copper changed (commit, rip, or restore): re-carve + re-erode the
         affected window of every overlapped pour and republish the rows."""
@@ -403,7 +446,11 @@ class FragilityField:
             dist = _erode_depth(st.mask[cj0:cj1, ci0:ci1], self.depth)
             st.dist[wj0:wj1, wi0:wi1] = dist[wj0 - cj0:wj1 - cj0,
                                              wi0 - ci0:wi1 - ci0]
-            self._regen_rows(st)
+            # The COMPUTE window: _carve_window rebuilt st.mask out to cj0/cj1
+            # and dist moved only inside it, so the rows outside are exact.
+            # A whole-state rebuild here (mask & dist over W*H) cost ~58 ms
+            # per copper change on a 165-part board.
+            self._regen_rows_window(st, cj0, cj1, ci0, ci1)
             changed.add(st.net_id)
         if changed:
             self.publish(changed)

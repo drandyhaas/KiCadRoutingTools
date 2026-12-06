@@ -90,13 +90,14 @@ class Region:
     run's). ``ring`` > 0 marks a TIGHT region (its clearance is above the
     run's base clearance)."""
     __slots__ = ('rule', 'area', 'value', 'polygon', 'layers', 'ring', 'width', 'order',
-                 'zone', 'bounds')
+                 'width_order', 'zone', 'bounds')
 
     def __init__(self, rule, area, value, polygon, layers, ring, width=None, order=0):
         self.rule, self.area, self.value = rule, area, value
         self.polygon, self.layers, self.ring = polygon, layers, ring
         self.width = width
         self.order = order        # the clearance rule's position in the file
+        self.width_order = order  # the track_width rule's position in the file
         self.zone = None          # the split zone (tight regions)
         self.bounds = polygon.bounds
 
@@ -107,8 +108,10 @@ class Region:
 
 class AreaClearance:
     """The board's area-scoped clearance rules, as the obstacle map reads
-    them. ``regions`` are in file order: where two overlap, the later one
-    owns the cell, as KiCad's last matching rule does.
+    them. ``regions`` are in the file order of their clearance rule (a
+    width-only region first; a width reads ``width_order``): where two overlap, the later one
+    owns the cell, as KiCad's last matching rule does, and a tight region's
+    ring keeps its stamp over an earlier region's core.
 
     ``split_reach``: the distance from a tight area within which a run's
     track piece is read as in it (and beyond which a track is split off).
@@ -170,8 +173,16 @@ class AreaClearance:
 
     def _classify(self, step, gx, gy, layer_idx, layers, want: Optional[int]):
         """Rows kept: with ``want`` None the rows no region owns, else the
-        rows region ``want`` owns plus the unowned rows in its ring.
-        ``layer_idx`` None reads the rows as via cells."""
+        rows region ``want`` owns plus the rows in its ring that no region
+        LATER in the file owns. ``layer_idx`` None reads the rows as via
+        cells.
+
+        KiCad holds a pair at the last matching rule in file order, so a
+        tight region's ring (and the laid copper it is widened over) keeps
+        its stamp over an EARLIER region's core too: copper there that
+        touches the later area is held at the later rule's value. Only a
+        later region's core outranks the ring (a track there is in that
+        area, whose rule comes last)."""
         n = len(gx)
         owner = np.full(n, -1, dtype=np.int32)
         masks = self._region_masks(step)
@@ -200,7 +211,7 @@ class AreaClearance:
                         sel = np.asarray(layer_idx) == layers.index(lname)
                         if sel.any():
                             hit[sel] = _lookup(m, np.asarray(gx)[sel], np.asarray(gy)[sel])
-                hit &= owner < 0
+                hit &= owner < want
                 if on is not True:
                     hit &= on
                 keep |= hit
@@ -617,7 +628,10 @@ class AreaClearance:
             if kind == 'width' and r.width is None:
                 continue
             if layer in r.layers and r.polygon.distance(geom) < width / 2.0 + 1e-9:
-                found = i
+                # the list is in CLEARANCE-rule order; a width reads its own
+                if (kind != 'width' or found is None
+                        or r.width_order >= self.regions[found].width_order):
+                    found = i
         return found
 
     def segment_clearance(self, seg, default: float) -> float:
@@ -1359,10 +1373,17 @@ def derive(rules, pcb_data, config) -> Optional[AreaClearance]:
                 reg.ring = ((inner + value + reach + config.grid_step)
                             if value > base + 1e-9 else 0.0)
             else:
-                reg.width = value
+                reg.width, reg.width_order = value, r.order
     if not found and not skipped:
         return None
-    regions = list(found.values())
+    # the list index is the clearance precedence every reader compares
+    # (`_classify`, `pair_excess`, `pair_value`): KiCad's last matching rule
+    # in file order. A region is made by the first rule naming its area, so
+    # a width rule ahead of the clearance rules would put it out of place;
+    # order by the clearance rule (stable: one rule's areas keep theirs), a
+    # width-only region below every clearance region
+    regions = sorted(found.values(),
+                     key=lambda g: g.order if g.value is not None else -1)
     hold = [((r.value + reach + config.grid_step) if r.value is not None else 0.0)
             for r in regions]
     ext = _laid_copper_extensions(regions, pcb_data, copper, hold, inner)

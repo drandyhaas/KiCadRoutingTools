@@ -2,8 +2,8 @@
 KiCad Routing Tools - Autorouter sub-tab (Auto tab notebook).
 
 Runs the CLI's `py_router/autoroute.py` -- the deterministic chain it builds
-from the board itself (planes, fanouts, decap clearance, diff pairs, route
-passes) -- as a subprocess on a SNAPSHOT of the open board, and shows what it
+from the board itself (fine-pitch parts aligned to the routing grid,
+planes, fanouts, decap clearance, diff pairs, route passes) -- as a subprocess on a SNAPSHOT of the open board, and shows what it
 is doing from the machine-readable lines it prints:
 
   AUTOROUTE_PLAN      -> the Plan pane (design rules and where they came
@@ -57,6 +57,15 @@ try:
     DEFAULT_PLANE_LAYER_COST = _AR.PLANE_LAYER_COST
 except Exception:                                               # noqa: BLE001
     DEFAULT_EFFORT_FACTOR, DEFAULT_PLANE_LAYER_COST = 2.0, -1.0
+
+
+def _drc_text(g):
+    """A grade's DRC count as the CLI's own lines say it (#2060): at relaxed
+    rules when a class was lowered, and the .kicad_dru rules not graded."""
+    try:
+        return _AR.drc_phrase(g).replace(' DRC', ' real DRC', 1)
+    except Exception:                                           # noqa: BLE001
+        return f"{g.get('drc')} real DRC"
 
 EVENT_TOKENS = ('AUTOROUTE_PLAN', 'AUTOROUTE_STEP', 'AUTOROUTE_DECISION',
                 'AUTOROUTE_SUMMARY', 'AUTOROUTE_ANALYSIS')
@@ -180,7 +189,8 @@ class AutorouteOptionsPanel(wx.Panel):
         self.keep_placement = wx.CheckBox(self, label="Keep placement (--keep-placement)")
         self.keep_placement.SetToolTip(
             "No step moves a part: the decap step, which moves decoupling caps off "
-            "the fanout copper, is not run.")
+            "the fanout copper, is not run, nor the step that nudges a fine-pitch "
+            "part onto the routing grid (that board then routes on the fine grid).")
         grid.Add(self.keep_placement, 0, wx.ALIGN_CENTER_VERTICAL)
         grid.AddSpacer(0)
         self.write_fill = wx.CheckBox(self, label="Write filled zones (--write-fill)")
@@ -291,8 +301,8 @@ class AutorouteTab(wx.Panel):
                                      size=(-1, 136))
         self.plan_text.SetValue(
             "Run Autorouter routes a snapshot of this board with py_router/"
-            "autoroute.py: it reads the board, plans its chain (planes, fanouts, "
-            "decap clearance, diff pairs, route passes) and shows it here.")
+            "autoroute.py: it reads the board, plans its chain (grid alignment, planes, "
+            "fanouts, decap clearance, diff pairs, route passes) and shows it here.")
         plan_sizer.Add(self.plan_text, 1, wx.EXPAND | wx.ALL, 3)
         left.Add(plan_sizer, 0, wx.EXPAND)
 
@@ -786,7 +796,7 @@ class AutorouteTab(wx.Panel):
             out.append(f"Decision: {'kept' if d.get('kept') else 'not kept'} -- {d.get('why')}")
         g = row.get('grade')
         if g:
-            out.append(f"Grade: {g.get('open')} open net(s), {g.get('drc')} real DRC"
+            out.append(f"Grade: {g.get('open')} open net(s), {_drc_text(g)}"
                        + (f"; open: {', '.join(g.get('open_nets')[:12])}"
                           if g.get('open_nets') else ""))
             for item in (g.get('drc_items') or [])[:10]:
@@ -845,7 +855,7 @@ class AutorouteTab(wx.Panel):
         elif ok:
             self.set_status(
                 f"Finished in {el}: shipped {s.get('final_tag')} -- "
-                f"{s.get('open')} open net(s), {s.get('drc')} real DRC. "
+                f"{s.get('open')} open net(s), {_drc_text(s)}. "
                 f"Review, then Apply Result to Board.")
             self._summary_value = self._final_summary(s)
             self._render_info()
@@ -884,18 +894,19 @@ class AutorouteTab(wx.Panel):
         except OSError:
             pass
         moved = sum(int((r.get('summary') or {}).get('moved') or 0)
-                    for r in self.rows if r.get('tool') == 'decap' and r.get('state') == 'done')
+                    for r in self.rows
+                    if r.get('tool') in ('decap', 'pose') and r.get('state') == 'done')
         open_nets = s.get('open_nets') or []
         lines = [f"Ships {s.get('final_step')} ({s.get('final_tag')}): "
                  f"{s.get('open')} open net(s)"
                  + (f" ({', '.join(open_nets[:8])}{' ...' if len(open_nets) > 8 else ''})"
                     if open_nets else "")
-                 + f", {s.get('drc')} real DRC" + (f"; {s['note']}" if s.get('note') else "")]
+                 + f", {_drc_text(s)}" + (f"; {s['note']}" if s.get('note') else "")]
         if counts:
             lines.append(
                 f"Apply makes the open board match it: {counts['tracks'] + counts['arcs']} "
-                f"track(s), {counts['vias']} via(s), {counts['zones']} zone(s); the decap "
-                f"step moved {moved} part(s). The confirmation lists every change.")
+                f"track(s), {counts['vias']} via(s), {counts['zones']} zone(s); the steps "
+                f"that move parts moved {moved}. The confirmation lists every change.")
         return "\n".join(lines)
 
     # ------------------------------------------------------------- apply

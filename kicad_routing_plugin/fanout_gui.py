@@ -1732,6 +1732,7 @@ class FanoutTab(wx.Panel):
                     power_stubs = []
                     setup_vias = list(bga_fanout.LAST_BOARD_SETUP_VIAS)
                     hole_rules = list(bga_fanout.LAST_HOLE_RULES)       # #1853
+                    h2h_said = list(bga_fanout.LAST_HOLE_TO_HOLE)       # #2106
                     underpad_pads = {}
                     stub_pads = {}
                 else:
@@ -1745,11 +1746,15 @@ class FanoutTab(wx.Panel):
                     power_stubs = list(qfn_fanout.LAST_POWER_STUBS_AT_WIDTH)
                     setup_vias = list(qfn_fanout.LAST_BOARD_SETUP_VIAS)
                     hole_rules = list(qfn_fanout.LAST_HOLE_RULES)       # #1853
+                    h2h_said = list(qfn_fanout.LAST_HOLE_TO_HOLE)       # #2106
                     # #1804: the via-drop's pads, as the CLI's JSON_SUMMARY
                     underpad_pads = qfn_fanout.underpad_pad_counts(
                         footprint.reference)
                     # #1834: the surface fan's pads, the same ledger
                     stub_pads = qfn_fanout.stub_pad_counts(footprint.reference)
+                # #2106: the drill floor the vias were spaced at, as the
+                # engine resolved it, for the writeback (fanout_fix_kwargs)
+                from list_nets import hole_floor_used
                 # #857: the Design rules line bga_fanout.py / qfn_fanout.py
                 # print (the exit code is the CLI's alone).
                 from fab_tiers import finish_design_rules
@@ -1760,7 +1765,8 @@ class FanoutTab(wx.Panel):
                     'filter_misses': misses, 'skipped_interior': interior,
                     'power_stubs_at_width': power_stubs,
                     'board_setup_vias': setup_vias, 'hole_rules': hole_rules,
-                    'underpad_pads': underpad_pads, 'stub_pads': stub_pads}
+                    'underpad_pads': underpad_pads, 'stub_pads': stub_pads,
+                    'hole_to_hole_used': hole_floor_used(h2h_said)}
         except Exception as exc:                                # noqa: BLE001
             import traceback
             traceback.print_exc()
@@ -1806,6 +1812,7 @@ class FanoutTab(wx.Panel):
                     power_stubs_at_width=res.get('power_stubs_at_width'),
                     board_setup_vias=res.get('board_setup_vias'),
                     hole_rules=res.get('hole_rules'),
+                    hole_to_hole_used=res.get('hole_to_hole_used'),
                     underpad_pads=res.get('underpad_pads'),
                     stub_pads=res.get('stub_pads'),
                     **apply_kw)
@@ -2039,6 +2046,9 @@ class FanoutTab(wx.Panel):
             # default (on/'auto') as the CLI's --plane-drop.
             plane_drop=('auto' if config.get('plane_drop', True) else 'off'),
             immovable_refs=config.get('immovable_refs'),        # #1521
+            # #2106: the Basic tab's hole-to-hole floor, as the Route tab
+            # passes it (bga_fanout.py --hole-to-hole-clearance)
+            hole_to_hole_clearance=shared.get('hole_to_hole_clearance'),
             # Same NET:LAYER[,...] spec parse as bga_fanout's main()
             # (review parity finding 5: this kwarg was CLI-only).
             plane_net_layers=(
@@ -2216,6 +2226,9 @@ class FanoutTab(wx.Panel):
             # #1795: the via override unticked -- the class via may step
             # down the underpad ladder (qfn_fanout.py with no --via-size).
             via_from_class=bool(shared.get('via_from_class')),
+            # #2106: the Basic tab's hole-to-hole floor, as the BGA path
+            # (qfn_fanout.py --hole-to-hole-clearance)
+            hole_to_hole_clearance=shared.get('hole_to_hole_clearance'),
             # See the BGA path: safe from the worker via ui_thread_status.
             # Only the counted x/N lines reach the status feed -- the
             # uncounted phase chatter (gridding, staging, ...) is log-only.
@@ -2274,7 +2287,8 @@ class FanoutTab(wx.Panel):
                               optimize_caps=False, vias_to_remove=None,
                               filter_misses=None, skipped_interior=None,
                               power_stubs_at_width=None, board_setup_vias=None,
-                              underpad_pads=None, stub_pads=None, hole_rules=None):
+                              underpad_pads=None, stub_pads=None, hole_rules=None,
+                              hole_to_hole_used=None):
         """Apply fanout results to the pcbnew board.
 
         Args:
@@ -2319,6 +2333,10 @@ class FanoutTab(wx.Panel):
             stub_pads: the QFN engine's per-pad surface-fan ledger
                 (`qfn_fanout.stub_pad_counts`, #1834) -- the pads skipped
                 because each already had its surface escape.
+            hole_to_hole_used: the drill hole-to-hole floor the engine
+                spaced its vias at (`list_nets.hole_floor_used` of its
+                LAST_HOLE_TO_HOLE, #2106), written back when the step placed
+                a via, as the CLI writes it.
         """
         import pcbnew
         from .swig_gui import _build_layer_mappings
@@ -2329,6 +2347,13 @@ class FanoutTab(wx.Panel):
             return
 
         self._fanout_status("Applying fanout copper to the board...")
+
+        # Board text and copper graphics off copper, as the fanout writers
+        # (kicad_writer.add_tracks_and_vias_to_pcb) do.
+        from .gui_utils import move_copper_off_copper_board
+        _shared = self.get_shared_params() if self.get_shared_params else {}
+        move_copper_off_copper_board(
+            board, move_text=_shared.get('move_copper_text', True))
 
         # Get layer mappings
         name_to_id, _ = _build_layer_mappings()
@@ -2448,10 +2473,11 @@ class FanoutTab(wx.Panel):
         # #1195 -- a QFN run with no copper writes none, one with no via leaves
         # the via and hole floors alone -- and the routed clearance (which also
         # sets the copper-to-hole floor), the classes (kept, or capped at the
-        # routing Clearance ceiling, #1529), no
-        # hole-to-hole and no edge setting beyond the fab pin. This tab used to
-        # write its own set: hole-to-hole and edge from the config, never the
-        # copper-to-hole floor, classes only under the ceiling.
+        # routing Clearance ceiling, #1529), the hole-to-hole floor the
+        # engine spaced its vias at when it placed one (#2106), and no edge
+        # setting beyond the fab pin. This tab used to write its own set:
+        # hole-to-hole and edge from the config, never the copper-to-hole
+        # floor, classes only under the ceiling.
         import clearance_ledger as _cl
         from fix_kicad_drc_settings import fanout_fix_kwargs
         _fclr = _fcfg.get('clearance')
@@ -2466,7 +2492,9 @@ class FanoutTab(wx.Panel):
             via_size=None if _fcfg.get('micro_span') else _fcfg.get('via_size'),
             via_drill=None if _fcfg.get('micro_span') else _fcfg.get('via_drill'),
             # #1529: the classes kept, or capped at the routing ceiling
-            clearance_ceiling=_fcfg.get('class_ceiling'))
+            clearance_ceiling=_fcfg.get('class_ceiling'),
+            # #2106: the drill floor the engine spaced its vias at
+            hole_to_hole=None if _fcfg.get('micro_span') else hole_to_hole_used)
         if _fix_kw is not None:
             # #1568: the copper-to-hole floor this step HELD, lowered only to
             # what its own copper needs -- the CLI fanouts' step_hole_clearance

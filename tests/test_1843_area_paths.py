@@ -61,6 +61,7 @@ REGISTRY = {
     'obstacle_map.py:remove_vias_list_from_obstacles': ('composed', '@_area_composed'),
     'obstacle_map.py:add_pads_via_keepout': ('composed', '@_area_composed'),
     'obstacle_map.py:remove_pads_via_keepout': ('composed', '@_area_composed'),
+    'plane_obstacle_builder.py:exposed_pad_array_window': ('composed', '@_area_composed'),
     'plane_obstacle_builder.py:build_via_obstacle_map': ('composed', '@_area_composed_builder'),
     'plane_obstacle_builder.py:build_routing_obstacle_map': ('composed', '@_area_composed_builder'),
     'plane_region_connector.py:build_base_obstacles': ('composed', '@_area_composed_builder'),
@@ -97,6 +98,12 @@ REGISTRY = {
     'obstacle_map.py:_RungPassStampProxy.add_static_blocked_via': ('exempt', 'proxy plumbing'),
     'obstacle_map.py:_RungPassStampProxy.add_static_blocked_vias_batch': ('exempt', 'proxy plumbing'),
     'obstacle_map.py:_RungPassStampProxy.add_static_blocked_via_spans_batch': ('exempt', 'proxy plumbing'),
+    'obstacle_map.py:_StaticStampProxy.add_static_blocked_via': ('exempt', 'proxy plumbing'),
+    'obstacle_map.py:_StaticStampProxy.add_static_blocked_vias_batch': ('exempt', 'proxy plumbing'),
+    'obstacle_map.py:_StaticStampProxy.add_static_blocked_via_spans_batch': ('exempt', 'proxy plumbing'),
+    'obstacle_map.py:_RungPassStampProxy.add_blocked_via': ('exempt', 'proxy plumbing'),
+    'obstacle_map.py:_RungPassStampProxy.add_blocked_vias_batch': ('exempt', 'proxy plumbing'),
+    'obstacle_map.py:_RungPassStampProxy.add_blocked_via_spans_batch': ('exempt', 'proxy plumbing'),
     'obstacle_map.py:_RecordingObstacles.add_blocked_cells_batch': ('exempt', 'proxy plumbing'),
     'obstacle_map.py:_RecordingObstacles.add_blocked_cell': ('exempt', 'proxy plumbing'),
     'sense_branch.py:_Collector.add_blocked_cell': ('exempt', 'proxy plumbing'),
@@ -138,6 +145,7 @@ REGISTRY = {
     'route_planes.py:build_plane_base_obstacles': ('exempt', "a split plane's spine: KiCad's fill keeps the clearance"),
     'routing_diagnostics.py:same_net_pad_seal_hint': ('exempt', 'a diagnostic on a scratch map'),
     'area_clearance.py:composed_builder.deco.build': ('exempt', "the composition itself: its own stamp is a tight area's no-via edge band"),
+    'diff_pair_routing.py:route_diff_pair_with_obstacles': ('exempt', 'forbids the via sites a pair route was rejected for (#2077), released after the pair'),
 }
 
 STAMP = re.compile(r'^(add|remove)_(static_)?blocked_')
@@ -205,6 +213,9 @@ COMPOSED_INSIDE = {
 # not compose (they are not stamp paths of their own)
 INTERMEDIATE = {
     'plane_obstacle_builder.py:block_via_position': 'same-net stitching via spacing',
+    'plane_region_connector.py:extend_base_obstacles':
+        'refuses a config with area rules (returns False); the caller then '
+        'rebuilds through build_base_obstacles',
 }
 
 

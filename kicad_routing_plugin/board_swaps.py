@@ -178,6 +178,12 @@ def _apply_segment_layer_mods(pcbnew, board, segment_mods):
             target = next((t for t in board.GetTracks() if matches(t, require_net=False)), None)
         if target is not None:
             target.SetLayer(new_layer_id)
+            # A move under a per-layer width rule re-widths the copper
+            # (#2084), as kicad_writer.modify_segment_layers rewrites the
+            # file's width. Mods apply in order, so a chain ends at its last
+            # re-width, the writer's rule.
+            if 'new_width' in mod:
+                target.SetWidth(mm_to_iu(mod['new_width']))
             count += 1
     if segment_mods:
         print(f"  Applied {count}/{len(segment_mods)} segment layer modifications")

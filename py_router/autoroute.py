@@ -18,12 +18,20 @@ congestion before the router starts:
                    on aspirational rules (#2021); all from
                    list_nets.read_design_rules. --floor-first starts every
                    step at the fab floor (#1522)
+  1b. align       a fine-pitch QFN/QFP whose pin rows stand off the 0.1 mm
+                   routing grid is nudged onto it (place_pose), so its
+                   escapes end on the grid; not under --keep-placement, nor
+                   for a locked part, one with copper on its pads, a BGA, or
+                   a pitch the grid cannot hold
   2. planes        on 4+ layer boards the fewest inner layers that put a
                    plane next to every signal layer (In1+In2 on 4 layers,
                    In1+In4 on 6, In1+In3+In6 on 8): GND, then the dominant
                    rail, then GND again; GND on B.Cu on 2-layer boards;
                    poured first, and signals kept off the inner planes
-                   until the route step's later passes
+                   until the route step's later passes. A pour the board
+                   already has of that net on that layer, covering half the
+                   board or more, is kept as drawn (its holes, its setback
+                   from the edge); a smaller one is redrawn to the full pour
   2a. buses        EXPERIMENTAL, on a board with a ball array: the buses
                    awx/route_bus.py finds at the chain's sizes (bus_plan, what
                    its --find prints) routed whole in one call on the poured
@@ -67,7 +75,8 @@ congestion before the router starts:
                    step plans those members with every other net
   6. route         route.py over every net with the poured nets and rails as
                    power nets, a first pass that keeps signals off the planes,
-                   a finer grid around fine-pitch parts, deeper rip-up on
+                   on the 0.1 mm grid when every fine-pitch part's escapes
+                   end on it, else on 0.05 mm, deeper rip-up on
                    congested boards, and leave to rip the stubs of any pair
                    route_diff could not couple; up to two further passes on the result
                    while nets are left open, which may cross the planes at
@@ -159,11 +168,14 @@ TOOLS = {
     'bga': os.path.join(HERE, 'bga_fanout.py'),
     'qfn': os.path.join(HERE, 'qfn_fanout.py'),
     'decap': os.path.join(REPO, 'py_placer', 'place_fanout_clearance.py'),
+    'pose': os.path.join(REPO, 'py_placer', 'place_pose.py'),
     'diff': os.path.join(HERE, 'route_diff.py'),
     'route': os.path.join(HERE, 'route.py'),
 }
 
 GRID_FINE_PITCH = 0.5        # a part at or under this pitch routes on 0.05
+GRID_COARSE = 0.1            # the grid a board routes on
+GRID_FINE = 0.05             # ... with a fine-pitch part whose escapes cannot end on GRID_COARSE
 CONGESTED_NETS = 150         # skill: CONGESTED = fine BGA or > 150 nets
 RAIL_WIDTH = 0.3
 PLANE_LAYER_COST = -1.0      # inner planes stay solid; a positive price lets signals cross
@@ -470,6 +482,86 @@ def array_rails(pcb, rails):
     return out
 
 
+def _row_offset(vals, grid):
+    """The move (mm) that puts every coordinate in VALS on a GRID line, the
+    shorter way; 0.0 for none given; None when they sit at different
+    offsets from the grid, so no one move puts them all on it."""
+    if not vals:
+        return 0.0
+    rs = []
+    for v in vals:
+        r = v / grid - math.floor(v / grid)
+        rs.append(0.0 if r > 1 - 1e-6 else r)
+    if max(rs) - min(rs) > 1e-6:
+        return None
+    r = rs[0] * grid
+    return -r if r <= grid / 2 + 1e-9 else grid - r
+
+
+def _pads_carry_copper(pcb, fp):
+    """True when a track end or via of a pad's own net lies on one of FP's
+    pads: moving the part would leave that copper behind."""
+    pads = [p for p in fp.pads if p.net_id]
+    nets = {p.net_id for p in pads}
+
+    def on(x, y, nid):
+        return any(p.net_id == nid and abs(x - p.global_x) <= p.size_x / 2 + 1e-6
+                   and abs(y - p.global_y) <= p.size_y / 2 + 1e-6 for p in pads)
+    return (any(s.net_id in nets and not getattr(s, 'graphic', False)
+                and (on(s.start_x, s.start_y, s.net_id) or on(s.end_x, s.end_y, s.net_id))
+                for s in pcb.segments)
+            or any(v.net_id in nets and on(v.x, v.y, v.net_id) for v in pcb.vias))
+
+
+def lattice_plan(pcb, fine_parts, grid, may_move=True):
+    """How every fine-pitch part to fan out (FINE_PARTS, [(ref, tool)]) gets
+    its pins onto GRID, so its fanout can end every escape there:
+    ({ref: [dx, dy]} for the parts to move -- empty when all are on it
+    already -- , '') or (None, why) when one cannot: a grid array (its
+    escapes are vias between balls, not stubs), a part whose pin rows are not
+    along the grid or not one move off it, or one off it that is locked, has
+    copper on its pads, or may not move (MAY_MOVE False, --keep-placement).
+    Only the pin rows' positions ALONG each row matter: a stub runs out
+    from its pin and can stop at any grid line."""
+    from qfn_fanout.layout import analyze_qfn_layout, analyze_pad
+    moves = {}
+    for ref, tool in fine_parts:
+        fp = pcb.footprints[ref]
+        if tool != 'qfn':
+            return None, f"{ref} is fanned out by {'bga_fanout' if tool == 'bga' else 'a via-drop'}"
+        lay = analyze_qfn_layout(fp)
+        if lay is None:
+            return None, f"{ref}'s pin rows could not be read"
+        xs, ys = [], []
+        for pad in fp.pads:
+            if pad.pad_type == 'np_thru_hole':
+                continue
+            info = analyze_pad(pad, lay)
+            if info.side == 'center':
+                continue
+            ex, ey = info.escape_direction
+            if abs(ex) < 1e-6:
+                xs.append(pad.global_x)        # a row along x, escaping along y
+            elif abs(ey) < 1e-6:
+                ys.append(pad.global_y)
+            else:
+                return None, f"{ref} sits at an angle to the grid"
+        dx, dy = _row_offset(xs, grid), _row_offset(ys, grid)
+        if dx is None or dy is None:
+            return None, f"{ref}'s pin pitch is not a whole number of {grid:g} mm steps"
+        if abs(dx) < 1e-6 and abs(dy) < 1e-6:
+            continue
+        off = f"{ref}'s pins are {max(abs(dx), abs(dy)):g} mm off the {grid:g} mm grid"
+        if not may_move:
+            return None, off + ' and --keep-placement holds it'
+        if getattr(fp, 'locked', False):
+            return None, off + ' and it is locked'
+        if _pads_carry_copper(pcb, fp):
+            return None, off + ' and copper already ends on its pads'
+        moves[ref] = [round(dx, 6) + 0.0, round(dy, 6) + 0.0]   # no -0.0
+    return moves, ''
+
+
 def plane_layers(n):
     """Indices of the fewest inner layers of an N-layer stack such that
     every other layer is next to one: each signal layer then has a reference
@@ -557,6 +649,44 @@ def bus_census(board, pcb, census, clearance, track, via, drill, fine_via, fine_
             'arrays': served, 'via': v, 'drill': d, 'missing': missing, 'error': None}
 
 
+#: A pour the board already has, of a planned net on its planned layer, that
+#: covers at least this share of the board is that plane as the designer drew
+#: it; a smaller one is a local fill.
+PLANE_POUR_SHARE = 0.5
+
+
+def _polygon_area(poly):
+    return abs(sum(x1 * y2 - x2 * y1 for (x1, y1), (x2, y2)
+                   in zip(poly, list(poly[1:]) + list(poly[:1])))) / 2.0
+
+
+def kept_pours(planes, zones, board_area):
+    """The planned (net, layer) planes the board has already poured, for the
+    planes step to keep as drawn (its outline, its holes, its setback from
+    the edge) rather than redraw to the board's bounds; [] to redraw them
+    all. A planned plane whose only same-net pour on its layer is a local
+    fill (under PLANE_POUR_SHARE of the board) needs the full pour, and the
+    step keeps all or none, so then none is kept. ZONES are the board's own
+    pours (no footprint's, no teardrop)."""
+    if not board_area:
+        return []
+    share = {}
+    for z in zones:
+        key = (z.net_name, z.layer)
+        if key in planes:
+            share[key] = max(share.get(key, 0.0), _polygon_area(z.polygon) / board_area)
+    if any(s < PLANE_POUR_SHARE for s in share.values()):
+        return []
+    return sorted(share)
+
+
+def _board_area(board_info):
+    if len(board_info.board_outline or ()) >= 3:
+        return _polygon_area(board_info.board_outline)
+    b = board_info.board_bounds
+    return (b[2] - b[0]) * (b[3] - b[1]) if b else 0.0
+
+
 def _board_rule_sizes(rules, floor):
     """The sizes a --board-rules run routes at: the board's Default net class
     (clearance, track width, via, diff-pair gap and width), each held at the
@@ -583,7 +713,7 @@ def _board_rule_sizes(rules, floor):
 
 
 def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
-            floor_first=False):
+            floor_first=False, keep_placement=False):
     from kicad_parser import parse_kicad_pcb, pour_zones
     from list_nets import (read_design_rules, effective_floors,
                            find_power_nets, find_differential_pairs,
@@ -675,6 +805,9 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
     # route_planes takes EXACT names: a name argparse cannot carry stays a
     # power net (passed as a pattern) instead of a plane.
     planes = [(n, l) for n, l in planes if _exact_ok(n)]
+    keep = kept_pours(planes, [z for z in pour_zones(pcb.zones)
+                               if not z.in_footprint and z.net_name],
+                      _board_area(pcb.board_info))
     plane_nets = list(dict.fromkeys(n for n, _ in planes))
     power_nets = plane_nets + [n for n, _ in rails if n not in plane_nets]
     power_nets += [n for n, _ in gnd[1:] if n not in power_nets]
@@ -703,8 +836,18 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
          for n in [sum(1 for p in fp.pads if p.pad_type != 'np_thru_hole')]
          if n >= NOT_FANNED_MIN_PADS),
         key=lambda d: (-d['pads'], d['ref']))
-    fine = any(p <= GRID_FINE_PITCH for _, _, p in parts)
-    grid = 0.05 if fine else 0.1
+    # A fine-pitch part routes the board on the fine grid, unless every such
+    # part is a four-sided package whose pins are on the coarse grid or can
+    # be nudged onto it (lattice_plan): then it is fanned out on the coarse
+    # grid, and the board routes there when every escape ends on it
+    # (run_plan decides, after the fanouts).
+    fine_parts = [(ref, t) for ref, t, p in parts if p <= GRID_FINE_PITCH]
+    moves, fine_why = (lattice_plan(pcb, fine_parts, GRID_COARSE, may_move=not keep_placement)
+                       if fine_parts and not finish else ({}, ''))
+    grid = GRID_FINE if moves is None else GRID_COARSE
+    lattice_parts = [ref for ref, _t in fine_parts] if moves is not None else []
+    poses = {ref: [pcb.footprints[ref].x, pcb.footprints[ref].y, pcb.footprints[ref].rotation]
+             for ref in moves or {}}
     n_nets = sum(1 for n in pcb.nets.values() if n.name and len(n.pads) >= 2)
     congested = n_nets > CONGESTED_NETS or any(t == 'bga' and p <= 0.8 for _, t, p in parts)
 
@@ -739,9 +882,16 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
                 drill=drill, fine_via=fine_via, fine_drill=fine_drill,
                 pair_gap=pair_gap, pair_width=pair_width, board_rules=bool(board_rules),
                 floor_first=bool(floor_first), size_rungs=rungs,
-                planes=planes,
+                planes=planes, kept_pours=[] if finish else keep,
                 plane_nets=plane_nets, power_nets=power_nets,
                 layer_costs=layer_costs, parts=parts, grid=grid,
+                # the fine-pitch parts whose fanout must end every escape on
+                # the grid for the board to route there, the moves that put
+                # their pins on it ({ref: [dx, dy, x, y, rot]}), and why a
+                # board routes on the fine grid from the start
+                lattice_parts=lattice_parts,
+                moves={ref: d + poses[ref] for ref, d in (moves or {}).items()},
+                fine_why=fine_why,
                 congested=congested, n_nets=n_nets, pair_nets=pairs,
                 globs=globs,
                 # Why, for a reader (AUTOROUTE_PLAN, the plugin's tab): where
@@ -881,6 +1031,14 @@ def step_summary(kind, text, summary, summary_min):
         zones = [f"{z.get('net')} on {z.get('layer')}" for z in s.get('plane_zones') or ()]
         d = {'zones': zones, 'status': s.get('status')}
         return d, ('poured ' + ', '.join(zones)) if zones else 'no zone poured'
+    if kind == 'pose':
+        if not s:
+            return {}, 'no pose summary printed'
+        refs = [str(m.get('ref', m)) if isinstance(m, dict) else str(m)
+                for m in s.get('moved') or ()]
+        d = {'moved': len(refs), 'moved_refs': refs, 'legal': s.get('legal')}
+        return d, (f"moved {', '.join(refs) or 'nothing'}"
+                   + (f", legal {d['legal']}" if d['legal'] is not None else ''))
     if kind == 'decap':
         m = _DECAP_MOVED.search(text or '')
         if not m:
@@ -975,6 +1133,9 @@ class Chain(ChainEvents):
         self.last_iterations = None
         self.clearance = clearance
         self.baseline = baseline
+        # the chain input's declared minimum clearance, which a relaxed
+        # class is measured against (#2060)
+        self.board_min = declared_min_clearance(baseline) if baseline else None
 
     def grade(self, board):
         """{'open': n, 'open_nets': [...], 'drc': n} for BOARD, or None when a
@@ -1003,8 +1164,13 @@ class Chain(ChainEvents):
         d = self.check_drc(board)
         if d is None:
             return None
+        ungraded = ungraded_rule_names(d)
         g = {'open': len(open_nets), 'open_nets': open_nets, 'drc': int(d['violations']),
-             'drc_items': _named_items(d)}
+             'drc_items': _named_items(d),
+             # #2060: what the count is not -- the .kicad_dru rules it
+             # left ungraded, and the classes it graded relaxed
+             'ungraded_rules': len(ungraded), 'ungraded_rule_names': ungraded,
+             'relaxed_rules': relaxed_rules(board, self.board_min)}
         if env_knobs.PLAN_FEED_PASSES:
             mj = re.search(r'^AUTOROUTE_JOINS: (\d+)$', r.stdout, re.M)
             g['joins'] = int(mj.group(1)) if mj else len(open_nets)
@@ -1185,16 +1351,23 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
         rows.append({'tag': tag, 'tool': tool, 'what': what, 'why': why,
                      'optional': optional})
     pours = ', '.join(f'{n} on {l}' for n, l in a['planes'])
+    if a.get('moves') and not finish:
+        row('align', 'pose', 'nudge ' + ', '.join(
+                f'{ref} by ({dx:g}, {dy:g}) mm' for ref, (dx, dy, *_r) in sorted(a['moves'].items())),
+            f'its pins then sit on the {GRID_COARSE:g} mm grid, so its fanout ends every '
+            f'escape on the grid the board routes on')
     if finish:
         row('input', 'grade', 'grade the input board',
             'it is itself a candidate: a route pass ships only if it beats it')
     else:
         if a['planes']:
+            kept = ''.join(f'; the board already pours {n} on {l}, kept as drawn'
+                           for n, l in a.get('kept_pours') or ())
             row('planes', 'planes', f'pour {pours}',
-                'GND on the bottom of a 2-layer board, and GND on the top round the '
-                'islands of each rail that feeds a ball array' if len(a['layers']) == 2
-                else 'the fewest inner planes that put one next to every signal '
-                     'layer; GND, then the dominant rail')
+                ('GND on the bottom of a 2-layer board, and GND on the top round the '
+                 'islands of each rail that feeds a ball array' if len(a['layers']) == 2
+                 else 'the fewest inner planes that put one next to every signal '
+                      'layer; GND, then the dominant rail') + kept)
         bus = a.get('bus') or {}
         if bus.get('buses'):
             row('bus', 'bus',
@@ -1236,6 +1409,9 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
                    if by_bus else ''))
     row('route', 'route', 'route every net' + (' still open' if finish else ''),
         f"grid {a['grid']:g} mm"
+        + (f" ({GRID_FINE:g} if an escape of {', '.join(a['lattice_parts'])} ends off it)"
+           if a.get('lattice_parts') and not finish else '')
+        + (f" ({a['fine_why']})" if a.get('fine_why') and not finish else '')
         + (', power nets ' + ', '.join(a['power_nets'][:6])
            + (' ...' if len(a['power_nets']) > 6 else '') + f' at {RAIL_WIDTH:g} mm'
            if a['power_nets'] else '')
@@ -1460,11 +1636,30 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
     if finish:
         return route_passes(ch, a, L, costs, effort_factor, finish=True)
 
+    # 1b. the fine-pitch parts' pins onto the coarse grid, so their fanouts
+    # end every escape there; refused, the board fans out and routes fine
+    if a.get('moves'):
+        ops = []
+        for ref, (dx, dy, x, y, _rot) in sorted(a['moves'].items()):
+            ops += ['set', ref, f'{x + dx:.6f}', f'{y + dy:.6f}']
+        what = ', '.join(f'{ref} by ({dx:g}, {dy:g}) mm'
+                         for ref, (dx, dy, *_r) in sorted(a['moves'].items()))
+        out, _, _ = ch.run('pose', ['{IN}', '{OUT}', *ops, '--allow-routed'], 'align')
+        if out:
+            ch.accept(out)
+            ch.decide('align', True, f'moved {what}: its pins sit on the '
+                                     f'{GRID_COARSE:g} mm grid', board=out)
+        else:
+            a['grid'], a['lattice_parts'] = GRID_FINE, []
+            ch.decide('align', False, f'place_pose refused moving {what}; the board '
+                                      f'fans out and routes on {GRID_FINE:g} mm')
+
     # 2. planes, first
     if a['planes']:
         out, _, _ = ch.run('planes', [
             '{IN}', '{OUT}', '--nets', *[n for n, _ in a['planes']],
             '--plane-layers', *[l for _, l in a['planes']],
+            *(['--skip-existing-zones'] if a.get('kept_pours') else []),
             '--clearance', str(a['clearance']),
             # (a layer several nets share: each net but its background as
             # islands round its loads, a split power layer's rule)
@@ -1572,6 +1767,28 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
                       'from its pads' if best else
                       'no rung produced a board; the route step routes the part '
                       'from its pads')
+
+    # 3b. the grid the board routes on: the coarse one when every fine-pitch
+    # part's escapes end on it, else the fine one
+    if a.get('lattice_parts'):
+        off, unsaid = [], []
+        for f in fans:
+            if f['ref'] in a['lattice_parts']:
+                og = (f['best'] or {}).get('off_grid')
+                if og is None:
+                    unsaid.append(f['ref'])
+                else:
+                    off += og
+        parts_ = ', '.join(a['lattice_parts'])
+        if off or unsaid:
+            a['grid'] = GRID_FINE
+            ch.decide('route', False, (f"{len(off)} escape(s) end off the {GRID_COARSE:g} mm "
+                                      f"grid ({', '.join(off[:6])})" if off else
+                                      f"no fanout of {', '.join(unsaid)} says where its "
+                                      f"escapes end") + f": the board routes on {GRID_FINE:g} mm")
+        else:
+            ch.decide('route', True, f"every escape of {parts_} ends on the "
+                                    f"{GRID_COARSE:g} mm grid: the board routes on it")
 
     # 4. decaps, once, after the fanouts -- and again after a re-fan that
     # holds the parts it left shorted. After a kept bus step, the parts by the
@@ -1684,7 +1901,10 @@ def fan_ladder(ch, fan, rungs=None, hold=(), tag=''):
         grazes = rung_grazes(s)
         if best is None or (escaped, -grazes) > (best['escaped'], -best['grazes']):
             best = {'escaped': escaped, 'failed': failed, 'grazes': grazes,
-                    'out': out, 'rung': i}
+                    'out': out, 'rung': i,
+                    # the escapes off --grid-step, or None when the run did
+                    # not say (a via-drop, a grid array)
+                    'off_grid': (s or {}).get('off_grid_ends')}
         if s is not None and failed == 0 and grazes == 0:
             break
     return best
@@ -1706,6 +1926,94 @@ def _named_items(d, cap=20):
     if len(names) > cap:
         return names[:cap] + [f'+{len(names) - cap} more']
     return names
+
+
+def ungraded_rule_names(d):
+    """The `.kicad_dru` rules check_drc report D names NOT GRADED (#2060),
+    from its --json `not_graded` rows (#1831), each name once. While any is
+    listed, `violations` is a partial grade: KiCad still grades those rules."""
+    return sorted({r['rule'] for r in d.get('not_graded') or () if r.get('rule')})
+
+
+def _project(board):
+    try:
+        with open(board[:-len('.kicad_pcb')] + '.kicad_pro', encoding='utf-8') as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return {}
+
+
+def declared_min_clearance(board):
+    """BOARD's Board Setup minimum clearance as the board declares it (where
+    the writeback capped the rule at a pad override, the board's own value,
+    #1369), or None when the project leaves it unset."""
+    from fab_tiers import board_declared_min_clearance
+    import tool_records
+    mc = (((_project(board).get('board') or {}).get('design_settings') or {})
+          .get('rules') or {}).get('min_clearance')
+    try:
+        mc = board_declared_min_clearance(mc, tool_records.effective_namespace(board))
+    except Exception:                                        # noqa: BLE001
+        pass
+    return float(mc) if isinstance(mc, (int, float)) and mc > 0 else None
+
+
+def relaxed_rules(board, board_min=None):
+    """The net classes BOARD's project carries below the clearance a step
+    asked for, because an automatic descent lowered them (#1160's Default
+    record, #1492's per class): [{class, from, to, nets}], the Default class
+    first. check_drc grades the board at the classes it carries, so its count
+    is a count at these relaxed rules (#2060). A class raised back to its
+    `from` since is not listed. With BOARD_MIN (the chain input's declared
+    minimum clearance), a row below it carries `below_board_min`."""
+    from fix_kicad_drc_settings import (CLASS_CLEARANCE_RELAXED_KEY,
+                                        CLASS_CLEARANCE_RELAXED_CLASSES_KEY)
+    import tool_records
+    try:
+        ns = tool_records.effective_namespace(board)
+    except Exception:                                        # noqa: BLE001
+        return []
+    now = {c.get('name'): c.get('clearance')
+           for c in (_project(board).get('net_settings') or {}).get('classes') or ()}
+    recs = [('Default', ns.get(CLASS_CLEARANCE_RELAXED_KEY))]
+    recs += sorted((ns.get(CLASS_CLEARANCE_RELAXED_CLASSES_KEY) or {}).items())
+    out = []
+    for cls, rec in recs:
+        if not isinstance(rec, dict):
+            continue
+        try:
+            frm, to = float(rec['from']), float(rec['to'])
+        except (KeyError, TypeError, ValueError):
+            continue
+        cur = now.get(cls)
+        if isinstance(cur, (int, float)) and cur >= frm - 1e-9:
+            continue                # raised back since: graded at `from` again
+        row = {'class': cls, 'from': frm, 'to': to, 'nets': list(rec.get('nets') or [])}
+        if board_min is not None and to < board_min - 1e-9:
+            row['below_board_min'] = board_min
+        out.append(row)
+    return out
+
+
+def drc_phrase(g):
+    """GRADE's DRC count as a reader must take it (#2060): `N DRC`, `at
+    relaxed rules (...)` when the board ships a class an automatic descent
+    lowered (the count is at the lowered class), and the `.kicad_dru` rules
+    check_drc did not grade. Shared by the run's console lines and the
+    plugin's Autorouter tab, which reads the same AUTOROUTE_SUMMARY keys."""
+    s = f"{g.get('drc')} DRC"
+    rel = g.get('relaxed_rules') or []
+    if rel:
+        s += ' at relaxed rules (' + ', '.join(
+            f"{r['class']} {r['from']:g} -> {r['to']:g}"
+            + (f", below the board's {r['below_board_min']:g} minimum"
+               if r.get('below_board_min') is not None else '')
+            for r in rel) + ')'
+    names = g.get('ungraded_rule_names') or []
+    if g.get('ungraded_rules'):
+        s += (f"; {g['ungraded_rules']} .kicad_dru rule(s) NOT GRADED"
+              + (f" ({', '.join(names)})" if names else ''))
+    return s
 
 
 def _shorts(d):
@@ -2012,7 +2320,7 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
                                     result=f"{g['open']} open, {g['drc']} DRC"))
         ch.steps.append({'tool': 'grade', 'tag': 'input', 'grade': g})
         best = (g, ch.cur)
-        print(f"  input: {g['open']} open, {g['drc']} DRC", flush=True)
+        print(f"  input: {g['open']} open, {drc_phrase(g)}", flush=True)
         if g['open'] == 0:
             skip_from(0, 0, 'the input has no open net')
             return ch, ch.cur, g
@@ -2085,7 +2393,8 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
                 for tag in passes[i + 1:]:
                     ch.skip(tag, f'{passes[i]} could not be graded')
                 break
-            print(f"  {os.path.basename(out)}: {g['open']} open, {g['drc']} DRC", flush=True)
+            print(f"  {os.path.basename(out)}: {g['open']} open, {drc_phrase(g)}",
+                  flush=True)
             if i == 0 and env_knobs.PLAN_FEED_PASSES > 0:
                 # the pass again with its stranded pads named to its plan: the
                 # run kept is the rung's first pass, its iterations the budget's
@@ -2217,7 +2526,9 @@ def main():
                          'class\'s clearance, track width, via and diff-pair gap/width, '
                          'held at its Board Setup minimums, every other class at its '
                          'own, and a net that cannot complete there narrowed only down '
-                         'to those minimums (--escalation board)')
+                         'to those minimums (--escalation board); such a net lowers '
+                         'its class in the output project, and the grade says it is '
+                         'at relaxed rules')
     ap.add_argument('--floor-first', action='store_true',
                     help='start every step at the fab floor (the deepest tier: 0.09 mm '
                          'clearance on 4+ layers, 0.10 on 2) instead of the standard '
@@ -2236,7 +2547,8 @@ def main():
         ap.error('--board-rules and --floor-first pick different starting sizes; '
                  'pass one')
     a = analyze(args.input_file, finish=args.finish, plane_cost=args.plane_layer_cost,
-                board_rules=args.board_rules, floor_first=args.floor_first)
+                board_rules=args.board_rules, floor_first=args.floor_first,
+                keep_placement=args.keep_placement)
     print("AUTOROUTE_ANALYSIS: " + json.dumps(a, sort_keys=True), flush=True)
     plan = plan_steps(a, finish=args.finish, effort_factor=args.effort_factor,
                       keep_placement=args.keep_placement)
@@ -2294,6 +2606,13 @@ def main():
                'open_nets': grade['open_nets'] if grade else None,
                'drc': grade['drc'] if grade else None,
                'drc_items': grade['drc_items'] if grade else None,
+               # #2060: `drc` is check_drc's count at the classes the board
+               # ships (relaxed_rules: those an automatic descent lowered),
+               # over the .kicad_dru rules it graded (ungraded_rules: the
+               # ones it named NOT GRADED, which KiCad still grades)
+               'relaxed_rules': grade.get('relaxed_rules', []) if grade else None,
+               'ungraded_rules': grade.get('ungraded_rules', 0) if grade else None,
+               'ungraded_rule_names': grade.get('ungraded_rule_names', []) if grade else None,
                'steps': len(ch.steps),
                'seconds': round(time.time() - t_start, 1),
                'skipped': [s['tag'] for s in ch.steps if not s.get('ok', True)]}
@@ -2305,6 +2624,9 @@ def main():
     _ship(final, out)
     if args.write_fill:
         summary['filled'] = _write_fill(out, os.path.abspath(args.input_file))
+    if grade:
+        print(f"AUTOROUTE: shipped {summary['final_step']}: {grade['open']} open, "
+              f"{drc_phrase(grade)}", flush=True)
     print("AUTOROUTE_SUMMARY: " + json.dumps(summary), flush=True)
     return 0
 

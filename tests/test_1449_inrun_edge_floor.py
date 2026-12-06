@@ -11,8 +11,9 @@ was split. The in-run floor sync (#650, `apply_routed_floors`) now writes the
 edge too, the way the writeback does (raised, never lowered).
 
   1. apply_routed_floors raises a sub-fab edge rule to the run's edge
-     clearance, keeps a board rule above it, and leaves the edge alone when no
-     edge clearance is given;
+     clearance, keeps a board rule the run routed at, loosens one above the
+     run's edge to it (#2105: a declared rule is raised only to the fab pin),
+     and leaves the edge alone when no edge clearance is given;
   2. routing the fixture -- a GND pour whose only path is a neck that closes
      at the pin -- raises the edge in the in-run sync, and GND reaches the
      audit unrouted: the neck is whole at the project's rule in the fill
@@ -103,9 +104,12 @@ def unit(tmp):
                                             edge_clearance=fab) == [])
 
     set_edge(pcb, 0.5)
-    apply_routed_floors(pcb, clearance=0.2, edge_clearance=fab)
-    check('a board rule above the routed edge is kept',
+    apply_routed_floors(pcb, clearance=0.2, edge_clearance=0.5)
+    check('a board rule the run routed at is kept',
           edge_rule(pro) == 0.5, f'{edge_rule(pro)}')
+    apply_routed_floors(pcb, clearance=0.2, edge_clearance=fab)
+    check('a board rule above the routed edge is loosened to it (#2105)',
+          abs(edge_rule(pro) - fab) < 1e-9, f'{edge_rule(pro)}')
 
 
 def routed(tmp):

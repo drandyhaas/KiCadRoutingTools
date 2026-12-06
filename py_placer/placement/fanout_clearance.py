@@ -45,14 +45,15 @@ from kicad_parser import (PCBData, Segment, find_components_by_type,
 import routing_defaults as defaults
 from net_queries import pad_on_layer
 from bga_fanout.grid import analyze_bga_grid
-from placement.parser import extract_courtyard_bboxes, extract_locked_refs
+from placement.parser import (extract_courtyard_bboxes,
+                              extract_courtyard_shapes, extract_locked_refs)
 from placement.utility import compute_footprint_bbox_local, snap_to_grid
 from placement.legality import (BoardOutlineGate, PadClearanceModel, PadFloor,
                                 footprint_side, side_of_layer,
                                 _pad_carries_copper, format_required_clause,
-                                pad_copper_box, pad_rect, point_to_seg_dist,
-                                rect_gap, ring_is_rect,
-                                rotate_local_bounds)
+                                pad_copper_box, pad_rect, place_local_shape,
+                                point_to_seg_dist, rect_gap, ring_is_rect,
+                                rotate_local_bounds, shape_overlap)
 
 ROTATIONS = [0.0, 90.0, 180.0, 270.0]
 EPS = 1e-6
@@ -545,6 +546,32 @@ _ring_is_rect = ring_is_rect
 _rect_gap = rect_gap
 _point_to_seg_dist = point_to_seg_dist
 
+
+def _off_lattice(rot) -> bool:
+    """True when a part at `rot` stands off the quarter-turn lattice (#2111).
+
+    There the box around its rotated courtyard (`_rotate_local_bounds`) is
+    wider than the courtyard -- a 0603 at 135 degrees gets a 3.13 mm square
+    for a 2.96 x 1.46 mm courtyard -- so a courtyard pair with such a member
+    is measured on the courtyards themselves (`_Repair._overlap`). On the
+    lattice the box IS the courtyard's extent and stays the whole test."""
+    return abs((float(rot) + 45.0) % 90.0 - 45.0) > 0.01
+
+
+def _court_local(shapes, ref, side, local_bounds):
+    """A part's courtyard in its own frame, the shape `_Repair._overlap`
+    measures off the lattice (#2111): the outline drawn on its side (the
+    other side's when only that one is drawn, as the bbox rule reads it),
+    else the box the step already uses for it. Never larger than that box:
+    `local_bounds` is the union over both sides of the drawn courtyard, or
+    the pad/body box where none is drawn."""
+    from placement.body import _shape_for_side
+    g = _shape_for_side((shapes or {}).get(ref), side)
+    if g is not None:
+        return g
+    from shapely.geometry import box
+    return box(*local_bounds)
+
 # Objective weights. Foreign-copper clearance (via + track + pad grazes, see
 # graze_penalty) dominates everything, then pulling pads onto same-net balls,
 # then a mild displacement regularizer (so caps that are already fine and far
@@ -1030,6 +1057,14 @@ class _Cap:
         # (millions of times on a dense board), so memoize it per angle and
         # just translate per call. Keyed by rounded rotation.
         self._rect_cache: Dict[float, Tuple[float, float, float, float]] = {}
+        # #2111: the courtyard itself (local frame), measured only where the
+        # part or its neighbour is off the quarter-turn lattice; None = the
+        # box `local_bounds` (the owner sets the drawn outline when it has
+        # one). Rotated per angle like the rect, then translated per pose.
+        self.court_local = None
+        self._court_cache: Dict[float, object] = {}
+        self._ct_key = None
+        self._ct_out = None
         self._pad_cache: Dict[float, list] = {}
         self._pad_bbox_cache: Dict[float, Tuple[float, float, float, float]] = {}
         # #1520: per angle, each pad's (half_x, half_y, cos, sin, radius) in
@@ -1063,6 +1098,29 @@ class _Cap:
             self._rect_cache[key] = b
         out = (x + b[0], y + b[1], x + b[2], y + b[3])
         self._rc_key, self._rc_out = pose, out
+        return out
+
+    def court(self, x=None, y=None, rot=None):
+        """The courtyard at a pose, as board-frame geometry (#2111): what
+        `rect` is the box around. Rotated once per angle and translated."""
+        x = self.x if x is None else x
+        y = self.y if y is None else y
+        rot = self.rot if rot is None else rot
+        pose = (x, y, rot)
+        if pose == self._ct_key:
+            return self._ct_out
+        key = round(rot, 3)
+        g = self._court_cache.get(key)
+        if g is None:
+            local = self.court_local
+            if local is None:
+                from shapely.geometry import box
+                local = box(*self.local_bounds)
+            g = place_local_shape(local, 0.0, 0.0, rot)
+            self._court_cache[key] = g
+        from shapely import affinity
+        out = affinity.translate(g, x, y)
+        self._ct_key, self._ct_out = pose, out
         return out
 
     def _pad_cache_for(self, rot):
@@ -1451,6 +1509,12 @@ class _Repair:
                                    if p.strip()) or ('C',)
 
         courtyards = extract_courtyard_bboxes(pcb_file)
+        # #2111: the drawn courtyards, read only when some part stands off
+        # the quarter-turn lattice -- the one case the boxes are not exact
+        court_shapes = (extract_courtyard_shapes(pcb_file)
+                        if any(_off_lattice(fp.rotation)
+                               for fp in pcb_data.footprints.values())
+                        else {})
         locked = set(extract_locked_refs(pcb_file)) | extra_locked
         self.locked_refs = locked
         # (a part a track ends on -- a bus's end, a pull joined to its lane --
@@ -1626,6 +1690,13 @@ class _Repair:
         self._fp_frame_by_id: Dict[int, Tuple] = {}
         self.caps: Dict[str, _Cap] = {}
         self.static_rects: List[Tuple[Tuple[float, float, float, float], str]] = []
+        # #2111, index-aligned with static_rects: whether the part stands off
+        # the quarter-turn lattice, and (local courtyard, x, y, rot) to place
+        # its courtyard from when a pair is measured on the shapes
+        self.static_off: List[bool] = []
+        self._static_court_src: List[Tuple] = []
+        self._static_court: Dict[int, object] = {}
+        self._court_shapes = court_shapes
         from kicad_parser import non_aperture_pads
         for ref, fp in pcb_data.footprints.items():
             if not non_aperture_pads(fp):   # apertures are not pads (#1143)
@@ -1640,6 +1711,9 @@ class _Repair:
             if is_near_bga_cap(ref, fp, lb, self._cap_prefixes, locked | self.routed_refs,
                                bga_bboxes, near_margin, beneath_boxes=bga_pkgs if beneath_only else None):
                 self.caps[ref] = _Cap(fp, lb, self._floors, self._all_cu_ordered)
+                if court_shapes:
+                    self.caps[ref].court_local = _court_local(
+                        court_shapes, ref, footprint_side(fp), lb)
                 if beneath_only:
                     self.caps[ref].beneath = pads_beneath(fp, bga_pkgs)
                 continue
@@ -1648,6 +1722,9 @@ class _Repair:
             b = _rotate_local_bounds(*lb, fp.rotation)
             self.static_rects.append(((fp.x + b[0], fp.y + b[1],
                                        fp.x + b[2], fp.y + b[3]), side))
+            self.static_off.append(_off_lattice(fp.rotation))
+            self._static_court_src.append(
+                (ref, side, lb, fp.x, fp.y, fp.rotation))
             # record this part's copper pads as foreign-pad keep-outs
             from check_drc import _pad_has_no_copper
             from kicad_parser import pad_drill_circles
@@ -1840,20 +1917,26 @@ class _Repair:
         # scored RELATIVE to these: the repair must not introduce or worsen a
         # courtyard overlap, but it leaves pre-existing tight placements alone
         # (those aren't this issue's concern, and chasing them causes churn).
+        # #2111: measured by the same `_overlap` the gate uses, on the
+        # courtyards where a member is off the quarter-turn lattice -- the
+        # baseline must be in the SAME currency as the candidate it gates, or
+        # a box overlap the input has reads as pre-existing and licenses a
+        # move that takes two clear courtyards into each other.
         self.base_static: Dict[Tuple[str, int], float] = {}
         for ref, cap in self.caps.items():
             seed_rect = cap.rect()
             for idx, (r, side) in enumerate(self.static_rects):
                 if side == cap.side:
-                    self.base_static[(ref, idx)] = self._overlap(seed_rect, r)
+                    self.base_static[(ref, idx)] = self._overlap_static(
+                        cap, seed_rect, cap.x, cap.y, cap.rot, idx, r)
         self.base_cap: Dict[frozenset, float] = {}
         cap_items = list(self.caps.items())
         for i, (ra, ca) in enumerate(cap_items):
             ra_rect = ca.rect()
             for rb, cb in cap_items[i + 1:]:
                 if cb.side == ca.side:
-                    self.base_cap[frozenset((ra, rb))] = self._overlap(
-                        ra_rect, cb.rect())
+                    self.base_cap[frozenset((ra, rb))] = self._overlap_cap(
+                        ca, ra_rect, ca.x, ca.y, ca.rot, cb)
         # #441: PER-NET seed shortfall {snet: pen}, so the accept gate forbids
         # penetrating a net that was clear at the seed (not just worsening the
         # summed total).
@@ -3151,14 +3234,84 @@ class _Repair:
         rows.sort(key=lambda r: (-r[2], r[0], r[1]))
         return rows[:limit]
 
-    def _overlap(self, a, b):
+    def _overlap(self, a, b, court_a=None, court_b=None, above=None):
         """Courtyard-clearance shortfall between two rects (0 if clear).
 
         Deliberately NOT #725-converted: a courtyard is a mechanical/assembly
         extent, not copper, so charging a netclass or a pad override here would
         move caps for a reason KiCad's DRC never raises. The cap_static prune
-        that gates it is therefore still exact at the flat scalar."""
-        return max(0.0, self.clearance - _rect_gap(a, b))
+        that gates it is therefore still exact at the flat scalar.
+
+        #2111: `court_a` / `court_b` are zero-argument callables giving the
+        two courtyards as placed geometry, passed only when a member of the
+        pair stands off the quarter-turn lattice, where each rect is the box
+        AROUND a rotated courtyard and wider than it. The rects stay the broad
+        phase; a pair they put within `clearance` is then measured on the
+        courtyards -- `clearance` + the overlap's depth where they intersect
+        (the rect channel's own reading: its negative gap is the shallower
+        penetration), else `clearance` less their distance -- as
+        check_assembly and KiCad measure it. The courtyards lie inside their
+        rects, so this never reads more than the rects do.
+
+        `above`: a gate asking only whether the shortfall exceeds `above` +
+        EPS. The answer is then exact for that question and nothing more: a
+        rect reading already at or under it is returned unmeasured, and where
+        the courtyards intersect while `above` is under `clearance` the
+        overlap's depth -- the costly part -- is not measured."""
+        ov = max(0.0, self.clearance - _rect_gap(a, b))
+        if ov <= 0.0 or court_a is None or court_b is None:
+            return ov
+        if above is not None and ov <= above + EPS:
+            return ov
+        ga, gb = court_a(), court_b()
+        if above is not None and above + EPS < self.clearance:
+            if ga.intersection(gb).area > EPS:
+                return self.clearance
+            return max(0.0, self.clearance - ga.distance(gb))
+        area, depth, _ix = shape_overlap(ga, gb)
+        if area > 0.0:
+            # a sliver's thickness can come back NaN from shapely; an overlap
+            # must still read above any clear baseline, never compare False
+            return self.clearance + (depth if depth > 0.0 else 0.0)
+        return max(0.0, self.clearance - ga.distance(gb))
+
+    def _static_court_at(self, idx):
+        """Static part `idx`'s courtyard placed at its pose (#2111), built
+        on first use."""
+        g = self._static_court.get(idx)
+        if g is None:
+            ref, side, lb, x, y, rot = self._static_court_src[idx]
+            g = place_local_shape(
+                _court_local(self._court_shapes, ref, side, lb), x, y, rot)
+            self._static_court[idx] = g
+        return g
+
+    def _overlap_static(self, cap, rect, x, y, rot, idx, r, off=None,
+                        above=None):
+        """`_overlap` of a cap at (x, y, rot) -- whose rect is `rect` --
+        against static part `idx` (rect `r`): on the courtyards when either
+        stands off the quarter-turn lattice (#2111). `off` is
+        `_off_lattice(rot)` when the caller has it; `above` as `_overlap`."""
+        if off is None:
+            off = _off_lattice(rot)
+        if not (off or self.static_off[idx]):
+            return self._overlap(rect, r)
+        return self._overlap(rect, r, lambda: cap.court(x, y, rot),
+                             lambda: self._static_court_at(idx), above)
+
+    def _overlap_cap(self, cap, rect, x, y, rot, other, off=None,
+                     above=None):
+        """`_overlap` of a cap at (x, y, rot) against another mover at its
+        current pose: on the courtyards when either stands off the
+        quarter-turn lattice (#2111). `off` and `above` as
+        `_overlap_static`."""
+        orect = other.rect()
+        if off is None:
+            off = _off_lattice(rot)
+        if not (off or _off_lattice(other.rot)):
+            return self._overlap(rect, orect)
+        return self._overlap(rect, orect, lambda: cap.court(x, y, rot),
+                             other.court, above)
 
     def via_penalty(self, cap, x, y, rot, vias=None, ref=None):
         """Sum of foreign-net via penetration depths for a cap placement
@@ -3479,17 +3632,20 @@ class _Repair:
                 and self._rect_edge_blocked(rect, ref=ref):
             return True
         # only same-side parts/caps within reach can collide (pre-pruned)
+        off = _off_lattice(rot)
         for idx, r in self.cap_static[ref]:
             base = self.base_static.get((ref, idx), 0.0)
-            if self._overlap(rect, r) > base + EPS:
+            if self._overlap_static(cap, rect, x, y, rot, idx, r, off,
+                                    base) > base + EPS:
                 return True
         cand_pads = None
         cand_bbox = None
         for other_ref in self.cap_caps[ref]:
             pair = frozenset((ref, other_ref))
             other = self.caps[other_ref]
-            if self._overlap(rect, other.rect()) > \
-                    self.base_cap.get(pair, 0.0) + EPS:
+            base = self.base_cap.get(pair, 0.0)
+            if self._overlap_cap(cap, rect, x, y, rot, other, off,
+                                 base) > base + EPS:
                 if blockers is None:
                     return True
                 blockers.append(other_ref)

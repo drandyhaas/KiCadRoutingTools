@@ -204,7 +204,7 @@ def read_design_rules(pcb_path):
     """
     classes = {}
     assignments = {}
-    patterns = []       # list of (glob_pattern, class_name) from netclass_patterns
+    patterns = []       # list of (pattern, class_name) from netclass_patterns
     constraints = {}
     source = None
 
@@ -222,9 +222,10 @@ def read_design_rules(pcb_path):
                                  if k in c}
             # Membership, every form KiCad reads, through the ONE parser
             # DesignRules.from_project uses too: explicit netclass_assignments,
-            # KiCad 6's classes[].nets (#1304), and the netclass_patterns globs
-            # (the primary mechanism on many boards; consumers fnmatch net
-            # names against them, explicit assignment wins). A net may belong
+            # KiCad 6's classes[].nets (#1304), and the netclass_patterns
+            # (the primary mechanism on many boards; consumers match net names
+            # against them with design_rules.netclass_pattern_matches, explicit
+            # assignment wins). A net may belong
             # to several classes (KiCad 9 lists); normalize to a single class
             # name (prefer the first non-Default) so downstream consumers see
             # {net: classname}.
@@ -697,6 +698,66 @@ def resolve_cli_floor(pcb_path, name, explicit, fallback, flag):
     return value
 
 
+_HOLE_FLOOR_WHERE = {
+    'cli': "as given",
+    'board constraint': "from the board's own min_hole_to_hole",
+    'fixed default': "the board declares no min_hole_to_hole",
+    'unreadable project': "the board's project could not be read",
+}
+
+
+def resolve_fanout_hole_to_hole(pcb_data, explicit, copper_layer_count,
+                                said=None):
+    """The hole-to-hole floor a fan-out engine spaces its new drills at,
+    ``(floor, declared, source)`` (#2106).
+
+    The caller's value (bga_fanout.py / qfn_fanout.py --hole-to-hole-clearance,
+    the GUI fanout tab's, the route step's rescue, #1070) wins, else the board's
+    own ``min_hole_to_hole``, else ``routing_defaults.HOLE_TO_HOLE_CLEARANCE``:
+    `board_floor`'s precedence and source words. It is a DRILL floor, so it is
+    raised to the fab hole-to-hole floor (`board_floor` is not raise-only). A
+    board with no file path (``build_pcb_data_from_board`` on an unsaved board)
+    is not read: ``board_floor("")`` would read a project beside the process
+    CWD as this board's.
+
+    ``said`` is the engine's per-run record (its ``LAST_HOLE_TO_HOLE``). A
+    floor not yet in it is printed once, with its source in the
+    ``[board constraint]`` / ``[fixed default]`` words `resolve_cli_floor`
+    uses, and appended -- so the step's writeback records the floor its drills
+    were spaced at (:func:`hole_floor_used`, ``fanout_fix_kwargs``) rather
+    than deriving it again. ``None``: resolve only."""
+    from fab_tiers import fab_floor_min
+    from routing_defaults import HOLE_TO_HOLE_CLEARANCE
+    fab = fab_floor_min(copper_layer_count).get('hole_to_hole',
+                                                HOLE_TO_HOLE_CLEARANCE)
+    path = getattr(pcb_data, 'source_path', "") or ""
+    if explicit is None and (not path or os.path.isdir(path)):
+        declared, src = float(HOLE_TO_HOLE_CLEARANCE), 'fixed default'
+    else:
+        declared, src = board_floor(path, 'hole_to_hole', explicit,
+                                    HOLE_TO_HOLE_CLEARANCE)
+    floor = max(declared, fab)
+    entry = (floor, declared, src)
+    if said is not None and entry not in said:
+        said.append(entry)
+        if declared < fab - 1e-9:
+            what = ("Board min_hole_to_hole" if src == 'board constraint'
+                    else "Hole-to-hole")
+            print(f"  {what} {declared:g}mm [{src}] is below the {fab:g}mm "
+                  f"fab hole-to-hole floor; using {floor:g}mm.")
+        else:
+            print(f"  Hole-to-hole {floor:g}mm "
+                  f"({_HOLE_FLOOR_WHERE.get(src, src)}) [{src}]")
+    return floor, declared, src
+
+
+def hole_floor_used(said):
+    """The smallest hole-to-hole floor in an engine's per-run record
+    (:func:`resolve_fanout_hole_to_hole`), or None when no via site was
+    resolved -- the value a fan-out step's writeback records (#2106)."""
+    return min((e[0] for e in said or ()), default=None)
+
+
 def net_clearance_map_by_id(pcb_path, nets, design_rules=None):
     """Resolve each net to its net-class clearance (mm) from the sibling
     .kicad_pro netclasses, for the routing CLIs' cross-class clearance map.
@@ -709,7 +770,7 @@ def net_clearance_map_by_id(pcb_path, nets, design_rules=None):
 
     `nets` is {net_id: net_name} (e.g. {nid: n.name for nid, n in pcb.nets.items()}).
     A net's classes come from BOTH the explicit ``netclass_assignments`` and every
-    matching ``netclass_patterns`` glob (KiCad merges memberships); its effective
+    matching ``netclass_patterns`` entry (KiCad merges memberships); its effective
     clearance is the MAX over those classes' clearances (KiCad enforces the strictest).
 
     A net is returned iff it belongs to at least one NON-Default net class -- with
@@ -724,9 +785,10 @@ def net_clearance_map_by_id(pcb_path, nets, design_rules=None):
     so a non-Default class BELOW ``--clearance`` is inert -- correct: ``--clearance``
     is the routing floor for those too. Returns {net_id: clearance_mm}.
 
-    Pattern matching is glob-style (KiCad ``*``/``?`` wildcards). Exotic patterns that
-    do not translate to a glob simply fail to match -> that net falls back to
-    config.clearance (the safe/inert direction), never over-blocked.
+    Patterns are matched as KiCad matches them, as a regular expression or a
+    ``*``/``?`` wildcard (``design_rules.netclass_pattern_matches``, #2102); a
+    pattern that misses a net KiCad puts in the class is NOT inert -- that net
+    routes at config.clearance beside copper KiCad grades at the class value.
     """
     dr = design_rules if design_rules is not None else read_design_rules(pcb_path)
     classes = dr.get('classes') or {}
@@ -783,17 +845,21 @@ def net_clearance_map_by_name(nets, name_to_clr):
 def net_class_memberships(pcb_path, nets, design_rules=None):
     """{net_id: set of net-class names} from the sibling .kicad_pro: the
     explicit ``netclass_assignments`` entry UNION every matching
-    ``netclass_patterns`` glob (KiCad merges memberships). The SHARED membership
+    ``netclass_patterns`` entry (KiCad merges memberships). The SHARED membership
     resolver -- net_clearance_map_by_id and the .kicad_dru track-clearance
     channel both resolve through this, so router and grader cannot drift on who
     is in a class. Nets with no membership are omitted (not mapped to set()).
 
-    Pattern matching is glob-style; an exotic pattern that does not translate
-    simply fails to match (safe/inert direction)."""
-    import fnmatch
+    Patterns are matched as KiCad matches them, as a regular expression or a
+    ``*``/``?`` wildcard (``design_rules.netclass_pattern_matches``, #2102); a
+    pattern whose regular-expression reading cannot be evaluated here is named
+    on the console."""
+    from design_rules import netclass_pattern_matches, warn_netclass_pattern
     dr = design_rules if design_rules is not None else read_design_rules(pcb_path)
     assignments = dr.get('assignments') or {}
     patterns = dr.get('patterns') or []
+    for pat, _cname in patterns:
+        warn_netclass_pattern(pat)
     out = {}
     for nid, name in nets.items():
         if not name:
@@ -805,11 +871,8 @@ def net_class_memberships(pcb_path, nets, design_rules=None):
         for pat, cname in patterns:
             if not pat:
                 continue  # empty pattern = the Default catch-all
-            try:
-                if fnmatch.fnmatchcase(name, pat):
-                    cand.add(cname)
-            except Exception:
-                pass
+            if netclass_pattern_matches(pat, name):
+                cand.add(cname)
         if cand:
             out[nid] = cand
     return out
@@ -846,13 +909,16 @@ def net_track_width_map_by_id(pcb_path, nets, design_rules=None):
 
 def resolve_net_class(net_name, rules):
     """Class name for a net under `rules` (a read_design_rules() result):
-    explicit assignment wins, else the first matching wildcard pattern
-    (KiCad 8+ netclass_patterns), else 'Default'."""
+    explicit assignment wins, else the first matching pattern (KiCad 8+
+    netclass_patterns, matched as KiCad matches them: a regular expression or
+    a wildcard, #2102), else 'Default'."""
+    from design_rules import netclass_pattern_matches, warn_netclass_pattern
     cls = rules.get('assignments', {}).get(net_name)
     if cls:
         return cls
     for pattern, pcls in rules.get('patterns', []):
-        if fnmatchcase(net_name, pattern):
+        warn_netclass_pattern(pattern)
+        if netclass_pattern_matches(pattern, net_name):
             return pcls
     return 'Default'
 

@@ -7114,17 +7114,17 @@ def _copper_outside_mm(ctx, ref):
         worst = max(worst, pad_copper_depth(
             geometry_for(ctx, ctx.pcb, ctx.pcb_file), ref,
             (fp.x, fp.y, fp.rotation or 0.0), only=sampled))
-    # A pad the edge grader cannot model -- a trapezoid, a custom pad with no
-    # parsed primitives -- yields NO finding: it is recorded as unmeasured
-    # and skipped, so the loop above reads 0.0 for a pad that may be entirely
-    # off the board. Upstream needed no conjunct there, because its band read
-    # the pad box itself. For those pads only, fall back to the rotated
-    # pad-box reading the seat predicate uses. That box is a BEST EFFORT, not
-    # a bound: a trapezoid's copper lies up to its `rect_delta` outside it
-    # (pcbnew measures 1.10 mm where the box says 1.00), and the parser does
-    # not expose `rect_delta`, so nothing here can recover the true extent.
-    # A positive reading therefore still names copper off the board, and a
-    # zero one certifies nothing -- which is why `_unmodellable_pads` also
+    # A pad the edge grader cannot model -- a trapezoid with no parsed outline
+    # (`pad_shape_is_modelled`), a custom pad with no parsed primitives --
+    # yields NO finding: it is recorded as unmeasured and skipped, so the
+    # loop above reads 0.0 for a pad that may be entirely off the board.
+    # Upstream needed no conjunct there, because its band read the pad box
+    # itself. For those pads only, fall back to the rotated pad-box reading
+    # the seat predicate uses. That box is a BEST EFFORT, not a bound. (A
+    # trapezoid with a `rect_delta` carries its exact outline and is modelled
+    # above, and its box is grown to hold that copper, #2103.) A positive
+    # reading therefore still names copper off the board, and a zero one
+    # certifies nothing -- which is why `_unmodellable_pads` also
     # withholds the part's exemption and marks its row uncertified. The exact
     # extrema above still decide every pad the grader could model.
     unsupported = _unmodellable_pads(ctx, ref)

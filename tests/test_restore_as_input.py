@@ -95,7 +95,9 @@ def check_restore():
     on, _ = commit('fresh route')
     check('the same copper as a fresh route loses its dead-end run (the prune stands)', on == 1, f'{on} on the board')
     on, _ = commit('own route restored')
-    check('...and so does a restore of a route this run laid', on == 1, f'{on} on the board')
+    # (#2093, main's: no restore is pruned again -- a route this run laid was pruned when it was first committed)
+    check('...but not a restore of a route this run laid: it was pruned when first committed (#2093)', on == 2,
+          f'{on} on the board')
 
 
 def check_rule():

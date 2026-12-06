@@ -83,6 +83,10 @@ def refresh() -> None:
     # exact-fill source carries the geometry. =0 restores the pure exact
     # source for A/B.
     g['ORACLE_UNION'] = _s('KICAD_ORACLE_UNION', '1') != '0'
+    # oracle_reconnect's base obstacle map is EXTENDED with the copper each
+    # landed link adds instead of rebuilt (IncrementalBaseMap); =0 rebuilds
+    # it on every board change, the old behaviour, for A/B.
+    g['ORACLE_BASE_INCREMENTAL'] = _s('KICAD_ORACLE_BASE_INCREMENTAL', '1') != '0'
     # #650 in-run DRC floor sync: before anything grades the board mid-run,
     # lower the output's sibling .kicad_pro to the COPPER floors this run
     # routed to, so the in-run audit fills the pours the way the SHIPPED
@@ -284,6 +288,10 @@ def refresh() -> None:
     g['UNBLOCK_DEBUG'] = _truthy('KICAD_UNBLOCK_DEBUG')
     g['TAP_CROSS_SCAN'] = _truthy('KICAD_TAP_CROSS_SCAN')
     g['OBSTACLE_AUDIT'] = _truthy('KICAD_OBSTACLE_AUDIT')
+    # Check every single-net map derived incrementally from a shared no-net
+    # base (obstacle_map.incremental_net_map) against a fresh build, by
+    # content digest; a mismatch raises. Debug only: it pays the full build.
+    g['NET_MAP_VERIFY'] = _truthy('KICAD_NET_MAP_VERIFY')
     g['PLANE_MAP_PARITY'] = _truthy('KICAD_PLANE_MAP_PARITY')
     # #678 pour-promise DEFENCE (the copper-changing half: the
     # pad-anchored custody weld links and the ship-time promise-scoped

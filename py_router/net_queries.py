@@ -4105,17 +4105,36 @@ def get_chip_pad_positions(pcb_data: PCBData, net_ids: List[int], min_pads: int 
     # per-call subsets just index the dict. The vectorized retire test below
     # runs the same float64 ops elementwise, so decisions are bit-identical
     # to the scalar genexpr it replaces.
+    # Only the chip parts' nets are ever looked up below, so only their
+    # copper is read: the segments are picked by net at C speed and walked in
+    # list order, each net's points in the order the whole-board walk gave.
     _epoch = getattr(pcb_data, '_copper_epoch', 0)
     _apm = getattr(pcb_data, '_attach_pts_memo', None)
-    if _apm is None or _apm[0] != _epoch:
+    if _apm is None or _apm[0] != (_epoch, _rk):
+        _chip_nets = {pad.net_id for ref in chip_refs
+                      for pad in pcb_data.footprints[ref].pads}
         _raw: dict = {}
-        for seg in pcb_data.segments:
+        _segs = pcb_data.segments
+        try:
+            from operator import attrgetter as _ag
+            _nid = _np.fromiter(map(_ag('net_id'), _segs), dtype=_np.int64,
+                                count=len(_segs))
+            _want = _np.fromiter((n for n in _chip_nets if isinstance(n, int)),
+                                 dtype=_np.int64)
+            _pick = [_segs[i] for i in
+                     _np.flatnonzero(_np.isin(_nid, _want)).tolist()]
+            if len(_want) != len(_chip_nets):
+                raise TypeError('a non-integer net id')
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            _pick = [s for s in _segs if s.net_id in _chip_nets]
+        for seg in _pick:
             _raw.setdefault(seg.net_id, []).append((seg.start_x, seg.start_y))
             _raw[seg.net_id].append((seg.end_x, seg.end_y))
         for via in pcb_data.vias:
-            _raw.setdefault(via.net_id, []).append((via.x, via.y))
+            if via.net_id in _chip_nets:
+                _raw.setdefault(via.net_id, []).append((via.x, via.y))
         _apm = pcb_data._attach_pts_memo = (
-            _epoch,
+            (_epoch, _rk),
             {nid: _np.array(pts, dtype=_np.float64)
              for nid, pts in _raw.items()})
     attach_points = _apm[1]

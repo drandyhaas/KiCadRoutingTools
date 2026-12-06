@@ -31,7 +31,7 @@ for _sib in ('py_placer', 'py_tools'):
 
 import routing_defaults as defaults
 from kicad_parser import mm_to_iu
-from keep_away import split_keep_away_specs
+from keep_away_specs import split_keep_away_specs
 
 # What a failed startup check can look like coming out of `import route`.
 # SystemExit is the historical form; StartupCheckError is what the checks raise
@@ -921,6 +921,15 @@ class RoutingDialog(wx.Dialog):
         board Constraint for the hole floor. Clearance falls back to the shared
         CLI default only when absent; other unavailable values use the control.
         Every result is pinned UP to the fab floor."""
+        return self._fab_floored(name, self._requested_geometry(name),
+                                 laser=laser)
+
+    def _requested_geometry(self, name):
+        """The value `_effective_geometry_floor` floors: what the run ASKS
+        for, before the fab floor pins it -- the CLI's argument after its
+        omitted value is filled from the board, and before
+        ``enforce_fab_floors``. The via pair needs it unfloored to know
+        whether the floor pinned it (`_effective_via_size`)."""
         if getattr(self, name + '_check').GetValue():
             val = getattr(self, name).GetValue()
             # #530 (decision 2): the Min Clearance override is the DEFAULT
@@ -944,7 +953,7 @@ class RoutingDialog(wx.Dialog):
             # An ABSENT class value uses the same constant as those CLIs; a
             # stale control from an earlier override must not supply a default.
             if name == 'clearance':
-                return self._fab_floored(name, self._board_clearance())
+                return self._board_clearance()
             # A declared 0 is UNSET for the other geometry controls. KiCad writes 0 into
             # these fields for "not configured". In particular, the CLI hole
             # resolver (resolve_cli_floor) substitutes its fixed default.
@@ -960,7 +969,7 @@ class RoutingDialog(wx.Dialog):
             if board_val is not None and board_val <= 0:
                 board_val = None
             val = board_val if board_val is not None else getattr(self, name).GetValue()
-        return self._fab_floored(name, val, laser=laser)
+        return val
 
     def _board_clearance(self):
         """The clearance a run naming none starts from, as the routing CLIs
@@ -984,26 +993,69 @@ class RoutingDialog(wx.Dialog):
         return self.same_net_pad_clearance.GetValue()
 
     def _effective_via_size(self, laser=False):
-        """Pinned up so the via keeps the fab floor's annular ring around the
-        effective drill (#1433) -- parity with the CLI's enforce_fab_floors,
-        through the same fab_tiers.via_size_for_annular_ring. Like the CLI,
-        which pins only when --via-size AND --via-drill are both given, this
-        pins only when both override checkboxes are checked; a board-derived
-        value is the board's own and is left as it is. ``laser`` (the route
-        tab's via span is a laser-drilled micro via's, `_via_span_laser`):
-        neither the floor nor the ring pins it, as route.py's main passes
-        enforce_fab_floors no via for one (#1842)."""
-        val = self._effective_geometry_floor('via_size', laser=laser)
-        if laser or not (self.via_size_check.GetValue()
-                         and self.via_drill_check.GetValue()):
-            return val
-        from fab_tiers import via_size_for_annular_ring, parse_fab_overrides
+        """The via size to route with: the asked pair (the override controls,
+        else the board's Default net class, `_requested_geometry`) through
+        ``fab_tiers.resolve_via_pair``, the rule the CLIs' enforce_fab_floors
+        calls -- each value pinned at the physical fab floor, the size grown
+        to keep the floor's annular ring (#1433), and, once a value is
+        pinned, the board's declared ring too (#2113, `_board_via_ring`),
+        capped at the pair's own ring when both override boxes are checked
+        (an explicit pair, as both flags are on the CLI).
+        A board-derived pair or a single override goes through it as the CLI's
+        does: an omitted --via-size / --via-drill is filled from the class
+        before the floor is enforced. ``laser`` (the route tab's via span is
+        a laser-drilled micro via's, `_via_span_laser`): neither the floor
+        nor the ring pins it, as route.py's main passes enforce_fab_floors no
+        via for one (#1842)."""
+        if laser:
+            return self._effective_geometry_floor('via_size', laser=True)
+        from fab_tiers import resolve_via_pair, parse_fab_overrides, via_ring_pin_warning
         ncu = len(self.pcb_data.board_info.copper_layers) or 2
         tier = self.fab_tier.GetString(self.fab_tier.GetSelection())
         path = self.fab_overrides_path.GetValue().strip()
         ovr = parse_fab_overrides(path) if path and os.path.isfile(path) else {}
-        return via_size_for_annular_ring(val, self._effective_via_drill(),
-                                         ncu, tier, ovr)
+        asked_size = self._requested_geometry('via_size')
+        asked_drill = self._requested_geometry('via_drill')
+        board_ring = self._board_via_ring()
+        pair = resolve_via_pair(
+            asked_size, asked_drill, ncu, tier, ovr,
+            board_ring=board_ring,
+            thickness=self._board_thickness(),
+            # the CLI's explicit pair: both --via-size and --via-drill
+            explicit=(self.via_size_check.GetValue()
+                      and self.via_drill_check.GetValue()))
+        # Say a grown via in the run's log, as the CLIs' enforce_fab_floors
+        # does, once per pair drawn.
+        line = (via_ring_pin_warning(self._fab_floored('via_size', asked_size),
+                                     pair.drill, pair, board_ring)
+                if asked_size is not None and asked_drill is not None else None)
+        if line and (asked_size, asked_drill, pair.size) != getattr(self, '_via_pin_said', None):
+            self._via_pin_said = (asked_size, asked_drill, pair.size)
+            note_for_the_log(line)
+        return pair.size
+
+    def _board_via_ring(self):
+        """The board ring the CLIs' enforce_fab_floors holds a pinned via to:
+        the ``annular`` of the floors set_policy_from_args installs -- the
+        ring the project DECLARES, or, only under ``board`` with the
+        writeback off, what KiCad grades the unchanged project at
+        (board_policy_floors). `_board_floor_dict` reads the graded ring
+        whenever the writeback is off, for the descents and the Board Setup
+        disclosure (#1579, #1775), so under any other policy a ring nothing
+        declared is left out here."""
+        ring = self._board_floor_dict().get('annular')
+        fix = getattr(self, 'fix_drc_check', None)
+        if ring is None or self._escalation_policy() == 'board' \
+                or fix is None or fix.GetValue():
+            return ring
+        try:
+            import pcbnew
+            from fix_kicad_drc_settings import live_declared_rules
+            declared = live_declared_rules(pcbnew.GetBoard(),
+                                           ('min_via_annular_width',)) or {}
+        except Exception:                                       # noqa: BLE001
+            return ring
+        return ring if 'min_via_annular_width' in declared else None
 
     def _effective_via_drill(self, laser=False):
         return self._effective_geometry_floor('via_drill', laser=laser)
@@ -1218,7 +1270,11 @@ class RoutingDialog(wx.Dialog):
                     "net classes as class=NAME. Applies to the Route and Differential "
                     "tabs. While a net "
                     "of one side routes, cells closer than GAP mm (edge to edge, same "
-                    "layer) to the other side's copper cost Keep-away Cost. Nets of "
+                    "layer) to the other side's copper -- pads, tracks, vias and "
+                    "pours (a pour's band from its zone outline) -- cost Keep-away "
+                    "Cost; AGGRESSOR:VICTIM:GAP:adjacent also prices the other side's "
+                    "copper on the copper layers next to the routed one, in plan "
+                    "view. Nets of "
                     "one side route against each other at the normal clearance. The "
                     "log reports per net the length left inside a band. Empty = off.")
                 grid.Add(self.keep_away, 0, wx.EXPAND)
@@ -1456,7 +1512,7 @@ class RoutingDialog(wx.Dialog):
         # Move copper text
         self.move_text_check = wx.CheckBox(options_scroll, label="Move copper text to silkscreen")
         self.move_text_check.SetValue(True)
-        self.move_text_check.SetToolTip("Move gr_text from copper layers to silkscreen to prevent routing interference")
+        self.move_text_check.SetToolTip("Move board text off copper layers (F.Cu/B.Cu to silkscreen, inner layers to Cmts.User) to prevent routing interference")
         options_inner.Add(self.move_text_check, 0, wx.ALL, 3)
 
         # Add teardrops
@@ -2024,6 +2080,9 @@ class RoutingDialog(wx.Dialog):
             # weights fill cheaper layers first. Empty/invalid -> [].
             layer_costs = self._selected_layer_costs()
             return {
+                # #2104: the one "Move copper text to silkscreen" box decides
+                # for the fanout apply too (the fanout writers always move it).
+                'move_copper_text': self.move_text_check.GetValue(),
                 'track_width': self._effective_track_width(),
                 # #861: where that width came from, so the fanout log can say
                 # "0.2 mm from the board's Default net class" instead of
@@ -2057,6 +2116,11 @@ class RoutingDialog(wx.Dialog):
                 # #1262: what KiCad grades a Default net at when the DRC
                 # settings writeback is off (fix_drc_settings False).
                 'default_class_clearance': self._default_class_clearance(),
+                # #2106: the drill hole-to-hole floor of every via the
+                # escape places, resolved exactly as the Route tab's
+                # (bga_fanout.py / qfn_fanout.py --hole-to-hole-clearance);
+                # the floor used is written back when the step places a via.
+                'hole_to_hole_clearance': self._effective_hole_to_hole_clearance(),
                 # Edge.Cuts keep-out for QFN escape stubs/vias (issue #288);
                 # 0 = fall back to the copper clearance inside generate_qfn_fanout.
                 'board_edge_clearance': self._effective_board_edge_clearance(),
@@ -2237,6 +2301,10 @@ class RoutingDialog(wx.Dialog):
                 # for the create path, but nothing ever supplied it, so the
                 # checkbox was dead here. Both plane modes get it now.
                 'add_teardrops': self.add_teardrops_check.GetValue(),
+                # #2104: the one "Move copper text to silkscreen" box decides
+                # for the Planes tab's apply too (route_planes' writer always
+                # moves board text off copper, as route.py's does).
+                'move_copper_text': self.move_text_check.GetValue(),
                 # #424: route_planes.py passes --ripup-blocker-select to
                 # create_plane; the shared Basic-tab dropdown must reach the plane
                 # engine too or a non-default blocker strategy applies to signal
@@ -4784,26 +4852,18 @@ class RoutingDialog(wx.Dialog):
                            getattr(via, 'via_type', None))
         # Keep a re-placed via's own tenting/plugging/filling (#489 §8). A via
         # with no spec is left to inherit the board setting, as before.
-        from .gui_utils import apply_via_protection
+        from .gui_utils import apply_via_protection, apply_via_free
         apply_via_protection(pcb_via, getattr(via, 'tenting_attrs', None))
+        # A free via stays free, as the CLI writes it (#2067).
+        apply_via_free(pcb_via, getattr(via, 'free', False))
         board.Add(pcb_via)
 
     def _move_copper_text_to_silkscreen(self, board):
-        """Move gr_text items from copper layers to silkscreen."""
-        import pcbnew
-
-        count = 0
-        for drawing in board.GetDrawings():
-            if drawing.GetClass() == "PCB_TEXT":
-                layer = drawing.GetLayer()
-                # Check if on F.Cu or B.Cu
-                if layer == pcbnew.F_Cu:
-                    drawing.SetLayer(pcbnew.F_SilkS)
-                    count += 1
-                elif layer == pcbnew.B_Cu:
-                    drawing.SetLayer(pcbnew.B_SilkS)
-                    count += 1
-        return count
+        """Move board text off copper layers (the CLI writer's
+        move_copper_text_to_silkscreen, #2104): F.Cu/B.Cu text to the
+        matching silkscreen, inner-layer text to Cmts.User."""
+        from .gui_utils import move_copper_text_off_copper_board
+        return move_copper_text_off_copper_board(board)
 
     def _add_debug_lines(self, board, results_data):
         """Add debug visualization lines to User layers."""

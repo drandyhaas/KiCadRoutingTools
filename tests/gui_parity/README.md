@@ -76,6 +76,10 @@ Engine parameters and defaults:
   reaches is gated on "Fix DRC settings" (#693).
 - `test_966_unset_clearance.py` — clearance resolution in every tab's shared
   config (#966).
+- `test_via_pair_parity_gui.py` — the via pair in every tab's shared config
+  against the one route.py hands `batch_route`: a class or explicit via whose
+  drill the fab floor pins holds the board's annular ring on both fronts
+  (#2113, `fab_tiers.resolve_via_pair`).
 - `test_1691_ceiling_fab_floor_gui.py` — a plan's Clearance ceiling below the
   physical fab floor is held at it: each tab's config, and the classes the route
   step writes, against the CLI's (#1691).
@@ -131,7 +135,11 @@ Live-board writeback and records: `test_900_live_class_clearance.py`,
 `test_1133_staged_save_widths.py` (all described below), and
 `test_ui_thread_save.py` — `save_board_on_ui_thread` marshals a save from a
 worker thread, and gives up instead of blocking when the UI thread is not
-pumping (#688).
+pumping (#688). `test_2104_copper_text_gui.py` — the Route and Planes tabs'
+real apply take board text off every copper layer to the same layer, knockout
+flag kept, as the CLI writer's `move_copper_text_to_silkscreen`, and leave it
+where it was with the shared Move copper text box unchecked (#2104). Seconds
+to run.
 
 The live model's re-sync between steps: `test_footprint_position_sync.py` and
 `test_1279_sense_branch_live.py` (below), `test_726_gui_sync.py` (both blocks

@@ -6207,7 +6207,9 @@ def pad_shape_is_modelled(pad) -> bool:
     """Can `grade_pad_edge_clearance` compute this pad's copper extrema?
 
     Parsed polygons, or one of the four analytic shapes. Anything else -- a
-    trapezoid, a custom pad with no primitives -- is recorded as unmeasured
+    trapezoid with no outline (no delta, or a per-layer padstack; one with a
+    `rect_delta` carries its outline, #2103), a custom pad with no
+    primitives -- is recorded as unmeasured
     and produces no finding, so a consumer that reads findings alone learns
     nothing about where its copper reaches. Public because #961's connector
     evidence has to ask the same question, and asking it by matching the

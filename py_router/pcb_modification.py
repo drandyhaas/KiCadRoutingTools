@@ -707,9 +707,10 @@ def close_soft_joints(results, pcb_data: PCBData, scope_net_ids, config,
                 return True
         return False
 
-    from check_drc import copper_keepout_gate
+    from check_drc import copper_keepout_gate, FilledCopperGate
     _ko_refuses = copper_keepout_gate(pcb_data)
     _area_cfg = config if getattr(config, 'area_clearance', None) is not None else None
+    _close_fills = FilledCopperGate(pcb_data)
 
     def clears(nid, x1, y1, x2, y2, layer, w):
         # #1843: `config` holds a bridge in a rule area to the area's value
@@ -731,6 +732,13 @@ def close_soft_joints(results, pcb_data: PCBData, scope_net_ids, config,
         hd = min(hd, _own_net_npth_hole_dist(pcb_data, nid, x1, y1, x2, y2))
         if not (d >= clr + w / 2.0 - 1e-4 and
                 hd >= npth_clr + w / 2.0 - 1e-4):
+            return False
+        # filled footprint copper (an SOT tab): the distances above measure it
+        # by its outline strokes only, so a bridge inside the fill read clear.
+        # The gate lifts a shape for the net its own pads give it, as the
+        # obstacle map does, so a bridge of the tab's own net stays legal.
+        if _close_fills and _close_fills.segment_hit(
+                x1, y1, x2, y2, w, layer, nid, clr) is not None:
             return False
         # #1760: a bridge must not enter a keep-out the route kept out of (a
         # tracks-not-allowed rule area, a net-filtered keep-out). The joint
@@ -1429,6 +1437,26 @@ def snap_stub_gaps(results, pcb_data: PCBData, scope_net_ids, config,
     return added
 
 
+def _connector_candidates(pcb_data, layer, net_id, x1, y1, x2, y2, req_max, half):
+    """The rows of single_ended_routing's foreign-copper arrays for `layer`
+    (that layer's segments in board order, then every via) that are another
+    net's and whose reach box meets the connector's grown by the most any
+    pair can need (`req_max` + `half`): (nid, ax, ay, bx, by, half_width,
+    number of segment rows, row indices). A row's half width is the item's
+    width (or via size) / 2 -- the arrays floor a negative one at 0, which
+    no parsed or routed item has."""
+    import numpy as _np
+    from single_ended_routing import _foreign_seg_arrays, _foreign_seg_bboxes
+    nid, fax, fay, fbx, fby, fhw = _foreign_seg_arrays(pcb_data, layer)
+    nvia = len(pcb_data.vias)
+    lo_x, hi_x, lo_y, hi_y = _foreign_seg_bboxes(pcb_data, layer, validated=True)
+    m = req_max + half + 1e-6
+    idx = _np.nonzero((hi_x >= min(x1, x2) - m) & (lo_x <= max(x1, x2) + m)
+                      & (hi_y >= min(y1, y2) - m) & (lo_y <= max(y1, y2) + m)
+                      & (nid != net_id))[0]
+    return nid, fax, fay, fbx, fby, fhw, nid.size - nvia, idx
+
+
 def _connector_clear(x1, y1, x2, y2, width, layer, net_id, pcb_data, clearance,
                      net_clearances=None, area=None):
     """True if a candidate connector segment keeps `clearance` from all OTHER
@@ -1465,7 +1493,35 @@ def _connector_clear(x1, y1, x2, y2, width, layer, net_id, pcb_data, clearance,
     if _seg_foreign_hole_dist(pcb_data, net_id, x1, y1, x2, y2) \
             < npth_clr + half - 1e-4:
         return False
-    for s in pcb_data.segments:
+    if area is None:
+        # Only foreign copper whose reach box meets the connector's can fail
+        # it: read those rows off the cached foreign-copper arrays (the
+        # layer's segments in board order, then every via) and run the very
+        # tests below on them. A scan of every segment per candidate was 53 s
+        # of a large board's cleanup.
+        _near = _connector_candidates(pcb_data, layer, net_id, x1, y1, x2, y2,
+                                      max(clearance, max(net_clearances.values(), default=clearance))
+                                      if net_clearances else clearance, half)
+        if _near is not None:
+            nid, fax, fay, fbx, fby, fhw, nseg, idx = _near
+            for i in idx:
+                fn = int(nid[i])
+                if i < nseg:
+                    # a segment row: hw is its width / 2
+                    if segment_to_segment_distance(x1, y1, x2, y2,
+                                                   float(fax[i]), float(fay[i]),
+                                                   float(fbx[i]), float(fby[i])) \
+                            < _req(fn, -1) + half + float(fhw[i]):
+                        return False
+                elif point_to_segment_distance(float(fax[i]), float(fay[i]), x1, y1, x2, y2) \
+                        < _req(fn, -1) + half + float(fhw[i]):
+                    return False
+            _segs_done = True
+        else:
+            _segs_done = False
+    else:
+        _segs_done = False
+    for s in (() if _segs_done else pcb_data.segments):
         if s.net_id == net_id or s.layer != layer:
             continue
         _row = -1 if area is None else area.item_index(
@@ -1474,7 +1530,7 @@ def _connector_clear(x1, y1, x2, y2, width, layer, net_id, pcb_data, clearance,
                                        s.start_x, s.start_y, s.end_x, s.end_y) \
                 < _req(s.net_id, _row) + half + s.width / 2:
             return False
-    for v in pcb_data.vias:
+    for v in (() if _segs_done else pcb_data.vias):
         if v.net_id == net_id:
             continue
         _row = -1 if area is None else area.item_index(
@@ -3010,7 +3066,13 @@ def sweep_dangling_via_branches(board, net_ids, protected_ids=frozenset(),
     that join nothing (`prune_dead_end_segments`'s test), on a net with no pour
     whose pads are all joined, when the removal leaves every pad as joined and
     adds no dangling end, dangling via or soft joint. ``stats['tails']`` counts
-    them."""
+    them. A track that runs PAST a same-net tee is cut back to that anchor
+    when the whole-segment prune would take copper a pad still needs,
+    whatever its kept end leads to (a pad, junction, via or another track's
+    body; a track whose kept end is free too is cut at both ends or not at
+    all). The shortened copy is in ``stats['trim_added']`` and the segment
+    it replaces in ``stats['trimmed']``; that segment is also in the returned
+    strip list, so a caller counting REMOVED copper subtracts it."""
     from collections import defaultdict
     from check_weird import (via_support_parts, _check_dangles,
                              _check_unsupported_vias)
@@ -3021,7 +3083,9 @@ def sweep_dangling_via_branches(board, net_ids, protected_ids=frozenset(),
     import copy as _copy
     removed_s, removed_v = [], []
     tails = []
-    added_s = []                 # weld connectors (#1372)
+    added_s = []                 # weld connectors (#1372) + tee trims
+    _trim_ids = set()            # which added_s are tee trims, not welds
+    _trim_of = {}                # id(trim copy) -> the segment it shortens
     tol = 1e-3
     # #1784: a weld's connector lies in copper already there, so no clearance
     # shrinks; but that copper was a VIA, and a rule area may forbid tracks
@@ -3091,6 +3155,21 @@ def sweep_dangling_via_branches(board, net_ids, protected_ids=frozenset(),
 
     def keep_out(item):
         return _locked(item) or id(item) in protected_ids
+
+    def _end_is_free(s, at_start, orig, segs, vias, pads, degree, seg_index):
+        """Does ``s``'s end join nothing (check_weird's dangling-end test)?
+        ``orig`` is the net's segment ``s`` stands in for in the models."""
+        px, py = (s.start_x, s.start_y) if at_start else (s.end_x, s.end_y)
+        if degree[(round(px, 3), round(py, 3), s.layer)] >= 2:
+            return False
+        r = s.width / 2
+        if any(endpoint_reaches_pad(px, py, r, (s.layer,), p) for p in pads):
+            return False
+        if any(endpoint_reaches_via(px, py, r, v, (s.layer,), copper)
+               for v in vias):
+            return False
+        return not _point_anchored(px, py, s.layer, (), (), seg_index, 1.0,
+                                   orig, COINCIDENCE_TOL)
 
     def chain_from(v, s0, layer, segs, vias, pads, zones):
         """The segments a dangling via's one layer carries away, or None."""
@@ -3206,18 +3285,64 @@ def sweep_dangling_via_branches(board, net_ids, protected_ids=frozenset(),
             _fixed_ids = {id(x) for x in fixed_segs}
             cands = [x for x in segs if id(x) not in _fixed_ids]
             _kept, dead = prune_dead_end_segments(cands, fixed_segs, vias, pads)
-            if not dead:
-                continue
-            did = {id(x) for x in dead}
-            t_segs = [x for x in segs if id(x) not in did]
-            after = grade(nid, t_segs, vias, pads, zones)
-            if (after[0] > base[0] or (after[1] - base[1])
-                    or after[2] > base[2] or (after[3] - base[3])):
-                continue
-            segs, base = t_segs, after
-            removed_s.extend(dead)
-            tails.extend(dead)
-            progressed = True
+            if dead:
+                did = {id(x) for x in dead}
+                t_segs = [x for x in segs if id(x) not in did]
+                after = grade(nid, t_segs, vias, pads, zones)
+                if not (after[0] > base[0] or (after[1] - base[1])
+                        or after[2] > base[2] or (after[3] - base[3])):
+                    segs, base = t_segs, after
+                    removed_s.extend(dead)
+                    tails.extend(dead)
+                    progressed = True
+            # A tee tail: a track with one free end whose body a
+            # same-net via / segment end / crossing anchors. The whole-segment
+            # prune above proposes the track, but it still carries a pad, so
+            # the gate refuses it and the copper past the anchor ships as
+            # KiCad `track_dangling`. Cut it at the anchor instead.
+            via_pts, pad_pts, degree, seg_index = _body_anchor_models(
+                segs, vias, pads, 1.0)
+            # Each end on its own: a refused trim at one end must not hide
+            # the other end's tail.
+            for x, _end in [(x, e) for x in segs if id(x) not in _fixed_ids
+                            for e in (True, False)]:
+                _tr = trim_tail_at_body_anchor(
+                    x, segs, vias, pads, via_pts=via_pts, pad_pts=pad_pts,
+                    degree=degree, seg_index=seg_index, cell=1.0,
+                    ends=(_end,))
+                if _tr is None:
+                    continue
+                trimmed, _free_is_start = _tr
+                # The kept end may lead anywhere -- a pad, a junction, a via,
+                # or a tee on another track's body. A via-rooted cut leaves
+                # the via its branch up to the anchor, so the via sweep's
+                # #1166 gate (it keeps a branch another track tees into) is
+                # untouched; a via the cut leaves dangling is the next
+                # round's candidate there. Only a kept end that is itself
+                # FREE needs more: cutting one end alone would just move the
+                # dangle, so that track is cut at both ends or not at all.
+                if _end_is_free(trimmed, not _free_is_start, x, segs, vias,
+                                pads, degree, seg_index):
+                    _rest = [y for y in segs if y is not x] + [trimmed]
+                    _tr2 = trim_tail_at_body_anchor(
+                        trimmed, _rest, vias, pads, cell=1.0,
+                        ends=(not _free_is_start,))
+                    if _tr2 is None:
+                        continue
+                    trimmed = _tr2[0]
+                t_segs = [y for y in segs if y is not x] + [trimmed]
+                after = grade(nid, t_segs, vias, pads, zones)
+                if (after[0] > base[0] or (after[1] - base[1])
+                        or after[2] > base[2] or (after[3] - base[3])):
+                    continue
+                segs, base = t_segs, after
+                removed_s.append(x)
+                added_s.append(trimmed)
+                _trim_ids.add(id(trimmed))
+                # a copy cut again still stands for the board's segment
+                _trim_of[id(trimmed)] = _trim_of.get(id(x), x)
+                progressed = True
+                break           # one trim per net per round
         if removed_s or removed_v:
             gs = {id(x) for x in removed_s}
             gv = {id(x) for x in removed_v}
@@ -3238,8 +3363,12 @@ def sweep_dangling_via_branches(board, net_ids, protected_ids=frozenset(),
         stats['nets'] = len({x.net_id for x in removed_s + removed_v
                              + final_added})
         stats['tails'] = len([t for t in tails if id(t) not in _born])
-        stats['added'] = final_added
-        stats['welds'] = len(final_added)
+        stats['trim_added'] = [a for a in final_added if id(a) in _trim_ids]
+        # the board's segments those copies replace: SHORTENED, not removed,
+        # though each is in the returned strip list (the writer replaces it)
+        stats['trimmed'] = [_trim_of[id(a)] for a in stats['trim_added']]
+        stats['added'] = [a for a in final_added if id(a) not in _trim_ids]
+        stats['welds'] = len(stats['added'])
     return removed_s, removed_v
 
 
@@ -3647,14 +3776,24 @@ def remove_orphan_islands(results, pcb_data: PCBData, scope_net_ids=None,
     removed_via_ids = set()
     originals: List[Segment] = []
     original_vias: List = []
+    # Each net's items in board order, grouped in one pass (a pass per net
+    # over every segment was 729 x 104k checks per call on a large board).
+    segs_by_net = defaultdict(list)
+    for s in pcb_data.segments:
+        segs_by_net[s.net_id].append(s)
+    vias_by_net = defaultdict(list)
+    for v in pcb_data.vias:
+        vias_by_net[v.net_id].append(v)
+    zones_by_net = defaultdict(list)
+    for z in (getattr(pcb_data, 'zones', []) or []):
+        zones_by_net[z.net_id].append(z)
     for net_id in net_ids:
         pads = pcb_data.pads_by_net.get(net_id, [])
         if not pads:
             continue
-        net_segs = [s for s in pcb_data.segments if s.net_id == net_id]
-        net_vias = [v for v in pcb_data.vias if v.net_id == net_id]
-        net_zones = [z for z in (getattr(pcb_data, 'zones', []) or [])
-                     if z.net_id == net_id]
+        net_segs = list(segs_by_net.get(net_id, ()))
+        net_vias = list(vias_by_net.get(net_id, ()))
+        net_zones = list(zones_by_net.get(net_id, ()))
         if not net_segs and not net_vias:
             continue
         r = check_net_connectivity(net_id, net_segs, net_vias, pads,
@@ -3783,6 +3922,151 @@ def remove_orphan_islands(results, pcb_data: PCBData, scope_net_ids=None,
             len(removed_via_ids))
 
 
+def _body_anchor_models(all_net_segs, vias, pads_n, cell):
+    """The per-net models `trim_tail_at_body_anchor` reads.
+
+    Rebuilding these inside the per-segment call is quadratic; a caller that
+    trims many segments on one net builds them once.
+    """
+    from collections import defaultdict
+
+    def key(x, y, layer):
+        return (round(x, 3), round(y, 3), layer)
+
+    via_pts = [(v.x, v.y, getattr(v, 'size', 0.6)) for v in (vias or ())]
+    pad_pts = []
+    for p in (pads_n or ()):
+        px = getattr(p, 'global_x', getattr(p, 'x', 0.0))
+        py = getattr(p, 'global_y', getattr(p, 'y', 0.0))
+        psize = max(getattr(p, 'size_x', 0.5), getattr(p, 'size_y', 0.5))
+        pad_pts.append((px, py, psize, getattr(p, 'layers', [])))
+    degree = defaultdict(int)
+    seg_index = defaultdict(list)
+    for o in all_net_segs:
+        degree[key(o.start_x, o.start_y, o.layer)] += 1
+        degree[key(o.end_x, o.end_y, o.layer)] += 1
+        lo_x = int(min(o.start_x, o.end_x) // cell)
+        hi_x = int(max(o.start_x, o.end_x) // cell)
+        lo_y = int(min(o.start_y, o.end_y) // cell)
+        hi_y = int(max(o.start_y, o.end_y) // cell)
+        for cx in range(lo_x, hi_x + 1):
+            for cy in range(lo_y, hi_y + 1):
+                seg_index[(o.layer, cx, cy)].append(o)
+    return via_pts, pad_pts, degree, seg_index
+
+
+def trim_tail_at_body_anchor(s, all_net_segs, vias, pads_n, tol: float = None,
+                             zones_n=(), via_pts=None, pad_pts=None,
+                             degree=None, seg_index=None, cell: float = 1.0,
+                             ends=(True, False)):
+    """The Segment to keep when ``s`` carries a dead tail past a body anchor.
+
+    ``s`` has one free end (degree 1, not on a pad/via/another same-net track)
+    and, on its body, the FIRST same-net anchor from that end: a via, another
+    segment's endpoint teeing in, or another track crossing (a T or an X).
+    The copper from the free end to that anchor is dead, so cutting ``s`` at
+    the anchor loses nothing; the returned ``(Segment, free_is_start)`` is that
+    shortened copy. ``free_is_start`` says which end was cut.
+
+    None when there is no such tail: no degree-1 free end, no body anchor, or
+    the anchor's copper still touches the free end (KiCad does not report a
+    dangling end there, #1870).
+
+    ``ends`` names the ends to try (``True`` = the start end), first proposal
+    wins. A caller that gates the proposal asks one end at a time, so a refused
+    trim at one end still lets the other end's tail be cut.
+
+    Pure: no mutation. ``via_pts`` / ``pad_pts`` / ``degree`` / ``seg_index``
+    may be passed when a caller already built the net's models (the cleanup
+    does); otherwise all four are built here. The pad test is layer-scoped
+    (`endpoint_reaches_pad`), not the radial one `_point_anchored` uses.
+    """
+    from connectivity import end_touches
+    if tol is None:
+        tol = COINCIDENCE_TOL
+
+    def key(x, y, layer):
+        return (round(x, 3), round(y, 3), layer)
+
+    if (via_pts is None or pad_pts is None or degree is None
+            or seg_index is None):
+        via_pts, pad_pts, degree, seg_index = _body_anchor_models(
+            all_net_segs, vias, pads_n, cell)
+
+    dx, dy = s.end_x - s.start_x, s.end_y - s.start_y
+    L2 = dx * dx + dy * dy
+    if L2 < 1e-9:
+        return None
+    for free_is_start in ends:
+        fx, fy = (s.start_x, s.start_y) if free_is_start else (s.end_x, s.end_y)
+        if degree[key(fx, fy, s.layer)] != 1:
+            continue
+        if _point_anchored(fx, fy, s.layer, via_pts, pad_pts,
+                           seg_index, cell, s, tol):
+            continue
+        # Exact pad anchoring: _point_anchored's pad test is RADIAL, which
+        # both over- and under-credits; a stub touching real pad copper ON ITS
+        # OWN LAYER is never a dangle (#1524).
+        if any(endpoint_reaches_pad(fx, fy, s.width / 2, (s.layer,), p)
+               for p in (pads_n or ())):
+            continue
+        # A free end inside a same-net zone outline may be carried by the
+        # FILL (plane region-join tracks end bare in fill by design).
+        if zones_n:
+            from check_connected import point_in_polygon
+            if any(z.layer == s.layer
+                   and point_in_polygon(fx, fy, z.polygon)
+                   for z in zones_n):
+                continue
+        # Anchors on the body: same-net via barrels overlapping the
+        # centerline, other same-net segments' endpoints teeing in, and
+        # (since #1732) another same-net track crossing the body.
+        seg_len = math.sqrt(L2)
+        lo_d = max(tol, 0.05)
+        cands = []
+        for vx, vy, vsize in via_pts:
+            t = ((vx - s.start_x) * dx + (vy - s.start_y) * dy) / L2
+            d_from_start = t * seg_len
+            d_from_end = (1 - t) * seg_len
+            if d_from_start <= lo_d or d_from_end <= lo_d:
+                continue
+            cx_, cy_ = s.start_x + t * dx, s.start_y + t * dy
+            if math.hypot(vx - cx_, vy - cy_) < (vsize + s.width) / 2 - 1e-6:
+                cands.append((t, math.hypot(vx - fx, vy - fy), vsize))
+        for o in all_net_segs:
+            if o is s or o.layer != s.layer:
+                continue
+            o_dist = _pt_seg_dist(fx, fy, o.start_x, o.start_y,
+                                  o.end_x, o.end_y)
+            for ox, oy in ((o.start_x, o.start_y), (o.end_x, o.end_y)):
+                t = ((ox - s.start_x) * dx + (oy - s.start_y) * dy) / L2
+                d_from_start = t * seg_len
+                d_from_end = (1 - t) * seg_len
+                if d_from_start <= lo_d or d_from_end <= lo_d:
+                    continue
+                cx_, cy_ = s.start_x + t * dx, s.start_y + t * dy
+                if math.hypot(ox - cx_, oy - cy_) < (o.width + s.width) / 2 - 1e-6:
+                    cands.append((t, o_dist, o.width))
+            t = _x_crossing(s, o)
+            if t is not None and lo_d < t * seg_len < seg_len - lo_d:
+                cands.append((t, o_dist, o.width))
+        if not cands:
+            continue
+        t_anchor = (min if free_is_start else max)(c[0] for c in cands)
+        nx, ny = s.start_x + t_anchor * dx, s.start_y + t_anchor * dy
+        tail_len = math.hypot(fx - nx, fy - ny)
+        if tail_len <= tol or any(end_touches(d, s.width, w)
+                                  for _t, d, w in cands):
+            continue
+        return (Segment(
+            start_x=(nx if free_is_start else s.start_x),
+            start_y=(ny if free_is_start else s.start_y),
+            end_x=(s.end_x if free_is_start else nx),
+            end_y=(s.end_y if free_is_start else ny),
+            width=s.width, layer=s.layer, net_id=s.net_id), free_is_start)
+    return None
+
+
 def trim_dangles_past_body_anchor(results, pcb_data: PCBData, scope_net_ids=None,
                                   tol: float = None,
                                   keep_input_copper: bool = False) -> Tuple[int, List[Segment]]:
@@ -3815,9 +4099,6 @@ def trim_dangles_past_body_anchor(results, pcb_data: PCBData, scope_net_ids=None
         for s in r.get('new_segments') or []:
             routed_seg_ids.add(id(s))
 
-    def key(x, y, layer):
-        return (round(x, 3), round(y, 3), layer)
-
     segs_by_net = defaultdict(list)
     for s in pcb_data.segments:
         if scope_net_ids is None or s.net_id in scope_net_ids:
@@ -3841,124 +4122,26 @@ def trim_dangles_past_body_anchor(results, pcb_data: PCBData, scope_net_ids=None
         if not net_segs:
             continue
         vias = [v for v in pcb_data.vias if v.net_id == net_id]
-        via_pts = [(v.x, v.y, getattr(v, 'size', 0.6)) for v in vias]
         pads_n = pcb_data.pads_by_net.get(net_id, [])
         zones_n = [z for z in (getattr(pcb_data, 'zones', []) or [])
                    if z.net_id == net_id]
-        pad_pts = []
-        for p in pads_n:
-            px = getattr(p, 'global_x', getattr(p, 'x', 0.0))
-            py = getattr(p, 'global_y', getattr(p, 'y', 0.0))
-            psize = max(getattr(p, 'size_x', 0.5), getattr(p, 'size_y', 0.5))
-            pad_pts.append((px, py, psize, getattr(p, 'layers', [])))
         base_disc = None  # lazily computed only when a trim is proposed
-        degree = defaultdict(int)
-        seg_index = defaultdict(list)
-        for s in all_net_segs:
-            degree[key(s.start_x, s.start_y, s.layer)] += 1
-            degree[key(s.end_x, s.end_y, s.layer)] += 1
-            lo_x = int(min(s.start_x, s.end_x) // _CELL)
-            hi_x = int(max(s.start_x, s.end_x) // _CELL)
-            lo_y = int(min(s.start_y, s.end_y) // _CELL)
-            hi_y = int(max(s.start_y, s.end_y) // _CELL)
-            for cx in range(lo_x, hi_x + 1):
-                for cy in range(lo_y, hi_y + 1):
-                    seg_index[(s.layer, cx, cy)].append(s)
+        via_pts, pad_pts, degree, seg_index = _body_anchor_models(
+            all_net_segs, vias, pads_n, _CELL)
 
         for s in list(net_segs):
-            dx, dy = s.end_x - s.start_x, s.end_y - s.start_y
-            L2 = dx * dx + dy * dy
-            if L2 < 1e-9:
-                continue
-            for free_is_start in (True, False):
-                fx, fy = (s.start_x, s.start_y) if free_is_start else (s.end_x, s.end_y)
-                if degree[key(fx, fy, s.layer)] != 1:
+            for _end in (True, False):
+                _trim = trim_tail_at_body_anchor(
+                    s, all_net_segs, vias, pads_n, tol=tol, zones_n=zones_n,
+                    via_pts=via_pts, pad_pts=pad_pts, degree=degree,
+                    seg_index=seg_index, cell=_CELL, ends=(_end,))
+                if _trim is None:
                     continue
-                if _point_anchored(fx, fy, s.layer, via_pts, pad_pts,
-                                   seg_index, _CELL, s, tol):
-                    continue
-                # Exact pad anchoring: _point_anchored's pad test is RADIAL
-                # (max-half-dim), which both over- and under-credits (a stub
-                # ending on a rect pad's corner read as dangling, and a stub
-                # merely NEAR an elongated pad read as anchored). The free
-                # end touching real pad copper ON ITS OWN LAYER is never a
-                # dangle; a pad on another layer under it anchors nothing
-                # (#1524), so this asks the one layer-scoped predicate.
-                if any(endpoint_reaches_pad(fx, fy, s.width / 2, (s.layer,), p)
-                       for p in pads_n):
-                    continue
-                # A free end inside a same-net zone outline may be carried by
-                # the FILL (plane region-join tracks end bare in fill by
-                # design); the connectivity gate below re-checks with zones,
-                # but skip early so we never even propose the trim.
-                if zones_n:
-                    from check_connected import point_in_polygon
-                    if any(z.layer == s.layer
-                           and point_in_polygon(fx, fy, z.polygon)
-                           for z in zones_n):
-                        continue
-                # Anchors on the body: same-net via barrels overlapping the
-                # centerline, and other same-net segments' endpoints teeing in.
-                # Absolute distance bands (not the old relative 2%, which on a
-                # long segment hid real anchors millimetres from the ends):
-                # an anchor counts when it sits at least `tol` from the far
-                # end and at least the minimum tail from the free end.
-                seg_len = math.sqrt(L2)
-                lo_d = max(tol, 0.05)
-                # (t, the free end's distance to the anchor, its width)
-                cands = []
-                for vx, vy, vsize in via_pts:
-                    t = ((vx - s.start_x) * dx + (vy - s.start_y) * dy) / L2
-                    d_from_start = t * seg_len
-                    d_from_end = (1 - t) * seg_len
-                    if d_from_start <= lo_d or d_from_end <= lo_d:
-                        continue
-                    cx_, cy_ = s.start_x + t * dx, s.start_y + t * dy
-                    if math.hypot(vx - cx_, vy - cy_) < (vsize + s.width) / 2 - 1e-6:
-                        cands.append((t, math.hypot(vx - fx, vy - fy), vsize))
-                for o in all_net_segs:
-                    if o is s or o.layer != s.layer:
-                        continue
-                    o_dist = _pt_seg_dist(fx, fy, o.start_x, o.start_y,
-                                          o.end_x, o.end_y)
-                    for ox, oy in ((o.start_x, o.start_y), (o.end_x, o.end_y)):
-                        t = ((ox - s.start_x) * dx + (oy - s.start_y) * dy) / L2
-                        d_from_start = t * seg_len
-                        d_from_end = (1 - t) * seg_len
-                        if d_from_start <= lo_d or d_from_end <= lo_d:
-                            continue
-                        cx_, cy_ = s.start_x + t * dx, s.start_y + t * dy
-                        if math.hypot(ox - cx_, oy - cy_) < (o.width + s.width) / 2 - 1e-6:
-                            cands.append((t, o_dist, o.width))
-                    # #1732: and where another same-net track of the layer
-                    # CROSSES the body (an X, neither end on the other):
-                    # joined there, as check_connected and KiCad have it
-                    t = _x_crossing(s, o)
-                    if t is not None and lo_d < t * seg_len < seg_len - lo_d:
-                        cands.append((t, o_dist, o.width))
-                if not cands:
-                    continue
-                t_anchor = (min if free_is_start else max)(c[0] for c in cands)
-                nx, ny = s.start_x + t_anchor * dx, s.start_y + t_anchor * dy
-                tail_len = math.hypot(fx - nx, fy - ny)
-                # #1870: a nib is a tail whose end an anchor's copper still
-                # touches (KiCad's test, `connectivity.end_touches`); past
-                # that KiCad's DRC reports the end `track_dangling` and
-                # check_weird names it, so it is trimmed. A flat 3 track
-                # widths was left here.
-                if tail_len <= tol or any(end_touches(d, s.width, w)
-                                          for _t, d, w in cands):
-                    continue
+                _twin, _free_is_start = _trim
                 # Connectivity gate (parity with every other subtractive
                 # pass): the trim must not strand a pad under the
                 # authoritative model INCLUDING zones. The anchor heuristics
-                # above are a proposal; this is the safety.
-                _twin = Segment(
-                    start_x=(nx if free_is_start else s.start_x),
-                    start_y=(ny if free_is_start else s.start_y),
-                    end_x=(s.end_x if free_is_start else nx),
-                    end_y=(s.end_y if free_is_start else ny),
-                    width=s.width, layer=s.layer, net_id=s.net_id)
+                # are a proposal; this is the safety.
                 if base_disc is None:
                     _zcv_t = None
                     if zones_n:
@@ -3985,23 +4168,15 @@ def trim_dangles_past_body_anchor(results, pcb_data: PCBData, scope_net_ids=None
                         > base_disc:
                     continue
                 if id(s) in routed_seg_ids:
-                    if free_is_start:
-                        s.start_x, s.start_y = nx, ny
-                    else:
-                        s.end_x, s.end_y = nx, ny
+                    s.start_x, s.start_y = _twin.start_x, _twin.start_y
+                    s.end_x, s.end_y = _twin.end_x, _twin.end_y
                 else:
-                    trimmed = Segment(
-                        start_x=(nx if free_is_start else s.start_x),
-                        start_y=(ny if free_is_start else s.start_y),
-                        end_x=(s.end_x if free_is_start else nx),
-                        end_y=(s.end_y if free_is_start else ny),
-                        width=s.width, layer=s.layer, net_id=s.net_id)
                     originals_to_strip.append(s)
-                    replacements.append(trimmed)
+                    replacements.append(_twin)
                     pcb_data.segments = [x for x in pcb_data.segments if x is not s]
-                    pcb_data.segments.append(trimmed)
+                    pcb_data.segments.append(_twin)
                 n_trimmed += 1
-                break  # one trim per segment is enough per pass
+                break  # one trim per segment per pass
 
     if replacements:
         results.append({'new_segments': replacements, 'new_vias': [],
@@ -6152,6 +6327,12 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                     return False
         return True
 
+    # #1260: a pour barrier island the router detoured round is a track
+    # keep-out for a shortcut too.
+    from pour_guard import barrier_track_clear_fn
+    _barrier_clear = (barrier_track_clear_fn(config, pcb_data)
+                      if config is not None else None)
+
     import os as _665os
     _665trace = bool(_665os.environ.get('KICAD_665_TRACE'))
 
@@ -6176,7 +6357,8 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                                               net_clearances=net_clearances, base_clearance=eff,
                                               track_clearances=_trk_clr, config=config, need=need) < need:  # dru track rules
             return False
-        ok = edge_clears(x1, y1, x2, y2, w) and keepout_clears(x1, y1, x2, y2, layer, w, net_id)
+        ok = (edge_clears(x1, y1, x2, y2, w) and keepout_clears(x1, y1, x2, y2, layer, w, net_id)
+              and (_barrier_clear is None or _barrier_clear(x1, y1, x2, y2, layer, w)))
         if _665trace and ok:
             # #665 forensics: re-check the pad distance with a FRESH pad
             # array (cache detached); a disagreement = a stale/poisoned
@@ -6236,6 +6418,8 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
     pcb_data._foreign_seg_arr_trust = True
     try:
         for net_id in sorted(segs_by_net.keys()):
+            # a cache pinned to the last net serves no other (see the splice)
+            pcb_data._foreign_seg_arr_pin = None
             if net_id in skip_net_ids:
                 continue
             net_segs = segs_by_net[net_id]
@@ -6725,14 +6909,21 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                         # chains/nets must see this one's copper at its new place.
                         pcb_data.segments = [s for s in pcb_data.segments
                                              if id(s) not in _rm] + new_chain_segs
-                        if hasattr(pcb_data, '_foreign_seg_arr_cache'):
-                            pcb_data._foreign_seg_arr_cache = None
+                        # Only this net's copper moved, and every clearance
+                        # query of its chains masks this net's own rows: the
+                        # foreign-segment cache stays exact for it, so it is
+                        # pinned to the net rather than dropped (a rebuild of
+                        # every segment after each splice was 55 ms x 1023 on
+                        # a 104k-segment board). A query about another net,
+                        # or the next net, checks and rebuilds as usual.
+                        pcb_data._foreign_seg_arr_pin = net_id
                         net_segs = trial
                         net_changed = True
             if net_changed:
                 nets_changed += 1
     finally:
         pcb_data._foreign_seg_arr_trust = _trust_prev
+        pcb_data._foreign_seg_arr_pin = None
         if hasattr(pcb_data, '_foreign_seg_arr_cache'):
             pcb_data._foreign_seg_arr_cache = None
     if removed_ids:
@@ -7584,6 +7775,11 @@ def nudge_grazing_microshift(results, pcb_data: PCBData, scope_net_ids=None,
                        if (not keep_input_copper or id(s) in routed_seg_result
                            or id(s) in added_ids)
                        and not _locked(s)   # #1261
+                       # copper graphics are immutable input art (#337), as the
+                       # cycle prune and the collinear merge hold them; art
+                       # drawn at a tight gap reads as grazing everywhere, and
+                       # searching a shift for each segment of it moved none
+                       and not getattr(s, 'graphic', False)
                        and grazes(s)]
             offenders = [(s, _seg_worst_offender(pcb_data, net_id, s, eff_clr(net_id),
                                                  net_clearances=net_clearances,
@@ -8933,8 +9129,9 @@ def add_route_to_pcb_data(pcb_data: PCBData, result: dict, debug_lines: bool = F
     """Add routed segments and vias to PCB data for subsequent routes to see.
 
     ``trace_event`` labels the commit: 'route' for a normal/initial commit,
-    'restore' when re-adding ripped copper (which the #658 river packing below
-    must leave byte-faithful).
+    'restore' when re-adding ripped copper, which the #658 river packing, the
+    micro-segment weld and the dead-end prune below all leave as saved
+    (#2093).
     """
     new_segments = result['new_segments']
     # A result with vias and no segments commits its vias (#2005): returning
@@ -9034,9 +9231,18 @@ def add_route_to_pcb_data(pcb_data: PCBData, result: dict, debug_lines: bool = F
                 result.append(other)
         return result
 
+    # A RESTORE re-lands copper that was on the board before its rip, as it
+    # was (#2093), so neither the weld nor the dead-end prune below touches
+    # it, as the #658 pack above does not. Both are meant for a fresh route:
+    # a restored net's copper may be incomplete by design (a pre-existing net
+    # that was partly routed on the input has dead ends), and pruning it lost
+    # the input segments the restore reported back -- the #220 strip then,
+    # correctly, took them out of the file too. A route this run committed
+    # was welded and pruned when it was first committed.
+    _fresh = trace_event != 'restore'
     kept_segments = []
     for seg in cleaned_segments:
-        if seg_len(seg) > 0.01:
+        if not _fresh or seg_len(seg) > 0.01:
             kept_segments.append(seg)
             continue
         start_touch = touching(seg, seg.start_x, seg.start_y)
@@ -9064,17 +9270,9 @@ def add_route_to_pcb_data(pcb_data: PCBData, result: dict, debug_lines: bool = F
     # dead-end spurs and chains via prune_dead_end_segments.
     all_zones = getattr(pcb_data, 'zones', []) or []
     pruned_segments = []
-    # ...and never an EARLIER step's copper put back after a rip (a restore of
-    # an is_existing_route payload): it is the input's, not this route's, and
-    # a fan-out's escape -- a dead end by design -- lost its run to this prune.
-    _input_restore = (trace_event == 'restore'
-                      and bool(result.get('is_existing_route')))
-    for net_id in net_ids:
+    for net_id in (net_ids if _fresh else ()):
         net_new = [s for s in cleaned_segments if s.net_id == net_id]
         if not net_new:
-            continue
-        if _input_restore:
-            pruned_segments.extend(net_new)
             continue
         anchor = [s for s in pcb_data.segments if s.net_id == net_id]
         net_vias = [v for v in new_vias if v.net_id == net_id]
@@ -9099,7 +9297,8 @@ def add_route_to_pcb_data(pcb_data: PCBData, result: dict, debug_lines: bool = F
                                       anchor_segments=anchor, aggressive=False,
                                       pcb_data=pcb_data)
         pruned_segments.extend(kept_net)
-    cleaned_segments = pruned_segments
+    if _fresh:
+        cleaned_segments = pruned_segments
 
     # A result's copper must appear on the board EXACTLY ONCE. This is the one
     # choke point every path uses to commit a result (initial route, retry,

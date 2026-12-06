@@ -1790,7 +1790,7 @@ def check_net_connectivity(net_id: int, segments: List[Segment], vias: List[Via]
     # its net's own filled B.Cu gr_poly). Anything reaching the interior
     # from outside crosses the outline, which the stroke rules above already credit, so
     # point containment is the one case left. A circle is tested on its true
-    # radius, not the parser's inscribed 16-gon.
+    # radius, not the parser's inscribed polygon.
     # Keyed by the ring OBJECT, which every segment of one shape shares (both
     # parse paths build it once per shape): hashing the vertex tuple per
     # segment would cost a many-vertex shape quadratic time on every call.
@@ -1803,19 +1803,41 @@ def check_net_connectivity(net_id: int, segments: List[Segment], vias: List[Via]
                                       getattr(seg, 'graphic_circle', None),
                                       ring))[0]
             _union(_rep, seg_idx * 2)
+    # The net's points per layer are gathered once, not once per shape (a
+    # strip of copper art is ~200 filled shapes over ~5,000 points), and a
+    # polygon tests only the points in its bounding box: one above, below or
+    # right of the box crosses no edge, one left of it crosses an even number
+    # (the ring is closed), so the ray cast answers False for all of them.
+    # The box is widened in x by far more than the intercept's rounding.
+    import numpy as np
+    _on_layer = {}
     for (_rid, layer), (_rep, circle, ring) in _fills.items():
-        _on = [p for p in all_points if p[2] == layer]
+        if layer not in _on_layer:
+            _pts = [p for p in all_points if p[2] == layer]
+            _on_layer[layer] = (_pts, np.array([p[0] for p in _pts], dtype=np.float64),
+                                np.array([p[1] for p in _pts], dtype=np.float64))
+        _on, _xs, _ys = _on_layer[layer]
         if not _on:
             continue
         if circle:
             _cx, _cy, _r = circle
             _inside = [math.hypot(p[0] - _cx, p[1] - _cy) <= _r for p in _on]
-        else:
-            _inside = points_in_polygon_mask([p[0] for p in _on],
-                                             [p[1] for p in _on], list(ring))
-        for _in, p in zip(_inside, _on):
-            if _in:
-                _union(_rep, p[3])
+            for _in, p in zip(_inside, _on):
+                if _in:
+                    _union(_rep, p[3])
+            continue
+        _ring = np.asarray(ring, dtype=np.float64)
+        if len(_ring) < 3:
+            continue
+        _x0, _y0 = _ring.min(axis=0)
+        _x1, _y1 = _ring.max(axis=0)
+        _cand = np.flatnonzero((_ys >= _y0) & (_ys <= _y1)
+                               & (_xs >= _x0 - 1e-6) & (_xs <= _x1 + 1e-6))
+        if not len(_cand):
+            continue
+        _inside = points_in_polygon_mask(_xs[_cand], _ys[_cand], list(ring))
+        for _k in _cand[_inside]:
+            _union(_rep, _on[_k][3])
 
     # Optional reusable graph for exclusion re-evaluation (see _union note).
     # pad_index_repr maps each input pad's INDEX to a representative point id,
@@ -1913,6 +1935,80 @@ def check_net_connectivity(net_id: int, segments: List[Segment], vias: List[Via]
     }
 
 
+# id(graph['edges']) -> (edges list, (E, 2) int64 array). The list is held so
+# its id stays unique while cached; graphs are never mutated after building.
+_EDGES_NP_CACHE: Dict[int, Tuple[list, "np.ndarray"]] = {}
+_EDGES_NP_CAP = 32
+
+
+def _edges_array(edges):
+    hit = _EDGES_NP_CACHE.get(id(edges))
+    if hit is not None and hit[0] is edges and len(hit[1]) == len(edges):
+        return hit[1]
+    import numpy as np
+    if edges:
+        arr = np.array(edges, dtype=np.int64).reshape(-1, 2)
+    else:
+        arr = np.empty((0, 2), dtype=np.int64)
+    if len(_EDGES_NP_CACHE) >= _EDGES_NP_CAP:
+        _EDGES_NP_CACHE.pop(next(iter(_EDGES_NP_CACHE)))
+    _EDGES_NP_CACHE[id(edges)] = (edges, arr)
+    return arr
+
+
+def _analyze_conn_labels(graph, excl, excluded, excluded_vias):
+    """analyze_conn_excluding without return_uf: the union-find runs in Rust
+    (grid_router.component_labels) over the cached edge array. Union-find
+    sets are the connected components of the kept edges whatever the union
+    order, and below only label EQUALITY is used -- unique counts and the
+    main root as the first-seen pad component with the most pads -- so the
+    result equals the Python union-find's exactly."""
+    import numpy as np
+    from routing_utils import _kernels
+    component_labels = _kernels().component_labels
+    pad_ids = graph['pad_ids']
+    pad_locations = graph['pad_locations']
+    if not pad_ids:
+        return {'connected': True, 'num_components': 0, 'disconnected_pads': [],
+                'num_copper_components': 0}
+    q = list(pad_ids)
+    for j, vid in graph.get('via_index_repr', {}).items():
+        if j not in excluded_vias:
+            q.append(vid)
+    n_segs_total = graph.get('num_segments', 0)
+    q.extend(2 * i_ for i_ in range(n_segs_total) if i_ not in excluded)
+    num_points = graph.get('num_points')
+    if num_points is None:
+        num_points = max(max(q), max(excl, default=-1),
+                         max((max(a, b) for a, b in graph['edges']),
+                             default=-1)) + 1
+    # The Python union-find ignores an excluded id outside the graph; the
+    # kernel refuses one.
+    excl = [v for v in excl if 0 <= v < num_points]
+    labels = component_labels(
+        int(num_points), _edges_array(graph['edges']),
+        np.fromiter(excl, dtype=np.int64, count=len(excl)),
+        np.asarray(q, dtype=np.int64)).tolist()
+    pad_roots = labels[:len(pad_ids)]
+    unique_roots = set(pad_roots)
+    root_counts = defaultdict(int)
+    for r in pad_roots:
+        root_counts[r] += 1
+    main_root = max(root_counts.keys(), key=lambda r: root_counts[r])
+    disconnected = []
+    seen_pads = set()
+    for root, loc in zip(pad_roots, pad_locations):
+        if root != main_root:
+            pad_key = (round(loc[0], 4), round(loc[1], 4), loc[3])
+            if pad_key not in seen_pads:
+                seen_pads.add(pad_key)
+                disconnected.append(loc)
+    return {'connected': len(unique_roots) == 1,
+            'num_components': len(unique_roots),
+            'disconnected_pads': disconnected,
+            'num_copper_components': len(set(labels))}
+
+
 def analyze_conn_excluding(graph: Dict, excluded_seg_indices=(),
                            excluded_via_indices=(), return_uf: bool = False) -> Dict:
     """Re-evaluate net connectivity from a prebuilt graph (check_net_connectivity
@@ -1949,6 +2045,9 @@ def analyze_conn_excluding(graph: Dict, excluded_seg_indices=(),
                              'via point ids, so a via cannot be excluded')
         for j in excluded_vias:
             excl.update(vpids.get(j, ()))
+    if not return_uf:
+        return _analyze_conn_labels(graph, excl, set(excluded_seg_indices),
+                                    excluded_vias)
     uf = UnionFind()
     for a, b in graph['edges']:
         if a in excl or b in excl:
