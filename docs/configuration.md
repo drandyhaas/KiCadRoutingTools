@@ -1062,7 +1062,10 @@ fill, and runs its rounds again from what it gives, a pass at a time:
   other copper of its net; and a via may land on any piece of its net's pour that two or more of the net's pads
   stand over, not on the largest alone (a pour in two large pieces left the pads over the second with no via).
 
-The run prints `Plan: pass K over the pads not joined with the plan's routes laid: ...` for each pass.
+The run prints `Plan: pass K over the pads not joined with the plan's routes laid: ...` for each pass. A pass
+after the first ends once 8 of its rounds have left no fewer routes on shared ground than the pass before it left
+(the first pass's own limit is 25 rounds with no fewer than its fewest): the vias a pass is for give way in its
+first rounds, and the routes the first pass could not settle are left to the search as they were.
 `KICAD_PLAN_TAPS_PADS="PART.PAD, PART.PAD"` names pads outright: each has its copper from the plan's first round.
 It is what a second run of the same step is given for the pads the first left stranded after all its routes, the
 search's too, which the plan cannot foresee; `autoroute.py` does that itself with `KICAD_PLAN_FEED_PASSES`

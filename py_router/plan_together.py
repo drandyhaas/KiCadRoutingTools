@@ -84,6 +84,8 @@ INF = float('inf')
 MAX_PADS = 6           # a net of more pads is a rail: left to the router
 ROUNDS = 60
 STALL = 25             # ...and a pass ends sooner where this many rounds found no fewer routes on shared ground
+STALL_LATE = 8         # ...and a pass after the first (the supply pads' vias found again, the routes give way to
+                       # them) where this many found no fewer routes on shared ground than the pass before left
 # What a route pays for standing on another's ground, by what it takes to part the two (the module's text):
 SQUEEZE = 5            # a via among another route's tracks costs 1/SQUEEZE of a via for each such route
 CROSS = 600            # a step onto another route's line costs CROSS cells within its pitch
@@ -967,15 +969,21 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
 
     # The present price grows a round at a time and a shared cell's history a step a round: two routes that each
     # need the other's ground give way through the history, not through a price too high to cross.
-    def negotiate(first):
-        """the rounds: the routes `first` found, then each route on shared ground found again, a round at a time"""
+    def negotiate(first, floor=None):
+        """the rounds: the routes `first` found, then each route on shared ground found again, a round at a time.
+        `floor`: the routes the pass before left on shared ground -- a later pass is held to STALL_LATE rounds with no
+        fewer than that. Measured on a board whose routes could not all be settled: each of three later passes ran
+        its 25 rounds or more about the same 31-38 routes the first pass had left, 130 s a pass, while the few new
+        supply vias it was for gave way in the first rounds"""
         pf = 0.5
         low, low_at = None, 0       # (the fewest routes on shared ground a round has left, and when)
+        if floor is not None:
+            low = floor
         for it in range(rounds):
             todo = list(first) if it == 0 else [s for s in starts if s['path'] and shared(s)]
             if not todo:
                 break
-            if it - low_at >= STALL:
+            if it - low_at >= (STALL if floor is None else STALL_LATE):
                 # (A PASS THAT HAS STALLED: STALL rounds with no fewer routes on shared ground than the fewest before.
                 # A pass that settles its last two routes took 18 rounds from its low to 0; on a board whose routes
                 # cannot all be settled the count stood within a few of 14 from round 44 to 60, and 45 rounds in a row
@@ -1114,7 +1122,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         starts.extend(new)
         rep['taps']['asked'] += len(new)
         rep['taps']['cut'] += [s['name'] for s in new]
-        negotiate(new + [s for s, _zl in again])
+        negotiate(new + [s for s, _zl in again], floor=sum(1 for s in starts if s['path'] and shared(s)))
         for s, path, tap in old:
             if not (s['path'] and s['full']):
                 # (no way to the pour as the routes leave it: the via stays where it stood)
