@@ -1261,6 +1261,44 @@ def take_up_laid(ch, before, after, names, tag):
     return out
 
 
+def pair_step_followups(ch, a, pair_in, out, s, before):
+    """What the chain does after the pair step OUT (from PAIR_IN; S its
+    summary, BEFORE the DRC nets of its input): returns (rip, reroute), the
+    route step's rip globs and the pair nets laid again single-ended first.
+
+    A pair it could not couple is left to the route step, with whatever stubs
+    it laid; those stubs block the partner unless they may be ripped (rip).
+    What its single-ended fallback laid for such a pair is taken up: the route
+    step routes those members with every other net, from the copper they came
+    with (an earlier step's escapes stay). Laid first, one at a time, a
+    fallback member ran along an edge connector's finger row just past the
+    fingers' inner ends and sealed five fingers' only exit; the route step
+    routed round it and could not take it up (two such tracks, ripped one at a
+    time, freed nothing), and four pair members and a ground finger shipped
+    open. A pair net the step left in a DRC violation is laid again,
+    single-ended (reroute) -- graded on the board AFTER the take-up, so a
+    member whose violating copper was taken up is not laid alone first after
+    all, and a coupled pair whose only violation was against that copper keeps
+    its route."""
+    left = list((s or {}).get('single_ended_followup_nets') or [])
+    rip = [a['globs'][n] for n in left if n in a['globs']]
+    if left:
+        ch.accept(take_up_laid(ch, pair_in, out, left, 'diffpairs_uncoupled'))
+    after = ch.drc_nets(ch.cur)
+    reroute = []
+    if None not in (before, after):
+        reroute = sorted((after - before) & set(a['pair_nets']))
+    ch.decide('diffpairs', True,
+              '; '.join(x for x in (
+                  f"{len(rip)} uncoupled pair net(s) the route step may rip"
+                  if rip else '',
+                  f"{len(reroute)} pair net(s) left in a DRC violation, "
+                  f"routed again single-ended: {', '.join(reroute)}"
+                  if reroute else '') if x) or 'every pair kept as routed',
+              rip=rip, reroute=reroute)
+    return rip, reroute
+
+
 def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_placement=False):
     ch = Chain(board, work, clearance=a['clearance'], baseline=os.path.abspath(board))
     L = a['layers']
@@ -1418,34 +1456,8 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
             '--grid-step', str(a['grid'])], 'diffpairs')
         pair_in = ch.cur
         ch.accept(out)
-        # A pair it could not couple is left to the route step, with whatever
-        # stubs it laid; those stubs block the partner unless they may be ripped.
         if out:
-            rip = [a['globs'][n] for n in (s or {}).get('single_ended_followup_nets') or []
-                   if n in a['globs']]
-            # ...and what its single-ended fallback laid for such a pair is taken
-            # up: the route step routes those members with every other net, from
-            # the copper they came with (an earlier step's escapes stay). Laid
-            # first, one at a time, a fallback member ran along an edge
-            # connector's finger row just past the fingers' inner ends and sealed
-            # five fingers' only exit; the route step routed round it and could
-            # not take it up (two such tracks, ripped one at a time, freed
-            # nothing), and four pair members and a ground finger shipped open.
-            left = [n for n in (s or {}).get('single_ended_followup_nets') or []]
-            if left:
-                ch.accept(take_up_laid(ch, pair_in, out, left, 'diffpairs_uncoupled'))
-            # A pair net the step left in a DRC violation is laid again, single-ended.
-            after = ch.drc_nets(out)
-            if None not in (before, after):
-                reroute = sorted((after - before) & set(a['pair_nets']))
-            ch.decide('diffpairs', True,
-                      '; '.join(x for x in (
-                          f"{len(rip)} uncoupled pair net(s) the route step may rip"
-                          if rip else '',
-                          f"{len(reroute)} pair net(s) left in a DRC violation, "
-                          f"routed again single-ended: {', '.join(reroute)}"
-                          if reroute else '') if x) or 'every pair kept as routed',
-                      rip=rip, reroute=reroute)
+            rip, reroute = pair_step_followups(ch, a, pair_in, out, s, before)
 
     return route_passes(ch, a, L, costs, effort_factor, rip=rip, reroute=reroute)
 

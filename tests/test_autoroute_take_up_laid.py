@@ -11,7 +11,10 @@ continued by a track and a via, the third net untouched):
 1. the named nets lose exactly the tracks and vias the step laid, by uuid; the copper they came with stays;
 2. a net not named keeps what the step laid;
 3. the board is written as the chain's next board, its siblings beside it, and the choice said as a decision;
-4. a step that laid the named nets nothing hands back its own board, and writes none.
+4. a step that laid the named nets nothing hands back its own board, and writes none;
+5. the pair nets laid again single-ended first (autoroute.pair_step_followups) are graded on the board AFTER the
+   take-up: a member whose violating copper was taken up is not laid alone after all, nor a coupled pair whose only
+   violation was against that copper, while a coupled pair with a violation of its own still is.
 
     python3 tests/test_autoroute_take_up_laid.py
 """
@@ -59,8 +62,16 @@ def board(items):
 
 
 class Ch:
-    def __init__(self, work):
+    def __init__(self, work, drc=None, cur=None):
         self.work, self.n, self.said = work, 3, []
+        self.drc, self.cur = drc or {}, cur
+
+    def accept(self, out):
+        if out:
+            self.cur = out
+
+    def drc_nets(self, b):
+        return set(self.drc.get(os.path.basename(b), ()))
 
     def end_step(self):
         pass
@@ -98,6 +109,21 @@ def main():
         with contextlib.redirect_stdout(io.StringIO()):
             same = AP.take_up_laid(ch2, after, after, ['A', 'B'], 'diffpairs_uncoupled')
         expect(same == after and not ch2.said, "a step that laid the named nets nothing: its own board, no decision")
+        # 5. A and B are the members the pair step could not couple; C is a coupled pair net. On the step's own board
+        # A's laid track violates C; the take-up removes it.
+        a = {'globs': {'A': '/A', 'B': '/B', 'C': '/C'}, 'pair_nets': ['A', 'B', 'C']}
+        summ = {'single_ended_followup_nets': ['A', 'B']}
+        for taken_drc, want, what in (
+                ((), [], "a violation only the taken-up copper made: nothing laid again first"),
+                (('C',), ['C'], "a coupled pair's own violation, still there after the take-up: laid again")):
+            ch5 = Ch(td, drc={'pairs.kicad_pcb': ('A', 'C'),
+                              'step04_diffpairs_uncoupled.kicad_pcb': taken_drc}, cur=after)
+            with contextlib.redirect_stdout(io.StringIO()):
+                rip, reroute = AP.pair_step_followups(ch5, a, before, after, summ, set())
+            expect(rip == ['/A', '/B'] and reroute == want
+                   and os.path.basename(ch5.cur) == 'step04_diffpairs_uncoupled.kicad_pcb'
+                   and ch5.said[-1][0] == 'diffpairs' and ch5.said[-1][3].get('reroute') == want,
+                   f"{what} (rip {rip}, reroute {reroute})")
     if FAILS:
         print(f"FAIL: {len(FAILS)} check(s)")
         return 1
