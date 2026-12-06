@@ -4092,21 +4092,89 @@ def _chain(K, o, R=4, base=None, dest=None, settings=None, F=0):
                 # its round 1's -- the vias of six of its lanes in seven of the passed plan's nine. The plan was laid
                 # as passed, seven lanes refused within a via's bar of those vias, and the round ended there: no loop
                 # again for a loop that passed, no other round to lay, and too many open for the mini re-route)
-                first_, loop0_ = None, (loopd, rc)
+                first_, loop0_, mini0_ = None, (loopd, rc), None
                 if rc == 0 and env.get('JOINT_DIR') and env.get('JOINT_BUS'):
                     p0_ = os.path.join(loopd, 'plan.json')
                     if os.path.isfile(p0_) and joint_laid_ahead(env, r):
                         first_ = lay(r, d, p0_, plan_bench(loopd, p0_, bench), sub, tag='_pass', quiet=True)
+                        if first_ is not None and first_['open'] and first_['drc'] == 0 and MINI_REROUTE:
+                            # (...a FEW of its lanes open on that copper and no violation: those lanes planned again by
+                            # themselves on that lay -- the mini re-route -- before every lane is solved again. A
+                            # memory bus's plan passed round the plans of the buses before it; laid on their copper,
+                            # one of its 41 lanes was refused within a via's bar of a via one of them had laid, and the
+                            # whole solve and loop again on that copper took 450 s to lay the 41 lanes clean)
+                            try:
+                                mini0_ = mini_reroute(r, d, first_)
+                            except (Exception, SystemExit):
+                                say("  the mini re-route failed -- "
+                                    + traceback.format_exc().strip().splitlines()[-1][:160])
+                                traceback.print_exc(file=sys.stderr)
+                            if mini0_ is not None and (mini0_['open'] or mini0_['drc']):
+                                mini0_ = None
                         if first_ is not None and first_['open'] == 0 and first_['drc'] == 0:
                             say("  another bus has laid since the plan passed: laid on that copper, the plan stands "
                                 "-- no net open, no violation")
                             tried['res'], tried['on_laid'], first_ = first_, True, None
+                        elif mini0_ is not None:
+                            say(f"  another bus has laid since the plan passed: laid on that copper, {first_['open']} "
+                                f"open, the mini re-route laid them -- no net open, no violation")
+                            first_ = None
                         else:
                             say("  another bus has laid since the plan passed: laid on that copper, the plan is no "
                                 "pass -- " + (f"open {first_['open']}, drc {first_['drc']}" if first_ else 'no board')
                                 + " -- the loop again on that copper")
                             again_ = joint_final({**env, 'JOINT_ROUND': str(r)}) or ['the buses that laid']
                             joint_not_passed(env, r)
+                # ...and A LOOP THAT DID NOT PASS, ITS HELD PLAN LAID ON THAT COPPER FIRST, as a plan that passed is:
+                # the lay and its checks are the judge, a few lanes it leaves open planned again by themselves (the
+                # mini re-route). No net open and no violation, and that lay is the round's -- no loop again. (A memory
+                # bus's loop stopped on one static finding at its ends; run again on the copper of the two buses that
+                # had laid, its re-solve came to the same objective and the same finding in 387 s, and the plan it
+                # held then laid all 45 lanes clean)
+                held0_ = None
+                if again_ and rc != 0:
+                    hp0_ = held_plan(loopd, env)
+                    h0_ = lay(r, d, hp0_, plan_bench(loopd, hp0_, bench), sub, tag='_held', quiet=True) \
+                        if hp0_ else None
+                    # (...but not where every lane that lay leaves open is one the held round names itself -- its own
+                    # cut or finding, on its own field: the loop, every lane free, could not lay that lane, and the
+                    # lane planned again alone, every other lane fixed, has less room than the loop had. A memory bus's
+                    # loop stopped on one lane's static findings against another bus's lanes; its held plan, laid,
+                    # left that lane open, the mini re-route of it alone came to the same finding in 112 s, and the
+                    # loop again laid it. Lanes the held round never named, opened by the other buses' copper, are
+                    # the mini re-route's)
+                    own0_ = False
+                    if h0_ is not None and h0_['open']:
+                        try:
+                            bi0_ = int(json.load(open(os.path.join(loopd, 'best.json')))['i'])
+                            named0_ = round_lanes(os.path.join(loopd, f'c{bi0_}.json'),
+                                                  os.path.join(loopd, f'p{bi0_}.audit'))
+                        except (OSError, ValueError, KeyError, TypeError):
+                            named0_ = set()
+                        opened0_ = set(h0_.get('open_nets') or ())
+                        lanes0_ = [(ln, lg) for ln, lg in lane_legs().items() if any(n in opened0_ for n in lg)]
+                        own0_ = bool(lanes0_) and all(ln in named0_ or any(n in named0_ for n in lg)
+                                                      for ln, lg in lanes0_)
+                        if own0_:
+                            say(f"  the plan the loop held, laid on the copper of {', '.join(again_)}: "
+                                f"{h0_['open']} open, every one a lane the held round names itself "
+                                f"({', '.join(ln for ln, _ in lanes0_)}) -- the loop again, no mini re-route")
+                    if h0_ is not None and h0_['open'] and h0_['drc'] == 0 and MINI_REROUTE and not own0_:
+                        try:
+                            m0_ = mini_reroute(r, d, h0_)
+                        except (Exception, SystemExit):
+                            m0_ = None
+                            say("  the mini re-route failed -- "
+                                + traceback.format_exc().strip().splitlines()[-1][:160])
+                            traceback.print_exc(file=sys.stderr)
+                        if m0_ is not None and m0_['open'] == 0 and m0_['drc'] == 0:
+                            mini0_ = m0_
+                    if mini0_ is not None or (h0_ is not None and h0_['open'] == 0 and h0_['drc'] == 0):
+                        say(f"  the plan the loop held, laid on the copper of {', '.join(again_)}: "
+                            + (f"{h0_['open']} open, the mini re-route laid them" if mini0_ is not None else
+                               'it stands') + " -- no net open, no violation, no loop again")
+                        held0_ = h0_ if mini0_ is None else None
+                        again_ = []
                 if again_:
                     # (...from THE ROUND'S SOLVE AGAIN ON THAT COPPER -- solve_on_laid -- and none of the first
                     # loop's solve, cuts or history, which were made round those buses' plans)
@@ -4152,13 +4220,23 @@ def _chain(K, o, R=4, base=None, dest=None, settings=None, F=0):
                 if rc != 0:
                     say(f"  the loop did not pass -- laid from the plan it held: "
                         f"{os.path.relpath(plan, d) if plan else 'none'}")
-                try_ = rc != 0 and plan is not None
+                try_ = rc != 0 and plan is not None and mini0_ is None and held0_ is None
                 tr_ = tried.get('res') if rc == 0 else None
                 if tr_ is not None and not tried.get('on_laid') and joint_laid_ahead(env, r):
                     # (...laid before another bus laid its round: laid again, round that bus's copper)
                     say("  the plan's lay stood before another bus laid -- laid again")
                     tr_ = None
-                if tr_ is not None and tr_['open'] == 0 and tr_['drc'] == 0:
+                if mini0_ is not None:
+                    # (...the plan's lay on the other buses' copper -- the plan that passed, or the plan the loop
+                    # held -- and its mini re-route: the round's, said and published by the mini re-route)
+                    res = mini0_
+                elif held0_ is not None:
+                    # (...the held plan's lay on that copper, clean: the round's, said and published as an unquiet
+                    # lay says and publishes itself)
+                    res = lay_as_round(d, held0_)
+                    say(res['grade'])
+                    joint_publish(env, None, f'round {r} laid', board=res['board'], nets=nets_all)
+                elif tr_ is not None and tr_['open'] == 0 and tr_['drc'] == 0:
                     # (the loop passed BY its plan's lay: that lay is the round's -- said and published
                     # as an unquiet lay says and publishes itself)
                     res = lay_as_round(d, tr_)
