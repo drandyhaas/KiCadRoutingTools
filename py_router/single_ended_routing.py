@@ -2050,32 +2050,37 @@ def _identify_blocking_obstacles(
         # directly, not through _cached_own_pad_nets: that memo keys on
         # _foreign_seg_arr_cache, which the octolinear post-passes set to
         # None, and this memo already caches the answer per copper epoch.
-        try:
-            from check_drc import graphic_own_pad_nets
-            own_pad = graphic_own_pad_nets(pcb_data)
-        except Exception:
-            own_pad = {}
-        seg_rows = []
-        seg_lifts = {}
-        for seg in pcb_data.segments:
-            li = layer_map.get(seg.layer)
-            if li is None:
-                continue
-            gx1, gy1 = coord.to_grid(seg.start_x, seg.start_y)
-            gx2, gy2 = coord.to_grid(seg.end_x, seg.end_y)
-            lift = own_pad.get(id(seg))
-            if lift:
-                seg_lifts[len(seg_rows)] = lift
-            seg_rows.append((gx1, gy1, gx2, gy2, li, seg.net_id))
-        segs_all = (np.asarray(seg_rows, dtype=np.int64) if seg_rows
-                    else np.empty((0, 6), dtype=np.int64))
-
-        via_rows = []
-        for via in pcb_data.vias:
-            gx, gy = coord.to_grid(via.x, via.y)
-            via_rows.append((gx, gy, via.net_id))
-        vias_all = (np.asarray(via_rows, dtype=np.int64) if via_rows
-                    else np.empty((0, 3), dtype=np.int64))
+        # The board's segments and vias in list order, as the foreign-copper
+        # cache's whole-board snapshot holds them (coordinates, net ids, and
+        # the graphic rows the obstacle map lifts with the nets they are
+        # lifted for, from the same graphic_own_pad_nets), rounded onto the
+        # grid as GridCoord.to_grid rounds: np.rint of the same product is
+        # Python's round, half to even. A rebuild per copper epoch walked
+        # every segment in Python, two to_grid calls each.
+        if config.layers:
+            _foreign_seg_arrays(pcb_data, config.layers[0])
+        snap = (pcb_data._foreign_seg_arr_cache[1].get('_all')
+                if config.layers and getattr(pcb_data, '_foreign_seg_arr_cache', None) else None)
+        inv = coord.inv_step
+        if snap is not None:
+            lay, s_nid, s_ax, s_ay, s_bx, s_by, _hw, v_nid, v_x, v_y, _vhw, g_lift = snap
+            li = np.fromiter((layer_map.get(l, -1) for l in lay), dtype=np.int64, count=len(lay))
+            keep = li >= 0
+            segs_all = np.stack([np.rint(s_ax[keep] * inv), np.rint(s_ay[keep] * inv),
+                                 np.rint(s_bx[keep] * inv), np.rint(s_by[keep] * inv),
+                                 li[keep], s_nid[keep]], axis=1).astype(np.int64) \
+                if keep.any() else np.empty((0, 6), dtype=np.int64)
+            row_of = np.cumsum(keep) - 1
+            seg_lifts = {int(row_of[i]): lift for i, lift in g_lift if keep[i]}
+            vias_all = (np.stack([np.rint(v_x * inv), np.rint(v_y * inv), v_nid],
+                                 axis=1).astype(np.int64) if len(v_x)
+                        else np.empty((0, 3), dtype=np.int64))
+        else:                       # no routing layer: vias only, as before
+            segs_all = np.empty((0, 6), dtype=np.int64)
+            seg_lifts = {}
+            via_rows = [(*coord.to_grid(via.x, via.y), via.net_id) for via in pcb_data.vias]
+            vias_all = (np.asarray(via_rows, dtype=np.int64) if via_rows
+                        else np.empty((0, 3), dtype=np.int64))
 
         pad_rows = []
         for ref, footprint in pcb_data.footprints.items():

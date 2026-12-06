@@ -413,7 +413,8 @@ def copper_snapshot(pcb_data, previous=None) -> dict:
 
     Copies, so copper a later pass edits in place still diffs as removed with
     the values it was stamped at; entries unchanged since `previous` reuse
-    its copies."""
+    its copies. A copper graphic is input art no pass edits (#337), so it
+    stands for its own copy (a large board's art was ~89k copies a call)."""
     import copy
     pool = {k: list(v) for k, v in previous.items()} if previous else {}
     out: dict = {}
@@ -422,7 +423,8 @@ def copper_snapshot(pcb_data, previous=None) -> dict:
         for o in objs:
             k = keyf(o)
             lst = pool.get(k)
-            out.setdefault(k, []).append(lst.pop() if lst else copy.copy(o))
+            out.setdefault(k, []).append(
+                lst.pop() if lst else (o if getattr(o, 'graphic', False) else copy.copy(o)))
     return out
 
 
@@ -1669,22 +1671,35 @@ def _drop_own_pad_via_sites(spans, pcb_data, owner_ref, net_ids,
     keep-out leaves open (KiCad accepts a via on a net tie's pad, drill
     overlapping the bridge, and grades one beside the pad).
     Returned as one-cell span rows when anything is dropped."""
-    from check_drc import point_to_pad_distance
+    from check_drc import point_to_pad_distance, _pad_reach_box
     fp = (getattr(pcb_data, 'footprints', None) or {}).get(owner_ref)
     pads = [p for p in (fp.pads if fp is not None else ()) if p.net_id in net_ids]
     if not pads:
         return spans
-    cells, dropped = [], False
-    for gx, lo, hi in spans.tolist():
-        for gy in range(lo, hi + 1):
-            x, y = coord.to_float(gx, gy)
-            if any(point_to_pad_distance(x, y, p) <= 0.0 for p in pads):
-                dropped = True
-            else:
-                cells.append((gx, gy, gy))
-    if not dropped:
+    # Every cell of the spans in order (column by column, rows ascending), at
+    # the coordinates GridCoord.to_float gives it. A cell is on a pad only
+    # inside the box holding all that pad's copper, so only those cells get
+    # the exact test; a scalar polygon distance per cell per pad was most of a
+    # rescue map build on a board with custom-pad net ties.
+    sp = np.asarray(spans, dtype=np.int64).reshape(-1, 3)
+    lens = sp[:, 2] - sp[:, 1] + 1
+    if not len(sp) or lens.sum() <= 0:
         return spans
-    return np.array(cells, dtype=np.int32).reshape(-1, 3)
+    gx = np.repeat(sp[:, 0], lens)
+    gy = np.repeat(sp[:, 1], lens) + (np.arange(int(lens.sum()))
+                                     - np.repeat(np.cumsum(lens) - lens, lens))
+    xs = gx * coord.grid_step
+    ys = gy * coord.grid_step
+    on = np.zeros(len(gx), dtype=bool)
+    for p in pads:
+        bx0, by0, bx1, by1 = _pad_reach_box(p)
+        for i in np.flatnonzero(~on & (xs >= bx0) & (xs <= bx1) & (ys >= by0) & (ys <= by1)):
+            if point_to_pad_distance(float(xs[i]), float(ys[i]), p) <= 0.0:
+                on[i] = True
+    if not on.any():
+        return spans
+    keep = ~on
+    return np.column_stack([gx[keep], gy[keep], gy[keep]]).astype(np.int32).reshape(-1, 3)
 
 
 def filled_graphic_interior_spans(gx, gy, layer_idx=None):
@@ -5339,7 +5354,79 @@ def _pad_dist_le_batch(xs, ys, pad, tol):
     return dist <= tol
 
 
+_TIE_CORRIDOR_MEMO: "OrderedDict[tuple, dict]" = OrderedDict()
+
+
+def _tie_corridor_key(pcb_data, config, coord):
+    """Everything `_compute_net_tie_corridors_impl` reads, or None when it
+    raises before reading it: per tie group member pad with a partner, in
+    the order the build visits them, the pad (identity and geometry), its
+    net and track half width, and each partner's identity, geometry, net
+    and pad-override clearance; plus the clearance and the grid step."""
+    rows = []
+    for fp in pcb_data.footprints.values():
+        if not getattr(fp, 'net_tie_groups', None):
+            continue
+        by_num = {}
+        for p in fp.pads:
+            by_num.setdefault(p.pad_number, []).append(p)
+        for group in fp.net_tie_groups:
+            members = [p for num in group for p in by_num.get(num, [])]
+            for own in members:
+                if own.net_id == 0:
+                    continue
+                partners = [p for p in members if p.net_id not in (0, own.net_id)]
+                if not partners:
+                    continue
+                half_w = (config.get_net_track_width(own.net_id, config.layers[0]) / 2
+                          if hasattr(config, 'get_net_track_width')
+                          else config.track_width / 2)
+                prow = []
+                for partner in partners:
+                    try:
+                        pcl = config.pad_override_clearance(
+                            config.obstacle_clearance(partner.net_id), partner)
+                    except Exception:                         # noqa: BLE001
+                        pcl = config.clearance
+                    prow.append((id(partner), _tie_pad_key(partner), partner.shape,
+                                 partner.rect_rotation, partner.net_id, pcl))
+                rows.append((id(own), _tie_pad_key(own), own.shape, own.rect_rotation,
+                             own.net_id, half_w, tuple(prow)))
+    return (tuple(rows), config.clearance, coord.grid_step)
+
+
 def _compute_net_tie_corridors(pcb_data, config, coord):
+    """`_compute_net_tie_corridors_impl`, memoised on everything it reads
+    (`_tie_corridor_key`): a rescue run rebuilds its maps hundreds of times
+    with the same tie pads and rules, and each rebuild re-measured every
+    corridor (160 s of a 600 s route step on a board with custom-pad net
+    ties). The result is read, never edited, by the base build. Each net's
+    cells are held as the sorted packed keys `_assemble_net_tie_lifts` reads
+    them as ((gx << 32) + gy): a set of tuples per entry was most of the
+    memo's memory."""
+    try:
+        key = _tie_corridor_key(pcb_data, config, coord)
+    except Exception:                                          # noqa: BLE001
+        return _compute_net_tie_corridors_impl(pcb_data, config, coord)
+    hit = _TIE_CORRIDOR_MEMO.get(key)
+    if hit is not None:
+        _TIE_CORRIDOR_MEMO.move_to_end(key)
+        return hit
+    out = {n: dict(e, cells=_pack_tie_cells(e['cells']))
+           for n, e in _compute_net_tie_corridors_impl(pcb_data, config, coord).items()}
+    _TIE_CORRIDOR_MEMO[key] = out
+    while len(_TIE_CORRIDOR_MEMO) > 64:
+        _TIE_CORRIDOR_MEMO.popitem(last=False)
+    return out
+
+
+def _pack_tie_cells(cells):
+    """A corridor's (gx, gy) cells as sorted packed int64 keys."""
+    return np.sort(np.fromiter(((gx << 32) + gy for gx, gy in cells),
+                               dtype=np.int64, count=len(cells)))
+
+
+def _compute_net_tie_corridors_impl(pcb_data, config, coord):
     """Per tied net: the (gx, gy) cells where KiCad's net-tie exemption lets
     that net's copper pass its PARTNER copper, plus the partner pad/net ids
     whose stamps the corridor may lift.
@@ -5514,9 +5601,10 @@ def _assemble_net_tie_lifts(corridors, recorded, layer_map):
         return lifts
     for net_id, entry in corridors.items():
         cells = entry['cells']
-        # Item 13: packed-int membership instead of a tuple-set probe per row.
-        packed_cells = np.sort(np.fromiter(
-            ((gx << 32) + gy for gx, gy in cells), dtype=np.int64, count=len(cells)))
+        # Item 13: packed-int membership instead of a tuple-set probe per row
+        # (the memo hands the cells over packed already).
+        packed_cells = (cells if isinstance(cells, np.ndarray)
+                        else _pack_tie_cells(cells))
         for kind, key, arr in recorded:
             if kind == 'pad' and key not in entry['partner_pad_ids']:
                 continue

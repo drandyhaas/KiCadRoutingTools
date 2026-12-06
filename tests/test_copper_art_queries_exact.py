@@ -20,6 +20,23 @@ vias of several nets added:
 5. A cache pinned to a net (`_foreign_seg_arr_pin`, as smoothing pins it
    after splicing that net): every query about that net gives what a cold
    rebuild gives, and a query about another net sees the spliced copper.
+6. pcb_modification._connector_clear's reach-box prefilter gives the full
+   scan's verdict for random connectors, with and without net classes.
+7. check_weird.via_support_parts with `reach` (net_seg_reach) returns what
+   the full loop returns, for every via of every net and for probes
+   dropped on the art.
+8. connectivity.endpoint_reaches_via (distance tested first) answers as the
+   layer-first order did.
+9. obstacle_map.copper_snapshot holds the same fields under the same keys;
+   art stands for itself, every other item is a copy.
+10. single_ended_routing._identify_blocking_obstacles builds the same grid
+    rows and lifted rows as the per-segment to_grid loop it replaces.
+11. obstacle_map._drop_own_pad_via_sites (pad-box prefilter) keeps the same
+    cells, in the same rows, as the per-cell scan -- on tigard's and
+    orangecrab's custom-polygon pads and plain ones.
+12. obstacle_map._compute_net_tie_corridors' memo: a declared tie on a
+    two-pad part gives the corridors the build computes, and a second build
+    is served the same object; a changed clearance is a new entry.
 
     python3 tests/test_copper_art_queries_exact.py
 """
@@ -242,6 +259,220 @@ def test_pin(pcb, nets):
     check("pin: the probes reach copper", sum(1 for d in cold_m if d < 1e8) > 20)
 
 
+def test_connector_clear(pcb, nets):
+    import pcb_modification as pm
+    rnd = random.Random(5)
+    x0, y0, x1, y1 = pcb.board_info.board_bounds
+    real = pm._connector_candidates
+    bad = n = refused = 0
+    for nc in (None, {nets[1]: 0.3, nets[2]: 0.2}):
+        for _ in range(400):
+            ax, ay = rnd.uniform(x0, x1), rnd.uniform(y0, y1)
+            bx, by = ax + rnd.uniform(-1.5, 1.5), ay + rnd.uniform(-1.5, 1.5)
+            args = (ax, ay, bx, by, rnd.choice((0.15, 0.25)), rnd.choice(('F.Cu', 'B.Cu')),
+                    rnd.choice(nets), pcb, rnd.choice((0.1, 0.2)))
+            fast = pm._connector_clear(*args, net_clearances=nc)
+            pm._connector_candidates = lambda *a, **k: None
+            try:
+                full = pm._connector_clear(*args, net_clearances=nc)
+            finally:
+                pm._connector_candidates = real
+            n += 1
+            bad += fast != full
+            refused += not full
+    check("connector clear: the prefiltered verdict equals the full scan's", bad == 0,
+          f"{bad} of {n} differ")
+    check("connector clear: the comparison exercises refusals", refused > 50, f"{refused} refused")
+
+
+def test_via_support(pcb):
+    from check_weird import via_support_parts, net_seg_reach
+    from kicad_parser import Via as V
+    layers = list(pcb.board_info.copper_layers)
+    rnd = random.Random(9)
+    bad = n = supported = 0
+    for net in sorted({s.net_id for s in pcb.segments}):
+        segs = [s for s in pcb.segments if s.net_id == net]
+        vias = [v for v in pcb.vias if v.net_id == net]
+        x0, y0, x1, y1 = pcb.board_info.board_bounds
+        probes = vias + [V(s.start_x + rnd.uniform(-0.3, 0.3), s.start_y + rnd.uniform(-0.3, 0.3),
+                           0.6, 0.3, ['F.Cu', 'B.Cu'], net) for s in rnd.sample(segs, min(40, len(segs)))]
+        reach = net_seg_reach(segs)
+        for v in probes:
+            a = via_support_parts(v, segs, [], [], layers)
+            b = via_support_parts(v, segs, [], [], layers, reach)
+            n += 1
+            bad += (a[0], a[1], list(a[2].items())) != (b[0], b[1], list(b[2].items()))
+            supported += bool(a[2])
+    check("via support: the prefiltered parts equal the full loop's, in order", bad == 0,
+          f"{bad} of {n} differ")
+    check("via support: the comparison exercises support", supported > 50, f"{supported} supported")
+
+
+def test_endpoint_via():
+    import math as _m
+    from connectivity import endpoint_reaches_via, via_copper_layers, COINCIDENCE_TOL
+    rnd = random.Random(4)
+    cl = ['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu']
+
+    def old(x, y, r, v, layers):
+        if not (set(layers) & via_copper_layers(v, cl)):
+            return False
+        vr = (getattr(v, 'size', 0.6) if getattr(v, 'size', None) is not None else 0.6) / 2.0
+        return _m.hypot(x - v.x, y - v.y) <= max(vr + r - 1e-6, COINCIDENCE_TOL)
+    bad = hits = 0
+    for _ in range(20000):
+        v = Via(rnd.uniform(0, 2), rnd.uniform(0, 2), rnd.choice((0.0, 0.3, 0.6)), 0.2,
+                rnd.choice((['F.Cu', 'B.Cu'], ['F.Cu', 'In1.Cu'], ['In2.Cu', 'B.Cu'])), 1)
+        if rnd.random() < 0.5:
+            v.via_type = 'blind'
+        args = (rnd.uniform(0, 2), rnd.uniform(0, 2), rnd.choice((0.0, 0.1, 0.2)), v,
+                (rnd.choice(cl),))
+        a, b = old(*args), endpoint_reaches_via(*args, cl)
+        bad += a != b
+        hits += a
+    check("endpoint reaches via: same answers, distance first", bad == 0 and hits > 500,
+          f"{bad} differ, {hits} reach")
+
+
+def test_snapshot(pcb):
+    from obstacle_map import copper_snapshot
+    snap = copper_snapshot(pcb)
+    keys = 0
+    same = True
+    for k, objs in snap.items():
+        keys += 1
+        for o in objs:
+            if getattr(o, 'graphic', False):
+                same &= any(o is s for s in pcb.segments)
+            else:
+                same &= not any(o is s for s in pcb.segments) and not any(o is v for v in pcb.vias)
+    ref = {}
+    import obstacle_map as om
+    for objs, keyf in ((pcb.segments, om._segment_copper_key), (pcb.vias, om._via_copper_key)):
+        for o in objs:
+            ref.setdefault(keyf(o), []).append(o)
+    check("snapshot: the same keys with the same counts",
+          {k: len(v) for k, v in snap.items()} == {k: len(v) for k, v in ref.items()})
+    check("snapshot: art stands for itself, all else is a copy", same and keys > 0)
+
+
+def test_blockers(pcb):
+    import numpy as np
+    from routing_config import GridRouteConfig, GridCoord
+    from obstacle_map import build_layer_map
+    from check_drc import graphic_own_pad_nets
+    cfg = GridRouteConfig(layers=['F.Cu', 'B.Cu'], grid_step=0.1)
+    work = copy.copy(pcb)
+    work._blockid_geom_memo = None
+    work._copper_epoch = 12345
+    ser._identify_blocking_obstacles([(10, 10, 0)], work, cfg, current_net_id=nets_first(pcb))
+    segs_all, vias_all, _pads, lifts = work._blockid_geom_memo[1:5]
+    coord = GridCoord(cfg.grid_step)
+    lm = build_layer_map(cfg.layers)
+    own = graphic_own_pad_nets(work)
+    rows, ref_lifts = [], {}
+    for s in work.segments:
+        li = lm.get(s.layer)
+        if li is None:
+            continue
+        g1, g2 = coord.to_grid(s.start_x, s.start_y), coord.to_grid(s.end_x, s.end_y)
+        if own.get(id(s)):
+            ref_lifts[len(rows)] = own[id(s)]
+        rows.append((*g1, *g2, li, s.net_id))
+    vrows = [(*coord.to_grid(v.x, v.y), v.net_id) for v in work.vias]
+    check("blockers: segment rows as the to_grid loop built them",
+          np.array_equal(segs_all, np.asarray(rows, dtype=np.int64)), f"{len(rows)} rows")
+    check("blockers: via rows as before", np.array_equal(vias_all, np.asarray(vrows, dtype=np.int64)))
+    check("blockers: the same lifted rows", lifts == ref_lifts, f"{len(ref_lifts)} lifted")
+
+
+def test_drop_own_pad(boards):
+    import numpy as np
+    from check_drc import point_to_pad_distance
+    from obstacle_map import _drop_own_pad_via_sites
+    from routing_config import GridCoord
+
+    def reference(spans, pcb, ref, net_ids, coord):
+        fp = pcb.footprints.get(ref)
+        pads = [p for p in (fp.pads if fp is not None else ()) if p.net_id in net_ids]
+        if not pads:
+            return spans
+        cells, dropped = [], False
+        for gx, lo, hi in spans.tolist():
+            for gy in range(lo, hi + 1):
+                x, y = coord.to_float(gx, gy)
+                if any(point_to_pad_distance(x, y, p) <= 0.0 for p in pads):
+                    dropped = True
+                else:
+                    cells.append((gx, gy, gy))
+        if not dropped:
+            return spans
+        return np.array(cells, dtype=np.int32).reshape(-1, 3)
+    rnd = random.Random(2)
+    bad = n = custom = changed = 0
+    for pcb in boards:
+        for ref, fp in pcb.footprints.items():
+            pads = [p for p in fp.pads if p.net_id]
+            has_custom = any(getattr(p, 'polygons', None) for p in pads)
+            if not pads or (not has_custom and rnd.random() > 0.25):
+                continue
+            custom += has_custom
+            for step in (0.05, 0.1):
+                coord = GridCoord(step)
+                p0 = rnd.choice(pads)
+                gx0, gy0 = coord.to_grid(p0.global_x, p0.global_y)
+                spans = np.array([(gx0 + dx, gy0 - 12, gy0 + 12) for dx in range(-12, 13)],
+                                 dtype=np.int32)
+                nets = {p.net_id for p in pads}
+                a = reference(spans, pcb, ref, nets, coord)
+                b = _drop_own_pad_via_sites(spans, pcb, ref, nets, coord)
+                n += 1
+                same = (a is spans and b is spans) or (a is not spans and b is not spans
+                                                        and np.array_equal(a, b))
+                bad += not same
+                changed += a is not spans
+    check("drop own-pad via sites: the same cells in the same rows",
+          bad == 0 and changed > 20 and custom > 0,
+          f"{bad} of {n} differ, {changed} dropped cells, {custom} parts with custom pads")
+
+
+def test_tie_memo(pcb):
+    import obstacle_map as om
+    from routing_config import GridRouteConfig, GridCoord
+    work = copy.copy(pcb)
+    work.footprints = {k: copy.copy(v) for k, v in pcb.footprints.items()}
+    tie = next((r for r, fp in work.footprints.items()
+                if len(fp.pads) == 2 and fp.pads[0].net_id and fp.pads[1].net_id
+                and fp.pads[0].net_id != fp.pads[1].net_id), None)
+    check("tie memo: a two-pad part to tie", tie is not None)
+    if tie is None:
+        return
+    work.footprints[tie].net_tie_groups = [[p.pad_number for p in work.footprints[tie].pads]]
+    cfg = GridRouteConfig(layers=['F.Cu', 'B.Cu'], grid_step=0.05, clearance=0.15)
+    coord = GridCoord(cfg.grid_step)
+    om._TIE_CORRIDOR_MEMO.clear()
+    ref = om._compute_net_tie_corridors_impl(work, cfg, coord)
+    a = om._compute_net_tie_corridors(work, cfg, coord)
+    b = om._compute_net_tie_corridors(work, cfg, coord)
+    def norm(c):
+        return {k: (sorted(om._pack_tie_cells(v['cells']).tolist()
+                           if not hasattr(v['cells'], 'dtype') else v['cells'].tolist()),
+                    sorted(v['partner_pad_ids']), sorted(v['partner_net_ids']))
+                for k, v in c.items()}
+    check("tie memo: the corridors the build computes", norm(a) == norm(ref) and bool(ref),
+          f"{sum(len(v['cells']) for v in ref.values())} cells")
+    check("tie memo: a second build is served the same result", b is a)
+    cfg2 = GridRouteConfig(layers=['F.Cu', 'B.Cu'], grid_step=0.05, clearance=0.2)
+    c = om._compute_net_tie_corridors(work, cfg2, coord)
+    check("tie memo: another clearance is another entry",
+          c is not a and norm(c) == norm(om._compute_net_tie_corridors_impl(work, cfg2, coord)))
+
+
+def nets_first(pcb):
+    return sorted(n for n in pcb.nets if n)[0]
+
+
 def main():
     pcb, nets = board()
     print("tap index")
@@ -254,6 +485,22 @@ def main():
     test_fixed_copper(pcb)
     print("pinned cache")
     test_pin(pcb, nets)
+    print("connector clear")
+    test_connector_clear(pcb, nets)
+    print("via support")
+    test_via_support(pcb)
+    print("endpoint reaches via")
+    test_endpoint_via()
+    print("copper snapshot")
+    test_snapshot(pcb)
+    print("blocker rows")
+    test_blockers(pcb)
+    others = [parse_kicad_pcb(os.path.join(ROOT, 'kicad_files', b))
+              for b in ('tigard.kicad_pcb', 'orangecrab_ext_pll.kicad_pcb')]
+    print("own-pad via sites")
+    test_drop_own_pad([pcb] + others)
+    print("net-tie corridor memo")
+    test_tie_memo(others[0])
     if FAILS:
         print(f"FAIL: {len(FAILS)} check(s)")
         return 1

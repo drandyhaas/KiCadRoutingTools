@@ -1437,6 +1437,26 @@ def snap_stub_gaps(results, pcb_data: PCBData, scope_net_ids, config,
     return added
 
 
+def _connector_candidates(pcb_data, layer, net_id, x1, y1, x2, y2, req_max, half):
+    """The rows of single_ended_routing's foreign-copper arrays for `layer`
+    (that layer's segments in board order, then every via) that are another
+    net's and whose reach box meets the connector's grown by the most any
+    pair can need (`req_max` + `half`): (nid, ax, ay, bx, by, half_width,
+    number of segment rows, row indices). A row's half width is the item's
+    width (or via size) / 2 -- the arrays floor a negative one at 0, which
+    no parsed or routed item has."""
+    import numpy as _np
+    from single_ended_routing import _foreign_seg_arrays, _foreign_seg_bboxes
+    nid, fax, fay, fbx, fby, fhw = _foreign_seg_arrays(pcb_data, layer)
+    nvia = len(pcb_data.vias)
+    lo_x, hi_x, lo_y, hi_y = _foreign_seg_bboxes(pcb_data, layer, validated=True)
+    m = req_max + half + 1e-6
+    idx = _np.nonzero((hi_x >= min(x1, x2) - m) & (lo_x <= max(x1, x2) + m)
+                      & (hi_y >= min(y1, y2) - m) & (lo_y <= max(y1, y2) + m)
+                      & (nid != net_id))[0]
+    return nid, fax, fay, fbx, fby, fhw, nid.size - nvia, idx
+
+
 def _connector_clear(x1, y1, x2, y2, width, layer, net_id, pcb_data, clearance,
                      net_clearances=None, area=None):
     """True if a candidate connector segment keeps `clearance` from all OTHER
@@ -1473,7 +1493,35 @@ def _connector_clear(x1, y1, x2, y2, width, layer, net_id, pcb_data, clearance,
     if _seg_foreign_hole_dist(pcb_data, net_id, x1, y1, x2, y2) \
             < npth_clr + half - 1e-4:
         return False
-    for s in pcb_data.segments:
+    if area is None:
+        # Only foreign copper whose reach box meets the connector's can fail
+        # it: read those rows off the cached foreign-copper arrays (the
+        # layer's segments in board order, then every via) and run the very
+        # tests below on them. A scan of every segment per candidate was 53 s
+        # of a large board's cleanup.
+        _near = _connector_candidates(pcb_data, layer, net_id, x1, y1, x2, y2,
+                                      max(clearance, max(net_clearances.values(), default=clearance))
+                                      if net_clearances else clearance, half)
+        if _near is not None:
+            nid, fax, fay, fbx, fby, fhw, nseg, idx = _near
+            for i in idx:
+                fn = int(nid[i])
+                if i < nseg:
+                    # a segment row: hw is its width / 2
+                    if segment_to_segment_distance(x1, y1, x2, y2,
+                                                   float(fax[i]), float(fay[i]),
+                                                   float(fbx[i]), float(fby[i])) \
+                            < _req(fn, -1) + half + float(fhw[i]):
+                        return False
+                elif point_to_segment_distance(float(fax[i]), float(fay[i]), x1, y1, x2, y2) \
+                        < _req(fn, -1) + half + float(fhw[i]):
+                    return False
+            _segs_done = True
+        else:
+            _segs_done = False
+    else:
+        _segs_done = False
+    for s in (() if _segs_done else pcb_data.segments):
         if s.net_id == net_id or s.layer != layer:
             continue
         _row = -1 if area is None else area.item_index(
@@ -1482,7 +1530,7 @@ def _connector_clear(x1, y1, x2, y2, width, layer, net_id, pcb_data, clearance,
                                        s.start_x, s.start_y, s.end_x, s.end_y) \
                 < _req(s.net_id, _row) + half + s.width / 2:
             return False
-    for v in pcb_data.vias:
+    for v in (() if _segs_done else pcb_data.vias):
         if v.net_id == net_id:
             continue
         _row = -1 if area is None else area.item_index(

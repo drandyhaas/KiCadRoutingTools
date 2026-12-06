@@ -419,12 +419,14 @@ def endpoint_reaches_via(x, y, radius, via, layers, copper_layers=None) -> bool:
     ``getattr(via, 'size', 0.6)`` in check_connected. A via whose size IS zero
     keeps zero there, so it keeps zero here.
     """
-    if not (set(layers) & via_copper_layers(via, copper_layers)):
-        return False
+    # Both tests must hold; the distance is the cheap one and fails for
+    # nearly every via a caller loops over, so it goes first.
     vr = (getattr(via, 'size', 0.6) if getattr(via, 'size', None) is not None
           else 0.6) / 2.0
-    return math.hypot(x - via.x, y - via.y) <= max(vr + radius - 1e-6,
-                                                   COINCIDENCE_TOL)
+    if not (math.hypot(x - via.x, y - via.y) <= max(vr + radius - 1e-6,
+                                                    COINCIDENCE_TOL)):
+        return False
+    return bool(set(layers) & via_copper_layers(via, copper_layers))
 
 
 #: A track end this close to a via's centre IS on it (#1235): a millionth of
