@@ -605,7 +605,9 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                 for li, where in zl:
                     ok = np.ones(len(jj), dtype=bool) if where is None else \
                         where.contains_xy((ii + I0) * h, (jj + J0) * h)
-                    tgt.update((li * N + jj[ok] * W + ii[ok]).tolist())
+                    # (a place on the pour that is not in another net's reach: a leg may END on a cell closed to it
+                    # -- its own pad's --, and a track's end there would stand nearer that copper than the spacing)
+                    tgt.update(u for u in (li * N + jj[ok] * W + ii[ok]).tolist() if OWN[u] in (0, s['nid']))
                 for vx, vy in own_v:
                     if math.hypot(vx - x, vy - y) <= TAP_REACH and any(
                             where is None or bool(where.contains_xy(np.array([vx]), np.array([vy]))[0])
