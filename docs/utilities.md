@@ -2763,8 +2763,15 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
 5. **Diff pairs**: name-detected pairs routed first with `route_diff.py`. A
    pair net the step leaves in a track or via DRC violation (by `check_drc`,
    against the board before the step) is ripped and routed again on its own with
-   `route.py --force-reroute`, single-ended; a net that route lays no copper
-   for keeps its pair copper.
+   `route.py --force-reroute`, single-ended, named exactly where that name
+   selects it alone (`route_diff.py` records the pairs it routes protected,
+   #521, and only an exact name lifts that); a net that route lays no copper
+   for keeps its pair copper. What its single-ended fallback laid for a pair
+   it could not couple is taken up (by uuid against the step's input, an
+   earlier step's escapes kept): the route step routes those members with
+   every other net. Laid first, one at a time, such a member ran along an edge
+   connector's finger row just past the fingers' inner ends and sealed their
+   only exits.
 6. **Route**: `route.py` over every net, with the poured nets and rails as
    power nets, a finer grid around fine-pitch parts and deeper rip-up on
    congested boards; the members of any pair `route_diff.py` could not couple

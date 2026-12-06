@@ -51,7 +51,9 @@ congestion before the router starts:
                    fewer shorts, then fewer dropped escapes
   5. diff pairs    name-detected pairs routed first with route_diff; a pair
                    net it leaves in a DRC violation is ripped and routed
-                   again single-ended
+                   again single-ended; what its single-ended
+                   fallback laid for a pair it could not couple is taken up,
+                   and the route step routes those members with every other net
   6. route         route.py over every net with the poured nets and rails as
                    power nets, a first pass that keeps signals off the planes,
                    on the 0.1 mm grid when every fine-pitch part's escapes
@@ -1221,6 +1223,44 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
             'steps': rows}
 
 
+def take_up_laid(ch, before, after, names, tag):
+    """The board AFTER with the tracks and vias of the nets NAMES that BEFORE
+    did not have (by uuid) taken out -- the copper one step laid for them --
+    written as the chain's next board (siblings carried), its path returned;
+    AFTER itself when the step laid them nothing. Said as a decision."""
+    import contextlib
+    import io as _io
+    from copy_board import copy_board
+    from kicad_parser import parse_kicad_pcb, board_uses_name_nets
+    from kicad_writer import remove_segments_from_content, remove_vias_from_content
+    with contextlib.redirect_stdout(_io.StringIO()), contextlib.redirect_stderr(_io.StringIO()):
+        pb, pa = parse_kicad_pcb(before), parse_kicad_pcb(after)
+    had = {x.uuid for x in list(pb.segments) + list(pb.vias) if x.uuid}
+    ids = {i for i, n in pa.nets.items() if n.name in set(names)}
+    segs = [s for s in pa.segments if s.net_id in ids and s.uuid and s.uuid not in had]
+    vias = [v for v in pa.vias if v.net_id in ids and v.uuid and v.uuid not in had]
+    if not segs and not vias:
+        return after
+    with open(after, encoding='utf-8') as fh:
+        content = fh.read()
+    names_by_id = ({i: n.name for i, n in pa.nets.items()}
+                   if board_uses_name_nets(content) else None)
+    content, n_s = remove_segments_from_content(content, segs, names_by_id)
+    content, n_v = remove_vias_from_content(content, vias, names_by_id)
+    ch.end_step()
+    ch.n += 1
+    out = os.path.join(ch.work, f'step{ch.n:02d}_{tag}.kicad_pcb')
+    with contextlib.redirect_stdout(_io.StringIO()):
+        copy_board(after, out)
+    with open(out, 'w', encoding='utf-8') as fh:
+        fh.write(content)
+    nets = sorted({pa.nets[x.net_id].name for x in segs + vias})
+    ch.decide(tag, True, f"took up the copper the pair step laid single-ended for {len(nets)} pair net(s) it "
+                         f"could not couple ({n_s} track(s), {n_v} via(s)): the route step routes them with every "
+                         f"other net", board=out, nets=nets)
+    return out
+
+
 def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_placement=False):
     ch = Chain(board, work, clearance=a['clearance'], baseline=os.path.abspath(board))
     L = a['layers']
@@ -1376,12 +1416,24 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
             '--via-size', str(a['via']), '--via-drill', str(a['drill']),
             '--layers', *L, '--layer-costs', *costs,
             '--grid-step', str(a['grid'])], 'diffpairs')
+        pair_in = ch.cur
         ch.accept(out)
         # A pair it could not couple is left to the route step, with whatever
         # stubs it laid; those stubs block the partner unless they may be ripped.
         if out:
             rip = [a['globs'][n] for n in (s or {}).get('single_ended_followup_nets') or []
                    if n in a['globs']]
+            # ...and what its single-ended fallback laid for such a pair is taken
+            # up: the route step routes those members with every other net, from
+            # the copper they came with (an earlier step's escapes stay). Laid
+            # first, one at a time, a fallback member ran along an edge
+            # connector's finger row just past the fingers' inner ends and sealed
+            # five fingers' only exit; the route step routed round it and could
+            # not take it up (two such tracks, ripped one at a time, freed
+            # nothing), and four pair members and a ground finger shipped open.
+            left = [n for n in (s or {}).get('single_ended_followup_nets') or []]
+            if left:
+                ch.accept(take_up_laid(ch, pair_in, out, left, 'diffpairs_uncoupled'))
             # A pair net the step left in a DRC violation is laid again, single-ended.
             after = ch.drc_nets(out)
             if None not in (before, after):
