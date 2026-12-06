@@ -95,7 +95,8 @@ TAP_REACH = 1.0        # (mm) how far from its pad a supply pad's via may stand
 JOIN_MM = 2.0          # (mm) two pads of a net left to the search this near on one layer: a join the plan keeps clear
 CUT_PASSES = 4         # the most passes that give a via to the supply pads the routes cut off their pour
 WALL = 1.0e6           # another route's ground, priced for a search asked for a way that keeps off every route
-WIN_MM = 5.0           # (mm) a search's window: the box of its net's copper and targets, this much wider each side...
+WIN_MM = 5.0           # (mm) a search's window: the box of its targets and of the net's copper within this of the
+                       # nearest to them, this much wider each side...
 WIN_SPAN = 0.5         # ...or this share of the box's longer side, the larger -- and one more of it for each two
                        # rounds a route has stood on shared ground (WIN_GROW): a way round is within reach of a
                        # route the rounds cannot settle, a route they settle is searched near its own
@@ -794,14 +795,32 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         s['full'] = bool(out) and not left and not lost
         return out or None
 
-    def window(src, tgt, grow=0):
-        """A SEARCH'S WINDOW: the box of a leg's sources and targets on the grid, WIN_MM wider each side (or WIN_SPAN of
-        its longer side): (i0, j0, i1, j1). The plan's way for a leg lies within it, or the leg is the router's -- as a
-        route the rounds cannot settle is. Unbounded, a leg with no way, or one whose least way crosses another route's
-        line (CROSS), searched the whole board first: twelve such searches were 43 s of a 342-route round's 66 s, and
-        the same ten or so, each a whole board's worth, 45 s of every round after"""
-        ii = [u % N % W for u in src] + [u % N % W for u in tgt]
-        jj = [u % N // W for u in src] + [u % N // W for u in tgt]
+    def window(src, tgt, grow=0, near=True):
+        """A SEARCH'S WINDOW: the box of a leg's targets and of its sources NEAR them -- those within WIN_MM of the
+        nearest --, WIN_MM wider each side (or WIN_SPAN of its longer side): (i0, j0, i1, j1). The plan's way for a leg
+        lies within it, or the leg is the router's -- as a route the rounds cannot settle is. Unbounded, a leg with no
+        way, or one whose least way crosses another route's line (CROSS), searched the whole board first: twelve such
+        searches were 43 s of a 342-route round's 66 s, and the same ten or so, each a whole board's worth, 45 s of
+        every round after.
+        (...and of the sources NEAR the targets, not all of them: a leg's sources are all of its net's copper -- a
+        lane laid by an earlier step, the legs a rail's route has laid before -- and a stub from a 22 mm lane's end to
+        its pack 2 mm off searched a box the lane's length, grown to four times its margin when contested: the board,
+        ~10 s a search. Five such stubs that the rounds never settled were 1900 s of a pass; with the near window the
+        same rounds, the same counts each, 230 s. `near` False: the box of every source, as the widest window a leg
+        with no way is asked again in -- a leg boxed in reads so as before)"""
+        if near and src and tgt:
+            ti = [u % N % W for u in tgt]
+            tj = [u % N // W for u in tgt]
+            a0, b0, a1, b1 = min(ti), min(tj), max(ti), max(tj)
+            S = np.fromiter(src, dtype=np.int64, count=len(src)) % N
+            si, sj = S % W, S // W
+            d = np.maximum(np.maximum(np.maximum(a0 - si, si - a1), 0), np.maximum(np.maximum(b0 - sj, sj - b1), 0))
+            keep = d <= int(d.min()) + int(math.ceil(WIN_MM / h))
+            ii = si[keep].tolist() + [a0, a1]
+            jj = sj[keep].tolist() + [b0, b1]
+        else:
+            ii = [u % N % W for u in src] + [u % N % W for u in tgt]
+            jj = [u % N // W for u in src] + [u % N // W for u in tgt]
         m = max(int(math.ceil(WIN_MM / h)), int(WIN_SPAN * max(max(ii) - min(ii), max(jj) - min(jj))))
         m *= min(WIN_MAX, 1 + grow // WIN_GROW)
         return max(0, min(ii) - m), max(0, min(jj) - m), min(W - 1, max(ii) + m), min(H - 1, max(jj) + m)
@@ -821,7 +840,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             return None
         win_ = window(src, tgt, grow)
         way = search_leg_in(nid, pf, src, tgt, txy, win_)
-        wide_ = window(src, tgt, WIN_GROW * (WIN_MAX - 1))
+        wide_ = window(src, tgt, WIN_GROW * (WIN_MAX - 1), near=False)
         if way is None and wide_ != win_:
             way = search_leg_in(nid, pf, src, tgt, txy, wide_)
             if way is None:
