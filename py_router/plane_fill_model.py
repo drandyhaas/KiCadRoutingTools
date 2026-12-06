@@ -18,7 +18,9 @@ copperpour-banned keep-out rule areas (#477), take KiCad's min-thickness
 opening -- the deflated fill sampled exactly at points half a cell apart,
 re-inflated -- and label its connected components (scipy when available; a
 vectorized run union-find otherwise). Two items are fill-connected iff they
-touch the same component.
+touch the same component. A zone also gives way to the fill every
+higher-priority pour of another net on its layer KEEPS (kept_fill), as
+KiCad's filler does; a same-priority neighbour does not carve it (#483).
 
 Perf contract (review requirement: "not much slower / can use more
 memory"): built LAZILY per (zone net, layer) only when zone credit is
@@ -193,6 +195,8 @@ def _dilate_disc(mask, radius_cells):
         for dj in range(-k, k + 1):
             if (di == 0 and dj == 0) or di * di + dj * dj > radius_cells ** 2:
                 continue
+            if abs(di) >= n_i or abs(dj) >= n_j:
+                continue        # (shifted past the mask: it adds nothing)
             src = mask[max(0, di):n_i + min(0, di), max(0, dj):n_j + min(0, dj)]
             dst = out[max(0, -di):n_i + min(0, -di), max(0, -dj):n_j + min(0, -dj)]
             dst |= src
@@ -776,10 +780,144 @@ class ZoneFillModel:
                 _stamp_pad(p)
         guard = guard_base
 
-        # NOT MODELLED HERE: neighbour-zone pullback (#483 item 6). KiCad's
-        # filler also keeps zone-to-zone clearance, so a sibling pour on the
-        # same layer pushes this fill back from their shared boundary. That
-        # is real, but it was MEASURED AT SCALE AND REJECTED (#483 closed):
+        # HIGHER-PRIORITY POURS of other nets on this layer. KiCad fills them
+        # first, removes their isolated islands, and this zone then gives way
+        # to the fill they KEEP, at the pair's clearance -- to their fill, not
+        # their outlines: measured on pcbnew 10.0.6, a lower pour fills inside
+        # a higher pour's outline wherever that pour keeps no fill (its
+        # removed islands too) and never on fill it keeps. Unmodelled, a
+        # zone's fill ran straight through a higher pour's copper and joined
+        # pieces KiCad leaves apart: a pocket of a board-wide pour, fenced by
+        # a foreign track on one side and a higher-priority island of another
+        # net on the other, read as the plane, so the route step skipped its
+        # net as complete and the net shipped open. A higher pour's fill is
+        # read off its own model as the board holds it when this one is built
+        # (get_zone_model); this zone's own later copper only takes fill away
+        # from that pour, so a model kept across it gives way to more than
+        # KiCad does, never less.
+        _gave_way = []          # (fine window, mask) the bridge must not cross
+
+        def _give_way(kept, om, rings, gap):
+            """`free` and the core lose the points within `gap` (+ the deflate
+            for the core) of the higher pour's kept fill: `kept`, a mask on
+            `om`'s grid, its cells grown by half a cell (a cell whose centre
+            is not fill may still hold fill up to it, so the grown cells hold
+            all of it), and within the gap of the pour's outline `rings`,
+            measured exactly -- where the pour fills to its outline, as a
+            split plane's island does, its edge IS the outline, and a neck of
+            this zone beside it is as wide as KiCad's. `kept` None: the pour
+            fills its whole outline (a teardrop), and the outline alone is
+            given way to."""
+            if kept is None:
+                bx0 = min(x for x, _ in rings[0])
+                bx1 = max(x for x, _ in rings[0])
+                by0 = min(y for _, y in rings[0])
+                by1 = max(y for _, y in rings[0])
+            else:
+                ii, jj = np.nonzero(kept)
+                if ii.size == 0:
+                    return
+                bx0 = om.x0 + ii.min() * om.cell
+                bx1 = om.x0 + (ii.max() + 1) * om.cell
+                by0 = om.y0 + jj.min() * om.cell
+                by1 = om.y0 + (jj.max() + 1) * om.cell
+
+            def _ring_near(xs_, ys_, R):
+                """Within R of the pour's outline: inside it (even-odd), or
+                within R of an edge."""
+                ring_in = _rings_inside_rows(xs_, ys_, rings).T
+                for ring in rings:
+                    for q in range(len(ring)):
+                        ax, ay = ring[q - 1]
+                        ex, ey = ring[q]
+                        a0 = np.searchsorted(xs_, min(ax, ex) - R)
+                        a1 = np.searchsorted(xs_, max(ax, ex) + R, 'right')
+                        b0 = np.searchsorted(ys_, min(ay, ey) - R)
+                        b1 = np.searchsorted(ys_, max(ay, ey) + R, 'right')
+                        if a0 >= a1 or b0 >= b1:
+                            continue
+                        ux, uy = ex - ax, ey - ay
+                        l2 = ux * ux + uy * uy
+                        X = xs_[a0:a1, None] - ax
+                        Y = ys_[None, b0:b1] - ay
+                        t = np.clip((X * ux + Y * uy) / l2, 0.0, 1.0) \
+                            if l2 > 0 else 0.0
+                        ring_in[a0:a1, b0:b1] |= \
+                            (X - t * ux) ** 2 + (Y - t * uy) ** 2 < R * R
+                return ring_in
+
+            def near(xs_, ys_, step, R):
+                ring_in = _ring_near(xs_, ys_, R)
+                if kept is None:
+                    return ring_in
+                # the kept fill sampled on the window grown by the disc, so
+                # fill just past the window's edge grows into it too
+                rad = (R + om.cell / 2.0) / step
+                pad = int(math.floor(rad)) + 1
+                n_x, n_y = len(xs_), len(ys_)
+                xp = xs_[0] + step * np.arange(-pad, n_x + pad)
+                yp = ys_[0] + step * np.arange(-pad, n_y + pad)
+                io = np.floor((xp - om.x0) / om.cell).astype(np.int64)
+                jo = np.floor((yp - om.y0) / om.cell).astype(np.int64)
+                vi = (io >= 0) & (io < om.nx)
+                vj = (jo >= 0) & (jo < om.ny)
+                k = np.zeros((len(xp), len(yp)), dtype=bool)
+                if vi.any() and vj.any():
+                    k[np.ix_(vi, vj)] = kept[np.ix_(io[vi], jo[vj])]
+                k = _dilate_disc(k, rad)[pad:pad + n_x, pad:pad + n_y]
+                return k & ring_in
+            R = gap + _cm
+            i0, i1, j0, j1 = _win(bx0 - R, bx1 + R, by0 - R, by1 + R,
+                                  cell, nx, ny)
+            if i0 < i1 and j0 < j1:
+                free[i0:i1, j0:j1] &= ~near(cxs[i0:i1], cys[j0:j1], cell, R)
+            if core is None:
+                return
+            Rc = gap + _er
+            i0, i1, j0, j1 = _win(bx0 - Rc, bx1 + Rc, by0 - Rc, by1 + Rc,
+                                  fc, fnx, fny)
+            if i0 >= i1 or j0 >= j1:
+                return
+            core[i0:i1, j0:j1] &= ~near(fxs[i0:i1], fys[j0:j1], fc, Rc)
+            _gave_way.append((i0, i1, j0, j1,
+                              near(fxs[i0:i1], fys[j0:j1], fc, gap)))
+
+        _prio = getattr(zone, 'priority', 0) or 0
+        # (highest first: each higher pour's model then finds the pours above
+        # it already built, and no chain of priorities recurses)
+        _higher = sorted(
+            (o for o in getattr(pcb_data, 'zones', None) or ()
+             if o is not zone and getattr(o, 'layer', None) == layer
+             and getattr(o, 'net_id', 0) and o.net_id != net_id
+             and len(getattr(o, 'polygon', None) or ()) >= 3
+             and (getattr(o, 'priority', 0) or 0) > _prio),
+            key=lambda o: -(getattr(o, 'priority', 0) or 0))
+        for o in _higher:
+            rings = ([list(o.polygon)] + [list(h) for h in
+                                          (getattr(o, 'holes', None) or ())
+                                          if len(h) >= 3])
+            oc = getattr(o, 'clearance', None)
+            ogap = max(guard_base, oc if oc is not None else 0.0,
+                       _nc.get(o.net_id, 0.0))
+            if getattr(o, 'teardrop', False):
+                # a teardrop fills its own small outline: given way to as
+                # that outline, with no model of its own -- a board carries
+                # them by the thousand, each a model of the whole board
+                _give_way(None, None, rings, ogap)
+                continue
+            om = get_zone_model(pcb_data, o)
+            if om is None:
+                continue
+            kept = kept_fill(pcb_data, o, om)
+            if kept is None:
+                continue
+            _give_way(kept, om, rings, ogap)
+
+        # NOT MODELLED HERE: neighbour-zone pullback between pours of the SAME
+        # priority (#483 item 6). KiCad's filler also keeps zone-to-zone
+        # clearance, so a sibling pour on the same layer pushes this fill back
+        # from their shared boundary. That is real, but it was MEASURED AT
+        # SCALE AND REJECTED (#483 closed):
         # a full trigger-set wave on a deterministic grader (equal-priority
         # UUID ambiguity fixed in 9e6c48c; A/A gate flat first) improved 3
         # boards, regressed 3 and left 2 neutral, aggregate incomplete +2 /
@@ -945,6 +1083,9 @@ class ZoneFillModel:
             eight = fc * math.sqrt(2.0) <= 2.0 * _er + 1e-9
         _bridge_round_pinches(links, _carves, _clips, _outer_rings,
                               x0, y0, fc, _er)
+        # (a pinch the bridge joins never runs through a higher pour's fill)
+        for i0, i1, j0, j1, gm in _gave_way:
+            links[i0:i1, j0:j1] &= ~gm
         if _HAS_SCIPY:
             labels, self._n = _ndi.label(
                 links, structure=np.ones((3, 3), dtype=bool) if eight else None)
@@ -1145,6 +1286,115 @@ class IslandFillModel(ZoneFillModel):
                 win[on_pad] = int(hit.min())
         self.labels = labels
         self.ok = True
+
+
+def kept_fill(pcb_data, zone, m):
+    """The fill of `zone` (model `m`, on its grid) that KiCad's filler KEEPS:
+    a bool mask, or None when the model holds no fill. Kept on the model for
+    the board's copper state (_copper_key): every lower pour on the layer asks
+    for it, and the islands its net's copper touches change only with that
+    copper (_kept_fill)."""
+    if m is None or not getattr(m, 'ok', False):
+        return None
+    key = _copper_key(pcb_data)
+    memo = getattr(m, '_kept_memo', None)
+    if memo is not None and _same_key(memo[0], key):
+        return memo[1]
+    fill = _kept_fill(pcb_data, zone, m)
+    try:
+        m._kept_memo = (key, fill)
+    except AttributeError:
+        pass
+    return fill
+
+
+def _kept_fill(pcb_data, zone, m):
+    """kept_fill, computed.
+
+    KiCad removes an island of a pour that no item of its net touches
+    (island_removal_mode 0, its default; mode 2 keeps one of at least
+    island_area_min; mode 1 keeps all), and a model handed KiCad's own fill
+    (IslandFillModel) holds only what was kept. Islands are the 8-connected
+    pieces of the model's fill CELLS, not its core components: the core
+    labelling misses a join at a pinch (never makes a false one), and an
+    island split there would read as two, one of them touching nothing. Read
+    this way such a piece is kept whole when KiCad keeps it; an island kept
+    wrongly only takes more fill away from a pour below it. An island
+    touching another pour of the same net on the layer is kept too."""
+    if m is None or not getattr(m, 'ok', False):
+        return None
+    fill = m.labels > 0
+    if not fill.any():
+        return None
+    mode = getattr(zone, 'island_removal_mode', 0) or 0
+    if isinstance(m, IslandFillModel) or mode == 1:
+        return fill
+    if _HAS_SCIPY:
+        lab, n = _ndi.label(fill, structure=np.ones((3, 3), dtype=bool))
+    else:
+        lab, n = _label_components(fill, eight=True)
+    if n == 0:
+        return None
+    hit = np.zeros(n + 1, dtype=bool)
+    cell, x0, y0, nx, ny = m.cell, m.x0, m.y0, m.nx, m.ny
+
+    def touch(bx0, by0, bx1, by1):
+        i0 = max(0, int((bx0 - cell - x0) / cell))
+        i1 = min(nx, int((bx1 + cell - x0) / cell) + 1)
+        j0 = max(0, int((by0 - cell - y0) / cell))
+        j1 = min(ny, int((by1 + cell - y0) / cell) + 1)
+        if i0 < i1 and j0 < j1:
+            hit[np.unique(lab[i0:i1, j0:j1])] = True
+    nid, layer = zone.net_id, zone.layer
+    for p in (getattr(pcb_data, 'pads_by_net', None) or {}).get(nid, ()) or ():
+        if getattr(p, 'pad_type', '') == 'np_thru_hole':
+            continue
+        if not ((getattr(p, 'drill', 0) or 0) > 0
+                or layer in (p.layers or ()) or '*.Cu' in (p.layers or ())):
+            continue
+        r = max(p.size_x, p.size_y) / 2.0
+        touch(p.global_x - r, p.global_y - r, p.global_x + r, p.global_y + r)
+    from geometry_utils import via_on_layer
+    for v in getattr(pcb_data, 'vias', None) or ():
+        if v.net_id == nid and via_on_layer(v, layer):
+            r = v.size / 2.0
+            touch(v.x - r, v.y - r, v.x + r, v.y + r)
+    for s in getattr(pcb_data, 'segments', None) or ():
+        if s.net_id != nid or s.layer != layer:
+            continue
+        n_ = max(1, int(math.ceil(math.hypot(s.end_x - s.start_x,
+                                             s.end_y - s.start_y) / cell)))
+        r = s.width / 2.0
+        for k in range(n_ + 1):
+            px = s.start_x + (s.end_x - s.start_x) * k / n_
+            py = s.start_y + (s.end_y - s.start_y) * k / n_
+            touch(px - r, py - r, px + r, py + r)
+    for o in getattr(pcb_data, 'zones', None) or ():
+        if (o is not zone and getattr(o, 'net_id', None) == nid
+                and getattr(o, 'layer', None) == layer
+                and len(getattr(o, 'polygon', None) or ()) >= 3):
+            xs = [q[0] for q in o.polygon]
+            ys = [q[1] for q in o.polygon]
+            i0 = max(0, int((min(xs) - x0) / cell))
+            i1 = min(nx, int((max(xs) - x0) / cell) + 2)
+            j0 = max(0, int((min(ys) - y0) / cell))
+            j1 = min(ny, int((max(ys) - y0) / cell) + 2)
+            if i0 < i1 and j0 < j1:
+                from obstacle_map import _scanline_inside_rows
+                a = np.asarray(o.polygon, dtype=np.float64)
+                cx_ = x0 + (np.arange(i0, i1) + 0.5) * cell
+                cy_ = y0 + (np.arange(j0, j1) + 0.5) * cell
+                ins = _scanline_inside_rows(
+                    cx_, cy_, a[:, 0], a[:, 1], np.roll(a[:, 0], -1),
+                    np.roll(a[:, 1], -1)).T
+                hit[np.unique(lab[i0:i1, j0:j1][ins])] = True
+    if mode == 2:
+        area_min = getattr(zone, 'island_area_min', 0.0) or 0.0
+        hit |= np.bincount(lab.ravel(), minlength=n + 1) * cell * cell \
+            >= area_min
+    hit[0] = False
+    kept = hit[lab]
+    return kept if kept.any() else None
 
 
 def install_kicad_fill(pcb_data, islands):

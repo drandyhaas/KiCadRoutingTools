@@ -2881,6 +2881,7 @@ def _stitch_plane_area_vias(
         models_by_layer: Dict[str, List[Tuple]] = {}
         for layer in layers:
             zsrc = [SimpleNamespace(net_id=net_id, layer=layer,
+                                    priority=zd.get('priority', 0),
                                     clearance=zd.get('clearance'),
                                     min_thickness=zd.get('min_thickness'),
                                     polygon=zd.get('polygon_points'))
