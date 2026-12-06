@@ -96,6 +96,7 @@ VIA_BESIDE = True    # a via beside a track by the rule a track beside a via has
 EDGEVIA = True         # an outer-row ball's via straight off the edge, as the standard field drops it
 FARPAD = True          # a pad beneath an array that the field walled in keeps a via site of its own net (prepare)
 OTHERS_VIA = True    # every other signal ball a via of its own, as a supply ball's
+CUT_OUT = True       # ...and one the bare array gives no via place a lane of its own out of the array, drawn
 SUPPLY_DRAWN = True     # the supply balls' (and the other balls') copper drawn with the lanes'
 SURF = True               # the lanes on the pads' layer at both ends chosen exactly first
 TIES, FENCE = 0, 0
@@ -708,6 +709,20 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
                 if short_of(trial) <= base_:
                     R.resv.items[(net_, key_)] = list(cand_)
     R.unserved0 = [it for it in R.resv.items if not R.resv.aug(it, set(), lambda s: False)]
+    # (A BALL OF ANOTHER SIGNAL NET THE BARE ARRAY GIVES NO VIA PLACE -- every place beside it a pad of another part
+    # beneath, or another ball's -- GETS OUT ON A LANE OF ITS OWN (R.others): its way out of the array is found first,
+    # on the bare array, the bus's lanes give way round it, and it is drawn as its copper with theirs. The step's
+    # fan-out track passes between two balls where the chain's own track may not, and the chain fans out no array the
+    # step has served: a ball left bare there was left walled in, for all the grade could tell)
+    R.cutout = {}
+    if OTHERS_VIA and CUT_OUT:
+        pad_of = {R.ball[p.pad_number]: p for p in R.pads}
+        for net_, b_ in R.unserved0:
+            if net_ in plane_nets or b_ not in pad_of:
+                continue
+            key_ = '#%d.%s' % (net_, pad_of[b_].pad_number)
+            R.others[key_] = (net_, [pad_of[b_]])
+            R.cutout[key_] = b_
     R.valid = valid
     R.plane_nets = set(plane_nets)
     R.sup = {R.ball[p.pad_number]: net for net, pads in by.items() if OTHERS_VIA or net in plane_nets or len(pads) > 1 for p in pads}
@@ -1060,7 +1075,7 @@ def declare_under_solder(field, bare):
 def read_back(Rs, tracks, vias):
     """the poured nets' balls of the arrays `Rs`, read back off the copper as it goes to the board (joined): said
     aloud, with each ball the bare array itself cuts off named apart from one the lanes cost its copper"""
-    pads, bare = [], set()
+    pads, bare, out_ = [], set(), set()
     for R in Rs:
         num = {R.ball[p.pad_number]: p for p in R.pads}
         for b, net in sorted(R.sup.items()):
@@ -1069,10 +1084,13 @@ def read_back(Rs, tracks, vias):
                 pads.append((R.ref, p.pad_number, p.global_x, p.global_y, min(p.size_x, p.size_y) / 2, R.pad_layer, net))
                 if b in R.un0:
                     bare.add((R.ref, p.pad_number))
+                if b in (getattr(R, 'cutout_drawn', None) or ()):
+                    out_.add((R.ref, p.pad_number))
     not_j = joined(pads, tracks, vias)
     lost_ = [x for x in not_j if x not in bare]
     print(f'  {"EVERY OTHER BALL" if OTHERS_VIA else "SUPPLY BALLS"} READ BACK OFF THE DRAWN COPPER: {len(pads) - len(not_j)} of {len(pads)} joined to a via; not joined {len(not_j)}: '
-          f'{len(not_j) - len(lost_)} the bare array cuts off {[f"{r_}.{n_}" for r_, n_ in not_j if (r_, n_) in bare][:8]}, '
+          f'{len(not_j) - len(lost_)} the bare array cuts off {[f"{r_}.{n_}" for r_, n_ in not_j if (r_, n_) in bare][:8]} '
+          f'({sum(1 for x in not_j if x in out_)} with their way out of the array drawn), '
           f'{len(lost_)} LOST TO THE LANES {[f"{r_}.{n_}" for r_, n_ in lost_][:12]}', flush=True)
     return lost_
 

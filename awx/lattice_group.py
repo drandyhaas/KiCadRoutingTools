@@ -2057,6 +2057,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
     tracks, vias_, ends = [], [], {}
     need = via_s / 2 + clr + trk / 2
     for ref, R in arrays.items():
+        left_ = ()
         if FL.SUPPLY_DRAWN:
             # (the supply balls' copper first: a lane's track beside one of its vias is then drawn a hair off it too)
             t_, v_, left_ = FL.supply_copper(R, rules)
@@ -2079,6 +2080,22 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
             i_ = 1 if (L_ is None or L_ == R.pad_layer) else 2
             ps_ = [(d_[0][0] * d_[i_], d_[0][1] * d_[i_]) for vk_, *d_ in pushes.get((round(q_[0], 4), round(q_[1], 4)), ()) if vk_ != own]
             return (q_[0] + sum(d_[0] for d_ in ps_), q_[1] + sum(d_[1] for d_ in ps_))
+
+        def draw(r, net_):
+            """route r drawn as net_'s copper: its tracks, a hair off each via beside them but its own, and its via;
+            the points as drawn"""
+            vq = R.xy(r['via']) if r['via'] is not None else None
+            own = (round(vq[0], 4), round(vq[1], 4)) if vq is not None else None
+            pts = []
+            for i_, (L, p) in enumerate(r['pts']):
+                q = R.xy(p)
+                pts.append((L, tuple(q) if (i_ == 0 or (round(q[0], 4), round(q[1], 4)) == own) else off_(q, own, L)))
+            for (L1, p1), (L2, p2) in zip(pts, pts[1:]):
+                if L1 == L2 and math.hypot(p2[0] - p1[0], p2[1] - p1[1]) > 1e-6:
+                    tracks.append({'start': tuple(p1), 'end': tuple(p2), 'width': trk, 'layer': L1, 'net_id': net_})
+            if vq is not None:
+                vias_.append({'x': vq[0], 'y': vq[1], 'size': via_s, 'drill': rules['via_drill'], 'layers': ['F.Cu', 'B.Cu'], 'net_id': net_})
+            return pts
         for k in lanes:
             for e in (0, 1):
                 if pads[k][e].component_ref != ref or (e == 1 and not arr_bus[k[0]]):
@@ -2086,18 +2103,19 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                 r = R.routes.get(key_name(k))
                 if r is None:
                     continue
-                vq = R.xy(r['via']) if r['via'] is not None else None
-                own = (round(vq[0], 4), round(vq[1], 4)) if vq is not None else None
-                pts = []
-                for i_, (L, p) in enumerate(r['pts']):
-                    q = R.xy(p)
-                    pts.append((L, tuple(q) if (i_ == 0 or (round(q[0], 4), round(q[1], 4)) == own) else off_(q, own, L)))
-                for (L1, p1), (L2, p2) in zip(pts, pts[1:]):
-                    if L1 == L2 and math.hypot(p2[0] - p1[0], p2[1] - p1[1]) > 1e-6:
-                        tracks.append({'start': tuple(p1), 'end': tuple(p2), 'width': trk, 'layer': L1, 'net_id': nid[k]})
-                if vq is not None:
-                    vias_.append({'x': vq[0], 'y': vq[1], 'size': via_s, 'drill': rules['via_drill'], 'layers': ['F.Cu', 'B.Cu'], 'net_id': nid[k]})
+                pts = draw(r, nid[k])
                 ends.setdefault(k, [None, None])[e] = (pts[-1][1], r['exit'][0], vec_frame(k[0], NRM[R.face(r['exit'][1])]))
+        # (A BALL OF ANOTHER NET THE ARRAY GIVES NO VIA PLACE, still unserved: its way out of the array, drawn as the
+        # lanes' are -- FL.CUT_OUT)
+        cut_ = getattr(R, 'cutout', None) or {}
+        R.cutout_drawn = set()
+        for key_, b_ in sorted(cut_.items()):
+            if key_ in R.routes and b_ in left_:
+                draw(R.routes[key_], R.others[key_][0])
+                R.cutout_drawn.add(b_)
+        if cut_:
+            print(f'  {ref}: balls the bare array gives no via place: {len(cut_)}; ways out of the array drawn {len(R.cutout_drawn)}'
+                  + (f'; no way {sorted(k_ for k_ in cut_ if k_ not in R.routes)}' if any(k_ not in R.routes for k_ in cut_) else ''), flush=True)
     for k, b_ in berth.items():
         for p_, q_, L_ in b_['tracks']:
             tracks.append({'start': tuple(p_), 'end': tuple(q_), 'width': trk, 'layer': L_, 'net_id': nid[k]})

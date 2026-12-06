@@ -1403,7 +1403,17 @@ python3 tests/stress/bus_boards.py --cases kintex,h616 --set GROUP_ENDS_LATTICE=
   via site, a strap to a served neighbour, a via in its pad. Every change of
   the state passes one gate (`settle`), which reads every such ball again and
   takes the change back where one is cut off; an audit and a reading of the
-  drawn copper say so independently.
+  drawn copper say so independently. A ball of another signal net that the
+  bare array gives no via place (every site beside it under a pad of another
+  part beneath, or another ball's) **gets out on a lane of its own**
+  (`lattice_ends.CUT_OUT`): its way out of the array is found first on the
+  bare array, the bus's lanes go round it, and it is drawn with them where
+  the plan still leaves it unserved. The chain fans out no array the step has
+  served, and its router's track cannot pass the gaps between two balls that
+  the step's fan-out track passes, so such a ball left bare shipped walled
+  in: a memory card ball beneath a capacitor's pads was one board's last
+  open net, and with its way drawn that board routes to 0 open
+  (`tests/test_622_lattice_cut_out.py`).
 - **A pad the field walls in** (the step's own cage test of the field as
   laid: a decoupling capacitor's pad beneath an array, a test point's) has
   its lesson read and the field laid again, three times at most. Where other
