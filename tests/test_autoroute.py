@@ -637,9 +637,35 @@ def test_run():
         expect(_connected(out)[0] == 0, "check_connected: the re-shipped board is fully routed")
 
 
+def test_array_rails():
+    """array_rails: a rail with RAIL_BALLS balls or more of one ball grid
+    array feeds it; balls of two arrays do not add up, and a header's pins
+    are no balls."""
+    from route_planes import RAIL_BALLS
+
+    def named(pads, names):
+        for p, n in zip(pads, names):
+            p.net_name = n
+        for p in pads[len(names):]:
+            p.net_name = '/SIG'
+        return pads
+
+    k = RAIL_BALLS
+    bga = _fp('BGA', named(_grid(5, 5, 0.8, 0.8), ['VDD'] * k + ['VIO'] * (k - 1)))
+    bga2 = _fp('BGA', named(_grid(5, 5, 0.8, 0.8), ['VIO']))
+    header = _fp('HDR', named(_two_rows(12, 2.54), ['VCORE'] * 24))
+    pcb = SimpleNamespace(footprints={'U1': bga, 'U2': bga2, 'J1': header})
+    got = AP.array_rails(pcb, ['VIO', 'VCORE', 'VDD'])
+    expect(got == ['VDD'], f'only the rail with {k} balls of one array feeds it, in the order given: {got}')
+    bga.pads[0].net_name = '/SIG'
+    got = AP.array_rails(pcb, ['VIO', 'VCORE', 'VDD'])
+    expect(got == [], f'{k - 1} balls do not feed it: {got}')
+
+
 def main():
     test_glob()
     test_fanout_parts()
+    test_array_rails()
     test_analyze()
     test_kept_pours()
     test_lattice_plan()
