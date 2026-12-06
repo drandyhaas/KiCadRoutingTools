@@ -18,7 +18,7 @@ from routing_defaults import PAD_ENTRY_NECK_MM
 
 from dataclasses import replace
 from kicad_parser import (PCBData, Segment, Via, pad_is_plated_through,
-                          plated_drill_exposed, flush_drill_peg)
+                          plated_drill_exposed, flush_drill_peg, segment_layer_edits)
 from routing_config import GridRouteConfig, GridCoord
 from via_span import via_layer_pair, via_kind
 from routing_utils import build_layer_map, pad_rect_halfspan
@@ -67,6 +67,11 @@ def _unblock_debug() -> bool:
 # margin) so routing stays byte-for-byte identical.
 _FOREIGN_PAD_WINDOW = 5.0  # mm
 _LAYER_OF = attrgetter('layer')
+_GRAPHIC_OF = attrgetter('graphic')
+_NET_OF = attrgetter('net_id')
+_SEG_NUM_FIELDS = (attrgetter('start_x'), attrgetter('start_y'),
+                   attrgetter('end_x'), attrgetter('end_y'))
+_WIDTH_OF = attrgetter('width')
 # The sample-by-foreign sweeps below (_seg_foreign_pad_dist,
 # _seg_foreign_seg_dist) run in ROW CHUNKS so that no matrix exceeds this
 # many elements (512 KB of float64). Every element is computed from its own
@@ -792,6 +797,10 @@ def _foreign_seg_arrays(pcb_data, layer, net_id=None):
         # order, then every via, exactly as before.
         snap = per_layer.get('_all')
         if snap is None:
+            snap = _copper_snapshot(pcb_data)
+            if snap is not None:
+                per_layer['_all'] = snap
+        if snap is None:
             segs = pcb_data.segments
             lay = np.asarray([s.layer for s in segs], dtype=object)
             s_nid = np.asarray([s.net_id for s in segs], dtype=np.int64)
@@ -863,10 +872,86 @@ def _foreign_seg_base_sig(pcb_data):
 
 
 def _foreign_seg_digest(segs, vias):
-    """The O(copper) part (#803): which items, and each segment's layer.
-    attrgetter builds the layer tuple at C speed (2026-10-08: 227 us of a
-    746 us query on an 8.9k-segment board)."""
-    return (sum(map(id, segs)), sum(map(id, vias)), hash(tuple(map(_LAYER_OF, segs))))
+    """The O(copper) part (#803): which items, and how many in-place layer
+    rewrites the board's segments have had. A layer rewritten in place keeps
+    every list, length, tail and id, which is why #803 added this part; the
+    rewrites now announce themselves (kicad_parser.note_segment_layer_edit),
+    so the count stands for the hash of every segment's layer it replaces
+    (6.5 ms a check on a 100k-segment board, ~5,400 checks a route step)."""
+    return (sum(map(id, segs)), sum(map(id, vias)), segment_layer_edits())
+
+
+def _seg_columns(seq):
+    """(layer, net, x1, y1, x2, y2, half_width) arrays of the segments `seq`,
+    each read at C speed: the values the per-item comprehensions read, the
+    half width `(w if w > 0 else 0.0) / 2.0` as the same float operations."""
+    n = len(seq)
+    lay = np.fromiter(map(_LAYER_OF, seq), dtype=object, count=n)
+    nid = np.fromiter(map(_NET_OF, seq), dtype=np.int64, count=n)
+    ax, ay, bx, by = (np.fromiter(map(f, seq), dtype=float, count=n)
+                      for f in _SEG_NUM_FIELDS)
+    w = np.fromiter(map(_WIDTH_OF, seq), dtype=float, count=n)
+    return lay, nid, ax, ay, bx, by, np.where(w > 0, w, 0.0) / 2.0
+
+
+def _copper_snapshot(pcb_data):
+    """_foreign_seg_arrays' whole-board snapshot, the copper ART read once.
+
+    Copper art is input no pass edits (#337; `_net_stub_ends_key` relies on
+    the same), so its rows are a function of which art objects the list holds,
+    in order: they are kept on pcb_data (`_foreign_art_cols_cache`, keyed on the art's
+    ids, holding the objects so no id is reused under it) and only the routed
+    segments are read per rebuild. On a board whose 89k art segments stand
+    beside 11k routed ones a rebuild read 100k segments seven times per copper
+    change. The rows come out in list order, as before. None when a segment
+    lacks a field (the caller then builds the snapshot per item)."""
+    segs = pcb_data.segments
+    n = len(segs)
+    try:
+        gflag = np.fromiter(map(_GRAPHIC_OF, segs), dtype=bool, count=n)
+        art = list(itertools.compress(segs, gflag))
+        art_ids = tuple(map(id, art))
+        memo = getattr(pcb_data, '_foreign_art_cols_cache', None)
+        if memo is None or memo[0] != art_ids:
+            art_k = {i: k for k, i in enumerate(art_ids)}
+            memo = (art_ids, tuple(art), _seg_columns(art), sum(art_ids),
+                    art_k if len(art_k) == len(art_ids) else None)
+            pcb_data._foreign_art_cols_cache = memo
+        rcols = _seg_columns(list(itertools.compress(segs, ~gflag)))
+    except (AttributeError, TypeError, ValueError):
+        return None
+    cols = []
+    for a, r in zip(memo[2], rcols):
+        out = np.empty(n, dtype=a.dtype)
+        out[gflag] = a
+        out[~gflag] = r
+        cols.append(out)
+    lay, s_nid, s_ax, s_ay, s_bx, s_by, s_hw = cols
+    vias = pcb_data.vias
+    v_nid = np.asarray([v.net_id for v in vias], dtype=np.int64)
+    v_x = np.asarray([v.x for v in vias], dtype=float)
+    v_y = np.asarray([v.y for v in vias], dtype=float)
+    v_hw = np.asarray([(v.size if getattr(v, 'size', 0) and v.size > 0 else 0.0) / 2.0
+                       for v in vias], dtype=float)
+    # #908's own-copper lift rows, as the per-item build finds them: the art
+    # positions in list order whose own-pad lift is non-empty.
+    g_lift = []
+    gpos = np.flatnonzero(gflag)
+    if len(gpos):
+        _own_pad_nets = _cached_own_pad_nets(
+            pcb_data, (id(segs), id(getattr(pcb_data, 'footprints', None)),
+                       len(gpos), memo[3]))
+        art_k = memo[4]
+        if art_k is None:       # an art object listed twice: walk it per item
+            for i in gpos.tolist():
+                _lift = _own_pad_nets.get(id(segs[i]))
+                if _lift:
+                    g_lift.append((i, _lift))
+        else:
+            hits = sorted((art_k[i_], lift) for i_, lift in _own_pad_nets.items()
+                          if lift and i_ in art_k)
+            g_lift = [(int(gpos[k]), lift) for k, lift in hits]
+    return (lay, s_nid, s_ax, s_ay, s_bx, s_by, s_hw, v_nid, v_x, v_y, v_hw, g_lift)
 
 
 @contextmanager

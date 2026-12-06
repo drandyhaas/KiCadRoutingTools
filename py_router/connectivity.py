@@ -7,6 +7,8 @@ and tracking segment connectivity.
 from __future__ import annotations
 
 from collections import OrderedDict
+import itertools
+import operator
 
 import math
 from typing import List, Optional, Tuple, Dict, Set
@@ -17,6 +19,12 @@ from kicad_parser import PCBData, Segment, Via, Pad, Zone
 from routing_config import GridRouteConfig, GridCoord
 from routing_utils import pos_key, segment_length, POSITION_DECIMALS, build_layer_map
 from geometry_utils import UnionFind, via_on_layer
+
+_SEG_NET_OF = operator.attrgetter('net_id')
+_SEG_GRAPHIC_OF = operator.attrgetter('graphic')
+_STUB_KEY_FIELDS = operator.attrgetter('start_x', 'start_y', 'end_x', 'end_y', 'layer',
+                                       'graphic_ring', 'graphic_kind', 'graphic_circle',
+                                       'owner_ref')
 from routing_constants import BGA_DEFAULT_EDGE_TOLERANCE, BGA_EDGE_DETECTION_TOLERANCE
 
 
@@ -2051,11 +2059,8 @@ def get_stub_endpoints(pcb_data: PCBData, net_ids: List[int]) -> List[Tuple[floa
     # One pass over the board's copper, not one per net: a builder asks for
     # every unrouted net on every prepare.
     wanted = set(net_ids)
-    segs_by_net: Dict[int, list] = {}
+    segs_by_net = _segments_by_net(pcb_data.segments, wanted)
     vias_by_net: Dict[int, list] = {}
-    for s in pcb_data.segments:
-        if s.net_id in wanted:
-            segs_by_net.setdefault(s.net_id, []).append(s)
     for v in pcb_data.vias:
         if v.net_id in wanted:
             vias_by_net.setdefault(v.net_id, []).append(v)
@@ -2066,6 +2071,36 @@ def get_stub_endpoints(pcb_data: PCBData, net_ids: List[int]) -> List[Tuple[floa
         stubs.extend(_net_stub_ends(net_id, net_segments, vias_by_net.get(net_id, []),
                                     pcb_data.pads_by_net.get(net_id, [])))
     return stubs
+
+
+def _segments_by_net(segments, wanted) -> Dict[int, list]:
+    """{net: its segments in list order} for the nets in `wanted`. The nets
+    are read and grouped at C speed (a stable sort keeps each net's list
+    order) and only the wanted segments are touched: a prepare asks for every
+    unrouted net, and walking a 100k-segment board in Python per ask was most
+    of get_stub_endpoints. Any odd net id falls back to the plain walk."""
+    out: Dict[int, list] = {}
+    try:
+        nid = np.fromiter(map(_SEG_NET_OF, segments), dtype=np.int64,
+                          count=len(segments))
+        want = np.fromiter((n for n in wanted if type(n) is int), dtype=np.int64)
+        if len(want) != len(wanted):
+            raise TypeError('a non-integer net id')
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        for s in segments:
+            if s.net_id in wanted:
+                out.setdefault(s.net_id, []).append(s)
+        return out
+    idx = np.flatnonzero(np.isin(nid, want))
+    if not idx.size:
+        return out
+    idx = idx[np.argsort(nid[idx], kind='stable')]
+    keys = nid[idx]
+    cuts = np.flatnonzero(keys[1:] != keys[:-1]) + 1
+    for chunk in np.split(idx, cuts):
+        rows = chunk.tolist()
+        out[int(nid[rows[0]])] = [segments[i] for i in rows]
+    return out
 
 
 # net_id -> (key, free ends): a net's stub ends are a pure function of the
@@ -2083,11 +2118,22 @@ def _net_stub_ends_key(net_segments, net_vias, net_pads):
     graphic is input art no pass edits (#337), so it stands by its identity
     -- the memo keeps the segments alive, so an id is never reused under it;
     reading every field of 89k art segments per ask was most of the cost."""
-    return (tuple(id(s) if getattr(s, 'graphic', False) else
-                  (s.start_x, s.start_y, s.end_x, s.end_y, s.layer,
-                   getattr(s, 'graphic_ring', None), getattr(s, 'graphic_kind', ''),
-                   getattr(s, 'graphic_circle', None), getattr(s, 'owner_ref', ''))
-                  for s in net_segments),
+    # Read at C speed in two runs -- the art by identity, the rest by its
+    # fields -- with the art/rest pattern alongside, which pins the order: two
+    # keys are equal exactly when the one-tuple form below would be.
+    try:
+        flags = tuple(map(_SEG_GRAPHIC_OF, net_segments))
+        segs_key = ('split', flags,
+                    tuple(map(id, itertools.compress(net_segments, flags))),
+                    tuple(map(_STUB_KEY_FIELDS, itertools.compress(
+                        net_segments, map(operator.not_, flags)))))
+    except AttributeError:
+        segs_key = tuple(id(s) if getattr(s, 'graphic', False) else
+                         (s.start_x, s.start_y, s.end_x, s.end_y, s.layer,
+                          getattr(s, 'graphic_ring', None), getattr(s, 'graphic_kind', ''),
+                          getattr(s, 'graphic_circle', None), getattr(s, 'owner_ref', ''))
+                         for s in net_segments)
+    return (segs_key,
             tuple((v.x, v.y, tuple(v.layers or ()), getattr(v, 'via_type', ''))
                   for v in net_vias),
             tuple((p.global_x, p.global_y) for p in net_pads))

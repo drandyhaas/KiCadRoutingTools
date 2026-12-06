@@ -771,6 +771,25 @@ class Via:
                         print("    " + ln.rstrip().replace("\n", " | "))
                     break
 
+#: How many times a pass has rewritten the LAYER of a board segment in place
+#: (the stub layer switch and its revert). single_ended_routing's foreign-copper
+#: cache keys on this count rather than re-reading every segment's layer per
+#: check (#803's digest hashed all of them: 6.5 ms a check on a 100k-segment
+#: board, ~5,400 checks a route step). Every in-place `seg.layer = ...` on a
+#: segment that is in a board's list calls note_segment_layer_edit();
+#: tests/test_segment_layer_edits_noted.py holds the sites to it.
+_SEGMENT_LAYER_EDITS = [0]
+
+
+def note_segment_layer_edit() -> None:
+    """Record an in-place layer rewrite of a board segment (see above)."""
+    _SEGMENT_LAYER_EDITS[0] += 1
+
+
+def segment_layer_edits() -> int:
+    return _SEGMENT_LAYER_EDITS[0]
+
+
 @dataclass
 class Segment:
     """Represents a track segment."""
@@ -10647,7 +10666,8 @@ LIVE_COPPER_MEMOS = (
     '_foreign_seg_arr_pin',
     '_foreign_via_arr_cache', '_gopn_cache', '_net_graph_cache',
     '_pourable_anchor_cache', '_tap_spatial_index_cache', '_attach_pts_memo',
-    '_blockid_geom_memo', '_via_place_fail_memo', '_rescue_base_cache')
+    '_blockid_geom_memo', '_via_place_fail_memo', '_rescue_base_cache',
+    '_foreign_art_cols_cache')
 
 
 def _pcbnew_paste_setup(board, board_info, to_mm) -> None:

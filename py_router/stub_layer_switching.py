@@ -11,7 +11,7 @@ import math
 from typing import List, Optional, Tuple, Dict
 from dataclasses import dataclass
 
-from kicad_parser import PCBData, Segment, Via, is_immutable_copper
+from kicad_parser import PCBData, Segment, Via, is_immutable_copper, note_segment_layer_edit
 from routing_config import GridRouteConfig
 from routing_utils import point_to_pad_rect_dist
 from connectivity import get_stub_segments, get_stub_direction
@@ -349,6 +349,7 @@ def apply_stub_layer_switch(pcb_data: PCBData, stub: StubInfo, new_layer: str,
 
         # Modify in memory
         seg.layer = new_layer
+        note_segment_layer_edit()
 
     # Create pad via if needed (switching from F.Cu without existing via)
     if needs_pad_via_for_switch(stub):
@@ -564,6 +565,7 @@ def revert_stub_layer_switch(pcb_data: 'PCBData', segment_mods: List[Dict], new_
                 abs(seg.end_y - mod['end'][1]) < SEGMENT_MATCH_TOLERANCE and
                 seg.layer == mod['new_layer']):
                 seg.layer = mod['old_layer']
+                note_segment_layer_edit()
                 if 'old_width' in mod:
                     seg.width = mod['old_width']
                 break
