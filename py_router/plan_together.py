@@ -835,7 +835,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             WIN2[wj0:wj1 + 1, wi0:wi1 + 1] = INZ2[wj0:wj1 + 1, wi0:wi1 + 1]
             try:
                 return fast(OWN_A, VOWN_A, USE_A, VUSE_A, HIST_A, VHIST_A, WIN_A, LC, W, nid, h, cmin, via_mm * cmin,
-                            pf, list(src), list(tgt), list(txy), [])
+                            pf, list(src), list(tgt), list(txy), [], win)
             finally:
                 WIN2[wj0:wj1 + 1, wi0:wi1 + 1] = 0
 

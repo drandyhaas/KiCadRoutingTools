@@ -453,6 +453,16 @@ src/
 
 ## Version History
 
+### 0.24.11 (2026-12-05)
+
+- **`plan_search`: the costs found so far kept in arrays over the search's window** (`py_router/plan_together.py`,
+  the route step's plan). The search kept each cell's cost and way in by hash maps; in a plan's later rounds, its
+  routes priced high on each other's ground, a search reads nearly every cell of its window, and a stub from a long
+  lane to its pack searched a window the size of the board several times a round. The call now takes the window
+  (`win`, the box its board cells lie in) and keeps the costs in arrays over that box and the cells beside it, a map
+  for any cell outside (a source standing there, and its vias). Same doubles in the same order, so the same ways:
+  `tests/test_plan_together.py` holds the crate's search to the module's own.
+
 ### 0.24.10 (2026-12-05)
 
 - **`LatticeState`: an array's live state for the lattice ends, kept between calls** (`awx/lattice_ends.py`, the bus

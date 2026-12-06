@@ -45,11 +45,107 @@ impl Ord for Entry {
     }
 }
 
+/// THE COSTS FOUND SO FAR and each cell's way in (the search's `g` and `par`): arrays over a box of the board -- the
+/// window and the cells beside it, every layer -- and a map for any cell outside it. A cell outside the window's box
+/// and not beside it is never stepped to (every step lands on a cell inside the window, `inz`), so outside the box
+/// stand only sources and the vias they change layer by.
+struct Costs {
+    i0: i64,
+    j0: i64,
+    bw: i64,
+    bh: i64,
+    m: i64,
+    n: i64,
+    w: i64,
+    g: Vec<f64>,
+    // (0: no cost yet; u32::MAX: a source, no way in; else the box index of the cell it came from, plus one)
+    from: Vec<u32>,
+    far: FxHashMap<i64, (f64, i64)>,
+}
+
+impl Costs {
+    fn new(win: Option<(i64, i64, i64, i64)>, w: i64, n: i64, nl: i64) -> Costs {
+        let hgt = n / w;
+        let (wi0, wj0, wi1, wj1) = win.unwrap_or((0, 0, w - 1, hgt - 1));
+        let (i0, j0) = ((wi0 - 1).max(0), (wj0 - 1).max(0));
+        let (i1, j1) = ((wi1 + 1).min(w - 1), (wj1 + 1).min(hgt - 1));
+        let (bw, bh) = ((i1 - i0 + 1).max(0), (j1 - j0 + 1).max(0));
+        let m = bw * bh;
+        let cells = (m * nl) as usize;
+        Costs { i0, j0, bw, bh, m, n, w, g: vec![0.0; cells], from: vec![0; cells], far: FxHashMap::default() }
+    }
+
+    #[inline]
+    fn at(&self, u: i64) -> Option<usize> {
+        let (li, idx) = (u / self.n, u % self.n);
+        let (j, i) = (idx / self.w - self.j0, idx % self.w - self.i0);
+        if i < 0 || j < 0 || i >= self.bw || j >= self.bh {
+            return None;
+        }
+        Some((li * self.m + j * self.bw + i) as usize)
+    }
+
+    #[inline]
+    fn cell(&self, k: usize) -> i64 {
+        let k = k as i64;
+        let (li, r) = (k / self.m, k % self.m);
+        li * self.n + (r / self.bw + self.j0) * self.w + (r % self.bw + self.i0)
+    }
+
+    #[inline]
+    fn g(&self, u: i64) -> f64 {
+        match self.at(u) {
+            Some(k) if self.from[k] != 0 => self.g[k],
+            Some(_) => f64::INFINITY,
+            None => self.far.get(&u).map_or(f64::INFINITY, |e| e.0),
+        }
+    }
+
+    #[inline]
+    fn set(&mut self, u: i64, gv: f64, p: Option<i64>) {
+        match self.at(u) {
+            Some(k) => {
+                self.g[k] = gv;
+                self.from[k] = match p.map(|q| self.at(q)) {
+                    None => u32::MAX,
+                    Some(Some(kq)) => kq as u32 + 1,
+                    // (a way in from a cell outside the box: kept in the map, as that cell is)
+                    Some(None) => {
+                        self.far.insert(u, (gv, p.unwrap()));
+                        u32::MAX - 1
+                    }
+                };
+            }
+            None => {
+                self.far.insert(u, (gv, p.unwrap_or(-1)));
+            }
+        }
+    }
+
+    #[inline]
+    fn par(&self, u: i64) -> Option<i64> {
+        match self.at(u) {
+            Some(k) => match self.from[k] {
+                0 | u32::MAX => None,
+                f if f == u32::MAX - 1 => self.far.get(&u).map(|e| e.1),
+                f => Some(self.cell(f as usize - 1)),
+            },
+            None => self.far.get(&u).and_then(|e| if e.1 < 0 { None } else { Some(e.1) }),
+        }
+    }
+}
+
 /// own[layer * N + cell]: 0 free, a net's id (its copper: free to that net alone), -1 blocked. vown[cell]: the same
 /// for a via's barrel. used / vused: the other ways standing on a cell / within a via's spacing of a cell. hist /
 /// vhist: the cells' and the via sites' history. inz[cell]: 1 inside the board. lc[layer]: the layer's cost (<= 0: not
 /// routed on). Cells are layer * N + j * w + i. -> the way's cells from a source to a target, or None.
+///
+/// `win` (i0, j0, i1, j1): the box the board's cells inside `inz` lie in (the search's window), or None for the whole
+/// board. The costs found so far are kept in arrays over that box and the cells beside it -- every cell a step can
+/// reach -- and in a map for the rest (a source standing outside, and its vias): the same ways as a map of every
+/// cell, found as fast as the box is small.
 #[pyfunction]
+#[pyo3(signature = (own, vown, used, vused, hist, vhist, inz, lc, w, nid, h, cmin, via_cost, pf, sources, targets, txy, v_off, win=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn plan_search(
     own: PyReadonlyArray1<i32>,
@@ -70,6 +166,7 @@ pub fn plan_search(
     targets: Vec<i64>,
     txy: Vec<(i64, i64)>,
     v_off: Vec<i64>,
+    win: Option<(i64, i64, i64, i64)>,
 ) -> PyResult<Option<Vec<i64>>> {
     let own = own.as_slice()?;
     let vown = vown.as_slice()?;
@@ -107,14 +204,13 @@ pub fn plan_search(
         (-w - 1, h * sq2, -1, -w),
     ];
     let free = |o: i32| o == 0 || o == nid;
-    let mut g: FxHashMap<i64, f64> = FxHashMap::default();
-    let mut par: FxHashMap<i64, i64> = FxHashMap::default();
+    let mut tab = Costs::new(win, w, n, nl);
     let mut heap = BinaryHeap::new();
     for &u in &sources {
         if u < 0 || u >= total {
             continue;
         }
-        g.insert(u, 0.0);
+        tab.set(u, 0.0, None);
         heap.push(Entry { f: hf(u % n), g: 0.0, u });
     }
     let mut best = f64::INFINITY;
@@ -123,7 +219,7 @@ pub fn plan_search(
         if f >= best {
             break;
         }
-        if gu > *g.get(&u).unwrap_or(&f64::INFINITY) {
+        if gu > tab.g(u) {
             continue;
         }
         if tgt.contains(&u) {
@@ -156,9 +252,8 @@ pub fn plan_search(
             if inz[vi as usize] == 0 {
                 continue;
             }
-            if gv < *g.get(&v).unwrap_or(&f64::INFINITY) {
-                g.insert(v, gv);
-                par.insert(v, u);
+            if gv < tab.g(v) {
+                tab.set(v, gv, Some(u));
                 heap.push(Entry { f: gv + hf(vi), g: gv, u: v });
             }
         }
@@ -182,9 +277,8 @@ pub fn plan_search(
                     continue;
                 }
                 let v = k * n + idx;
-                if gv < *g.get(&v).unwrap_or(&f64::INFINITY) && free(own[v as usize]) {
-                    g.insert(v, gv);
-                    par.insert(v, u);
+                if gv < tab.g(v) && free(own[v as usize]) {
+                    tab.set(v, gv, Some(u));
                     heap.push(Entry { f: gv + hv, g: gv, u: v });
                 }
             }
@@ -196,7 +290,7 @@ pub fn plan_search(
     };
     let mut path = vec![end];
     let mut u = end;
-    while let Some(&p) = par.get(&u) {
+    while let Some(p) = tab.par(u) {
         path.push(p);
         u = p;
     }
