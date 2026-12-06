@@ -25,6 +25,9 @@ on that net's own track (or, in check 3, nothing); the reconnect of a ripped net
    one. Before: the net was left off the board and routed again from nothing.
 4. The reconnect joins the ripped net by taking another net's track up: that net is worse off, so the tap is undone
    and its track is back. Before: the tap was kept and the other net lost its route.
+5. A tap is kept, and the next pad's tap reads the pad loop's shared via map: the ripped net's new copper is in it.
+   The reconnect lays that copper without telling the map, and the kept tap's own notice re-syncs the map's copper
+   counts, so without the kept path dropping the maps the next tap read a map with a via site open on the new track.
 """
 import contextlib
 import io
@@ -218,8 +221,105 @@ def main():
     check('4. ...and the ripped net is as the input wrote it', r.now['A'] == r.before['A'] and not r.written['A'],
           f"{r.now['A']}")
 
+    # 5. the next pad's tap after a kept one
+    seen = next_pad_map(tmp)
+    if 'next' not in seen:
+        print(f"\nBROKEN TEST: the second pad's tap never read the shared via map after a kept tap ({seen})")
+        return 2
+    check("5. after a kept tap the next pad's via map holds the ripped net's new copper",
+          seen['next']['shared'] and seen['next']['fresh'],
+          f"a via at {NEW_TRACK_CELL} on the new track: blocked in the shared map {seen['next']['shared']}, "
+          f"in a fresh build {seen['next']['fresh']}")
+
     print(f'\n{N[0] - len(BAD)} of {N[0]} checks hold' + (': FAIL ' + '; '.join(BAD) if BAD else ''))
     return 1 if BAD else 0
+
+
+NEW_TRACK_CELL = (8.0, 13.5)     # on the route the reconnect lays for A round the tap
+
+
+def next_pad_map(tmp):
+    """Two pads of G need a rip: X's tap rips A and is kept once A is routed again round it, then X2's tap reads the
+    pad loop's shared via map (plane_pad_tap.SharedViaMaps), as try_tap_pad does. -> what X2's tap saw at a cell on A's
+    new track: blocked in the shared map, and in a map built fresh from the board."""
+    import repair_planes as rdp
+    import route
+    from kicad_parser import Segment, parse_kicad_pcb
+    from plane_obstacle_builder import build_via_obstacle_map
+    from routing_config import GridCoord
+    path = os.path.join(tmp, 'next.kicad_pcb')
+    write_board(path,
+                [('X', 10.0, 10.0, 'G', 'F.Cu', 0.5, 0.5), ('X2', 16.0, 6.0, 'G', 'F.Cu', 0.5, 0.5),
+                 ('Y', 4.0, 4.0, 'G', 'th', 1.0, 1.0),
+                 ('A1', 6.0, 12.0, 'A', 'F.Cu', 0.5, 0.5), ('A2', 10.0, 12.0, 'A', 'F.Cu', 0.5, 0.5),
+                 ('A3', 14.0, 12.0, 'A', 'F.Cu', 0.5, 0.5)],
+                [('G', 'In1.Cu', FULL)],
+                [(6.0, 12.0, 10.0, 12.0, 'A', 'F.Cu'), (10.0, 12.0, 14.0, 12.0, 'A', 'F.Cu')])
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        pcb = parse_kicad_pcb(path)
+    a = {n.name: i for i, n in pcb.nets.items()}['A']
+    seen = {}
+
+    def no_tap(pad, pad_layer, net_id, pcb_data, tap_config, shared_via_maps=None, **_k):
+        if shared_via_maps is not None:
+            for _ in range(3):              # (a key's whole-board map is built on its third request)
+                m = shared_via_maps.get(tap_config, -1.0)
+            if pad.component_ref == 'X2' and seen.get('kept') and 'next' not in seen:
+                gx, gy = GridCoord(tap_config.grid_step).to_grid(*NEW_TRACK_CELL)
+                fresh = build_via_obstacle_map(pcb_data, tap_config, net_id, verbose=False,
+                                               same_net_pad_clearance=-1.0)
+                seen['next'] = dict(shared=m is not None and bool(m.is_via_blocked(gx, gy)),
+                                    fresh=bool(fresh.is_via_blocked(gx, gy)))
+        return SimpleNamespace(success=False, segments=[], via=None, clearance_used=None, blocked_cells=[],
+                               params_label=None, reused_via_pos=None)
+
+    def rip_tap(pad, pad_layer, net_id, pcb_data, tap_config, config, max_search_radius, via_size, via_drill,
+                max_rip_nets, protected, first_failure, ripped_net_ids, verbose, write_lists=None,
+                shared_via_maps=None, **_k):
+        if pad.component_ref != 'X' or a in protected or seen.get('kept'):
+            return None
+        # (the shared maps told of the rip, as _tap_pad_with_ripup tells them)
+        if shared_via_maps is not None:
+            shared_via_maps.note_net_ripped(a)
+        rdp._rip_net_from_pcb(pcb_data, a)
+        if shared_via_maps is not None:
+            shared_via_maps.resync()
+        if write_lists is not None:
+            for lst in write_lists:
+                lst[:] = [d for d in lst if d.get('net_id') != a]
+        if a not in ripped_net_ids:
+            ripped_net_ids.append(a)
+        seen['kept'] = True
+        return SimpleNamespace(
+            success=True, clearance_used=None, blocked_cells=[], params_label=None, reused_via_pos=None,
+            via={'x': TAP_VIA[0], 'y': TAP_VIA[1], 'size': 0.5, 'drill': 0.3, 'layers': ['F.Cu', 'B.Cu'],
+                 'net_id': net_id},
+            segments=[{'start': (10.0, 10.0), 'end': TAP_VIA, 'width': 0.15, 'layer': 'F.Cu', 'net_id': net_id}])
+
+    def sub_route(_input, _output, net_names, **k):
+        board = k.get('pcb_data')
+        if list(net_names) != ['A'] or board is None:
+            return 0, len(net_names), 0.0, {'results': []}
+        way = [(6.0, 12.0), (6.0, 13.5), (10.0, 13.5), (10.0, 12.0), (14.0, 12.0)]
+        laid = [Segment(start_x=p[0], start_y=p[1], end_x=q[0], end_y=q[1], width=0.15, layer='F.Cu', net_id=a)
+                for p, q in zip(way, way[1:])]
+        board.segments.extend(laid)
+        return 1, 0, 0.0, {'results': [{'net_id': a, 'new_segments': laid, 'new_vias': []}]}
+
+    keep = (rdp.tap_pad_with_escalation, rdp._tap_pad_with_ripup, route.batch_route)
+    rdp.tap_pad_with_escalation, rdp._tap_pad_with_ripup, route.batch_route = no_tap, rip_tap, sub_route
+    try:
+        with contextlib.redirect_stdout(buf):
+            rdp.repair_planes(path, '', ['G'], ['In1.Cu'], track_width=0.15, clearance=0.15,
+                              zone_clearance=0.15, grid_step=0.1, via_size=0.5, via_drill=0.3,
+                              routing_layers=list(LAYERS), pcb_data=pcb, return_results=True, dry_run=True,
+                              rip_blocker_nets=True)
+    finally:
+        rdp.tap_pad_with_escalation, rdp._tap_pad_with_ripup, route.batch_route = keep
+    if os.environ.get('SHOW'):
+        print(buf.getvalue())
+    return seen
 
 
 if __name__ == '__main__':

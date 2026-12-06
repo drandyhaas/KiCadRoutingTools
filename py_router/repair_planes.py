@@ -2134,6 +2134,13 @@ def _repair_planes_all(
                                                if id(d) not in gone]
                             all_new_segments[:] = [d for d in all_new_segments
                                                    if id(d) not in gone]
+                            # The reconnect laid the victims' new copper
+                            # without telling the shared via maps, and the
+                            # caller's note_pass_copper re-syncs their copper
+                            # counts: kept, the next pad's tap read a map
+                            # without that copper and could put its via on
+                            # a victim's new track. Built again on demand.
+                            shared_maps.drop_maps()
                             print(f"    Pad {label} ({pad_layer})...",
                                   end=" ", flush=True)
                             return rr
