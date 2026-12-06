@@ -88,6 +88,60 @@ impl BlockedBitmap {
         }
     }
 
+    /// Is any cell of the rectangle [lo_x..=hi_x] x [lo_y..=hi_y] set on
+    /// `layer`? The same answer as OR-ing `test()` over every cell of it, read
+    /// a 64-bit word at a time. `None` when the window alone cannot answer:
+    /// the rectangle leaves the window while this layer holds overflow cells
+    /// (the caller then tests cell by cell).
+    #[inline]
+    fn any_in_rect(&self, lo_x: i32, hi_x: i32, lo_y: i32, hi_y: i32,
+                   layer: usize) -> Option<bool> {
+        let no_overflow = self.overflow[layer].is_empty();
+        if self.width == 0 {
+            return if no_overflow { Some(false) } else { None };
+        }
+        let (wx1, wy1) = (self.min_x + self.width - 1, self.min_y + self.height - 1);
+        if !no_overflow
+            && (lo_x < self.min_x || hi_x > wx1 || lo_y < self.min_y || hi_y > wy1) {
+            return None;
+        }
+        let (cx0, cx1) = (lo_x.max(self.min_x), hi_x.min(wx1));
+        let (cy0, cy1) = (lo_y.max(self.min_y), hi_y.min(wy1));
+        if cx0 > cx1 || cy0 > cy1 {
+            return Some(false);
+        }
+        let base = layer * self.words_per_layer;
+        let w = self.width as usize;
+        let (dx0, dx1) = ((cx0 - self.min_x) as usize, (cx1 - self.min_x) as usize);
+        for y in cy0..=cy1 {
+            let row = (y - self.min_y) as usize * w;
+            if self.range_any(base, row + dx0, row + dx1) {
+                return Some(true);
+            }
+        }
+        Some(false)
+    }
+
+    /// Any bit set in the inclusive bit range [i0, i1] of the layer at `base`?
+    #[inline]
+    fn range_any(&self, base: usize, i0: usize, i1: usize) -> bool {
+        let (w0, w1) = (i0 >> 6, i1 >> 6);
+        let lo_mask = !0u64 << (i0 & 63);
+        let hi_mask = !0u64 >> (63 - (i1 & 63));
+        if w0 == w1 {
+            return self.bits[base + w0] & lo_mask & hi_mask != 0;
+        }
+        if self.bits[base + w0] & lo_mask != 0 {
+            return true;
+        }
+        for k in (w0 + 1)..w1 {
+            if self.bits[base + k] != 0 {
+                return true;
+            }
+        }
+        self.bits[base + w1] & hi_mask != 0
+    }
+
     /// Mark a cell blocked (refcount transitioned 0 -> 1).
     fn set(&mut self, gx: i32, gy: i32, layer: usize) {
         if self.idx(gx, gy).is_none() {
@@ -1164,6 +1218,21 @@ impl GridObstacleMap {
         false
     }
 
+    /// True when no cell of the rectangle [lo_x..=hi_x] x [lo_y..=hi_y] can be
+    /// blocked on `layer`: neither blocked bitmap has a bit in it and no BGA
+    /// zone can block (is_blocked reads nothing else). False means only "some
+    /// cell may block" -- the caller then runs its exact per-cell test, which
+    /// also applies the source/target override.
+    #[inline]
+    pub fn rect_surely_free(&self, lo_x: i32, hi_x: i32, lo_y: i32, hi_y: i32,
+                            layer: usize) -> bool {
+        layer < self.num_layers
+            && self.bga_zones.is_empty()
+            && self.blocked_bitmap.any_in_rect(lo_x, hi_x, lo_y, hi_y, layer) == Some(false)
+            && self.static_blocked_bitmap.any_in_rect(lo_x, hi_x, lo_y, hi_y, layer)
+                == Some(false)
+    }
+
     /// Check if cell is blocked with extra margin (for wide tracks)
     /// Checks all cells within margin radius - if any is blocked, returns true.
     /// This is O(margin^2) so only use for wide power tracks.
@@ -1213,6 +1282,11 @@ impl GridObstacleMap {
         let hi_x = gx1.max(gx2) + rc;
         let lo_y = gy1.min(gy2) - rc;
         let hi_y = gy1.max(gy2) + rc;
+        // Nothing in the box can block: the per-cell scan below would find
+        // nothing either (most moves of a wide track, read a word at a time).
+        if self.rect_surely_free(lo_x, hi_x, lo_y, hi_y, layer) {
+            return false;
+        }
         let (ax, ay) = (gx1 as f64, gy1 as f64);
         let dx = (gx2 - gx1) as f64;
         let dy = (gy2 - gy1) as f64;
@@ -1558,5 +1632,36 @@ impl GridObstacleMap {
             self.blocked_vias_rungs.push(CountGrid::default());
         }
         &mut self.blocked_vias_rungs[idx]
+    }
+}
+
+#[cfg(test)]
+mod rect_tests {
+    use super::*;
+
+    /// any_in_rect answers exactly what OR-ing test() over the rectangle does,
+    /// across word boundaries, a grown window, and overflow cells.
+    #[test]
+    fn any_in_rect_matches_cell_by_cell() {
+        let mut bm = BlockedBitmap::new(2);
+        let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = move || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed };
+        for _ in 0..400 {
+            let (x, y) = ((next() % 300) as i32 - 150, (next() % 300) as i32 - 150);
+            bm.set(x, y, (next() % 2) as usize);
+        }
+        // A far cell beyond the capped window lands in overflow on layer 1.
+        bm.set(1 << 20, 1 << 20, 1);
+        for case in 0..20000 {
+            let layer = (next() % 2) as usize;
+            let lo_x = (next() % 420) as i32 - 210;
+            let lo_y = (next() % 420) as i32 - 210;
+            let (hi_x, hi_y) = (lo_x + (next() % 70) as i32, lo_y + (next() % 12) as i32);
+            let brute = (lo_x..=hi_x).any(|x| (lo_y..=hi_y).any(|y| bm.test(x, y, layer)));
+            match bm.any_in_rect(lo_x, hi_x, lo_y, hi_y, layer) {
+                Some(v) => assert_eq!(v, brute, "case {case} layer {layer} [{lo_x},{hi_x}]x[{lo_y},{hi_y}]"),
+                None => assert_eq!(layer, 1, "only the overflow layer may defer"),
+            }
+        }
     }
 }

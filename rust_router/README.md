@@ -5,7 +5,7 @@ The compiled half of KiCad Routing Tools: the Python extension module
 searches and obstacle map, the placer's per-move kernels, and the grid searches
 of the `awx/` whole-route bus router. The rest is Python that calls in here.
 
-**Current Version: 0.24.3** (the crate version in `Cargo.toml`)
+**Current Version: 0.24.4** (the crate version in `Cargo.toml`)
 
 > **Release note:** the newest published release is
 > [v0.24.1](https://github.com/drandyhaas/KiCadRoutingTools/releases/tag/v0.24.1)
@@ -454,6 +454,22 @@ src/
 - **Placement kernels**: the trees and gap trees keep the Python's float expressions in order; the crossing and pad-hit kernels skip pairs whose boxes cannot meet; the congestion kernels sum a move's change over the cells it reaches, so their totals can differ from a whole-window Python sum in the last bits
 
 ## Version History
+
+### 0.24.4 (2026-12-06)
+- **A wide track's clearance test reads a clear box a word at a time**
+  (`obstacle_map.rs`, `router.rs`). `segment_blocked` tested every cell of
+  each move's bounding box, two bitmap loads per cell, before taking the
+  step: hundreds of loads per expansion for a 1.0 mm power track on a 0.1 mm
+  grid. `BlockedBitmap::any_in_rect` now reads the box a 64-bit word per row
+  span, and `GridObstacleMap::rect_surely_free` answers "nothing here can
+  block" from both bitmaps; the A* asks it once per expanded node for the box
+  of all eight moves, and `segment_blocked` once per move, and only a box
+  holding a set bit (or a BGA zone, or overflow cells outside the window)
+  goes on to the exact per-cell capsule test. Routes are unchanged: a clear
+  box is exactly the case where that test finds nothing. A unit test holds
+  `any_in_rect` to the cell-by-cell answer on 20,000 random boxes, overflow
+  included. A two-layer board whose power nets route at 0.6-1.0 mm: the
+  route step 1487 s -> 737 s, the same board segment for segment.
 
 ### 0.24.3 (2026-12-02)
 - **Geometry kernels** (`geometry_kernels.rs`) for three pure-compute Python

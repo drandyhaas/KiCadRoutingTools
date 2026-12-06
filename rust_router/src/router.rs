@@ -660,6 +660,16 @@ impl GridSearch {
         // direction loop (G2: no track on a forbidden source layer; it was an
         // unconditional first-iteration `break` inside the loop).
         if !router.layer_forbidden(current.layer as usize) {
+            // A wide track: when the box holding all eight moves' capsules is
+            // clear, no move here is blocked -- one word-wise read of the box
+            // stands for eight cell-by-cell capsule scans.
+            let margin_here = self.opts.track_margin.at(current.layer as usize);
+            let moves_all_free = margin_here > 0.0 && {
+                let rc = margin_here.ceil() as i32 + 1;
+                obstacles.rect_surely_free(current.gx - rc, current.gx + rc,
+                                           current.gy - rc, current.gy + rc,
+                                           current.layer as usize)
+            };
             for (dx, dy) in DIRECTIONS {
                 // Just came through a via: only the exact pre-via direction is allowed
                 if let Some((req_dx, req_dy)) = required_direction {
@@ -685,9 +695,9 @@ impl GridSearch {
                 let ngx = current.gx + dx;
                 let ngy = current.gy + dy;
 
-                if obstacles.segment_blocked(current.gx, current.gy, ngx, ngy,
-                                             current.layer as usize,
-                                             self.opts.track_margin.at(current.layer as usize)) {
+                if !moves_all_free
+                    && obstacles.segment_blocked(current.gx, current.gy, ngx, ngy,
+                                                 current.layer as usize, margin_here) {
                     sink.on_blocked(ngx, ngy, current.layer);
                     continue;
                 }
