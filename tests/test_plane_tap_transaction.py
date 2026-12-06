@@ -28,6 +28,8 @@ on that net's own track (or, in check 3, nothing); the reconnect of a ripped net
 5. A tap is kept, and the next pad's tap reads the pad loop's shared via map: the ripped net's new copper is in it.
    The reconnect lays that copper without telling the map, and the kept tap's own notice re-syncs the map's copper
    counts, so without the kept path dropping the maps the next tap read a map with a via site open on the new track.
+6. An undone transaction's copper does not ship, so the smallest clearance it used (the output's DRC floor) and its
+   narrowings (fab_tiers' disclosure) go back with it.
 """
 import contextlib
 import io
@@ -230,6 +232,24 @@ def main():
           seen['next']['shared'] and seen['next']['fresh'],
           f"a via at {NEW_TRACK_CELL} on the new track: blocked in the shared map {seen['next']['shared']}, "
           f"in a fresh build {seen['next']['fresh']}")
+
+    # 6. what an undone transaction disclosed of its copper goes with it
+    import clearance_ledger
+    import fab_tiers
+    from kicad_parser import parse_kicad_pcb
+    from plane_pad_tap import note_clearance_used
+    from repair_planes import _BoardState
+    with contextlib.redirect_stdout(io.StringIO()):
+        pcb = parse_kicad_pcb(os.path.join(tmp, 'next.kicad_pcb'))
+    marks = lambda: (pcb.board_info.min_clearance_used, clearance_ledger.get_min(),  # noqa: E731
+                     len(fab_tiers._LEDGER['narrowed']))
+    before = marks()
+    was = _BoardState(pcb)
+    note_clearance_used(pcb, 0.01, net_id=1, requested=0.15, site='an undone reconnect')
+    laid = marks()
+    was.restore()
+    check('6. an undone transaction lowers no clearance floor and names no narrowing',
+          laid != before and marks() == before, f'before {before}, laid {laid}, undone {marks()}')
 
     print(f'\n{N[0] - len(BAD)} of {N[0]} checks hold' + (': FAIL ' + '; '.join(BAD) if BAD else ''))
     return 1 if BAD else 0

@@ -405,8 +405,13 @@ class _BoardState:
     `_rip_tap`). Every track and via with its own values (a sub-run may move
     an end in place), the engine's lists and records in place (their holders
     keep their references), the run's ledgers a nested route shares
-    (rip_up_reroute.RUN_LEDGERS) and the corridor ghosts. Restoring it also
-    invalidates what was computed from the copper in between."""
+    (rip_up_reroute.RUN_LEDGERS), the corridor ghosts, and what the run
+    discloses of its copper: the smallest clearance it used (the board's
+    `min_clearance_used` and clearance_ledger, which set the output's DRC
+    floor) and fab_tiers' narrowings -- copper an undone transaction laid
+    does not ship, so it lowers no floor and is named in no disclosure.
+    Restoring it also invalidates what was computed from the copper in
+    between."""
 
     @staticmethod
     def _copy(v):
@@ -426,6 +431,15 @@ class _BoardState:
                         if hasattr(pcb_data, n)}
         self.ghosts = ghosts
         self.ghost_nets = ghosts.held() if ghosts is not None else None
+        import clearance_ledger
+        import fab_tiers
+        self.min_used = pcb_data.board_info.min_clearance_used
+        self.ledger_min = clearance_ledger.get_min()
+        led = fab_tiers._LEDGER
+        self.fab_ledger = {'narrowed': [dict(r) for r in led['narrowed']],
+                           'fab_tier': list(led['fab_tier']),
+                           'ceiling_lowered': {k: dict(r) for k, r in
+                                               led['ceiling_lowered'].items()}}
 
     def copper(self, net_id):
         """(tracks, vias) the net had when the state was taken"""
@@ -461,6 +475,14 @@ class _BoardState:
                 setattr(self.pcb, n, was)
         if self.ghosts is not None:
             self.ghosts.hold(self.ghost_nets)
+        import clearance_ledger
+        import fab_tiers
+        self.pcb.board_info.min_clearance_used = self.min_used
+        clearance_ledger._min_clearance = self.ledger_min
+        fab_tiers._LEDGER['narrowed'] = [dict(r) for r in self.fab_ledger['narrowed']]
+        fab_tiers._LEDGER['fab_tier'] = list(self.fab_ledger['fab_tier'])
+        fab_tiers._LEDGER['ceiling_lowered'] = {
+            k: dict(r) for k, r in self.fab_ledger['ceiling_lowered'].items()}
         bump_copper_epoch(self.pcb)
         try:
             from plane_fill_model import _CACHE_ATTR
