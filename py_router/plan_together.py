@@ -213,6 +213,8 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     (names: not every piece reached), rounds, vias, seconds). `search`: 'py' for this module's own search (the crate's
     plan_search is the same search, and is used where the crate has it)."""
     from routing_config import REFERENCE_GRID_STEP
+    from connectivity import endpoint_reaches_pad
+    from geometry_utils import via_copper_layers
     t0 = time.time()
     log = log or (lambda *_a: None)
     layers = list(config.layers)
@@ -310,9 +312,35 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             li = lidx.get(s.layer, -1)
             link[a, li].append((b, li)); link[b, li].append((a, li))
         via_at = {K(v.x, v.y) for v in vias[nid]}
+        # (THE PAD'S COPPER, not its centre alone: a track's end or a via of the net ON the pad --
+        # connectivity.endpoint_reaches_pad, the one predicate the graders read -- joins it wherever it stands on it. Read
+        # at the pad's centre only, a fanout's stub that left a ball 2 um off its centre, and a via in a ball's pad 3 um
+        # off it, were no copper of the ball's: its piece the pad alone, walled in by the array round it, and the net
+        # read "no way" every round -- 23 nets of one board left to the router's search that way, 9 of them shipped open)
+        ends_ = collections.defaultdict(list)        # (a 1 mm cell -> [(x, y, radius, layer names, its points)])
+        for s in segs[nid]:
+            if s.layer in lidx:
+                for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y)):
+                    ends_[int(x // 1.0), int(y // 1.0)].append((x, y, s.width / 2.0, [s.layer],
+                                                                [(K(x, y), lidx[s.layer])]))
+        for v in vias[nid]:
+            ends_[int(v.x // 1.0), int(v.y // 1.0)].append((v.x, v.y, v.size / 2.0, via_copper_layers(v, layers),
+                                                            [(K(v.x, v.y), li) for li in range(nL)]))
+
+        def on_pad(q):
+            """the points of the net's track ends and vias that stand on the pad `q`'s copper, on a layer it has"""
+            r_ = max(q.size_x, q.size_y) / 2.0 + 1.0
+            out_ = []
+            for ci in range(int((q.global_x - r_) // 1.0), int((q.global_x + r_) // 1.0) + 1):
+                for cj in range(int((q.global_y - r_) // 1.0), int((q.global_y + r_) // 1.0) + 1):
+                    for x, y, rad, lys, pts in ends_.get((ci, cj), ()):
+                        if endpoint_reaches_pad(x, y, rad, lys, q):
+                            out_ += pts
+            return out_
 
         def reach(q):
             got, todo = set(), [(K(q.global_x, q.global_y), li) for li in range(nL) if _on(q.layers, layers[li])]
+            todo += on_pad(q)
             while todo:
                 st = todo.pop()
                 if st in got:
