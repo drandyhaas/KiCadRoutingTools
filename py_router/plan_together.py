@@ -399,8 +399,20 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         vown = np.where(a_ == 0, vown, np.where(vown == 0, a_, np.where(vown == a_, vown, -1)))
     del p_v
     vown[vblk] = -1
-    # (no via on a pad of the planned nets, the net's own included: a pad's reach for a via's rim, and a cell more)
-    vown[(_paint(pcb, want, layers, via, h, h, I0, J0, W, H, pads_only=True) != 0).any(axis=0)] = -1
+    # (no via on a pad of the planned nets, the net's own included: a pad's reach for a via's rim, and a cell more --
+    # but A NET'S OWN SMD PAD IS OPEN TO ITS VIA ONCE THE NET HAS NO OTHER WAY (search), as the router's search
+    # drops one in a boxed pad: those places kept, each net's. Closed to it for good, a pin walled on its own layer
+    # read "no way" and was left to the search after the plan's routes had taken the ground beneath it, and shipped
+    # open. Only then: a via in a pad is one the fab must fill and cap. A drilled pad stays closed: a barrel shares
+    # no hole)
+    in_pad = (_paint(pcb, want, layers, via, h, h, I0, J0, W, H, pads_only=True) != 0).any(axis=0)
+    drilled_ = types.SimpleNamespace(nets={n_: types.SimpleNamespace(pads=[q for q in pcb.nets[n_].pads
+                                                                           if (q.drill or 0) > 0])
+                                           for n_ in want if n_ in pcb.nets})
+    own_pad = in_pad & ~(_paint(drilled_, want, layers, via, h, h, I0, J0, W, H, pads_only=True) != 0).any(axis=0) \
+        & (vown > 0)
+    pad_net = np.where(own_pad, vown, 0)            # (the net whose own pad it is: no other's reach on the place)
+    vown[in_pad] = -1
     own[blk] = -1
     if exits > 0:
         # THE WAY OUT OF EVERY OTHER ESCAPE kept: ahead of a track's loose end (no pad, via or track of its net at
@@ -429,8 +441,14 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         if ghosts:
             fake = _types.SimpleNamespace(nets={}, segments=ghosts, vias=[])
             own[_paint(fake, {-7}, layers, track, clearance, h, I0, J0, W, H) != 0] = -1
-            vown[(_paint(fake, {-7}, layers, via, clearance, h, I0, J0, W, H) != 0).any(axis=0)] = -1
+            g_v = (_paint(fake, {-7}, layers, via, clearance, h, I0, J0, W, H) != 0).any(axis=0)
+            vown[g_v] = -1
+            own_pad &= ~g_v
         rep['exits'] = len(ghosts)
+    pad_vias = collections.defaultdict(list)      # (a net -> the places in its own SMD pads, opened to it when boxed)
+    at_ = np.flatnonzero(own_pad.reshape(-1))
+    for u, n_ in zip(at_.tolist(), pad_net.reshape(-1)[at_].tolist()):
+        pad_vias[int(n_)].append(u)
     OWN = own.reshape(-1).tolist()
     VOWN = vown.reshape(-1).tolist()
     INZ = inz.reshape(-1).tolist()
@@ -758,7 +776,25 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                 for i, o in zip(k, old):
                     VOWN[i] = o
 
+    boxed_in = set()      # (nets a leg of which found no way while their own SMD pads were closed to their vias)
+
     def search(s, pf):
+        """the net's route (search_net) -- and where a leg of it found no way, its own SMD pads opened to its via for
+        good and the net searched again: opened here, with no keep-out or own via's floor holding a place closed, so
+        that each stays closed while it binds and nothing closes a pad again when it lets go"""
+        out = search_net(s, pf)
+        nid = s['nid']
+        if nid in boxed_in:
+            boxed_in.discard(nid)
+            for u in pad_vias.pop(nid, ()):
+                VOWN[u] = nid
+                if fast is not None:
+                    VOWN_A[u] = nid
+            no_way.difference_update([k for k in no_way if k[0] == nid])
+            out = search_net(s, pf)
+        return out
+
+    def search_net(s, pf):
         """the net's route: its legs' cells one leg after another, None between two -- found with the keep-outs that
         bind the net closed to it (keep_off), as the router's own search of the net is. A leg after the first rides
         the vias of the legs before it (a barrel joins every layer: its cells are the net's copper) and lays none
@@ -843,8 +879,10 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         wide_ = window(src, tgt, WIN_GROW * (WIN_MAX - 1), near=False)
         if way is None and wide_ != win_:
             way = search_leg_in(nid, pf, src, tgt, txy, wide_)
-            if way is None:
-                no_way.add(key)
+        if way is None and wide_ != win_:
+            no_way.add(key)
+        if way is None and pad_vias.get(nid):
+            boxed_in.add(nid)               # (its own pads opened once its search is over: search)
         return way
 
     def search_leg_in(nid, pf, src, tgt, txy, win):
