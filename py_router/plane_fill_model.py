@@ -195,6 +195,8 @@ def _dilate_disc(mask, radius_cells):
         for dj in range(-k, k + 1):
             if (di == 0 and dj == 0) or di * di + dj * dj > radius_cells ** 2:
                 continue
+            if abs(di) >= n_i or abs(dj) >= n_j:
+                continue        # (shifted past the mask: it adds nothing)
             src = mask[max(0, di):n_i + min(0, di), max(0, dj):n_j + min(0, dj)]
             dst = out[max(0, -di):n_i + min(0, -di), max(0, -dj):n_j + min(0, -dj)]
             dst |= src
@@ -803,26 +805,26 @@ class ZoneFillModel:
             all of it), and within the gap of the pour's outline `rings`,
             measured exactly -- where the pour fills to its outline, as a
             split plane's island does, its edge IS the outline, and a neck of
-            this zone beside it is as wide as KiCad's."""
-            ii, jj = np.nonzero(kept)
-            if ii.size == 0:
-                return
-            bx0 = om.x0 + ii.min() * om.cell
-            bx1 = om.x0 + (ii.max() + 1) * om.cell
-            by0 = om.y0 + jj.min() * om.cell
-            by1 = om.y0 + (jj.max() + 1) * om.cell
+            this zone beside it is as wide as KiCad's. `kept` None: the pour
+            fills its whole outline (a teardrop), and the outline alone is
+            given way to."""
+            if kept is None:
+                bx0 = min(x for x, _ in rings[0])
+                bx1 = max(x for x, _ in rings[0])
+                by0 = min(y for _, y in rings[0])
+                by1 = max(y for _, y in rings[0])
+            else:
+                ii, jj = np.nonzero(kept)
+                if ii.size == 0:
+                    return
+                bx0 = om.x0 + ii.min() * om.cell
+                bx1 = om.x0 + (ii.max() + 1) * om.cell
+                by0 = om.y0 + jj.min() * om.cell
+                by1 = om.y0 + (jj.max() + 1) * om.cell
 
-            def near(xs_, ys_, step, R):
-                io = np.floor((xs_ - om.x0) / om.cell).astype(np.int64)
-                jo = np.floor((ys_ - om.y0) / om.cell).astype(np.int64)
-                vi = (io >= 0) & (io < om.nx)
-                vj = (jo >= 0) & (jo < om.ny)
-                k = np.zeros((len(xs_), len(ys_)), dtype=bool)
-                if vi.any() and vj.any():
-                    k[np.ix_(vi, vj)] = kept[np.ix_(io[vi], jo[vj])]
-                k = _dilate_disc(k, (R + om.cell / 2.0) / step)
-                # ... and within R of the outline: inside it (even-odd), or
-                # within R of an edge
+            def _ring_near(xs_, ys_, R):
+                """Within R of the pour's outline: inside it (even-odd), or
+                within R of an edge."""
                 ring_in = _rings_inside_rows(xs_, ys_, rings).T
                 for ring in rings:
                     for q in range(len(ring)):
@@ -842,6 +844,27 @@ class ZoneFillModel:
                             if l2 > 0 else 0.0
                         ring_in[a0:a1, b0:b1] |= \
                             (X - t * ux) ** 2 + (Y - t * uy) ** 2 < R * R
+                return ring_in
+
+            def near(xs_, ys_, step, R):
+                ring_in = _ring_near(xs_, ys_, R)
+                if kept is None:
+                    return ring_in
+                # the kept fill sampled on the window grown by the disc, so
+                # fill just past the window's edge grows into it too
+                rad = (R + om.cell / 2.0) / step
+                pad = int(math.floor(rad)) + 1
+                n_x, n_y = len(xs_), len(ys_)
+                xp = xs_[0] + step * np.arange(-pad, n_x + pad)
+                yp = ys_[0] + step * np.arange(-pad, n_y + pad)
+                io = np.floor((xp - om.x0) / om.cell).astype(np.int64)
+                jo = np.floor((yp - om.y0) / om.cell).astype(np.int64)
+                vi = (io >= 0) & (io < om.nx)
+                vj = (jo >= 0) & (jo < om.ny)
+                k = np.zeros((len(xp), len(yp)), dtype=bool)
+                if vi.any() and vj.any():
+                    k[np.ix_(vi, vj)] = kept[np.ix_(io[vi], jo[vj])]
+                k = _dilate_disc(k, rad)[pad:pad + n_x, pad:pad + n_y]
                 return k & ring_in
             R = gap + _cm
             i0, i1, j0, j1 = _win(bx0 - R, bx1 + R, by0 - R, by1 + R,
@@ -860,11 +883,27 @@ class ZoneFillModel:
                               near(fxs[i0:i1], fys[j0:j1], fc, gap)))
 
         _prio = getattr(zone, 'priority', 0) or 0
-        for o in getattr(pcb_data, 'zones', None) or ():
-            if (o is zone or getattr(o, 'layer', None) != layer
-                    or not getattr(o, 'net_id', 0) or o.net_id == net_id
-                    or len(getattr(o, 'polygon', None) or ()) < 3
-                    or (getattr(o, 'priority', 0) or 0) <= _prio):
+        # (highest first: each higher pour's model then finds the pours above
+        # it already built, and no chain of priorities recurses)
+        _higher = sorted(
+            (o for o in getattr(pcb_data, 'zones', None) or ()
+             if o is not zone and getattr(o, 'layer', None) == layer
+             and getattr(o, 'net_id', 0) and o.net_id != net_id
+             and len(getattr(o, 'polygon', None) or ()) >= 3
+             and (getattr(o, 'priority', 0) or 0) > _prio),
+            key=lambda o: -(getattr(o, 'priority', 0) or 0))
+        for o in _higher:
+            rings = ([list(o.polygon)] + [list(h) for h in
+                                          (getattr(o, 'holes', None) or ())
+                                          if len(h) >= 3])
+            oc = getattr(o, 'clearance', None)
+            ogap = max(guard_base, oc if oc is not None else 0.0,
+                       _nc.get(o.net_id, 0.0))
+            if getattr(o, 'teardrop', False):
+                # a teardrop fills its own small outline: given way to as
+                # that outline, with no model of its own -- a board carries
+                # them by the thousand, each a model of the whole board
+                _give_way(None, None, rings, ogap)
                 continue
             om = get_zone_model(pcb_data, o)
             if om is None:
@@ -872,13 +911,7 @@ class ZoneFillModel:
             kept = kept_fill(pcb_data, o, om)
             if kept is None:
                 continue
-            oc = getattr(o, 'clearance', None)
-            _give_way(kept, om,
-                      [list(o.polygon)] + [list(h) for h in
-                                           (getattr(o, 'holes', None) or ())
-                                           if len(h) >= 3],
-                      max(guard_base, oc if oc is not None else 0.0,
-                          _nc.get(o.net_id, 0.0)))
+            _give_way(kept, om, rings, ogap)
 
         # NOT MODELLED HERE: neighbour-zone pullback between pours of the SAME
         # priority (#483 item 6). KiCad's filler also keeps zone-to-zone
@@ -1257,7 +1290,26 @@ class IslandFillModel(ZoneFillModel):
 
 def kept_fill(pcb_data, zone, m):
     """The fill of `zone` (model `m`, on its grid) that KiCad's filler KEEPS:
-    a bool mask, or None when the model holds no fill.
+    a bool mask, or None when the model holds no fill. Kept on the model for
+    the board's copper state (_copper_key): every lower pour on the layer asks
+    for it, and the islands its net's copper touches change only with that
+    copper (_kept_fill)."""
+    if m is None or not getattr(m, 'ok', False):
+        return None
+    key = _copper_key(pcb_data)
+    memo = getattr(m, '_kept_memo', None)
+    if memo is not None and _same_key(memo[0], key):
+        return memo[1]
+    fill = _kept_fill(pcb_data, zone, m)
+    try:
+        m._kept_memo = (key, fill)
+    except AttributeError:
+        pass
+    return fill
+
+
+def _kept_fill(pcb_data, zone, m):
+    """kept_fill, computed.
 
     KiCad removes an island of a pour that no item of its net touches
     (island_removal_mode 0, its default; mode 2 keeps one of at least

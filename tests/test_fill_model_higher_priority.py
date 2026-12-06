@@ -13,6 +13,12 @@ shipped open.
 
 Pours of the SAME priority stay unmodelled (#483 item 6, pinned in
 tests/test_fill_model_netclass_483.py).
+
+Also: a higher pour beside the lower one's edge -- its fill just past the
+lower pour's grid -- builds, and its gap is kept up to that edge (a split
+plane's islands side by side raised in the grow before); a teardrop is given
+way to as its outline, with no model of its own; and a long chain of
+priorities builds without recursing.
 """
 import os
 import sys
@@ -22,6 +28,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'py_router'))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'py_tools'))
 
+import plane_fill_model as PFM                                         # noqa: E402
 from plane_fill_model import ZoneFillModel, get_zone_model, kept_fill  # noqa: E402
 
 LOW = [(0.0, 0.0), (10.0, 0.0), (10.0, 4.0), (0.0, 4.0)]
@@ -119,6 +126,48 @@ def main():
     c = ZoneFillModel(pcb, low, conservative=True, hole_clearance=0.0)
     assert c.ok and c.query_component(2.0, 2.0) != c.query_component(8.0, 2.0), \
         "a conservative model poured through a higher pour's kept fill"
+
+    # A higher pour just past the lower one's edge (a split plane's islands
+    # side by side): the model builds, and keeps the pair's gap from that
+    # pour's fill right up to its own edge.
+    for gap in (0.05, 0.1, 0.15, 0.2, 0.3):
+        hi = zone(2, 1, [(0.0, 4.0 + gap), (10.0, 4.0 + gap), (10.0, 8.0), (0.0, 8.0)])
+        pcb = board([low, hi], pads=[pad(2, 5.0, 6.0)])
+        m = ZoneFillModel(pcb, low)
+        assert m.ok, f"no model with a higher pour {gap} mm past the edge"
+        assert m.query_component(5.0, 3.85), f"over-carved by a higher pour {gap} mm past the edge"
+    # ...the higher pour's fill just past the lower one's grid still keeps
+    # its clearance (0.1) from it: no fill at 3.97, 0.08 from that fill
+    hi = zone(2, 1, [(0.0, 4.05), (10.0, 4.05), (10.0, 8.0), (0.0, 8.0)])
+    m = ZoneFillModel(board([low, hi], pads=[pad(2, 5.0, 6.0)]), low)
+    assert not m.query_component(5.0, 3.97), \
+        "the lower pour filled within the clearance of a higher pour's fill past its grid"
+
+    # A teardrop of another net, above this pour's priority: given way to as
+    # its outline, and no model of its own is built.
+    td = zone(2, 30000, [(4.8, 1.8), (5.6, 1.8), (5.6, 2.2), (4.8, 2.2)])
+    td.teardrop = True
+    pcb = board([low, td], pads=[pad(2, 5.0, 2.0)])
+    m = get_zone_model(pcb, low)
+    assert m is not None and not m.query_component(5.2, 2.0), \
+        "the lower pour filled a teardrop's outline"
+    assert m.query_component(5.2, 2.6), "over-carved round a teardrop"
+    assert not any(k[2] == id(td) for k in getattr(pcb, PFM._CACHE_ATTR)), \
+        "a model was built for a teardrop"
+
+    # A chain of priorities, listed lowest first: no recursion through the
+    # chain (each higher pour finds those above it built).
+    n = 400
+    zs = [zone(i + 1, i, [(0.0, i * 0.01), (10.0, i * 0.01), (10.0, 4.0), (0.0, 4.0)]) for i in range(n)]
+    pcb = board(zs, pads=[pad(n, 5.0, 3.9)])
+    m = get_zone_model(pcb, zs[0])
+    assert m is not None, "a chain of priorities did not build"
+
+    # kept_fill is computed once per copper state.
+    hi = zone(2, 1, band)
+    pcb = board([low, hi], pads=[pad(2, 5.0, 2.0)])
+    om = get_zone_model(pcb, hi)
+    assert kept_fill(pcb, hi, om) is kept_fill(pcb, hi, om), "kept_fill recomputed"
 
     print("PASS: a pour gives way to the kept fill of higher-priority pours")
 
