@@ -21,10 +21,12 @@ the doubled stretch stops and joins them there. Checked:
      the middle, one on another layer, a middle whose tail carries the net's
      via, and an overlap that starts further up the middle than its end stub;
   3. the issue's route end to end: no Z* net has copper laid along itself,
-     Z0's skew is read on copper counted once, and the other pairs' records
-     are what they were. Since #1441 corrected the coupled middle's search,
-     Z9 no longer routes as a pair here and its doubled leg is gone; Z0_P's,
-     beside its via, is the fold this route exercises.
+     and the pairs' records are what they were. Since #1441 corrected the
+     coupled middle's search, Z9 no longer routes as a pair here and its
+     doubled leg is gone; and since a hybrid leg's lane is priced rather than
+     rewarded (grid_router 0.24.5), Z0_P keeps beside its partner and no leg
+     of this route runs along its middle at all, so the route folds nothing.
+     The fold is 1 and 1b's, on that geometry built directly.
 """
 import json
 import os
@@ -147,18 +149,13 @@ def the_route(td):
     with open(evidence(summary, 'the summary'), encoding='utf-8') as fh:
         doc = json.load(fh)
     recs = {x['pair']: x for x in doc.get('intra_pair_matching') or []}
-    ok('leg fold (#1873)' in log and 'net 114 joins its coupled middle 0.650 mm' in log,
-       "the step says where it folded a leg (Z0_P, off its own via)")
     ok('Self-overlap:' not in log and not any(x.get('self_overlap_mm') for x in recs.values()),
        "no pair has copper laid along itself")
-    z0 = recs.get('/IO_Banks/Z0') or {}
-    ok(z0.get('status') == 'unmatched' and abs((z0.get('delta_mm') or 0) - 0.1431) < 1e-4,
-       f"Z0's skew is read on copper counted once (1.31 mm with the stretch doubled): "
-       f"{z0.get('status')} {z0.get('delta_mm')}")
-    want = {'/IO_Banks/Z1': ('matched', 0.0006), '/IO_Banks/Z3': ('within-tolerance', 0.0155),
-            '/IO_Banks/Z6': ('matched', 0.0006), '/IO_Banks/Z8': ('unmatched', 0.1362)}
+    want = {'/IO_Banks/Z0': ('matched', 0.0192), '/IO_Banks/Z1': ('matched', 0.0035),
+            '/IO_Banks/Z3': ('within-tolerance', 0.0155), '/IO_Banks/Z6': ('matched', 0.0006),
+            '/IO_Banks/Z8': ('unmatched', 0.1431)}
     got = {k: (recs.get(k, {}).get('status'), recs.get(k, {}).get('delta_mm')) for k in want}
-    ok(got == want, f"the other pairs' records are what they were: {got}")
+    ok(got == want, f"the pairs' records are what they were: {got}")
     from kicad_parser import parse_kicad_pcb
     from net_queries import net_self_overlap
     pcb = parse_kicad_pcb(evidence(out, 'the routed board'))
