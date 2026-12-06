@@ -1028,7 +1028,11 @@ that bind its net closed, by the call the router's own search of that net makes,
 more as drawn by the audit the run ends with -- a route with copper inside a region closed to its net is left to
 the search (`left to the search: N inside a keep-out that binds the net, as drawn`), a supply pad's via to the plane
 step. A net a `.kicad_dru` rule keeps off a layer, and a net a keep-away rule prices, are not planned: the search
-holds those two, the plan does not. The run prints
+holds those two, the plan does not. A net left to the search keeps its SHORT JOINS clear all the same: two of its
+bare pads (no copper of the net on either yet) within 2 mm of each other on one layer, joined by the tree of its
+shortest ways, have the straight way between them priced as a lane's copper is, so the plan's routes and supply
+vias go round it where they can (`short_joins`; laid across it, a supply pad's via fenced a pad off its neighbour
+and the net shipped open). The run prints
 `Plan: N of M net(s) routed by a plan made of them together`. Off by default. Three more variables serve a step
 that runs the plan for its own ends, as the bus step does: `KICAD_PLAN_MAX_PADS` (the most pads a planned net may
 have), `KICAD_PLAN_ROUNDS` (the plan's rounds), and `KICAD_PLAN_ONLY=<file>` (the plan's report -- the nets planned,

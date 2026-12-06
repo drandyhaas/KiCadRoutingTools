@@ -73,6 +73,7 @@ import heapq
 import time
 import collections
 import contextlib
+import types
 
 import numpy as np
 
@@ -89,6 +90,7 @@ CROSS = 600            # a step onto another route's line costs CROSS cells with
 LANE = 10              # ground of a LANE (copper laid before, which gives way only if laid again) costs LANE times a route's
 KEPT = set()           # the names of the nets this process's run routed by its plan: no lap of it rips one
 TAP_REACH = 1.0        # (mm) how far from its pad a supply pad's via may stand
+JOIN_MM = 2.0          # (mm) two pads of a net left to the search this near on one layer: a join the plan keeps clear
 CUT_PASSES = 4         # the most passes that give a via to the supply pads the routes cut off their pour
 WALL = 1.0e6           # another route's ground, priced for a search asked for a way that keeps off every route
 WIN_MM = 5.0           # (mm) a search's window: the box of its net's copper and targets, this much wider each side...
@@ -197,7 +199,7 @@ def _base_blocked(base, layers_on, nL, I0, J0, W, H):
 
 def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None, dbg=None, soft=None,
                 start_reach=None, whole=None, exits=0.0, taps=None, cut=None, cut_every=False, tap_pads=(),
-                cut_sure=False):
+                cut_sure=False, joins=()):
     """Whole routes for the nets `net_ids` of `pcb`, found together (the module's text), on the base obstacle map
     `base` (built without those nets), at the run's sizes, layers, layer costs and via cost (`config`).
 
@@ -695,6 +697,37 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     lanes = list(lane_of.values())
     for s in lanes:
         lane(s, +1)
+    # THE SHORT JOINS OF THE NETS LEFT TO THE SEARCH (`joins` [(x1, y1, x2, y2, layer, width)], short_joins): two pads
+    # of a net the plan does not route -- a width of its own, a rail -- on one layer and a short way apart, which the
+    # router joins after every route and via of the plan is laid. Their straight way is priced as a lane's copper is
+    # (its reach, its line, a via in its reach), for the routes and the supply pads' vias alike: laid across it, a
+    # supply pad's via fenced a pad off the pad of its net beside it, and the router found no other way to it
+    segs_j = [types.SimpleNamespace(start_x=x1, start_y=y1, end_x=x2, end_y=y2, width=w, layer=L, net_id=-8)
+              for x1, y1, x2, y2, L, w in joins or () if L in lidx and LC[lidx[L]] > 0]
+    if segs_j:
+        fake_j = types.SimpleNamespace(nets={}, segments=segs_j, vias=[])
+        p_t = _paint(fake_j, {-8}, layers, track, clearance, h, I0, J0, W, H)
+        p_t[[li for li in range(nL) if LC[li] <= 0]] = 0
+        core_j = set()
+        for sg in segs_j:
+            li = lidx[sg.layer]
+            k = max(1, int(math.hypot(sg.end_x - sg.start_x, sg.end_y - sg.start_y) / h * 2))
+            for t in range(k + 1):
+                u = li * N + cell(sg.start_x + (sg.end_x - sg.start_x) * t / k, sg.start_y + (sg.end_y - sg.start_y) * t / k)
+                core_j.update(u_ for u_ in (u, u + 1, u - 1, u + W, u - W) if 0 <= u_ < nL * N)
+        tn_j = np.flatnonzero((_paint(fake_j, {-8}, layers, via, clearance, h, I0, J0, W, H) != 0).any(axis=0))
+        for idx_, k_, at_via in ((np.flatnonzero(p_t.reshape(-1)), SQUEEZE * LANE, False),
+                                 (np.fromiter(sorted(core_j), dtype=np.int64, count=len(core_j)), SQUEEZE * CROSS * LANE,
+                                  False),
+                                 (tn_j, LANE, True)):
+            if fast is not None:
+                (VUSE_A if at_via else USE_A)[idx_] += k_
+            else:
+                tab_ = VUSE if at_via else USE
+                for i_ in idx_.tolist():
+                    tab_[i_] += k_
+        rep['joins'] = len(segs_j)
+        del p_t
 
     def own_vias(path):
         """the places a way changes layer: its vias"""
@@ -1446,6 +1479,48 @@ def _named_pads():
     return out
 
 
+def short_joins(pcb, config, nids):
+    """[(x1, y1, x2, y2, layer, width)]: of each net of `nids` (the run's, left to the router's search), the pairs of
+    its BARE pads (no track or via of the net on them yet) the tree of its shortest ways joins (centre to centre) that
+    stand on one copper layer of the run within JOIN_MM of each other -- at the width the router lays the net at
+    there. Two plated holes join on any layer: no pair of them is one. A pad with copper of its net on it is joined
+    from that copper, not along the line between the pads: a ball array's supply balls, each on its own via, read as
+    joins between balls priced the array's own escapes"""
+    layers = list(config.layers)
+    held = collections.defaultdict(list)
+    for sg in pcb.segments:
+        if sg.net_id in nids:
+            held[sg.net_id] += [(sg.start_x, sg.start_y), (sg.end_x, sg.end_y)]
+    for v in pcb.vias:
+        if v.net_id in nids:
+            held[v.net_id].append((v.x, v.y))
+    out = []
+    for nid in sorted(nids):
+        net = pcb.nets.get(nid)
+        pads = [q for q in (net.pads if net else ()) if q.pad_type != 'np_thru_hole'
+                and not any(abs(x - q.global_x) <= q.size_x / 2 + 1e-6 and abs(y - q.global_y) <= q.size_y / 2 + 1e-6
+                            for x, y in held.get(nid, ()))]
+        if len(pads) < 2:
+            continue
+        cu = [set(layers) if '*.Cu' in q.layers else {L for L in q.layers if L in layers} for q in pads]
+        xy = [(q.global_x, q.global_y) for q in pads]
+        # (the tree: Prim's, a pad at a time joined by its shortest way to the pads joined before it)
+        best = {i: (math.hypot(xy[i][0] - xy[0][0], xy[i][1] - xy[0][1]), 0) for i in range(1, len(pads))}
+        while best:
+            i = min(best, key=lambda k: best[k][0])
+            d, j = best.pop(i)
+            if d <= JOIN_MM and not (pads[i].drill and pads[j].drill):
+                both = sorted(cu[i] & cu[j], key=layers.index)
+                if both:
+                    L = both[0]
+                    out.append((xy[j][0], xy[j][1], xy[i][0], xy[i][1], L, config.get_net_track_width(nid, L)))
+            for k in best:
+                dk = math.hypot(xy[k][0] - xy[i][0], xy[k][1] - xy[i][1])
+                if dk < best[k][0]:
+                    best[k] = (dk, i)
+    return out
+
+
 def plan_run(pcb_data, config, net_ids, net_clearances=None, tap_ids=()):
     """A ROUTE RUN'S PLAN (KICAD_PLAN_TOGETHER=1): whole routes for its nets `net_ids` [(name, id)], left on
     `config._planned_routes` for the run's loop to take (the module's text). Made on a base obstacle map of its own,
@@ -1492,7 +1567,8 @@ def plan_run(pcb_data, config, net_ids, net_clearances=None, tap_ids=()):
                               cut=cut_judge(pcb_data, config, taps, env_knobs.PLAN_TAPS_CUT >= 3)
                               if taps and env_knobs.PLAN_TAPS_CUT else None,
                               cut_every=env_knobs.PLAN_TAPS_CUT >= 2, cut_sure=env_knobs.PLAN_TAPS_CUT >= 3,
-                              tap_pads=_named_pads() if taps else ())
+                              tap_pads=_named_pads() if taps else (),
+                              joins=short_joins(pcb_data, config, {nid for _n, nid in net_ids} - set(ids) - poured))
     config._planned_taps = tap_results(config, rep.pop('tap_routes', []))
     if env_knobs.PLAN_ONLY:
         # (the plan's verdict alone, for a caller that asks which nets have no way on this board: written, and the
