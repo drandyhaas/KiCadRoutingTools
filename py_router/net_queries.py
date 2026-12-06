@@ -79,8 +79,15 @@ def named_net(pattern: str, net_names) -> Optional[str]:
     whole takes every sheet's net ending in it (net_pattern_matches, #493:
     'GND' for /GND and /Analog/GND). A net with a path is named exactly by
     its full name already."""
-    if not net_names or '/' in pattern or '*' in pattern or '?' in pattern:
+    if not net_names or '/' in pattern:
         return None
+    # literal_net_pattern's spelling of a name ('D[[]3]' for D[3]) is that
+    # name: the fanouts and route_diff hand names on so
+    bare = _GLOB_ESCAPE.sub('', pattern)
+    if '*' in bare or '?' in bare:
+        return None
+    if '[' not in bare:
+        pattern = _GLOB_ESCAPE.sub(r'\1', pattern)
     return pattern if pattern in net_names else None
 
 
@@ -162,6 +169,10 @@ def short_net_names(pcb_data) -> Dict[str, str]:
     names = [n.name for n in pcb_data.nets.values() if n.name]
     last = Counter(n.split('/')[-1] for n in names)
     return {n: n.split('/')[-1] if last[n.split('/')[-1]] == 1 else n for n in names}
+
+
+#: literal_net_pattern's escape of one glob character ('[[]', '[*]', '[?]')
+_GLOB_ESCAPE = re.compile(r'\[([*?\[])\]')
 
 
 def literal_net_pattern(name: str) -> str:
@@ -251,7 +262,7 @@ def account_net_patterns(patterns, pcb_data):
         inc = split_net_patterns([p], known)[0]
         if not inc:
             continue
-        hit = [n for n in names if net_pattern_matches(n, inc[0])]
+        hit = [n for n in names if net_pattern_matches(n, inc[0], known)]
         if hit:
             matched[p] = hit
         else:
@@ -3828,6 +3839,22 @@ def find_differential_pairs(pcb_data: PCBData, patterns: List[str]) -> Dict[str,
         complete_pairs[name] = pair
 
     return complete_pairs
+
+
+def diff_pairs_selected(pcb_data: PCBData, patterns: List[str]) -> Dict[str, DiffPairNet]:
+    """The complete pairs a route_diff.py --nets list PATTERNS selects, as
+    route_diff selects them: the patterns expanded to the board's nets
+    (expand_net_patterns, which passes a pair's base name through), each net
+    handed on as a literal (literal_net_pattern), and the pairs found from
+    those (find_differential_pairs). So a literal that is one net's or one
+    pair's own name selects that net's or that pair's alone (named_net). The
+    GUI plan executor selects a step's pairs here, so both fronts take the
+    same pairs."""
+    import contextlib
+    import io as _io
+    with contextlib.redirect_stdout(_io.StringIO()):
+        names = expand_net_patterns(pcb_data, list(patterns))
+    return find_differential_pairs(pcb_data, [literal_net_pattern(n) for n in names])
 
 
 def find_single_ended_nets(

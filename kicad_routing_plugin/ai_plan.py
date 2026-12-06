@@ -1124,17 +1124,16 @@ def apply_step_selection(step, dialog, all_steps=None):
         # when the base name OR either half's full net name matches -- otherwise
         # a name-per-half plan selected NO pairs and the signal step later
         # routed the pair single-ended/uncoupled (set11 USB D+/D-).
-        nets_by_id = {i: n.name for i, n in dialog.pcb_data.nets.items()}
-        # The CLI's matcher (#1641): with the board's names a pattern that
-        # spells a net ('D[3]+') selects only that net, never a glob of it.
-        from net_queries import net_pattern_matches
-        known_names = {n for n in nets_by_id.values() if n}
-        matched_display = set()
-        for display_name, base_name, p_id, n_id in tab.pair_panel.all_pairs:
-            cands = [base_name, nets_by_id.get(p_id, ""), nets_by_id.get(n_id, "")]
-            if any(net_pattern_matches(c, w, known_names)
-                   for w in wanted for c in cands if c):
-                matched_display.add(display_name)
+        # The CLI's own selection (net_queries.diff_pairs_selected, route_diff's
+        # steps): a base name, a half's name and a glob all select what they
+        # select there -- a literal that is one net's or one pair's own name
+        # that net's or pair's alone (named_net), never a namesake on another
+        # sheet.
+        from net_queries import diff_pairs_selected
+        _chosen = {(p.p_net_id, p.n_net_id) for p in
+                   diff_pairs_selected(dialog.pcb_data, [str(w) for w in wanted]).values()}
+        matched_display = {display_name for display_name, _b, p_id, n_id
+                           in tab.pair_panel.all_pairs if (p_id, n_id) in _chosen}
         if not matched_display:
             notes.append(f"route_diff: no pairs match {wanted}")
         tab.pair_panel._checked_pairs = matched_display

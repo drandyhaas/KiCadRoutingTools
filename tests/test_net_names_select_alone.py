@@ -17,7 +17,17 @@ a name no net carries whole keeps #493's reach. Checks:
   5. the board's ground is its own GND, never a sheet's namesake by net id;
   6. an auto-named pair keeps its part's reference: two chips' USB_D+/USB_D-
      never pair across, and Net-(U1-P)/Net-(U1-N) is still no pair (#1456);
-  7. short_net_names never gives two nets one short name.
+  7. short_net_names never gives two nets one short name;
+  8. the hands-off set a step's negations make (protected_nets.negated_net_names)
+     reads the same rule as its selection: '*' '!GND' routes /Expansion/GND,
+     so it is not hands-off;
+  9. literal_net_pattern's spelling of a name ('D[[]3]') names that net as the
+     name itself does, so the fanouts and route_diff, which hand names on
+     that way, select what route.py selects;
+ 10. account_net_patterns accounts a literal as matches_net_filter selects it;
+ 11. the pairs a step's patterns select (diff_pairs_selected, which the GUI
+     plan executor calls) are route_diff's: a pair's own base selects that
+     pair alone.
 
     python3 tests/test_net_names_select_alone.py
 """
@@ -32,7 +42,10 @@ sys.path.insert(0, TESTS_DIR)
 
 from net_queries import (named_net, net_pattern_matches, matches_net_filter,  # noqa: E402
                          expand_net_patterns, resolve_gnd_net_id, extract_diff_pair_base,
-                         short_net_names, board_net_names)
+                         short_net_names, board_net_names, literal_net_pattern,
+                         literal_net_patterns, account_net_patterns, diff_pairs_selected,
+                         find_differential_pairs)
+from protected_nets import negated_net_names                                   # noqa: E402
 from synth import make_net, make_pad, make_pcb                                 # noqa: E402
 
 FAILED = []
@@ -117,6 +130,44 @@ def main():
           ('ENABLE', '/TEST/ENABLE'))
     check('a net alone of its kind is its last part', sn['/DDR/SDQ5'], 'SDQ5')
     check('no two nets share a short name', len(set(sn.values())), len(sn))
+
+    # 8. the hands-off set reads the selection's rule
+    check("'*' '!GND' makes GND hands-off, not /Expansion/GND",
+          negated_net_names(['*', '!GND'], names), {'GND'})
+    check("...and a name no net carries whole still reaches every sheet's (#493)",
+          negated_net_names(['*', '!RESET'], {'/IO1/RESET', '/MCU/RESET', 'X'}), {'/IO1/RESET', '/MCU/RESET'})
+
+    # 9. a name handed on as a literal names what the name names
+    both = {'D[3]', '/S/D[3]', 'D3'}
+    check("named_net('D[[]3]') is D[3]", named_net(literal_net_pattern('D[3]'), both), 'D[3]')
+    check("...a net named with a glob character too ('A[*]' is A*)", named_net('A[*]', {'A*', '/S/A*'}), 'A*')
+    check("...but an escape beside a real glob names none", named_net('D[[]*', both), None)
+    lit = literal_net_patterns(['D[3]'], both)
+    check("the fanouts' literal of 'D[3]' does not take /S/D[3]", matches_net_filter('/S/D[3]', lit, both), False)
+    check("...takes D[3]", matches_net_filter('D[3]', lit, both), True)
+    check("...as route.py's 'D[3]' does", matches_net_filter('/S/D[3]', ['D[3]'], both), False)
+    ex = literal_net_patterns(['*', '!D[3]'], both)
+    check("'*' '!D[3]' through the fanouts' literal keeps /S/D[3]", matches_net_filter('/S/D[3]', ex, both), True)
+    sheet = {'/S/D[3]', 'D3'}
+    check("...and with no D[3] whole, the literal reaches the sheet's (#493)",
+          matches_net_filter('/S/D[3]', literal_net_patterns(['D[3]'], sheet), sheet), True)
+
+    # 10. accounting agrees with the selection
+    pcb = board(['ENABLE', '/TEST/ENABLE', 'VCC'])
+    check("account_net_patterns(['ENABLE']) names ENABLE alone",
+          account_net_patterns(['ENABLE'], pcb)[1], {'ENABLE': ['ENABLE']})
+
+    # 11. the GUI plan executor's pairs are route_diff's
+    pcb = board(['USB_D+', 'USB_D-', '/IO1/USB_D+', '/IO1/USB_D-', 'X'])
+    pairs = lambda d: sorted((p.p_net_name, p.n_net_name) for p in d.values())   # noqa: E731
+    check("a pair's own base selects that pair alone", pairs(diff_pairs_selected(pcb, ['USB_D'])),
+          [('USB_D+', 'USB_D-')])
+    check("a half's own name selects its pair alone", pairs(diff_pairs_selected(pcb, ['USB_D+'])),
+          [('USB_D+', 'USB_D-')])
+    check("a glob selects both", pairs(diff_pairs_selected(pcb, ['*USB_D*'])),
+          [('/IO1/USB_D+', '/IO1/USB_D-'), ('USB_D+', 'USB_D-')])
+    check("'*' selects every pair, as the panel lists them",
+          pairs(diff_pairs_selected(pcb, ['*'])), pairs(find_differential_pairs(pcb, ['*'])))
 
     if FAILED:
         print(f'{len(FAILED)} FAILED: ' + '; '.join(FAILED))

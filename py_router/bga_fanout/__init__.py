@@ -5625,7 +5625,8 @@ def _generate_bga_fanout_all(footprint: Footprint,
         _drop_nc = rule_class_map(
             pcb_data, clearance, net_clearances,
             sorted({p.net_id for p in footprint.pads if p.net_id and not (
-                net_filter and matches_net_filter(p.net_name, net_filter))}))
+                net_filter and matches_net_filter(p.net_name, net_filter,
+                                                  board_net_names(pcb_data)))}))
 
         def _drops_at(cl_run, net_ok, cl_floor, have_t, have_v):
             """One drop pass at clearance `cl_run` over the drop nets
