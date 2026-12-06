@@ -46,7 +46,11 @@ the regions), and on the diff-pair side the pair route (its centreline map at
 and its legs (`stamping`). The plane finalize's region joins and oracle welds
 route on a map built for one plane net, which `block()` stamps for good
 (plane_region_connector.build_base_obstacles); its pad taps judge their sites
-and copper by `audit_items`. Copper laid by anything else, such as post-route
+and copper by `audit_items`. The route step's plan (plan_together) searches on
+tables of its own: each search runs inside `stamp()` on those tables, and a
+route or a supply pad's via is kept only if `audit_items` finds none of its
+copper in a region; a net a track ban binds is not planned. Copper laid by
+anything else, such as post-route
 meanders, does not see a region, so the run ends with `audit()` of the board
 it ships: bound-net copper found inside a region is printed and reported as
 JSON_SUMMARY / --json-out `net_keepouts`, never shipped silently. KiCad's DRC of

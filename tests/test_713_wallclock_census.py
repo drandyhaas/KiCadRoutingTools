@@ -180,6 +180,7 @@ REGISTRY = {
     'py_router/cli_banner.py': (
         'reporting', "the CLI's whole-run `Wall time:` line before EXIT="),
     'py_router/global_plan.py': ('reporting', 'plan timing print'),
+    'py_router/plan_together.py': ('reporting', "the plan's seconds, printed and in its report"),
     'py_router/leg_rip.py': ('reporting', 'per-rip ms print'),
     'py_router/net_rescue.py': ('reporting', "per-net timing and summary['time']"),
     'py_router/phase3_routing.py': ('reporting', 'stats.total_time'),
