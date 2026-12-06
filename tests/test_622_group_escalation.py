@@ -41,7 +41,14 @@ not the search again.
     nets open, the one with fewer buses left to route again stands; every bus open, the whole group again;
 17. the board a failed bus's ends model is captured on: the kept board without the copper inside its ball arrays
     that the group's input has not;
-18. ...and that copper is named for each bus's view of the board all the same (group_ends.kept_copper).
+18. ...and that copper is named for each bus's view of the board all the same (group_ends.kept_copper);
+19. THE ROUTER BEFORE THE ESCALATION (router_first): a group whose every open net is one its lay left at a small
+    part (bus_leftovers), nothing walled and no violation, is the router's first -- not a clean group, not one with
+    a violation or a ball walled in, not one with an open net of a bus into a ball array or of no bus, even where a
+    bus's short nets make up the count;
+20. ...route_buses runs the router's first round alone on such a group before any rung: left clean, it stands and
+    no rung runs; not clean, it is thrown away and the escalation runs as before; a group not the router's goes
+    straight to the escalation.
 """
 import json
 import math
@@ -526,6 +533,75 @@ with tempfile.TemporaryDirectory() as td:
         check('18. what the board holds inside the array that the captures\' board has not: named for each bus\'s view',
               [bp.nets[s_.net_id].name for s_ in got[0]] == ['INT1'] and got[1] == [], got)
         check('18. ...none where the captures are of the board itself', ge.kept_copper(bp, bp, {'U1': A1})['U1'] == ([], []))
+
+
+# 19. the router before the escalation: which groups are its
+with tempfile.TemporaryDirectory() as td:
+    import contextlib  # noqa: E402
+    import io  # noqa: E402
+    from kicad_parser import parse_kicad_pcb  # noqa: E402
+    with contextlib.redirect_stdout(io.StringIO()):
+        pcb19 = parse_kicad_pcb(BOARD)
+    first = lambda sj_: rb.router_first(pcb19, sj_, 'U1')  # noqa: E731
+    got = first(group_sj(td, NETS, {'DP2_N', 'INT1'}))
+    check('19. every open net one a bus into a small part left: the router\'s first, those nets named',
+          got and sorted(n for r_ in got for n in r_['names']) == ['DP2_N', 'INT1'], got)
+    check('19. ...not a clean group', first(group_sj(td, NETS, set())) is None)
+    check('19. ...not one with a violation or a ball walled in',
+          first(group_sj(td, NETS, {'DP2_N'}, drc=1)) is None and first(group_sj(td, NETS, {'DP2_N'}, walled=1)) is None)
+    sj = group_sj(td, NETS, {'DP2_N'})
+    sj['grade']['open'].append('ELSEWHERE')
+    sj['buses'][0]['summary'] = os.path.join(td, 'short.summary.json')
+    json.dump({'routed': ['DP1_P'], 'short': {'DP1_P': 'gather'}}, open(sj['buses'][0]['summary'], 'w'))
+    check('19. ...not one with an open net no bus has, though a bus\'s short net makes up the count',
+          sum(r_['nets'] for r_ in rb.bus_leftovers(pcb19, sj, 'U1')) >= len(sj['grade']['open']) and first(sj) is None)
+    real_arr = rb.is_array
+    rb.is_array = lambda fp: fp.reference == 'U1'
+    try:
+        sj = group_sj(td, {'U1': ['DP2_N'], 'C': ['INT1']}, {'DP2_N', 'INT1'})
+        check('19. ...not one with an open net of a bus into a ball array', first(sj) is None)
+    finally:
+        rb.is_array = real_arr
+
+# 20. route_buses: the router's round first, the escalation only where it does not leave the group clean
+with tempfile.TemporaryDirectory() as td:
+    import negotiated_buses as nb_  # noqa: E402
+    import shutil  # noqa: E402
+    calls = []
+
+    def lay(board, out_, buses, *a, **kw):
+        shutil.copy(board, out_)
+        json.dump(SJ20[0], open(kw.get('json_out') or a[4], 'w'))
+        return 0, []
+
+    def router_step(cur_, out_, js_, code_, sj_, grp_, router_, k_, inproc_, log_, fr_, sizes_, one_round=False):
+        calls.append(('router', one_round, sorted(n for r_ in router_ for n in r_['names'])))
+        return out_, js_, 0, ROUTER20[0], {'group': grp_[0][0], 'nets': 0}
+
+    def escalated(cur_, out_, js_, code_, sj_, *a, **kw):
+        calls.append(('escalation',))
+        return out_, js_, code_, sj_
+
+    saved = (nb_.route_grouped, rb._router_step, rb._escalated, rb.is_array)
+    b0 = os.path.join(td, 'b.kicad_pcb')
+    from copy_board import copy_board  # noqa: E402
+    copy_board(BOARD, b0)
+    clean_ = {'buses': [], 'grade': {'open': [], 'drc': {'n': 0}, 'walled': {'walled': []}}}
+    try:
+        nb_.route_grouped, rb._router_step, rb._escalated = lay, router_step, escalated
+        rb.is_array = lambda fp: False
+        for case, sj0, after, want in (
+                ('the router\'s, left clean', group_sj(td, NETS, {'DP2_N'}), clean_, [('router', True, ['DP2_N'])]),
+                ('the router\'s, not left clean', group_sj(td, NETS, {'DP2_N'}), group_sj(td, NETS, {'DP2_N'}),
+                 [('router', True, ['DP2_N']), ('escalation',)]),
+                ('a ball walled in', group_sj(td, NETS, {'DP2_N'}, walled=1), clean_, [('escalation',)])):
+            SJ20, ROUTER20, calls[:] = [sj0], [after], []
+            o = os.path.join(td, f'o{len(case)}.kicad_pcb')
+            rb.route_buses(b0, o, [('U1', 'U2')], log=quiet, **SIZES)
+            got = calls[:2] if want[0][0] == 'router' else calls[:1]
+            check(f'20. {case}: ' + ' then '.join(w[0] for w in want), got == want, calls)
+    finally:
+        nb_.route_grouped, rb._router_step, rb._escalated, rb.is_array = saved
 
 print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)

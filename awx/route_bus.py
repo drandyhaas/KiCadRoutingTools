@@ -724,8 +724,33 @@ def _route_buses(board, out, work, buses, k, rounds, inproc, log, json_out, feed
             # escapes' and the vias together (escalation_ladder), rung after rung to the policy's floor until one
             # leaves the board clean. The fewest open, then violations, then walled balls stands; of two alike the
             # one with fewer buses left to route again, then the earlier. The clearance is never reduced
-            step_out, step_json, code, sj_ = _escalated(cur, step_out, step_json, code, sj_, grp, k, rounds, inproc,
-                                                        log, feedback_rounds, negotiated_buses, sizes)
+            # THE CHEAP REPAIR FIRST: a group whose lay left only nets open that the router takes (bus_leftovers -- a
+            # short route round the lanes laid into a small part's pads), nothing walled and no violation, has those
+            # nets routed by route.py at the sizes asked for (_router_step, its first round) BEFORE the fab escalation;
+            # left clean, it stands and no rung is tried. A four-bus board's lay left two such nets open on every run:
+            # three rungs at finer sizes laid the failed buses again for nothing (each no better), and the router step
+            # after them joined both in 25 s. Not clean, it is thrown away and the escalation goes on as before
+            rb_ = [r_ for r_ in router if r_['group'] == s]
+            pre_ = None
+            lo_ = router_first(step_out, sj_, s) if os.path.isfile(step_out) else None
+            if lo_:
+                log(f'route_bus: {len(sj_["grade"]["open"])} net(s) open, each the router\'s, nothing walled, no '
+                    f'violation -- the router first, at the sizes asked for, before the fab escalation')
+                with _installed(_standing_sizes(cur, sj_, sizes)[0]):
+                    pre_ = _router_step(cur, step_out, step_json, code, sj_, grp, rb_ + lo_, k, inproc, log,
+                                        feedback_rounds, sizes, one_round=True)
+                if _group_key(pre_[3]) == (0, 0, 0):
+                    log('route_bus: the router left the group clean -- no fab escalation')
+                else:
+                    log(f'route_bus: the router left the group {_group_key(pre_[3])} -- thrown away, the fab '
+                        f'escalation as before')
+                    pre_ = None
+            if pre_ is None:
+                step_out, step_json, code, sj_ = _escalated(cur, step_out, step_json, code, sj_, grp, k, rounds,
+                                                            inproc, log, feedback_rounds, negotiated_buses, sizes)
+            else:
+                step_out, step_json, code, sj_, rec_ = pre_
+                routers.append(rec_)
             got, neg_g = sj_.get('buses'), sj_.get('grade')
             # (a grade whose check_drc gave no verdict -- a crash -- said so)
             log('route_bus: the group\'s ends left '
@@ -743,11 +768,12 @@ def _route_buses(board, out, work, buses, k, rounds, inproc, log, json_out, feed
                             walled=len(neg_g['walled']['walled']) if neg_g else None, summary=step_json)
             # THE GROUP'S ROUTER BUSES (router_buses; none unless asked for, _router_on): their nets routed by route.py
             # on the board the group hands on, from the escapes its field gave them, a net left open reserved first
-            # in a round after (_router_step). On no graded board -- the group handed on nothing -- they are the
-            # chain's, as every left part's
-            rb_ = [r_ for r_ in router if r_['group'] == s]
+            # in a round after (_router_step) -- routed already where the router went first. On no graded board -- the
+            # group handed on nothing -- they are the chain's, as every left part's
             # (...and THE GROUP'S OWN NETS ITS LAY LEFT OPEN AT A SMALL PART, bus_leftovers: routed with them)
-            if os.path.isfile(step_out) and neg_g and not neg_g.get('dead'):
+            if pre_ is not None:
+                rb_ = []
+            elif os.path.isfile(step_out) and neg_g and not neg_g.get('dead'):
                 rb_ = rb_ + bus_leftovers(parse_kicad_pcb_quiet(step_out), sj_, s)
             if rb_ and os.path.isfile(step_out) and neg_g and not neg_g.get('dead'):
                 # (graded, and a way put on the field, at the sizes of the run that stands: _standing_sizes)
@@ -1490,7 +1516,8 @@ def way_record(base, routed, name):
                             3)}
 
 
-def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, log, feedback_rounds, sizes):
+def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, log, feedback_rounds, sizes,
+                 one_round=False):
     """THE ROUTER BUSES OF A GROUP after its lay (route_buses): `router` (router_buses' entries of the group GRP)
     routed by route.py on the group's board STEP_OUT (its summary SJ; BOARD the board the group came in with) from the
     escapes the group's field gave their balls -- the lanes locked, so route.py routes round them -- with the chain's
@@ -1511,6 +1538,7 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
     lesson too, as a ball they wall in is (router_lessons): its way is found on the group's lay, where that plan had
     one, by route.py with that net alone, and kept for the next round as a ball's way out is -- route.py routes round
     it, and it is taken up after; once a net, so the rounds end.
+    `one_round`: its first round alone, no lesson drawn (the cheap repair tried before the fab escalation).
     The round that stands is the least by router_round_key: the fewest nets open -- the
     buses' and the router buses' together, and the nets its routes left no way --, then the fewest violations, then
     the fewest balls walled in; of two alike the earlier.
@@ -1775,7 +1803,7 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
     said(1, g1, out1)
     best = dict(key=key1, round=1, out=out1, grade=g1, lay=lay)
     r = 1
-    while not mute:
+    while not mute and not one_round:
         new, walls, boxed = router_lessons(rounds[-1], first, on_field, tried, tried_n)
         if not new and not walls and not boxed:
             break
@@ -4162,6 +4190,23 @@ def bus_leftovers(pcb, sj, group):
         if names:
             out.append(dict(src=r['src'], dest=r['dest'], group=group, nets=len(names), names=names, legs=[]))
     return out
+
+
+def router_first(pcb, sj, group):
+    """THE ROUTER BEFORE THE FAB ESCALATION: the group's leftovers (bus_leftovers, on the board `pcb` the group hands
+    on -- or its path, read only when the grade asks it -- its summary SJ) where every net its grade leaves open is one
+    of them -- a short route round the lanes laid into a small part's pads -- with nothing walled and no violation;
+    else None (the escalation's, as before)"""
+    from coherent_nets import net_keys
+    key = _group_key(sj)
+    if not (0 < key[0] < math.inf and key[1:] == (0, 0)):
+        return None
+    if isinstance(pcb, str):
+        pcb = parse_kicad_pcb_quiet(pcb)
+    lo = bus_leftovers(pcb, sj, group)
+    keys = net_keys(pcb)
+    open_ = {keys.get(n, n) for n in sj['grade']['open']}
+    return lo if lo and open_ <= {n for r in lo for n in r['names']} else None
 
 
 def router_buses(pcb, buses, min_nets=MIN_ROUTER_NETS):
