@@ -1378,6 +1378,13 @@ def _find_cap_relocation(pcb_data, fp, extra_avoid_vias, extra_avoid_segs,
                 from check_drc import check_pad_pad_overlap
                 _q = _cp.copy(pad)
                 _q.global_x, _q.global_y = px, py
+                if getattr(pad, 'polygons', None):
+                    # (a chamfered, trapezoid or custom pad's outline is in
+                    # board coordinates: it moves with the copy, or the test
+                    # measures the pad where it stands)
+                    _ox, _oy = px - pad.global_x, py - pad.global_y
+                    _q.polygons = [[(x + _ox, y + _oy) for x, y in _poly]
+                                   for _poly in pad.polygons]
                 if check_pad_pad_overlap(
                         _q, p2, _c2,
                         list(pcb_data.board_info.copper_layers or ()),

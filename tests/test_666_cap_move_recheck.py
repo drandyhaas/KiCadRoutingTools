@@ -12,7 +12,9 @@ another net's via laid since, and the board shipped shorted. Now:
   3. a cap with no legal place left is not moved, and is marked refused;
   4. a TILTED neighbour pad (a part at 45 degrees) is tested edge to edge,
      as check_drc grades it: its board-space size is no box of it, and the
-     box test passed a cap's pad into the neighbour's clearance;
+     box test passed a cap's pad into the neighbour's clearance -- and a
+     cap pad whose outline is in board coordinates (chamfered, custom) is
+     tested where it would go, not where it stands;
   5. a queued move leaves the cap where it stands in the model until a
      sequence point applies it (net_rescue.queue_cap_moves): mirrored at
      the queue, a move dropped, refused, or rolled back with a plane tap's
@@ -126,6 +128,24 @@ def main():
         nx, ny = kept[0]['new_x'], kept[0]['new_y']
         check('the cap does not stay at the queued place', (nx, ny) != (0.0, 2.0), f'({nx}, {ny})')
         bad = violates(nx, ny)
+        check('...and where it goes, check_drc finds no clearance violation', not bad, f'pads {bad}')
+    else:
+        check('the cap is not moved into the violation', True)
+
+    print("4b. ...and a cap whose pads carry an outline in board coordinates (a chamfered pad) is tested where it goes:")
+    def square(cx, cy, h=0.25):
+        return [[(cx - h, cy - h), (cx + h, cy - h), (cx + h, cy + h), (cx - h, cy + h)]]
+    cp = NS(reference='C1', x=0.0, y=0.0, rotation=0.0, locked=False,
+            pads=[make_pad(CAP_A, -0.5, 0.0, ref='C1', num='1', polygons=square(-0.5, 0.0)),
+                  make_pad(CAP_B, 0.5, 0.0, ref='C1', num='2', polygons=square(0.5, 0.0))])
+    kept, _ = recheck(board(cp, others={'U7': u7}), move(0.0, 2.0))
+    if kept:
+        nx, ny = kept[0]['new_x'], kept[0]['new_y']
+        check('the cap does not stay at the queued place', (nx, ny) != (0.0, 2.0), f'({nx}, {ny})')
+        bad = [p.pad_number for p in cp.pads
+               if check_pad_pad_overlap(make_pad(p.net_id, p.global_x + nx, p.global_y + ny, ref='C1',
+                                                 polygons=square(p.global_x + nx, p.global_y + ny)),
+                                        tilted, 0.2, ['F.Cu', 'B.Cu'], clearance_margin=0.0)[0]]
         check('...and where it goes, check_drc finds no clearance violation', not bad, f'pads {bad}')
     else:
         check('the cap is not moved into the violation', True)
