@@ -12062,6 +12062,17 @@ def _is_ball_grid(pads) -> bool:
     """
     if len(pads) < 16:
         return False
+    # A grid of PLATED THROUGH-HOLES is not a ball array: a board-to-board
+    # connector, a header block, a module's pin field, or an exposed pad's
+    # thermal-via field. Every pin is reachable on every layer, so it needs
+    # neither a BGA escape nor an exclusion zone walling the tracks out from
+    # between its pins -- the PLCC socket rule in detect_package_type. Measured
+    # over corpus sets 1-28: 19 footprints on 9 boards read as ball grids this
+    # way (24-pin automotive connectors at 3.4 mm, a BeagleBone module, an RPi
+    # Pico, Feather headers, power MOSFETs' thermal-via fields), and not one
+    # of them is a ball array.
+    if 2 * sum(1 for p in pads if pad_is_plated_through(p)) > len(pads):
+        return False
     size_counts = {}
     for p in pads:
         key = (round(p.size_x, 2), round(p.size_y, 2))
@@ -12114,7 +12125,14 @@ def detect_package_type(footprint: Footprint) -> str:
     # WLCSP/WLP (wafer-level chip-scale = micro-BGA), CGA (column grid). Without
     # this an LGA-12 etc. is too small for the geometric grid gate below and falls
     # through to OTHER, so its interior lands get routed over (issue #144).
-    if any(k in fp_name for k in ('BGA', 'FBGA', 'LFBGA', 'LGA', 'CSP', 'WLCSP', 'WLP', 'CGA')):
+    # Two names carry 'CSP' without being a ball array: an ICSP header
+    # (in-circuit serial programming, a 2x3 or 1x5 pin strip) and an LFCSP
+    # (lead-frame chip-scale package, a QFN by another name: perimeter pads
+    # and an exposed pad). Read as BGA they were walled behind exclusion zones.
+    if 'LFCSP' in fp_name:
+        return 'QFN'
+    _bga_name = fp_name.replace('ICSP', '')
+    if any(k in _bga_name for k in ('BGA', 'FBGA', 'LFBGA', 'LGA', 'CSP', 'WLCSP', 'WLP', 'CGA')):
         return 'BGA'
     if 'QFN' in fp_name or 'DFN' in fp_name or 'MLF' in fp_name:
         return 'QFN'
