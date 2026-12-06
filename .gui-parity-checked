@@ -1,3 +1,44 @@
+52c01eaf0b7fdb76f8f7195b54f212c3f2c6fde7 2026-12-06 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Audit of 364a2466d..52c01eaf0: the work since v0.24.3 -- #2113's one
+via-pair rule, the tee-tail cleanup, #2116/#2117, autoroute's grid
+alignment and kept pours, the QFN fan-angle cap, the copper-art perf series
+(grid_router 0.24.4's wide-track box test) and the pin-field package fix
+(30 commits, merges included), macOS, KiCad 10.0.6.
+(A) Flags: none added or removed, no default changed; no dialog control,
+  settings key, reset_params or manifest_to_plan mapping changes.
+  batch_route, batch_route_diff_pairs, create_plane, the fanout entry
+  points and _repair_planes_all unchanged. enforce_fab_floors gains
+  via_explicit (both --via-size and --via-drill), passed by all six mains;
+  the GUI's _effective_via_size calls the same fab_tiers.resolve_via_pair
+  (explicit = both via override boxes, board ring = _board_via_ring), so
+  a class via pinned at the fab floor holds the declared ring on both
+  fronts (gate test_via_pair_parity_gui.py, every tab's config).
+  autoroute.py's align step (place_pose), kept pours and grid decision run
+  in the CLI the Autorouter tab launches; the tab counts pose moves.
+(B) Post-passes and results data: the tee-tail trim is inside
+  _late_dangling_via_sweep1166, whose GUI leg adds a 'tee_tail_trim'
+  result and strips the replaced segment. net_connectivity_map(reuse=) is
+  passed on both legs. The new PCBData memos (_foreign_seg_arr_fixed/_pin,
+  _foreign_art_cols_cache) are in LIVE_COPPER_MEMOS; the rest are identity-
+  or value-keyed, and the in-place layer-rewrite count is noted inside the
+  shared stub layer switch. The QFN fan-angle cap is in the engine;
+  off_grid_ends is read by autoroute only. detect_package_type reads
+  footprint_name, pad_type and drill, filled alike on both parse paths, and
+  the BGA zones are set up inside batch_route.
+  FIXED in 52c01eaf0: the GUI drew a via the shared rule grew to hold its
+  ring without a word, where the CLI guard warns -- both now say
+  fab_tiers.via_ring_pin_warning's line (test_resolve_via_pair check 5,
+  whose GUI half fails on d8f43877b); autoroute's grid decision was emitted
+  under a tag no Autorouter-tab row carries, so the tab dropped it -- it is
+  now the route row's decision. The chain descriptions name the alignment
+  step.
+GATES: tests/gui_parity/run_gui_parity.py on d8f43877b, 97 passed, 0 failed,
+0 declared SKIP; test_gui_engine_parity copper sets IDENTICAL (799 segments,
+128 vias, 0 DRC both fronts). On 52c01eaf0 test_via_pair_parity_gui and
+test_autoroute_tab_gui pass again; test_manifest_plan_parity and
+test_cli_postpass_coverage pass. Modal suite on d8f43877b + 52c01eaf0's
+changes 1496 passed / 0 failed (+44 self-skipped).
+
 364a2466d1cd4ec93b6d0141b0ea769c452276cf 2026-12-02 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
 Audit of a4bd19216..364a2466d: the work since v0.24.2 -- the #2039-#2111
 issue rounds, PRs #2040-#2101, #2003's Rust geometry kernels and #2079's
