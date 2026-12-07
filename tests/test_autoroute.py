@@ -442,6 +442,7 @@ class GroupChain(AP.ChainEvents):
 
     def run(self, kind, args, tag, parent=None, hold=False):
         self.calls.append((tag, parent, self.cur, args[args.index('--nets') + 1:args.index('--no-bga-zones')]))
+        self.deferred = getattr(self, 'deferred', []) + ['--defer-audits' in args]
         self.last_iterations = self.iters[len(self.calls) - 1]
         self.steps.append({'tag': tag, 'ok': True})
         return f'out{len(self.calls)}', {}, {}
@@ -465,6 +466,8 @@ def test_route_groups():
     expect([c[1] for c in ch.calls] == [None, 'route', 'route', None, 'route_p2', 'route_p2'],
            "the added calls sit under the pass's row")
     expect([c[3] for c in ch.calls[:3]] == groups, "each call routes its group's --nets")
+    expect(ch.deferred == [True, True, False, True, True, False],
+           f"every call of a pass but its last defers the end-of-run audits ({ch.deferred})")
     expect([c[2] for c in ch.calls] == ['in', 'out1', 'out2', 'out3', 'out4', 'out5'],
            "each call reads the board the one before it laid; a kept pass's board starts the next")
     expect(best == 'out6' and g['open'] == 3 and len(ch.calls) == 6,
@@ -477,6 +480,7 @@ def test_route_groups():
     _, best, _ = AP.route_passes(ch, dict(a, route_groups=[]), ['F.Cu', 'B.Cu'], ['1', '1.5'])
     expect([c[3] for c in ch.calls] == [['*']] * 3 and best == 'out3',
            "no route groups: one '*' call per pass, as before")
+    expect(ch.deferred == [False] * 3, "...and none of them defers its audits")
 
 
 def _events(text):

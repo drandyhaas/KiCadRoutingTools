@@ -1784,7 +1784,9 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
         route group, each from the board the one before laid (one call would
         price every net at the widest clearance any of them needs, walling in
         nets the rule does not bind). The first call keeps the planned TAG, the
-        others are added under it. Returns the pass's board or None, with
+        others are added under it. Every call but the pass's last passes
+        --defer-audits: the last runs the end-of-run audits once, over what
+        all of them laid. Returns the pass's board or None, with
         ch.last_iterations summed over its calls and the current board back
         where the pass started, as for one call."""
         if not groups:
@@ -1792,7 +1794,9 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
             return out
         start, out, its = ch.cur, None, None
         for j, nets in enumerate(groups):
-            o, _, _ = ch.run('route', args[:2] + ['--nets', *nets] + args[4:],
+            last = j == len(groups) - 1
+            o, _, _ = ch.run('route', args[:2] + ['--nets', *nets] + args[4:]
+                             + ([] if last else ['--defer-audits']),
                              tag if j == 0 else f'{tag}_g{j + 1}',
                              parent=None if j == 0 else tag,
                              hold=j == len(groups) - 1)

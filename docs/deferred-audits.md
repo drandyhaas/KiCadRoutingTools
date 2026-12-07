@@ -77,7 +77,8 @@ here, over the whole board: ...` and carries `deferred_audits_run`
 
 ## Rules
 
-- The chain's last route step never passes the flag.
+- The chain's last route step never passes the flag. `route_plan_check.py`
+  refuses a plan whose last `route.py` step does (R20).
 - The record rides in the board's tool records (`deferred_audits`), so a
   board with no `.kicad_pro` beside it cannot defer: the flag is ignored
   there, with a line saying so, and the step runs its own audits.
@@ -89,6 +90,8 @@ here, over the whole board: ...` and carries `deferred_audits_run`
 - A step without the flag that has nothing to route runs none of them. It
   prints `STILL OWED: ...` and carries `deferred_audits_owed`, and the
   record stays as it was.
+- `autoroute.py` passes the flag to every route call of a pass but its last
+  when it routes one call per route group.
 - On the GUI the Route tab's **Defer audits to a later route step** box is
   the same option (plan parameter `defer_audits`); it is not saved with the
   dialog's settings.
