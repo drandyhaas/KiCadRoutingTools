@@ -10,6 +10,10 @@
    config does -- as a multipoint member's main, routed on the run's config, is priced. A width kept as an attribute
    set on the config, and not as a field of it, is dropped by dataclasses.replace: the member's lane was then free
    0.2 mm about the corridor instead of half the bus.
+2. The lane is a point a cell, whichever path it came from (bus_detection.bus_lane_context). The router prices a cell
+   by its distance to the lane's POINTS; the reroute loop keeps a routed neighbour's path as its corners alone
+   (routed_net_paths, and the main loop's retry path), and a lane of corners is a lane only near them -- every cell of
+   the neighbour's straight runs between them cost the full price.
 """
 import copy
 import dataclasses
@@ -70,7 +74,36 @@ def free_width_reaches_every_copy():
           f'{lane_terms(other, 2, lane)}')
 
 
+def lane_is_a_point_a_cell():
+    print('2. the lane is a point a cell, whichever path it came from')
+    from bus_detection import bus_lane_context
+    from bus_corridor import _sample_dense
+    from bresenham_utils import walk_line
+    bus, _cfg = bus_and_config()
+    groups = {n: bus for n in bus.net_ids}
+    # member 2's routed path as the reroute loop keeps it: its corners, a via at (50, 0)
+    corners = [(0, 0, 0), (50, 0, 0), (50, 0, 1), (50, 40, 1), (80, 70, 1)]
+    lane, rev = bus_lane_context(3, groups, {}, {2: corners})
+    gaps = [(a, b) for a, b in zip(lane or [], (lane or [])[1:])
+            if a[2] == b[2] and max(abs(a[0] - b[0]), abs(a[1] - b[1])) > 1]
+    check("a neighbour's corners come back with no gap between two points on one layer",
+          bool(lane) and not gaps, f'{len(lane or [])} points, gaps {gaps[:3]}')
+    cells = set(lane or [])
+    runs = [(a, b) for a, b in zip(corners, corners[1:]) if a[2] == b[2]]
+    missing = [(x, y, a[2]) for a, b in runs for x, y in walk_line(a[0], a[1], b[0], b[1])
+               if (x, y, a[2]) not in cells]
+    check('...every cell of its straight runs is a lane point', not missing, f'{len(missing)} missing')
+    check('...the via is kept, on both layers', (50, 0, 0) in cells and (50, 0, 1) in cells)
+    check('...from the same first point to the same last', bool(lane) and lane[0] == corners[0]
+          and lane[-1] == corners[-1])
+    corridor = _sample_dense(corners)                          # a planned corridor is a point a cell already
+    got, _ = bus_lane_context(3, groups, {'B': corridor}, {2: corners})
+    check('a planned corridor comes back as it was, ahead of the neighbour', got == corridor)
+    check('a net in no bus has no lane', bus_lane_context(9, groups, {'B': corridor}, {2: corners}) == (None, False))
+
+
 if __name__ == '__main__':
     free_width_reaches_every_copy()
+    lane_is_a_point_a_cell()
     print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
     sys.exit(1 if BAD else 0)

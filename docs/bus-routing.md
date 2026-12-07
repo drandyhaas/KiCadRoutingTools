@@ -5,7 +5,7 @@ Two tools route buses:
 - **`route.py --bus`** (this page's main subject): the A* router's bus mode. It detects groups of nets that travel together, routes each group first and middle-out, and attracts every member to one planned corridor (or to its already-routed neighbour), so the group comes out as parallel traces in a common river.
 - **The topo bus step, `awx/route_bus.py`** (experimental): plans a whole bus between two ball arrays (a DDR, an LVDS bus) before laying any copper. See [Buses between two arrays](#buses-between-two-arrays-the-topo-bus-step-experimental) at the end.
 
-Implementation of `--bus`: `bus_detection.py` (detection, filter, ordering, neighbour selection), `bus_corridor.py` (corridor planning), `single_ended_loop.py` (where they run), `rust_router/src/router.rs` (the attraction discount).
+Implementation of `--bus`: `bus_detection.py` (detection, filter, ordering, neighbour selection), `bus_corridor.py` (corridor planning), `single_ended_loop.py` (where they run), `lane_price.py` and `rust_router/src/router.rs` (the lane's price).
 
 ## Overview
 
@@ -60,19 +60,19 @@ score = probe length + (k_max − k) × (track + clearance) × 40
 so a corridor with room for the whole group wins unless it costs much more length. The winning centreline becomes the lane of **every** member, the guide included. Probes commit nothing.
 
 - **Laminar probe.** The probe pays `KICAD_BUS_CORRIDOR_PROBE_VIA_MULT` (default 20) times the via cost, so the corridor stays on one layer unless a change is unavoidable. Members route at the normal via cost.
-- **Demotion.** A centreline that still needs more than `KICAD_BUS_MAX_CORRIDOR_LAYER_CHANGES` (default 1) layer changes away from its ends (changes within 3 mm of either end are the river's on-ramps and do not count) has no lane to offer: the group is **demoted**, with no corridor, no attraction and no bus ordering, and its members route as plain nets.
+- **Demotion.** A centreline that still needs more than `KICAD_BUS_MAX_CORRIDOR_LAYER_CHANGES` (default 1) layer changes away from its ends (changes within 3 mm of either end are the river's on-ramps and do not count) has no lane to offer: the group is **demoted**, with no corridor, no lane and no bus ordering, and its members route as plain nets.
 - **No corridor.** A group none of whose rungs route keeps its bus ordering and falls back to its routed neighbour's path as its lane.
 
 ## Multi-Point Bus Members
 
 A bus member with 3+ terminals (e.g. a strobe line with pull-up resistors) routes in the multipoint phases: one **main edge** now, the remaining taps in Phase 3, *after every other net's main route*. Two bus-specific behaviours keep such members on the corridor:
 
-- **Corridor-spanning main edge.** The MST normally realizes each connection by the *closest* terminal pair, which for a BGA-to-chip bus net is typically resistor-to-trunk, leaving the dense ball tap deferred until the surrounding balls' own escapes seal it in. When the member has an attraction path, the main edge is instead re-realized as the terminal pair that spans the corridor's two endpoints (e.g. the BGA ball and the far chip pin), and only off-corridor taps (the pull-ups) defer to Phase 3. Disable with `KICAD_BUS_MULTIPOINT_SPAN=0`.
-- **Corridor attraction on the main edge.** The multipoint main routes with the same attraction path (and cross-layer share) as point-to-point members.
+- **Corridor-spanning main edge.** The MST normally realizes each connection by the *closest* terminal pair, which for a BGA-to-chip bus net is typically resistor-to-trunk, leaving the dense ball tap deferred until the surrounding balls' own escapes seal it in. When the member has a lane, the main edge is instead re-realized as the terminal pair that spans the corridor's two endpoints (e.g. the BGA ball and the far chip pin), and only off-corridor taps (the pull-ups) defer to Phase 3. Disable with `KICAD_BUS_MULTIPOINT_SPAN=0`.
+- **The lane on the main edge.** The multipoint main routes along the same lane, at the same price, as point-to-point members.
 
 ## A Member's Lane
 
-A member's lane is its group's planned corridor, else (no corridor) the path of an already-routed adjacent net in the bus's physical order, the left neighbour first (`get_lane_neighbor()`). The path is sampled at every grid step (`set_lane_path()`).
+A member's lane is its group's planned corridor, else (no corridor) the path of an already-routed adjacent net in the bus's physical order, the left neighbour first (`get_lane_neighbor()`). Whichever it is, the lane is a point a cell (`lane_price.dense_lane()` in `bus_lane_context()`; a routed neighbour's path is kept as its corners) and is handed to the router with `set_lane_path()`.
 
 During A*, a step that enters a cell **off the lane pays a price** (`lane_price()` in the router, `lane_price.py` for its terms):
 
@@ -97,7 +97,7 @@ It is a price for leaving the lane and not a discount for keeping to it. The sea
 ## Limitations
 
 - Grouping is geometric: two unrelated buses that leave a connector side by side and run parallel can be grouped together.
-- Attraction is strongest on the path's own layer; other layers get the 35% share.
+- The lane is free only on its own layer: a member on another layer pays the full price for every cell.
 - A bus member with no corridor and no routed neighbour (e.g. all earlier members failed) routes with no lane.
 
 ## Buses between two arrays: the topo bus step (experimental)

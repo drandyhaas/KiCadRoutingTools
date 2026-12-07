@@ -27,6 +27,31 @@ def lane_cost(config=None):
     return env_knobs.GLOBAL_PLAN.get('lane_cost', 0) or defaults.LANE_COST
 
 
+def dense_lane(path):
+    """`path` [(gx, gy, layer)] as a lane, a point a cell: every grid cell between two consecutive points on one
+    layer, a change of layer kept as two points at one place. The router prices a cell by its distance to the lane's
+    POINTS, so a path given as its corners alone -- a route's simplified path, as the reroute loop keeps it -- would be
+    a lane only near its corners and full price between them. A path that is a point a cell already comes back as it
+    was."""
+    if not path:
+        return path
+    from bresenham_utils import walk_line
+    out = []
+
+    def add(p):
+        if not out or out[-1] != p:
+            out.append(p)
+    x0, y0, l0 = path[0]
+    add((int(x0), int(y0), int(l0)))
+    for a, b in zip(path, path[1:]):
+        x1, y1, l1 = (int(v) for v in a)
+        x2, y2, l2 = (int(v) for v in b)
+        for gx, gy in walk_line(x1, y1, x2, y2):
+            add((gx, gy, l1))
+        add((x2, y2, l2))
+    return out
+
+
 def record_bus_lane_free(config, bus):
     """Record a bus's free half-width for each of its members in config.lane_free_mm (mm): the members share one lane,
     the group's corridor, and are priced for leaving the BUS, not for standing in it -- free about the corridor half
