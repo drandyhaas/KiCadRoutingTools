@@ -880,6 +880,105 @@ def is_near_bga_cap(ref, fp, local_bounds, cap_prefixes, locked, bga_boxes,
     return beneath_boxes is None or pads_beneath(fp, beneath_boxes) is not None
 
 
+#: How near another segment must pass to SHARE a track's end (mm), 1 um: the
+#: board's own joints -- a vertex two segments share, a T onto another track
+#: -- with room for a file's 6-decimal coordinates, and far short of any
+#: track's width.
+_JOINT_TOL = 1e-3
+
+
+def routed_refs(pcb_data, refs=None) -> Set[str]:
+    """The parts a track DEAD-ENDS on: a pad of theirs reached by a track end
+    of its own net (`connectivity.endpoint_reaches_pad`, the pad's real
+    copper on that layer) which nothing else of the net shares -- no other
+    segment passing within `_JOINT_TOL` of it, no via of the net under it.
+    Moved, such a part leaves that end on no copper at all, the track
+    hanging and the pad on no track, so it is none of this step's movers.
+
+    An end the copper shares is no tie: an interior vertex of a polyline
+    across the pad, a T onto another track, an end at a via in the pad. The
+    copper stays joined where the part leaves it, exactly as under a bare via
+    on a pad, which the step itself pulls a cap's pad onto -- and the fanout
+    lays its dog-bones to vias in the pads of parts it expects this step to
+    move.
+
+    `refs` limits the parts examined (None: every part)."""
+    from connectivity import endpoint_reaches_pad, endpoint_reaches_via
+    from geometry_utils import point_to_segment_distance
+    cell = 0.5
+    grid: Dict[Tuple[int, int, int], List[int]] = {}
+    segs = []
+    for s in pcb_data.segments:
+        if not s.net_id or getattr(s, 'graphic', False):
+            continue
+        if math.hypot(s.end_x - s.start_x, s.end_y - s.start_y) <= _JOINT_TOL:
+            continue                        # a dot joins nothing to anything
+        i = len(segs)
+        segs.append(s)
+        for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y)):
+            grid.setdefault((s.net_id, math.floor(x / cell),
+                             math.floor(y / cell)), []).append(i)
+    if not segs:
+        return set()
+    vias: Dict[int, List] = {}
+    for v in pcb_data.vias:
+        vias.setdefault(v.net_id, []).append(v)
+    by_net: Dict[Tuple[int, str], List[int]] = {}
+    for i, s in enumerate(segs):
+        by_net.setdefault((s.net_id, s.layer), []).append(i)
+    copper = list(pcb_data.board_info.copper_layers or ('F.Cu', 'B.Cu'))
+    half = max(s.width for s in segs) / 2.0
+
+    def span(s):
+        a = (round(s.start_x, 6), round(s.start_y, 6))
+        b = (round(s.end_x, 6), round(s.end_y, 6))
+        return (s.layer, a, b) if a <= b else (s.layer, b, a)
+
+    def dead_end(i, x, y):
+        s = segs[i]
+        mine = span(s)
+        for j in by_net[(s.net_id, s.layer)]:
+            t = segs[j]
+            if (j == i or x < min(t.start_x, t.end_x) - _JOINT_TOL
+                    or x > max(t.start_x, t.end_x) + _JOINT_TOL
+                    or y < min(t.start_y, t.end_y) - _JOINT_TOL
+                    or y > max(t.start_y, t.end_y) + _JOINT_TOL):
+                continue
+            # (another COPY of this span is the same track, not a sharer)
+            if span(t) != mine and point_to_segment_distance(
+                    x, y, t.start_x, t.start_y, t.end_x, t.end_y) <= _JOINT_TOL:
+                return False
+        return not any(endpoint_reaches_via(x, y, s.width / 2.0, v, [s.layer],
+                                            copper)
+                       for v in vias.get(s.net_id, ()))
+
+    def dead_end_on(p):
+        reach = math.hypot(p.size_x, p.size_y) / 2.0
+        for attr in ('polygons', 'join_polygons'):
+            for poly in getattr(p, attr, None) or ():
+                for px, py in poly:
+                    reach = max(reach, math.hypot(px - p.global_x,
+                                                  py - p.global_y))
+        reach += half + 0.05
+        for gx in range(math.floor((p.global_x - reach) / cell),
+                        math.floor((p.global_x + reach) / cell) + 1):
+            for gy in range(math.floor((p.global_y - reach) / cell),
+                            math.floor((p.global_y + reach) / cell) + 1):
+                for i in grid.get((p.net_id, gx, gy), ()):
+                    s = segs[i]
+                    for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y)):
+                        if (math.hypot(x - p.global_x, y - p.global_y) <= reach
+                                and endpoint_reaches_pad(x, y, s.width / 2.0,
+                                                         [s.layer], p)
+                                and dead_end(i, x, y)):
+                            return True
+        return False
+
+    return {ref for ref, fp in pcb_data.footprints.items()
+            if (refs is None or ref in refs)
+            and any(p.net_id and dead_end_on(p) for p in fp.pads)}
+
+
 def movable_cap_refs(pcb_data, pcb_file, cap_prefix=DEFAULT_CAP_PREFIX,
                      near_margin=DEFAULT_NEAR_MARGIN, extra_locked=(), beneath_only=False) -> Set[str]:
     """The refs this step would move on `pcb_data` (is_near_bga_cap, at the
@@ -896,10 +995,12 @@ def movable_cap_refs(pcb_data, pcb_file, cap_prefix=DEFAULT_CAP_PREFIX,
     bgas = find_components_by_type(pcb_data, 'BGA')
     boxes = [ball_field_box(fp) for fp in bgas]
     pkgs = [package_box(fp, courtyards) for fp in bgas]
-    return {ref for ref, fp in pcb_data.footprints.items()
+    near = {ref for ref, fp in pcb_data.footprints.items()
             if fp.pads and is_near_bga_cap(ref, fp, courtyards.get(ref) or compute_footprint_bbox_local(fp),
                                            prefixes, locked, boxes, near_margin,
                                            beneath_boxes=pkgs if beneath_only else None)}
+    # (a part a track dead-ends on is held where it stands: routed_refs)
+    return near - routed_refs(pcb_data, near)
 
 
 class _Cap:
@@ -1741,6 +1842,15 @@ class _Repair:
                 self.foreign_pad_floors.append(_fl)
                 self.foreign_pad_mf.append(
                     0.0 if _fl is None else self._floors.max_floor(_fl))
+
+        # HELD (routed_refs): a mover a track of its own net DEAD-ENDS on -- a
+        # bus's end, a pull joined to its lane. Moved, it would leave that end
+        # on no copper, so it stays where it stands; but it is graded with the
+        # movers, as it was before it was held, so a graze it starts with is
+        # counted and, where nothing frees it, reported unresolved rather than
+        # dropped from the count. Every move site passes over it, and to the
+        # others it is a mover that does not move (_blocked_geom).
+        self.held: Set[str] = routed_refs(pcb_data, set(self.caps))
 
         # Per-cap spatially-pruned neighbour lists (perf). A cap moves at most
         # max_displacement_cap from its seed, so anything whose seed gap already
@@ -3596,9 +3706,11 @@ class _Repair:
             pair = frozenset((ref, other_ref))
             other = self.caps[other_ref]
             base = self.base_cap.get(pair, 0.0)
+            # (a HELD mover cannot make room: it blocks as a static part does)
+            fixed = other_ref in getattr(self, 'held', ())
             if self._overlap_cap(cap, rect, x, y, rot, other, off,
                                  base) > base + EPS:
-                if blockers is None:
+                if blockers is None or fixed:
                     return True
                 blockers.append(other_ref)
                 continue
@@ -3629,7 +3741,7 @@ class _Repair:
                                    _frames_of(cap, x, y, rot),
                                    _frames_of(other, None, None, None)) > \
                     self.base_cap_pad.get(pair, 0.0) + EPS:
-                if blockers is None:
+                if blockers is None or fixed:
                     return True
                 blockers.append(other_ref)
         return False
@@ -4280,7 +4392,10 @@ def _repair_one_arm(pcb_data: PCBData, pcb_file: str,
 
     print(f"BGAs: {', '.join(st.bga_refs) or '(none)'}  "
           f"fanout vias: {len(st.vias)}  "
-          f"movable near-BGA caps: {len(st.caps)}")
+          f"movable near-BGA caps: {len(st.caps) - len(st.held)}"
+          + (f" (+{len(st.held)} held where they stand, a track of their own "
+             f"net dead-ending on a pad: {', '.join(sorted(st.held))})"
+             if st.held else ""))
     # #725: the early returns carry 'required' / 'clearance_notes' too, so a
     # caller does not have to special-case a no-op board for them. (They still
     # omit 'via_moves' / 'new_segments' -- and, since #746, 'via_resolved' /
@@ -4401,7 +4516,8 @@ def _repair_one_arm(pcb_data: PCBData, pcb_file: str,
     # #1681: {cap: the other mover the fallback moved to make room for it}
     made_room: Dict[str, str] = {}
     # process worst violators first
-    order = sorted(st.caps, key=lambda r: st.graze_penalty(
+    order = sorted((r for r in st.caps if r not in st.held),
+                   key=lambda r: st.graze_penalty(
         r, st.caps[r], st.caps[r].x, st.caps[r].y, st.caps[r].rot),
         reverse=True)
 
@@ -4450,8 +4566,16 @@ def _repair_one_arm(pcb_data: PCBData, pcb_file: str,
             residual = {r: st.graze_penalty(r, st.caps[r], st.caps[r].x,
                                             st.caps[r].y, st.caps[r].rot)
                         for r in st.caps}
-            still = [r for r, p in residual.items() if p > EPS]
+            still = [r for r, p in residual.items()
+                     if p > EPS and r not in st.held]
             if not still:
+                _held_grazing = sorted(r for r in st.held
+                                       if residual[r] > EPS)
+                if _held_grazing:
+                    print(f"Every mover's foreign-copper grazes cleared after "
+                          f"{pass_num} pass(es); held, still grazing: "
+                          f"{', '.join(_held_grazing)}.")
+                    break
                 print(f"All foreign-copper grazes cleared after {pass_num} "
                       f"pass(es).")
                 break
@@ -4494,8 +4618,8 @@ def _repair_one_arm(pcb_data: PCBData, pcb_file: str,
         # trade-off. If no clean via-clearing spot exists the cap is left
         # as-is and reported unresolved (needs a via re-drop, not a move).
         if via_clear_fallback:
-            stuck = [r for r in st.caps
-                     if st.graze_penalty(r, st.caps[r], st.caps[r].x,
+            stuck = [r for r in st.caps if r not in st.held
+                     and st.graze_penalty(r, st.caps[r], st.caps[r].x,
                                          st.caps[r].y,
                                          st.caps[r].rot) > EPS]
             _fb_step = min(step, FALLBACK_STEP)
@@ -4777,12 +4901,21 @@ def _repair_one_arm(pcb_data: PCBData, pcb_file: str,
     # #1563: of the unresolved, the ones whose copper still TOUCHES a foreign
     # net's (a short, not a graze), and the ones moved off a short to graze,
     # whichever search moved them (#1681: the descent named none of its own).
-    shorted = [r for r in unresolved
-               if st.contact_depth(r, st.caps[r], st.caps[r].x, st.caps[r].y,
-                                   st.caps[r].rot) > EPS]
+    # (a HELD part was searched for no pose, so it is in neither list below:
+    # its own line names it, unresolved and whether it touches)
+    shorted = [r for r in unresolved if r not in st.held
+               and st.contact_depth(r, st.caps[r], st.caps[r].x, st.caps[r].y,
+                                    st.caps[r].rot) > EPS]
     parted = [r for r in unresolved
               if r in seed_shorted and r not in shorted
-              and r not in below_parts]
+              and r not in below_parts and r not in st.held]
+    held_open = [r for r in unresolved if r in st.held]
+    if held_open:
+        print(f"  HELD where they stand, a track of their own net dead-ending "
+              f"on a pad, and still grazing foreign copper: "
+              + ', '.join(f"{r} (in contact)" if st.contact_depth(
+                  r, st.caps[r], st.caps[r].x, st.caps[r].y, st.caps[r].rot)
+                  > EPS else r for r in sorted(held_open)))
     for _b in below_hole_floor:
         print(f"  BELOW min_hole_to_hole, KiCad fails this hole pair: "
               f"{_b['net']} via moved to ({_b['at'][0]:.3f}, {_b['at'][1]:.3f}) "
@@ -4815,7 +4948,8 @@ def _repair_one_arm(pcb_data: PCBData, pcb_file: str,
            'via_resolved': via_resolved, 'regrazed': regrazed,
            'parted': parted, 'shorted': shorted,
            'made_room': dict(made_room), 'below_hole_floor': below_hole_floor,
-           'required': required, 'clearance_notes': list(st.clearance_notes)}
+           'required': required, 'clearance_notes': list(st.clearance_notes),
+           'held': sorted(st.held)}
     if claims1122:
         out['declared_rotations'] = {
             r: c[0] if c[0] is not None else [float(a) for a in c[1]]
