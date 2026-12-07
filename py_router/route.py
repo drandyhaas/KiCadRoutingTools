@@ -4821,6 +4821,20 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
             print(f"Plan: {len(_taps_pt)} supply pad(s) tapped by the plan laid "
                   f"({sum(len(r['new_segments']) for r in _taps_pt)} track(s), "
                   f"{sum(len(r['new_vias']) for r in _taps_pt)} via(s))", flush=True)
+        # The nets the plan found no way of their own for at the run's grid: asked at the rescue's finer grid and floor
+        # sizes NOW, among the plan's routes, before any route is laid (net_rescue.route_boxed_first); each it joins
+        # is laid with the plan's routes.
+        _boxed_pt = getattr(config, '_plan_boxed', None) or ()
+        if _boxed_pt:
+            from net_rescue import route_boxed_first
+            _first_pt, _gave_pt = route_boxed_first(pcb_data, config, list(_boxed_pt),
+                                                    net_clearances=net_clearances,
+                                                    keep=getattr(config, '_planned_routes', None) or {},
+                                                    scope=all_net_ids_to_route)
+            if _first_pt or _gave_pt:
+                config._planned_routes = {n: r for n, r in (getattr(config, '_planned_routes', None) or {}).items()
+                                          if n not in _gave_pt}
+                config._planned_routes.update(_first_pt)
     # ...and the out-of-scope zone nets it left crossable (a routed net has a
     # pad inside their pour), whose connectivity the end of the run grades
     # again on the shipped copper. Outermost run only.

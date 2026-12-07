@@ -1672,6 +1672,10 @@ def plan_run(pcb_data, config, net_ids, net_clearances=None, tap_ids=()):
                                            'rounds')}, f)
         raise SystemExit(0)
     config._planned_routes = route_results(config, routes)
+    # (the nets with no way of their own -- none at all, or one only over ground a kept route takes -- for the run to
+    # ask at its finer grid before it lays a route: net_rescue's route_boxed_first)
+    _by_name = {pcb_data.nets[nid].name: nid for nid in ids}
+    config._plan_boxed = [_by_name[n] for n in rep['boxed'] + rep['shared'] if n in _by_name]
     left = [f"{len(v)} {what} ({', '.join(n.split('/')[-1] for n in v[:6])}{', ...' if len(v) > 6 else ''})"
             for what, v in (('with no way', rep['boxed']), ('on ground another route keeps', rep['shared']),
                             ('too close as drawn, to a route kept or its own vias to one another', rep['close']),
