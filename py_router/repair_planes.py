@@ -645,7 +645,7 @@ def _tap_pad_with_ripup(pad, pad_layer, net_id, pcb_data, tap_config, blocker_co
     # rather than a private copy: a piece is refused exactly when foreign
     # copper moved into the corridor while this net was ripped.
     if ripped_local:
-        from rip_up_reroute import _saved_route_collides
+        from rip_up_reroute import _saved_route_collides, restore_candidates
         from pcb_modification import drop_orphan_restore_pieces
         # All nets ripped in THIS transaction are "own": they coexisted on the
         # input board, so a sibling's copper is not a collision to refuse (and
@@ -654,14 +654,18 @@ def _tap_pad_with_ripup(pad, pad_layer, net_id, pcb_data, tap_config, blocker_co
         clr = tap_config.clearance
         n_restored = 0
         for blocker, rsegs, rvias in reversed(ripped_local):
+            # each piece is tested against the copper near the whole net,
+            # found once (the board does not change until the pieces are in)
+            near = restore_candidates({'new_segments': rsegs, 'new_vias': rvias},
+                                      pcb_data, _own, clr, config=tap_config)
             keep_segs = [s for s in rsegs
                          if not _saved_route_collides(
                              {'new_segments': [s], 'new_vias': []},
-                             pcb_data, _own, clr, config=tap_config)]
+                             pcb_data, _own, clr, config=tap_config, near=near)]
             keep_vias = [v for v in rvias
                          if not _saved_route_collides(
                              {'new_segments': [], 'new_vias': [v]},
-                             pcb_data, _own, clr, config=tap_config)]
+                             pcb_data, _own, clr, config=tap_config, near=near)]
             dropped = (len(rsegs) - len(keep_segs)) + (len(rvias) - len(keep_vias))
             dropped += drop_orphan_restore_pieces(
                 keep_segs, keep_vias, blocker, pcb_data)
