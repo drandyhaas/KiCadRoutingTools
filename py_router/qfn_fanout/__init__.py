@@ -28,7 +28,7 @@ from bga_fanout import (single_pad_net_ids, net_filter_misses,
                         filter_miss_lines)
 from net_queries import matches_net_filter, literal_net_patterns, board_net_names
 from qfn_fanout.layout import analyze_qfn_layout, analyze_pad, single_line_reason
-from qfn_fanout.geometry import calculate_fanout_stub, fan_angle_tan
+from qfn_fanout.geometry import calculate_fanout_stub, fan_angle_tan, via_tip_pitch
 
 # #621: nets whose escape was never ATTEMPTED because this run's own
 # `cancel_check` stopped it -- in practice the GUI's Cancel button or the plan
@@ -1975,7 +1975,8 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
 NEIGHBOUR_MIN_PADS = 8
 
 
-def _neighbour_escape_reserves(footprint, pcb_data, layer, extension, window):
+def _neighbour_escape_reserves(footprint, pcb_data, layer, extension, window,
+                              tip_need=0.0, track_need=0.0, grid_step=0.0):
     """The stubs each NEIGHBOURING chip's own fanout would lay, cut at the
     midline of any gap facing this part -- copper this part's fan must leave
     alone.
@@ -2029,9 +2030,16 @@ def _neighbour_escape_reserves(footprint, pcb_data, layer, extension, window):
             q = pi.pad
             if pi.pad.drill <= 0 and layer not in (q.layers or []):
                 continue
+            # the neighbour's own fan: tips a via's width apart where its
+            # pitch is too fine for one (as _generate_qfn_fanout_all lays it)
+            _nb_kw = {}
+            if tip_need > lay.pad_pitch + 1e-9 and track_need > 0:
+                _nb_kw = dict(max_angle_tan=fan_angle_tan(lay.pad_pitch, track_need),
+                              tip_pitch=tip_need, pad_pitch=lay.pad_pitch)
             corner, end = calculate_fanout_stub(
-                pi, lay, pi.pad_width / 2 + extension, maxd, 0.0,
-                angle_ref_off=side_off.get(pi.side, 0.0))
+                pi, lay, pi.pad_width / 2 + extension, maxd,
+                grid_step if _nb_kw else 0.0,
+                angle_ref_off=side_off.get(pi.side, 0.0), **_nb_kw)
             ex, ey = pi.escape_direction
             tip = (q.global_x + ex * pi.pad_width / 2,
                    q.global_y + ey * pi.pad_width / 2)
@@ -2719,6 +2727,21 @@ def _generate_qfn_fanout_all(footprint: Footprint,
     # Max diagonal length for corner pads = chip_width / 3
     max_diagonal_length = max(layout.width, layout.height) / 3
 
+    # Where the pad pitch is too fine for the run's via between two
+    # neighbouring escapes, the tips end a via's width apart at one depth per
+    # side (`via_tip_pitch`): a net can then change layer at its own tip
+    # without closing the next pin's way out. Inert at a pitch that already
+    # takes the via.
+    _tip_pitch = 0.0
+    if via_size > 0:
+        _tip_pitch = via_tip_pitch(via_size, track_width, clearance, grid_step)
+        if _tip_pitch > layout.pad_pitch + 1e-9:
+            print(f"  Via-ready tips: {_tip_pitch:g} mm apart "
+                  f"({via_size:g} mm via beside a {track_width:g} mm track at "
+                  f"{clearance:g} mm clearance; pad pitch {layout.pad_pitch:g} mm)")
+        else:
+            _tip_pitch = 0.0
+
     # Per-side outermost pad offset (issue #200): normalizes the fan-angle ramp
     # so the corner pad on each side reaches a true 45 deg (the last pad is
     # inset from the bbox corner, so a bbox-half normalization would stop short).
@@ -2770,7 +2793,8 @@ def _generate_qfn_fanout_all(footprint: Footprint,
         corner_pos, stub_end = calculate_fanout_stub(
             pad_info, layout, straight_length, max_diagonal_length, grid_step,
             angle_ref_off=side_max_off.get(pad_info.side, 0.0),
-            max_angle_tan=fan_tan
+            max_angle_tan=fan_tan,
+            tip_pitch=_tip_pitch, pad_pitch=layout.pad_pitch
         )
 
         stub = FanoutStub(
@@ -2907,7 +2931,10 @@ def _generate_qfn_fanout_all(footprint: Footprint,
     _nb_window = ((_lo_x - 3.0, _lo_y - 3.0, _hi_x + 3.0, _hi_y + 3.0)
                   if _sxs else (0.0, 0.0, 0.0, 0.0))
     _neighbour_reserve = (_neighbour_escape_reserves(
-        footprint, pcb_data, layer, extension, _nb_window) if _sxs else [])
+        footprint, pcb_data, layer, extension, _nb_window,
+        tip_need=(via_tip_pitch(via_size, track_width, clearance, grid_step)
+                  if via_size > 0 else 0.0),
+        track_need=track_width + clearance, grid_step=grid_step) if _sxs else [])
     n_nb_short = 0
 
     # EXISTING copper of the part's OWN nets, checked geometrically per stub:
@@ -3129,7 +3156,8 @@ def _generate_qfn_fanout_all(footprint: Footprint,
                     _c2, _e2 = calculate_fanout_stub(
                         pad_info, layout, _sl, max_diagonal_length, grid_step,
                         angle_ref_off=side_max_off.get(pad_info.side, 0.0),
-                        max_angle_tan=fan_tan)
+                        max_angle_tan=fan_tan,
+                        tip_pitch=_tip_pitch, pad_pitch=layout.pad_pitch)
                     if not _seg_grazes(stub.pad_pos, _c2, nid, cl):
                         stub.corner_pos, stub.stub_end = _c2, _e2
                         stub_cl = cl

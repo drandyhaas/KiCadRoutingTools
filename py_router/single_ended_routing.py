@@ -1522,7 +1522,7 @@ def _pair_floor(config, net_id, layer=None):
 
 
 @_queries_copper
-def _unblock_via_refit(pcb_data, net_id, x, y, rec, config):
+def _unblock_via_refit(pcb_data, net_id, x, y, rec, config, eps=None):
     """Re-validate a registered #189 unblock via against CURRENT copper (#339).
 
     The registration was validated against the copper of ITS moment; a later
@@ -1539,7 +1539,10 @@ def _unblock_via_refit(pcb_data, net_id, x, y, rec, config):
     rule reads `config.clearance` throughout."""
     from fab_tiers import escalation_rungs
     import routing_defaults as defaults
-    eps = defaults.UNBLOCK_REFIT_MARGIN_MM
+    # `eps`: the sub-clearance a rescue via may ship with (the via nudge moves
+    # it); 0 for a via that is only being drawn LARGER than it was searched
+    if eps is None:
+        eps = defaults.UNBLOCK_REFIT_MARGIN_MM
     layers = [l for l in (pcb_data.board_info.copper_layers or []) if l.endswith('.Cu')]
     ncu = len(layers) or 2
     cands = [rec]
@@ -1634,6 +1637,21 @@ def _emit_via_size(pcb_data, gx, gy, config, net_id=None, x=None, y=None):
     rec = sizes.get((net_id, gx, gy)) if sizes is not None else None
     if rec is None:
         rec = (config.via_size, config.via_drill)
+        # a net that leaves a fine-pitch fan: its smaller via at the fan,
+        # the run's via away from it (the refit below shrinks that where it
+        # does not clear)
+        if net_id is not None and x is not None and y is not None:
+            from fan_vias import emit_size as _fan_emit
+            _fv = _fan_emit(config, net_id, x, y)
+            if _fv is not None:
+                _own = (config.via_size, config.via_drill)
+                if _fv[0] > _own[0] + 1e-9:
+                    # the run's via, away from the fan: only where it clears
+                    # every other net exactly; else the via the path was
+                    # searched at
+                    _big = _unblock_via_refit(pcb_data, net_id, x, y, _fv, config, eps=0.0)
+                    return _big if _big is not None and _big[0] >= _own[0] - 1e-9 else _own
+                rec = _fv
     # Re-validate EVERY emitted via against current copper (#339): the #189
     # unblock retry's allowed-cell window lets A* place a via on a cell whose
     # via-blocking says no (that is the window's purpose -- reaching a boxed
@@ -6052,6 +6070,8 @@ def _draw_at_own_via(vias, pcb_data, net_id: int, config, obstacles) -> None:
     own = sizes.get(net_id)
     if not own or not vias:
         return
+    if net_id in (getattr(config, 'fan_via_nets', None) or ()):
+        return                # sized via by via as it was emitted (fan_vias)
     own = (float(own[0]), float(own[1]))
     if abs(own[0] - config.via_size) < 1e-9 and abs(own[1] - config.via_drill) < 1e-9:
         return
@@ -6089,6 +6109,9 @@ def route_multipoint_main(pcb_data: PCBData, net_id: int, config: GridRouteConfi
     the layers a track ban forbids it are forbidden layers of the route
     (`net_keepouts.config_for_nets`, #1527)."""
     from net_keepouts import stamp as _nk_stamp, config_for_nets
+    # a net that leaves a fine-pitch fan is searched at its fan via (fan_vias)
+    if net_id in (getattr(config, 'fan_via_nets', None) or ()):
+        config = _per_net_via_config(config, pcb_data, net_id)
     with _nk_stamp(obstacles, pcb_data, (net_id,), config):
         cfg = config_for_nets(pcb_data, (net_id,), config)
         # #2020: a pour of this net no copper touches gets one tap first
@@ -6990,6 +7013,9 @@ def route_multipoint_taps(
     via-in-pad unblock on the same map (an unblock via registered there and
     not committed to pcb_data was a free via no probe here could name;
     _register_unblock_via registers none any more)."""
+    # a net that leaves a fine-pitch fan is searched at its fan via (fan_vias)
+    if net_id in (getattr(config, 'fan_via_nets', None) or ()):
+        config = _per_net_via_config(config, pcb_data, net_id)
     ring_cells: list = []
     # Ledger-only (KICAD_OBSTACLE_LEDGER=1): checks the contract above on
     # whatever map this is, which the ref-count ledger cannot (it books only
