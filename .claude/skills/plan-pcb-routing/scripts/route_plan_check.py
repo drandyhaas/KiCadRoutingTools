@@ -546,8 +546,14 @@ def r_net_coverage_reconciles(p):
         takes it (#1346). Step 8's pour-last flow is the case: the signal
         step runs `'*' '!GND'`, the pour comes after it, and the closing
         `'*'` step claims GND, whose in-run finalize welds the late pour.
-        An EARLIER claim does not count: the last route step to see a net
-        is the one whose finalize answers for it;
+        For a POURED net (a plan pour, or with --board a pour on the board)
+        an EARLIER claim does not count: the last route step to see the
+        board is the one whose finalize answers for the pours its own
+        routing may cut. A net nothing pours is handled by an earlier route
+        step too -- its copper is an obstacle to every later step, and the
+        `!` keeps their rip-up off it -- which is Step 4d's route-group
+        chain: each group a .kicad_dru clearance rule keeps apart, then
+        `'*'` less them;
       * every Step-2b impedance net is excluded by a route step;
       * every poured net MUST appear in a route step's `--power-nets`.
 
@@ -576,17 +582,28 @@ def r_net_coverage_reconciles(p):
         # #1495: a split layer's quoted '|' group pours each of its nets
         plane_nets |= set(plane_net_names(values(argv, '--nets')))
 
+    poured = set(plane_nets)
+    if p.board is not None:
+        from kicad_parser import pour_zones
+        names = {nid: n.name for nid, n in p.board.nets.items()}
+        poured |= {names[z.net_id] for z in pour_zones(getattr(p.board, 'zones', []) or [])
+                   if names.get(z.net_id)}
+
     bad = []
     orphans = set()
     for i, argv in enumerate(routes):
         for net in {n[1:] for n in _globs(argv, '--nets')
                     if n.startswith('!')} - impedance_se:
-            if not any(_claims(later, net) for later in routes[i + 1:]):
-                orphans.add(net)
+            if any(_claims(later, net) for later in routes[i + 1:]):
+                continue
+            if net not in poured and any(_claims(earlier, net) for earlier in routes[:i]):
+                continue
+            orphans.add(net)
     if orphans:
         bad.append(f'Net-coverage gap: {sorted(orphans)} handled by no stage '
                    f'-- a route step excludes it, no LATER route.py step '
-                   f'claims it, and Step 2b routes {sorted(impedance_se)}')
+                   f'claims it (an earlier one counts only for a net nothing '
+                   f'pours), and Step 2b routes {sorted(impedance_se)}')
     unexcluded = impedance_se - exclusions
     if unexcluded:
         bad.append(f'Step 2b routes {sorted(unexcluded)} but no route step '
@@ -799,6 +816,45 @@ def r_impedance_needs_a_stackup(p):
     return bad
 
 
+def r_route_groups_apart(p):
+    """A route.py step routes the nets of ONE group a pairwise .kicad_dru
+    clearance rule keeps apart (kicad_dru.scoped_route_groups). A routing
+    call stamps each obstacle at the widest clearance any net it routes needs
+    against it, so a step routing both of the rule's groups walls in nets the
+    rule does not bind: a `--nets '*'` step on a board whose rule keeps fast
+    lines 1 mm from comparator inputs boxed in every pin of the shift
+    registers between them. `list_nets.py <board> --route-groups` prints each
+    group's step with its `--nets`.
+
+    Needs the board, so it is skipped (and said so) without --board.
+    """
+    if p.board is None:
+        return []
+    from kicad_dru import scoped_route_groups, route_groups_spanned
+    from net_queries import matches_net_filter, board_net_names
+    groups = scoped_route_groups(p.board, p.board_path)
+    if not groups:
+        return []
+    names = board_net_names(p.board)
+    ids_of = {n.name: nid for nid, n in p.board.nets.items() if nid and n.name}
+    bad = []
+    for k, argv in enumerate(p.by_tool('route.py'), 1):
+        pats = values(argv, '--nets')
+        if not pats:
+            continue
+        sel = [nid for nm, nid in ids_of.items()
+               if matches_net_filter(nm, list(pats), names)]
+        spanned = route_groups_spanned(groups, sel)
+        if len(spanned) > 1:
+            rules = sorted({r for i in spanned for r in groups[i]['rules']})
+            bad.append(f"route.py step {k} routes nets of {len(spanned)} groups the "
+                       f".kicad_dru rule(s) {', '.join(repr(r) for r in rules)} keep "
+                       f"apart -- route each group in its own route.py step "
+                       f"(`python3 py_router/list_nets.py <board> --route-groups` "
+                       f"prints each with its --nets)")
+    return bad
+
+
 def r_fanout_layers_exclude_planes(p):
     """Step 10 rule 3 -- fanout escape copper must stay off an INNER layer the
     plan pours a solid plane on, or the escape routes into the pour.
@@ -958,6 +1014,9 @@ RULES = (
      r_fanout_layers_exclude_planes),
     ('R18', 'every board a step reads is written before it', 'Step 9',
      r_every_board_read_is_written_first),
+    ('R19', 'route steps keep a pairwise rule\'s groups apart [needs --board]',
+     'Step 4d route groups',
+     r_route_groups_apart),
 )
 
 

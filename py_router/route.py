@@ -2625,6 +2625,54 @@ def _art_terminals_scoped(fn):
 
 
 @_art_terminals_scoped
+def _warn_mixed_route_groups(pcb_data, input_file, routed_ids) -> List[int]:
+    """WARN when this call routes nets of two or more groups a pairwise
+    .kicad_dru clearance rule keeps apart (kicad_dru.scoped_route_groups):
+    each obstacle is stamped at the widest clearance any routed net needs
+    against it, so the rule's value reaches nets it does not bind (a shift
+    register whose fast inputs and outputs alternate on 0.65 mm: every pin
+    walled at 1 mm). Returns the indices of the groups the call spans."""
+    from kicad_dru import scoped_route_groups, route_groups_spanned
+    groups = scoped_route_groups(pcb_data, input_file or None)
+    spanned = route_groups_spanned(groups, routed_ids)
+    if len(spanned) < 2:
+        return spanned
+    rules = sorted({r for i in spanned for r in groups[i]['rules']})
+    sizes = ', '.join(f"{len(set(groups[i]['nets']) & set(routed_ids))} "
+                      f"{'bound' if groups[i]['bound'] else 'unbound'}" for i in spanned)
+    print(f"{YELLOW}WARNING: this step routes nets of {len(spanned)} groups that the "
+          f".kicad_dru clearance rule(s) {', '.join(repr(r) for r in rules)} keep apart "
+          f"({sizes}). A routing call stamps each obstacle at the widest clearance any "
+          f"net it routes needs against it, so the rule's value walls in nets it does "
+          f"not bind. Route each group in its own route.py step: "
+          f"`python3 py_router/list_nets.py <board> --route-groups` prints them "
+          f"with their --nets.{RESET}")
+    return spanned
+
+
+def _drop_widening_rip_candidates(config, pcb_data, routed_ids, candidates,
+                                  net_clearances, what) -> List[int]:
+    """`candidates` (pre-existing nets this call may rip) less those a scoped
+    .kicad_dru clearance rule (#1491) prices apart from `routed_ids`. A rip
+    candidate joins the routed set the stamps are maxed over, so a net an
+    earlier step routed in another route group would bring back the pricing
+    the split took out (the comparator inputs routed first walled in every
+    shift-register pin of the fast step that way). Says which it left out."""
+    if not candidates or getattr(config, 'scoped_clearance', None) is None:
+        return candidates
+    from kicad_dru import scoped_widening_nets
+    wide = set(scoped_widening_nets(config, pcb_data, routed_ids, candidates,
+                                    net_clearances))
+    if not wide:
+        return candidates
+    names = sorted(pcb_data.nets[n].name for n in wide)
+    print(f"{len(wide)} {what} net(s) left out of rip candidacy: a clearance rule in "
+          f"the .kicad_dru prices them apart from the nets routed here, and re-routing "
+          f"them would widen this call's stamps "
+          f"({', '.join(names[:6])}{'...' if len(names) > 6 else ''})")
+    return [n for n in candidates if n not in wide]
+
+
 def batch_route(input_file: str, output_file: str, net_names: List[str],
                 layers: List[str] = None,
                 # #530: cap every auto-read net class at this clearance (the
@@ -4172,6 +4220,12 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     install_track_clearances(config, track_clearances, input_file, pcb_data,
                              routed_net_ids=[nid for _, nid in net_ids],
                              scoped_rules=scoped_clearance_rules)
+    if final_reconcile and getattr(config, 'scoped_clearance', None) is not None:
+        # A pairwise scoped rule prices each obstacle at the widest clearance
+        # ANY routed net needs against it, so one call routing both groups it
+        # keeps apart walls in nets the rule does not bind. Said once, at the
+        # top-level call (its nested sub-runs route a subset it chose).
+        _warn_mixed_route_groups(pcb_data, input_file, [nid for _, nid in net_ids])
     # Net-filtered keep-outs: the board's .kicad_dru `disallow` rules on a
     # named rule area, derived with config.rules just above (net_keepouts.
     # derive_area_keepouts) and stamped per net while a bound net routes.
@@ -4511,6 +4565,9 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                     context="--rip-existing-nets"))
                 existing_rippable = [n for n in existing_rippable
                                      if pcb_data.nets[n].name in _keep]
+        existing_rippable = _drop_widening_rip_candidates(
+            config, pcb_data, all_net_ids_to_route, existing_rippable,
+            net_clearances, '--rip-existing-nets')
         if existing_rippable:
             names = [pcb_data.nets[n].name for n in existing_rippable[:6]]
             print(f"{len(existing_rippable)} pre-existing net(s) eligible for rip-up: "
@@ -4695,6 +4752,10 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                                 if n in net_clearances])
             _pe_auto = [n for n in _pe_auto
                         if net_clearances.get(n, 0.0) <= _pe_floor0 + 1e-12]
+        # The same for a scoped .kicad_dru rule (#1491).
+        _pe_auto = _drop_widening_rip_candidates(
+            config, pcb_data, all_net_ids_to_route + existing_rippable
+            + relocatable_plane_ids, _pe_auto, net_clearances, 'pre-existing')
         if _pe_auto:
             print(f"{len(_pe_auto)} unprotected pre-existing net(s) registered "
                   f"as main-pass rip candidates (<=30 seg/<=6 via, "
