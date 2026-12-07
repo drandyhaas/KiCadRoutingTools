@@ -1764,7 +1764,17 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
                 m.Add(br_ == 0).OnlyEnforceIf(kept(n_, fam='keepout'))
             continue
         par = m.NewBoolVar('')
-        m.AddBoolXOr(bef + [par.Not()])                        # par: an odd number of changes before the span
+        # (each change BEFORE the span that is LAID: an unused one stands one step past the lane's last change place,
+        # so a span past that place -- in the lane's end room -- has every unused change before it, and counted, its
+        # KMAX of them flipped the layer the span is read on: a lane on its cut's layer all the way to its end read as
+        # off it, the cut broken whatever the plan, and the hard solve with no plan. A crossing's bits are a laid
+        # change's only (before[key]); so are these)
+        laid_ = []
+        for b_, a_ in zip(bef, act_l):
+            o_ = m.NewBoolVar('')
+            m.AddBoolAnd([b_, a_]).OnlyEnforceIf(o_); m.AddBoolOr([b_.Not(), a_.Not()]).OnlyEnforceIf(o_.Not())
+            laid_.append(o_)
+        m.AddBoolXOr(laid_ + [par.Not()])                      # par: an odd number of laid changes before the span
         m.Add(par == (tl[n_] ^ L_)).OnlyEnforceIf(br_.Not())
         # (a cut held FIRM priced so on two layers too: soft here whatever its file said)
         (firm_broken if cut_ in CHAN_FIRM else soft_broken)[bkey_] = br_
