@@ -110,6 +110,7 @@ CUT_OUT = True       # ...and one the bare array gives no via place a lane of it
 SUPPLY_DRAWN = True     # the supply balls' (and the other balls') copper drawn with the lanes'
 SURF = True               # the lanes on the pads' layer at both ends chosen exactly first
 TIES, FENCE = 0, 0
+MOVE_ROOM = 8       # (serve's `again`) the most balls' vias moved in turn to give one ball's via another site
 FACE_DIR = {'E': 'right', 'W': 'left', 'N': 'up', 'S': 'down'}
 NRMV = {'N': (0, -1), 'S': (0, 1), 'W': (-1, 0), 'E': (1, 0)}
 
@@ -821,7 +822,7 @@ def _give_balls(R):
     R.lat.set_balls(R.pad_layer, [(0, 0)] + balls_by(R, (0, 0)), balls, list(R.free0))
 
 
-def serve(R):
+def serve(R, again=None):
     """THE SUPPLY BALLS' COPPER, PLANNED on the lattice as it stands -- the ONE reading of it. The check asks it which
     balls it leaves (unserved); the drawing lays exactly what it plans (supply_copper): a ball the check calls served
     is a ball that gets its copper.
@@ -836,7 +837,24 @@ def serve(R):
        with the fewest such sites first -- and the straps from it (2) again;
     4. a poured net's ball that hangs on a strap a via of its own, where one stands so without closing a strap.
 
-    (vnet {site: its via's net}, own {ball: its via's site, or the ball it straps to}, the balls left)"""
+    (vnet {site: its via's net}, own {ball: its via's site, or the ball it straps to}, the balls left)
+
+    `again` (a plan as returned here, the sites `bar`, the plans `no`): A FEW VIAS MOVED, THE REST AS PLANNED --
+    that plan with no via on `bar`: every other ball keeps the via, the stub or the strap it had, the lanes stand
+    as they stand, and each ball whose via stood on one of `bar` (a via balls of one net share: each of them) is
+    given a place by the tests above, where its copper adds the least: on a via a ball of its net keeps beside it;
+    else by a strap to a ball of its net beside it that keeps its copper; else a via of its own on a free site, one
+    with no lane's track beside it before one a lane's track is drawn a hair off; else in its pad; else -- under an
+    array whose every site holds a via -- ON THE SITE OF ANOTHER BALL'S VIA, that ball given a place the same way
+    in turn (at most MOVE_ROOM of them): the fewest so moved first. On no site of `bar`; and not as one of `no`
+    ({the frozen (ball, place) pairs of a plan given before}: the next is given). So a drop still stands on its
+    plane, or its ball hangs on a via of its net that does, and an escape still stands beside its ball.
+    ONLY WHEN NO SUCH PLAN IS LEFT, a ball of the array's outer row on a net with no pour may be left NO VIA (its
+    place None): its pad stands at the edge and its own layer straight off it, clear of every lane and via, is its
+    way out. Where a pocket of the array holds a via on every site it has, or an outer ball's via closes at each of
+    its places the one gap the ball behind it leaves by, no via moved frees a ball and one fewer does. Never a
+    poured net's ball, whose via is its join, nor one another ball hangs on.
+    Returns the plan and {ball: (how, its place)} of the balls so moved -- or None where there is none."""
     pl = R.pad_layer
     occ, match, sup, vias_l = R.occ, R.resv.match, R.sup, R.vias
     occ_pl, tight, free0, valid, inpad = occ[pl], R.tight, R.free0, R.valid, R.inpad
@@ -923,6 +941,137 @@ def serve(R):
                 and free(b) and spaced(b):
             got = b
         return got
+    if again is not None:
+        plan, bar, no = again
+        bar = set(bar)
+        gone = {s for s in bar if s in plan[0]}
+        first = sorted(b for b, t in plan[1].items() if t in gone)
+        vnet.update((s, n) for s, n in plan[0].items() if s not in gone)
+        own.update((b, t) for b, t in plan[1].items() if t not in gone)
+        hangs = lambda b, t: abs(t[0] - b[0]) > m or abs(t[1] - b[1]) > m       # noqa: E731  (a strap, no via)
+        for b, t in own.items():
+            if hangs(b, t):
+                for q_ in strap(b, (t[0] - b[0]) // (2 * m), (t[1] - b[1]) // (2 * m)):
+                    mids[q_] = b
+        how, left_ = {}, set()      # (the balls given a place; the sites a via was moved off in turn)
+
+        def keeps(b):
+            """ball b's copper reaches a via as planned: its own, or by its straps one of a ball that has one"""
+            seen = set()
+            while b in own and b not in seen:
+                seen.add(b)
+                if not hangs(b, own[b]):
+                    return True
+                b = own[b]
+            return False
+
+        def beside(s):
+            """a lane's track a step beside site s: a via there draws it a hair off (lattice_group's field)"""
+            return any(o.get((s[0] + a_, s[1] + c_)) is not None for o in occ.values() for a_, c_ in ORTH)
+
+        def fits(s, b, net):
+            """a via of ball b on the empty site s, by the tests of site_for -- a site its via was moved off kept
+            for that ball no longer"""
+            return valid(s, net) and okp(s, b, net) and (s in left_ or match.get(s, (net,))[0] == net) \
+                and free(s) and spaced(s) and not closes(s)
+
+        def place(b, room):
+            """ball b given a place, each in turn, the plan holding it while it is held: (how many other balls'
+            vias were moved for it, at most `room`)"""
+            net = sup[b]
+            sites = [s for s in sites_of(R, b) if s not in bar]
+            for s in sites:
+                if vnet.get(s) == net and okp(s, b, net):
+                    own[b], how[b] = s, ('a via of its net beside it', s)
+                    yield 0
+                    del own[b], how[b]
+            for a_, c_ in ORTH:
+                nb = (b[0] + 2 * m * a_, b[1] + 2 * m * c_)
+                if sup.get(nb) != net or not keeps(nb):
+                    continue
+                pts_ = strap(b, a_, c_)
+                if any(q_ not in free0 or occ_pl.get(q_) is not None or q_ in vias_l or q_ in vnet for q_ in pts_):
+                    continue
+                if fine:
+                    if any((q_[0] + x_, q_[1] + y_) in vias_l or (q_[0] + x_, q_[1] + y_) in vnet
+                           for q_ in pts_ for x_, y_ in near_tv(R, pl, q_)):
+                        continue
+                else:
+                    mid = pts_[0]
+                    q1, q2 = (mid[0] + c_, mid[1] + a_), (mid[0] - c_, mid[1] - a_)
+                    if tight and (q1 in vias_l or q1 in vnet) and (q2 in vias_l or q2 in vnet):
+                        continue
+                own[b], how[b] = nb, ('a strap to a ball of its net', nb)
+                for q_ in pts_:
+                    mids[q_] = b
+                yield 0
+                for q_ in pts_:
+                    del mids[q_]
+                del own[b], how[b]
+            for s in sorted((s for s in sites if s not in vnet and fits(s, b, net)), key=beside):
+                vnet[s], own[b], how[b] = net, s, ('a via on a free site', s)
+                yield 0
+                del vnet[s], own[b], how[b]
+            if b in inpad and b not in vnet and valid(b, net) and okp(b, b, net) and match.get(b, (net,))[0] == net \
+                    and free(b) and spaced(b):
+                vnet[b], own[b], how[b] = net, b, ('a via in its pad', b)
+                yield 0
+                del vnet[b], own[b], how[b]
+            # (...the site of another ball's via, that ball -- each ball on it -- given a place in turn)
+            for s in (sites if room > 0 else ()):
+                n2 = vnet.get(s)
+                if n2 is None or n2 == net or s in left_:
+                    continue
+                users = sorted(u for u, t in own.items() if t == s)
+                if not users or len(users) > room or any(u in how for u in users):
+                    continue
+                del vnet[s]
+                for u in users:
+                    del own[u]
+                left_.add(s)
+                if fits(s, b, net):
+                    vnet[s], own[b], how[b] = net, s, ('the site of a via moved in turn', s)
+                    for used in place_all(users, room - len(users)):
+                        yield len(users) + used
+                    del own[b], how[b]
+                left_.discard(s)
+                vnet[s] = n2
+                for u in users:
+                    own[u] = s
+            # (...and, no plan with a via for every ball left: an outer ball's own layer, straight off the edge)
+            if bare[0] and off_edge(b):
+                how[b] = ('no via, its own layer straight off the edge', None)
+                yield 0
+                del how[b]
+
+        def off_edge(b):
+            """ball b may stand with no via: it is of the array's outer row, no pour is its net's and no ball hangs
+            on it, and its own layer straight off the edge -- each point from it to the lattice's rim -- carries no
+            lane's track and no via"""
+            if sup[b] in R.plane_nets or any(t == b for t in own.values()):
+                return False
+            for a_, c_, at_ in ((-1, 0, b[0] == 2 * m), (1, 0, b[0] == R.ni - 1 - 2 * m),
+                                (0, -1, b[1] == 2 * m), (0, 1, b[1] == R.nj - 1 - 2 * m)):
+                if at_ and all(q_ in free0 and occ_pl.get(q_) is None and q_ not in vias_l and q_ not in vnet
+                               for q_ in ((b[0] + t_ * a_, b[1] + t_ * c_) for t_ in range(1, 2 * m + 1))):
+                    return True
+            return False
+
+        def place_all(balls, room):
+            if not balls:
+                yield 0
+                return
+            for used in place(balls[0], room):
+                for more in place_all(balls[1:], room - used):
+                    yield used + more
+        # (the fewest vias moved in turn first; each plan given once; a ball left no via only when none else is left)
+        bare = [False]
+        for bare[0] in (False, True):
+            for room in range(MOVE_ROOM + 1):
+                for used in place_all(first, room):
+                    if used == room and frozenset((b, t) for b, (_w, t) in how.items()) not in no:
+                        return (dict(vnet), dict(own), sorted(b for b in sup if b not in own)), dict(how)
+        return None
     # 1. (the kept sites: the matching the lanes were routed under)
     for s_, it in sorted(match.items()):
         net = it[0]
@@ -1098,15 +1247,16 @@ def audit(R):
     return bad
 
 
-def supply_copper(R, rules):
-    """the supply balls' copper as planned (serve), drawn -- the poured nets' balls': each via, each
-    ball's stub to its via, each strap. A strap beside ONE via is drawn a hair off it, as a lane's track is.
+def supply_copper(R, rules, plan=None):
+    """the supply balls' copper as planned (serve; or `plan`, serve's with a few vias moved: its `again`), drawn --
+    the poured nets' balls': each via, each ball's stub to its via, each strap. A strap beside ONE via is drawn a
+    hair off it, as a lane's track is.
     (tracks, vias, the poured nets' balls left unserved)"""
     pl = R.pad_layer
     mark = lambda net: '+%d' % net
     tracks, vias = [], []
     need = rules['via_size'] / 2 + rules['clearance'] + rules['fan_track'] / 2
-    vnet, own, pending = serve(R)
+    vnet, own, pending = plan if plan is not None else serve(R)
     drawn = lambda b: OTHERS_VIA or R.sup[b] in R.plane_nets
     is_site = lambda b, t: abs(t[0] - b[0]) <= R.m and abs(t[1] - b[1]) <= R.m
     # (the vias, each once: on a site a poured net's ball stands by)
@@ -1222,8 +1372,9 @@ def declare_under_solder(field, bare):
 
 def read_back(Rs, tracks, vias):
     """the poured nets' balls of the arrays `Rs`, read back off the copper as it goes to the board (joined): said
-    aloud, with each ball the bare array itself cuts off named apart from one the lanes cost its copper"""
-    pads, bare, out_ = [], set(), set()
+    aloud, with each ball the bare array itself cuts off named apart from one the lanes cost its copper -- and from
+    an outer ball the plan left no via, its own layer straight off the edge its way out (R.no_via: serve's `again`)"""
+    pads, bare, out_, edge_ = [], set(), set(), set()
     for R in Rs:
         num = {R.ball[p.pad_number]: p for p in R.pads}
         for b, net in sorted(R.sup.items()):
@@ -1234,12 +1385,16 @@ def read_back(Rs, tracks, vias):
                     bare.add((R.ref, p.pad_number))
                 if b in (getattr(R, 'cutout_drawn', None) or ()):
                     out_.add((R.ref, p.pad_number))
+                if b in (getattr(R, 'no_via', None) or ()):
+                    edge_.add((R.ref, p.pad_number))
     not_j = joined(pads, tracks, vias)
-    lost_ = [x for x in not_j if x not in bare]
+    lost_ = [x for x in not_j if x not in bare and x not in edge_]
+    off_ = [x for x in not_j if x in edge_ and x not in bare]
     print(f'  {"EVERY OTHER BALL" if OTHERS_VIA else "SUPPLY BALLS"} READ BACK OFF THE DRAWN COPPER: {len(pads) - len(not_j)} of {len(pads)} joined to a via; not joined {len(not_j)}: '
-          f'{len(not_j) - len(lost_)} the bare array cuts off {[f"{r_}.{n_}" for r_, n_ in not_j if (r_, n_) in bare][:8]} '
+          f'{len(not_j) - len(lost_) - len(off_)} the bare array cuts off {[f"{r_}.{n_}" for r_, n_ in not_j if (r_, n_) in bare][:8]} '
           f'({sum(1 for x in not_j if x in out_)} with their way out of the array drawn), '
-          f'{len(lost_)} LOST TO THE LANES {[f"{r_}.{n_}" for r_, n_ in lost_][:12]}', flush=True)
+          + (f'{len(off_)} of the outer row left their own layer straight off the edge {[f"{r_}.{n_}" for r_, n_ in off_][:8]}, ' if off_ else '')
+          + f'{len(lost_)} LOST TO THE LANES {[f"{r_}.{n_}" for r_, n_ in lost_][:12]}', flush=True)
     return lost_
 
 

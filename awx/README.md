@@ -560,8 +560,14 @@ on the board as it came, and from nowhere once the locked lanes are laid, at
 the fab ladder's finest rung -- each one's net ships open. The walls are the
 copper no later step moves: the bus's, the nets an earlier step protected, a
 pour's, locked copper and the pads. Another net's escape is no wall, as the
-route step takes it up and lays it again. They are named in the log and in
-the summary's `walled`.
+route step takes it up and lays it again -- save a via on an array's sites,
+which walls the array's balls whatever its net: under an array each ball's
+way out is its own via's, through the sites the field leaves empty, and the
+route step moves no other ball's via. Read as copper a later route takes up,
+the eight drops and escapes round one ball's via passed a field whose route
+step found no way for that ball's net, and it shipped open
+(`tests/test_622_site_vias_wall_balls.py`; a poured net's ball is its
+pour's). They are named in the log and in the summary's `walled`.
 
 The lay asks the same of its own lanes first (`route_lanes.lift_walls`): a
 ball of the bus's parts the lay walled in has the laid lanes walling it
@@ -1475,6 +1481,54 @@ python3 tests/stress/bus_boards.py --cases kintex,h616 --set GROUP_ENDS_LATTICE=
   pads found walled: kept for every such pad of an array before any field
   was laid, the places took the lanes' ways on the far layer, and a
   two-layer board's lanes crossed half as often again.
+- **A ball the field rings in** -- its own via ringed by the vias the field
+  stood on the sites round it, every via on an array's sites a wall as the
+  step's grade reads it -- **is answered where it stands, no lane moved**
+  (`lattice_group.answer_in_place`), once no pad's lesson is left to lay the
+  field again for. Its lessons are asked in turn: the fewest vias round it
+  whose moving frees it, a supply's drops first, another ball's escape only
+  when no drop frees it -- and, of several balls rung in, a lesson that
+  frees another of them too before one that frees its ball alone: a via in
+  the rings of two balls frees both by the one move. Each is tried as a move
+  of those vias alone. The supply's own plan gives each ball they served
+  another place, every other
+  ball's copper as planned (`lattice_ends.serve`'s `again`): a via of its
+  net beside it, a strap to a ball of its net, a free site, its pad -- and
+  under an array whose every site holds a via, the site of another ball's
+  via, that ball moved in turn, the fewest so moved. So a drop still stands
+  in its plane or its ball hangs on a via of its net, and an escape still
+  stands beside its ball. **Only when no plan with a via for every ball is
+  left, a ball of the array's outer row on a net with no pour is left no
+  via**: its pad stands at the edge and its own layer straight off it, clear
+  of every lane and via, is its way out (never a poured net's ball, whose
+  via is its join, nor one another ball hangs on; the read-back names it
+  apart from a ball lost to the lanes). A pocket of the array with a via on
+  every site it has, two of them ringed by the rest, has no via to move and
+  one too many; and an outer ball's via, in its pad or straight off the
+  edge, stands in the one gap the ball behind it leaves by where lanes run
+  either side of their column on both layers. The field is drawn again from
+  the same lanes and
+  asked again, and **the move stands only where the ball is free and nothing
+  is named that was not** -- no other ball rung in, no pad walled in, no
+  island cut, each bus's plan as it was written, no ball's copper lost; a
+  move that passes its trouble on is ruled out and the next asked
+  (`tests/test_622_ring_answered_in_place.py`). Laid again for such a ball
+  as for a pad, the field moved the buses' ends, and the loops and the
+  routes after them ran on another field. Only a ball no such move answers
+  has a pad's lesson: the sites are left to its net and the field is laid
+  again where it walls. A ball nothing frees is named
+  (`tests/test_622_site_vias_wall_balls.py`).
+- **A supply island the field cuts in two** -- a rail poured as an island on
+  a split power layer, a via of another net standing across a neck of its
+  outline, its pads left in more pieces of two pads or more than without
+  the field's vias, its pour reckoned by the fill model
+  (`group_ends.island_cuts`, `tests/test_622_field_island_cut.py`) -- is
+  answered the same way: the fewest vias at the cut whose moving joins it
+  again are moved where they stand, and only where no such move stands are
+  their sites left to its net and the field laid again. A piece of one pad
+  is that pad cut off its pour (a plane ball's drop in a pocket, which the
+  plane balls' grade names and the route step taps), not the island cut in
+  two.
 - **The state, compiled** (`grid_router.LatticeState`). Each array's tracks
   and vias are kept as arrays in the Rust module too, by the version the
   Python gives every set of the array's routes: a lane put or taken off is
