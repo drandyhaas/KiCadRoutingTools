@@ -5315,6 +5315,10 @@ def _launch_weld_test(pcb_data, net_id, config, coord, layer_names, forbid):
 
     Returns ok(fx, fy, layer_idx) -> bool, memoised per weld point. A layer
     the config forbids track on draws no bridge (#1292), so it always passes.
+    A bridge with an end inside a rule area forbidding tracks on its layer is
+    turned down before the distance scans (`track_banned_at`): the gate would
+    refuse it whatever they measured, and a pour under such an area offers
+    every cell of it.
     """
     floor = config.track_floor(net_id, None, _fab_track_floor(pcb_data)) \
         if hasattr(config, 'track_floor') else _fab_track_floor(pcb_data)
@@ -5322,6 +5326,7 @@ def _launch_weld_test(pcb_data, net_id, config, coord, layer_names, forbid):
     own = (config.obstacle_clearance(net_id)
            if hasattr(config, 'obstacle_clearance') else config.clearance)
     gate = _keepout_gate(pcb_data)
+    banned = getattr(gate, 'track_banned_at', None)
     memo = {}
 
     def ok(fx, fy, li):
@@ -5333,6 +5338,9 @@ def _launch_weld_test(pcb_data, net_id, config, coord, layer_names, forbid):
             return hit
         layer = layer_names[li]
         gx, gy = coord.to_float(*coord.to_grid(fx, fy))
+        if banned is not None and banned(layer, (gx, fx), (gy, fy)).any():
+            memo[key] = False
+            return False
         own_l = (config.layer_clearance(layer, own)
                  if hasattr(config, 'layer_clearance') else own)
         d = min(_seg_foreign_pad_dist(pcb_data, net_id, gx, gy, fx, fy, layer,
@@ -5709,11 +5717,18 @@ def _pour_launch_region_cells(pcb_data, net_id, pad_info, pad_components,
     out = {}
     _bare_kept = 0
     _on_layer = _terminal_layer_test(pcb_data, net_id, layer_names)
+    # A fill cell inside a rule area forbidding tracks on its layer fails the
+    # weld test whatever else it measures (_launch_weld_test), so it is never
+    # kept: dropped from the windows in one call instead of tested one by
+    # one -- a pour under such an area held every candidate of every rung.
+    _gate = _keepout_gate(pcb_data)
+    _banned = getattr(_gate, 'track_banned_at', None)
     try:
         for _z, _m in zip(_zones, _models):
             if _m is None:
                 continue
             _li = layer_names.index(_z.layer)
+            _ban_here = _banned if _li not in _forbid else None
             # region -> covered terminal indices; a terminal covers a region
             # only on a layer it has copper on (#1777)
             _cov = {}
@@ -5782,6 +5797,12 @@ def _pour_launch_region_cells(pcb_data, net_id, pad_info, pad_components,
                                 _depth_cache[_ck] = _dep
                             # labels is [x, y] (query_component's indexing)
                             _xi, _yi = _np.nonzero(_win == _lb)
+                            if _ban_here is not None and _xi.size:
+                                _free = ~_ban_here(
+                                    _z.layer,
+                                    _m.x0 + (_xi + _i0).astype(_np.float64) * _m.cell,
+                                    _m.y0 + (_yi + _j0).astype(_np.float64) * _m.cell)
+                                _xi, _yi = _xi[_free], _yi[_free]
                             for _a, _b in zip(_xi, _yi):
                                 _fx = _m.x0 + float(_a + _i0) * _m.cell
                                 _fy = _m.y0 + float(_b + _j0) * _m.cell
