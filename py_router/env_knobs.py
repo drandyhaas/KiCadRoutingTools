@@ -98,6 +98,11 @@ def refresh() -> None:
     # for A/B.
     g['INRUN_FLOOR_SYNC'] = _s('KICAD_INRUN_FLOOR_SYNC', '1') != '0'
     g['NET_RESCUE'] = _s('KICAD_NET_RESCUE', '1') != '0'
+    # KICAD_RESCUE_TRIES_BY_PARTS=1: the net rescue and the whole-net retries give a net in k parts 2(k-1) gap tries
+    # (net_rescue._gap_tries) -- each part but the main one joined once and asked once in vain -- in place of
+    # routing_defaults.RESCUE_MAX_EDGES_PER_NET, which stops a net in more than 9 parts short even when every try
+    # joins one. Opt-in.
+    g['RESCUE_TRIES_BY_PARTS'] = _opt_in('KICAD_RESCUE_TRIES_BY_PARTS')
     # #658 in-run river packing: pack each routed bus member's runs against
     # already-committed sibling runs at the copper choke point, BEFORE the
     # route becomes an obstacle -- the vacated lane is then free for every
