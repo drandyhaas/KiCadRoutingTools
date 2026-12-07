@@ -1,3 +1,43 @@
+0eff32def242ba4fef6d040dd584a4a643dcee46 2026-12-06 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Audit of 52c01eaf0..0eff32def: the work since v0.24.4 -- #2120 fill model /
+exact fill, #2122 plane-repair tap transaction and #666 recheck, #2123,
+#2124, #2125 net names, #2126 MST in Rust, #2129, #2130 lane price
+(grid_router 0.24.5) with their review fixes (58 commits, merges
+included), macOS, KiCad 10.0.6.
+(A) Flags: route.py / route_diff.py drop --bus-attraction-radius/-bonus;
+  none added, no default changed. The GUI drops both Advanced controls,
+  their reset_params rows, settings keys and the Differential tab's
+  kwargs. No FLAG_PARAMS row and no recorded manifest carries them; an old
+  settings dict restores clean (keys read one by one, the re-save drops
+  them).
+(B) Engine params: batch_route / batch_route_diff_pairs /
+  get_common_config_kwargs lose bus_attraction_*. GridRouteConfig gains
+  lane_free_mm, computed by the engine, with no flag or control by design.
+  rip_preexisting defaults off without a final reconcile; neither front
+  passes final_reconcile. create_plane, _repair_planes_all, the fanout
+  entry points and repair_fanout_clearance keep their signatures.
+(C) Post-passes: none added to a CLI main. The tap transaction is in
+  _repair_planes_all; the #666 recheck runs at both appliers (CLI file
+  write and the GUI's in-run moves before apply_cap_moves_to_live_board);
+  the take-up runs in the chain the Autorouter tab launches.
+(D) Results data: repair_fanout_clearance adds 'held'. Neither front's
+  summary reads it; the engine's HELD line reaches the Fanout tab's log,
+  and a held part still grazing is in 'unresolved' on both fronts. Zone
+  priority, island removal and holes are on both parse paths.
+(E) #2125: both fronts select through named_net; ai_plan picks pairs with
+  net_queries.diff_pairs_selected (route_diff's own selection). The
+  namesake notice is CLI-only (disclosure). KICAD_FORCE_COLOR is not
+  replayed.
+  FIXED in 0eff32def: autoroute's take-up decision was emitted under its
+  step's tag (diffpairs_uncoupled), which no Autorouter-tab row carries,
+  so the tab dropped it -- it is now the pair row's decision; ai_plan's
+  plane-net exclusion reads board_net_names (pad-only names too).
+GATES: tests/gui_parity/run_gui_parity.py on e0afd7c2c (the merged tree but
+test-only commits), 97 passed, 0 failed, 0 declared SKIP. On 0eff32def
+test_autoroute_tab_gui, test_manifest_plan_parity and
+test_cli_postpass_coverage pass. Modal suite on 3a0e7d890 1509 passed / 0
+failed (+44 self-skipped), 50/50 shards.
+
 52c01eaf0b7fdb76f8f7195b54f212c3f2c6fde7 2026-12-06 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
 Audit of 364a2466d..52c01eaf0: the work since v0.24.3 -- #2113's one
 via-pair rule, the tee-tail cleanup, #2116/#2117, autoroute's grid
