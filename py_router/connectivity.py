@@ -1098,7 +1098,8 @@ def get_stub_direction(segments: List[Segment], stub_x: float, stub_y: float, st
 
 
 def get_stub_segments(pcb_data: PCBData, net_id: int, stub_x: float, stub_y: float,
-                      stub_layer: str, tolerance: float = 0.05) -> List[Segment]:
+                      stub_layer: str, tolerance: float = 0.05,
+                      net_segments_all: Optional[List[Segment]] = None) -> List[Segment]:
     """
     Get all segments that form a stub (from free end back to pad).
 
@@ -1111,6 +1112,10 @@ def get_stub_segments(pcb_data: PCBData, net_id: int, stub_x: float, stub_y: flo
         stub_x, stub_y: Position of the stub free end
         stub_layer: Layer of the stub
         tolerance: Distance tolerance for matching endpoints
+        net_segments_all: the board's segments of `net_id` in board order,
+            from a caller that asks for many stubs of one net while the
+            board's copper stands still (a whole-board scan per stub
+            otherwise). None reads them off the board.
 
     Returns:
         List of segments forming the stub, ordered from free end to pad
@@ -1122,7 +1127,8 @@ def get_stub_segments(pcb_data: PCBData, net_id: int, stub_x: float, stub_y: flo
     # obstacle map to the real copper (#583: apple1_aci_card tracks routed
     # through graphic clearance zones after a multipoint collapse "moved"
     # 96 F.Cu graphics to B.Cu).
-    net_segments = [s for s in pcb_data.segments
+    net_segments = [s for s in (pcb_data.segments if net_segments_all is None
+                                else net_segments_all)
                     if s.net_id == net_id and s.layer == stub_layer
                     and not getattr(s, 'graphic', False)]
     net_pads = pcb_data.pads_by_net.get(net_id, [])

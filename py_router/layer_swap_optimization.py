@@ -1773,6 +1773,9 @@ def _classify_multipoint_endpoints(
                    for v in pcb_data.vias)
 
     entries = []
+    # The net's segments, read off the board once: nothing below moves copper,
+    # and a plane net has hundreds of endpoints, each a whole-board scan.
+    net_segs = [s for s in pcb_data.segments if s.net_id == net_id]
     for gx, gy, layer_idx, ox, oy, obj in endpoints:
         if layer_idx >= len(config.layers):
             return None
@@ -1780,7 +1783,7 @@ def _classify_multipoint_endpoints(
         # include_locked: a locked stub is still this endpoint's copper (its
         # layer is what the endpoint lives on); it is just never 'movable'.
         stub = get_stub_info(pcb_data, net_id, ox, oy, layer_name,
-                             include_locked=True)
+                             include_locked=True, net_segments_all=net_segs)
         if stub is not None and stub.segments:
             movable = (not stub.locked
                        and _stub_free_end_is_open(pcb_data, stub, tol,
