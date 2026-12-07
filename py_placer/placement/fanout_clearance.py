@@ -880,30 +880,103 @@ def is_near_bga_cap(ref, fp, local_bounds, cap_prefixes, locked, bga_boxes,
     return beneath_boxes is None or pads_beneath(fp, beneath_boxes) is not None
 
 
-def routed_refs(pcb_data) -> Set[str]:
-    """The parts a TRACK ENDS ON: a pad of theirs with a track of its own net
-    ending on it, on a layer of the pad. Moved, such a part leaves its track
-    where it was -- the track's end on no pad, the pad on no track -- so it is
-    none of this step's movers: a static obstacle, as a locked part is. A via
-    on a pad is no such tie: the step itself pulls a cap's pad onto a via of
-    its net."""
-    ends: Dict[int, List[Tuple[float, float, str]]] = {}
+#: How near another segment must pass to SHARE a track's end (mm), 1 um: the
+#: board's own joints -- a vertex two segments share, a T onto another track
+#: -- with room for a file's 6-decimal coordinates, and far short of any
+#: track's width.
+_JOINT_TOL = 1e-3
+
+
+def routed_refs(pcb_data, refs=None) -> Set[str]:
+    """The parts a track DEAD-ENDS on: a pad of theirs reached by a track end
+    of its own net (`connectivity.endpoint_reaches_pad`, the pad's real
+    copper on that layer) which nothing else of the net shares -- no other
+    segment passing within `_JOINT_TOL` of it, no via of the net under it.
+    Moved, such a part leaves that end on no copper at all, the track
+    hanging and the pad on no track, so it is none of this step's movers.
+
+    An end the copper shares is no tie: an interior vertex of a polyline
+    across the pad, a T onto another track, an end at a via in the pad. The
+    copper stays joined where the part leaves it, exactly as under a bare via
+    on a pad, which the step itself pulls a cap's pad onto -- and the fanout
+    lays its dog-bones to vias in the pads of parts it expects this step to
+    move.
+
+    `refs` limits the parts examined (None: every part)."""
+    from connectivity import endpoint_reaches_pad, endpoint_reaches_via
+    from geometry_utils import point_to_segment_distance
+    cell = 0.5
+    grid: Dict[Tuple[int, int, int], List[int]] = {}
+    segs = []
     for s in pcb_data.segments:
-        if s.net_id and not getattr(s, 'graphic', False):
-            ends.setdefault(s.net_id, []).append((s.start_x, s.start_y, s.layer))
-            ends.setdefault(s.net_id, []).append((s.end_x, s.end_y, s.layer))
-    out = set()
-    for ref, fp in pcb_data.footprints.items():
-        for p in fp.pads:
-            if not p.net_id or p.net_id not in ends:
+        if not s.net_id or getattr(s, 'graphic', False):
+            continue
+        if math.hypot(s.end_x - s.start_x, s.end_y - s.start_y) <= _JOINT_TOL:
+            continue                        # a dot joins nothing to anything
+        i = len(segs)
+        segs.append(s)
+        for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y)):
+            grid.setdefault((s.net_id, math.floor(x / cell),
+                             math.floor(y / cell)), []).append(i)
+    if not segs:
+        return set()
+    vias: Dict[int, List] = {}
+    for v in pcb_data.vias:
+        vias.setdefault(v.net_id, []).append(v)
+    by_net: Dict[Tuple[int, str], List[int]] = {}
+    for i, s in enumerate(segs):
+        by_net.setdefault((s.net_id, s.layer), []).append(i)
+    copper = list(pcb_data.board_info.copper_layers or ('F.Cu', 'B.Cu'))
+    half = max(s.width for s in segs) / 2.0
+
+    def span(s):
+        a = (round(s.start_x, 6), round(s.start_y, 6))
+        b = (round(s.end_x, 6), round(s.end_y, 6))
+        return (s.layer, a, b) if a <= b else (s.layer, b, a)
+
+    def dead_end(i, x, y):
+        s = segs[i]
+        mine = span(s)
+        for j in by_net[(s.net_id, s.layer)]:
+            t = segs[j]
+            if (j == i or x < min(t.start_x, t.end_x) - _JOINT_TOL
+                    or x > max(t.start_x, t.end_x) + _JOINT_TOL
+                    or y < min(t.start_y, t.end_y) - _JOINT_TOL
+                    or y > max(t.start_y, t.end_y) + _JOINT_TOL):
                 continue
-            hx, hy = p.size_x / 2 + 1e-6, p.size_y / 2 + 1e-6
-            every = '*.Cu' in p.layers
-            if any(abs(x - p.global_x) <= hx and abs(y - p.global_y) <= hy and (every or L in p.layers)
-                   for x, y, L in ends[p.net_id]):
-                out.add(ref)
-                break
-    return out
+            # (another COPY of this span is the same track, not a sharer)
+            if span(t) != mine and point_to_segment_distance(
+                    x, y, t.start_x, t.start_y, t.end_x, t.end_y) <= _JOINT_TOL:
+                return False
+        return not any(endpoint_reaches_via(x, y, s.width / 2.0, v, [s.layer],
+                                            copper)
+                       for v in vias.get(s.net_id, ()))
+
+    def dead_end_on(p):
+        reach = math.hypot(p.size_x, p.size_y) / 2.0
+        for attr in ('polygons', 'join_polygons'):
+            for poly in getattr(p, attr, None) or ():
+                for px, py in poly:
+                    reach = max(reach, math.hypot(px - p.global_x,
+                                                  py - p.global_y))
+        reach += half + 0.05
+        for gx in range(math.floor((p.global_x - reach) / cell),
+                        math.floor((p.global_x + reach) / cell) + 1):
+            for gy in range(math.floor((p.global_y - reach) / cell),
+                            math.floor((p.global_y + reach) / cell) + 1):
+                for i in grid.get((p.net_id, gx, gy), ()):
+                    s = segs[i]
+                    for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y)):
+                        if (math.hypot(x - p.global_x, y - p.global_y) <= reach
+                                and endpoint_reaches_pad(x, y, s.width / 2.0,
+                                                         [s.layer], p)
+                                and dead_end(i, x, y)):
+                            return True
+        return False
+
+    return {ref for ref, fp in pcb_data.footprints.items()
+            if (refs is None or ref in refs)
+            and any(p.net_id and dead_end_on(p) for p in fp.pads)}
 
 
 def movable_cap_refs(pcb_data, pcb_file, cap_prefix=DEFAULT_CAP_PREFIX,
@@ -919,14 +992,15 @@ def movable_cap_refs(pcb_data, pcb_file, cap_prefix=DEFAULT_CAP_PREFIX,
     locked = (set(extract_locked_refs(pcb_file)) if pcb_file else
               {r for r, f in pcb_data.footprints.items() if getattr(f, 'locked', False)})
     locked |= set(extra_locked)
-    locked |= routed_refs(pcb_data)          # (a part a track ends on does not move)
     bgas = find_components_by_type(pcb_data, 'BGA')
     boxes = [ball_field_box(fp) for fp in bgas]
     pkgs = [package_box(fp, courtyards) for fp in bgas]
-    return {ref for ref, fp in pcb_data.footprints.items()
+    near = {ref for ref, fp in pcb_data.footprints.items()
             if fp.pads and is_near_bga_cap(ref, fp, courtyards.get(ref) or compute_footprint_bbox_local(fp),
                                            prefixes, locked, boxes, near_margin,
                                            beneath_boxes=pkgs if beneath_only else None)}
+    # (a part a track dead-ends on is held where it stands: routed_refs)
+    return near - routed_refs(pcb_data, near)
 
 
 class _Cap:

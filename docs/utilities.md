@@ -2644,9 +2644,12 @@ still replay.
   `made_room`, #1681). Quarter-turn rotations are tried unless `--no-rotate`;
   `--beneath-only` moves only the passives under a BGA's package and keeps
   them there.
-- **What a move may not do.** A part with a track of its own net ending on
-  one of its pads is not moved: the track would stay where it was, its end on
-  no pad (a via on a pad is no such tie). And no move walls in a pad of the
+- **What a move may not do.** A part with a track of its own net
+  DEAD-ENDING on one of its pads -- an end on the pad's copper that no other
+  segment and no via of the net shares -- is not moved: the track would stay
+  where it was, its end on no copper. An end the copper shares (a polyline's
+  vertex across the pad, a T, a dog-bone's end at a via in the pad) is no
+  such tie, nor is a via on a pad. And no move walls in a pad of the
   part it moves: a pose from which no track of the fab's finest rung reaches
   the rest of the pad's net past the copper no later step moves (pads,
   locked or held tracks and vias) is refused where the part's seed left that
