@@ -493,7 +493,11 @@ harmless.
    post-route ledger floors it at the smallest object on the board). Recorded
    as `kicad_connection_width` (None = not graded: no recorded floor) +
    `connection_width_min`; ab_replay_grade compares the count per board (connw
-   column) and gates the A/B verdict on its delta.
+   column) and gates the A/B verdict on its delta -- only when both arms were
+   graded at ONE floor (#2118): the ledger lowers each arm's floor to the
+   thinnest track that run laid, so two floors are two rulers, and such a
+   row is flagged `web floors differ` with its delta left out
+   (`ab_replay_grade.web_delta`, which ab_wave_report shares).
    STARVED_THERMAL (#1334): a pad whose thermal relief resolves fewer spokes
    than `min_resolved_spokes` is reported as its own channel too
    (`kicad_starved_thermal`, `thermal=N` on the board line, a
