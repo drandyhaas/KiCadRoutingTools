@@ -397,10 +397,14 @@ def kicad_unconnected(board_file: str, kicad_cli: str,
     return links
 
 
-def _net_track_components(pcb_data, net_id):
+def _net_track_components(pcb_data, net_id, net_copper=None):
     """Track+via components of a net, graded with NO zone-fill credit.
     Returns (comp_of_seg: list[root per segment], comp_of_via, segs, vias,
     comp_len: {root: total_mm}).
+
+    `net_copper` = (segs, vias): the net's tracks and vias in board order,
+    from a caller that walks every net of an unchanging board (a whole-board
+    scan per net otherwise). None reads them off the board.
 
     The two label lists are ALWAYS parallel to segs/vias -- callers index
     them by enumerate() position (`comp_of_via[j]`), so a short list is an
@@ -414,8 +418,11 @@ def _net_track_components(pcb_data, net_id):
     from check_connected import check_net_connectivity
     from geometry_utils import UnionFind
     from collections import defaultdict
-    segs = [s for s in pcb_data.segments if s.net_id == net_id]
-    vias = [v for v in pcb_data.vias if v.net_id == net_id]
+    if net_copper is not None:
+        segs, vias = list(net_copper[0]), list(net_copper[1])
+    else:
+        segs = [s for s in pcb_data.segments if s.net_id == net_id]
+        vias = [v for v in pcb_data.vias if v.net_id == net_id]
     if not segs:
         return [None] * len(segs), [None] * len(vias), segs, vias, {}
     r = check_net_connectivity(net_id, segs, vias, [], [], return_graph=True)
