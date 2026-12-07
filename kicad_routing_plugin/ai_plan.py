@@ -1200,8 +1200,8 @@ def _match_net_names(pcb_data, globs):
     Uses the shared split_net_patterns helper so a literal active-low net name
     like "!RESET" stays selectable rather than being read as an exclusion
     (issue #177)."""
-    from net_queries import split_net_patterns, net_pattern_matches
-    known_names = {net.name for net in pcb_data.nets.values() if net.name}
+    from net_queries import split_net_patterns, net_pattern_matches, board_net_names
+    known_names = board_net_names(pcb_data)     # (pcb.nets and pad-only names, as expand_net_patterns reads)
     includes, excludes = split_net_patterns(globs, known_names)
     if not includes:
         includes = ["*"]

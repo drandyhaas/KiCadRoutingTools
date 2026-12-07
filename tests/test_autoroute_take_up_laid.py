@@ -91,7 +91,7 @@ def main():
         open(after[:-len('.kicad_pcb')] + '.kicad_pro', 'w').write('{}')
         ch = Ch(td)
         with contextlib.redirect_stdout(io.StringIO()):
-            out = AP.take_up_laid(ch, before, after, ['A', 'B'], 'diffpairs_uncoupled')
+            out = AP.take_up_laid(ch, before, after, ['A', 'B'], 'diffpairs_uncoupled', 'diffpairs')
             p = parse_kicad_pcb(out)
         ids = {n.name: i for i, n in p.nets.items()}
         uu = {x.uuid for x in list(p.segments) + list(p.vias)}
@@ -103,11 +103,14 @@ def main():
         expect({'c0', 'c1'} <= uu, "a net not named keeps what the step laid")
         expect(len([s for s in p.segments if s.net_id == ids['A']]) == 1
                and not [v for v in p.vias if v.net_id in (ids['A'], ids['B'])], "...counted on the parsed board")
-        expect(ch.said and ch.said[0][0] == 'diffpairs_uncoupled' and ch.said[0][3].get('nets') == ['A', 'B']
-               and '2 track(s), 2 via(s)' in ch.said[0][2], f"said as a decision ({ch.said and ch.said[0][2]})")
+        # (a decision is the PAIR step's: the Autorouter tab puts a decision on the row of its tag, and no row is
+        # named for the take-up's own step file)
+        expect(ch.said and ch.said[0][0] == 'diffpairs' and ch.said[0][3].get('step') == 'diffpairs_uncoupled'
+               and ch.said[0][3].get('nets') == ['A', 'B'] and '2 track(s), 2 via(s)' in ch.said[0][2],
+               f"said as the pair step's decision ({ch.said and ch.said[0][:1] + ch.said[0][2:3]})")
         ch2 = Ch(td)
         with contextlib.redirect_stdout(io.StringIO()):
-            same = AP.take_up_laid(ch2, after, after, ['A', 'B'], 'diffpairs_uncoupled')
+            same = AP.take_up_laid(ch2, after, after, ['A', 'B'], 'diffpairs_uncoupled', 'diffpairs')
         expect(same == after and not ch2.said, "a step that laid the named nets nothing: its own board, no decision")
         # 5. A and B are the members the pair step could not couple; C is a coupled pair net. On the step's own board
         # A's laid track violates C; the take-up removes it.

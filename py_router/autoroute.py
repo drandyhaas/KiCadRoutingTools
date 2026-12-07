@@ -1223,11 +1223,14 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
             'steps': rows}
 
 
-def take_up_laid(ch, before, after, names, tag):
+def take_up_laid(ch, before, after, names, tag, parent):
     """The board AFTER with the tracks and vias of the nets NAMES that BEFORE
     did not have (by uuid) taken out -- the copper one step laid for them --
-    written as the chain's next board (siblings carried), its path returned;
-    AFTER itself when the step laid them nothing. Said as a decision."""
+    written as the chain's next board (siblings carried, named for TAG), its
+    path returned; AFTER itself when the step laid them nothing. Said as a
+    decision about PARENT, the step whose copper it takes up, so the
+    Autorouter tab shows it on that step's row (a decision is matched to a
+    row by its tag)."""
     import contextlib
     import io as _io
     from copy_board import copy_board
@@ -1255,9 +1258,9 @@ def take_up_laid(ch, before, after, names, tag):
     with open(out, 'w', encoding='utf-8') as fh:
         fh.write(content)
     nets = sorted({pa.nets[x.net_id].name for x in segs + vias})
-    ch.decide(tag, True, f"took up the copper the pair step laid single-ended for {len(nets)} pair net(s) it "
+    ch.decide(parent, True, f"took up the copper the pair step laid single-ended for {len(nets)} pair net(s) it "
                          f"could not couple ({n_s} track(s), {n_v} via(s)): the route step routes them with every "
-                         f"other net", board=out, nets=nets)
+                         f"other net", board=out, nets=nets, step=tag)
     return out
 
 
@@ -1283,7 +1286,7 @@ def pair_step_followups(ch, a, pair_in, out, s, before):
     left = list((s or {}).get('single_ended_followup_nets') or [])
     rip = [a['globs'][n] for n in left if n in a['globs']]
     if left:
-        ch.accept(take_up_laid(ch, pair_in, out, left, 'diffpairs_uncoupled'))
+        ch.accept(take_up_laid(ch, pair_in, out, left, 'diffpairs_uncoupled', 'diffpairs'))
     after = ch.drc_nets(ch.cur)
     reroute = []
     if None not in (before, after):
