@@ -1790,6 +1790,30 @@ class ScopedClearanceInstall:
                     self._held.add((name, (self.sc._sig(net_id), pad_type)))
         return max(rule_max, cp)
 
+    def stamps_never_hold(self, config) -> bool:
+        """Whether no `stamp` of this install can record a held-up relaxing
+        rule under `config`: every rule's value (pinned up to the fab floor)
+        is at least the widest class value a stamp compares one with. A stamp
+        then reads the install and writes only its memos, so two builds that
+        stamp different obstacle sets leave it in the same state."""
+        widest = max([config.clearance]
+                     + list((config.net_clearances or {}).values()))
+        return all(max(r.constraints['clearance']['min'], self.fab_floor) >= widest
+                   for r in self.sc.rules)
+
+    def fingerprint(self, config, keep) -> tuple:
+        """What every stamp of this install depends on, by value: the rule
+        set, the fab floor and the routed GROUPS (rule signature and class
+        value of each representative) -- a stamp is a max over the groups and
+        reads a representative through nothing else. Two installs with equal
+        fingerprints stamp every obstacle alike. `keep` holds the rule set,
+        compared by identity."""
+        keep.append(self.sc)
+        nc = config.net_clearances or {}
+        return ('scoped', id(self.sc), self.fab_floor,
+                tuple(sorted({(repr(self.sc._sig(r)), nc.get(r)) for r in self.reps},
+                             key=repr)))
+
     @property
     def max_value(self) -> float:
         """The widest value any scoped rule can price a pair at."""

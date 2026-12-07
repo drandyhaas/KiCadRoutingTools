@@ -23,7 +23,8 @@ vias, several failed nets asked for at two copper epochs):
      none at the second (the base is carried over, not rebuilt);
   3. KICAD_NET_MAP_VERIFY=1 runs the same requests with every derived map
      and every carried base checked against a fresh build, without a raise;
-  4. a board with scoped .kicad_dru clearance rules is never derived;
+  4. a scoped .kicad_dru install that cannot say its stamps hold nothing
+     is never derived (test_2078_scoped_rescue_maps has the ones that can);
   5. an escalation walking every net through a full ladder of geometries
      builds one base per geometry, not one per net and rung;
   6. a pad, zone or config input changed before a new epoch rebuilds the
@@ -153,13 +154,14 @@ except AssertionError as exc:
 finally:
     env_knobs.NET_MAP_VERIFY = False
 
-# 4. A board with scoped .kicad_dru rules (#1491) is built in full: those
-# rules are installed for the routed net set, so a no-net base would price
-# foreign copper differently from a build for [net].
+# 4. A scoped .kicad_dru install (#1491) is derived only where it says no
+# stamp of it can record a held-up relaxing rule (`stamps_never_hold`): a
+# base stamps the net's own copper, which a build for [net] skips. One that
+# cannot say so is built in full.
 _cfg = GridRouteConfig(layers=list(LAYERS))
 _cfg.scoped_clearance = object()
 _eligible = getattr(obstacle_map, 'incremental_net_eligible', None)
-ok('4: scoped clearance rules make the delta ineligible',
+ok('4: a scoped install that cannot vouch for its stamps makes the delta ineligible',
    _eligible is not None and not _eligible(board(), _cfg),
    '' if _eligible else 'obstacle_map has no incremental_net_eligible')
 

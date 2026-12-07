@@ -340,11 +340,17 @@ def incremental_net_eligible(pcb_data, config, extra_clearance=0.0,
         return False
     if getattr(config, 'via_span', None) or getattr(config, 'area_clearance', None):
         return False
-    # #1491 scoped .kicad_dru rules are installed for the routed net set
-    # (a rule binds "against a routed net"), so a no-net base prices foreign
-    # copper differently from a build for [net_id].
-    if getattr(config, 'scoped_clearance', None) is not None:
-        return False
+    # #1491 scoped .kicad_dru rules: a stamp is read off the config's install
+    # (the routed groups it was made for), never off the build's own net list,
+    # so a no-net base prices foreign copper as a build for [net_id] does --
+    # provided a stamp only READS. One that can record a held-up relaxing
+    # rule (`ScopedClearanceInstall.stamp`) is recorded per obstacle a build
+    # stamps, and a base stamps the net's own copper too.
+    _sc = getattr(config, 'scoped_clearance', None)
+    if _sc is not None:
+        _pure = getattr(_sc, 'stamps_never_hold', None)
+        if _pure is None or not _pure(config):
+            return False
     # #530 per-net rungs are sub-builds at their own via geometry, which no
     # single-net delta reproduces. The #568 small rung (slot 1) is never
     # stamped by a build (it keeps its static discipline), so a board whose
