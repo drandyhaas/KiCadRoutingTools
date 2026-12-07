@@ -31,7 +31,7 @@ Checks per rule set (base and hostile):
   3. kicad-cli DRC finds no clearance, hole or short violation (skipped
      when kicad-cli is missing).
 
-    python3 tests/test_2131_qfn_joint_escape.py
+    python3 tests/test_NNNN_qfn_joint_escape.py
 """
 import json
 import math
@@ -217,7 +217,7 @@ def kicad_drc(board):
 
 
 def main():
-    tmp = tempfile.mkdtemp(prefix='t2131_')
+    tmp = tempfile.mkdtemp(prefix='tqfnjoint_')
     try:
         for i, (name, r) in enumerate(RULE_SETS.items(), 1):
             print(f"{i}. {name} rules from the board: clearance {r['clearance']}, "
