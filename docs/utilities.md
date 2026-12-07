@@ -2955,6 +2955,16 @@ pass that closes nets at the cost of new violations is kept and its grade says
 so. The first pass that is not kept ends the passes, and a tie keeps the
 earlier board.
 
+Two variables of the environment change the passes after a rung's first;
+each is off unless set, and with neither set the chain is as described above:
+
+- `KICAD_AUTOROUTE_LATER_RIP=1` -- such a pass may rip any copper the passes
+  before it laid (`--rip-existing-nets '*'`: the pattern never selects a
+  protected net nor locked copper, and a ripped net's copper comes back if its
+  reroute fails).
+- `KICAD_AUTOROUTE_LATER_ITERATIONS=N` -- such a pass searches from a budget
+  of N iterations (`--max-iterations N`).
+
 The board's recorded floors are the ones its project ships with, so a DRC
 count is only as strict as those (#2060). A net a step narrowed below its
 class (route.py's escalation, down to the Board Setup minimums under
