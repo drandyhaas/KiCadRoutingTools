@@ -443,7 +443,10 @@ the copper it started with. Both states are graded through fresh fill models
 had is named on the console (`Pour cut (#1260): ...`), in `--json-out` and the
 GUI's `results_data` as `pour_cuts: [{net, open_pads_before,
 open_pads_after}]`, and in `JSON_SUMMARY_MIN.pour_cuts` (the names). The audit
-only reports: it does not fail the run or revert it.
+only reports: it does not fail the run or revert it. A step run with
+`--defer-audits` leaves it to the chain's last route step, whose rows for
+those pours (`since_deferred: true`) count from the first deferring step's
+input board ([deferred-audits.md](deferred-audits.md)).
 
 ##### Pad contacts (#1680)
 

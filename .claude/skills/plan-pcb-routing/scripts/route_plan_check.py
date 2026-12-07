@@ -855,6 +855,27 @@ def r_route_groups_apart(p):
     return bad
 
 
+def r_last_route_step_runs_its_audits(p):
+    """`route.py --defer-audits` leaves a step's disclosure-only end-of-run
+    passes (the final re-grade, the pour-cut, pad-contact and keep-out
+    audits) to the next route.py step run WITHOUT it, which runs them once
+    over the whole board. So the chain's LAST route.py step must not pass
+    it: a deferring step with no full step after it ships a board none of
+    those audits ever read, and every earlier step's deferred audit with it.
+    """
+    steps = list(p.by_tool('route.py'))
+    deferring = [k for k, argv in enumerate(steps, 1) if '--defer-audits' in argv]
+    if not deferring or deferring[-1] != len(steps):
+        return []
+    owed = (f' (and those of route.py step(s) '
+            f'{", ".join(map(str, deferring[:-1]))} before it)'
+            if len(deferring) > 1 else '')
+    return [f'route.py step {len(steps)}, the last route step, passes '
+            f'--defer-audits: no later route step runs the audits it '
+            f'defers{owed}. Drop the flag from the last route.py step; every '
+            f'route step before it may keep it.']
+
+
 def r_fanout_layers_exclude_planes(p):
     """Step 10 rule 3 -- fanout escape copper must stay off an INNER layer the
     plan pours a solid plane on, or the escape routes into the pour.
@@ -1017,6 +1038,9 @@ RULES = (
     ('R19', 'route steps keep a pairwise rule\'s groups apart [needs --board]',
      'Step 4d route groups',
      r_route_groups_apart),
+    ('R20', 'the last route step does not defer its audits',
+     'Step 4d route groups',
+     r_last_route_step_runs_its_audits),
 )
 
 

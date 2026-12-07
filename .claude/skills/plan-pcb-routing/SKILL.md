@@ -1444,6 +1444,26 @@ recipe), and `autoroute.py` routes each of its passes this way.
 `route_plan_check.py --board <board>` refuses a plan whose route step mixes the
 groups (R19), and route.py prints a WARNING when a step does.
 
+**Every route step but the chain's last passes `--defer-audits`.** A route
+step ends with passes that only report: the final re-grade of the written
+board, the pour-cut audit, the pad-contact and keep-out audits. On a large
+board they are a fixed cost per step, and each would read a board the next
+group's step is about to change. With `--defer-audits` a step skips them and
+records what it owes in its output's `.kicad_pro`; the next route.py step
+WITHOUT the flag runs them once, over the whole board, the deferring steps'
+nets included. Everything that changes copper still runs in every step, and so
+does the improvement gate.
+- A deferring step says so: `DEFERRED (--defer-audits)` on the console,
+  `deferred_audits` in JSON_SUMMARY_MIN and `--json-out`. Its tally is its
+  passes' own, not a re-grade, so read the chain's verdict off the LAST route
+  step (`regrade.deferred` lists the earlier steps' nets it found broken) and
+  off the checkers.
+- The chain's LAST route.py step never passes it, retries included: a retry
+  step added after the planned last one is the new last step.
+  `route_plan_check.py` refuses a plan whose last route step defers (R20).
+- It applies to any chain with more than one route.py step, not only to route
+  groups.
+
 **Presenting:** "**Route groups:** 3: the rule 'fast lines keep 1 mm from the
 comparator inputs' binds 87 + 114 nets, routed in steps of their own before the
 other 550."
