@@ -1445,15 +1445,13 @@ def _connector_candidates(pcb_data, layer, net_id, x1, y1, x2, y2, req_max, half
     number of segment rows, row indices). A row's half width is the item's
     width (or via size) / 2 -- the arrays floor a negative one at 0, which
     no parsed or routed item has."""
-    import numpy as _np
-    from single_ended_routing import _foreign_seg_arrays, _foreign_seg_bboxes
+    from single_ended_routing import _foreign_seg_arrays, _foreign_seg_rows
     nid, fax, fay, fbx, fby, fhw = _foreign_seg_arrays(pcb_data, layer)
     nvia = len(pcb_data.vias)
-    lo_x, hi_x, lo_y, hi_y = _foreign_seg_bboxes(pcb_data, layer, validated=True)
     m = req_max + half + 1e-6
-    idx = _np.nonzero((hi_x >= min(x1, x2) - m) & (lo_x <= max(x1, x2) + m)
-                      & (hi_y >= min(y1, y2) - m) & (lo_y <= max(y1, y2) + m)
-                      & (nid != net_id))[0]
+    idx = _foreign_seg_rows(pcb_data, layer, nid, net_id,
+                            min(x1, x2) - m, max(x1, x2) + m,
+                            min(y1, y2) - m, max(y1, y2) + m)
     return nid, fax, fay, fbx, fby, fhw, nid.size - nvia, idx
 
 

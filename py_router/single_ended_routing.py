@@ -1054,6 +1054,105 @@ def _foreign_seg_bboxes(pcb_data, layer, validated=False):
     return pcb_data._foreign_seg_arr_cache[1][(layer, 'bbox')]
 
 
+#: Grid buckets over a layer's foreign-copper rows (_RowGrid): the bucket edge
+#: in mm, the most buckets one row is entered in (a longer row is read by every
+#: query instead), the fewest rows worth bucketing, and how many window queries
+#: one copper state answers by reading every row before its rows are bucketed
+#: (copper changes rebuild the arrays, and a state asked a handful of times is
+#: cheaper read whole than bucketed).
+_ROW_GRID_MM = 2.5
+_ROW_GRID_MAX_CELLS = 64
+_ROW_GRID_MIN_ROWS = 4096
+_ROW_GRID_AFTER = 16
+
+
+def _row_bucket(v, origin, n):
+    """The bucket of coordinate `v` (the arrays' own formula), clamped to
+    [0, n - 1]."""
+    return min(n - 1, max(0, int(math.floor((v - origin) / _ROW_GRID_MM))))
+
+
+class _RowGrid:
+    """Grid buckets over the boxes of one layer's foreign-copper rows.
+
+    `candidates` returns, in ascending order, a superset of the rows whose box
+    meets a window: a row is entered in every bucket its box spans, and a box
+    and a window that meet share a point, whose bucket -- by one monotone
+    formula on both sides -- lies in both bucket ranges. A row spanning more
+    than _ROW_GRID_MAX_CELLS buckets is returned for every window. The caller
+    applies its own box test to the candidates, so what it selects is exactly
+    what that test over every row selects, in the same order."""
+
+    def __init__(self, lo_x, hi_x, lo_y, hi_y):
+        g = _ROW_GRID_MM
+        self.x0 = float(lo_x.min())
+        self.y0 = float(lo_y.min())
+        bx0 = np.floor((lo_x - self.x0) / g).astype(np.int64)
+        bx1 = np.floor((hi_x - self.x0) / g).astype(np.int64)
+        by0 = np.floor((lo_y - self.y0) / g).astype(np.int64)
+        by1 = np.floor((hi_y - self.y0) / g).astype(np.int64)
+        self.nbx = int(bx1.max()) + 1
+        self.nby = int(by1.max()) + 1
+        sx = bx1 - bx0 + 1
+        cells = sx * (by1 - by0 + 1)
+        wide = cells > _ROW_GRID_MAX_CELLS
+        self.wide = np.flatnonzero(wide)
+        rows = np.flatnonzero(~wide)
+        c = cells[rows]
+        rep = np.repeat(rows, c)
+        k = np.arange(int(c.sum()), dtype=np.int64) - np.repeat(np.cumsum(c) - c, c)
+        sxr = np.repeat(sx[rows], c)
+        bid = ((np.repeat(bx0[rows], c) + k % sxr) * self.nby
+               + np.repeat(by0[rows], c) + k // sxr)
+        order = np.argsort(bid, kind='stable')
+        self.bid = bid[order]
+        self.rows = rep[order]
+
+    def candidates(self, lo_x, hi_x, lo_y, hi_y):
+        """Ascending candidate rows for the window, or None when the window
+        covers so much of the grid that reading every row is cheaper."""
+        i0 = _row_bucket(lo_x, self.x0, self.nbx)
+        i1 = _row_bucket(hi_x, self.x0, self.nbx)
+        j0 = _row_bucket(lo_y, self.y0, self.nby)
+        j1 = _row_bucket(hi_y, self.y0, self.nby)
+        if (i1 - i0 + 1) * (j1 - j0 + 1) * 4 > self.nbx * self.nby:
+            return None
+        parts = [self.wide]
+        for i in range(i0, i1 + 1):
+            col = i * self.nby
+            a = int(np.searchsorted(self.bid, col + j0, side='left'))
+            b = int(np.searchsorted(self.bid, col + j1, side='right'))
+            if b > a:
+                parts.append(self.rows[a:b])
+        return np.unique(np.concatenate(parts))
+
+
+def _foreign_seg_rows(pcb_data, layer, nid, net_id, lo_x, hi_x, lo_y, hi_y):
+    """Ascending indices of the foreign-copper rows of `layer` (arrays the
+    caller just validated with _foreign_seg_arrays; `nid` their net column)
+    whose box meets [lo_x, hi_x] x [lo_y, hi_y] and whose net is not
+    `net_id` -- np.flatnonzero of that test over every row, the same rows in
+    the same order. Once a copper state has answered _ROW_GRID_AFTER windows,
+    its rows are bucketed (_RowGrid) and only the candidates are tested."""
+    per_layer = pcb_data._foreign_seg_arr_cache[1]
+    bb = per_layer[(layer, 'bbox')]
+    fminx, fmaxx, fminy, fmaxy = bb
+    ent = per_layer.get((layer, 'rowgrid'))
+    if ent is None or ent[0] is not bb:
+        ent = per_layer[(layer, 'rowgrid')] = [bb, 0, None]
+    grid = ent[2]
+    if grid is None and nid.size >= _ROW_GRID_MIN_ROWS:
+        ent[1] += 1
+        if ent[1] > _ROW_GRID_AFTER:
+            grid = ent[2] = _RowGrid(fminx, fmaxx, fminy, fmaxy)
+    cand = grid.candidates(lo_x, hi_x, lo_y, hi_y) if grid is not None else None
+    if cand is None:
+        return np.flatnonzero((fmaxx >= lo_x) & (fminx <= hi_x) & (fmaxy >= lo_y)
+                              & (fminy <= hi_y) & (nid != net_id))
+    return cand[(fmaxx[cand] >= lo_x) & (fminx[cand] <= hi_x) & (fmaxy[cand] >= lo_y)
+                & (fminy[cand] <= hi_y) & (nid[cand] != net_id)]
+
+
 _NET_EXCESS_CACHE = {}
 
 
@@ -1173,11 +1272,15 @@ def _seg_foreign_seg_dist(pcb_data, net_id, x1, y1, x2, y2, layer,
     R = _FOREIGN_PAD_WINDOW
     # The arrays were validated just above; the helpers would each pay the
     # cache signature again (two thirds of a query's time, 2026-10-08).
-    fminx, fmaxx, fminy, fmaxy = _foreign_seg_bboxes(pcb_data, layer, validated=True)
-    near = ((fmaxx >= min(x1, x2) - R) & (fminx <= max(x1, x2) + R) &
-            (fmaxy >= min(y1, y2) - R) & (fminy <= max(y1, y2) + R) & (nid != net_id))
-    near &= ~_foreign_seg_exempt(pcb_data, layer, net_id, nid.size, validated=True)
-    if not near.any():
+    # The rows near the segment, ascending (_foreign_seg_rows: the box test
+    # over every row, bucketed once a copper state is asked often).
+    near = _foreign_seg_rows(pcb_data, layer, nid, net_id,
+                             min(x1, x2) - R, max(x1, x2) + R,
+                             min(y1, y2) - R, max(y1, y2) + R)
+    if near.size:
+        near = near[~_foreign_seg_exempt(pcb_data, layer, net_id, nid.size,
+                                         validated=True)[near]]
+    if not near.size:
         return 1e9
     ax, ay, bx, by, hw = fax[near], fay[near], fbx[near], fby[near], fhw[near]
     t = np.linspace(0.0, 1.0, n + 1)
@@ -1204,8 +1307,10 @@ def _seg_foreign_seg_dist(pcb_data, net_id, x1, y1, x2, y2, layer,
         excess = _fold_scoped_excess(excess, sx_)
     if config is not None and getattr(config, 'area_clearance', None) is not None:
         # #1843: a rule area binding the moving track or the foreign copper
+        _near_mask = np.zeros(nid.size, dtype=bool)
+        _near_mask[near] = True
         _ax = _area_excess(config, pcb_data, net_id, x1, y1, x2, y2, layer, 'seg',
-                           (nid, fax, fay, fbx, fby, fhw), near, base_clearance,
+                           (nid, fax, fay, fbx, fby, fhw), _near_mask, base_clearance,
                            'track', own_type=own_type)
         if _ax is not None:
             excess = _fold_scoped_excess(excess, _ax)
@@ -1218,7 +1323,7 @@ def _seg_foreign_seg_dist(pcb_data, net_id, x1, y1, x2, y2, layer,
         # #1853: the moving via's hole against the foreign tracks
         _own = _own_via_hole_excess(config, config.hole_rules, base_clearance)
         if _own is not None:
-            excess = _raise_excess(excess, np.full(int(near.sum()), _own))
+            excess = _raise_excess(excess, np.full(int(near.size), _own))
     if need is not None and not exact:
         return _seg_dist_need(x1, y1, x2, y2, sx, sy, ax, ay, bx, by, abx, aby, L2, safe_L2, hw, excess, need)
     if exact:
