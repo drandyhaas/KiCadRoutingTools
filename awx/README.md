@@ -629,6 +629,16 @@ or a `--src`/`--dest` bus whose turn into the flow frame failed, any other
 code otherwise. A bus net it does not hand on goes back as it came: its
 earlier copper, where that copper still clears what the step laid.
 
+The rest of the chain on the board the step hands on is
+`awx/chain_after_bus.py PRE_BUS BUS OUT [--sizes CLR,TRK,VIA,DRILL] [--grade
+GRADE.json]`: autoroute's chain from its bus step on (the step itself and the
+planes read off the two boards, not run again), with the settings the bus
+development routes under -- the route step's plan and its supply-pad vias, the
+later route passes' leave to rip and their search budget, and the rescue's
+tries from a net's own count of parts, each an opt-in of the shared router
+(`CHAIN_ENV`, the script's text). `--grade` grades OUT board-wide: open nets,
+`check_drc`, and KiCad's own DRC after a refill.
+
 #### Row parts, pulls and group buses
 
 **A bus to a row part.** A bus's destination may be a row part -- a QFN, a
