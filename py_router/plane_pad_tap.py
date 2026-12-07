@@ -383,22 +383,33 @@ class _SplitSegBuckets:
 
 
 def _build_tap_spatial_index(pcb_data: PCBData):
-    via_b: Dict[Tuple[int, int], list] = {}
+    return _tap_index_build(pcb_data)[0]
+
+
+def _seg_index_key(s):
+    """What a segment is filed under the index by: itself (its id) and the
+    values `_seg_index_cells` reads."""
+    return (id(s), s.start_x, s.start_y, s.end_x, s.end_y, s.width,
+            getattr(s, 'graphic_ring', None))
+
+
+def _via_index_key(v):
+    return (id(v), v.x, v.y, v.size)
+
+
+def _via_index_cells(v):
+    r = v.size
+    return _cells_for_bbox(v.x - r, v.y - r, v.x + r, v.y + r)
+
+
+def _pads_index_key(pcb_data):
+    return tuple((nid, tuple((id(p), p.global_x, p.global_y, p.size_x, p.size_y)
+                             for p in pads))
+                 for nid, pads in pcb_data.pads_by_net.items())
+
+
+def _pad_buckets(pcb_data):
     pad_b: Dict[Tuple[int, int], list] = {}
-    segs = pcb_data.segments
-    art = [s for s in segs if getattr(s, 'graphic', False)]
-    rest_b: Dict[Tuple[int, int], list] = {}
-    for s in segs:
-        if getattr(s, 'graphic', False):
-            continue
-        for k in _seg_index_cells(s):
-            rest_b.setdefault(k, []).append(s)
-    seg_b = (_SplitSegBuckets(_tap_art_buckets(pcb_data, art), rest_b, segs)
-             if art else rest_b)
-    for v in pcb_data.vias:
-        r = v.size
-        for k in _cells_for_bbox(v.x - r, v.y - r, v.x + r, v.y + r):
-            via_b.setdefault(k, []).append(v)
     for nid, pads in pcb_data.pads_by_net.items():
         for p in pads:
             entry = (nid, p)  # ONE tuple per pad, shared across its cells, so
@@ -406,7 +417,110 @@ def _build_tap_spatial_index(pcb_data: PCBData):
             for k in _cells_for_bbox(p.global_x - hw, p.global_y - hw,
                                      p.global_x + hw, p.global_y + hw):
                 pad_b.setdefault(k, []).append(entry)
-    return seg_b, via_b, pad_b
+    return pad_b
+
+
+class _TapIndexState:
+    """What one tap index was built from, for `_tap_index_update`: the board's
+    segment list (by id), the art buckets, the other segments' and the vias'
+    buckets with the rows filed (objects, held so their ids stay unique, and
+    their index keys), and the pads' key."""
+    __slots__ = ('seg_ids', 'art_b', 'rest_b', 'rest', 'rest_keys', 'via_b',
+                 'vias', 'via_keys', 'pad_b', 'pad_key')
+
+
+def _tap_index_build(pcb_data: PCBData):
+    """(index, state): the index from nothing."""
+    segs = pcb_data.segments
+    art = [s for s in segs if getattr(s, 'graphic', False)]
+    rest = [s for s in segs if not getattr(s, 'graphic', False)]
+    rest_b: Dict[Tuple[int, int], list] = {}
+    for s in rest:
+        for k in _seg_index_cells(s):
+            rest_b.setdefault(k, []).append(s)
+    art_b = _tap_art_buckets(pcb_data, art) if art else None
+    seg_b = _SplitSegBuckets(art_b, rest_b, segs) if art else rest_b
+    vias = list(pcb_data.vias)
+    via_b: Dict[Tuple[int, int], list] = {}
+    for v in vias:
+        for k in _via_index_cells(v):
+            via_b.setdefault(k, []).append(v)
+    pad_b = _pad_buckets(pcb_data)
+    st = _TapIndexState()
+    st.seg_ids = list(map(id, segs))
+    st.art_b, st.rest_b, st.rest = art_b, rest_b, rest
+    st.rest_keys = [_seg_index_key(s) for s in rest]
+    st.via_b, st.vias = via_b, vias
+    st.via_keys = [_via_index_key(v) for v in vias]
+    st.pad_b, st.pad_key = pad_b, _pads_index_key(pcb_data)
+    return (seg_b, via_b, pad_b), st
+
+
+def _appended(old_ids, objs):
+    """The objects of ``objs`` after the ones ``old_ids`` lists, when ``objs``
+    starts with those very objects in that order; None when it does not."""
+    n = len(old_ids)
+    if len(objs) < n or list(map(id, objs[:n])) != old_ids:
+        return None
+    return objs[n:]
+
+
+def _buckets_appended(old_b, came, cells_of):
+    """``old_b`` with the rows ``came`` put at the end of their cells, in
+    order: the buckets a build over the old rows and then these makes.
+    ``old_b`` and its lists are not changed."""
+    b = dict(old_b)
+    copied = set()
+    for o in came:
+        for k in cells_of(o):
+            lst = b.get(k)
+            if lst is None:
+                b[k] = [o]
+                copied.add(k)
+            else:
+                if k not in copied:
+                    lst = b[k] = list(lst)
+                    copied.add(k)
+                lst.append(o)
+    return b
+
+
+def _tap_index_update(pcb_data: PCBData, st: _TapIndexState):
+    """(index, state) for the board's copper now, from the state of an index
+    built earlier, or None when it cannot be had that way: when the board's
+    segments and vias are not the ones indexed, in order, with new ones after
+    them (a tap laid), when a new segment is art, or when an indexed track or
+    via no longer has the values it was filed by (an edit in place). The art
+    is then the art indexed (input graphics no pass moves, #337, held by
+    `_tap_art_buckets` on the same terms), every other row is filed where a
+    build files it, and the new rows come last in each cell as they come last
+    in the lists: the index a build makes."""
+    segs, vias = pcb_data.segments, pcb_data.vias
+    tail = _appended(st.seg_ids, segs)
+    if tail is None or any(getattr(s, 'graphic', False) for s in tail):
+        return None
+    vtail = _appended([id(v) for v in st.vias], vias)
+    if vtail is None:
+        return None
+    rest = st.rest + tail
+    rest_keys = [_seg_index_key(s) for s in rest]
+    if rest_keys[:len(st.rest_keys)] != st.rest_keys:
+        return None
+    via_keys = [_via_index_key(v) for v in vias]
+    if via_keys[:len(st.via_keys)] != st.via_keys:
+        return None
+    rest_b = _buckets_appended(st.rest_b, tail, _seg_index_cells)
+    via_b = _buckets_appended(st.via_b, vtail, _via_index_cells)
+    pad_key = _pads_index_key(pcb_data)
+    pad_b = st.pad_b if pad_key == st.pad_key else _pad_buckets(pcb_data)
+    seg_b = (_SplitSegBuckets(st.art_b, rest_b, segs) if st.art_b is not None
+             else rest_b)
+    nst = _TapIndexState()
+    nst.seg_ids = st.seg_ids + [id(s) for s in tail]
+    nst.art_b, nst.rest_b, nst.rest, nst.rest_keys = st.art_b, rest_b, rest, rest_keys
+    nst.via_b, nst.vias, nst.via_keys = via_b, list(vias), via_keys
+    nst.pad_b, nst.pad_key = pad_b, pad_key
+    return (seg_b, via_b, pad_b), nst
 
 
 def _tap_spatial_index(pcb_data: PCBData):
@@ -438,8 +552,13 @@ def _tap_spatial_index(pcb_data: PCBData):
     cached = getattr(pcb_data, '_tap_spatial_index_cache', None)
     if cached is not None and cached[0] == sig:
         return cached[1]
-    idx = _build_tap_spatial_index(pcb_data)
-    pcb_data._tap_spatial_index_cache = (sig, idx)
+    # The copper changed: bring the last index up to it where the change is
+    # rows taken out and rows put after (a tap laid, a net ripped), the
+    # index a build makes, else build it.
+    got = (_tap_index_update(pcb_data, cached[2])
+           if cached is not None and len(cached) > 2 else None)
+    idx, st = got if got is not None else _tap_index_build(pcb_data)
+    pcb_data._tap_spatial_index_cache = (sig, idx, st)
     return idx
 
 
