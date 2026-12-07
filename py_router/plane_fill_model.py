@@ -434,6 +434,26 @@ def _geom_d2(g, X, Y):
     return ox * ox + oy * oy
 
 
+def _seg_d2_many(ax, ay, ux, uy, l2, X, Y, along):
+    """`_geom_d2` of segment knock-outs (`along`: those with l2 > 0, the
+    rest are points), the same expression element for element: their
+    parameters as scalars with X a column and Y a row, or as (K, 1, 1)
+    arrays with X (K, h, 1) and Y (K, 1, w) for K knock-outs at once."""
+    dx = X - ax
+    dy = Y - ay
+    if along:
+        t = np.clip((dx * ux + dy * uy) / l2, 0.0, 1.0)
+        dx = dx - t * ux
+        dy = dy - t * uy
+    return dx * dx + dy * dy
+
+
+#: Fewer knock-outs than this are carved one by one, not batched.
+_CARVE_BATCH_MIN = 32
+#: Cells of distance arrays measured at once (bounds the temporaries).
+_CARVE_BATCH_CELLS = 1 << 20
+
+
 def _capsule_ops(x1, y1, x2, y2, R, round_ends=True):
     """The knock-outs ``(geom, bx0, by0, bx1, by1, R)`` of a capsule kept R
     away: pieces of at most _CAPSULE_PIECE mm, so a long diagonal does not
@@ -846,21 +866,30 @@ class ZoneFillModel:
             is the box bx0..bx1 x by0..by1: `free` loses the cells within R
             of it, the core those within R + the deflate. Recorded for the
             pinch bridge and the updater."""
-            def d2f(X, Y):
-                return _geom_d2(geom, X, Y)
             if core is not None:
                 m = R + _er + _PINCH_REACH      # near enough to matter
                 if (bx1 + m >= x0 and bx0 - m <= gx1
                         and by1 + m >= y0 and by0 - m <= gy1):
                     _carves.append((geom, bx0, by0, bx1, by1, R))
+            _stamp_ko(geom, bx0, by0, bx1, by1, R)
+
+        def _stamp_ko(geom, bx0, by0, bx1, by1, R, coarse=True, fine=True):
+            """`_carve`'s stamps: `coarse`, the fill-grid one (`free`, where
+            the core is sampled finer or there is none); `fine`, the core
+            grid's (the core, and `free` too where the grids are one)."""
+            def d2f(X, Y):
+                return _geom_d2(geom, X, Y)
             if core is None or sub > 1:
-                i0, i1, j0, j1 = _win(bx0 - R, bx1 + R, by0 - R, by1 + R,
-                                      cell, nx, ny)
-                if i0 < i1 and j0 < j1:
-                    free[i0:i1, j0:j1] &= \
-                        d2f(cxs[i0:i1, None], cys[None, j0:j1]) >= R * R
+                if coarse:
+                    i0, i1, j0, j1 = _win(bx0 - R, bx1 + R, by0 - R, by1 + R,
+                                          cell, nx, ny)
+                    if i0 < i1 and j0 < j1:
+                        free[i0:i1, j0:j1] &= \
+                            d2f(cxs[i0:i1, None], cys[None, j0:j1]) >= R * R
                 if core is None:
                     return
+            if not fine:
+                return
             Rc = R + _er
             i0, i1, j0, j1 = _win(bx0 - Rc, bx1 + Rc, by0 - Rc, by1 + Rc,
                                   fc, fnx, fny)
@@ -870,6 +899,77 @@ class ZoneFillModel:
             core[i0:i1, j0:j1] &= d2 >= Rc * Rc
             if sub == 1:
                 free[i0:i1, j0:j1] &= d2 >= R * R
+
+        def _carve_many(ops):
+            """`_carve` of each op of `ops`: the same records, in order, and
+            the same stamps. A stamp ANDs a window of a mask, so the order
+            the stamps land in changes nothing; so segment knock-outs (every
+            foreign via and track is one) whose windows have one shape are
+            measured together (`_seg_d2_many`, element for element the
+            arithmetic of `_geom_d2`), not in a small numpy round each --
+            on a board of 10^5 tracks and vias that round was most of a
+            build. Fewer than _CARVE_BATCH_MIN ops are carved one by one."""
+            if len(ops) < _CARVE_BATCH_MIN:
+                for op in ops:
+                    _carve(*op)
+                return
+            jobs = {}
+            for op in ops:
+                geom, bx0, by0, bx1, by1, R = op
+                if geom[0] != 's':
+                    _carve(*op)
+                    continue
+                if core is not None:
+                    m = R + _er + _PINCH_REACH      # (as _carve records)
+                    if (bx1 + m >= x0 and bx0 - m <= gx1
+                            and by1 + m >= y0 and by0 - m <= gy1):
+                        _carves.append((geom, bx0, by0, bx1, by1, R))
+                ax, ay = geom[1], geom[2]
+                ux, uy = geom[3] - ax, geom[4] - ay
+                prm = (ax, ay, ux, uy, ux * ux + uy * uy)
+                along = prm[4] > 0
+                if core is None or sub > 1:
+                    i0, i1, j0, j1 = _win(bx0 - R, bx1 + R, by0 - R, by1 + R,
+                                          cell, nx, ny)
+                    if i0 < i1 and j0 < j1:
+                        jobs.setdefault((False, i1 - i0, j1 - j0, along),
+                                        []).append((i0, j0, prm, R * R, None,
+                                                    op))
+                    if core is None:
+                        continue
+                Rc = R + _er
+                i0, i1, j0, j1 = _win(bx0 - Rc, bx1 + Rc, by0 - Rc, by1 + Rc,
+                                      fc, fnx, fny)
+                if i0 >= i1 or j0 >= j1:
+                    continue
+                jobs.setdefault((True, i1 - i0, j1 - j0, along), []).append(
+                    (i0, j0, prm, Rc * Rc, R * R if sub == 1 else None, op))
+            for (fine, h, w, along), lst in jobs.items():
+                xs, ys = (fxs, fys) if fine else (cxs, cys)
+                tgt = core if fine else free
+                if len(lst) == 1:
+                    _stamp_ko(*lst[0][5], coarse=not fine, fine=fine)
+                    continue
+                ah, aw = np.arange(h), np.arange(w)
+                step = max(1, _CARVE_BATCH_CELLS // (h * w))
+                for c in range(0, len(lst), step):
+                    part = lst[c:c + step]
+                    i0s = np.fromiter((p[0] for p in part), np.int64, len(part))
+                    j0s = np.fromiter((p[1] for p in part), np.int64, len(part))
+                    prm = np.array([p[2] for p in part], dtype=np.float64)
+                    k3 = (slice(None), None, None)
+                    d2 = _seg_d2_many(
+                        prm[:, 0][k3], prm[:, 1][k3], prm[:, 2][k3],
+                        prm[:, 3][k3], prm[:, 4][k3],
+                        xs[i0s[:, None] + ah][:, :, None],
+                        ys[j0s[:, None] + aw][:, None, :], along)
+                    rr = np.fromiter((p[3] for p in part), np.float64,
+                                     len(part))
+                    hit = d2 >= rr[k3]
+                    for k, (i0, j0, _p, _r, rr2, _o) in enumerate(part):
+                        tgt[i0:i0 + h, j0:j0 + w] &= hit[k]
+                        if rr2 is not None:
+                            free[i0:i0 + h, j0:j0 + w] &= d2[k] >= rr2
 
         def _and_fine(mask, i0=0, j0=0):
             """core &= `mask` (a fill-grid window at i0, j0) at the core's
@@ -1016,10 +1116,12 @@ class ZoneFillModel:
         # loop (the closure reads the CURRENT binding).
         f_vias, f_segs = _foreign_copper(pcb_data, net_id, layer)
         _geo = {}       # what each was stamped at (see updated)
+        _ops = []
         for it in f_vias + f_segs:
             _geo[id(it)] = _k = _copper_geo(it)
-            for op in _foreign_ops(_k, guard_base, _nc, _hc, _cm):
-                _carve(*op)
+            _ops.extend(_foreign_ops(_k, guard_base, _nc, _hc, _cm))
+        _carve_many(_ops)
+        del _ops
         _n_dyn = len(_carves)
         # The copper this model was stamped from, so a cached model can tell
         # whether the board's copper has moved on since (_model_is_current).
