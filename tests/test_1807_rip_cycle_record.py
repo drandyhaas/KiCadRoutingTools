@@ -147,7 +147,10 @@ try:
     b = [os.path.join(tmp, f'lap{i}.kicad_pcb') for i in range(4)]
     run_check(PY + [os.path.join(ROOT, 'py_router', 'copy_board.py'), SRC, b[0]],
               accept=True)
-    route = PY + [os.path.join(ROOT, 'py_router', 'route.py')]
+    # --no-unbox: the fixture reproduces one rip cycle on the chain it was
+    # built on; the end-of-run open-pad unboxing frees pads on lap 1 and the
+    # cycle no longer happens. This test is about the gate, not that pass.
+    route = PY + [os.path.join(ROOT, 'py_router', 'route.py'), '--no-unbox']
     run_check(route + [b[0], b[1], '--nets', '*', '--layers', 'F.Cu'],
               accept=True, timeout=1200)
     logs, gates = {}, {}
