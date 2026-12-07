@@ -811,13 +811,25 @@ class SharedViaMaps:
     Correctness invariants:
     - Maps are refcounted (issue #208): every incremental add/remove must stamp
       the exact cell multiset build_via_obstacle_map stamps for that copper.
-      Both notify paths delegate to obstacle_cache.precompute_via_placement_
+      Every update delegates to obstacle_cache.precompute_via_placement_
       obstacles, the builder's verified mirror (tests/test_plane_via_map_sync.py).
-    - Callers must notify every pcb_data copper change while an instance is
-      live: note_pass_copper after appending a tap's via/segments, and
-      note_net_ripped BEFORE a net's copper is removed (it reads the copper)
-      followed by resync() after. get() drops all cached maps if the copper
-      counts changed without a notify (correct, just slower).
+    - Every cached map holds the stamps of exactly the copper in ``_held``
+      (the board's track and via objects as they stood at the last update;
+      plus ``_kept``, below). An update is a DIFF of the board against
+      ``_held`` by object: the stamps of the copper that left come off,
+      computed from the very objects that were stamped, and the copper that
+      came on is stamped. So a stamp is only ever taken off copper the maps
+      hold, and copper laid without a notice is taken in at the next update
+      or get() (#2131). The old count-only bookkeeping took a ripped net's
+      stamps off from the copper it had on the board NOW: a net routed again
+      without a notice and then ripped a second time had cells taken off the
+      maps that they never held, which opened via sites on the locked tracks
+      and other nets' pads round it; and the stamps of the net's graphic
+      copper, which a rip leaves on the board, came off with the rest.
+    - The notices (note_pass_copper, note_net_ripped + resync, note_net_
+      restored) say WHEN to update; what changed is read off the board.
+      Copper EDITED IN PLACE is not seen by an object diff: whoever does that
+      (a transaction undone in place) calls drop_maps().
 
     A key's whole-board map (~0.7s build) is only built once the key has been
     requested _REUSE_THRESHOLD times -- rarely-used fine-escalation configs
@@ -836,8 +848,12 @@ class SharedViaMaps:
         self._maps: Dict[Tuple, list] = {}
         self._use_counts: Dict[Tuple, int] = {}
         self._tick = 0
-        self._seg_count = len(pcb_data.segments)
-        self._via_count = len(pcb_data.vias)
+        # (segments, vias): the copper every cached map holds the stamps of;
+        # None while no map is cached
+        self._held: Optional[Tuple[list, list]] = None
+        # id -> object: copper off the board whose stamps the maps keep
+        # (note_net_ripped(keep_stamps=True), #517 arm 2 hard mode)
+        self._kept: Dict[int, object] = {}
 
     @staticmethod
     def _key(config: GridRouteConfig, same_net_pad_clearance: float) -> Tuple:
@@ -849,12 +865,7 @@ class SharedViaMaps:
     def get(self, config: GridRouteConfig, same_net_pad_clearance: float = -1.0):
         """Whole-board via map for this config, or None when the caller should
         build its own per-pad window map (key below the reuse threshold)."""
-        if (len(self.pcb_data.segments) != self._seg_count or
-                len(self.pcb_data.vias) != self._via_count):
-            # Copper changed without a notify -- cached maps are stale. Drop
-            # them all rather than risk querying a wrong map.
-            self._maps.clear()
-            self.resync()
+        self._sync()        # (copper laid or taken up without a notice)
         self._tick += 1
         key = self._key(config, same_net_pad_clearance)
         entry = self._maps.get(key)
@@ -871,19 +882,78 @@ class SharedViaMaps:
         m = build_via_obstacle_map(self.pcb_data, config, self.exclude_net_id,
                                    verbose=False,
                                    same_net_pad_clearance=same_net_pad_clearance)
+        if self._held is None:
+            self._held = (list(self.pcb_data.segments), list(self.pcb_data.vias))
+        if self._kept:
+            # the other maps keep these stamps; so does this one
+            kept = list(self._kept.values())
+            cells = self._stamp_cells([o for o in kept if isinstance(o, Segment)],
+                                      [o for o in kept if isinstance(o, Via)], config)
+            if len(cells):
+                m.add_blocked_vias_batch(cells)
         self._maps[key] = [config, same_net_pad_clearance, m, self._tick]
         return m
 
     def resync(self):
-        """Record the current pcb_data copper counts as the notified state."""
-        self._seg_count = len(self.pcb_data.segments)
-        self._via_count = len(self.pcb_data.vias)
+        """Bring every cached map to the board's copper as it stands (after a
+        rip: the stamps of the copper it took up come off)."""
+        self._sync()
 
     def drop_maps(self):
         """The board's copper was put back wholesale (a tap's transaction
         undone): every cached map is stale. They are built again on demand."""
         self._maps.clear()
-        self.resync()
+        self._held = None
+        self._kept.clear()
+
+    def _sync(self):
+        """Diff the board's copper against what the maps hold (``_held``) and
+        stamp the difference into every cached map: what left comes off, from
+        the objects that were stamped; what came on goes in. Nothing to do
+        when the board still holds the same copper."""
+        if not self._maps:
+            self._held = None
+            self._kept.clear()
+            return
+        segs, vias = self.pcb_data.segments, self.pcb_data.vias
+        hs, hv = self._held
+        if segs == hs and vias == hv:
+            return
+        if (len(segs) >= len(hs) and len(vias) >= len(hv)
+                and segs[:len(hs)] == hs and vias[:len(hv)] == hv):
+            gone_s, gone_v = [], []                     # (copper appended)
+            new_s, new_v = list(segs[len(hs):]), list(vias[len(hv):])
+        else:
+            on_s, on_v = set(map(id, segs)), set(map(id, vias))
+            had_s, had_v = set(map(id, hs)), set(map(id, hv))
+            gone_s = [o for o in hs if id(o) not in on_s]
+            gone_v = [o for o in hv if id(o) not in on_v]
+            new_s = [o for o in segs if id(o) not in had_s]
+            new_v = [o for o in vias if id(o) not in had_v]
+        if any(getattr(o, 'graphic', False) for o in gone_s + new_s):
+            # copper art is input that no pass moves (#337); its filled
+            # interiors are stamped apart from its strokes. Built again.
+            self.drop_maps()
+            return
+        if self._kept:
+            # kept copper keeps its stamps off the board, and back on it
+            back = [o for o in new_s + new_v if id(o) in self._kept]
+            gone_s = [o for o in gone_s if id(o) not in self._kept]
+            gone_v = [o for o in gone_v if id(o) not in self._kept]
+            new_s = [o for o in new_s if id(o) not in self._kept]
+            new_v = [o for o in new_v if id(o) not in self._kept]
+            for o in back:
+                del self._kept[id(o)]
+        for entry in self._maps.values():
+            if gone_s or gone_v:
+                cells = self._stamp_cells(gone_s, gone_v, entry[0])
+                if len(cells):
+                    entry[2].remove_blocked_vias_batch(cells)
+            if new_s or new_v:
+                cells = self._stamp_cells(new_s, new_v, entry[0])
+                if len(cells):
+                    entry[2].add_blocked_vias_batch(cells)
+        self._held = (list(segs), list(vias))
 
     # TAP_MAP_VERIFY: number of note_pass_copper (add-side) updates that get the
     # expensive full-map divergence check. The add path stamps the same
@@ -927,7 +997,9 @@ class SharedViaMaps:
             pass
 
         shim = _Shim()
-        shim.segments = [s for s in segments if s.net_id != self.exclude_net_id]
+        # (the builder stamps no track of the plane net, and no non-copper one)
+        shim.segments = [s for s in segments if s.net_id != self.exclude_net_id
+                         and s.layer.endswith('.Cu')]
         shim.vias = list(vias)
         chunks = []
         for nid in ({s.net_id for s in shim.segments} | {v.net_id for v in shim.vias}):
@@ -942,44 +1014,34 @@ class SharedViaMaps:
         return np.concatenate(chunks)
 
     def note_pass_copper(self, new_vias, new_segments=()):
-        """Stamp copper just appended to pcb_data into every cached map.
-
-        New vias block via placement regardless of net; segments only when on a
-        foreign net (the excluded plane net's own segments never enter the via
-        map, and in this pass new segments are always the plane net's)."""
-        for entry in self._maps.values():
-            cells = self._stamp_cells(new_segments, new_vias, entry[0])
-            if len(cells):
-                entry[2].add_blocked_vias_batch(cells)
-        self.resync()
+        """Copper was just appended to pcb_data: stamp it into every cached
+        map (with anything else the board gained or lost since the last
+        update). New vias block via placement regardless of net; the plane
+        net's own segments never enter the via map."""
+        self._sync()
         if _TAP_MAP_VERIFY and self._VERIFY_ADD_BUDGET > 0:
             self._VERIFY_ADD_BUDGET -= 1  # instance attr shadows the class default
             self.verify_maps_full()
 
-    def note_net_ripped(self, rip_net_id: int):
-        """Remove a ripped net's stamps from every cached map. Must run BEFORE
-        the net's copper is removed from pcb_data (the stamps are computed from
-        it); call resync() after the removal."""
-        from obstacle_cache import precompute_via_placement_obstacles
-        for entry in self._maps.values():
-            d = precompute_via_placement_obstacles(
-                self.pcb_data, rip_net_id, entry[0], [],
-                exclude_net_id=self.exclude_net_id)  # #543
-            if len(d.blocked_vias):
-                entry[2].remove_blocked_vias_batch(d.blocked_vias)
+    def note_net_ripped(self, rip_net_id: int, keep_stamps: bool = False):
+        """A net's copper is about to be taken up: call this BEFORE, and
+        resync() after the removal, which takes the stamps of what actually
+        left off every cached map (copper the rip leaves, the net's graphic
+        art, keeps its stamps). ``keep_stamps`` (#517 arm 2 hard mode): the
+        net's copper keeps its stamps while it is off the board."""
+        self._sync()        # (anything the maps were not told of, first)
+        if keep_stamps and self._maps:
+            for o in self.pcb_data.segments:
+                if o.net_id == rip_net_id and not getattr(o, 'graphic', False):
+                    self._kept[id(o)] = o
+            for o in self.pcb_data.vias:
+                if o.net_id == rip_net_id:
+                    self._kept[id(o)] = o
 
     def note_net_restored(self, net_id: int):
-        """Inverse of note_net_ripped for a failed rip-up that put the net's
-        copper back (#329). Must run AFTER the copper is restored to pcb_data
-        (the stamps are computed from it); calls resync() itself."""
-        from obstacle_cache import precompute_via_placement_obstacles
-        for entry in self._maps.values():
-            d = precompute_via_placement_obstacles(
-                self.pcb_data, net_id, entry[0], [],
-                exclude_net_id=self.exclude_net_id)  # #543
-            if len(d.blocked_vias):
-                entry[2].add_blocked_vias_batch(d.blocked_vias)
-        self.resync()
+        """Inverse of note_net_ripped for a rip-up that put the net's copper
+        back (#329). Must run AFTER the copper is restored to pcb_data."""
+        self._sync()
         if _TAP_MAP_VERIFY:
             self.verify_maps_full()
 
