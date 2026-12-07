@@ -5978,6 +5978,28 @@ def _keepout_area_layers(ko, routing_layers):
     return [l for l in routing_layers if l in out]
 
 
+def _keepout_region(ko):
+    """A rule area's region as `keepout_census` grades it -- the outer outline
+    minus its holes, prepared -- or None when it is empty."""
+    import shapely
+    from shapely.geometry import Polygon
+    from shapely.validation import make_valid
+    region = Polygon(ko['polygon'],
+                     [h for h in (ko.get('holes') or ()) if len(h) >= 3])
+    if not region.is_valid:
+        # a self-touching outline: keep its areal parts (make_valid can
+        # hand back a collection carrying stray lines, which has no
+        # boundary to measure against)
+        from geometry_utils import areal_parts
+        from shapely.geometry import MultiPolygon
+        parts = areal_parts(make_valid(region))
+        region = parts[0] if len(parts) == 1 else MultiPolygon(parts)
+    if region.is_empty:
+        return None
+    shapely.prepare(region)
+    return region
+
+
 def keepout_census(pcb_data, routing_layers, tol=FP_EPS_MM, net_ids=None,
                    segments=None, vias=None, areas=None):
     """Copper inside a keep-out RULE AREA (`(zone ... (keepout ...))`).
@@ -6022,8 +6044,6 @@ def keepout_census(pcb_data, routing_layers, tol=FP_EPS_MM, net_ids=None,
     if not kos:
         return []
     import shapely
-    from shapely.geometry import Polygon, Point
-    from shapely.validation import make_valid
     from shapely.ops import nearest_points
 
     def _net(nid):
@@ -6051,19 +6071,9 @@ def keepout_census(pcb_data, routing_layers, tol=FP_EPS_MM, net_ids=None,
         vr = np.array([v.size for v in vias], dtype=np.float64) / 2.0
     rows = []
     for ko in kos:
-        region = Polygon(ko['polygon'],
-                         [h for h in (ko.get('holes') or ()) if len(h) >= 3])
-        if not region.is_valid:
-            # a self-touching outline: keep its areal parts (make_valid can
-            # hand back a collection carrying stray lines, which has no
-            # boundary to measure against)
-            from geometry_utils import areal_parts
-            from shapely.geometry import MultiPolygon
-            parts = areal_parts(make_valid(region))
-            region = parts[0] if len(parts) == 1 else MultiPolygon(parts)
-        if region.is_empty:
+        region = _keepout_region(ko)
+        if region is None:
             continue
-        shapely.prepare(region)
         boundary = region.boundary
         bx0, by0, bx1, by1 = region.bounds
         layers = _keepout_area_layers(ko, routing_layers)
@@ -6235,6 +6245,35 @@ def copper_keepout_gate(pcb_data, net_keepouts=None):
                         f"{ko.get('name') or '(unnamed)'}")
         return ''
 
+    # The board rule areas that forbid every track on a layer, built on the
+    # first question about that layer: a finger column or tail binds some
+    # nets only (#2022), so it is left to `refuses`.
+    _ban = {}
+
+    def track_banned_at(layer, xs, ys):
+        """Per point: whether it lies in or on a board rule area forbidding
+        tracks on `layer`. A track whose centreline passes through such a
+        point is one `refuses` turns down (its census distance is 0), so a
+        caller may skip every other test of that track; False says nothing."""
+        regions = _ban.get(layer)
+        if regions is None:
+            routing = list(getattr(bi, 'copper_layers', None) or ())
+            regions = _ban[layer] = [
+                r for r in (_keepout_region(ko) for ko in plain
+                            if not ko.get('tracks_allowed', True)
+                            and ko.get('finger_band') not in ('column', 'tail')
+                            and layer in _keepout_area_layers(ko, routing))
+                if r is not None]
+        xs = np.asarray(xs, dtype=np.float64)
+        ys = np.asarray(ys, dtype=np.float64)
+        hit = np.zeros(xs.shape, dtype=bool)
+        if regions:
+            import shapely
+            for r in regions:
+                hit |= shapely.intersects_xy(r, xs, ys)
+        return hit
+
+    refuses.track_banned_at = track_banned_at
     return refuses
 
 
