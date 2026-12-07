@@ -452,6 +452,358 @@ def relay(board, tracks, vs):
         ship_vias.stamp(board, 'group ends')
 
 
+WAY_CELLS = 320         # the most grid points across a way's box: past it the board's grid is doubled until it fits
+
+
+def _pad_shape(p):
+    """a pad's copper as (a shape, the radius round it): a round pad its centre, an oval one its long axis, any other
+    its rectangle with its residual tilt -- a rounded or cut corner read square"""
+    from shapely.geometry import LineString, Point, Polygon
+    sx, sy, rot = p.size_x, p.size_y, math.radians(getattr(p, 'rect_rotation', 0.0) or 0.0)
+    c, s = math.cos(rot), math.sin(rot)
+    at = lambda u, v: (p.global_x + u * c - v * s, p.global_y + u * s + v * c)      # noqa: E731
+    if p.shape == 'circle' or (p.shape == 'oval' and abs(sx - sy) < 1e-9):
+        return Point(at(0.0, 0.0)), min(sx, sy) / 2
+    if p.shape == 'oval':
+        d = (max(sx, sy) - min(sx, sy)) / 2
+        return LineString([at(-d, 0.0), at(d, 0.0)] if sx >= sy else [at(0.0, -d), at(0.0, d)]), min(sx, sy) / 2
+    return Polygon([at(-sx / 2, -sy / 2), at(sx / 2, -sy / 2), at(sx / 2, sy / 2), at(-sx / 2, sy / 2)]), 0.0
+
+
+def way(pcb, pad, box, fills, joined=(), pours=()):
+    """A SUPPLY LOAD'S WAY INTO ITS ISLAND, AS COPPER: the shortest run of a tie's track (the active rules' fanout
+    track, via and clearance: _pass's sizes) from `pad` to a point inside one of `fills` [(layer, polygon)] -- the fill
+    of its island's balls' piece inside the load's box, as route_bus.supply_cuts hands both on -- that stays in `box`
+    (x0, y0, x1, y1) and keeps its clearance from every other net's copper as it stands on `pcb`.
+
+    route.py's pass (_pass) joins a net's PADS, on a grid twice the board's, and reads another net's pour as a wall
+    (a run across it may cut it). A load whose island a via or a run of the lanes pinched off at a neck has no pad to
+    go to that way: the rest of its island is fill, the neck an exact fit between two vias with another net's fill at
+    its tip, and the pass's one answer was a run of 17 to 33 mm round the array at every rung -- thrown out for leaving
+    the load's box -- so a 0.8 mm track through the neck was never laid and the whole group was routed again a rung
+    down. Here the target is the fill itself and each clearance is MEASURED, not read off a raster:
+
+      * the points of the board's own grid inside the box, on every copper layer; a step runs to one of a point's
+        eight neighbours;
+      * a point has room for the track where its distance to every other net's track, via, pad and unplated hole, to
+        the board's edge and to a keep-out of tracks, less that copper's own radius and the clearance, is half the
+        track's width (an exact fit is room); a step between two such points is measured as a segment wherever the
+        two points' room alone does not prove it;
+      * another net's FILL (`pours` [(layer, polygon)], every other net's as KiCad fills them) is no wall -- KiCad
+        pours it again round the tie -- but a run across one may cut it, as the lanes cut this one: THE RUN THAT
+        GOES THE LEAST WAY OVER OTHER NETS' POURS is taken, and of those the shortest. Taken by length alone, four
+        loads' ways ran 8 to 17 mm along the split power layer, the one layer with no track on it, and cut a fifth
+        load off the island beside theirs. Whether a run cut anything is the grade's to say, which reads every
+        pour after the tie (route_bus.board_grade);
+      * the load's pad is where the run starts, and a via of its own net in the box changes layer at no cost, each
+        joined to the grid points round it by a measured stub; a NEW via stands on a grid point where its copper has
+        room on every layer and its hole keeps the board's hole-to-hole distance from every other hole, and costs the
+        track its own width and clearance would take;
+      * the run ends at the first point reached that lies inside a fill of the island's on its layer, the four points
+        round it inside too (a segment that ends in a fill joins it: kicad_exact_fill.exact_clusters) -- or at one of
+        `joined` [(x, y, layer)], points of copper already joined to that piece: an earlier load's way (ways). Two
+        loads of one island a millimetre apart each laid the same 12 mm to the fill, one run on top of the other.
+
+    Returns {'tracks', 'vs'} (as _pass returns them), 'length' (mm), 'across' (mm of it over other nets' pours) -- or
+    {'tracks': [], 'vs': [], 'why': the reason there is none}"""
+    import heapq
+    import numpy as np
+    import shapely
+    from PIL import Image, ImageDraw
+    from shapely.geometry import LineString, Point, Polygon
+    import rules as _rules
+    from geometry_utils import via_on_layer
+    from kicad_exact_fill import points_in_poly
+    from kicad_parser import pad_drill_capsule
+    from net_queries import pad_on_layer
+    if os.path.join(HERE, '..', 'py_placer') not in sys.path:
+        sys.path.insert(0, os.path.join(HERE, '..', 'py_placer'))
+    from placement.reachability import outline_edges, rule_area_keepouts
+    R = _rules.active()
+    none = lambda why: {'tracks': [], 'vs': [], 'why': why}      # noqa: E731
+    net, cu = pad.net_id, list(pcb.board_info.copper_layers)
+    h, clr, vsz, vdr, h2h = R.fan_track / 2, R.clearance, R.via_size, R.via_drill, R.hole_to_hole or 0.0
+    EPS = 1e-6
+    x0, y0, x1, y1 = box
+    g = R.grid
+    while max(x1 - x0, y1 - y0) / g > WAY_CELLS:
+        g *= 2
+    i0, i1 = int(math.ceil(x0 / g - 1e-9)), int(math.floor(x1 / g + 1e-9))
+    j0, j1 = int(math.ceil(y0 / g - 1e-9)), int(math.floor(y1 / g + 1e-9))
+    nx, ny = i1 - i0 + 1, j1 - j0 + 1
+    if nx < 3 or ny < 3:
+        return none('its box holds no points of the grid')
+    X, Y = np.round((i0 + np.arange(nx)) * g, 9), np.round((j0 + np.arange(ny)) * g, 9)
+    line = lambda a, b: Point(a) if tuple(a) == tuple(b) else LineString([tuple(a), tuple(b)])      # noqa: E731
+
+    # ---- the walls: per layer (a shape, its reach) -- a track's centre keeps the reach and its own half width off
+    # the shape; and every drilled hole (a shape, its radius), whoever's
+    walls, holes, no_via = [[] for _ in cu], [], []
+    for s in pcb.segments:
+        if s.net_id != net and s.layer in cu:
+            walls[cu.index(s.layer)].append((line((s.start_x, s.start_y), (s.end_x, s.end_y)), s.width / 2 + clr))
+    for v in pcb.vias:
+        holes.append((Point(v.x, v.y), v.drill / 2))
+        if v.net_id != net:
+            for k, L in enumerate(cu):
+                if via_on_layer(v, L):
+                    walls[k].append((Point(v.x, v.y), v.size / 2 + clr))
+    for fp in pcb.footprints.values():
+        for p in fp.pads:
+            npth = getattr(p, 'pad_type', '') == 'np_thru_hole'
+            if (p.drill or 0) > 0:
+                a_, b_, r_ = pad_drill_capsule(p)
+                holes.append((line(a_, b_), r_))
+                if npth:
+                    for k in range(len(cu)):
+                        walls[k].append((line(a_, b_), r_ + clr))
+            if npth or p.net_id == net:
+                continue
+            shp, r_ = _pad_shape(p)
+            c_ = max(clr, getattr(p, 'local_clearance', 0.0) or 0.0)
+            for k, L in enumerate(cu):
+                if pad_on_layer(p, L):
+                    walls[k].append((shp, r_ + c_))
+    for a_, b_ in outline_edges(pcb):
+        for k in range(len(cu)):
+            walls[k].append((line(a_, b_), R.edge_clearance or clr))
+    for k, L in enumerate(cu):
+        for poly, cuts, tracks_ok, vias_ok in rule_area_keepouts(pcb, L):
+            shp = Polygon(poly, cuts)
+            shp = shp if shp.is_valid else shp.buffer(0)
+            if not tracks_ok:
+                walls[k].append((shp, clr))
+            if not vias_ok:
+                no_via.append(shp)
+
+    def window(shp, reach):
+        """the grid points within `reach` of the shape's box: (their slices, their points), None where none"""
+        bx0, by0, bx1, by1 = shp.bounds
+        a0, a1 = max(0, int(math.floor((bx0 - reach) / g)) - i0), min(nx, int(math.ceil((bx1 + reach) / g)) - i0 + 1)
+        b0, b1 = max(0, int(math.floor((by0 - reach) / g)) - j0), min(ny, int(math.ceil((by1 + reach) / g)) - j0 + 1)
+        if a0 >= a1 or b0 >= b1:
+            return None
+        xs, ys = np.meshgrid(X[a0:a1], Y[b0:b1])
+        return (slice(b0, b1), slice(a0, a1)), shapely.points(xs, ys)
+
+    # ---- each point's room on each layer: its distance to the nearest wall less the wall's reach, read no further
+    # than a track and a via need it
+    far = max(h, vsz / 2) + 2 * g
+    D = np.full((len(cu), ny, nx), far)
+    for k in range(len(cu)):
+        for shp, c in walls[k]:
+            w_ = window(shp, c + far)
+            if w_ is not None:
+                D[k][w_[0]] = np.minimum(D[k][w_[0]], shapely.distance(w_[1], shp) - c)
+    via_ok = (D >= vsz / 2 - EPS).all(axis=0)
+    for shp, r_ in holes:
+        w_ = window(shp, r_ + vdr / 2 + h2h)
+        if w_ is not None:
+            via_ok[w_[0]] &= shapely.distance(w_[1], shp) >= r_ + vdr / 2 + h2h - EPS
+    for shp in no_via:
+        w_ = window(shp, vsz / 2)
+        if w_ is not None:
+            via_ok[w_[0]] &= shapely.distance(w_[1], shp) >= vsz / 2 - EPS
+
+    # ---- where the run may end
+    xs, ys = np.meshgrid(X, Y)
+    tgt = np.zeros((len(cu), ny, nx), dtype=bool)
+    for L, P in fills:
+        if L not in cu or len(P) < 3:
+            continue
+        m = points_in_poly(xs.ravel(), ys.ravel(), [tuple(q[:2]) for q in P]).reshape(ny, nx)
+        deep = m.copy()
+        deep[1:, :] &= m[:-1, :]
+        deep[:-1, :] &= m[1:, :]
+        deep[:, 1:] &= m[:, :-1]
+        deep[:, :-1] &= m[:, 1:]
+        deep[0, :] = deep[-1, :] = deep[:, 0] = deep[:, -1] = False
+        tgt[cu.index(L)] |= deep
+    tgt &= D >= h - EPS
+    ends = [(float(x), float(y), cu.index(L)) for x, y, L in joined if L in cu and x0 <= x <= x1 and y0 <= y <= y1]
+    if not tgt.any() and not ends:
+        return none('no point of the grid inside its island\'s fill in its box has room for the track'
+                    if fills else 'none of its island\'s fill lies in its box')
+
+    # ---- the other nets' pours, a point over one marked: a step that ends on such a point counts its length ACROSS,
+    # and a run's length across is compared before its length
+    over = np.zeros((len(cu), ny, nx), dtype=bool)
+    for L, P in pours:
+        if L not in cu or len(P) < 3 or max(q[0] for q in P) < x0 or min(q[0] for q in P) > x1 \
+                or max(q[1] for q in P) < y0 or min(q[1] for q in P) > y1:
+            continue
+        im = Image.new('1', (nx, ny), 0)
+        ImageDraw.Draw(im).polygon([((q[0] - float(X[0])) / g, (q[1] - float(Y[0])) / g) for q in P], fill=1)
+        over[cu.index(L)] |= np.array(im, dtype=bool)
+    overl = over.tolist()
+    ACROSS = 10 ** 12                    # (a length across, in a cost counted in nm: past any length in the box)
+
+    # ---- the search. A state is (layer, point): a grid point j * nx + i, or past them a POST -- the load's pad, a via
+    # of its net, a joined point to end at -- which need stand on no grid point and is joined to the grid points at
+    # the corners of its cell
+    trees = [shapely.STRtree([s_ for s_, _c in walls[k]]) if walls[k] else None for k in range(len(cu))]
+    reach = [max((c for _s, c in walls[k]), default=0.0) + h for k in range(len(cu))]
+    seen = {}
+
+    def clear(k, a, b):
+        """whether a track from a to b on layer k keeps its clearance -- the segment measured against each wall"""
+        key = (k, a, b) if a <= b else (k, b, a)
+        ok = seen.get(key)
+        if ok is None:
+            ln, m = line(a, b), reach[k]
+            near = () if trees[k] is None else trees[k].query(shapely.box(
+                min(a[0], b[0]) - m, min(a[1], b[1]) - m, max(a[0], b[0]) + m, max(a[1], b[1]) + m))
+            ok = seen[key] = all(ln.distance(walls[k][q][0]) >= walls[k][q][1] + h - EPS for q in near)
+        return ok
+    NL = nx * ny
+    Dl = D.tolist()
+    xy = lambda n: (float(X[n % nx]), float(Y[n // nx])) if n < NL else posts[n - NL][0]      # noqa: E731
+    posts = [((pad.global_x, pad.global_y), {k for k, L in enumerate(cu) if pad_on_layer(pad, L)})]
+    posts += [((v.x, v.y), {k for k, L in enumerate(cu) if via_on_layer(v, L)}) for v in pcb.vias
+              if v.net_id == net and x0 <= v.x <= x1 and y0 <= v.y <= y1]
+    last = NL + len(posts)                                    # (the posts from here on are where the run may end)
+    posts += [((x, y), {k}) for x, y, k in ends]
+    corner, beside_ = {}, collections.defaultdict(list)       # post -> its grid points; grid point -> its posts
+    for q, ((px, py), _ks) in enumerate(posts):
+        fi, fj = px / g - i0, py / g - j0
+        ii = sorted({int(math.floor(fi + 1e-9)), int(math.ceil(fi - 1e-9))})
+        jj = sorted({int(math.floor(fj + 1e-9)), int(math.ceil(fj - 1e-9))})
+        corner[q] = [j * nx + i for j in jj for i in ii if 0 <= i < nx and 0 <= j < ny]
+        for n in corner[q]:
+            beside_[n].append(q)
+    nm_ = lambda v: int(round(v * 1e6))      # noqa: E731
+    STEP = [(1, 0, nm_(g)), (1, 1, nm_(g * math.sqrt(2))), (0, 1, nm_(g)), (-1, 1, nm_(g * math.sqrt(2))),
+            (-1, 0, nm_(g)), (-1, -1, nm_(g * math.sqrt(2))), (0, -1, nm_(g)), (1, -1, nm_(g * math.sqrt(2)))]
+    VIA = nm_(vsz + 2 * clr)
+    best, prev, heap, seq, end = {}, {}, [], 0, None
+    for k in sorted(posts[0][1]):
+        best[(k, NL)] = (0, 0)
+        heap.append((0, 0, 0, k, NL, -1))
+
+    def push(cost, bends, k, n, d, frm):
+        nonlocal seq
+        if (cost, bends) < best.get((k, n), (float('inf'), 0)):
+            best[(k, n)], prev[(k, n)] = (cost, bends), frm
+            seq += 1
+            heapq.heappush(heap, (cost, bends, seq, k, n, d))
+    while heap:
+        cost, bends, _q, k, n, d = heapq.heappop(heap)
+        if (cost, bends) != best.get((k, n)):
+            continue
+        if n >= last:
+            end = (k, n)
+            break
+        if n >= NL:
+            # (a post: on to the grid points round it by a measured stub, and to its other layers)
+            pt, ks = posts[n - NL]
+            for m in corner[n - NL]:
+                if Dl[k][m // nx][m % nx] >= h - EPS and (xy(m) == pt or clear(k, pt, xy(m))):
+                    push(cost + nm_(math.hypot(pt[0] - xy(m)[0], pt[1] - xy(m)[1])), bends, k, m, -1, (k, n))
+            for k2 in ks:
+                if k2 != k and (n > NL or (pad.drill or 0) > 0):
+                    push(cost, bends, k2, n, -1, (k, n))
+            continue
+        i, j = n % nx, n // nx
+        if tgt[k, j, i]:
+            end = (k, n)
+            break
+        da, a = Dl[k][j][i], xy(n)
+        for d2, (di, dj, ln) in enumerate(STEP):
+            i2, j2 = i + di, j + dj
+            if not (0 <= i2 < nx and 0 <= j2 < ny):
+                continue
+            db = Dl[k][j2][i2]
+            if db < h - EPS:
+                continue
+            # (the room at a segment's two ends proves the segment where their sum covers its length: room falls by
+            # no more than the distance moved)
+            if da + db >= 2 * h + ln * 1e-6 or clear(k, a, xy(j2 * nx + i2)):
+                push(cost + ln + (ACROSS * ln if overl[k][j2][i2] else 0), bends + (d >= 0 and d2 != d), k,
+                     j2 * nx + i2, d2, (k, n))
+        for q in beside_.get(n, ()):
+            pt, ks = posts[q]
+            if k in ks and (pt == a or clear(k, a, pt)):
+                push(cost + nm_(math.hypot(pt[0] - a[0], pt[1] - a[1])), bends, k, NL + q, -1, (k, n))
+        if via_ok[j, i]:
+            for k2 in range(len(cu)):
+                if k2 != k and Dl[k2][j][i] >= h - EPS:
+                    push(cost + VIA, bends, k2, n, -1, (k, n))
+    if end is None:
+        return none(f'no way in its box at track {R.fan_track} via {vsz}/{vdr} clearance {clr}: of '
+                    f'{int(tgt.sum()) + len(ends)} point(s) to end at the search from the pad reached none '
+                    f'({len(best)} point(s) reached on {len({k for k, _n in best})} layer(s))')
+
+    # ---- the run as copper: the states back to the pad, each stretch on one layer a track -- steps in one line
+    # merged -- and a via where the layer changes on a grid point
+    path = [end]
+    while path[-1] in prev:
+        path.append(prev[path[-1]])
+    path.reverse()
+    r6 = lambda p: (round(p[0], 6), round(p[1], 6))      # noqa: E731
+    tracks, vs = [], []
+    for (ka, na), (kb, nb) in zip(path, path[1:]):
+        a, b = r6(xy(na)), r6(xy(nb))
+        if ka != kb:
+            if na < NL:
+                vs.append({'x': a[0], 'y': a[1], 'size': vsz, 'drill': vdr, 'layers': [cu[0], cu[-1]], 'net_id': net})
+            continue
+        if a == b:
+            continue
+        t = tracks[-1] if tracks and tracks[-1]['layer'] == cu[ka] and tracks[-1]['end'] == a else None
+        if t is not None:
+            ux, uy = t['end'][0] - t['start'][0], t['end'][1] - t['start'][1]
+            wx, wy = b[0] - a[0], b[1] - a[1]
+            if abs(ux * wy - uy * wx) < 1e-9 and ux * wx + uy * wy > 0:
+                t['end'] = b
+                continue
+        tracks.append({'start': a, 'end': b, 'width': R.fan_track, 'layer': cu[ka], 'net_id': net})
+    return {'tracks': tracks, 'vs': vs, 'length': round(best[end][0] % ACROSS * 1e-6, 4),
+            'across': round(best[end][0] // ACROSS * 1e-6, 4), 'why': None}
+
+
+def _pours(board):
+    """{(net name, layer): [polygon]}: every pour of `board` as KiCad fills it (kicad_exact_fill.refill_islands_ex --
+    the fill the grade reads, kept by the board's bytes, so a board just graded is not filled again); {} without
+    KiCad"""
+    import kicad_exact_fill as kf
+    isl, _st = kf.refill_islands_ex(board)
+    return isl or {}
+
+
+def ways(board, loads):
+    """each of `loads` [('REF.PAD', its box, its island's fill [(layer, polygon)])] given its way into its island (way)
+    on `board` in place, one after another: a later load's search reads the earlier ones' copper, its own net's free
+    to change layer at and any other's a wall, and every search the other nets' pours as the board came with them
+    (_pours). Returns {'tracks', 'vs', 'segments', 'vias', 'laid': {'REF.PAD': mm}, 'across': {'REF.PAD': mm of its
+    way over other nets' pours}, 'none': {'REF.PAD': why it has no way}}"""
+    from kicad_parser import Segment, Via
+    a = _load(board)
+    filled = _pours(board)
+    name = {i: n.name for i, n in a.nets.items()}
+    across = {}
+    tracks, vs, laid, none = [], [], {}, {}
+    joined = collections.defaultdict(list)      # net -> the ends of the ways laid for it: joined to its island
+    for key, box, fills in loads:
+        ref, num = key.rsplit('.', 1)
+        pad = next((p for p in a.footprints[ref].pads if p.pad_number == num), None) if ref in a.footprints else None
+        got = way(a, pad, box, fills, joined[pad.net_id],
+                  [(L, P) for (nm, L), ps in filled.items() if nm != name.get(pad.net_id) for P in ps]) \
+            if pad is not None else {'why': 'no such pad on the board'}
+        if got.get('why'):
+            none[key] = got['why']
+            continue
+        laid[key], across[key] = got['length'], got['across']
+        tracks += got['tracks']
+        vs += got['vs']
+        joined[pad.net_id] += [(q[0], q[1], t['layer']) for t in got['tracks'] for q in (t['start'], t['end'])]
+        a.segments += [Segment(t['start'][0], t['start'][1], t['end'][0], t['end'][1], t['width'], t['layer'],
+                               t['net_id']) for t in got['tracks']]
+        a.vias += [Via(v['x'], v['y'], v['size'], v['drill'], list(v['layers']), v['net_id']) for v in got['vs']]
+    relay(board, tracks, vs)
+    return {'tracks': tracks, 'vs': vs, 'segments': len(tracks), 'vias': len(vs), 'laid': laid, 'across': across,
+            'none': none}
+
+
 def lay_after(board, arrays, log=None, packs=(), lanes=()):
     """THE SUPPLY PADS BENEATH THE ARRAYS TIED BY COPPER ONCE THE LANES ARE LAID, on `board` in place: every pad of
     another part on a poured net inside the pad box of one of `arrays` that no copper of its net joins (joined) --

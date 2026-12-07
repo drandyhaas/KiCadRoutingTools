@@ -1029,17 +1029,27 @@ alone on its array a group of one:
    THE SUPPLY CUTS TIED FIRST (`cuts_first`, `_cut_ties`): a group whose
    grade fails on nothing but supply loads its lanes cut off their island
    (`supply_cuts`) is not routed again a rung down. Its cut loads are tied
-   where they stand -- route.py on their nets, every other net protected
-   (`field_ties._pass`), and of what it lays, every piece in the box
-   between the load's piece of its net and its island's balls' piece kept
-   (`supply_cuts`' `at`, `_cut_box`), at the sizes the group stands at and
-   then on each finer rung for those ties alone, the project's minimums
-   lowered to what they draw (`field_ties.floors_to_drawn`). Clean, the
-   board stands; else the escalation goes on as before. A few square
-   millimetres of a pour took a four-bus group a whole rung down -- its
-   lay done again at finer sizes -- where a few millimetres of track at the
-   step's own sizes joined each load
-   (`tests/test_622_supply_cut_ties.py`).
+   where they stand, in the box between the load's piece of its net and its
+   island's balls' piece (`supply_cuts`' `at`, `_cut_box`). Each load is
+   first given ITS WAY INTO THE ISLAND (`field_ties.way`, `ways`): the
+   shortest run of tie track from its pad to the fill of the balls' piece
+   in that box (`supply_cuts`' `to`), on the board's own grid, every
+   clearance measured against the copper as it stands -- so a neck that is
+   an exact fit between two vias is taken -- changing layer at a via of its
+   own net, or at a new one where one fits on every layer; another net's
+   fill is no wall, the grade reads every pour after the tie. A load with
+   no such way goes to route.py on its net, every other net protected
+   (`field_ties._pass`), every piece it lays in the box kept; and where the
+   ways leave the board not clean, the same sizes are tried by that pass
+   alone. All of it at the sizes the group stands at and then on each finer
+   rung for those ties alone, the project's minimums lowered to what they
+   draw (`field_ties.floors_to_drawn`), and each try graded at the sizes
+   the group stands at. Clean, the board stands; else the escalation goes
+   on as before. A few square millimetres of a pour took a four-bus group
+   a whole rung down -- its lay done again at finer sizes -- where a few
+   millimetres of track at the step's own sizes joined each load
+   (`tests/test_622_supply_cut_ties.py`,
+   `tests/test_622_supply_cut_way.py`).
 
 The groups go in turn, each on the board the one before handed on. Each bus
 is its own routing step, with its own process and its own pool of threads,
