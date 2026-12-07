@@ -516,6 +516,12 @@ def refresh() -> None:
     # step found on an island of their layer's pour after all its routes -- each given a via by the plan from its
     # first round. With KICAD_PLAN_TAPS.
     g['PLAN_TAPS_PADS'] = _s('KICAD_PLAN_TAPS_PADS')
+    # THE CHAIN'S OWN (autoroute.route_passes, _later_args), each off unless set:
+    # - KICAD_AUTOROUTE_LATER_RIP=1: a route pass after a rung's first may rip any copper the passes before it laid
+    #   (--rip-existing-nets '*': never a protected net nor locked copper);
+    # - KICAD_AUTOROUTE_LATER_ITERATIONS=N: ...and searches from a budget of N iterations (--max-iterations N).
+    g['AUTOROUTE_LATER_RIP'] = _opt_in('KICAD_AUTOROUTE_LATER_RIP')
+    g['AUTOROUTE_LATER_ITERATIONS'] = _i('KICAD_AUTOROUTE_LATER_ITERATIONS', 0)
     g['GLOBAL_PLAN'] = {
         'enable': _opt_in('KICAD_GLOBAL_PLAN'),
         # a plan made OUTSIDE the router: JSON {net name: [[x mm, y mm, layer name], ...]}, read in place of the
