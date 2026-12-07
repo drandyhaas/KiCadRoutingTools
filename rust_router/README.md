@@ -5,7 +5,7 @@ The compiled half of KiCad Routing Tools: the Python extension module
 searches and obstacle map, the placer's per-move kernels, and the grid searches
 of the `awx/` whole-route bus router. The rest is Python that calls in here.
 
-**Current Version: 0.24.5** (the crate version in `Cargo.toml`)
+**Current Version: 0.24.6** (the crate version in `Cargo.toml`)
 
 > **Release note:** the newest published release is
 > [v0.24.5](https://github.com/drandyhaas/KiCadRoutingTools/releases/tag/v0.24.5)
@@ -453,6 +453,15 @@ src/
 - **Placement kernels**: the trees and gap trees keep the Python's float expressions in order; the crossing and pad-hit kernels skip pairs whose boxes cannot meet; the congestion kernels sum a move's change over the cells it reaches, so their totals can differ from a whole-window Python sum in the last bits
 
 ## Version History
+
+### 0.24.6 (2026-12-07)
+- **The wide-track box test also runs on a board with a BGA exclusion zone (#2121).** `rect_surely_free` answered
+  false for every rectangle while any BGA zone was in the map, so a board with a ball array paid the per-cell scan
+  for every wide-track move, even far from the array. A rectangle now falls back to the exact per-cell test only
+  when it overlaps a zone rectangle (inside one, a cell is blocked unless it is an allowed cell); off the zones a
+  cell is blocked only by the two bitmaps, which the box test already reads. Exact: `rect_tests::
+  rect_surely_free_exact_with_bga_zones` checks 20,000 random boxes against `is_blocked` with two zones and a
+  channel of allowed cells.
 
 ### 0.24.5 (2026-12-06)
 
