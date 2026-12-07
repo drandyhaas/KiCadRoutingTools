@@ -1219,15 +1219,21 @@ impl GridObstacleMap {
     }
 
     /// True when no cell of the rectangle [lo_x..=hi_x] x [lo_y..=hi_y] can be
-    /// blocked on `layer`: neither blocked bitmap has a bit in it and no BGA
-    /// zone can block (is_blocked reads nothing else). False means only "some
-    /// cell may block" -- the caller then runs its exact per-cell test, which
-    /// also applies the source/target override.
+    /// blocked on `layer`: neither blocked bitmap has a bit in it and the
+    /// rectangle overlaps no BGA zone (is_blocked reads nothing else: a cell
+    /// outside every zone is blocked only by the bitmaps). A rectangle that
+    /// overlaps a zone answers false -- inside it a cell is blocked unless it
+    /// is an allowed cell -- so a board with a BGA zone keeps the box test
+    /// everywhere off its zones (#2121). False means only "some cell may
+    /// block" -- the caller then runs its exact per-cell test, which also
+    /// applies the source/target override.
     #[inline]
     pub fn rect_surely_free(&self, lo_x: i32, hi_x: i32, lo_y: i32, hi_y: i32,
                             layer: usize) -> bool {
         layer < self.num_layers
-            && self.bga_zones.is_empty()
+            && !self.bga_zones.iter().any(|&(zx0, zy0, zx1, zy1)| {
+                lo_x <= zx1 && hi_x >= zx0 && lo_y <= zy1 && hi_y >= zy0
+            })
             && self.blocked_bitmap.any_in_rect(lo_x, hi_x, lo_y, hi_y, layer) == Some(false)
             && self.static_blocked_bitmap.any_in_rect(lo_x, hi_x, lo_y, hi_y, layer)
                 == Some(false)
@@ -1663,5 +1669,43 @@ mod rect_tests {
                 None => assert_eq!(layer, 1, "only the overflow layer may defer"),
             }
         }
+    }
+
+    /// rect_surely_free never answers true for a rectangle holding a cell
+    /// is_blocked calls blocked -- with BGA zones (and their allowed cells) on
+    /// the map -- and it still answers true off the zones (#2121).
+    #[test]
+    fn rect_surely_free_exact_with_bga_zones() {
+        let mut m = GridObstacleMap::new(2);
+        let mut seed: u64 = 0xD1B5_4A32_D192_ED03;
+        let mut next = move || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed };
+        for _ in 0..300 {
+            let (x, y) = ((next() % 300) as i32 - 150, (next() % 300) as i32 - 150);
+            m.add_blocked_cell(x, y, (next() % 2) as usize);
+        }
+        m.set_bga_zone(-40, -30, 10, 20);
+        m.set_bga_zone(60, 60, 90, 75);
+        for x in -40..=10 {
+            if x % 3 == 0 {
+                m.add_allowed_cell(x, 0);   // a channel through the first zone
+            }
+        }
+        let (mut fast, mut zone_boxes) = (0, 0);
+        for case in 0..20000 {
+            let layer = (next() % 2) as usize;
+            let lo_x = (next() % 400) as i32 - 200;
+            let lo_y = (next() % 400) as i32 - 200;
+            let (hi_x, hi_y) = (lo_x + (next() % 9) as i32, lo_y + (next() % 9) as i32);
+            let any_blocked = (lo_x..=hi_x).any(|x| (lo_y..=hi_y).any(|y| m.is_blocked(x, y, layer)));
+            let free = m.rect_surely_free(lo_x, hi_x, lo_y, hi_y, layer);
+            assert!(!(free && any_blocked), "case {case}: box [{lo_x},{hi_x}]x[{lo_y},{hi_y}] layer {layer} \
+                                             answered free with a blocked cell");
+            let in_zone = (lo_x..=hi_x).any(|x| (lo_y..=hi_y).any(|y| (x >= -40 && x <= 10 && y >= -30 && y <= 20)
+                                                                      || (x >= 60 && x <= 90 && y >= 60 && y <= 75)));
+            if in_zone { zone_boxes += 1; assert!(!free, "case {case}: a box on a zone answered free"); }
+            if free { fast += 1; }
+        }
+        assert!(fast > 1000, "the box test should still answer off the zones ({fast} fast answers)");
+        assert!(zone_boxes > 100, "the cases should cover the zones ({zone_boxes})");
     }
 }
