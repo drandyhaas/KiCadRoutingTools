@@ -6183,10 +6183,13 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                     {'x': round(p[0], 3), 'y': round(p[1], 3),
                      'component_ref': p[3] if len(p) > 3 else '?'}
                     for p in (_r209.get('disconnected_pads') or [])],
+                # sorted: a set of tuples holding a layer NAME iterates in
+                # the process's string-hash order, which varies run to run
                 'dropped_segments': [
                     {'start': list(sa[0]), 'end': list(sa[1]), 'layer': sa[2]}
-                    for sa in (_pre_segsig - _post_segsig)],
-                'dropped_vias': [{'x': vx, 'y': vy} for (vx, vy) in (_pre_viasig - _post_viasig)],
+                    for sa in sorted(_pre_segsig - _post_segsig)],
+                'dropped_vias': [{'x': vx, 'y': vy}
+                                 for (vx, vy) in sorted(_pre_viasig - _post_viasig)],
             })
         if cleanup_disconnected:
             print(f"\n{RED}WARNING: post-routing cleanup DISCONNECTED "
