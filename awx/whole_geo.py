@@ -1057,9 +1057,12 @@ def build_and_solve(sides, prev=None):
     tb = time.time()
     lz = np.array(lazy, bool)
     how = ''
-    if prev is not None and lz.any():
-        # (the tangents' rows LAZY, from the pass before: its answer says which can bind -- lp_lazy)
-        xo = np.array([prev[inv[j]] if inv[j] in prev else PIECE[inv[j][:2]]['ref'](inv[j][2] * G) for j in range(nv)])
+    if lz.any():
+        # (the tangents' rows LAZY, from the pass before -- its answer says which can bind -- or, in the first pass, from
+        # the pieces' reference offsets: lp_lazy. The first pass whole, a four-bus board's widest bus: 38 s; lazy, three
+        # solves on 197 000 of its 225 000 rows, 26 s, the same geometry)
+        xo = np.array([prev[inv[j]] if prev is not None and inv[j] in prev else PIECE[inv[j][:2]]['ref'](inv[j][2] * G)
+                       for j in range(nv)])
         res, n_, na_ = lp_lazy(cost, Aub, np.array(rhs), bnd, lz, nv, xo)
         how = f' ({n_} solve(s) on {na_} of them: the tangents lazy)'
         if res.status != 0:
@@ -1090,7 +1093,8 @@ LAZY_TOL = 1e-7      # a row broken by more than this (relative to its bar) is a
 def lp_lazy(c, A, b, bnd, lz, nv, xo):
     """lp_by_dual's LP with the rows `lz` (the tangent cuts: most of the second pass's rows, few of them binding) LAZY:
     solved on the others and those of `lz` within LAZY_NEAR of binding at the start -- the pass before's offsets `xo`
-    (the first nv columns), each extra column at the least its tangents there ask -- then again with every row its
+    (the first nv columns; in the first pass the pieces' reference offsets), each extra column at the least its tangents
+    there ask -- then again with every row its
     answer breaks (and those near binding beside them), until it breaks none: then it is the whole LP's optimum, its
     tie-break making that one point. The two-end USB and Ethernet bus's second pass, 228 000 rows: two solves on
     130 000 of them, 40 s to 16 s, the same geometry. Each solve after the first starts from the one before's basis

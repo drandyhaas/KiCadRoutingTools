@@ -2691,11 +2691,16 @@ def _bare_board(routed, board, dst):
     sig_ids0 = {i for i, n_ in pcb0.nets.items() if n_.name in sig_names}
     had = {key(b, pcb0.nets) for tok in ('segment', 'via')
            for b in net_blocks(open(board, encoding='utf-8').read(), tok, sig_ids0, sig_names)}
-    gone = {b for tok in ('segment', 'via') for b in net_blocks(txt, tok, sig_ids, sig_names)
-            if key(b, pcb.nets) not in had}
-    # (each block the step laid taken out where it stands -- found again by its text, in the file's order)
+    # (each block the step laid taken out where it stands, in the file's order: at the first place its text is in the
+    # file, where the scan first read it. Found again by its text, a scan of the file per block, it was 35 s of a
+    # four-bus board's 66 s grade)
+    gone = {}
+    for tok in ('segment', 'via'):
+        for at_, b in net_blocks_at(txt, tok, sig_ids, sig_names):
+            if b not in gone and key(b, pcb.nets) not in had:
+                gone[b] = at_
     out, i = [], 0
-    spans = sorted((txt.find(b), len(b)) for b in gone)
+    spans = sorted((a, len(b)) for b, a in gone.items())
     for a, ln in spans:
         if a < i:
             continue
@@ -4201,6 +4206,11 @@ def parse_kicad_pcb_quiet(path):
 def net_blocks(txt, token, net_ids, net_names=()):
     """every top-level `token` block ('segment', 'via') of the given nets, in either net dialect -- the blocks
     braid.strip_net_items would take out"""
+    return [b for _j, b in net_blocks_at(txt, token, net_ids, net_names)]
+
+
+def net_blocks_at(txt, token, net_ids, net_names=()):
+    """net_blocks' blocks with where each begins in `txt`: [(its index, the block)], in the file's order"""
     out = []
     i = 0
     while True:
@@ -4221,7 +4231,7 @@ def net_blocks(txt, token, net_ids, net_names=()):
         m = re.search(r'\(net (\d+)\)', block)
         m2 = block_net_name(block)
         if (m and int(m.group(1)) in net_ids) or (m2 is not None and m2 in net_names):
-            out.append(block)
+            out.append((j, block))
         i = k + 1
 
 
