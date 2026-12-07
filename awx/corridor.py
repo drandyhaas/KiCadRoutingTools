@@ -1,24 +1,19 @@
 #!/usr/bin/env python3
 """corridor.py -- the corridor frame: a SPINE, and (s, o) coordinates along it.
 
-A corridor is a group of nets that flow together (detect_buses clusters
-them by how much of their taut paths run side by side). Its spine is
-the bundle's medial line -- the mean of the members' taut paths, relaxed
-as a string against the static copper and against the corridors already
-laid down, with the obstacles inflated by the bundle's half-width so a
-corridor that turns a chip's corner turns it with room for its inner
-lane. The spine is an arbitrary polyline: nothing here reads a face, an
-axis, or a chip's orientation.
+A spine is the polyline a bundle of lanes runs along: the whole route's
+trunk (whole_frame), or a ring wound round a destination's pads
+(build_wrap_spine). It is an arbitrary polyline: nothing here reads a
+face, an axis, or a chip's orientation.
 
-Every quantity the braid reasons about lives in the spine's own frame:
+Every quantity of a bundle lives in the spine's own frame:
 `s` = arc-length along the spine (the role x plays in a straight
 corridor), `o` = signed offset across it (positive to the RIGHT of the
 direction of travel, which in KiCad's y-down frame is south for a
-corridor heading east). A lane is a polyline in (s, o); a schedule
-column is a value of s; the neighbour bands, the required-layer
-intervals and the virtual copper are all functions of s. The mapping
+corridor heading east). A lane is a polyline in (s, o). The mapping
 back to the board is `project` (board -> (s, o), vectorised for the
-router's grid cells) and `lane_xy` ((s, o) polyline -> board polyline).
+router's grid cells), and `lane_line` and `lane_xy` ((s, o) polyline ->
+board polyline).
 
 At a corner of the spine the offset lines of a lane at o meet at the
 MITRE point on both sides (the corner displaced along the bisector by
@@ -29,8 +24,11 @@ apart along the legs and 1/cos(turn/2) of it across the mitre. The
 outer side used to be an ARC of radius |o| (what a bundle of curved
 tracks does); on an octilinear router the band of an arc is a
 staircase, and every lane took one round every corner (channel article
-K28: 4021 segments for 28 lanes against 1166 on the chord). The spine's
-legs are octilinear (octilinearise), so mitred lanes are grid legs too.
+K28: 4021 segments for 28 lanes against 1166 on the chord).
+
+cluster_corridors groups nets by where they arrive at an array (the
+fanout's planned buses), and the functions after the Spine read a part
+against the frames of a trunk and its rings (whole_geo).
 """
 from __future__ import annotations
 
@@ -39,7 +37,6 @@ from typing import List, Optional, Sequence, Tuple
 
 import numpy as np
 
-import taut_fast as tf
 import topo_strings as ts
 
 Pt = Tuple[float, float]
@@ -77,43 +74,6 @@ def simplify(pts: Sequence[Pt], tol: float = 0.03) -> List[Pt]:
     return keep
 
 
-def resample(pts: Sequence[Pt], n: int) -> List[Pt]:
-    """n points at equal fractions of the polyline's length."""
-    if len(pts) == 1:
-        return [tuple(pts[0])] * n
-    seg = [math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(pts, pts[1:])]
-    L = sum(seg)
-    if L < 1e-9:
-        return [tuple(pts[0])] * n
-    out = []
-    for k in range(n):
-        t = L * k / (n - 1)
-        acc = 0.0
-        for (a, b), sl in zip(zip(pts, pts[1:]), seg):
-            if acc + sl >= t - 1e-12 and sl > 0:
-                u = (t - acc) / sl
-                out.append((a[0] + u * (b[0] - a[0]), a[1] + u * (b[1] - a[1])))
-                break
-            acc += sl
-        else:
-            out.append(tuple(pts[-1]))
-    return out
-
-
-def mean_path(paths: Sequence[Sequence[Pt]], n: int = 60) -> List[Pt]:
-    """The pointwise mean of the paths, each resampled by fraction of
-    its length: the bundle's medial line, in the homotopy class the
-    members' taut paths chose (which side of a chip they went)."""
-    rs = [resample(p, n) for p in paths]
-    return [(sum(r[k][0] for r in rs) / len(rs),
-             sum(r[k][1] for r in rs) / len(rs)) for k in range(n)]
-
-
-def polyline_len(pts) -> float:
-    return sum(math.hypot(b[0] - a[0], b[1] - a[1])
-               for a, b in zip(pts, pts[1:]))
-
-
 def point_before_end(pts: Sequence[Pt], back: float) -> Pt:
     """The point `back` mm before the end of the polyline, along it."""
     acc = 0.0
@@ -126,14 +86,10 @@ def point_before_end(pts: Sequence[Pt], back: float) -> Pt:
     return tuple(pts[0])
 
 
-def point_after_start(pts: Sequence[Pt], fwd: float) -> Pt:
-    return point_before_end(list(reversed(pts)), fwd)
-
-
 def cluster_corridors(names: Sequence[str], paths, teeth, stubs,
                       pad_clear, D: float = 4.0, log=None,
                       spine_fn=None, dest_ref=None, centres=None,
-                      src_centres=None, same_line=None) -> List[List[str]]:
+                      src_centres=None) -> List[List[str]]:
     """Group nets into corridors.
 
     Two nets share a corridor when their stub ends are on the same
@@ -190,14 +146,6 @@ def cluster_corridors(names: Sequence[str], paths, teeth, stubs,
                 continue
             ang = _angle(arr[a], arr[b])
             if ang <= 60.0:
-                union(a, b)
-            elif same_line is not None and same_line(a, b):
-                # two stubs on one BAND LINE (a banded destination): a
-                # comb along the band whatever the bearings from the
-                # array's centre say (inside the band the centre is
-                # beside the stubs, and two of them 4 mm apart read as
-                # arriving 110 degrees apart: two corridors, the second
-                # laid through the first's lanes)
                 union(a, b)
             elif log and dist < 2.0:
                 log(f'  no link {a}-{b} ({dist:.2f} mm apart): arrive '
@@ -303,8 +251,7 @@ def cluster_corridors(names: Sequence[str], paths, teeth, stubs,
             # the split-off nets regroup among themselves by proximity
             sub = cluster_corridors(split, paths, teeth, stubs, pad_clear, D,
                                     spine_fn=spine_fn, dest_ref=dest_ref,
-                                    centres=centres, src_centres=src_centres,
-                                    same_line=same_line)
+                                    centres=centres, src_centres=src_centres)
             todo = sorted(todo + sub, key=len, reverse=True)
         else:
             out.append(grp)
@@ -635,6 +582,83 @@ def decide_sides(meets, home, split_side, box_mid, carry):
     return out
 
 
+def crossing_in_order(order_a, order_b, side_a, side_b):
+    """do the lanes CROSSING between two islands one after the other along the lanes, a then b, cross no lane that
+    passes both on one side: at each island the lanes crossing there stand next to it on their side, every other lane
+    meeting both further out. `order_a`, `order_b`: the lanes meeting each island in the lane order there (lowest
+    offset first); `side_a`, `side_b`: lane -> -1 (below the island) or +1 (above)"""
+    both = set(order_a) & set(order_b)
+    for od_, me_, other_ in ((order_a, side_a, side_b), (order_b, side_b, side_a)):
+        for sd_ in (-1, 1):
+            row_ = [m for m in od_ if m in both and me_[m] == sd_]
+            crs_ = [i_ for i_, m in enumerate(row_) if other_[m] != sd_]
+            if crs_ and ((sd_ < 0 and len(row_) - min(crs_) != len(crs_)) or (sd_ > 0 and max(crs_) + 1 != len(crs_))):
+                return False
+    return True
+
+
+def push_along(along, lanes, side, order, cost, barred, holds, pushed, rounds=50):
+    """THE GAPS ALONG THE LANES (whole_geo's static sides): two islands one after the other along the lanes, a then b,
+    a lane passing them on two sides crosses between them, and the gap holds only the lanes that fit it at pitch.
+    Where more cross, one of them is held to the side it takes of the other island -- it crosses before a or after b
+    instead -- the cheapest move of a lane NEXT TO the island on its side in the lane order there (moved over, it
+    crosses no lane), never one `barred` (its own fixed end there, a side with no room) nor one it was moved across
+    already (`pushed`, (lane, island), shared with the caller's other moves), and kept only where every gap beside
+    that island whose crossing lanes stood in order (crossing_in_order) still has them so. A lane pushed out of a gap
+    goes on along the row until a gap holds it.
+    `along` [(a, b, the gap on the board)]; `lanes` the lanes; `side(n, ii)` -1, +1 or None (lane n does not meet
+    island ii); `order(ii)` the lanes in the lane order at ii; `cost(n, ii, sd)` what moving lane n to side sd of ii
+    costs; `barred(n, ii, sd)`; `holds(ls)` the room lanes `ls` take side by side in a gap.
+    -> [(lane, island, side, cost, (a, b, gap, lanes crossing there))], in the order made"""
+    moved_to = {}
+
+    def eff(n, ii):
+        return moved_to.get((n, ii), side(n, ii))
+
+    def ordered(ii):
+        return [m for m in order(ii) if eff(m, ii) is not None]
+
+    def next_to(n, ii):
+        sd_ = eff(n, ii)
+        same = [m for m in ordered(ii) if eff(m, ii) == sd_]
+        return bool(same) and n == (same[-1] if sd_ < 0 else same[0])
+
+    def in_order(a, b):
+        oa_, ob_ = ordered(a), ordered(b)
+        return crossing_in_order(oa_, ob_, {m: eff(m, a) for m in oa_}, {m: eff(m, b) for m in ob_})
+    out = []
+    for _it in range(rounds):
+        moved = False
+        for (a, b, gap) in along:
+            cross = [n for n in lanes if eff(n, a) is not None and eff(n, b) is not None and eff(n, a) != eff(n, b)]
+            if not cross or holds(cross) <= gap + 1e-9:
+                continue
+            opts = []
+            for n in cross:
+                for isl, other in ((a, b), (b, a)):
+                    sd = eff(n, other)
+                    if (n, isl) in pushed or barred(n, isl, sd) or not next_to(n, isl):
+                        continue
+                    opts.append((cost(n, isl, sd), isl, n, sd))
+            for dc, isl, n_, sd in sorted(opts):
+                near_ = [(a2_, b2_) for (a2_, b2_, _g) in along if isl in (a2_, b2_)]
+                was_ = {k_: in_order(*k_) for k_ in near_}
+                had_ = moved_to.get((n_, isl))
+                moved_to[(n_, isl)] = sd
+                if all(in_order(*k_) or not was_[k_] for k_ in near_):
+                    pushed.add((n_, isl))
+                    out.append((n_, isl, sd, dc, (a, b, gap, len(cross))))
+                    moved = True
+                    break
+                if had_ is None:
+                    moved_to.pop((n_, isl))
+                else:
+                    moved_to[(n_, isl)] = had_
+        if not moved:
+            break
+    return out
+
+
 def piece_u(u: float, trunk: bool, handoff: float) -> float:
     """the place along a lane at which its layers are read on one of its pieces (whole_geo.lay_u), a point of it there
     at `u`: its changes up to its ring's `handoff` are the trunk's and the later ones the ring's, as their vias are
@@ -675,272 +699,27 @@ def held_interval(iv, ref: float, was, term):
     return min(iv, key=lambda q: min(abs(ref - q[0]), abs(ref - q[1])))
 
 
-# ---------------------------------------------------------------- obstacles
-
-class RampedObstacles:
-    """The obstacle set a spine is relaxed against: the base obstacles
-    (the big parts' pads) and the TUBES of the corridors already laid --
-    each one's spine at a lane pitch's radius -- every obstacle inflated
-    by its own amount `infl`: the bundle's half-width H for a part, H
-    plus the OTHER corridor's half-width for a tube, so two corridors
-    never overlap along their length (a later corridor runs beside an
-    earlier one, or crosses it transversally). The inflation is RAMPED
-    by the distance to the nearer end: nothing within `infl` of an end,
-    the full amount from 2*infl, because a bundle is not yet a bundle
-    where its lanes are still joining or already leaving, and a
-    corridor's exits may legitimately sit among another corridor's
-    stubs. The ramp scales with each obstacle's OWN inflation, so a fat
-    neighbour tube never reaches a thin corridor's end zone.
-    `extra`: [(a, b, rad[, infl])] capsules; infl defaults to H."""
-
-    def __init__(self, base: 'ts.Obstacles', ends: Tuple[Pt, Pt], H,
-                 extra: Optional[List[tuple]] = None, zones=None):
-        self.base = base
-        self.ends = ends
-        # `zones`: ((C, u, R) at the launch, (C, u, R) at the arrival) --
-        # the end centroid, the unit flow INTO the corridor, the end
-        # zone's length along it. With them the PARTS ramp ALONG THE
-        # FLOW: nothing inside an end zone (a part beside the teeth is
-        # the lanes' business, and the string's frozen end is never
-        # inside an inflated obstacle), then one millimetre of inflation
-        # per millimetre of run past it, up to H -- the fastest a ribbon
-        # of 45-degree legs can shift sideways, so a part the string can
-        # reach is inflated exactly as much as the lanes can honour. The
-        # radial ramp (distance to the centroid, nothing within H of it)
-        # zeroed the inflation for a part 7 mm ahead of the teeth when H
-        # was 5.9, and the top lanes ran into it. Without zones the
-        # parts ramp radially like the tubes.
-        self.zones = zones
-        # `H`: the bundle's half-width the parts are inflated by (ramped).
-        # A RIBBON model -- the parts inflated by the ribbon's half-extent
-        # interpolated from the teeth's spread to the stubs', UNRAMPED --
-        # was measured on 2026-09-08 and LOST: full-width inflation from
-        # the launch makes the string wander into a sawtooth of eleven
-        # grid legs (both channel articles at K28: 3 open, 3 to 5 of 28
-        # lanes in band, against 0 open with the ramp). The ramp stays.
-        self.H = H
-        self.extra_raw = []
-        for tup in (extra or []):
-            a, b, rad = tup[0], tup[1], tup[2]
-            infl = tup[3] if len(tup) > 3 else H
-            self.extra_raw.append((a, b, rad, infl))
-
-    def d_end(self, p: Pt) -> float:
-        return min(math.hypot(p[0] - e[0], p[1] - e[1]) for e in self.ends)
-
-    def along(self, p: Pt) -> float:
-        """How far past the nearer end zone the point is, along that
-        end's flow (negative inside or behind a zone)."""
-        return min((p[0] - c[0]) * u[0] + (p[1] - c[1]) * u[1] - r
-                   for (c, u, r) in self.zones)
-
-    def part_inflation(self, p: Pt) -> float:
-        if self.zones is None:
-            return self.inflation(self.d_end(p), self.H)
-        return max(0.0, min(self.H, self.along(p)))
-
-
-    @staticmethod
-    def inflation(d: float, infl: float) -> float:
-        """How much an obstacle inflated by `infl` is inflated at a point
-        `d` from the nearer end: 0 within infl, infl from 2*infl."""
-        return max(0.0, min(infl, d - infl))
-
-    def point_violation(self, p: Pt, pad: float = 0.0):
-        d = self.d_end(p)
-        worst = self.base.point_violation(p, pad=pad + self.part_inflation(p))
-        for (a, b, rad, infl) in self.extra_raw:
-            sx, sy = b[0] - a[0], b[1] - a[1]
-            L2 = sx * sx + sy * sy
-            u = 0.0 if L2 < 1e-12 else max(0.0, min(1.0, ((p[0] - a[0]) * sx + (p[1] - a[1]) * sy) / L2))
-            ex, ey = p[0] - (a[0] + u * sx), p[1] - (a[1] + u * sy)
-            dist = math.hypot(ex, ey)
-            depth = rad + self.inflation(d, infl) + pad - dist
-            if depth > 0 and (worst is None or depth > worst[0]):
-                if dist > 1e-9:
-                    nrm = (ex / dist, ey / dist)
-                else:
-                    L = math.sqrt(L2) if L2 > 1e-12 else 1.0
-                    nrm = (-sy / L, sx / L)
-                worst = (depth, nrm)
-        return worst
-
-    def seg_clear(self, a: Pt, b: Pt) -> bool:
-        L = math.hypot(b[0] - a[0], b[1] - a[1])
-        n = max(1, int(L / 0.25))
-        for k in range(n + 1):
-            t = k / n
-            p = (a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]))
-            if self.point_violation(p) is not None:
-                return False
-        return True
-
-
-
-
-def octilinearise(pts: Sequence[Pt], obs, flows=None, tol: float = 1.0) -> List[Pt]:
-    """A relaxed spine as a few OCTILINEAR legs. The relaxation hands
-    back an arc round the obstacle -- ten vertices turning 10 or 15
-    degrees each -- and a lane in the band of such a leg is a shallow
-    line on the router's grid: a staircase of sub-pitch octilinear
-    steps (measured on the channel article at K15: 2683 segments for
-    15 lanes against 590 on the straight chord, 2501 of them under
-    0.3 mm). A bundle turns a part the way a human's does, in legs at
-    0, 45 or 90 degrees. So: the polyline simplified at `tol`, then
-    every interior leg off the grid directions replaced by the two
-    grid legs that span it (the leg's vector decomposed on the two
-    octilinear directions that bracket it), in whichever order keeps
-    the intermediate vertex clear of the ramped obstacles -- the
-    order that folds INTO the part is the other one.  is COARSE
-    on purpose: at 0.25 mm an arc of radius 4 mm kept eight legs and
-    each became a 45-degree pair, a sawtooth the lanes could not
-    follow (channel article K15: 5 of 15 in band); at 1 mm the arc is
-    one or two chords, and the clear order of their grid legs lies
-    OUTSIDE the arc (the chord cuts inside it, the grid legs round it),
-    so the frame ends up no closer to the part than the relaxed line. A leg neither
-    order can clear keeps its own direction. A first or last leg that
-    still runs along its end zone's FLOW (`flows` = launch, arrival
-    unit vectors; within 3 degrees) is left as it is -- the flow may
-    sit off the grid (the bench's chord is 2 degrees off) and the end
-    zones are the teeth's and berths' business; a straight corridor
-    never comes here."""
-    pts = simplify(pts, tol)
-    if len(pts) < 3:
-        return list(pts)
-    out = [pts[0]]
-
-    def bad(a, b):
-        L = math.hypot(b[0] - a[0], b[1] - a[1])
-        n = max(1, int(L / 0.25))
-        return sum(1 for k in range(n + 1)
-                   if obs.point_violation((a[0] + (b[0] - a[0]) * k / n,
-                                           a[1] + (b[1] - a[1]) * k / n)) is not None)
-    for i, (P, Q) in enumerate(zip(pts, pts[1:])):
-        vx, vy = Q[0] - P[0], Q[1] - P[1]
-        ang = math.degrees(math.atan2(vy, vx))
-        k = round(ang / 45.0)
-        on_flow = False
-        if flows is not None:
-            f = flows[0] if i == 0 else (flows[1] if i == len(pts) - 2 else None)
-            if f is not None:
-                on_flow = _angle(_unit((vx, vy)), f) <= 3.0
-        if on_flow or abs(ang - 45.0 * k) < 1.0:
-            out.append(Q)
+def inside_rings(k0: int, k1: int, end: Optional[float], rings):
+    """[(column, sign, offset)]: the columns of a trunk lane that goes ON TO THE DESTINATION'S NEAR FACE at which it
+    is held inside a ring's start, each a row sign * o <= sign * offset of whole_geo's. The lane's trunk piece runs
+    over the columns k0..k1 and ends at the offset `end` (None: no end fixed); `rings` {ring: (the sign of the side
+    its lanes stand on, its start's offset on the handoff line, the handoff's column)}.
+    From its ring's handoff on, a ring's lane is in its ring's columns, not the trunk's: no row of either frame holds
+    it apart from a trunk lane still on its way to the near face. So each such lane keeps, from the handoff's column
+    to its own end, to the near face's side of every ring's start -- where the frame stacks that ring's lanes a pitch
+    and more beyond. A lane from a side face of the source came in aslant across a ring's stack and was still on the
+    ring's side of it at the handoff; a ring lane that had crossed it on another layer, as the plan has it, took its
+    layer a millimetre into the ring, on the wrong side of it, and the two stood across each other on that layer
+    (a bus between two arrays three millimetres apart: four such pairs in one round, others in each round after).
+    Not its first column (the tooth's, the board's), not its last (its berth's); and no row against a ring whose
+    start its own end stands beyond -- that is the frame's to place, not a row's to move"""
+    out = []
+    if end is None:
+        return out
+    for sg, o0, kh in rings.values():
+        if sg * (end - o0) > 0:
             continue
-        lo = 45.0 * math.floor(ang / 45.0)
-        d1 = (math.cos(math.radians(lo)), math.sin(math.radians(lo)))
-        d2 = (math.cos(math.radians(lo + 45.0)), math.sin(math.radians(lo + 45.0)))
-        det = d1[0] * d2[1] - d1[1] * d2[0]
-        al = (vx * d2[1] - vy * d2[0]) / det
-        be = (d1[0] * vy - d1[1] * vx) / det
-        cands = []
-        for order in ((d1, al), (d2, be)):
-            d, m = order
-            M = (P[0] + m * d[0], P[1] + m * d[1])
-            cands.append((bad(P, M) + bad(M, Q), M))
-        own = bad(P, Q)
-        best = min(cands, key=lambda c: c[0])
-        if best[0] <= own:
-            out.append(best[1])
-        out.append(Q)
-    return simplify(out, 0.08)
-
-
-def merge_short_legs(pts: Sequence[Pt], min_len: float) -> List[Pt]:
-    """An interior leg shorter than `min_len` is a quantisation notch
-    (the channel article's K15 spine: flat, a 0.55 mm step down, then
-    the climb), not a bend the lanes should follow: it is removed and
-    its neighbours extended to where their lines meet. Neighbours that
-    are parallel keep the notch (there is no meeting point). The first
-    and last legs are the flows and are never merged."""
-    P = [tuple(p) for p in pts]
-    changed = True
-    while changed and len(P) > 3:
-        changed = False
-        for i in range(1, len(P) - 2):
-            a, b = P[i], P[i + 1]
-            if math.hypot(b[0] - a[0], b[1] - a[1]) >= min_len:
-                continue
-            d1 = _unit((a[0] - P[i - 1][0], a[1] - P[i - 1][1]))
-            d2 = _unit((P[i + 2][0] - b[0], P[i + 2][1] - b[1]))
-            det = d1[0] * d2[1] - d1[1] * d2[0]
-            if abs(det) < 1e-9:
-                continue
-            s = ((b[0] - P[i - 1][0]) * d2[1] - (b[1] - P[i - 1][1]) * d2[0]) / det
-            m = (P[i - 1][0] + s * d1[0], P[i - 1][1] + s * d1[1])
-            # the meeting point must lie ahead on the previous leg and
-            # behind on the next, or the merge would fold the polyline
-            if s <= 0 or ((P[i + 2][0] - m[0]) * d2[0] + (P[i + 2][1] - m[1]) * d2[1]) <= 0:
-                continue
-            P[i:i + 2] = [m]
-            changed = True
-            break
-    return P
-
-
-def clear_legs(pts: Sequence[Pt], obs, rounds: int = 8, step: float = 0.1) -> List[Pt]:
-    """The octilinear polyline pushed OUT of the ramped obstacles, leg by
-    leg, its directions kept. A grid leg is a chord of the relaxed arc
-    and a chord cuts inside it: on the channel article the 45-degree leg
-    into the bottom of the dip lay 1.8 mm nearer the header than the
-    string had settled, and the island logic then saw the part 3.55 mm
-    from the spine where the relaxation had cleared 5.9. Each round
-    samples every interior leg against the model; a violating leg is
-    moved along its own normal, in the direction the deepest violation
-    pushes, by that depth, and its ends re-cut where its line meets the
-    neighbouring legs' lines (their directions kept, so the polyline
-    stays octilinear). The first and last legs are anchored at the
-    ends: the string never bends inside the end zones (no inflation
-    there), so a violation on them is left to the lanes. Converges in a
-    few rounds (every move is outward); `rounds` bounds it."""
-    P = [tuple(p) for p in pts]
-    if len(P) < 3:
-        return P
-
-    def worst_on(a, b):
-        L = math.hypot(b[0] - a[0], b[1] - a[1])
-        n = max(1, int(L / step))
-        w = None
-        for k in range(n + 1):
-            q = (a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n)
-            v = obs.point_violation(q)
-            if v is not None and (w is None or v[0] > w[0]):
-                w = v
-        return w
-
-    def line_isect(p, d, q, e):
-        det = d[0] * e[1] - d[1] * e[0]
-        if abs(det) < 1e-9:
-            return None
-        s = ((q[0] - p[0]) * e[1] - (q[1] - p[1]) * e[0]) / det
-        return (p[0] + s * d[0], p[1] + s * d[1])
-    for _r in range(rounds):
-        moved = False
-        for i in range(1, len(P) - 2):
-            a, b = P[i], P[i + 1]
-            w = worst_on(a, b)
-            if w is None:
-                continue
-            depth, (ux, uy) = w
-            d = _unit((b[0] - a[0], b[1] - a[1]))
-            nrm = (-d[1], d[0])
-            sgn = 1.0 if (nrm[0] * ux + nrm[1] * uy) >= 0 else -1.0
-            shift = (depth + 0.02) * sgn
-            a2 = (a[0] + shift * nrm[0], a[1] + shift * nrm[1])
-            dp = _unit((a[0] - P[i - 1][0], a[1] - P[i - 1][1]))
-            dn = _unit((P[i + 2][0] - b[0], P[i + 2][1] - b[1]))
-            na = line_isect(a2, d, P[i - 1], dp)
-            nb = line_isect(a2, d, P[i + 2], dn)
-            if na is None or nb is None:
-                continue
-            P[i], P[i + 1] = na, nb
-            moved = True
-        if not moved:
-            break
-    out = [P[0]]
-    for q in P[1:]:
-        if math.hypot(q[0] - out[-1][0], q[1] - out[-1][1]) > 1e-6:
-            out.append(q)
+        out += [(k, sg, o0) for k in range(max(kh, k0 + 1), k1)]
     return out
 
 
@@ -951,234 +730,6 @@ def _unit(v: Pt) -> Pt:
 
 def _angle(u: Pt, v: Pt) -> float:
     return math.degrees(math.acos(max(-1.0, min(1.0, u[0] * v[0] + u[1] * v[1]))))
-
-
-def flow_dir(path: Sequence[Pt], end_dir: Pt, at_start: bool,
-             probe: float = 1.5, snap_deg: float = 45.0) -> Pt:
-    """The direction a net FLOWS as it leaves its tooth (or arrives at
-    its stub): the stub's own escape direction when the taut path keeps
-    to it, else the taut path's direction `probe` mm in -- the net
-    turns at once, and where it turns to is the flow (a flank tooth
-    points south and flows east). No face is read: `end_dir` comes from
-    the copper of the stub itself."""
-    if polyline_len(path) < 2 * probe:
-        # BOTH ends measure FORWARD along the path: at_start wants
-        # (further in) - (start), at the arrival end (end) - (further
-        # back). The two were written as one expression with the operands
-        # swapped for the arrival case, so any taut path shorter than
-        # 2*probe reported its arrival flow REVERSED -- verified: a 5 mm
-        # east path gives (1,0) and a 1 mm east path gave (-1,0). A
-        # corridor of short lanes then built its spine against a u_s
-        # pointing back into the destination array.
-        p, q = (path[0], path[-1]) if at_start else (path[0], path[-1])
-        taut = _unit((q[0] - p[0], q[1] - p[1]))
-    elif at_start:
-        q = point_after_start(path, probe)
-        taut = _unit((q[0] - path[0][0], q[1] - path[0][1]))
-    else:
-        q = point_before_end(path, probe)
-        taut = _unit((path[-1][0] - q[0], path[-1][1] - q[1]))
-    return end_dir if _angle(taut, end_dir) <= snap_deg else taut
-
-
-def align_tail(sp_pts: Sequence[Pt], dest_box, margin: float = 0.5) -> List[Pt]:
-    """The spine's TAIL aligned with the destination array's own axis
-    (2026-09-10). A corridor's spine is the chord (or
-    medial line) from the teeth's centroid to the STUBS' centroid, and
-    with berths on three faces of the destination that centroid pulls
-    the chord across the array at an angle (the bench's K28: 13 degrees
-    through DU1). Every lane past the schedule region runs at a
-    constant offset from the spine, so inside the array -- a band comb,
-    a flank block -- it drifts across the band or the ball rows by the
-    tilt times its length. From where the spine first reaches the
-    array's near face (the padded box), it runs on along the axis the
-    chord points nearest to, for the chord's remaining length along
-    that axis: the lanes at the destination then run parallel to the
-    faces and the bands, as the human's do. Unchanged when the spine
-    never reaches the box."""
-    if dest_box is None or len(sp_pts) < 2:
-        return list(sp_pts)
-    x0, y0, x1, y1 = dest_box
-    bx = (x0 - margin, y0 - margin, x1 + margin, y1 + margin)
-    a, b = sp_pts[0], sp_pts[-1]
-    u = _unit((b[0] - a[0], b[1] - a[1]))
-    u_snap = (1.0 if u[0] > 0 else -1.0, 0.0) if abs(u[0]) >= abs(u[1]) \
-        else (0.0, 1.0 if u[1] > 0 else -1.0)
-    # the face the spine arrives at, and the coordinate of its line
-    if u_snap[0]:
-        face = bx[0] if u_snap[0] > 0 else bx[2]
-    else:
-        face = bx[1] if u_snap[1] > 0 else bx[3]
-    ax = 0 if u_snap[0] else 1
-    # the tail is the axis line THROUGH THE STUBS' CENTROID (the spine's
-    # end), from the face to that end -- not the chord's own face
-    # crossing: a steep chord (two band stubs reached from the source's
-    # far corner) meets the face inside the next block and its tail ran
-    # along a ball row. The spine keeps its points before the face and
-    # bends to the tail's start on the face line.
-    # ...on the array's CENTRE line (a banded array's band, a solid
-    # array's middle), not the stubs' centroid's: a corridor with berths
-    # on three faces has its centroid line on a ball row, the corridor's
-    # tube then holds that row's balls as static islands, and every lane
-    # is deflected round them. The tail runs from the face to the
-    # chord's end projected onto that line.
-    cy = ((y0 + y1) / 2) if ax == 0 else ((x0 + x1) / 2)
-    pf = (face, cy) if ax == 0 else (cy, face)
-    end = (b[0], cy) if ax == 0 else (cy, b[1])
-    rest = (end[0] - pf[0]) * u_snap[0] + (end[1] - pf[1]) * u_snap[1]
-    if rest <= 0.1:
-        return list(sp_pts)
-    out = [sp_pts[0]]
-    for q in sp_pts[1:]:
-        if (q[ax] - face) * u_snap[ax] >= 0:
-            break
-        out.append(q)
-    if math.hypot(pf[0] - out[-1][0], pf[1] - out[-1][1]) > 1e-6:
-        out.append(pf)
-    out.append(end)
-    return out
-
-
-def build_spine(paths: Sequence[Sequence[Pt]], base_obs: 'ts.Obstacles',
-                H: float, extra=None, log=None,
-                teeth: Optional[Sequence[Pt]] = None,
-                stubs: Optional[Sequence[Pt]] = None,
-                dest_box=None,
-                tooth_dirs: Optional[Sequence[Pt]] = None,
-                stub_dirs: Optional[Sequence[Pt]] = None,
-                relax: bool = True) -> Spine:
-    """The corridor's spine.
-
-    Its two END LEGS follow the flow at the teeth and at the stubs
-    (flow_dir): from the teeth's centroid along the launch flow for as
-    far as the teeth spread, and into the stubs' centroid along the
-    arrival flow. When the two flows are parallel the spine is ONE
-    straight line through the midpoint (the channel between two facing
-    arrays, however their centroids are offset -- the offset is the
-    lanes' morph, not a tilt of the frame). The middle is the members'
-    mean path relaxed against the ramped obstacles, so it bends only
-    where something is in the way; a straight channel stays straight."""
-    Ct = (sum(p[0] for p in teeth) / len(teeth), sum(p[1] for p in teeth) / len(teeth))
-    Cs = (sum(p[0] for p in stubs) / len(stubs), sum(p[1] for p in stubs) / len(stubs))
-    ut = [flow_dir(pth, d, True) for pth, d in zip(paths, tooth_dirs)]
-    us = [flow_dir(pth, (-d[0], -d[1]), False) for pth, d in zip(paths, stub_dirs)]
-    u_t = _unit((sum(u[0] for u in ut), sum(u[1] for u in ut)))
-    u_s = _unit((sum(u[0] for u in us), sum(u[1] for u in us)))
-    if log:
-        log(f'    flow: launch ({u_t[0]:.2f},{u_t[1]:.2f}) arrival '
-            f'({u_s[0]:.2f},{u_s[1]:.2f})'
-            + ('' if _angle(u_t, u_s) <= 30.0 else f' -- bends {_angle(u_t, u_s):.0f} deg'))
-
-    def spread(pts, c, u):
-        return max([0.0] + [(p[0] - c[0]) * u[0] + (p[1] - c[1]) * u[1] for p in pts])
-
-    def spread_across(pts, c, u):
-        return max([0.0] + [abs((p[0] - c[0]) * u[1] - (p[1] - c[1]) * u[0]) for p in pts])
-    straight = _angle(u_t, u_s) <= 30.0
-    obs = None
-    if straight:
-        # ONE straight line through the midpoint: the channel between
-        # two facing arrays, however their centroids are offset -- the
-        # offset is the lanes' morph, not a tilt of the frame
-        u = _unit((u_t[0] + u_s[0], u_t[1] + u_s[1]))
-        mid = ((Ct[0] + Cs[0]) / 2, (Ct[1] + Cs[1]) / 2)
-        ta = (Ct[0] - mid[0]) * u[0] + (Ct[1] - mid[1]) * u[1]
-        tb = (Cs[0] - mid[0]) * u[0] + (Cs[1] - mid[1]) * u[1]
-        a = (mid[0] + ta * u[0], mid[1] + ta * u[1])
-        b = (mid[0] + tb * u[0], mid[1] + tb * u[1])
-        R_t = spread(teeth, a, u) + 0.5
-        R_s = spread(stubs, b, (-u[0], -u[1])) + 0.5
-        p1 = (a[0] + R_t * u[0], a[1] + R_t * u[1])
-        p2 = (b[0] - R_s * u[0], b[1] - R_s * u[1])
-        gap = (p2[0] - p1[0]) * u[0] + (p2[1] - p1[1]) * u[1]
-        if gap <= 0.5:
-            # the two zones overlap: nothing left to relax
-            return Spine(align_tail(simplify([a, b], 0.08), dest_box))
-        obs = RampedObstacles(base_obs, (Ct, Cs), H, extra=extra)
-        if obs.seg_clear(p1, p2):
-            # a clear straight channel: the chord, not relaxed (relaxing
-            # it against the ramped obstacles can only add wiggles)
-            sp = simplify([a, p1, p2, b], 0.08)
-            sp = align_tail(sp, dest_box)
-            if log:
-                log(f'    spine: 2 mean pts -> 2 relaxed (0 rounds) -> '
-                    f'{len(sp)} vertices, {polyline_len(sp):.2f} mm, corners []'
-                    + ('  tail on the array axis' if dest_box is not None else ''))
-            return Spine(sp)
-    # THE MIDDLE, when the flows BEND (more than 30 degrees between
-    # launch and arrival) or a big part / a laid corridor stands in the
-    # chord: the members' MEAN TAUT PATH between the two end zones (the
-    # bundle's medial line, in the homotopy class the taut paths chose:
-    # which side of a part they went), from the teeth's centroid to the
-    # stubs' centroid along their own flows, relaxed as a string against
-    # the ramped obstacles by taut_fast.relax_spine (the strings' own
-    # rules -- contact a constraint, a tube crossed transversally
-    # transparent -- with the ramp as a per-point inflation), then made
-    # OCTILINEAR (octilinearise: a bundle turns a part in legs at 0, 45
-    # or 90 degrees, as a human's does; an arc's bands sit at shallow
-    # angles to the router's grid and every lane became a staircase).
-    # The inflation is the larger of the nominal half-width and the
-    # ends' actual spread across their flows: a face of 15 teeth at the
-    # ball pitch is 3.5 mm wide where the lane pitch says 2.8, and a dip
-    # sized for the spine alone left the top lanes in the part (channel
-    # article K15). Until 2026-09-08 the bent branch was the chord with
-    # two corners: the mean-path relaxation had been pruned as never
-    # reached at K28, and its absence crashed K51's singleton.
-    a, b = Ct, Cs
-    R_t = spread(teeth, a, u_t) + 0.5
-    R_s = spread(stubs, b, (-u_s[0], -u_s[1])) + 0.5
-    p1 = (a[0] + R_t * u_t[0], a[1] + R_t * u_t[1])
-    p2 = (b[0] - R_s * u_s[0], b[1] - R_s * u_s[1])
-    if math.hypot(p2[0] - p1[0], p2[1] - p1[1]) <= 0.5:
-        return Spine(align_tail(simplify([a, b], 0.08), dest_box))
-    H_eff = max(H, spread_across(teeth, Ct, u_t) + 0.1,
-                spread_across(stubs, Cs, u_s) + 0.1)
-    obs = RampedObstacles(base_obs, (Ct, Cs), H_eff, extra=extra,
-                          zones=((Ct, u_t, R_t), (Cs, (-u_s[0], -u_s[1]), R_s)))
-    M = mean_path(paths)
-    keep = [p for p in M
-            if math.hypot(p[0] - Ct[0], p[1] - Ct[1]) > R_t
-            and math.hypot(p[0] - Cs[0], p[1] - Cs[1]) > R_s]
-    init = [p1] + keep + [p2]
-    used = 0
-    if relax:
-        pts, used = tf.relax_spine(init, obs)
-        n_arc = len(simplify(pts, 0.08))
-        mid = octilinearise(pts, obs, flows=(u_t, u_s))
-        mid = merge_short_legs([p1] + mid[1:-1] + [p2], 2 * 0.35)
-        mid = clear_legs(mid, obs)
-    else:
-        pts = list(init)
-        n_arc = len(pts)
-        mid = pts
-    sp = simplify([a] + list(mid) + [b], 0.08)
-    # a bundle never doubles back: a vertex the string folded at (a
-    # string stuck between two pushes) is dropped, and the polyline
-    # re-simplified, until every turn is a real corner
-    while len(sp) > 2:
-        s_ = Spine(sp)
-        bad = [j + 1 for j in range(s_.n - 1) if abs(s_.turn[j]) > 120.0]
-        if not bad:
-            break
-        sp = simplify([p for j, p in enumerate(sp) if j not in set(bad)], 0.08)
-    # a spine with MANY near-right-angle corners is not a corridor
-    # axis -- it is the string OSCILLATING between pushes, which the
-    # fold filter (>120 deg) never catches (take4, K35 corridor
-    # SA6/SA4/SBA1: 34 vertices with 32 corners, 47 mm of spine for a
-    # ~20 mm run). The frame is a coordinate AXIS, not a route: fall
-    # back to the chord and let the lanes morph.
-    if sum(1 for _i, _s, t_ in Spine(sp).corners() if abs(t_) > 80.0) > 4:
-        if log:
-            log(f'    spine DEGENERATE ({len(sp)} vertices, '
-                f'{polyline_len(sp):.1f} mm) -- straight-chord fallback')
-        sp = simplify([a, b], 0.08)
-    if log:
-        log(f'    spine: {len(init)} mean pts -> {len(pts)} relaxed '
-            f'({used} rounds, H {H:.2f} -> {H_eff:.2f}) -> {n_arc} vertices -> '
-            f'{len(sp)} octilinear, {polyline_len(sp):.2f} mm, '
-            f'corners {[round(t_) for _i, _s, t_ in Spine(sp).corners()]}'
-            + (f'  {[(round(x, 2), round(y, 2)) for x, y in sp]}' if len(sp) <= 8 else ''))
-    return Spine(align_tail(sp, dest_box))
 
 
 def octo_hull(pts: Sequence[Pt], margin: float) -> List[Pt]:

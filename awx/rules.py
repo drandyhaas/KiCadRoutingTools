@@ -7,10 +7,9 @@ Until this module the chain's geometry was written out five times:
 ``NEST_IN =
 0.232``, ``source_realize.FAN_TRACK`` / ``FAN_CLEAR = 0.1``, plus
 ``track_width=0.1, clearance=0.1`` hardcoded at six production-engine call
-sites and a literal ``--clearance 0.1`` in `chain_k.sh` and `grade_k.py`.
+sites and a literal ``--clearance 0.1`` in the chain's grading scripts.
 Nine of those were derived from another one by a formula that lived only in
-a comment, and two of them (``NEST_IN``, ``cut_ledger.NEED``) are the same
-quantity spelled two ways, one ULP apart.
+a comment.
 
 This module is where they live now. It does NOT read the board.
 
@@ -32,7 +31,7 @@ boards. What the board asks for is the main router's business.
 THE QUANTITIES, and the formula that produced each literal
 -----------------------------------------------------------
     clearance  0.1     the spec clearance: what the fanout lays at, what
-                       `chain_k.sh` / `grade_k.py` grade at, and what the
+                       the bus's checks grade at, and what the
                        output project records.
     hug        0.105   = clearance + 5 um  (``braid.CLEAR``) -- the spec
                        plus a hair, so a hug does not sit exactly on it.
@@ -53,12 +52,12 @@ THE QUANTITIES, and the formula that produced each literal
     lane_slice 0.232   = track + hug -- one
                        lane's centre-to-centre slice: two parallel tracks of
                        width w at clearance c sit at pitch w + c.
-    lane_pitch 0.35    = max(0.35, lane_slice)  (``braid.LPITCH``). 0.35 is the chain's
-                       pitch; the FLOOR is that a comb can never pack
-                       tighter than one lane's slice. It binds above
-                       clearance 0.218.
-    exit_pitch 0.38    = max(0.38, lane_slice)  (``braid.MINP``), same
-                       reading at the exits.
+    lane_pitch 0.35    (``braid.LPITCH``) the chain's pitch at its own lane,
+                       TRACK at SPEC_CLEARANCE; at other sizes scaled as
+                       the lane's slice over that lane's (``pitches``).
+                       The FLOOR is that a comb can never pack tighter
+                       than one lane's slice.
+    exit_pitch 0.38    (``braid.MINP``), the same reading at the exits.
     hole_to_hole / edge_clearance   None by default. The braid reads these
                        two off the board itself (``list_nets.board_constraint``)
                        and applies them tighten-only; that is left exactly
@@ -112,15 +111,10 @@ installs the supplied rules when there are some, else DEFAULT (inert).
 Why install-into-constants rather than making each constant a function: the
 chain's consumers read these through module ATTRIBUTES at call time
 (``te.VIA_SIZE``, ``br.TRACK``, ``br.CLEAR``) in ~30 places, so one install
-reaches all of them, and no hot loop grows a function call. The one module
-that binds them into locals at import time (`cut_ledger`) re-reads after
-installing.
+reaches all of them, and no hot loop grows a function call.
 
 DEBT THIS FILE DOES NOT PAY (recorded, not fixed)
 -------------------------------------------------
-  * ``braid.BLOCK_GAP`` 0.45, ``LEG_W``, ``LEG_REQ``, ``LEG_O``,
-    ``HEAD_RUN`` are constants with no formula behind them;
-    only the lane-slice floors of the two pitches are modelled.
   * the 0.025 routing grid in ``braid.setup`` is sized against the fanout's
     0.25 stub packing ("the legal minimum, track + clearance = 0.227, plus
     23 um"). That sentence is a rule computation and the grid is still a
@@ -136,7 +130,7 @@ import math
 import os
 import awx_settings
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 # ----------------------------------------------------------- the constants
 # These are the literals this module replaces, and this is their one home.
@@ -149,6 +143,10 @@ GRID = 0.025              # the routing grid the chain plans and routes on (brai
 FAN_TRACK = 0.1           # the production engine's fanout stub width
 LANE_PITCH = 0.35         # braid.LPITCH
 EXIT_PITCH = 0.38         # braid.MINP
+# the pair step's reaches and widenings in the rules' units -- LANE pitches (braid.LANE_MIN) and PAIR pitches (a
+# pair's track + gap, braid.PP): braid derives its constants from them at import, install() at install
+PAIR_FANIN_LANES = 10.0         # braid.PAIR_FANIN, lane pitches round either of a pair's ends
+PAIR_APPROACH_PITCHES = 4.5     # braid.PAIR_APPROACH, pair pitches
 
 _ROUND = 6                # decimals every derived quantity lands on
 
@@ -157,6 +155,19 @@ def _r(x):
     """The 6-decimal normalization. See "FLOAT BITS" above -- without it
     ``clearance + HUG_OVER`` is one ULP off the 0.105 it replaces."""
     return round(float(x), _ROUND)
+
+
+def pitches(track, clearance):
+    """(the lanes' pitch, the exits' pitch) of lanes `track` wide at `clearance`. The chain plans its rings, its
+    handoffs and a group's mouths a LANE PITCH apart and its teeth an EXIT PITCH apart; the two (LANE_PITCH,
+    EXIT_PITCH) were chosen for the chain's own lane, TRACK at SPEC_CLEARANCE. A run at other sizes has them scaled
+    as its lane's slice (its track and its hug) over that lane's, never under its own slice: read as fixed
+    millimetres they left a narrower lane every ring and mouth as wide as before -- it held no lane more -- and a
+    wider lane less room, part for part, than the chain's own. The chain's own sizes give its own two pitches, to
+    the bit"""
+    sl = _r(_r(track) + _r(_r(clearance) + HUG_OVER))
+    k = sl / _r(TRACK + _r(SPEC_CLEARANCE + HUG_OVER))
+    return max(sl, _r(LANE_PITCH * k)), max(sl, _r(EXIT_PITCH * k))
 
 
 @dataclass(frozen=True)
@@ -203,11 +214,11 @@ class Rules:
         return _r(self.track + self.hug)
 
     # The five below are braid's / topo_strings' OWN expressions, in their
-    # own order, unrounded -- see "FLOAT BITS". install() writes these back
-    # over the module constants.
+    # own order, unrounded -- see "FLOAT BITS". install() writes them back
+    # over the module constants, all but half_sep, which no module holds.
     @property
     def half_sep(self):
-        return (self.track + self.clearance) / 2     # braid.HALF_SEP
+        return (self.track + self.clearance) / 2
 
     @property
     def via_need(self):
@@ -251,8 +262,8 @@ class Rules:
           the caller passes ``fan_track`` -- the split is a chain decision
           and stays an explicit argument rather than a silent ratio.
 
-        The pitches keep their floor semantics: the chain's own 0.35 / 0.38,
-        never below one lane's slice at the supplied geometry.
+        The pitches are the supplied lane's (``pitches``): the chain's own
+        0.35 / 0.38 scaled as its slice, never below one lane's slice.
         """
         def get(*names):
             for n in names:
@@ -273,7 +284,7 @@ class Rules:
         clearance, track = _r(clearance), _r(track)
         via_size = get('via_size', 'via_diameter')
         via_drill = get('via_drill')
-        slice_ = _r(track + _r(clearance + HUG_OVER))
+        lane_p, exit_p = pitches(track, clearance)
         return cls(
             clearance=clearance,
             track=track,
@@ -283,8 +294,8 @@ class Rules:
             hole_to_hole=get('hole_to_hole_clearance'),
             edge_clearance=get('board_edge_clearance'),
             fan_track=_r(fan_track) if fan_track is not None else track,
-            lane_pitch=max(LANE_PITCH, slice_),
-            exit_pitch=max(EXIT_PITCH, slice_),
+            lane_pitch=lane_p,
+            exit_pitch=exit_p,
             source=f'router config ({type(cfg).__name__})',
             notes=(() if fan_track is not None else
                    ('fan_track = the supplied track_width (the caller did '
@@ -407,8 +418,8 @@ def install(rules, verbose=False):
         """Every live module object for the logical name ``mod``.
 
         THE `__main__` TRAP, and it is not theoretical -- it shipped in the
-        first version of this file and a control run caught it. A stage is
-        run as ``python3 braid.py``, so the router's own module is named
+        first version of this file and a control run caught it. A stage was
+        run as ``python3 braid.py``, so the router's own module was named
         ``__main__``: ``sys.modules['braid']`` is absent and a plain
         ``sys.modules.get('braid')`` writes NOTHING, silently, while the
         stage prints the rules it is not using.
@@ -447,7 +458,6 @@ def install(rules, verbose=False):
     put('braid', 'SPEC_CLEARANCE', rules.clearance)
     put('braid', 'VIA_SIZE', rules.via_size)
     put('braid', 'VIA_DRILL', rules.via_drill)
-    put('braid', 'HALF_SEP', rules.half_sep)
     put('braid', 'VIA_NEED', rules.via_need)
     put('braid', 'LANE_MIN', rules.lane_min)
     put('braid', 'END_KEEP', rules.end_keep)
@@ -455,9 +465,8 @@ def install(rules, verbose=False):
     put('braid', 'MINP', rules.exit_pitch)
     put('braid', 'GRID', rules.grid)
 
-    # pairs: the pair gap (unless the invocation set its own, BRAID_PAIR_GAP)
-    if not float(awx_settings.get('BRAID_PAIR_GAP', '0') or 0):
-        put('pairs', 'GAP', rules.pair_gap)
+    # pairs: the pair gap
+    put('pairs', 'GAP', rules.pair_gap)
 
     # source_realize: the production engine's fanout geometry
     put('source_realize', 'FAN_TRACK', rules.fan_track)
@@ -466,16 +475,12 @@ def install(rules, verbose=False):
     # the constants other modules DERIVE from these at import, each in its module's own expression and order, so an
     # install leaves every module exactly as a fresh import under the same rules does (test_622_rules_supplied): a
     # module imported before the install -- a GUI's process, an earlier stage in the driver's -- is not re-imported
-    put('braid', 'WRAP_REACH', 10 * rules.lane_min)
-    put('braid', 'PAIR_FANIN', float(awx_settings.get('BRAID_PAIR_FANIN', '10') or 0) * rules.lane_min)
+    put('braid', 'PAIR_FANIN', PAIR_FANIN_LANES * rules.lane_min)
     for m in _modules('pairs'):
-        if not float(awx_settings.get('BRAID_PAIR_SEP', '0') or 0):
-            put('pairs', 'MAX_SEP', 2.0 * rules.lane_pitch)
+        put('pairs', 'MAX_SEP', 2.0 * rules.lane_pitch)
         pp = rules.track + m.GAP                                  # pairs.pitch(TRACK), after GAP above
         put('braid', 'PP', pp)
-        put('braid', 'PAIR_DIVE_EXTRA', float(awx_settings.get('BRAID_PAIR_DIVE_EXTRA', '2') or 0) * pp)
-        put('braid', 'PAIR_FANIN_BAND', float(awx_settings.get('BRAID_PAIR_FANIN_BAND', '2') or 0) * pp)
-        put('braid', 'PAIR_APPROACH', float(awx_settings.get('BRAID_PAIR_APPROACH', '4.5') or 0) * pp)
+        put('braid', 'PAIR_APPROACH', PAIR_APPROACH_PITCHES * pp)
     stack = rules.track + rules.clearance + HUG_OVER
     put('select_moves', '_STACK_PITCH', stack)
     put('select_moves', '_VIA_REACH', fan_via_reach(rules))
@@ -494,28 +499,6 @@ def install(rules, verbose=False):
     put('whole_ends', '_CHG_ROOM', 2 * 1.1 * rules.via_need)
     put('plan_audit', 'TINY', rules.track / 25)
     put('whole_feedback', 'FRONT', 2 * rules.via_need + rules.lane_min)
-
-    # the module that binds braid's constants into its OWN locals at
-    # import time -- rebind it, in case it was imported before this call
-    for mod in ('cut_ledger',):
-        for m in _modules(mod):
-            for name, value in (('TRACK', rules.track), ('CLEAR', rules.hug),
-                                ('VIA_SIZE', rules.via_size),
-                                ('VIA_DRILL', rules.via_drill)):
-                if hasattr(m, name):
-                    setattr(m, name, value)
-                    if f'{mod}.{name}' not in done:
-                        done.append(f'{mod}.{name}')
-            if hasattr(m, 'NEED'):
-                # cut_ledger's own expression, NOT the rounded lane_slice: it
-                # spells one lane's slice ``TRACK + CLEAR``, which is one ULP
-                # below the 0.232 select_moves spells as a literal. Keeping
-                # the expression keeps this tool bit-identical to what it
-                # printed before -- the two spellings of one quantity are
-                # themselves an instance of the drift this module ends.
-                m.NEED = rules.track + rules.hug
-                if f'{mod}.NEED' not in done:
-                    done.append(f'{mod}.NEED')
 
     if verbose:
         print(rules.describe(), flush=True)

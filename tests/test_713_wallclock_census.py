@@ -180,6 +180,9 @@ REGISTRY = {
     'py_router/cli_banner.py': (
         'reporting', "the CLI's whole-run `Wall time:` line before EXIT="),
     'py_router/global_plan.py': ('reporting', 'plan timing print'),
+    'py_router/plan_together.py': (
+        'reporting', "the plan's elapsed seconds in its round and summary lines and its "
+        "record's `seconds`, which nothing compares"),
     'py_router/leg_rip.py': ('reporting', 'per-rip ms print'),
     'py_router/net_rescue.py': ('reporting', "per-net timing and summary['time']"),
     'py_router/phase3_routing.py': ('reporting', 'stats.total_time'),
@@ -281,6 +284,18 @@ REGISTRY = {
         'has not exited 3 s later (_kill_at, read on the UI tick), SIGKILL; '
         'the run then reads Stopped with no result to apply, never a result. '
         'The rest is elapsed time shown in the step rows and the status.'),
+
+    'kicad_routing_plugin/child_run.py': (
+        'hang_detector',
+        "ChildProcess.stop sends SIGTERM to a CLI child's process group and, "
+        'if it has not exited 3 s later (_kill_at, read on the tab\'s UI '
+        'tick), SIGKILL; the run then reads Stopped with no result to apply.'),
+    'kicad_routing_plugin/bus_gui.py': (
+        'hang_detector',
+        "the Bus tab: a --find child killed for a plan step's run is waited "
+        'for 5 s at most (_abort_child) and its state cleared; the rest is '
+        "elapsed time shown in the rows and the status. The step's result is "
+        'its own exit and output, never a clock.'),
 
     # --- an event-loop yield ------------------------------------------------
     'kicad_routing_plugin/differential_gui.py': (

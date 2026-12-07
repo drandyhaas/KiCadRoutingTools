@@ -491,6 +491,31 @@ def refresh() -> None:
     # net ordering. See global_plan.py. Opt-in experiment; 'cost' and 'order'
     # are independent so the A/B arms (reservations-only / order-only / both)
     # are all expressible under the one master gate.
+    # A RUN'S NETS PLANNED TOGETHER (plan_together): whole routes for the run's signal nets, found with one another
+    # in view before any is routed, each then routed by its plan in place of a search. Opt-in.
+    g['PLAN_TOGETHER'] = _opt_in('KICAD_PLAN_TOGETHER')
+    # ...and its hooks for a step that runs it for its own ends (the bus step: its pass for the parts its lanes' nets
+    # end on, and its check of the board it hands on): the most pads a planned net may have and the plan's rounds
+    # (0: the module's own), and a file for the plan's verdict alone -- its report written there as JSON, the run
+    # ended before it routes anything.
+    g['PLAN_MAX_PADS'] = _i('KICAD_PLAN_MAX_PADS', 0)
+    g['PLAN_ROUNDS'] = _i('KICAD_PLAN_ROUNDS', 0)
+    g['PLAN_ONLY'] = _s('KICAD_PLAN_ONLY')
+    # ...and THE SUPPLY PADS' VIAS planned with them (plan_together.plan_run, `taps`): 1 the pads on no layer their
+    # net pours on, 2 those of a net poured on an inner layer too whose own layer's pour is an outer one. Opt-in.
+    g['PLAN_TAPS'] = _i('KICAD_PLAN_TAPS', 0)
+    # ...and of the pads left to a pour of their own layer, THOSE THE PLAN'S ROUTES CUT OFF IT (plan_together.
+    # cut_judge), where no way is left them to a via among the routes: each given a via by the same plan, the routes
+    # found again round it. 1 the pads the pour joined before the plan, 2 those it did not join either, 3 as 2 on the
+    # fill that is sure to be made (no marginal channel credited), and: a via of the plan the routes fenced off its
+    # pour found again; a pad of a net with one pour given copper of its own layer to the pour beyond the cut; a via
+    # may land on any piece of its net's pour that two or more of the net's pads stand over. Opt-in, with
+    # KICAD_PLAN_TAPS.
+    g['PLAN_TAPS_CUT'] = _i('KICAD_PLAN_TAPS_CUT', 0)
+    # ...and THE PADS NAMED TO THE PLAN, as PART.PAD with commas or spaces between: those an earlier pass of the same
+    # step found on an island of their layer's pour after all its routes -- each given a via by the plan from its
+    # first round. With KICAD_PLAN_TAPS.
+    g['PLAN_TAPS_PADS'] = _s('KICAD_PLAN_TAPS_PADS')
     g['GLOBAL_PLAN'] = {
         'enable': _opt_in('KICAD_GLOBAL_PLAN'),
         # a plan made OUTSIDE the router: JSON {net name: [[x mm, y mm, layer name], ...]}, read in place of the
@@ -659,10 +684,13 @@ def active_env_knobs() -> dict:
 #: the plugin sets in KiCad's process for its Log tab (kicad_routing_plugin/
 #: __init__.py): a CLI the GUI runs as a child inherits it, and its recorded
 #: line would carry it where the same command typed in a terminal does not.
+#: KRT_NO_PCBNEW is the bus step's own (swig_compat.keep_pcbnew_out): the step
+#: sets it as it starts, so its line and its stages' never need to say it.
 _NOT_REPLAYED = __import__('re').compile(
     r'^(KICAD|KRT)_(\w*PYTHON\w*|CLI(_\w+)?|SWEEP_\w+|\w+_DIR)$')
 _NOT_REPLAYED_NAMES = frozenset({'KICAD_SAVELOG', 'KICAD_IMAGE',
-                                 'KRT_CMD_TIMING_LEDGER', 'KICAD_FORCE_COLOR'})
+                                 'KRT_CMD_TIMING_LEDGER', 'KICAD_FORCE_COLOR',
+                                 'KRT_NO_PCBNEW'})
 
 
 def is_replay_knob(name: str) -> bool:

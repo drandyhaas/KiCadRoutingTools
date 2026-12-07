@@ -86,11 +86,12 @@ WORKDIR_PREFIX = 'krt_autoroute_'
 KEEP_RUNS = 5
 
 
-def _prune_workdirs(keep):
+def _prune_workdirs(keep, prefix=WORKDIR_PREFIX):
+    """The newest KEEP temp work folders named PREFIX* kept, the rest removed."""
     try:
         root = tempfile.gettempdir()
         dirs = [os.path.join(root, d) for d in os.listdir(root)
-                if d.startswith(WORKDIR_PREFIX)]
+                if d.startswith(prefix)]
         dirs = [d for d in dirs if os.path.isdir(d)]
         dirs.sort(key=lambda d: os.path.getmtime(d), reverse=True)
         for d in dirs[keep:]:

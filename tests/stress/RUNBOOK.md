@@ -718,6 +718,34 @@ python3 tests/stress/placement_survey.py run --sets 1-30 --jobs 6 --out rows.jso
 python3 tests/stress/placement_survey.py report rows.jsonl
 ```
 
+## The bus boards check (`bus_boards.py`, not run by default)
+
+`python3 tests/stress/bus_boards.py [--cases A,B] [--out DIR] [-j N] [--rounds R] [--set K=V]`
+runs the bus step (`awx/route_bus.py`, `--inproc`, the step's default `--rounds`) on each
+board in `tests/fixtures/bus_boards` (pre-bus inputs, planes poured, gzipped with their
+`.kicad_pro`/`.kicad_dru`). `manifest.json` holds each board's SIZES alone -- the
+routing CLIs' flags of its chain (`--clearance-ceiling`, `--track-width`,
+`--fanout-track-width`, `--via-size`, `--via-drill`, and a floor such as
+`--hole-to-hole-clearance` where the chain set one) -- and no `--bus`: the step finds the
+buses itself (`route_bus.bus_plan`, at those sizes) and routes them all in one call, each
+source's buses one group (one model chooses every bus's ends and the arrays' fanout, and
+every bus is routed on that shared field at the same time). `python3 awx/route_bus.py
+BOARD --find SIZES` prints the plan the step will take -- the buses, the parts it leaves
+to the router, each with why -- before an hour is spent on it. The board the step hands
+on is graded against its input (`awx/route_bus.board_grade`, read off the board, not the
+step's own count) for three things: every bus net's pads on the bus's own parts one
+piece of copper (`check_connected.check_net_connectivity`, zones credited; a net's pads
+elsewhere -- a termination, a test point -- are left to the chain's later steps), no DRC
+violation the step made (the bus nets' own and the board's past those it came with), and
+no ball of the buses' arrays walled in. Exit 0 when every board is clean on all three;
+the table and `OUT/report.json` name the open nets, the DRC count, the walled balls,
+each bus's grade, and the time.
+It is an hour or more of routing, so `tests/run_all.py` does not collect it (it lives
+under `tests/stress/`); run it before committing a change to the bus step (`awx/`),
+and `--set K=V` runs every board under a setting. A group of several buses starts a
+routing process per bus: keep `-j` so the processes at once stay within the machine's
+routing budget.
+
 ## Replaying & A/B (no LLM)
 
 Each board's `runs_set*/<board>/redo_commands.sh` records every board-mutating

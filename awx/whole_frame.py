@@ -22,11 +22,10 @@ decisions (the braid's corridors, branches, launch offsets or planned paths) ent
              corner on its side of that cut: straight out of the face, along it and round the corner, nested in its
              side's launch order, to a START beside the side face, where the trunk takes it as a side face's lane
   reference  each lane's taut path in the trunk frame: the side of each island it passes, until the geometry flips it
-  branches   (DEST naming several parts, 'U4+U3': one source, several ends) the trunk runs to the first; each other
-             part's lanes are a class of their own, a BRANCH, stacked outside the first's ring on its side and leaving
-             the trunk at its Hk, along the trunk to a corner then straight on to the part, landing off it in their
-             order round it. The final order is the parts' ranks across the trunk (dest_ranks), each part's lanes in
-             their order round it -- so a branch's lanes cross the others on the trunk alone, as a ring's do
+  group      (DEST naming several parts, 'J1+U3+U5': one source, several ends) ONE destination: the parts' copper
+             boxes joined into one outline, its order a walk round it, its front the hull's edges facing the source,
+             a lane's place where it enters the group -- out of a pocket's mouth, under a part, or on the outline
+             (Group); the trunk runs to the group, its rings round all of it
 
 A far-face tooth still INSIDE the source's array (a ball's via, its lane not yet out of the field) has no way round
 the source, and is refused by name."""
@@ -35,11 +34,57 @@ import math
 
 import numpy as np
 
-import awx_settings
 import braid as bd
 import corridor as cr
 
 FACES = ('E', 'N', 'W', 'S')          # a tie between faces goes to the first
+SLOPE_MAX = 8.0                       # the steepest a lane runs to its spine (whole_geo's slope cap, side_switch's)
+
+
+def side_switch(SB, DB, column=0.1):
+    """{(tooth face, ring): whether a lane can pass the source's box SB on its TOOTH's side ('N' or 'S': the side face
+    it leaves by) and the destination's box DB on the OTHER side (its ring round it) -- along the trunk as the frame
+    lays it (frame(): the straight spine from SB's centre to DB's), its offset changing at most SLOPE_MAX a unit of
+    the spine from one column (`column` mm) to the next, as the geometry's (whole_geo). The offsets the lane can reach
+    carried column by column from SB's centre to DB's, each box's on its own side held: none left, no geometry lays
+    the lane. Two parts standing diagonally, their facing corners nearly level along the spine, leave a lane only the
+    columns between those corners to change sides in"""
+    ca = ((SB[0] + SB[2]) / 2, (SB[1] + SB[3]) / 2)
+    cb = ((DB[0] + DB[2]) / 2, (DB[1] + DB[3]) / 2)
+    L = math.hypot(cb[0] - ca[0], cb[1] - ca[1])
+    if L < 1e-9:
+        return {('S', 'N'): True, ('N', 'S'): True}
+    d = ((cb[0] - ca[0]) / L, (cb[1] - ca[1]) / L)
+    n = (d[1], -d[0])                   # (the offset's sign: positive toward the north, the smaller y)
+
+    def across(b, s):
+        # (the box's offsets on the column at s, or None where the column misses it)
+        p = (ca[0] + s * d[0], ca[1] + s * d[1])
+        lo, hi = -math.inf, math.inf
+        for p0, nk, b0, b1 in ((p[0], n[0], b[0], b[2]), (p[1], n[1], b[1], b[3])):
+            if abs(nk) < 1e-12:
+                if not b0 <= p0 <= b1:
+                    return None
+                continue
+            a_, c_ = (b0 - p0) / nk, (b1 - p0) / nk
+            lo, hi = max(lo, min(a_, c_)), min(hi, max(a_, c_))
+        return (lo, hi) if lo <= hi else None
+    out = {}
+    for f_, r_ in (('S', 'N'), ('N', 'S')):
+        lo, hi, ok = -math.inf, math.inf, True
+        for k in range(int(L / column) + 1):
+            s = k * column
+            lo, hi = lo - SLOPE_MAX * column, hi + SLOPE_MAX * column
+            a, b = across(SB, s), across(DB, s)
+            if a is not None:
+                lo, hi = (lo, min(hi, a[0])) if f_ == 'S' else (max(lo, a[1]), hi)
+            if b is not None:
+                lo, hi = (max(lo, b[1]), hi) if r_ == 'N' else (lo, min(hi, b[0]))
+            if lo > hi:
+                ok = False
+                break
+        out[(f_, r_)] = ok
+    return out
 
 
 class PairSplit(SystemExit):
@@ -79,6 +124,16 @@ def grown(b, pts):
     return (b[0] - m, b[1] - m, b[2] + m, b[3] + m)
 
 
+def via_in_box(v, b):
+    """via `v` stands in box `b` (an array's pad box grown to its stub ends' line): its barrel reaching the box. A
+    dog-bone's via at its stub's end stands ON that line, and the box is grown by the MEDIAN of the stubs' standoffs --
+    a face whose stubs end a hair short of it (the board's coordinates written to a tenth of a micron) left its berths'
+    vias outside by that hair, read as no via ends: the solve held those lanes to the stub's layer there, and each via
+    laid joined nothing"""
+    r = (getattr(v, 'size', 0.0) or 0.0) / 2
+    return b[0] - r <= v.x <= b[2] + r and b[1] - r <= v.y <= b[3] + r
+
+
 def face(p, b):
     x, y = p
     d = {'E': abs(x - b[2]), 'N': abs(y - b[1]), 'W': abs(x - b[0]), 'S': abs(y - b[3])}
@@ -92,15 +147,6 @@ def cut(ys, lo, hi):
     pts = [lo] + sorted(ys) + [hi]
     i = max(range(len(pts) - 1), key=lambda i: pts[i + 1] - pts[i])
     return (pts[i] + pts[i + 1]) / 2
-
-
-def cuts_tied(ys, lo, hi, tol):
-    """the cut's candidates on a far face: the middle of the widest gap (cut's), then of every other gap within `tol`
-    of it -- a TIE, which the ends model decides by its own score (whole_ends: its best of them)"""
-    pts = [lo] + sorted(ys) + [hi]
-    gaps = [(pts[i + 1] - pts[i], (pts[i] + pts[i + 1]) / 2) for i in range(len(pts) - 1)]
-    i0 = max(range(len(gaps)), key=lambda i: gaps[i][0])
-    return [gaps[i0][1]] + [g[1] for i, g in enumerate(gaps) if i != i0 and g[0] > gaps[i0][0] - tol]
 
 
 def in_frame(spine, path):
@@ -201,9 +247,12 @@ def cut_gaps(pts, DB, avoid=()):
         m = ((stops[j] + stops[j + 1]) / 2) % P
         # (back to a face: unrolled from the north-east corner, north face west, facing face south, south face east,
         # far face north)
-        if m < W_:
+        # (...a middle AT a corner of the facing face is the facing face's: read to the micron it stands on that
+        # face's own end, where no cut may -- a gap whose middle fell on the north-west corner was offered as a cut
+        # on the north face and refused as one on the facing face, and the model stopped)
+        if m < W_ - 1e-3:
             out.append(('N', x1 - m))
-        elif m < W_ + H_:
+        elif m <= W_ + H_ + 1e-3:
             continue                    # (the facing face: its berths are the trunk's)
         elif m < 2 * W_ + H_:
             out.append(('S', x0 + (m - W_ - H_)))
@@ -235,6 +284,23 @@ def perim_s(p, SB, scut=None):
     if sd == 'S':
         return (scut - sy0) + sW + sH + (sx1 - x)
     return (scut - sy0) + 2 * sW + sH + (sy1 - y)
+
+
+TIE_MM = 0.005                         # exits nearer than this round a box are ONE exit
+
+
+def tie_rank(vals):
+    """{key: the index of its TIE CLUSTER} for {key: place round a box}: places within TIE_MM of the one before them
+    are one exit -- two lanes leaving one point on two layers, a stack -- whose lanes may leave in either order; their
+    order there is decided by the other end, so a tie never makes a crossing (broken by the lanes' index instead, a
+    tie made crossings the ends model could not see: on one escape bus all ten it missed were stacks)"""
+    out, k_, prev = {}, -1, None
+    for key, v in sorted(vals.items(), key=lambda kv: kv[1]):
+        if prev is None or v - prev > TIE_MM:
+            k_ += 1
+        out[key] = k_
+        prev = v
+    return out
 
 
 def tooth_face(p, SB, d=None):
@@ -318,6 +384,22 @@ def lead_obstacles(ctx, src, dest, SB, run_ids):
     return [(b_, L_) for b_, L_ in out if not (b_[0] >= SB[0] and b_[2] <= SB[2] and b_[1] >= SB[1] and b_[3] <= SB[3])]
 
 
+def _nests(mem, layer):
+    """a side's far-face lanes in their NESTS: one a LAYER (`layer(n)`, a lead-in's own), each nested by itself and
+    kept off its own layer's copper alone -- a hand's lead-ins round a chip are a nest a layer, close to it, the back
+    layer's passives over the inner layers' lanes. As ONE nest a lane's room apart whatever their layers, nine lanes
+    on three layers were pushed 4.9 mm out of the far face by pads on the back layer only, and in sight of the other
+    buses 17 mm, in among another bus's lanes. All in one where no layer is told"""
+    if not mem:
+        return []
+    if layer is None:
+        return [list(mem)]
+    by = {}
+    for n in mem:
+        by.setdefault(layer(n), []).append(n)
+    return list(by.values())
+
+
 def lead_ins(F, far, scut, width, SB, obst=(), layer=None):
     """{lane: [points]}: each far-face lane's LEAD-IN, from its tooth round the source's corner to its START on the
     north or south face (F.start). The trunk frame cannot carry a lane along the far face -- its columns stand across
@@ -332,10 +414,8 @@ def lead_ins(F, far, scut, width, SB, obst=(), layer=None):
     xf0 = min([SB[0]] + [F.tooth[n][0] for n in far])                 # the far face's teeth's line
     rest = [F.tooth[m][1] for m in F.M if m not in far]
     bar = bd.CLEAR + bd.TRACK / 2
-    for side in ('N', 'S'):
-        mem = [n for n in far if (F.tooth[n][1] <= scut) == (side == 'N')]
-        if not mem:
-            continue
+    for side, mem in [(side_, mem_) for side_ in ('N', 'S') for mem_ in _nests(
+            [n for n in far if (F.tooth[n][1] <= scut) == (side_ == 'N')], layer)]:
         # (innermost first: nearest the corner it rounds)
         mem.sort(key=lambda n: F.tooth[n][1] if side == 'N' else -F.tooth[n][1])
         sg = -1.0 if side == 'N' else 1.0                              # (y toward the side, out of the box)
@@ -379,43 +459,788 @@ def lead_ins(F, far, scut, width, SB, obst=(), layer=None):
     return out
 
 
-def dest_ranks(pcb, sref, dests):
-    """{destination part: its RANK across the trunk, north first}: the trunk's destination (the first of `dests`) 0, a
-    BRANCH's -1, -2, .. north of the trunk (the farthest north lowest), 1, 2, .. south of it -- by its pad box's centre
-    off the line from the source's to the trunk destination's. The lanes' final order is the ranks', each destination's
-    own lanes in their order round it (build's F.final; whole_ends' the same, by RANK_MM), so a branch's lanes all
-    leave the trunk on its side"""
-    sb, pb = box_of(pcb, sref), box_of(pcb, dests[0])
-    ca = ((sb[0] + sb[2]) / 2, (sb[1] + sb[3]) / 2)
-    cb = ((pb[0] + pb[2]) / 2, (pb[1] + pb[3]) / 2)
-    L = math.hypot(cb[0] - ca[0], cb[1] - ca[1]) or 1.0
-    nx, ny = (cb[1] - ca[1]) / L, -(cb[0] - ca[0]) / L          # (the trunk's normal toward the north: -y at +x)
-    lat = {}
-    for r in dests:
-        b = box_of(pcb, r)
-        lat[r] = 0.0 if r == dests[0] else ((b[0] + b[2]) / 2 - ca[0]) * nx + ((b[1] + b[3]) / 2 - ca[1]) * ny
-    order = sorted(dests, key=lambda r: (-lat[r], dests.index(r)))
-    i0 = order.index(dests[0])
-    return {r: i - i0 for i, r in enumerate(order)}
-
-
-def branch_side(rank):
-    """the side of the trunk a branch of that rank leaves on: 'N' or 'S'"""
-    return 'N' if rank < 0 else 'S'
-
-
-def dest_box_cut(pcb, ref, berths):
-    """(the grown box, the far-face cut) of a BRANCH's destination `ref`, its lanes' berths `berths`: grown and cut as
-    the trunk's own (grown, cut) -- a branch's berths face the source (fanout_from_plan), so its far face holds none
-    and the cut stands in its middle"""
-    B = grown(box_of(pcb, ref), berths)
-    return B, cut([p[1] for p in berths if face(p, B) == 'E'], B[1], B[3])
-
-
 def between(lo, hi, v, whole):
     """v lies between a pair's two tips lo <= hi, the short way round a box of perimeter `whole` (the tips either
     side of the cut: round the far way)"""
     return lo < v < hi if hi - lo <= whole / 2 else (v > hi or v < lo)
+
+
+# ---- the destination GROUP: DEST naming several parts, one source and several ends, taken as ONE destination. Its
+# shape is the parts' copper boxes joined into one outline -- the strips between them that must close for the parts
+# to make one shape closed (POCKETS), the wider ones left open (NOTCHES) -- and its order is one WALK round that
+# outline: a lane's place is where it enters the outline, a lane ending in a notch entering its mouth in its berth's
+# order along the notch's walls. The FRONT is the stretch of the walk under the convex hull's edges that face the
+# source (a face itself, or a notch opening to it): its lanes end from the trunk, as a single destination's facing
+# face's do, and the rest ride the rings round the hull, unrolled at a cut anywhere but the front. A lane may enter
+# the group more than one way -- out of either mouth of its pocket, straight under the part in front of it on a
+# layer that part leaves open, or under its own part from the side turned from the source -- each way an OPTION
+# with its own place; the group's orders are its lanes' options' places, chosen with the cut (Group.arrange)
+GROUP_OPTIONS = 3               # each lane's ways in searched, the shortest first
+FRONT_COS = math.sqrt(0.5)      # a hull edge faces the source within 45 degrees of it: its lanes reach it head on
+GROUP_TOL = 0.05                # a berth this near the outline is on it
+GROUP_EPS = 0.02                # mm of walk per mm of depth: lanes leaving one mouth, the shallowest nearest its wall
+GROUP_LEG_PASS = 1.0            # vias for each pin a pocket lane's leg passes
+                                # (berths a pin pitch apart a hundredth of a mm or more: past TIE_MM, never a stack)
+
+
+def copper_box(pcb, ref):
+    """the box of part `ref`'s pads' copper (an NPTH: its hole)"""
+    xs0, ys0, xs1, ys1 = [], [], [], []
+    for p in pcb.footprints[ref].pads:
+        hx, hy = (p.size_x or 0.0) / 2, (p.size_y or 0.0) / 2
+        if p.pad_type == 'np_thru_hole':
+            hx = hy = (p.drill or 0.0) / 2
+        xs0.append(p.global_x - hx)
+        ys0.append(p.global_y - hy)
+        xs1.append(p.global_x + hx)
+        ys1.append(p.global_y + hy)
+    return (min(xs0), min(ys0), max(xs1), max(ys1))
+
+
+def open_layers(pcb, ref):
+    """the routing layers no pad stands on inside part `ref`'s copper box: its own pads', and ANOTHER PART's whose copper
+    reaches into that box (a drilled pad, or copper on every layer, stands on all). A lane taken under a QFN on the back
+    layer, open by the QFN's own pads, met the decoupling caps placed under it there -- seven lanes to a connector's pins
+    priced straight under it on that layer, through the caps, and three of them never laid"""
+    import route_layers
+    RL = route_layers.layers()
+    used = set()
+    for p in pcb.footprints[ref].pads:
+        if (p.drill or 0) > 0 or '*.Cu' in p.layers:
+            return frozenset()
+        used |= {L for L in p.layers if L in RL}
+    x0, y0, x1, y1 = copper_box(pcb, ref)
+    for r, fp in pcb.footprints.items():
+        if r == ref:
+            continue
+        for p in fp.pads:
+            if p.pad_type == 'np_thru_hole':
+                continue
+            hx, hy = (p.size_x or 0.0) / 2, (p.size_y or 0.0) / 2
+            if min(x1, p.global_x + hx) - max(x0, p.global_x - hx) <= 1e-6 or \
+                    min(y1, p.global_y + hy) - max(y0, p.global_y - hy) <= 1e-6:
+                continue
+            if (p.drill or 0) > 0 or '*.Cu' in p.layers:
+                return frozenset()
+            used |= {L for L in p.layers if L in RL}
+    return frozenset(L for L in RL if L not in used)
+
+
+def own_layers(pcb, ref):
+    """the routing layers part `ref`'s OWN pads stand on (every layer for a drilled pad, or copper on every layer): where
+    its box is copper a lane goes round. Another part's pads inside the box stand there as themselves (islands), and a
+    lane passes between them -- as the human runs a two-row connector's far-row lanes over its near row on the front
+    layer, between the caps placed under it"""
+    import route_layers
+    RL = route_layers.layers()
+    used = set()
+    for p in pcb.footprints[ref].pads:
+        if (p.drill or 0) > 0 or '*.Cu' in p.layers:
+            return frozenset(RL)
+        used |= {L for L in p.layers if L in RL}
+    return frozenset(used)
+
+
+def open_on_line(pcb, refs, boxes, a, b):
+    """the routing layers open along the straight a -> b under the parts `refs` (their copper boxes `boxes`): not their
+    own pads' layers (own_layers: where the census stands their boxes as copper), and no other part's pad standing in
+    one of those boxes within a lane's reach of the line (a track's half width and a clearance, and half a lane's pitch
+    it may stand off the line by) -- a drilled pad there, or copper on every layer, shuts every layer. open_layers
+    reads the whole box: four decoupling caps on the front layer between a two-row connector's rows, each at one
+    place, shut the front layer under all 19.6 mm of it, where the hand-routed board runs the far row's lanes over the
+    near row on that very layer -- a lane the solve sent there, straight to its via, was held off it and taken round
+    the connector's end"""
+    import route_layers
+    from routing_utils import into_pad_frame_point
+    from shapely.geometry import LineString, box as _box
+    RL = route_layers.layers()
+    used = set().union(*[own_layers(pcb, r) for r in refs]) if refs else set()
+    reach = bd.TRACK / 2 + bd.CLEAR + bd.LANE_MIN / 2
+    for r, fp in pcb.footprints.items():
+        if r in refs:
+            continue
+        for p in fp.pads:
+            if p.pad_type == 'np_thru_hole':
+                continue
+            hx, hy = (p.size_x or 0.0) / 2, (p.size_y or 0.0) / 2
+            if not any(min(x1, p.global_x + hx) - max(x0, p.global_x - hx) > 1e-6 and
+                       min(y1, p.global_y + hy) - max(y0, p.global_y - hy) > 1e-6 for x0, y0, x1, y1 in boxes):
+                continue
+            # (the line in the pad's own frame, against its rectangle: exact for a pad on a tilted angle too)
+            seg = LineString([into_pad_frame_point(a[0], a[1], p), into_pad_frame_point(b[0], b[1], p)])
+            if seg.distance(_box(p.global_x - hx, p.global_y - hy, p.global_x + hx, p.global_y + hy)) > reach:
+                continue
+            if (p.drill or 0) > 0 or '*.Cu' in p.layers:
+                return frozenset()
+            used |= {L for L in p.layers if L in RL}
+    return frozenset(L for L in RL if L not in used)
+
+
+def under_open(Fr, ctx, n):
+    """{part: the layers open along its line} for lane n's way under a GROUP's parts (Group.options' 'under', straight
+    back along its berth's own stub, and 'straight', under the part in front of its pocket): the parts its straight
+    crosses, each with the way's own layers -- open along that line under all of them (Group.open_line); {} for a
+    lane whose way runs under none"""
+    w_ = (getattr(Fr, 'way', None) or {}).get(n) if Fr.group is not None else None
+    if not w_ or w_[0] not in ('straight', 'under') or len(w_) < 7 or w_[6] is None:
+        return {}
+    # (an 'under' way runs back along its berth's own stub, as Group.options lays it)
+    sd_ = ctx.stub_dir.get(n) if w_[0] == 'under' else None
+    k_ = math.hypot(*sd_) if sd_ else 0.0
+    return {r_: frozenset(w_[6]) for r_ in
+            Fr.group._straight(Fr.bend[n], (sd_[0] / k_, sd_[1] / k_) if k_ > 1e-9 else None)[1]}
+
+
+def tree_edges(boxes):
+    """the pairs of parts the tree that joins every part by the shortest gaps between their boxes joins (bridge_of's
+    tree): [(a, b)]"""
+    ks = list(boxes)
+    gap = lambda a, b: math.hypot(max(0.0, b[0] - a[2], a[0] - b[2]), max(0.0, b[1] - a[3], a[1] - b[3]))
+    inn, out = {ks[0]}, []
+    while len(inn) < len(ks):
+        _g, a, k = min((gap(boxes[a], boxes[b]), a, b) for a in inn for b in ks if b not in inn)
+        inn.add(k)
+        out.append((a, k))
+    return out
+
+
+def bridge_of(boxes, pitch):
+    """the width of strip the group's outline closes: its parts joined by their nearest gaps (the longest edge of the
+    tree that joins every part by the shortest gaps between their boxes), and a lane's pitch more -- a strip that
+    narrow closed, its lanes entering it from its ends; any wider left open, a notch whose walls the walk follows"""
+    ks = list(boxes)
+    gap = lambda a, b: math.hypot(max(0.0, b[0] - a[2], a[0] - b[2]), max(0.0, b[1] - a[3], a[1] - b[3]))
+    inn, far = {ks[0]}, 0.0
+    while len(inn) < len(ks):
+        g, k = min((gap(boxes[a], boxes[b]), b) for a in inn for b in ks if b not in inn)
+        inn.add(k)
+        far = max(far, g)
+    return far + pitch
+
+
+def group_of_one(pcb, dests, src=None):
+    """a bus's ONE destination that is a row part with rows on more than one line (escape_moves._row_pads: a QFN, a
+    two-row connector) -- the frame reads it as a group of one part, whose 'under' way takes a lane over its rows to a
+    via at a berth on a row turned from the source. A single row of pins (an FFC) has every pin on its own face, no
+    row beyond it, and stays a destination of its own: a group's lanes land on its front at one place, which a pair
+    on such a part cannot. ...unless that one row is TURNED FROM the source `src` (a card socket's pins along the far
+    end of its body): its face is the far one, and its lanes run under the body to vias at their pins, as a human's"""
+    import escape_moves as em
+    if len(dests) != 1 or dests[0] not in pcb.footprints:
+        return False
+    fp = pcb.footprints[dests[0]]
+    rp = em._row_pads(fp)
+    if rp is None:
+        return False
+    pads = rp[0]
+    reach = sorted(max(p.size_x, p.size_y) for p in pads)[len(pads) // 2]
+    if min(max(p.global_x for p in pads) - min(p.global_x for p in pads),
+           max(p.global_y for p in pads) - min(p.global_y for p in pads)) > reach:
+        return True
+    if src not in pcb.footprints or not pcb.footprints[src].pads:
+        return False
+    sp = pcb.footprints[src].pads
+    return em.turned_from(fp, (sum(p.global_x for p in sp) / len(sp), sum(p.global_y for p in sp) / len(sp)), pcb)
+
+
+class Group:
+    """the destination GROUP's shape and walk (see above): parts `refs` of `pcb`, the source's centre `sc`. The walk's
+    coordinate s runs round the outline in perim_d's sense -- along the front from north to south"""
+
+    def __init__(self, pcb, refs, sc):
+        from shapely.geometry import LinearRing, MultiPoint, Polygon, box as _box
+        from shapely.ops import unary_union
+        self.pcb, self.refs = pcb, list(refs)
+        self.boxes = {r: copper_box(pcb, r) for r in self.refs}
+        self.open = {r: open_layers(pcb, r) for r in self.refs}
+        self.own = {r: own_layers(pcb, r) for r in self.refs}
+        self._oline = {}
+        xs = [v for b in self.boxes.values() for v in (b[0], b[2])]
+        ys = [v for b in self.boxes.values() for v in (b[1], b[3])]
+        self.bbox = (min(xs), min(ys), max(xs), max(ys))
+        gc = ((self.bbox[0] + self.bbox[2]) / 2, (self.bbox[1] + self.bbox[3]) / 2)
+        dl = math.hypot(gc[0] - sc[0], gc[1] - sc[1]) or 1.0
+        self.d = ((gc[0] - sc[0]) / dl, (gc[1] - sc[1]) / dl)          # from the source toward the group
+        self.bridge = bridge_of(self.boxes, bd.LPITCH)
+        polys = [_box(*b) for b in self.boxes.values()]
+        U = unary_union(polys).buffer(self.bridge / 2, join_style=2).buffer(-self.bridge / 2, join_style=2)
+        if U.geom_type != 'Polygon':
+            # (two parts DIAGONALLY apart -- a gap across both axes -- are never joined by the closing, however wide:
+            # their grown boxes meet in a corner smaller than the bridge's square, which the shrink parts again. Each
+            # pair the tree joins is bridged by the hull of its two boxes, and closed again)
+            def corners(b):
+                return [(b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3])]
+            polys += [MultiPoint(corners(self.boxes[a]) + corners(self.boxes[c])).convex_hull
+                      for a, c in tree_edges(self.boxes)]
+            U = unary_union(polys).buffer(self.bridge / 2, join_style=2).buffer(-self.bridge / 2, join_style=2)
+        if U.geom_type != 'Polygon':
+            raise SystemExit(f'whole route: the destination group {"+".join(self.refs)} makes no one outline')
+        cs = list(U.exterior.coords)
+        if Polygon(cs).exterior.is_ccw:
+            cs = cs[::-1]               # (perim_d's sense: on the board's axes, north along the far face, south the front)
+        self.E = LinearRing(cs)
+        self.U = Polygon(cs)            # (a hole -- copper the parts enclose -- is no lane's)
+        self.L = self.E.length
+        self.parts_u = unary_union([_box(*b) for b in self.boxes.values()])
+        self.hull = MultiPoint([c for b in self.boxes.values()
+                                for c in ((b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3]))]).convex_hull
+        # the FRONT: the walk under the hull's edges facing the source, from its north end f0 to its south end f1
+        hv = sorted({(round(x, 9), round(y, 9)) for x, y in self.hull.exterior.coords[:-1]}, key=self.s)
+        best, front = None, []
+        for i, a in enumerate(hv):
+            b = hv[(i + 1) % len(hv)]
+            el = math.hypot(b[0] - a[0], b[1] - a[1]) or 1.0
+            nx, ny = -(b[1] - a[1]) / el, (b[0] - a[0]) / el                  # (outward, in the walk's sense)
+            f = -(nx * self.d[0] + ny * self.d[1])
+            if f >= FRONT_COS - 1e-9:
+                front.append((self.s(a), self.s(b)))
+            if best is None or f > best[0]:
+                best = (f, (self.s(a), self.s(b)))
+        front = front or [best[1]]
+        # (the hull's front edges are consecutive round it, their stretches one: it starts at the edge no other ends at)
+        ends = {round(b, 6) for _a, b in front}
+        self.f0 = next((a for a, _b in front if round(a, 6) not in ends), front[0][0])
+        self.f1 = max((b for _a, b in front), key=lambda b: (b - self.f0) % self.L)
+        self._opt, self._pk, self._mouth = {}, None, {}
+
+    def s(self, p):
+        """the walk's coordinate of the outline's point nearest p"""
+        from shapely.geometry import Point
+        return float(self.E.project(Point(p)))
+
+    def pt(self, s):
+        q = self.E.interpolate(s % self.L)
+        return (float(q.x), float(q.y))
+
+    def in_front(self, s):
+        return (s - self.f0) % self.L <= (self.f1 - self.f0) % self.L + 1e-9
+
+    def unroll(self, s, c):
+        """s unrolled at the cut c"""
+        return (s - c) % self.L
+
+    def landings(self, a, b, mem, room):
+        """({lane: its landing}, {lane: its tail's points between its landing and its berth}): the lanes `mem` [(lane,
+        its way, its berth, its pad or None)], in their order along the walk, leaving a pocket by
+        its mouth a-b land on it in that order, `room` apart, each from the mouth's end at its own part's wall. Spread
+        evenly over the whole mouth, the lanes of a wide pocket (two parts far apart) landed a pocket's depth from
+        their own part, and their legs cut back across the strip on the berths' layer through whatever parts stand in
+        it, which no solve sees. A lane of a part at NEITHER end lands where its wall's point stands nearest the mouth
+        (the way's own, _mouth_place), between the two ends' lanes and `room` from its neighbours: from an end, its leg
+        ran the pocket's width to its berth beside every other's. A mouth too short for its lanes `room` apart spreads
+        them evenly over it"""
+        k_ = len(mem)
+        lm_ = math.hypot(b[0] - a[0], b[1] - a[1])
+        at = lambda t: (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
+        if (k_ + 1) * room > lm_:
+            return {n: at((i + 1) / (k_ + 1)) for i, (n, *_r) in enumerate(mem)}, {}
+        at_a = [n for n, w, *_r in mem if w[7][3] == 'a']
+        at_b = [n for n, w, *_r in mem if w[7][3] == 'b']
+        # (...`room` apart ACROSS THEIR TAILS: each lane leaves its landing for its berth, and where that way runs at
+        # a slant to the mouth the lanes a `room` apart along the mouth leave closer than that -- the three lanes of
+        # a chip's far face, landed 0.31 mm apart on a mouth 36 degrees off their way, left 0.19 mm apart, less than
+        # a track and its clearance, and the embedding parted them across the berths' own vias. Each lane after an
+        # end's first takes the mouth's length that puts it `room` from the tail before it, no more than twice
+        # `room` (a tail within 30 degrees of the mouth), and no more than the mouth has for them all)
+        to_ = {n: bp for n, _w, bp, *_r in mem if bp is not None}
+
+        def steps(seq, t0, sg):
+            ts, t = [], t0
+            for i, n in enumerate(seq):
+                st = room
+                if i and n in to_:
+                    p0 = at(t)
+                    d_ = math.dist(p0, to_[n])
+                    if d_ > 1e-9:
+                        sin_ = abs((b[0] - a[0]) * (to_[n][1] - p0[1]) - (b[1] - a[1]) * (to_[n][0] - p0[0])) / (lm_ * d_)
+                        st = room / max(sin_, 0.5)
+                t += sg * st / lm_
+                ts.append(t)
+            return ts
+        ta, tb = steps(at_a, 0.0, 1.0), steps(at_b[::-1], 1.0, -1.0)
+        if (ta[-1] if ta else 0.0) + room / lm_ > (tb[-1] if tb else 1.0) - 1e-9:
+            ta = [(i + 1) * room / lm_ for i in range(len(at_a))]
+            tb = [1.0 - (i + 1) * room / lm_ for i in range(len(at_b))]
+        out = {n: at(t) for n, t in zip(at_a, ta)}
+        out.update({n: at(t) for n, t in zip(at_b[::-1], tb)})
+        # ...and each such lane's TAIL, from its landing to its berth, OVER the stub ends it passes: the lanes of a
+        # row land the nearest the wall first and run down the row to their berths, each past the stubs of the ones
+        # before it -- and a stub that stands further out than the lane behind it runs is crossed by that lane's
+        # straight tail, on the stubs' own layer where it has no via of its own (two neighbours of a chip's row, the
+        # nearer's escape the longer: one crossing in every round's audit that no solve could move). So past each
+        # stub it would come within `room` of, the tail goes by a point `room` beyond that stub's end for every lane
+        # between the two: the lanes over one stub's end nested as they landed
+        tails = {}
+        from shapely.geometry import LineString, Point
+        ends_ = {n: (bp, pd) for n, _w, bp, pd in mem if bp is not None}
+        for seq in (at_a, at_b[::-1]):
+            seq = [n for n in seq if n in ends_]
+            for k, n in enumerate(seq):
+                over = {}
+                for _try in range(k):
+                    path = LineString([out[n]] + [over[j] for j in sorted(over)] + [ends_[n][0]])
+                    hit = None
+                    for j in range(k):
+                        bj, pj = ends_[seq[j]]
+                        stub = LineString([bj, pj]) if math.dist(bj, pj) > 1e-9 else Point(bj)
+                        if j not in over and path.distance(stub) < room - 1e-6:
+                            hit = j
+                            break
+                    if hit is None:
+                        break
+                    bj, pj = ends_[seq[hit]]
+                    d_ = math.dist(bj, pj)
+                    if d_ < 1e-9:
+                        break
+                    r_ = room * (k - hit)
+                    over[hit] = (bj[0] + (bj[0] - pj[0]) / d_ * r_, bj[1] + (bj[1] - pj[1]) / d_ * r_)
+                if over:
+                    tails[n] = [over[j] for j in sorted(over)]
+        mid = [(n, w[7][4]) for n, w, *_r in mem if w[7][3] is None]
+        if mid:
+            m = self._mouth[(a, b)]
+            lo, hi = len(at_a) * room, m.length - len(at_b) * room
+            ps, prev = [], lo
+            for _n, t in mid:
+                prev = max(t, prev + room)
+                ps.append(prev)
+            nxt = hi
+            for i in range(len(ps) - 1, -1, -1):
+                nxt = ps[i] = min(ps[i], nxt - room)
+            if ps[0] < lo + room - 1e-9:
+                ps = [lo + (i + 1) * (hi - lo) / (len(mid) + 1) for i in range(len(mid))]
+            for (n, _t), s_ in zip(mid, ps):
+                q = m.interpolate(s_)
+                out[n] = (float(q.x), float(q.y))
+        return out, tails
+
+    def side(self, s, c):
+        """the class of a lane entering at s with the cut at c: 'W' on the front (the trunk's), 'N' before it (round
+        the north), 'S' after it"""
+        if self.in_front(s):
+            return 'W'
+        return 'N' if self.unroll(s, c) < self.unroll(self.f0, c) else 'S'
+
+    def far_cut(self, c):
+        """the cut stands under a hull edge turned away from the source: the rings meet behind the group, each going
+        round its own side, as a single destination's far-face cut"""
+        from shapely.geometry import LineString, Point
+        p = Point(self.pt(c))
+        hc = list(self.hull.exterior.coords)
+        best = min(range(len(hc) - 1), key=lambda i: LineString([hc[i], hc[i + 1]]).distance(p))
+        a, b = hc[best], hc[best + 1]
+        el = math.hypot(b[0] - a[0], b[1] - a[1]) or 1.0
+        # (the hull ring's own sense may be either: its outward normal is the one pointing away from the hull's centre)
+        nx, ny = -(b[1] - a[1]) / el, (b[0] - a[0]) / el
+        c_ = self.hull.centroid
+        if nx * ((a[0] + b[0]) / 2 - c_.x) + ny * ((a[1] + b[1]) / 2 - c_.y) < 0:
+            nx, ny = -nx, -ny
+        return nx * self.d[0] + ny * self.d[1] >= FRONT_COS - 1e-9
+
+    def _ray(self, p, sd):
+        """where a berth at p outside the outline meets it: the ray from it back along its stub `sd` (toward its pad)
+        -- a berth beside a corner is on the face its stub leaves -- else its nearest point"""
+        from shapely.geometry import LineString, Point
+        if sd is not None:
+            k = math.hypot(*sd)
+            if k > 1e-9:
+                far = 4.0 * max(self.bridge, 1.0)
+                hit = LineString([p, (p[0] - far * sd[0] / k, p[1] - far * sd[1] / k)]).intersection(self.E)
+                pts = [hit] if hit.geom_type == 'Point' else \
+                    [g for g in getattr(hit, 'geoms', []) if g.geom_type == 'Point']
+                if pts:
+                    q = min(pts, key=lambda g: g.distance(Point(p)))
+                    return float(self.E.project(q))
+        return self.s(p)
+
+    def _crossed(self, a, b):
+        """the parts the straight a-b crosses"""
+        from shapely.geometry import LineString, box as _box
+        seg = LineString([a, b])
+        return [r for r, bx in self.boxes.items() if seg.intersection(_box(*bx)).length > 1e-6]
+
+    def _straight(self, p, back=None):
+        """(exit point, the parts crossed) of the straight from p toward the source through the outline -- or, `back` (a
+        unit vector), straight back against it: a far-face berth's own stub line, square across its part -- its first
+        stretch inside it -- from p, or from where it enters just past p (a berth on a far face, outside the outline) --
+        out to where it leaves"""
+        from shapely.geometry import LineString, Point
+        far = 2.0 * math.hypot(self.bbox[2] - self.bbox[0], self.bbox[3] - self.bbox[1]) + 1.0
+        d_ = self.d if back is None else back
+        seg = LineString([p, (p[0] - far * d_[0], p[1] - far * d_[1])])
+        ins = seg.intersection(self.U)
+        parts = [ins] if ins.geom_type == 'LineString' else [g for g in getattr(ins, 'geoms', [])
+                                                             if g.geom_type == 'LineString']
+        P = Point(p)
+        piece = min(parts, key=lambda g: g.distance(P)) if parts else None
+        if piece is None or piece.length < 1e-6:
+            return tuple(p), []
+        cs = list(piece.coords)
+        q = max(cs, key=lambda c: math.hypot(c[0] - p[0], c[1] - p[1]))
+        return (float(q[0]), float(q[1])), self._crossed(p, q)
+
+    def open_line(self, parts, a, b):
+        """the layers a lane runs on along the straight a -> b under the group's parts `parts` (open_on_line): what
+        stands on its own line, not anywhere in their boxes (self.open, each part's whole box)"""
+        key = (tuple(sorted(parts)), round(a[0], 6), round(a[1], 6), round(b[0], 6), round(b[1], 6))
+        if key not in self._oline:
+            self._oline[key] = open_on_line(self.pcb, sorted(parts), [self.boxes[r] for r in parts], a, b)
+        return self._oline[key]
+
+    def _pockets(self):
+        """the group's POCKETS, each (its polygon, its ring, its mouths, its key): the outline less the parts, a piece
+        at a time. A MOUTH is a stretch of the pocket's ring on the outline: (a, b, sa, sb, its line from a to b, a's
+        place on the ring, the ring's sense along it from a) -- a to b in the walk's sense; the pocket's WALLS are
+        the rest of its ring, the parts' faces"""
+        if self._pk is None:
+            from shapely.geometry import LineString, Point
+            from shapely.ops import linemerge
+            pocket = self.U.difference(self.parts_u)
+            self._pk = []
+            for pk in ([pocket] if pocket.geom_type == 'Polygon' else
+                       [g for g in getattr(pocket, 'geoms', []) if g.geom_type == 'Polygon']):
+                ring = pk.exterior
+                edge = pk.boundary.intersection(self.E.buffer(1e-6))
+                segs = [edge] if edge.geom_type == 'LineString' else \
+                    [g for g in getattr(edge, 'geoms', []) if g.geom_type == 'LineString']
+                if len(segs) > 1:
+                    m_ = linemerge(segs)
+                    segs = [m_] if m_.geom_type == 'LineString' else list(m_.geoms)
+                mouths = []
+                for m in segs:
+                    m = self._open_stretch(m)
+                    if m is None or m.length < GROUP_TOL:
+                        continue
+                    a, b = m.coords[0], m.coords[-1]
+                    sa, sb = self.s(a), self.s(b)
+                    if (sb - sa) % self.L > self.L / 2:
+                        a, b, sa, sb, m = b, a, sb, sa, LineString(list(m.coords)[::-1])
+                    a, b = (float(a[0]), float(a[1])), (float(b[0]), float(b[1]))
+                    ba, bm = float(ring.project(Point(a))), float(ring.project(m.interpolate(0.5, normalized=True)))
+                    fwd, back = (bm - ba) % ring.length, (ba - bm) % ring.length
+                    mouths.append((a, b, sa, sb, m, ba, 1 if abs(fwd - m.length / 2) <= abs(back - m.length / 2)
+                                   else -1))
+                    self._mouth[(a, b)] = m
+                self._pk.append((pk, ring, mouths, tuple(sorted((mo[0], mo[1]) for mo in mouths))))
+        return self._pk
+
+    def _open_stretch(self, m):
+        """a mouth's line less what of it, at either end, runs ALONG a part: the outline's edge between two parts'
+        corners need not be square to them, and where it leaves a part's face at a slant it stands a hair off that
+        face for millimetres -- a sliver of pocket no lane enters, yet the mouth began at its far end: a chip's
+        north-face lanes landed at its SOUTH-east corner, the face's whole length from the opening, their legs drawn
+        from there straight through the chip. A mouth leaving a part at once (within twice GROUP_TOL) stands as it
+        is; None where nothing of it is open"""
+        from shapely.ops import substring
+
+        def leaves(g):
+            # how far along g it first stands GROUP_TOL off every part
+            n = max(2, int(math.ceil(g.length / GROUP_TOL)))
+            for i in range(n + 1):
+                if self.parts_u.distance(g.interpolate(g.length * i / n)) > GROUP_TOL:
+                    return g.length * i / n
+            return None
+        t0 = leaves(m)
+        if t0 is None:
+            return None
+        t1 = leaves(substring(m, m.length, 0.0))
+        t0, t1 = (t0 if t0 > 2 * GROUP_TOL else 0.0), (t1 if t1 > 2 * GROUP_TOL else 0.0)
+        return m if not (t0 or t1) else substring(m, t0, m.length - t1)
+
+    def _wall_point(self, ring, part, Q):
+        """the place on its own part's wall of a berth at Q in the pocket of `ring`: the wall's point nearest it (a
+        part with no face on this pocket: the ring's)"""
+        from shapely.geometry import box as _box
+        from shapely.ops import nearest_points
+        wall = ring.intersection(_box(*self.boxes[part]).exterior.buffer(1e-6))
+        return nearest_points(ring if wall.is_empty else wall, Q)[0]
+
+    def _mouth_place(self, ring, mo, part, wp):
+        """(the place s on the walk, its place on the pocket's ring, the mouth's end it lands from or None, where
+        along the mouth it lands) of a lane leaving a pocket by the mouth `mo`, its berth's place on its part's wall
+        `wp`. The lanes of one mouth stand along it IN THE ORDER OF THEIR BERTHS ALONG THE POCKET'S WALLS, walked
+        from the mouth's one end round to its other: their legs then cross nowhere in the pocket, whatever its shape.
+        A part standing at an end of the mouth has its lanes there, the nearest along its wall the nearest the end
+        (GROUP_EPS of walk per mm of wall), as a strip between two parts' rows asks. A part at NEITHER end -- one
+        the mouth looks at across the pocket, or passes -- has its lanes where its wall's points stand nearest the
+        mouth, in its wall's order: ranked by their depth from the nearer end, as a strip's are, a chip's west face
+        behind a mouth eleven mm wide had its lanes at the other part's corner in the reverse of their pins' order,
+        every leg across every other and across that part's own, none of it on the walk for a solve to see"""
+        a, b, sa, sb, m, ba, sgn = mo
+        Pn, own = float(ring.length), self.boxes[part]
+        W = Pn - m.length
+        w = ((ba - ring.project(wp)) * sgn) % Pn
+        w = min(max(w, 0.0), W)
+        dbox = lambda c: math.hypot(max(0.0, own[0] - c[0], c[0] - own[2]), max(0.0, own[1] - c[1], c[1] - own[3]))
+        lo, hi = GROUP_EPS * w, m.length - GROUP_EPS * (W - w)
+        da, db = dbox(a), dbox(b)
+        if min(da, db) <= 2 * GROUP_TOL:                 # (an end trimmed back along its part stands just off it)
+            end, t, at = ('a', None, lo) if da <= db else ('b', None, hi)
+        else:
+            end, t = None, float(m.project(wp))
+            at = min(max(t + GROUP_EPS * (w - W / 2), lo), hi)
+        at = min(max(at, 0.0), m.length)
+        return sa + at, float((ba + sgn * at) % Pn), end, t
+
+    def _on_mouth(self, s, part, Q):
+        """the place of a berth ON the outline at s (Q its point): one standing at the mouth of a pocket its own part
+        walls is one of that mouth's lanes, placed among them by its place on that wall (_mouth_place) -- where its
+        stub meets the mouth says nothing of the lanes that land beside it from the pocket; any other, s"""
+        from shapely.geometry import Point, box as _box
+        q = Point(self.pt(s))
+        bx = _box(*self.boxes[part])
+        for _poly, ring, mouths, _key in self._pockets():
+            if ring.distance(bx) > 1e-6:
+                continue
+            for mo in mouths:
+                if mo[4].distance(q) < 1e-4:
+                    return self._mouth_place(ring, mo, part, self._wall_point(ring, part, Q))[0] % self.L
+        return s
+
+    def options(self, p, sd, part, layer, via):
+        """[(way, place s, its mouth (a, b) or None, its length, its pocket (its mouths) or None, the pins its leg
+        passes, the layers it may run on[, its stretch in its pocket])] -- the ways a lane whose berth stands at p (its
+        stub `sd` out of its pad on part `part`, on `layer`, `via` whether it carries one) enters the group, the
+        shortest first, GROUP_OPTIONS of them.
+        'on': its berth on the outline (s where its stub meets it); 'under': straight under its own part from the side
+        turned from the source, out where that straight meets the outline; and a berth in a POCKET -- 'mouth' out of
+        each of the pocket's mouths its leg reaches without going through a part, its place there by its berth's place
+        along the pocket's walls (_mouth_place), and 'straight' under the part in front of it. A pocket way's STRETCH
+        in the pocket: (the pocket's ring's length, its berth's wall's place on that ring, where it leaves the pocket
+        on it, the mouth's end it lands from or None, where along the mouth it lands) -- two ways of one pocket whose
+        stretches' ends alternate round the ring cross in it (pocket_cross). A way under parts needs a layer open on every part it passes ALONG ITS OWN LINE (open_line) -- the
+        berth's layer, or any with a via at the berth, and the lane runs to its berth on such a layer: a way under
+        parts carries the layers open along it under all of them (sorted names), the others None. Its length: from the berth to its place (a mouth's: the berth's depth from it);
+        a mouth's leg runs along the part's row, past the pins between its berth and the mouth (GROUP_LEG_PASS each, in
+        the ends model: deep in a strip a lane's leg past its neighbours' stubs and vias met them, where straight under
+        the part in front -- a via at the pin, as a human takes them -- runs clear)"""
+        key = (round(p[0], 6), round(p[1], 6), None if sd is None else (round(sd[0], 6), round(sd[1], 6)), part,
+               layer, bool(via))
+        if key in self._opt:
+            return self._opt[key]
+        from shapely.geometry import LineString, Point
+        P = Point(p)
+        out = []
+
+        def under_ok(parts, a, b):
+            if not parts:
+                return True
+            op = self.open_line(parts, a, b)
+            return bool(op) and (via or layer in op)
+
+        def open_on(parts, a, b):
+            return tuple(sorted(self.open_line(parts, a, b))) if parts else None
+        if not (self.U.contains(P) and self.E.distance(P) > GROUP_TOL):
+            out.append(('on', self._on_mouth(self._ray(p, sd), part, P), None, 0.0, None, 0, None))
+            if sd is not None and math.hypot(*sd) > 1e-9:
+                k = math.hypot(*sd)
+                if (sd[0] * self.d[0] + sd[1] * self.d[1]) / k >= FRONT_COS:
+                    # (straight back along its own stub, square across its part, to the front beside its own pin:
+                    # toward the source's middle instead, a far row's lane on a long part at an angle to the source
+                    # would come out at the front a pin or two along, past its near-row neighbours -- crossings the
+                    # pins' order never asks for, in the strip between the parts where they have no room)
+                    q, crossed = self._straight(p, (sd[0] / k, sd[1] / k))
+                    if part in crossed and under_ok(crossed, p, q):
+                        qs = self.s(q)
+                        # (out into the open: a notch's wall or the front -- not a pocket behind another part)
+                        if self.E.distance(Point(q)) <= GROUP_TOL:
+                            out.append(('under', qs, None, math.hypot(q[0] - p[0], q[1] - p[1]), None, 0,
+                                        open_on(crossed, p, q)))
+        else:
+            # (a berth inside the outline: its stub ends in a pocket, or on its own part's copper -- marched out of
+            # the copper along the stub to where it stands)
+            q0 = p
+            if self.parts_u.contains(P) and sd is not None and math.hypot(*sd) > 1e-9:
+                k = math.hypot(*sd)
+                for i in range(1, 200):
+                    t = (sd[0] / k * 0.05 * i, sd[1] / k * 0.05 * i)
+                    if not self.parts_u.contains(Point(p[0] + t[0], p[1] + t[1])):
+                        q0 = (p[0] + t[0], p[1] + t[1])
+                        break
+            Q0 = Point(q0)
+            if not (self.U.contains(Q0) and self.E.distance(Q0) > GROUP_TOL):
+                out.append(('on', self._on_mouth(self.s(q0), part, Q0), None, 0.0, None, 0, None))
+            else:
+                pk = next((k_ for k_ in self._pockets() if k_[0].distance(Q0) < 1e-6), None)
+                if pk is None:
+                    out.append(('on', self.s(q0), None, 0.0, None, 0, None))
+                else:
+                    _poly, ring, mouths, pkey = pk
+                    # (a mouth's leg runs along its part's row at the stub ends, past its neighbours' escapes: the pins
+                    # it passes, each a pad within a stub's length of it -- its own the nearest. A pad of ANY of the
+                    # group's parts: a pocket's walls are other parts' rows, and a leg down a wall runs through that
+                    # part's stubs and vias as it does its own row's. Counted on its own part alone, a connector's
+                    # lanes went down the gap between two chips in front of it along one chip's pin row for nothing,
+                    # and in three lays running one or two of them met that chip's escape vias, on other lanes each
+                    # time; the hand-routed board takes those lanes round the chip's far side or straight under it)
+                    own_ = [(pd.global_x, pd.global_y) for pd in self.pcb.footprints[part].pads]
+                    own_pad = min(own_, key=lambda c: math.hypot(c[0] - p[0], c[1] - p[1]))
+                    stub_ = math.hypot(own_pad[0] - p[0], own_pad[1] - p[1])
+                    pads_ = [(pd.global_x, pd.global_y) for r_ in sorted(self.boxes)
+                             for pd in self.pcb.footprints[r_].pads]
+                    wp = self._wall_point(ring, part, Q0)
+                    bw = float(ring.project(wp))
+                    ways_, through_ = [], []
+                    for mo in mouths:
+                        a, b, m = mo[0], mo[1], mo[4]
+                        depth = float(m.distance(Q0))
+                        mp = m.interpolate(m.project(Q0))
+                        leg = LineString([p, (mp.x, mp.y)])
+                        passes = sum(1 for c in pads_ if c != own_pad and leg.distance(Point(c)) <= stub_ + 0.05)
+                        s_, bo, end_, t_ = self._mouth_place(ring, mo, part, wp)
+                        way_ = ('mouth', s_ % self.L, (a, b), depth, pkey, passes, None,
+                                (float(ring.length), bw, bo, end_, t_))
+                        # (a leg straight through a part is no leg down a wall: it goes round that part's corner,
+                        # past pins and across lanes no place on the walk shows -- a chip's west pins taken out of
+                        # the strip under its south face were priced the width of the chip, laid half as long again
+                        # and crossed the south face's own lanes at the corner. A way only where none other is left)
+                        (through_ if self._crossed(q0, (mp.x, mp.y)) else ways_).append(way_)
+                    out.extend(ways_)
+                    q, crossed = self._straight(q0)
+                    if crossed and under_ok(crossed, q0, q) and self.E.distance(Point(q)) <= GROUP_TOL:
+                        # (its stretch in the pocket: from its berth's wall to where it goes under the part in front)
+                        ins = LineString([q0, q]).intersection(_poly)
+                        gs_ = [g for g in ([ins] if ins.geom_type == 'LineString' else getattr(ins, 'geoms', []))
+                               if g.geom_type == 'LineString']
+                        cs_ = list(min(gs_, key=lambda g: g.distance(Q0)).coords) if gs_ else [q0]
+                        far_ = max(cs_, key=lambda c: math.hypot(c[0] - q0[0], c[1] - q0[1]))
+                        out.append(('straight', self.s(q), None, math.hypot(q[0] - p[0], q[1] - p[1]), pkey, 0,
+                                    open_on(crossed, q0, q), (float(ring.length), bw, float(ring.project(Point(far_))),
+                                                       None, None)))
+                    if not out:
+                        out.extend(through_)
+        out.sort(key=lambda o: (o[3] + 2.0 * GROUP_LEG_PASS * o[5], o[0]))
+        self._opt[key] = out[:max(1, GROUP_OPTIONS)]
+        return self._opt[key]
+
+    def cuts(self, places):
+        """[(index into the sorted places, the cut's s)]: for each gap between two neighbouring places round the
+        walk, the middle of its longest stretch off the front (none: no cut there)"""
+        vs = sorted(places)
+        n, out = len(vs), []
+        gl = (self.f0 - self.f1) % self.L           # (off the front: from f1 on round to f0)
+        for i in range(n):
+            a, b = vs[i - 1] if i else vs[-1] - self.L, vs[i]
+            best = None
+            for k in (-2, -1, 0, 1):
+                x0, x1 = max(a, self.f1 + k * self.L), min(b, self.f1 + gl + k * self.L)
+                if x1 - x0 > 1e-9 and (best is None or x1 - x0 > best[1] - best[0]):
+                    best = (x0, x1)
+            if best is not None:
+                out.append((i, ((best[0] + best[1]) / 2) % self.L))
+        return out
+
+
+    def units(self, opts, lanes):
+        """the units Group.arrange searches, each a list of alternatives ({lane: its option's index}): each POCKET's
+        lanes together -- in their order along it, the ones nearest its first mouth out of it, the ones nearest the
+        other out of that, the rest straight under, every such split (a lane leaving by a mouth past one going straight
+        under would cross it in the pocket, which no place on the walk shows) -- and each other lane with more than one
+        way alone"""
+        pockets = collections.defaultdict(list)
+        single = []
+        for l_ in lanes:
+            pk = next((o[4] for o in opts[l_] if o[4] is not None), None)
+            if pk is not None:
+                pockets[pk].append(l_)
+            elif len(opts[l_]) > 1:
+                single.append(l_)
+        units = []
+        for _key, mem in sorted(pockets.items()):
+            mouths = list(_key)
+            # (along the pocket: by depth from its first mouth -- a lane without a way out of it the deepest)
+            dep = lambda l_: next((o[3] for o in opts[l_] if o[0] == 'mouth' and o[2] == mouths[0]), math.inf)
+            mem = sorted(mem, key=lambda l_: (dep(l_), l_))
+            alts, k = [], len(mem)
+            for g in range(k + 1):
+                for o_ in range(k - g + 1):
+                    ch = {}
+                    for j, l_ in enumerate(mem):
+                        want = mouths[0] if j < g else (mouths[-1] if j >= k - o_ else None)
+                        idx = next((i for i, o in enumerate(opts[l_]) if (o[0] == 'straight' if want is None else
+                                                                          o[0] == 'mouth' and o[2] == want)), None)
+                        if idx is None:
+                            break
+                        ch[l_] = idx
+                    else:
+                        alts.append(ch)
+            units.append(alts)
+        for l_ in single:
+            units.append([{l_: i} for i in range(len(opts[l_]))])
+        return units
+
+    def score(self, opts, rank, ch):
+        """(crossings, the cut s): the lanes' places with each its option `ch` [lane], unrolled at the cut off the
+        front that crosses the fewest against the launch order (`rank` {lane: its index in it}; a tie of places in
+        that order). Every cut at once: moving the first lane of an unrolling to its end changes its crossings by the
+        lanes launched after it less those launched before"""
+        import numpy as np
+        lanes = sorted(rank, key=rank.get)
+        n = len(lanes)
+        pl = {l_: opts[l_][ch[l_]][1] for l_ in lanes}
+        order = sorted(lanes, key=lambda l_: (pl[l_], rank[l_]))
+        a = np.array([rank[l_] for l_ in order])
+        cuts = self.cuts([pl[l_] for l_ in order])
+        if not cuts:
+            return (math.inf, None)
+        inv0 = int(np.triu(a[:, None] > a[None, :], 1).sum())
+        cum = np.concatenate(([0], np.cumsum(n - 1 - 2 * a)))
+        best = min(cuts, key=lambda ic: (inv0 + int(cum[ic[0]]), ic[0]))
+        return (inv0 + int(cum[best[0]]), best[1])
+
+    def best_cut(self, opts, lkey, ch):
+        """the cut s that crosses the fewest with the lanes' options `ch` (Group.score)"""
+        lanes = sorted(opts, key=lambda l_: lkey[l_])
+        return self.score(opts, {l_: i for i, l_ in enumerate(lanes)}, ch)[1]
+
+    def arrange(self, opts, lkey, start=None):
+        """(choice {lane: its option's index}, the cut s, crossings): the lanes' ways in and the cut that cross the
+        fewest lanes against the launch order (`lkey` {lane: its sort key round the source}) -- `opts` {lane: its
+        options, Group.options}. The search: from each lane's shortest way -- a pocket's shortest split (or `start`) --
+        each POCKET's lanes taken
+        together (in their order along it: the ones nearest one mouth out of it, the ones nearest the other out of
+        that, the rest straight under, every split) and each other lane with more than one way alone, in turn, a
+        change kept when it crosses fewer, until none does"""
+        lanes = sorted(opts, key=lambda l_: lkey[l_])
+        rank = {l_: i for i, l_ in enumerate(lanes)}
+        choice = dict(start or {l_: 0 for l_ in lanes})
+        evaluate = lambda ch: self.score(opts, rank, ch)
+        units = self.units(opts, lanes)
+        if start is None:
+            # (each pocket from its shortest split: a lane's own shortest way may cross another's in the pocket)
+            for alts in units:
+                if alts and len(alts[0]) > 1:
+                    choice.update(min(alts, key=lambda a_: sum(opts[l_][i][3] for l_, i in a_.items())))
+        best = evaluate(choice)
+        for _pass in range(8):
+            moved = False
+            for alts in units:
+                for alt in alts:
+                    c2 = {**choice, **alt}
+                    if c2 == choice:
+                        continue
+                    v = evaluate(c2)
+                    if v[0] < best[0]:
+                        best, choice, moved = v, c2, True
+            if not moved:
+                break
+        return choice, best[1], best[0]
+
+
+def pocket_cross(u, v):
+    """two ways of one pocket CROSS in it: the ends of their stretches there (Group.options' eighth element) alternate
+    round the pocket's ring -- a lane out of one mouth past the berth of one that leaves another way, which no place
+    on the walk shows"""
+    if u is None or v is None or abs(u[0] - v[0]) > 1e-9:
+        return False
+    Pn, tol = u[0], 1e-6
+    span = (u[2] - u[1]) % Pn
+    if span < tol or Pn - span < tol:
+        return False
+    da, db = (v[1] - u[1]) % Pn, (v[2] - u[1]) % Pn
+    ins = lambda d: tol < d < span - tol
+    outs = lambda d: span + tol < d < Pn - tol
+    return (ins(da) and outs(db)) or (ins(db) and outs(da))
 
 
 def build(ctx, dest, _trunk=frozenset()):
@@ -429,9 +1254,7 @@ def build(ctx, dest, _trunk=frozenset()):
     pcb = ctx.pcb
     # in the NETS order (setup's own, which tooth_layer keeps): ctx.paths lists the taut memo's hits first, so a
     # lane order read off it changed with the memo's state, and the solve's model with it
-    # (DEST may name several parts, one source and several ends: the trunk runs to the first, and each other's lanes
-    # leave it on a BRANCH, a class of their own -- their berths face the source, fanout_from_plan -- landing off it in
-    # their order round their part; the lanes' final order is the parts' ranks across the trunk, dest_ranks)
+    # (DEST may name several parts, one source and several ends: ONE destination, the GROUP of them -- Group)
     dests, dest_all = bd.dest_refs(dest), dest
     dest = dests[0]
     lanes = [n for n in ctx.tooth_layer if n in ctx.paths and ctx.ends[n][2] in dests]
@@ -443,13 +1266,17 @@ def build(ctx, dest, _trunk=frozenset()):
     F.tooth = {n: tuple(map(float, ctx.ends[n][0])) for n in F.M}
     F.bend = {n: tuple(map(float, ctx.ends[n][1])) for n in F.M}
     SB = grown(box_of(pcb, src), F.tooth.values())
-    DB = grown(box_of(pcb, dest), [F.bend[n] for n in F.M if F.dest_of[n] == dest])
+    # (each destination part's pad box grown by its own lanes' berths; a GROUP of them, one destination: its box the
+    # parts' copper's, its shape and order the group's walk -- Group)
+    F.DBs = {r: grown(box_of(pcb, r), [F.bend[n] for n in F.M if F.dest_of[n] == r]) for r in dests}
+    _sraw = box_of(pcb, src)
+    # (...and ONE ROW PART a group of one: a lane to its far row may run UNDER it, on a layer its pads leave open,
+    # to a via at its berth -- Group's 'under' way -- where the part's box alone sends it round the part's end)
+    F.group = Group(pcb, dests, ((_sraw[0] + _sraw[2]) / 2, (_sraw[1] + _sraw[3]) / 2)) \
+        if len(dests) > 1 or group_of_one(pcb, dests, src) else None
+    DB = F.group.bbox if F.group else F.DBs[dest]
     F.SB, F.DB = SB, DB                     # the arrays' pad boxes, grown to the line their stubs end on
-    F.rank = dest_ranks(pcb, src, dests) if len(dests) > 1 else {dest: 0}
-    F.DBs, F.bcut = {dest: DB}, {}
-    for b_ in dests[1:]:
-        F.DBs[b_], F.bcut[b_] = dest_box_cut(pcb, b_, [F.bend[n] for n in F.M if F.dest_of[n] == b_])
-    F.branch = {'B:' + b_: b_ for b_ in dests[1:]}         # each branch's class: its part
+    F.dpads = [(p.global_x, p.global_y) for r in dests for p in pcb.footprints[r].pads]   # the destination's pads
     # ---- the source side: the face each tooth leaves by (its escape's: tooth_face). A tooth on the far (west) face
     # goes round the source on a LEAD-IN to a start beside the side face of its side of the far face's cut (lead_ins,
     # below); one standing inside the array (a ball's via whose lane has not left it) has no way round, and is refused
@@ -461,7 +1288,6 @@ def build(ctx, dest, _trunk=frozenset()):
         if 'W' in (f_, tf[n]):
             tf[n] = f_
     far = sorted(n for n in F.M if tf[n] == 'W')
-    _sraw = box_of(pcb, src)
     far_in = [n for n in far if F.tooth[n][0] >= _sraw[0] - 1e-6]
     if far_in:
         raise FarFace(far_in, f'whole route: {", ".join(far_in)} launch from the source\'s far face inside the array '
@@ -472,45 +1298,101 @@ def build(ctx, dest, _trunk=frozenset()):
     d = (cb - ca) / np.hypot(*(cb - ca))
     back = math.hypot(SB[2] - SB[0], SB[3] - SB[1]) / 2 + bd.LPITCH
     fwd = math.hypot(DB[2] - DB[0], DB[3] - DB[1]) / 2 + bd.LPITCH
+    if F.group:
+        # (a GROUP's square to the source's face toward it: the flow frame's own axis. The group's centre stands in
+        # the space between its parts, and a trunk to it leant 11 degrees off that face: the lanes from the face to
+        # the parts beside the trunk then crossed it at slopes to 4.9, past the 4 a sweep may take -- square, 2.4)
+        d = np.array([1.0, 0.0])
+        cb = np.array([DB[2], ca[1]])
+        fwd = bd.LPITCH
     F.spine = cr.Spine([tuple(ca - d * back), tuple(cb + d * fwd)])
     F.mid = {n: in_frame(F.spine, ctx.paths[n]) for n in F.M}
     # ---- the destination side: classes, the far face's cut, the berths' order
     x0, y0, x1, y1 = DB
-    PM = [n for n in F.M if F.dest_of[n] == dest]           # (the trunk's own lanes: its destination's)
-    bf = {n: face(F.bend[n], DB) for n in PM}
-    dcut = cut([F.bend[n][1] for n in PM if bf[n] == 'E'], y0, y1)
-    if getattr(ctx, 'dest_cut', None) is not None:
-        # the ends model's own cut (braid.setup, from the plan sidecar): recomputed here from the laid stubs, which
-        # stand a hair off the menu's exits, two near-equal gaps could split the far face the other way, and the solve
-        # would face crossings the model never priced (zynq K44: 176 crossings planned, 344 solved, no plan proved).
-        # A cut off the far face (whole_ends' WINDING) sends the berths past it round the other side
-        dcut = ctx.dest_cut
-    F.dcut = dcut
-    F.cls = {}
-    for n in PM:
-        f_ = ring_side(F.bend[n], DB, dcut) or 'W'
-        if f_ in ('N', 'S') and n not in _trunk:
-            F.cls[n] = f_
-    for n in F.M:
-        if F.dest_of[n] != dest:
-            F.cls[n] = 'B:' + F.dest_of[n]                  # (a branch's lane: its branch, whole)
+    F.PM = PM = list(F.M)                   # (the lanes round the destination: every lane, a group's too)
+    prs = getattr(ctx, 'pairs', None) or {}
+    F.gland = {}                            # a group lane's landing short of its berth: the mouth of its pocket
+    F.tail = {}                             # ...and the points its tail goes by from there to its berth (landings)
+    if F.group:
+        G = F.group
+
+        def _via_at_berth(n_):
+            B_ = F.DBs[F.dest_of[n_]]
+            return all(any(v.net_id == ctx.byname[leg][0] and via_in_box(v, B_) for v in ctx.base_vias)
+                       for leg in (prs[n_] if n_ in prs else (n_,)))
+        opts = {n: G.options(F.bend[n], ctx.stub_dir.get(n), F.dest_of[n], ctx.dest_layer.get(n), _via_at_berth(n))
+                for n in F.M}
+        lkey = {n: (perim_s(F.tooth[n], SB, getattr(ctx, 'src_cut', None)), F.M.index(n)) for n in F.M}
+        # the ends model's ways in and cut (braid.setup, from the plan sidecar: each lane's place, the cut's point),
+        # each taken as the option nearest it; else the group's own arrangement
+        ent, dc_ = getattr(ctx, 'dest_entry', None) or {}, getattr(ctx, 'dest_cut', None)
+        if ent and all(n in ent for n in F.M):
+            ch = {n: min(range(len(opts[n])), key=lambda i, n=n: math.dist(G.pt(opts[n][i][1]), ent[n])) for n in F.M}
+        else:
+            ch = G.arrange(opts, lkey)[0]
+        dcut = G.s(dc_[1:]) if isinstance(dc_, (tuple, list)) and dc_[0] == 'P' else G.best_cut(opts, lkey, ch)
+        F.way = {n: opts[n][ch[n]] for n in F.M}
+        F.dcut = dcut
+        F.cls = {}
+        for n in F.M:
+            f_ = G.side(F.way[n][1], dcut)
+            if f_ in ('N', 'S') and n not in _trunk:
+                F.cls[n] = f_
+        F.P = {n: G.unroll(F.way[n][1], dcut) for n in F.M}
+        # (the lanes leaving one mouth land across it in their order along the walk: Group.landings)
+        by_m = collections.defaultdict(list)
+        for n in F.M:
+            if F.way[n][0] == 'mouth':
+                by_m[F.way[n][2]].append(n)
+        def _pad_of(n_):
+            # (a single lane's own pad: its part's nearest its berth -- its stub runs between the two)
+            if n_ in prs:
+                return None, None
+            pads_ = [(p_.global_x, p_.global_y) for p_ in pcb.footprints[F.dest_of[n_]].pads]
+            return tuple(F.bend[n_]), min(pads_, key=lambda c_: math.dist(c_, F.bend[n_]))
+        for (a, b), mem in by_m.items():
+            mem.sort(key=lambda n: (F.P[n], F.M.index(n)))
+            lands_, tails_ = G.landings(a, b, [(n, F.way[n], *_pad_of(n)) for n in mem], bd.LPITCH)
+            F.gland.update(lands_)
+            F.tail.update(tails_)
+        F.pcut = {r: cut([F.bend[n][1] for n in F.M if F.dest_of[n] == r and face(F.bend[n], F.DBs[r]) == 'E'],
+                         F.DBs[r][1], F.DBs[r][3]) for r in dests}
+    else:
+        bf = {n: face(F.bend[n], DB) for n in PM}
+        dcut = cut([F.bend[n][1] for n in PM if bf[n] == 'E'], y0, y1)
+        if getattr(ctx, 'dest_cut', None) is not None:
+            # the ends model's own cut (braid.setup, from the plan sidecar): recomputed here from the laid stubs, which
+            # stand a hair off the menu's exits, two near-equal gaps could split the far face the other way, and the
+            # solve would face crossings the model never priced (a K44 bus: 176 crossings planned, 344 solved, no plan
+            # proved). A cut off the far face (whole_ends' WINDING) sends the berths past it round the other side
+            dcut = ctx.dest_cut
+        F.dcut = dcut
+        F.cls = {}
+        for n in PM:
+            f_ = ring_side(F.bend[n], DB, dcut) or 'W'
+            if f_ in ('N', 'S') and n not in _trunk:
+                F.cls[n] = f_
+        F.P = {n: perim_c(F.bend[n], DB, dcut) for n in F.M}
+        F.pcut = {dest: dcut}
     near = [n for n in PM if n not in F.cls]
-    perim_dst = lambda p: perim_c(p, DB, dcut)
 
     def perim_berth(n_, p):
-        """where berth point p of lane n_ lies round its destination's box, unrolled at that box's cut (a branch's
-        round its own part)"""
+        """where berth point p of lane n_ lies round its own part's box, unrolled at that box's cut (a pair's tips
+        stand on one part)"""
         b_ = F.dest_of[n_]
-        return perim_dst(p) if b_ == dest else perim_c(p, F.DBs[b_], F.bcut[b_])
-    F.P = {n: perim_berth(n, F.bend[n]) for n in F.M}
-    # (north to south: the destinations' ranks across the trunk, each one's lanes in their order round it)
-    F.final = sorted(F.M, key=lambda n: (F.rank[F.dest_of[n]], F.P[n]))
+        return perim_c(p, F.DBs[b_], F.pcut[b_])
+    # (north to south round the destination; a stack at a berth -- a tie, tie_rank -- in its lanes' order at the
+    # source, round the source's box unrolled at its middle: the far face's cut is not known yet, and the order within
+    # one stack is all it decides)
+    _bt = tie_rank(F.P)
+    F.final = sorted(F.M, key=lambda n: (_bt[n], perim_s(F.tooth[n], SB), F.M.index(n)))
     # the source's far face's CUT (src_cut): the ends model's (the plan sidecar's, as the destination's), else the gap
     # between its teeth that makes the fewest crossings with the berths' order
     fi_ = {n: i for i, n in enumerate(F.final)}
 
     def _xings(c_):
-        k_ = sorted(F.M, key=lambda n: (perim_s(F.tooth[n], SB, c_), F.M.index(n)))
+        _tr = tie_rank({n: perim_s(F.tooth[n], SB, c_) for n in F.M})
+        k_ = sorted(F.M, key=lambda n: (_tr[n], fi_[n]))
         return sum(1 for i, a in enumerate(k_) for b in k_[i + 1:] if fi_[a] > fi_[b])
     scut = getattr(ctx, 'src_cut', None)
     if scut is None:
@@ -545,8 +1427,7 @@ def build(ctx, dest, _trunk=frozenset()):
         elif tf[n] in ('N', 'S'):
             side['src'] = tf[n]
         if n in F.cls:
-            # (a branch's lane passes the trunk's destination on its branch's side)
-            side['dst'] = F.cls[n] if n in PM else branch_side(F.rank[F.dest_of[n]])
+            side['dst'] = F.cls[n]          # (a ring's lane passes the destination on its ring's side)
         if not side and n not in F.lead:
             continue
         pts = []
@@ -558,10 +1439,8 @@ def build(ctx, dest, _trunk=frozenset()):
                     y = b_[1] - bd.LPITCH if side[key_] == 'N' else b_[3] + bd.LPITCH
             pts.append((x, y))
         F.mid[n] = in_frame(F.spine, pts)
-    F.se = {n: tuple(map(float, F.spine.project_pt(F.bend[n]))) for n in near}
+    F.se = {n: tuple(map(float, F.spine.project_pt(F.gland.get(n, F.bend[n])))) for n in near}
     F.H0 = (min(F.se[n][0] for n in near) if near else float(F.spine.project_pt((x0, (y0 + y1) / 2))[0]))
-    W_, H_ = x1 - x0, y1 - y0
-    sW, sH = SB[2] - SB[0], SB[3] - SB[1]
     perim_src = lambda p: perim_s(p, SB, F.scut)
     # a PAIR is one lane here: its two tips must stand together at both ends, no other lane's end between them ON
     # THE PAIR'S LAYER there (a lane ending on the other layer runs under the pair's end legs: K41's SCKE1 berths on
@@ -580,8 +1459,7 @@ def build(ctx, dest, _trunk=frozenset()):
         box = F.SB if k_ == 0 else F.DBs[F.dest_of[n_]]
         for leg in (prs[n_] if n_ in prs else (n_,)):
             nid = ctx.byname[leg][0]
-            if not any(v.net_id == nid and box[0] - 1e-6 <= v.x <= box[2] + 1e-6 and box[1] - 1e-6 <= v.y <= box[3] + 1e-6
-                       for v in ctx.base_vias):
+            if not any(v.net_id == nid and via_in_box(v, box) for v in ctx.base_vias):
                 return False
         return True
     # every lane with an end between a pair's two tips, whatever its layer there: a solve that chooses ends' layers
@@ -623,6 +1501,7 @@ def build(ctx, dest, _trunk=frozenset()):
     # The same for a pair ending from the TRUNK on a face across it (a berth just round the destination's corner): it
     # arrived along the trunk and hooked into its tips with no end run (K35 SDQS0 at DU1's south face)
     F.land = dict(F.bend)
+    F.land.update(F.gland)
     td = tuple(float(v) for v in F.spine.d[-1])
     for n in [n for n in prs if n in F.M]:
         e = ctx.stub_dir.get(n)
@@ -655,9 +1534,12 @@ def build(ctx, dest, _trunk=frozenset()):
     for n, pts_ in F.lead.items():
         F.start[n] = tuple(map(float, pts_[-1]))
     F.st = {n: tuple(map(float, F.spine.project_pt(F.start[n]))) for n in F.M}
-    F.launch = sorted(F.M, key=lambda n: perim_src(F.tooth[n]))
+    # (a stack at the source in its lanes' order at their berths)
+    _ti = tie_rank({n: perim_src(F.tooth[n]) for n in F.M})
+    _fi = {n: i for i, n in enumerate(F.final)}
+    F.launch = sorted(F.M, key=lambda n: (_ti[n], _fi[n]))
     # ---- the rings
-    dpads = [(p.global_x, p.global_y) for p in pcb.footprints[dest].pads]
+    dpads = F.dpads
     cen = (sum(p[0] for p in dpads) / len(dpads), sum(p[1] for p in dpads) / len(dpads))
     north = 1.0 if F.spine.xy(F.H0, 1.0)[1] < F.spine.xy(F.H0, 0.0)[1] else -1.0   # the sign of o toward the north
     width = lambda n: bd.LANE_MIN + (_pairs.pitch(bd.TRACK) if n in (getattr(ctx, 'pairs', None) or {}) else 0.0)
@@ -667,7 +1549,7 @@ def build(ctx, dest, _trunk=frozenset()):
     # pad within a lane pitch and two lanes' room of the hull is one more thing the ring goes round, its corners in it
     base = dpads + [F.bend[n] for n in PM] + tails
     for ref_, fp_ in pcb.footprints.items():
-        if ref_ in (src, dest):
+        if ref_ in (src, *dests):
             continue
         for p_ in fp_.pads:
             if _rings_round(p_) and _inside((p_.global_x, p_.global_y), base, bd.LPITCH + 2 * bd.LANE_MIN):
@@ -680,112 +1562,68 @@ def build(ctx, dest, _trunk=frozenset()):
     # along the face with the ring's berths between it and the face sent the ring outside it and its lanes back in
     # (synth_handoff pth_corner); stacked through always, a cap at the corner had the ring's start on its pad
     # (s4_pathF)
-    in_hull, packed = set(), {}
-    for _pass in range(2 * len(pcb.footprints) + 2):
-        hits, room = _stack_rings(F, ctx, pcb, src, dest, dpads, near, tails, north, width, cen, in_hull, packed)
-        acted = False
-        for k in sorted(hits):
-            ref_, inner = min(hits[k], key=lambda h: (h[1], h[0]))      # the nearest part on the stack
-            edge_in = room_inside(*room[k], inner, bd.TRACK, bd.CLEAR, bd.LANE_MIN)
-            if edge_in is not None and packed.get(k) != edge_in:
-                packed[k] = edge_in                     # inside: the lanes packed between the destination and it
-                acted = True
-            elif edge_in is None:
-                in_hull.add(ref_)                       # no room: round it
-                for p_ in pcb.footprints[ref_].pads:
-                    hx, hy = (p_.size_x or 0.0) / 2, (p_.size_y or 0.0) / 2
-                    tails += [(p_.global_x + sx * hx, p_.global_y + sy * hy) for sx in (-1, 1) for sy in (-1, 1)]
-                acted = True
-        if not acted:
+    # (a ring whose spine FOLDS BACK along the trunk from its start -- started past the corner it wraps -- is stacked
+    # again from the destination's near corner: near_k, _stack_rings)
+    # (a part taken round for one ring is that ring's alone: its pads join the hull of the ring on whose stack it lies,
+    # never the other's -- a pin header along the board's edge beside the destination, too near for one ring's stack to
+    # pass inside it, ran the length of both arrays, and in a hull the two rings shared it pulled the OTHER ring's
+    # start back along the trunk to the source, 0.2 mm past one of its lanes' entry: eight crossings with no room)
+    tails0, near_k = list(tails), frozenset()
+    td_ = tuple(float(v) for v in F.spine.d[-1])
+    # (on more routing layers than two a ring's lanes pass a part beside the destination stacked across the layers they
+    # run on -- every routing layer but a ground plane's, route_layers.plane_kinds: a power plane's runs are priced, a
+    # ground plane's are not taken: a pin header along the memory's top face 2.4 mm off, the face's 21 lanes 4.2 mm side
+    # by side, was taken round on the board's edge, every top-face lane climbing through the header's pins and back; the
+    # human's lanes pass inside it on three layers)
+    import route_layers
+    RL_ = route_layers.layers()
+    kinds_ = route_layers.plane_kinds(pcb, RL_)
+    stack_layers = max(1, sum(1 for L_ in RL_ if kinds_.get(L_) != 'gnd')) if len(RL_) > 2 else 1
+    while True:
+        in_hull, rtails, packed, ahead = {}, {}, {}, {}
+        F.ring_squeeze = {}
+        for _pass in range(2 * len(pcb.footprints) + 2):
+            hits, room = _stack_rings(F, ctx, pcb, src, dest, dpads, near, tails0, north, width, cen, in_hull, packed,
+                                      near_k, rtails, ahead)
+            acted = False
+            for k in sorted(hits):
+                ref_, inner = min(hits[k], key=lambda h: (h[1], h[0]))      # the nearest part on the stack
+                edge_in = room_inside(*room[k], inner, bd.TRACK, bd.CLEAR, bd.LANE_MIN, layers=stack_layers)
+                if edge_in is not None and packed.get(k) != edge_in:
+                    packed[k] = edge_in                     # inside: the lanes packed between the destination and it
+                    # (its reference stack squeezed into the gap where it fits only across its layers: the geometry
+                    # spaces the lanes on each layer)
+                    F.ring_squeeze[k] = min(1.0, (inner - bd.TRACK / 2 - bd.CLEAR - edge_in) / max(room[k][2], 1e-9))
+                    acted = True
+                elif edge_in is None and k not in ahead and \
+                        (past_ := _past_part(F, pcb, ref_, k, dpads, north, room[k][2] / stack_layers)) is not None:
+                    # no room inside, but the part stands BEFORE this ring's side of the destination along the trunk
+                    # and a corridor between the two takes the ring's lanes: the ring leaves the trunk PAST the part
+                    ahead[k] = past_
+                    acted = True
+                elif edge_in is None:
+                    in_hull.setdefault(k, set()).add(ref_)  # no room: this ring goes round it
+                    for p_ in pcb.footprints[ref_].pads:
+                        hx, hy = (p_.size_x or 0.0) / 2, (p_.size_y or 0.0) / 2
+                        rtails.setdefault(k, []).extend((p_.global_x + sx * hx, p_.global_y + sy * hy)
+                                                        for sx in (-1, 1) for sy in (-1, 1))
+                    acted = True
+            if not acted:
+                break
+        folds = {k for k, rg_ in F.rings.items() if k not in near_k and min(
+            (float(p_[0]) - float(rg_.pts[0][0])) * td_[0] + (float(p_[1]) - float(rg_.pts[0][1])) * td_[1]
+            for p_ in rg_.pts) < -bd.LPITCH}
+        if not folds:
             break
-    _branches(F, ctx, pcb, dpads, near, tails, north, width)
+        near_k = near_k | folds
     short = set()
     for k, ring in F.rings.items():
-        if k in F.branch:
-            continue                                    # (a branch's lanes land off it: none ends from the trunk)
         mem = [n for n in F.M if F.cls.get(n) == k]
         entry = max(ring.project_pt(F.spine.xy(F.Hk[k], F.o_h[n]))[0] for n in mem) + 2 * bd.LANE_MIN
         short |= {n for n in mem if ring.project_pt(F.land[n])[0] < entry}
     if short:
         return build(ctx, dest_all, _trunk | frozenset(short))
     return F
-
-
-def _box_run(a, b, box, n=64):
-    """the length of the straight a->b inside box (whole_ends._box_run)"""
-    k = 0
-    for j in range(n):
-        t = (j + 0.5) / n
-        x, y = a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t
-        if box[0] < x < box[2] and box[1] < y < box[3]:
-            k += 1
-    return k / n * math.hypot(b[0] - a[0], b[1] - a[1])
-
-
-def _round_corner(p0, p1, box, tol=0.05):
-    """the corner of `box` a lane from p0 to p1 goes round where its straight runs through the box -- the shorter
-    detour whose two legs clear it (whole_ends.corner_slope's) -- None where the straight is clear, or no corner is"""
-    if _box_run(p0, p1, box) < tol:
-        return None
-    best = None
-    for c in ((box[0], box[1]), (box[0], box[3]), (box[2], box[1]), (box[2], box[3])):
-        if _box_run(p0, c, box) > tol or _box_run(c, p1, box) > tol:
-            continue
-        d = math.hypot(c[0] - p0[0], c[1] - p0[1]) + math.hypot(p1[0] - c[0], p1[1] - c[1])
-        if best is None or d < best[0]:
-            best = (d, c)
-    return None if best is None else best[1]
-
-
-def _hk_floor(F, k, mem, sg, s0, o_start, hull):
-    """(probe FRAME_HK_FLOOR) ring k's start along the trunk no earlier than its lanes that go round the SOURCE's corner
-    can reach their places on its stack: the corner's s, and the climb from the corner's offset to the lane's stack
-    offset at 45 degrees (a lane pitch more) -- the ring started at the handoff line alone, the zynq LVDS's S ring 0.5 mm
-    of route past U1's south-east corner, and the E-face lanes rounding it paid 2 mm climbing onto it (whole_ends'
-    ENDS_CORNER already prices the lanes as arriving there). Capped short of the hull's outermost point on the ring's
-    side (the ring must start before the corner it wraps) and outside the hull"""
-    best, why = s0, None
-    for n in mem:
-        c_ = _round_corner(F.start[n], F.spine.xy(s0, F.o_h[n]), F.SB)
-        if c_ is None:
-            continue
-        sc_, oc_ = (float(v) for v in F.spine.project_pt(c_))
-        need_ = sc_ + abs(F.o_h[n] - oc_) + bd.LANE_MIN
-        if need_ > best:
-            best, why = need_, (n, c_)
-    if why is None:
-        return s0
-    far_ = max(hull, key=lambda p_: sg * float(F.spine.project_pt(p_)[1]))
-    cap_ = float(F.spine.project_pt(far_)[0]) - bd.LANE_MIN
-    s1 = min(best, cap_)
-    while s1 > s0 and _inside(F.spine.xy(s1, o_start), hull, 2 * bd.LPITCH):
-        s1 -= bd.LANE_MIN / 5
-    s1 = max(s0, s1)
-    print(f'   ring {k} start floored {s0:.2f} -> {s1:.2f} (wanted {best:.2f} for {why[0]} round the source corner '
-          f'({why[1][0]:.2f}, {why[1][1]:.2f}); cap {cap_:.2f})')
-    return s1
-
-
-def _ring_start(F, k, near, s0, o_start, hull, side=None):
-    """(probe FRAME_RING_START=1, or =2 with `side` the ring's sign of o: the lanes berthing on the ring's own side of
-    the trunk alone, the ones its lanes stack outside of) ring k's start along the trunk a lane pitch past the LAST
-    lane the trunk berths: the facing face stands across the spine at a tilt, so its berths lie along the trunk from
-    the first (H0, where both rings started) some way on, and a ring started at H0 left the trunk while trunk lanes
-    still ran beside it to their berths, the two frames keeping no order between their lanes -- and on the tilted
-    handoff line a ring's stack stood behind the source's corner (zynq LVDS K47: the S ring's 2.4 mm behind U1's east
-    face, its lanes off that face climbing at slopes of 8 to 10 past the corner). Moved back along the trunk until its
-    start clears the hull, as the start at H0 is"""
-    on = [n for n in near if side is None or side * F.se[n][1] > 0]
-    if not on:
-        return s0
-    want = max(F.se[n][0] for n in on) + bd.LANE_MIN
-    s1 = want
-    while s1 > s0 and _inside(F.spine.xy(s1, o_start), hull, 2 * bd.LPITCH):
-        s1 -= bd.LANE_MIN / 5
-    s1 = max(s0, s1)
-    if s1 > s0 + 1e-9:
-        print(f'   ring {k} start past the trunk\'s last berth {s0:.2f} -> {s1:.2f} (wanted {want:.2f})')
-    return s1
 
 
 def _rings_round(p_):
@@ -798,65 +1636,113 @@ def _rings_round(p_):
     return bool((p_.drill or 0) > 0 or '*.Cu' in p_.layers or set(RL) <= set(p_.layers))
 
 
-def _stack_rings(F, ctx, pcb, src, dest, dpads, near, tails, north, width, cen, in_hull, packed):
+def _past_part(F, pcb, ref, k, dpads, north, need):
+    """the place along the trunk (its s) PAST part `ref` from which ring `k` can leave it, or None: the part's copper
+    the rings go round ends, along the trunk, before the destination's copper on the ring's side of the trunk begins,
+    and the corridor between the two is wide enough for the ring's lanes (`need` mm of them side by side) and their
+    clearances. A destination of several parts has a ragged front: a header beside the part nearest the source,
+    standing in front of a part 6 mm further on, was read on the handoff line alone, joined the hull, and a ring's
+    eleven lanes went round its far end -- 63 mm of ring for berths 25 mm from the source"""
+    sg = north if k == 'N' else -north
+    side = [float(F.spine.project_pt(p_)[0]) for p_ in dpads if sg * float(F.spine.project_pt(p_)[1]) > 0]
+    cs = [(p_.global_x + sx * (p_.size_x or 0.0) / 2, p_.global_y + sy * (p_.size_y or 0.0) / 2)
+          for p_ in pcb.footprints[ref].pads if _rings_round(p_) for sx in (-1, 1) for sy in (-1, 1)]
+    if not side or not cs:
+        return None
+    s_part = max(float(F.spine.project_pt(c_)[0]) for c_ in cs)
+    reach = bd.TRACK / 2 + bd.CLEAR + bd.LPITCH
+    if min(side) - s_part < need + 2 * reach or s_part <= F.H0 - 1e-9:
+        return None
+    return s_part + reach
+
+
+def _stack_rings(F, ctx, pcb, src, dest, dpads, near, tails, north, width, cen, in_hull, packed, near_k=frozenset(),
+                 rtails=None, ahead=None):
     """each ring's lanes stacked on the handoff line outside the hull (F.o_h) -- or, a ring in `packed`, from that
-    edge, between the destination and a part on its stack -- its start and spine (F.Hk, F.rings). Returns (hits,
+    edge, between the destination and a part on its stack; a ring in `near_k` from the hull's near corner (build: its
+    spine folded back from the whole hull's) -- its start and spine (F.Hk, F.rings). Returns (hits,
     room): hits {ring: [(part, its copper's nearest offset toward the destination, along the ring's side)]} for the
     parts (none in the hull) whose copper lies on a ring's stack -- within a clearance of its outermost lane's copper,
     on the handoff line from the ring's start out; room {ring: (the destination's copper's farthest offset on that
-    side, the facing face's lanes' edge, the ring's lanes' width)}"""
-    PM = [n for n in F.M if F.dest_of[n] == dest]           # (the trunk destination's lanes: a branch's are not round it)
-    hull = dpads + [F.bend[n] for n in PM] + tails
-    rpad = max((max(p.size_x or 0.0, p.size_y or 0.0) / 2 for p in pcb.footprints[dest].pads), default=0.0)
+    side, the facing face's lanes' edge, the ring's lanes' width)}. `tails` the hull's points both rings go round;
+    `rtails` {ring: points} a part's that ring alone goes round, `in_hull` {ring: those parts}"""
+    PM = F.PM
+    rtails = rtails or {}
+    own = lambda k: tails + rtails.get(k, [])          # noqa: E731  (ring k's hull points past the destination's)
+    rpad = max((max(p.size_x or 0.0, p.size_y or 0.0) / 2 for r in F.dests for p in pcb.footprints[r].pads),
+               default=0.0)
     # each ring lane's offset on the handoff line, from the ORDER (the berths', north to south), stacked innermost first
     # a lane apart OUTSIDE its ring's own edge: beyond the outermost near-face berth, and beyond the hull on that side
     # by the ring's margin -- so the ring starts outside the destination's corner and leaves the trunk along it, every
     # lane crossing the handoff line onto the ring where it stands (stacked from the near-face berths alone, K51's south
     # ring began inside the corner, ran down its west face, and its lanes met it up to 2 mm apart)
     edge = {}
-    F.stack_out = {}
     for k in ('N', 'S'):
         sg = north if k == 'N' else -north
         # (the outermost near-face lane's own room outside its centre: a pair's is half its pitch more)
         near_edge = max((sg * F.se[n][1] + (width(n) - bd.LANE_MIN) / 2 for n in near), default=-bd.LANE_MIN / 2)
-        hull_edge = max(sg * F.spine.project_pt(p_)[1] for p_ in hull) + 2 * bd.LPITCH - bd.LANE_MIN
-        edge[k] = max(near_edge, hull_edge) if k not in packed else min(max(near_edge, hull_edge), packed[k])
+        pts_ = [F.spine.project_pt(p_) for p_ in dpads + [F.bend[n] for n in PM] + own(k)]
+        e_all = max(sg * o_ for _u, o_ in pts_) + 2 * bd.LPITCH - bd.LANE_MIN
         mem = [n for n in F.final if F.cls.get(n) == k]
+        e_ = max(near_edge, e_all)
+        if k in (ahead or {}):
+            # (a ring leaving the trunk PAST a part, beside the destination's side and no longer before its corner:
+            # its start a lane pitch inside its innermost lane must clear the hull there by two, as the start below
+            # is tested -- a lane pitch further out than a ring that starts before the corner)
+            e_ = max(e_, e_all + bd.LPITCH + bd.LANE_MIN / 5)
+        if k in near_k and mem:
+            # (a ring whose spine FOLDED BACK from the whole hull's edge: the hull WHERE ITS LANES CROSS the handoff
+            # line -- its copper up to two lane pitches past the arrival, the destination's near corner on that side --
+            # out only as far as the ring's start on the arrival line then clears the hull (a lane pitch inside its
+            # innermost lane, two lane pitches off it: the start below). A trunk slanted to a wide destination stacked
+            # its ring from the FAR corner's offset: a memory bus's south ring began 4.7 mm out where its near corner
+            # stood 1.4 mm out, its spine ran back 1.9 mm along the trunk round the corner, and the clock pair's planned
+            # path folded back on itself there and was not laid. Read off the near corner on every ring, the rings of
+            # a bus whose destination's face leans out only a little lost the corner lanes to the trunk -- one met the
+            # ring's next lane at pitch 0, and an escape bus's ends were chosen again, 4 nets open)
+            loc_ = [sg * o_ for u_, o_ in pts_ if u_ <= F.H0 + 2 * bd.LPITCH] or [sg * o_ for _u, o_ in pts_]
+            e_ = max(near_edge, max(loc_) + 2 * bd.LPITCH - bd.LANE_MIN)
+            w_in = width(mem[-1] if k == 'N' else mem[0])
+            hk_hull = dpads + [F.gland.get(n, F.bend[n]) for n in mem] + own(k)
+            o_st = lambda e: sg * (e + w_in / 2 + bd.LANE_MIN / 2) - sg * bd.LPITCH
+            while e_ < e_all and _inside(F.spine.xy(F.H0, o_st(e_)), hk_hull, 2 * bd.LPITCH):
+                e_ = min(e_ + bd.LANE_MIN / 5, e_all)
+        edge[k] = e_ if k not in packed else min(e_, packed[k])
         at = edge[k]
+        sq_ = (getattr(F, 'ring_squeeze', None) or {}).get(k, 1.0) if k in packed else 1.0
         for n in (mem[::-1] if k == 'N' else mem):
-            F.o_h[n] = sg * (at + width(n) / 2 + bd.LANE_MIN / 2)
-            at += width(n)
-        F.stack_out[k] = at                             # (the stack's outer edge on that side: a branch's starts past it)
+            F.o_h[n] = sg * (at + sq_ * width(n) / 2 + bd.LANE_MIN / 2)
+            at += sq_ * width(n)
     F.rings, F.Hk = {}, {}
-    for k in sorted(set(F.cls.values()) - set(F.branch)):
+    wound = not (F.group.far_cut(F.dcut) if F.group else far_cut(F.dcut))
+    for k in sorted(set(F.cls.values())):
         mem = [n for n in F.M if F.cls.get(n) == k]
         sg = north if k == 'N' else -north
-        stubs = [F.bend[n] for n in mem]
+        stubs = [F.gland.get(n, F.bend[n]) for n in mem]
         # the ring's lead-in runs taut from its start to where it grazes the hull (corridor.build_wrap_spine), so the
         # start stands OUTSIDE the hull: a lane pitch inside the innermost ring lane on the arrival line, moved back
         # along the trunk until it clears the hull by two lane pitches
         o_start = F.o_h[min(mem, key=lambda n: sg * F.o_h[n])] - sg * bd.LPITCH
-        s_start = F.H0
-        hull = dpads + stubs + tails
+        s_start = max(F.H0, (ahead or {}).get(k, F.H0))      # (past a part with no room inside: _past_part)
+        hull = dpads + stubs + own(k)
         while _inside(F.spine.xy(s_start, o_start), hull, 2 * bd.LPITCH) and s_start > 0:
             s_start -= bd.LANE_MIN / 5
-        if (awx_settings.get('FRAME_HK_FLOOR') or '0') == '1':
-            s_start = _hk_floor(F, k, mem, sg, s_start, o_start, hull)
-        if (awx_settings.get('FRAME_RING_START') or '0') in ('1', '2'):
-            s_start = _ring_start(F, k, near, s_start, o_start, hull,
-                                  side=sg if awx_settings.get('FRAME_RING_START') == '2' else None)
         ccw = sum(bd.sweep_round(ctx.paths[n], cen) for n in mem) > 0
-        if not far_cut(F.dcut):
+        if wound or F.group:
             # (a cut off the far face: a ring's lanes past the far face are WOUND round it, their taut paths the short
-            # way round the other side -- the ring runs the way its class goes, from the facing face round its side)
+            # way round the other side -- the ring runs the way its class goes, from the facing face round its side.
+            # So round a GROUP always: a taut path runs between and through its parts, its sweep round their centre
+            # no side of anything -- the back row's lanes swept the north ring backwards, into a 9 mm hook)
             DB_ = F.DB
             wn = ((DB_[0], (DB_[1] + DB_[3]) / 2), ((DB_[0] + DB_[2]) / 2, DB_[1]), (DB_[2], (DB_[1] + DB_[3]) / 2))
             ccw = (bd.sweep_round(list(wn), cen) > 0) == (k == 'N')
         F.Hk[k] = float(s_start)                         # this ring's lanes leave the trunk here
         _core, F.rings[k] = bd.ring_spine(dpads, [F.spine.xy(s_start, F.o_h[n]) for n in mem], stubs,
                                           F.spine.xy(s_start, o_start), ccw, tuple(float(v) for v in F.spine.d[-1]),
-                                          tails, wrap_side=not far_cut(F.dcut))
+                                          own(k), wrap_side=wound)
     hits, room = {}, {}
+    d_u = [float(F.spine.project_pt(p_)[0]) for p_ in dpads]
+    d_lo, d_hi = min(d_u), max(d_u)             # (the destination's extent along the trunk)
     for k in F.rings:
         mem = [n for n in F.M if F.cls.get(n) == k]
         sg = north if k == 'N' else -north
@@ -870,75 +1756,31 @@ def _stack_rings(F, ctx, pcb, src, dest, dpads, near, tails, north, width, cen, 
         b = F.spine.xy(F.Hk[k], F.o_h[out_])                                             # its outermost lane
         reach = (width(out_) - bd.LANE_MIN) / 2 + bd.TRACK / 2 + bd.CLEAR                 # its copper and a clearance
         for ref_, fp_ in pcb.footprints.items():
-            if ref_ in (src, dest) or ref_ in in_hull:
+            if ref_ in (src, *F.dests) or ref_ in in_hull.get(k, ()):
                 continue
             rects = [(p_.global_x - (p_.size_x or 0.0) / 2, p_.global_y - (p_.size_y or 0.0) / 2,
                       p_.global_x + (p_.size_x or 0.0) / 2, p_.global_y + (p_.size_y or 0.0) / 2) for p_ in fp_.pads
                      if _rings_round(p_)]
             if any(_seg_rect(a, b, r_) < reach - 1e-9 for r_ in rects):
-                inner = min(o_of(c_) for r_ in rects for c_ in ((r_[0], r_[1]), (r_[0], r_[3]), (r_[2], r_[1]),
-                                                                  (r_[2], r_[3])))
+                # (its nearest copper where the ring runs: beside the destination, along the trunk -- a header the
+                # length of the board, its far end over the source where the slanted trunk runs nearer, read 2.4 mm
+                # nearer than it stands beside the memory, and the ring went round it on the board's edge)
+                cs_ = [c_ for r_ in rects for c_ in ((r_[0], r_[1]), (r_[0], r_[3]), (r_[2], r_[1]), (r_[2], r_[3]))]
+                loc_ = [c_ for c_ in cs_ if d_lo <= F.spine.project_pt(c_)[0] <= d_hi]
+                inner = min(o_of(c_) for c_ in (loc_ or cs_))
                 hits.setdefault(k, []).append((ref_, inner))
     return hits, room
 
 
-BRANCH_DEG = 45.0       # a branch turns off the trunk no steeper than this toward its part's centre
-
-
-def _branches(F, ctx, pcb, dpads, near, tails, north, width):
-    """each BRANCH (DEST naming several parts, the trunk's destination the first): its lanes stacked on the handoff
-    line outside the trunk destination's stack on their side (F.o_h; a nearer branch inside a farther one), and its
-    spine (F.rings): ALONG the trunk from where its lanes leave it (F.Hk) to its CORNER, then straight to the branch's
-    part's centre and past it, its lanes landing off it in their order round the part as the near face's land off the
-    trunk (their berths face the source, fanout_from_plan). The corner stands where that straight leaves the trunk no
-    steeper than BRANCH_DEG, no later than the trunk destination's own ring on that side and outside its hull; the
-    lanes leave the trunk before it by the room their stack turns in. (Along the trunk first: the stack stands square
-    to the trunk, and met at a slant it is a lane pitch times cos 45 apart across the branch.)"""
-    if not F.branch:
-        return
-    hull0 = dpads + [F.bend[n] for n in F.M if F.dest_of[n] == F.dst] + tails
-    for side in ('N', 'S'):
-        sg = north if side == 'N' else -north
-        at = F.stack_out[side]
-        for k in sorted((k_ for k_, b_ in F.branch.items() if branch_side(F.rank[b_]) == side),
-                        key=lambda k_: abs(F.rank[F.branch[k_]])):
-            mem = [n for n in F.final if F.cls.get(n) == k]
-            if not mem:
-                continue
-            for n in (mem[::-1] if side == 'N' else mem):
-                F.o_h[n] = sg * (at + width(n) / 2 + bd.LANE_MIN / 2)
-                at += width(n)
-            o_start = F.o_h[min(mem, key=lambda n: sg * F.o_h[n])] - sg * bd.LPITCH
-            B_ = F.DBs[F.branch[k]]
-            c_ = ((B_[0] + B_[2]) / 2, (B_[1] + B_[3]) / 2)
-            sc_, oc_ = (float(v) for v in F.spine.project_pt(c_))
-            s_cnr = min([F.H0, sc_ - abs(oc_ - o_start) / math.tan(math.radians(BRANCH_DEG))]
-                        + ([F.Hk[side]] if side in F.Hk else []))
-            while _inside(F.spine.xy(s_cnr, o_start), hull0, 2 * bd.LPITCH) and s_cnr > 0:
-                s_cnr -= bd.LANE_MIN / 5
-            # (the lanes leave the trunk before the corner by where their own offset line on the leg along it ends --
-            # the outermost's, its offset across the branch times tan of half the turn -- and two lane pitches: nearer,
-            # the outer lanes' handoffs projected onto the turned leg, at a slant)
-            o_out = max(sg * F.o_h[n] for n in mem) - sg * o_start
-            lead = o_out * math.tan(math.radians(BRANCH_DEG / 2)) + 2 * bd.LPITCH
-            F.Hk[k] = float(max(s_cnr - lead, 0.0))
-            cnr = np.array(F.spine.xy(s_cnr, o_start), dtype=float)
-            d_ = np.array(c_) - cnr
-            d_ /= np.hypot(*d_)
-            fwd = math.hypot(B_[2] - B_[0], B_[3] - B_[1]) / 2 + bd.LPITCH
-            # (from a little behind the handoff points, as ring_spine extends a ring back past them)
-            F.rings[k] = cr.Spine([tuple(F.spine.xy(F.Hk[k] - 0.3, o_start)), tuple(cnr),
-                                   tuple(np.array(c_) + d_ * fwd)])
-
-
-def room_inside(e_, near_e, sum_w, inner, track, clear, lane_min):
+def room_inside(e_, near_e, sum_w, inner, track, clear, lane_min, layers=1):
     """the stack's edge (the `edge` a ring's lanes are stacked from: a lane's pitch inside its first lane) that packs a
     ring's lanes between the destination's copper (its farthest offset on the ring's side, `e_`) and a part's nearest
     copper (`inner`), never inside the facing face's lanes (`near_e`); None when they do not fit. `sum_w`: the ring's
     lanes' widths (a lane's pitch each, a pair's more). Its first lane's copper a clearance off the destination's, its
-    last's a clearance off the part's"""
+    last's a clearance off the part's. `layers`: the layers the lanes stack across (build: a ring's signal layers on more
+    routing layers than two), each holding its share of them"""
     edge = max(near_e, e_ + clear + track / 2 - lane_min)
-    return edge if edge + sum_w + track / 2 + clear <= inner + 1e-9 else None
+    return edge if edge + sum_w / max(1, layers) + track / 2 + clear <= inner + 1e-9 else None
 
 
 def _seg_rect(a, b, r):
