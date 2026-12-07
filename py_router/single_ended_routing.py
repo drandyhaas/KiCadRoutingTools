@@ -2085,6 +2085,45 @@ def _print_obstacle_map(obstacles: 'GridObstacleMap', center_gx: int, center_gy:
         print(f"{print_prefix}    {''.join(row)}")
 
 
+def _near_blocked_masks(blocked, segs, vias, pads, expansion_grid,
+                        via_expansion_grid):
+    """Row masks (segments, vias, pads) of the rows
+    `grid_router.identify_blocking_obstacles` can count against `blocked`.
+
+    The scan counts a segment when a cell of its grid line has a blocked
+    cell within `expansion_grid` (Chebyshev), a via within
+    `via_expansion_grid` of its centre, a pad within its own (exp_x, exp_y)
+    box. Every cell of a segment's line lies in the box of its two ends, so a
+    row whose box, grown by its reach, misses the box of the blocked cells is
+    counted for none of them: leaving it out changes no count. The masks keep
+    row order, and with nothing blocked every row is kept (the scan then
+    counts nothing either way)."""
+    if not len(blocked):
+        return (np.ones(len(segs), dtype=bool), np.ones(len(vias), dtype=bool),
+                np.ones(len(pads), dtype=bool))
+    bx0, by0 = int(blocked[:, 0].min()), int(blocked[:, 1].min())
+    bx1, by1 = int(blocked[:, 0].max()), int(blocked[:, 1].max())
+    e, ve = expansion_grid, via_expansion_grid
+    if len(segs):
+        near_s = ((np.maximum(segs[:, 0], segs[:, 2]) >= bx0 - e)
+                  & (np.minimum(segs[:, 0], segs[:, 2]) <= bx1 + e)
+                  & (np.maximum(segs[:, 1], segs[:, 3]) >= by0 - e)
+                  & (np.minimum(segs[:, 1], segs[:, 3]) <= by1 + e))
+    else:
+        near_s = np.ones(0, dtype=bool)
+    if len(vias):
+        near_v = ((vias[:, 0] >= bx0 - ve) & (vias[:, 0] <= bx1 + ve)
+                  & (vias[:, 1] >= by0 - ve) & (vias[:, 1] <= by1 + ve))
+    else:
+        near_v = np.ones(0, dtype=bool)
+    if len(pads):
+        near_p = ((pads[:, 0] + pads[:, 2] >= bx0) & (pads[:, 0] - pads[:, 2] <= bx1)
+                  & (pads[:, 1] + pads[:, 3] >= by0) & (pads[:, 1] - pads[:, 3] <= by1))
+    else:
+        near_p = np.ones(0, dtype=bool)
+    return near_s, near_v, near_p
+
+
 def _identify_blocking_obstacles(
     blocked_positions: List[Tuple[int, int, int]],
     pcb_data: PCBData,
@@ -2194,17 +2233,23 @@ def _identify_blocking_obstacles(
         pcb_data._blockid_geom_memo = (_gkey, segs_all, vias_all, pads_all,
                                        seg_lifts)
 
+    # Only the rows that can reach a blocked cell go to the scan
+    # (`_near_blocked_masks`): it walks every row it is given, and a board
+    # carries its whole copper here for a frontier a few cells wide.
+    near_s, near_v, near_p = _near_blocked_masks(
+        blocked, segs_all, vias_all, pads_all,
+        int(expansion_grid), int(via_expansion_grid))
     if len(segs_all):
         keep = segs_all[:, 5] != current_net_id
         for row, lift in seg_lifts.items():
             if current_net_id in lift:
                 keep[row] = False
-        segs = segs_all[keep]
+        segs = segs_all[keep & near_s]
     else:
         segs = segs_all
-    vias = vias_all[vias_all[:, 2] != current_net_id] if len(vias_all) \
+    vias = vias_all[(vias_all[:, 2] != current_net_id) & near_v] if len(vias_all) \
         else vias_all
-    pads = pads_all[pads_all[:, 4] != current_net_id] if len(pads_all) \
+    pads = pads_all[(pads_all[:, 4] != current_net_id) & near_p] if len(pads_all) \
         else pads_all
 
     # Two calls, split by obstacle KIND (run-6 fix): copper (segments+vias,
