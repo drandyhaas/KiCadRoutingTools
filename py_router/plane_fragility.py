@@ -217,7 +217,8 @@ def _rasterize_polygon(poly, coord, gx0, gy0, W, H) -> np.ndarray:
 
 def _erode_depth(mask: np.ndarray, depth: int) -> np.ndarray:
     """Capped 4-neighbour erosion distance (int16): 0 outside fill, d = steps
-    to the boundary, capped at `depth`. Pure numpy slicing, no scipy."""
+    to the boundary, capped at `depth`. Pure numpy slicing, no scipy.
+    (`_erode_depth_dt` makes the same numbers another way.)"""
     dist = np.zeros(mask.shape, dtype=np.int16)
     cur = mask.copy()
     for d in range(1, depth + 1):
@@ -242,6 +243,39 @@ def _erode_depth(mask: np.ndarray, depth: int) -> np.ndarray:
     # static path shares this helper (measured: identical to the pre-#466
     # static implementation, which had no such branch).
     return dist
+
+
+def _erode_depth_dt(mask: np.ndarray, depth: int) -> np.ndarray:
+    """`_erode_depth`, cell for cell, from a distance transform: the d-th
+    erosion by the 4-neighbour cross (cells past the array's edge count as
+    fill) keeps exactly the cells whose city-block distance to the nearest
+    unfilled cell of the array exceeds d, so the band it peels off is the
+    cells at distance d; that distance is separable -- the nearest unfilled
+    cell down each column, then a min-plus pass along each row, each a
+    running min. A dozen whole-array passes whatever the depth, where the
+    rounds make ~9 a round until nothing is left: the #466 refresh's windows
+    (a route's box plus the 20-cell ramp, mostly deep fill) take this one,
+    and windows that erode away in a few rounds keep the rounds."""
+    H, W = mask.shape
+    if depth <= 0 or H == 0 or W == 0:
+        return np.zeros(mask.shape, dtype=np.int16)
+    m = mask.astype(bool, copy=False)
+    # "no unfilled cell": past any distance inside the array, and past depth
+    big = max(H + W, depth) + 2
+    ys = np.arange(H, dtype=np.int32)[:, None]
+    # the nearest unfilled cell at or above, and at or below, in each column
+    above = np.maximum.accumulate(np.where(m, np.int32(-big), ys), axis=0)
+    below = np.minimum.accumulate(
+        np.where(m, np.int32(2 * big), ys)[::-1], axis=0)[::-1]
+    col = np.minimum(ys - above, below - ys)
+    np.minimum(col, big, out=col)
+    xs = np.arange(W, dtype=np.int32)[None, :]
+    # min over x' of |x - x'| + col[x'], from the left and from the right
+    left = np.minimum.accumulate(col - xs, axis=1) + xs
+    right = np.minimum.accumulate((col + xs)[:, ::-1], axis=1)[:, ::-1] - xs
+    dist = np.minimum(left, right)
+    dist[dist > depth] = 0              # (deeper than the ramp: see above)
+    return dist.astype(np.int16)
 
 
 class _PourState:
@@ -443,7 +477,7 @@ class FragilityField:
             ci0 = max(0, wi0 - self.depth); ci1 = min(st.W, wi1 + self.depth)
             cj0 = max(0, wj0 - self.depth); cj1 = min(st.H, wj1 + self.depth)
             self._carve_window(st, pcb_data, cj0, cj1, ci0, ci1)
-            dist = _erode_depth(st.mask[cj0:cj1, ci0:ci1], self.depth)
+            dist = _erode_depth_dt(st.mask[cj0:cj1, ci0:ci1], self.depth)
             st.dist[wj0:wj1, wi0:wi1] = dist[wj0 - cj0:wj1 - cj0,
                                              wi0 - ci0:wi1 - ci0]
             # The COMPUTE window: _carve_window rebuilt st.mask out to cj0/cj1
