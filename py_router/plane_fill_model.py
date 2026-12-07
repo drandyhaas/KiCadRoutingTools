@@ -490,6 +490,47 @@ def _higher_pours(pcb_data, zone):
         key=lambda o: -(getattr(o, 'priority', 0) or 0))
 
 
+def _rings_sig(rings):
+    return tuple(tuple((q[0], q[1]) for q in r) for r in rings or ())
+
+
+def _static_sig(pcb_data, zone):
+    """Everything a model is stamped from besides the foreign vias and
+    tracks, as one value: the pads as the stamps read them, the zone's own
+    rules and outline, its edge gap, the board's outline, cut-outs and
+    pour keep-outs. The updater stamps none of it again, so a model whose
+    value has moved is built anew (a pad swapped to another net keeps its
+    old clearance otherwise)."""
+    pads = []
+    for plist in (getattr(pcb_data, 'pads_by_net', None) or {}).values():
+        for p in plist:
+            polys = getattr(p, 'polygons', None)
+            pads.append((
+                p.net_id, p.global_x, p.global_y, p.size_x, p.size_y,
+                p.shape, p.drill, p.pad_type, tuple(p.layers),
+                getattr(p, 'rect_rotation', 0.0),
+                getattr(p, 'local_clearance', 0.0),
+                getattr(p, 'zone_connection', None),
+                getattr(p, 'hole_x', None), getattr(p, 'hole_y', None),
+                getattr(p, 'drill_w', 0.0), getattr(p, 'drill_h', 0.0),
+                _rings_sig(polys) if polys else None))
+    bi = pcb_data.board_info
+    from check_drc import board_edge_geometry
+    kos = tuple(
+        (tuple(sorted(ko.get('layers') or ())),
+         _rings_sig([ko.get('polygon') or []] + list(ko.get('holes') or [])))
+        for ko in (getattr(bi, 'keepouts', None) or [])
+        if not ko.get('copper_pour_allowed', True))
+    return hash((
+        tuple(pads), zone.net_id, zone.layer, zone.clearance,
+        zone.min_thickness, getattr(zone, 'pad_connection', None),
+        _rings_sig([zone.polygon] + list(getattr(zone, 'holes', None) or ())),
+        zone_edge_gap(pcb_data, zone.net_id, zone.layer),
+        _rings_sig(board_edge_geometry(bi, rect_ring=True)[1]),
+        _rings_sig(getattr(bi, 'board_cutouts', None)),
+        _rings_sig(getattr(bi, 'board_edge_contours', None)), kos))
+
+
 def _first_cells(labels, n):
     """The flat index of the first cell, in raster order, of each label
     1..n (entry 0 unused), or None when the labels are not numbered in the
@@ -601,7 +642,7 @@ class _Inc:
     at."""
     __slots__ = ('links', 'free', 'clip', 'c', 'first', 'static_ops',
                  'index', 'geo', 'clips', 'outer_rings', 'er', 'fc', 'rho',
-                 'guard_base', 'nc', 'hc')
+                 'guard_base', 'nc', 'hc', 'sig')
 
     def __init__(self, **kw):
         for k, v in kw.items():
@@ -1342,7 +1383,8 @@ class ZoneFillModel:
                 c=_narrow(c, self._n), first=first,
                 static_ops=_carves[_n_dyn:], index=None, geo=_geo,
                 clips=_clips, outer_rings=_outer_rings, er=_er, fc=fc,
-                rho=rho, guard_base=guard_base, nc=dict(_nc), hc=_hc)
+                rho=rho, guard_base=guard_base, nc=dict(_nc), hc=_hc,
+                sig=_static_sig(pcb_data, zone))
 
     def _label(self, links, free, keep=False):
         """Set `labels` (and the component count) from the dilated core
@@ -1429,10 +1471,10 @@ class ZoneFillModel:
 
     def _update_window(self, inc, a0, a1, b0, b1, local):
         """Make the core samples [a0:a1) x [b0:b1) (whole fill cells) and
-        their fill cells again from the knock-outs as they now stand, and,
-        while `local`, the labels with them. Returns whether the labels
-        are up to date; False leaves them to a labelling of the whole
-        raster."""
+        their fill cells' free mask again from the knock-outs as they now
+        stand, and, while `local`, the pre-inflate labels with them.
+        Returns whether those labels are up to date; False leaves them to
+        a labelling of the whole raster."""
         sub, fc, er = self._sub, inc.fc, inc.er
         x0, y0 = self.x0, self.y0
         fnx, fny = self.nx * sub, self.ny * sub
@@ -1473,11 +1515,17 @@ class ZoneFillModel:
         inc.links.put(a0, a1, b0, b1, links)
         after = before.copy()
         after[a0 - la0:a1 - la0, b0 - lb0:b1 - lb0] = links
-        if not np.array_equal(before, after) and not self._relabel_window(
-                inc, before, after, la0, lb0, a0, a1, b0, b1):
-            return False
-        # the inflate (a label changed by this window lies inside it: the
-        # changed tiles hold the inflate's reach)
+        return np.array_equal(before, after) or self._relabel_window(
+            inc, before, after, la0, lb0, a0, a1, b0, b1)
+
+    def _inflate_window(self, inc, a0, a1, b0, b1):
+        """`labels` on the fill cells of the core samples [a0:a1) x [b0:b1),
+        from the pre-inflate labels and the free mask as they stand. The
+        inflate reads the cells around the window too, so it is run once
+        every changed window holds its final pre-inflate labels: run
+        window by window it read a neighbour's old ones."""
+        sub = self._sub
+        i0, i1, j0, j1 = a0 // sub, a1 // sub, b0 // sub, b1 // sub
         ks = int(math.floor(self._spread))
         s0, s1 = max(0, i0 - ks), min(self.nx, i1 + ks)
         t0, t1 = max(0, j0 - ks), min(self.ny, j1 + ks)
@@ -1485,7 +1533,6 @@ class ZoneFillModel:
             i0 - s0:i1 - s0, j0 - t0:j1 - t0]
         sp[~inc.free.get(i0, i1, j0, j1)] = 0
         self.labels[i0:i1, j0:j1] = sp
-        return True
 
     def _relabel_window(self, inc, before, after, la0, lb0, a0, a1, b0, b1):
         """The core labels of the window [a0:a1) x [b0:b1) after its
@@ -1562,7 +1609,8 @@ class ZoneFillModel:
         self._inc = None
         if (float(kicad_fill_hole_clearance(pcb_data)) != inc.hc
                 or (getattr(pcb_data, _NC_ATTR, None) or {}) != inc.nc
-                or _higher_pours(pcb_data, zone)):
+                or _higher_pours(pcb_data, zone)
+                or _static_sig(pcb_data, zone) != inc.sig):
             return None
         sub, fc, er = self._sub, inc.fc, inc.er
         x0, y0 = self.x0, self.y0
@@ -1645,6 +1693,7 @@ class ZoneFillModel:
         m._copper_key = _copper_key(pcb_data)
         inc.geo = geo
         local = True
+        wins = []
         rows = {}
         for ti, tj in dirty:
             rows.setdefault(ti, []).append(tj)
@@ -1656,11 +1705,14 @@ class ZoneFillModel:
                 while (e + 1 < len(tjs) and tjs[e + 1] == tjs[e] + 1
                        and e + 1 - k < _UPDATE_RUN):
                     e += 1
-                local = m._update_window(
-                    inc, ti * T, min(fnx, (ti + 1) * T),
-                    tjs[k] * T, min(fny, (tjs[e] + 1) * T), local)
+                wins.append((ti * T, min(fnx, (ti + 1) * T),
+                             tjs[k] * T, min(fny, (tjs[e] + 1) * T)))
+                local = m._update_window(inc, *wins[-1], local)
                 k = e + 1
-        if not local:
+        if local:
+            for w in wins:
+                m._inflate_window(inc, *w)
+        else:
             c, inc.first = m._label(inc.links.all(), inc.free.all(), True)
             inc.c = _narrow(c, m._n)
         if inc.first is not None:

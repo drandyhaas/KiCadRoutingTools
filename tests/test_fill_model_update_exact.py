@@ -32,8 +32,15 @@ step of a sequence of added, removed and moved copper:
      piece cut in two, pieces joined to the rim differently (two of one
      component, and two of two), and a component whose first cell goes;
      and takes a plain hole
-  G. all of A-E again on the scipy-free labeller, the one KiCad's bundled
-     Python has
+  G. all of A-E, H and I again on the scipy-free labeller, the one KiCad's
+     bundled Python has
+  H. a neck narrower than min_thickness between a track and a via, lying
+     across the border of two update tiles: the inflate of one tile reads
+     the pre-inflate labels of the next, so it must wait until both hold
+     their final ones. Then a fixed-seed run of adds, rips and moves in
+     place crowded round tile corners
+  I. a pad moved between two updates (nothing the updater stamps again)
+     ends in a model that equals a fresh build: the model is built anew
 
     python3 tests/test_fill_model_update_exact.py
 """
@@ -253,6 +260,84 @@ def run_board(name, layer):
              lambda: (pcb.vias.remove(va), pcb.vias.remove(vb)))
         step('E. the third ripped', lambda: pcb.vias.remove(vc))
 
+    # H. a neck across a tile border
+    fc = model._inc.fc
+    tile = pfm._UPDATE_TILE
+    big = model.largest_component()
+
+    def is_open(x, y, r=2.0):
+        k = int(r / 0.5)
+        return all(model.query_component(x + 0.5 * a, y + 0.5 * b) == big
+                   for a in range(-k, k + 1) for b in range(-k, k + 1))
+    spot = next(((model.x0 + ti * tile * fc, model.y0 + tj * tile * fc)
+                 for ti in range(2, model.nx * model._sub // tile - 1)
+                 for tj in range(2, model.ny * model._sub // tile - 1)
+                 if is_open(model.x0 + ti * tile * fc,
+                            model.y0 + tj * tile * fc + 1.0)), None)
+    check('H. open fill found on a tile border', spot is not None)
+    if spot is not None:
+        xb, yt = spot[0], spot[1] + 1.0
+        tr = seg(xb - 1.5, yt, xb + 1.5, yt)
+        step('H. a track across a tile border',
+             lambda: pcb.segments.append(tr))
+        for gap in (0.06, 0.1, 0.14):
+            nv = via(round(xb + 0.02, 4),
+                     round(yt + (0.1 + zc) + r + gap, 4))
+            step(f'H. a via {gap} mm from it, on the border',
+                 lambda: pcb.vias.append(nv))
+            step('H. the via ripped', lambda: pcb.vias.remove(nv))
+        step('H. the track ripped', lambda: pcb.segments.remove(tr))
+    # H. crowded round three tile corners
+    import math
+    frng = random.Random(3)
+    nti = model.nx * model._sub // tile
+    ntj = model.ny * model._sub // tile
+    corners = [(model.x0 + frng.randrange(3, nti - 3) * tile * fc,
+                model.y0 + frng.randrange(3, ntj - 3) * tile * fc)
+               for _ in range(3)]
+    fv, fs = [], []
+
+    def near():
+        cx, cy = frng.choice(corners)
+        return (round(cx + frng.uniform(-1.6, 1.6), 3),
+                round(cy + frng.uniform(-1.6, 1.6), 3))
+    for k in range(40):
+        q = frng.random()
+        if q < 0.35 or not fv:
+            nv = via(*near(), frng.choice([0.45, 0.6, 0.8]),
+                     frng.choice([0.2, 0.3, 0.4]))
+            fv.append(nv)
+            step(f'H. crowd {k}: via added', lambda: pcb.vias.append(nv))
+        elif q < 0.6:
+            x, y = near()
+            a, ln = frng.uniform(0, 6.283), frng.choice([0.0, 0.4, 1.3, 3.0])
+            ns = seg(x, y, round(x + ln * math.cos(a), 3),
+                     round(y + ln * math.sin(a), 3),
+                     frng.choice([0.127, 0.2, 0.4]))
+            fs.append(ns)
+            step(f'H. crowd {k}: track added',
+                 lambda: pcb.segments.append(ns))
+        elif q < 0.75:
+            ov = fv.pop(frng.randrange(len(fv)))
+            step(f'H. crowd {k}: via ripped', lambda: pcb.vias.remove(ov))
+        elif q < 0.85 and fs:
+            os_ = fs.pop(frng.randrange(len(fs)))
+            step(f'H. crowd {k}: track ripped',
+                 lambda: pcb.segments.remove(os_))
+        elif q < 0.93:
+            mv = frng.choice(fv)
+            step(f'H. crowd {k}: via moved in place', lambda: setattr(
+                mv, 'x', round(mv.x + frng.uniform(-0.3, 0.3), 3)))
+        elif fs:
+            ms = frng.choice(fs)
+            step(f'H. crowd {k}: track moved in place', lambda: (
+                setattr(ms, 'end_x',
+                        round(ms.end_x + frng.uniform(-0.3, 0.3), 3)),
+                setattr(ms, 'width', frng.choice([0.127, 0.2, 0.4]))))
+    step('H. the crowd ripped', lambda: (
+        [pcb.vias.remove(x) for x in fv],
+        [pcb.segments.remove(x) for x in fs]))
+
     check('B. some steps were labelled from the tile rims alone',
           step_paths.count(0) >= 5, f'whole-raster labellings per step: '
           f'{step_paths}')
@@ -287,6 +372,25 @@ def run_board(name, layer):
     got = pfm.get_zone_model(pcb, zone)
     d = differences(got, pfm.ZoneFillModel(pcb, zone))
     check('D. and again after the via is ripped', not d, '; '.join(d))
+
+    # I. a pad of another net moved, then a via laid: the pad is not
+    # something the updater stamps again
+    pad = next(p for plist in pcb.pads_by_net.values() for p in plist
+               if p.net_id != zone.net_id
+               and (layer in p.layers or '*.Cu' in p.layers)
+               and bx0 + 3 < p.global_x < bx1 - 3
+               and by0 + 3 < p.global_y < by1 - 3)
+    pad.global_x += 0.7
+    v = via(*pt())
+    pcb.vias.append(v)
+    bump_copper_epoch(pcb)
+    got = pfm.get_zone_model(pcb, zone)
+    d = differences(got, pfm.ZoneFillModel(pcb, zone))
+    check('I. a pad moved before the update: equals a fresh build', not d,
+          '; '.join(d))
+    pad.global_x -= 0.7
+    pcb.vias.remove(v)
+    bump_copper_epoch(pcb)
 
 
 def rim_guards():

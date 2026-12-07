@@ -50,6 +50,14 @@ ROWS = [
   ('inflate-reads-no-margin', PFM,
    "        s0, s1 = max(0, i0 - ks), min(self.nx, i1 + ks)",
    "        s0, s1 = i0, i1"),
+  ('inflate-run-window-by-window', PFM,
+   "                local = m._update_window(inc, *wins[-1], local)",
+   "                local = m._update_window(inc, *wins[-1], local)\n"
+   "                if local:\n"
+   "                    m._inflate_window(inc, *wins.pop())"),
+  ('moved-pad-not-seen', PFM,
+   "                or _static_sig(pcb_data, zone) != inc.sig):",
+   "                or False):"),
   ('split-not-noticed', PFM,
    "        if nb != na:\n            return False",
    "        if False:\n            return False"),
