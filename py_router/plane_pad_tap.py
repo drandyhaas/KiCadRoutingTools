@@ -2016,13 +2016,6 @@ def tap_pad_with_escalation(
     return last_failure
 
 
-#: The line the pad check below prints for a pad the fill-aware grader finds on
-#: an island of its pour. A chain reads the pads back from a route pass's log by
-#: it (autoroute.pads_to_name), so the text is said once, here.
-PINCHED_PAD_LINE = ("    fill-model: pad {pad} "
-                    "reaches only a pinched fill island -- queued for repair")
-
-
 def find_unconnected_plane_pads(
     pcb_data: PCBData,
     net_id: int,
@@ -2132,8 +2125,8 @@ def find_unconnected_plane_pads(
                            None)
                 if _pl is None:
                     continue
-                print(PINCHED_PAD_LINE.format(
-                    pad=f"{_pad.component_ref}.{_pad.pad_number}"))
+                print(f"    fill-model: pad {_pad.component_ref}.{_pad.pad_number} "
+                      f"reaches only a pinched fill island -- queued for repair")
                 unconnected.append((_pad, _pl))
                 _have.add(_key)
     except Exception as _e:

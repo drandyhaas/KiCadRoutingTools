@@ -3009,8 +3009,8 @@ def plane_balls_grade(routed, refs, log=print, board=None, ask=()):
     the step laid (_bare_board), each net's piece there split by that copper into pieces here -- a ball in any but
     the largest of them (its pour's area, then its pads) was joined to the rest of its net before the step and is not
     after. Joined to SOME island is not joined to its net: on a two-layer board a memory bus's runs across its array
-    left 19 of its ground's 20 pieces cut off, every ball read joined. A rail poured in islands at its loads (route_
-    planes --islands-at-loads) is pieces before the step too, which the chain joins: only a piece the step split counts.
+    left 19 of its ground's 20 pieces cut off, every ball read joined. A pour already in pieces before the step is
+    pieces after it too, which the chain joins: only a piece the step split counts.
     ...and of the pads `ask` ('REF.PAD', any part's: a row part's pin too, which the plane balls leave out), those the
     same fill joins to a pour of their net: `on_pour`.
     {balls, joined, off: ['REF.PAD (net)'], cut: ['REF.PAD (net)'], islands: {net: count}, on_pour: ['REF.PAD'], secs};
