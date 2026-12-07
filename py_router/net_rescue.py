@@ -416,6 +416,17 @@ def _net_component_info(pcb_data, net_id):
     return len(comp_pads), comp_points, comp_pads
 
 
+def _gap_tries(parts):
+    """The gap tries a net in `parts` parts is given: each part but the main
+    one joined once, and each asked once in vain. A count of the net's own:
+    a fixed 8 stopped a 16-part rail at 8 parts with every try a join. It is
+    never fewer than the fixed 8 where that bound (5 parts or more), and
+    below 5 parts the tries end by themselves first: between two joins each
+    part is asked at most once (a gap that failed is not asked again), so a
+    net of k parts is asked at most k(k-1)/2 times."""
+    return 2 * (parts - 1)
+
+
 def _main_component(comp_pads):
     """Deterministic 'biggest' component: most pads, ties by smallest id."""
     return sorted(comp_pads.items(), key=lambda kv: (-len(kv[1]), kv[0]))[0][0]
@@ -2146,7 +2157,8 @@ def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
         failed_gaps = set()
         attempts = 0
         num = num0
-        while attempts < defaults.RESCUE_MAX_EDGES_PER_NET and num > 1:
+        tries = _gap_tries(num0)
+        while attempts < tries and num > 1:
             if cancel_check and cancel_check():
                 break  # additive copper: keep what landed, stop attempting
             main = _main_component(comp_pads)
@@ -2178,13 +2190,12 @@ def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
                         for p in comp_pads.get(gap_cid, []))
             if progress_callback:
                 progress_callback(_cand_idx + 1, len(candidates),
-                                  f"Rescue: {net_name} gap {attempts}/"
-                                  f"{defaults.RESCUE_MAX_EDGES_PER_NET}")
+                                  f"Rescue: {net_name} gap {attempts}/{tries}")
             _gst, _g0 = {}, time.time()
             result, used_cfg = _attempt_edge(pcb_data, net_id, gap, config,
                                              net_clearances,
                                              island_points=_isl, stats=_gst)
-            _gk = (attempts, defaults.RESCUE_MAX_EDGES_PER_NET, gap)
+            _gk = (attempts, tries, gap)
             if result is None:
                 print(_gap_line(*_gk, "no route", _gst, time.time() - _g0))
                 failed_gaps.add(key)
@@ -2616,7 +2627,8 @@ def _attempt_net_at_geometry(pcb_data, net_id, cfg, net_clearances,
     failed_gaps = set()
     attempts = 0
     num, comp_points, comp_pads = _net_component_info(pcb_data, net_id)
-    while attempts < defaults.RESCUE_MAX_EDGES_PER_NET and num > 1:
+    tries = _gap_tries(num)
+    while attempts < tries and num > 1:
         if cancel_check and cancel_check():
             break
         main = _main_component(comp_pads)
@@ -2649,7 +2661,7 @@ def _attempt_net_at_geometry(pcb_data, net_id, cfg, net_clearances,
         if split_err:
             src_over = tgt_over = None
         if progress:
-            progress(f"gap {attempts}/{defaults.RESCUE_MAX_EDGES_PER_NET}")
+            progress(f"gap {attempts}/{tries}")
         _gst, _g0 = {}, time.time()
         result = route_net_with_obstacles(pcb_data, net_id, cfg, obstacles,
                                           sources_override=src_over,
@@ -2658,7 +2670,7 @@ def _attempt_net_at_geometry(pcb_data, net_id, cfg, net_clearances,
         if stats is not None:
             for _k, _v in _gst.items():
                 stats[_k] = stats.get(_k, 0) + _v
-        _gk = (attempts, defaults.RESCUE_MAX_EDGES_PER_NET, gap)
+        _gk = (attempts, tries, gap)
         if not result or result.get('failed') \
                 or _tie_band_rejects(pcb_data, net_id, cfg, result,
                                      'whole-net edge'):
