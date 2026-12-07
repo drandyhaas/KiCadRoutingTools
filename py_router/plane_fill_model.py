@@ -1723,9 +1723,18 @@ class ZoneFillModel:
         """Label id of the biggest fill component (the plane proper); 0 if none."""
         if not self.ok or self._n == 0:
             return 0
+        # A count over every cell of the model, asked per graded net: kept
+        # for the label array it was counted on. Labels are written only
+        # while a model is being made (the build, and `updated` on the copy
+        # it returns, whose array is its own), never on one that was read.
+        memo = getattr(self, '_largest_memo', None)
+        if memo is not None and memo[0] is self.labels:
+            return memo[1]
         counts = np.bincount(self.labels.ravel())
         counts[0] = 0
-        return int(counts.argmax())
+        out = int(counts.argmax())
+        self._largest_memo = (self.labels, out)
+        return out
 
     def query_component(self, x, y, size: float = 0.0) -> Optional[int]:
         """Fill component id at (x, y): >0 = a component, 0 = no fill there,

@@ -41,6 +41,9 @@ step of a sequence of added, removed and moved copper:
      place crowded round tile corners
   I. a pad moved between two updates (nothing the updater stamps again)
      ends in a model that equals a fresh build: the model is built anew
+  J. the largest component, kept per model once counted, is counted on
+     each updated model's own labels and never carried from the model it
+     was made from
 
     python3 tests/test_fill_model_update_exact.py
 """
@@ -164,6 +167,7 @@ def run_board(name, layer):
         bump_copper_epoch(pcb)
         held = model
         held_labels = model.labels.copy()
+        held.largest_component()        # (J: the held model's count is kept)
         with Counter() as c:
             new = model.updated(pcb, zone)
         if new is None:
@@ -176,6 +180,15 @@ def run_board(name, layer):
         check(f'A. {label}: equals a fresh build', not d, '; '.join(d))
         check(f'C. {label}: the held model keeps its labels',
               new is not held and np.array_equal(held.labels, held_labels))
+        counts = np.bincount(new.labels.ravel())
+        counts[0] = 0
+        big = new.largest_component()
+        check(f'J. {label}: the largest component is counted on the new '
+              f'model\'s own labels',
+              big == int(counts.argmax()) == fresh.largest_component()
+              and new.largest_component() == big
+              and new._largest_memo[0] is new.labels
+              and held._largest_memo[0] is held.labels)
         model = new
 
     vias = [via(*pt()) for _ in range(30)]
