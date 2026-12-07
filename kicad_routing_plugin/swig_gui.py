@@ -1703,6 +1703,20 @@ class RoutingDialog(wx.Dialog):
             "only this run's new copper is cleaned")
         options_inner.Add(self.keep_input_copper, 0, wx.ALL, 3)
 
+        # --defer-audits (deferred_audits.py): named after the engine param,
+        # so a plan step sets it by name. Not saved with the dialog's
+        # settings: it belongs to one step of a chain, and a reopened dialog
+        # that still deferred would leave the audits owed.
+        self.defer_audits = wx.CheckBox(options_scroll, label="Defer audits to a later route step")
+        self.defer_audits.SetToolTip(
+            "For a route step that is NOT the last one: skip the end-of-run passes "
+            "that only report (the final re-grade, the pour-cut, pad-contact and "
+            "keep-out audits, the tap-via census). The next route run with this "
+            "box clear runs them once, over the whole board. Copper-changing "
+            "passes and the improvement gate still run. Leave it clear for the "
+            "last route step")
+        options_inner.Add(self.defer_audits, 0, wx.ALL, 3)
+
         # #536 octolinear smoothing, ON by default (the brief OFF default was
         # refuted by a 147-board A/B: ON 129 incomplete nets vs OFF 149). Named
         # `smoothing` to match the engine param, so the plan executor sets it by name.
@@ -3159,6 +3173,7 @@ class RoutingDialog(wx.Dialog):
         self.mps_reverse_rounds.SetValue(False)
         self.mps_layer_swap.SetValue(False)
         self.keep_input_copper.SetValue(False)
+        self.defer_audits.SetValue(False)
         self.smoothing.SetValue(True)
         self.mps_segment_intersection.SetValue(False)
         self.bus_enabled.SetValue(False)
@@ -3572,6 +3587,7 @@ class RoutingDialog(wx.Dialog):
             'mps_reverse_rounds': self.mps_reverse_rounds.GetValue(),
             'mps_layer_swap': self.mps_layer_swap.GetValue(),
             'keep_input_copper': self.keep_input_copper.GetValue(),
+            'defer_audits': self.defer_audits.GetValue(),
             'smoothing': self.smoothing.GetValue(),
             'force_reroute': self.force_reroute.GetValue(),
             'mps_segment_intersection': self.mps_segment_intersection.GetValue(),
@@ -4127,6 +4143,7 @@ class RoutingDialog(wx.Dialog):
                     mps_reverse_rounds=config.get('mps_reverse_rounds', False),
                     mps_layer_swap=config.get('mps_layer_swap', False),
                     keep_input_copper=config.get('keep_input_copper', False),
+                    defer_audits=config.get('defer_audits', False),
                     smoothing=config.get('smoothing', True),
                     mps_segment_intersection=config.get('mps_segment_intersection', False),
                     bus_enabled=config.get('bus_enabled', False),
@@ -4658,6 +4675,11 @@ class RoutingDialog(wx.Dialog):
             from improvement_gate import consume_lap_history
             from protected_nets import persist_lap_history
             persist_lap_history(_pro, consume_lap_history(), board=board)
+            # --defer-audits: what this step left to a later route step, or
+            # the cleared record of a step that ran what earlier ones left.
+            from deferred_audits import consume as _consume_deferred
+            from protected_nets import persist_deferred_audits
+            persist_deferred_audits(_pro, _consume_deferred(), board=board)
         except Exception:
             pass
 

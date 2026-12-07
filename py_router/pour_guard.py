@@ -591,13 +591,30 @@ def audit_nets(report) -> List[str]:
                    if r.get('crossable_islands')})
 
 
+def open_pads_by_net(board, copper, net_names) -> Dict[str, int]:
+    """{net: disconnected pads} of each of `net_names` (two or more pads) on
+    `board` carrying `copper` (segments, vias): audit_pour_cuts' "before"
+    reading, for a step that leaves the audit to a later one."""
+    from plane_fill_model import CopperView
+    view = CopperView(board, *copper)
+    ids = {n.name: i for i, n in view.nets.items()}
+    return {name: _open_pads(view, ids[name]) for name in net_names
+            if name in ids
+            and len((view.pads_by_net or {}).get(ids[name], []) or []) >= 2}
+
+
 def audit_pour_cuts(before_board, before_copper, after_board, after_copper,
-                    net_names) -> List[dict]:
+                    net_names, baseline=None) -> List[dict]:
     """[{'net', 'open_pads_before', 'open_pads_after'}] for each of
     `net_names` (two or more pads) that the run left with MORE disconnected
     pads than the input had: its pour was cut where the guard let tracks
     cross. Both states are graded the same way, so the raster model's own
-    error cancels."""
+    error cancels.
+
+    `baseline` ({net: open pads}, --defer-audits): the "before" of a net
+    earlier route steps left to this audit is its reading on the first of
+    those steps' input board, so the row covers every step since; such a row
+    carries 'since_deferred'."""
     from plane_fill_model import CopperView, release_fill_models
     before = CopperView(before_board, *before_copper)
     after = CopperView(after_board, *after_copper)
@@ -610,6 +627,9 @@ def audit_pour_cuts(before_board, before_copper, after_board, after_copper,
             continue
         if len((before.pads_by_net or {}).get(bi, []) or []) < 2:
             continue
+        if name in (baseline or {}):
+            graded.append((name, ai, int(baseline[name])))
+            continue
         graded.append((name, ai, _open_pads(before, bi)))
     # Every "before" first, then every "after": the first state's fill models
     # are brought up to the second's copper instead of each plane being built
@@ -621,6 +641,8 @@ def audit_pour_cuts(before_board, before_copper, after_board, after_copper,
         if oa > ob:
             rows.append({'net': name, 'open_pads_before': ob,
                          'open_pads_after': oa})
+            if name in (baseline or {}):
+                rows[-1]['since_deferred'] = True
     return rows
 
 
@@ -630,7 +652,10 @@ def format_pour_cuts(rows) -> str:
         return ''
     what = ', '.join(f"{r['net']} ({r['open_pads_before']} -> "
                      f"{r['open_pads_after']} open pads)" for r in rows)
-    return (f"Pour cut (#1260): {what} -- this run's copper cut the pour of "
-            f"a zone net outside its nets, where a routed net's pad inside "
-            f"the pour kept it crossable; nothing in this run repairs it, so "
-            f"route that net in a later step or reroute the crossing")
+    since = (" (a net's count since the first route step that deferred "
+             "this audit)" if any(r.get('since_deferred') for r in rows)
+             else '')
+    return (f"Pour cut (#1260): {what}{since} -- this run's copper cut the "
+            f"pour of a zone net outside its nets, where a routed net's pad "
+            f"inside the pour kept it crossable; nothing in this run repairs "
+            f"it, so route that net in a later step or reroute the crossing")
