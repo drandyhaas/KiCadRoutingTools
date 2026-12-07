@@ -510,15 +510,14 @@ def _tap_pad_with_ripup(pad, pad_layer, net_id, pcb_data, tap_config, blocker_co
             break
         bname = pcb_data.nets[blocker].name if blocker in pcb_data.nets else f"net_{blocker}"
         print(f"{RED}blocked by {bname} - ripping{RESET}...", end=" ", flush=True)
-        if shared_via_maps is not None and \
-                not (corridor_ghosts is not None and corridor_ghosts.mode == 'hard'):
-            # Remove the blocker's stamps from the shared via maps BEFORE its
-            # copper leaves pcb_data (the stamps are computed from it), then
-            # resync the copper counts after the rip (#263). In #517 arm 2
-            # HARD mode the stamps deliberately STAY (pre-#342 over-block
-            # baseline; note_net_restored below is gated symmetrically so the
-            # refcounts never double-add).
-            shared_via_maps.note_net_ripped(blocker)
+        if shared_via_maps is not None:
+            # Tell the shared via maps BEFORE the blocker's copper leaves
+            # pcb_data; the resync() after the rip takes the stamps of what
+            # left off them (#263, #2131). In #517 arm 2 HARD mode the stamps
+            # deliberately STAY (pre-#342 over-block baseline).
+            shared_via_maps.note_net_ripped(
+                blocker, keep_stamps=(corridor_ghosts is not None
+                                      and corridor_ghosts.mode == 'hard'))
         rsegs, rvias = _rip_net_from_pcb(pcb_data, blocker)
         if write_lists is not None:
             # A net can already have THIS RUN's copper in the write list (arm
@@ -2058,12 +2057,11 @@ def _repair_planes_all(
                                                if id(d) not in gone]
                             all_new_segments[:] = [d for d in all_new_segments
                                                    if id(d) not in gone]
-                            # The reconnect laid the victims' new copper
-                            # without telling the shared via maps, and the
-                            # caller's note_pass_copper re-syncs their copper
-                            # counts: kept, the next pad's tap read a map
-                            # without that copper and could put its via on
-                            # a victim's new track. Built again on demand.
+                            # The reconnect is a whole route run on this
+                            # board: the shared via maps take in the copper
+                            # it laid and took up (an object diff), but not
+                            # copper its passes edited in place. Built again
+                            # on demand.
                             shared_maps.drop_maps()
                             print(f"    Pad {label} ({pad_layer})...",
                                   end=" ", flush=True)
