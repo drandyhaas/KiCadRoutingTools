@@ -113,12 +113,61 @@ def find_route_blocker_from_frontier(
     Returns:
         Net ID of the top non-protected blocker, or None if no blocker found
     """
+    net_block_count = frontier_block_counts(blocked_cells, pcb_data, config,
+                                            exclude_net_id)
+    if not net_block_count:
+        return None
+    protected = protected_net_ids or set()
+
+    # Find top blocker overall (for diagnostics) and top non-protected blocker (for ripping)
+    top_blocker = max(net_block_count.keys(), key=lambda k: net_block_count[k])
+    if top_blocker in protected:
+        net = pcb_data.nets.get(top_blocker)
+        blocker_name = net.name if net else f"net_{top_blocker}"
+        print(f"blocked by {blocker_name} (protected, cannot rip)...", end=" ")
+    return pick_frontier_blocker(net_block_count, protected)
+
+
+def pick_frontier_blocker(net_block_count: Optional[Dict[int, int]],
+                          protected: Set[int]) -> Optional[int]:
+    """The net find_route_blocker_from_frontier names from a tally
+    (`frontier_block_counts`): the one with the most blocked cells, or, when
+    that one is protected, the top non-protected one; None when none is left.
+    A tie goes to the net counted first, as `max` over the tally's order
+    gives it.
+
+    The tally depends on the frontier and the copper, never on `protected`,
+    so a caller naming several blockers of ONE frontier -- protecting each
+    as it is named -- counts once and picks again (`preexisting_blocker_hint`
+    used to recount the whole board for every name)."""
+    if not net_block_count:
+        return None
+    top_blocker = max(net_block_count.keys(), key=lambda k: net_block_count[k])
+    if top_blocker in protected:
+        non_protected = {k: v for k, v in net_block_count.items()
+                         if k not in protected}
+        if non_protected:
+            return max(non_protected.keys(), key=lambda k: non_protected[k])
+        return None
+    return top_blocker
+
+
+def frontier_block_counts(
+    blocked_cells: List[Tuple[int, int, int]],
+    pcb_data: PCBData,
+    config: GridRouteConfig,
+    exclude_net_id: int,
+) -> Optional[Dict[int, int]]:
+    """{net_id: frontier cells its copper blocks} for every net but
+    `exclude_net_id`, protected ones included, in the order each net is
+    first counted (segments in board order, then vias): the tally
+    find_route_blocker_from_frontier ranks. None (or empty) when nothing
+    can match."""
     if not blocked_cells:
         return None
 
     coord = GridCoord(config.grid_step)
     blocked_set = set(blocked_cells)
-    protected = protected_net_ids or set()
 
     # Frontier bbox prefilter (#225): every membership test below is on layer 0,
     # so only layer-0 frontier cells can ever match, and a segment/via contributes
@@ -206,25 +255,7 @@ def find_route_blocker_from_frontier(
         if count > 0:
             net_block_count[via.net_id] = net_block_count.get(via.net_id, 0) + count
 
-    if not net_block_count:
-        return None
-
-    # Find top blocker overall (for diagnostics) and top non-protected blocker (for ripping)
-    top_blocker = max(net_block_count.keys(), key=lambda k: net_block_count[k])
-
-    # Check if top blocker is protected
-    if top_blocker in protected:
-        net = pcb_data.nets.get(top_blocker)
-        blocker_name = net.name if net else f"net_{top_blocker}"
-        print(f"blocked by {blocker_name} (protected, cannot rip)...", end=" ")
-
-        # Find top non-protected blocker
-        non_protected = {k: v for k, v in net_block_count.items() if k not in protected}
-        if non_protected:
-            return max(non_protected.keys(), key=lambda k: non_protected[k])
-        return None
-
-    return top_blocker
+    return net_block_count
 
 
 def _point_to_segment_dist_sq(px: float, py: float,

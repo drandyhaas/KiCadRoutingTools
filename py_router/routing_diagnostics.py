@@ -544,10 +544,9 @@ def preexisting_blocker_hint(blocked_cells, config, pcb_data, net_id,
         return (text, names) if return_names else text
     if not blocked_cells or pcb_data is None:
         return _ret("", [])
-    import io
     import math
-    from contextlib import redirect_stdout
-    from plane_blocker_detection import find_route_blocker_from_frontier
+    from plane_blocker_detection import (frontier_block_counts,
+                                         pick_frontier_blocker)
     protected = set(routed_net_ids) | {net_id, 0}
     from kicad_parser import pour_zones
     # Plane nets are never named as blockers; a teardropped signal net is not
@@ -581,16 +580,21 @@ def preexisting_blocker_hint(blocked_cells, config, pcb_data, net_id,
     # Rank by blocked-cell count, but the DECISIVE blocker of a boxed pad can
     # be a small stub ranked below bigger bystanders (GPIO5's stub vs GPIO2's
     # on rp2350_dev) -- so name a generous candidate set rather than a top-3.
+    # The tally of one frontier does not depend on `protected`, so it is
+    # counted once per frontier and each further name is picked from it
+    # (find_route_blocker_from_frontier's own pick, without its chatter).
     names = []
     for cell_set in (near_cells, blocked_cells):
         if not cell_set:
             continue
+        tally = None
         for _ in range(8):
             if len(names) >= 6:
                 break
-            with redirect_stdout(io.StringIO()):  # silence the helper's
-                blocker = find_route_blocker_from_frontier(  # protected-net chatter
-                    cell_set, pcb_data, config, net_id, protected)
+            if tally is None:
+                tally = frontier_block_counts(cell_set, pcb_data, config,
+                                              net_id) or {}
+            blocker = pick_frontier_blocker(tally, protected)
             if blocker is None:
                 break
             protected.add(blocker)
