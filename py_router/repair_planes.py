@@ -1632,14 +1632,26 @@ def _repair_planes_all(
         from check_connected import bare_pad_nets
         _bare = bare_pad_nets(pcb_data, exclude_net_ids=set(unique_nets))
         if _bare:
+            # (bare_pad_nets also names the stranded pads of a net that HAS
+            # copper: said as such, or a partly routed net reads as thrown
+            # away)
+            _cu = ({s.net_id for s in pcb_data.segments}
+                   | {v.net_id for v in pcb_data.vias})
             _bn = sorted(pcb_data.nets[i].name for i in _bare
-                         if i in pcb_data.nets)
-            print(f"  WARNING: {len(_bare)} net(s) still have >=2 pads and "
-                  f"ZERO copper ({', '.join(_bn[:6])}"
-                  f"{', ...' if len(_bn) > 6 else ''}) -- this step's tap "
-                  f"vias will crowd their escape channels; route them first "
-                  f"if their pads must connect (the pour is a one-way door "
-                  f"for bare pads).")
+                         if i in pcb_data.nets and i not in _cu)
+            _pn = sorted(f"{pcb_data.nets[i].name}: {len(_bare[i])} pad(s)"
+                         for i in _bare if i in pcb_data.nets and i in _cu)
+            _why = ("-- this step's tap vias will crowd their escape "
+                    "channels; route them first if their pads must connect "
+                    "(the pour is a one-way door for bare pads).")
+            if _bn:
+                print(f"  WARNING: {len(_bn)} net(s) still have >=2 pads and "
+                      f"ZERO copper ({', '.join(_bn[:6])}"
+                      f"{', ...' if len(_bn) > 6 else ''}) {_why}")
+            if _pn:
+                print(f"  WARNING: {len(_pn)} net(s) still have pads their "
+                      f"copper does not reach ({', '.join(_pn[:6])}"
+                      f"{', ...' if len(_pn) > 6 else ''}) {_why}")
     except Exception:
         pass
 
