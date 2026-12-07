@@ -3209,9 +3209,17 @@ def sweep_dangling_via_branches(board, net_ids, protected_ids=frozenset(),
 
     for _round in range(max_rounds):
         progressed = False
+        # Each net's copper in board order, gathered in one pass a round:
+        # the board's lists change only at the round's end, and a pass per
+        # net over every track was most of the sweep on a large board.
+        segs_by, vias_by = defaultdict(list), defaultdict(list)
+        for s in board.segments:
+            segs_by[s.net_id].append(s)
+        for v in board.vias:
+            vias_by[v.net_id].append(v)
         for nid in sorted(net_ids):
-            segs = [s for s in board.segments if s.net_id == nid]
-            vias = [v for v in board.vias if v.net_id == nid]
+            segs = list(segs_by.get(nid, ()))
+            vias = list(vias_by.get(nid, ()))
             if not vias and not segs:
                 continue
             pads = board.pads_by_net.get(nid, [])

@@ -68,6 +68,18 @@ def main():
         inc = _norm(st.rows)
         assert full.shape == inc.shape, (trial, full.shape, inc.shape)
         assert np.array_equal(full, inc), trial
+    # The rows a window keeps are taken as 16-byte items (`_rows_kept`): the
+    # same array as rows[keep] -- values, dtype, shape and ORDER, which the
+    # sorted comparison above cannot see -- and any other array goes through
+    # rows[keep] itself.
+    for n in (0, 1, 7, 1000):
+        rows = rng.integers(-5, 4000, (n, 4)).astype(np.int32)
+        for p in (0.0, 0.3, 1.0):
+            keep = rng.random(n) < p
+            for r in (rows, np.asfortranarray(rows), rows.astype(np.int64)):
+                got, want = pf._rows_kept(r, keep), r[keep]
+                assert got.dtype == want.dtype and got.shape == want.shape, n
+                assert np.array_equal(got, want), (n, p)
     print('test_fragility_window_rows: OK')
 
 
