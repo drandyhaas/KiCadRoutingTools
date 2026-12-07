@@ -27,12 +27,7 @@ exclusion pattern. Exclusion-only lists match everything not excluded.
 Matching is case-sensitive and sheet-path aware (`net_pattern_matches`,
 #493): a pattern with no `/` (`GND`, `VCC*`) also matches the last path
 component of a hierarchical net, so `GND` matches `/GND` and `/Analog/GND`;
-a pattern with a `/` is matched against the full name only. With the board's
-net names (`known_net_names`, from `board_net_names(pcb_data)`) a LITERAL with
-no `/` that is itself a net's whole name names that net alone (`named_net`):
-`ENABLE` is the net `ENABLE`, never also a sheet's
-`TEST/ENABLE`, and `GND` is not also a sheet-local `/Expansion/GND` that is a
-separate net. Every caller holding the board passes them. A `!`-pattern
+a pattern with a `/` is matched against the full name only. A `!`-pattern
 that names a net verbatim is that active-low net, not an exclusion (`!RESET`),
 and `\!FOO` is always the literal name `!FOO` (#177). A pattern equal to a
 net's name (or, with no `/`, to its last component) always matches it, so a
@@ -41,7 +36,13 @@ bus member `D[3]` selects itself, where fnmatch alone reads `[3]` as a class
 such a pattern -- no `*` or `?`, spelling a net in `known_net_names` --
 select that net only (not `D3`); `literal_net_patterns(patterns,
 board_net_names(pcb))` rewrites a filter that way for any fnmatch matcher
-(the fanouts do), and `expand_net_patterns` applies the same rule.
+(the fanouts do), and `expand_net_patterns` applies the same rule. With the
+board's names, a literal with no `/` that is itself a net's WHOLE name names
+that net alone (`named_net`): `ENABLE` is the net `ENABLE`, never also a
+sheet's `TEST/ENABLE`, and `GND` is not also a sheet-local `/Expansion/GND`
+that is a separate net; a name no net carries whole keeps the sheet-path
+reach. `matches_net_filter(name, patterns, net_names)` takes the board's
+names the same way, and every caller holding the board passes them.
 
 #### `expand_net_patterns`
 

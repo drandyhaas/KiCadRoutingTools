@@ -1116,8 +1116,7 @@ after the first ends once 8 of its rounds have left no fewer routes on shared gr
 first rounds, and the routes the first pass could not settle are left to the search as they were.
 `KICAD_PLAN_TAPS_PADS="PART.PAD, PART.PAD"` names pads outright: each has its copper from the plan's first round.
 It is what a second run of the same step is given for the pads the first left stranded after all its routes, the
-search's too, which the plan cannot foresee; `autoroute.py` does that itself with `KICAD_PLAN_FEED_PASSES`
-(docs/utilities.md).
+search's too, which the plan cannot foresee.
 
 ### Proximity Penalty Options
 

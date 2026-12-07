@@ -94,13 +94,13 @@ def main():
     shared.verify_maps_full()
     print(f"PASS: incremental rip of {RIP_NET} == fresh rebuild")
 
-    # 4. Un-notified copper change drops cached maps instead of serving stale.
+    # 4. Un-notified copper change is taken in instead of serving stale (#2131:
+    # the maps diff the board against the copper they hold).
     pcb.vias.pop()  # silently undo the tap via
     m2 = shared.get(config)
-    assert m2 is not None and m2 is not m, \
-        "un-notified copper change must invalidate cached maps"
+    assert m2 is not None, "the key's whole-board map must still be served"
     shared.verify_maps_full()
-    print("PASS: un-notified copper change invalidates the cache")
+    print("PASS: un-notified copper change is taken into the cached map")
 
 
 if __name__ == "__main__":

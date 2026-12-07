@@ -712,7 +712,7 @@ def negated_net_names(patterns: Optional[Iterable[str]], net_names) -> Set[str]:
     _inc, exc = split_net_patterns(list(patterns), names)
     if not exc:
         return set()
-    return {n for n in names if any(net_pattern_matches(n, p) for p in exc)}
+    return {n for n in names if any(net_pattern_matches(n, p, names) for p in exc)}
 
 
 def stash_hands_off(pcb_data, names: Optional[Iterable[str]]) -> Set[str]:

@@ -241,116 +241,15 @@ def _via_site_consensus_blocker(pad, pcb_data, blocker_config, net_id,
 # set KICAD_PLANE_PARTIAL_RESTORE=1 to A/B the old policy on a corpus replay.
 _PLANE_PARTIAL_RESTORE = env_knobs.PLANE_PARTIAL_RESTORE
 
-# #517 arm 3 (#480): most-constrained-first repair ordering + immediate
-# reconnect of ripped nets (ordering and window-shrinking are one knob).
-# 'order-only' keeps the net ordering + two-phase pad schedule but SKIPS the
-# per-pad immediate reconnect: repeated in-process batch_route calls route
-# against a stale world (arm-D spartan6 hit 885 DRC from grazes all over the
-# board; the write-list purge fixed the re-rip double-emission but not this).
-# The window-shrink half needs its own debugging session; the ordering half
-# is measurable without it.
-# #517: repair ordering + reconnect timing. DEFAULT is 'adaptive' -- the
-# arm-I winner from the 2026-07-30 A/B ladder: most-constrained-first net
-# order, two-phase pads (free-space taps first, rip-requiring pads last),
-# and immediate reconnects only when the phase-2 rip queue is SHORT at
-# phase start. The G/H split was cleanly predicted by rip pressure: boards
-# whose phases held <=12 rip pads won with immediate reconnects (astro +5,
-# zynq2 +4, apple2e full), boards with >=19 lost hard (spartan6 -15,
-# allwinner -12: each early reconnect locks routes into a still-evolving
-# world). Corpus gate (sets 1-5, 75 boards): completion flat, drc -7,
-# rips -58%, refusals -49%, ~15% faster.
-# KICAD_PLANE_REPAIR_ORDERING: 'adaptive' (default) | 'order-only' (no
-# immediate reconnects) | '1'/'full' (always-immediate). Any other value is
-# 'adaptive'.
-# WHEN the nets a tap ripped are reconnected is no longer this knob's: a tap
-# that rips is one transaction with its victims' reconnects
-# (`_repair_planes_all`'s `_rip_tap`), in every mode -- the victims are
-# routed again at once, round the tap, and a tap one of them cannot be
-# routed round is undone. No net is off the board between two pads, so
-# there is no queue of casualties to defer and none for a sibling's
-# reconnect to lock out (#540's gate); the knob keeps the net and pad order.
-_ORDERING_MODE = os.environ.get('KICAD_PLANE_REPAIR_ORDERING', 'adaptive') \
-    .strip().lower() or 'adaptive'
-_PLANE_IMMEDIATE_RECONNECT = _ORDERING_MODE in ('1', 'full')
-_PLANE_ADAPTIVE_RECONNECT = _ORDERING_MODE not in ('1', 'full', 'order-only',
-                                                   'orderonly')
-try:
-    _PLANE_IMMEDIATE_MAX_PENDING = int(os.environ.get(
-        'KICAD_PLANE_IMMEDIATE_MAX_PENDING', '14') or 14)
-except ValueError:
-    _PLANE_IMMEDIATE_MAX_PENDING = 14
-
-# #540: the rip-pressure count above cannot see CORRIDOR COUPLING. A short
-# phase whose rips are bus siblings (allwinner_h3_ddr3: a 9-pad DDR phase, all
-# victims /DDR3 16x1/SDQ*, SA*, ...) passes the <=14 gate, and each immediate
-# reconnect then locks the shared corridor against the siblings ripped by the
-# NEXT pad (44 complete vs 53 under order-only). zynq2's 12-pad phase of
-# INDEPENDENT signals (+1V8, PL_CLK, /TX_EN, ...) is a genuine immediate win
-# (+4), so the fix is per-net, not a phase flip: a ripped net whose name is
-# bus-coupled to any PENDING casualty (an earlier phase's deferred batch) or
-# to any net this phase already ripped (even ones whose immediate reconnect
-# succeeded -- daisho's one-sibling-per-pad rip sequence) defers to the
-# end-of-run batch (where siblings negotiate the corridor together);
-# uncoupled nets keep reconnecting immediately. Coupling = shared NON-ROOT sheet prefix (>=2 nets -- '/A5' and
-# '/TX1' live in the root sheet and do not couple) or shared digit-stripped
-# name stem (>=3 nets, stem >=2 chars, power-rail names excluded so +1V8/+1V0
-# never couple). KICAD_PLANE_IMMEDIATE_COUPLING=0 restores the pure count gate.
-_PLANE_IMMEDIATE_COUPLING = os.environ.get(
-    'KICAD_PLANE_IMMEDIATE_COUPLING', '1').strip().lower() \
-    not in ('0', 'off', 'no')
-_POWER_RAIL_RE = re.compile(r'^[+-]|^(vcc|vdd|vss|vbus|vbat|gnd)', re.IGNORECASE)
-_BUS_STEM_STRIP_RE = re.compile(r'(?:[0-9]+|[PN])+$')
-
-
-def _bus_group_keys(name: str) -> List[Tuple[str, str]]:
-    """Coupling-group keys for one net name: its hierarchical sheet path (if
-    not the root sheet) and its trailing-index-stripped stem (SDQ5/SDQ14 ->
-    'SDQ', SDQS0P/SDQS0N -> 'SDQS'; names without a trailing index have no
-    stem key -- SCAS/SRAS only couple through their sheet)."""
-    keys: List[Tuple[str, str]] = []
-    base = name
-    if '/' in name:
-        pfx, base = name.rsplit('/', 1)
-        if pfx:
-            keys.append(('sheet', pfx))
-    if base and not _POWER_RAIL_RE.match(base):
-        stem = _BUS_STEM_STRIP_RE.sub('', base)
-        if len(stem) >= 2 and stem != base:
-            keys.append(('stem', stem))
-    return keys
-
-
-def _corridor_coupled_ids(candidate_ids, pending_rip_ids, pcb_data) -> Set[int]:
-    """#540: the subset of candidate_ids that are bus-coupled to another net
-    in pending_rip_ids (which includes the candidates themselves). The
-    population must be the UNION of two histories:
-    - every net currently off the board awaiting reconnect, including earlier
-      phases' deferred batches (allwinner's lone VCC-DRAM-phase rip of SDQ1
-      had no phase sibling, but dozens of /DDR3 siblings from the GND phase
-      sat ripped, and its immediate reconnect claimed their corridors with
-      maximum freedom), and
-    - every net ripped earlier in THIS phase even if its immediate reconnect
-      SUCCEEDED (daisho ripped /ddr2/A1, VREF, DQ11 one pad at a time with a
-      successful reconnect between each -- pending-only sees a population of
-      one at every decision and never fires, yet each reconnect locks the
-      corridor against the sibling the next pad rips)."""
-    if not _PLANE_IMMEDIATE_COUPLING:
-        return set()
-
-    def _nm(nid):
-        return pcb_data.nets[nid].name if nid in pcb_data.nets else ''
-
-    counts: Dict[Tuple[str, str], int] = {}
-    for nid in set(pending_rip_ids):
-        for k in _bus_group_keys(_nm(nid)):
-            counts[k] = counts.get(k, 0) + 1
-    coupled = set()
-    for nid in set(candidate_ids):
-        for k in _bus_group_keys(_nm(nid)):
-            if counts.get(k, 0) >= (2 if k[0] == 'sheet' else 3):
-                coupled.add(nid)
-                break
-    return coupled
+# #517 (#480): repair ORDER -- most-constrained-first net order, and two
+# phases of pads (free-space taps first, rip-requiring pads last; the
+# 2026-07-30 A/B ladder's winner, sets 1-5: completion flat, drc -7, rips
+# -58%, refusals -49%). WHEN the nets a tap ripped are reconnected is the
+# tap's own: a tap that rips is one transaction with its victims'
+# reconnects (`_repair_planes_all`'s `_rip_tap`) -- they are routed again
+# at once, round the tap, and a tap one of them cannot be routed round is
+# undone. No net is off the board between two pads, so there is no queue
+# of casualties to defer and no reconnect timing to choose.
 
 # #517 arm 4, DEFAULT ON: at the end-of-run reconnect, try a verbatim
 # identity-restore of each casualty's ORIGINAL copper before re-routing it
@@ -432,8 +331,13 @@ class _BoardState:
     `_rip_tap`). Every track and via with its own values (a sub-run may move
     an end in place), the engine's lists and records in place (their holders
     keep their references), the run's ledgers a nested route shares
-    (rip_up_reroute.RUN_LEDGERS) and the corridor ghosts. Restoring it also
-    invalidates what was computed from the copper in between."""
+    (rip_up_reroute.RUN_LEDGERS), the corridor ghosts, and what the run
+    discloses of its copper: the smallest clearance it used (the board's
+    `min_clearance_used` and clearance_ledger, which set the output's DRC
+    floor) and fab_tiers' narrowings -- copper an undone transaction laid
+    does not ship, so it lowers no floor and is named in no disclosure.
+    Restoring it also invalidates what was computed from the copper in
+    between."""
 
     @staticmethod
     def _copy(v):
@@ -453,6 +357,15 @@ class _BoardState:
                         if hasattr(pcb_data, n)}
         self.ghosts = ghosts
         self.ghost_nets = ghosts.held() if ghosts is not None else None
+        import clearance_ledger
+        import fab_tiers
+        self.min_used = pcb_data.board_info.min_clearance_used
+        self.ledger_min = clearance_ledger.get_min()
+        led = fab_tiers._LEDGER
+        self.fab_ledger = {'narrowed': [dict(r) for r in led['narrowed']],
+                           'fab_tier': list(led['fab_tier']),
+                           'ceiling_lowered': {k: dict(r) for k, r in
+                                               led['ceiling_lowered'].items()}}
 
     def copper(self, net_id):
         """(tracks, vias) the net had when the state was taken"""
@@ -488,6 +401,14 @@ class _BoardState:
                 setattr(self.pcb, n, was)
         if self.ghosts is not None:
             self.ghosts.hold(self.ghost_nets)
+        import clearance_ledger
+        import fab_tiers
+        self.pcb.board_info.min_clearance_used = self.min_used
+        clearance_ledger._min_clearance = self.ledger_min
+        fab_tiers._LEDGER['narrowed'] = [dict(r) for r in self.fab_ledger['narrowed']]
+        fab_tiers._LEDGER['fab_tier'] = list(self.fab_ledger['fab_tier'])
+        fab_tiers._LEDGER['ceiling_lowered'] = {
+            k: dict(r) for k, r in self.fab_ledger['ceiling_lowered'].items()}
         bump_copper_epoch(self.pcb)
         try:
             from plane_fill_model import _CACHE_ATTR
@@ -589,15 +510,14 @@ def _tap_pad_with_ripup(pad, pad_layer, net_id, pcb_data, tap_config, blocker_co
             break
         bname = pcb_data.nets[blocker].name if blocker in pcb_data.nets else f"net_{blocker}"
         print(f"{RED}blocked by {bname} - ripping{RESET}...", end=" ", flush=True)
-        if shared_via_maps is not None and \
-                not (corridor_ghosts is not None and corridor_ghosts.mode == 'hard'):
-            # Remove the blocker's stamps from the shared via maps BEFORE its
-            # copper leaves pcb_data (the stamps are computed from it), then
-            # resync the copper counts after the rip (#263). In #517 arm 2
-            # HARD mode the stamps deliberately STAY (pre-#342 over-block
-            # baseline; note_net_restored below is gated symmetrically so the
-            # refcounts never double-add).
-            shared_via_maps.note_net_ripped(blocker)
+        if shared_via_maps is not None:
+            # Tell the shared via maps BEFORE the blocker's copper leaves
+            # pcb_data; the resync() after the rip takes the stamps of what
+            # left off them (#263, #2131). In #517 arm 2 HARD mode the stamps
+            # deliberately STAY (pre-#342 over-block baseline).
+            shared_via_maps.note_net_ripped(
+                blocker, keep_stamps=(corridor_ghosts is not None
+                                      and corridor_ghosts.mode == 'hard'))
         rsegs, rvias = _rip_net_from_pcb(pcb_data, blocker)
         if write_lists is not None:
             # A net can already have THIS RUN's copper in the write list (arm
@@ -1632,26 +1552,14 @@ def _repair_planes_all(
         from check_connected import bare_pad_nets
         _bare = bare_pad_nets(pcb_data, exclude_net_ids=set(unique_nets))
         if _bare:
-            # (bare_pad_nets also names the stranded pads of a net that HAS
-            # copper: said as such, or a partly routed net reads as thrown
-            # away)
-            _cu = ({s.net_id for s in pcb_data.segments}
-                   | {v.net_id for v in pcb_data.vias})
             _bn = sorted(pcb_data.nets[i].name for i in _bare
-                         if i in pcb_data.nets and i not in _cu)
-            _pn = sorted(f"{pcb_data.nets[i].name}: {len(_bare[i])} pad(s)"
-                         for i in _bare if i in pcb_data.nets and i in _cu)
-            _why = ("-- this step's tap vias will crowd their escape "
-                    "channels; route them first if their pads must connect "
-                    "(the pour is a one-way door for bare pads).")
-            if _bn:
-                print(f"  WARNING: {len(_bn)} net(s) still have >=2 pads and "
-                      f"ZERO copper ({', '.join(_bn[:6])}"
-                      f"{', ...' if len(_bn) > 6 else ''}) {_why}")
-            if _pn:
-                print(f"  WARNING: {len(_pn)} net(s) still have pads their "
-                      f"copper does not reach ({', '.join(_pn[:6])}"
-                      f"{', ...' if len(_pn) > 6 else ''}) {_why}")
+                         if i in pcb_data.nets)
+            print(f"  WARNING: {len(_bare)} net(s) still have >=2 pads and "
+                  f"ZERO copper ({', '.join(_bn[:6])}"
+                  f"{', ...' if len(_bn) > 6 else ''}) -- this step's tap "
+                  f"vias will crowd their escape channels; route them first "
+                  f"if their pads must connect (the pour is a one-way door "
+                  f"for bare pads).")
     except Exception:
         pass
 
@@ -2149,6 +2057,12 @@ def _repair_planes_all(
                                                if id(d) not in gone]
                             all_new_segments[:] = [d for d in all_new_segments
                                                    if id(d) not in gone]
+                            # The reconnect is a whole route run on this
+                            # board: the shared via maps take in the copper
+                            # it laid and took up (an object diff), but not
+                            # copper its passes edited in place. Built again
+                            # on demand.
+                            shared_maps.drop_maps()
                             print(f"    Pad {label} ({pad_layer})...",
                                   end=" ", flush=True)
                             return rr

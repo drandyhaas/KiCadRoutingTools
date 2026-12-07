@@ -2795,17 +2795,15 @@ still replay.
   the BGAs' (each part's own box the region a passive is near, nothing held
   beneath): the bus step's way of moving a QFN's decoupling cap off a pad's
   only escape.
-- **What a move may not do.** A part with a track of its own net ending on
-  one of its pads is not moved: the track would stay where it was, its end on
-  no pad (a via on a pad is no such tie). And no move walls in a pad of the
-  part it moves: a pose from which no track of the fab's finest rung reaches
-  the rest of the pad's net past the copper no later step moves (pads,
-  locked or held tracks and vias) is refused where the part's seed left that
-  pad reachable, and the next cheapest pose is taken -- a pose between two
-  locked tracks is clear of both and can still seal the part's own pad in.
-  The run prints `Own-pad gate: N pose(s) refused ...` (result key
-  `own_pad_refused`); a pad a move still walls in is named on a `WARNING`
-  line (result key `walled_own`).
+- **What a move may not do.** A part with a track of its own net
+  DEAD-ENDING on one of its pads -- an end on the pad's copper that no other
+  segment and no via of the net shares -- is not moved: the track would stay
+  where it was, its end on no copper. An end the copper shares (a polyline's
+  vertex across the pad, a T, a dog-bone's end at a via in the pad) is no
+  such tie, nor is a via on a pad. A held part is still graded with the
+  movers: a graze it starts with counts as an initial violation, and stays
+  unresolved unless the via nudge frees it -- named on a `HELD` line, and
+  in the result's `held` list.
 - **Holes.** A cap pad is held off a via's copper at the pair's clearance and
   off its DRILL at the copper-to-hole clearance KiCad grades: the project's
   `min_hole_clearance` (never the fab-floor origin), a `.kicad_dru`
@@ -2884,11 +2882,7 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    (`autoroute.plane_layers`). The first is GND, the second the dominant rail
    (when one reaches 10 pads), any others GND again. Signals are kept off
    them until the route step's later passes (`--plane-layer-cost`). GND on B.Cu on 2-layer
-   boards, where the pour is an outer layer the signals share -- and, where a
-   rail feeds a ball array (`autoroute.array_rails`: `route_planes.RAIL_BALLS`
-   balls or more of one array), GND on F.Cu as well with each such rail poured
-   as islands at its loads in it (`--islands-at-loads`), so the array's rail
-   balls drop to their pour as plane balls. Rails are the nets
+   boards, where the pour is an outer layer the signals share. Rails are the nets
    `list_nets.find_power_nets` names, and nets carrying power pins
    (`power_in`/`power_out`) of two or more parts that are not a diff pair.
 2a. **Buses (experimental)**: on a board with a ball array
@@ -2961,8 +2955,8 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    #521, and only an exact name lifts that); a net that route lays no copper
    for keeps its pair copper. What its single-ended fallback laid for a pair
    it could not couple is taken up (by uuid against the step's input, an
-   earlier step's escapes kept): the route step plans those members with every
-   other net. Laid first, one at a time, such a member ran along an edge
+   earlier step's escapes kept): the route step routes those members with
+   every other net. Laid first, one at a time, such a member ran along an edge
    connector's finger row just past the fingers' inner ends and sealed their
    only exits.
 6. **Route**: `route.py` over every net, with the poured nets and rails as
@@ -2983,43 +2977,13 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
 A step that fails is skipped and the chain continues from the last good board.
 
 Each route pass is graded: open nets are the nets `check_connected` reports
-unrouted or broken (with its KiCad refill cross-check, so a net KiCad will
-report unconnected -- a pad-less copper island, a net-tagged copper drawing a
-reroute left behind -- is open), and DRC is `check_drc`'s real violations at the board's recorded
+unrouted or broken (its KiCad cross-check off, so the same board always grades
+the same), and DRC is `check_drc`'s real violations at the board's recorded
 floors. A pass is kept when it ranks above the best board so far, completion
 first: fewer open nets, then fewer violations at the same open count, so a
 pass that closes nets at the cost of new violations is kept and its grade says
 so. The first pass that is not kept ends the passes, and a tie keeps the
 earlier board.
-
-Three variables of the environment change the route passes; each is off
-unless set, and with none set the chain is as described above:
-
-- `KICAD_PLAN_FEED_PASSES=N` -- a size rung's first route pass is run again,
-  up to N times, from the board it started on, with the supply pads it left
-  stranded named to its plan (`KICAD_PLAN_TAPS_PADS`, in that run's
-  environment alone): the pads its plane finalize found on an island of their
-  pour, and the pads its last grade leaves not joined. The pass's plan gives a
-  via to the pads it can see its own routes cut off (`KICAD_PLAN_TAPS_CUT`,
-  docs/configuration.md); it cannot see what is laid after it, and a pad
-  those routes strand gets its via only by a route being taken up. Named, the
-  pad has its copper before any route is laid. The pads add up from run to
-  run, since a run that joins the pads named may strand another, and a run
-  starts only while the best board has an open net and the last run named a
-  pad not named before. Of the pass and its runs the one kept ranks first by
-  open nets, then violations, then the joins the open nets still need (one
-  for each piece of a net beyond its first; the grade carries it as `joins`),
-  so a run that joins a pad inside a net that stays open for another is kept.
-  Each run is a step of its own (`route_fb1`, ...) with the pass as its
-  `parent`, and its event carries the pads as `env`. It needs the route
-  step's plan and its supply-pad vias (`KICAD_PLAN_TOGETHER=1
-  KICAD_PLAN_TAPS=1`): without them nothing reads the pads named.
-- `KICAD_AUTOROUTE_LATER_RIP=1` -- a pass after a rung's first may rip any
-  copper the passes before it laid (`--rip-existing-nets '*'`: the pattern
-  never selects a protected net nor locked copper, and a ripped net's copper
-  comes back if its reroute fails).
-- `KICAD_AUTOROUTE_LATER_ITERATIONS=N` -- such a pass searches from a budget
-  of N iterations (`--max-iterations N`).
 
 The board's recorded floors are the ones its project ships with, so a DRC
 count is only as strict as those (#2060). A net a step narrowed below its
@@ -3100,7 +3064,7 @@ follow it (the plugin's Autorouter sub-tab reads nothing else):
 |------|------|-----------------|
 | `AUTOROUTE_ANALYSIS` | first | everything `analyze()` read off the board, including where the rules came from (`rules_source`), why each part is fanned out (`fanout_why`) and why the larger ones are not (`not_fanned`), and the grounds and rails it found |
 | `AUTOROUTE_PLAN` | after the analysis | the design rules and `rules_why`, planes, parts, pairs, power nets, and `steps`: one `{tag, tool, what, why, optional}` row per step it means to run; an optional row runs only if what comes before calls for it (a later route pass, or the fanout of an array the bus step serves). On a board with a ball array, `bus`: `buses` and `not_taken` (`{src, dest, nets, why}` each), the `arrays` the step serves, its `via`/`drill`, and `missing` (what it lacks, with the install line) or `error` when it cannot run |
-| `AUTOROUTE_STEP` | each step start and end | `state` `running`, then `done` or `failed` (one of each per step run), or `skipped` with its `reason` for a planned step that never ran. An ending carries `seconds`, `rc`, a one-line `result`, the step's own `summary` (each bus's exit, lanes, vias, copper and walled balls, escapes, caps moved, pairs routed, routed/failed/vias), the `cmd` and `log`, a route pass's `grade` (open nets, real DRC) and whether it was `kept`, and on failure `error_tail`, the last lines of its log. A step the plan did not list (a fanout's next rung, a re-fan, the pair re-route, a first route pass run again with pads named) names its planned row as `parent` |
+| `AUTOROUTE_STEP` | each step start and end | `state` `running`, then `done` or `failed` (one of each per step run), or `skipped` with its `reason` for a planned step that never ran. An ending carries `seconds`, `rc`, a one-line `result`, the step's own `summary` (each bus's exit, lanes, vias, copper and walled balls, escapes, caps moved, pairs routed, routed/failed/vias), the `cmd` and `log`, a route pass's `grade` (open nets, real DRC) and whether it was `kept`, and on failure `error_tail`, the last lines of its log. A step the plan did not list (a fanout's next rung, a re-fan, the pair re-route) names its planned row as `parent` |
 | `AUTOROUTE_DECISION` | when the chain chooses | `{tag, kept, why}`: the bus step kept or not (with the arrays it `served` and the nets it handed on `protected`), the fanout rung kept, a re-fan or a route pass kept or not, the pair nets ripped or re-routed |
 | `AUTOROUTE_SUMMARY` | last | the shipped step (`final_step`, `final_tag`), `output`, `open`, `open_nets`, `drc`, `drc_items`, what the `drc` count is not (`relaxed_rules`, `ungraded_rules`, `ungraded_rule_names`, #2060), `seconds`; with `error` when nothing shipped |
 

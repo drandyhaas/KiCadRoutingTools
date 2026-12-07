@@ -415,10 +415,16 @@ def bus_lane_context(
     clustered endpoints when the clique was target-based. Non-members get
     (None, False). Callers pass whatever paths dict they track (the main
     loop's sampled bus paths, the reroute loop's routed_net_paths) or None.
+    The lane comes back a point a cell (lane_price.dense_lane) whichever of
+    them it came from: routed_net_paths and a retry's path hold a route's
+    corners only.
     """
     bg = (bus_net_to_group or {}).get(net_id)
     if bg is None:
         return None, False
     attr = ((bus_corridors or {}).get(bg.name)
             or get_lane_neighbor(bg, net_id, routed_paths or {}))
+    if attr:
+        from lane_price import dense_lane
+        attr = dense_lane(attr)
     return attr, (bg.clique_endpoint == "target")

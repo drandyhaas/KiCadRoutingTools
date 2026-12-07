@@ -514,18 +514,8 @@ def refresh() -> None:
     g['PLAN_TAPS_CUT'] = _i('KICAD_PLAN_TAPS_CUT', 0)
     # ...and THE PADS NAMED TO THE PLAN, as PART.PAD with commas or spaces between: those an earlier pass of the same
     # step found on an island of their layer's pour after all its routes -- each given a via by the plan from its
-    # first round. With KICAD_PLAN_TAPS. The chain names them itself (autoroute, below).
+    # first round. With KICAD_PLAN_TAPS.
     g['PLAN_TAPS_PADS'] = _s('KICAD_PLAN_TAPS_PADS')
-    # THE CHAIN'S OWN (autoroute.route_passes), each off unless set:
-    # - KICAD_PLAN_FEED_PASSES=N: a size rung's first route pass is run again from the same board, up to N times,
-    #   with the pads it left on an island of their pour or not joined named to its plan (KICAD_PLAN_TAPS_PADS); the
-    #   pads add up from run to run, and the pass kept is the best by open nets, then violations, then joins to make;
-    # - KICAD_AUTOROUTE_LATER_RIP=1: a route pass after a rung's first may rip any copper the passes before it laid
-    #   (--rip-existing-nets '*': never a protected net nor locked copper);
-    # - KICAD_AUTOROUTE_LATER_ITERATIONS=N: ...and searches from a budget of N iterations (--max-iterations N).
-    g['PLAN_FEED_PASSES'] = _i('KICAD_PLAN_FEED_PASSES', 0)
-    g['AUTOROUTE_LATER_RIP'] = _opt_in('KICAD_AUTOROUTE_LATER_RIP')
-    g['AUTOROUTE_LATER_ITERATIONS'] = _i('KICAD_AUTOROUTE_LATER_ITERATIONS', 0)
     g['GLOBAL_PLAN'] = {
         'enable': _opt_in('KICAD_GLOBAL_PLAN'),
         # a plan made OUTSIDE the router: JSON {net name: [[x mm, y mm, layer name], ...]}, read in place of the

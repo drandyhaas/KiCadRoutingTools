@@ -5,12 +5,11 @@ The compiled half of KiCad Routing Tools: the Python extension module
 searches and obstacle map, the placer's per-move kernels, and the grid searches
 of the `awx/` whole-route bus router. The rest is Python that calls in here.
 
-**Current Version: 0.24.4** (the crate version in `Cargo.toml`)
+**Current Version: 0.24.15** (the crate version in `Cargo.toml`)
 
 > **Release note:** the newest published release is
-> [v0.24.1](https://github.com/drandyhaas/KiCadRoutingTools/releases/tag/v0.24.1)
-> (2026-11-16), and its binaries are crate 0.24.1 (the pose router's heading,
-> #1441).
+> [v0.24.5](https://github.com/drandyhaas/KiCadRoutingTools/releases/tag/v0.24.5)
+> (2026-12-06), and its binaries are crate 0.24.5 (a net's lane priced, not rewarded).
 >
 > A release's binaries are built from the crate at its tag, and `/VERSION` can
 > lead `Cargo.toml` (a Python-only release bumps only `/VERSION`), so a release
@@ -18,7 +17,10 @@ of the `awx/` whole-route bus router. The rest is Python that calls in here.
 >
 > | Release | Crate binaries |
 > |---|---|
-> | v0.24.1 | 0.24.1 |
+> | v0.24.5 | 0.24.5 |
+> | v0.24.4 | 0.24.4 |
+> | v0.24.3 | 0.24.3 |
+> | v0.24.1, v0.24.2 | 0.24.1 |
 > | v0.23.7 to v0.24.0 | 0.23.7 |
 > | v0.23.1 | 0.23.1 |
 > | v0.23.0 | 0.23.0 |
@@ -453,6 +455,33 @@ src/
 - **Placement kernels**: the trees and gap trees keep the Python's float expressions in order; the crossing and pad-hit kernels skip pairs whose boxes cannot meet; the congestion kernels sum a move's change over the cells it reaches, so their totals can differ from a whole-window Python sum in the last bits
 
 ## Version History
+
+### 0.24.15 (2026-12-07)
+
+- **main merged in** (its own releases 0.24.5 and 0.24.6, different crates from this branch's 0.24.5 and 0.24.6
+  below): the lane price of its 0.24.5 (this branch's own 0.24.5, as main took it) and the wide-track box test on a
+  board with a BGA exclusion zone of its 0.24.6, beside this branch's 0.24.7 to 0.24.14.
+
+#### main's 0.24.6 (2026-12-07)
+- **The wide-track box test also runs on a board with a BGA exclusion zone (#2121).** `rect_surely_free` answered
+  false for every rectangle while any BGA zone was in the map, so a board with a ball array paid the per-cell scan
+  for every wide-track move, even far from the array. A rectangle now falls back to the exact per-cell test only
+  when it overlaps a zone rectangle (inside one, a cell is blocked unless it is an allowed cell); off the zones a
+  cell is blocked only by the two bitmaps, which the box test already reads. Exact: `rect_tests::
+  rect_surely_free_exact_with_bga_zones` checks 20,000 random boxes against `is_blocked` with two zones and a
+  channel of allowed cells.
+
+#### main's 0.24.5 (2026-12-06)
+
+- **A net's lane is priced, not rewarded.** `GridRouter` took a path to attract a net to and gave a discount of up to
+  90% on steps along it, with an optional potential-shaped term (#656). Neither bent a route: the search is weighted
+  (`f = g + w h`, `h` at the full step price), so a discount lowers `g` along the lane and leaves `w h` as it was, and
+  the potential's change over a whole route between two fixed ends is the same whichever way it goes. The discount
+  also counted only steps in the direction the path was listed. `lane_free`, `lane_ramp` and `lane_prices` replace
+  `attraction_radius`, `attraction_bonus`, `attraction_cross_layer_pct` and `attraction_potential`, and
+  `set_lane_path` / `clear_lane_path` replace `set_attraction_path` / `clear_attraction_path`: entering a cell off the
+  lane costs up to `lane_prices[layer]`, on every layer and in either direction. The cross-layer ("vertical")
+  attraction is as it was.
 
 ### 0.24.14 (2026-12-07)
 

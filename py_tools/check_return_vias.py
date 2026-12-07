@@ -73,7 +73,8 @@ def main(argv=None) -> int:
     pcb = parse_kicad_pcb(a.board)
     net_ids, no_net = None, []
     if a.nets:
-        want = {n for n in board_net_names(pcb) if matches_net_filter(n, a.nets)}
+        _names = board_net_names(pcb)
+        want = {n for n in _names if matches_net_filter(n, a.nets, _names)}
         net_ids = {nid for nid, n in pcb.nets.items() if n.name in want}
         # #1815: each pattern is accounted on its own. One naming no net
         # selects nothing, and nothing selected reads `0 of 0`.

@@ -1,0 +1,83 @@
+{
+  "board": {
+    "design_settings": {
+      "rules": {
+        "min_clearance": 0.1,
+        "min_hole_clearance": 0.1,
+        "min_hole_to_hole": 0.2,
+        "min_copper_edge_clearance": 0.2,
+        "min_track_width": 0.127,
+        "min_via_diameter": 0.5,
+        "min_through_hole_diameter": 0.2,
+        "min_via_drill": 0.2,
+        "min_via_annular_width": 0.15
+      },
+      "rule_severities": {}
+    }
+  },
+  "meta": {
+    "filename": "f.kicad_pro",
+    "version": 1
+  },
+  "net_settings": {
+    "classes": [
+      {
+        "bus_width": 12,
+        "clearance": 0.1,
+        "diff_pair_gap": 0.25,
+        "diff_pair_via_gap": 0.25,
+        "diff_pair_width": 0.2,
+        "line_style": 0,
+        "microvia_diameter": 0.3,
+        "microvia_drill": 0.2,
+        "name": "Default",
+        "pcb_color": "rgba(0, 0, 0, 0.000)",
+        "priority": 2147483647,
+        "schematic_color": "rgba(0, 0, 0, 0.000)",
+        "track_width": 0.2,
+        "via_diameter": 0.6,
+        "via_drill": 0.3,
+        "wire_width": 6
+      }
+    ],
+    "meta": {
+      "version": 0
+    }
+  },
+  "kicad_routing_tools": {
+    "repo_rules": {
+      "min_via_drill": 0.2
+    },
+    "via_ring_hole_clearance": {
+      "rule": 0.1,
+      "hole_clearance": 0.25
+    },
+    "records_rev": 4,
+    "fab_floor_origin": {
+      "min_hole_clearance": 0.1,
+      "min_track_width": 0.127,
+      "min_via_diameter": 0.5,
+      "min_through_hole_diameter": 0.2,
+      "min_via_drill": 0.2,
+      "min_via_annular_width": 0.15
+    },
+    "protected_nets": {
+      "CSI_D0_P": "diff-pair",
+      "CSI_D0_N": "diff-pair",
+      "CSI_CLK_P": "diff-pair",
+      "CSI_CLK_N": "diff-pair"
+    },
+    "intra_pair_tolerance": {
+      "CSI_CLK_P": {
+        "n": "CSI_CLK_N",
+        "tolerance_mm": 0.1,
+        "source": "default"
+      },
+      "CSI_D0_P": {
+        "n": "CSI_D0_N",
+        "tolerance_mm": 0.1,
+        "source": "default"
+      }
+    }
+  }
+}

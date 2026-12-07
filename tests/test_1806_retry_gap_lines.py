@@ -82,8 +82,7 @@ try:
     check("one gap line naming both ends, the outcome and its cost",
           len(lines) == 1 and '(5.000, 10.000) -> (15.000, 10.000), 10.00 mm'
           in lines[0] and 'joined (2 -> 1 parts)' in lines[0], log.getvalue())
-    # (a net in two parts is given two tries: net_rescue._gap_tries)
-    check("the progress callback hears the gap", msgs == ['gap 1/2'], str(msgs))
+    check("the progress callback hears the gap", msgs == ['gap 1/8'], str(msgs))
     check("the iterations are tallied for the caller",
           stats.get('searches') == 1 and stats.get('iterations', 0) > 0,
           str(stats))

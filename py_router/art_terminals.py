@@ -49,25 +49,19 @@ def _anchor(segs):
 
 def art_islands(pcb_data, net_id):
     """[[segment, ...], ...]: the net's art clusters that reach none of its
-    pads and none of its pours BY THEMSELVES (one per connected cluster, so one
-    per layer unless the art is joined across layers). Its tracks and vias are
-    left out of the question: a run may rip them, and its end-of-run cleanup
-    reads a track that ends on art and on no pad as a dead end -- art an
-    earlier step's track had joined got no terminal, so the step after swept
-    that track away and shipped the art open. With a terminal the joined art
-    keeps its track (the track ends on a pad), and a net ripped is routed to it
-    again; art a track already joins costs the run nothing (its terminal is
-    reached)."""
+    pads and none of its pours (one per connected cluster, so one per layer
+    unless the art is joined across layers)."""
     from check_connected import check_net_connectivity
     from geometry_utils import UnionFind
-    segs = [s for s in pcb_data.segments if s.net_id == net_id and getattr(s, 'graphic', False)]
-    if not segs:
+    segs = [s for s in pcb_data.segments if s.net_id == net_id]
+    if not any(getattr(s, 'graphic', False) for s in segs):
         return []
     pads = pcb_data.pads_by_net.get(net_id, [])
     if not pads:
         return []
+    vias = [v for v in pcb_data.vias if v.net_id == net_id]
     zones = [z for z in (getattr(pcb_data, 'zones', None) or []) if z.net_id == net_id]
-    r = check_net_connectivity(net_id, segs, [], pads, zones,
+    r = check_net_connectivity(net_id, segs, vias, pads, zones,
                                return_graph=True, pcb_data=pcb_data)
     g = r.get('graph') or {}
     uf = UnionFind()
@@ -106,11 +100,14 @@ def add_art_terminals(pcb_data, net_filter=None):
     # and crowds the nets around it.
     poured = {z.net_id for z in (getattr(pcb_data, 'zones', None) or []) if z.net_id}
     added = []
+    if net_filter:
+        from net_queries import board_net_names
+        _names = board_net_names(pcb_data)   # (a literal names the net it is: named_net)
     for nid in sorted(art_nets - poured):
         net = pcb_data.nets.get(nid)
         if net is None or not net.name:
             continue
-        if net_filter and not matches_net_filter(net.name, list(net_filter)):
+        if net_filter and not matches_net_filter(net.name, list(net_filter), _names):
             continue
         pads = pcb_data.pads_by_net.get(nid, [])
         if not any(off is None or not off(p.global_x, p.global_y) for p in pads):

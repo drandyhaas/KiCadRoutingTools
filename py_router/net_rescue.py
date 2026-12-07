@@ -416,17 +416,6 @@ def _net_component_info(pcb_data, net_id):
     return len(comp_pads), comp_points, comp_pads
 
 
-def _gap_tries(parts):
-    """The gap tries a net in `parts` parts is given: each part but the main
-    one joined once, and each asked once in vain. A count of the net's own:
-    a fixed 8 stopped a 16-part rail at 8 parts with every try a join. It is
-    never fewer than the fixed 8 where that bound (5 parts or more), and
-    below 5 parts the tries end by themselves first: between two joins each
-    part is asked at most once (a gap that failed is not asked again), so a
-    net of k parts is asked at most k(k-1)/2 times."""
-    return 2 * (parts - 1)
-
-
 def _main_component(comp_pads):
     """Deterministic 'biggest' component: most pads, ties by smallest id."""
     return sorted(comp_pads.items(), key=lambda kv: (-len(kv[1]), kv[0]))[0][0]
@@ -1429,6 +1418,13 @@ def _find_cap_relocation(pcb_data, fp, extra_avoid_vias, extra_avoid_segs,
                 from check_drc import check_pad_pad_overlap
                 _q = _cp.copy(pad)
                 _q.global_x, _q.global_y = px, py
+                if getattr(pad, 'polygons', None):
+                    # (a chamfered, trapezoid or custom pad's outline is in
+                    # board coordinates: it moves with the copy, or the test
+                    # measures the pad where it stands)
+                    _ox, _oy = px - pad.global_x, py - pad.global_y
+                    _q.polygons = [[(x + _ox, y + _oy) for x, y in _poly]
+                                   for _poly in pad.polygons]
                 if check_pad_pad_overlap(
                         _q, p2, _c2,
                         list(pcb_data.board_info.copper_layers or ()),
@@ -1514,6 +1510,37 @@ def recheck_cap_moves(pcb_data, moves, config, log=print, avoid_vias=()) -> list
             mv['new_x'], mv['new_y'] = np_
         keep.append(mv)
     return keep
+
+
+def queue_cap_moves(pcb_data, tap_results, config, log=print) -> None:
+    """#666: queue the cap moves of a rescue's escapes that SHIP, on the run's
+    ledger (`pcb_data._pending_cap_moves`), each checked again against the
+    model as it now is (`recheck_cap_moves`: the rescue's own copper laid
+    since it was verified).
+
+    A move is made for its escape's vias (they are what land on the cap), so
+    an escape whose vias were withdrawn makes room for nothing. The run's
+    sequence points check the vias again (`_take_shipped666`) and the place
+    again (`recheck_cap_moves`) before they move the cap, and only then mirror
+    it into the model. Queued, the cap stays where it stands in the model, as
+    in the file: a move dropped or refused at the sequence point, or a queue
+    rolled back with a plane tap's transaction (repair_planes._BoardState),
+    leaves no cap moved in the model that the file does not move."""
+    for _r in tap_results or ():
+        if not (_r.get('cap_moves') and _r.get('new_vias')):
+            continue
+        _pend = getattr(pcb_data, '_pending_cap_moves', None)
+        if _pend is None:
+            _pend = pcb_data._pending_cap_moves = []
+        recheck_cap_moves(pcb_data, _r['cap_moves'], config, log=log,
+                          avoid_vias=_r.get('new_vias') or ())
+        _pend.extend(_r['cap_moves'])
+        for _mv in _r['cap_moves']:
+            if _mv.get('_666_done') == 'refused':
+                continue
+            log(f"    bare-ball escape: cap {_mv['reference']} move "
+                f"to ({_mv['new_x']:.2f},{_mv['new_y']:.2f}) "
+                f"queued for post-write (#666)")
 
 
 def _cap_move_net_names(pcb_data, moves) -> list:
@@ -1720,7 +1747,9 @@ def route_boxed_first(pcb_data, config, net_ids, net_clearances=None, keep=None,
         if num <= 1:
             return None
         edges, failed_gaps, attempts = [], set(), 0
-        tries = _gap_tries(num)
+        # (each part but the main one joined once, and each asked once in vain: a net is joined here whole or not
+        # at all, so its tries are its own count of parts)
+        tries = 2 * (num - 1)
         while attempts < tries and num > 1:
             main = _main_component(comp_pads)
             gaps = []
@@ -2435,8 +2464,7 @@ def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
         failed_gaps = set()
         attempts = 0
         num = num0
-        tries = _gap_tries(num0)
-        while attempts < tries and num > 1:
+        while attempts < defaults.RESCUE_MAX_EDGES_PER_NET and num > 1:
             if cancel_check and cancel_check():
                 break  # additive copper: keep what landed, stop attempting
             main = _main_component(comp_pads)
@@ -2468,12 +2496,13 @@ def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
                         for p in comp_pads.get(gap_cid, []))
             if progress_callback:
                 progress_callback(_cand_idx + 1, len(candidates),
-                                  f"Rescue: {net_name} gap {attempts}/{tries}")
+                                  f"Rescue: {net_name} gap {attempts}/"
+                                  f"{defaults.RESCUE_MAX_EDGES_PER_NET}")
             _gst, _g0 = {}, time.time()
             result, used_cfg = _attempt_edge(pcb_data, net_id, gap, config,
                                              net_clearances,
                                              island_points=_isl, stats=_gst)
-            _gk = (attempts, tries, gap)
+            _gk = (attempts, defaults.RESCUE_MAX_EDGES_PER_NET, gap)
             if result is None:
                 print(_gap_line(*_gk, "no route", _gst, time.time() - _g0))
                 failed_gaps.add(key)
@@ -2529,35 +2558,8 @@ def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
             tap_results = _withdraw_unused_escapes(pcb_data, net_id,
                                                    tap_results, config,
                                                    with_traces=True)
-        # #666: queue the cap moves of the escapes that SHIP. A move is made
-        # for its escape's vias (they are what land on the cap), so an escape
-        # whose vias were withdrawn above makes room for nothing. The run's
-        # sequence points check the vias again before moving the cap: a later
-        # pass can still take them out.
-        for _r in tap_results:
-            if _r.get('cap_moves') and _r.get('new_vias'):
-                _pend = getattr(pcb_data, '_pending_cap_moves', None)
-                if _pend is None:
-                    _pend = pcb_data._pending_cap_moves = []
-                # (...each checked again against the model as it now is --
-                # the rescue's own copper laid since it was verified -- and
-                # then the cap AT its new place in the model from here on:
-                # every later pass of the run (the rescue's next nets, the
-                # terminal escalation) builds its map from the model, and
-                # routes round it. Moved only at the write, a net the
-                # escalation routed later laid a via where the cap was going,
-                # a supply track another, and the cap shipped shorted)
-                _rc = recheck_cap_moves(pcb_data, _r['cap_moves'], config,
-                                        avoid_vias=_r.get('new_vias') or ())
-                _pend.extend(_r['cap_moves'])
-                for _mv in _r['cap_moves']:
-                    if _mv.get('_666_done') == 'refused':
-                        continue
-                    print(f"    bare-ball escape: cap {_mv['reference']} move "
-                          f"to ({_mv['new_x']:.2f},{_mv['new_y']:.2f}) "
-                          f"queued for post-write (#666)")
-                if _rc:
-                    mirror_cap_moves(pcb_data, _rc)
+        # #666: queue the cap moves of the escapes that SHIP (queue_cap_moves).
+        queue_cap_moves(pcb_data, tap_results, config)
         elapsed = time.time() - net_start
         if not edge_results and not tap_results:
             summary['unchanged'].append(net_name)
@@ -2932,8 +2934,7 @@ def _attempt_net_at_geometry(pcb_data, net_id, cfg, net_clearances,
     failed_gaps = set()
     attempts = 0
     num, comp_points, comp_pads = _net_component_info(pcb_data, net_id)
-    tries = _gap_tries(num)
-    while attempts < tries and num > 1:
+    while attempts < defaults.RESCUE_MAX_EDGES_PER_NET and num > 1:
         if cancel_check and cancel_check():
             break
         main = _main_component(comp_pads)
@@ -2966,7 +2967,7 @@ def _attempt_net_at_geometry(pcb_data, net_id, cfg, net_clearances,
         if split_err:
             src_over = tgt_over = None
         if progress:
-            progress(f"gap {attempts}/{tries}")
+            progress(f"gap {attempts}/{defaults.RESCUE_MAX_EDGES_PER_NET}")
         _gst, _g0 = {}, time.time()
         result = route_net_with_obstacles(pcb_data, net_id, cfg, obstacles,
                                           sources_override=src_over,
@@ -2975,7 +2976,7 @@ def _attempt_net_at_geometry(pcb_data, net_id, cfg, net_clearances,
         if stats is not None:
             for _k, _v in _gst.items():
                 stats[_k] = stats.get(_k, 0) + _v
-        _gk = (attempts, tries, gap)
+        _gk = (attempts, defaults.RESCUE_MAX_EDGES_PER_NET, gap)
         if not result or result.get('failed') \
                 or _tie_band_rejects(pcb_data, net_id, cfg, result,
                                      'whole-net edge'):

@@ -273,13 +273,15 @@ def main():
                   'not a pass' % getattr(st, 'reason', st))
 
         # 3c -- route_diff's CLI file stamp, end to end. The witness is a
-        # board where route_diff itself lays a via under solder: orangecrab's
-        # five pairs leave /sheetIO/_USB_D's in a pad opening. (esp_prog's
-        # USB pair was the witness until the #1055 polarity crossover routed
-        # it with no via in a pad.) Only the vias THIS run added are graded:
+        # board where route_diff itself lays a via under solder: watchy's
+        # pairs leave three of their four new vias in a pad or paste opening.
+        # (esp_prog's USB pair was the witness until the #1055 polarity
+        # crossover routed it with no via in a pad, and orangecrab's until a
+        # leg's lane became a price rather than a reward and its five pairs
+        # laid no via in a pad.) Only the vias THIS run added are graded:
         # a via the input already had under solder is kept as it was.
         src_d = os.path.join(work, 'oc_in.kicad_pcb')
-        copy_board(os.path.join(ROOT, 'kicad_files', 'orangecrab_ext_pll.kicad_pcb'), src_d)
+        copy_board(os.path.join(ROOT, 'kicad_files', 'watchy.kicad_pcb'), src_d)
         out_d = os.path.join(work, 'diff.kicad_pcb')
         run_check([sys.executable, '-X', 'utf8', os.path.join(ROOT, 'py_router', 'route_diff.py'),
                    src_d, out_d, '--nets', '*'], accept=True, timeout=1200)

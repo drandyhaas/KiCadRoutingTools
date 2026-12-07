@@ -54,25 +54,6 @@ def split_net_patterns(patterns: List[str],
     return include_patterns, exclude_patterns
 
 
-_NET_GLOB_CHARS = '*?['
-
-
-def named_net(pattern: str, net_names) -> Optional[str]:
-    """The ONE net a literal pattern with no path names on a board whose net
-    names are `net_names`: the net of exactly that name -- or None, when the
-    pattern is a wildcard, carries a path, or names no net whole.
-
-    Two nets may end in one name: a global label ENABLE and a sheet's
-    TEST/ENABLE, GND and a sheet-local /Expansion/GND that is a separate
-    two-pad net. The name selects the net it IS; only a name no net carries
-    whole takes every sheet's net ending in it (net_pattern_matches, #493:
-    'GND' for /GND and /Analog/GND). A net with a path is named exactly by
-    its full name already."""
-    if not net_names or '/' in pattern or any(c in pattern for c in _NET_GLOB_CHARS):
-        return None
-    return pattern if pattern in net_names else None
-
-
 def _leaf(name: str) -> str:
     return name.rsplit('/', 1)[-1]
 
@@ -85,6 +66,29 @@ def _pattern_names_a_net(pattern: str, known: frozenset) -> bool:
     if pattern in known:
         return True
     return '/' not in pattern and any(_leaf(n) == pattern for n in known)
+
+
+def named_net(pattern: str, net_names) -> Optional[str]:
+    """The ONE net a literal pattern with no path names on a board whose net
+    names are `net_names`: the net of exactly that name -- or None, when the
+    pattern holds '*' or '?', carries a path, or names no net whole.
+
+    Two nets may end in one name: a global label ENABLE and a sheet's
+    TEST/ENABLE, GND and a sheet-local /Expansion/GND that is a separate
+    two-pad net. The name selects the net it IS; only a name no net carries
+    whole takes every sheet's net ending in it (net_pattern_matches, #493:
+    'GND' for /GND and /Analog/GND). A net with a path is named exactly by
+    its full name already."""
+    if not net_names or '/' in pattern:
+        return None
+    # literal_net_pattern's spelling of a name ('D[[]3]' for D[3]) is that
+    # name: the fanouts and route_diff hand names on so
+    bare = _GLOB_ESCAPE.sub('', pattern)
+    if '*' in bare or '?' in bare:
+        return None
+    if '[' not in bare:
+        pattern = _GLOB_ESCAPE.sub(r'\1', pattern)
+    return pattern if pattern in net_names else None
 
 
 def net_pattern_matches(net_name: str, pattern: str,
@@ -115,8 +119,8 @@ def net_pattern_matches(net_name: str, pattern: str,
     pattern that DOES carry a path ('/GND', '/Sheet/*') is taken literally and
     only ever full-matched, so an explicit spelling stays exact.
 
-    With the board's net names (KNOWN_NET_NAMES), a LITERAL with no path that is
-    a net's whole name names that net alone (named_net): 'ENABLE' is the global
+    With the board's net names (`net_names`), a LITERAL with no path that is a
+    net's whole name names that net alone (named_net): 'ENABLE' is the global
     label ENABLE and never the sheet's TEST/ENABLE, 'GND' never also a
     sheet-local /Expansion/GND that is a separate net. Every caller that has
     the board passes them.
@@ -167,24 +171,15 @@ def short_net_names(pcb_data) -> Dict[str, str]:
     return {n: n.split('/')[-1] if last[n.split('/')[-1]] == 1 else n for n in names}
 
 
+#: literal_net_pattern's escape of one glob character ('[[]', '[*]', '[?]')
+_GLOB_ESCAPE = re.compile(r'\[([*?\[])\]')
+
+
 def literal_net_pattern(name: str) -> str:
     """A net's name as a pattern that matches that name alone: a glob
     character in it bracketed ('DATA[0]' -> 'DATA[[]0]'), so a name handed
     on to a pattern channel (--power-nets, --nets) never reads as a glob."""
     return re.sub(r'([*?\[])', r'[\1]', name)
-
-
-def board_net_names(pcb_data) -> Set[str]:
-    """Every net name on the board (its nets and its pads') -- the `net_names`
-    net_pattern_matches and matches_net_filter take, so a name selects the
-    net it is (named_net)."""
-    names = {n.name for n in pcb_data.nets.values() if n.name}
-    for pads in getattr(pcb_data, 'pads_by_net', {}).values():
-        for pad in pads:
-            if pad.net_name:
-                names.add(pad.net_name)
-                break
-    return names
 
 
 def matches_net_filter(net_name: str, patterns: List[str], net_names=None) -> bool:
@@ -267,7 +262,7 @@ def account_net_patterns(patterns, pcb_data):
         inc = split_net_patterns([p], known)[0]
         if not inc:
             continue
-        hit = [n for n in names if net_pattern_matches(n, inc[0])]
+        hit = [n for n in names if net_pattern_matches(n, inc[0], known)]
         if hit:
             matched[p] = hit
         else:
@@ -3844,6 +3839,22 @@ def find_differential_pairs(pcb_data: PCBData, patterns: List[str]) -> Dict[str,
         complete_pairs[name] = pair
 
     return complete_pairs
+
+
+def diff_pairs_selected(pcb_data: PCBData, patterns: List[str]) -> Dict[str, DiffPairNet]:
+    """The complete pairs a route_diff.py --nets list PATTERNS selects, as
+    route_diff selects them: the patterns expanded to the board's nets
+    (expand_net_patterns, which passes a pair's base name through), each net
+    handed on as a literal (literal_net_pattern), and the pairs found from
+    those (find_differential_pairs). So a literal that is one net's or one
+    pair's own name selects that net's or that pair's alone (named_net). The
+    GUI plan executor selects a step's pairs here, so both fronts take the
+    same pairs."""
+    import contextlib
+    import io as _io
+    with contextlib.redirect_stdout(_io.StringIO()):
+        names = expand_net_patterns(pcb_data, list(patterns))
+    return find_differential_pairs(pcb_data, [literal_net_pattern(n) for n in names])
 
 
 def find_single_ended_nets(

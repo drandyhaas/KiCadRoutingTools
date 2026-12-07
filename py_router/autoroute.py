@@ -68,11 +68,9 @@ congestion before the router starts:
   5. diff pairs    name-detected pairs routed first with route_diff, but for
                    a pair the bus step handed on routed; a pair net it leaves
                    in a DRC violation is ripped and routed again
-                   single-ended, named exactly where that selects it alone
-                   (route_diff records its pairs protected, #521, and only an
-                   exact name lifts that); what its single-ended fallback laid
-                   for a pair it could not couple is taken up, and the route
-                   step plans those members with every other net
+                   single-ended; what its single-ended fallback laid for a
+                   pair it could not couple is taken up, and the route step
+                   routes those members with every other net
   6. route         route.py over every net with the poured nets and rails as
                    power nets, a first pass that keeps signals off the planes,
                    on the 0.1 mm grid when every fine-pitch part's escapes
@@ -84,14 +82,7 @@ congestion before the router starts:
                    prices them so, the first pass too: the bus step's lanes
                    cross the planes); then, while nets stay open, the same
                    passes from the step's start at each narrower size rung,
-                   shipping the best pass. Three knobs of the environment,
-                   each off unless set: KICAD_PLAN_FEED_PASSES=N runs a
-                   rung's first pass again, up to N times, with the supply
-                   pads it left on an island of their pour, or not joined,
-                   named to its plan (feed_back); KICAD_AUTOROUTE_LATER_RIP=1
-                   lets the passes after the first rip what the earlier ones
-                   laid, and KICAD_AUTOROUTE_LATER_ITERATIONS=N gives them a
-                   search budget of N
+                   shipping the best pass
 
 --finish runs step 6 alone on a board another chain has already prepared and
 routed (an agent's chain, say): the poured planes are read from the board's
@@ -101,8 +92,8 @@ may rip and reroute existing copper and runs its plane finalize.
 
 Every step runs as its own process in <output>.autoroute/, so a step that
 fails is skipped and the chain continues from the last good board. Each route
-pass is graded: open nets as check_connected reports them (with its KiCad
-refill cross-check, so a net KiCad will report unconnected is open) and real violations as
+pass is graded: open nets as check_connected reports them (the KiCad
+cross-check off, so the grade is deterministic) and real violations as
 check_drc reports them. A pass is kept when it ranks above the best board so
 far, completion first: fewer open nets, then fewer violations at the same open
 count. The first pass that is not kept ends the passes. A further pass
@@ -132,8 +123,7 @@ each, which the plugin's Autorouter tab reads (and a script may):
                              the step's seconds, exit code, a short result,
                              its own summary, and on failure the tail of its
                              log. Steps the run adds (a fanout's next rung, a
-                             re-fan, the pair re-route, a first route pass
-                             run again with pads named) appear as they start,
+                             re-fan, the pair re-route) appear as they start,
                              with the planned row they belong to as `parent`
   AUTOROUTE_SUMMARY: {...}   the shipped board and its grade, last
 """
@@ -159,7 +149,6 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
-import env_knobs  # noqa: E402
 import routing_defaults  # noqa: E402
 
 TOOLS = {
@@ -464,22 +453,6 @@ def fanout_parts(pcb):
 #: The smallest part the plan names when it is NOT fanned out, with why: a
 #: two-pad passive is never a candidate, and listing them all says nothing.
 NOT_FANNED_MIN_PADS = 16
-
-
-def array_rails(pcb, rails):
-    """The RAILS of `rails` (power net names) that feed a ball array: RAIL_BALLS
-    balls or more of one ball grid array (route_planes' auto-rails rule, the
-    fanout's own for a ball it drops to a plane), in the order given. On two
-    layers each is poured as islands at its loads in the front's ground."""
-    from kicad_parser import _is_ball_grid
-    from route_planes import RAIL_BALLS
-    out = []
-    for n in rails:
-        for fp in pcb.footprints.values():
-            if _is_ball_grid(fp.pads) and sum(1 for p in fp.pads if p.net_name == n) >= RAIL_BALLS:
-                out.append(n)
-                break
-    return out
 
 
 def _row_offset(vals, grid):
@@ -789,19 +762,7 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
                 nets[1] = rails[0][0]
             planes = [(n, layers[i]) for n, i in zip(nets, plane_layers(n_layers))]
         else:
-            # TWO LAYERS, as on more: ground whole on the back, and -- where a
-            # rail feeds a ball array (array_rails) -- on the front ground
-            # again, the background of each such rail, poured as islands at its loads
-            # (route_planes --islands-at-loads, a split power layer's rule).
-            # Poured first, as every plane is, so the bus step and the route
-            # step plan round them: a two-layer DDR board's rail balls then
-            # drop to their pour as plane balls, where with the rail routed by
-            # track the chain left the rail and the ground open round the array
             planes.append((gnd[0][0], layers[-1]))
-            ar_ = array_rails(pcb, [n for n, _ in rails])
-            if ar_:
-                planes.append((gnd[0][0], layers[0]))
-                planes += [(r, layers[0]) for r in ar_]
     # route_planes takes EXACT names: a name argparse cannot carry stays a
     # power net (passed as a pattern) instead of a plane.
     planes = [(n, l) for n, l in planes if _exact_ok(n)]
@@ -918,9 +879,7 @@ _CONN_PROBE = (
     "with contextlib.redirect_stdout(io.StringIO()):\n"
     "    issues = run_connectivity_check(sys.argv[2], quiet=True)\n"
     "print('AUTOROUTE_OPEN: ' + json.dumps(sorted({i['net_name'] for i in issues"
-    " if i.get('net_name')})))\n"
-    "print('AUTOROUTE_JOINS: ' + json.dumps(sum(max(1, int(i.get('num_components')"
-    " or 2) - 1) for i in issues if i.get('net_name'))))\n")
+    " if i.get('net_name')})))\n")
 
 
 def _recorded_clearance(board):
@@ -1142,17 +1101,12 @@ class Chain(ChainEvents):
         checker could not grade it.
 
         open: the nets check_connected reports unrouted or broken, every one
-        (no capped name list, no pad counts), with its KiCad refill
-        cross-check on where kicad-cli is to be had: a net whose copper
-        clusters KiCad still asks links between -- a pad-less island, a
-        net-tagged copper drawing a reroute left behind -- is open, as KiCad's
-        DRC will report it. drc: check_drc's real violations at the board's
-        recorded floors (else the chain's clearance), the chain's input as
-        baseline. With KICAD_PLAN_FEED_PASSES it carries `joins` too: the
-        joins the open nets still need, one for each piece of a net beyond
-        its first -- what a pass that joins a pad inside a net that stays open
-        has less of."""
+        (no capped name list, no pad counts), with its KiCad cross-check off
+        so the same board always grades the same. drc: check_drc's real
+        violations at the board's recorded floors (else the chain's
+        clearance), the chain's input as baseline."""
         env = _child_env()
+        env['KICAD_NO_GRADE_RECONCILE'] = '1'
         r = subprocess.run([sys.executable, '-X', 'utf8', '-c', _CONN_PROBE, HERE, board],
                            capture_output=True, text=True, env=env)
         m = re.search(r'^AUTOROUTE_OPEN: (\[.*\])$', r.stdout, re.M)
@@ -1165,24 +1119,12 @@ class Chain(ChainEvents):
         if d is None:
             return None
         ungraded = ungraded_rule_names(d)
-        g = {'open': len(open_nets), 'open_nets': open_nets, 'drc': int(d['violations']),
-             'drc_items': _named_items(d),
-             # #2060: what the count is not -- the .kicad_dru rules it
-             # left ungraded, and the classes it graded relaxed
-             'ungraded_rules': len(ungraded), 'ungraded_rule_names': ungraded,
-             'relaxed_rules': relaxed_rules(board, self.board_min)}
-        if env_knobs.PLAN_FEED_PASSES:
-            mj = re.search(r'^AUTOROUTE_JOINS: (\d+)$', r.stdout, re.M)
-            g['joins'] = int(mj.group(1)) if mj else len(open_nets)
-        return g
-
-    def named_pads(self, out):
-        """The pads route pass OUT's log names for its plan (pads_to_name)."""
-        try:
-            with open(out[:-len('.kicad_pcb')] + '.log', errors='replace') as fh:
-                return pads_to_name(fh.read())
-        except OSError:
-            return set()
+        return {'open': len(open_nets), 'open_nets': open_nets, 'drc': int(d['violations']),
+                'drc_items': _named_items(d),
+                # #2060: what the count is not -- the .kicad_dru rules it
+                # left ungraded, and the classes it graded relaxed
+                'ungraded_rules': len(ungraded), 'ungraded_rule_names': ungraded,
+                'relaxed_rules': relaxed_rules(board, self.board_min)}
 
     def check_drc(self, board):
         """check_drc's JSON report for BOARD at the board's recorded floors
@@ -1220,7 +1162,7 @@ class Chain(ChainEvents):
                 and any(k in it.get('type', '') for k in ('segment', 'via', 'track'))
                 for n in (it.get('net1'), it.get('net2')) if n}
 
-    def run(self, kind, args, tag, parent=None, hold=False, env=None):
+    def run(self, kind, args, tag, parent=None, hold=False):
         """Run one tool from the current board to a fresh output; returns
         (output path or None, JSON_SUMMARY dict or None, JSON_SUMMARY_MIN).
         ``last_iterations`` is the router iterations its JSON_SUMMARY lines
@@ -1230,8 +1172,7 @@ class Chain(ChainEvents):
         Emits the step's `running` event, and its ending -- unless HOLD and
         the step produced a board, when the caller ends it with end_step
         once it is graded. PARENT names the planned row a step the plan did
-        not list belongs to (a fanout rung, a re-fan). ENV is more of the
-        step's environment (a route pass's named pads), and is in its event."""
+        not list belongs to (a fanout rung, a re-fan)."""
         self.end_step()
         self.n += 1
         out = os.path.join(self.work, f'step{self.n:02d}_{tag}.kicad_pcb')
@@ -1241,10 +1182,7 @@ class Chain(ChainEvents):
         ev = {'n': self.n, 'tag': tag, 'tool': kind, 'parent': parent,
               'cmd': [os.path.basename(TOOLS[kind])] + argv[5:], 'log': log,
               'board': out, 'input': self.cur}
-        more_env, env = env, _child_env()
-        if more_env:
-            env.update(more_env)
-            ev['env'] = dict(more_env)
+        env = _child_env()
         if kind == 'bus':
             # (its progress events, at the step's own default -- which it
             # starts empty -- and never in a BUS_EVENTS this process was given)
@@ -1364,8 +1302,7 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
             kept = ''.join(f'; the board already pours {n} on {l}, kept as drawn'
                            for n, l in a.get('kept_pours') or ())
             row('planes', 'planes', f'pour {pours}',
-                ('GND on the bottom of a 2-layer board, and GND on the top round the '
-                 'islands of each rail that feeds a ball array' if len(a['layers']) == 2
+                ('a GND pour on the bottom of a 2-layer board' if len(a['layers']) == 2
                  else 'the fewest inner planes that put one next to every signal '
                       'layer; GND, then the dominant rail') + kept)
         bus = a.get('bus') or {}
@@ -1592,11 +1529,15 @@ def costs_after_bus(ch, h, costs):
     return priced
 
 
-def take_up_laid(ch, before, after, names, tag):
+def take_up_laid(ch, before, after, names, tag, parent):
     """The board AFTER with the tracks and vias of the nets NAMES that BEFORE
     did not have (by uuid) taken out -- the copper one step laid for them --
-    written as the chain's next board (siblings carried), its path returned;
-    AFTER itself when the step laid them nothing. Said as a decision."""
+    written as the chain's next board (siblings carried, named for TAG), its
+    path returned; AFTER itself when the step laid them nothing. Said as a
+    decision about PARENT, the step whose copper it takes up, so the
+    Autorouter tab shows it on that step's row (a decision is matched to a
+    row by its tag)."""
+    import contextlib
     import io as _io
     from copy_board import copy_board
     from kicad_parser import parse_kicad_pcb, board_uses_name_nets
@@ -1623,10 +1564,54 @@ def take_up_laid(ch, before, after, names, tag):
     with open(out, 'w', encoding='utf-8') as fh:
         fh.write(content)
     nets = sorted({pa.nets[x.net_id].name for x in segs + vias})
-    ch.decide(tag, True, f"took up the copper the pair step laid single-ended for {len(nets)} pair net(s) it "
-                         f"could not couple ({n_s} track(s), {n_v} via(s)): the route step plans them with every "
-                         f"other net", board=out, nets=nets)
+    ch.decide(parent, True, f"took up the copper the pair step laid single-ended for {len(nets)} pair net(s) it "
+                         f"could not couple ({n_s} track(s), {n_v} via(s)): the route step routes them with every "
+                         f"other net", board=out, nets=nets, step=tag)
     return out
+
+
+def pair_step_followups(ch, a, pair_in, out, s, before, pairs=None):
+    """What the chain does after the pair step OUT (from PAIR_IN; S its
+    summary, BEFORE the DRC nets of its input): returns (rip, reroute), the
+    route step's rip globs and the pair nets laid again single-ended first.
+
+    A pair it could not couple is left to the route step, with whatever stubs
+    it laid; those stubs block the partner unless they may be ripped (rip).
+    What its single-ended fallback laid for such a pair is taken up: the route
+    step routes those members with every other net, from the copper they came
+    with (an earlier step's escapes stay). Laid first, one at a time, a
+    fallback member ran along an edge connector's finger row just past the
+    fingers' inner ends and sealed five fingers' only exit; the route step
+    routed round it and could not take it up (two such tracks, ripped one at a
+    time, freed nothing), and four pair members and a ground finger shipped
+    open. A pair net the step left in a DRC violation is laid again,
+    single-ended (reroute) -- graded on the board AFTER the take-up, so a
+    member whose violating copper was taken up is not laid alone first after
+    all, and a coupled pair whose only violation was against that copper keeps
+    its route. PAIRS: the pair nets the step was given (all of a['pair_nets']
+    when None); a pair the bus step handed on routed is none of them, and is
+    never laid again single-ended."""
+    pairs = list(a['pair_nets']) if pairs is None else list(pairs)
+    left = list((s or {}).get('single_ended_followup_nets') or [])
+    rip = [a['globs'][n] for n in left if n in a['globs']]
+    if left:
+        ch.accept(take_up_laid(ch, pair_in, out, left, 'diffpairs_uncoupled', 'diffpairs'))
+    after = ch.drc_nets(ch.cur)
+    reroute = []
+    if None not in (before, after):
+        reroute = sorted((after - before) & set(pairs))
+    taken = (len(a['pair_nets']) - len(pairs)) // 2
+    ch.decide('diffpairs', True,
+              '; '.join(x for x in (
+                  f"{taken} pair(s) the bus step handed on routed left as "
+                  f"they are" if taken else '',
+                  f"{len(rip)} uncoupled pair net(s) the route step may rip"
+                  if rip else '',
+                  f"{len(reroute)} pair net(s) left in a DRC violation, "
+                  f"routed again single-ended: {', '.join(reroute)}"
+                  if reroute else '') if x) or 'every pair kept as routed',
+              rip=rip, reroute=reroute)
+    return rip, reroute
 
 
 def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_placement=False):
@@ -1661,10 +1646,6 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
             '--plane-layers', *[l for _, l in a['planes']],
             *(['--skip-existing-zones'] if a.get('kept_pours') else []),
             '--clearance', str(a['clearance']),
-            # (a layer several nets share: each net but its background as
-            # islands round its loads, a split power layer's rule)
-            *(['--islands-at-loads'] if any(sum(1 for _, l2 in a['planes'] if l2 == l) > 1
-                                            for _, l in a['planes']) else []),
             *(['--escalation', 'board'] if a.get('board_rules') else [])], 'planes')
         ch.accept(out)
 
@@ -1838,37 +1819,8 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
             '--grid-step', str(a['grid'])], 'diffpairs')
         pair_in = ch.cur
         ch.accept(out)
-        # A pair it could not couple is left to the route step, with whatever
-        # stubs it laid; those stubs block the partner unless they may be ripped.
         if out:
-            rip = [a['globs'][n] for n in (s or {}).get('single_ended_followup_nets') or []
-                   if n in a['globs']]
-            # ...and what its single-ended fallback laid for such a pair is taken
-            # up: the route step plans those members with every other net, from
-            # the copper they came with (an earlier step's escapes stay). Laid
-            # first, one at a time, a fallback member ran along an edge
-            # connector's finger row just past the fingers' inner ends and sealed
-            # five fingers' only exit; the route step planned round it and could
-            # not take it up (two such tracks, ripped one at a time, freed
-            # nothing), and four pair members and a ground finger shipped open.
-            left = [n for n in (s or {}).get('single_ended_followup_nets') or []]
-            if left:
-                ch.accept(take_up_laid(ch, pair_in, out, left, 'diffpairs_uncoupled'))
-            # A pair net the step left in a DRC violation is laid again, single-ended.
-            after = ch.drc_nets(out)
-            if None not in (before, after):
-                reroute = sorted((after - before) & set(pairs))
-            taken = (len(a['pair_nets']) - len(pairs)) // 2
-            ch.decide('diffpairs', True,
-                      '; '.join(x for x in (
-                          f"{taken} pair(s) the bus step handed on routed left as "
-                          f"they are" if taken else '',
-                          f"{len(rip)} uncoupled pair net(s) the route step may rip"
-                          if rip else '',
-                          f"{len(reroute)} pair net(s) left in a DRC violation, "
-                          f"routed again single-ended: {', '.join(reroute)}"
-                          if reroute else '') if x) or 'every pair kept as routed',
-                      rip=rip, reroute=reroute)
+            rip, reroute = pair_step_followups(ch, a, pair_in, out, s, before, pairs=pairs)
 
     return route_passes(ch, a, L, costs, effort_factor, rip=rip, reroute=reroute)
 
@@ -2125,127 +2077,11 @@ def refan(ch, fans, decap):
               held=held, board=out if after and after < before else kept)
 
 
-def _net_names(board):
-    """Every net name of BOARD."""
-    from kicad_parser import parse_kicad_pcb
-    with contextlib.redirect_stdout(sys.stderr):
-        return sorted({n.name for n in parse_kicad_pcb(board).nets.values() if n.name})
-
-
 def _improves(g, best):
     """G ranks above BEST completion first: fewer open nets, then, at the same
     open count, fewer DRC violations. A pass that closes nets at the cost of
     new violations is kept, and its violations are disclosed by the grade."""
     return (g['open'], g['drc']) < (best['open'], best['drc'])
-
-
-def pads_to_name(text):
-    """The pads a route pass's log TEXT names for its plan: those its plane
-    finalize found on an island of their layer's pour (plane_pad_tap.
-    PINCHED_PAD_LINE), and those its last grade of the board it ships
-    (JSON_REGRADE) leaves not joined to their net -- {'PART.PAD'}."""
-    from plane_pad_tap import PINCHED_PAD_LINE
-    line = re.escape(PINCHED_PAD_LINE.strip()).replace(re.escape('{pad}'), r'(\S+)')
-    pads = set(re.findall(line, text))
-    m = re.search(r'^JSON_REGRADE: (\{.*\})$', text, re.M)
-    if m:
-        try:
-            for f in json.loads(m.group(1)).get('failed_multipoint') or ():
-                pads.update(f"{q['component_ref']}.{q['pad_number']}"
-                            for q in f.get('failed_pads') or ())
-        except (ValueError, KeyError, TypeError):
-            pass
-    return pads
-
-
-def _improves_fed(g, best):
-    """G ranks above BEST among one pass's runs with pads named: fewer open
-    nets, then fewer DRC violations, then fewer joins still to make. A run
-    that joins a pad inside a net that stays open for another is kept, where
-    _improves reads the two as equal."""
-    return ((g['open'], g['drc'], g.get('joins', 0))
-            < (best['open'], best['drc'], best.get('joins', 0)))
-
-
-def _later_args(args):
-    """A route pass after a rung's first, as the environment has it:
-    KICAD_AUTOROUTE_LATER_RIP=1 lets it rip any copper the earlier passes
-    laid (--rip-existing-nets '*': the glob never selects a protected net nor
-    locked copper, and a ripped net's copper comes back if its reroute
-    fails); KICAD_AUTOROUTE_LATER_ITERATIONS=N has it search from a budget of
-    N iterations (--max-iterations N). Neither set: ARGS as given."""
-    args = list(args)
-    if env_knobs.AUTOROUTE_LATER_RIP:
-        if '--rip-existing-nets' in args:
-            args.insert(args.index('--rip-existing-nets') + 1, '*')
-        else:
-            args += ['--rip-existing-nets', '*']
-    if env_knobs.AUTOROUTE_LATER_ITERATIONS:
-        args += ['--max-iterations', str(env_knobs.AUTOROUTE_LATER_ITERATIONS)]
-    return args
-
-
-def feed_back(ch, args, tag, cur0, out, g, passes):
-    """A FIRST ROUTE PASS RUN AGAIN WITH ITS STRANDED PADS NAMED TO ITS PLAN
-    (KICAD_PLAN_FEED_PASSES=N).
-
-    The pass's plan gives a via to the supply pads it can see its own routes
-    cut off their pour (KICAD_PLAN_TAPS_CUT). It cannot see what is laid after
-    it -- the search's routes, the repairs -- nor a channel KiCad's fill
-    leaves out, and a pad those strand is found by the plane finalize when
-    every route stands, where giving it a via means taking a route up. So the
-    pass is run again FROM THE SAME BOARD (CUR0) with those pads named
-    (KICAD_PLAN_TAPS_PADS: the pads its finalize found on an island of their
-    pour, and the pads its last grade leaves not joined): its plan gives them
-    their copper before any route is laid, the routes giving way to it. Up to
-    PASSES more runs, while the best board has an open net and the last run
-    named a pad not named before; the pads add up from run to run, since a
-    run that joins the pads named may strand another. Kept: the run that
-    ranks first by _improves_fed.
-
-    OUT, G: the pass's own board and grade. Returns (board, grade, router
-    iterations) of the run kept, its ending held for the caller's verdict as
-    the pass's own was; every other run's ending is emitted here."""
-    best, its = (g, out), ch.last_iterations
-    named, last = set(), ch.named_pads(out)
-    for n in range(1, passes + 1):
-        if best[0]['open'] == 0 or not (last - named):
-            break
-        named |= last
-        step = f'{tag}_fb{n}'
-        print(f"  {len(named)} pad(s) named to the plan, the pass run again from "
-              f"{os.path.basename(cur0)}: {' '.join(sorted(named))}", flush=True)
-        waiting, ch.held = ch.held, None     # (the best run's ending waits on this one's grade)
-        ch.cur = cur0
-        out2, _, _ = ch.run('route', args, step, parent=tag, hold=True,
-                            env={'KICAD_PLAN_TAPS_PADS': ','.join(sorted(named))})
-        if not out2:
-            ch.held = waiting
-            break
-        g2 = ch.grade(out2)
-        ch.steps[-1]['grade'] = g2
-        if g2 is None:
-            ch.end_step(result='routed, but a checker could not grade it',
-                        grade=None, kept=False)
-            ch.held = waiting
-            break
-        said = f"{g2['open']} open, {g2['drc']} DRC, {g2.get('joins', 0)} join(s) to make"
-        print(f"  {os.path.basename(out2)}: {said}", flush=True)
-        last = ch.named_pads(out2)
-        if _improves_fed(g2, best[0]):
-            mine, ch.held = ch.held, waiting
-            ch.end_step(result=f"{best[0]['open']} open, {best[0]['drc']} DRC: not kept, "
-                               f"{step} ranks above it", grade=best[0], kept=False)
-            ch.held = mine
-            best, its = (g2, out2), ch.last_iterations
-        else:
-            ch.end_step(result=f"{said}: not kept", grade=g2, kept=False)
-            ch.decide(step, False, f"{said} is no better than {os.path.basename(best[1])} "
-                                   f"({best[0]['open']} open, {best[0]['drc']} DRC, "
-                                   f"{best[0].get('joins', 0)} join(s) to make)")
-            ch.held = waiting
-    ch.last_iterations = its
-    return best[1], best[0], its
 
 
 def route_tags(a):
@@ -2326,13 +2162,8 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
             return ch, ch.cur, g
     if reroute:
         # A net whose new route lays no copper gets its old copper back, and
-        # the passes below route whatever is left open. route_diff records the
-        # pairs it routes protected (#521), and only a net named exactly lifts
-        # that, so each goes by its own name where that selects it alone.
-        names = _net_names(ch.cur)
-        sel = [n if _exact_ok(n) and _selects_exactly(n, n, names) else a['globs'][n]
-               for n in reroute]
-        out, _, _ = ch.run('route', ['{IN}', '{OUT}', '--nets', *sel,
+        # the passes below route whatever is left open.
+        out, _, _ = ch.run('route', ['{IN}', '{OUT}', '--nets', *[a['globs'][n] for n in reroute],
                                      '--force-reroute', *base_for(rungs[0])[4:], '--layers', *L,
                                      '--layer-costs', *costs], 'reroute_pairs',
                            parent='diffpairs')
@@ -2369,11 +2200,9 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
                                      f"--effort-factor {effort_factor:g} x the rung's "
                                      f"first pass's {first}")
                     break
-            args = base + ['--layers', *L, '--layer-costs', *(crossing if i else costs)]
-            if i:
-                args = _later_args(args)
-            cur0 = ch.cur
-            out, _, _ = ch.run('route', args, passes[i], hold=True)
+            out, _, _ = ch.run('route', base + ['--layers', *L, '--layer-costs',
+                                                *(crossing if i else costs)],
+                               passes[i], hold=True)
             if ch.last_iterations is not None:
                 spent = (spent or 0) + ch.last_iterations
                 if first is None:
@@ -2395,13 +2224,6 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
                 break
             print(f"  {os.path.basename(out)}: {g['open']} open, {drc_phrase(g)}",
                   flush=True)
-            if i == 0 and env_knobs.PLAN_FEED_PASSES > 0:
-                # the pass again with its stranded pads named to its plan: the
-                # run kept is the rung's first pass, its iterations the budget's
-                out, g, its = feed_back(ch, args, passes[0], cur0, out, g,
-                                        env_knobs.PLAN_FEED_PASSES)
-                if its is not None:
-                    first = spent = its
             # A narrower rung is judged on its own passes: its first pass starts
             # from the step's start again, so it is compared with the best of
             # THESE sizes, and the board ships only if it ranks above the best

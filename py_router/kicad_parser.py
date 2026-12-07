@@ -8421,9 +8421,9 @@ def parse_kicad_pcb(filepath: str, guide_layer: str = "User.1",
 
 
 def _parse_kicad_pcb(filepath: str, guide_layer: str,
-                     keepout_layer: str, content: str = None) -> PCBData:
-    if content is None:
-        content = read_board_text(filepath)
+                     keepout_layer: str) -> PCBData:
+    content = read_board_text(filepath)
+
     kicad_version = detect_kicad_version(content)
     if 0 < kicad_version < FIRST_SUPPORTED_BOARD_VERSION:
         raise UnsupportedBoardFormat(

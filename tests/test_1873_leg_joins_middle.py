@@ -25,8 +25,13 @@ the doubled stretch stops and joins them there. Checked:
      coupled middle's search, Z9 no longer routes as a pair here and its
      doubled leg is gone; and since a hybrid leg's lane is priced rather than
      rewarded (grid_router 0.24.5), Z0_P keeps beside its partner and no leg
-     of this route runs along its middle at all, so the route folds nothing.
-     The fold is 1 and 1b's, on that geometry built directly.
+     of this route runs along its middle at all, so the route folds nothing;
+  4. the fold IN the route step, which 3 no longer reaches: the same command
+     with leg coupling off (KICAD_HYBRID_COUPLE=0, its declared off switch),
+     where legs route unguided and several run back along their own middle.
+     The step says it folds them, Z0_P's among them, and no Z* net ships copper
+     laid along itself -- with the fold's call or its result taken out of
+     route_diff, the doubled stretches ship.
 """
 import json
 import os
@@ -133,22 +138,38 @@ def left_alone():
     ok(fold(middle(), leg(), [], (9,))[2] == {}, "a net that is not asked for")
 
 
-def the_route(td):
-    print("3. glasgow_revC /IO_Banks/Z*, the issue's command")
+def route_z(td, name, **env):
+    """The issue's command on a copy of glasgow_revC, with `env` over this
+    process's environment (KICAD_HYBRID_COUPLE taken from `env` alone): its
+    log, its intra-pair records by pair, and each Z* net's copper laid along
+    itself on the shipped board."""
     src = os.path.join(REPO, 'kicad_files', 'glasgow_revC.kicad_pcb')
-    board, out = os.path.join(td, 'in.kicad_pcb'), os.path.join(td, 'out.kicad_pcb')
-    summary = os.path.join(td, 'out.json')
+    board, out = (os.path.join(td, f'{name}_{x}.kicad_pcb') for x in ('in', 'out'))
+    summary = os.path.join(td, f'{name}_out.json')
     check(PY + [os.path.join(REPO, 'py_router', 'copy_board.py'),
                 evidence(src, 'the board'), board], accept=True)
+    child = {k: v for k, v in os.environ.items() if k != 'KICAD_HYBRID_COUPLE'}
+    child.update(env)
     r = check(PY + [os.path.join(REPO, 'py_router', 'route_diff.py'), board, out,
                     '--nets', '/IO_Banks/Z*', '--diff-pair-gap', '0.2', '--clearance', '0.1',
                     '--grid-step', '0.025', '--diff-pair-intra-match',
                     '--length-match-tolerance', '0.127', '--json-out', summary],
-              accept=True, timeout=1800)
+              accept=True, timeout=1800, env=child)
     log = r.stdout or ''
     with open(evidence(summary, 'the summary'), encoding='utf-8') as fh:
         doc = json.load(fh)
     recs = {x['pair']: x for x in doc.get('intra_pair_matching') or []}
+    from kicad_parser import parse_kicad_pcb
+    from net_queries import net_self_overlap
+    pcb = parse_kicad_pcb(evidence(out, 'the routed board'))
+    laid = {n.name: net_self_overlap(pcb, n.net_id)[0] for n in pcb.nets.values()
+            if n.name.startswith('/IO_Banks/Z')}
+    return log, recs, laid
+
+
+def the_route(td):
+    print("3. glasgow_revC /IO_Banks/Z*, the issue's command")
+    log, recs, laid = route_z(td, 'route')
     ok('Self-overlap:' not in log and not any(x.get('self_overlap_mm') for x in recs.values()),
        "no pair has copper laid along itself")
     want = {'/IO_Banks/Z0': ('matched', 0.0192), '/IO_Banks/Z1': ('matched', 0.0035),
@@ -156,11 +177,19 @@ def the_route(td):
             '/IO_Banks/Z8': ('unmatched', 0.1431)}
     got = {k: (recs.get(k, {}).get('status'), recs.get(k, {}).get('delta_mm')) for k in want}
     ok(got == want, f"the pairs' records are what they were: {got}")
-    from kicad_parser import parse_kicad_pcb
-    from net_queries import net_self_overlap
-    pcb = parse_kicad_pcb(evidence(out, 'the routed board'))
-    laid = {n.name: net_self_overlap(pcb, n.net_id)[0] for n in pcb.nets.values()
-            if n.name.startswith('/IO_Banks/Z')}
+    ok(laid and not any(laid.values()),
+       f"and no Z* net on the shipped board reads any: {[k for k, v in laid.items() if v]}")
+
+
+def the_fold_in_the_route(td):
+    print("4. the same command with leg coupling off: the route step folds")
+    log, recs, laid = route_z(td, 'uncoupled', KICAD_HYBRID_COUPLE='0')
+    folds = [ln.strip() for ln in log.splitlines() if 'leg fold (#1873)' in ln]
+    ok(folds and any('net 114 joins its coupled middle' in f for f in folds),
+       f"the step says it folded legs that ran back along their own middle, Z0_P's among "
+       f"them: {len(folds)} fold line(s)")
+    ok('Self-overlap:' not in log and not any(x.get('self_overlap_mm') for x in recs.values()),
+       "no pair's record reads copper laid along itself")
     ok(laid and not any(laid.values()),
        f"and no Z* net on the shipped board reads any: {[k for k, v in laid.items() if v]}")
 
@@ -171,6 +200,7 @@ def main():
     left_alone()
     with tempfile.TemporaryDirectory() as td:
         the_route(td)
+        the_fold_in_the_route(td)
     if FAILS:
         print(f"\nFAILED ({len(FAILS)}):")
         for f in FAILS:
