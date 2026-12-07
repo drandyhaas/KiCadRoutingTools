@@ -6186,35 +6186,7 @@ def _route_multipoint_main_impl(
         # fragment view for this net is DEGRADED, disclose it.
         print("  (fragment view degraded to zone-outline credit: no fill "
               "model for a zone on this net)")
-    # #479 multi-board: never ATTEMPT an MST edge between two board outlines
-    # -- no copper can join them (grading exempts them, and
-    # filter_already_routed skips the net entirely once each outline is
-    # internally connected). Run the component MST per outline so every
-    # edge stays on one board; cross-board "links" are simply not edges.
-    _outs = getattr(pcb_data.board_info, 'board_outlines', None) or []
-    if len(_outs) >= 2:
-        from check_connected import point_in_polygon as _pip
-
-        def _oid(_pt):
-            for _i, _poly in enumerate(_outs):
-                if _pip(_pt[0], _pt[1], _poly):
-                    return _i
-            return None
-        _by_out: Dict = {}
-        for _i, _pt in enumerate(pad_positions):
-            _by_out.setdefault(_oid(_pt), []).append(_i)
-        mst_edges = []
-        for _idxs in _by_out.values():
-            if len(_idxs) < 2:
-                continue
-            _sub_pos = [pad_positions[_i] for _i in _idxs]
-            _sub_comp = {_j: pad_components.get(_idxs[_j], _idxs[_j])
-                         for _j in range(len(_idxs))}
-            mst_edges.extend(
-                (_idxs[_a], _idxs[_b], _d) for _a, _b, _d in
-                compute_component_mst_edges(_sub_pos, _sub_comp))
-    else:
-        mst_edges = compute_component_mst_edges(pad_positions, pad_components)
+    mst_edges = _component_mst_edges(pcb_data, pad_positions, pad_components)
 
     if not mst_edges:
         print(f"  All pads already connected by existing copper - nothing to route")
@@ -7094,6 +7066,52 @@ def inprogress_via_ring_cells(v, net_id: int, config: GridRouteConfig,
             if 0 < ex * ex + ey * ey <= radius_sq]
 
 
+def _component_mst_edges(pcb_data, pad_positions, pad_components):
+    """The MST edges joining a net's terminal components, longest first.
+
+    #479 multi-board: never ATTEMPT an MST edge between two board outlines
+    -- no copper can join them (grading exempts them, and
+    filter_already_routed skips the net entirely once each outline is
+    internally connected). The component MST runs per outline so every
+    edge stays on one board; cross-board "links" are simply not edges.
+    """
+    _outs = getattr(pcb_data.board_info, 'board_outlines', None) or []
+    if len(_outs) < 2:
+        return compute_component_mst_edges(pad_positions, pad_components)
+    from check_connected import point_in_polygon as _pip
+
+    def _oid(_pt):
+        for _i, _poly in enumerate(_outs):
+            if _pip(_pt[0], _pt[1], _poly):
+                return _i
+        return None
+    _by_out: Dict = {}
+    for _i, _pt in enumerate(pad_positions):
+        _by_out.setdefault(_oid(_pt), []).append(_i)
+    mst_edges = []
+    for _idxs in _by_out.values():
+        if len(_idxs) < 2:
+            continue
+        _sub_pos = [pad_positions[_i] for _i in _idxs]
+        _sub_comp = {_j: pad_components.get(_idxs[_j], _idxs[_j])
+                     for _j in range(len(_idxs))}
+        mst_edges.extend(
+            (_idxs[_a], _idxs[_b], _d) for _a, _b, _d in
+            compute_component_mst_edges(_sub_pos, _sub_comp))
+    return mst_edges
+
+
+def _components_split(planned, current, n):
+    """True when two of the n terminals the plan held in one component are
+    in different components now."""
+    seen = {}
+    for i in range(n):
+        if seen.setdefault(planned.get(i, i), current.get(i, i)) \
+                != current.get(i, i):
+            return True
+    return False
+
+
 def _route_multipoint_taps_impl(
     pcb_data: PCBData,
     net_id: int,
@@ -7263,6 +7281,24 @@ def _route_multipoint_taps_impl(
     # Get remaining MST edges (skip the first one which was routed in Phase 1)
     # MST edges are already sorted longest-first
     remaining_edges = mst_edges[1:] if len(mst_edges) > 1 else []
+    # The plan is Phase 1's: it groups the terminals by the copper and the
+    # pour fill of that moment. Copper laid since -- other nets' routes
+    # across this net's pour, a rip of this net -- can cut a planned group
+    # apart, and its pads then stand in no edge and count as connected by a
+    # group that no longer holds them. Where the board's grouping splits a
+    # planned one, span the groups the board has now.
+    if _components_split(pad_components, _p3_comps, len(pad_info)):
+        _n_plan = len({pad_components.get(i, i) for i in range(len(pad_info))})
+        pad_components = dict(_p3_comps)
+        routed_components = {pad_components.get(idx, idx)
+                             for idx in routed_indices}
+        remaining_edges = _component_mst_edges(
+            pcb_data, [(info[3], info[4]) for info in pad_info],
+            pad_components)
+        print(f"  Copper laid since Phase 1 split the planned groups "
+              f"({_n_plan} planned, "
+              f"{len(set(pad_components.values()))} now); "
+              f"spanning the groups as they stand")
 
     if not remaining_edges:
         print(f"  No remaining MST edges to route in Phase 3")
