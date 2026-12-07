@@ -598,19 +598,26 @@ def audit_pour_cuts(before_board, before_copper, after_board, after_copper,
     pads than the input had: its pour was cut where the guard let tracks
     cross. Both states are graded the same way, so the raster model's own
     error cancels."""
-    from plane_fill_model import CopperView
+    from plane_fill_model import CopperView, release_fill_models
     before = CopperView(before_board, *before_copper)
     after = CopperView(after_board, *after_copper)
     b_ids = {n.name: i for i, n in before.nets.items()}
     a_ids = {n.name: i for i, n in after.nets.items()}
-    rows = []
+    graded = []
     for name in net_names:
         bi, ai = b_ids.get(name), a_ids.get(name)
         if bi is None or ai is None:
             continue
         if len((before.pads_by_net or {}).get(bi, []) or []) < 2:
             continue
-        ob, oa = _open_pads(before, bi), _open_pads(after, ai)
+        graded.append((name, ai, _open_pads(before, bi)))
+    # Every "before" first, then every "after": the first state's fill models
+    # are brought up to the second's copper instead of each plane being built
+    # from nothing a second time.
+    release_fill_models(before)
+    rows = []
+    for name, ai, ob in graded:
+        oa = _open_pads(after, ai)
         if oa > ob:
             rows.append({'net': name, 'open_pads_before': ob,
                          'open_pads_after': oa})
