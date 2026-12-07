@@ -5,11 +5,11 @@ The compiled half of KiCad Routing Tools: the Python extension module
 searches and obstacle map, the placer's per-move kernels, and the grid searches
 of the `awx/` whole-route bus router. The rest is Python that calls in here.
 
-**Current Version: 0.24.4** (the crate version in `Cargo.toml`)
+**Current Version: 0.24.5** (the crate version in `Cargo.toml`)
 
 > **Release note:** the newest published release is
-> [v0.24.4](https://github.com/drandyhaas/KiCadRoutingTools/releases/tag/v0.24.4)
-> (2026-12-06), and its binaries are crate 0.24.4 (the wide-track box test).
+> [v0.24.5](https://github.com/drandyhaas/KiCadRoutingTools/releases/tag/v0.24.5)
+> (2026-12-06), and its binaries are crate 0.24.5 (a net's lane priced, not rewarded).
 >
 > A release's binaries are built from the crate at its tag, and `/VERSION` can
 > lead `Cargo.toml` (a Python-only release bumps only `/VERSION`), so a release
@@ -17,6 +17,7 @@ of the `awx/` whole-route bus router. The rest is Python that calls in here.
 >
 > | Release | Crate binaries |
 > |---|---|
+> | v0.24.5 | 0.24.5 |
 > | v0.24.4 | 0.24.4 |
 > | v0.24.3 | 0.24.3 |
 > | v0.24.1, v0.24.2 | 0.24.1 |
