@@ -28,7 +28,7 @@ from bga_fanout import (single_pad_net_ids, net_filter_misses,
                         filter_miss_lines)
 from net_queries import matches_net_filter, literal_net_patterns, board_net_names
 from qfn_fanout.layout import analyze_qfn_layout, analyze_pad, single_line_reason
-from qfn_fanout.geometry import calculate_fanout_stub, fan_angle_tan
+from qfn_fanout.geometry import calculate_fanout_stub, fan_angle_tan, via_tip_pitch
 
 # #621: nets whose escape was never ATTEMPTED because this run's own
 # `cancel_check` stopped it -- in practice the GUI's Cancel button or the plan
@@ -2719,6 +2719,19 @@ def _generate_qfn_fanout_all(footprint: Footprint,
     # Max diagonal length for corner pads = chip_width / 3
     max_diagonal_length = max(layout.width, layout.height) / 3
 
+    # KICAD_QFN_VIA_TIPS=1 (opt-in): tips a via's width apart, one depth per
+    # side, where the pad pitch is too fine for a via between two
+    # neighbouring escapes.
+    _tip_pitch = 0.0
+    if env_knobs.QFN_VIA_TIPS and via_size > 0:
+        _tip_pitch = via_tip_pitch(via_size, track_width, clearance, grid_step)
+        if _tip_pitch > layout.pad_pitch + 1e-9:
+            print(f"  Via-ready tips: {_tip_pitch:g} mm apart "
+                  f"({via_size:g} mm via beside a {track_width:g} mm track at "
+                  f"{clearance:g} mm clearance; pad pitch {layout.pad_pitch:g} mm)")
+        else:
+            _tip_pitch = 0.0
+
     # Per-side outermost pad offset (issue #200): normalizes the fan-angle ramp
     # so the corner pad on each side reaches a true 45 deg (the last pad is
     # inset from the bbox corner, so a bbox-half normalization would stop short).
@@ -2770,7 +2783,8 @@ def _generate_qfn_fanout_all(footprint: Footprint,
         corner_pos, stub_end = calculate_fanout_stub(
             pad_info, layout, straight_length, max_diagonal_length, grid_step,
             angle_ref_off=side_max_off.get(pad_info.side, 0.0),
-            max_angle_tan=fan_tan
+            max_angle_tan=fan_tan,
+            tip_pitch=_tip_pitch, pad_pitch=layout.pad_pitch
         )
 
         stub = FanoutStub(
@@ -3129,7 +3143,8 @@ def _generate_qfn_fanout_all(footprint: Footprint,
                     _c2, _e2 = calculate_fanout_stub(
                         pad_info, layout, _sl, max_diagonal_length, grid_step,
                         angle_ref_off=side_max_off.get(pad_info.side, 0.0),
-                        max_angle_tan=fan_tan)
+                        max_angle_tan=fan_tan,
+                        tip_pitch=_tip_pitch, pad_pitch=layout.pad_pitch)
                     if not _seg_grazes(stub.pad_pos, _c2, nid, cl):
                         stub.corner_pos, stub.stub_end = _c2, _e2
                         stub_cl = cl
