@@ -391,12 +391,19 @@ def make_earlier_nets_whole(pcb_data, config, state, routed_net_ids,
     """Run the pass. Returns (report, successful_delta): `report` names the
     nets restored, the nets of this run displaced for them (each 'rerouted'
     or 'open') and the open victims left with the owners of their corridor;
-    `successful_delta` is the change to the caller's routed count."""
+    `report['seconds']` is the pass's own time; `successful_delta` is the
+    change to the caller's routed count."""
     if not getattr(pcb_data, '_preexisting_originals', None):
         return {'restored': [], 'displaced': {}, 'refused': {}}, 0
     p = _Pass(pcb_data, config, state, routed_net_ids, routed_net_paths,
               routed_results, remaining_net_ids, results,
               track_proximity_cache, layer_map, base_obstacles,
               all_unrouted_net_ids, operator_named, step_scope)
+    import time
+    t0 = time.time()
     rep = p.run()
+    rep['seconds'] = round(time.time() - t0, 2)
+    print(f"  Earlier-step nets: {len(rep['restored'])} restored, "
+          f"{len(rep['displaced'])} of this run's displaced, "
+          f"{len(rep['refused'])} left open ({rep['seconds']}s)")
     return rep, p.successful_delta
