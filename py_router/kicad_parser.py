@@ -8303,11 +8303,9 @@ def release_text_caches() -> None:
 # (art terminals, renumbered nets). The key is the path (PCBData records
 # source_path), the bytes' sha1 and the two layer arguments; the parse reads
 # nothing else. What the parse printed is recorded and said again on a hit.
-# A bus step reads its unchanged fanout boards over and over too: one DDR3
-# fanout parsed 33 boards in 62 s, 28 of them a file parsed before, so the
-# cache keeps 16 boards. KRT_PARSE_CACHE=0 turns it off.
+# KRT_PARSE_CACHE=0 turns it off.
 _PARSE_CACHE = collections.OrderedDict()
-_PARSE_CACHE_SIZE = 16
+_PARSE_CACHE_SIZE = 4
 _PARSE_CACHE_LOCK = threading.Lock()
 
 
