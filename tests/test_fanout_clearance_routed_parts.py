@@ -25,10 +25,18 @@ out of the movers.
      every layer, and a drilled pad declaring `F&B.Cu` on its front and back;
   5. the step's own list of the parts it moves (movable_cap_refs): a cap
      beside a ball array is on it, off it once a track of its net dead-ends
-     on its pad, and on it again when that track ends at a via in the pad.
+     on its pad, and on it again when that track ends at a via in the pad;
+  6. the step itself (repair_fanout_clearance) on a board with a foreign
+     track across a cap's pad: free, the cap is moved off it; held by a dead
+     end, it stays where it stands and its graze is COUNTED -- an initial
+     violation, unresolved, named on the HELD line and in `held` -- rather
+     than dropped from the count as a part that is no mover.
 """
+import contextlib
+import io
 import os
 import sys
+import tempfile
 import unittest
 from types import SimpleNamespace
 
@@ -38,7 +46,9 @@ for _d in ('py_placer', 'py_router', 'tests'):
 
 from kicad_parser import BoardInfo                                  # noqa: E402
 from synth import make_pad, make_pcb, make_seg, make_via            # noqa: E402
-from placement.fanout_clearance import movable_cap_refs, routed_refs  # noqa: E402
+from kicad_parser import parse_kicad_pcb                            # noqa: E402
+from placement.fanout_clearance import (movable_cap_refs, repair_fanout_clearance,  # noqa: E402
+                                        routed_refs)
 
 
 def _board(segments=(), vias=(), layers=('F.Cu',), drill=0.0, shape='rect', size=(0.4, 0.4),
@@ -153,6 +163,82 @@ class TestTheStepDoesNotMoveIt(unittest.TestCase):
 
     def test_a_mover_again_when_that_track_ends_at_a_via_in_the_pad(self):
         self.assertEqual(movable_cap_refs(_cap_by_array(True, via=True), None), {'C1'})
+
+
+def _pad_text(num, lx, ly, w, h, net, name, shape='rect'):
+    return (f'\t\t(pad "{num}" smd {shape} (at {lx} {ly}) (size {w} {h})'
+            f' (layers "F.Cu" "F.Paste" "F.Mask") (net {net} "{name}"))')
+
+
+def _fp_text(lib, ref, x, y, pads):
+    return '\n'.join([f'\t(footprint "{lib}" (layer "F.Cu") (at {x} {y})',
+                      f'\t\t(property "Reference" "{ref}" (at 0 -1.5 0) (layer "F.SilkS")'
+                      f' (effects (font (size 0.5 0.5) (thickness 0.1))))'] + pads + ['\t)'])
+
+
+def _step_board(tie):
+    """A 3x3 ball array U1 at (7.6, 10), C1 beside it at (10, 10) on NA / NB,
+    a foreign track of net VF across C1.2, and a via far off (the step wants
+    one). TIE: None, 'dead' (a track of NA dead-ends on C1.1) or 'via' (that
+    track ends at a via of NA in the pad)."""
+    balls = [_pad_text(f'{"ABC"[i]}{j + 1}', (j - 1) * 0.8, (i - 1) * 0.8, 0.4, 0.4,
+                       10 + 3 * i + j, f'BALL{10 + 3 * i + j}', 'circle')
+             for i in range(3) for j in range(3)]
+    edge = ''.join(f'\t(gr_line (start {a} {b}) (end {c} {d}) (stroke (width 0.05) (type solid))'
+                   f' (layer "Edge.Cuts"))\n'
+                   for a, b, c, d in ((0, 0, 30, 0), (30, 0, 30, 20), (30, 20, 0, 20), (0, 20, 0, 0)))
+    copper = ['\t(segment (start 10.85 8) (end 10.85 12) (width 0.2) (layer "F.Cu") (net 3 "VF"))',
+              '\t(via (at 25 15) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 3))']
+    if tie:
+        copper.append('\t(segment (start 9.5 14) (end 9.5 10) (width 0.2) (layer "F.Cu") (net 1 "NA"))')
+    if tie == 'via':
+        copper.append('\t(via (at 9.5 10) (size 0.5) (drill 0.25) (layers "F.Cu" "B.Cu") (net 1))')
+    return '\n'.join([
+        '(kicad_pcb (version 20240108) (generator "pcbnew") (general (thickness 1.6))',
+        '\t(layers (0 "F.Cu" signal) (2 "B.Cu" signal) (13 "F.SilkS" user) (15 "F.Mask" user)'
+        ' (11 "F.Paste" user) (44 "Edge.Cuts" user))',
+        '\t(setup (pad_to_mask_clearance 0))',
+        '\t(net 0 "") (net 1 "NA") (net 2 "NB") (net 3 "VF")',
+        ''.join(f'\t(net {n} "BALL{n}")' for n in range(10, 19)),
+        edge,
+        _fp_text('Package_BGA:BGA-9_1.4x1.4mm_Layout3x3_P0.8mm', 'U1', 7.6, 10, balls),
+        _fp_text('Capacitor_SMD:C_0402_1005Metric', 'C1', 10, 10,
+                 [_pad_text('1', -0.5, 0, 0.6, 0.6, 1, 'NA'), _pad_text('2', 0.5, 0, 0.6, 0.6, 2, 'NB')]),
+    ] + copper + [')'])
+
+
+def _run_step(tie):
+    with tempfile.TemporaryDirectory() as td:
+        path = os.path.join(td, 'b.kicad_pcb')
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(_step_board(tie))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            pcb = parse_kicad_pcb(path)
+            res = repair_fanout_clearance(pcb, path, clearance=0.1, cap_prefix='C')
+    return res, out.getvalue()
+
+
+class TestTheStepCountsAHeldPartsGraze(unittest.TestCase):
+    def test_free_it_is_moved_off_the_graze(self):
+        res, out = _run_step(None)
+        self.assertIn('C1', [p['reference'] for p in res['placements']], out)
+        self.assertEqual((res['resolved'], res['unresolved'], res['held']), (['C1'], [], []), out)
+
+    def test_held_it_stays_and_its_graze_is_counted(self):
+        res, out = _run_step('dead')
+        self.assertEqual(res['placements'], [], out)
+        self.assertEqual(res['held'], ['C1'], out)
+        self.assertEqual((res['resolved'], res['unresolved']), ([], ['C1']), out)
+        self.assertIn('Caps initially grazing foreign copper (via/track/pad): 1 (C1)', out)
+        self.assertIn('resolved 0/1 initial violations; 1 unresolved', out)
+        self.assertIn('HELD where they stand', out)
+        self.assertNotIn('C1', res['shorted'], 'searched for no pose: not "no pose apart from it"')
+
+    def test_a_dog_bone_to_a_via_in_the_pad_holds_nothing(self):
+        res, out = _run_step('via')
+        self.assertEqual(res['held'], [], out)
+        self.assertIn('C1', [p['reference'] for p in res['placements']], out)
 
 
 if __name__ == '__main__':

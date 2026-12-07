@@ -1583,10 +1583,6 @@ class _Repair:
                         else {})
         locked = set(extract_locked_refs(pcb_file)) | extra_locked
         self.locked_refs = locked
-        # (a part a track ends on -- a bus's end, a pull joined to its lane --
-        # is no mover either: routed_refs. Not a LOCKED part: it is not
-        # reported as one)
-        self.routed_refs = routed_refs(pcb_data) - locked
 
         # --- avoidance: the REAL fanout vias (after fanout) ---
         # Each (x, y, net, keepout) where keepout = via_radius + clearance; a
@@ -1765,7 +1761,7 @@ class _Repair:
             # place_fanout_clearance.py and the live board through
             # fanout_gui.py, so it has to be applied here or it does not apply
             # on this path at all)
-            if is_near_bga_cap(ref, fp, lb, self._cap_prefixes, locked | self.routed_refs,
+            if is_near_bga_cap(ref, fp, lb, self._cap_prefixes, locked,
                                bga_bboxes, near_margin, beneath_boxes=bga_pkgs if beneath_only else None):
                 self.caps[ref] = _Cap(fp, lb, self._floors, self._all_cu_ordered)
                 if court_shapes:
@@ -1846,6 +1842,15 @@ class _Repair:
                 self.foreign_pad_floors.append(_fl)
                 self.foreign_pad_mf.append(
                     0.0 if _fl is None else self._floors.max_floor(_fl))
+
+        # HELD (routed_refs): a mover a track of its own net DEAD-ENDS on -- a
+        # bus's end, a pull joined to its lane. Moved, it would leave that end
+        # on no copper, so it stays where it stands; but it is graded with the
+        # movers, as it was before it was held, so a graze it starts with is
+        # counted and, where nothing frees it, reported unresolved rather than
+        # dropped from the count. Every move site passes over it, and to the
+        # others it is a mover that does not move (_blocked_geom).
+        self.held: Set[str] = routed_refs(pcb_data, set(self.caps))
 
         # Per-cap spatially-pruned neighbour lists (perf). A cap moves at most
         # max_displacement_cap from its seed, so anything whose seed gap already
@@ -3701,9 +3706,11 @@ class _Repair:
             pair = frozenset((ref, other_ref))
             other = self.caps[other_ref]
             base = self.base_cap.get(pair, 0.0)
+            # (a HELD mover cannot make room: it blocks as a static part does)
+            fixed = other_ref in getattr(self, 'held', ())
             if self._overlap_cap(cap, rect, x, y, rot, other, off,
                                  base) > base + EPS:
-                if blockers is None:
+                if blockers is None or fixed:
                     return True
                 blockers.append(other_ref)
                 continue
@@ -3734,7 +3741,7 @@ class _Repair:
                                    _frames_of(cap, x, y, rot),
                                    _frames_of(other, None, None, None)) > \
                     self.base_cap_pad.get(pair, 0.0) + EPS:
-                if blockers is None:
+                if blockers is None or fixed:
                     return True
                 blockers.append(other_ref)
         return False
@@ -4385,7 +4392,10 @@ def _repair_one_arm(pcb_data: PCBData, pcb_file: str,
 
     print(f"BGAs: {', '.join(st.bga_refs) or '(none)'}  "
           f"fanout vias: {len(st.vias)}  "
-          f"movable near-BGA caps: {len(st.caps)}")
+          f"movable near-BGA caps: {len(st.caps) - len(st.held)}"
+          + (f" (+{len(st.held)} held where they stand, a track of their own "
+             f"net dead-ending on a pad: {', '.join(sorted(st.held))})"
+             if st.held else ""))
     # #725: the early returns carry 'required' / 'clearance_notes' too, so a
     # caller does not have to special-case a no-op board for them. (They still
     # omit 'via_moves' / 'new_segments' -- and, since #746, 'via_resolved' /
@@ -4506,7 +4516,8 @@ def _repair_one_arm(pcb_data: PCBData, pcb_file: str,
     # #1681: {cap: the other mover the fallback moved to make room for it}
     made_room: Dict[str, str] = {}
     # process worst violators first
-    order = sorted(st.caps, key=lambda r: st.graze_penalty(
+    order = sorted((r for r in st.caps if r not in st.held),
+                   key=lambda r: st.graze_penalty(
         r, st.caps[r], st.caps[r].x, st.caps[r].y, st.caps[r].rot),
         reverse=True)
 
@@ -4555,8 +4566,16 @@ def _repair_one_arm(pcb_data: PCBData, pcb_file: str,
             residual = {r: st.graze_penalty(r, st.caps[r], st.caps[r].x,
                                             st.caps[r].y, st.caps[r].rot)
                         for r in st.caps}
-            still = [r for r, p in residual.items() if p > EPS]
+            still = [r for r, p in residual.items()
+                     if p > EPS and r not in st.held]
             if not still:
+                _held_grazing = sorted(r for r in st.held
+                                       if residual[r] > EPS)
+                if _held_grazing:
+                    print(f"Every mover's foreign-copper grazes cleared after "
+                          f"{pass_num} pass(es); held, still grazing: "
+                          f"{', '.join(_held_grazing)}.")
+                    break
                 print(f"All foreign-copper grazes cleared after {pass_num} "
                       f"pass(es).")
                 break
@@ -4599,8 +4618,8 @@ def _repair_one_arm(pcb_data: PCBData, pcb_file: str,
         # trade-off. If no clean via-clearing spot exists the cap is left
         # as-is and reported unresolved (needs a via re-drop, not a move).
         if via_clear_fallback:
-            stuck = [r for r in st.caps
-                     if st.graze_penalty(r, st.caps[r], st.caps[r].x,
+            stuck = [r for r in st.caps if r not in st.held
+                     and st.graze_penalty(r, st.caps[r], st.caps[r].x,
                                          st.caps[r].y,
                                          st.caps[r].rot) > EPS]
             _fb_step = min(step, FALLBACK_STEP)
@@ -4882,12 +4901,21 @@ def _repair_one_arm(pcb_data: PCBData, pcb_file: str,
     # #1563: of the unresolved, the ones whose copper still TOUCHES a foreign
     # net's (a short, not a graze), and the ones moved off a short to graze,
     # whichever search moved them (#1681: the descent named none of its own).
-    shorted = [r for r in unresolved
-               if st.contact_depth(r, st.caps[r], st.caps[r].x, st.caps[r].y,
-                                   st.caps[r].rot) > EPS]
+    # (a HELD part was searched for no pose, so it is in neither list below:
+    # its own line names it, unresolved and whether it touches)
+    shorted = [r for r in unresolved if r not in st.held
+               and st.contact_depth(r, st.caps[r], st.caps[r].x, st.caps[r].y,
+                                    st.caps[r].rot) > EPS]
     parted = [r for r in unresolved
               if r in seed_shorted and r not in shorted
-              and r not in below_parts]
+              and r not in below_parts and r not in st.held]
+    held_open = [r for r in unresolved if r in st.held]
+    if held_open:
+        print(f"  HELD where they stand, a track of their own net dead-ending "
+              f"on a pad, and still grazing foreign copper: "
+              + ', '.join(f"{r} (in contact)" if st.contact_depth(
+                  r, st.caps[r], st.caps[r].x, st.caps[r].y, st.caps[r].rot)
+                  > EPS else r for r in sorted(held_open)))
     for _b in below_hole_floor:
         print(f"  BELOW min_hole_to_hole, KiCad fails this hole pair: "
               f"{_b['net']} via moved to ({_b['at'][0]:.3f}, {_b['at'][1]:.3f}) "
@@ -4920,7 +4948,8 @@ def _repair_one_arm(pcb_data: PCBData, pcb_file: str,
            'via_resolved': via_resolved, 'regrazed': regrazed,
            'parted': parted, 'shorted': shorted,
            'made_room': dict(made_room), 'below_hole_floor': below_hole_floor,
-           'required': required, 'clearance_notes': list(st.clearance_notes)}
+           'required': required, 'clearance_notes': list(st.clearance_notes),
+           'held': sorted(st.held)}
     if claims1122:
         out['declared_rotations'] = {
             r: c[0] if c[0] is not None else [float(a) for a in c[1]]
