@@ -186,6 +186,7 @@ REGISTRY = {
     'py_router/plane_fragility.py': ('reporting', 'refresh_s accumulator'),
     'py_router/plane_obstacle_builder.py': ('reporting', 'per-stage timing prints'),
     'py_router/diff_pair_loop.py': ('reporting', 'loop timing'),
+    'py_router/earlier_nets.py': ('reporting', 'the pass reports its own seconds'),
     'py_router/reroute_loop.py': ('reporting', 'loop timing'),
     'py_router/single_ended_loop.py': ('reporting', 'loop timing'),
     'py_router/single_ended_routing.py': ('reporting', 'tap-phase timing'),

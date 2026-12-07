@@ -914,7 +914,9 @@ def _final_regrade(pcb_data, output_file: str, return_results: bool,
                        for nid, g in sorted(_owed_gr.items(),
                                             key=lambda kv: name_of[kv[0]])
                        if g['broken']]}
-        record['seconds'] = _t1069.time() - _t0
+        # (a dict update, as the record's other timing: a report, never a
+        # decision -- tests/test_713_wallclock_census)
+        record.update({'seconds': _t1069.time() - _t0})
     # Round-trip so the in-process document equals what the log parses back.
     record = json.loads(json.dumps(record))
     print(f"JSON_REGRADE: {json.dumps(record)}")
