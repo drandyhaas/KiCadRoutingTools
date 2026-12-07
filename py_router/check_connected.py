@@ -429,7 +429,8 @@ def _net_pads_connected_by_overlap(pads: List[Pad], copper_layers, tolerance: fl
 
 
 def bare_pad_nets(pcb_data, exclude_net_ids=None,
-                  include_partial: bool = True) -> Dict[int, List[Pad]]:
+                  include_partial: bool = True,
+                  graded=None) -> Dict[int, List[Pad]]:
     """Pads that would enter a pour BARE: nets with >=2 pads and ZERO copper
     (all their pads), plus -- with ``include_partial`` -- the stranded pads of
     partially-routed zone-less nets (per check_net_connectivity's
@@ -444,6 +445,11 @@ def bare_pad_nets(pcb_data, exclude_net_ids=None,
     which is not rippable copper -- measured on test-board run 6, five bare
     QFN rail pads (on PARTIALLY-routed rails) oscillated 6-9 oracle joins
     across five post-pour repair attempts and never closed.
+    ``graded`` ({net_id: check_net_connectivity result}): grades the caller
+    already holds of a zone-less net on this same copper -- its segments and
+    vias in board order, its pads -- which a partial net's grade is read
+    from instead of grading it again (with no zones the grade reads nothing
+    else of the board).
     Returns {net_id: bare pads}.
     """
     exclude = set(exclude_net_ids or ())
@@ -491,12 +497,14 @@ def bare_pad_nets(pcb_data, exclude_net_ids=None,
         # Partially-routed net: its STRANDED pads are just as bare to the
         # pour (the run-6 case -- rails with copper elsewhere, five pads
         # never reached).
-        try:
-            res = check_net_connectivity(
-                net_id, segments_by_net.get(net_id, []),
-                vias_by_net.get(net_id, []), pads, [], pcb_data=pcb_data)
-        except Exception:
-            continue
+        res = (graded or {}).get(net_id)
+        if res is None:
+            try:
+                res = check_net_connectivity(
+                    net_id, segments_by_net.get(net_id, []),
+                    vias_by_net.get(net_id, []), pads, [], pcb_data=pcb_data)
+            except Exception:
+                continue
         locs = res.get('disconnected_pads') or []
         if not locs:
             continue

@@ -1464,6 +1464,9 @@ def _repair_planes_all(
         _vias_293.setdefault(_v.net_id, []).append(_v)
     _plane_net_ids = set(net_ids)
     _pre_connected_293 = set()
+    # (a zone-less net's grade, which the bare-pad census below reads again:
+    # the board's copper does not change in between)
+    _graded_293: Dict[int, dict] = {}
     for _nid, _pads in pcb_data.pads_by_net.items():
         if _nid in _plane_net_ids or len(_pads) < 2:
             continue
@@ -1471,6 +1474,8 @@ def _repair_planes_all(
             continue  # unrouted before us; not ours to regress
         _r = _cnc293(_nid, _segs_293.get(_nid, []), _vias_293.get(_nid, []),
                      _pads, _zones_by_net_293.get(_nid, []))
+        if not _zones_by_net_293.get(_nid):
+            _graded_293[_nid] = _r
         if _r.get('connected'):
             _pre_connected_293.add(_nid)
 
@@ -1561,7 +1566,8 @@ def _repair_planes_all(
     # pad's escape channel further, and tap fields are not rippable copper.
     try:
         from check_connected import bare_pad_nets
-        _bare = bare_pad_nets(pcb_data, exclude_net_ids=set(unique_nets))
+        _bare = bare_pad_nets(pcb_data, exclude_net_ids=set(unique_nets),
+                              graded=_graded_293)
         if _bare:
             _bn = sorted(pcb_data.nets[i].name for i in _bare
                          if i in pcb_data.nets)
