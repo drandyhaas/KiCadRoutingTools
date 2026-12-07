@@ -632,18 +632,11 @@ def route_single_ended_nets(
                 # so it fills only under --bus; the 'bus' ORDERING strategy
                 # alone must not switch attraction on.
                 if config.bus_enabled:
-                    # (the members share one lane, the group's corridor: free about it half the bus's own width --
-                    # its tracks side by side, or its ends where they stand wider apart than that. A member is
-                    # priced for leaving the BUS, not for standing in it where its own pad is)
-                    if getattr(config, '_lane_free_mm', None) is None:
-                        config._lane_free_mm = {}
-                    _half = lambda pts: (max(max(p[0] for p in pts) - min(p[0] for p in pts),  # noqa: E731
-                                             max(p[1] for p in pts) - min(p[1] for p in pts)) / 2.0) if pts else 0.0
-                    _free = max(bus.count * (config.track_width + config.clearance) / 2.0,
-                                _half(bus.source_positions), _half(bus.target_positions))
+                    # (the members share one lane, the group's corridor: free about it half the bus's own width)
+                    from lane_price import record_bus_lane_free
+                    record_bus_lane_free(config, bus)
                     for nid in bus.net_ids:
                         bus_net_to_group[nid] = bus
-                        config._lane_free_mm[nid] = _free
 
             # Corridor planning (#296 R9): probe-route each group's
             # representative at a ladder of inflated clearances and attract

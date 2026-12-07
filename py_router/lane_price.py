@@ -27,13 +27,29 @@ def lane_cost(config=None):
     return env_knobs.GLOBAL_PLAN.get('lane_cost', 0) or defaults.LANE_COST
 
 
+def record_bus_lane_free(config, bus):
+    """Record a bus's free half-width for each of its members in config.lane_free_mm (mm): the members share one lane,
+    the group's corridor, and are priced for leaving the BUS, not for standing in it -- free about the corridor half
+    the bus's own width (its tracks side by side), or half the spread of its ends where they stand wider apart."""
+    def _half(pts):
+        if not pts:
+            return 0.0
+        return max(max(p[0] for p in pts) - min(p[0] for p in pts),
+                   max(p[1] for p in pts) - min(p[1] for p in pts)) / 2.0
+    free = max(bus.count * (config.track_width + config.clearance) / 2.0,
+               _half(bus.source_positions), _half(bus.target_positions))
+    for nid in bus.net_ids:
+        config.lane_free_mm[nid] = free
+    return free
+
+
 def lane_terms(config, net_id, lane_path, cost=None, free_mm=None, ramp_mm=None):
     """(lane_free, lane_ramp, lane_prices) for GridRouter, for the net `net_id` routed along `lane_path`
     [(gx, gy, layer index)] -- grid units, and the full price a cell off the lane costs per layer (cost units, 0 on a
     layer the run does not route on). (0, 0, None) with no lane.
 
     The free half-width is the widest of the default, the plan's (KICAD_GLOBAL_PLAN_LANE_FREE) and the net's own
-    (config._lane_free_mm, where a lane is shared: a bus's corridor is its members' together, half the bus wide)."""
+    (config.lane_free_mm, where a lane is shared: a bus's corridor is its members' together, half the bus wide)."""
     if not lane_path:
         return 0, 0, None
     k = env_knobs.GLOBAL_PLAN
@@ -41,7 +57,7 @@ def lane_terms(config, net_id, lane_path, cost=None, free_mm=None, ramp_mm=None)
     g = config.grid_step
     if free_mm is None:
         free_mm = max(k.get('lane_free', defaults.LANE_FREE),
-                      (getattr(config, '_lane_free_mm', None) or {}).get(net_id, 0.0))
+                      (getattr(config, 'lane_free_mm', None) or {}).get(net_id, 0.0))
     if ramp_mm is None:
         ramp_mm = k.get('lane_ramp', defaults.LANE_RAMP)
     costs = [c / 1000.0 for c in config.get_layer_costs()]          # (1.0 a plain layer; negative: not routed on)

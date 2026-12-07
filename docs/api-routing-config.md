@@ -896,6 +896,7 @@ assert config.pair_clearance(1, 3, kind='stack') == 0.4        # via-via: max ov
 | `bus_enabled` | `False` | Detect and route bus groups together |
 | `bus_detection_radius` | `5.0` | Max endpoint spread to form a bus |
 | `bus_min_nets` | `2` | Minimum nets per bus |
+| `lane_free_mm` | `{}` | `{net_id: mm}`: how far a bus member's lane is free about its group's corridor, half the bus's own width (`lane_price.record_bus_lane_free`, under `bus_enabled`). A field, so a net's own-via or layer-cost copy of the config prices the lane as the run's config does. Engine-set only |
 
 ### Guide corridor and keepouts
 
