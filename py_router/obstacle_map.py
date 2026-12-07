@@ -1969,7 +1969,8 @@ def point_to_polygon_edge_distance(x: float, y: float, polygon: List[Tuple[float
 def add_rule_area_keepout_obstacles(obstacles: GridObstacleMap, pcb_data: PCBData,
                                     config: GridRouteConfig,
                                     layers: Optional[List[str]] = None,
-                                    extra_clearance: float = 0.0):
+                                    extra_clearance: float = 0.0,
+                                    track_cells: bool = True):
     """Block tracks/vias inside KiCad keep-out rule areas.
 
     Each keepout (parsed from `(zone ... (keepout ...))`) blocks track cells on its
@@ -1986,6 +1987,11 @@ def add_rule_area_keepout_obstacles(obstacles: GridObstacleMap, pcb_data: PCBDat
     copper reached into the area (lvds_converter_dualclk /CLK+: KiCad
     items_not_allowed; found reviewing #1278). Where it differs by layer (the
     member half-pitch, #1729) each layer's track band takes its own.
+
+    ``track_cells=False`` stamps the via cells alone, for a map that is read
+    for via sites only (`plane_pad_tap.SharedViaMaps`): the via cells are the
+    ones the full call stamps (same box, same holes), the track bands are
+    left out.
     """
     from mask_artwork import routing_keepouts
     keepouts = routing_keepouts(pcb_data)
@@ -2050,7 +2056,7 @@ def add_rule_area_keepout_obstacles(obstacles: GridObstacleMap, pcb_data: PCBDat
         # The keep-out's track layers by the track band each takes: one entry
         # unless the extra clearance differs by layer.
         track_groups: Dict[float, List[int]] = {}
-        for _li in (layer_idxs if block_tracks else ()):
+        for _li in (layer_idxs if block_tracks and track_cells else ()):
             _tc = ko_track_of[extra_on_layer(extra_clearance, layer_list[_li])]
             track_groups.setdefault(_tc, []).append(_li)
 

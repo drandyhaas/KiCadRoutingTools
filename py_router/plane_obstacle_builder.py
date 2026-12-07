@@ -465,6 +465,7 @@ def build_via_obstacle_map(
     verbose: bool = True,
     same_net_pad_clearance: float = -1.0,
     _into=None,
+    keepout_track_cells: bool = True,
 ) -> GridObstacleMap:
     """
     Build obstacle map for via placement.
@@ -487,6 +488,13 @@ def build_via_obstacle_map(
             persisted .kicad_pro record) applies — so every via map built from a
             config that carries the constraint honors it, including callers that
             never learned the parameter (repair_planes taps, the #562 finalize).
+        keepout_track_cells: False leaves out the track bands of the keep-out
+            rule areas (`add_rule_area_keepout_obstacles(track_cells=False)`),
+            for a map read for via sites only (is_via_blocked,
+            open_via_cells_within): every via cell is the one the full build
+            stamps. The keep-outs are the only track cells this map stamps
+            that cost: on a board with whole-board mask artwork they were most
+            of a build.
     """
     import time
     t_start = time.time()
@@ -634,7 +642,8 @@ def build_via_obstacle_map(
     # Keep stitching vias out of user-drawn keepouts (#27) and KiCad keep-out
     # rule areas (#25).
     add_user_keepout_obstacles(obstacles, pcb_data, config, coord, num_layers)
-    add_rule_area_keepout_obstacles(obstacles, pcb_data, config)
+    add_rule_area_keepout_obstacles(obstacles, pcb_data, config,
+                                    track_cells=keepout_track_cells)
     # #1279: the target net's protected sense branches are foreign to it.
     from sense_branch import stamp_plane_obstacles
     stamp_plane_obstacles(obstacles, pcb_data, config, exclude_net_id,

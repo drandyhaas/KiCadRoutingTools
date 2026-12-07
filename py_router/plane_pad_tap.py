@@ -998,9 +998,12 @@ class SharedViaMaps:
         if len(self._maps) >= self._MAX_MAPS:
             lru = min(self._maps, key=lambda k: self._maps[k][3])
             del self._maps[lru]
+        # Read for via sites only (find_via_position, the verify passes, the
+        # via-cell updates below): the keep-outs' track bands are left out.
         m = build_via_obstacle_map(self.pcb_data, config, self.exclude_net_id,
                                    verbose=False,
-                                   same_net_pad_clearance=same_net_pad_clearance)
+                                   same_net_pad_clearance=same_net_pad_clearance,
+                                   keepout_track_cells=False)
         if self._held is None:
             self._held = (list(self.pcb_data.segments), list(self.pcb_data.vias))
         if self._kept:
