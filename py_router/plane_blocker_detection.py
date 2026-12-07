@@ -152,17 +152,157 @@ def pick_frontier_blocker(net_block_count: Optional[Dict[int, int]],
     return top_blocker
 
 
+class FrontierCopper:
+    """The board's segments in the grid terms `frontier_block_counts` reads,
+    read off the board once, for a caller that tallies several frontiers and
+    rings against copper that does not change in between (the #103 hint:
+    the near-endpoint cells, the whole frontier, then the anchor rings).
+
+    Per segment, in board order: its net, both grid endpoints (`to_grid`'s
+    round half to even, which np.rint is) and its expansion (`to_grid_dist`'s
+    truncation), from the float operations the per-segment loop makes, and
+    its coordinates. A tally through it (`segment_counts`) counts what the
+    loop counts: a segment whose expanded box holds no layer-0 frontier cell
+    counts nothing and is never walked, and each walk point of the others
+    counts its window's frontier cells off a prefix sum instead of looking
+    each cell up. Raises on copper it cannot hold exactly (a coordinate
+    that is not finite, a net that is not an integer); the caller then
+    tallies by the loop."""
+
+    #: A frontier whose layer-0 box is larger than this is tallied by the
+    #: per-cell loop rather than given a prefix sum (memory).
+    MAX_BOX_CELLS = 16_000_000
+
+    def __init__(self, pcb_data, config):
+        import numpy as np
+        self.segments = segs = list(pcb_data.segments)
+        n = len(segs)
+        tw = config.track_width
+        inv = GridCoord(config.grid_step).inv_step
+        self.net = np.fromiter((s.net_id for s in segs), dtype=np.int64,
+                               count=n)
+        f = np.float64
+        self.sx = np.fromiter((s.start_x for s in segs), dtype=f, count=n)
+        self.sy = np.fromiter((s.start_y for s in segs), dtype=f, count=n)
+        self.ex = np.fromiter((s.end_x for s in segs), dtype=f, count=n)
+        self.ey = np.fromiter((s.end_y for s in segs), dtype=f, count=n)
+        w = np.fromiter(((s.width if getattr(s, 'width', 0) and s.width > 0
+                          else tw) for s in segs), dtype=f, count=n)
+        if not (np.isfinite(self.sx).all() and np.isfinite(self.sy).all()
+                and np.isfinite(self.ex).all() and np.isfinite(self.ey).all()
+                and np.isfinite(w).all()):
+            raise ValueError('copper with a coordinate that is not finite')
+        # seg_half + clearance + routing_half, then to_grid_dist; max(1, .)
+        self.exp = np.maximum(1, np.trunc(
+            ((w / 2 + config.clearance) + tw / 2) * inv).astype(np.int64))
+        self.gx1 = np.rint(self.sx * inv).astype(np.int64)
+        self.gy1 = np.rint(self.sy * inv).astype(np.int64)
+        self.gx2 = np.rint(self.ex * inv).astype(np.int64)
+        self.gy2 = np.rint(self.ey * inv).astype(np.int64)
+
+    def segment_counts(self, blocked_set, bbox, exclude_net_id):
+        """[(segment, cells)] for every segment that blocks a frontier cell,
+        in board order, or None when this frontier is the loop's to tally
+        (cells that are not plain integers, a box past MAX_BOX_CELLS, an
+        excluded net that is not an integer)."""
+        import numpy as np
+        if type(exclude_net_id) is not int:
+            return None
+        l0 = [(gx, gy) for (gx, gy, l) in blocked_set if l == 0]
+        if any(type(gx) is not int or type(gy) is not int for gx, gy in l0):
+            return None
+        bx0, bx1, by0, by1 = bbox
+        W, H = bx1 - bx0 + 1, by1 - by0 + 1
+        if W * H > self.MAX_BOX_CELLS:
+            return None
+        e = self.exp
+        mnx = np.minimum(self.gx1, self.gx2) - e
+        mxx = np.maximum(self.gx1, self.gx2) + e
+        mny = np.minimum(self.gy1, self.gy2) - e
+        mxy = np.maximum(self.gy1, self.gy2) + e
+        idx = np.flatnonzero((self.net != exclude_net_id)
+                             & (mxx >= bx0) & (mnx <= bx1)
+                             & (mxy >= by0) & (mny <= by1))
+        if not len(idx):
+            return []
+        cells = np.asarray(l0, dtype=np.int64).reshape(-1, 2)
+        grid = np.zeros((H + 1, W + 1), dtype=np.int32)
+        grid[cells[:, 1] - by0 + 1, cells[:, 0] - bx0 + 1] = 1
+        # P[j, i]: the frontier cells with (y - by0) < j and (x - bx0) < i
+        P = grid.cumsum(axis=0, dtype=np.int32).cumsum(axis=1, dtype=np.int32)
+        del grid
+
+        def boxes(x0, x1, y0, y1):
+            """Frontier cells in each inclusive box, clipped to the frontier's
+            box (no frontier cell lies outside it); 0 for a box missing it."""
+            x0 = np.maximum(x0, bx0) - bx0
+            x1 = np.minimum(x1, bx1) - bx0
+            y0 = np.maximum(y0, by0) - by0
+            y1 = np.minimum(y1, by1) - by0
+            hit = (x0 <= x1) & (y0 <= y1)
+            x0 = np.clip(x0, 0, W - 1)
+            x1 = np.clip(x1, 0, W - 1)
+            y0 = np.clip(y0, 0, H - 1)
+            y1 = np.clip(y1, 0, H - 1)
+            n = (P[y1 + 1, x1 + 1] - P[y0, x1 + 1] - P[y1 + 1, x0]
+                 + P[y0, x0])
+            return np.where(hit, n, 0)
+
+        # every window of a segment's walk lies inside its expanded box
+        idx = idx[boxes(mnx[idx], mxx[idx], mny[idx], mxy[idx]) > 0]
+        if not len(idx):
+            return []
+        pts, lens = [], []
+        for a1, b1, a2, b2 in zip(self.gx1[idx].tolist(),
+                                  self.gy1[idx].tolist(),
+                                  self.gx2[idx].tolist(),
+                                  self.gy2[idx].tolist()):
+            walk = list(walk_line(a1, b1, a2, b2))
+            pts.extend(walk)
+            lens.append(len(walk))
+        p = np.asarray(pts, dtype=np.int64).reshape(-1, 2)
+        pe = np.repeat(e[idx], lens)
+        n = boxes(p[:, 0] - pe, p[:, 0] + pe, p[:, 1] - pe, p[:, 1] + pe)
+        starts = np.cumsum(lens) - np.asarray(lens)
+        counts = np.add.reduceat(n.astype(np.int64), starts)
+        segs = self.segments
+        return [(segs[i], c) for i, c in zip(idx.tolist(), counts.tolist())
+                if c > 0]
+
+    def near(self, ax, ay, reach):
+        """Indices, in board order, of the segments whose box grown by
+        `reach` holds (ax, ay) -- the test the hint's anchor ring makes,
+        `min(a, b) - reach <= ax <= max(a, b) + reach` on each axis."""
+        import numpy as np
+        return np.flatnonzero(
+            (np.minimum(self.sx, self.ex) - reach <= ax)
+            & (ax <= np.maximum(self.sx, self.ex) + reach)
+            & (np.minimum(self.sy, self.ey) - reach <= ay)
+            & (ay <= np.maximum(self.sy, self.ey) + reach)).tolist()
+
+    def of_nets(self, net_ids):
+        """Indices, in board order, of the segments of `net_ids`."""
+        import numpy as np
+        ids = [n for n in net_ids if type(n) is int]
+        if len(ids) != len(net_ids):
+            return [i for i, s in enumerate(self.segments)
+                    if s.net_id in net_ids]
+        return np.flatnonzero(np.isin(self.net, ids)).tolist()
+
+
 def frontier_block_counts(
     blocked_cells: List[Tuple[int, int, int]],
     pcb_data: PCBData,
     config: GridRouteConfig,
     exclude_net_id: int,
+    copper: Optional[FrontierCopper] = None,
 ) -> Optional[Dict[int, int]]:
     """{net_id: frontier cells its copper blocks} for every net but
     `exclude_net_id`, protected ones included, in the order each net is
     first counted (segments in board order, then vias): the tally
     find_route_blocker_from_frontier ranks. None (or empty) when nothing
-    can match."""
+    can match. `copper`: the board's FrontierCopper, built with this
+    `config` from this board's copper as it is now."""
     if not blocked_cells:
         return None
 
@@ -194,7 +334,14 @@ def frontier_block_counts(
     # the rip-up heuristic attributes blockage to the right net. Mirrors #172.
     routing_half = config.track_width / 2
 
-    for seg in pcb_data.segments:
+    hits = (copper.segment_counts(blocked_set,
+                                  (bb_min_x, bb_max_x, bb_min_y, bb_max_y),
+                                  exclude_net_id)
+            if copper is not None else None)
+    for seg, count in (hits or ()):
+        net_block_count[seg.net_id] = net_block_count.get(seg.net_id, 0) + count
+
+    for seg in (pcb_data.segments if hits is None else ()):
         if seg.net_id == exclude_net_id:
             continue
 

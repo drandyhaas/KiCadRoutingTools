@@ -237,16 +237,35 @@ def main():
                                                        exclude, prot)
         want = old_find(cells, pcb, cfg, exclude, prot)
         tally = pbd.frontier_block_counts(cells, pcb, cfg, exclude)
+        fast = pbd.frontier_block_counts(cells, pcb, cfg, exclude,
+                                         copper=pbd.FrontierCopper(pcb, cfg))
         old = old_tally(cells, pcb, cfg, exclude)
         # equal counts, and the same order: ties go to the first counted
         same_tally += (list((tally or {}).items())
-                       == list((old or {}).items()))
+                       == list((old or {}).items())
+                       == list((fast or {}).items()))
         agree += (got == want == pbd.pick_frontier_blocker(tally, prot))
         picks += want is not None
-    check('the tally is the old tally, in order', same_tally == 300,
-          f'{same_tally}/300')
+    check('the tally (loop and prefix sum) is the old tally, in order',
+          same_tally == 300, f'{same_tally}/300')
     check('frontier attribution = tally + pick', agree == 300,
           f'{agree}/300 ({picks} named a net)')
+
+    print('2b. the prefix-sum tally on big frontiers and long tracks')
+    same_big = 0
+    for trial in range(40):
+        pcb = board(rng, n_segs=200)
+        for s in pcb.segments[:20]:          # long tracks across the field
+            s.end_x, s.end_y = s.start_x + rng.uniform(-6, 6), s.start_y + rng.uniform(-6, 6)
+        cells = list({(rng.randint(-20, 90), rng.randint(-20, 90),
+                       rng.choice([0, 0, 0, 1])) for _ in range(rng.randint(50, 1500))})
+        exclude = rng.randint(1, 15)
+        fast = pbd.frontier_block_counts(cells, pcb, cfg, exclude,
+                                         copper=pbd.FrontierCopper(pcb, cfg))
+        old = old_tally(cells, pcb, cfg, exclude)
+        same_big += list((fast or {}).items()) == list((old or {}).items())
+    check('prefix-sum tally = old tally on big frontiers', same_big == 40,
+          f'{same_big}/40')
 
     print('3. one tally per frontier')
     calls = []
@@ -269,6 +288,22 @@ def main():
         pbd.frontier_block_counts = real
     check('at most one tally per frontier (two frontiers)', worst <= 2,
           f'most tallies in one hint: {worst}')
+
+    print("4. the rings' segment lookups are the loops' tests")
+    ok_near = ok_nets = 0
+    for trial in range(80):
+        pcb = board(rng)
+        cop = pbd.FrontierCopper(pcb, cfg)
+        ax, ay = rng.uniform(-1, 7), rng.uniform(-1, 7)
+        want = [i for i, s in enumerate(pcb.segments)
+                if min(s.start_x, s.end_x) - 1.0 <= ax <= max(s.start_x, s.end_x) + 1.0
+                and min(s.start_y, s.end_y) - 1.0 <= ay <= max(s.start_y, s.end_y) + 1.0]
+        ok_near += cop.near(ax, ay, 1.0) == want
+        ids = set(rng.sample(range(1, 16), rng.randint(0, 6)))
+        ok_nets += cop.of_nets(ids) == [i for i, s in enumerate(pcb.segments)
+                                        if s.net_id in ids]
+    check('near() is the anchor ring box test', ok_near == 80, f'{ok_near}/80')
+    check('of_nets() is the net filter', ok_nets == 80, f'{ok_nets}/80')
 
     if FAILS:
         print(f'FAILED: {FAILS}')
