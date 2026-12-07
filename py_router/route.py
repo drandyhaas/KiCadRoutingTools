@@ -10774,6 +10774,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                                           compare_connectivity, gate_verdict,
                                           format_report, entry_joins,
                                           excluded_plane_attribution)
+            from plane_fill_model import release_fill_models as _release600
             if return_results:
                 # The board the GUI applier will produce (_gui_write_model):
                 # a broken net must not grade connected on orphan copper.
@@ -10792,6 +10793,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                                            for v in _l]))
                 _before_view = CopperView(pcb_data, _b_segs, _b_vias)
                 _before_map = net_connectivity_map(_before_view)
+                # (the "after" grade brings these models up to its copper)
+                _release600(_before_view)
                 _after_map = net_connectivity_map(
                     CopperView(pcb_data,
                                [s for _l in _after_s.values() for s in _l],
@@ -10805,6 +10808,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                 _before_pcb = _pk600(input_file)
                 _after_pcb = _pk600(output_file)
                 _before_map = net_connectivity_map(_before_pcb)
+                _release600(_before_pcb)
                 _after_map = net_connectivity_map(
                     _after_pcb, reuse=(_before_pcb, _before_map))
                 _name_of = (lambda nid: (_after_pcb.nets[nid].name

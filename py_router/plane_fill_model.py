@@ -2304,6 +2304,25 @@ def _left_behind(pcb_data, zone):
     return None
 
 
+def _gone():
+    return None
+
+
+def release_fill_models(pcb_data):
+    """`pcb_data` (a board, or a view of one) has been read for the last time
+    by a caller that goes on to read ANOTHER copper state of the same board:
+    the models it left behind are free for that next reading to bring up to
+    its own copper (`_left_behind`), as if the board were gone. A grade of
+    "before" then "after" otherwise builds every plane twice, the first
+    state's models unusable while its board is still referenced. The board
+    keeps the models in its own cache and may still read them; one whose
+    update state was taken is rebuilt if the board's copper then moves."""
+    for ents in _LEFT_BEHIND.values():
+        for i, e in enumerate(ents):
+            if e[0]() is pcb_data:
+                ents[i] = (_gone, e[1])
+
+
 def _cached_model(pcb_data, zone):
     """(model, built) for `zone` from `pcb_data`'s cache: built when there is
     none, and made anew -- from the cached one where that can be done
