@@ -538,6 +538,14 @@ class GridRouteConfig:
     # search prices each such net at its own via through the obstacle map's
     # via-legality RUNGS (obstacle_cache.via_rungs) and emits vias at it.
     net_via_sizes: Dict[int, Tuple[float, float]] = field(default_factory=dict)
+    # fan_vias: the nets whose stub end stands too close to its neighbours
+    # for the run's via (each is in net_via_sizes at its smaller via), those
+    # ends as (x, y, reach) -- reach being how far from the end the net's
+    # vias stay small -- and one via pitch, which joins ends into a fan.
+    # Engine-computed (fan_vias.install); no CLI flag and no GUI control.
+    fan_via_nets: FrozenSet[int] = frozenset()
+    fan_via_points: Tuple[Tuple[float, float, float], ...] = ()
+    fan_via_radius: float = 0.0
     # #1260: the copper pours this run may not CUT -- fill islands of zone
     # nets outside the run's scope that no routed net has a terminal inside
     # (pour_guard.install_pour_barriers), each {'net', 'layer', 'polygons',
