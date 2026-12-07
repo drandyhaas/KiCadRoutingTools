@@ -2606,6 +2606,11 @@ def walled_grade(board, routed, refs, names, log=print, field=None, pads=True):
     field: the arrays fanned out, its parts nudged, no lane), else against `board`: a pad the lanes wall in is walled
     and counted. One the field walled in before any lane (`by_field`: walled on `field`, free on `board`) is named
     apart and not counted -- the fanout walled it, and no lane, and no rung that lays the lanes again, answers it.
+    A WAY OUT ROUND THE BUS'S COPPER IS A WAY OUT: one caged in the far test's own box (the ball, its net's far pads
+    and its part, a view round them) is asked again in the box that holds the bus's copper too, a view round it
+    (_caged_on's `reach`) -- the box's edge is no way out, and a ball on the face an array's lanes fan out of, its only
+    way out between two lanes of the fan, round the fan's far side and back to its net, read walled where that way
+    passed the box's edge and came back, and free where it stayed inside -- ways of 50 to 66 mm alike.
     `pads` False: the arrays' balls alone. {balls, pads, rung, walled: ['REF.PAD'], by_field: ['REF.PAD'], secs}"""
     from kicad_parser import parse_kicad_pcb
     t0 = time.time()
@@ -2619,8 +2624,12 @@ def walled_grade(board, routed, refs, names, log=print, field=None, pads=True):
     pads_ = {r: [p.pad_number for p in ps] for r, ps in _cage_pads(
         b_out, refs, bus, [s for s in b_out.segments if s.net_id in ids_],
         [v for v in b_out.vias if v.net_id in ids_]).items()} if pads else {}
-    now = _caged_on(b_out, asked, fixed_out, rung, far=True)
-    now_p = _caged_on(b_out, pads_, fixed_out, rung, far=True)
+    cu_ = [(x, y) for s in b_out.segments if s.net_id in ids_
+           for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y))] + [(v.x, v.y) for v in b_out.vias if v.net_id in ids_]
+    reach = (min(x for x, _y in cu_) - CAGE_VIEW, min(y for _x, y in cu_) - CAGE_VIEW,
+             max(x for x, _y in cu_) + CAGE_VIEW, max(y for _x, y in cu_) + CAGE_VIEW) if cu_ else None
+    now = _caged_on(b_out, asked, fixed_out, rung, far=True, reach=reach)
+    now_p = _caged_on(b_out, pads_, fixed_out, rung, far=True, reach=reach)
     walled, by_field, parsed = [], [], {}
 
     def on(path):
@@ -2635,7 +2644,7 @@ def walled_grade(board, routed, refs, names, log=print, field=None, pads=True):
         by_ref = collections.defaultdict(list)
         for k in keys:
             by_ref[k.split('.', 1)[0]].append(k.split('.', 1)[1])
-        return set(_caged_on(pcb_, dict(by_ref), _fixed_nets(pcb_, path, bus), rung, far=True))
+        return set(_caged_on(pcb_, dict(by_ref), _fixed_nets(pcb_, path, bus), rung, far=True, reach=reach))
     if now:
         was = caged_of(board, now)
         walled = [k for k in now if k not in was]
@@ -3281,10 +3290,12 @@ def _fixed_nets(pcb, path, bus):
         {z.net_id for z in (pcb.zones or []) if z.net_id}
 
 
-def _caged_on(pcb, keys, fixed, rung, near=None, far=False):
+def _caged_on(pcb, keys, fixed, rung, near=None, far=False, reach=None):
     """['REF.PAD'] of `keys` ({ref: [pad number]}) caged on `pcb` with `fixed`'s copper the walls (`near`: {ref: the
     board _cropped round it}, reused). `far`: a ball free in its view whose net lies past it asked again over the
-    whole way to its net (_far_caged) -- the step's grade's question, once a round"""
+    whole way to its net (_far_caged) -- the step's grade's question, once a round. `reach` (x0, y0, x1, y1), with
+    `far`: a ball caged in the far test's own box asked once more in the box that holds `reach` too, its answer the
+    one taken"""
     from kicad_parser import is_immutable_copper
     out = []
     # (a poured net's pad is its pour's to join -- plane_balls_grade's question, not a track's)
@@ -3323,18 +3334,22 @@ def _caged_on(pcb, keys, fixed, rung, near=None, far=False):
     if asked:
         whole = _CageCrop(pcb, keep)
         for balls in asked.values():
-            for q, caged in zip([q for q, _to in balls], _far_caged(whole, [q for q, _to in balls], rung, balls[0][1])):
-                if caged:
-                    out.append(f'{q.component_ref}.{q.pad_number}')
+            qs = [q for q, _to in balls]
+            caged = [bool(c_) for c_ in _far_caged(whole, qs, rung, balls[0][1])]
+            if reach is not None and any(caged):
+                again = iter(_far_caged(whole, [q for q, c_ in zip(qs, caged) if c_], rung, balls[0][1], reach))
+                caged = [c_ and bool(next(again)) for c_ in caged]
+            out += [f'{q.component_ref}.{q.pad_number}' for q, c_ in zip(qs, caged) if c_]
         out.sort(key=order.__getitem__)
     return out
 
 
-def _far_caged(a, balls, rung, to):
+def _far_caged(a, balls, rung, to, reach=None):
     """for each of `balls` -- pads of ONE net on ONE part -- whether no track of `rung` gets from it to any of its
     net's pads `to` (those off its part, the nearest past CAGE_VIEW) -- in the box of them all and the part grown by a
     view (a way out of an array runs round it: a VREF ball's out through the array's middle and round its far side),
-    the walls those of `a` (_CageCrop of the whole board, its `keep` the walls' filter: _walls), the layers joined
+    and `reach` (x0, y0, x1, y1) where it is given, the walls those of `a` (_CageCrop of the whole board, its `keep`
+    the walls' filter: _walls), the layers joined
     where a via of `rung` fits on every layer on the route step's tap grid (_tap_cells). Unlike _caged's, the box's
     edge is NO way out: the far pad is in it, and a ball whose way reached the edge two millimetres past its stub,
     inside the bus's trunk, read free.
@@ -3360,6 +3375,8 @@ def _far_caged(a, balls, rung, to):
     xs_ = [pad.global_x] + [o.global_x for o in to] + [p_.global_x for p_ in part_]
     ys_ = [pad.global_y] + [o.global_y for o in to] + [p_.global_y for p_ in part_]
     view = (min(xs_) - CAGE_VIEW, min(ys_) - CAGE_VIEW, max(xs_) + CAGE_VIEW, max(ys_) + CAGE_VIEW)
+    if reach is not None:
+        view = (min(view[0], reach[0]), min(view[1], reach[1]), max(view[2], reach[2]), max(view[3], reach[3]))
     step = max(CAGE_STEP, max(view[2] - view[0], view[3] - view[1]) / CAGE_FAR_CELLS)
     w = int(math.ceil((view[2] - view[0]) / step))
     h = int(math.ceil((view[3] - view[1]) / step))
