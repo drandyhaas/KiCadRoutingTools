@@ -272,6 +272,17 @@ def _bridge_round_pinches(links, carves, clips, outer_rings, x0, y0, fc, er):
                     if (dx, dy) != (0, 0) or b > a:
                         pairs.append((a, b))
     rmax = max(rad)
+    # The large ones against each other through a grid of their own: "large"
+    # is the top tenth, which is 30 000 discs on a board with 89 000 art
+    # strokes, and testing every pair of them was 117 M distances. A pair
+    # within reach sits in adjacent cells (reach <= GB), and each disc's
+    # partners are taken in index order, so `pairs` is what the all-pairs
+    # scan built.
+    GB = 2.0 * rmax + _PINCH_BAND
+    bgrid = {}
+    for j, b in enumerate(big):
+        bgrid.setdefault((int(math.floor(keys[b][0] / GB)),
+                          int(math.floor(keys[b][1] / GB))), []).append(j)
     for i, a in enumerate(big):
         xa, ya = keys[a]
         k = int(math.ceil((rad[a] + rcut + _PINCH_BAND) / G))
@@ -279,8 +290,11 @@ def _bridge_round_pinches(links, carves, clips, outer_rings, x0, y0, fc, er):
         for ix in range(gx - k, gx + k + 1):
             for iy in range(gy - k, gy + k + 1):
                 pairs.extend((a, b) for b in grid.get((ix, iy), ()))
-        pairs.extend((a, b) for b in big[i + 1:]
-                     if math.hypot(keys[b][0] - xa, keys[b][1] - ya)
+        bx, by = int(math.floor(xa / GB)), int(math.floor(ya / GB))
+        near = sorted(j for ix in (bx - 1, bx, bx + 1) for iy in (by - 1, by, by + 1)
+                      for j in bgrid.get((ix, iy), ()) if j > i)
+        pairs.extend((a, big[j]) for j in near
+                     if math.hypot(keys[big[j]][0] - xa, keys[big[j]][1] - ya)
                      < rad[a] + rmax + _PINCH_BAND)
     cands = []
     for a, b in pairs:
@@ -389,6 +403,48 @@ def _geom_dist(g, x, y):
     return math.hypot(max(abs(lx) - hx, 0.0), max(abs(ly) - hy, 0.0))
 
 
+#: The most raster cells one zone model holds.
+_MAX_CELLS = 30_000_000
+
+
+def _zone_grid(zone, mth):
+    """``(x0, y0, cell, nx, ny)``: the raster a zone model is built on, or
+    None when the zone gets no model.
+
+    The cell is half the zone's minimum fill width, held to 0.04-0.08 mm. A
+    zone over `_MAX_CELLS` at that cell -- a 450 x 480 mm panel's whole-board
+    plane is 33.6 M cells at 0.08 mm -- is rastered at the finest cell that
+    fits, as long as that still resolves half its minimum width (the
+    resolution the rule above already accepts for a coarse zone); past that
+    it gets no model. Without one, the router saw no fill on such a plane: no
+    pad was launched into it and none tapped to it (#2020), so a plane net's
+    pads were joined by a surface tree across the board."""
+    xs = [p[0] for p in zone.polygon]
+    ys = [p[1] for p in zone.polygon]
+    if not xs:
+        return None
+    cell = min(0.08, max(0.04, mth / 2.0))
+
+    def grid(c):
+        x0, y0 = min(xs) - c, min(ys) - c
+        return (x0, y0, c, int((max(xs) - x0) / c) + 2,
+                int((max(ys) - y0) / c) + 2)
+
+    g = grid(cell)
+    if g[3] * g[4] > _MAX_CELLS:
+        c = max(cell, math.sqrt((max(xs) - min(xs)) * (max(ys) - min(ys))
+                                / _MAX_CELLS))
+        g = grid(c)
+        while g[3] * g[4] > _MAX_CELLS:
+            c *= 1.002
+            g = grid(c)
+        if c > mth / 2.0:
+            return None
+    if g[3] <= 2 or g[4] <= 2:
+        return None
+    return g
+
+
 class ZoneFillModel:
     """Reached-fill bitmap for one zone (net + layer + outline)."""
 
@@ -408,14 +464,12 @@ class ZoneFillModel:
             else defaults.PLANE_ZONE_CLEARANCE
         mth = zone.min_thickness if zone.min_thickness is not None \
             else defaults.PLANE_MIN_THICKNESS
-        cell = min(0.08, max(0.04, mth / 2.0))
+        grid = _zone_grid(zone, mth)
+        if grid is None:
+            return
+        x0, y0, cell, nx, ny = grid
         xs = [p[0] for p in zone.polygon]
         ys = [p[1] for p in zone.polygon]
-        x0, y0 = min(xs) - cell, min(ys) - cell
-        nx = int((max(xs) - x0) / cell) + 2
-        ny = int((max(ys) - y0) / cell) + 2
-        if nx <= 2 or ny <= 2 or nx * ny > 30_000_000:
-            return
         self.x0, self.y0, self.cell = x0, y0, cell
         self.nx, self.ny = nx, ny
         # CONSERVATIVE mode (#1581): every keep-out grows by `_cm` and the
@@ -1220,16 +1274,10 @@ class IslandFillModel(ZoneFillModel):
         self.ok = False
         mth = zone.min_thickness if zone.min_thickness is not None \
             else defaults.PLANE_MIN_THICKNESS
-        cell = min(0.08, max(0.04, mth / 2.0))
-        xs = [p[0] for p in zone.polygon]
-        ys = [p[1] for p in zone.polygon]
-        if not xs:
+        grid = _zone_grid(zone, mth)
+        if grid is None:
             return
-        x0, y0 = min(xs) - cell, min(ys) - cell
-        nx = int((max(xs) - x0) / cell) + 2
-        ny = int((max(ys) - y0) / cell) + 2
-        if nx <= 2 or ny <= 2 or nx * ny > 30_000_000:
-            return
+        x0, y0, cell, nx, ny = grid
         self.x0, self.y0, self.cell = x0, y0, cell
         self.nx, self.ny = nx, ny
         cxs = x0 + (np.arange(nx) + 0.5) * cell
