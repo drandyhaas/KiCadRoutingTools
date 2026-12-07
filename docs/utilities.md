@@ -2198,6 +2198,11 @@ Options:
                         outer-layer flood hint the plane-mapping skill reads
   --design-rules, -r    Show net-class clearance/track/via/diff-pair rules
                         and the CLI flags to pass them to the routing tools
+  --route-groups, -g    When a .kicad_dru clearance rule keeps groups of nets
+                        apart, the route.py steps that route them separately,
+                        in order, each with its --nets (one call routing every
+                        net prices each obstacle at the widest clearance any of
+                        them needs, walling in nets the rule does not bind)
   --top, -t N           Show top N most-connected nets (default: 10)
   --pattern GLOB        With --component: filter nets by glob pattern
   --fab-tier, --fab-overrides  The fab tier the manufacturing floor is read from
@@ -2791,7 +2796,11 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    is routed again from the board it started on at each narrower size rung
    (`route_floor`, with passes of its own), the skill's
    congestion escalation; a narrower rung ships only when it ranks above the
-   best board so far.
+   best board so far. When the board's `.kicad_dru` keeps groups of nets
+   apart (`list_nets.py --route-groups`), each pass is one `route.py` call
+   per group, each from the board the one before laid (`route`, `route_g2`,
+   ... under the pass's row), its router iterations summed for the effort
+   budget and the pass graded and kept as one.
 
 A step that fails is skipped and the chain continues from the last good board.
 

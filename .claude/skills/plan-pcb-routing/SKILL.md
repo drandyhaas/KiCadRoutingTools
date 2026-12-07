@@ -1393,6 +1393,61 @@ band included. After any soft-cost retry, or with the Step 2c env stack, re-read
 - When not added: "**Keep-away:** none — no clock/switching-node and analog mix
   found (all-digital board)."
 
+### Step 4d: A clearance rule that keeps two groups apart — one route step per group
+
+**When it applies:** the board's `.kicad_dru` has a clearance rule between two
+groups of nets, for example `(constraint clearance (min 1mm))` for fast lines
+against comparator inputs. Unlike `--keep-away` (Step 4c), this is a hard
+clearance the board itself declares. The check is always one command:
+
+```bash
+python3 py_router/list_nets.py <board> --route-groups
+```
+
+It prints `Route groups: none` on almost every board, and then the plan is
+unchanged. Otherwise it lists two or more groups, each with the `--nets` its
+step passes.
+
+**Why:** a route.py call prices each obstacle ONCE, at the widest clearance any
+net it routes needs against it. In one `--nets '*'` call:
+- every fast pad is priced at the rule's 1 mm, because the comparator inputs are
+  routed too, and that 1 mm also walls in the fast nets beside it, which need
+  only the class clearance from each other;
+- every comparator input is priced the same against everything.
+
+Parts whose fast pins alternate on a fine pitch (shift registers, comparator
+outputs next to inputs) then have every pin boxed in. Most of the step fails,
+and the step spends its time on searches that cannot succeed. Measured on a
+detector readout: one all-nets step left 168 of the 265 nets it routed open;
+one step per group, the 87 comparator-input nets all closed in 2 minutes and
+the 114 fast nets left 10 short in 4.
+
+**What the plan does:** the chain's route step becomes one route.py step per
+group, in the printed order, each with the plan's other route flags unchanged:
+- first each group the rule binds, by its nets' own names, fewest nets first;
+- then every other net, as `'*'` less the bound nets, in the printed `--nets`.
+
+The bound groups go first because they are the constrained nets: a rule that
+keeps comparator inputs away from fast lines usually comes with others that
+keep the inputs off layers, and copper laid before them takes their only
+corridors. The net-coverage rule (Step 5b, R14) accepts the earlier claim,
+because nothing pours these nets.
+
+Each step's routed set is then one group, so the rule prices exactly the pairs
+it binds: a later step meets the earlier groups' copper as foreign copper at
+the rule's value. route.py keeps it that way. A net an earlier step routed in
+another group is not one of its rip candidates, because a rip candidate is
+priced as a routed net and would bring the mixed pricing back; the run prints
+`N pre-existing net(s) left out of rip candidacy`. The same split goes into a
+placement run's judging chain (plan-pcb-placement §3.7 writes this skill's
+recipe), and `autoroute.py` routes each of its passes this way.
+`route_plan_check.py --board <board>` refuses a plan whose route step mixes the
+groups (R19), and route.py prints a WARNING when a step does.
+
+**Presenting:** "**Route groups:** 3: the rule 'fast lines keep 1 mm from the
+comparator inputs' binds 87 + 114 nets, routed in steps of their own before the
+other 550."
+
 ## Step 5: Review Power and Ground Net Strategy (delegate to /recommend-plane-mappings)
 
 Which nets deserve planes and on which copper layers is the
