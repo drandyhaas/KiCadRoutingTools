@@ -14,6 +14,14 @@ then measures into the via, and names the pair at the skew that gives; the
 end-of-run collapse then removes that segment. The row kept the first
 number, which no board had.
 
+The route_diff board is tests/fixtures/1798/csi_clk_routed.kicad_pcb (and its
+.kicad_pro, which carries the pair's record): the chain's first two steps, as
+ROUTED_BY below gives them, run at grid_router 0.24.4 (e6376e08b). The 32 um
+segment depends on the exact path of CSI_CLK's hybrid terminal legs, and since
+a leg's lane is priced rather than rewarded (grid_router 0.24.5) the chain no
+longer routes them that way, so the steps after it start from the board those
+two steps wrote.
+
 Rows:
   1. the chain, CLI: the post-route line names the pair, the end-of-run
      passes change it again, and the pair's row in --json-out carries the
@@ -49,7 +57,13 @@ sys.path.insert(0, os.path.join(ROOT, 'py_router'))
 from run_utils import check as run_check, evidence, tool        # noqa: E402
 
 FAILS = []
-BOARD = os.path.join(ROOT, 'kicad_files', 'qfn_csi_underpad_diff.kicad_pcb')
+ROUTED = os.path.join(TESTS, 'fixtures', '1798', 'csi_clk_routed.kicad_pcb')
+# how ROUTED was made, from kicad_files/qfn_csi_underpad_diff.kicad_pcb
+ROUTED_BY = (
+    "qfn_fanout.py IN -o F --component U1 --nets 'CSI_*' --escape-method underpad "
+    "--layer In1.Cu --width 0.127 --via-size 0.5 --via-drill 0.2 --allow-via-in-pad",
+    "route_diff.py F OUT --nets 'CSI_CLK*' --layers F.Cu In1.Cu --track-width 0.127 "
+    "--diff-pair-gap 0.2 --via-size 0.6 --diff-pair-intra-match")
 PAIR = {'CSI_CLK_P', 'CSI_CLK_N'}
 RULE = 'r'
 
@@ -95,16 +109,8 @@ def judge(tag, rows, log, shipped, said):
 def chain_rows(tmp):
     from kicad_parser import parse_kicad_pcb
     from check_drc import skew_group_snapshot
-    a, f, b, c = (os.path.join(tmp, f'{t}.kicad_pcb') for t in 'afbc')
-    py(tool('copy_board.py'), BOARD, a)
-    py(tool('qfn_fanout.py'), evidence(a, 'board copy'), '-o', f,
-       '--component', 'U1', '--nets', 'CSI_*', '--escape-method', 'underpad',
-       '--layer', 'In1.Cu', '--width', '0.127', '--via-size', '0.5',
-       '--via-drill', '0.2', '--allow-via-in-pad')
-    py(tool('route_diff.py'), evidence(f, 'fanout board'), b,
-       '--nets', 'CSI_CLK*', '--layers', 'F.Cu', 'In1.Cu',
-       '--track-width', '0.127', '--diff-pair-gap', '0.2', '--via-size', '0.6',
-       '--diff-pair-intra-match')
+    b, c = (os.path.join(tmp, f'{t}.kicad_pcb') for t in 'bc')
+    py(tool('copy_board.py'), evidence(ROUTED, 'the route_diff board'), b)
 
     print("1. the step that routes the other nets (CLI)")
     js = os.path.join(tmp, 'c.json')
