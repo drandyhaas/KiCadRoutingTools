@@ -60,7 +60,8 @@ import plane_pad_tap
 from plane_pad_tap import (find_unconnected_plane_pads, tap_pad_with_escalation,
                            SharedViaMaps)
 from plane_component_oracle import PlaneComponentOracle
-from plane_blocker_detection import find_route_blocker_from_frontier, find_via_position_blocker
+from plane_blocker_detection import (find_route_blocker_from_frontier,
+                                      find_via_position_blocker, via_site_copper)
 from terminal_colors import GREEN, RED, YELLOW, RESET
 import routing_defaults as defaults
 from pcb_modification import bump_copper_epoch
@@ -208,6 +209,11 @@ def _via_site_consensus_blocker(pad, pcb_data, blocker_config, net_id,
     # pad could actually use). Closer sites also count for more.
     r = min(1.2, max_search_radius) if max_search_radius > 0 else 1.2
     n = max(3, int(r / step))
+    # Every site scans only the copper that can reach one of them (the box
+    # of the ring), not the whole board once per site: the same votes.
+    near = via_site_copper(pcb_data, blocker_config, net_id,
+                           pad.global_x + -n * step, pad.global_y + -n * step,
+                           pad.global_x + n * step, pad.global_y + n * step)
     for i in range(-n, n + 1):
         for j in range(-n, n + 1):
             d = math.hypot(i, j) * step
@@ -215,13 +221,14 @@ def _via_site_consensus_blocker(pad, pcb_data, blocker_config, net_id,
                 continue
             x, y = pad.global_x + i * step, pad.global_y + j * step
             b = find_via_position_blocker(
-                x, y, pcb_data, blocker_config, net_id, None, quiet=True)
+                x, y, pcb_data, blocker_config, net_id, None, quiet=True,
+                copper=near)
             if b in pours:
                 continue
             if b in protected_net_ids:
                 b = find_via_position_blocker(
                     x, y, pcb_data, blocker_config, net_id, protected_net_ids,
-                    quiet=True)
+                    quiet=True, copper=near)
             if b is not None and b not in protected_net_ids and b not in exclude_net_ids:
                 votes[b] += 1.0 / (0.3 + d)
     return votes.most_common(1)[0][0] if votes else None
@@ -638,7 +645,7 @@ def _tap_pad_with_ripup(pad, pad_layer, net_id, pcb_data, tap_config, blocker_co
     # rather than a private copy: a piece is refused exactly when foreign
     # copper moved into the corridor while this net was ripped.
     if ripped_local:
-        from rip_up_reroute import _saved_route_collides
+        from rip_up_reroute import _saved_route_collides, restore_candidates
         from pcb_modification import drop_orphan_restore_pieces
         # All nets ripped in THIS transaction are "own": they coexisted on the
         # input board, so a sibling's copper is not a collision to refuse (and
@@ -647,14 +654,18 @@ def _tap_pad_with_ripup(pad, pad_layer, net_id, pcb_data, tap_config, blocker_co
         clr = tap_config.clearance
         n_restored = 0
         for blocker, rsegs, rvias in reversed(ripped_local):
+            # each piece is tested against the copper near the whole net,
+            # found once (the board does not change until the pieces are in)
+            near = restore_candidates({'new_segments': rsegs, 'new_vias': rvias},
+                                      pcb_data, _own, clr, config=tap_config)
             keep_segs = [s for s in rsegs
                          if not _saved_route_collides(
                              {'new_segments': [s], 'new_vias': []},
-                             pcb_data, _own, clr, config=tap_config)]
+                             pcb_data, _own, clr, config=tap_config, near=near)]
             keep_vias = [v for v in rvias
                          if not _saved_route_collides(
                              {'new_segments': [], 'new_vias': [v]},
-                             pcb_data, _own, clr, config=tap_config)]
+                             pcb_data, _own, clr, config=tap_config, near=near)]
             dropped = (len(rsegs) - len(keep_segs)) + (len(rvias) - len(keep_vias))
             dropped += drop_orphan_restore_pieces(
                 keep_segs, keep_vias, blocker, pcb_data)
@@ -1453,6 +1464,9 @@ def _repair_planes_all(
         _vias_293.setdefault(_v.net_id, []).append(_v)
     _plane_net_ids = set(net_ids)
     _pre_connected_293 = set()
+    # (a zone-less net's grade, which the bare-pad census below reads again:
+    # the board's copper does not change in between)
+    _graded_293: Dict[int, dict] = {}
     for _nid, _pads in pcb_data.pads_by_net.items():
         if _nid in _plane_net_ids or len(_pads) < 2:
             continue
@@ -1460,6 +1474,8 @@ def _repair_planes_all(
             continue  # unrouted before us; not ours to regress
         _r = _cnc293(_nid, _segs_293.get(_nid, []), _vias_293.get(_nid, []),
                      _pads, _zones_by_net_293.get(_nid, []))
+        if not _zones_by_net_293.get(_nid):
+            _graded_293[_nid] = _r
         if _r.get('connected'):
             _pre_connected_293.add(_nid)
 
@@ -1550,7 +1566,8 @@ def _repair_planes_all(
     # pad's escape channel further, and tap fields are not rippable copper.
     try:
         from check_connected import bare_pad_nets
-        _bare = bare_pad_nets(pcb_data, exclude_net_ids=set(unique_nets))
+        _bare = bare_pad_nets(pcb_data, exclude_net_ids=set(unique_nets),
+                              graded=_graded_293)
         if _bare:
             _bn = sorted(pcb_data.nets[i].name for i in _bare
                          if i in pcb_data.nets)

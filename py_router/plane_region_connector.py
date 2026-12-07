@@ -367,7 +367,8 @@ def _net_has_pourable_anchor(pcb_data, net_id: int, plane_layer: str) -> bool:
 
 
 def _island_kept_by_filler(pcb_data, net_id: int, plane_layer: str, patch,
-                           coord, analysis_grid_step: float) -> bool:
+                           coord, analysis_grid_step: float,
+                           own_copper=None) -> bool:
     """Would KiCad's filler KEEP the fill at this modeled orphan patch? (#350)
 
     island_removal_mode deletes only ISOLATED fragments -- a fragment touching
@@ -382,6 +383,10 @@ def _island_kept_by_filler(pcb_data, net_id: int, plane_layer: str, patch,
     it at or above island_area_min). The owning zone is the highest-priority
     own-net zone containing the patch; a patch outside every parsed outline
     keeps the old always-join behavior.
+
+    ``own_copper`` = (vias, segments): the net's own, in board order, from a
+    caller that asks about many patches of one board (`_net_copper`); the
+    board's whole lists otherwise. Only the net's items are read either way.
     """
     from check_connected import point_in_polygon
 
@@ -396,14 +401,16 @@ def _island_kept_by_filler(pcb_data, net_id: int, plane_layer: str, patch,
                     return True
         return False
 
-    for v in pcb_data.vias:
+    _vias, _segs = (own_copper if own_copper is not None
+                    else (pcb_data.vias, pcb_data.segments))
+    for v in _vias:
         if v.net_id == net_id and _near_patch(v.x, v.y):
             return True
     for p in pcb_data.pads_by_net.get(net_id, []):
         if (p.drill > 0 or plane_layer in (p.layers or [])
                 or '*.Cu' in (p.layers or [])) and _near_patch(p.global_x, p.global_y):
             return True
-    for s in pcb_data.segments:
+    for s in _segs:
         if s.net_id == net_id and s.layer == plane_layer and (
                 _near_patch(s.start_x, s.start_y) or _near_patch(s.end_x, s.end_y)):
             return True
@@ -443,6 +450,14 @@ def _island_kept_by_filler(pcb_data, net_id: int, plane_layer: str, patch,
     if not _net_has_pourable_anchor(pcb_data, net_id, plane_layer):
         return True
     return False  # mode 0: the filler deletes truly isolated islands
+
+
+def _net_copper(pcb_data, net_id):
+    """(vias, segments) of ``net_id``, in board order: what
+    `_island_kept_by_filler` reads of the board's copper, found once for the
+    many patches one region discovery asks about (it lays no copper)."""
+    return ([v for v in pcb_data.vias if v.net_id == net_id],
+            [s for s in pcb_data.segments if s.net_id == net_id])
 
 
 def _regions_from_fill_models(net_id, pcb_data, coord, plane_layer,
@@ -737,7 +752,7 @@ def _regions_from_fill_models(net_id, pcb_data, coord, plane_layer,
         poured layer means the island is genuinely connected through the
         stack -- the union gate just missed it because the model blocks cells
         at the barrel. Suppress the split report for it."""
-        for v in pcb_data.vias:
+        for v in _own_copper[0]:
             if v.net_id != net_id:
                 continue
             cgx, cgy = coord.to_grid(v.x, v.y)
@@ -752,6 +767,8 @@ def _regions_from_fill_models(net_id, pcb_data, coord, plane_layer,
                     return True
         return False
 
+    # (the net's copper, read once for every patch below)
+    _own_copper = _net_copper(pcb_data, net_id)
     for root, cset in orphan_cells.items():
         if len(cset) < min_patch_cells:
             # Below the JOIN bar. A bare sliver is noise (the filler deletes
@@ -764,14 +781,16 @@ def _regions_from_fill_models(net_id, pcb_data, coord, plane_layer,
             # kicad-cli oracle (a last resort).
             if (len(cset) >= kept_floor_cells
                     and _island_kept_by_filler(pcb_data, net_id, plane_layer,
-                                               cset, coord, analysis_grid_step)
+                                               cset, coord, analysis_grid_step,
+                                               own_copper=_own_copper)
                     and not _connected_through_a_via(plane_layer, cset)):
                 region_anchors.append([])
                 region_cells.append(cset)
                 region_islands.append(islands_by_root.get(root, set()))
             continue
         if _island_kept_by_filler(pcb_data, net_id, plane_layer, cset,
-                                  coord, analysis_grid_step):
+                                  coord, analysis_grid_step,
+                                  own_copper=_own_copper):
             region_anchors.append([])
             region_cells.append(cset)
             region_islands.append(islands_by_root.get(root, set()))
@@ -827,7 +846,8 @@ def _regions_from_fill_models(net_id, pcb_data, coord, plane_layer,
         if total_cells < kept_floor_cells:
             continue
         kept = any(_island_kept_by_filler(pcb_data, net_id, l, c, coord,
-                                          analysis_grid_step)
+                                          analysis_grid_step,
+                                          own_copper=_own_copper)
                    and not _connected_through_a_via(l, c)
                    for l, c in bylayer.items())
         if kept:
