@@ -56,8 +56,8 @@ ROWS = [
    "                if local:\n"
    "                    m._inflate_window(inc, *wins.pop())"),
   ('moved-pad-not-seen', PFM,
-   "                or _static_sig(pcb_data, zone) != inc.sig):",
-   "                or False):"),
+   "                    or _static_sig(pcb_data, zone) != inc.sig)",
+   "                    or False)"),
   ('split-not-noticed', PFM,
    "        if nb != na:\n            return False",
    "        if False:\n            return False"),

@@ -548,13 +548,23 @@ def _non_copper_fingerprint(pcb, cfg):
     only, so it is valid only while both parts are unchanged."""
     import dataclasses
     keep = []
+    def _field(name, v):
+        # The scoped install by what its stamps read (its routed groups), not
+        # by identity: the own-requirement retry makes one per net, and nets
+        # of one group then share a base.
+        if name == 'scoped_clearance' and v is not None:
+            fp = getattr(v, 'fingerprint', None)
+            if fp is not None:
+                return fp(cfg, keep)
+        return _fp_value(v, keep)
+
     if dataclasses.is_dataclass(cfg):
         names = [f.name for f in dataclasses.fields(cfg)]
-        c = tuple((n, _fp_value(getattr(cfg, n, None), keep)) for n in names)
+        c = tuple((n, _field(n, getattr(cfg, n, None))) for n in names)
         names = set(names)
     else:
         c, names = (), set()
-    extra = tuple(sorted((k, _fp_value(v, keep)) for k, v in vars(cfg).items()
+    extra = tuple(sorted((k, _field(k, v)) for k, v in vars(cfg).items()
                          if k not in names))
     pads = _pads_digest(pcb.pads_by_net, keep)
     board_fp = []

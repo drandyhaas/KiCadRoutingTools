@@ -709,6 +709,13 @@ def _zone_grid(zone, mth):
     return g
 
 
+def box_meets_window(box, i0, i1, j0, j1) -> bool:
+    """Whether a component's index box (`ZoneFillModel.label_boxes`) and the
+    window ``labels[i0:i1, j0:j1]`` share a cell. A window that does not
+    meet the box holds no cell of the component."""
+    return box[0] < i1 and box[1] > i0 and box[2] < j1 and box[3] > j0
+
+
 class ZoneFillModel:
     """Reached-fill bitmap for one zone (net + layer + outline)."""
 
@@ -1596,6 +1603,23 @@ class ZoneFillModel:
             ni, sub, nj, sub).max(axis=(1, 3))
         return True
 
+    @staticmethod
+    def _update_applies(inc, pcb_data, zone):
+        """Whether a model with update state `inc` can be brought to
+        `pcb_data`'s copper at all: everything it was stamped from besides
+        the foreign vias and tracks is what `zone` on `pcb_data` reads now."""
+        return not (float(kicad_fill_hole_clearance(pcb_data)) != inc.hc
+                    or (getattr(pcb_data, _NC_ATTR, None) or {}) != inc.nc
+                    or _higher_pours(pcb_data, zone)
+                    or _static_sig(pcb_data, zone) != inc.sig)
+
+    def can_update(self, pcb_data, zone) -> bool:
+        """`updated` would not refuse this board outright. It asks nothing of
+        the model, so a caller can find out before `updated` takes the
+        model's update state."""
+        inc = getattr(self, '_inc', None)
+        return inc is not None and self._update_applies(inc, pcb_data, zone)
+
     def updated(self, pcb_data, zone):
         """A model of `zone` for the copper `pcb_data` holds now, made from
         this one: the state a fresh build has, array for array, for the
@@ -1607,10 +1631,7 @@ class ZoneFillModel:
         if inc is None:
             return None
         self._inc = None
-        if (float(kicad_fill_hole_clearance(pcb_data)) != inc.hc
-                or (getattr(pcb_data, _NC_ATTR, None) or {}) != inc.nc
-                or _higher_pours(pcb_data, zone)
-                or _static_sig(pcb_data, zone) != inc.sig):
+        if not self._update_applies(inc, pcb_data, zone):
             return None
         sub, fc, er = self._sub, inc.fc, inc.er
         x0, y0 = self.x0, self.y0
@@ -1628,6 +1649,22 @@ class ZoneFillModel:
                     gone.append(ko)
                 new.append(k)
         gone.extend(ko for i, ko in old.items() if i not in geo)
+        if gone and new:
+            # A knock-out is what its copper's VALUES make it (_foreign_ops),
+            # so copper that left and copper of the same values that came --
+            # another object for the same track or via: a board read again,
+            # a route laid back as it was -- changes nothing. Only the rest
+            # is stamped. (Value for value, so two alike count twice.)
+            from collections import Counter
+            left = Counter(gone)
+            came = []
+            for k in new:
+                if left.get(k, 0) > 0:
+                    left[k] -= 1
+                else:
+                    came.append(k)
+            if len(came) != len(new):
+                gone, new = list(left.elements()), came
 
         def ops_of(keys):
             gx1, gy1 = x0 + fnx * fc, y0 + fny * fc
@@ -1723,9 +1760,36 @@ class ZoneFillModel:
         """Label id of the biggest fill component (the plane proper); 0 if none."""
         if not self.ok or self._n == 0:
             return 0
+        # A count over every cell of the model, asked per graded net: kept
+        # for the label array it was counted on. Labels are written only
+        # while a model is being made (the build, and `updated` on the copy
+        # it returns, whose array is its own), never on one that was read.
+        memo = getattr(self, '_largest_memo', None)
+        if memo is not None and memo[0] is self.labels:
+            return memo[1]
         counts = np.bincount(self.labels.ravel())
         counts[0] = 0
-        return int(counts.argmax())
+        out = int(counts.argmax())
+        self._largest_memo = (self.labels, out)
+        return out
+
+    def label_boxes(self):
+        """{label: (i0, i1, j0, j1)}: the index box (half-open) of each fill
+        component in `labels`, or None where it is not to be had (no scipy;
+        nothing filled). A reader that scans a window for one component's
+        cells can skip the windows that miss its box: they hold none. Kept
+        for the label array it was read from, like `largest_component`."""
+        if not self.ok or self._n == 0 or not _HAS_SCIPY:
+            return None
+        memo = getattr(self, '_label_boxes_memo', None)
+        if memo is not None and memo[0] is self.labels:
+            return memo[1]
+        out = {}
+        for lb, sl in enumerate(_ndi.find_objects(self.labels), 1):
+            if sl is not None:
+                out[lb] = (sl[0].start, sl[0].stop, sl[1].start, sl[1].stop)
+        self._label_boxes_memo = (self.labels, out)
+        return out
 
     def query_component(self, x, y, size: float = 0.0) -> Optional[int]:
         """Fill component id at (x, y): >0 = a component, 0 = no fill there,
@@ -2181,6 +2245,65 @@ def _model_is_current(pcb_data, zone, m):
     return False
 
 
+# The newest default models of each (net, layer) with the boards they were
+# made for, held weakly: a route step reads its board again and again (the
+# passes at the end of a run each parse the written file; a grade of "before"
+# and "after" copper takes a view of each), and each reading built every
+# plane's model from nothing though all but a few tracks were the ones the
+# last reading stamped. `ZoneFillModel.updated` makes a model for ANY board
+# from one whose static inputs are that board's -- the state a fresh build
+# has -- so a model whose board is gone serves the next reading of it. Two a
+# (net, layer), a "before" and an "after": a whole-board plane's model is
+# tens of MB.
+_LEFT_BEHIND = {}
+_LEFT_BEHIND_EACH = 2
+
+
+def _leave_behind(pcb_data, zone, m):
+    """Note `m` as the newest model of its (net, layer), for `pcb_data`; an
+    older one of the same board, or one whose update state was taken, goes."""
+    import weakref
+    k = (zone.net_id, zone.layer)
+    kept = [e for e in _LEFT_BEHIND.get(k, ())
+            if e[0]() is not pcb_data and getattr(e[1], '_inc', None) is not None]
+    if type(m) is ZoneFillModel and getattr(m, '_inc', None) is not None:
+        try:
+            kept.append((weakref.ref(pcb_data), m))
+        except TypeError:               # (a board that cannot be watched)
+            pass
+    if kept:
+        _LEFT_BEHIND[k] = kept[-_LEFT_BEHIND_EACH:]
+    else:
+        _LEFT_BEHIND.pop(k, None)
+
+
+def _left_behind(pcb_data, zone):
+    """The `updated` of a model another reading of this zone left behind, or
+    None: only one whose board is gone (nobody else will update it) or is
+    this board, and only where `updated` would not refuse this board
+    outright -- asking takes the model's update state. Of two, the one
+    stamped from the nearer count of vias and tracks (the likelier to be
+    this copper already); the answer is a fresh build's either way."""
+    k = (zone.net_id, zone.layer)
+    ents = _LEFT_BEHIND.get(k)
+    if not ents:
+        return None
+    free = [e for e in ents
+            if (e[0]() is None or e[0]() is pcb_data)
+            and getattr(e[1], '_inc', None) is not None]
+    if len(free) > 1:
+        vias, segs = _foreign_copper(pcb_data, zone.net_id, zone.layer)
+        n = len(vias) + len(segs)
+        free.sort(key=lambda e: abs(len(e[1]._stamped) - n))
+    for e in free:
+        if e[1].can_update(pcb_data, zone):
+            ents.remove(e)
+            if not ents:
+                del _LEFT_BEHIND[k]
+            return e[1].updated
+    return None
+
+
 def _cached_model(pcb_data, zone):
     """(model, built) for `zone` from `pcb_data`'s cache: built when there is
     none, and made anew -- from the cached one where that can be done
@@ -2202,10 +2325,16 @@ def _cached_model(pcb_data, zone):
     # Either way a NEW model object, so a reader holding the old one keeps
     # the fill it was given.
     _upd = getattr(m, 'updated', None) if type(m) is ZoneFillModel else None
+    if m is None:
+        # No model of this zone on this board (a board just read, a view, a
+        # cache dropped): one left behind by a board that is gone, or by this
+        # board, is brought up to it the same way where it can be.
+        _upd = _left_behind(pcb_data, zone)
     m = _upd(pcb_data, zone) if _upd is not None else None
     if m is None:
         m = ZoneFillModel(pcb_data, zone)
     cache[key] = m
+    _leave_behind(pcb_data, zone, m)
     # A zone already published for the zone-object lookup gets the fresh
     # model there too, whichever reader rebuilt it.
     if (id(zone) in _MODELS_BY_ZONE_ID
