@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A QFN fan whose tips can each take a via (KICAD_QFN_VIA_TIPS=1).
+"""A QFN fan's tips can each take the run's via.
 
   python3 tests/test_qfn_via_tips.py [-v]
 
@@ -7,19 +7,22 @@ On a 0.4 mm pitch the fan's tips end closer together than a via beside a
 track needs (half the via, the clearance, half the track), and the middle
 tips of a side end shortest, between their neighbours. A net that leaves its
 tip sideways, or drops its via there, then closes the next pin's only way
-out. With the switch on, every tip of a side ends at one depth and adjacent
-tips stand `via_tip_pitch` apart, so each net can change layer at its own
-tip without entering its neighbour's lane.
+out. Where the pad pitch is too fine for the run's via, every tip of a side
+ends at one depth and adjacent tips stand `via_tip_pitch` apart, so each net
+can change layer at its own tip without entering its neighbour's lane. At a
+pitch (or a via) where the via already fits, the fan is the plain one.
 
 Fixture: a 48-pin QFN at 0.4 mm pitch with nothing near it. Checks:
 
   1. `via_tip_pitch` is half the via + the clearance + half the track, taken
      up to the grid.
-  2. CONTROL -- with the switch off, adjacent tips of a side stand closer
-     than that. Without this the checks below could pass on any fan.
-  3. With the switch on: adjacent tips of every side stand at least that far
-     apart along the edge, all tips of a side end at one depth, and adjacent
-     stubs keep a track and a clearance between centre lines.
+  2. CONTROL -- with a via the pitch takes (0.3 mm), the fan is the plain one
+     and its tips stand closer than a 0.6 mm via needs. Without this the
+     checks below could pass on any fan.
+  3. With a 0.6 mm via: adjacent tips of every side stand at least
+     `via_tip_pitch` apart along the edge, all tips of a side end at one
+     depth, and adjacent stubs keep a track and a clearance between centre
+     lines -- on the 0.1 mm grid and on a 0.2 mm grid the pads are not on.
 """
 import math
 import os
@@ -61,16 +64,12 @@ def board():
             + '\n'.join(pads) + '\n  )\n)\n')
 
 
-def fan(src, out, on):
-    env = dict(os.environ)
-    env.pop('KICAD_QFN_VIA_TIPS', None)
-    if on:
-        env['KICAD_QFN_VIA_TIPS'] = '1'
+def fan(src, out, via, drill, grid=GRID):
     r = subprocess.run([sys.executable, tool('qfn_fanout.py'), src, '--component', 'U1',
                         '--output', out, '--width', str(TRACK), '--clearance', str(CLEAR),
-                        '--via-size', str(VIA), '--via-drill', '0.3',
-                        '--grid-step', str(GRID), '--nets', '*'],
-                       capture_output=True, text=True, cwd=ROOT, env=env)
+                        '--via-size', str(via), '--via-drill', str(drill),
+                        '--grid-step', str(grid), '--nets', '*'],
+                       capture_output=True, text=True, cwd=ROOT)
     text = r.stdout + r.stderr
     assert r.returncode == 0 and os.path.isfile(out), text[-1500:]
     return text
@@ -125,29 +124,32 @@ def main():
         with_partner_pads(src, src, (81.5, 81.5), cols=4, pitch=0.8)
 
         off = os.path.join(wd, 'off.kicad_pcb')
-        fan(src, off, False)
+        text = fan(src, off, 0.3, 0.15)
+        assert 'Via-ready tips' not in text, text[-800:]
         gaps = [abs(b[1] - a[1]) for rows in sides(off).values() for a, b in zip(rows, rows[1:])]
         assert min(gaps) < need - 0.05, (
             f"CONTROL: the plain fan must end tips closer than {need:g} mm "
             f"(closest {min(gaps):.3f}), or nothing below is tested")
-        print(f"PASS control: the plain fan's closest tips are {min(gaps):.2f} mm apart")
+        print(f"PASS control: with a via the pitch takes, the closest tips are {min(gaps):.2f} mm apart")
 
-        on = os.path.join(wd, 'on.kicad_pcb')
-        text = fan(src, on, True)
-        if verbose:
-            print(text)
-        assert 'Via-ready tips' in text, text[-800:]
-        for key, rows in sorted(sides(on).items()):
-            assert len(rows) == N, (key, len(rows))
-            gaps = [b[1] - a[1] for a, b in zip(rows, rows[1:])]
-            assert all(abs(g) >= need - 1e-6 for g in gaps), (key, gaps)
-            depths = {round(r[2], 4) for r in rows}
-            assert len(depths) == 1, f"side {key}: tips end at {sorted(depths)}"
-            for a, b in zip(rows, rows[1:]):
-                d = min(seg_dist(s, t) for s in a[3] for t in b[3])
-                assert d >= TRACK + CLEAR - 0.005, (key, a[0], b[0], d)
-            print(f"PASS side {key}: {N} tips {min(abs(g) for g in gaps):.2f} mm apart at one depth, "
-                  f"adjacent stubs clear")
+        for grid in (GRID, 0.2):
+            on = os.path.join(wd, f'on{grid}.kicad_pcb')
+            text = fan(src, on, VIA, 0.3, grid)
+            if verbose:
+                print(text)
+            assert 'Via-ready tips' in text, text[-800:]
+            want = via_tip_pitch(VIA, TRACK, CLEAR, grid)
+            for key, rows in sorted(sides(on).items()):
+                assert len(rows) == N, (key, len(rows))
+                gaps = [b[1] - a[1] for a, b in zip(rows, rows[1:])]
+                assert all(abs(g) >= want - 1e-6 for g in gaps), (grid, key, gaps)
+                depths = {round(r[2], 4) for r in rows}
+                assert len(depths) == 1, f"grid {grid} side {key}: tips end at {sorted(depths)}"
+                for a, b in zip(rows, rows[1:]):
+                    d = min(seg_dist(s, t) for s in a[3] for t in b[3])
+                    assert d >= TRACK + CLEAR - 0.005, (grid, key, a[0], b[0], d)
+                print(f"PASS grid {grid} side {key}: {N} tips {min(abs(g) for g in gaps):.2f} mm apart "
+                      f"at one depth, adjacent stubs clear")
     print("ALL PASS")
     return 0
 

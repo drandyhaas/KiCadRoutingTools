@@ -90,8 +90,11 @@ def calculate_fanout_stub(pad_info: PadInfo, layout: QFNLayout,
         end_x = corner_x + esc_x * depth + tan_x * off * grow
         end_y = corner_y + esc_y * depth + tan_y * off * grow
         if grid_step > 0:
-            end_x = round(end_x / grid_step) * grid_step
-            end_y = round(end_y / grid_step) * grid_step
+            # every tip of the side snaps the same way (half a step goes up),
+            # so the spacing between them survives a grid coarser than the
+            # pads' own
+            end_x = math.floor(end_x / grid_step + 0.5 + 1e-6) * grid_step
+            end_y = math.floor(end_y / grid_step + 0.5 + 1e-6) * grid_step
         return ((corner_x, corner_y), (end_x, end_y))
 
     # Diagonal length: 0 at center, max_diagonal_length at corners. A near-zero

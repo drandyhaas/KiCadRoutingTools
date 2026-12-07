@@ -85,7 +85,11 @@ def partner(path):
 def fan(src, ref, out):
     r = subprocess.run([sys.executable, tool('qfn_fanout.py'), src,
                         '--component', ref, '--output', out,
-                        '--width', str(TRACK), '--clearance', '0.1', '--nets', '*'],
+                        '--width', str(TRACK), '--clearance', '0.1',
+                        # the via is given: the first fanout writes a project,
+                        # and the second would otherwise read another via from
+                        # it and lay a different fan
+                        '--via-size', '0.6', '--via-drill', '0.3', '--nets', '*'],
                        capture_output=True, text=True, cwd=ROOT)
     text = r.stdout + r.stderr
     assert r.returncode == 0 and os.path.isfile(out), text[-1500:]
