@@ -120,6 +120,21 @@ def _dedup_max(out: np.ndarray) -> np.ndarray:
     return out[keep]
 
 
+#: One fragility row (layer, gx, gy, cost: four int32) as a single item.
+_ROW16 = np.dtype((np.void, 16))
+
+
+def _rows_kept(rows: np.ndarray, keep: np.ndarray) -> np.ndarray:
+    """`rows[keep]`: the same array, taken through a one-item-per-row view
+    where the rows are the C-contiguous int32 quads the field publishes.
+    numpy's boolean take of a 2-D int32 array goes value by value; of 16-byte
+    items it copies each row whole, ~10x faster at a refresh's million rows."""
+    if (rows.dtype == np.int32 and rows.ndim == 2 and rows.shape[1] == 4
+            and rows.flags.c_contiguous):
+        return rows.view(_ROW16).reshape(-1)[keep].view(np.int32).reshape(-1, 4)
+    return rows[keep]
+
+
 def _nets_with_shared_cells(states) -> set:
     """Pour nets two of whose islands on one layer can emit the same cell --
     overlapping zones of one net. Only their rows need `_dedup_max`: a state
@@ -422,7 +437,7 @@ class FragilityField:
         gy_lo, gy_hi = st.gy0 + wj0, st.gy0 + wj1
         keep = ~((old[:, 2] >= gy_lo) & (old[:, 2] < gy_hi)
                  & (old[:, 1] >= gx_lo) & (old[:, 1] < gx_hi))
-        kept = old[keep]
+        kept = _rows_kept(old, keep)
         if new is None:
             st.rows = kept
         elif len(kept):
