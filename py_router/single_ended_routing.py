@@ -5653,6 +5653,7 @@ def _pour_launch_region_cells(pcb_data, net_id, pad_info, pad_components,
     _mk = (net_id, id(pad_components), len(pad_info), _forbid, _edge_need)
     try:
         from plane_fill_model import get_zone_model
+        from plane_fill_model import box_meets_window as _box_meets
         from plane_fragility import _erode_depth
         import numpy as _np
     except Exception:
@@ -5736,6 +5737,10 @@ def _pour_launch_region_cells(pcb_data, net_id, pad_info, pad_components,
                                if pad_components.get(_i, _i) != _comp]
                 _dc = max(1, int(round(_DEEP_MM / _m.cell)))
                 _depth_cache = {}
+                # A window that misses this region's box holds none of its
+                # cells: nothing to erode, nothing to offer. A pour of many
+                # islands asked every straggler's four windows of each one.
+                _box = (getattr(_m, 'label_boxes', lambda: None)() or {}).get(_lb)
                 for _sx, _sy in _stragglers:
                     _found = []
                     _kept = []
@@ -5748,7 +5753,9 @@ def _pour_launch_region_cells(pcb_data, net_id, pad_info, pad_components,
                         _i1 = min(_m.nx, int((_sx + _r - _m.x0) / _m.cell) + 1 + _dc)
                         _j0 = max(0, int((_sy - _r - _m.y0) / _m.cell) - _dc)
                         _j1 = min(_m.ny, int((_sy + _r - _m.y0) / _m.cell) + 1 + _dc)
-                        if _i0 < _i1 and _j0 < _j1:
+                        if (_i0 < _i1 and _j0 < _j1
+                                and (_box is None
+                                     or _box_meets(_box, _i0, _i1, _j0, _j1))):
                             _ck = (_i0, _i1, _j0, _j1)
                             _dep = _depth_cache.get(_ck)
                             _win = _m.labels[_i0:_i1, _j0:_j1]

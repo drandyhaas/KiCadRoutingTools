@@ -709,6 +709,13 @@ def _zone_grid(zone, mth):
     return g
 
 
+def box_meets_window(box, i0, i1, j0, j1) -> bool:
+    """Whether a component's index box (`ZoneFillModel.label_boxes`) and the
+    window ``labels[i0:i1, j0:j1]`` share a cell. A window that does not
+    meet the box holds no cell of the component."""
+    return box[0] < i1 and box[1] > i0 and box[2] < j1 and box[3] > j0
+
+
 class ZoneFillModel:
     """Reached-fill bitmap for one zone (net + layer + outline)."""
 
@@ -1764,6 +1771,24 @@ class ZoneFillModel:
         counts[0] = 0
         out = int(counts.argmax())
         self._largest_memo = (self.labels, out)
+        return out
+
+    def label_boxes(self):
+        """{label: (i0, i1, j0, j1)}: the index box (half-open) of each fill
+        component in `labels`, or None where it is not to be had (no scipy;
+        nothing filled). A reader that scans a window for one component's
+        cells can skip the windows that miss its box: they hold none. Kept
+        for the label array it was read from, like `largest_component`."""
+        if not self.ok or self._n == 0 or not _HAS_SCIPY:
+            return None
+        memo = getattr(self, '_label_boxes_memo', None)
+        if memo is not None and memo[0] is self.labels:
+            return memo[1]
+        out = {}
+        for lb, sl in enumerate(_ndi.find_objects(self.labels), 1):
+            if sl is not None:
+                out[lb] = (sl[0].start, sl[0].stop, sl[1].start, sl[1].stop)
+        self._label_boxes_memo = (self.labels, out)
         return out
 
     def query_component(self, x, y, size: float = 0.0) -> Optional[int]:
