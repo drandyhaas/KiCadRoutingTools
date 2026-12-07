@@ -348,24 +348,64 @@ class FragilityField:
         d = self._disc(r)
         m[j0:j1, i0:i1] &= ~d[j0 - (j - r):j1 - (j - r), i0 - (i - r):i1 - (i - r)]
 
-    def _carve_window(self, st, pcb_data, wj0, wj1, wi0, wi1):
-        """Rebuild st.mask in the window from orig minus ALL foreign copper
-        (segments on the pour's layer + via barrels) intersecting it.
-        Idempotent: pre-existing copper is already a hole in orig."""
-        step = self.coord.grid_step
-        win = st.orig[wj0:wj1, wi0:wi1].copy()
-        # window bounds in board mm (+ margin for the largest carve radius)
+    def _carve_reach(self, st, wj0, wj1, wi0, wi1):
+        """The board-mm box (lo_x, hi_x, lo_y, hi_y) a segment or via must
+        reach to be carved into the window: its bounds plus a margin for the
+        largest carve radius."""
         wx0, wy0 = self.coord.to_float(st.gx0 + wi0, st.gy0 + wj0)
         wx1, wy1 = self.coord.to_float(st.gx0 + wi1, st.gy0 + wj1)
         marg = self.carve_r_mm + 1.0
+        return wx0 - marg, wx1 + marg, wy0 - marg, wy1 + marg
+
+    @staticmethod
+    def _carve_candidates(pcb_data, reaches):
+        """For each (state, reach box) of `reaches`, the foreign segments on
+        the state's layer and the foreign vias that reach the box, in board
+        order -- what `_carve_window` stamps -- read in ONE pass over the
+        board's copper for all of them. A refresh carves every pour a changed
+        via's box overlaps, and each used to walk the whole board on its
+        own. The box tests are the ones `_carve_window` made, with each
+        `max(a, b)` written as `b if b > a else a` (`min` likewise), the
+        value the builtin returns."""
+        by_layer: Dict[str, list] = {}
+        for k, (st, box) in enumerate(reaches):
+            by_layer.setdefault(st.layer, []).append((k, st.net_id) + box)
+        segs = [[] for _ in reaches]
         for s in pcb_data.segments:
-            if s.net_id == st.net_id or s.layer != st.layer:
+            tests = by_layer.get(s.layer)
+            if tests is None:
                 continue
-            if max(s.start_x, s.end_x) < wx0 - marg or \
-               min(s.start_x, s.end_x) > wx1 + marg or \
-               max(s.start_y, s.end_y) < wy0 - marg or \
-               min(s.start_y, s.end_y) > wy1 + marg:
-                continue
+            sx, ex, sy, ey = s.start_x, s.end_x, s.start_y, s.end_y
+            mxx = ex if ex > sx else sx
+            mnx = ex if ex < sx else sx
+            mxy = ey if ey > sy else sy
+            mny = ey if ey < sy else sy
+            nid = s.net_id
+            for k, net, lo_x, hi_x, lo_y, hi_y in tests:
+                if (nid == net or mxx < lo_x or mnx > hi_x
+                        or mxy < lo_y or mny > hi_y):
+                    continue
+                segs[k].append(s)
+        tests = [(k, st.net_id) + box for k, (st, box) in enumerate(reaches)]
+        vias = [[] for _ in reaches]
+        for v in pcb_data.vias:
+            vx, vy, nid = v.x, v.y, v.net_id
+            for k, net, lo_x, hi_x, lo_y, hi_y in tests:
+                if nid == net:
+                    continue
+                if not (lo_x <= vx <= hi_x and lo_y <= vy <= hi_y):
+                    continue
+                vias[k].append(v)
+        return segs, vias
+
+    def _carve_window(self, st, wj0, wj1, wi0, wi1, cand_s, cand_v):
+        """Rebuild st.mask in the window from orig minus ALL foreign copper
+        (segments on the pour's layer + via barrels) intersecting it: the
+        segments `cand_s` and vias `cand_v` `_carve_candidates` found for it.
+        Idempotent: pre-existing copper is already a hole in orig."""
+        step = self.coord.grid_step
+        win = st.orig[wj0:wj1, wi0:wi1].copy()
+        for s in cand_s:
             r = max(1, int(round((s.width / 2.0 + self.carve_r_mm) / step)))
             n = max(1, int(math.hypot(s.end_x - s.start_x,
                                       s.end_y - s.start_y) / step))
@@ -374,12 +414,7 @@ class FragilityField:
                 y = s.start_y + (s.end_y - s.start_y) * t / n
                 gi, gj = self.coord.to_grid(x, y)
                 self._stamp_disc(win, gj - st.gy0 - wj0, gi - st.gx0 - wi0, r)
-        for v in pcb_data.vias:
-            if v.net_id == st.net_id:
-                continue
-            if not (wx0 - marg <= v.x <= wx1 + marg and
-                    wy0 - marg <= v.y <= wy1 + marg):
-                continue
+        for v in cand_v:
             r = max(1, int(round((v.size / 2.0 + self.carve_r_mm) / step)))
             gi, gj = self.coord.to_grid(v.x, v.y)
             self._stamp_disc(win, gj - st.gy0 - wj0, gi - st.gx0 - wi0, r)
@@ -470,6 +505,7 @@ class FragilityField:
             return
         pad_mm = self.carve_r_mm + self.depth * self.coord.grid_step
         changed = set()
+        work = []
         for st in self.states:
             bb = [np.inf, np.inf, -np.inf, -np.inf]
             if st.li in boxes:
@@ -491,7 +527,14 @@ class FragilityField:
                 continue
             ci0 = max(0, wi0 - self.depth); ci1 = min(st.W, wi1 + self.depth)
             cj0 = max(0, wj0 - self.depth); cj1 = min(st.H, wj1 + self.depth)
-            self._carve_window(st, pcb_data, cj0, cj1, ci0, ci1)
+            work.append((st, wi0, wi1, wj0, wj1, ci0, ci1, cj0, cj1))
+        # Nothing below changes the board, so every window's carve copper is
+        # read in one pass before any is carved.
+        cand_s, cand_v = (self._carve_candidates(
+            pcb_data, [(w[0], self._carve_reach(w[0], w[7], w[8], w[5], w[6]))
+                       for w in work]) if work else ([], []))
+        for k, (st, wi0, wi1, wj0, wj1, ci0, ci1, cj0, cj1) in enumerate(work):
+            self._carve_window(st, cj0, cj1, ci0, ci1, cand_s[k], cand_v[k])
             dist = _erode_depth_dt(st.mask[cj0:cj1, ci0:ci1], self.depth)
             st.dist[wj0:wj1, wi0:wi1] = dist[wj0 - cj0:wj1 - cj0,
                                              wi0 - ci0:wi1 - ci0]
