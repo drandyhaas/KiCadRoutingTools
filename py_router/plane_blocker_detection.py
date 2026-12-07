@@ -24,7 +24,8 @@ def find_via_position_blocker(
     config: GridRouteConfig,
     exclude_net_id: int,
     protected_net_ids: Optional[Set[int]] = None,
-    quiet: bool = False
+    quiet: bool = False,
+    copper: Optional[Tuple[list, list]] = None,
 ) -> Optional[int]:
     """
     Find the net that is blocking via placement at a specific position.
@@ -38,6 +39,9 @@ def find_via_position_blocker(
         config: Routing configuration
         exclude_net_id: Net ID to exclude (the target net)
         protected_net_ids: Set of net IDs that should never be identified as blockers
+        copper: (segments, vias) to scan in place of the board's, from
+            :func:`via_site_copper` for a box holding (via_x, via_y): the
+            same answer, without the copper that cannot reach the site
 
     Returns:
         Net ID of the closest non-protected blocker, or None if no blocker found
@@ -47,9 +51,11 @@ def find_via_position_blocker(
     best_protected_blocker = None
     best_protected_dist_sq = float('inf')
     protected = protected_net_ids or set()
+    segments, vias = copper if copper is not None else (pcb_data.segments,
+                                                       pcb_data.vias)
 
     # Check segments
-    for seg in pcb_data.segments:
+    for seg in segments:
         if seg.net_id == exclude_net_id:
             continue
         dist_sq = _point_to_segment_dist_sq(via_x, via_y, seg.start_x, seg.start_y, seg.end_x, seg.end_y)
@@ -64,7 +70,7 @@ def find_via_position_blocker(
                 best_blocker = seg.net_id
 
     # Check vias
-    for via in pcb_data.vias:
+    for via in vias:
         if via.net_id == exclude_net_id:
             continue
         dx = via.x - via_x
@@ -88,6 +94,52 @@ def find_via_position_blocker(
         print(f"blocked by {blocker_name} (protected, cannot rip)...", end=" ")
 
     return best_blocker
+
+
+# Margin (mm) past a row's reach below which via_site_copper keeps it: far
+# above the rounding of the distance test it stands in for.
+_SITE_COPPER_EPS = 1e-6
+
+
+def via_site_copper(pcb_data: PCBData, config: GridRouteConfig,
+                    exclude_net_id: int, x_lo: float, y_lo: float,
+                    x_hi: float, y_hi: float) -> Tuple[list, list]:
+    """(segments, vias) of the board, in board order, that
+    :func:`find_via_position_blocker` can name for a site in the box
+    [x_lo, x_hi] x [y_lo, y_hi].
+
+    The scan names a row only when the site lies within the row's reach (half
+    the via, half the row's width or size, and the clearance) of its copper.
+    A row whose bounding box, grown by that reach, misses the box is out of
+    reach of every site in it, so leaving it out changes no distance the scan
+    compares; the rows kept stay in board order, so ties resolve as they do
+    over the whole board. Rows of ``exclude_net_id`` are left out, as the scan
+    skips them."""
+    half_via = config.via_size / 2
+    clr = config.clearance
+    eps = _SITE_COPPER_EPS
+    segs = []
+    for seg in pcb_data.segments:
+        if seg.net_id == exclude_net_id:
+            continue
+        r = half_via + seg.width / 2 + clr + eps
+        sx, ex = seg.start_x, seg.end_x
+        if (sx if sx < ex else ex) > x_hi + r or (sx if sx > ex else ex) < x_lo - r:
+            continue
+        sy, ey = seg.start_y, seg.end_y
+        if (sy if sy < ey else ey) > y_hi + r or (sy if sy > ey else ey) < y_lo - r:
+            continue
+        segs.append(seg)
+    vias = []
+    for via in pcb_data.vias:
+        if via.net_id == exclude_net_id:
+            continue
+        r = half_via + via.size / 2 + clr + eps
+        if (via.x > x_hi + r or via.x < x_lo - r
+                or via.y > y_hi + r or via.y < y_lo - r):
+            continue
+        vias.append(via)
+    return segs, vias
 
 
 def find_route_blocker_from_frontier(

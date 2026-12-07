@@ -60,7 +60,8 @@ import plane_pad_tap
 from plane_pad_tap import (find_unconnected_plane_pads, tap_pad_with_escalation,
                            SharedViaMaps)
 from plane_component_oracle import PlaneComponentOracle
-from plane_blocker_detection import find_route_blocker_from_frontier, find_via_position_blocker
+from plane_blocker_detection import (find_route_blocker_from_frontier,
+                                      find_via_position_blocker, via_site_copper)
 from terminal_colors import GREEN, RED, YELLOW, RESET
 import routing_defaults as defaults
 from pcb_modification import bump_copper_epoch
@@ -208,6 +209,11 @@ def _via_site_consensus_blocker(pad, pcb_data, blocker_config, net_id,
     # pad could actually use). Closer sites also count for more.
     r = min(1.2, max_search_radius) if max_search_radius > 0 else 1.2
     n = max(3, int(r / step))
+    # Every site scans only the copper that can reach one of them (the box
+    # of the ring), not the whole board once per site: the same votes.
+    near = via_site_copper(pcb_data, blocker_config, net_id,
+                           pad.global_x + -n * step, pad.global_y + -n * step,
+                           pad.global_x + n * step, pad.global_y + n * step)
     for i in range(-n, n + 1):
         for j in range(-n, n + 1):
             d = math.hypot(i, j) * step
@@ -215,13 +221,14 @@ def _via_site_consensus_blocker(pad, pcb_data, blocker_config, net_id,
                 continue
             x, y = pad.global_x + i * step, pad.global_y + j * step
             b = find_via_position_blocker(
-                x, y, pcb_data, blocker_config, net_id, None, quiet=True)
+                x, y, pcb_data, blocker_config, net_id, None, quiet=True,
+                copper=near)
             if b in pours:
                 continue
             if b in protected_net_ids:
                 b = find_via_position_blocker(
                     x, y, pcb_data, blocker_config, net_id, protected_net_ids,
-                    quiet=True)
+                    quiet=True, copper=near)
             if b is not None and b not in protected_net_ids and b not in exclude_net_ids:
                 votes[b] += 1.0 / (0.3 + d)
     return votes.most_common(1)[0][0] if votes else None
