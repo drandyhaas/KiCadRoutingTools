@@ -20,8 +20,11 @@ planes, a two-layer one):
   B. read again with copper added, removed and moved: likewise, stamped only
      where the copper differs
   C. a board still alive keeps its model: a second reading beside it builds
-     its own, and both equal fresh builds; so do two views of one board
-  D. a reading whose pads differ (one pad moved) is built, not updated
+     its own, and both equal fresh builds; so do two views of one board, and
+     once both are gone two more readings each take the model of their own
+     copper
+  D. a reading whose pads differ (one pad moved) is built, not updated, and
+     leaves the model it could not use for a reading that can
   E. a board whose cache was dropped gets its own model back, equal to a
      fresh build, after copper changed in between
   F. copper replaced by equal copper (other objects, the same values) on a
@@ -195,11 +198,28 @@ def run_board(name, layer):
     check('C. two views of one board alive together: each its own model, each '
           'equal to a fresh build', m1 is not m2 and not d1 and not d2,
           '; '.join(d1 + d2))
+    # ...and both gone: a reading of each copper finds its own, whichever
+    # was left last, and stamps nothing
+    seg_last = f.segments[-1]
     del v1, v2, m1, m2
+    gc.collect()
+    w2 = pfm.CopperView(f, f.segments[:-1], f.vias)
+    w1 = pfm.CopperView(f, f.segments, f.vias)
+    with Builds() as b:
+        n2 = pfm.get_zone_model(w2, zone_of(f, layer))
+        n1 = pfm.get_zone_model(w1, zone_of(f, layer))
+    d1, d2 = fresh_differences(w1, layer, n1), fresh_differences(w2, layer, n2)
+    check('C. two readings after two that are gone: each takes the model of its '
+          'own copper, no build, no tile stamped',
+          b.builds == 0 and b.windows == 0 and seg_last.layer == layer,
+          f'{b.builds} builds, {b.windows} windows')
+    check('C. ...and each equals a fresh build', not d1 and not d2, '; '.join(d1 + d2))
+    del w1, w2, n1, n2
 
     # D. a reading whose pads differ is built
     del e, m, f, mf
     gc.collect()
+    pfm._LEFT_BEHIND.clear()        # (one model left behind, g's)
     g = read(path, layer)
     pfm.get_zone_model(g, zone_of(g, layer))
     del g
@@ -212,6 +232,13 @@ def run_board(name, layer):
     check('D. a reading with a pad moved is built', b.builds == 1, f'{b.builds}')
     d = fresh_differences(h, layer, m)
     check('D. ...and equals a fresh build', not d, '; '.join(d))
+    r = read(path, layer)
+    with Builds() as b:
+        mr = pfm.get_zone_model(r, zone_of(r, layer))
+    d = fresh_differences(r, layer, mr)
+    check('D. the model it could not use was left for a reading that can',
+          b.builds == 0 and not d, f'{b.builds} builds; ' + '; '.join(d))
+    del r, mr
 
     # E. a cache dropped on a live board
     h.segments.append(Segment(start_x=cx - 1, start_y=cy - 2, end_x=cx + 1, end_y=cy - 2,

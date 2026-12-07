@@ -2245,29 +2245,35 @@ def _model_is_current(pcb_data, zone, m):
     return False
 
 
-# The newest default model of each (net, layer) with the board it was made
-# for, held weakly: a route step reads its board again and again (the passes
-# at the end of a run each parse the written file; a grade of "before" and
-# "after" copper each takes a view), and each reading built every plane's
-# model from nothing though all but a few tracks were the ones the last
-# reading stamped. `ZoneFillModel.updated` makes a model for ANY board from
-# one whose static inputs are that board's -- the state a fresh build has --
-# so a model whose board is gone serves the next reading of it. One model a
-# (net, layer): a whole-board plane's is tens of MB.
+# The newest default models of each (net, layer) with the boards they were
+# made for, held weakly: a route step reads its board again and again (the
+# passes at the end of a run each parse the written file; a grade of "before"
+# and "after" copper takes a view of each), and each reading built every
+# plane's model from nothing though all but a few tracks were the ones the
+# last reading stamped. `ZoneFillModel.updated` makes a model for ANY board
+# from one whose static inputs are that board's -- the state a fresh build
+# has -- so a model whose board is gone serves the next reading of it. Two a
+# (net, layer), a "before" and an "after": a whole-board plane's model is
+# tens of MB.
 _LEFT_BEHIND = {}
+_LEFT_BEHIND_EACH = 2
 
 
 def _leave_behind(pcb_data, zone, m):
-    """Note `m` as the newest model of its (net, layer), for `pcb_data`."""
+    """Note `m` as the newest model of its (net, layer), for `pcb_data`; an
+    older one of the same board, or one whose update state was taken, goes."""
     import weakref
     k = (zone.net_id, zone.layer)
-    if type(m) is not ZoneFillModel or getattr(m, '_inc', None) is None:
-        if (k in _LEFT_BEHIND and _LEFT_BEHIND[k][0]() is pcb_data):
-            del _LEFT_BEHIND[k]         # (this board's model moved on)
-        return
-    try:
-        _LEFT_BEHIND[k] = (weakref.ref(pcb_data), m)
-    except TypeError:                   # (a board that cannot be watched)
+    kept = [e for e in _LEFT_BEHIND.get(k, ())
+            if e[0]() is not pcb_data and getattr(e[1], '_inc', None) is not None]
+    if type(m) is ZoneFillModel and getattr(m, '_inc', None) is not None:
+        try:
+            kept.append((weakref.ref(pcb_data), m))
+        except TypeError:               # (a board that cannot be watched)
+            pass
+    if kept:
+        _LEFT_BEHIND[k] = kept[-_LEFT_BEHIND_EACH:]
+    else:
         _LEFT_BEHIND.pop(k, None)
 
 
@@ -2275,21 +2281,27 @@ def _left_behind(pcb_data, zone):
     """The `updated` of a model another reading of this zone left behind, or
     None: only one whose board is gone (nobody else will update it) or is
     this board, and only where `updated` would not refuse this board
-    outright -- asking takes the model's update state."""
+    outright -- asking takes the model's update state. Of two, the one
+    stamped from the nearer count of vias and tracks (the likelier to be
+    this copper already); the answer is a fresh build's either way."""
     k = (zone.net_id, zone.layer)
-    ent = _LEFT_BEHIND.get(k)
-    if ent is None:
+    ents = _LEFT_BEHIND.get(k)
+    if not ents:
         return None
-    owner, m = ent[0](), ent[1]
-    if owner is not None and owner is not pcb_data:
-        return None
-    if getattr(m, '_inc', None) is None:
-        del _LEFT_BEHIND[k]
-        return None
-    if not m.can_update(pcb_data, zone):
-        return None
-    del _LEFT_BEHIND[k]
-    return m.updated
+    free = [e for e in ents
+            if (e[0]() is None or e[0]() is pcb_data)
+            and getattr(e[1], '_inc', None) is not None]
+    if len(free) > 1:
+        vias, segs = _foreign_copper(pcb_data, zone.net_id, zone.layer)
+        n = len(vias) + len(segs)
+        free.sort(key=lambda e: abs(len(e[1]._stamped) - n))
+    for e in free:
+        if e[1].can_update(pcb_data, zone):
+            ents.remove(e)
+            if not ents:
+                del _LEFT_BEHIND[k]
+            return e[1].updated
+    return None
 
 
 def _cached_model(pcb_data, zone):
