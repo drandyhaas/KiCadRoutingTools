@@ -27,7 +27,9 @@ a name no net carries whole keeps #493's reach. Checks:
  10. account_net_patterns accounts a literal as matches_net_filter selects it;
  11. the pairs a step's patterns select (diff_pairs_selected, which the GUI
      plan executor calls) are route_diff's: a pair's own base selects that
-     pair alone.
+     pair alone;
+ 12. route_diff's engine reads a name that is a board net as that net alone
+     and a glob an engine caller passes as a glob (route_diff._pair_patterns).
 
     python3 tests/test_net_names_select_alone.py
 """
@@ -166,6 +168,15 @@ def main():
           [('USB_D+', 'USB_D-')])
     check("a glob selects both", pairs(diff_pairs_selected(pcb, ['*USB_D*'])),
           [('/IO1/USB_D+', '/IO1/USB_D-'), ('USB_D+', 'USB_D-')])
+    # 12. the engine's pair patterns
+    import route_diff
+    bus = board(['D[3]+', 'D[3]-', 'D3+', 'D3-', 'DPA_0_P', 'DPA_0_N'])
+    pp = route_diff._pair_patterns(bus, ['DPA_*'])
+    check("a glob an engine caller passes stays a glob", pairs(find_differential_pairs(bus, pp)),
+          [('DPA_0_P', 'DPA_0_N')])
+    pp = route_diff._pair_patterns(bus, ['D[3]+', 'D[3]-'])
+    check("a bracketed net's own names select its pair alone", pairs(find_differential_pairs(bus, pp)),
+          [('D[3]+', 'D[3]-')])
     check("'*' selects every pair, as the panel lists them",
           pairs(diff_pairs_selected(pcb, ['*'])), pairs(find_differential_pairs(pcb, ['*'])))
 
