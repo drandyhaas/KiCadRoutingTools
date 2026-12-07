@@ -457,7 +457,13 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
     R.ver = next(_VER)
     # (the same state as arrays, kept by that version: what every lane laid asks of it -- its way out, the gate's
     # readings -- is answered off them, compiled)
-    R.lat = _LatticeState(R.ni, R.nj, list(layers), bool(R.tight), list(R.vnear))
+    # (TWO TRACKS A STEP APART: two lanes' tracks on neighbouring points of a layer stand a half pitch apart, less
+    # what each is drawn off a via a step behind it (via_off) -- to clear, no nearer than a track and the clearance.
+    # Where the rules leave that short, whatever the vias, a lane's track is kept off a point that would bring it
+    # there, a via off a site that would, as a track is off another's point; elsewhere nothing is asked)
+    R.nb = nb_rules(R, layers, rules)
+    R.lat = _LatticeState(R.ni, R.nj, list(layers), bool(R.tight), list(R.vnear),
+                          [R.nb[L_] for L_ in layers] if R.nb else [], (R.hx, R.hy))
     R.sign = sign
     # (the board's own tracks: a point beside one is closed on its layer, and to a via)
     x0, y0 = R.xy((0, 0))
@@ -1162,6 +1168,52 @@ def held_by(R, r):
     return hold | (near & set(R.resv.match))
 
 
+def nb_rules(R, layers, rules):
+    """layer -> (the least centre to centre of two lanes' tracks, how far a track a step beside a via is drawn off it
+    along a row, along a column) -- where two tracks a step apart can stand nearer than that once drawn off their vias;
+    else {} (nothing asked)"""
+    need = rules['fan_track'] + rules['clearance']          # (every track of the lattice is drawn at the fan-out's width)
+    (dx1, dx2), (dy1, dy2) = via_off(rules, R.hx), via_off(rules, R.hy)
+    out = {L: (need, max(dx1 if L == R.pad_layer else dx2, 0.0), max(dy1 if L == R.pad_layer else dy2, 0.0)) for L in layers}
+    short = any(R.hx - 2 * px < need - 1e-9 or R.hy - 2 * py < need - 1e-9 for _n, px, py in out.values())
+    return out if short else {}
+
+
+def drawn_off(R, L, p, d, own):
+    """how far own's track on point p of layer L is drawn off a via a step behind it, toward d: a via not its own, or
+    a kept site"""
+    b = (p[0] - d[0], p[1] - d[1])
+    w = R.vias.get(b)
+    if (w is not None and w != own) or b in R.resv.match:
+        return R.nb[L][1] if d[0] else R.nb[L][2]
+    return 0.0
+
+
+def too_near(R, L, p, d, me, other):
+    """me's track on p and other's a step on toward d, both on layer L: nearer than the rules once drawn off their vias"""
+    h = R.hx if d[0] else R.hy
+    q = (p[0] + d[0], p[1] + d[1])
+    return h - drawn_off(R, L, p, d, me) - drawn_off(R, L, q, (-d[0], -d[1]), other) < R.nb[L][0] - 1e-9
+
+
+def pushes_into(R, s, but=None):
+    """a via on site s draws a lane's track a step beside it off it, into another lane's track a step past that"""
+    for L, (need, px, py) in R.nb.items():
+        occ = R.occ[L]
+        for a_, c_ in ORTH:
+            o = occ.get((s[0] + a_, s[1] + c_))
+            if o is None or o == but:
+                continue
+            q = (s[0] + 2 * a_, s[1] + 2 * c_)
+            o2 = occ.get(q)
+            if o2 is None or o2 == o or o2 == but:
+                continue
+            h, p_ = (R.hx, px) if a_ else (R.hy, py)
+            if h - p_ - drawn_off(R, L, q, (-a_, -c_), o2) < need - 1e-9:
+                return True
+    return False
+
+
 def taken(R, s, but=None):
     """site s can carry no reserved via: a lane's track on some layer, a lane's via on it or a step beside it -- or,
     where the rules leave no room beside a via, a lane's track a step beside it"""
@@ -1183,6 +1235,8 @@ def taken(R, s, but=None):
                         return True
     v = vias.get(s)
     if v is not None and v != but:
+        return True
+    if R.nb and pushes_into(R, s, but):
         return True
     for a_, c_ in R.vnear:
         v = vias.get((s[0] + a_, s[1] + c_))
@@ -1276,6 +1330,33 @@ def moved_by(R, leg, r, layers):
                 if not VIA_BESIDE or far in R.vias or far in R.resv.match:
                     for L in layers:
                         add(R.occ[L].get(nb))
+    if R.nb:
+        # (two tracks a step apart nearer than the rules once drawn off their vias: the other lane's moves -- beside
+        # a track of this route, or beside its via and drawn off it into a track past)
+        for L, p in r['pts'][1:]:
+            if L not in R.nb:
+                continue
+            for d in ORTH:
+                o2 = R.occ[L].get((p[0] + d[0], p[1] + d[1]))
+                if o2 is not None and o2 != leg and too_near(R, L, p, d, leg, o2):
+                    add(o2)
+        if r['via'] is not None:
+            p = r['via']
+            for a_, c_ in ORTH:
+                nb = (p[0] + a_, p[1] + c_)
+                for L in layers:
+                    if L not in R.nb:
+                        continue
+                    o = R.occ[L].get(nb)
+                    if o is None or o == leg:
+                        continue
+                    q = (nb[0] + a_, nb[1] + c_)
+                    o2 = R.occ[L].get(q)
+                    if o2 is None or o2 == o or o2 == leg:
+                        continue
+                    h, p_ = (R.hx, R.nb[L][1]) if a_ else (R.hy, R.nb[L][2])
+                    if h - p_ - drawn_off(R, L, q, (-a_, -c_), o2) < R.nb[L][0] - 1e-9:
+                        add(o)
     return out
 
 

@@ -94,6 +94,12 @@ struct Mirror {
     ids: FxHashMap<String, i32>,
     tight: bool,
     vnear: Vec<(i32, i32)>,
+    /// TWO TRACKS A STEP APART (lattice_ends.prepare's R.nb): a layer's row -> (the least centre to centre two
+    /// tracks of two lanes stand at, how far a track a step beside a via is drawn off it along a row, along a column);
+    /// empty where no two tracks a step apart can come nearer than that, however drawn off their vias -- nothing
+    /// asked. `nbh`: the half pitch along a row, along a column
+    nb: Vec<(f64, f64, f64)>,
+    nbh: (f64, f64),
 }
 
 impl Mirror {
@@ -112,7 +118,26 @@ impl Mirror {
             ids: FxHashMap::default(),
             tight,
             vnear,
+            nb: Vec::new(),
+            nbh: (0.0, 0.0),
         }
+    }
+
+    /// two tracks a step apart (`nb`, a layer's in the array's layer order, and `nbh`); none given: never asked
+    fn set_nb(&mut self, nb: Vec<(f64, f64, f64)>, nbh: (f64, f64)) -> PyResult<()> {
+        if nb.is_empty() {
+            return Ok(());
+        }
+        if nb.len() != self.layers.len() {
+            return Err(PyValueError::new_err(format!(
+                "lattice_route: two tracks a step apart given for {} layers, the array has {}",
+                nb.len(),
+                self.layers.len()
+            )));
+        }
+        self.nb = nb;
+        self.nbh = nbh;
+        Ok(())
     }
 
     #[inline]
@@ -212,7 +237,40 @@ impl Mirror {
         if self.via_at(i, j) >= 0 {
             return true;
         }
+        if self.pushes_into(i, j, kept) {
+            return true;
+        }
         self.vnear.iter().any(|&(a, c)| self.via_at(i + a, j + c) >= 0)
+    }
+
+    /// a via on (i, j) draws a lane's track a step beside it off it, into another lane's track a step past that --
+    /// nearer than the rules once each is drawn off its vias (R.nb; lattice_ends.pushes_into)
+    fn pushes_into(&self, i: i32, j: i32, kept: &[bool]) -> bool {
+        if self.nb.is_empty() {
+            return false;
+        }
+        let ncell = self.ncell;
+        let track = |k: usize, ti: i32, tj: i32| self.g.at(ti, tj).map_or(-1, |f| self.cells[k * ncell + f]);
+        for (k, &(need, px, py)) in self.nb.iter().enumerate() {
+            for &(a, c) in ORTH.iter() {
+                let o = track(k, i + a, j + c);
+                if o < 0 {
+                    continue;
+                }
+                let o2 = track(k, i + 2 * a, j + 2 * c);
+                if o2 < 0 || o2 == o {
+                    continue;
+                }
+                let (h, p) = if a != 0 { (self.nbh.0, px) } else { (self.nbh.1, py) };
+                let (fi, fj) = (i + 3 * a, j + 3 * c);
+                let w = self.via_at(fi, fj);
+                let p2 = if (w >= 0 && w != o2) || self.g.at(fi, fj).map_or(false, |f| kept[f]) { p } else { 0.0 };
+                if h - p - p2 < need - 1e-9 {
+                    return true;
+                }
+            }
+        }
+        false
     }
 }
 
@@ -458,6 +516,27 @@ fn search<'py>(
 
     let nocc = &m.nocc;
     let nocc_at = |i: i32, j: i32| g.at(i, j).map_or(0, |f| nocc[f]);
+    // ---- TWO TRACKS A STEP APART (m.nb; empty: never asked): how far owner `own`'s track on (i, j) of row k is drawn
+    // off a via a step behind it, toward (a, c) -- a via not its own, or a kept site; and whether `me`'s track on
+    // (i, j) and `other`'s a step on, toward (a, c), stand nearer than the rules once each is drawn off its vias
+    let nb_on = !m.nb.is_empty();
+    let drawn_off = |k: usize, i: i32, j: i32, a: i32, c: i32, own: i32| -> f64 {
+        let (bi, bj) = (i - a, j - c);
+        let w = via_at_cell(bi, bj);
+        if (w >= 0 && w != own) || mat_at(bi, bj) {
+            if a != 0 {
+                m.nb[k].1
+            } else {
+                m.nb[k].2
+            }
+        } else {
+            0.0
+        }
+    };
+    let too_near = |k: usize, i: i32, j: i32, a: i32, c: i32, me: i32, other: i32| -> bool {
+        let h = if a != 0 { m.nbh.0 } else { m.nbh.1 };
+        h - drawn_off(k, i, j, a, c, me) - drawn_off(k, i + a, j + c, -a, -c, other) < m.nb[k].0 - 1e-9
+    };
 
     // ---- what standing on a point costs a track of this lane more -- asked from each point beside it, answered once:
     // nothing it reads moves while the lane is routed.
@@ -526,6 +605,23 @@ fn search<'py>(
                 for t in sq_x[f] {
                     if !t.is_nan() {
                         x += t;
+                    }
+                }
+            }
+            if nb_on {
+                // (another lane's track a step beside it on this layer, nearer than the rules once both are drawn
+                // off their vias: in the way, as a track on the point itself is)
+                let k = lay_k[li];
+                if k < m.nb.len() {
+                    for &(a, c) in ORTH.iter() {
+                        let o2 = occ_at(k, mi + a, mj + c);
+                        if !not_leg(o2) || !too_near(k, mi, mj, a, c, leg_id, o2) {
+                            continue;
+                        }
+                        if hard(o2) {
+                            return None;
+                        }
+                        x += soft_c * soft(o2);
                     }
                 }
             }
@@ -641,6 +737,36 @@ fn search<'py>(
                     }
                     x += soft_c * (soft(w) + if mat_at(i + a, j + c) { 1.0 } else { 0.0 });
                 }
+                if nb_on {
+                    // (a lane's track a step beside the via, drawn off it into another lane's track a step past that:
+                    // nearer than the rules -- the lane beside is in the way)
+                    for &(a, c) in ORTH.iter() {
+                        let (bi, bj) = (i + a, j + c);
+                        if nocc_at(bi, bj) == 0 {
+                            continue;
+                        }
+                        for &k in &all_k {
+                            if k >= m.nb.len() {
+                                continue;
+                            }
+                            let o = occ_at(k, bi, bj);
+                            if !not_leg(o) {
+                                continue;
+                            }
+                            let o2 = occ_at(k, bi + a, bj + c);
+                            if !not_leg(o2) || o2 == o {
+                                continue;
+                            }
+                            let (h, p) = if a != 0 { (m.nbh.0, m.nb[k].1) } else { (m.nbh.1, m.nb[k].2) };
+                            if h - p - drawn_off(k, bi + a, bj + c, -a, -c, o2) < m.nb[k].0 - 1e-9 {
+                                if hard(o) {
+                                    return Ok(None);
+                                }
+                                x += soft_c * soft(o);
+                            }
+                        }
+                    }
+                }
                 if tight {
                     for &(a, c) in ORTH.iter() {
                         let (bi, bj) = (i + a, j + c);
@@ -684,11 +810,11 @@ fn search<'py>(
 /// array's fixed points a track may stand on (u8 a point) / the steps out of a point that do not clear a pad (a bit
 /// of DIR8 a point); `pat`: the flat index of the ball a point is the pattern's site of, else -1. `vcache`: this
 /// net's via sites, 0 not yet asked, 1 a via may stand there, 2 not -- filled here from `valid(point, net)`. `occ`,
-/// `vias`, `matched`: the array's live dicts.
+/// `vias`, `matched`: the array's live dicts. `nb` / `nbh`: two tracks a step apart, as `LatticeState`'s.
 #[pyfunction]
 #[pyo3(signature = (ni, nj, ball, lay, layers, free, cut, pat, vcache, valid, net, occ, vias, matched, forbid, keep,
                     leg, push, tight, vnear, step, dear, ring, soft_c, rip, sitec, via_c, inpad, pat_c, pat_site,
-                    via_beside, exit_cost))]
+                    via_beside, exit_cost, nb=Vec::new(), nbh=(0.0, 0.0)))]
 #[allow(clippy::too_many_arguments)]
 pub fn lattice_route<'py>(
     py: Python<'py>,
@@ -724,6 +850,8 @@ pub fn lattice_route<'py>(
     pat_site: (i32, i32),
     via_beside: bool,
     exit_cost: &Bound<'py, PyAny>,
+    nb: Vec<(f64, f64, f64)>,
+    nbh: (f64, f64),
 ) -> PyResult<Option<Way>> {
     let mut lname: Vec<String> = layers.clone();
     for l in &lay {
@@ -732,6 +860,7 @@ pub fn lattice_route<'py>(
         }
     }
     let mut m = Mirror::new(ni, nj, lname, tight, vnear);
+    m.set_nb(nb, nbh)?;
     m.load(occ, vias)?;
     let q = Ask::read(
         &m, ball, lay, layers, net, matched, forbid, keep, leg, push, step, dear, ring, soft_c, rip, sitec, via_c, inpad,
@@ -1108,10 +1237,15 @@ impl LatticeState {
 impl LatticeState {
     /// an array of ni x nj points whose tracks stand on `layers`; `tight`: a track a step beside a via does not clear
     /// it; `vnear`: the steps off a via too near for another (lattice_ends.prepare)
+    /// `nb` / `nbh`: two tracks a step apart (Mirror.nb), a layer's in `layers`' order; none: never asked
     #[new]
-    fn new(ni: i32, nj: i32, layers: Vec<String>, tight: bool, vnear: Vec<(i32, i32)>) -> Self {
-        LatticeState {
-            m: Mirror::new(ni, nj, layers, tight, vnear),
+    #[pyo3(signature = (ni, nj, layers, tight, vnear, nb=Vec::new(), nbh=(0.0, 0.0)))]
+    fn new(ni: i32, nj: i32, layers: Vec<String>, tight: bool, vnear: Vec<(i32, i32)>, nb: Vec<(f64, f64, f64)>,
+           nbh: (f64, f64)) -> PyResult<Self> {
+        let mut m = Mirror::new(ni, nj, layers, tight, vnear);
+        m.set_nb(nb, nbh)?;
+        Ok(LatticeState {
+            m,
             trees: FxHashMap::default(),
             trees_size: 0,
             asked: 0,
@@ -1121,7 +1255,7 @@ impl LatticeState {
             marks: Vec::new(),
             balls: None,
             loads: 0,
-        }
+        })
     }
 
     /// lattice_ends.put, followed: lane `leg`'s route stands on its points (all but the first) and its via, the routes

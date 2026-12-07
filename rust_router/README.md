@@ -454,6 +454,17 @@ src/
 
 ## Version History
 
+### 0.24.13 (2026-12-06)
+
+- **Lattice ends: two lanes' tracks a step apart kept to the rules** (`lattice_route.rs`, `awx/lattice_ends.py`).
+  Two lanes on neighbouring points of a layer stand a half pitch apart, less however far each is drawn off a via a
+  step behind it. Where the board's sizes can bring that under a track and the clearance (`lattice_ends.nb_rules`:
+  a fine pitch, or a via that draws its neighbours far off it), the lattice keeps a lane off a point that would, and
+  a via off a site that would push a lane into the next one -- in the Python and in the compiled state alike.
+  Elsewhere it asks nothing and the ends are unchanged. `LatticeState` and `lattice_route` take the rule (`nb`,
+  `nbh`) and refuse one given for a different number of layers than the array's; `tests/test_622_lattice_state.py`
+  walks its arrays again at a pitch where the rule is on.
+
 ### 0.24.12 (2026-12-06)
 
 - **main merged in** (its own releases 0.24.3 and 0.24.4, different crates from this branch's 0.24.3 and 0.24.4
