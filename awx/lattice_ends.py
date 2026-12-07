@@ -10,6 +10,7 @@ cut off; an audit (audit) and a reading of the drawn copper (read_back) say so i
 A lane is routed by a shortest path (route) under a cost in vias; what an end costs the rest of the chain -- a blocked
 front, something between a rigid end's exits, a face with no room, a lane too short for a change of layer -- is read
 by Fronts, Ways, Rooms and short_len, each as the bus step's own later stages read it."""
+import bisect
 import collections
 import heapq
 import itertools
@@ -117,16 +118,17 @@ NRMV = {'N': (0, -1), 'S': (0, 1), 'W': (-1, 0), 'E': (1, 0)}
 def sites_of(R, b):
     """the points a via of ball b may stand on beside it: the four in the gaps round it -- and, of a ball of the
     array's outer row or column, the one straight off the edge (EDGEVIA)"""
-    out = [(b[0] + a_, b[1] + c_) for a_, c_ in DIAG]
+    m = R.m
+    out = [(b[0] + m * a_, b[1] + m * c_) for a_, c_ in DIAG]
     if EDGEVIA:
-        if b[0] == 2:
-            out.append((1, b[1]))
-        if b[0] == R.ni - 3:
-            out.append((R.ni - 2, b[1]))
-        if b[1] == 2:
-            out.append((b[0], 1))
-        if b[1] == R.nj - 3:
-            out.append((b[0], R.nj - 2))
+        if b[0] == 2 * m:
+            out.append((m, b[1]))
+        if b[0] == R.ni - 1 - 2 * m:
+            out.append((R.ni - 1 - m, b[1]))
+        if b[1] == 2 * m:
+            out.append((b[0], m))
+        if b[1] == R.nj - 1 - 2 * m:
+            out.append((b[0], R.nj - 1 - m))
     # (...none whose stub from the ball does not clear a pad on the pads' layer)
     cut_ = R.cut[R.pad_layer]
     if cut_:
@@ -134,9 +136,26 @@ def sites_of(R, b):
     return out
 
 
+def around(R, b):
+    """the points round ball b its first steps and its vias stand on: its sites (the diagonals, m on) and the points
+    between it and the next balls along its row and its column, as far as their middle -- the half-pitch lattice's
+    eight round it"""
+    m = R.m
+    return [(b[0] + m * a_, b[1] + m * c_) for a_, c_ in DIAG] + [(b[0] + t_ * a_, b[1] + t_ * c_) for a_, c_ in ORTH for t_ in range(1, m + 1)]
+
+
+def beside_site(R, h):
+    """the points beside site h a track on would hold it: along its row and its column -- FINE: every point too near a
+    via on h for a track (on another layer than the pads', the wider bar)"""
+    if R.near is None:
+        return [(h[0] + a_, h[1] + c_) for a_, c_ in ORTH]
+    return [(h[0] + a_, h[1] + c_) for a_, c_ in near_tv(R, None, h)]
+
+
 def balls_by(R, s):
     """the lattice points whose ball could have its via on site s: diagonally beside it, and straight inside it"""
-    return [(s[0] + a_, s[1] + c_) for a_, c_ in DIAG] + ([(s[0] + a_, s[1] + c_) for a_, c_ in ORTH] if EDGEVIA else [])
+    m = R.m
+    return [(s[0] + m * a_, s[1] + m * c_) for a_, c_ in DIAG] + ([(s[0] + m * a_, s[1] + m * c_) for a_, c_ in ORTH] if EDGEVIA else [])
 
 
 def via_off(rules, h):
@@ -427,18 +446,52 @@ class Rooms:
 def pat_site(R, b):
     """ball b's own via site of THE PATTERN: beside it on the diagonal away from the array's middle -- every ball its
     own, none shared (a dog-bone fanout's rule)"""
-    return (b[0] + (1 if 2 * b[0] >= R.ni - 1 else -1), b[1] + (1 if 2 * b[1] >= R.nj - 1 else -1))
+    return (b[0] + (R.m if 2 * b[0] >= R.ni - 1 else -R.m), b[1] + (R.m if 2 * b[1] >= R.nj - 1 else -R.m))
 
 
 def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
     trk, clr, via = rules['fan_track'], rules['clearance'], rules['via_size']
     R.rules = rules
-    R.step = STEP if STEP > 0 else STEP_MM * R.h         # (a step of this array's lattice, in vias)
+    R.step = (STEP if STEP > 0 else STEP_MM * R.h) / R.m      # (a step of this array's lattice, in vias -- FINE: half one)
     # (THE POINTS TOO NEAR A VIA FOR ANOTHER: every step off it, of the eight round it, shorter than a via and the
     # clearance -- by this array's own half pitch and the board's rules. Along a row or a column always; on the
     # diagonal where the pitch is that fine. Two vias, whoever's and of whatever nets, stand on no two such points)
-    R.vnear = tuple((a_, c_) for a_ in (-1, 0, 1) for c_ in (-1, 0, 1) if (a_, c_) != (0, 0)
+    R.vnear = tuple((R.m * a_, R.m * c_) for a_ in (-1, 0, 1) for c_ in (-1, 0, 1) if (a_, c_) != (0, 0)
                     and math.hypot(a_ * R.hx, c_ * R.hy) < via + clr - 1e-6)
+    # (FINE: what stands too near what, point by point -- Array.near_tables; None on the half-pitch lattice)
+    R.near = R.near_tables(rules) if R.m > 1 else None
+    if R.near is not None:
+        # (FINE: a ball's first step on the diagonal passes a point beside it nearer than it stands to either end of
+        # the step: a track there is kept off it as a track too near its points is (diag_shadow). A VIA SITE so near
+        # it -- nearer than a via may stand to a track, though not so near either end -- has no via and the step at
+        # once: the step is cut)
+        P_, n_cut = R.near['P'], 0
+        for b_ in R.ball.values():
+            for k_, (a_, c_) in enumerate(DIAG):
+                if any((b_[0] + t_ * a_ + x_, b_[1] + t_ * c_ + y_) in R.site_ok for t_ in range(R.m)
+                       for x_, y_ in R.near['tdv'][((b_[0] + t_ * a_) % P_, (b_[1] + t_ * c_) % P_)][k_]):
+                    R.cut[R.pad_layer].add((b_, (b_[0] + R.m * a_, b_[1] + R.m * c_)))
+                    n_cut += 1
+        if n_cut:
+            print(f'  {R.ref}: {n_cut} ball(s)\' first step on the diagonal cut -- a via site beside it too near its track',
+                  flush=True)
+    # (HALF-PITCH: a track a step beside a via not its own is drawn a hair off it (via_off, lattice_group's field) --
+    # on a layer other than the pads' by the lanes' route's audit's bar. Where that brings it nearer a pad than the
+    # free test allows -- a part's pad among the balls -- it is drawn off by the pads' layer's hair alone, as where pads
+    # stand either side of it (R.pb_near, {layer: {point: bits}}, bit b the way ORTH[b] the point is drawn); where even
+    # that does, the point and the via behind it are kept apart as two lanes' copper too near each other are (R.pb))
+    R.pb, R.pb_near = {}, {}
+    if R.near is None:
+        far_ = R.pushed_into_pad({L: tuple(max(via_off(rules, h_)[0 if L == R.pad_layer else 1], 0.0) for h_ in (R.hx, R.hy))
+                                  for L in layers})
+        R.pb = R.pushed_into_pad({L: tuple(max(via_off(rules, h_)[0], 0.0) for h_ in (R.hx, R.hy)) for L in far_})
+        R.pb_near = {L: {p_: b_ & ~R.pb.get(L, {}).get(p_, 0) for p_, b_ in v_.items() if b_ & ~R.pb.get(L, {}).get(p_, 0)}
+                     for L, v_ in far_.items()}
+        R.pb_near = {L: v_ for L, v_ in R.pb_near.items() if v_}
+        n_ = lambda d_: sum(bin(b_).count('1') for v_ in d_.values() for b_ in v_.values())   # noqa: E731
+        if far_:
+            print(f'  {R.ref}: {n_(far_)} way(s) a track drawn off a via beside it would come too near a pad: '
+                  f'{n_(R.pb_near)} drawn off it by the pads\' layer\'s hair alone, {n_(R.pb)} kept apart from that via', flush=True)
     # (...and a via inside a FILLED copper drawing of another net -- a tab, a net tie's bridge -- clears its strokes and
     # shorts it all the same: asked of the gate the fan-out engines ask, check_drc.FilledCopperGate)
     from check_drc import FilledCopperGate
@@ -454,6 +507,8 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
     R.occ = {L: {} for L in layers}
     R.vias = {}
     R.routes = {}
+    R.coupled = {}          # (a pair's legs left coupled: leg -> its mate; couple(), solve_pair)
+    R.long_apart = set()    # (the pairs -- the first leg's name -- whose legs, laid alone, ran UNCOUPLED_MM or more)
     R.ver = next(_VER)
     # (the same state as arrays, kept by that version: what every lane laid asks of it -- its way out, the gate's
     # readings -- is answered off them, compiled)
@@ -461,9 +516,13 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
     # what each is drawn off a via a step behind it (via_off) -- to clear, no nearer than a track and the clearance.
     # Where the rules leave that short, whatever the vias, a lane's track is kept off a point that would bring it
     # there, a via off a site that would, as a track is off another's point; elsewhere nothing is asked)
-    R.nb = nb_rules(R, layers, rules)
+    R.nb = nb_rules(R, layers, rules) if R.near is None else {}
     R.lat = _LatticeState(R.ni, R.nj, list(layers), bool(R.tight), list(R.vnear),
                           [R.nb[L_] for L_ in layers] if R.nb else [], (R.hx, R.hy))
+    if R.near is not None:
+        R.lat.set_fine(*fine_args(R, layers))
+    if R.pb:
+        R.lat.set_push(push_args(R, layers))
     R.sign = sign
     # (the board's own tracks: a point beside one is closed on its layer, and to a via)
     x0, y0 = R.xy((0, 0))
@@ -493,11 +552,11 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
         # shipped open from the bus step, and three rungs of the fab ladder were tried for it)
         if s.layer in R.cut:
             thr_ = s.width / 2 + trk / 2 + clr - 1e-6
-            i0, i1 = int((min(a[0], b[0]) - thr_ - x0) / R.hx) - 1, int((max(a[0], b[0]) + thr_ - x0) / R.hx) + 2
-            j0, j1 = int((min(a[1], b[1]) - thr_ - y0) / R.hy) - 1, int((max(a[1], b[1]) + thr_ - y0) / R.hy) + 2
-            for i in range(max(i0, 0), min(i1, R.ni - 1) + 1):
-                for j in range(max(j0, 0), min(j1, R.nj - 1) + 1):
-                    for di, dj in ((1, 0), (0, 1), (1, 1), (1, -1)):
+            i0, i1 = R.span(0, min(a[0], b[0]) - thr_, max(a[0], b[0]) + thr_, R.m)
+            j0, j1 = R.span(1, min(a[1], b[1]) - thr_, max(a[1], b[1]) + thr_, R.m)
+            for i in range(i0, i1 + 1):
+                for j in range(j0, j1 + 1):
+                    for di, dj in ((1, 0), (0, 1), (R.m, R.m), (R.m, -R.m)):
                         p_, q_ = (i, j), (i + di, j + dj)
                         if not (0 <= q_[0] < R.ni and 0 <= q_[1] < R.nj) or (p_, q_) in R.cut[s.layer]:
                             continue
@@ -637,17 +696,20 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
                     b = stack.pop()
                     grp.append(b)
                     for a_, c_ in ORTH:
-                        nb = (b[0] + 2 * a_, b[1] + 2 * c_)
-                        # (two neighbours tie only where the board leaves the strap between them room)
-                        mid_ = (b[0] + a_, b[1] + c_)
-                        if TIES != 2 and nb in pts and nb not in seen and mid_ in R.free[R.pad_layer] \
-                                and (b, mid_) not in R.cut[R.pad_layer] and (mid_, nb) not in R.cut[R.pad_layer]:   # (TIES: every poured ball a site of its own)
+                        nb = (b[0] + 2 * R.m * a_, b[1] + 2 * R.m * c_)
+                        # (two neighbours tie only where the board leaves the strap between them room -- FINE: every
+                        # point of it, the lattice's lines between the two, but those in the two balls' own pads)
+                        way_ = [(b[0] + t_ * a_, b[1] + t_ * c_) for t_ in range(2 * R.m + 1)]
+                        if TIES != 2 and nb in pts and nb not in seen \
+                                and all(q_ in R.free[R.pad_layer] or R.own.get(q_) in (b, nb) for q_ in way_[1:-1]) \
+                                and not any(st_ in R.cut[R.pad_layer] for st_ in zip(way_, way_[1:])):   # (TIES: every poured ball a site of its own)
                             seen.add(nb)
                             stack.append(nb)
                 for b in grp:
                     for a_, c_ in ORTH:
-                        if TIES == 1 and (b[0] + 2 * a_, b[1] + 2 * c_) in pts:
-                            R.free[R.pad_layer].discard((b[0] + a_, b[1] + c_))     # (the strap between two tied balls)
+                        if TIES == 1 and (b[0] + 2 * R.m * a_, b[1] + 2 * R.m * c_) in pts:
+                            for t_ in range(1, 2 * R.m):
+                                R.free[R.pad_layer].discard((b[0] + t_ * a_, b[1] + t_ * c_))     # (the strap between two tied balls)
                 own_ = {pat_site(R, b) for b in grp} if PAT else set()
                 cand_ = {s_ for b in grp for s_ in sites_of(R, b) if valid(s_, net)}
                 # (PADVIA: ...or a via IN one of its balls' pads, as the standard field drops a plane ball's --
@@ -741,7 +803,7 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
     R.valid = valid
     R.plane_nets = set(plane_nets)
     R.sup = {R.ball[p.pad_number]: net for net, pads in by.items() if OTHERS_VIA or net in plane_nets or len(pads) > 1 for p in pads}
-    R.free0 = set(R.free[R.pad_layer])
+    R.free0 = set(R.free[R.pad_layer]) | set(R.own)        # (FINE: a strap passes its two balls' own pads)
     _give_balls(R)
     R.un0 = unserved(R)
 
@@ -802,8 +864,17 @@ def serve(R):
                 return False
         return True
 
+    fine = R.near is not None
+    m = R.m
+
+    def strap(b, a_, c_):
+        """the points of a strap from ball b toward (a_, c_): between it and the next ball"""
+        return [(b[0] + t_ * a_, b[1] + t_ * c_) for t_ in range(1, 2 * m)]
+
     def closes(s):
-        """a via on s would close a strap planned: one beside s with a via on its other side"""
+        """a via on s would close a strap planned: one beside s with a via on its other side -- FINE: one too near s"""
+        if fine:
+            return bool(mids) and any((s[0] + a_, s[1] + c_) in mids for a_, c_ in near_tv(R, pl, s))
         if tight and mids:
             for a_, c_ in ORTH:
                 if (s[0] + a_, s[1] + c_) in mids:
@@ -819,17 +890,24 @@ def serve(R):
             b = stack.pop()
             net = sup[b]
             for a_, c_ in ORTH:
-                nb = (b[0] + 2 * a_, b[1] + 2 * c_)
+                nb = (b[0] + 2 * m * a_, b[1] + 2 * m * c_)
                 if sup.get(nb) != net or nb in own:
                     continue
-                mid = (b[0] + a_, b[1] + c_)
-                if mid not in free0 or occ_pl.get(mid) is not None or mid in vias_l or mid in vnet:
+                pts_ = strap(b, a_, c_)
+                if any(q_ not in free0 or occ_pl.get(q_) is not None or q_ in vias_l or q_ in vnet for q_ in pts_):
                     continue
-                q1, q2 = (mid[0] + c_, mid[1] + a_), (mid[0] - c_, mid[1] - a_)
-                if tight and (q1 in vias_l or q1 in vnet) and (q2 in vias_l or q2 in vnet):
-                    continue
+                if fine:
+                    if any((q_[0] + x_, q_[1] + y_) in vias_l or (q_[0] + x_, q_[1] + y_) in vnet
+                           for q_ in pts_ for x_, y_ in near_tv(R, pl, q_)):
+                        continue
+                else:
+                    mid = pts_[0]
+                    q1, q2 = (mid[0] + c_, mid[1] + a_), (mid[0] - c_, mid[1] - a_)
+                    if tight and (q1 in vias_l or q1 in vnet) and (q2 in vias_l or q2 in vnet):
+                        continue
                 own[nb] = b
-                mids[mid] = nb
+                for q_ in pts_:
+                    mids[q_] = nb
                 stack.append(nb)
 
     need = R.plane_need
@@ -872,17 +950,19 @@ def serve(R):
                 own[b] = got
                 spread(b)
     # 4. (a poured net's ball that hangs on a strap: a via of its own where one stands)
-    for b in sorted(b_ for b_, t_ in own.items() if abs(t_[0] - b_[0]) + abs(t_[1] - b_[1]) == 2 and (t_[0] == b_[0] or t_[1] == b_[1])
+    for b in sorted(b_ for b_, t_ in own.items() if abs(t_[0] - b_[0]) + abs(t_[1] - b_[1]) == 2 * m and (t_[0] == b_[0] or t_[1] == b_[1])
                     and sup[b_] in R.plane_nets):
         t = own[b]
-        mid = ((b[0] + t[0]) // 2, (b[1] + t[1]) // 2)
-        del mids[mid]                           # (its own strap is no strap to close)
+        pts_ = strap(b, (t[0] - b[0]) // (2 * m), (t[1] - b[1]) // (2 * m))
+        for q_ in pts_:
+            del mids[q_]                        # (its own strap is no strap to close)
         got = site_for(b, sup[b])
         if got is not None:
             vnet[got] = sup[b]
             own[b] = got
         else:
-            mids[mid] = b
+            for q_ in pts_:
+                mids[q_] = b
     return vnet, own, sorted(b for b in sup if b not in own)
 
 
@@ -901,14 +981,17 @@ _HERE = object()        # (this process: a state read in another -- a start's, h
 
 
 def state(R):
-    """the array's whole state, to go back to (restore)"""
-    return (dict(R.routes), {L: dict(o) for L, o in R.occ.items()}, dict(R.vias), dict(R.resv.match), (_HERE, R.ver))
+    """the array's whole state, to go back to (restore) -- and the pairs it leaves coupled"""
+    return (dict(R.routes), {L: dict(o) for L, o in R.occ.items()}, dict(R.vias), dict(R.resv.match), (_HERE, R.ver),
+            dict(R.coupled))
 
 
 def restore(R, sn):
     """the array as it stood at `sn` -- exactly: every lane, every point, every kept site"""
     R.routes, R.occ, R.vias, R.resv.match = dict(sn[0]), {L: dict(o) for L, o in sn[1].items()}, dict(sn[2]), dict(sn[3])
     R.ver = sn[4][1] if (len(sn) > 4 and sn[4][0] is _HERE) else next(_VER)
+    if len(sn) > 5:
+        R.coupled = dict(sn[5])
     R.lat.back(R.ver)
 
 
@@ -934,7 +1017,7 @@ def carry_over(R, sn, ban, mate=None):
     gone = set()
     for nm_, r_ in list(R.routes.items()):
         pts_ = [p_ for _L, p_ in r_['pts']] + ([r_['via']] if r_['via'] is not None else [])
-        hit_ = any(max(abs(p_[0] - s_[0]), abs(p_[1] - s_[1])) <= CLEAR_REACH for p_ in pts_ for s_ in sites)
+        hit_ = any(max(abs(p_[0] - s_[0]), abs(p_[1] - s_[1])) <= CLEAR_REACH * R.m for p_ in pts_ for s_ in sites)
         if not hit_ and r_['via'] is not None and ban:
             # (a point ruled out is a via as drawn, which may stand a hair off its site: within a tenth of a millimetre)
             net_ = R.others[nm_][0] if nm_ in R.others else None
@@ -981,7 +1064,7 @@ def audit(R):
     bad = []
     occ, vias = {L: {} for L in R.occ}, {}
     for leg, r in R.routes.items():
-        for L, p in r['pts'][1:]:
+        for L, p in r['pts'][1:] + diag_shadow(R, r['pts']):
             if occ[L].get(p, leg) != leg:
                 bad.append(f'{leg} and {occ[L][p]} both on {p} of {L}')
             occ[L][p] = leg
@@ -999,6 +1082,13 @@ def audit(R):
     n_ = R.lat.differs(R.ver, R.occ, R.vias)
     if n_:
         bad.append(f'{n_} point(s) of the compiled state otherwise than recorded')
+    for leg, r in R.routes.items() if R.pb else ():
+        for L, p in r['pts'][1:]:
+            bits = pb_bits(R, L, p)
+            for b_, (a_, c_) in enumerate(ORTH):
+                w = R.vias.get((p[0] - a_, p[1] - c_)) if bits >> b_ & 1 else None
+                if w is not None and w != leg:
+                    bad.append(f'{leg}\'s track on {p} of {L} drawn off {w}\'s via into a pad')
     under = [s for s in sorted(R.resv.match) if taken(R, s)]
     if under:
         bad.append(f'{len(under)} kept site(s) under a lane\'s copper, {under[:4]}')
@@ -1018,7 +1108,7 @@ def supply_copper(R, rules):
     need = rules['via_size'] / 2 + rules['clearance'] + rules['fan_track'] / 2
     vnet, own, pending = serve(R)
     drawn = lambda b: OTHERS_VIA or R.sup[b] in R.plane_nets
-    is_site = lambda b, t: abs(t[0] - b[0]) <= 1 and abs(t[1] - b[1]) <= 1
+    is_site = lambda b, t: abs(t[0] - b[0]) <= R.m and abs(t[1] - b[1]) <= R.m
     # (the vias, each once: on a site a poured net's ball stands by)
     for b, t in sorted(own.items()):
         if not (drawn(b) and is_site(b, t)):
@@ -1036,10 +1126,11 @@ def supply_copper(R, rules):
         if not drawn(b) or is_site(b, t):
             continue
         net = R.sup[b]
-        a_, c_ = (t[0] - b[0]) // 2, (t[1] - b[1]) // 2
-        mid = (b[0] + a_, b[1] + c_)
+        a_, c_ = (t[0] - b[0]) // (2 * R.m), (t[1] - b[1]) // (2 * R.m)
+        mid = (b[0] + R.m * a_, b[1] + R.m * c_)
         side = [q_ for q_ in ((mid[0] + c_, mid[1] + a_), (mid[0] - c_, mid[1] - a_)) if q_ in R.vias]
-        R.occ[pl][mid] = mark(net)
+        for t_ in range(1, 2 * R.m):
+            R.occ[pl][(b[0] + t_ * a_, b[1] + t_ * c_)] = mark(net)
         pa, pb, pm = R.xy(b), R.xy(t), R.xy(mid)
         dl = need - (R.hy if a_ else R.hx) + 0.002
         if R.tight and side and dl > 0:
@@ -1058,7 +1149,7 @@ def supply_copper(R, rules):
             net = R.sup[b]
             st_ = []
             for a_, c_ in DIAG:
-                s_ = (b[0] + a_, b[1] + c_)
+                s_ = (b[0] + R.m * a_, b[1] + R.m * c_)
                 st_.append(f'{s_}:' + ('no via fits' if not R.valid(s_, net) else f'kept for {R.resv.match[s_]}' if s_ in R.resv.match and R.resv.match[s_][0] != net
                                        else f'a via of net {vnet[s_]}' if s_ in vnet else 'taken' if taken(R, s_) else 'FREE'))
             print(f'     WHY {R.ref}.{num.get(b)} unserved: in its pad {"a via fits" if b in R.inpad else "no via fits"}; sites {st_}', flush=True)
@@ -1152,11 +1243,390 @@ def read_back(Rs, tracks, vias):
     return lost_
 
 
+def fine_args(R, layers):
+    """FINE: the near tables (R.near) as the compiled state takes them -- (m, the period P, the pads' layer's place
+    among `layers`, tt a class, tv[k] a class, td a class the four diagonals), a point's class its place in the period,
+    (i % P) * P + j % P"""
+    nr = R.near
+    P = nr['P']
+    cls = [(ci, cj) for ci in range(P) for cj in range(P)]
+    return (R.m, P, list(layers).index(R.pad_layer) if R.pad_layer in layers else 0,
+            [list(nr['tt'][c]) for c in cls], [[list(nr['tv'][k][c]) for c in cls] for k in (0, 1)],
+            [[list(d_) for d_ in nr['td'][c]] for c in cls])
+
+
+def push_args(R, layers):
+    """HALF-PITCH: R.pb as the compiled state takes it -- a layer's bits a point (flat i * nj + j), each layer of
+    `layers` in its order"""
+    out = []
+    for L in layers:
+        a = np.zeros(R.ni * R.nj, np.uint8)
+        for (i, j), b in R.pb.get(L, {}).items():
+            a[i * R.nj + j] = b
+        out.append(a.tolist())
+    return out
+
+
+def pb_bits(R, L, p):
+    """HALF-PITCH: the ways a track on point p of layer L, drawn off a via a step behind it, comes too near a pad (R.pb)"""
+    return R.pb.get(L, {}).get(p, 0) if R.pb else 0
+
+
+def near_tt(R, p):
+    """FINE: the steps off point p to another lane's track that stands too near a track on p (R.near)"""
+    P = R.near['P']
+    return R.near['tt'][(p[0] % P, p[1] % P)]
+
+
+def near_tv(R, L, p):
+    """FINE: the steps off point p, on layer L, to a via too near a track there -- or to a track too near a via on p"""
+    P = R.near['P']
+    return R.near['tv'][0 if L == R.pad_layer else 1][(p[0] % P, p[1] % P)]
+
+
+def diag_shadow(R, pts):
+    """FINE: the points beside a way's steps on the diagonal (a ball's first, to the site beside it) a track on which
+    stands too near the step's track though not too near either of its ends (Array.near_tables' td): [(layer, point)].
+    The way's track stands on them for every other lane's (put, rip, audit, moved_by): a lane's track there is in its
+    way as on its points"""
+    if R.near is None:
+        return []
+    P, td = R.near['P'], R.near['td']
+    out = []
+    for (L1, p1), (L2, p2) in zip(pts, pts[1:]):
+        d = (p2[0] - p1[0], p2[1] - p1[1])
+        if L1 != L2 or abs(d[0]) != 1 or abs(d[1]) != 1:
+            continue
+        for a_, c_ in td[(p1[0] % P, p1[1] % P)][DIAG.index(d)]:
+            q = (p1[0] + a_, p1[1] + c_)
+            if 0 <= q[0] < R.ni and 0 <= q[1] < R.nj and (L1, q) not in out and (L1, q) not in pts:
+                out.append((L1, q))
+    return out
+
+
+COUPLE = True       # a diff pair whose balls stand either side of a gap that holds it leaves the array coupled
+UNCOUPLED_MM = 3.0  # a pair's legs may run apart, single-ended, this far (a pair runs coupled but for a short leg)
+
+
+def depth_mm(R, b):
+    """how far ball b stands inside its array: to the nearest face of the box of the array's balls grown by half a
+    pitch -- the least a leg leaving it single-ended runs inside the array"""
+    bb = getattr(R, '_ballbox', None)
+    if bb is None:
+        xs = [R.xy(v)[0] for v in R.ball.values()]
+        ys = [R.xy(v)[1] for v in R.ball.values()]
+        bb = R._ballbox = (min(xs) - R.hx, min(ys) - R.hy, max(xs) + R.hx, max(ys) + R.hy)
+    x, y = R.xy(b)
+    return min(x - bb[0], bb[2] - x, y - bb[1], bb[3] - y)
+
+
+def apart_mm(R, r, o):
+    """how far leg r runs UNCOUPLED inside its array (the box depth_mm reads), mm: its track, read every 10 um, where
+    its mate's (o) on that layer stands other than the pair's own pitch from it (lattice_array.fine_rules), +-10 um"""
+    depth_mm(R, (0, 0))
+    x0, y0, x1, y1 = R._ballbox
+    sp = RE.fine_rules(R.rules)[2]
+
+    def segs(q):
+        return [(La, R.xy(a), R.xy(b)) for (La, a), (Lb, b) in zip(q['pts'], q['pts'][1:]) if La == Lb]
+
+    def dseg(x, a, b):
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        L2 = dx * dx + dy * dy
+        t = 0.0 if L2 == 0 else max(0.0, min(1.0, ((x[0] - a[0]) * dx + (x[1] - a[1]) * dy) / L2))
+        return math.hypot(x[0] - a[0] - t * dx, x[1] - a[1] - t * dy)
+    mine, theirs, out = segs(r), segs(o), 0.0
+    for L, a, b in mine:
+        ln = math.hypot(b[0] - a[0], b[1] - a[1])
+        n_ = max(1, int(ln / 0.01))
+        for k in range(n_):
+            t = (k + 0.5) / n_
+            x = (a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]))
+            if x0 <= x[0] <= x1 and y0 <= x[1] <= y1 \
+                    and abs(min((dseg(x, c, e) for L2, c, e in theirs if L2 == L), default=1e9) - sp) > 0.01:
+                out += ln / n_
+    return out
+
+
+def couple_layers(R, bp, bn, inner, apart=False):
+    """the layers but the pads' a pair (balls bp, bn) may start coupled on, between two vias of its own: none where
+    its balls stand within UNCOUPLED_MM of the array's edge -- its legs leave single-ended, short, with no two vias --
+    unless its legs, laid alone, ran UNCOUPLED_MM or more (`apart`)"""
+    return list(inner) if apart or min(depth_mm(R, bp), depth_mm(R, bn)) >= UNCOUPLED_MM else []
+
+
+def couple_starts(R, bp, bn, pl, inner):
+    """THE PLACES A PAIR MAY START COUPLED, balls bp (its P leg's) and bn: [(layer, middle, n, head P, head N, via P,
+    via N)] -- the legs first standing at middle + n (P) and middle - n (N), on the two lines of one gap of the array
+    that holds the pair at its own pitch (Array.gaps, a gap marked so: its lines a pair's legs apart either side of
+    the gap's middle):
+    between its two balls on the pads' layer where they stand either side of such a gap ('mid'), else between two
+    vias of theirs on another layer ('ball': a via beside each ball on the diagonal, the two vias either side of the
+    gap); a head the points of a leg before it (the ball's, the via's). Or ([], the rule that keeps the pair from
+    it)"""
+    m = R.m
+    if m < 2:
+        return [], 'no gap of the array holds two tracks with a grid step to spare'
+    holds = {ax: g[0] for ax, g in R.gaps.items() if g and g[4]}
+    if not holds:
+        return [], 'no gap of the array holds the pair at its own pitch with a grid step to spare'
+    sgn = lambda v: (v > 0) - (v < 0)       # noqa: E731
+    out = []
+    d = (bn[0] - bp[0], bn[1] - bp[1])
+    for ax in (0, 1):
+        if holds.get(ax) == 'mid' and d[1 - ax] == 0 and abs(d[ax]) == 2 * m:
+            c = ((bp[0] + bn[0]) // 2, (bp[1] + bn[1]) // 2)
+            n = (sgn(bp[0] - c[0]), sgn(bp[1] - c[1]))
+            out.append((pl, c, n, [(pl, bp)], [(pl, bn)], None, None))
+    if 'ball' in holds.values() and inner:
+        diag = ((1, 1), (1, -1), (-1, 1), (-1, -1))
+        for sx, sy in diag:
+            vp = (bp[0] + sx * m, bp[1] + sy * m)
+            hp = [(pl, (bp[0] + t * sx, bp[1] + t * sy)) for t in range(m + 1)]
+            for tx, ty in diag:
+                vn = (bn[0] + tx * m, bn[1] + ty * m)
+                hn = [(pl, (bn[0] + t * tx, bn[1] + t * ty)) for t in range(m + 1)]
+                dv = (vn[0] - vp[0], vn[1] - vp[1])
+                for ax in (0, 1):
+                    if holds.get(ax) == 'ball' and dv[1 - ax] == 0 and abs(dv[ax]) == 2 * m:
+                        c = ((vp[0] + vn[0]) // 2, (vp[1] + vn[1]) // 2)
+                        n = (sgn(vp[0] - c[0]), sgn(vp[1] - c[1]))
+                        for L in inner:
+                            out.append((L, c, n, hp + [(L, vp)], hn + [(L, vn)], vp, vn))
+    if not out and 'ball' in holds.values() and not inner:
+        return [], f'its legs leave single-ended, short: between two vias alone a gap holds it, and its balls stand within {UNCOUPLED_MM} mm of the array\'s edge'
+    if not out:
+        return [], f'its balls stand either side of no gap that holds it ({", ".join(f"{"xy"[a_]}: {g_}" for a_, g_ in sorted(holds.items()))} gaps do)'
+    return out, None
+
+
+def couple(R, lp, ln, bp, bn, netp, netn, pl, inner, exit_p, exit_n):
+    """A PAIR LEFT COUPLED: legs lp, ln (nets netp, netn) from balls bp, bn to the array's edge, from a start of
+    couple_starts on, the two always on the two lines of one gap -- the pair's own pitch apart -- the path of their
+    middle along the gaps' middles, turning only where two such middles cross (where the other axis's gaps hold the
+    pair too, about the same middle): at a turn the inner leg turns where it stands and the outer goes round it, both
+    on the lattice's lines. Each leg's point open to its track (R.free, R.cut), no other lane's track on it or too
+    near it (R.near), no via too near; a via where nothing stands too near it (R.valid, R.vnear, R.near) and the two
+    vias not too near each other; another net's way out in the way is moved (it looks for another). Priced as a lane
+    is: the lattice's steps, the ring's, a via, a via off its ball's site of the pattern, a track on a place another
+    ball's via wants, and each leg's exit (exit_p, exit_n). Returns ({leg: route}, the other nets' ways moved) or
+    (None, why)"""
+    starts, why = couple_starts(R, bp, bn, pl, inner)
+    if not starts:
+        return None, why
+    m = R.m
+    ni1, nj1 = R.ni - 1, R.nj - 1
+    edge = lambda q: q[0] in (0, ni1) or q[1] in (0, nj1)       # noqa: E731
+    inside = lambda q: 0 <= q[0] <= ni1 and 0 <= q[1] <= nj1    # noqa: E731
+    match = R.resv.match
+    nrm = lambda d: (-d[1], d[0])       # noqa: E731
+    step, ring_ = R.step, RING / m
+    # (where two gaps' middles cross, by axis: a 'mid' gap's middle stands halfway between two balls' lines, a
+    # 'ball' gap's on a ball's line)
+    mids = {ax: (m if g[0] == 'mid' else 0) for ax, g in R.gaps.items() if g and g[4]}
+
+    def pt_cost(L, q, qprev, net, ov, mv):
+        """leg point q on L stepped onto from qprev: None where it is not open to a pair's track (ov: the pair's
+        other leg's via), else what it costs more; another net's way out on it or too near added to mv"""
+        if not inside(q) or q not in R.free[L] or (qprev, q) in R.cut[L]:
+            return None
+        o = R.occ[L].get(q)
+        if o is not None and o not in (lp, ln):
+            if o[0] != '#':
+                return None
+            mv.add(o)
+        o = R.vias.get(q)
+        if o is not None:
+            if o[0] != '#':
+                return None
+            mv.add(o)
+        for a_, c_ in near_tt(R, q):
+            o = R.occ[L].get((q[0] + a_, q[1] + c_))
+            if o is not None and o not in (lp, ln):
+                if o[0] != '#':
+                    return None
+                mv.add(o)
+        for a_, c_ in near_tv(R, L, q):
+            q2 = (q[0] + a_, q[1] + c_)
+            if q2 == ov:
+                return None
+            o = R.vias.get(q2)
+            if o is not None:
+                if o[0] != '#':
+                    return None
+                mv.add(o)
+        mt = match.get(q)
+        return SITEC if mt is not None and mt[0] != net else 0.0
+
+    def via_cost(s, net, ball, mv):
+        """a via of net at s: None where it may not stand, else what it costs more"""
+        if not inside(s) or not R.valid(s, net):
+            return None
+        for o in [R.vias.get(s)] + [R.occ[L].get(s) for L in R.occ] \
+                + [R.vias.get((s[0] + a_, s[1] + c_)) for a_, c_ in R.vnear] \
+                + [R.occ[L].get((s[0] + a_, s[1] + c_)) for L in R.occ for a_, c_ in near_tv(R, L, s)]:
+            if o is not None and o not in (lp, ln):
+                if o[0] != '#':
+                    return None
+                mv.add(o)
+        return VIA + (PAT if s != pat_site(R, ball) else 0.0)
+
+    # ---- the starts: each leg's head (ball, via) laid, and its first point on the gap's line
+    hq, dist, prev, base = [], {}, {}, {}
+    cnt = itertools.count()
+    nope = collections.Counter()
+    for L, c, n, hp, hn, vp, vn in starts:
+        if vp is not None and (vn[0] - vp[0], vn[1] - vp[1]) in R.vnear:
+            nope['its two vias too near each other'] += 1
+            continue
+        mv = set()
+        cost = 0.0
+        for head, v_, net, ball, ov in ((hp, vp, netp, bp, vn), (hn, vn, netn, bn, vp)):
+            if cost is None:
+                break
+            if v_ is not None:
+                x_ = via_cost(v_, net, ball, mv)
+                if x_ is None:
+                    nope['no via of its own beside a ball'] += 1
+                    cost = None
+                    break
+                cost += x_ + step * 1.4 * m
+                if (ball, v_) in R.cut[pl]:
+                    nope['no room on the diagonal to its via'] += 1
+                    cost = None
+                    break
+                for (L1, q1), (L2, q2) in zip(head[:-2], head[1:-1]):
+                    if R.own.get(q2) == ball:
+                        continue                # (in its own pad: the step's cut has it clear of the rest)
+                    x_ = pt_cost(L2, q2, q1, net, ov, mv)
+                    if x_ is None:
+                        nope['no room on the diagonal to its via'] += 1
+                        cost = None
+                        break
+                    cost += x_
+                # (...and no other lane's track beside the diagonal nearer its track than its points stand: diag_shadow)
+                for L2, q2 in diag_shadow(R, head) if cost is not None else ():
+                    o = R.occ[L2].get(q2)
+                    if o is not None and o not in (lp, ln):
+                        if o[0] != '#':
+                            nope['no room on the diagonal to its via'] += 1
+                            cost = None
+                            break
+                        mv.add(o)
+        if cost is None:
+            continue
+        d0 = (n[1], -n[0])
+        for d in (d0, (-d0[0], -d0[1])):
+            sig = 1 if nrm(d) == n else -1
+            qp, qn = (c[0] + n[0], c[1] + n[1]), (c[0] - n[0], c[1] - n[1])
+            mv2 = set(mv)
+            xa = pt_cost(L, qp, hp[-1][1], netp, vn, mv2)
+            xb = pt_cost(L, qn, hn[-1][1], netn, vp, mv2)
+            if xa is None or xb is None:
+                nope['no room beside its ' + ('vias' if vp is not None else 'balls') + ' for its legs'] += 1
+                continue
+            key = (L, c, d, sig)
+            w = cost + xa + xb + 2 * step
+            if w < dist.get(key, 1e18):
+                dist[key] = w
+                prev[key] = (None, [(L, qp)], [(L, qn)])
+                base[key] = (hp, hn, vp, vn, frozenset(mv2))
+                heapq.heappush(hq, (w, next(cnt), key))
+    if not hq:
+        return None, '; '.join(f'{k_} ({v_})' for k_, v_ in nope.items()) or 'no start'
+    # ---- Dijkstra over (layer, the middle, the way it goes, P's side): legs at middle + sig * nrm(way) (P), - (N)
+    best = None
+    moved_at = {}
+    while hq:
+        dd, _n, key = heapq.heappop(hq)
+        if dd > dist.get(key, 1e18) + 1e-12:
+            continue
+        if best is not None and dd >= best[0]:
+            break
+        L, c, d, sig = key
+        root = key
+        while prev[root][0] is not None:
+            root = prev[root][0]
+        hp, hn, vp, vn, _mv = base[root]
+        n_ = nrm(d)
+        legp, legn = (c[0] + sig * n_[0], c[1] + sig * n_[1]), (c[0] - sig * n_[0], c[1] - sig * n_[1])
+        if edge(legp) and edge(legn) and edge(c):
+            x_ = exit_p(L, legp) + exit_n(L, legn)
+            if best is None or dd + x_ < best[0]:
+                best = (dd + x_, key)
+            continue
+        dp = min(c[0], ni1 - c[0], c[1], nj1 - c[1])
+        moves = []
+        c2 = (c[0] + d[0], c[1] + d[1])
+        rc = ring_ if (ring_ and dp <= 2 * m - 1 and min(c2[0], ni1 - c2[0], c2[1], nj1 - c2[1]) == dp) else 0.0
+        moves.append(((c2, d), [(legp[0] + d[0], legp[1] + d[1])], [(legn[0] + d[0], legn[1] + d[1])], 2 * (step + rc)))
+        # (a turn where two gaps' middles cross: the middle one on to the crossing, then one along the other way)
+        tax = 0 if d[0] != 0 else 1             # (the axis it goes along: the crossing's line is the other axis's)
+        if tax in mids and inside(c2) and (c2[tax] - mids[tax]) % (2 * m) == 0:
+            for d2 in ((d[1], d[0]), (-d[1], -d[0])):
+                # (the leg on d2's side turns where it stands; the other goes round: on, then across)
+                c3 = (c2[0] + d2[0], c2[1] + d2[1])
+                inner_p = (legp[0] - c[0], legp[1] - c[1]) == d2
+                q0 = legn if inner_p else legp
+                out_ = [(q0[0] + d[0], q0[1] + d[1]), (q0[0] + 2 * d[0], q0[1] + 2 * d[1]),
+                        (q0[0] + 2 * d[0] + d2[0], q0[1] + 2 * d[1] + d2[1]),
+                        (q0[0] + 2 * d[0] + 2 * d2[0], q0[1] + 2 * d[1] + 2 * d2[1])]
+                moves.append(((c3, d2), [] if inner_p else out_, out_ if inner_p else [], 4 * step))
+        for (cn, dn), ap, an, w in moves:
+            if not inside(cn):
+                continue
+            mv = set()
+            qa, qb, x_ = legp, legn, 0.0
+            for q in ap:
+                y_ = pt_cost(L, q, qa, netp, vn, mv)
+                if y_ is None:
+                    x_ = None
+                    break
+                x_, qa = x_ + y_, q
+            if x_ is not None:
+                for q in an:
+                    y_ = pt_cost(L, q, qb, netn, vp, mv)
+                    if y_ is None:
+                        x_ = None
+                        break
+                    x_, qb = x_ + y_, q
+            if x_ is None:
+                continue
+            nsig = sig if dn == d else (1 if (qa[0] - cn[0], qa[1] - cn[1]) == nrm(dn) else -1)
+            k2 = (L, cn, dn, nsig)
+            if dd + w + x_ < dist.get(k2, 1e18) - 1e-12:
+                dist[k2] = dd + w + x_
+                prev[k2] = (key, [(L, q) for q in ap], [(L, q) for q in an])
+                moved_at[k2] = mv
+                heapq.heappush(hq, (dd + w + x_, next(cnt), k2))
+    if best is None:
+        return None, 'no way out coupled from where it may start'
+    key = best[1]
+    segs, moved = [], set()
+    while prev[key][0] is not None:
+        segs.append(prev[key][1:])
+        moved |= moved_at.get(key, set())
+        key = prev[key][0]
+    hp, hn, vp, vn, mv0 = base[key]
+    moved |= mv0
+    ptsp, ptsn = list(hp) + prev[key][1], list(hn) + prev[key][2]
+    for ap, an in reversed(segs):
+        ptsp += ap
+        ptsn += an
+    half = best[0] / 2
+    return ({lp: {'cost': half, 'pts': ptsp, 'via': vp, 'exit': ptsp[-1]},
+             ln: {'cost': half, 'pts': ptsn, 'via': vn, 'exit': ptsn[-1]}}, moved)
+
+
 def held_by(R, r):
     """the reserved sites a route stands on, or beside where the rules forbid a via there"""
     used = {p for _L, p in r['pts']} | ({r['via']} if r['via'] is not None else set())
     hold = {s for s in used if s in R.resv.match}
     near = set()
+    if R.near is not None:
+        # (FINE: a kept site too near a track of the route, its ball's own first point aside)
+        for L, p in r['pts'][1:]:
+            near |= {(p[0] + a_, p[1] + c_) for a_, c_ in near_tv(R, L, p)}
     if R.tight:
         for p in used:
             for d1, d2 in (((1, 0), (-1, 0)), ((0, 1), (0, -1))):
@@ -1165,6 +1635,11 @@ def held_by(R, r):
                     near |= {n1, n2}
     if r['via'] is not None:
         near |= {(r['via'][0] + a_, r['via'][1] + c_) for a_, c_ in R.vnear}
+    if R.pb:
+        # (HALF-PITCH: a kept site a step behind a track of the route, whose via would draw the track into a pad)
+        for L, p in r['pts'][1:]:
+            bits = pb_bits(R, L, p)
+            near |= {(p[0] - a_, p[1] - c_) for b_, (a_, c_) in enumerate(ORTH) if bits >> b_ & 1}
     return hold | (near & set(R.resv.match))
 
 
@@ -1238,10 +1713,27 @@ def taken(R, s, but=None):
         return True
     if R.nb and pushes_into(R, s, but):
         return True
+    if R.near is not None:
+        # (FINE: a lane's track too near a via on s, on any layer)
+        for L, o in R.occ.items():
+            for a_, c_ in near_tv(R, L, s):
+                v = o.get((s[0] + a_, s[1] + c_))
+                if v is not None and v != but:
+                    return True
     for a_, c_ in R.vnear:
         v = vias.get((s[0] + a_, s[1] + c_))
         if v is not None and v != but:
             return True
+    if R.pb:
+        # (HALF-PITCH: a lane's track a step beside s that a via there would draw into a pad, R.pb)
+        for L, pb_ in R.pb.items():
+            o = R.occ[L]
+            for b_, (a_, c_) in enumerate(ORTH):
+                q = (s[0] + a_, s[1] + c_)
+                if pb_.get(q, 0) >> b_ & 1:
+                    v = o.get(q)
+                    if v is not None and v != but:
+                        return True
     return False
 
 
@@ -1268,7 +1760,11 @@ def _route_static(R, layers):
             free[L] = a
             c = np.zeros(n, np.uint8)
             for p, q in R.cut.get(L, ()):
-                c[p[0] * R.nj + p[1]] |= 1 << DIR8.index((q[0] - p[0], q[1] - p[1]))
+                # (FINE: a ball's first step on the diagonal, m points on, is that diagonal's bit)
+                d_ = (q[0] - p[0], q[1] - p[1])
+                if abs(d_[0]) > 1 or abs(d_[1]) > 1:
+                    d_ = ((d_[0] > 0) - (d_[0] < 0), (d_[1] > 0) - (d_[1] < 0))
+                c[p[0] * R.nj + p[1]] |= 1 << DIR8.index(d_)
             cut[L] = c
         pat = np.full(n, -1, np.int32)
         for s_, b_ in R.pat_of.items():
@@ -1286,6 +1782,9 @@ def route(R, leg, pad, net, layers, pl, inner, exit_cost, forbid, push=False, ke
     escape always gives way to a bus lane -- a track between two vias, a pattern's site another ball wants, the ring
     and a layer's dearness"""
     N_ROUTE[0] += 1
+    if R.coupled:
+        # (a pair left coupled is never moved by another lane: it is laid again only with its mate)
+        keep = tuple(keep) + tuple(sorted(c_ for c_ in R.coupled if c_ != leg and c_ in R.routes and c_ not in keep))
     ball = R.ball[pad.pad_number]
     lay = [pl] + list(inner)
     dear = getattr(R, 'dear', None) or {}
@@ -1295,7 +1794,7 @@ def route(R, leg, pad, net, layers, pl, inner, exit_cost, forbid, push=False, ke
         vc = lr['via'][net] = np.zeros(R.ni * R.nj, np.uint8)
     got = R.lat.route(R.ver, R.occ, R.vias, ball, lay, list(layers), lr['free'], lr['cut'], lr['pat'], vc, R.valid, net,
                       R.resv.match, forbid, keep, leg, push, R.step,
-                      [dear.get(L, 0.0) for L in lay], RING, SOFT, RIP, SITEC, VIA, INPAD, PAT, pat_site(R, ball),
+                      [dear.get(L, 0.0) / R.m for L in lay], RING / R.m, SOFT, RIP, SITEC, VIA, INPAD, PAT, pat_site(R, ball),
                       VIA_BESIDE, exit_cost)
     if got is None:
         return None
@@ -1316,6 +1815,24 @@ def moved_by(R, leg, r, layers):
                 if (n1 in R.resv.match or R.vias.get(n1) not in (None, leg)) and (n2 in R.resv.match or R.vias.get(n2) not in (None, leg)):
                     add(R.vias.get(n1))
                     add(R.vias.get(n2))
+    # (FINE: another lane's track beside a diagonal step of this route, nearer its track than its points stand)
+    for L, p in diag_shadow(R, r['pts']):
+        add(R.occ[L].get(p))
+    if R.pb:
+        # (HALF-PITCH: a via not this lane's a step behind a track of it, that would draw the track into a pad; another
+        # lane's track a step beside its via, that the via would so draw -- R.pb)
+        for L, p in r['pts'][1:]:
+            bits = pb_bits(R, L, p)
+            for b_, (a_, c_) in enumerate(ORTH):
+                if bits >> b_ & 1:
+                    add(R.vias.get((p[0] - a_, p[1] - c_)))
+        if r['via'] is not None:
+            s = r['via']
+            for L in layers:
+                for b_, (a_, c_) in enumerate(ORTH):
+                    q = (s[0] + a_, s[1] + c_)
+                    if pb_bits(R, L, q) >> b_ & 1:
+                        add(R.occ[L].get(q))
     if r['via'] is not None:
         p = r['via']
         for L in layers:
@@ -1330,6 +1847,18 @@ def moved_by(R, leg, r, layers):
                 if not VIA_BESIDE or far in R.vias or far in R.resv.match:
                     for L in layers:
                         add(R.occ[L].get(nb))
+    if R.near is not None:
+        # (FINE: another lane's track too near a track of this route, a via too near one; a track too near its via)
+        for L, p in r['pts'][1:]:
+            for a_, c_ in near_tt(R, p):
+                add(R.occ[L].get((p[0] + a_, p[1] + c_)))
+            for a_, c_ in near_tv(R, L, p):
+                add(R.vias.get((p[0] + a_, p[1] + c_)))
+        if r['via'] is not None:
+            p = r['via']
+            for L in layers:
+                for a_, c_ in near_tv(R, L, p):
+                    add(R.occ[L].get((p[0] + a_, p[1] + c_)))
     if R.nb:
         # (two tracks a step apart nearer than the rules once drawn off their vias: the other lane's moves -- beside
         # a track of this route, or beside its via and drawn off it into a track past)
@@ -1361,14 +1890,15 @@ def moved_by(R, leg, r, layers):
 
 
 def put(R, leg, r):
-    for L, p in r['pts'][1:]:
+    sh = diag_shadow(R, r['pts'])
+    for L, p in r['pts'][1:] + sh:
         R.occ[L][p] = leg
     if r['via'] is not None:
         R.vias[r['via']] = leg
     R.routes[leg] = r
     was = R.ver
     R.ver = next(_VER)
-    R.lat.put(was, R.ver, leg, r['pts'], r['via'])
+    R.lat.put(was, R.ver, leg, r['pts'] + sh, r['via'])
 
 
 def rip(R, leg):
@@ -1377,12 +1907,13 @@ def rip(R, leg):
         return None
     was = R.ver
     R.ver = next(_VER)
-    for L, p in r['pts'][1:]:
+    sh = diag_shadow(R, r['pts'])
+    for L, p in r['pts'][1:] + sh:
         if R.occ[L].get(p) == leg:
             del R.occ[L][p]
     if r['via'] is not None and R.vias.get(r['via']) == leg:
         del R.vias[r['via']]
-    R.lat.rip(was, R.ver, leg, r['pts'], r['via'])
+    R.lat.rip(was, R.ver, leg, r['pts'] + sh, r['via'])
     return r
 
 
@@ -1439,8 +1970,11 @@ def solve_pair(cap, Bp, rules, layers, passes=6, ban=None, start=0, laid=None, f
     pcb = copy.copy(pcb)
     pcb.segments = [s_ for s_ in pcb.segments if s_.net_id not in own]
     pcb.vias = [v_ for v_ in pcb.vias if v_.net_id not in own]
-    A = RE.Array(pcb, st['sref'], layers, rules, centre(drefs[0]))
-    B = RE.Array(pcb, drefs[0], layers, rules, centre(st['sref']))
+    import pairs as _pairs
+    # (a bus with diff pairs: its arrays' gaps hold a pair coupled where they can -- Array's gaps)
+    two = any(pn_ in st['dst_pad'] and nn_ in st['dst_pad'] for pn_, nn_ in _pairs.members(list(st['launch']))[1].values())
+    A = RE.Array(pcb, st['sref'], layers, rules, centre(drefs[0]), pairs=two)
+    B = RE.Array(pcb, drefs[0], layers, rules, centre(st['sref']), pairs=two)
     # (the sites a walled pad's lesson names: a via there of that pad's own net alone)
     ban_pts = dict(ban or {})
     for (bx_, by_), bn_ in ban_pts.items():
@@ -1513,7 +2047,7 @@ def solve_pair(cap, Bp, rules, layers, passes=6, ban=None, start=0, laid=None, f
         for l_ in legs:
             for k in (0, 1):
                 R_ = Rs[k]
-                (bx0, by0), (bx1, by1) = R_.xy((2, 2)), R_.xy((R_.ni - 3, R_.nj - 3))
+                (bx0, by0), (bx1, by1) = R_.xy((2 * R_.m, 2 * R_.m)), R_.xy((R_.ni - 1 - 2 * R_.m, R_.nj - 1 - 2 * R_.m))
                 if any(q.net_id == nid[l_] and not q.drill and pl not in q.layers and '*.Cu' not in q.layers
                        and bx0 - R_.ptx <= q.global_x <= bx1 + R_.ptx and by0 - R_.pty <= q.global_y <= by1 + R_.pty
                        for ref_, fp_ in pcb.footprints.items() if ref_ not in (A.ref, B.ref) for q in fp_.pads):
@@ -1543,7 +2077,6 @@ def solve_pair(cap, Bp, rules, layers, passes=6, ban=None, start=0, laid=None, f
     flev = lambda l_, k: FR.level(Rs[k], fskip[k], nid[l_], *Rs[k].routes[l_]['exit']) if FR and l_ in Rs[k].routes else 0
     far_face = [min((('E', (1, 0)), ('W', (-1, 0)), ('N', (0, -1)), ('S', (0, 1))),
                     key=lambda fn: fn[1][0] * R.d[0] + fn[1][1] * R.d[1])[0] for R in Rs]
-    import pairs as _pairs
     _nm, prs = _pairs.members(list(st['launch']))
     mate = {}
     for pn, nn in prs.values():
@@ -1596,6 +2129,27 @@ def solve_pair(cap, Bp, rules, layers, passes=6, ban=None, start=0, laid=None, f
                     cn_[(R.face(r2['exit'][1]), r2['exit'][0])] += 1
         one_ = only.get((leg, k))
         bxy, oball = (pads[leg][k].global_x, pads[leg][k].global_y), (pads[leg][1 - k].global_x, pads[leg][1 - k].global_y)
+        # (what does not move while this lane's way is searched, read once: the hand of its pair at the other array;
+        # by the layer an exit is on, the lanes it may stand out of order with -- in their order, so each exit's price
+        # is the same sum -- and its pair's tips' neighbours on that layer, by place)
+        ph_o = pair_hand(leg, 1 - k) if HANDS else 0
+        by_L = {}
+
+        def on_layer(L):
+            got = by_L.get(L)
+            if got is None:
+                if eo and not XPART:
+                    xs = [(uj, uo) for Lj, uj, uo, _Lo, _sj in others if Lj == L]
+                elif eo:
+                    mine_ = {L, eo[0]}
+                    xs = [(uj, uo, CROSS if mine_ == {Lj, Lo} else XPART, sj) for Lj, uj, uo, Lo, sj in others
+                          if Lj in mine_ or Lo in mine_]
+                else:
+                    xs = []
+                tips = sorted(R.t[R.routes[j]['exit'][1]] for j in legs if j not in (leg, m_) and j in R.routes
+                              and R.routes[j]['exit'][0] == L) if em else []
+                got = by_L[L] = (xs, tips)
+            return got
 
         def cost(L, p):
             u = (R.t[p] - mean[k]) / sig[k]
@@ -1609,7 +2163,8 @@ def solve_pair(cap, Bp, rules, layers, passes=6, ban=None, start=0, laid=None, f
                         q_ != p and R.edge(q_) and R.face(q_) == R.face(p) and q_ in R.free[L] and R.occ[L].get(q_) is None
                         for d_ in (-2, -1, 1, 2) for q_ in ((p[0] + d_, p[1]), (p[0], p[1] + d_))):
                     c += 30.0
-            c += fcost(leg, k, L, p) + wcost(leg, k, L, p) + hcost(leg, k, p)
+            c += fcost(leg, k, L, p) + wcost(leg, k, L, p) + (
+                (FRONT2 if is_short(leg, k, p) else HANDS) if HANDS and ph_o and pair_hand(leg, k, p) * ph_o < 0 else 0.0)
             if L == pl and (leg, k) in pull:
                 c += PULL
             if BACK and behind(R, p, bxy, oball) > BACK:
@@ -1624,8 +2179,9 @@ def solve_pair(cap, Bp, rules, layers, passes=6, ban=None, start=0, laid=None, f
                 sh_ = short_at[p] = is_short(leg, k, p)
             if eo and L != eo[0]:
                 c += CHANGE + (TIGHT if sh_ else 0.0)
+            xs, tips = on_layer(L)
             if eo and not XPART:
-                c += CROSS * sum(1 for Lj, uj, uo, _Lo, _sj in others if Lj == L and (u - uj) * (eo[1] - uo) < 0)
+                c += CROSS * sum(1 for uj, uo in xs if (u - uj) * (eo[1] - uo) < 0)
             elif eo:
                 # (every lane it stands out of order with between the arrays: a crossing where the two run on one
                 # layer -- or the same two -- throughout; where they share a layer at some end, one of them must
@@ -1633,15 +2189,13 @@ def solve_pair(cap, Bp, rules, layers, passes=6, ban=None, start=0, laid=None, f
                 # (A CROSSING NEEDS ROOM: the one that is off the shared layer changes before they cross, and they
                 # cross before the shorter of the two ends -- where either is too short for a change of layer, its
                 # whole length inside the arrays' face zones, that change has no room: TIGHT more)
-                mine_ = {L, eo[0]}
-                for Lj, uj, uo, Lo, sj in others:
-                    if (u - uj) * (eo[1] - uo) < 0 and (Lj in mine_ or Lo in mine_):
-                        c += (CROSS if mine_ == {Lj, Lo} else XPART) + (TIGHT if (sh_ or sj) else 0.0)
+                for uj, uo, w_, sj in xs:
+                    if (u - uj) * (eo[1] - uo) < 0:
+                        c += w_ + (TIGHT if (sh_ or sj) else 0.0)
             if em:
                 # (a pair's two tips side by side on one layer: two lattice steps apart at most)
                 c += (50.0 if L != em[0] else 0.0) + (50.0 if abs(R.t[p] - tm) > 2.2 * max(R.hx, R.hy) else 0.0)
-                c += 50.0 * sum(1 for j in legs if j not in (leg, m_) and j in R.routes and R.routes[j]['exit'][0] == L
-                                and min(R.t[p], tm) < R.t[R.routes[j]['exit'][1]] < max(R.t[p], tm))
+                c += 50.0 * max(0, bisect.bisect_left(tips, max(R.t[p], tm)) - bisect.bisect_right(tips, min(R.t[p], tm)))
             c += 50.0 * sum(1 for Lg, lo_, hi_ in gaps if Lg == L and lo_ < R.t[p] < hi_)
             # (a lane leaving farther round fences the other nets' ways out it passes: dear where it closes one)
             tp = R.t[p]
@@ -1695,8 +2249,8 @@ def solve_pair(cap, Bp, rules, layers, passes=6, ban=None, start=0, laid=None, f
             if ok_:
                 return True
             rip(R, key)
-            hold = hold | {(b_[0] + a_, b_[1] + c_) for b_ in cut for a_, c_ in DIAG + ORTH}
-            forbid |= {p for _L, p in best['pts'][1:]} & (hold | {(h_[0] + a_, h_[1] + c_) for h_ in hold for a_, c_ in ORTH})
+            hold = hold | {q_ for b_ in cut for q_ in around(R, b_)}
+            forbid |= {p for _L, p in best['pts'][1:]} & (hold | {q_ for h_ in hold for q_ in beside_site(R, h_)})
             if best['via'] is not None:
                 forbid.add(best['via'])
         return False
@@ -1705,8 +2259,43 @@ def solve_pair(cap, Bp, rules, layers, passes=6, ban=None, start=0, laid=None, f
     only = {}           # (leg, array) -> the one layer its end may leave on (a pair laid together, pair_fix)
     want = {}           # (leg, array) -> the face its end is asked to leave by (the seeding's)
 
+    def lay_pair(leg, k):
+        """a pair LEFT COUPLED at array k (couple): both legs laid so, together -- True; else the pair is no longer
+        coupled there (said, with the rule that keeps it from it) and False"""
+        R = Rs[k]
+        mt = R.coupled[leg]
+        p_, n_ = (leg, mt) if leg < mt else (mt, leg)
+        if p_ in R.routes and n_ in R.routes:
+            return True
+        sn_ = state(R)
+        rip(R, p_)
+        rip(R, n_)
+        bp_, bn_ = R.ball[pads[p_][k].pad_number], R.ball[pads[n_][k].pad_number]
+        got, why = couple(R, p_, n_, bp_, bn_, nid[p_], nid[n_], pl,
+                          couple_layers(R, bp_, bn_, inner, p_ in R.long_apart), make_exit(p_, k), make_exit(n_, k))
+        ok = got is not None
+        if ok:
+            for o_ in sorted(why):
+                rip(R, o_)
+            hold = set()
+            for l_ in (p_, n_):
+                hold |= held_by(R, got[l_])
+                put(R, l_, got[l_])
+            ok, cut_ = settle(R, hold)
+            if ok:
+                ok = all(escape(R, o_) for o_ in sorted(why))
+            why = 'it cuts off a supply ball' if cut_ else 'it walls in another net' if not ok else None
+        if not ok:
+            restore(R, sn_)
+            for l_ in (p_, n_):
+                R.coupled.pop(l_, None)
+            print(f'     {R.ref}: pair {p_}/{n_} not left coupled -- {why}', flush=True)
+        return ok
+
     def do(leg, k, deep=0, inn=None):
         R = Rs[k]
+        if leg in R.coupled and lay_pair(leg, k):
+            return True
         inn = inner if inn is None else inn
         old = rip(R, leg)
         forbid = set()
@@ -1750,7 +2339,7 @@ def solve_pair(cap, Bp, rules, layers, passes=6, ban=None, start=0, laid=None, f
             ok, cut = settle(R, hold)
             if cut:
                 # (a supply ball cut off: the lane stays off the points round it)
-                hold = hold | {(b_[0] + a_, b_[1] + c_) for b_ in cut for a_, c_ in DIAG + ORTH}
+                hold = hold | {q_ for b_ in cut for q_ in around(R, b_)}
             if ok:
                 for m_ in sorted(mv, key=lambda v: (v[0] == '#', v)):
                     if not (escape(R, m_) if m_[0] == '#' else do(m_, k, deep + 1)):
@@ -1762,7 +2351,7 @@ def solve_pair(cap, Bp, rules, layers, passes=6, ban=None, start=0, laid=None, f
             # moved in turn -- and this lane off the points it could not have)
             restore(R, sn_)
             clash = {p for o_ in olds.values() if o_ for _L, p in o_['pts'][1:]} | {o_['via'] for o_ in olds.values() if o_ and o_['via']}
-            beside = {(h_[0] + a_, h_[1] + c_) for h_ in hold for a_, c_ in ORTH}
+            beside = {q_ for h_ in hold for q_ in beside_site(R, h_)}
             forbid |= ((used & (hold | beside | clash)) - {ballp}) or ({r['via']} if r['via'] is not None else used - {ballp})
         if old is not None:
             put(R, leg, old)
@@ -1956,15 +2545,39 @@ def solve_pair(cap, Bp, rules, layers, passes=6, ban=None, start=0, laid=None, f
                         n2 = R.sup[b_]
                         st_ = []
                         for a_, c_ in DIAG:
-                            s_ = (b_[0] + a_, b_[1] + c_)
+                            s_ = (b_[0] + R.m * a_, b_[1] + R.m * c_)
                             st_.append('no via fits' if not R.valid(s_, n2) else f'kept for net {R.resv.match[s_][0]}' if s_ in R.resv.match and R.resv.match[s_][0] != n2
                                        else f'a via of net {vn_[s_]}' if s_ in vn_ else 'under the way' if taken(R, s_) else 'free')
-                        nb_ = [f'{num.get((b_[0] + 2 * a_, b_[1] + 2 * c_))}:{"lane on the strap" if R.occ[pl].get((b_[0] + a_, b_[1] + c_)) else "no room" if (b_[0] + a_, b_[1] + c_) not in R.free0 else "served" if (b_[0] + 2 * a_, b_[1] + 2 * c_) in own_ else "unserved"}'
-                               for a_, c_ in ORTH if R.sup.get((b_[0] + 2 * a_, b_[1] + 2 * c_)) == n2]
+                        m_ = R.m
+                        nb_ = [f'{num.get((b_[0] + 2 * m_ * a_, b_[1] + 2 * m_ * c_))}:{"lane on the strap" if any(R.occ[pl].get((b_[0] + t_ * a_, b_[1] + t_ * c_)) for t_ in range(1, 2 * m_)) else "no room" if any((b_[0] + t_ * a_, b_[1] + t_ * c_) not in R.free0 for t_ in range(1, 2 * m_)) else "served" if (b_[0] + 2 * m_ * a_, b_[1] + 2 * m_ * c_) in own_ else "unserved"}'
+                               for a_, c_ in ORTH if R.sup.get((b_[0] + 2 * m_ * a_, b_[1] + 2 * m_ * c_)) == n2]
                         say.append(f'{num.get(b_)} ({pcb.nets[n2].name}): sites {st_}, in its pad {"a via fits" if b_ in R.inpad else "none"}, neighbours {nb_}')
                     print(f'     WHY {pcb.nets[net].name} ({pad.pad_number}) has no way out: its way {[(L_[:2], p_) for L_, p_ in r["pts"]]} via {r["via"]}; '
                           f'kept sites it holds {sorted(hold)} {"given up" if gave else "CANNOT be given up"}; cuts off {len(cut)}: ' + ' | '.join(say), flush=True)
                     restore(R, sn_)
+    n_cp = None
+    if COUPLE and any(R.m > 1 for R in Rs):
+        # (THE PAIRS LEFT COUPLED, first: a pair whose balls stand side by side where the gap between them holds it at
+        # its own pitch leaves the array coupled (couple) -- laid before any other lane, which goes round it. Where it
+        # cannot, the rule that keeps it from it is said, and its legs are laid as two lanes)
+        n_cp, no_cp = [], collections.Counter()
+        for a_ in order:
+            b_ = mate.get(a_)
+            if b_ is None or not a_ < b_:
+                continue
+            for k, R in enumerate(Rs):
+                bp_, bn_ = R.ball[pads[a_][k].pad_number], R.ball[pads[b_][k].pad_number]
+                st_, why_ = couple_starts(R, bp_, bn_, pl, couple_layers(R, bp_, bn_, inner))
+                if not st_:
+                    no_cp[f'{R.ref}: {why_}'] += 1
+                    continue
+                R.coupled[a_], R.coupled[b_] = b_, a_
+                if local is not None and a_ in R.routes and b_ in R.routes:
+                    n_cp.append((a_, R.ref))      # (carried over as the round before laid it)
+                elif lay_pair(a_, k):
+                    n_cp.append((a_, R.ref))
+        print(f'  pairs left coupled: {len(n_cp)} pair end(s) {sorted(n_cp)[:8]}'
+              + (f'; not: {dict(no_cp)}' if no_cp else ''), flush=True)
     n_surf = None
     if SURF and local is None:
         # (THE SURFACE, CHOSEN EXACTLY: which lanes run on the pads' layer at both ends, no via -- each end's ways
@@ -1975,6 +2588,8 @@ def solve_pair(cap, Bp, rules, layers, passes=6, ban=None, start=0, laid=None, f
         KS = 3
         t_s = time.time()
         cand = {}
+        legs_all = legs
+        legs = [l_ for l_ in legs if not any(l_ in R_.coupled for R_ in Rs)]    # (a pair left coupled stands)
         for l_ in legs:
             for k, R in enumerate(Rs):
                 got, seen = [], set()
@@ -2012,19 +2627,19 @@ def solve_pair(cap, Bp, rules, layers, passes=6, ban=None, start=0, laid=None, f
                         if WY.between(Rs[0].xy(ra['exit'][1]), Rs[1].xy(rb['exit'][1])):
                             m_.AddBoolOr([xv[(l_, 0, i_)].Not(), xv[(l_, 1, j_)].Not()])
         for a_, b_ in mate.items():
-            if a_ < b_:
+            if a_ < b_ and a_ in sv and b_ in sv:
                 m_.Add(sv[a_] == sv[b_])
                 for k, R in enumerate(Rs):
                     for i_, ra in enumerate(cand[(a_, k)]):
                         for j_, rb in enumerate(cand[(b_, k)]):
                             pa_, pb_ = ra['exit'][1], rb['exit'][1]
-                            if abs(pa_[0] - pb_[0]) + abs(pa_[1] - pb_[1]) > 2:
+                            if abs(pa_[0] - pb_[0]) + abs(pa_[1] - pb_[1]) > 2 * R.m:
                                 m_.AddBoolOr([xv[(a_, k, i_)].Not(), xv[(b_, k, j_)].Not()])
         for k, R in enumerate(Rs):
             at = collections.defaultdict(list)
             for l_ in legs:
                 for i_, r in enumerate(cand[(l_, k)]):
-                    for _L, p_ in r['pts'][1:]:
+                    for _L, p_ in r['pts'][1:] + diag_shadow(R, r['pts']):
                         at[p_].append((l_, xv[(l_, k, i_)]))
                     for (_La, pa_), (_Lb, pb_) in zip(r['pts'], r['pts'][1:]):
                         if pa_[0] != pb_[0] and pa_[1] != pb_[1]:
@@ -2032,6 +2647,23 @@ def solve_pair(cap, Bp, rules, layers, passes=6, ban=None, start=0, laid=None, f
             for p_, lst in at.items():
                 if len({l_ for l_, _v in lst}) > 1:
                     m_.AddAtMostOne([v_ for _l, v_ in lst])
+            if R.near is not None:
+                # (FINE: two lanes' ways whose tracks stand too near, a point of each -- each two ways once)
+                tt_ = set()
+                for p_, lst in at.items():
+                    if p_[0] == 'x':
+                        continue
+                    for a_, c_ in near_tt(R, p_):
+                        q_ = (p_[0] + a_, p_[1] + c_)
+                        if q_ <= p_ or q_ not in at:
+                            continue
+                        for la_, va_ in lst:
+                            for lb_, vb_ in at[q_]:
+                                if la_ != lb_:
+                                    tt_.add((va_.Index(), vb_.Index()) if va_.Index() < vb_.Index() else (vb_.Index(), va_.Index()))
+                byi_ = {v_.Index(): v_ for v_ in xv.values()}
+                for ia_, ib_ in sorted(tt_):
+                    m_.AddBoolOr([byi_[ia_].Not(), byi_[ib_].Not()])
             # (...and THE SUPPLY BALLS' VIA SITES: each group that holds a site now keeps one no lane's way stands on)
             ys = collections.defaultdict(list)
             for it_ in sorted(set(R.resv.match.values()), key=repr):
@@ -2045,9 +2677,12 @@ def solve_pair(cap, Bp, rules, layers, passes=6, ban=None, start=0, laid=None, f
             for s_, vs in ys.items():
                 if len(vs) > 1:
                     m_.AddAtMostOne(vs)
-                for _l, xp_ in at.get(s_, ()):
-                    for v_ in vs:
-                        m_.AddImplication(xp_, v_.Not())
+                # (a way on the site takes it -- FINE: so does a way too near a via there, as taken() reads it)
+                for q_ in [s_] + ([(s_[0] + a_, s_[1] + c_) for a_, c_ in near_tv(R, pl, s_)] if R.near is not None else []) \
+                        + [(s_[0] + a_, s_[1] + c_) for b_, (a_, c_) in enumerate(ORTH) if pb_bits(R, pl, (s_[0] + a_, s_[1] + c_)) >> b_ & 1]:
+                    for _l, xp_ in at.get(q_, ()):
+                        for v_ in vs:
+                            m_.AddImplication(xp_, v_.Not())
         for n_, a_ in enumerate(legs):
             for b_ in legs[n_ + 1:]:
                 if not (cand[(a_, 0)] and cand[(a_, 1)] and cand[(b_, 0)] and cand[(b_, 1)]):
@@ -2069,7 +2704,7 @@ def solve_pair(cap, Bp, rules, layers, passes=6, ban=None, start=0, laid=None, f
         took, why_ = [], {}
         if st_ in (cp_model.OPTIMAL, cp_model.FEASIBLE):
             for l_ in order:
-                if not sol.Value(sv[l_]) or l_ in took:
+                if l_ not in sv or not sol.Value(sv[l_]) or l_ in took:
                     continue
                 grp = [l_] + ([mate[l_]] if l_ in mate else [])
                 sn = snap()
@@ -2103,6 +2738,7 @@ def solve_pair(cap, Bp, rules, layers, passes=6, ban=None, start=0, laid=None, f
         n_surf = (sum(len(v_) for v_ in cand.values()), sol.StatusName(st_),
                   sum(1 for l_ in legs if st_ in (cp_model.OPTIMAL, cp_model.FEASIBLE) and sol.Value(sv[l_])), len(took),
                   round(time.time() - t_s, 1))
+        legs = legs_all
         print(f'  the surface, chosen exactly: {n_surf[0]} ways out on the pads\' layer for {2 * len(legs)} ends; [{n_surf[1]}] '
               f'{n_surf[2]} lanes on it at both ends, {n_surf[3]} laid ({n_surf[4]} s)', flush=True)
         for g_, w_ in sorted(why_.items()):
@@ -2212,6 +2848,49 @@ def solve_pair(cap, Bp, rules, layers, passes=6, ban=None, start=0, laid=None, f
                 n_ok += keep_
         return n_ok
 
+    def couple_long():
+        """A PAIR ONE OF WHOSE LEGS RUNS UNCOUPLED_MM OR MORE UNCOUPLED inside an array (apart_mm), laid as they came out
+        alone: laid again
+        coupled (couple) where a start between two vias of its own holds it -- kept where it lays and the state has
+        nothing more that must not be (est's first term); its two vias the price of a pair run coupled but for a short
+        leg"""
+        n_ok = []
+        if not COUPLE:
+            return n_ok
+        for a_ in order:
+            b_ = mate.get(a_)
+            if b_ is None or not a_ < b_:
+                continue
+            for k, R in enumerate(Rs):
+                if R.m < 2 or a_ in R.coupled or a_ not in R.routes or b_ not in R.routes \
+                        or max(apart_mm(R, R.routes[a_], R.routes[b_]), apart_mm(R, R.routes[b_], R.routes[a_])) < UNCOUPLED_MM:
+                    continue
+                bp_, bn_ = R.ball[pads[a_][k].pad_number], R.ball[pads[b_][k].pad_number]
+                if not couple_starts(R, bp_, bn_, pl, inner)[0]:
+                    continue
+                was, sn = est(), snap()
+                R.long_apart.add(a_)
+                R.coupled[a_], R.coupled[b_] = b_, a_
+                ok_ = lay_pair_again(a_, k)
+                if ok_ and est()[0] <= was[0]:
+                    n_ok.append((a_, R.ref))
+                else:
+                    back(sn)            # (and the pair no longer coupled there: the state's own)
+        print(f'  pairs laid again coupled, their legs {UNCOUPLED_MM} mm or more apart alone: {len(n_ok)} {n_ok[:6]}', flush=True)
+        return n_ok
+
+    def lay_pair_again(leg, k):
+        """both legs of leg's pair off array k and laid coupled (lay_pair), the lanes they moved laid again"""
+        R = Rs[k]
+        rip(R, leg)
+        rip(R, R.coupled[leg])
+        if not lay_pair(leg, k):
+            return False
+        for l_ in legs:
+            if l_ not in R.routes and not do(l_, k):
+                return False
+        return True
+
     def repair_():
         # ---- the last repairs: every leg out of both arrays, every pair's tips side by side -- pushing deeper
         for rnd in range(4):
@@ -2314,6 +2993,7 @@ def solve_pair(cap, Bp, rules, layers, passes=6, ban=None, start=0, laid=None, f
         n_pair += pair_fix()
         why_('improve 3')
         depth[0] = 1
+    n_long = couple_long()
     log.append(total())
     dt = time.time() - t0
     v, x, cover, missing = log[-1]

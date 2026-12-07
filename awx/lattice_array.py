@@ -47,10 +47,54 @@ def lattice(vals, tol=0.02):
     return out
 
 
-class Array:
-    """one part's ball lattice: half-pitch points (i, j), i along x, j along y; a ring two points wide round it"""
+# ---- TRACK LINES: a gap that holds more than one track. Where the board's rules leave room for two or three tracks
+# side by side between two balls (on the pads' layer) or between two vias beside balls (on another layer) -- with one
+# step of the run's grid to spare -- the lattice is FINE along that axis: a line each side of the gap's middle, the
+# spacing two lanes' tracks stand at (a track and the braid's hug clearance) apart, the spare left to the walls -- or,
+# where the bus carries a diff pair and the gap holds it coupled, at the pair's own
+# pitch (its track and pairs.GAP), so a pair's two legs take the gap's two lines side by side. Between every two lines
+# of the half-pitch lattice one line more: points (i, j) of the fine lattice, a ball every 2 * m along each axis, the
+# half-pitch lattice's points every m. Where no gap of an array holds two tracks the lattice is the half-pitch one
+# (m = 1), point for point as it was.
+FINE = 2          # 0 never; 1 between balls on the pads' layer only; 2 also between vias beside balls on another layer
 
-    def __init__(self, pcb, ref, layers, rules, other_c):
+
+def fine_rules(rules):
+    """(the width every lattice track is laid within, the least centre to centre of two lanes' tracks, a pair's legs'
+    centre to centre) by the board's own rules: the fan-out's track and the lanes' (the wider), the braid's hug (the
+    clearance and 5 um); a pair at the lanes' track and the pair gap (rules.pair_gap: the hug and a grid diagonal)"""
+    w = max(rules['fan_track'], rules['track'])
+    hug = rules['clearance'] + 0.005
+    grid = rules.get('grid', 0.025)
+    return w, w + hug, rules['track'] + hug + math.sqrt(2) * grid
+
+
+def axis_lines(n_c, x0, h, centre, d, m):
+    """the lines of one axis: the half-pitch lattice's n_c (a ball's at even c), one more between every two where m is
+    2 -- a gap's two lines `d` either side of its middle, the middle a ball's line (centre 'ball') or the line between
+    two balls ('mid'); with no gap of two (centre None) halfway"""
+    if m == 1:
+        return [x0 + c * h for c in range(n_c)]
+    out = []
+    for c in range(n_c):
+        out.append(x0 + c * h)
+        if c == n_c - 1:
+            break
+        if centre is None:
+            out.append(x0 + (c + 0.5) * h)
+        elif (c % 2 == 0) == (centre == 'mid'):
+            out.append(x0 + (c + 1) * h - d)        # (the line before the next: its middle less d)
+        else:
+            out.append(x0 + c * h + d)              # (the line after this one, its middle: d on)
+    return out
+
+
+class Array:
+    """one part's ball lattice: half-pitch points (i, j), i along x, j along y; a ring two points wide round it -- FINE
+    (m = 2) where a gap holds two tracks or more with a step of the run's grid to spare: a line more between every two
+    (axis_lines)"""
+
+    def __init__(self, pcb, ref, layers, rules, other_c, pairs=False):
         self.ref, self.layers = ref, layers
         fp = pcb.footprints[ref]
         self.pads = list(fp.pads)
@@ -65,8 +109,49 @@ class Array:
         h = self.pt / 2
         self.h = h
         self.x0, self.y0 = xs[0] - 2 * self.hx, ys[0] - 2 * self.hy
-        self.ni = int(round((xs[-1] - xs[0]) / self.hx)) + 5
-        self.nj = int(round((ys[-1] - ys[0]) / self.hy)) + 5
+        ni_c = int(round((xs[-1] - xs[0]) / self.hx)) + 5
+        nj_c = int(round((ys[-1] - ys[0]) / self.hy)) + 5
+        # ---- the gaps' room, each axis: how far either side of a gap's middle a track's centre may stand, between two
+        # balls (the pads' extent along the axis) and between two vias beside the balls (the bar a lane beside a via
+        # is held to on another layer, lattice_ends.via_off's), and so the gap's lines
+        w_, s_, sp_ = fine_rules(rules)
+        clr_, via_ = rules['clearance'], rules['via_size']
+        pl_ = next((l_ for l_ in self.pads[0].layers if l_ in layers), layers[0])
+        bar_v = max(via_ / 2 + clr_ + rules['fan_track'] / 2,
+                    via_ / 2 + clr_ + 0.005 + rules['track'] / 2 + rules.get('grid', 0.025) / 2)
+        self.gaps = {}
+        g_ = rules.get('grid', 0.025)
+        for ax, hh in ((0, self.hx), (1, self.hy)):
+            ext = max(((p.size_x if ax == 0 else p.size_y) / 2 for p in self.pads if pl_ in p.layers or '*.Cu' in p.layers),
+                      default=0.0)
+            room = {'mid': hh - ext - clr_ - w_ / 2, 'ball': hh - bar_v if FINE >= 2 and len(layers) > 1 else -1.0}
+            got = None
+            for centre in ('mid', 'ball'):
+                rm = room[centre]
+                # (A GRID STEP TO SPARE: a gap is taken for two tracks or more only where its room holds them with one
+                # step of the run's own grid left over -- each fit below. What fits by less is lost to the grid the
+                # copper is laid on: the lines stand where the lattice puts them, the tracks off the array's edge on
+                # the grid, and a fit of a few microns does not survive the hand-over)
+                if rm < s_ / 2 + g_ - 1e-9:
+                    continue
+                if pairs and sp_ / 2 + g_ <= rm + 1e-9:
+                    # (a pair coupled: its legs at the pair's own pitch, the spare left to the walls either side)
+                    got = (centre, sp_ / 2, 2, round(rm, 4), True)
+                elif s_ + g_ <= rm + 1e-9:
+                    # (three tracks: the middle line and one each side, two lanes' spacing apart; the spare left to
+                    # the walls)
+                    got = (centre, s_, 3, round(rm, 4), False)
+                else:
+                    # (two tracks: a line each side of the middle, two lanes' spacing apart; the spare left to the
+                    # walls)
+                    got = (centre, s_ / 2, 2, round(rm, 4), False)
+                break
+            self.gaps[ax] = got
+        self.m = 2 if FINE and any(self.gaps.values()) else 1
+        m = self.m
+        self.X = axis_lines(ni_c, self.x0, self.hx, *(self.gaps[0][:2] if self.gaps[0] else (None, 0.0)), m)
+        self.Y = axis_lines(nj_c, self.y0, self.hy, *(self.gaps[1][:2] if self.gaps[1] else (None, 0.0)), m)
+        self.ni, self.nj = len(self.X), len(self.Y)
         self.c = ((xs[0] + xs[-1]) / 2, (ys[0] + ys[-1]) / 2)
         d = (other_c[0] - self.c[0], other_c[1] - self.c[1])
         L = math.hypot(*d) or 1.0
@@ -74,6 +159,10 @@ class Array:
         self.pad_layer = next((l_ for l_ in self.pads[0].layers if l_ in layers), layers[0])
         trk, clr, via = rules['fan_track'], rules['clearance'], rules['via_size']
         self.tight = via / 2 + clr + trk / 2 > h + 1e-6     # (a track half a pitch from a via's centre does not clear it)
+        if self.m > 1:
+            # (FINE: what stands too near what is read point by point, each at its own place -- near_tables -- and no
+            # track is drawn off a via: a point too near one is closed while it stands)
+            self.tight = False
         self.vias_now = set()                               # the sites that carry, or are promised, a via
         # ---- the points a track's centre may stand on, a layer; and the sites a via may stand on
         near = []
@@ -115,7 +204,8 @@ class Array:
                 for l_ in layers}
         v_a = [np.array([v_[k_] for v_ in vias]) for k_ in range(3)]
         h_a = [np.array([h_[k_] for h_ in holes]) for k_ in range(3)]
-        ys = (self.y0 + np.arange(self.nj) * self.hy)[:, None]
+        ys = np.array(self.Y)[:, None]
+        mine_, own_by = {id(p) for p in self.pads}, {}
 
         def by_point(xq, cx, cy, cr, items):
             """{j: the items within their reach `cr` (more) of the point (xq, ys[j])}, each j's in the items' order"""
@@ -126,8 +216,8 @@ class Array:
                     out.setdefault(j_, []).append(items[k_])
             return out
         for i in range(self.ni):
-            xq = self.x0 + i * self.hx
-            near_p = {l_: by_point(xq, on_a[l_][0], on_a[l_][1], on_a[l_][2] + lim_p, on[l_]) for l_ in layers}
+            xq = self.X[i]
+            near_p ={l_: by_point(xq, on_a[l_][0], on_a[l_][1], on_a[l_][2] + lim_p, on[l_]) for l_ in layers}
             near_v = by_point(xq, v_a[0], v_a[1], v_a[2] + lim_v, vias)
             near_h = by_point(xq, h_a[0], h_a[1], h_a[2] + 1e-9, holes)
             for j in range(self.nj):
@@ -140,35 +230,49 @@ class Array:
                     ps_ = near_p[l_].get(j, ())
                     if (all(gap(p, q) >= t_trk for p in ps_) if on[l_] else 9.0 >= t_trk) and v_ok:
                         self.free[l_].add((i, j))
+                    elif m > 1 and l_ == self.pad_layer and v_ok:
+                        bk_ = [p for p in ps_ if gap(p, q) < t_trk]
+                        if len(bk_) == 1 and id(bk_[0]) in mine_:
+                            own_by[(i, j)] = bk_[0]
                     blk |= {p.net_id for p in ps_ if gap(p, q) < t_via}
                     blk |= {n_ for vx, vy, vr, n_ in vs_ if math.hypot(q[0] - vx, q[1] - vy) - vr < t_via}
                 # (a hole too near another's: no net's site -- but the via's own place, which its net may take as its own)
                 if any(1e-3 <= math.hypot(q[0] - vx, q[1] - vy) < rr_ - 1e-6 for vx, vy, rr_ in near_h.get(j, ())):
                     blk.add(0)
-                if not blk:
+                # (FINE: a via stands on a point of the half-pitch lattice alone, as it did; the lines between are the
+                # tracks')
+                if (m > 1 and (i % m or j % m)) or len(blk) > 1 or 0 in blk:
+                    pass
+                elif not blk:
                     self.site_ok.add((i, j))
-                elif len(blk) == 1 and 0 not in blk:
+                else:
                     self.site_nets[(i, j)] = next(iter(blk))
         # ---- THE TRACK BETWEEN two points a track may stand on: a pad standing off the lattice -- a small part under the
         # array, a pad turned off the axes -- can clear both points and not the track joining them. self.cut: a layer ->
         # the steps (a, b), both ways, no track may take
         self.cut = {l_: set() for l_ in layers}
         thr = trk / 2 + clr - 1e-6
-        balls_ = {(int(round((p.global_x - self.x0) / self.hx)), int(round((p.global_y - self.y0) / self.hy))) for p in self.pads}
+        balls_ = {(m * int(round((p.global_x - self.x0) / self.hx)), m * int(round((p.global_y - self.y0) / self.hy))) for p in self.pads}
         from check_drc import point_to_pad_distance
+        # (the steps a lane takes: along a row and a column, and a ball's first on the diagonal -- to the site beside
+        # it, m points on; FINE: a ball's first along the row or the column too, m points on, where the point beside
+        # it is in its own pad -- no track's)
+        steps_ = ((1, 0), (0, 1), (m, m), (m, -m))
         for l_ in layers:
             ends_ = self.free[l_] | balls_
+            past_ = {b_: tuple((m * a_, m * c_) for a_, c_ in ((1, 0), (-1, 0), (0, 1), (0, -1))
+                               if (b_[0] + a_, b_[1] + c_) not in self.free[l_]) for b_ in balls_} if m > 1 else {}
             for p in on[l_]:
                 rc = rch[id(p)] + thr
-                i0, i1 = int((p.global_x - rc - self.x0) / self.hx) - 1, int((p.global_x + rc - self.x0) / self.hx) + 2
-                j0, j1 = int((p.global_y - rc - self.y0) / self.hy) - 1, int((p.global_y + rc - self.y0) / self.hy) + 2
-                for i in range(max(i0, 0), min(i1, self.ni - 1) + 1):
-                    for j in range(max(j0, 0), min(j1, self.nj - 1) + 1):
+                i0, i1 = self.span(0, p.global_x - rc, p.global_x + rc, m)
+                j0, j1 = self.span(1, p.global_y - rc, p.global_y + rc, m)
+                for i in range(i0, i1 + 1):
+                    for j in range(j0, j1 + 1):
                         a = (i, j)
                         if a not in ends_:
                             continue
                         qa = self.xy(a)
-                        for da, dc in ((1, 0), (0, 1), (1, 1), (1, -1)):
+                        for da, dc in steps_ + past_.get(a, ()):
                             b = (i + da, j + dc)
                             if b not in ends_ or (a, b) in self.cut[l_]:
                                 continue
@@ -191,7 +295,120 @@ class Array:
         self.share, self.shared = set(), {}         # the nets whose balls may share a via; site -> the balls sharing it
         self.ball = {}                              # pad number -> its lattice point
         for p in self.pads:
-            self.ball[p.pad_number] = (int(round((p.global_x - self.x0) / self.hx)), int(round((p.global_y - self.y0) / self.hy)))
+            self.ball[p.pad_number] = (m * int(round((p.global_x - self.x0) / self.hx)), m * int(round((p.global_y - self.y0) / self.hy)))
+        # (FINE: the points between a ball and the first points a step of its takes -- m on -- that its own pad keeps
+        # every track off: its own lane's, and a strap's of its net, pass them)
+        self.own = {}
+        for q_, p_ in own_by.items():
+            b_ = self.ball[p_.pad_number]
+            if q_ != b_ and abs(q_[0] - b_[0]) < m and abs(q_[1] - b_[1]) < m:
+                self.own[q_] = b_
+        self._on, self._t_trk, self._rch = on, t_trk, rch     # (pushed_into_pad: the pads a layer's points are read against)
+
+    def pushed_into_pad(self, offs):
+        """HALF-PITCH (m 1): where the field draws a lane's track off a via a step behind it (offs: a layer -> how far,
+        along a row, along a column -- lattice_ends.via_off, as lattice_group draws the field), the points a track may
+        stand on that, so drawn, come nearer a pad's copper than the free test allows -- the track from the drawn point
+        to any point beside it a track may stand on (the point alone where there is none), measured as check_drc
+        measures it. {layer: {point: bits}}, bit b the way ORTH b the point is drawn (the via on the point less it); only
+        points with a via site behind them (site_ok, site_nets)"""
+        from check_drc import segment_to_pad_copper_distance
+        orth = ((1, 0), (-1, 0), (0, 1), (0, -1))
+        sites = self.site_ok | set(self.site_nets)
+        reach = max(self.hx, self.hy) + self._t_trk + 1e-9
+        out = {}
+        for l_, (ox, oy) in offs.items():
+            if ox <= 0 and oy <= 0:
+                continue
+            pads = [p for p in self._on.get(l_, ()) if p.pad_type != 'np_thru_hole']
+            if not pads:
+                continue
+            cx = np.array([p.global_x for p in pads])
+            cy = np.array([p.global_y for p in pads])
+            rr = np.array([self._rch[id(p)] for p in pads])
+            fr = self.free[l_]
+            got = {}
+            for pt in fr:
+                for b, (a, c) in enumerate(orth):
+                    off = ox if a else oy
+                    if off <= 0 or (pt[0] - a, pt[1] - c) not in sites:
+                        continue
+                    q = self.xy(pt)
+                    q2 = (q[0] + a * off, q[1] + c * off)
+                    near = np.nonzero(np.hypot(cx - q2[0], cy - q2[1]) <= rr + reach)[0]
+                    if not len(near):
+                        continue
+                    ends = [self.xy(n_) for n_ in ((pt[0] + 1, pt[1]), (pt[0] - 1, pt[1]), (pt[0], pt[1] + 1), (pt[0], pt[1] - 1))
+                            if n_ in fr] or [q2]
+                    if any(segment_to_pad_copper_distance(q2[0], q2[1], e[0], e[1], pads[k]) < self._t_trk
+                           for k in near.tolist() for e in ends):
+                        got[pt] = got.get(pt, 0) | (1 << b)
+            if got:
+                out[l_] = got
+        return out
+
+    def near_tables(self, rules):
+        """FINE (m > 1): what stands too near what, by a point's place in the lattice's period (2 m along each axis,
+        the lines' pattern repeating): {(i % P, j % P): [(a, c)..]} --
+          tt: another lane's track at (a, c) off a track: their centres nearer than a track and the clearance;
+          tv[k]: a track at (a, c) off a via, or a via off a track -- on the pads' layer (k 0) or another (k 1) --
+              nearer than lattice_ends' via_off bars: the via, the clearance and the track (on another layer the
+              lanes' audit's bar, the wider).
+        Each measured between the two points as the lattice stands them (every track of it laid within w, the wider of
+        the fan-out's and the lanes')"""
+        P = 2 * self.m
+        w, _s, _sp = fine_rules(rules)
+        clr, via = rules['clearance'], rules['via_size']
+        need = w + clr
+        bars = (via / 2 + clr + w / 2,
+                max(via / 2 + clr + w / 2, via / 2 + clr + 0.005 + rules['track'] / 2 + rules.get('grid', 0.025) / 2))
+        step = min(min(b - a for a, b in zip(self.X, self.X[1:])), min(b - a for a, b in zip(self.Y, self.Y[1:])))
+        A = int(math.ceil(max(need, *bars) / step)) + 1
+        tt, tv, td, tdv = {}, ({}, {}), {}, {}
+        for ci in range(P):
+            for cj in range(P):
+                o = (2 * P + ci, 2 * P + cj)
+                qo = self.xy(o)
+                dist = {(a, c): math.hypot(self.xy((o[0] + a, o[1] + c))[0] - qo[0], self.xy((o[0] + a, o[1] + c))[1] - qo[1])
+                        for a in range(-A, A + 1) for c in range(-A, A + 1) if (a, c) != (0, 0)}
+                tt[(ci, cj)] = sorted(k for k, d in dist.items() if d < need - 1e-9)
+                for k_ in (0, 1):
+                    tv[k_][(ci, cj)] = sorted(k for k, d in dist.items() if d < bars[k_] - 1e-9)
+                # (A STEP ON THE DIAGONAL passes a point beside it nearer than it stands to either of the step's ends --
+                # a ball's first step, to the site beside it: td, by the step's way (DIAG's order), the points a track
+                # on which stands too near the step's track though not too near either end's; tdv the via sites so)
+                td[(ci, cj)], tdv[(ci, cj)] = [], []
+                for a_, c_ in ((1, 1), (1, -1), (-1, 1), (-1, -1)):
+                    q1 = self.xy((o[0] + a_, o[1] + c_))
+                    sh, shv = [], []
+                    for (a, c), d0 in sorted(dist.items()):
+                        if (a, c) == (a_, c_):
+                            continue
+                        qq = self.xy((o[0] + a, o[1] + c))
+                        d1 = math.hypot(qq[0] - q1[0], qq[1] - q1[1])
+                        vx, vy = q1[0] - qo[0], q1[1] - qo[1]
+                        t_ = max(0.0, min(1.0, ((qq[0] - qo[0]) * vx + (qq[1] - qo[1]) * vy) / (vx * vx + vy * vy)))
+                        ds = math.hypot(qq[0] - qo[0] - t_ * vx, qq[1] - qo[1] - t_ * vy)
+                        if ds < need - 1e-9 <= min(d0, d1):
+                            sh.append((a, c))
+                        if (ci + a) % self.m == 0 and (cj + c) % self.m == 0 and any(ds < b_ - 1e-9 <= min(d0, d1) for b_ in bars):
+                            shv.append((a, c))
+                    td[(ci, cj)].append(sh)
+                    tdv[(ci, cj)].append(shv)
+        return {'P': P, 'tt': tt, 'tv': tv, 'td': td, 'tdv': tdv}
+
+    def span(self, ax, lo, hi, pad=1):
+        """the points along axis `ax` (0 x, 1 y) from below `lo` to past `hi`, `pad` more each side, on the lattice"""
+        L_ = self.X if ax == 0 else self.Y
+        n_ = len(L_)
+        if self.m == 1:
+            h_ = self.hx if ax == 0 else self.hy
+            o_ = self.x0 if ax == 0 else self.y0
+            a_, b_ = int((lo - o_) / h_) - 1, int((hi - o_) / h_) + 2
+        else:
+            import bisect
+            a_, b_ = bisect.bisect_left(L_, lo) - pad - 1, bisect.bisect_right(L_, hi) + pad
+        return max(a_, 0), min(b_, n_ - 1)
 
     def aug(self, p, seen):
         """ball p a via site of its own, moving the balls matched before it where that frees one"""
@@ -234,7 +451,18 @@ class Array:
         return ok
 
     def xy(self, n):
-        return (self.x0 + n[0] * self.hx, self.y0 + n[1] * self.hy)
+        if self.m == 1:
+            return (self.x0 + n[0] * self.hx, self.y0 + n[1] * self.hy)
+        if 0 <= n[0] < self.ni and 0 <= n[1] < self.nj:
+            return (self.X[n[0]], self.Y[n[1]])
+        # (off the lattice: on along its last step)
+        def one(L_, k):
+            if k < 0:
+                return L_[0] + k * (L_[1] - L_[0])
+            if k >= len(L_):
+                return L_[-1] + (k - len(L_) + 1) * (L_[-1] - L_[-2])
+            return L_[k]
+        return (one(self.X, n[0]), one(self.Y, n[1]))
 
     def face(self, n):
         return 'W' if n[0] == 0 else 'E' if n[0] == self.ni - 1 else 'N' if n[1] == 0 else 'S'

@@ -454,6 +454,28 @@ src/
 
 ## Version History
 
+### 0.24.14 (2026-12-07)
+
+- **`lattice_route` takes a FINE lattice: `m` points to a half pitch, near tables by a point's class**
+  (`lattice_route.rs`, `Mirror::set_fine`). Where a gap between two balls (on the pads' layer) or between two vias
+  beside balls (on another layer) holds two or three tracks with a step of the run's grid to spare
+  (`awx/lattice_array.py`), it gets that many lines and the lattice is `m` times as fine. What stands too near what is
+  then a table by the point's class in the period `2m`, the same tables the Python reads: another lane's track off a
+  track (`ftt`), a via off a track and a track off a via on the pads' layer and on another (`ftv`), and the points a
+  ball's first step on the diagonal passes nearer than either of its ends (`td`), which that step treats as its own.
+  A ball's first diagonal step goes `m` points to the site beside it, each point on the way tested; its first step
+  along a row or a column goes past its own pad, the points inside the pad left off the occupancy test (`way()` reads
+  the long step back). A point pays `sitec` for each site of the pattern another ball wants that stands too near a
+  track on it, so a track passing a site pays as one through it does on the half-pitch lattice. `set_fine` refuses
+  tables of the wrong size; with none given the half-pitch lattice is searched as before.
+- **On the half-pitch lattice, a track kept off a via that would draw it into a pad** (`Mirror::set_push`,
+  `LatticeState.set_push`, `lattice_route(..., pb=)`). The field draws a lane's track a step beside another lane's
+  via a hair off that via. Where a pad of another part stands among the balls, that hair can bring the track nearer
+  the pad than the clearance though the point itself clears it. `Array.pushed_into_pad` measures each point and each
+  way it can be drawn as `check_drc` does; the search treats another lane's via behind such a point as in the way
+  (priced to move it under push), a site another ball wants there as taken (`sitec`), and `taken()` no longer gives
+  such a site to a supply ball.
+
 ### 0.24.13 (2026-12-06)
 
 - **Lattice ends: two lanes' tracks a step apart kept to the rules** (`lattice_route.rs`, `awx/lattice_ends.py`).

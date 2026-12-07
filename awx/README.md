@@ -1383,6 +1383,24 @@ python3 tests/stress/bus_boards.py --cases kintex,h616 --set GROUP_ENDS_LATTICE=
   clears the pads of every layer, other vias by the via's size and the
   clearance, and no filled copper drawing of another net
   (`check_drc.FilledCopperGate`).
+- **A gap that holds two tracks** (`lattice_array.Array.gaps`). Where the
+  board's rules leave room for two or three tracks side by side between two
+  balls on the pads' layer, or between two vias beside balls on another
+  layer, **with one step of the run's own grid to spare**, the lattice is
+  fine along that axis: one line more between every two, a gap's lines two
+  lanes' spacing apart (the wider of the fan-out's and the lanes' track, and
+  the clearance), the spare left to the walls. A gap that holds them by less
+  stays on the half-pitch lattice: copper is laid on the run's grid, and a
+  fit of a few microns does not survive the hand-over. Where no gap of an
+  array holds two, its lattice is the half-pitch one, point for point.
+- **A diff pair in such a gap** (`lattice_ends.couple`). On a bus that
+  carries pairs, a gap that holds a pair at its own pitch (its track and the
+  pair gap) takes its two legs side by side: a pair whose balls stand either
+  side of such a gap leaves the array coupled from between them, or from two
+  vias of its own on another layer. The second costs two vias, so it is taken
+  only where the pair's balls stand `UNCOUPLED_MM` (3 mm) or more inside the
+  array, or where its legs, laid alone, ran that far apart: a pair runs
+  coupled but for a short leg (`tests/test_622_lattice_state.py`).
 - **A lane** (`lattice_ends.route`, the search itself in the Rust module's
   `LatticeState`) is the cheapest path from its ball to the array's edge:
   along the pads' layer, at most one via, then another layer. Its cost is in

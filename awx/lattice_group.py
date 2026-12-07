@@ -402,7 +402,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
     allc = (sum(pads[k][1].global_x for k in lanes) / len(lanes), sum(pads[k][1].global_y for k in lanes) / len(lanes))
     arrays = {}
     for ref, oc in [(sref, allc)] + [(caps[bus]['st']['dref'], cen(sref)) for bus in caps if arr_bus[bus]]:
-        R = RE.Array(Bp, ref, layers, rules, oc)
+        R = RE.Array(Bp, ref, layers, rules, oc, pairs=bool(mate))
         # (the sites a walled pad's lesson names: a via there of that pad's own net alone)
         for (bx_, by_), bn_ in ban.items():
             for i_ in range(R.ni):
@@ -477,7 +477,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                     continue
                 plk = arrays[b_.component_ref].pad_layer
                 R_ = arrays[b_.component_ref]
-                (bx0, by0), (bx1, by1) = R_.xy((2, 2)), R_.xy((R_.ni - 3, R_.nj - 3))
+                (bx0, by0), (bx1, by1) = R_.xy((2 * R_.m, 2 * R_.m)), R_.xy((R_.ni - 1 - 2 * R_.m, R_.nj - 1 - 2 * R_.m))
                 if any(q.net_id == nid[k] and not q.drill and plk not in q.layers and '*.Cu' not in q.layers
                        and bx0 - R_.ptx <= q.global_x <= bx1 + R_.ptx and by0 - R_.pty <= q.global_y <= by1 + R_.pty
                        for ref_, fp_ in Bp.footprints.items() if ref_ not in own_refs for q in fp_.pads):
@@ -958,7 +958,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                 if ok_:
                     return True
                 FL.rip(R, key)
-                forbid |= {p for _L, p in best['pts'][1:]} & (hold | {(h_[0] + a_, h_[1] + c_) for h_ in hold | cut for a_, c_ in ORTH + DIAG})
+                forbid |= {p for _L, p in best['pts'][1:]} & (hold | {q_ for h_ in hold | cut for q_ in FL.around(R, h_)})
                 if best['via'] is not None:
                     forbid.add(best['via'])
             return False
@@ -970,6 +970,10 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
         def blockers(s_):
             """the lanes that keep a via off site s_: a track on it on some layer, a via on it or a step beside it -- and,
             where the rules leave no room beside a via, a track a step beside it with a via past that"""
+            if R.near is not None:
+                # (FINE: a track too near a via there on some layer, a via too near one there)
+                return ({R.occ[L].get(s_) for L in R.occ} | {R.vias.get(s_)} | {R.vias.get((s_[0] + a_, s_[1] + c_)) for a_, c_ in R.vnear}
+                        | {R.occ[L].get((s_[0] + a_, s_[1] + c_)) for L in R.occ for a_, c_ in FL.near_tv(R, L, s_)}) - {None}
             out_ = {R.occ[L].get(s_) for L in R.occ} | {R.vias.get(s_)} | {R.vias.get((s_[0] + a_, s_[1] + c_)) for a_, c_ in ORTH}
             if R.tight:
                 for a_, c_ in ORTH:
@@ -1044,7 +1048,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                         if ok or cut:
                             break
                 if cut:
-                    hold = hold | {(b_[0] + a_, b_[1] + c_) for b_ in cut for a_, c_ in DIAG + ORTH}
+                    hold = hold | {q_ for b_ in cut for q_ in FL.around(R, b_)}
                 if ok:
                     for m_ in sorted(mv, key=lambda v: (v[0] == '#', v)):
                         if not (escape(m_) if m_[0] == '#' else do(name_key[m_], deep + 1)):
@@ -1055,7 +1059,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                 # (undo, exactly: the array as it stood before this try)
                 FL.restore(R, sn_)
                 clash = {p for o_ in olds.values() if o_ for _L, p in o_['pts'][1:]} | {o_['via'] for o_ in olds.values() if o_ and o_['via']}
-                beside = {(h_[0] + a_, h_[1] + c_) for h_ in hold for a_, c_ in ORTH}
+                beside = {q_ for h_ in hold for q_ in FL.beside_site(R, h_)}
                 forbid |= ((used & (hold | beside | clash)) - {ballp}) or ({r['via']} if r['via'] is not None else used - {ballp})
             if old is not None:
                 FL.put(R, name, old)
@@ -1386,7 +1390,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
 
         def hard_(j):
             bj = R.ball[pads[j][e].pad_number]
-            return (sum(1 for a_, c_ in DIAG if R.valid((bj[0] + a_, bj[1] + c_), nid[j])),
+            return (sum(1 for a_, c_ in DIAG if R.valid((bj[0] + R.m * a_, bj[1] + R.m * c_), nid[j])),
                     -min(bj[0], bj[1], R.ni - 1 - bj[0], R.nj - 1 - bj[1]), key_name(j))
         for rnd in range(3):
             bad = [('leg', k) for k in mine if key_name(k) not in R.routes] \
@@ -1604,10 +1608,10 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                     R.resv.match = keep_
                     if gu and not cut_:
                         break
-                    fb_ |= ({p_ for _L, p_ in ra['pts'][1:]} & (hd | {(h_[0] + a_, h_[1] + c_) for h_ in hd | cut_ for a_, c_ in ORTH + DIAG})) or {ra['via']} if ra['via'] else set(p_ for _L, p_ in ra['pts'][1:3])
+                    fb_ |= ({p_ for _L, p_ in ra['pts'][1:]} & (hd | {q_ for h_ in hd | cut_ for q_ in FL.around(R, h_)})) or {ra['via']} if ra['via'] else set(p_ for _L, p_ in ra['pts'][1:3])
                 R.routes, R.occ, R.vias, R.resv.match, R.ver = sv
                 rp = FL.route(R, name, pad, nid[k], layers, pl, inner, lambda L, p: 0.0, set(), push=True)
-                sites = [(b0[0] + a_, b0[1] + c_) for a_, c_ in DIAG]
+                sites = [(b0[0] + R.m * a_, b0[1] + R.m * c_) for a_, c_ in DIAG]
                 log(f'     WHY {name} ({R.ref}.{pad.pad_number}, ball {b0}): bare array -- '
                     + ('NO WAY' if rb is None else f'{len(rb["pts"])} points, via {rb["via"]}, out on {rb["exit"][0]}')
                     + (', on the pads\' layer NO WAY' if rs is None else f', on the pads\' layer {len(rs["pts"])} points')
@@ -2270,19 +2274,26 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
             print(f'  {ref}: {sum(1 for b_, net_ in R.sup.items() if net_ in R.plane_nets)} supply balls -- {len(v_)} vias '
                   f'({sum(1 for x_ in v_ if x_["size"] < via_s - 1e-6)} finer, in a pad), {len(t_)} stubs and straps, {len(left_)} left unserved')
         pushes = {}
-        for vp in R.vias:
-            for a_, c_ in ORTH:
+        # (FINE: no track drawn off a via -- a point too near one was closed while it stood, R.near)
+        pbn_ = getattr(R, 'pb_near', None) or {}
+        for vp in (R.vias if R.near is None else ()):
+            for b_, (a_, c_) in enumerate(ORTH):
                 dl, dl2 = FL.via_off(rules, R.hx if a_ else R.hy)
                 if dl <= 0 and dl2 <= 0:
                     continue
-                q, vq = R.xy((vp[0] + a_, vp[1] + c_)), R.xy(vp)
-                pushes.setdefault((round(q[0], 4), round(q[1], 4)), []).append(((round(vq[0], 4), round(vq[1], 4)), (a_, c_), max(dl, 0.0), max(dl2, 0.0)))
+                pt_ = (vp[0] + a_, vp[1] + c_)
+                q, vq = R.xy(pt_), R.xy(vp)
+                # (the layers where the lanes' audit's hair would draw a track there into a pad: the pads' layer's alone)
+                near_ = frozenset(L_ for L_, v_ in pbn_.items() if v_.get(pt_, 0) >> b_ & 1)
+                pushes.setdefault((round(q[0], 4), round(q[1], 4)), []).append(((round(vq[0], 4), round(vq[1], 4)), (a_, c_), max(dl, 0.0), max(dl2, 0.0), near_))
 
         def off_(q_, own, L_=None):
             """point q_ drawn a hair off each via beside it but its lane's own -- on a layer other than the pads', by
-            what the lanes' route's audit asks of a lane beside a via (FL.via_off)"""
-            i_ = 1 if (L_ is None or L_ == R.pad_layer) else 2
-            ps_ = [(d_[0][0] * d_[i_], d_[0][1] * d_[i_]) for vk_, *d_ in pushes.get((round(q_[0], 4), round(q_[1], 4)), ()) if vk_ != own]
+            what the lanes' route's audit asks of a lane beside a via (FL.via_off), but where that would draw it into a
+            pad (R.pb_near): there by the pads' layer's hair"""
+            ps_ = [(d_[0][0] * d_[i_], d_[0][1] * d_[i_])
+                   for vk_, *d_ in pushes.get((round(q_[0], 4), round(q_[1], 4)), ()) if vk_ != own
+                   for i_ in (1 if (L_ is None or L_ == R.pad_layer or L_ in d_[3]) else 2,)]
             return (q_[0] + sum(d_[0] for d_ in ps_), q_[1] + sum(d_[1] for d_ in ps_))
 
         def draw(r, net_):

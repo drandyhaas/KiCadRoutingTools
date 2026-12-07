@@ -100,6 +100,21 @@ struct Mirror {
     /// asked. `nbh`: the half pitch along a row, along a column
     nb: Vec<(f64, f64, f64)>,
     nbh: (f64, f64),
+    /// FINE (lattice_ends' R.near; Array.near_tables): `fm` points to a half pitch (1: the half-pitch lattice, none
+    /// of the rest asked), `fp` the lines' period (2 fm), `fpl` the pads' layer's row; what stands too near what, by a
+    /// point's class ((i % fp) * fp + j % fp): another lane's track off a track (`ftt`), a via off a track or a track
+    /// off a via (`ftv[0]` on the pads' layer, `ftv[1]` another), as steps; and a step on the diagonal's points beside
+    /// it nearer its track than either end of it (`ftd`, a class -> the diagonal's way, DIR8's order past ORTH ->
+    /// steps: lattice_ends.diag_shadow)
+    fm: i32,
+    fp: i32,
+    fpl: usize,
+    ftt: Vec<Vec<(i32, i32)>>,
+    ftv: [Vec<Vec<(i32, i32)>>; 2],
+    ftd: Vec<Vec<Vec<(i32, i32)>>>,
+    /// HALF-PITCH (lattice_ends' R.pb; Array.pushed_into_pad): a layer's row -> a point's bits, bit b where a track on
+    /// it, drawn off a via a step behind it (the point less ORTH[b]), comes too near a pad; empty: nothing asked
+    pb: Vec<Vec<u8>>,
 }
 
 impl Mirror {
@@ -120,6 +135,76 @@ impl Mirror {
             vnear,
             nb: Vec::new(),
             nbh: (0.0, 0.0),
+            fm: 1,
+            fp: 2,
+            fpl: 0,
+            ftt: Vec::new(),
+            ftv: [Vec::new(), Vec::new()],
+            ftd: Vec::new(),
+            pb: Vec::new(),
+        }
+    }
+
+    /// FINE: the lattice's points `m` to a half pitch, `p` the period, `pl` the pads' layer's row, the near tables
+    /// (`tt` a class, `tv` [pads' layer, another] a class, `td` a class the four diagonals) -- refused unless every
+    /// class is given
+    fn set_fine(
+        &mut self,
+        m: i32,
+        p: i32,
+        pl: usize,
+        tt: Vec<Vec<(i32, i32)>>,
+        tv: Vec<Vec<Vec<(i32, i32)>>>,
+        td: Vec<Vec<Vec<(i32, i32)>>>,
+    ) -> PyResult<()> {
+        let nc = (p * p) as usize;
+        if m < 2
+            || p != 2 * m
+            || pl >= self.layers.len()
+            || tt.len() != nc
+            || tv.len() != 2
+            || tv.iter().any(|t| t.len() != nc)
+            || td.len() != nc
+            || td.iter().any(|t| t.len() != 4)
+        {
+            return Err(PyValueError::new_err(format!(
+                "lattice_route: fine tables refused (m {m}, period {p}, pads' row {pl} of {}, {} track classes, {} via kinds, {} diagonal classes)",
+                self.layers.len(),
+                tt.len(),
+                tv.len(),
+                td.len()
+            )));
+        }
+        let mut tv = tv;
+        let t1 = tv.pop().unwrap_or_default();
+        let t0 = tv.pop().unwrap_or_default();
+        self.fm = m;
+        self.fp = p;
+        self.fpl = pl;
+        self.ftt = tt;
+        self.ftv = [t0, t1];
+        self.ftd = td;
+        Ok(())
+    }
+
+    #[inline]
+    fn fine(&self) -> bool {
+        self.fm > 1
+    }
+
+    /// a point's class in the fine lattice's period
+    #[inline]
+    fn cls(&self, i: i32, j: i32) -> usize {
+        (i.rem_euclid(self.fp) * self.fp + j.rem_euclid(self.fp)) as usize
+    }
+
+    /// a layer's row's kind for the via table: 0 the pads' layer, 1 another
+    #[inline]
+    fn kind(&self, row: usize) -> usize {
+        if row == self.fpl {
+            0
+        } else {
+            1
         }
     }
 
@@ -138,6 +223,31 @@ impl Mirror {
         self.nb = nb;
         self.nbh = nbh;
         Ok(())
+    }
+
+    /// HALF-PITCH: the ways a track drawn off a via beside it comes too near a pad (`rows`: a layer's row, in the
+    /// array's layers' order, a point's bits) -- refused unless each row is the lattice's size
+    fn set_push(&mut self, rows: Vec<Vec<u8>>) -> PyResult<()> {
+        if rows.len() > self.layers.len() || rows.iter().any(|r| r.len() != self.ncell) {
+            return Err(PyValueError::new_err(format!(
+                "lattice_route: tracks drawn into a pad given for {} layers of {} points, the array has {} of {}",
+                rows.len(),
+                rows.first().map_or(0, |r| r.len()),
+                self.layers.len(),
+                self.ncell
+            )));
+        }
+        self.pb = rows;
+        Ok(())
+    }
+
+    /// HALF-PITCH: row k's bits at (i, j) (0 off the lattice, or where nothing is asked)
+    #[inline]
+    fn pb_at(&self, k: usize, i: i32, j: i32) -> u8 {
+        if k >= self.pb.len() {
+            return 0;
+        }
+        self.g.at(i, j).map_or(0, |f| self.pb[k][f])
     }
 
     #[inline]
@@ -240,7 +350,31 @@ impl Mirror {
         if self.pushes_into(i, j, kept) {
             return true;
         }
-        self.vnear.iter().any(|&(a, c)| self.via_at(i + a, j + c) >= 0)
+        if self.fine() {
+            // (FINE: a lane's track too near a via on (i, j), on any layer)
+            let cl = self.cls(i, j);
+            for k in 0..self.layers.len() {
+                for &(a, c) in &self.ftv[self.kind(k)][cl] {
+                    if self.g.at(i + a, j + c).map_or(false, |f| self.cells[k * self.ncell + f] >= 0) {
+                        return true;
+                    }
+                }
+            }
+        }
+        if self.vnear.iter().any(|&(a, c)| self.via_at(i + a, j + c) >= 0) {
+            return true;
+        }
+        // (HALF-PITCH: a lane's track a step beside (i, j) that a via there would draw into a pad, R.pb)
+        for k in 0..self.pb.len() {
+            for (b, &(a, c)) in ORTH.iter().enumerate() {
+                if self.pb_at(k, i + a, j + c) >> b & 1 != 0
+                    && self.g.at(i + a, j + c).map_or(false, |f| self.cells[k * self.ncell + f] >= 0)
+                {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// a via on (i, j) draws a lane's track a step beside it off it, into another lane's track a step past that --
@@ -413,8 +547,12 @@ struct Found {
 
 type Way = (f64, Vec<(usize, i32, i32)>, Option<(i32, i32)>, (usize, i32, i32));
 
+/// FINE (lattice_ends.fine_args): (m, the period, the pads' layer's row, the track table a class, the via tables [the
+/// pads' layer, another] a class)
+type FineArgs = (i32, i32, usize, Vec<Vec<(i32, i32)>>, Vec<Vec<Vec<(i32, i32)>>>, Vec<Vec<Vec<(i32, i32)>>>);
+
 /// the best exit's way from the ball, read back off the points' ways back
-fn way(g: Grid, ncell: usize, prev: &[u8], best: Option<(f64, usize, i32, i32)>) -> Option<Way> {
+fn way(g: Grid, ncell: usize, prev: &[u8], best: Option<(f64, usize, i32, i32)>, fm: i32) -> Option<Way> {
     let (cost, bl, bi, bj) = best?;
     let mut pts: Vec<(usize, i32, i32)> = Vec::new();
     let (mut l, mut i, mut j) = (bl, bi, bj);
@@ -423,8 +561,27 @@ fn way(g: Grid, ncell: usize, prev: &[u8], best: Option<(f64, usize, i32, i32)>)
         match prev[l * ncell + (i * g.nj + j) as usize] {
             0 => break,
             9 => l = 0,
+            k if k >= 17 => {
+                // (FINE: a ball's first step along the row or the column past its own pad, fm points)
+                let (a, c) = DIR8[(k - 17) as usize];
+                for _ in 1..fm {
+                    i -= a;
+                    j -= c;
+                    pts.push((l, i, j));
+                }
+                i -= a;
+                j -= c;
+            }
             k => {
                 let (a, c) = DIR8[(k - 1) as usize];
+                // (a ball's first step on the diagonal: fm points of the lattice, each on the way)
+                if k > 4 {
+                    for _ in 1..fm {
+                        i -= a;
+                        j -= c;
+                        pts.push((l, i, j));
+                    }
+                }
                 i -= a;
                 j -= c;
             }
@@ -520,6 +677,7 @@ fn search<'py>(
     // off a via a step behind it, toward (a, c) -- a via not its own, or a kept site; and whether `me`'s track on
     // (i, j) and `other`'s a step on, toward (a, c), stand nearer than the rules once each is drawn off its vias
     let nb_on = !m.nb.is_empty();
+    let (fine, fm) = (m.fine(), m.fm);
     let drawn_off = |k: usize, i: i32, j: i32, a: i32, c: i32, own: i32| -> f64 {
         let (bi, bj) = (i - a, j - c);
         let w = via_at_cell(bi, bj);
@@ -625,6 +783,70 @@ fn search<'py>(
                     }
                 }
             }
+            let pbits = m.pb_at(lay_k[li], mi, mj);
+            if pbits != 0 {
+                // (HALF-PITCH: a via a step behind the point that would draw its track into a pad -- another lane's
+                // in the way as a track on the point is; a site another ball wants, priced as a track on it)
+                for (b, &(a, c)) in ORTH.iter().enumerate() {
+                    if pbits >> b & 1 == 0 {
+                        continue;
+                    }
+                    let (si, sj) = (mi - a, mj - c);
+                    let w = via_at_cell(si, sj);
+                    if not_leg(w) {
+                        if hard(w) {
+                            return None;
+                        }
+                        x += soft_c * soft(w);
+                    } else if w < 0 {
+                        if let Some(f2) = g.at(si, sj) {
+                            if (pat[f2] >= 0 && pat[f2] != fball as i32) || mat_a[f2] {
+                                x += sitec;
+                            }
+                        }
+                    }
+                }
+            }
+            if fine {
+                // (FINE: another lane's track too near on this layer, a via too near -- in the way as on the point)
+                let cl = m.cls(mi, mj);
+                let k = lay_k[li];
+                if k < m.layers.len() {
+                    for &(a, c) in &m.ftt[cl] {
+                        let o2 = occ_at(k, mi + a, mj + c);
+                        if !not_leg(o2) {
+                            continue;
+                        }
+                        if hard(o2) {
+                            return None;
+                        }
+                        x += soft_c * soft(o2);
+                    }
+                }
+                for &(a, c) in &m.ftv[m.kind(k)][cl] {
+                    let w = via_at_cell(mi + a, mj + c);
+                    if !not_leg(w) {
+                        continue;
+                    }
+                    if hard(w) {
+                        return None;
+                    }
+                    x += soft_c * soft(w);
+                }
+                // (...and a site of the pattern another ball wants, too near the track to keep its via: priced as a
+                // track on the site is -- where the site stands on the point's row or its column, so a track that
+                // passes it beside pays once, as one through it on the half-pitch lattice does)
+                for &(a, c) in &m.ftv[m.kind(k)][cl] {
+                    if (a == 0) == (c == 0) {
+                        continue;
+                    }
+                    if let Some(f2) = g.at(mi + a, mj + c) {
+                        if pat[f2] >= 0 && pat[f2] != fball as i32 {
+                            x += sitec;
+                        }
+                    }
+                }
+            }
             Some(x)
         })();
         cell_x[li * ncell + f] = got.unwrap_or(f64::INFINITY);
@@ -670,15 +892,22 @@ fn search<'py>(
         // step's place here is its bit in a point's cut mask, DIR8's)
         let base = step + dear[li];
         let dp = i.min(ni1 - i).min(j).min(nj1 - j);
-        let ringed = ring != 0.0 && dp <= 1;
-        let nsteps = if li == 0 && (i, j) == ball { 8 } else { 4 };
+        let ringed = ring != 0.0 && dp <= 2 * fm - 1;
+        let at_ball = li == 0 && (i, j) == ball;
+        let nsteps = if at_ball { 8 } else { 4 };
         for (k, &(a, c)) in DIR8.iter().enumerate().take(nsteps) {
-            let (mi, mj) = (i + a, j + c);
-            let (lj, w0) = if k < 4 {
+            // (a ball's first step on the diagonal goes fm points on: to the site beside it. FINE: so does its first
+            // along the row or the column where the point beside it is in its own pad, no track's -- past it)
+            let long_o = fine && at_ball && k < 4 && g.at(i + a, j + c).map_or(true, |tf| free_s[li][tf] == 0);
+            let n = if k < 4 && !long_o { 1 } else { fm };
+            let (mi, mj) = (i + a * n, j + c * n);
+            let (lj, w0) = if long_o {
+                (li, base * n as f64)
+            } else if k < 4 {
                 // (base + 0.0 where the step leaves the ring's depth, as the Python adds it: base itself)
                 (li, if ringed && mi.min(ni1 - mi).min(mj).min(nj1 - mj) == dp { base + ring } else { base })
             } else {
-                (0, step * 1.4)
+                (0, step * 1.4 * n as f64)
             };
             let mf = match g.at(mi, mj) {
                 Some(x) => x,
@@ -693,14 +922,64 @@ fn search<'py>(
             if cut_s[lj][f] & (1u8 << k) != 0 {
                 continue;
             }
-            let cx = match cell(lj, mi, mj, mf) {
+            let mut cx = match cell(lj, mi, mj, mf) {
                 Some(x) => x,
                 None => continue,
             };
+            if n > 1 {
+                // (...each point on the way stood on as the last -- but one in the ball's own pad, no track's: the
+                // step's cut bit has the track past it clear of every other pad)
+                let mut ok = true;
+                for t in 1..n {
+                    let (ti, tj) = (i + a * t, j + c * t);
+                    let tf = match g.at(ti, tj) {
+                        Some(x) => x,
+                        None => {
+                            ok = false;
+                            break;
+                        }
+                    };
+                    if at_ball && free_s[lj][tf] == 0 {
+                        continue;
+                    }
+                    match cell(lj, ti, tj, tf) {
+                        Some(x) => cx += x,
+                        None => {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                if !ok {
+                    continue;
+                }
+            }
+            if fine && k >= 4 {
+                // (FINE: the step on the diagonal passes points beside it nearer its track than its own points stand
+                // -- lattice_ends.diag_shadow: another lane's track on one is in the way, as on the step's points)
+                let mut ok = true;
+                'shadow: for t in 0..n {
+                    let (si, sj) = (i + a * t, j + c * t);
+                    for &(oa, oc) in &m.ftd[m.cls(si, sj)][k - 4] {
+                        let o2 = occ_at(lay_k[lj], si + oa, sj + oc);
+                        if !not_leg(o2) {
+                            continue;
+                        }
+                        if hard(o2) {
+                            ok = false;
+                            break 'shadow;
+                        }
+                        cx += soft_c * soft(o2);
+                    }
+                }
+                if !ok {
+                    continue;
+                }
+            }
             let w = w0 + cx;
             if d + w < dist[s] {
                 dist[s] = d + w;
-                prev[s] = k as u8 + 1;
+                prev[s] = if long_o { 17 + k as u8 } else { k as u8 + 1 };
                 hq.push(entry(d + w, lj, mi, mj));
             }
         }
@@ -767,6 +1046,43 @@ fn search<'py>(
                         }
                     }
                 }
+                if !m.pb.is_empty() {
+                    // (HALF-PITCH: a lane's track a step beside the via that it would draw into a pad: in the way)
+                    for (b, &(a, c)) in ORTH.iter().enumerate() {
+                        for &k in &all_k {
+                            if m.pb_at(k, i + a, j + c) >> b & 1 == 0 {
+                                continue;
+                            }
+                            let o = occ_at(k, i + a, j + c);
+                            if !not_leg(o) {
+                                continue;
+                            }
+                            if hard(o) {
+                                return Ok(None);
+                            }
+                            x += soft_c * soft(o);
+                        }
+                    }
+                }
+                if fine {
+                    // (FINE: a lane's track too near the via, on any layer)
+                    let cl = m.cls(i, j);
+                    for &k in &all_k {
+                        if k >= m.layers.len() {
+                            continue;
+                        }
+                        for &(a, c) in &m.ftv[m.kind(k)][cl] {
+                            let o = occ_at(k, i + a, j + c);
+                            if !not_leg(o) {
+                                continue;
+                            }
+                            if hard(o) {
+                                return Ok(None);
+                            }
+                            x += soft_c * soft(o);
+                        }
+                    }
+                }
                 if tight {
                     for &(a, c) in ORTH.iter() {
                         let (bi, bj) = (i + a, j + c);
@@ -814,7 +1130,7 @@ fn search<'py>(
 #[pyfunction]
 #[pyo3(signature = (ni, nj, ball, lay, layers, free, cut, pat, vcache, valid, net, occ, vias, matched, forbid, keep,
                     leg, push, tight, vnear, step, dear, ring, soft_c, rip, sitec, via_c, inpad, pat_c, pat_site,
-                    via_beside, exit_cost, nb=Vec::new(), nbh=(0.0, 0.0)))]
+                    via_beside, exit_cost, nb=Vec::new(), nbh=(0.0, 0.0), fine=None, pb=Vec::new()))]
 #[allow(clippy::too_many_arguments)]
 pub fn lattice_route<'py>(
     py: Python<'py>,
@@ -852,6 +1168,8 @@ pub fn lattice_route<'py>(
     exit_cost: &Bound<'py, PyAny>,
     nb: Vec<(f64, f64, f64)>,
     nbh: (f64, f64),
+    fine: Option<FineArgs>,
+    pb: Vec<Vec<u8>>,
 ) -> PyResult<Option<Way>> {
     let mut lname: Vec<String> = layers.clone();
     for l in &lay {
@@ -861,6 +1179,12 @@ pub fn lattice_route<'py>(
     }
     let mut m = Mirror::new(ni, nj, lname, tight, vnear);
     m.set_nb(nb, nbh)?;
+    if let Some((fm, fp, fpl, tt, tv, td)) = fine {
+        m.set_fine(fm, fp, fpl, tt, tv, td)?;
+    }
+    if !pb.is_empty() {
+        m.set_push(pb)?;
+    }
     m.load(occ, vias)?;
     let q = Ask::read(
         &m, ball, lay, layers, net, matched, forbid, keep, leg, push, step, dear, ring, soft_c, rip, sitec, via_c, inpad,
@@ -868,7 +1192,7 @@ pub fn lattice_route<'py>(
     )?;
     let mut vcache = vcache;
     let got = search(py, &m, &q, free, cut, pat.as_slice()?, vcache.as_slice_mut()?, valid, exit_cost, &[])?;
-    Ok(way(m.g, m.ncell, &got.prev, got.best))
+    Ok(way(m.g, m.ncell, &got.prev, got.best, m.fm))
 }
 
 /// What the plan of the other balls' copper reads that never changes once an array is prepared (lattice_ends.serve):
@@ -946,14 +1270,21 @@ fn serve_left(m: &Mirror, b: &Balls, mnet: &[i64]) -> Vec<usize> {
         }};
     }
     // a via on s would close a strap planned: one beside s with a via on its other side
+    let fm = m.fm;
+    let tv_pl = |i: i32, j: i32| -> &Vec<(i32, i32)> { &m.ftv[m.kind(b.pl)][m.cls(i, j)] };
     macro_rules! closes {
         ($s:expr) => {{
             let (i, j) = xy($s);
-            m.tight
-                && ORTH.iter().any(|&(a, c)| {
-                    g.at(i + a, j + c).map_or(false, |f| mids[f])
-                        && (via_l(i + 2 * a, j + 2 * c) || vnet_at!(i + 2 * a, j + 2 * c))
-                })
+            if m.fine() {
+                // (FINE: a strap planned too near s)
+                tv_pl(i, j).iter().any(|&(a, c)| g.at(i + a, j + c).map_or(false, |f| mids[f]))
+            } else {
+                m.tight
+                    && ORTH.iter().any(|&(a, c)| {
+                        g.at(i + a, j + c).map_or(false, |f| mids[f])
+                            && (via_l(i + 2 * a, j + 2 * c) || vnet_at!(i + 2 * a, j + 2 * c))
+                    })
+            }
         }};
     }
     // every ball a strap reaches from the served ball b0
@@ -964,29 +1295,50 @@ fn serve_left(m: &Mirror, b: &Balls, mnet: &[i64]) -> Vec<usize> {
                 let net = b.net[bb];
                 let (i, j) = xy(b.cell[bb]);
                 for &(a, c) in ORTH.iter() {
-                    let n2 = match g.at(i + 2 * a, j + 2 * c) {
+                    let n2 = match g.at(i + 2 * fm * a, j + 2 * fm * c) {
                         Some(f) if b.at[f] >= 0 => b.at[f] as usize,
                         _ => continue,
                     };
                     if b.net[n2] != net || own[n2] >= 0 {
                         continue;
                     }
-                    let (mi, mj) = (i + a, j + c);
-                    let mid = match g.at(mi, mj) {
-                        Some(f) => f,
-                        None => continue,
-                    };
-                    if !b.free0[mid] || cells[b.pl * ncell + mid] >= 0 || cells[vrow + mid] >= 0 || vnet[mid] != NO_NET {
-                        continue;
+                    // (the strap's points: between the ball and the next, 2 fm - 1 of them)
+                    let mut pts: Vec<usize> = Vec::with_capacity((2 * fm - 1) as usize);
+                    let mut ok = true;
+                    for t in 1..2 * fm {
+                        let (mi, mj) = (i + t * a, j + t * c);
+                        let mid = match g.at(mi, mj) {
+                            Some(f) => f,
+                            None => {
+                                ok = false;
+                                break;
+                            }
+                        };
+                        if !b.free0[mid] || cells[b.pl * ncell + mid] >= 0 || cells[vrow + mid] >= 0 || vnet[mid] != NO_NET {
+                            ok = false;
+                            break;
+                        }
+                        if m.fine() {
+                            if tv_pl(mi, mj).iter().any(|&(x, y)| via_l(mi + x, mj + y) || vnet_at!(mi + x, mj + y)) {
+                                ok = false;
+                                break;
+                            }
+                        } else if m.tight
+                            && (via_l(mi + c, mj + a) || vnet_at!(mi + c, mj + a))
+                            && (via_l(mi - c, mj - a) || vnet_at!(mi - c, mj - a))
+                        {
+                            ok = false;
+                            break;
+                        }
+                        pts.push(mid);
                     }
-                    if m.tight
-                        && (via_l(mi + c, mj + a) || vnet_at!(mi + c, mj + a))
-                        && (via_l(mi - c, mj - a) || vnet_at!(mi - c, mj - a))
-                    {
+                    if !ok {
                         continue;
                     }
                     own[n2] = b.cell[bb] as i64;
-                    mids[mid] = true;
+                    for mid in pts {
+                        mids[mid] = true;
+                    }
                     stack.push(n2);
                 }
             }
@@ -1112,19 +1464,24 @@ fn serve_left(m: &Mirror, b: &Balls, mnet: &[i64]) -> Vec<usize> {
             }
             let (bi, bj) = xy(b.cell[bb]);
             let (ti, tj) = xy(own[bb] as usize);
-            (ti - bi).abs() + (tj - bj).abs() == 2 && (ti == bi || tj == bj)
+            (ti - bi).abs() + (tj - bj).abs() == 2 * fm && (ti == bi || tj == bj)
         })
         .collect();
     for bb in hang {
         let (bi, bj) = xy(b.cell[bb]);
         let (ti, tj) = xy(own[bb] as usize);
-        let mid = (((bi + ti) / 2) * g.nj + (bj + tj) / 2) as usize;
-        mids[mid] = false; // (its own strap is no strap to close)
+        let (a, c) = ((ti - bi) / (2 * fm), (tj - bj) / (2 * fm));
+        let pts: Vec<usize> = (1..2 * fm).map(|t| ((bi + t * a) * g.nj + bj + t * c) as usize).collect();
+        for &mid in &pts {
+            mids[mid] = false; // (its own strap is no strap to close)
+        }
         if let Some(s) = site_for!(bb) {
             vnet[s] = b.net[bb];
             own[bb] = s as i64;
         } else {
-            mids[mid] = true;
+            for &mid in &pts {
+                mids[mid] = true;
+            }
         }
     }
     by_cell.iter().copied().filter(|&bb| own[bb] < 0).map(|bb| b.cell[bb]).collect()
@@ -1256,6 +1613,31 @@ impl LatticeState {
             balls: None,
             loads: 0,
         })
+    }
+
+    /// FINE (lattice_ends.fine_args): the lattice's points m to a half pitch, and what stands too near what (Mirror)
+    #[pyo3(signature = (m, p, pl, tt, tv, td))]
+    fn set_fine(
+        &mut self,
+        m: i32,
+        p: i32,
+        pl: usize,
+        tt: Vec<Vec<(i32, i32)>>,
+        tv: Vec<Vec<Vec<(i32, i32)>>>,
+        td: Vec<Vec<Vec<(i32, i32)>>>,
+    ) -> PyResult<()> {
+        self.m.set_fine(m, p, pl, tt, tv, td)?;
+        self.trees.clear();
+        self.trees_size = 0;
+        Ok(())
+    }
+
+    /// HALF-PITCH (lattice_ends.push_args): the ways a track drawn off a via beside it comes too near a pad (Mirror)
+    fn set_push(&mut self, rows: Vec<Vec<u8>>) -> PyResult<()> {
+        self.m.set_push(rows)?;
+        self.trees.clear();
+        self.trees_size = 0;
+        Ok(())
     }
 
     /// lattice_ends.put, followed: lane `leg`'s route stands on its points (all but the first) and its via, the routes
@@ -1418,13 +1800,13 @@ impl LatticeState {
                 // costs no less than the best -- no farther than the kept one went, or the kept one ran out)
                 if done || t.found.stop.is_infinite() || best.map_or(false, |b| b.0 <= t.found.stop) {
                     self.kept_hits += 1;
-                    return Ok(way(g, ncell, &t.found.prev, best));
+                    return Ok(way(g, ncell, &t.found.prev, best, self.m.fm));
                 }
             }
         }
         let mut vcache = vcache;
         let found = search(py, m, &q, free, cut, pat.as_slice()?, vcache.as_slice_mut()?, valid, exit_cost, &seen)?;
-        let got = way(g, ncell, &found.prev, found.best);
+        let got = way(g, ncell, &found.prev, found.best, self.m.fm);
         // ---- kept, in the place of the one of its name
         let size = m.c16.len() * 2 + 2 * ncell + found.prev.len() + 16 * found.exits.len() + 256;
         if self.trees_size + size > TREES_MAX {
