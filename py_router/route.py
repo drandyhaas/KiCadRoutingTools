@@ -2808,6 +2808,19 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                 keep_input_copper: bool = False,
                 smoothing: bool = True,
                 rip_existing_nets: Optional[List[str]] = None,
+                # Which of `rip_existing_nets` the OPERATOR named. None: all of
+                # them (a top-level call). The reconciliation sub-run passes
+                # the outer run's list, since its own carries the blockers the
+                # engine granted itself authority over (#103, #572, #1763) --
+                # for those an earlier step's connected net still outranks
+                # what the run lays (earlier_nets).
+                operator_rip_nets: Optional[List[str]] = None,
+                # The nets the STEP is routing, by name. None: this run's own
+                # (a top-level call). The reconciliation sub-run passes the
+                # outer run's, since to it every net on the outer run's board
+                # is pre-existing: only a net outside the step's scope is an
+                # earlier step's (earlier_nets).
+                step_scope_nets: Optional[List[str]] = None,
                 # Net name patterns whose matches are protected for THIS run
                 # (reason 'user') and persisted to the output .kicad_pro like
                 # a routed diff pair's record: no rip glob, --rip-blocker-nets
@@ -4534,6 +4547,14 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                 continue
             if matches_net_filter(net.name, rip_existing_nets, _bn_rip):
                 existing_rippable.append(nid)
+        _op_pats = (rip_existing_nets if operator_rip_nets is None
+                    else operator_rip_nets)
+        # A run ledger, unioned as _rip_authority_ids is.
+        pcb_data._operator_rip_ids = (
+            set(getattr(pcb_data, '_operator_rip_ids', None) or ())
+            | {nid for nid in existing_rippable if _op_pats
+               and matches_net_filter(pcb_data.nets[nid].name, _op_pats,
+                                      _bn_rip)})
         # #521: protected nets (length-matched groups, routed diff pairs --
         # recorded in the sibling .kicad_pro by the step that made them) are
         # excluded from COLLATERAL rips. Naming a net exactly (no glob) in
@@ -4689,6 +4710,9 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     # supply pad's via had taken up -- took up a third net's escape and left
     # it a stub: the tap stood, counted as one net routed again, and the
     # third net shipped open.
+    _step_scope_names = sorted(pcb_data.nets[_n].name
+                               for _n in set(all_net_ids_to_route)
+                               if _n in pcb_data.nets)
     if (rip_preexisting
             if rip_preexisting is not None
             else final_reconcile and os.environ.get('KICAD_RIP_PREEXISTING', '1') != '0'):
@@ -5488,6 +5512,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     # never disturbed.
     _pe_ripped_reg = getattr(pcb_data, '_preexisting_rips', None) or {}
     _pe_outcomes: Dict[str, str] = {}
+    _en_report: Dict[str, object] = {}
     _pe_attackers: Dict[str, List[str]] = {}
     _victim_retry_names: List[str] = []
     if _pe_ripped_reg:
@@ -5598,6 +5623,18 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                 print(f"  Pre-existing victim '{_pe_ripped_reg[_rid]}': "
                       f"partial reroute left pads disconnected -- original "
                       f"copper restored (no silent casualties)")
+            # A net an earlier step connected stays connected: the victims
+            # the passes above left open get their input copper back, the
+            # copper this run laid in their corridor giving way (earlier_nets).
+            from earlier_nets import make_earlier_nets_whole
+            _en_report, _en_delta = make_earlier_nets_whole(
+                pcb_data, config, state, routed_net_ids, routed_net_paths,
+                routed_results, remaining_net_ids, results,
+                track_proximity_cache, layer_map, base_obstacles,
+                all_unrouted_net_ids,
+                operator_named=getattr(pcb_data, '_operator_rip_ids', None),
+                step_scope=step_scope_nets)
+            successful += _en_delta
         print(f"\nPre-existing rip outcome(s) ({len(_pe_ripped_reg)} net(s)):")
         for _rid in sorted(_pe_ripped_reg):
             _rname = _pe_ripped_reg[_rid]
@@ -5616,7 +5653,15 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                 _out_pe = ('NOT RECOVERED (still open; see '
                            'terminal_restores/reconciliation)')
             elif _r_pe.get('is_existing_route'):
-                _out_pe = 'original copper restored'
+                # A piece-wise restore (#134's last resort) is the net's
+                # input copper too, less the pieces that no longer clear.
+                _orig_en = (getattr(pcb_data, '_preexisting_originals', None)
+                            or {}).get(_rid)
+                _out_pe = ('original copper restored'
+                           if _orig_en is None or _r_pe is _orig_en[0]
+                           or _pe_connected(_rid) else
+                           'original copper restored IN PART (pads '
+                           'disconnected; the rest of its corridor is taken)')
                 if any(r.get('extends') is _r_pe for r in results):
                     _out_pe += ', joined by rescue/escalation copper'
             elif not _pe_connected(_rid):
@@ -7112,6 +7157,13 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         # Main-pass pre-existing rips (0805): {victim net: outcome}. Key
         # absent when no pre-existing net was ripped.
         summary['preexisting_rips'] = _pe_outcomes
+    if any(_en_report.get(_k) for _k in ('restored', 'displaced', 'refused')):
+        # Pre-existing victims that were connected on the input and open at
+        # the end of the main pass: `restored` got their input copper back,
+        # `displaced` are this run's nets taken off for them (each 'rerouted'
+        # or 'open'), `refused` the victims still open with the nets holding
+        # their corridor. Key absent when there was no such victim.
+        summary['earlier_nets'] = _en_report
     if _pe_attackers:
         # #1807: {victim net: [the nets it was ripped for, in order]} -- the
         # structured twin of preexisting_rips' "[was blocking ...]" text,
@@ -9041,6 +9093,12 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
             # partial copper (and thrash on a second failure).
             _rk.update(final_reconcile=False, skip_routing=False,
                        force_reroute=False, rip_preexisting=False)
+            _rk['operator_rip_nets'] = list(
+                operator_rip_nets if operator_rip_nets is not None
+                else (rip_existing_nets or []))
+            _rk['step_scope_nets'] = list(
+                step_scope_nets if step_scope_nets is not None
+                else _step_scope_names)
             # #572 (fix direction 2): hand the oracle's EXACT unroutable
             # links to the sub-run as forced edges. Without them the
             # sub-run's model-credited connectivity both skips the custody
