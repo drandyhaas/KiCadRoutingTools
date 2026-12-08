@@ -8663,6 +8663,37 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                     net_ids_by_name=oracle_net_ids_by_name(pcb_data.nets))
                 print(f"  [finalize timing] oracle leg: "
                       f"{_time9.time() - _t9:.1f}s")
+                # A pour piece the oracle could not weld back because a
+                # route of this run cut it off: that route moves round it
+                # (pour_cut_exchange, a transaction kept only on KiCad's
+                # verdict). It edits the oracle's board and returns its
+                # copper in the oracle's keys: the GUI merges it below the
+                # way it merges the oracle's.
+                _cut9 = None
+                if _orc.get('available') and _orc.get('remaining_links'):
+                    from pour_cut_exchange import (movable_copper as _mc9,
+                                                   repair_cut_pieces as _rcp9)
+                    _mov9 = _mc9(pcb_data, results)
+                    if _mov9:
+                        _cut9 = _rcp9(
+                            _orc_file9, _orc['remaining_links'], _mov9, _ocfg,
+                            project_from=input_file,
+                            net_clearances_by_name=_ncbn9,
+                            net_widths_by_name=_wbn9,
+                            net_ids_by_name=oracle_net_ids_by_name(
+                                pcb_data.nets))
+                        if _cut9['tried']:
+                            summary['pour_cut_exchange'] = {
+                                k: _cut9[k] for k in ('repaired', 'tried',
+                                                      'time')}
+                        if _cut9['repaired']:
+                            _rep9 = set(_cut9['repaired'])
+                            _left9 = [l for l in _orc['remaining_links']
+                                      if l[0] not in _rep9]
+                            _orc['remaining'] = max(
+                                0, (_orc.get('remaining') or 0)
+                                - (len(_orc['remaining_links']) - len(_left9)))
+                            _orc['remaining_links'] = _left9
                 # #713 item 3: this leg had NO summary key at all, so an
                 # `available: False` -- the authoritative zone-aware check
                 # never running -- was invisible to every JSON_SUMMARY
@@ -8689,6 +8720,11 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                         _orc, results_data, pcb_data, all_swap_segments,
                         all_swap_vias, '(plane finalize oracle)',
                         'Plane finalize oracle (GUI)')
+                    if _cut9 and _cut9['repaired']:
+                        _merge_staged_oracle_copper(
+                            _cut9, results_data, pcb_data, all_swap_segments,
+                            all_swap_vias, '(pour cut exchange)',
+                            'Pour cut exchange (GUI)')
                 try:
                     import json as _json9
                     print('JSON_ORACLE: ' + _json9.dumps(
@@ -9092,6 +9128,13 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
             # told not to touch it (ottercast: 52 dogbone stubs became a
             # 757-segment GND web). Explicit --rip-existing-nets from the
             # operator is honored as given; only the escalation filters.
+            def _plan_kept103():
+                # A net this run's plan routed is no rip candidate of a lap
+                # (plan_together.KEPT, dropped from existing_rippable): a
+                # grant naming it is never used, so no message claims it.
+                return (sys.modules['plan_together'].KEPT
+                        if 'plan_together' in sys.modules else set())
+
             def _filter_rip_hints103(_names):
                 # GUARD-based, not scope-based (2026-08-06): the old filter
                 # dropped every blocker outside --nets, which killed legit
@@ -9198,9 +9241,10 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                     return False
                 _rk['rip_existing_nets'] = list(dict.fromkeys(
                     list(_have) + _fresh))
-                print(f"  Reconciliation lap authority (#572): rip "
-                      f"authority over forced-link blockers "
-                      f"{', '.join(_fresh)} -- one more lap")
+                from finer_grid_rung import authority_words as _aw572
+                print(f"  Reconciliation lap authority (#572): forced-link "
+                      f"blockers{_aw572(_fresh, _plan_kept103())} -- one "
+                      f"more lap")
                 return True
 
             if not _esc_on and _hinted:
@@ -9324,8 +9368,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                 print(f"  Finer-grid rung (#1763): {len(_names)} net(s) still "
                       f"boxed in at grid {_rung1763['grid']:g} -- one more "
                       f"lap at grid {_fine:g} ({_cells / 1e6:.1f}M cells)"
-                      + (f" with rip authority over {', '.join(_fresh)}"
-                         if _fresh else "")
+                      + _fgr1763.authority_words(_fresh, _plan_kept103())
                       + f": {', '.join(_names)}")
                 return _names
 

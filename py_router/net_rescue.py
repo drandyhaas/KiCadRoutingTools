@@ -2011,6 +2011,163 @@ def route_boxed_first(pcb_data, config, net_ids, net_clearances=None, keep=None,
     return out, set(gave)
 
 
+def _rejoin_parts(pcb_data, net_id, config, net_clearances, parts_goal):
+    """The net's parts joined again by this module's search, each way laid as it is found, until it stands in no more
+    than `parts_goal` parts -> its part count after (the ways it laid stay on the board; the caller undoes them)."""
+    from pcb_modification import add_route_to_pcb_data
+    num, comp_points, comp_pads = _net_component_info(pcb_data, net_id)
+    failed, tries = set(), _gap_tries(num)
+    while num > parts_goal and tries > 0:
+        tries -= 1
+        main = _main_component(comp_pads)
+        gaps = []
+        for cid, pts in comp_points.items():
+            if cid == main or cid not in comp_pads:
+                continue
+            pair = _closest_pair(comp_points[main], pts)
+            if pair is None:
+                continue
+            key = (round((pair[1] + pair[3]) / 2, 2), round((pair[2] + pair[4]) / 2, 2))
+            if key not in failed:
+                gaps.append((pair[0], key, pair, cid))
+        if not gaps:
+            break
+        _d, key, gap, cid = min(gaps)
+        isl = {(round(x, 3), round(y, 3)) for x, y in comp_points.get(cid, [])}
+        isl.update((round(p.global_x, 3), round(p.global_y, 3)) for p in comp_pads.get(cid, []))
+        result, _used = _attempt_edge(pcb_data, net_id, gap, config, net_clearances, island_points=isl, fit_gap=True)
+        if result is None:
+            failed.add(key)
+            continue
+        add_route_to_pcb_data(pcb_data, result, debug_lines=config.debug_lines)
+        n2, comp_points, comp_pads = _net_component_info(pcb_data, net_id)
+        if n2 >= num:
+            failed.add(key)
+            continue
+        num = n2
+    return num
+
+
+def _exchange_gap(state, net_id, gap, island_points, net_clearances):
+    """A GAP OF A NET WHOSE ONLY WAY ANOTHER NET'S ROUTE OF THIS RUN TAKES, asked with that route moved: a transaction
+    -> (the gap's result, its rung config, {moved net id: (pieces taken, pieces laid)}), or None with the board as it
+    was.
+
+    The gap is asked again (fit_gap, as the second window asks it) with the routes of this run of the other nets in
+    the gap's box and RESCUE_EXCHANGE_WINDOW round it taken off the board: only the routes protected_nets.
+    exchange_refusal lifts (never copper the step was handed, locked or held copper). Where it now has a way, the
+    pieces of those routes the way cannot stand beside are taken, the way is laid, and each net that lost a piece is
+    joined again by this module's search in free space (no further move). The transaction is kept only if the net has
+    fewer parts, every moved net as few as before, and no pour the new copper reaches has a pad more off it; the moved
+    nets' results then hold their new copper in place of what was taken. Otherwise the board is restored exactly.
+    On success the gap's own copper is NOT on the board: the caller lays it as any rescued gap's."""
+    from types import SimpleNamespace
+    from kicad_parser import is_immutable_copper
+    from protected_nets import exchange_refusal
+    from rip_restore import _conflict_sweep
+    pcb_data, config = state.pcb_data, state.config
+    routed = getattr(state, 'routed_results', None) or {}
+    mark = getattr(pcb_data, '_input_copper', None)
+    handed = mark[0] if mark else frozenset()
+    owner = {}
+    for nid, r in routed.items():
+        if nid == net_id or not r or exchange_refusal(pcb_data, nid):
+            continue
+        for o in list(r.get('new_segments') or ()) + list(r.get('new_vias') or ()):
+            if id(o) not in handed and not is_immutable_copper(o):
+                owner[id(o)] = nid
+    if not owner:
+        return None
+    _d, ax, ay, bx, by = gap
+    m = defaults.RESCUE_EXCHANGE_WINDOW
+    x0, y0, x1, y1 = min(ax, bx) - m, min(ay, by) - m, max(ax, bx) + m, max(ay, by) + m
+    lift_s = [s for s in pcb_data.segments if id(s) in owner
+              and max(s.start_x, s.end_x) >= x0 and min(s.start_x, s.end_x) <= x1
+              and max(s.start_y, s.end_y) >= y0 and min(s.start_y, s.end_y) <= y1]
+    lift_v = [v for v in pcb_data.vias if id(v) in owner and x0 <= v.x <= x1 and y0 <= v.y <= y1]
+    if not lift_s and not lift_v:
+        return None
+    segs0, vias0 = list(pcb_data.segments), list(pcb_data.vias)
+
+    def _restore():
+        pcb_data.segments[:] = segs0
+        pcb_data.vias[:] = vias0
+        pcb_data._copper_epoch = getattr(pcb_data, '_copper_epoch', 0) + 1
+
+    lifted = {id(o) for o in lift_s + lift_v}
+    pcb_data.segments[:] = [s for s in segs0 if id(s) not in lifted]
+    pcb_data.vias[:] = [v for v in vias0 if id(v) not in lifted]
+    pcb_data._copper_epoch = getattr(pcb_data, '_copper_epoch', 0) + 1
+    try:
+        result, used_cfg = _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
+                                         island_points=island_points, fit_gap=True)
+    finally:
+        _restore()
+    if result is None:
+        return None
+    way_s, way_v = list(result['new_segments']), list(result.get('new_vias') or [])
+    way = SimpleNamespace(segments=way_s, vias=way_v)
+    take = [o for o in lift_s if _conflict_sweep(way, config, set(), [o], [])]
+    take += [o for o in lift_v if _conflict_sweep(way, config, set(), [], [o])]
+    moved = sorted({owner[id(o)] for o in take})
+    before = {n: _net_component_info(pcb_data, n)[0] for n in moved}
+    num0 = _net_component_info(pcb_data, net_id)[0]
+    taken = {id(o) for o in take}
+    pcb_data.segments[:] = [s for s in segs0 if id(s) not in taken] + way_s
+    pcb_data.vias[:] = [v for v in vias0 if id(v) not in taken] + way_v
+    pcb_data._copper_epoch = getattr(pcb_data, '_copper_epoch', 0) + 1
+    ok = True
+    for n in moved:
+        if _rejoin_parts(pcb_data, n, config, net_clearances, before[n]) > before[n]:
+            ok = False
+            break
+    if ok:
+        ok = _net_component_info(pcb_data, net_id)[0] < num0
+    laid_s, laid_v = [], []
+    if ok:
+        old_s, old_v = {id(s) for s in segs0}, {id(v) for v in vias0}
+        way_ids = {id(o) for o in way_s + way_v}
+        laid_s = [s for s in pcb_data.segments if id(s) not in old_s and id(s) not in way_ids]
+        laid_v = [v for v in pcb_data.vias if id(v) not in old_v and id(v) not in way_ids]
+        # (the pours all the new copper reaches: none may have a pad more off it than on the board it started from)
+        pours = sorted({n for s, v in ((way_s, way_v), (laid_s, laid_v))
+                        for n in _pour_nets_reached(pcb_data, net_id, s, v)} - set(moved))
+        if pours:
+            after = {n: _net_component_info(pcb_data, n)[0] for n in pours}
+            now_s, now_v = list(pcb_data.segments), list(pcb_data.vias)
+            _restore()
+            ok = all(after[n] <= _net_component_info(pcb_data, n)[0] for n in pours)
+            pcb_data.segments[:] = now_s
+            pcb_data.vias[:] = now_v
+            pcb_data._copper_epoch = getattr(pcb_data, '_copper_epoch', 0) + 1
+    if not ok:
+        _restore()
+        return None
+    out = {}
+    for n in moved:
+        r = routed[n]
+        gone = {id(o) for o in take if owner[id(o)] == n}
+        mine_s = [s for s in laid_s if s.net_id == n]
+        mine_v = [v for v in laid_v if v.net_id == n]
+        for key, mine in (('new_segments', mine_s), ('new_vias', mine_v)):
+            if r.get(key) is None:
+                r[key] = []
+            r[key][:] = [o for o in r[key] if id(o) not in gone] + mine
+        out[n] = ([o for o in take if owner[id(o)] == n], mine_s + mine_v)
+        record_net_event(state, n, "exchange_moved",
+                         {"for_net": pcb_data.nets[net_id].name,
+                          "taken": len(out[n][0]), "laid": len(out[n][1])})
+    # (the gap's own way leaves the board: the caller lays it)
+    way_ids = {id(o) for o in way_s + way_v}
+    pcb_data.segments[:] = [s for s in pcb_data.segments if id(s) not in way_ids]
+    pcb_data.vias[:] = [v for v in pcb_data.vias if id(v) not in way_ids]
+    pcb_data._copper_epoch = getattr(pcb_data, '_copper_epoch', 0) + 1
+    from obstacle_cache import refresh_net_obstacles
+    refresh_net_obstacles(getattr(state, 'working_obstacles', None), getattr(state, 'net_obstacles_cache', None),
+                          pcb_data, config, list(moved))
+    return result, used_cfg, out
+
+
 def rescue_candidates(pcb_data, routed_results, single_ended_nets):
     """The nets rescue_failed_nets attempts, in the order it attempts them,
     as (name, id, kind) rows: kind 'failed' for a net with no result (the
@@ -2574,6 +2731,14 @@ def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
                               for n in _pour_nets_reached(
                                   pcb_data, net_id, result['new_segments'],
                                   result.get('new_vias') or [])}
+            moved = {}
+            if result is None and not (cancel_check and cancel_check()):
+                # No way in either window: where another net's route of this
+                # run takes the only one, a transaction moves it
+                # (_exchange_gap, which checks the pours itself).
+                exch = _exchange_gap(state, net_id, gap, _isl, net_clearances)
+                if exch is not None:
+                    result, used_cfg, moved = exch
             _gk = (attempts, tries, gap)
             if result is None:
                 print(_gap_line(*_gk, "no route", _gst, time.time() - _g0))
@@ -2598,8 +2763,16 @@ def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
                                 _gst, time.time() - _g0))
                 failed_gaps.add(key)
                 continue
-            print(_gap_line(*_gk, f"joined ({num} -> {num_after} parts)",
+            print(_gap_line(*_gk, f"joined ({num} -> {num_after} parts)"
+                            + (" by moving " + ", ".join(
+                                f"{pcb_data.nets[n].name}'s route ({len(t)} piece(s) "
+                                f"taken, {len(l)} laid)" for n, (t, l) in moved.items())
+                               if moved else ""),
                             _gst, time.time() - _g0))
+            if moved:
+                summary.setdefault('exchanges', []).append(
+                    {'net': net_name,
+                     'moved': sorted(pcb_data.nets[n].name for n in moved)})
             num = num_after
             if used_cfg.clearance < config.clearance - 1e-9:
                 note_clearance_used(pcb_data, used_cfg.clearance, net_id=net_id,

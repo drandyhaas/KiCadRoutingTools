@@ -808,6 +808,45 @@ def in_run_rip_reason(pcb_data, name: Optional[str]) -> Optional[str]:
     return reason
 
 
+#: The bus step's record of a net it tapped or poured, not routed as a member:
+#: its lanes are locked copper ('locked' wins in the map), and a router bus's
+#: members carry 'router bus'.
+BUS_TAPPED = 'bus'
+
+
+def exchange_refusal(pcb_data, net_id: int) -> Optional[str]:
+    """Why a TRANSACTION must leave `net_id`'s routes of this run where they
+    stand, or None.
+
+    A transaction is a failed join that asks another net's route of this run
+    to move out of its way, and keeps the move only if both nets end joined:
+    the rescue's gap exchange (net_rescue) and the cut-piece repair of a pour
+    (pour_cut_exchange). It takes only copper this run laid, never the copper
+    the step was handed, nor locked or held copper.
+
+    Stricter than rip_refusal: a reason lifts only where the net's route is
+    still one the run may draw again --
+      - PLANNED (the run's plan kept the route): lifted;
+      - BUS_TAPPED on a net with a pour: a net the bus step tapped or poured
+        without routing it as a member (the bus step's own copper of it is
+        input copper, which no transaction takes): lifted;
+      - every other reason refuses: 'locked' (a bus lane, or the user's
+        lock), 'router bus', a routed diff pair or match group, a held
+        `sense:` group, any user reason, and BUS_TAPPED on a net with no
+        pour. No exact-name override lifts any of them."""
+    net = pcb_data.nets.get(net_id) if pcb_data is not None else None
+    if net is None or not net.name:
+        return 'unknown net'
+    reason = cached_protection_map(pcb_data).get(net.name)
+    if not reason or reason == PLANNED:
+        return None
+    from kicad_parser import pour_zones
+    if reason == BUS_TAPPED and any(
+            z.net_id == net_id for z in pour_zones(getattr(pcb_data, 'zones', None) or ())):
+        return None
+    return reason
+
+
 def _cached_project_reasons(pcb_data) -> Dict[str, str]:
     """The .kicad_pro protection list alone, memoised like
     cached_protection_map (a held net's own project reason, #1279)."""

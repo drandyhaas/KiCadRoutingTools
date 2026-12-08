@@ -4,9 +4,11 @@ A fine-pitch net left boxed in at the run's grid was never retried at a finer
 grid WITH rip-up: the per-net rescue's finer grid routes through free space
 only, the terminal escalation and the reconciliation laps keep the run's grid.
 The fixture is #1763's: a 0.5 mm-pitch QFN whose pads sit off the 0.1 grid,
-eight nets joining its top row to its bottom row, a 0.28 clearance rule. At
-grid 0.1 the step used to ship 4/8; the rung re-routes the boxed-in four at
-grid 0.05 with rip authority over the nets walling them.
+eight nets joining its top row to its bottom row, a 0.28 clearance rule. Four
+of the nets are routed by an earlier step, so their copper is the input of the
+step under test: the other four are boxed in by it at grid 0.1 (no rescue
+moves copper a step was handed), and the rung re-routes them at grid 0.05
+with rip authority over the nets walling them.
 
 Also pins the rung's planning (who qualifies, the cell budget) without
 routing.
@@ -83,21 +85,34 @@ def _make_fixture(d):
     return qfn
 
 
+#: the nets an earlier step routes: their copper walls the other four in
+WALLS = ['N0', 'N1', 'N2', 'N7']
+GEOMETRY = ['--track-width', '0.1', '--clearance', '0.28', '--grid-step', '0.1',
+            '--via-size', '0.3', '--via-drill', '0.15']
+
+
+def _route(src, dst, nets, js):
+    r = subprocess.run(
+        [sys.executable, '-B', '-X', 'utf8', tool('route.py'), src, dst,
+         '--nets', *nets, *GEOMETRY, '--json-out', js],
+        capture_output=True, text=True, encoding='utf-8',
+        errors='replace', env=tool_env(), cwd=ROOT_DIR)
+    log = r.stdout + r.stderr
+    assert r.returncode == 0, log[-3000:]
+    return log, json.load(open(evidence(js), encoding='utf-8'))
+
+
 def test_rung_recovers_boxed_in_nets():
     d = tempfile.mkdtemp(prefix='t1763_')
     try:
         qfn = _make_fixture(d)
+        walls = os.path.join(d, 'walls.kicad_pcb')
+        _, wsumm = _route(qfn, walls, WALLS, os.path.join(d, 'walls.json'))
+        assert not (wsumm.get('failed_single') or wsumm.get('open_single')), \
+            ('the earlier step did not lay the walls', wsumm.get('failed_single'))
         out = os.path.join(d, 'out.kicad_pcb')
         js = os.path.join(d, 'out.json')
-        r = subprocess.run(
-            [sys.executable, '-B', '-X', 'utf8', tool('route.py'), qfn, out,
-             '--nets', 'N*', '--track-width', '0.1', '--clearance', '0.28',
-             '--grid-step', '0.1', '--via-size', '0.3', '--via-drill', '0.15',
-             '--json-out', js],
-            capture_output=True, text=True, encoding='utf-8',
-            errors='replace', env=tool_env(), cwd=ROOT_DIR)
-        log = r.stdout + r.stderr
-        assert r.returncode == 0, log[-3000:]
+        log, _ = _route(walls, out, ['N*'], js)
         evidence(js)
         assert 'Finer-grid rung (#1763)' in log, log[-3000:]
         assert 'at grid 0.05' in log, log[-3000:]
