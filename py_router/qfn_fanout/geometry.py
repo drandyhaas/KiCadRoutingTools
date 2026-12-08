@@ -16,8 +16,6 @@ def calculate_fanout_stub(pad_info: PadInfo, layout: QFNLayout,
                           grid_step: float = 0.0,
                           angle_ref_off: float = 0.0,
                           max_angle_tan: float = 1.0,
-                          tip_pitch: float = 0.0,
-                          pad_pitch: float = 0.0,
                           ) -> Tuple[Tuple[float, float], Tuple[float, float]]:
     """
     Calculate fanout stub with two segments: straight then an angled fan.
@@ -75,24 +73,6 @@ def calculate_fanout_stub(pad_info: PadInfo, layout: QFNLayout,
     off = (pad_x - layout.center_global_x) * tan_x + (pad_y - layout.center_global_y) * tan_y
     half_edge = (layout.width if side in ('top', 'bottom') else layout.height) / 2
     edge_position = min(abs(off) / half_edge, 1.0) if half_edge > 0 else 0.0
-
-    # A fan whose tips can each take a via (`tip_pitch`, see `via_tip_pitch`):
-    # every tip of the side ends at ONE depth past the bend, its along-edge
-    # offset scaled so adjacent tips stand `tip_pitch` apart. The depth is what
-    # the side's outermost pad needs to reach its tip at the steepest fan the
-    # pitch allows; every other pad leans less, so adjacent fans diverge.
-    if (tip_pitch > pad_pitch > 0 and angle_ref_off > 0
-            and min(1.0, max_angle_tan) > 0):
-        grow = tip_pitch / pad_pitch - 1.0
-        depth = angle_ref_off * grow / min(1.0, max_angle_tan)
-        if grid_step > 0:
-            depth = math.ceil(depth / grid_step - 1e-9) * grid_step
-        end_x = corner_x + esc_x * depth + tan_x * off * grow
-        end_y = corner_y + esc_y * depth + tan_y * off * grow
-        if grid_step > 0:
-            end_x = round(end_x / grid_step) * grid_step
-            end_y = round(end_y / grid_step) * grid_step
-        return ((corner_x, corner_y), (end_x, end_y))
 
     # Diagonal length: 0 at center, max_diagonal_length at corners. A near-zero
     # fan collapses to the straight escape (end == corner).
@@ -171,17 +151,6 @@ def fan_angle_tan(pitch: float, need: float) -> float:
     if pitch <= need:
         return 0.0
     return min(1.0, math.sqrt(pitch * pitch - need * need) / need)
-
-
-def via_tip_pitch(via_size: float, track_width: float, clearance: float,
-                  grid_step: float = 0.0) -> float:
-    """The spacing between adjacent fan tips at which a via of VIA_SIZE fits
-    at a tip beside its neighbour's track: half the via, the clearance and
-    half the track, taken up to the routing grid."""
-    need = via_size / 2 + clearance + track_width / 2
-    if grid_step > 0:
-        need = math.ceil(need / grid_step - 1e-9) * grid_step
-    return need
 
 
 def _lattice_tip(corner, ideal, esc, fan_tan, grid, max_tan, reach=3):

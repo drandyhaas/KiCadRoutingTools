@@ -377,9 +377,6 @@ def refresh() -> None:
     g['MEM_PROBE'] = _truthy('KICAD_MEM_PROBE')
     g['ALLOW_STAGGERED_BGA'] = _truthy('KICAD_ALLOW_STAGGERED_BGA')
     g['QFN_UNDERPAD_NO_ALT_STAGGER'] = _truthy('QFN_UNDERPAD_NO_ALT_STAGGER')
-    # a QFN fan whose tips stand a via's width apart at one depth per side
-    # (qfn_fanout.geometry.via_tip_pitch); opt-in
-    g['QFN_VIA_TIPS'] = _opt_in('KICAD_QFN_VIA_TIPS')
     # #846 how far --allow-via-in-pad's escape-axis ladder may reach:
     # 'full' (default) | 'pad' | 'barrel'. An A/B isolation knob like
     # KICAD_QFN_UNDERPAD_ERASED_GATE, not a behaviour choice -- the ladder was
