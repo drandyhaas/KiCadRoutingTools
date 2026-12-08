@@ -1068,8 +1068,14 @@ shares with the others' and found again while it shares any, the price of sharin
 routes stand clear of one another. A route is found a leg at a time: a later leg rides the vias of the legs before it
 (a barrel joins every layer) and lays none within the drill hole-to-hole floor of one, and a route whose own vias
 stand closer than that floor as drawn is left to the search. Each net the plan routes is then laid by its plan in
-place of a search, ahead of the nets left to the search, and is not ripped for one of those. A net with a pour, a width or a clearance of its own, or
-with more than six pads, is not planned; nor is a net whose plan ends on ground another route keeps. The plan holds
+place of a search, ahead of the nets left to the search, and is not ripped for one of those. A net with a pour, a width or a clearance of its own
+is not planned; nor is a net whose plan ends on ground another route keeps. A net of more than six pads is asked once
+the other routes stand, each of them a wall to it: it takes free ground alone, so no route that stands is moved, and
+a leg with no way but across a route is left to the search (`Plan: N signal(s) of many pads ... asked once the other
+routes stand`). No such net is asked with `KICAD_PLAN_MAX_PADS` set. A route that
+reaches some of its net's pads and has no way to the rest is kept for those it reaches: laid before the run routes
+anything, the net then finished by the search first among the nets searched and held as the planned ones are
+(`Plan: ... N laid as far as its route reaches, the search's to finish`). The plan holds
 the keep-outs that bind some nets and not others as the search does (the net-filtered keep-outs above, an edge
 connector's finger strip and contact fingers, a net's own edge floor): each of its searches runs with the regions
 that bind its net closed, by the call the router's own search of that net makes, and what it keeps is judged once

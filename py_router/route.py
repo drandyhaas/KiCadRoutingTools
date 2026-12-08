@@ -4781,6 +4781,22 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
             print(f"Plan: {len(_taps_pt)} supply pad(s) tapped by the plan laid "
                   f"({sum(len(r['new_segments']) for r in _taps_pt)} track(s), "
                   f"{sum(len(r['new_vias']) for r in _taps_pt)} via(s))", flush=True)
+        # A route the plan kept as far as it reaches (plan_together, `_planned_parts`) is its net's copper from here
+        # on: laid as the supply pads' vias are, before the run's maps and its record of the input's copper, and
+        # shipped through the same channel. The run's search finishes the net from it at its turn, first among the
+        # nets searched, and no later net of the run rips it (single_ended_loop).
+        _parts_pt = getattr(config, '_planned_parts', None) or {}
+        if _parts_pt:
+            from pcb_modification import bump_copper_epoch as _bce_pp
+            for _r_pp in _parts_pt.values():
+                pcb_data.segments.extend(_r_pp['new_segments'])
+                all_swap_segments.extend(_r_pp['new_segments'])
+                pcb_data.vias.extend(_r_pp['new_vias'])
+                all_swap_vias.extend(_r_pp['new_vias'])
+            _bce_pp(pcb_data)
+            print(f"Plan: {len(_parts_pt)} route(s) kept as far as they reach laid "
+                  f"({sum(len(r['new_segments']) for r in _parts_pt.values())} track(s), "
+                  f"{sum(len(r['new_vias']) for r in _parts_pt.values())} via(s))", flush=True)
         # The nets the plan found no way of their own for at the run's grid: asked at the rescue's finer grid and floor
         # sizes NOW, among the plan's routes, before any route is laid (net_rescue.route_boxed_first); each it joins
         # is laid with the plan's routes.
