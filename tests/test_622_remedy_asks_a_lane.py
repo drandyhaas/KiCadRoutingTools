@@ -231,7 +231,7 @@ check('4. ways_for: a way that asks no route to move is not kept for the round',
       'if not lanes_to_move(ch):\n                idle.append(k_)\n                continue' in body
       and body.index('lanes_to_move(ch)') < body.index('found.append('))
 check('4. ...and the round names the ball, handed on',
-      "asks no route to move -- handed on' if idle_w" in src and 'got_w, none_w, idle_w = ways_for(' in src)
+      "asks no route to move -- handed on' if idle_w" in src and 'got_w, none_w, idle_w, grid_w = ways_for(' in src)
 
 print(f'{N[0] - len(BAD)}/{N[0]} passed' + (f' -- FAILED: {len(BAD)}' if BAD else ''))
 sys.exit(1 if BAD else 0)

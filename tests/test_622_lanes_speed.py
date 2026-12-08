@@ -15,9 +15,11 @@ awx/lp_memo.py: the LPs of whole_geo, whole_embed and whole_polish).
    net has a pad on another part -- no way to any of its net's pads off its part, over the box of them all --
    answered as the Python raster answered it (each layer's free room labelled, the labels joined at the via sites,
    the far pads' windows the targets: kept here as the reference), each via site measured at the tap grid's points
-   on the walls' own shapes, held to the route step's keep-outs at its finest grid (via_sites_ref). On the same strewn board, balls of the array whose nets have
-   pads off it, against two wall sets and three rungs; the balls of one net asked in one call answered as one by
-   one; and both verdicts must appear.
+   on the walls' own shapes, held to the route step's keep-outs at its finest grid (via_sites_ref) -- the raster's
+   verdicts, before _far_caged asks each free ball again on the route step's own grid (test_622_far_cage_route_grid).
+   On the same strewn board, balls of the array whose nets have pads off it, against two wall sets and three rungs;
+   the balls of one net asked in one call answered as one by one (the grid's question with it); and both verdicts
+   must appear.
 3. THE LP MEMO: the same LP asked again in a process is answered as it was -- a hit, the very values -- and a copy (the
    caller may write to it); one value changed by an ulp is a miss; an answer of arrays in a tuple (whole_geo's duals
    and basis) is kept and handed back alike.
@@ -433,18 +435,23 @@ def test_far_cage():
     walls = {'every net': set(pcb.nets), 'half the nets': {i for i in pcb.nets if i % 2 == 0}}
     rungs = [rb._cage_rung(pcb), (0.2, 0.6, 0.15), (0.4, 1.0, 0.25)]
     caged = free = 0
-    for wn, fixed in walls.items():
-        whole = rb._CageCrop(pcb, lambda o, fixed=fixed: o.net_id in fixed or is_immutable_copper(o) or rb._peer(o))
-        for rung in rungs:
-            ref_, got = [], []
-            for q in asked:
-                to = [o for o in pcb.nets[q.net_id].pads if o.component_ref != ref]
-                ref_.append(far_caged_ref(pcb, q, fixed, rung, to))
-                got.append(bool(rb._far_caged(whole, [q], rung, to)[0]))
-            check(f'far, {wn}, rung {rung}: {len(asked)} balls, {sum(ref_)} caged -- the compiled verdicts the Python\'s',
-                  got == ref_, [q.pad_number for q, a, b in zip(asked, got, ref_) if a != b][:6])
-            caged += sum(ref_)
-            free += len(ref_) - sum(ref_)
+    grid = rb._on_route_grid
+    rb._on_route_grid = lambda a, balls, rung, to, view, caged_, args: caged_   # (the raster's verdicts alone)
+    try:
+        for wn, fixed in walls.items():
+            whole = rb._CageCrop(pcb, lambda o, fixed=fixed: o.net_id in fixed or is_immutable_copper(o) or rb._peer(o))
+            for rung in rungs:
+                ref_, got = [], []
+                for q in asked:
+                    to = [o for o in pcb.nets[q.net_id].pads if o.component_ref != ref]
+                    ref_.append(far_caged_ref(pcb, q, fixed, rung, to))
+                    got.append(bool(rb._far_caged(whole, [q], rung, to)[0]))
+                check(f'far, {wn}, rung {rung}: {len(asked)} balls, {sum(ref_)} caged -- the compiled verdicts the '
+                      f'Python\'s', got == ref_, [q.pad_number for q, a, b in zip(asked, got, ref_) if a != b][:6])
+                caged += sum(ref_)
+                free += len(ref_) - sum(ref_)
+    finally:
+        rb._on_route_grid = grid
     # (the balls of one net and part in one call: each answered as alone)
     fixed = walls['half the nets']
     whole = rb._CageCrop(pcb, lambda o: o.net_id in fixed or is_immutable_copper(o) or rb._peer(o))

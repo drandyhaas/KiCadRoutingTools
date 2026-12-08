@@ -151,7 +151,8 @@ def find(bench, plan, nets, dest):
         return [], []
     board = with_copper(pcb, segs, vias)
     with contextlib.redirect_stdout(io.StringIO()):
-        walled = rb.walls_made(pcb, board, refs, full, full, project=bench, pads=True)
+        # (selected on the raster, as its way is measured: no question of the route grid -- rb._caged_on's `grid`)
+        walled = rb.walls_made(pcb, board, refs, full, full, project=bench, pads=True, grid=False)
     if not walled:
         return [], []
     fixed = rb._fixed_nets(board, bench, full)

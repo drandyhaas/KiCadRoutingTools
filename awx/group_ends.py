@@ -1996,8 +1996,9 @@ WALL_CANDS = 10     # (field_walls) the field's vias nearest such a pad asked of
 def walled_on(before, after, refs, bus, prot, balls=False):
     """(the walls' nets of `after`, the rung, ['REF.PAD']): the pads later routes must reach beside the arrays `refs`
     and beneath them (route_bus._cage_pads, `after`'s copper the copper near) that the step's own cage test
-    (route_bus._caged_on, at the fab ladder's finest rung: the grade's question, the far one too) finds walled in on
-    `after` and free on `before` (both parsed).
+    (route_bus._caged_on, at the fab ladder's finest rung: the grade's question, the far one too, on the raster: a
+    remedy's selection, its lessons' own test the route grid's too) finds walled in on `after` and free on `before`
+    (both parsed).
     The walls are the bus's nets (`bus`, full names), the protected ones (`prot`) and the poured ones. `balls`: the
     arrays' own balls asked instead (route_bus._cage_balls, a poured net's left to its pour), every via on an array's
     sites a wall too (route_bus._caged_on's `sites`) -- the step's grade's question of them"""
@@ -2017,14 +2018,16 @@ def walled_on(before, after, refs, bus, prot, balls=False):
         asked = {r: [p.pad_number for p in ps] for r, ps in rb._cage_pads(after, refs, bus, after.segments,
                                                                              after.vias).items()}
     reach = rb._cage_reach(after, bus)
-    now = rb._caged_on(after, asked, ff, rung, reach=reach, sites=rb._array_sites(after, refs) if balls else None)
+    # (a SELECTION, on the raster: the lessons' own test asks the route grid too -- route_bus._caged_on's `grid`)
+    now = rb._caged_on(after, asked, ff, rung, reach=reach, sites=rb._array_sites(after, refs) if balls else None,
+                       grid=False)
     if not now:
         return ff, rung, []
     was_k = collections.defaultdict(list)
     for k in now:
         was_k[k.split('.', 1)[0]].append(k.split('.', 1)[1])
     was = set(rb._caged_on(before, dict(was_k), fb, rung, reach=reach,
-                           sites=rb._array_sites(before, refs) if balls else None))
+                           sites=rb._array_sites(before, refs) if balls else None, grid=False))
     return ff, rung, [k for k in now if k not in was]
 
 

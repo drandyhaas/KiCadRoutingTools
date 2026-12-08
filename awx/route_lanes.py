@@ -97,9 +97,11 @@ def lift_walls(ctx, laid, routed, board, names, dest, base_s, base_v):
     before = copy.copy(ctx.pcb)
     before.segments, before.vias = list(base_s), list(base_v)
     # (the walls by the copper a lift takes away -- each lane's own, its fanout standing)
+    # (SELECTED on the raster, as its lifts and via sites are measured -- the route grid's question is the check's:
+    # walls_elsewhere, `freed`; rb._caged_on's `grid`)
     walls = rb.walls_made(before, ctx.pcb, refs, sorted(whole), [full[m] for m in laid if m in full],
                           project=board, only={full[m]: {id(o) for o in laid[m][1] + laid[m][2]}
-                                               for m in laid if m in full}, pads=True)
+                                               for m in laid if m in full}, pads=True, grid=False)
     rung = rb._cage_rung(ctx.pcb)
 
     def again(lanes, vline, sites, tries=((False, 0.0), (True, 0.0))):
