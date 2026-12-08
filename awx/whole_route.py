@@ -825,12 +825,14 @@ def loop(solve, out, rounds, env, log, try_lay=None):
 
     def bench_is(key):
         benches[key] = env['BENCH']
-        json.dump(benches, open(O('benches.json'), 'w'), indent=1)
+        with open(O('benches.json'), 'w') as fh_w_:
+            json.dump(benches, fh_w_, indent=1)
 
     def keep_state():
         # (each round's solve and flips, and every cut and history the loop holds: a loop run again on a repaired
         # bench starts at this one's best round with them -- loop_seeds)
-        json.dump({'rounds': seen, 'cuts': st['cuts'], 'hist': st['hist']}, open(O('state.json'), 'w'), indent=1)
+        with open(O('state.json'), 'w') as fh_w_:
+            json.dump({'rounds': seen, 'cuts': st['cuts'], 'hist': st['hist']}, fh_w_, indent=1)
     # what a command inside the loop leaves unredirected: the round's loop.log in the chain, the terminal on its own
     err = log.f if log.f is not None else sys.stderr
     unredirected = log.f if log.f is not None else INHERIT
@@ -889,7 +891,8 @@ def loop(solve, out, rounds, env, log, try_lay=None):
         if st['best'] < 0 or score < st['best']:
             st['best'], st['best_i'], st['stall'] = score, i, 0
             # (the round a loop that does not pass is laid from: the chain's held plan, held_plan)
-            json.dump({'i': i, 'score': score}, open(O('best.json'), 'w'))
+            with open(O('best.json'), 'w') as fh_w_:
+                json.dump({'i': i, 'score': score}, fh_w_)
         elif not fresh:
             st['stall'] += 1
         if st['stall'] >= PATIENCE:
@@ -904,7 +907,8 @@ def loop(solve, out, rounds, env, log, try_lay=None):
         with a dive the stopping round had moved clear, shipped a pair open"""
         if st['best'] < 0 or score < st['best']:
             st['best'], st['best_i'], st['stall'] = score, i, 0
-            json.dump({'i': i, 'score': score}, open(O('best.json'), 'w'))
+            with open(O('best.json'), 'w') as fh_w_:
+                json.dump({'i': i, 'score': score}, fh_w_)
 
     def resolve(i):
         """the solve again, warm, with every cut and every audit's history so far -- less an island cut a side flip has
@@ -942,7 +946,8 @@ def loop(solve, out, rounds, env, log, try_lay=None):
                          or (x['lane'], x['island']) in given]
                 vcuts += c.get('vcuts', [])
                 lcuts += [x for x in c.get('lcuts', []) if x not in lcuts]
-            json.dump({'cuts': cuts, 'vcuts': vcuts, 'lcuts': lcuts}, open(cuts_out, 'w'))
+            with open(cuts_out, 'w') as fh_w_:
+                json.dump({'cuts': cuts, 'vcuts': vcuts, 'lcuts': lcuts}, fh_w_)
         except Exception:
             traceback.print_exc(file=err)
         soft = {'SOFT_CUTS': st['soft']} if st.get('soft') else {}
@@ -994,15 +999,17 @@ def loop(solve, out, rounds, env, log, try_lay=None):
                 if not free_:
                     break
                 hold_ = O(f'hold{i + 1}.json')
-                json.dump({'free': sorted(free_)}, open(hold_, 'w'))
+                with open(hold_, 'w') as fh_w_:
+                    json.dump({'free': sorted(free_)}, fh_w_)
                 # (the cuts of the FREE lanes alone: a held lane stands as the plan laid it, and a cut of its own there
                 # could only read broken)
                 hcuts_ = ''
                 if os.path.isfile(cuts_out):
                     hcuts_ = O(f'cuts{i + 1}.hold.json')
-                    json.dump({k_: ([x for x in v_ if not isinstance(x, dict) or x.get('lane') in free_]
+                    with open(hcuts_, 'w') as fh_w_:
+                        json.dump({k_: ([x for x in v_ if not isinstance(x, dict) or x.get('lane') in free_]
                                     if k_ in ('cuts', 'vcuts', 'lcuts') else v_)
-                               for k_, v_ in json.load(open(cuts_out)).items()}, open(hcuts_, 'w'))
+                               for k_, v_ in json.load(open(cuts_out)).items()}, fh_w_)
                 rc_h = stage([s2], 'whole_solve.py', [s2], s2[:-5] + '.held.log', BENCH=env.get('BENCH0') or env['BENCH'],
                              HINT=st['solve'], CUTS=hcuts_, HIST=st['hist'],
                              CUTS_FIRM='1', SOLVE_UNPROVED='1', SOLVE_HOLD=hold_, **soft)
@@ -1072,7 +1079,8 @@ def loop(solve, out, rounds, env, log, try_lay=None):
             # which carries every place the audits found short -- for this solve and the rounds after (as hard cuts
             # they would leave the same solve with no plan again)
             none = O(f'cuts{i + 1}_none.json')
-            json.dump({'cuts': [], 'vcuts': []}, open(none, 'w'))
+            with open(none, 'w') as fh_w_:
+                json.dump({'cuts': [], 'vcuts': []}, fh_w_)
             if not st['cuts'] or not os.path.isfile(cuts_out):
                 # no cuts to soften: the same solve, keeping a plan it cannot prove -- the loop goes on with it rather
                 # than ending on the plan it held (a plan for every lane before fewer vias)
@@ -1146,7 +1154,8 @@ def loop(solve, out, rounds, env, log, try_lay=None):
         if not bad_:
             if k != st['best_i']:
                 # (its pairs all laid where the held round's did not: this round the plan the chain lays)
-                json.dump({'i': k, 'score': st['best'], 'snap': st['best_i']}, open(O('best.json'), 'w'))
+                with open(O('best.json'), 'w') as fh_w_:
+                    json.dump({'i': k, 'score': st['best'], 'snap': st['best_i']}, fh_w_)
                 log(f"  the plan held: round {k}'s, its pairs all laid (round {st['best_i']}'s were not)")
             return False
         # (...the cuts of the pairs stuck AT a dive: within the snap's widest reach of a via, RVIA_WIDE, of one of the
@@ -1166,7 +1175,8 @@ def loop(solve, out, rounds, env, log, try_lay=None):
             log(f"  the held round {k}'s pairs: {bad_[-1].split(': ', 1)[-1]}"
                 + ('' if d else ' -- none stuck at a dive of its own'))
             return False
-        json.dump(own_spans({'vcuts': d}, json.load(open(O(f'g{k}.json')))), open(O(f'dc{i}.json'), 'w'))
+        with open(O(f'dc{i}.json'), 'w') as fh_w_:
+            json.dump(own_spans({'vcuts': d}, json.load(open(O(f'g{k}.json')))), fh_w_)
         st['cuts'] = (st['cuts'] + ',' if st['cuts'] else '') + O(f'dc{i}.json')
         st['hd'], st['hd_from'] = st.get('hd', 0) + 1, i + 1
         log(f"=== round {i}: the held round {k}'s pairs: {bad_[-1].split(': ', 1)[-1]} -- the solve again, "
@@ -1244,7 +1254,8 @@ def loop(solve, out, rounds, env, log, try_lay=None):
             # round stood unplaced, its box projected on the trunk)
             if not gj.get('uxy') and os.path.isfile(O(f'g{i}.json')):
                 gj = {**gj, 'uxy': json.load(open(O(f'g{i}.json'))).get('uxy') or {}}
-            json.dump(own_spans({'cuts': cuts, 'vcuts': vcuts, 'lcuts': lcuts}, gj, pj), open(O(f'c{i}.json'), 'w'))
+            with open(O(f'c{i}.json'), 'w') as fh_w_:
+                json.dump(own_spans({'cuts': cuts, 'vcuts': vcuts, 'lcuts': lcuts}, gj, pj), fh_w_)
             n = len(cuts) + len(vcuts) + len(lcuts)
             n_cut = n                               # (the cuts alone: what the solve would be given)
             passes = gate(p, O(f'p{i}.audit'))[0] == 0
@@ -1373,7 +1384,8 @@ def loop(solve, out, rounds, env, log, try_lay=None):
                 shutil.copyfile(os.path.join(ld, nm), O(nm))
         # (the bench that plan stands on: the one with the ways, or one inside it with another ball's too)
         benches['plan'] = plan_bench(ld, 'plan.json', wb)
-        json.dump(benches, open(O('benches.json'), 'w'), indent=1)
+        with open(O('benches.json'), 'w') as fh_w_:
+            json.dump(benches, fh_w_, indent=1)
         log(f"  the plan with the ways kept stands, on {os.path.relpath(benches['plan'], out)}: the lay routes round "
             f"them and takes them up")
 
@@ -1393,7 +1405,8 @@ def loop(solve, out, rounds, env, log, try_lay=None):
             nd = None
             try:
                 d = json.load(open(pairs)).get('dive_cuts', [])
-                json.dump(own_spans({'vcuts': d}, json.load(open(O(f'g{i}.json')))), open(O(f'dc{i}.json'), 'w'))
+                with open(O(f'dc{i}.json'), 'w') as fh_w_:
+                    json.dump(own_spans({'vcuts': d}, json.load(open(O(f'g{i}.json')))), fh_w_)
                 nd = len(d)
             except Exception:
                 traceback.print_exc(file=err)
@@ -1425,7 +1438,8 @@ def loop(solve, out, rounds, env, log, try_lay=None):
             # 'robbed': the single a pair leaned on is not always the one the audit finds short)
             hk_ = json.load(open(O(f'hk{i}.json')))
             hk_['hot'] = hk_.get('hot', []) + json.load(open(q)).get('robbed', [])
-            json.dump(hk_, open(O(f'hk{i}.json'), 'w'))
+            with open(O(f'hk{i}.json'), 'w') as fh_w_:
+                json.dump(hk_, fh_w_)
             # (a pair that cannot be laid so is no plan: the pairs laid first stand, and their singles' places go to
             # the solve below; any other failure stops)
             pk, pkl = O(f'pairs{i}k.json'), O(f'pairs{i}k.log')
@@ -1460,7 +1474,8 @@ def loop(solve, out, rounds, env, log, try_lay=None):
             try:
                 vq = json.load(open(qf)).get('vcuts', [])
                 if vq:
-                    json.dump(own_spans({'vcuts': vq}, json.load(open(O(f'g{i}.json')))), open(O(f'qc{i}.json'), 'w'))
+                    with open(O(f'qc{i}.json'), 'w') as fh_w_:
+                        json.dump(own_spans({'vcuts': vq}, json.load(open(O(f'g{i}.json')))), fh_w_)
                     st['cuts'] = (st['cuts'] + ',' if st['cuts'] else '') + O(f'qc{i}.json')
                     log(f"  pairs held: {len(vq)} via cut(s) for the solve")
             except Exception:
@@ -1523,8 +1538,8 @@ def loop(solve, out, rounds, env, log, try_lay=None):
         # ...and a lane the snap could not lay beside an island on one layer: held under it (a LAYER cut)
         lc = snap_layer_cuts(sl, json.load(open(O(f'g{i}.json'))))
         if lc:
-            json.dump(own_spans({'lcuts': lc}, json.load(open(O(f'g{i}.json'))), json.load(open(chosen))),
-                      open(O(f'lc{i}.json'), 'w'))
+            with open(O(f'lc{i}.json'), 'w') as fh_w_:
+                json.dump(own_spans({'lcuts': lc}, json.load(open(O(f'g{i}.json'))), json.load(open(chosen))), fh_w_)
             st['cuts'] = (st['cuts'] + ',' if st['cuts'] else '') + O(f'lc{i}.json')
             log(f"  layer cuts: {', '.join(c_['lane'] + ' under ' + c_['island'] for c_ in lc)}")
         log(f"=== round {i}: the snapped plan does not pass -> the solve again, its places priced")
@@ -1598,7 +1613,8 @@ def standing_hots(d, loopd):
             last = [it for it in last if key(it) in before]
         if last:
             f = hs[-1][:-len('.fbhot.json')] + '.hard.fbhot.json'
-            json.dump({'hot': last}, open(f, 'w'))
+            with open(f, 'w') as fh_w_:
+                json.dump({'hot': last}, fh_w_)
             out.append(f)
     return out
 
@@ -1703,7 +1719,8 @@ def firm_known(path, add=()):
         got = set()
     if add:
         got |= set(add)
-        json.dump(sorted(got), open(path, 'w'))
+        with open(path, 'w') as fh_w_:
+            json.dump(sorted(got), fh_w_)
     return got
 
 
@@ -1809,7 +1826,8 @@ def relay_ends(d, bench, J, say, name='fo_layers', env=None):
                 L1_ = J['layers'][lane_][0 if k_ == 0 else -1]
                 if [lane_, k_, L1_] not in rows_:
                     rows_.append([lane_, k_, L1_])
-            json.dump(rows_, open(vb_, 'w'))
+            with open(vb_, 'w') as fh_w_:
+                json.dump(rows_, fh_w_)
             if env is not None:
                 env['VBAN_WALLS'] = vb_
     return out
@@ -2327,7 +2345,8 @@ def put_blocked(path, side, lanes, say=print):
             fb['avoid'].append(it)
             new.append(lane)
     if new:
-        json.dump(fb, open(path, 'w'), indent=1)
+        with open(path, 'w') as fh_w_:
+            json.dump(fb, fh_w_, indent=1)
         say(f"  blocked teeth, avoided by every later round: {', '.join(new)}")
 
 
@@ -2410,7 +2429,8 @@ def held_plan(loopd, env, i=None):
         env = dict(env, BENCH=rb)
         if i is None:
             bs['held'] = rb
-            json.dump(bs, open(O('benches.json'), 'w'), indent=1)
+            with open(O('benches.json'), 'w') as fh_w_:
+                json.dump(bs, fh_w_, indent=1)
     m_ = re.search(r'[\\/]p(\d+)\.json$', src)
     hd_ = O(f'hd{m_.group(1)}_pairs.json') if m_ else None
     if hd_ and os.path.isfile(hd_) and not grep(hd_[:-len('.json')] + '.log', r'^SNAP FAILED'):
@@ -2568,7 +2588,8 @@ def add_over(fb_path, over_nets):
     new = [n for n, k in sorted(over_nets.items()) if int(k) > int(ov.get(n, 0))]
     for n in new:
         ov[n] = int(over_nets[n])
-    json.dump(fb, open(fb_path, 'w'), indent=1)
+    with open(fb_path, 'w') as fh_w_:
+        json.dump(fb, fh_w_, indent=1)
     return new
 
 
@@ -2641,7 +2662,8 @@ def joint_pos(env, pos):
     jd, bus = env.get('JOINT_DIR'), env.get('JOINT_BUS')
     if jd and bus:
         tmp = os.path.join(jd, f'.pos.{bus}.json')
-        json.dump([int(x) for x in pos], open(tmp, 'w'))
+        with open(tmp, 'w') as fh_w_:
+            json.dump([int(x) for x in pos], fh_w_)
         os.replace(tmp, os.path.join(jd, f'pos.{bus}.json'))
         import joint_lanes
         joint_lanes.mark(jd, bus, tuple(int(x) for x in pos) + (1,))
@@ -2846,7 +2868,8 @@ def joint_sync_(env, r, solve, say):
     req = {'bus': bus, 'env': {k_: v_ for k_, v_ in env.items() if isinstance(v_, str)}, 'solve': os.path.abspath(solve),
            'turn': [int(q_), cx_, cy_], 'lanes': lanes, 'plan': plan_ if os.path.isfile(plan_ + '.json') else None}
     tmp = os.path.join(rd, f'.{bus}.req.json')
-    json.dump(req, open(tmp, 'w'))
+    with open(tmp, 'w') as fh_w_:
+        json.dump(req, fh_w_)
     os.replace(tmp, os.path.join(rd, f'{bus}.req.json'))
     t0 = time.time()
     bus_events.emit('coupled', 'start', round=r, peers=peers)
@@ -2899,16 +2922,36 @@ def joint_sync_(env, r, solve, say):
     # before the loops start: a loop's first audit read the others' plans as solved by themselves, and found clashes the
     # coupled solve had settled (its own plan, laid out and published above, where that is the coupled one)
     genv1 = dict(genv)
+    import joint_lanes
     if ok_ and not own_:
         relayed(os.path.dirname(os.path.abspath(solve)), genv1['BENCH'], json.load(open(solve)), genv1, quiet,
                 name='joint_layers')
+        # ...AND ITS BENCH, RELAYED FOR THE COUPLED PLAN, PUBLISHED BY ITSELF AT ONCE (joint_lanes.publish_bench): the
+        # buses before this one in the standing order read its bench's copper alone -- its planned lanes are copper
+        # only to the buses after it, which read them at its loop's polish -- and waited for this layout to read it
+        if not env.get('JOINT_QUIET'):
+            with awx_settings.given(genv1):
+                joint_lanes.publish_bench(r)
     if ok_ and not own_ and run(['whole_geo.py', solve, os.path.join(gd, 'g1.json')], genv1,
                    log_path=os.path.join(gd, 'g1.log'))[0] == 0 and \
             run(['whole_polish.py', os.path.join(gd, 'g1.json'), os.path.join(gd, 'p1.json')], genv1,
                 log_path=os.path.join(gd, 'p1.log'))[0] == 0:
         joint_publish(genv1, os.path.join(gd, 'p1.json'), f'round {r} coupled plan')
+    elif ok_ and not own_ and not env.get('JOINT_QUIET'):
+        # (a coupled plan whose layout failed publishes no lanes: its version at the round's coupled plans is given
+        # the bench published above, so a bus reads one bench of this one whether it read it early or late)
+        joint_lanes.bench_to_version(jd, bus, r)
     open(os.path.join(rd, f'{bus}.laid'), 'w').close()
-    while not all(os.path.isfile(os.path.join(rd, f'{p_}.laid')) or gone(p_) for p_ in with_):
+    # (waited for: the buses whose PLANNED lanes this one reads -- those standing against it -- to have laid theirs
+    # out; of the rest, their bench published. A bus that waited for every other's layout sat through the slowest
+    # later bus's before its own loop began, to read a bench that stood published a minute earlier)
+    ordr_ = [b_ for b_ in (env.get('JOINT_ORDER') or '').split(',') if b_]
+
+    def there(p_):
+        return os.path.isfile(os.path.join(rd, f'{p_}.laid')) or gone(p_) or (
+            bool(ordr_) and not joint_lanes.stands(p_, bus, ordr_)
+            and os.path.isfile(joint_lanes.bench_path(jd, p_, r)))
+    while not all(there(p_) for p_ in with_):
         if time.time() - t0 > JOINT_WAIT:
             break
         time.sleep(JOINT_POLL)
@@ -2974,7 +3017,8 @@ def joint_lay_turn(env, r, passed, say):
     ed = os.path.join(jd, f'end.{int(r)}')
     os.makedirs(ed, exist_ok=True)
     tmp = os.path.join(ed, f'.{bus}.json')
-    json.dump({'bus': bus, 'passed': bool(passed)}, open(tmp, 'w'))
+    with open(tmp, 'w') as fh_w_:
+        json.dump({'bus': bus, 'passed': bool(passed)}, fh_w_)
     os.replace(tmp, os.path.join(ed, f'{bus}.json'))
 
     def laid(p_):
@@ -3057,9 +3101,13 @@ def joint_moved_since(env, r, loopd, since):
 
 def _pinned(env, peer):
     """the file of `peer`'s lanes the pins in `env` name (JOINT_PINS; '' where it had published nothing by then),
-    else the last it published"""
+    else the last it published -- its numbered version where the pin is its bench alone (joint_lanes.real_pin: the
+    readers here read the lanes' names)"""
     got = dict(kv.split('=', 1) for kv in (env.get('JOINT_PINS') or '').split(';') if '=' in kv)
-    return got[peer] if peer in got else os.path.join(env['JOINT_DIR'], 'lanes', f'{peer}.json')
+    if peer in got:
+        import joint_lanes
+        return joint_lanes.real_pin(env['JOINT_DIR'], got[peer], wait=JOINT_WAIT, poll=JOINT_POLL)
+    return os.path.join(env['JOINT_DIR'], 'lanes', f'{peer}.json')
 
 
 def joint_final(env, i=None):
@@ -3135,7 +3183,8 @@ def joint_not_passed(env, r):
         ed = os.path.join(env['JOINT_DIR'], f'end.{int(r)}')
         os.makedirs(ed, exist_ok=True)
         tmp = os.path.join(ed, f".{env['JOINT_BUS']}.json")
-        json.dump({'bus': env['JOINT_BUS'], 'passed': False}, open(tmp, 'w'))
+        with open(tmp, 'w') as fh_w_:
+            json.dump({'bus': env['JOINT_BUS'], 'passed': False}, fh_w_)
         os.replace(tmp, os.path.join(ed, f"{env['JOINT_BUS']}.json"))
 
 
@@ -3198,7 +3247,8 @@ def joint_loop_sync(env, pos, solve, say):
     req = {'bus': bus, 'env': {k_: v_ for k_, v_ in env.items() if isinstance(v_, str)}, 'solve': os.path.abspath(solve),
            'turn': [int(q_), cx_, cy_], 'lanes': lanes, 'plan': plan_ if os.path.isfile(plan_ + '.json') else None}
     tmp = os.path.join(rd, f'.{bus}.req.json')
-    json.dump(req, open(tmp, 'w'))
+    with open(tmp, 'w') as fh_w_:
+        json.dump(req, fh_w_)
     os.replace(tmp, os.path.join(rd, f'{bus}.req.json'))
     t0 = time.time()
     here = lambda p_: os.path.isfile(os.path.join(rd, f'{p_}.req.json')) or \
@@ -3305,7 +3355,8 @@ def round_edit_files(ed, d, env, bench):
         f_ = None
         if obj_:
             f_ = os.path.join(d, nm_)
-            json.dump(obj_, open(f_, 'w'), indent=1)
+            with open(f_, 'w') as fh_w_:
+                json.dump(obj_, fh_w_, indent=1)
         out_.append(f_)
     return tuple(out_)
 
@@ -4037,7 +4088,8 @@ def _chain(K, o, R=4, base=None, dest=None, settings=None, F=0):
                     # six bands broken at the tooth, ten nets open -- and the loop's re-solves, reading the bans no
                     # plan stood under, had none either
                     shutil.copy2(solve[:-len('.json')] + f'_walls{_rs}.json', solve)
-                    json.dump(vbp_, open(env['VBAN_WALLS'], 'w'))
+                    with open(env['VBAN_WALLS'], 'w') as fh_w_:
+                        json.dump(vbp_, fh_w_)
                     env['WALLS_STAND'] = ','.join(sorted({k_ for k_ in (env.get('WALLS_STAND', '') + ','
                                                                          + env.get('WALLS_LAST', '')).split(',') if k_}))
                     say(f"  no plan without them -- the plan before stands, laid whole: {env['WALLS_STAND']} walled in")
@@ -4430,8 +4482,8 @@ def _chain(K, o, R=4, base=None, dest=None, settings=None, F=0):
                 ef_ = os.path.join(d, 'edits_next.json')
                 # (a pin's point in the board's frame, turned into the bench's -- the sidecar's, the ends' menus')
                 tb_ = edit_frame(env, frame=ed_n.get('frame') or 'board')[0]
-                json.dump(dict(ed_n, pin=[dict(p_, at=list(tb_(p_['at']))) for p_ in ed_n.get('pin') or ()]),
-                          open(ef_, 'w'), indent=1)
+                with open(ef_, 'w') as fh_w_:
+                    json.dump(dict(ed_n, pin=[dict(p_, at=list(tb_(p_['at']))) for p_ in ed_n.get('pin') or ()]), fh_w_, indent=1)
                 fbe = stripped(run(['whole_feedback.py', '--edits', os.path.join(d, 'fo.plan.json'), FBD, ef_],
                                    {**env, 'FB_ROUND': str(r)}, err=sys.stderr)[1])
                 say(fbe)

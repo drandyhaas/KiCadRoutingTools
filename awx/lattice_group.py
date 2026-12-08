@@ -2582,7 +2582,8 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
         low_ = ft_.floors_to_drawn(fld, tracks, vias_)
         if low_:
             print(f'  the project\'s minimums lowered to what was drawn: {low_[0]} -> {low_[1]}')
-        json.dump(out_g, open(os.path.join(out, 'group.json'), 'w'), indent=1)
+        with open(os.path.join(out, 'group.json'), 'w') as fh_w_:
+            json.dump(out_g, fh_w_, indent=1)
         print(f'  drawn: {len(tracks)} tracks, {len(vias_)} vias -> {fld}; plans -> {out}/group.json  [{time.time() - t0:.1f} s in all]')
         bus_names = sorted({cap['st']['byname'][n_][1].name for cap in caps.values() for n_ in cap['st']['launch']
                             if n_ in cap['st']['byname']})

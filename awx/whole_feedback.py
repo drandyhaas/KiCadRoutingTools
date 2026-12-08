@@ -344,7 +344,8 @@ if EDITS:
             seen.add(key)
             fb['pairs'].append(it)
             added += 1
-    json.dump(fb, open(out, 'w'), indent=1)
+    with open(out, 'w') as fh_w_:
+        json.dump(fb, fh_w_, indent=1)
     print(f'whole_feedback: {added} new from the round\'s edits, {len(fb["pairs"])} pairs, {len(fb["avoid"])} ends to '
           f'avoid, {len(fb["ban"])} banned and {len(fb["pin"])} pinned in {out}')
     sys.exit(0)
@@ -362,7 +363,8 @@ if RAISE:
                     _avoid[_akey(e)] = x = dict(e, round=ROUND)
                     fb['avoid'].append(x)
                     added += 1
-    json.dump(fb, open(out, 'w'), indent=1)
+    with open(out, 'w') as fh_w_:
+        json.dump(fb, fh_w_, indent=1)
     print(f'whole_feedback: {raised + added} raised: {raised} ends named in round {ROUND} once more, {added} other '
           f'ends of the lanes named added, {len(fb["pairs"])} pairs and {len(fb["avoid"])} ends to avoid in {out}')
     sys.exit(0)
@@ -385,7 +387,8 @@ if REFUSED:
         a = end_of(LANE.get(ln, ln), 0)
         if a:
             added += put_avoid(a)
-    json.dump(fb, open(out, 'w'), indent=1)
+    with open(out, 'w') as fh_w_:
+        json.dump(fb, fh_w_, indent=1)
     print(f'whole_feedback: {added} new from the fanout audit (split pairs, far-face teeth), {len(fb["pairs"])} pairs '
           f'and {len(fb["avoid"])} ends to avoid in {out}')
     sys.exit(0)
@@ -413,7 +416,8 @@ if NAME:
         added = sum(put_avoid(e) for ln in named for e in fresh(ln))
         TRF.rec('name', round=ROUND, why=why, lanes={ln: ['tooth', 'berth'] for ln in named})
     fb['named'] = list(dict.fromkeys(list(fb.get('named') or []) + named))
-    json.dump(fb, open(out, 'w'), indent=1)
+    with open(out, 'w') as fh_w_:
+        json.dump(fb, fh_w_, indent=1)
     print(f'whole_feedback: {added} new, the lanes named: ' +
           (f'{", ".join(named)} ({why})' if named else 'no lane left to name') +
           f', {len(fb["pairs"])} pairs and {len(fb["avoid"])} ends to avoid in {out}')
@@ -455,5 +459,6 @@ for fn in hots:
                     {'lane': e['lane'], 'end': ('tooth', 'berth')[e['end']], 'layer': e['layer'],
                      'dist_mm': round(min(math.hypot(p[0] - x, p[1] - y) for p in e['points']), 2)}
                     for e in (it if kind_ == 'pairs' else [it])]} for (kind_, it), act_ in zip(items, acts)])
-json.dump(fb, open(out, 'w'), indent=1)
+with open(out, 'w') as fh_w_:
+    json.dump(fb, fh_w_, indent=1)
 print(f'whole_feedback: {added} new, {len(fb["pairs"])} pairs and {len(fb["avoid"])} ends to avoid in {out}')

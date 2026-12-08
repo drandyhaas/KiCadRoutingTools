@@ -166,7 +166,7 @@ for l_ in sorted(want):
                 print(f'  check {r["check"]} taught: {hit}')
 
 if opt.get('--json'):
-    json.dump({l_: [{'what': k, 'check': c, 'moved': mv, **({'ends': x} if k == 'state' else {})}
-                    for k, c, x, mv in rows] for l_, rows in lane_rows.items()},
-              open(opt['--json'][0], 'w'), indent=1)
+    with open(opt['--json'][0], 'w') as fh_w_:
+        json.dump({l_: [{'what': k, 'check': c, 'moved': mv, **({'ends': x} if k == 'state' else {})}
+                    for k, c, x, mv in rows] for l_, rows in lane_rows.items()}, fh_w_, indent=1)
     print(f'\nwrote {opt["--json"][0]}')

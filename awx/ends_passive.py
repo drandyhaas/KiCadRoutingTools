@@ -203,7 +203,8 @@ for m_ in reversed(list(re.finditer(r'\(via\b', content))):
 if n_v != len(pts):
     print(f'ends_passive: WARNING the stamp came off {n_v}/{len(pts)}')
     sys.exit(3)
-open(out, 'w', encoding='utf-8').write(content)
+with open(out, 'w', encoding='utf-8') as fh_w_:
+    fh_w_.write(content)
 for ext in ('.kicad_pro', '.kicad_dru'):
     s_ = os.path.splitext(moved_b)[0] + ext
     if os.path.isfile(s_):

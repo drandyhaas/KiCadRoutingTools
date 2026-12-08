@@ -1620,7 +1620,8 @@ res['tdir'] = {n: [list(end_dirs(n)[0]), [-v for v in end_dirs(n)[1]], list(LANE
                for n in M}
 res['failed'] = bool(res['conflicts'])
 res['folded'] = sorted(folded)
-json.dump(res, open(OUT, 'w'))
+with open(OUT, 'w') as fh_w_:
+    json.dump(res, fh_w_)
 log(f'snap: {len([n for n in lay if n in res["lanes"]])}/{len(lay)} lanes laid' + (f' (+ {len(HELD)} held)' if HELD else '')
     + (' -- the pairs only' if PAIRS_ONLY else '') + f', {len(res["vias"])} vias, {time.time() - t_all:.0f} s -> {OUT}')
 if folded:

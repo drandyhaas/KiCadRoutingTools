@@ -3412,12 +3412,14 @@ def main():
             if noch_ or xcore_:
                 print(f'   crossings core: {xcore_}; lanes with no place for a change of layer: {noch_}')
             if (Jc is not None and Jc.get('crowded')) or rules_:
-                json.dump({'crowded': (Jc or {}).get('crowded') or [], 'rules': rules_},
-                          open(out[:-len('.json')] + '.crowded.json', 'w'), indent=0)
+                with open(out[:-len('.json')] + '.crowded.json', 'w') as fh_w_:
+                    json.dump({'crowded': (Jc or {}).get('crowded') or [], 'rules': rules_}, fh_w_, indent=0)
         sys.exit(1)
-    json.dump(J, open(out, 'w'), indent=0)
+    with open(out, 'w') as fh_w_:
+        json.dump(J, fh_w_, indent=0)
     if STATUS.get('vals') is not None and out.endswith('.json'):
-        json.dump(STATUS['vals'], open(out[:-len('.json')] + '.vals.json', 'w'))
+        with open(out[:-len('.json')] + '.vals.json', 'w') as fh_w_:
+            json.dump(STATUS['vals'], fh_w_)
 
 
 if __name__ == '__main__':

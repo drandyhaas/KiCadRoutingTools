@@ -433,7 +433,8 @@ def _trace_solve(round_dir, out):
         # (more layers than two: the routing layers, and each lane's first and last run's layer by name)
         res.update(layn=LAYN, tooth_layer={n: LAYN[int(L['tli'][n])] for n in L['M']},
                    dest_layer={n: LAYN[int(L['dli'][n])] for n in L['M']})
-    json.dump(res, open(out, 'w'))
+    with open(out, 'w') as fh_w_:
+        json.dump(res, fh_w_)
     print(f'whole_movie: root solve traced -- {sum(len(r["plans"]) for r in out_runs)} plan(s), identical to the '
           f'chain: {res["identical"]}')
 
@@ -610,7 +611,8 @@ def _trace_geo(round_dir, solve_path, flips, gref, out):
            # ...and their relaxation as this re-run ran it: [spacing, round, {string: its points}] in turn (empty
            # where the strings came from a memo on disk)
            'relax': [[st_, k_, {n: v for n, v in d_.items() if n in G['M']}] for st_, k_, d_ in relax]}
-    json.dump(res, open(out, 'w'))
+    with open(out, 'w') as fh_w_:
+        json.dump(res, fh_w_)
     print(f'whole_movie: geometry traced -- {len(passes)} LP pass(es), identical to the chain: {identical}')
 
 
@@ -740,7 +742,8 @@ def _trace_embed(round_dir, solve_path, gref, eref, out):
                tight=[{'kind': 'lane', 'mm': float(v), 'at': where('pitch', w)} for v, w in SF.get('slack-lane', [])]
                + [{'kind': 'via', 'mm': float(v), 'at': r4(VIA[w[0]])} for v, w in SF.get('slack-via', [])],
                faults=int(G['_f0']), log=[ln[:900] for ln in buf.getvalue().splitlines()])
-    json.dump(res, open(out, 'w'))
+    with open(out, 'w') as fh_w_:
+        json.dump(res, fh_w_)
     print(f'whole_movie: 2-D geometry traced -- {len(rec["rounds"])} round(s), {len(rec["slides"])} slide(s), every event '
           f'the stage counted seen: {seen}, identical to the chain: {identical}')
 
@@ -884,7 +887,8 @@ def _trace_group(gdir, out):
     first_diff = next((j for j, (x, y) in enumerate(zip(a_, b_)) if x != y), None)
     rec.update(identical=bool(a_) and a_ == b_, records=[len(a_), len(b_)], first_diff=first_diff, secs=round(secs, 1),
                log=[ln for ln in buf.getvalue().splitlines() if ln.startswith(('group ends:', '  the search'))][-40:])
-    json.dump(rec, open(out, 'w'))
+    with open(out, 'w') as fh_w_:
+        json.dump(rec, fh_w_)
     shutil.rmtree(work, ignore_errors=True)
     print(f'whole_movie: the group\'s ends search run again -- {len(rec["states"])} state(s) in {secs:.0f} s, its '
           f'{len(a_)} recorded models and states ' + ('identical to the run' if rec['identical'] else
@@ -1282,7 +1286,8 @@ def _trace_lattice(gdir, out):
            'start_files': [os.path.basename(f) for f in traced],
            'field_counts': [sum(ca[0].values()), sum(ca[1].values()), sum((cb[0] or {}).values()), sum((cb[1] or {}).values())],
            'log': open(logp).read().splitlines()}
-    json.dump(rec, open(out, 'w'))
+    with open(out, 'w') as fh_w_:
+        json.dump(rec, fh_w_)
     shutil.rmtree(work, ignore_errors=True)
     print(f'whole_movie: the lattice\'s ends run again through group_ends.py -- {len(tr.ev):,} events in {secs:.0f} s, '
           f'{len(traced)} process(es) of starts traced; ' + ', '.join(f'{k} {"identical" if v else "NOT identical"}'

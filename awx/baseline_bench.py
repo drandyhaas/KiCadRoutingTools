@@ -113,7 +113,8 @@ def prep(bench, out, nets, protect):
         have = {names[x.net_id] for x in list(p.segments) + list(p.vias) if names.get(x.net_id)}
         pj.setdefault('kicad_routing_tools', {})['protected_nets'] = {
             n: 'bench' for n in sorted(have) if short(n) not in set(nets)}
-    json.dump(pj, open(os.path.join(out, 'in.kicad_pro'), 'w'), indent=2)
+    with open(os.path.join(out, 'in.kicad_pro'), 'w') as fh_w_:
+        json.dump(pj, fh_w_, indent=2)
 
 
 def fingerprint(p, rung):
@@ -246,7 +247,8 @@ def run(mode, bench, dest, k, out, board=None, src='U1', fanout=True, turn=None,
         res.update(grade(out, graded, bench, nets, own_pro=(mode == 'human' and own_rules), others=(mode != 'human')))
     else:
         res['error'] = 'no board written'
-    json.dump(res, open(I('result.json'), 'w'), indent=1)
+    with open(I('result.json'), 'w') as fh_w_:
+        json.dump(res, fh_w_, indent=1)
     print(json.dumps(res), flush=True)
     return res
 

@@ -239,7 +239,8 @@ if not cands:
             net_id_to_name={i: n.name for i, n in pcb.nets.items()})
         side = json.load(open(os.path.splitext(bench)[0] + '.plan.json'))
         side['ends'][lane][0] = [round(site_[0], 4), round(site_[1], 4)]
-        json.dump(side, open(os.path.splitext(out)[0] + '.plan.json', 'w'), indent=1)
+        with open(os.path.splitext(out)[0] + '.plan.json', 'w') as fh_w_:
+            json.dump(side, fh_w_, indent=1)
         for ext in ('.kicad_pro', '.kicad_dru'):
             s_ = os.path.splitext(bench)[0] + ext
             if os.path.isfile(s_) and not os.path.isfile(os.path.splitext(out)[0] + ext):
@@ -416,7 +417,8 @@ side = json.load(open(os.path.splitext(bench)[0] + '.plan.json'))
 side['ends'][lane][0] = list(new['tooth'])
 side['tooth_layer'][lane] = new['layer']
 side['tooth_dir'][lane] = list(em.DIRS[new['direction']])
-json.dump(side, open(os.path.splitext(out)[0] + '.plan.json', 'w'), indent=1)
+with open(os.path.splitext(out)[0] + '.plan.json', 'w') as fh_w_:
+    json.dump(side, fh_w_, indent=1)
 for ext in ('.kicad_pro', '.kicad_dru'):
     s_ = os.path.splitext(bench)[0] + ext
     if os.path.isfile(s_) and not os.path.isfile(os.path.splitext(out)[0] + ext):

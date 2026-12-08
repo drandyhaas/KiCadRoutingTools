@@ -389,8 +389,9 @@ def main():
               flush=True)
         bus_events.emit('coupled', 'search', bus=None, round=key, status='NONE', secs=round(time.time() - t0),
                         couplings=len(cpl), broken=0, buses=sorted(parts))
-        json.dump({'round': rnd, 'couplings': len(cpl), 'secs': round(time.time() - t0, 1), 'all': cpl,
-                   'broken_alone': [], 'broken': [], 'own': True}, open(os.path.join(rd, 'joint.json'), 'w'), indent=1)
+        with open(os.path.join(rd, 'joint.json'), 'w') as fh_w_:
+            json.dump({'round': rnd, 'couplings': len(cpl), 'secs': round(time.time() - t0, 1), 'all': cpl,
+                   'broken_alone': [], 'broken': [], 'own': True}, fh_w_, indent=1)
         for bus in sorted(parts):
             put({'bus': bus, 'joint': True, 'own': True, 'cuts': None}, os.path.join(rd, f'{bus}.joint.json'))
         return
@@ -502,13 +503,16 @@ def main():
                 shutil.copyfile(out, out[:-len('.json')] + '.solo.json')
             J['joint'] = {'round': rnd, 'with': sorted(set(parts) - {bus}),
                           'broken': [c for c in rep.get('broken', []) if bus in (c[0], c[3])]}
-            json.dump(J, open(out, 'w'), indent=0)
+            with open(out, 'w') as fh_w_:
+                json.dump(J, fh_w_, indent=0)
         cf_ = None
         if J is not None and jc.get(bus):
             cf_ = os.path.join(rd, f'{bus}.cuts.json')
-            json.dump({'cuts': [], 'vcuts': [], 'lcuts': jc[bus]}, open(cf_, 'w'), indent=0)
+            with open(cf_, 'w') as fh_w_:
+                json.dump({'cuts': [], 'vcuts': [], 'lcuts': jc[bus]}, fh_w_, indent=0)
         put({'bus': bus, 'joint': J is not None, 'cuts': cf_}, os.path.join(rd, f'{bus}.joint.json'))
-    json.dump(rep, open(os.path.join(rd, 'joint.json'), 'w'), indent=1)
+    with open(os.path.join(rd, 'joint.json'), 'w') as fh_w_:
+        json.dump(rep, fh_w_, indent=1)
 
 
 if __name__ == '__main__':

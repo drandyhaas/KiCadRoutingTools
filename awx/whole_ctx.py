@@ -337,7 +337,8 @@ def plan(quiet=True):
         with open(pk + '.tmp', 'wb') as f_:
             _Pickler(f_, protocol=pickle.HIGHEST_PROTOCOL).dump(out)
         os.replace(pk + '.tmp', pk)
-        json.dump(ev, open(mt + '.tmp', 'w'), indent=0)
+        with open(mt + '.tmp', 'w') as fh_w_:
+            json.dump(ev, fh_w_, indent=0)
         os.replace(mt + '.tmp', mt)
     return _guard(out, nets, dest)
 

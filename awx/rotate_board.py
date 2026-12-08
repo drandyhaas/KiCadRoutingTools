@@ -152,7 +152,8 @@ while i < n:
     stack.append(name)
     i += 1
 
-open(dst, 'w', encoding='utf-8').write(''.join(out))
+with open(dst, 'w', encoding='utf-8') as fh_w_:
+    fh_w_.write(''.join(out))
 pro = os.path.splitext(src)[0] + '.kicad_pro'
 if os.path.exists(pro):
     shutil.copy(pro, os.path.splitext(dst)[0] + '.kicad_pro')

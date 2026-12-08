@@ -127,7 +127,8 @@ for u in gone:
     txt = re.sub(r'\n\s*\(segment\b(?:(?!\n\s*\((?:segment|via|arc)\b).)*?\(uuid\s+"' + re.escape(u) + r'"\)\s*\)',
                  '', txt, count=1, flags=re.S)
 tmp = out + '.tmp.kicad_pcb'
-open(tmp, 'w', encoding='utf-8').write(txt)
+with open(tmp, 'w', encoding='utf-8') as fh_w_:
+    fh_w_.write(txt)
 from kicad_writer import add_tracks_and_vias_to_pcb  # noqa: E402
 add_tracks_and_vias_to_pcb(tmp, out, [], [{'x': site[0], 'y': site[1], 'size': te.VIA_SIZE, 'drill': te.VIA_DRILL,
                                           'layers': ['F.Cu', 'B.Cu'], 'net_id': nid}],
@@ -139,7 +140,8 @@ if left:
     print(f'ends_padvia: {len(left)} of the stub\'s {len(gone)} segment(s) not taken off -- refused')
     sys.exit(2)
 side['ends'][lane][1] = [round(site[0], 4), round(site[1], 4)]
-json.dump(side, open(os.path.splitext(out)[0] + '.plan.json', 'w'), indent=1)
+with open(os.path.splitext(out)[0] + '.plan.json', 'w') as fh_w_:
+    json.dump(side, fh_w_, indent=1)
 for ext in ('.kicad_pro', '.kicad_dru'):
     s_ = os.path.splitext(bench)[0] + ext
     if os.path.isfile(s_) and not os.path.isfile(os.path.splitext(out)[0] + ext):

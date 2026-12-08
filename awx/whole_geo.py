@@ -1091,6 +1091,25 @@ LAZY_TOL = 1e-7      # a row broken by more than this (relative to its bar) is a
 
 
 def lp_lazy(c, A, b, bnd, lz, nv, xo):
+    """_lp_lazy (below), THE WHOLE LP ANSWERED ONCE IN THIS PROCESS (lp_memo): the same cost, rows, bars, bounds and
+    lazy rows asked again are given the answer they had, whatever the start `xo` -- the start chooses which rows are
+    taken first, never the optimum, which the tie-break makes one point. The last bus of a negotiated group asked its
+    loop's first pass, the very LP of its coupled plan's layout a minute before, from other reference offsets (the
+    other buses' lanes on its bench by then: 871 of 150 543 differed): other rows were taken first, no solve of the
+    two was the same to the solves' own memo, and 20 to 33 s were spent on an answer already held. (Solved again,
+    two coordinates of it came a rounding step, 6e-8 mm, from the first answer's: the geometry written was the same
+    file.) An answer the solver did not finish is not kept"""
+    A = A.tocsr()
+    k = lp_memo.key('lp_lazy', IPM_ITERS, LAZY_NEAR, LAZY_TOL, np.asarray(c, float), A, np.asarray(b, float),
+                    np.array([-np.inf if l_ is None else l_ for l_, _h in bnd], float),
+                    np.array([np.inf if h_ is None else h_ for _l, h_ in bnd], float), np.asarray(lz, bool), int(nv))
+    if lp_memo.held(k):
+        return lp_memo.solved(k, None)
+    out = _lp_lazy(c, A, b, bnd, lz, nv, xo)
+    return lp_memo.solved(k, lambda: out) if out[0].status == 0 else out
+
+
+def _lp_lazy(c, A, b, bnd, lz, nv, xo):
     """lp_by_dual's LP with the rows `lz` (the tangent cuts: most of the second pass's rows, few of them binding) LAZY:
     solved on the others and those of `lz` within LAZY_NEAR of binding at the start -- the pass before's offsets `xo`
     (the first nv columns; in the first pass the pieces' reference offsets), each extra column at the least its tangents
@@ -2076,7 +2095,8 @@ if NL > 2:
 res['flips'] = sorted(FLIP)
 res['changes'] = {n: list(chg.get(n, [])) for n in res['lanes']}    # each lane's changes in route u, in order
 res['rules'] = {'grid': ctx.cfg.grid_step, 'track': TW, 'clear': CL, 'lane_min': bd.LANE_MIN}
-json.dump(res, open(OUT, 'w'))
+with open(OUT, 'w') as fh_w_:
+    json.dump(res, fh_w_)
 log(f'cuts for the solve: {[(c_["lane"], c_["island"], round(c_["u_lo"], 2), round(c_["u_hi"], 2)) for c_ in cuts]}; via cuts {[(c_["lane"], round(c_["u"], 2)) for c_ in vcuts]}'
     + (f'; layer cuts {[(c_["lane"], c_["island"], [LNAME[b_] for b_ in c_["blocked"]]) for c_ in lcuts_g]}' if lcuts_g else ''))
 log(f'wrote {OUT}: {len(res["lanes"])} lanes, {len(res["vias"])} vias')

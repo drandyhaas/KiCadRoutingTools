@@ -4591,7 +4591,8 @@ def bus_check(b, laid, RL, save=None, plans=None):
         if save:
             # (the check's own solve, as it said it: a check's trace -- group_ends' checks.jsonl names the file)
             os.makedirs(os.path.dirname(save), exist_ok=True)
-            open(save, 'w', encoding='utf-8').write(buf_.getvalue())
+            with open(save, 'w', encoding='utf-8') as fh_w_:
+                fh_w_.write(buf_.getvalue())
 
 
 def _bus_check(b, ctx, dest_, RL, buf_, whole_frame, whole_solve, hint_=None):
@@ -7163,8 +7164,8 @@ def main():
                             log(f'    {b.name}: a state without what it was taught as {a_[1:]} ({len(v_)}); without '
                                 f'one of them alone: ' + (', '.join(str(sorted(x_) if isinstance(x_, frozenset) else x_)
                                                                     for x_ in which_)[:600] or 'none'))
-                json.dump({'status': 'INFEASIBLE', 'core': [list(n_) for n_ in core_]},
-                          open(os.path.join(out, 'group.json'), 'w'), indent=1)
+                with open(os.path.join(out, 'group.json'), 'w') as fh_w_:
+                    json.dump({'status': 'INFEASIBLE', 'core': [list(n_) for n_ in core_]}, fh_w_, indent=1)
                 raise SystemExit(3)
             # (neither found nor ruled out in its time: after a refusal there is a state at hand -- the one refused --
             # for THE REPAIR to start from, which asks the same question with most lanes held; only with none is
@@ -7467,7 +7468,8 @@ def main():
             if '--model' in flags:
                 # (a bench's: the model the search takes, and which of its variables are which lane's and ball's)
                 m.ExportToFile(os.path.join(out, 'model.pb.txt'))
-                json.dump(meta_, open(os.path.join(out, 'tiers.json'), 'w'))
+                with open(os.path.join(out, 'tiers.json'), 'w') as fh_w_:
+                    json.dump(meta_, fh_w_)
             # (THE EPOCHS, at the first check: the start alone on the first tiers, then each stretch's rounds)
             pool_ = None
             if in_epoch and narrow_vals is not None and stretches and 0 <= epoch < len(stretches):
@@ -7568,9 +7570,9 @@ def main():
             if '--model' in flags:
                 m.ExportToFile(os.path.join(out, 'model.pb.txt'))   # (a bench's: the model as the search takes it, its start in it)
                 # (...and which of its variables are which bus's lanes' ends, for a bench that holds some and frees others)
-                json.dump({'buses': {b.name: {l_: [[v.Index() for v in b.J.xs[k_][l_].values()] for k_ in (0, 1)]
-                                              for l_ in b.J.lanes} for b in buses}},
-                          open(os.path.join(out, 'model_groups.json'), 'w'))
+                with open(os.path.join(out, 'model_groups.json'), 'w') as fh_w_:
+                    json.dump({'buses': {b.name: {l_: [[v.Index() for v in b.J.xs[k_][l_].values()] for k_ in (0, 1)]
+                                              for l_ in b.J.lanes} for b in buses}}, fh_w_)
             # ---- the search -- or none: a model solved again after a check's refusal, every bus's ends searched before on
             # the menus' tier it stands on (`searched`), takes the START as its answer -- the state nearest the one refused
             # that holds what the refusal taught, the rest searched with those ends held -- where that state IS near: no
@@ -7866,8 +7868,10 @@ def main():
                                                         'in_pad': bool(A.drops[k][j][0].inpad)})
             log(f'  {ref}\'s other balls: ' + (', '.join(f'{n} {a} {b_}' for (a, b_), n in sorted(how.items())) or 'none'))
             os.makedirs(os.path.join(out, ref), exist_ok=True)
-            json.dump(rep['arrays'][ref]['exits'], open(os.path.join(out, ref, 'exits.json'), 'w'), indent=0)
-            json.dump(rep['arrays'][ref]['drops'], open(os.path.join(out, ref, 'drops.json'), 'w'), indent=0)
+            with open(os.path.join(out, ref, 'exits.json'), 'w') as fh_w_:
+                json.dump(rep['arrays'][ref]['exits'], fh_w_, indent=0)
+            with open(os.path.join(out, ref, 'drops.json'), 'w') as fh_w_:
+                json.dump(rep['arrays'][ref]['drops'], fh_w_, indent=0)
         # ---- THE EPOCHS (TIER_MENU, at the first check): the stretch just searched back on its first tiers, each lane
         # on the move it took, and the next stretch of lanes round the source offered their whole menus -- with every
         # ball near a plane ball still fanned out, whose drops something stands in the way of -- and the model built
@@ -8429,7 +8433,8 @@ def main():
         bus_events.emit('ends', 'check', group=sref, bus=None, check=chk_try + 1, refused=list(unplanned))
     # (every lane's way out of its exit, arrays' and row parts': a bench's, to lay the field's ties again)
     rep['ways_out'] = [[n_, list(e_), d_, L_] for n_, e_, d_, L_ in wayouts + row_ways]
-    json.dump(rep, open(os.path.join(out, 'group.json'), 'w'), indent=1, default=str)
+    with open(os.path.join(out, 'group.json'), 'w') as fh_w_:
+        json.dump(rep, fh_w_, indent=1, default=str)
     TR.rec('done', checks=chk_try + 1, no_plan=no_plan or [], secs=round(time.time() - t_all, 1))
     # (the run as it ends, for a run FROM it: --from)
     pickle.dump({'wide': set(wide), 'lined': set(lined), 'prev_bus': prev_bus, 'prev_oth': prev_oth, 'learned': learned,
@@ -8518,7 +8523,8 @@ def main():
             if named_:
                 log('  field ties: walling a pad in -- ' + '; '.join(f'{k_}: {w_}' for k_, w_ in named_)
                     + (f' ({len(out_s)} track(s) and {len(out_v)} via(s) not kept)' if out_s or out_v else ''))
-            json.dump({'tracks': T_['tracks'], 'vias': T_['vs']}, open(os.path.join(out, 'field_ties.json'), 'w'))
+            with open(os.path.join(out, 'field_ties.json'), 'w') as fh_w_:
+                json.dump({'tracks': T_['tracks'], 'vias': T_['vs']}, fh_w_)
             log(f'  field ties: {len(T_["tied"])} of the {len(T_["pads"])} pad(s) on a poured net beneath or beside '
                 f'{", ".join(sorted(parts_))} tied before the lanes -- {T_["segments"]} tracks, {T_["vias"]} vias, '
                 f'{T_["secs"]:.0f} s; DRC {d_t}'
