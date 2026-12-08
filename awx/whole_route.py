@@ -1603,6 +1603,15 @@ def standing_hots(d, loopd):
     return out
 
 
+# THE BUS STEP'S OWN DRC GRADES AT KICAD'S TOLERANCE (check_drc --clearance-margin-mm, net_queries.
+# KICAD_DRC_EPSILON_MM: 500 nm on every pair), every check_drc the step runs: it never passes what KiCad's DRC fails.
+# A fraction of the clearance (--clearance-margin 0.1) passed a via end's run moved onto another layer with its path
+# unchanged, 0.0819 from a pad there where 0.09 was asked: 9% short of copper no grid drew it to, and KiCad's DRC
+# failed it. Copper short of its floor by more than KiCad's tolerance, drawn there or not, is KiCad's to fail, and the
+# step's grade says so first
+DRC_TOL = ('--clearance-margin-mm', '0.0005')
+
+
 def drc_count(json_path, pulled=None):
     """(violations, length rows) of check_drc's --json: the violations less the rows of the board's length rules
     (LENGTH_ROWS), and those rows; (None, 0) when it wrote none.
@@ -3521,7 +3530,7 @@ def _chain(K, o, R=4, base=None, dest=None, settings=None, F=0):
         dj = os.path.join(d, f'drc{tag}.json')
         if os.path.exists(dj):
             os.remove(dj)
-        dc = run([checker('check_drc.py'), seq, '--nets'] + pats + ['--clearance-margin', '0.1', '--json', dj], env,
+        dc = run([checker('check_drc.py'), seq, '--nets'] + pats + [*DRC_TOL, '--json', dj], env,
                  log_path=os.path.join(d, f'drc{tag}.log'), own_process=True)[0]
         dv = drc_count(dj, json.loads(env['PULLED']) if env.get('PULLED') else None)[0]
         # (the round's violations, 0 clean -- a round's lanes, laid untuned, are not judged by their lengths:

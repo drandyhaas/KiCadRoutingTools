@@ -5515,7 +5515,7 @@ def main():
         jp = os.path.join(out, f'field_drc_{sub_}.json')
         if os.path.exists(jp):
             os.remove(jp)
-        wr.run([os.path.join(HERE, '..', 'py_router', 'check_drc.py'), path, '--clearance-margin', '0.1',
+        wr.run([os.path.join(HERE, '..', 'py_router', 'check_drc.py'), path, *wr.DRC_TOL,
                 '--max-print', '0', '--json', jp], awx_settings.environ(), log_path=jp[:-len('.json')] + '.log',
                own_process=True)
         return wr.drc_count(jp)[0], jp

@@ -3401,6 +3401,12 @@ taken only with more routing layers than two. Every via is a through via.
   it was laid on, which walled nothing, and that
   layer is banned for it in the round's re-solves (`VBAN_WALLS`); asked
   again up to `WALL_RETRIES` times (`whole_route.relay_ends`).
+  A run moved onto another layer is held there to the clearance itself, at
+  KiCad's tolerance, against each pad's true copper (`relayer.clashes`): the
+  fanout grid's small slack holds only on the layer the run was laid on. Every
+  DRC the step runs grades at KiCad's tolerance too (`whole_route.DRC_TOL`),
+  so the step never passes what KiCad's DRC fails
+  (`tests/test_622_relayer_moved_run_rule.py`).
 - **The ends model** prices the same route: a surface escape's end fixed on
   its layer, a via end free on the layers its run fits -- less one already
   taken there by another end's copper -- and its via dropped on its pad's

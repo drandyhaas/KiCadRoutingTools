@@ -2455,7 +2455,7 @@ def _route(board, out, src, dest, k, rounds, inproc, log, run_rules, json_out=No
         # net standing in its own pull pad is no violation, and read off its net was two on a net put back whole)
         if path == routed_pcb:
             path = true_view(path, held, os.path.join(work, f'routed_true_{tag}.kicad_pcb'))
-        wr.run([checker('check_drc.py'), path, '--clearance-margin', '0.1', '--max-print', '0', '--json', jp, *more],
+        wr.run([checker('check_drc.py'), path, *wr.DRC_TOL, '--max-print', '0', '--json', jp, *more],
                awx_settings.environ(), log_path=lp, own_process=True)
         n, length_rows[tag] = wr.drc_count(jp)
         if n is not None:
@@ -3221,7 +3221,7 @@ def board_grade(board, routed, buses, work, log=print, tag='board', field=None, 
         env = awx_settings.environ()
 
         def run():
-            wr.run([checker('check_drc.py'), path, '--clearance-margin', '0.1', '--max-print', '0', '--json', jp,
+            wr.run([checker('check_drc.py'), path, *wr.DRC_TOL, '--max-print', '0', '--json', jp,
                     *more], env, log_path=jp[:-len('.json')] + '.log', own_process=True)
             return wr.drc_count(jp)[0]
         return beside(run)

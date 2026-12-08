@@ -283,8 +283,9 @@ def conflicts(out, bus_of, path, log=print):
     from coherent_nets import net_keys
     from kicad_parser import parse_kicad_pcb
     jp = path[:-len('.json')] + '.drc.json'
-    subprocess.run([sys.executable, os.path.join(HERE, '..', 'py_router', 'check_drc.py'), out, '--clearance-margin',
-                    '0.1', '--max-print', '0', '--json', jp], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    import whole_route as wr
+    subprocess.run([sys.executable, os.path.join(HERE, '..', 'py_router', 'check_drc.py'), out, *wr.DRC_TOL,
+                    '--max-print', '0', '--json', jp], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         items = [it for it in (json.load(open(jp)).get('items') or []) if not it.get('accepted')]
     except (OSError, ValueError):
