@@ -1025,7 +1025,10 @@ alone on its array a group of one:
    asked for in the summary's `design_rules` and the `Design rules [...]`
    line. The Bus tab passes the shared Escalation choice
    (`tests/test_622_group_escalation.py`,
-   `tests/test_622_no_room_rung.py`).
+   `tests/test_622_no_room_rung.py`). The buses that failed are read off
+   the grade's open nets by the names their own summaries give them, so a
+   board whose nets carry a sheet path routes a failed bus again alone too
+   (`tests/test_622_failed_buses_names.py`).
    THE SUPPLY CUTS TIED FIRST (`cuts_first`, `_cut_ties`): a group whose
    grade fails on nothing but supply loads its lanes cut off their island
    (`supply_cuts`) is not routed again a rung down. Its cut loads are tied

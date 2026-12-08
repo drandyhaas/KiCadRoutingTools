@@ -932,7 +932,13 @@ def _failed_buses(sj, grp):
     if not g or g.get('dead') or g['drc']['n'] is None or g['drc']['n'] or g['walled']['walled'] or not g['open']:
         return None
     by_dest = {r_.get('dest'): r_ for r_ in sj.get('buses') or []}
-    left, failed = set(g['open']), []
+    # (the grade names a net by its FULL name (open_on), a bus's summary by the whole route's (net_keys): read by the
+    # one name only, a board whose nets carry a sheet path never had a bus fail alone, and every rung laid its whole
+    # group again)
+    from coherent_nets import net_keys
+    with contextlib.redirect_stdout(sys.stderr):
+        keys = net_keys(parse_kicad_pcb_quiet(sj['board']))
+    left, failed = {keys.get(n_, n_) for n_ in g['open']}, []
     for b in grp:
         nets = _bus_nets(by_dest.get(b[1]))
         if nets is None:
