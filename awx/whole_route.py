@@ -1875,6 +1875,22 @@ def crowded_rows(loopd, named, aud, i_stop):
     return rows, from_stop, aud_stop
 
 
+def lanes_of(tok, names):
+    """the lanes a finding's token names -- whole_feedback joins a finding's lanes with '/': the token split into the
+    fewest names of `names` (the bus's lanes). A lane's own name may hold a '/' -- coherent_nets.net_keys names a net
+    whole where another net's name ends in its last part (SEL and GRP/SEL) -- and split at every '/' the lane
+    named two lanes of no bus: the crowded ends' repair found no row of either, moved nothing, and the lane shipped
+    open. A token no split into names fits reads as its parts"""
+    parts = tok.split('/')
+    best = {0: []}
+    for j_ in range(1, len(parts) + 1):
+        for i_ in range(j_):
+            nm_ = '/'.join(parts[i_:j_])
+            if i_ in best and nm_ in names and (j_ not in best or len(best[i_]) + 1 < len(best[j_])):
+                best[j_] = best[i_] + [nm_]
+    return best.get(len(parts), parts)
+
+
 def repair_ends(d, loopd, env, nets, say):
     """A loop stopped at CROWDED ENDS on STATIC findings (a lane too close, at its tooth, to copper the solve cannot
     move) has the round's fanout bench repaired where they stand, one lane at a time, before the round gives the ends
@@ -1900,9 +1916,11 @@ def repair_ends(d, loopd, env, nets, say):
     if PYR not in sys.path:
         sys.path.insert(0, PYR)
     from kicad_parser import parse_kicad_pcb
-    # (the lanes whole_feedback named at the stop: '  STATIC|DIVE LANE[/LANE] at the teeth|berths')
+    # (the lanes whole_feedback named at the stop: '  STATIC|DIVE LANE[/LANE] at the teeth|berths', by the bus's lane
+    # names -- lanes_of: a lane's name may hold a '/')
     named = [(ln_, w_) for l_, w_ in re.findall(r'^  (?:STATIC|DIVE) (\S+) at the (teeth|berths)',
-                                                 open(os.path.join(d, 'loop.log')).read(), re.M) for ln_ in l_.split('/')]
+                                                 open(os.path.join(d, 'loop.log')).read(), re.M)
+             for ln_ in lanes_of(l_, set(nets))]
     if not named:
         return None
     # (the stopping round's audit: the round of the last hot file, whose findings whole_feedback read)
@@ -2234,15 +2252,18 @@ def leadin_vias(d, bench, env, singles, say, tag='lead', backup=False):
     import relayer as _relayer
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
         pcb = parse_kicad_pcb(bench)
-    nid = {n_.name.split('/')[-1]: i_ for i_, n_ in pcb.nets.items()}
+    # (each lane's net by the whole route's name for it, coherent_nets.by_key: by its last part, SEL and GRP/SEL
+    # were one key, and the lane GRP/SEL was read as the other net -- its tooth's via and run looked for on SEL)
+    from coherent_nets import by_key
+    nid = {k_: i_ for k_, (i_, _n) in by_key(pcb).items()}
     # (the FAR face as the frame itself reads it -- whole_frame.build's tooth_face against the source's pad box grown to
     # its teeth: the bench is in the bus's flow frame, its destination east, and a tooth whose escape leaves the box
     # westward is a far-face lane with a lead-in round the corner. An angle to where the berths stand read a side
     # face's teeth as far ones)
     import whole_frame as _wf
     dests_ = set((env.get('DEST') or '').split('+'))
-    refs_ = collections.Counter(p_.component_ref for n in lanes if nid.get(n.split('/')[-1]) in pcb.nets
-                                for p_ in pcb.nets[nid[n.split('/')[-1]]].pads if p_.component_ref not in dests_)
+    refs_ = collections.Counter(p_.component_ref for n in lanes if nid.get(n) in pcb.nets
+                                for p_ in pcb.nets[nid[n]].pads if p_.component_ref not in dests_)
     if not refs_:
         return None
     SB_ = _wf.grown(_wf.box_of(pcb, refs_.most_common(1)[0][0]), [tuple(v_[0]) for v_ in ends.values()])
@@ -2253,7 +2274,7 @@ def leadin_vias(d, bench, env, singles, say, tag='lead', backup=False):
             continue                                     # (not the far face)
         if not backup and ((bs.get(n) or [None])[0] != 'surface' or dl.get(n) in (None, tl[n])):
             continue                                     # (its berth no surface escape on another layer)
-        i_ = nid.get(n.split('/')[-1])
+        i_ = nid.get(n)
         if i_ is None or any(v_.net_id == i_ and math.hypot(v_.x - t_[0], v_.y - t_[1]) < v_.size / 2 + 1e-6
                              for v_ in pcb.vias) or _relayer.run_to_via(pcb, i_, t_, tl[n]):
             continue                                     # (its tooth a via end already: on a via, or run back to one)

@@ -36,7 +36,10 @@ side = json.load(open(side_f))
 if lane not in (side.get('ends') or {}):
     print(f'ends_padvia: {lane} has no ends on the sidecar')
     sys.exit(3)
-nid = next((i for i, n in pcb.nets.items() if n.name.split('/')[-1] == lane.split('/')[-1]), None)
+# (the lane's net by the whole route's name for it, coherent_nets.by_key: by its last part, SEL and GRP/SEL
+# matched one another, and the first net of the two was taken)
+from coherent_nets import by_key  # noqa: E402
+nid = (by_key(pcb).get(lane) or (None,))[0]
 bx, by = side['ends'][lane][1]
 pads = [(r, p) for r in dests if r in pcb.footprints for p in pcb.footprints[r].pads if p.net_id == nid]
 if nid is None or not pads:
