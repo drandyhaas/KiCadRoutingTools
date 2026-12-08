@@ -1213,7 +1213,9 @@ def _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
         # that the board-wide band would cost about a minute per stamp.
         stamp_keep_away(obstacles, cfg, pcb_data, net_id,
                         window=window.board_info.board_bounds)
-        result = route_net_with_obstacles(window, net_id, cfg, obstacles, bounds=bounds,
+        # (island_first: only the path is read from a rung's search)
+        result = route_net_with_obstacles(window, net_id, replace(cfg, island_first=True),
+                                          obstacles, bounds=bounds,
                                           sources_override=src_over,
                                           targets_override=tgt_over)
         _tally_search(stats, result)
