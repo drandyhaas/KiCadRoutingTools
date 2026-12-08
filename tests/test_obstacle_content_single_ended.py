@@ -111,6 +111,15 @@ ALLOWLIST = {
         'COVERED: the refresh is at the SHARED commit point after both\n         branches, not inside each commit\'s own block',
     'py_router/net_rescue.py:_attempt_net_at_geometry':
         'COVERED: as rescue_failed_nets -- rescue rebuilds its own pristine\n         window maps (copper-epoch keyed) and the shared refresh covers the\n         persistent map',
+    'py_router/net_rescue.py:_rejoin_parts':
+        'COVERED: its callers own the refresh -- _exchange_gap refreshes the\n'
+        '         working map for every net it moved once the transaction is kept\n'
+        '         and restores pcb_data exactly when it is not; pour_cut_exchange\n'
+        '         calls it on a throwaway parse no map outlives. Its own searches\n'
+        '         are rescue window maps keyed on the copper epoch. MEASURED: on\n'
+        '         test_exchange_lift_rule\'s QFN route (3 exchanges) a content\n'
+        '         audit right after the rescue read 0 NOT blocked / 0 stale; with\n'
+        '         _exchange_gap\'s refresh removed, 2541 NOT blocked / 3 stale',
 }
 
 #: Commit paths this gate would like to exercise. Reported, not required --

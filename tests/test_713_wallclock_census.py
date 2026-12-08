@@ -189,6 +189,9 @@ REGISTRY = {
         'reporting', "PourSplitCheck's `secs`, the time its pour checks took: "
         "the smoothing prints it (`pour check N s`) and returns it in its "
         "stats as `pour_check_s`; nothing compares it"),
+    'py_router/pour_cut_exchange.py': (
+        'reporting', "repair_cut_pieces' `time`, its elapsed seconds in "
+        "JSON_SUMMARY's `pour_cut_exchange` entry; nothing compares it"),
     'py_router/phase3_routing.py': ('reporting', 'stats.total_time'),
     'py_router/plane_fragility.py': ('reporting', 'refresh_s accumulator'),
     'py_router/plane_obstacle_builder.py': ('reporting', 'per-stage timing prints'),
