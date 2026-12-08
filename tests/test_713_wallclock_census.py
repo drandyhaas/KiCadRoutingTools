@@ -185,6 +185,10 @@ REGISTRY = {
         "record's `seconds`, which nothing compares"),
     'py_router/leg_rip.py': ('reporting', 'per-rip ms print'),
     'py_router/net_rescue.py': ('reporting', "per-net timing and summary['time']"),
+    'py_router/pour_guard.py': (
+        'reporting', "PourSplitCheck's `secs`, the time its pour checks took: "
+        "the smoothing prints it (`pour check N s`) and returns it in its "
+        "stats as `pour_check_s`; nothing compares it"),
     'py_router/phase3_routing.py': ('reporting', 'stats.total_time'),
     'py_router/plane_fragility.py': ('reporting', 'refresh_s accumulator'),
     'py_router/plane_obstacle_builder.py': ('reporting', 'per-stage timing prints'),
