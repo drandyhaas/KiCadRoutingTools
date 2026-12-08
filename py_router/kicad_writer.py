@@ -191,10 +191,21 @@ def strip_zero_length_edge_cuts(content: str) -> str:
     removed = 0
     out = []
     i = 0
+    # (where the outline's layer is named: a line's block is read within 4000
+    # characters of its start, so one with no "Edge.Cuts" there holds none and
+    # is left as the walk below would leave it -- unwalked. A board's
+    # footprints may carry tens of thousands of lines on other layers)
+    from bisect import bisect_left
+    edge_at = [e.start() for e in re.finditer(r'"Edge\.Cuts"', content)]
+    if not edge_at:
+        return content
     for m in re.finditer(r'\((gr_line|fp_line)\b', content):
         if m.start() < i:
             continue
         s0 = m.start()
+        k_ = bisect_left(edge_at, s0)
+        if k_ == len(edge_at) or edge_at[k_] >= s0 + 4000:
+            continue
         depth = 0
         end = None
         for j in range(s0, min(s0 + 4000, len(content))):
