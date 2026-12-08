@@ -1,3 +1,35 @@
+d1783bc748ac8f529e180c21640cba399593b06d 2026-12-07 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Audit of 73dec8787..d1783bc74: the 1207 round (53 commits, merges included) --
+route groups for pairwise .kicad_dru rules, fill models on huge zones with an
+exact incremental update, the Phase 3 GND re-span, earlier-step nets kept
+connected, the QFN flat fan with per-net fan vias, --defer-audits, and the
+exact speedups (finalize, pour-launch weld, fill-model reuse, foreign-copper
+row grid, tail, blocker hint, fragility). macOS, KiCad 10.0.6.
+(A) Flags: route.py adds --defer-audits (argparse -> batch_route kwarg ->
+  swig_gui `defer_audits` checkbox named after the param, config dict, engine
+  call, reset_params_to_defaults; not saved with the dialog settings, on
+  purpose -- it is a chain-position flag; manifest_to_plan BOOL_FLAGS).
+  list_nets.py adds --route-groups (analysis only; autoroute reads the same
+  list_nets.route_group_steps). No default changed on either front; the QFN
+  flat fan and fan vias are engine behaviour with no knob, so both fronts
+  get them through generate_qfn_fanout / batch_route.
+(B) Engine params: batch_route gains defer_audits (both fronts),
+  operator_rip_nets and step_scope_nets (set only by the engine's own
+  reconciliation sub-runs; neither front passes them). The re-grade and the
+  route summary gain owed/deferred arguments, internal to batch_route.
+(C) Post-passes: none added to a CLI main (test_cli_postpass_coverage). The
+  deferred-audits record is saved at the three GUI apply points (ai_plan,
+  gui_utils.persist_live_tool_records, the dialog's apply) through
+  protected_nets.persist_deferred_audits, as the CLI's writer saves it.
+(D) Results data: JSON summary adds earlier_nets, deferred_audits /
+  deferred_audits_run / still_owed, regrade.deferred; the GUI summary prints
+  the deferred note from results_data. cleanup_disconnected lists are sorted.
+(E) Gates: run_gui_parity.py 97/97 PASS on d1783bc74 (25 min, none
+  skipped); test_manifest_plan_parity, test_cli_postpass_coverage PASS;
+  settings round trip PASS. Modal suite 1540/1541 (test_1592 rule count,
+  fixed test-only in the next commit).
+
+---- previous audit ----
 0eff32def242ba4fef6d040dd584a4a643dcee46 2026-12-06 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
 Audit of 52c01eaf0..0eff32def: the work since v0.24.4 -- #2120 fill model /
 exact fill, #2122 plane-repair tap transaction and #666 recheck, #2123,
