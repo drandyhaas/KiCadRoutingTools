@@ -1975,8 +1975,7 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
 NEIGHBOUR_MIN_PADS = 8
 
 
-def _neighbour_escape_reserves(footprint, pcb_data, layer, extension, window,
-                              tip_need=0.0, track_need=0.0, grid_step=0.0):
+def _neighbour_escape_reserves(footprint, pcb_data, layer, extension, window):
     """The stubs each NEIGHBOURING chip's own fanout would lay, cut at the
     midline of any gap facing this part -- copper this part's fan must leave
     alone.
@@ -2030,16 +2029,9 @@ def _neighbour_escape_reserves(footprint, pcb_data, layer, extension, window,
             q = pi.pad
             if pi.pad.drill <= 0 and layer not in (q.layers or []):
                 continue
-            # the neighbour's own fan: tips a via's width apart where its
-            # pitch is too fine for one (as _generate_qfn_fanout_all lays it)
-            _nb_kw = {}
-            if tip_need > lay.pad_pitch + 1e-9 and track_need > 0:
-                _nb_kw = dict(max_angle_tan=fan_angle_tan(lay.pad_pitch, track_need),
-                              tip_pitch=tip_need, pad_pitch=lay.pad_pitch)
             corner, end = calculate_fanout_stub(
-                pi, lay, pi.pad_width / 2 + extension, maxd,
-                grid_step if _nb_kw else 0.0,
-                angle_ref_off=side_off.get(pi.side, 0.0), **_nb_kw)
+                pi, lay, pi.pad_width / 2 + extension, maxd, 0.0,
+                angle_ref_off=side_off.get(pi.side, 0.0))
             ex, ey = pi.escape_direction
             tip = (q.global_x + ex * pi.pad_width / 2,
                    q.global_y + ey * pi.pad_width / 2)
@@ -2727,13 +2719,11 @@ def _generate_qfn_fanout_all(footprint: Footprint,
     # Max diagonal length for corner pads = chip_width / 3
     max_diagonal_length = max(layout.width, layout.height) / 3
 
-    # Where the pad pitch is too fine for the run's via between two
-    # neighbouring escapes, the tips end a via's width apart at one depth per
-    # side (`via_tip_pitch`): a net can then change layer at its own tip
-    # without closing the next pin's way out. Inert at a pitch that already
-    # takes the via.
+    # KICAD_QFN_VIA_TIPS=1 (opt-in): tips a via's width apart, one depth per
+    # side, where the pad pitch is too fine for a via between two
+    # neighbouring escapes.
     _tip_pitch = 0.0
-    if via_size > 0:
+    if env_knobs.QFN_VIA_TIPS and via_size > 0:
         _tip_pitch = via_tip_pitch(via_size, track_width, clearance, grid_step)
         if _tip_pitch > layout.pad_pitch + 1e-9:
             print(f"  Via-ready tips: {_tip_pitch:g} mm apart "
@@ -2931,10 +2921,7 @@ def _generate_qfn_fanout_all(footprint: Footprint,
     _nb_window = ((_lo_x - 3.0, _lo_y - 3.0, _hi_x + 3.0, _hi_y + 3.0)
                   if _sxs else (0.0, 0.0, 0.0, 0.0))
     _neighbour_reserve = (_neighbour_escape_reserves(
-        footprint, pcb_data, layer, extension, _nb_window,
-        tip_need=(via_tip_pitch(via_size, track_width, clearance, grid_step)
-                  if via_size > 0 else 0.0),
-        track_need=track_width + clearance, grid_step=grid_step) if _sxs else [])
+        footprint, pcb_data, layer, extension, _nb_window) if _sxs else [])
     n_nb_short = 0
 
     # EXISTING copper of the part's OWN nets, checked geometrically per stub:

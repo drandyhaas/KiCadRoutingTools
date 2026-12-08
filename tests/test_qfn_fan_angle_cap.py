@@ -104,11 +104,7 @@ def fanout(grid, width):
         out = os.path.join(td, 'out.kicad_pcb')
         r = subprocess.run([sys.executable, '-X', 'utf8', os.path.join(ROOT, 'py_router', 'qfn_fanout.py'),
                             BOARD, '--component', 'U2', '--output', out, '--width', str(width),
-                            '--clearance', '0.15', '--grid-step', str(grid),
-                            # a via the 0.4 mm pitch takes between two escapes, so
-                            # the fan under test is the capped one and not the
-                            # fan whose tips stand a via's width apart
-                            '--via-size', '0.3', '--via-drill', '0.15'],
+                            '--clearance', '0.15', '--grid-step', str(grid)],
                            capture_output=True, text=True)
     m = re.search(r'^JSON_SUMMARY: (\{.*\})$', r.stdout, re.M)
     return r, (json.loads(m.group(1)) if m else None)

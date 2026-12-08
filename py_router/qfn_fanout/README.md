@@ -11,14 +11,6 @@ Creates escape routing for QFN (Quad Flat No-leads) and QFP (Quad Flat Package) 
   non-orthogonal, e.g. an LQFP144 at -135°) fan out correctly. The previous global-bounding-
   box edge detection saw a rotated part as a diamond and escaped almost none of its pads.
 - **Two-segment stubs** - Straight segment + 45-degree fan-out for optimal endpoint separation
-- **Tips a via's width apart** - Where the pad pitch is too fine for the run's via between two
-  neighbouring escapes (half the via, the clearance and half the track, taken up to the grid:
-  `via_tip_pitch`), every tip of a side ends at one depth and adjacent tips stand that far apart,
-  so each net can change layer at its own tip without closing the next pin's way out. The depth
-  is what the side's outermost pad needs at the steepest fan the pitch allows; a tip that would
-  graze a foreign pad is still pulled back. A pitch that already takes the via keeps the fan
-  below, whose middle stubs are the shortest. The via is `--via-size`, else the board's Default
-  class via (`tests/test_qfn_via_tips.py`).
 - **Side detection** - Automatically determines which side each pad is on
 - **Neighbour escape room** - A fan stops at the midline of any gap it shares with
   another chip's pins (a QFN, QFP or two-row IC with at least 8 perimeter pads):
