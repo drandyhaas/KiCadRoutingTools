@@ -5,7 +5,7 @@ The compiled half of KiCad Routing Tools: the Python extension module
 searches and obstacle map, the placer's per-move kernels, and the grid searches
 of the `awx/` whole-route bus router. The rest is Python that calls in here.
 
-**Current Version: 0.24.15** (the crate version in `Cargo.toml`)
+**Current Version: 0.24.16** (the crate version in `Cargo.toml`)
 
 > **Release note:** the newest published release is
 > [v0.24.5](https://github.com/drandyhaas/KiCadRoutingTools/releases/tag/v0.24.5)
@@ -455,6 +455,20 @@ src/
 - **Placement kernels**: the trees and gap trees keep the Python's float expressions in order; the crossing and pad-hit kernels skip pairs whose boxes cannot meet; the congestion kernels sum a move's change over the cells it reaches, so their totals can differ from a whole-window Python sum in the last bits
 
 ## Version History
+
+### 0.24.16 (2026-12-08)
+
+- **The cage raster stamps a pad as check_drc grades its copper** (`cage.rs`: `Raster::rect`, `fields`;
+  `cage_test` and `far_cage_test` take `pad_polys`). `ras.rect` stamped every pad as its full rectangle, so a round
+  ball was its square: between four 0.23 mm balls of a 0.5 mm array a via site had 0.101 mm of room for a via's
+  0.125 where the copper leaves 0.149, and a ball whose only way out was a via between its neighbours read walled
+  in; a 2 mm round pin of a header was a 2 mm square, its corners 0.41 mm past its copper. A pad's row now carries
+  its corner radius (`check_drc.pad_corner_radius`: half the short side for a circle or an oval, the ratio of the
+  short side for a roundrect, 0 for a rectangle), and the rectangle is stamped with its corners rounded at it; a
+  custom pad is stamped by its outlines (`pad.polygons`), as the keep-outs are. The rectangle the corners leave is
+  not the inscribed square: a cell is copper where the pad's copper covers its centre. The walled grade reads both
+  the balls and the pads beside the arrays against the board as it came (`route_bus.walled_grade`), the pads the
+  field walled in before any lane named apart and counted.
 
 ### 0.24.15 (2026-12-07)
 

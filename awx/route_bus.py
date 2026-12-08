@@ -2639,10 +2639,12 @@ def walled_grade(board, routed, refs, names, log=print, field=None, pads=True):
     the ball; route.py ripped that stub, dropped a via beside the ball and laid USR_BTN again, both connected. A VIA ON
     AN ARRAY'S SITES IS A WALL of its balls, whatever its net (_caged_on's `sites`; a poured net's ball is its pour's).
     THE PADS LATER ROUTES MUST REACH beside the arrays are asked too (_cage_pads: another part's, by the bus's copper
-    or beneath an array) -- each against `field`, the board the lanes were laid on, where it is given (the group's
-    field: the arrays fanned out, its parts nudged, no lane), else against `board`: a pad the lanes wall in is walled
-    and counted. One the field walled in before any lane (`by_field`: walled on `field`, free on `board`) is named
-    apart and not counted -- the fanout walled it, and no lane, and no rung that lays the lanes again, answers it.
+    or beneath an array), against the same board as the balls: the board as it came. Of those walled, the ones the
+    group's `field` (the board the lanes were laid on: the arrays fanned out, its parts nudged, no lane) walled in
+    already are named apart (`by_field`) -- and counted, as walled as the rest: the fanout is the step's, its teeth
+    and drops ship locked as the lanes do, and a rung lays the field again (a ground decoupler's pad walled by the
+    field at the asked sizes, free at the first rung's). Read against the field, a pad the field walled was excused
+    while a ball the field walled was counted.
     A WAY OUT ROUND THE BUS'S COPPER IS A WAY OUT: one caged in the far test's own box (the ball, its net's far pads
     and its part, a view round them) is asked again in the box that holds the bus's copper too, a view round it
     (_caged_on's `reach`) -- the box's edge is no way out, and a ball on the face an array's lanes fan out of, its only
@@ -2688,11 +2690,13 @@ def walled_grade(board, routed, refs, names, log=print, field=None, pads=True):
         was = caged_of(board, now, balls=True)
         walled = [k for k in now if k not in was]
     if now_p:
-        was_p = caged_of(field or board, now_p)
+        was_p = caged_of(board, now_p)
         walled += [k for k in now_p if k not in was_p]
-        if field and was_p:
-            bare = caged_of(board, sorted(was_p))
-            by_field = sorted(k for k in was_p if k not in bare)
+    if field and walled:
+        balls_ = {f'{r}.{n}' for r, ns in asked.items() for n in ns}
+        on_field = caged_of(field, [k for k in walled if k in balls_], balls=True) | \
+            caged_of(field, [k for k in walled if k not in balls_])
+        by_field = sorted(k for k in walled if k in on_field)
     out = dict(balls=sum(len(v) for v in asked.values()), pads=sum(len(v) for v in pads_.values()), rung=list(rung),
                walled=walled, by_field=by_field, secs=round(time.time() - t0, 1))
     nets_ = {f'{r}.{p.pad_number}': p.net_name for r in list(asked) + list(pads_) for p in b_out.footprints[r].pads}
@@ -2700,7 +2704,7 @@ def walled_grade(board, routed, refs, names, log=print, field=None, pads=True):
         log(f'  WALLED IN by the step, reached from nowhere at {rung[0]}/{rung[1]}/{rung[2]} (the fab ladder\'s finest): '
             + ', '.join(f'{k} ({nets_.get(k)})' for k in walled) + ' -- each net ships open past the locked lanes')
     if by_field:
-        log(f'  walled in by the field before any lane (the fanout\'s copper, not counted): '
+        log('  of those, walled in by the field before any lane (the fanout\'s copper): '
             + ', '.join(f'{k} ({nets_.get(k)})' for k in by_field))
     return out
 
@@ -3186,8 +3190,8 @@ def board_grade(board, routed, buses, work, log=print, tag='board', field=None, 
     no ball of the buses' arrays walled in (walled_grade -- `walled`), and every plane ball of theirs joined to a pour
     of its net (plane_balls_grade -- `plane_balls`, where KiCad is there to pour). A step's own grade reads its own board
     alone; buses routed together (negotiated_buses' merge, the bus boards check) are graded here on the board they hand
-    on. `field`: the board the buses' lanes were laid on (the group's field), the pads beside the arrays are graded
-    against (walled_grade). `router` [(an array, [the router bus's part], [its nets])] (router_buses, _router_step): the ROUTER BUSES' nets
+    on. `field`: the board the buses' lanes were laid on (the group's field), on which the walled grade names the ones
+    the field walled in already (walled_grade's `by_field`). `router` [(an array, [the router bus's part], [its nets])] (router_buses, _router_step): the ROUTER BUSES' nets
     graded with them -- each open on its two parts (`router.open`), its violations among the step's (`drc.n`, and
     `router.drc` its own), and the balls of theirs walled in, which the walls' grade asks as it asks every ball on no
     bus net (`router.walled`, of `walled`). {open, nets, drc: {bus, board, input, n}, walled, router: {open, nets, drc,
@@ -3502,7 +3506,7 @@ def _far_caged(a, balls, rung, to, reach=None):
     starts = [(*cell(q.global_x, q.global_y), mask(lambda L, q=q: L in q.layers or '*.Cu' in q.layers))
               for q in balls]
     return far_cage_test(view, w, h, step, len(layers), a.segs, a.seg_layer, a.seg_net, a.seg_keep, a.vias, a.via_net,
-                         a.via_keep, a.holes, a.pads, a.pad_mask, a.pad_net, a.keepouts, int(pad.net_id),
+                         a.via_keep, a.holes, a.pads, a.pad_mask, a.pad_net, a.pad_polys, a.keepouts, int(pad.net_id),
                          float(clearance), float(track), float(via), room, 2.0 * room + 1.0, cx, cy,
                          np.array(tgt, dtype=np.int64).reshape(-1, 4), np.array(starts, dtype=np.int64).reshape(-1, 3))
 
@@ -3757,8 +3761,9 @@ def _tap_cells(view, w, h, step):
 class _CageCrop:
     """a board's copper as the cage test (grid_router.cage_test) reads it -- its segments and vias (each with its net
     and whether it is a wall for every ball: `keep`), its NPTH drills, its pads (on which copper layers, as
-    placement.reachability's slack field stamps them) and the rule areas no track crosses -- built once for every ball
-    of a crop; the net's own pads per net as asked"""
+    placement.reachability's slack field stamps them; each pad's SHAPE as check_drc grades it -- the corner radius,
+    and a custom pad's outlines) and the rule areas no track crosses -- built once for every ball of a crop; the net's
+    own pads per net as asked"""
 
     def __init__(self, pcb, keep):
         import numpy as np
@@ -3780,7 +3785,8 @@ class _CageCrop:
         self.vias = np.array([(v.x, v.y, v.size / 2.0) for v in vs], dtype=np.float64).reshape(-1, 3)
         self.via_net = np.array([v.net_id for v in vs], dtype=np.int64)
         self.via_keep = np.array([bool(keep(v)) for v in vs], dtype=bool)
-        holes, pads, masks, nets = [], [], [], []
+        from check_drc import pad_corner_radius
+        holes, pads, masks, nets, polys = [], [], [], [], []
         for fp in pcb.footprints.values():
             for p in fp.pads:
                 if getattr(p, 'pad_type', '') == 'np_thru_hole':
@@ -3800,14 +3806,21 @@ class _CageCrop:
                     tilt, c_, s_ = 1.0, math.cos(th), math.sin(th)
                 else:
                     tilt, c_, s_ = 0.0, 0.0, 0.0
+                # (the pad's copper as check_drc grades it: a round ball round, not its square -- stamped square,
+                # the site between four 0.23 mm balls of a 0.5 mm array had 0.101 of room for a via's 0.125 where
+                # the copper leaves 0.149, and no ball of the array changed layers: one walled in)
                 pads.append((p.global_x, p.global_y, p.size_x, p.size_y, math.hypot(p.size_x, p.size_y) / 2.0,
-                             tilt, c_, s_))
+                             tilt, c_, s_, min(pad_corner_radius(p), p.size_x / 2.0, p.size_y / 2.0)))
+                for poly in getattr(p, 'polygons', None) or ():
+                    if len(poly) >= 3:
+                        polys.append((len(pads) - 1, [(float(q[0]), float(q[1])) for q in poly]))
                 masks.append(m)
                 nets.append(p.net_id)
         self.holes = np.array(holes, dtype=np.float64).reshape(-1, 5)
-        self.pads = np.array(pads, dtype=np.float64).reshape(-1, 8)
+        self.pads = np.array(pads, dtype=np.float64).reshape(-1, 9)
         self.pad_mask = np.array(masks, dtype=np.int64)
         self.pad_net = np.array(nets, dtype=np.int64)
+        self.pad_polys = polys
         self.keepouts = []
         for i, L in enumerate(layers):
             for poly, hs, tracks_ok, _v in rule_area_keepouts(pcb, L):
@@ -3883,7 +3896,8 @@ def _caged(pcb, pad, track, via, clearance, arrays=None):
         npads = np.stack([((np_[0] - view[0]) / step).astype(np.int64), ((np_[1] - view[1]) / step).astype(np.int64),
                           np_[2]], axis=1)
     return cage_test(view, w, h, step, order, a.segs, a.seg_layer, a.seg_net, a.seg_keep, a.vias, a.via_net,
-                     a.via_keep, a.holes, a.pads, a.pad_mask, a.pad_net, a.keepouts, int(nid), float(clearance),
+                     a.via_keep, a.holes, a.pads, a.pad_mask, a.pad_net, a.pad_polys, a.keepouts, int(nid),
+                     float(clearance),
                      float(track), float(via), room, 2.0 * room + 1.0, cx, cy, sx, sy, npads)
 
 

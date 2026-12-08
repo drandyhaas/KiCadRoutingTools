@@ -5,8 +5,8 @@ awx/lp_memo.py: the LPs of whole_geo, whole_embed and whole_polish).
   python3 tests/test_622_lanes_speed.py
 
 1. THE CAGE TEST compiled: every verdict the Python raster gave (placement.reachability's slack field per layer, the
-   own copper's islands and the free room's labelled and joined -- the test keeps that code as its reference) is the
-   compiled one's. On a bus fixture's largest array, with copper strewn over it from a fixed seed (tracks of every
+   own copper's islands and the free room's labelled and joined -- the test keeps that code as its reference, each
+   pad stamped as check_drc grades its copper: `true_shape`) is the compiled one's. On a bus fixture's largest array, with copper strewn over it from a fixed seed (tracks of every
    width on every layer, vias, a rule area no track crosses, the board's own tilted pads and drills): each ball against
    three wall sets and three rungs, by _caged_on (a crop's arrays built once) and by _caged on a _walls copy, and some
    balls must come out caged and some free, or the test proves nothing.
@@ -56,8 +56,61 @@ def check(what, ok, got=None):
     print(('ok   ' if ok else 'FAIL ') + what + ('' if ok or got is None else f' -- got {got}'))
 
 
+@contextlib.contextmanager
+def true_shape(pcb):
+    """the reference's slack field with each pad stamped as the cage test stamps it -- its copper as check_drc grades
+    it (point_to_pad_distance): the rectangle with its corners rounded at check_drc.pad_corner_radius, a custom pad
+    by its outlines -- where reachability._rect stamps the rectangle"""
+    from placement import reachability as rch
+    from check_drc import pad_corner_radius
+    by_key = {(p.global_x, p.global_y, p.size_x, p.size_y): p for f in pcb.footprints.values() for p in f.pads}
+    plain = rch._rect
+
+    def stamp(occ, cx, cy, sx, sy, view, step, rot_deg=0.0):
+        p = by_key.get((cx, cy, sx, sy))
+        if p is not None and getattr(p, 'polygons', None):
+            for poly in p.polygons:
+                if len(poly) >= 3:
+                    rch._region(occ, poly, [], view, step)
+            return
+        r = min(pad_corner_radius(p), sx / 2.0, sy / 2.0) if p is not None else 0.0
+        if r <= 0:
+            plain(occ, cx, cy, sx, sy, view, step, rot_deg)
+            return
+        vx0, vy0 = view[0], view[1]
+        h, w = occ.shape
+        reach = math.hypot(sx, sy) / 2.0
+        gx0 = max(0, int((cx - reach - vx0) / step))
+        gx1 = min(w, int((cx + reach - vx0) / step) + 2)
+        gy0 = max(0, int((cy - reach - vy0) / step))
+        gy1 = min(h, int((cy + reach - vy0) / step) + 2)
+        if gx0 >= gx1 or gy0 >= gy1:
+            return
+        ys, xs = np.mgrid[gy0:gy1, gx0:gx1]
+        px = vx0 + (xs + 0.5) * step - cx
+        py = vy0 + (ys + 0.5) * step - cy
+        if abs(rot_deg) > 1e-9:
+            th = math.radians(-rot_deg)
+            px, py = (px * math.cos(th) - py * math.sin(th),
+                      px * math.sin(th) + py * math.cos(th))
+        ax, ay = np.abs(px) - (sx / 2.0 - r), np.abs(py) - (sy / 2.0 - r)
+        corner = (ax > 0) & (ay > 0) & (np.hypot(ax, ay) > r)
+        occ[gy0:gy1, gx0:gx1] |= (np.abs(px) <= sx / 2) & (np.abs(py) <= sy / 2) & ~corner
+    rch._rect = stamp
+    try:
+        yield
+    finally:
+        rch._rect = plain
+
+
 def caged_ref(pcb, pad, track, via, clearance):
-    """the cage test as the Python ran it before it was compiled (route_bus._caged, word for word)"""
+    """the cage test as the Python ran it before it was compiled (route_bus._caged, word for word; the pads stamped
+    by their true shape: true_shape)"""
+    with true_shape(pcb):
+        return _caged_ref(pcb, pad, track, via, clearance)
+
+
+def _caged_ref(pcb, pad, track, via, clearance):
     from placement.reachability import slack_field
     nid, step = pad.net_id, rb.CAGE_STEP
     view = (pad.global_x - rb.CAGE_VIEW, pad.global_y - rb.CAGE_VIEW, pad.global_x + rb.CAGE_VIEW,
@@ -138,7 +191,12 @@ def caged_ref(pcb, pad, track, via, clearance):
 
 def far_caged_ref(pcb, pad, fixed, rung, to):
     """the far cage test as the Python ran it before it was compiled (route_bus._far_field and _far_caged, word for
-    word)"""
+    word; the pads stamped by their true shape: true_shape)"""
+    with true_shape(pcb):
+        return _far_caged_ref(pcb, pad, fixed, rung, to)
+
+
+def _far_caged_ref(pcb, pad, fixed, rung, to):
     from placement.reachability import slack_field
     track, via, clearance = rung
     g = rb.CAGE_VIEW
