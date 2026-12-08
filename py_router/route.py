@@ -3898,12 +3898,6 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         config_kwargs['via_span_type'] = _span_type1842
     config = GridRouteConfig(**config_kwargs)
     config.quick = int(quick or 0)
-    # a smaller via where a route leaves a fine-pitch fan (fan_vias)
-    try:
-        from fan_vias import install as _install_fan_vias
-        _install_fan_vias(config, pcb_data)
-    except Exception as _fve:                                  # noqa: BLE001
-        print(f"Warning: fan vias unavailable ({_fve})")
     try:
         from obstacle_map import graded_via_hole_clearance
         config.via_hole_clearance = graded_via_hole_clearance(pcb_data, input_file)
@@ -10266,11 +10260,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                 _short1371 = new_via_shortfall(
                     _vias1371, lambda _n: _names1371.get(_n, f"Net {_n}"),
                     _in1371,
-                    # a fan net asked for the run's via; its smaller via at
-                    # the fan is a descent (fan_vias)
-                    lambda _nm: ((config.via_size
-                                  if _ids1371[_nm] in config.fan_via_nets
-                                  else config.net_via(_ids1371[_nm])[0])
+                    lambda _nm: (config.net_via(_ids1371[_nm])[0]
                                  if _nm in _ids1371 else None))
                 replace_via_rows(
                     [(_ids1371[_nm], _nm, _r['requested_mm'], _r['sizes'])
