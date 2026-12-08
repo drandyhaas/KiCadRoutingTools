@@ -16,9 +16,7 @@ A. the comparison on hand-built records, and which records a step keeps:
    the newest accepted one always, however many rejected retries follow it.
 B. the record's file round trip (replaced, not merged).
 C. a chain of F.Cu-only laps on an in-repo board, each retry naming the nets
-   still open, where the third step -- given --rip-existing-nets '*' by the
-   operator -- breaks a connected net, graded against a record that says the
-   step before it connected that net.
+   still open, where the third step breaks two nets the second connected.
 """
 import json
 import os
@@ -153,71 +151,56 @@ try:
     run_check(route + [b[0], b[1], '--nets', '*', '--layers', 'F.Cu'],
               accept=True, timeout=1200)
     logs, gates = {}, {}
-    nets2 = open_nets(b[1])
-    check("lap 2 has open nets to retry", bool(nets2))
-    r = run_check(route + [b[1], b[2], '--nets'] + nets2 + ['--layers', 'F.Cu'],
-                  accept=True, timeout=1200)
-    logs[2], gates[2] = r.stdout, gate(r.stdout)
-    check("lap 2 printed its gate", gates[2] is not None)
+    for i in (2, 3):
+        nets = open_nets(b[i - 1])
+        check(f"lap {i} has open nets to retry", bool(nets))
+        r = run_check(route + [b[i - 1], b[i], '--nets'] + nets
+                      + ['--layers', 'F.Cu'], accept=True, timeout=1200)
+        logs[i], gates[i] = r.stdout, gate(r.stdout)
+        check(f"lap {i} printed its gate", gates[i] is not None)
     rec2 = lap_history(tool_records.effective_namespace(b[2]))
     check("after lap 2 the board records its trade",
           bool(rec2) and rec2[-1]['gained'] == gates[2]['gained']
           and rec2[-1]['lost'] == gates[2]['lost'], str(rec2[-1:]))
-    check("control: lap 2's gate names no cycle (it broke nothing lap 1 "
-          "connected)", not set(gates[2]['lost'])
-          and 'rip_cycle' not in gates[2] and 'RIP CYCLE' not in logs[2])
-    # A retry on the run's own rip authority no longer breaks a net an
-    # earlier step connected (earlier_nets), so the lap that breaks one is
-    # the lap the OPERATOR gave that authority: --rip-existing-nets '*'.
-    # Run once to learn what it breaks, then again from the same board with
-    # a record saying the step that made the board connected those nets.
-    nets3 = open_nets(b[2])
-    check("lap 3 has open nets to retry", bool(nets3))
-    lap3 = route + [b[2], None, '--nets'] + nets3 + [
-        '--layers', 'F.Cu', '--rip-existing-nets', '*']
-
-    def run_lap3(tag, history):
-        src = os.path.join(tmp, f'in{tag}.kicad_pcb')
-        run_check(PY + [os.path.join(ROOT, 'py_router', 'copy_board.py'),
-                        b[2], src], accept=True)
-        if history is not None:
-            persist_lap_history(os.path.splitext(src)[0] + '.kicad_pro',
-                                history, verbose=False)
-        out = os.path.join(tmp, f'out{tag}.kicad_pcb')
-        cmd = list(lap3)
-        cmd[cmd.index(b[2])] = src
-        cmd[cmd.index(None)] = out
-        r = run_check(cmd, accept=True, timeout=1200)
-        return out, r.stdout, gate(r.stdout) or {}
-
-    _o, _l, probe = run_lap3('p', None)
-    undone = sorted(probe.get('lost') or [])
-    check("the fixture still reproduces: the operator-authorised lap breaks "
-          "a connected net", bool(undone), str(probe))
-    made = lap_entry(cmp([], undone), 'accept')
-    b[3], logs[3], gates[3] = run_lap3('3', [made])
-    check("the same lap from the same board makes the same trade",
-          sorted(gates[3].get('lost') or []) == undone, str(gates[3]))
+    undone = sorted(set(gates[3]['lost']) & set(gates[2]['gained']))
+    check("the fixture still reproduces: lap 3 breaks nets lap 2 connected",
+          bool(undone), f"lap 2 gained {gates[2]['gained']}, lap 3 lost "
+          f"{gates[3]['lost']}")
     cyc = gates[3].get('rip_cycle') or {}
     check("lap 3's gate JSON carries the cycle, naming exactly those nets",
           cyc.get('undone') == undone, str(cyc))
     check("...and the console says RIP CYCLE", 'RIP CYCLE: ' in logs[3])
+    check("control: lap 2's gate names no cycle (it broke nothing lap 1 "
+          "connected)", not set(gates[2]['lost'])
+          and 'rip_cycle' not in gates[2] and 'RIP CYCLE' not in logs[2])
+    check("control: the verdicts are the gate's own (lap 2 accept, lap 3 "
+          "reject)", (gates[2]['verdict'], gates[3]['verdict'])
+          == ('accept', 'reject'), f"{gates[2]['verdict']}, {gates[3]['verdict']}")
     rec3 = lap_history(tool_records.effective_namespace(b[3]))
-    check("lap 3 records its trade and verdict beside the board it leaves",
-          bool(rec3) and rec3[-1]['verdict'] == gates[3]['verdict']
+    check("the rejected lap 3 records its trade beside the reverted board",
+          bool(rec3) and rec3[-1]['verdict'] == 'reject'
           and rec3[-1]['lost'] == gates[3]['lost'], str(rec3[-1:]))
-    # The same lap with three more rejected trades on record: the record it
-    # reads must still hold the accepted step, which made the board.
-    others = [lap_entry(cmp(undone, [f'/other{k}']), 'reject')
+    # Lap 4 retries the reverted board with three more rejected trades on
+    # record: the step it leaves must still hold lap 2, which made the board.
+    others = [lap_entry(cmp(gates[3]['lost'], [f'/other{k}']), 'reject')
               for k in range(3)]
-    b4, _l4, g4 = run_lap3('4', [made] + others)
-    check("lap 4, with three rejected steps on record after the accepted "
-          "one, is named a cycle against it",
-          (g4.get('rip_cycle') or {}).get('undone') == undone, str(g4))
+    persist_lap_history(os.path.splitext(b[3])[0] + '.kicad_pro',
+                        [rec2[-1]] + others, verbose=False)
+    b4 = os.path.join(tmp, 'lap4.kicad_pcb')
+    r = run_check(route + [b[3], b4, '--nets'] + open_nets(b[3])
+                  + ['--layers', 'F.Cu'], accept=True, timeout=1200)
+    g4 = gate(r.stdout) or {}
+    check("lap 4, the fourth rejected step on record, is rejected and named a "
+          "cycle", g4.get('verdict') == 'reject'
+          and (g4.get('rip_cycle') or {}).get('undone') == undone, str(g4))
     rec4 = lap_history(tool_records.effective_namespace(b4))
-    check("after it the record is full and ends with lap 4's own trade",
-          len(rec4) == LAP_HISTORY and rec4[-1]['lost'] == g4.get('lost'),
+    check("after it the record still holds lap 2, the step that made the board",
+          len(rec4) == LAP_HISTORY and rec4[0] == rec2[-1]
+          and [e['verdict'] for e in rec4[1:]] == ['reject'] * 3,
           str([(e['verdict'], e['gained']) for e in rec4]))
+    nxt = rip_cycle(rec4, cmp(gates[3]['lost'], ['/another']))
+    check("...so a fifth, different, trade that breaks the same nets is still "
+          "a cycle", (nxt or {}).get('undone') == undone, str(nxt))
     # rip_attackers agrees with the text of preexisting_rips (its last entry)
     ok, seen = True, 0
     for out in logs.values():

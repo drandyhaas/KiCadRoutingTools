@@ -38,9 +38,7 @@ if TYPE_CHECKING:
 # run's entries would be read as this run's (a stale victim pulled into the
 # escalation and stale-strip scope, a shrunk via size emitted at a cell where
 # a full via now fits). Nested sub-runs share the outer run's ledgers.
-RUN_LEDGERS = ('_preexisting_rips', '_preexisting_originals',
-               '_operator_rip_ids', '_rip_saved',
-               '_refused_saved_134',
+RUN_LEDGERS = ('_preexisting_rips', '_rip_saved', '_refused_saved_134',
                '_pending_cap_moves', '_rip_override_names', '_hands_off_names',
                '_via_unblock_blame', '_unblock_via_sizes', '_unblock_via_sites',
                '_rip_authority_ids', '_stub_restores', '_pair_launch_via_cells')
@@ -124,8 +122,7 @@ def rip_up_net(net_id: int, pcb_data: PCBData, routed_net_ids: List[int],
                ripped_route_via_positions: Dict[int, List[Tuple[int, int]]] = None,
                layer_map: Dict[str, int] = None,
                only_segments: Optional[List] = None,
-               history_conflict: bool = True,
-               note_preexisting: bool = True) -> Tuple[Optional[dict], List[int], bool]:
+               history_conflict: bool = True) -> Tuple[Optional[dict], List[int], bool]:
     """Rip up a routed net (or diff pair), removing it from pcb_data and tracking structures.
 
     #510 PARTIAL (leg-level) RIP: pass `only_segments` to remove just those
@@ -400,13 +397,7 @@ def rip_up_net(net_id: int, pcb_data: PCBData, routed_net_ids: List[int],
         _reg[_rid] = (saved_result, ripped_net_ids, was_in_results)
 
     if _preexist_rip:
-        # The input copper stays reachable for the whole run: a second rip of
-        # this net saves its re-route under _rip_saved (earlier_nets).
-        from earlier_nets import remember_original
-        remember_original(pcb_data, ripped_net_ids, saved_result,
-                          was_in_results)
-        if note_preexisting:
-            _note_preexisting_rip(False)
+        _note_preexisting_rip(False)
     return saved_result, ripped_net_ids, was_in_results
 
 
