@@ -2461,6 +2461,10 @@ def _route(board, out, src, dest, k, rounds, inproc, log, run_rules, json_out=No
     length_rows = {}
 
     def drc(path, tag, *more):
+        """check_drc of `path` STARTED beside this thread (beside: a process of its own, its own files); returns the
+        call that waits for it and gives its count. The checks of one grade wait on none of each other: one after
+        another -- the board as it came, the nets' connectivity, the bus's violations, the board's -- they were 15 s
+        of a 41-net bus's 28 s grade, each a process that reads its own board"""
         lp, jp = os.path.join(work, f'drc_{tag}.log'), os.path.join(work, f'drc_{tag}.json')
         if os.path.exists(jp):
             os.remove(jp)
@@ -2468,15 +2472,24 @@ def _route(board, out, src, dest, k, rounds, inproc, log, run_rules, json_out=No
         # net standing in its own pull pad is no violation, and read off its net was two on a net put back whole)
         if path == routed_pcb:
             path = true_view(path, held, os.path.join(work, f'routed_true_{tag}.kicad_pcb'))
-        wr.run([checker('check_drc.py'), path, *wr.DRC_TOL, '--max-print', '0', '--json', jp, *more],
-               awx_settings.environ(), log_path=lp, own_process=True)
-        n, length_rows[tag] = wr.drc_count(jp)
-        if n is not None:
-            return n
-        txt = open(lp, encoding='utf-8', errors='replace').read()
-        m = re.search(r'FOUND (\d+) DRC VIOLATIONS', txt)
-        return 0 if 'NO DRC VIOLATIONS' in txt else (int(m.group(1)) if m else None)
-    d_in = drc(board, 'input')
+        env_ = awx_settings.environ()
+
+        def run_():
+            wr.run([checker('check_drc.py'), path, *wr.DRC_TOL, '--max-print', '0', '--json', jp, *more],
+                   env_, log_path=lp, own_process=True)
+            return wr.drc_count(jp)
+        ask_ = beside(run_)
+
+        def answer():
+            n, length_rows[tag] = ask_()
+            if n is not None:
+                return n
+            txt = open(lp, encoding='utf-8', errors='replace').read()
+            m = re.search(r'FOUND (\d+) DRC VIOLATIONS', txt)
+            return 0 if 'NO DRC VIOLATIONS' in txt else (int(m.group(1)) if m else None)
+        return answer
+    ask_in = drc(board, 'input')
+    d_in = None
     # ...and NEVER ALL OR NOTHING: a violation the step made on another net's copper it laid -- an array's other nets,
     # fanned with the bus on the group's field, a passive the cap nudge could not move off one of its vias -- puts THAT
     # net back as it came; a bus net that fails it on the board -- open there, or named in a
@@ -2489,9 +2502,15 @@ def _route(board, out, src, dest, k, rounds, inproc, log, run_rules, json_out=No
     for _ in range(6):
         pats = net_patterns(nets, keys)
         conn_pcb = short_view(routed_pcb, sorted(short_.values()), os.path.join(work, 'routed_short.kicad_pcb'))
-        cc = wr.run([checker('check_connected.py'), conn_pcb, '--nets'] + pats, awx_settings.environ(),
-                    log_path=os.path.join(work, 'conn.log'), own_process=True)[0]
-        d_bus, d_out = drc(routed_pcb, 'bus', '--nets', *pats), drc(routed_pcb, 'board')
+        env_c = awx_settings.environ()
+        ask_cc = beside(lambda conn_pcb=conn_pcb, pats=pats, env_c=env_c: wr.run(
+            [checker('check_connected.py'), conn_pcb, '--nets'] + pats, env_c,
+            log_path=os.path.join(work, 'conn.log'), own_process=True)[0])
+        ask_bus, ask_out = drc(routed_pcb, 'bus', '--nets', *pats), drc(routed_pcb, 'board')
+        if ask_in is not None:
+            d_in, ask_in = ask_in(), None
+        cc = ask_cc()
+        d_bus, d_out = ask_bus(), ask_out()
         # (whole-array: the step laid the arrays' whole fanout and moved the passives off it each round -- the chain's
         # cap nudge, whole_route -- whose own pad-to-via hits the nudge could not clear are the board's to report; the
         # bus's nets are held clean)
@@ -3272,11 +3291,9 @@ def board_grade(board, routed, buses, work, log=print, tag='board', field=None, 
     # another they were 3.7 s of a four-bus board's 12.5 s grade)
     asked = [drc(routed, 'bus', '--nets', *pats), drc(routed, 'board'), drc(board, 'input')]
     ask_r = drc(routed, 'router', '--nets', *net_patterns(rnames, keys)) if rnames else None
-    d_bus, d_out, d_in = (ask() for ask in asked)
-    d_router = ask_r() if ask_r else None
-    # (the violations the step made: the board's past those it came with, of which the bus nets' own are a part -- the
-    # larger of the two, never their sum, which counted a bus net's new violation twice)
-    n_drc = None if None in (d_bus, d_out, d_in) else max(d_bus, d_out - d_in, 0)
+    # (...and THE GRADE'S OWN WORK BESIDE THEM: the walls, the plane balls and the supply cuts read nothing of the
+    # checks' counts, which are taken where the verdict needs them, below -- waited for first, each grade stood three
+    # seconds idle before it began, and longer where a group's ties ran the route step's plan beside it)
     walled = walled_grade(board, routed, refs, names, log, field=field)
     plane_balls = plane_balls_grade(routed, refs, log, board=board, ask=walled.get('walled') or ())
     # (a ball JOINED TO A POUR of its net is served: it needs no way out, and is not walled in -- the walls' grade
@@ -3301,6 +3318,11 @@ def board_grade(board, routed, buses, work, log=print, tag='board', field=None, 
     if sup.get('cut'):
         walled = dict(walled, walled=list(walled['walled']) + [k_.split(' ', 1)[0] for k_ in sup['cut']],
                       supply_cut=sup['cut'], supply_cut_at=sup.get('at') or {}, supply_cut_to=sup.get('to') or {})
+    d_bus, d_out, d_in = (ask() for ask in asked)
+    d_router = ask_r() if ask_r else None
+    # (the violations the step made: the board's past those it came with, of which the bus nets' own are a part -- the
+    # larger of the two, never their sum, which counted a bus net's new violation twice)
+    n_drc = None if None in (d_bus, d_out, d_in) else max(d_bus, d_out - d_in, 0)
     ok = not open_ and not r_open and n_drc == 0 and not walled['walled'] and not off_
     # (a ball of a router bus's net walled in: of the walls' grade, named for the router buses as well)
     net_at = {f'{r}.{p_.pad_number}': p_.net_name for r in refs if r in pcb.footprints for p_ in pcb.footprints[r].pads}

@@ -3576,13 +3576,18 @@ def _chain(K, o, R=4, base=None, dest=None, settings=None, F=0):
         if env.get('ENDS_SHORT'):
             import route_bus as _rb
             seq_c = _rb.short_view(seq, json.loads(env['ENDS_SHORT']), os.path.join(d, f'conn{tag}_short.kicad_pcb'))
-        cc = run([checker('check_connected.py'), seq_c, '--nets'] + pats, env,
-                 log_path=os.path.join(d, f'conn{tag}.log'), own_process=True)[0]
         dj = os.path.join(d, f'drc{tag}.json')
         if os.path.exists(dj):
             os.remove(dj)
-        dc = run([checker('check_drc.py'), seq, '--nets'] + pats + [*DRC_TOL, '--json', dj], env,
-                 log_path=os.path.join(d, f'drc{tag}.log'), own_process=True)[0]
+        # (the two AT ONCE, each a process of its own that reads the board and writes its own files -- route_bus.beside:
+        # one after the other they were 7 s of a lay's grade)
+        import route_bus as _rbs
+        env_g = dict(env)
+        ask_cc = _rbs.beside(lambda: run([checker('check_connected.py'), seq_c, '--nets'] + pats, env_g,
+                                         log_path=os.path.join(d, f'conn{tag}.log'), own_process=True)[0])
+        ask_dc = _rbs.beside(lambda: run([checker('check_drc.py'), seq, '--nets'] + pats + [*DRC_TOL, '--json', dj],
+                                         env_g, log_path=os.path.join(d, f'drc{tag}.log'), own_process=True)[0])
+        cc, dc = ask_cc(), ask_dc()
         dv = drc_count(dj, json.loads(env['PULLED']) if env.get('PULLED') else None)[0]
         # (the round's violations, 0 clean -- a round's lanes, laid untuned, are not judged by their lengths:
         # LENGTH_ROWS; a checker that counted none, its exit: one at least)

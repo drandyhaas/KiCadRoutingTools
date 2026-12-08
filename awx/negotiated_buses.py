@@ -440,7 +440,9 @@ def _capture_all(jobs, files, log, src=None):
                 bus_events.emit('capture', 'end', group=src, bus=f'{src}:{name}', ok=got[name], exit=p.returncode,
                                 secs=int(time.time() - t0), log=next(lp for n_, _a, _e, lp in jobs if n_ == name))
             if left:
-                time.sleep(POLL)
+                # (EXIT_POLL, as the buses' exits are seen: at POLL a capture that stood was read up to 5 s late --
+                # four buses' captures stood 12 to 21 s in and the group's ends began at 25)
+                time.sleep(EXIT_POLL)
         return got
     finally:
         for p, f in procs.values():
