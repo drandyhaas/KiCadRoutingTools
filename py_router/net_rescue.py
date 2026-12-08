@@ -34,6 +34,12 @@ Design constraints (#331/#371 review):
     width rides the search as a track margin whose cost grows with its
     square, so a rung whose margin is too wide gets a coarser grid -- never
     coarser than the run's own.
+  - A gap with no way in its own square window is asked once more in the
+    window the cell budget leaves at the finest grid (_attempt_edge's
+    fit_gap): a part walled in by the copper round it has its way out where
+    the walls open, which may lie past the square's edge however near the
+    rest of its net stands. That way may run far from its gap: it is kept
+    only if no other net is left in more parts (a pad cut off its pour).
   - Always on, no flags: lives inside batch_route so the CLI and the GUI
     plugin share it (CLAUDE.md parity rule). Set KICAD_NET_RESCUE=0 to
     disable for A/B debugging.
@@ -1696,6 +1702,35 @@ def escape_keepout_refusal(pcb_data, segments, vias):
     return gate(segments, vias) if gate else ''
 
 
+def _pour_nets_reached(pcb_data, net_id, segments, vias):
+    """The nets other than `net_id` with a pour on a copper layer `segments`
+    and `vias` stand on, whose outline reaches their box (the clearance and a
+    fill's least width beyond it): the nets that copper may cut a pad off its
+    pour of."""
+    from geometry_utils import via_copper_layers
+    layers = {s.layer for s in segments}
+    for v in vias:
+        layers.update(via_copper_layers(v, pcb_data.board_info.copper_layers))
+    pts = ([(s.start_x, s.start_y, s.width) for s in segments]
+           + [(s.end_x, s.end_y, s.width) for s in segments]
+           + [(v.x, v.y, v.size) for v in vias])
+    if not pts:
+        return []
+    m = max(w for _x, _y, w in pts) / 2 + 1.0
+    x0, x1 = min(p[0] for p in pts) - m, max(p[0] for p in pts) + m
+    y0, y1 = min(p[1] for p in pts) - m, max(p[1] for p in pts) + m
+    out = set()
+    for z in (getattr(pcb_data, 'zones', None) or ()):
+        if not z.net_id or z.net_id == net_id or z.net_id in out \
+                or z.layer not in layers or not z.polygon:
+            continue
+        zx = [q[0] for q in z.polygon]
+        zy = [q[1] for q in z.polygon]
+        if min(zx) <= x1 and max(zx) >= x0 and min(zy) <= y1 and max(zy) >= y0:
+            out.add(z.net_id)
+    return sorted(out)
+
+
 def route_boxed_first(pcb_data, config, net_ids, net_clearances=None, keep=None, scope=None):
     """THE NETS A RUN'S PLAN LEAVES WITH NO WAY OF THEIR OWN (plan_together's `boxed`: no way from their pads on the
     run's own map; and `shared`: a way only over ground a kept route takes), each routed by this module's scoped
@@ -2516,6 +2551,27 @@ def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
             result, used_cfg = _attempt_edge(pcb_data, net_id, gap, config,
                                              net_clearances,
                                              island_points=_isl, stats=_gst)
+            poured = {}
+            if result is None and not (cancel_check and cancel_check()):
+                # No way in the gap's own square window: a part walled in by
+                # the copper round it (a ball in a fine-pitch array, its
+                # neighbours' vias and lanes on every side) has its way out
+                # where the walls open, which may lie well past the window's
+                # edge -- however near the rest of its net stands. Asked again
+                # in the window the cell budget leaves at the finest grid
+                # (fit_gap), as route_boxed_first asks. Such a way may run far
+                # from its gap, across other nets' pours: it is kept only if
+                # it leaves no other net in more parts (a pad its pour joined,
+                # cut off).
+                result, used_cfg = _attempt_edge(pcb_data, net_id, gap, config,
+                                                 net_clearances,
+                                                 island_points=_isl, stats=_gst,
+                                                 fit_gap=True)
+                if result is not None:
+                    poured = {n: _net_component_info(pcb_data, n)[0]
+                              for n in _pour_nets_reached(
+                                  pcb_data, net_id, result['new_segments'],
+                                  result.get('new_vias') or [])}
             _gk = (attempts, tries, gap)
             if result is None:
                 print(_gap_line(*_gk, "no route", _gst, time.time() - _g0))
@@ -2525,12 +2581,18 @@ def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
                                   debug_lines=config.debug_lines)
             num_after, comp_points, comp_pads = _net_component_info(pcb_data,
                                                                     net_id)
-            if num_after >= num:
-                # Window connectivity lied (copper outside the window) - undo.
+            _cut = ([n for n, k in poured.items()
+                     if _net_component_info(pcb_data, n)[0] > k]
+                    if num_after < num else [])
+            if num_after >= num or _cut:
+                # Window connectivity lied (copper outside the window), or the
+                # way cuts another net's pad off its pour - undo.
                 remove_route_from_pcb_data(pcb_data, result)
                 num, comp_points, comp_pads = _net_component_info(pcb_data,
                                                                   net_id)
-                print(_gap_line(*_gk, "routed but joined nothing (undone)",
+                print(_gap_line(*_gk, "routed but cut " + ", ".join(
+                    pcb_data.nets[n].name for n in _cut) + " off its pour (undone)"
+                    if _cut else "routed but joined nothing (undone)",
                                 _gst, time.time() - _g0))
                 failed_gaps.add(key)
                 continue

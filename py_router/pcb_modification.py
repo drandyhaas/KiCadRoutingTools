@@ -6107,11 +6107,18 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
     alone must not degrade -- raw zone-outline credit would mask a real
     track loss behind fill the refill may not produce.
 
-    POURS the moving copper carves are deliberately not consulted -- the
-    same pour-blind convention routing follows; the plane finalize /
-    kicad-oracle recheck downstream owns that damage (see the comment at
-    the clears() block). dry_run=True measures without mutating anything --
-    the #536 "is it worth it on OUR output" instrument. Other soft costs are
+    A chain is also kept as routed when its straightened copper would SPLIT
+    another net's pour on its layer so that pads the pour joined are joined
+    no longer (pour_guard.PourSplitCheck, read on KiCad's own fill of the
+    board the run started from, the copper now standing in a window round
+    the chain knocked out of it). The plane finalize repairs such a cut only
+    where a tap to the cut-off piece still finds room, and the smoothing has
+    no reason to make one: measured on a memory part's array, a shortcut on
+    one net's staircase cut the pour neck a ground ball's via hung on, the
+    finalize's tap for that ball needed another net ripped, its re-route
+    failed, and the ground net shipped open. dry_run=True measures without
+    mutating anything -- the #536 "is it worth it on OUR output" instrument
+    (the pour check refuses there as it would for real). Other soft costs are
     deliberately not consulted (the router's corridors are a routing-time
     concept); the keep-away is the exception because it is graded on the
     copper after routing (JSON_SUMMARY['keep_away']). Callers gate this to
@@ -6235,18 +6242,23 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                 return True
         return False
 
-    # Foreign-net POURS are deliberately NOT consulted (same convention as
-    # routing itself, which is pour-blind): a shortcut inside a foreign pour
-    # is DRC-legal -- the refill carves around it -- but can sever the pour's
-    # corridor to a pad (anyshake GNDA / C75+C76 class). That damage is the
-    # SAME class standard routing inflicts, and the same machinery repairs
-    # it: the in-run plane finalize / kicad-oracle recheck runs AFTER this
-    # pass (cleanup -> write -> finalize) on both fronts and welds what the
-    # refill actually broke. Two obligations follow: the step whose finalize
-    # owns the pours must carry the plane nets in its --nets (the #562
-    # doctrine -- true for the final chain step this knob is meant for), and
-    # the fill-model caches are invalidated below so the oracle's zone
-    # credit sees the smoothed copper, never a stale pre-smoothing fill.
+    # Foreign-net POURS: a shortcut inside one is DRC-legal -- the refill
+    # carves around it -- but can sever the pour's corridor to a pad.
+    # Routing leaves such a cut to the
+    # in-run plane finalize / kicad-oracle recheck (cleanup -> write ->
+    # finalize, both fronts), which welds what the refill broke where a tap
+    # still finds room. A shortcut gains a fraction of a millimetre and has
+    # no reason to hand the finalize that work: a chain whose straightened
+    # copper splits another net's pour so that pads it joined fall apart is
+    # kept as routed (_pour_split below; the docstring has the measured
+    # case). Its view is the fill the run started from, the copper since
+    # knocked out locally. The fill-model caches are still invalidated
+    # below so the oracle's zone credit sees the smoothed copper, never a
+    # stale pre-smoothing fill.
+    from pour_guard import PourSplitCheck
+    _pour_split = PourSplitCheck(pcb_data, pair_base)
+    if not _pour_split.zones:
+        _pour_split = None
 
     # KEEP-OUTS are different: the route detoured around them BY DESIGN, and
     # a shortcut through one is a hard DRC violation no later stage repairs
@@ -6406,7 +6418,7 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
     nets_changed = 0
     stats = {'nets': 0, 'nets_skipped_large': 0, 'chains': 0, 'spans': 0,
              'segs_removed': 0, 'segs_added': 0, 'saved_mm': 0.0,
-             'chains_reverted': 0}
+             'chains_reverted': 0, 'chains_pour_kept': 0, 'pour_kept': []}
 
     # This pass edits copper only by SPLICING pcb_data.segments, and drops
     # the foreign-segment cache at every splice below, so between its own
@@ -6884,6 +6896,15 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                                                                 pcb_data=pcb_data)):
                             stats['chains_reverted'] += 1
                             continue
+                        if _pour_split is not None:
+                            _cut = _pour_split.cut(net_id, layer, w,
+                                                   removed_chain, new_chain_segs)
+                            if _cut:
+                                stats['chains_pour_kept'] += 1
+                                stats['pour_kept'].append(
+                                    f"{getattr(pcb_data.nets.get(net_id), 'name', net_id)} "
+                                    f"on {layer} would cut {_cut}")
+                                continue
 
                         stats['spans'] += len(spans)
                         stats['segs_removed'] += len(removed_chain)
@@ -6917,6 +6938,9 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                         # a 104k-segment board). A query about another net,
                         # or the next net, checks and rebuilds as usual.
                         pcb_data._foreign_seg_arr_pin = net_id
+                        if _pour_split is not None:
+                            _pour_split.commit(net_id, removed_chain,
+                                               new_chain_segs)
                         net_segs = trial
                         net_changed = True
             if net_changed:
@@ -6949,6 +6973,9 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
             pass
 
     stats['saved_mm'] = round(stats['saved_mm'], 4)
+    if _pour_split is not None and _pour_split.checked:
+        stats['pour_check_s'] = round(_pour_split.secs, 2)
+        stats['pour_fill'] = _pour_split.source
     return (len(removed_ids) + len(original_to_remove) + len(added_segments),
             nets_changed, original_to_remove, added_segments, stats)
 
