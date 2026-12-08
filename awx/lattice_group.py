@@ -385,23 +385,34 @@ def solve(cap_dir, board, out, passes=4):
 
 def _measure_starts(cap_dir, board, out, passes, ban, far=()):
     """({start: its worth (the search's est)}, {start: its state}) -- every start searched, at most STARTS_AT_ONCE
-    processes side by side (lattice_group.py --measure, each a share of the starts), on the captures and the board as
+    processes side by side (lattice_group.py --measure), on the captures and the board as
     given (`ban`, `far`: _solve's), nothing laid; each process's console in OUT/starts/<i>.log, and the state of the best of its starts (the
-    arrays', the ends at the row parts: _solve's `keep`) in OUT/starts/<i>.pkl, read back here"""
+    arrays', the ends at the row parts: _solve's `keep`) in OUT/starts/<i>.pkl, read back here.
+    THE STARTS ARE TAKEN FROM ONE QUEUE: each process begins with a start of its own and then takes whichever is
+    not yet taken (OUT/starts/claims/<start>, made by the process that takes it: _claim) -- a start's search reads
+    nothing of the one before it in its process, so which process runs it changes no worth and no state. Shared out
+    beforehand, the fifth start of five stood behind the first in its process while three processes had ended: a
+    four-bus group's search took its first start's 60 s and then the fifth's 30"""
+    import shutil
     import subprocess
     wd = os.path.join(out, 'starts')
     os.makedirs(wd, exist_ok=True)
     jb = os.path.join(wd, 'ban.json')
     with open(jb, 'w') as f:
         json.dump({'ban': [[x_, y_, n_] for (x_, y_), n_ in sorted(ban.items())], 'far': sorted(far)}, f)
+    cd = os.path.join(wd, 'claims')
+    shutil.rmtree(cd, ignore_errors=True)
+    os.makedirs(cd)
     all_ = list(range(STARTS))
     n = min(STARTS_AT_ONCE, len(all_))
     procs = []
     for i in range(n):
         res = os.path.join(wd, f'{i}.json')
         log_ = open(os.path.join(wd, f'{i}.log'), 'w')
+        # (its own first, then the rest in their order: the first not yet taken)
+        mine_ = [all_[i]] + [s_ for s_ in all_ if s_ != all_[i]]
         procs.append((subprocess.Popen([sys.executable, '-u', '-X', 'utf8', os.path.abspath(__file__), '--measure', cap_dir,
-                                        board, res, jb, str(passes), ','.join(str(s_) for s_ in all_[i::n])],
+                                        board, res, jb, str(passes), ','.join(str(s_) for s_ in mine_), cd],
                                        stdout=log_, stderr=subprocess.STDOUT), res, log_))
     seen, kept = {}, {}
     for p_, res, log_ in procs:
@@ -413,11 +424,25 @@ def _measure_starts(cap_dir, board, out, passes, ban, far=()):
             seen.update({int(k_): v_ for k_, v_ in json.load(f).items()})
         with open(res[:-len('.json')] + '.pkl', 'rb') as f:
             k_ = pickle.load(f)
-        kept[k_['start']] = k_['state']
+        if k_:
+            kept[k_['start']] = k_['state']
+    if sorted(seen) != all_:
+        raise SystemExit(f'lattice_group: the starts searched {sorted(seen)} are not all of {all_} -- {wd}')
     return seen, kept
 
 
-def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, laid=None, keep=None, far=(), prev=None):
+def _claim(cd, start):
+    """whether this process takes `start`: it does where it is the one to make the start's file in `cd` (made whole
+    or not at all: one process alone takes a start)"""
+    try:
+        os.close(os.open(os.path.join(cd, str(int(start))), os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+        return True
+    except FileExistsError:
+        return False
+
+
+def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, laid=None, keep=None, far=(), prev=None,
+           claim=None):
     """one laying of the group's ends (solve): `ban` {(x, y): net} the points no via of another net may stand on;
     `starts` the starts searched (START_NAMES; all where None), the best by its worth laid. Returns (0 or 1, the board
     parsed, the arrays' references, the bus nets' full names, the start laid, its worth, its state as `laid` takes it)
@@ -428,6 +453,8 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
     `prev`: the state a round before laid with less kept (`far`) or ruled out (`ban`) -- put on the arrays as prepared
     here, what stands on a place now kept or ruled out taken off, and only that laid again (the start named's search
     otherwise as it runs, its passes over the lanes taken off alone).
+    `claim` (measure_only): asked of each start before it is searched -- False, another process has taken it
+    (_measure_starts' queue) and it is passed over here.
     The last returned is the field's own drawing, for solve's local answer to a ball it rings in: (lay, replan, the
     plans as written, the balls read back unjoined) -- lay() draws the field again from the lanes as laid with the
     supply's plan replan() gives, a few of its vias moved"""
@@ -2136,6 +2163,8 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
         # array (lattice_ends.solve_pair) -- where a group's lanes each aim at their own other end
         best_, seen_ = None, {}
         for start_ in starts_:
+            if claim is not None and not claim(start_):
+                continue
             A_, B_, w_ = FL.solve_pair(caps[one_], Bp, rules, layers, ban=ban, start=start_, laid=laid, far=far,
                                         prev=prev if laid is None else None)
             seen_[start_] = list(w_)
@@ -2144,7 +2173,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
             if best_ is None or w_ < best_[0]:
                 best_ = (w_, start_, A_, B_)
         if measure_only:
-            if keep is not None:
+            if keep is not None and best_ is not None:
                 keep.update(start=best_[1], state=(FL.state(best_[2]), FL.state(best_[3])))
             return seen_
         w_, s_best, A_, B_ = best_
@@ -2159,6 +2188,8 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
         base_ = {ref: FL.state(R) for ref, R in arrays.items()}     # (the prepared arrays: every start's beginning)
         best_, seen_ = None, {}
         for start_ in starts_:
+            if claim is not None and not claim(start_):
+                continue
             for ref, R in arrays.items():
                 FL.restore(R, base_[ref])
             berth.clear()
@@ -2389,7 +2420,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
             if best_ is None or w_ < best_[0]:
                 best_ = (w_, start_, {ref: FL.state(R) for ref, R in arrays.items()}, dict(berth), dict(res))
         if measure_only:
-            if keep is not None:
+            if keep is not None and best_ is not None:
                 keep.update(start=best_[1], state=tuple(best_[2:]))
             return seen_
         w_, s_best, st_, bt_, res = best_
@@ -2634,6 +2665,7 @@ if __name__ == '__main__' and sys.argv[1:2] == ['--measure']:
     # group's settings as the step's group_ends sets them before its ends, the starts named searched, their worths
     # written, and beside them the state of the best of them)
     cap_dir_, board_, res_, jb_, passes_, sts_ = sys.argv[2:8]
+    cd_ = sys.argv[8] if len(sys.argv) > 8 else None        # (the starts' queue: _measure_starts)
     import awx_settings
     import group_ends as ge_
     first_ = next(pickle.load(open(os.path.join(cap_dir_, f_), 'rb')) for f_ in sorted(os.listdir(cap_dir_)) if f_.endswith('.ends.pkl'))
@@ -2650,7 +2682,8 @@ if __name__ == '__main__' and sys.argv[1:2] == ['--measure']:
         ban_ = {(x_, y_): n_ for x_, y_, n_ in d_['ban']}
         keep_ = {}
         seen_ = _solve(cap_dir_, board_, os.path.dirname(res_), int(passes_), ban_,
-                       starts=[int(s_) for s_ in sts_.split(',')], measure_only=True, keep=keep_, far=set(d_['far']))
+                       starts=[int(s_) for s_ in sts_.split(',')], measure_only=True, keep=keep_, far=set(d_['far']),
+                       claim=(lambda s_: _claim(cd_, s_)) if cd_ else None)
     with open(res_[:-len('.json')] + '.pkl', 'wb') as f_:
         pickle.dump(keep_, f_)
     with open(res_, 'w') as f_:
