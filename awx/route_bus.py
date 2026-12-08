@@ -2663,7 +2663,10 @@ def walled_grade(board, routed, refs, names, log=print, field=None, pads=True):
     (_caged_on's `reach`) -- the box's edge is no way out, and a ball on the face an array's lanes fan out of, its only
     way out between two lanes of the fan, round the fan's far side and back to its net, read walled where that way
     passed the box's edge and came back, and free where it stayed inside -- ways of 50 to 66 mm alike.
-    `pads` False: the arrays' balls alone. {balls, pads, rung, walled: ['REF.PAD'], by_field: ['REF.PAD'], secs}"""
+    A PAD LEFT NO VIA SITE OF ITS OWN is walled too (_sites_closed: its first join one via, every site within a via's
+    reach of its copper under the step's copper, and not so on the board as it came), named apart (`no_site`).
+    `pads` False: the arrays' balls alone, their cages alone.
+    {balls, pads, rung, walled: ['REF.PAD'], by_field: ['REF.PAD'], no_site: ['REF.PAD'], secs}"""
     from kicad_parser import parse_kicad_pcb
     t0 = time.time()
     bus = set(names)
@@ -2702,17 +2705,43 @@ def walled_grade(board, routed, refs, names, log=print, field=None, pads=True):
     if now_p:
         was_p = caged_of(board, now_p)
         walled += [k for k in now_p if k not in was_p]
+    # (AND A PAD LEFT NO VIA SITE OF ITS OWN, of the balls and the pads alike: one whose first join is one via, every
+    # site beside it under the step's copper -- _sites_closed; no cage, its own layer running on round the lanes, and
+    # its via dropped by the fanout once a later step's pair took that layer beside it)
+    sited = []
+    if pads:
+        caged_ = set(now) | set(now_p)
+        keys_ = {r: [n for n in ns if f'{r}.{n}' not in caged_] for r, ns in list(asked.items()) + list(pads_.items())}
+        now_s = _sites_closed(b_out, keys_, fixed_out, rung)
+        if now_s:
+            by_ref = collections.defaultdict(list)
+            for k in now_s:
+                by_ref[k.split('.', 1)[0]].append(k.split('.', 1)[1])
+            b_in = on(board)
+            was_s = set(_sites_closed(b_in, dict(by_ref), _fixed_nets(b_in, board, bus), rung))
+            sited = [k for k in now_s if k not in was_s]
+            walled += sited
     if field and walled:
         balls_ = {f'{r}.{n}' for r, ns in asked.items() for n in ns}
-        on_field = caged_of(field, [k for k in walled if k in balls_], balls=True) | \
-            caged_of(field, [k for k in walled if k not in balls_])
+        on_field = caged_of(field, [k for k in walled if k in balls_ and k not in sited], balls=True) | \
+            caged_of(field, [k for k in walled if k not in balls_ and k not in sited])
+        if sited:
+            by_ref = collections.defaultdict(list)
+            for k in sited:
+                by_ref[k.split('.', 1)[0]].append(k.split('.', 1)[1])
+            f_in = on(field)
+            on_field |= set(_sites_closed(f_in, dict(by_ref), _fixed_nets(f_in, field, bus), rung))
         by_field = sorted(k for k in walled if k in on_field)
     out = dict(balls=sum(len(v) for v in asked.values()), pads=sum(len(v) for v in pads_.values()), rung=list(rung),
-               walled=walled, by_field=by_field, secs=round(time.time() - t0, 1))
+               walled=walled, by_field=by_field, no_site=sited, secs=round(time.time() - t0, 1))
     nets_ = {f'{r}.{p.pad_number}': p.net_name for r in list(asked) + list(pads_) for p in b_out.footprints[r].pads}
-    if walled:
+    caged_k = [k for k in walled if k not in sited]
+    if caged_k:
         log(f'  WALLED IN by the step, reached from nowhere at {rung[0]}/{rung[1]}/{rung[2]} (the fab ladder\'s finest): '
-            + ', '.join(f'{k} ({nets_.get(k)})' for k in walled) + ' -- each net ships open past the locked lanes')
+            + ', '.join(f'{k} ({nets_.get(k)})' for k in caged_k) + ' -- each net ships open past the locked lanes')
+    if sited:
+        log(f'  WALLED IN by the step, no via site of its own within {_site_reach(rung):g} mm of its copper at '
+            f'{rung[1]}/{rung[2]} (its first join one via): ' + ', '.join(f'{k} ({nets_.get(k)})' for k in sited))
     if by_field:
         log('  of those, walled in by the field before any lane (the fanout\'s copper): '
             + ', '.join(f'{k} ({nets_.get(k)})' for k in by_field))
@@ -3959,12 +3988,19 @@ def walls_made(before, after, refs, bus, moved, project=None, only=None, pads=Fa
     crops = {r: _cropped(b_out, b_out.footprints[r]) for r in cand if cand[r]}
     reach = _cage_reach(b_out, bus)
     now = _caged_on(b_out, {r: list(v) for r, v in cand.items() if v}, fixed, rung, crops, reach=reach, grid=grid)
-    if not now:
+    # (a pad left no via site of its own -- walled_grade's question too, with `pads`: _sites_closed)
+    sited = set()
+    if pads:
+        sited = set(_sites_closed(b_out, {r: [n for n in v if f'{r}.{n}' not in now] for r, v in cand.items() if v},
+                                  fixed, rung))
+    if not now and not sited:
         return {}
-    was = set(_caged_on(b_in, {r: [k.split('.', 1)[1] for k in now if k.split('.', 1)[0] == r] for r in crops},
-                        _fixed_nets(b_in, before, bus), rung, reach=reach, grid=grid))
+    by_r = lambda ks: {r: [k.split('.', 1)[1] for k in ks if k.split('.', 1)[0] == r] for r in crops}  # noqa: E731
+    was = set(_caged_on(b_in, by_r(now), _fixed_nets(b_in, before, bus), rung, reach=reach, grid=grid)) if now else set()
+    if sited:
+        was |= set(_sites_closed(b_in, by_r(sited), _fixed_nets(b_in, before, bus), rung))
     out = {}
-    for k in now:
+    for k in list(now) + sorted(sited):
         if k in was:
             continue
         r, n = k.split('.', 1)
@@ -3972,6 +4008,15 @@ def walls_made(before, after, refs, bus, moved, project=None, only=None, pads=Fa
         order = sorted(cand[r][n], key=cand[r][n].get)
 
         def frees(drop):
+            if k in sited:
+                # (a via site of its own within reach, the walling copper taken away)
+                if only is None:
+                    return _site_free(crops[r], pad, fixed - set(drop), rung)
+                ids_ = set().union(*(only.get(b_out.nets[i].name, ()) for i in drop))
+                c_ = copy.copy(crops[r])
+                c_.segments = [s for s in c_.segments if id(s) not in ids_]
+                c_.vias = [v for v in c_.vias if id(v) not in ids_]
+                return _site_free(c_, pad, fixed, rung)
             # (the grade's own question, the far one too: a wall only the grade saw named no net to lift)
             if only is None:
                 return not _caged_on(b_out, {r: [n]}, fixed - set(drop), rung, crops, reach=reach, grid=grid)
@@ -4172,39 +4217,24 @@ def ball_way(pcb, pad, fixed, rung, with_path=False, sites=1):
     `sites` (with `with_path`) over one: a LIST of up to that many such ways, the nearest first, each site a via's
     width or more from every one before it"""
     import numpy as np
-    from scipy import ndimage
     from kicad_parser import is_immutable_copper
-    if os.path.join(HERE, '..', 'py_placer') not in sys.path:
-        sys.path.insert(0, os.path.join(HERE, '..', 'py_placer'))
-    from placement.reachability import slack_field
-    track, via, clearance = rung
+    via = rung[1]
     walls = _walls(_cropped(pcb, pcb.footprints[pad.component_ref]), fixed, pad.net_id, is_immutable_copper)
     step = CAGE_STEP
     view = (pad.global_x - CAGE_VIEW, pad.global_y - CAGE_VIEW, pad.global_x + CAGE_VIEW, pad.global_y + CAGE_VIEW)
-    layers = list(pcb.board_info.copper_layers)
-    home = next((L for L in layers if L in pad.layers), layers[0])
-    free, via_ok = None, None
-    for L in [home] + [L for L in layers if L != home]:
-        s, _o, D = slack_field(walls, pad.net_id, L, view, clearance, None, step)
-        # (a cell to spare, as _caged asks: the site is one a via is then laid at)
-        free = s >= track + 2 * step if free is None else free
-        via_ok = (D >= via / 2.0 + step) if via_ok is None else via_ok & (D >= via / 2.0 + step)
-    via_ok &= _tap_cells(view, free.shape[1], free.shape[0], step)
-    sy, sx = int((pad.global_y - view[1]) / step), int((pad.global_x - view[0]) / step)
-    lab, _n = ndimage.label(free)
-    if not lab[sy, sx]:
+    room = _site_room(walls, pad, rung, view)
+    if room is None:
         return None
-    ys, xs = np.nonzero((lab == lab[sy, sx]) & via_ok)
+    home, reg, ys, xs, px, py = room
     if not len(xs):
         return None
-    px, py = view[0] + (xs + 0.5) * step, view[1] + (ys + 0.5) * step
+    sy, sx = int((pad.global_y - view[1]) / step), int((pad.global_x - view[0]) / step)
     import pairs as _pairs
     in_pad = _pairs.in_pad(px, py, pad)
     # (the nearest site along the WAY there -- the free cells' walk from the ball, an 8-way breadth-first search --
     # not across: the nearest across lay back inside the array round the end of a fanout's run, 1.2 mm from the ball
     # and a 3 mm walk, where one outside the array's face stood along the way)
     import collections as _col
-    reg = lab == lab[sy, sx]
     H_, W_ = reg.shape
     prev = {(sy, sx): None}
     dist = {(sy, sx): 0}
@@ -4250,6 +4280,143 @@ def ball_way(pcb, pad, fixed, rung, with_path=False, sites=1):
         if all(math.hypot(px[j] - x_, py[j] - y_) >= via for x_, y_ in taken):
             taken.append((float(px[j]), float(py[j])))
             out.append(way_to(int(j)))
+    return out
+
+
+def _site_room(walls, pad, rung, view):
+    """THE VIA SITES `pad` ESCAPES BY in `view`, on `walls` (_walls' board: the pad's walls and its own net's copper):
+    (its layer, the free cells of that layer joined to the pad -- room for a track of `rung` and a cell to spare, as
+    _caged asks -- and the cells (ys, xs) of them, and their centres (px, py), where a via of `rung` fits on every
+    layer at a point of the route step's tap grid); None when the pad's own cell has no room. _caged's raster
+    (placement.reachability's slack field), read by ball_way and _site_free alike"""
+    import numpy as np
+    from scipy import ndimage
+    if os.path.join(HERE, '..', 'py_placer') not in sys.path:
+        sys.path.insert(0, os.path.join(HERE, '..', 'py_placer'))
+    from placement.reachability import slack_field
+    track, via, clearance = rung
+    step = CAGE_STEP
+    layers = list(walls.board_info.copper_layers)
+    home = next((L for L in layers if L in pad.layers), layers[0])
+    free, via_ok = None, None
+    for L in [home] + [L for L in layers if L != home]:
+        s, _o, D = slack_field(walls, pad.net_id, L, view, clearance, None, step)
+        # (a cell to spare, as _caged asks: the site is one a via is then laid at)
+        free = s >= track + 2 * step if free is None else free
+        via_ok = (D >= via / 2.0 + step) if via_ok is None else via_ok & (D >= via / 2.0 + step)
+    via_ok &= _tap_cells(view, free.shape[1], free.shape[0], step)
+    sy, sx = int((pad.global_y - view[1]) / step), int((pad.global_x - view[0]) / step)
+    lab, _n = ndimage.label(free)
+    if not lab[sy, sx]:
+        return None
+    reg = lab == lab[sy, sx]
+    ys, xs = np.nonzero(reg & via_ok)
+    return home, reg, ys, xs, view[0] + (xs + 0.5) * step, view[1] + (ys + 0.5) * step
+
+
+def _site_reach(rung):
+    """how far off a pad's copper its own via may stand (_sites_closed): a via's width and its clearance, at `rung` --
+    the via in the pad, or one beside it whose stub runs no further than the via is wide. The fanout escapes a pad by
+    a via there (a four-sided package's via drop, a ball's dog-bone), and the route step's tap first looks there"""
+    return rung[1] + rung[2]
+
+
+def _layer_change(pcb, pad, poured, reach):
+    """whether `pad`'s first join is ONE VIA: it stands on one copper layer, and its net's nearest other pad -- the
+    join the route step's tree makes first (a tree over the net's pads by length always holds each pad's nearest) --
+    stands on none of it, within `reach` (_site_reach) of its copper: the two pads joined by a via between them (a
+    supply pin and its decoupler beneath it). A pad whose nearest lies further off may run on its own layer to a via
+    anywhere on the way (a pair's leg to a connector on the far side), and is not asked. Nor one whose join has
+    made the change already (_via_on_copper, of it or its near pad), nor a poured net's pad: its pour joins it
+    (plane_balls_grade's question)"""
+    from net_queries import pad_on_layer
+    from check_drc import point_to_pad_distance
+    if not pad.net_id or pad.net_id in poured or pad.net_id not in pcb.nets or (pad.drill or 0) > 0:
+        return False
+    cu = [L for L in pcb.board_info.copper_layers if pad_on_layer(pad, L)]
+    if len(cu) != 1:
+        return False
+    me = (pad.component_ref, str(pad.pad_number))
+    others = [q for q in pcb.nets[pad.net_id].pads
+              if (q.component_ref, str(q.pad_number)) != me and getattr(q, 'pad_type', '') != 'np_thru_hole']
+    if not others:
+        return False
+    near = min(others, key=lambda q: math.hypot(q.global_x - pad.global_x, q.global_y - pad.global_y))
+    if pad_on_layer(near, cu[0]):
+        return False
+    # (copper to copper: the near pad's centre off this one's copper, less its own half -- its short side's)
+    if point_to_pad_distance(near.global_x, near.global_y, pad) - min(near.size_x, near.size_y) / 2.0 > reach:
+        return False
+    # (the change made: a via of its net on the copper that runs on from it, or from its near pad -- a ball's dog-bone
+    # its decoupler beneath reaches on its own layer, the cage test's question then)
+    return not (_via_on_copper(pcb, pad) or _via_on_copper(pcb, near))
+
+
+def _via_on_copper(pcb, pad):
+    """whether a via of `pad`'s net stands on the copper that runs on from it (its segments piece by piece from the
+    pad, as walls_made's way_out follows them), within CAGE_VIEW of it"""
+    pts, r0 = [(pad.global_x, pad.global_y)], max(pad.size_x, pad.size_y) / 2
+    left = [s for s in pcb.segments if s.net_id == pad.net_id
+            and max(abs(s.start_x - pad.global_x), abs(s.start_y - pad.global_y),
+                    abs(s.end_x - pad.global_x), abs(s.end_y - pad.global_y)) < CAGE_VIEW]
+    grew = True
+    while grew and left:
+        grew = False
+        for s in list(left):
+            ends = ((s.start_x, s.start_y), (s.end_x, s.end_y))
+            if any(math.hypot(q[0] - e[0], q[1] - e[1]) <= (r0 if i == 0 else 1e-3)
+                   for i, q in enumerate(pts) for e in ends):
+                pts += ends
+                left.remove(s)
+                grew = True
+    own_v = [v for v in pcb.vias if v.net_id == pad.net_id and abs(v.x - pad.global_x) < CAGE_VIEW
+             and abs(v.y - pad.global_y) < CAGE_VIEW]
+    return any(math.hypot(v.x - q[0], v.y - q[1]) <= v.size / 2.0 + (r0 if i == 0 else 0.0)
+               for v in own_v for i, q in enumerate(pts))
+
+
+def _site_free(pcb, pad, fixed, rung):
+    """whether `pad` has a via site of its own on `pcb` (`fixed`'s copper the walls, as the cage test's): a point of
+    the route step's tap grid within _site_reach of its copper, reached on its own layer, where a via of `rung` fits on
+    every layer. The raster a view round the pad that holds every wall within a via's clearance of such a site"""
+    from kicad_parser import is_immutable_copper
+    from check_drc import point_to_pad_distance
+    reach = _site_reach(rung)
+    g = math.hypot(pad.size_x, pad.size_y) / 2.0 + reach + rung[1] / 2.0 + rung[2] + rung[0] + 4 * CAGE_STEP
+    view = (pad.global_x - g, pad.global_y - g, pad.global_x + g, pad.global_y + g)
+    m = g + 1.0
+    c = copy.copy(pcb)
+    c.segments = [s for s in pcb.segments if max(s.start_x, s.end_x) >= view[0] - 1 and
+                  min(s.start_x, s.end_x) <= view[2] + 1 and max(s.start_y, s.end_y) >= view[1] - 1 and
+                  min(s.start_y, s.end_y) <= view[3] + 1]
+    c.vias = [v for v in pcb.vias if abs(v.x - pad.global_x) <= m and abs(v.y - pad.global_y) <= m]
+    c.footprints = {k: f for k, f in pcb.footprints.items()
+                    if any(abs(p.global_x - pad.global_x) <= m + 3 and abs(p.global_y - pad.global_y) <= m + 3
+                           for p in f.pads)}
+    room = _site_room(_walls(c, fixed, pad.net_id, is_immutable_copper), pad, rung, view)
+    if room is None:
+        return False
+    return any(point_to_pad_distance(float(x), float(y), pad) <= reach + 1e-9 for x, y in zip(room[4], room[5]))
+
+
+def _sites_closed(pcb, keys, fixed, rung):
+    """['REF.PAD'] of `keys` ({ref: [pad number]}) LEFT NO VIA SITE OF THEIR OWN on `pcb`, `fixed`'s copper the walls:
+    each makes its first join by one via (_layer_change), and no via fits within _site_reach of its copper. Such a
+    pad is no cage -- its own layer may run on round the lanes to a via far off -- but its join is that via:
+    a four-sided package's pad between two pairs a later step lays from its neighbours, every site beside it under a
+    bus's lanes on two inner layers, had its via dropped by the fanout and shipped open"""
+    poured = {z_.net_id for z_ in (pcb.zones or ()) if z_.net_id}
+    reach = _site_reach(rung)
+    out = []
+    for r, nums in keys.items():
+        foot = pcb.footprints.get(r)
+        if foot is None:
+            continue
+        by_num = {str(p.pad_number): p for p in foot.pads}
+        for n in nums:
+            pad = by_num.get(str(n))
+            if pad is not None and _layer_change(pcb, pad, poured, reach) and not _site_free(pcb, pad, fixed, rung):
+                out.append(f'{r}.{n}')
     return out
 
 
