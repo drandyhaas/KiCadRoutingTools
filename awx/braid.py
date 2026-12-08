@@ -1422,6 +1422,36 @@ def run_config(pcb, board):
     return cn.make_config(pcb, TRACK, CLEAR, VIA_SIZE, VIA_DRILL, grid_step=GRID, **kw)
 
 
+def own_pulls(pcb, byname):
+    """THE PULL PADS, EACH ITS LANE'S OWN COPPER again on the bench read here (the PULLED setting, {REF.PAD: the
+    lane's name}): the pads a bus step reads off their nets for the step (route_bus.unpull -- a pull's, a
+    termination's, a test point's pad, so the lane is laid and graded two-ended) back on their lanes' nets -- in
+    pcb.pads_by_net, where the obstacle builders find a net's pads and leave them out for that net, and on the pad
+    itself, where the audit's, the polish's and the snap's static copper read its net -- as the lay's grade already
+    reads them (whole_route.drc_count). A lane may run onto its own pull pad; every other lane keeps the pad's
+    clearance, at its lane's net's. Not among the net's own pads (net.pads), whose two ends the lane joins. Read off
+    its net, a lane's own pull pad stood across its way to its berth as foreign copper: the snap found no path, the
+    lane was left open and the round went whole. Returns the pads put back"""
+    spec = awx_settings.get('PULLED')
+    if not spec:
+        return []
+    import json as _json_pu
+    want = {k_: byname[ln_] for k_, ln_ in _json_pu.loads(spec).items() if ln_ in byname and byname[ln_][0]}
+    put = []
+    for nid_, pads_ in list(pcb.pads_by_net.items()):
+        keep_ = []
+        for p_ in pads_:
+            w_ = want.get(f'{p_.component_ref}.{p_.pad_number}')
+            if w_ is None or nid_ == w_[0]:
+                keep_.append(p_)
+                continue
+            p_.net_id, p_.net_name = w_[0], w_[1].name
+            pcb.pads_by_net.setdefault(w_[0], []).append(p_)
+            put.append(p_)
+        pcb.pads_by_net[nid_] = keep_
+    return put
+
+
 def setup(board, names, dest, log, plan=None, pairs=False):
     """A bench read into a context: the board, the run's nets (with
     `pairs`, a differential pair one member), their ends with their
@@ -1444,6 +1474,8 @@ def setup(board, names, dest, log, plan=None, pairs=False):
         import joint_lanes
         joint_lanes.foreign(pcb)
     byname = by_key(pcb)
+    # (a bus step's pull pads, read off their nets for the step: each its lane's own copper -- own_pulls)
+    own_pulls(pcb, byname)
     # PAIR MEMBERS (pairs.py): the two legs of a differential
     # pair become ONE member named after the pair. The P leg's net stands
     # in wherever a member needs a net id (the obstacle models, the

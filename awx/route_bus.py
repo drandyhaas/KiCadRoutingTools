@@ -2327,7 +2327,8 @@ def _route(board, out, src, dest, k, rounds, inproc, log, run_rules, json_out=No
                                        **jsync,
                                        **({'ENDS_SHORT': json.dumps(sorted(short_.values()))} if short_ else {}),
                                        # (PULLED: the pull pads read off their nets for the step, each with its net --
-                                       # a lay's violations are counted less its nets' own copper on them)
+                                       # a lay's violations are counted less its nets' own copper on them, and the
+                                       # bench every stage reads holds each its lane's own copper: braid.own_pulls)
                                        **({'PULLED': json.dumps({f'{p_.component_ref}.{p_.pad_number}': short(p_.net_name)
                                                                  for p_ in pull_pads})} if pull_pads else {}),
                                        # (the group's ends: each end's layer the model's, held -- the model chose

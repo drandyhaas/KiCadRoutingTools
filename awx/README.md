@@ -3231,7 +3231,10 @@ for some of the lanes exists:
   pads they came on: a via standing in a pull pad of its own net -- a
   termination's, read off its net for the step -- is no copper met since
   (`route_bus._came_with`), and the step's clearance grades read such a pad
-  as the net's (`route_bus.true_view`, `whole_route.drc_count`);
+  as the net's (`route_bus.true_view`, `whole_route.drc_count`); every bench
+  a stage reads holds such a pad as its lane's own copper too
+  (`braid.own_pulls`), and a pair's stops are read off its nets' own pads,
+  so a pair's pulled termination is no stop (`pairs.pair_waypoints`);
 - with `route_bus.py --pack` (the setting `BUS_PACK=1`; off by default), a
   round's lay -- and its mini re-route, where one ran -- is followed by
   **the pack** (`pack_lay`; the stage `pack_lanes.py`, on `pack.py`): each
