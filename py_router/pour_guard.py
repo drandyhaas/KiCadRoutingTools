@@ -776,11 +776,14 @@ class PourSplitCheck:
     as straightened. Its pieces join the net's copper components (pads,
     tracks and vias joined by copper alone) and, through them, the net's
     other fill pieces; the part of the piece outside the window is one more
-    node, joined to every window piece that reaches the window's edge. A
-    change that leaves two pieces that both reach the edge where there was
-    one is read again in a window four times as wide, until the two meet or
-    the window holds the whole piece. The change splits the pour when the
-    net's pads fall into more groups after it than before."""
+    node, joined to every window piece that reaches the window's edge. That
+    node is the piece as filled, and copper laid since may have split it
+    outside the window, so a change that divides a window piece reaching the
+    edge or touching the net's copper (cuts a part off from the edge, or
+    makes one edge-reaching part two) is read again in a window four times
+    as wide, until it divides none or the window holds the whole piece. The
+    change splits the pour when the net's pads fall into more groups after
+    it than before."""
 
     WINDOW_MM = 1.0
     WINDOW_GROWTH = 4.0
@@ -1008,6 +1011,11 @@ class PourSplitCheck:
             self._outline[key] = outline
         regrow = shapely.intersection(legs_b, outline)
         skip = {id(s) for s in removed}
+        cu = self._copper.get(zn)
+        if cu is None:
+            cu = self._copper[zn] = _NetCopper(
+                self.pcb, zn, {(L, i): g for (n, L), gs in self._fill().items()
+                               if n == zn for i, g in enumerate(gs)})
         m = self.WINDOW_MM
         px0, py0, px1, py1 = P.bounds
         while True:
@@ -1034,19 +1042,9 @@ class PourSplitCheck:
             qa = shapely.intersection(after.difference(legs_a).buffer(-half), W)
             cb = [c for c in shapely.get_parts(qb) if not c.is_empty]
             ca = [c for c in shapely.get_parts(qa) if not c.is_empty]
-            if full:
-                break
-            edge = W.exterior
-            nb = sum(1 for c in cb if shapely.dwithin(c, edge, 1e-4))
-            na = sum(1 for c in ca if shapely.dwithin(c, edge, 1e-4))
-            if na <= nb:
+            if full or self._settled(cu, layer, cb, ca, W, half):
                 break
             m *= self.WINDOW_GROWTH
-        cu = self._copper.get(zn)
-        if cu is None:
-            cu = self._copper[zn] = _NetCopper(
-                self.pcb, zn, {(L, i): g for (n, L), gs in self._fill().items()
-                               if n == zn for i, g in enumerate(gs)})
         fb = self._groups(cu, layer, k, cb, W, full, half)
         fa = self._groups(cu, layer, k, ca, W, full, half)
         roots_b = {fb(c) for c in cu.pad_comps}
@@ -1068,6 +1066,33 @@ class PourSplitCheck:
                 name = getattr(self.pcb.nets.get(zn), 'name', '') or str(zn)
                 return f"{name} ({', '.join(lost[:3])})"
         return None
+
+    @staticmethod
+    def _settled(cu, layer, before, after, W, half):
+        """True when the window settles the change: no piece of the window
+        that matters -- one reaching the window's edge or touching the net's
+        copper -- is divided by it or taken away. The rest of the piece
+        outside the window stands as one node, and that holds only for the
+        fill the check reads: copper laid since may have split the piece out
+        there, so a change that divides such a piece (a part cut off from the
+        edge, or one edge-reaching part made two) is read again in a wider
+        window, until it divides none or the window holds the whole piece."""
+        import shapely
+        tree = cu.tree.get(layer)
+        edge = W.exterior
+
+        def matters(g):
+            return (shapely.dwithin(g, edge, 1e-4) or (
+                tree is not None and len(tree.query(
+                    g, predicate='dwithin', distance=half)) > 0))
+        kept = [g for g in after if matters(g)]
+        for b in before:
+            if not matters(b):
+                continue
+            if sum(1 for a in kept
+                   if shapely.intersection(a, b).area > 1e-9) != 1:
+                return False
+        return True
 
     @staticmethod
     def _groups(cu, layer, k, local, W, full, half):
