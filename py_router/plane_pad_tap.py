@@ -575,18 +575,20 @@ def _query_bucket(bucket, min_x, min_y, max_x, max_y):
 
 
 def make_local_window(pcb_data: PCBData, cx: float, cy: float,
-                      half_size: float) -> PCBData:
+                      half_size: float, half_y: Optional[float] = None) -> PCBData:
     """Build a shallow PCBData copy restricted to a square window around (cx, cy).
 
     Used so per-pad obstacle maps (especially at fine grid steps) only pay for
     geometry near the pad instead of the whole board. The window's bounds are
     installed as board_bounds, so the obstacle builders treat the window edge
     as a board edge - callers must keep the via search radius comfortably
-    inside half_size.
+    inside half_size. `half_y` makes it a rectangle: `half_size` across x,
+    `half_y` across y.
     """
     bb = pcb_data.board_info.board_bounds
-    min_x, min_y = cx - half_size, cy - half_size
-    max_x, max_y = cx + half_size, cy + half_size
+    hy = half_size if half_y is None else half_y
+    min_x, min_y = cx - half_size, cy - hy
+    max_x, max_y = cx + half_size, cy + hy
     if bb:
         min_x = max(min_x, bb[0])
         min_y = max(min_y, bb[1])

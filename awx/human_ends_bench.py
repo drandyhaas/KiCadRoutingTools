@@ -29,9 +29,8 @@ cannot read as drawn, all handled here:
     ending on another's interior) is joined explicitly -- a bridge to the via
     centre, a split at the T -- or the braid reads the overlap as a free end;
   * a via that lands in a pad is stamped Type VII as the chain's own are.
-The bench gets the chain's DRC floor in its .kicad_pro. Never give a chain TAG
-that collides with the bench's name up to case (macOS paths are case-blind,
-and chain_k.sh removes its outputs before it writes them).
+The bench gets the chain's DRC floor in its .kicad_pro. Never give a run an OUTDIR
+that collides with the bench's name up to case (macOS paths are case-blind).
 """
 KRT_TOOL = {'scope': [], 'kind': 'actor'}   # #937: a research tool (awx), catalogued, shown at no door
 import argparse
@@ -245,7 +244,7 @@ def write_sidecar(board, nets, dest, out, marker):
     import braid as te
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
-        ctx, groups = te.setup(board, nets, dest, lambda m='': None, plan=None)
+        ctx, _groups = te.setup(board, nets, dest, lambda m='': None, plan=None)
     if ctx.M is not None:
         raise SystemExit('the pair reads mirrored (chirality -1): turn it with flow_frame.py first')
     keep = [nm for nm in nets if nm in ctx.ends]
@@ -259,7 +258,7 @@ def write_sidecar(board, nets, dest, out, marker):
         d['pages_first'] = True
     json.dump(d, open(out, 'w'), indent=1)
     print(f'wrote {out}: {len(d["ends"])} ends; tooth layers {dict(collections.Counter(d["tooth_layer"].values()))}; '
-          f'berth layers {dict(collections.Counter(d["dest_layer"].values()))}; groups {[len(g) for g in groups]}')
+          f'berth layers {dict(collections.Counter(d["dest_layer"].values()))}')
 
 
 def main(argv=None):

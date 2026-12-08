@@ -2,7 +2,8 @@
 crowded, for the fanout to choose again (fanout_from_plan: FEEDBACK=OUT.json; whole_ends prices them).
 whole_feedback.py --repeat SIDECAR.plan.json HOT_BEFORE.json HOT_NOW.json -- exit 0 (and name them) when a finding at
 the ends -- its kind, its lanes, its end -- stands in both rounds' audits: the solve had its round and did not move it,
-and only the fanout can (whole_loop stops there).
+and only the fanout can (the loop stops there) -- but not while the round has a finding of the solve's own that the
+round before had not: the solve answers that first.
 whole_feedback.py --refused SIDECAR.plan.json OUT.json REFUSED.json -- the FANOUT AUDIT's findings on a board the fanout
 refused (fanout_from_plan: a pair split by other lanes' ends between its tips): each split pair's end and each such
 lane's end there, a PAIR of ends not to be chosen together again; a tooth on the source's far face, an end to AVOID --
@@ -20,9 +21,19 @@ again (priced its feedback and did not follow it): every end to avoid last named
 more; with --widen, both ends of every lane named (--name) to avoid as well -- an open lane named where it fails, whose
 failing end has no other place to go (a via-in-pad berth), freed and priced at its other end too. whole_route then
 runs that round's fanout again, not its route.
+whole_feedback.py --edits SIDECAR.plan.json OUT.json EDITS.json -- the ends a round's EDITS name (whole_route's ROUND
+EDITS: its `avoid` and `ban`, each {"lane", "end"} -- 0 the tooth, 1 the berth --, its `pairs`, two such each, and its
+`pin`, each {"lane", "end", "at", "layer"}) added to OUT as ends to avoid (priced), ends banned (whole_ends: none of the
+lane's options there), pairs of ends not to be chosen together, each end's points and layer read off the sidecar as
+laid, and ends pinned (the lane's option nearest `at`, in the sidecar's frame, on `layer` where one is).
 whole_feedback.py --now SIDECAR.plan.json HOT.json -- exit 0 (and name them) when a finding at the ends is one no solve
 moves: a pitch or a static clearance there comes of where the ends stand (a dive there is the solve's: its via cut
-moves it; a fold, the crossings the solve put round it) -- whole_loop stops at once, before paying a solve.
+moves it; a fold, the crossings the solve put round it) -- the loop stops at once, before paying a solve. Only where
+EVERY lane the finding names is at its OWN end there (near_own): a lane that only passes in front of that face, on
+its way to a berth on another face or another part, is the solve's to move -- off that layer, the loop's layer cut.
+whole_feedback.py --own SIDECAR.plan.json HOT.json -- each finding at the ends with the lanes it names that END there,
+one line `OWN [{"xy": [x, y] (the plan's frame, as HOT has it), "kind", "lanes", "own"}, ..]`: the loop's own reading
+of which of two lanes found short of their pitch ends there and which passes.
 
 A finding (whole_gate --hot: its place, its kind, the lanes it names) is AT an array's ends -- the teeth or the berths --
 where their own copper is: beside a side face, within the width that face's lanes stack to (its ends' count, a lane
@@ -47,6 +58,7 @@ import awx_settings
 import sys
 
 import braid as bd
+import ends_near
 import pairs as _pairs
 
 
@@ -55,18 +67,19 @@ NOW = sys.argv[1] == '--now'
 REFUSED = sys.argv[1] == '--refused'
 NAME = sys.argv[1] == '--name'
 RAISE = sys.argv[1] == '--raise'
-if REPEAT or NOW or REFUSED or NAME or RAISE:
+EDITS = sys.argv[1] == '--edits'
+OWN = sys.argv[1] == '--own'
+if REPEAT or NOW or REFUSED or NAME or RAISE or EDITS or OWN:
     sys.argv.pop(1)
 NAME_TOP = 3                                         # --name's last tier: the lanes most crossed, this many a round
-if NOW:
+if NOW or OWN:
     sys.argv.insert(2, '')                            # (no earlier round)
 sidecar, out, hots = sys.argv[1], sys.argv[2], sys.argv[3:]
 S = json.load(open(sidecar))
 ends = dict(S['ends'])
 lay = {0: dict(S['tooth_layer']), 1: dict(S['dest_layer'])}
-# the lanes as whole_ends makes them: a pair one lane, under the same switch
-PAIRS = (_pairs.pair_names(list(ends)) if int(awx_settings.get('PLAN_PAIRS', awx_settings.get('BRAID_PAIRS', '0')) or 0)
-         else {})
+# the lanes as whole_ends makes them: a pair one lane
+PAIRS = _pairs.pair_names(list(ends))
 LANE = {leg: base for base, pr in PAIRS.items() for leg in pr}
 CY = None
 if int(S.get('chi', 1)) < 0:
@@ -92,43 +105,17 @@ def lanes_named(names):
     return list(dict.fromkeys(ln for ln in (LANE.get(n, n) for n in names) if legs_of(ln)))
 
 
-def box(pts):
-    xs, ys = [p[0] for p in pts], [p[1] for p in pts]
-    return min(xs), min(ys), max(xs), max(ys)
-
-
-boxes = {0: box([e[0] for e in ends.values()]), 1: box([e[1] for e in ends.values()])}
+# (at the ends: ends_near's one test, the ends' repair's too -- whole_route.repair_ends)
 # (a run to several parts, one source and several ends -- the sidecar's dest_of, fanout_from_plan: the berths' box of
 # each part, which the ends near one of them are at; one box round them all would span the gap between the parts)
-_DEST_OF = S.get('dest_of') or {}
-_bgroups = {}
-for _n, _e in ends.items():
-    _bgroups.setdefault(_DEST_OF.get(_n, ''), []).append(_e[1])
-BOXES = {0: [boxes[0]], 1: [box(v) for _k, v in sorted(_bgroups.items())] if len(_bgroups) > 1 else [boxes[1]]}
+BOXES = ends_near.boxes(ends, S.get('dest_of') or {})
 FRONT = 2 * bd.VIA_NEED + bd.LANE_MIN           # in front of a face: its band (whole_solve FACE_ROOM) and a lane pitch
-
-
-def side_reach(k, face, b):
-    """beside a side face ('N' or 'S') of box b of array k's ends: the width its ends' lanes stack to, and two
-    pitches"""
-    y0 = b[1] if face == 'N' else b[3]
-    n = sum(1 for e in ends.values() if abs(e[k][1] - y0) < 1e-3)
-    return (n + 2) * bd.LANE_MIN
-
-
-def gap(b, x, y):
-    return math.hypot(max(b[0] - x, 0.0, x - b[2]), max(b[1] - y, 0.0, y - b[3]))
 
 
 def near(k, x, y):
     """is (x, y) at array k's ends: beside a side face within its stack, else in front within the band (of the box
     of its ends nearest it)"""
-    b = min(BOXES[k], key=lambda b_: gap(b_, x, y))
-    dx = max(b[0] - x, 0.0, x - b[2])
-    dy = max(b[1] - y, 0.0, y - b[3])
-    if dx == 0.0 and dy > 0.0:
-        return dy <= side_reach(k, 'N' if y < b[1] else 'S', b)
-    return math.sqrt(dx * dx + dy * dy) <= FRONT
+    return ends_near.near(ends, BOXES, k, x, y, FRONT, bd.LANE_MIN)
 
 
 def end_of(lane, k):
@@ -138,31 +125,107 @@ def end_of(lane, k):
     return {'lane': lane, 'end': k, 'points': [ends[n][k] for n in lg], 'layer': lay[k].get(lg[0])}
 
 
+DIRK = {0: dict(S.get('tooth_dir') or {}), 1: dict(S.get('stub_dir') or {})}   # each net's end's escape direction:
+#                                                                                 its FACE (none given: every end one
+#                                                                                 face, near_own then near's own test)
+_FACE_BOXES = {}
+
+
+def near_own(lane, k, x, y):
+    """is (x, y) at lane's OWN end k: at the ends of its face -- the ends k leaving the array the way its own does --
+    as `near` tests the array's (ends_near). Near the array's ends alone, a lane passing in front of one face on its
+    way to a berth on another was named at that berth, 12 mm from the finding"""
+    lg = legs_of(lane)
+    f = tuple(DIRK[k].get(lg[0]) or ()) if lg else ()
+    if (k, f) not in _FACE_BOXES:
+        sub = {n: e for n, e in ends.items() if tuple(DIRK[k].get(n) or ()) == f}
+        _FACE_BOXES[(k, f)] = (sub, ends_near.boxes(sub, S.get('dest_of') or {}) if sub else None)
+    sub, bxs = _FACE_BOXES[(k, f)]
+    return bool(sub) and ends_near.near(sub, bxs, k, x, y, FRONT, bd.LANE_MIN)
+
+
+def all_own(lanes, k, x, y):
+    """is the finding at (x, y), near the ends k, the FANOUT's: every lane it names at its OWN end there. One of
+    whose lanes only passes -- its own end on another face, or another part -- is the solve's: that lane can leave
+    the layer there, and no other place for the end it passes answers it. Read at the array's ends alone, a lane to
+    a part's far side squeezed past the last berth of its near side on that berth's layer was "at the berths": the
+    loop stopped on it with nothing asked of the solve, the berth's lane shipped open, and the group's model was
+    told to move a berth that had one place"""
+    return bool(lanes) and near(k, x, y) and all(near_own(ln, k, x, y) for ln in lanes)
+
+
 def at_ends(fn):
-    """the findings of a hot file at the ends: {(kind, lanes, end)}"""
+    """the findings of a hot file at the ends -- every lane they name at its own end there: {(kind, lanes, end)}"""
     got = set()
     for x, y, kind, *rest in json.load(open(fn)).get('hot', []):
         x, y = board_xy(x, y)
         lanes = tuple(sorted(lanes_named(rest[0] if rest else [])))
         for k in (0, 1):
-            if lanes and near(k, x, y):
+            if all_own(lanes, k, x, y):
                 got.add((kind, lanes, k))
+    return got
+
+
+if OWN:
+    rows = []
+    for x0, y0, kind, *rest in json.load(open(hots[0])).get('hot', []):
+        x, y = board_xy(x0, y0)
+        lanes = lanes_named(rest[0] if rest else [])
+        ks = [k for k in (0, 1) if near(k, x, y)]
+        if lanes and ks:
+            rows.append({'xy': [x0, y0], 'kind': kind, 'lanes': lanes,
+                         'own': sorted({ln for k in ks for ln in lanes if near_own(ln, k, x, y)})})
+    print('OWN ' + json.dumps(rows))
+    sys.exit(0)
+def solves(fn):
+    """the findings of a hot file that are the solve's to move, {(kind, lanes)}: all but a pitch or a static
+    clearance at the ends"""
+    got = set()
+    for x, y, kind, *rest in json.load(open(fn)).get('hot', []):
+        x, y = board_xy(x, y)
+        lanes = tuple(sorted(lanes_named(rest[0] if rest else [])))
+        if not (kind in ('PITCH', 'STATIC') and any(all_own(lanes, k, x, y) for k in (0, 1))):
+            got.add((kind, lanes))
     return got
 
 
 if NOW:
     fanouts = sorted(f for f in at_ends(hots[0]) if f[0] in ('PITCH', 'STATIC'))
+    # (...and NOT while the round has a pitch or a static clearance that IS the solve's -- two lanes out between
+    # the arrays, or one passing another's end: the solve has not been asked about it yet, and the round it is owed
+    # may be the one that lays the lane. Stopped at once for two pairs of berths the fanout must part, a round whose
+    # third finding was a lane crossing another's approach on its layer never went back to the solve; the pairs
+    # were laid all the same, and the crossed lane shipped open)
+    theirs = sorted(f for f in solves(hots[0]) if f[0] in ('PITCH', 'STATIC')) if fanouts else []
+    if theirs:
+        print(f'  {len(fanouts)} finding(s) at the ends, and {len(theirs)} of the solve\'s own -- the solve\'s first: '
+              + ', '.join(f'{kind} {"/".join(lanes)}' for kind, lanes in theirs))
+        sys.exit(1)
     for kind, lanes, k in fanouts:
         print(f'  {kind} {"/".join(lanes)} at the {"teeth" if k == 0 else "berths"}')
     sys.exit(0 if fanouts else 1)
 if REPEAT:
     both = at_ends(out) & at_ends(hots[0])            # (here `out` is the earlier round's hot file)
+    # ...and NOT while the round has a finding of the SOLVE's that the round before had not (a dive anywhere, anything
+    # out between the arrays): the solve is still answering what its rounds turn up, and the finding at the ends
+    # stands beside that, not in place of it. Stopped there, a loop whose first round's three findings were down to a
+    # berth 0.07 mm from a capacitor's pad and one new dive beside another bus's lane handed on a plan the snap laid a
+    # lane short at that dive -- the dive one more round's via cut away, the berth laid round the pad with no violation
+    fresh = sorted(solves(hots[0]) - solves(out)) if both else []
+    if fresh:
+        print(f'  {len(both)} finding(s) at the ends in both rounds, and {len(fresh)} of the solve\'s this round the '
+              f'round before had not -- the solve\'s to answer first: '
+              + ', '.join(f'{kind} {"/".join(lanes)}' for kind, lanes in fresh))
+        sys.exit(1)
     for kind, lanes, k in sorted(both):
         print(f'  {kind} {"/".join(lanes)} at the {"teeth" if k == 0 else "berths"}, both rounds')
     sys.exit(0 if both else 1)
 
 fb = json.load(open(out)) if os.path.exists(out) else {'pairs': [], 'avoid': []}
 ROUND = awx_settings.get('FB_ROUND')                 # the whole route's round naming ends now
+import run_trace                                     # noqa: E402
+TRF = run_trace.Trace(out[:-len('.json')] + '.trace.jsonl' if out.endswith('.json') else out + '.trace.jsonl',
+                      fresh=False)                   # (each call adds to OUT; its trace too)
 
 
 def _akey(it):
@@ -191,14 +254,25 @@ def put_avoid(it):
     return 1
 
 
+_KEYS = []                  # (the board beside the sidecar's nets by the whole route's names, read once: disconnected)
+
+
 def disconnected(conn_log):
     """{lane: [(x, y)]}: the balls check_connected found cut off from their net's copper"""
     import re
+    from coherent_nets import key_of
     got, cur = {}, None
     for ln in (open(conn_log, errors='replace') if conn_log and os.path.isfile(conn_log) else ()):
         m = re.match(r'^\s*(.+?) \(net \d+\):\s*$', ln)
         if m:
-            n = m.group(1).split('/')[-1]
+            if not _KEYS:
+                import contextlib
+                import io
+                from kicad_parser import parse_kicad_pcb
+                from coherent_nets import net_keys
+                with contextlib.redirect_stdout(io.StringIO()):
+                    _KEYS.append(net_keys(parse_kicad_pcb(sidecar[:-len('.plan.json')] + '.kicad_pcb')))
+            n = key_of(m.group(1), _KEYS[0])
             cur = LANE.get(n, n)
             continue
         m = re.match(r'^\s*\(([-\d.]+), ([-\d.]+)\) on \S+ \[\S+\]', ln)
@@ -218,10 +292,62 @@ def failing_ends(ln):
                 ks |= {k for k in (0, 1) if near(k, x, y)}
     if not ks:
         for x, y in disconnected(awx_settings.get('FB_CONN')).get(ln, ()):
-            ks.add(min((0, 1), key=lambda k: min(gap(b_, x, y) for b_ in BOXES[k])))
+            ks.add(min((0, 1), key=lambda k: min(ends_near.gap(b_, x, y) for b_ in BOXES[k])))
     return sorted(ks) or [0, 1]
 
 
+if EDITS:
+    ed = json.load(open(hots[0]))
+    added = 0
+    for it_ in ed.get('avoid') or ():
+        e_ = end_of(LANE.get(it_['lane'], it_['lane']), int(it_['end']))
+        if e_ is None:
+            print(f'  whole_feedback: no lane {it_["lane"]} on the sidecar -- an end to avoid not added')
+            continue
+        added += put_avoid(dict(e_, times=int(it_['times'])) if it_.get('times') else e_)
+    # (an end BANNED: none of the lane's options at that end where it stands now, its laid end not held -- whole_ends)
+    fb.setdefault('ban', [])
+    seen_b = {json.dumps(x, sort_keys=True) for x in fb['ban']}
+    for it_ in ed.get('ban') or ():
+        e_ = end_of(LANE.get(it_['lane'], it_['lane']), int(it_['end']))
+        if e_ is None:
+            print(f'  whole_feedback: no lane {it_["lane"]} on the sidecar -- an end to ban not added')
+            continue
+        # (the place on every layer -- a tooth moved to another layer at the same exit is the same tooth -- or on the
+        # layer it names: 'laid' its laid one)
+        e_ = dict(e_, layer=e_['layer'] if it_.get('layer') == 'laid' else it_.get('layer'))
+        if json.dumps(e_, sort_keys=True) not in seen_b:
+            seen_b.add(json.dumps(e_, sort_keys=True))
+            fb['ban'].append(e_)
+            added += 1
+    # (an end PINNED: the lane's option nearest the point asked, in this sidecar's frame -- whole_route turned the
+    # agent's board point into it -- on the layer asked where one is; a later pin of the same end replaces it)
+    fb.setdefault('pin', [])
+    for it_ in ed.get('pin') or ():
+        ln_ = LANE.get(it_['lane'], it_['lane'])
+        if not legs_of(ln_):
+            print(f'  whole_feedback: no lane {it_["lane"]} on the sidecar -- a pin not added')
+            continue
+        p_ = {'lane': ln_, 'end': int(it_['end']), 'points': [[float(v_) for v_ in it_['at']]],
+              'layer': it_.get('layer')}
+        fb['pin'] = [x for x in fb['pin'] if (x['lane'], x['end']) != (ln_, p_['end'])] + [p_]
+        added += 1
+    seen = {json.dumps(x, sort_keys=True) for x in fb['pairs']}
+    for pr_ in ed.get('pairs') or ():
+        es_ = [end_of(LANE.get(x_['lane'], x_['lane']), int(x_['end'])) for x_ in pr_]
+        if len(es_) != 2 or None in es_:
+            print(f'  whole_feedback: a pair of ends not both on the sidecar -- not added: {pr_}')
+            continue
+        it = sorted(es_, key=lambda e: e['lane'])
+        key = json.dumps(it, sort_keys=True)
+        if key not in seen:
+            seen.add(key)
+            fb['pairs'].append(it)
+            added += 1
+    json.dump(fb, open(out, 'w'), indent=1)
+    print(f'whole_feedback: {added} new from the round\'s edits, {len(fb["pairs"])} pairs, {len(fb["avoid"])} ends to '
+          f'avoid, {len(fb["ban"])} banned and {len(fb["pin"])} pinned in {out}')
+    sys.exit(0)
 if RAISE:
     raised = added = 0
     for x in fb['avoid']:
@@ -273,7 +399,9 @@ if NAME:
     named, why = lanes_named(hots), 'open'
     if named:
         # the open lanes, each at the end where its trouble is -- an end named in an earlier round raised
-        added = sum(put_avoid(e) for ln in named for e in (end_of(ln, k) for k in failing_ends(ln)) if e)
+        fe_ = {ln: failing_ends(ln) for ln in named}
+        added = sum(put_avoid(e) for ln in named for e in (end_of(ln, k) for k in fe_[ln]) if e)
+        TRF.rec('name', round=ROUND, why=why, lanes={ln: [('tooth', 'berth')[k] for k in ks] for ln, ks in fe_.items()})
     else:
         tiers = [('over two vias', sorted((ln for ln in ov if ov[ln] > 0), key=lambda ln: (-ov[ln], -ld.get(ln, 0), ln))),
                  ('loaded on the trunk', sorted((ln for ln in ld if ld[ln] > LOAD_OK), key=lambda ln: (-ld[ln], ln))),
@@ -283,6 +411,7 @@ if NAME:
             if named:
                 break
         added = sum(put_avoid(e) for ln in named for e in fresh(ln))
+        TRF.rec('name', round=ROUND, why=why, lanes={ln: ['tooth', 'berth'] for ln in named})
     fb['named'] = list(dict.fromkeys(list(fb.get('named') or []) + named))
     json.dump(fb, open(out, 'w'), indent=1)
     print(f'whole_feedback: {added} new, the lanes named: ' +
@@ -295,20 +424,36 @@ for fn in hots:
     for x, y, kind, *rest in json.load(open(fn)).get('hot', []):
         x, y = board_xy(x, y)
         lanes = lanes_named(rest[0] if rest else [])
+        items = []
         for k in (0, 1):
             if not near(k, x, y):
                 continue
-            es = [e for e in (end_of(ln, k) for ln in lanes) if e]
-            items = ([('pairs', sorted([a, b], key=lambda e: e['lane'])) for a, b in itertools.combinations(es, 2)]
-                     if len(es) >= 2 else [('avoid', es[0])] if es else [])
-            for kind_, it in items:
-                if kind_ == 'avoid':
-                    added += put_avoid(it)
-                    continue
-                key = json.dumps(it, sort_keys=True)
-                if key not in seen:
-                    seen.add(key)
-                    fb[kind_].append(it)
-                    added += 1
+            # (the lanes it names at their OWN end there -- near_own; a lane only passing that face is not named there)
+            es = [e for e in (end_of(ln, k) for ln in lanes if near_own(ln, k, x, y)) if e]
+            items += ([('pairs', sorted([a, b], key=lambda e: e['lane'])) for a, b in itertools.combinations(es, 2)]
+                      if len(es) >= 2 else [('avoid', es[0])] if es else [])
+        acts = []
+        for kind_, it in items:
+            if kind_ == 'avoid':
+                a1_ = put_avoid(it)
+                added += a1_
+                acts.append('added or raised' if a1_ else 'named already this round')
+                continue
+            key = json.dumps(it, sort_keys=True)
+            if key not in seen:
+                seen.add(key)
+                fb[kind_].append(it)
+                added += 1
+                acts.append('added')
+            else:
+                acts.append('named already')
+        # (THE CREDIT, a trace's: the finding, which rule named which ends, how far each end is from it, and what was
+        # done -- OUT.trace.jsonl beside OUT)
+        TRF.rec('finding', src=os.path.basename(fn), round=ROUND, kind=kind, lanes=lanes, xy=[x, y],
+                near=[k for k in (0, 1) if near(k, x, y)],
+                credited=[{'as': kind_, 'act': act_, 'ends': [
+                    {'lane': e['lane'], 'end': ('tooth', 'berth')[e['end']], 'layer': e['layer'],
+                     'dist_mm': round(min(math.hypot(p[0] - x, p[1] - y) for p in e['points']), 2)}
+                    for e in (it if kind_ == 'pairs' else [it])]} for (kind_, it), act_ in zip(items, acts)])
 json.dump(fb, open(out, 'w'), indent=1)
 print(f'whole_feedback: {added} new, {len(fb["pairs"])} pairs and {len(fb["avoid"])} ends to avoid in {out}')

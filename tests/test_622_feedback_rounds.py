@@ -38,11 +38,12 @@ CONN = """  Connectivity issues (1):
     Disconnected pads:
       (20.10, 1.00) on B.Cu [U2]
 """
+BOARD = '(kicad_pcb (version 20240108) (generator "test")\n  (net 0 "")\n  (net 4 "N1")\n  (net 5 "N2")\n)\n'
 
 
 def fb_run(td, args, **env):
     """whole_feedback ARGS under ENV, in its own process: its line, and the feedback file after"""
-    e = {k: v for k, v in os.environ.items() if not k.startswith('FB_') and k not in ('PLAN_PAIRS', 'BRAID_PAIRS')}
+    e = {k: v for k, v in os.environ.items() if not k.startswith('FB_')}
     e.update(env)
     r = subprocess.run([sys.executable, 'whole_feedback.py'] + args, cwd=AWX, env=e, capture_output=True, text=True)
     if r.returncode != 0 or not r.stdout.startswith('whole_feedback:'):
@@ -65,6 +66,7 @@ def main():
         json.dump(SIDECAR, open(sc, 'w'))
         json.dump(HOT, open(hot, 'w'))
         open(conn, 'w').write(CONN)
+        open(os.path.join(td, 'fo.kicad_pcb'), 'w').write(BOARD)      # (--name keys the log's nets by the board's)
 
         # 1. raised a later round, once
         line, fb = fb_run(td, [sc, out, hot], FB_ROUND='1')

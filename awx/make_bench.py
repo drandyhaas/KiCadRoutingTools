@@ -4,7 +4,7 @@
     python3 make_bench.py BOARD.kicad_pcb SRC DST OUT.kicad_pcb [--two-layer]
                           [--src-side F|B] [--dst-side F|B] [--rotate DEG]
 
-The chain (`chain_k.sh`, BASE / DEST) needs three things a corpus board
+The chain (`whole_route.py`, BASE / DEST) needs three things a corpus board
 does not carry: a SOURCE array already fanned out for the pair's nets
 (the teeth the plan launches from), a project whose DRC floor is the one
 the chain routes to, and the coherent K-ladder of its rivers. This
@@ -32,9 +32,9 @@ prepared, so a second array pair is one command away:
    largest first, singletons last -- a prefix K never splits a river.
    `coherent_nets.py` reads it beside the board.
 
-Then: `BASE=OUT.kicad_pcb DEST=DST bash chain_k.sh TAG K ...`.
+Then: `BASE=OUT.kicad_pcb DEST=DST python3 whole_route.py K OUTDIR`.
 
-THE POSE GATE (`pose_gate.sh`): nothing in the chain may lean on the
+THE POSE GATE: nothing in the chain may lean on the
 board's axes or on which face an array sits. `--src-side` / `--dst-side`
 put an array on the other face (the placement writer's mirror, the
 #714 path), and every part its pads then collide with -- the decoupling
@@ -67,6 +67,7 @@ import fanout_from_plan as fp  # noqa: E402
 import source_realize as sr  # noqa: E402  FAN_TRACK / FAN_CLEAR
 import rules as _rules  # noqa: E402  ONE source for every design rule
 import route_layers  # noqa: E402  the routing layers: the first comb's escapes may take any of them
+from coherent_nets import net_keys, by_key, engine_filter  # noqa: E402  the whole route's names for nets
 sys.path.insert(0, os.path.join(HERE, '..', 'py_placer'))
 from placement.writer import write_placed_output  # noqa: E402
 
@@ -111,15 +112,16 @@ def pair_nets(pcb, src, dst):
     # (coherent_nets.admissible: two ends on the two arrays, plus a pad
     # served under a ball or a pair's termination part the pair passes
     # through -- the zynq's R20 on CK, 2026-09-20)
+    # (the two parts first: admissible is the costly test, and a board's other nets never need it)
     from coherent_nets import admissible
     return sorted(n.name for n in pcb.nets.values()
-                  if admissible(pcb, n)
-                  and {src, dst} <= {p.component_ref for p in n.pads}
+                  if {src, dst} <= {p.component_ref for p in n.pads}
+                  and admissible(pcb, n)
                   and {p.component_ref for p in n.pads if len(pcb.footprints.get(p.component_ref).pads) > 2
                        if pcb.footprints.get(p.component_ref)} <= {src, dst})
 
 
-def fanout_source(board, out, src, names, layers=None, diff_pairs=None, escape_method='auto', reserve=None):
+def fanout_source(board, out, src, names, layers=None, diff_pairs=None, escape_method='auto', dests=None):
     """fanout_from_plan.fanout_once's engine call, on the SOURCE array.
 
     `diff_pairs` (2026-09-21): the pair BASE names among `names` (pairs.
@@ -137,26 +139,21 @@ def fanout_source(board, out, src, names, layers=None, diff_pairs=None, escape_m
     over both -- measured, 4 of 8 straight-out EDGE escapes were pushed onto
     B, each paying a via in pad -- which is right for a real part and fatal
     for a generated case whose known answer assumes both ends of a lane are
-    on F. Default unchanged.
-
-    `reserve` (route_bus's joint fanout): the joint spec, whose arrays' other
-    balls keep their own via sites (joint_escape.reserve_ball_vias)."""
+    on F. Default unchanged."""
     pcb = parse_kicad_pcb(board)
     pcb._fanout_all_foreign_immovable = True
-    if reserve:
-        import joint_escape as _je
-        _je.reserve_ball_vias(pcb, reserve)
     extra = {}
     if diff_pairs:
         import pairs as _pairs
         extra = dict(diff_pair_patterns=[f'{b}*' for b in diff_pairs],
                      diff_pair_gap=_pairs.GAP)
     tracks, vias_add, vias_rm, failed = generate_bga_fanout(
-        pcb.footprints[src], pcb, net_filter=names,
+        pcb.footprints[src], pcb, net_filter=engine_filter(names, pcb),
         layers=list(layers) if layers else route_layers.stacked(pcb.board_info.copper_layers),
         track_width=sr.FAN_TRACK, clearance=sr.FAN_CLEAR, via_size=te.VIA_SIZE,
-        via_drill=te.VIA_DRILL, exit_margin=0.5, escape_method=escape_method,
+        via_drill=te.VIA_DRILL, exit_margin=sr.exit_margin_of(pcb, src, dests), escape_method=escape_method,
         plane_drop='off', net_clearances={}, **extra)   # class-blind, as the plan (#1529)
+    sr.at_fan_track(tracks)
     if tracks:
         add_tracks_and_vias_to_pcb(
             board, out, tracks, vias_add, vias_rm,
@@ -223,29 +220,6 @@ def block_geom(block, token):
         return ((float(s.group(1)), float(s.group(2))), (float(e.group(1)), float(e.group(2))), L.group(1))
     a = re.search(r'\(at ' + _NUM + ' ' + _NUM + r'\)', block)
     return ((float(a.group(1)), float(a.group(2))), None, None)
-
-
-def in_box(p, box):
-    return box[0] <= p[0] <= box[2] and box[1] <= p[1] <= box[3]
-
-
-def strip_window(txt, nets, byname, box):
-    """`txt` with those nets' copper inside `box` removed (a segment
-    wholly inside, a via inside): fanout_once's re-lay strip, as text."""
-    ids = {byname[nm][0]: byname[nm][1].name for nm in nets}
-
-    def rm(token):
-        def f(block):
-            m = re.search(r'\(net (\d+)\)', block)
-            m2 = re.search(r'\(net "([^"]+)"\)', block)
-            nid = int(m.group(1)) if m else next((i for i, n in ids.items() if m2 and n == m2.group(1)), None)
-            if nid not in ids:
-                return False
-            a, b, _ = block_geom(block, token)
-            return in_box(a, box) and (b is None or in_box(b, box))
-        return f
-    txt = walk_blocks(txt, 'segment', rm('segment'))
-    return walk_blocks(txt, 'via', rm('via'))
 
 
 def side_of(fp_):
@@ -336,12 +310,12 @@ def pairs_whole(rivers):
 
 
 def write_ladder(board, names, log=print, bare_ok=False):
-    """`<board stem>.ladder.txt`: the plan's rivers, largest first -- and, with `bare_ok` (the escape fanout's field),
-    each net bare at both arrays (braid.bare_lane) a singleton after them: no stub for the rivers' taut paths to read"""
+    """`<board stem>.ladder.txt`: the plan's rivers, largest first -- and, with `bare_ok`, each net bare at both arrays
+    (braid.bare_lane) a singleton after them: no stub for the rivers' taut paths to read"""
     with contextlib.redirect_stdout(sys.stderr):
         pcb = parse_kicad_pcb(board)
-    bn = {n.name.split('/')[-1]: (i, n) for i, n in pcb.nets.items()}
-    short = [n.split('/')[-1] for n in names]
+    bn, keys = by_key(pcb), net_keys(pcb)
+    short = [keys.get(n, n) for n in names]
     ok, bare = [], []
     for n in short:
         try:
@@ -465,7 +439,7 @@ def main(argv=None):
     print(f'{os.path.basename(out)}: {"DRC clean" if n_drc == 0 else f"{n_drc} DRC violation(s)"}'
           f' at the chain\'s floor ({te.SPEC_CLEARANCE})')
     write_ladder(out, names)
-    print(f'run: BASE={out} DEST={dst} bash chain_k.sh TAG K ...')
+    print(f'run: BASE={out} DEST={dst} python3 whole_route.py K OUTDIR')
     return 0 if n_drc == 0 else 1
 
 

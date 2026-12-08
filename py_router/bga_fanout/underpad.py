@@ -1429,7 +1429,12 @@ def generate_underpad_escape(footprint: Footprint,
             carve_disks.append((p.global_x, p.global_y, _pk, top_idx, p.net_id))
     # Plane balls tap their plane through a via -> block all layers. Reserve each
     # ball's own clamped-via keepout (#378), not the nominal via_keep.
-    for p in plane_pads:
+    # A caller that plans the plane balls' ways down itself marks the board
+    # `_fanout_plane_ways` (awx's bus realize: its ends keep each plane ball a
+    # gap via or a strap) and reserves none of them: at a 0.5 mm pitch with a
+    # 0.25 mm via a via in every plane ball's pad closes every gap beside one,
+    # on every layer.
+    for p in ([] if getattr(pcb_data, '_fanout_plane_ways', False) else plane_pads):
         _vk = vkeep_for_pad(p) + _cx(p.net_id)                 # #1529
         occ.block_all(p.global_x, p.global_y, _vk)
         cs, cd = clamp_via_to_pad(via_size, via_drill, p, floors)[:2]
@@ -3252,7 +3257,18 @@ def generate_underpad_escape(footprint: Footprint,
                 if mv.get('path'):
                     ok = _dogbone_path_valid(p, tuple(mv['site']), mv['path'])
                 if ok is None:
-                    ok = _dogbone_site_valid(p, tuple(mv['site']))
+                    # a site on the array's boundary line is refused where the
+                    # via is the escape's own exit (no tooth), not where the
+                    # planned run leaves it for an exit a pitch or more away --
+                    # back through the array to another face: the tooth is
+                    # there, and the plan proved the site. Refused, the via
+                    # went to the engine's own gap, between another bus's
+                    # pair lanes, and the run was lost
+                    _ex = mv.get('exit')
+                    ok = _dogbone_site_valid(
+                        p, tuple(mv['site']),
+                        edge_ok=_ex is not None and math.hypot(
+                            _ex[0] - mv['site'][0], _ex[1] - mv['site'][1]) > pitch)
                 if ok is not None:
                     _reserve_dogbone(p, ok[0], ok[1])
                 else:
@@ -3516,6 +3532,12 @@ def generate_underpad_escape(footprint: Footprint,
         # plan gave to someone else.
         strict = any(bool(_move_of(p).get('strict')) for p in _planned)
         max_level = 2 if strict else 3
+        # EXACT ONLY (an 'exact_only' key on any planned move): the ladder stops at level 0 -- a ball the plan's own move
+        # cannot be laid for is left unescaped, its caller keeping the copper it had, rather than laid some other way
+        # nobody planned (a bus's source realize under its ends model: one tooth laid a gap off threw away a board of
+        # 44 exact ones)
+        if any(bool(_move_of(p).get('exact_only')) for p in _planned):
+            max_level = 0
 
         def goal_cell(mv):
             """The boundary cell at the asked gap, or None when the asked

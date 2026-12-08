@@ -8306,6 +8306,7 @@ def release_text_caches() -> None:
 # KRT_PARSE_CACHE=0 turns it off.
 _PARSE_CACHE = collections.OrderedDict()
 _PARSE_CACHE_SIZE = 4
+_PARSE_CACHE_LOCK = threading.Lock()
 
 
 def _parse_cache_key(filepath, guide_layer, keepout_layer):
@@ -8321,7 +8322,8 @@ def _parse_cache_key(filepath, guide_layer, keepout_layer):
 
 def clear_parse_cache() -> None:
     """Forget every cached parse (tests that patch the parser's internals)."""
-    _PARSE_CACHE.clear()
+    with _PARSE_CACHE_LOCK:
+        _PARSE_CACHE.clear()
 
 
 class _ParseOutputTee:
@@ -8374,13 +8376,19 @@ def parse_kicad_pcb(filepath: str, guide_layer: str = "User.1",
 
     Returns:
         PCBData object containing all parsed data
+
+    A board whose text was parsed before in this process (the same path, the
+    same bytes, the same layers) is answered from that parse (`_PARSE_CACHE`):
+    a copy of its own, as a fresh parse would be.
     """
     global _PARSE_MEMO
     key = _parse_cache_key(filepath, guide_layer, keepout_layer)
     if key is not None:
-        hit = _PARSE_CACHE.get(key)
+        with _PARSE_CACHE_LOCK:
+            hit = _PARSE_CACHE.get(key)
+            if hit is not None:
+                _PARSE_CACHE.move_to_end(key)
         if hit is not None:
-            _PARSE_CACHE.move_to_end(key)
             blob, said = hit
             for err, text in said:
                 (sys.stderr if err else sys.stdout).write(text)
@@ -8403,9 +8411,10 @@ def parse_kicad_pcb(filepath: str, guide_layer: str = "User.1",
         except Exception:
             blob = None
         if blob is not None:
-            _PARSE_CACHE[key] = (blob, tuple(tee.said))
-            while len(_PARSE_CACHE) > _PARSE_CACHE_SIZE:
-                _PARSE_CACHE.popitem(last=False)
+            with _PARSE_CACHE_LOCK:
+                _PARSE_CACHE[key] = (blob, tuple(tee.said))
+                while len(_PARSE_CACHE) > _PARSE_CACHE_SIZE:
+                    _PARSE_CACHE.popitem(last=False)
     return pcb
 
 

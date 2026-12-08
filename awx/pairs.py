@@ -13,12 +13,9 @@ production pair router (connect.connect_pair) between the real ends, and
 whose reservation as an unrouted lane is two lines a pitch apart. Nothing
 here knows a board or a net name: the pairing is the suffix rule, the
 pitch is the rules' track plus the pair gap.
-
-    BRAID_PAIRS=1     the pair member (default off: the braid byte-identical)
 """
 import bisect
 import math
-import awx_settings
 import re
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -30,8 +27,8 @@ Pt = Tuple[float, float]
 # lanes are ROUTED at -- the braid's hug (clearance + 5 um), not the spec:
 # the pair router rejects a pair whose legs sit closer than the config's
 # clearance as a short (measured: gap 0.100 against clearance 0.105,
-# SDQS0 refused after a found route). Overridable per invocation.
-GAP = float(awx_settings.get('BRAID_PAIR_GAP', '0') or 0) or _rules.active().pair_gap
+# SDQS0 refused after a found route).
+GAP = _rules.active().pair_gap
 # (the hug plus a grid diagonal, rules.pair_gap: the pose router's short test
 # is `gap < clearance` on the legs it GENERATES on the grid, and at a corner
 # the inner leg's gap shrinks -- measured 0.102, 0.1035 and 0.092 against
@@ -40,18 +37,9 @@ GAP = float(awx_settings.get('BRAID_PAIR_GAP', '0') or 0) or _rules.active().pai
 # the farthest apart a pair's two teeth (or two berths) may stand for the
 # pair to be routed as ONE lane: beyond it the legs are singles, and the
 # log says so (the plan chose the ends apart -- the joint menu's job)
-MAX_SEP = float(awx_settings.get('BRAID_PAIR_SEP', '0') or 0) or 2.0 * _rules.active().lane_pitch
+MAX_SEP = 2.0 * _rules.active().lane_pitch
 
 _SUFFIX = re.compile(r'^(.*?)(_P|_N|P|N|\+|-|_p|_n)$')
-
-# BRAID_PAIR_ONLY (2026-09-21): a comma list of pair BASE names (SCK,SDQS0).
-# A pair not named has its legs planned and routed as SINGLES everywhere --
-# the plan's pair clauses, harmonise, the judge's penalty, the braid's
-# member -- which is the instrument for "one pair at a time": the same 51
-# nets, one pair coupled, the rest as they were before pairs existed. Unset
-# = every pair the suffix rule finds. The ladder's ADMISSION (coherent_nets)
-# ignores it (admit_all), so every arm routes the same net list.
-ONLY = {s.strip() for s in awx_settings.get('BRAID_PAIR_ONLY', '').split(',') if s.strip()}
 
 
 def pitch(track: float = None) -> float:
@@ -80,15 +68,12 @@ def via_ring(cfg, extra: float = 0.0, size: float = None) -> float:
 
 
 def svia_reach(cfg, x: float, y: float, size: float) -> float:
-    """(SVIA_RING) how far a via ON THE BOARD (another net's: a dog-bone, a stitch) reaches for a planned lane,
+    """How far a via ON THE BOARD (another net's: a dog-bone, a stitch) reaches for a planned lane,
     as a disc's radius that the stages' lane bars (half a track and the clearance, and their grid allowance) are
     added to: the router keeps a track's grid cells off it by its RING about the grid point it rounds to (via_ring,
     the via's own size), and as far again as it stands off that point. Planned at the copper's bar alone, a lane met
     the ring in the snap (zynq LVDS K40: EN_AGC 0.408 off VCC_1V8's dog-bone at U1's corner, the geometry, the polish
-    and the audit asking 0.4025, the ring 0.417 -- one free column, closed where its neighbour's share began). Off
-    (SVIA_RING=0), the via's own radius"""
-    if (awx_settings.get('SVIA_RING') or '1') != '1':
-        return size / 2
+    and the audit asking 0.4025, the ring 0.417 -- one free column, closed where its neighbour's share began)"""
     g = cfg.grid_step
     off = math.hypot(x - round(x / g) * g, y - round(y / g) * g)
     return max(size / 2, via_ring(cfg, size=size) + off - cfg.track_width / 2 - cfg.clearance)
@@ -111,6 +96,49 @@ def pad_distance(dx, dy, hx, hy, cr):
     import numpy as _np
     qx, qy = _np.abs(dx) - (hx - cr), _np.abs(dy) - (hy - cr)
     return (_np.hypot(_np.maximum(qx, 0.0), _np.maximum(qy, 0.0)) + _np.minimum(_np.maximum(qx, qy), 0.0)) - cr
+
+
+def pad_tilt(pad) -> float:
+    """a pad's residual tilt (the parser's rect_rotation, degrees): its copper is the axis-aligned rounded rectangle
+    pad_distance measures, turned by it -- 0 for a pad on the board's axes"""
+    return float(getattr(pad, 'rect_rotation', 0.0) or 0.0)
+
+
+def into_pad(dx, dy, tilt):
+    """offsets (dx, dy) from a pad's centre (arrays or numbers) in the pad's own frame, where its copper is the
+    axis-aligned rectangle pad_distance measures: turned by -tilt, as check_drc and the router turn a point into it.
+    Measured on the board's axes, a pad tilted 45 degrees was its (hx x hy) box: a via planned beside a 0402 turned 45
+    degrees stood 0.111 mm off it where check_drc measures 0.063 (0.09 asked), and the snap refused it"""
+    if not tilt:
+        return dx, dy
+    c, s = math.cos(math.radians(tilt)), math.sin(math.radians(tilt))
+    return dx * c + dy * s, -dx * s + dy * c
+
+
+def out_of_pad(dx, dy, tilt):
+    """into_pad undone: offsets in a pad's own frame back on the board's axes"""
+    if not tilt:
+        return dx, dy
+    c, s = math.cos(math.radians(tilt)), math.sin(math.radians(tilt))
+    return dx * c - dy * s, dx * s + dy * c
+
+
+def pad_extent(hx, hy, tilt, cr=0.0):
+    """the half sizes, on the board's axes, of the box round a pad's (hx x hy) copper, its corners rounded to cr,
+    turned by tilt"""
+    if not tilt:
+        return hx, hy
+    c, s = abs(math.cos(math.radians(tilt))), abs(math.sin(math.radians(tilt)))
+    ix, iy = hx - cr, hy - cr
+    return ix * c + iy * s + cr, ix * s + iy * c + cr
+
+
+def in_pad(x, y, pad, grow=0.0):
+    """board points (x, y) -- arrays or numbers -- within a pad's square-cornered rectangle grown by `grow` a side,
+    turned by its tilt (into_pad). Read on the board's axes, a 0402 turned 45 degrees was a box 0.1 mm short of its
+    copper's corners"""
+    dx, dy = into_pad(x - pad.global_x, y - pad.global_y, pad_tilt(pad))
+    return (abs(dx) <= pad.size_x / 2 + grow) & (abs(dy) <= pad.size_y / 2 + grow)
 
 
 def corner_buffer(grid):
@@ -317,6 +345,41 @@ def _pt_seg(p, a, b) -> float:
     return math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy)
 
 
+def seg_pad_distance(a, b, pad) -> float:
+    """the least distance from segment a-b (board points) to a pad's copper -- pad_distance's rounded rectangle, turned
+    by the pad's tilt (into_pad) -- exactly: 0 where the segment reaches it. The box the corners round off (the
+    copper less the corner radius) measured against the segment, the radius taken off: the distance between two convex
+    shapes is a vertex of one against the other, or 0 where they cross"""
+    cr = pad_corner_radius(pad)
+    hx, hy = max(pad.size_x / 2 - cr, 0.0), max(pad.size_y / 2 - cr, 0.0)
+    tilt = pad_tilt(pad)
+    ax, ay = into_pad(a[0] - pad.global_x, a[1] - pad.global_y, tilt)
+    bx, by = into_pad(b[0] - pad.global_x, b[1] - pad.global_y, tilt)
+    # the segment against the box: clipped to it (Liang-Barsky), it crosses where any of it is left
+    t0, t1, dx, dy = 0.0, 1.0, bx - ax, by - ay
+    crosses = True
+    for p_, q_ in ((-dx, ax + hx), (dx, hx - ax), (-dy, ay + hy), (dy, hy - ay)):
+        if abs(p_) < 1e-15:
+            if q_ < 0:
+                crosses = False
+                break
+        else:
+            r_ = q_ / p_
+            if p_ < 0:
+                t0 = max(t0, r_)
+            else:
+                t1 = min(t1, r_)
+            if t0 > t1:
+                crosses = False
+                break
+    if crosses:
+        return 0.0
+    box = lambda x, y: math.hypot(max(abs(x) - hx, 0.0), max(abs(y) - hy, 0.0))   # noqa: E731
+    d = min(box(ax, ay), box(bx, by),
+            *(_pt_seg((sx * hx, sy * hy), (ax, ay), (bx, by)) for sx in (-1, 1) for sy in (-1, 1)))
+    return max(d - cr, 0.0)
+
+
 def poly_dist(A, B) -> float:
     """the least distance between two polylines [(x, y), ...]"""
     best = math.inf
@@ -413,7 +476,8 @@ def cut_span(pieces, P_in, P_out):
 
 
 def crossover(V, u, s_in: int, half: float, via_size: float, via_half: float, track: float, clearance: float,
-              grid: float, L1: str, L2: str, p_id: int = 1, n_id: int = 2, first: str = 'P', floor: float = 0.0):
+              grid: float, L1: str, L2: str, p_id: int = 1, n_id: int = 2, first: str = 'P', floor: float = 0.0,
+              drill: float = None, h2h: float = 0.0):
     """A pair's CROSSOVER at its dive V on a straight stretch along u (#622): the two legs swap sides the way a
     designer swaps them. The FIRST diver runs its old line on L1, steps out at 45 degrees to its barrel (away from
     the other leg, by what an ordinary dive gives a barrel: via_half - half), dives, and jogs at 45 degrees on L2 onto
@@ -427,7 +491,9 @@ def crossover(V, u, s_in: int, half: float, via_size: float, via_half: float, tr
     either side of the centre line, on each side's own hand -- its POSES `floor` further out (its own setback), each
     run on to a whole grid step from V along u so the pose is a grid point when V is. -> dict(entry={P, N}, exit={P, N}, poses=(in, out),
     legs={P: [(points, layer)], N: ...}, vias=[(x, y, 'P' | 'N')], span=(x_in, x_out) along u from V), or None when
-    its own legs would not clear"""
+    its own legs would not clear. `drill`, `h2h`: the barrels' drill and the board's hole to hole -- the stagger
+    keeps the drills that far apart too (min_via_center_distance's drill rule: with a 0.3 mm via the copper rule's
+    stagger left two 0.15 mm drills 0.26 apart, under a board's 0.3 hole to hole)"""
     ul = math.hypot(*u)
     ux, uy = u[0] / ul, u[1] / ul
     lx, ly = -uy, ux
@@ -437,7 +503,8 @@ def crossover(V, u, s_in: int, half: float, via_size: float, via_half: float, tr
     sg = 1.0 if yF0 > 0 else -1.0
     vy = sg * via_half                                        # both barrels' offset
     jog = half + via_half                                     # a jog's sideways reach (and its length along u at 45)
-    need = max(via_size + clearance, (via_size / 2 + track / 2 + clearance) / math.sin(math.pi / 4))
+    drill = via_size / 2 if drill is None else drill
+    need = max(via_size + clearance, (via_size / 2 + track / 2 + clearance) / math.sin(math.pi / 4), drill + h2h)
     dx = math.ceil(need / grid - 1e-9) * grid                 # the stagger
     xa = -math.floor(dx / 2 / grid) * grid
     xb = xa + dx
@@ -457,8 +524,8 @@ def crossover(V, u, s_in: int, half: float, via_size: float, via_half: float, tr
     ids = {'P': p_id, 'N': n_id}
     segs = [Segment(a[0], a[1], b[0], b[1], track, L, ids[k]) for k, v in legs.items() for pts, L in v
             for a, b in zip(pts, pts[1:]) if math.hypot(b[0] - a[0], b[1] - a[1]) > 1e-9]
-    vs = [Via(x, y, via_size, via_size / 2, ['F.Cu', 'B.Cu'], ids[k]) for x, y, k in vias]    # (a THROUGH via)
-    if intra_ok(segs, vs, p_id, n_id, track, via_size, clearance) is not None:
+    vs = [Via(x, y, via_size, drill, ['F.Cu', 'B.Cu'], ids[k]) for x, y, k in vias]    # (a THROUGH via)
+    if intra_ok(segs, vs, p_id, n_id, track, via_size, clearance, h2h=h2h) is not None:
         return None
     return dict(entry={'P': to_xy(x_in, yP0), 'N': to_xy(x_in, -yP0)},
                 exit={'P': to_xy(x_out, -yP0), 'N': to_xy(x_out, yP0)},
@@ -477,7 +544,8 @@ def crossover_shape(cfg, u, side: int = 1):
     ux, uy = u[0] / ul, u[1] / ul
     half = pitch(cfg.track_width) / 2
     c = crossover((0.0, 0.0), (ux, uy), side, half, cfg.via_size, dive_offset(cfg, half), cfg.track_width,
-                  cfg.clearance, cfg.grid_step, 'F.Cu', 'B.Cu', floor=handover_setback(cfg))
+                  cfg.clearance, cfg.grid_step, 'F.Cu', 'B.Cu', floor=handover_setback(cfg),
+                  drill=cfg.via_drill, h2h=getattr(cfg, 'hole_to_hole_clearance', 0.0) or 0.0)
     if c is None:
         return None
     step = cfg.grid_step / max(abs(ux), abs(uy))
@@ -537,8 +605,8 @@ def dive_barrels(site: Pt, centreline, off: float) -> List[Pt]:
 
 
 def pair_names(names: Sequence[str], admit_all: bool = False) -> Dict[str, Tuple[str, str]]:
-    """{base: (P name, N name)} over the given net names, by suffix.
-    BRAID_PAIR_ONLY narrows it to the named pairs unless admit_all."""
+    """{base: (P name, N name)} over the given net names, by suffix: every pair the suffix rule finds, whatever
+    `admit_all` (kept for its callers) says."""
     by: Dict[str, Dict[str, str]] = {}
     for nm in names:
         m = _SUFFIX.match(nm)
@@ -547,10 +615,7 @@ def pair_names(names: Sequence[str], admit_all: bool = False) -> Dict[str, Tuple
         base, suf = m.group(1), m.group(2)
         pol = 'P' if suf in ('_P', 'P', '+', '_p') else 'N'
         by.setdefault(base, {})[pol] = nm
-    out = {b: (d['P'], d['N']) for b, d in by.items() if 'P' in d and 'N' in d}
-    if ONLY and not admit_all:
-        out = {b: v for b, v in out.items() if b in ONLY}
-    return out
+    return {b: (d['P'], d['N']) for b, d in by.items() if 'P' in d and 'N' in d}
 
 
 def members(names: Sequence[str]) -> Tuple[List[str], Dict[str, Tuple[str, str]]]:
@@ -832,23 +897,6 @@ def _cut_back(poly: List[Pt], L: float) -> List[Pt]:
     return list(reversed(_cut_front(list(reversed(poly)), L)))
 
 
-def offset_line(p: Pt, q: Pt, h: float) -> List[Tuple[Pt, Pt]]:
-    """The two lines parallel to p->q at +h and -h across it (the pair's
-    legs about a centreline), as (p', q') pairs."""
-    dx, dy = q[0] - p[0], q[1] - p[1]
-    L = math.hypot(dx, dy)
-    if L < 1e-9:
-        return [(p, q)]
-    nx, ny = -dy / L * h, dx / L * h
-    return [((p[0] + nx, p[1] + ny), (q[0] + nx, q[1] + ny)),
-            ((p[0] - nx, p[1] - ny), (q[0] - nx, q[1] - ny))]
-
-
-def describe(m) -> str:
-    return (f'{m.direction}/{m.layer}/{m.kind} @({m.exit_pt[0]:.2f},{m.exit_pt[1]:.2f}) '
-            f'{m.vias}v')
-
-
 _DIRS = {'left': (-1, 0), 'right': (1, 0), 'up': (0, -1), 'down': (0, 1)}
 
 
@@ -890,11 +938,18 @@ def wired(pcb, pad, tol: float = 0.005) -> bool:
     return False
 
 
-def pair_waypoints(pcb, p_id: int, n_id: int, src_ref: str, dst_ref: str):
+def pair_waypoints(pcb, p_id: int, n_id: int, src_ref: str, dst_ref: str, each: bool = False):
     """The two-pad parts a pair PASSES THROUGH between its arrays: a part
     with one pad on P and the other on N (a differential termination
     resistor), neither array. Returns [(pad_p, pad_n)] ordered from the
-    source array outward."""
+    source array outward.
+    `each`: the pads NOTHING SERVES instead, one by one -- [(pad_p or None,
+    pad_n or None)], a pad left out where a via at its own leg's ball
+    reaches it (under_pad) or copper of its net already touches it (wired).
+    A part with one pad served and the other not is no stop between the
+    arrays, yet its other pad is still a pad of the net nothing reaches:
+    read as wired whole, a clock pair laid end to end was graded open at
+    the one pad of its termination its escape did not happen to cross."""
     out = []
     arrays = [pcb.footprints.get(r) for r in (src_ref, dst_ref)]
     array_pads = [q for fp in arrays if fp is not None for q in fp.pads if q.net_id in (p_id, n_id)]
@@ -905,6 +960,12 @@ def pair_waypoints(pcb, p_id: int, n_id: int, src_ref: str, dst_ref: str):
         if nets == {p_id, n_id}:
             pp = [q for q in fp.pads if q.net_id == p_id][0]
             pn = [q for q in fp.pads if q.net_id == n_id][0]
+            if each:
+                left = tuple(None if wired(pcb, q) or any(b.net_id == q.net_id and under_pad(b, q, 0.25)
+                                                          for b in array_pads) else q for q in (pp, pn))
+                if any(q is not None for q in left):
+                    out.append(left)
+                continue
             # a part UNDER the array's balls is served by a tie via at the
             # ball (fanout_from_plan.tie_vias_under), not passed through
             if any(under_pad(b, q, 0.25) for q in (pp, pn) for b in array_pads):
@@ -919,106 +980,7 @@ def pair_waypoints(pcb, p_id: int, n_id: int, src_ref: str, dst_ref: str):
     if src is not None and len(out) > 1:
         cx = sum(q.global_x for q in src.pads) / len(src.pads)
         cy = sum(q.global_y for q in src.pads) / len(src.pads)
-        out.sort(key=lambda w: math.hypot(w[0].global_x - cx, w[0].global_y - cy))
-    return out
-
-
-def harmonise(choice: dict, menus: dict, names: Sequence[str], pitch: float,
-              conflict, log=print) -> List[str]:
-    """THE PAIR'S TWO BERTHS AS ONE MOVE, after a plan chose them one by one
-    (2026-09-20, Andy: "at the berth the two tracks of the pair should
-    stay on the same layer as much as possible"). For each pair whose two
-    chosen moves differ in face, layer or kind, or whose exits are not
-    neighbours (within 1.3 array pitches), one leg is moved onto the
-    other's class: the candidate from its menu with the partner's face,
-    layer and kind, the nearest neighbouring exit, in conflict with
-    neither the partner nor any other chosen move. Both directions are
-    tried and the cheaper stands (fewer vias: a surface pair over a
-    via-in-pad pair), so a pair leaves the array together and on one
-    layer. `menus` are the destination menus (net -> [Move]); `conflict`
-    is the selector's own pairwise test. Returns the log lines."""
-    out = []
-    reach = 1.3 * pitch
-
-    def same_class(a, b):
-        # the same FACE on the same LAYER is what makes two legs one lane;
-        # the kind (a via-in-pad beside a dog-bone) may differ
-        return (a.direction, a.layer) == (b.direction, b.layer)
-
-    def adjacent(a, b, others=()):
-        d = math.hypot(a.exit_pt[0] - b.exit_pt[0], a.exit_pt[1] - b.exit_pt[1])
-        if not (0.05 < d <= reach):
-            return False
-        # ...and no other chosen exit of the same face and layer between them
-        ax = 0 if a.direction in ('up', 'down') else 1
-        lo_, hi_ = sorted((a.exit_pt[ax], b.exit_pt[ax]))
-        return not any((o.direction, o.layer) == (a.direction, a.layer)
-                       and lo_ + 0.02 < o.exit_pt[ax] < hi_ - 0.02 for o in others)
-
-    for base, (pn, nn) in pair_names(names).items():
-        if pn not in choice or nn not in choice:
-            continue
-        mp, mn = choice[pn], choice[nn]
-        others = [m for k, m in choice.items() if k not in (pn, nn)]
-        if same_class(mp, mn) and adjacent(mp, mn, others):
-            continue
-
-        def fit(leg, ref):
-            cands = [m for m in menus.get(leg, ()) if same_class(m, ref) and adjacent(m, ref, others)
-                     and not conflict(m, ref, strict=False)
-                     and not any(conflict(m, o, strict=False) for o in others)]
-            if not cands:
-                return None
-            return min(cands, key=lambda m: math.hypot(m.exit_pt[0] - ref.exit_pt[0],
-                                                       m.exit_pt[1] - ref.exit_pt[1]))
-        opts = []
-        c = fit(nn, mp)
-        if c is not None:
-            opts.append((mp.vias + c.vias, nn, c, mp))
-        c = fit(pn, mn)
-        if c is not None:
-            opts.append((mn.vias + c.vias, pn, c, mn))
-        if not opts:
-            # neither leg can join the other's class: the JOINT search --
-            # every (P move, N move) of one face and layer, exits
-            # neighbouring, in conflict with neither each other nor any
-            # other chosen move; the fewest vias, then the fewest legs
-            # moved, then the nearest exits
-            best = None
-            for a in menus.get(pn, ()):
-                for b in menus.get(nn, ()):
-                    if not (same_class(a, b) and adjacent(a, b, others)):
-                        continue
-                    if conflict(a, b, strict=False):
-                        continue
-                    if any(conflict(a, o, strict=False) or conflict(b, o, strict=False) for o in others):
-                        continue
-                    moved = (a is not mp) + (b is not mn)
-                    d = math.hypot(a.exit_pt[0] - b.exit_pt[0], a.exit_pt[1] - b.exit_pt[1])
-                    key = (a.vias + b.vias, moved, d)
-                    if best is None or key < best[0]:
-                        best = (key, a, b)
-            if best is None:
-                line = (f'  pair {base}: berths differ ({describe(mp)} / {describe(mn)}) '
-                        f'and no joint move of one face and layer fits -- left as chosen')
-                out.append(line)
-                log(line)
-                continue
-            (v, moved, d), a, b = best
-            choice[pn], choice[nn] = a, b
-            line = (f'  pair {base}: berths harmonised JOINTLY -- {pn} {describe(mp)} -> {describe(a)}, '
-                    f'{nn} {describe(mn)} -> {describe(b)}; {v} via(s) for the pair, exits {d:.2f} mm apart')
-            out.append(line)
-            log(line)
-            continue
-        opts.sort(key=lambda t: t[0])
-        v, leg, m, ref = opts[0]
-        was = choice[leg]
-        choice[leg] = m
-        line = (f'  pair {base}: berths harmonised -- {leg} {describe(was)} -> {describe(m)} '
-                f'beside {describe(ref)}; {v} via(s) for the pair')
-        out.append(line)
-        log(line)
+        out.sort(key=lambda w: math.hypot((w[0] or w[1]).global_x - cx, (w[0] or w[1]).global_y - cy))
     return out
 
 
@@ -1029,6 +991,12 @@ def under_pad(ball, pad, via_size: float) -> bool:
     clock ball). Such a net's escape from the ball must be a via-in-pad,
     and the pad counts as the ball for the ladder's two-pad rule."""
     if pad is ball:
+        return False
+    # a via-in-pad stands in a BALL: a ROW PART's pad -- longer than it is wide (escape_moves._row_pads' own test),
+    # at a pitch a via does not fit -- has no such move in its menu, and a passive's pad beneath it is served by
+    # nothing there: a stub for the rest of the chain, as any pull's (a PHY's strap resistor on the back under one
+    # of its pads was read as served, its net as two-ended, and the net graded open with its lane laid)
+    if max(ball.size_x, ball.size_y) >= 1.5 * min(ball.size_x, ball.size_y):
         return False
     # the served pad is the LARGER copper (a passive's pad under a ball):
     # the test is one-way, or a ball and the pad under it would each
@@ -1043,9 +1011,7 @@ def under_pad(ball, pad, via_size: float) -> bool:
     # 50 um in each axis -- a partial overlap connects (the clock pair's
     # second resistor pad stands 0.28 mm off its ball and the human's
     # via-in-pad still reaches it); containment was too strict
-    r = via_size / 2.0
-    return (abs(pad.global_x - ball.global_x) <= pad.size_x / 2.0 + r - 0.05
-            and abs(pad.global_y - ball.global_y) <= pad.size_y / 2.0 + r - 0.05)
+    return bool(in_pad(ball.global_x, ball.global_y, pad, via_size / 2.0 - 0.05))
 
 
 def _seg_seg_dist(a, b) -> float:
@@ -1073,13 +1039,15 @@ def _seg_seg_dist(a, b) -> float:
 
 
 def intra_ok(segs, vias, p_id: int, n_id: int, track: float, via_size: float,
-             clearance: float, tol: float = 0.002) -> Optional[str]:
+             clearance: float, tol: float = 0.002, h2h: float = 0.0) -> Optional[str]:
     """The pair's own two legs keep the clearance from each other: segment
     to segment on one layer at track + clearance, a barrel to the other
     leg's segments (any layer) at via radius + clearance + half a track,
-    barrel to barrel at via size + clearance. None when clean, else a
-    line naming the first shortfall (the split's geometry at a hard turn
-    was the source of every intra-pair DRC the K36 chain shipped)."""
+    barrel to barrel at via size + clearance -- and every two barrels'
+    DRILLS `h2h` apart edge to edge, whatever their nets (the fab's hole to
+    hole is net-blind). None when clean, else a line naming the first
+    shortfall (the split's geometry at a hard turn was the source of every
+    intra-pair DRC the K36 chain shipped)."""
     P = [s for s in segs if s.net_id == p_id]
     N = [s for s in segs if s.net_id == n_id]
     need_ss = track + clearance - tol
@@ -1099,9 +1067,13 @@ def intra_ok(segs, vias, p_id: int, n_id: int, track: float, via_size: float,
             d = _seg_seg_dist(Segment(v.x, v.y, v.x, v.y, 0.0, b.layer, 0), b)
             if d < need_vs:
                 return f'a barrel {d:.3f} < {need_vs + tol:.3f} mm from the other leg at ({v.x:.2f},{v.y:.2f})'
-    need_vv = via_size + clearance - tol
     for v in vias:
         for w in vias:
-            if v is not w and v.net_id != w.net_id and math.hypot(v.x - w.x, v.y - w.y) < need_vv:
-                return f'barrels {math.hypot(v.x - w.x, v.y - w.y):.3f} < {need_vv + tol:.3f} mm apart at ({v.x:.2f},{v.y:.2f})'
+            if v is w:
+                continue
+            need_vv = max(via_size + clearance if v.net_id != w.net_id else 0.0,
+                          ((v.drill or 0.0) + (w.drill or 0.0)) / 2 + h2h if h2h else 0.0) - tol
+            d_ = math.hypot(v.x - w.x, v.y - w.y)
+            if d_ < need_vv and not (v.net_id == w.net_id and d_ < 1e-6):     # (one net's barrel met twice: one)
+                return f'barrels {d_:.3f} < {need_vv + tol:.3f} mm apart at ({v.x:.2f},{v.y:.2f})'
     return None

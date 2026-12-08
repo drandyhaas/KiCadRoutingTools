@@ -37,8 +37,7 @@ from plane_pad_tap import make_local_window  # noqa: E402
 from obstacle_map import (build_base_obstacle_map,  # noqa: E402
                           add_same_net_via_clearance,
                           add_same_net_pad_drill_via_clearance,
-                          same_net_pad_via_keepout_cells,
-                          add_board_edge_obstacles)
+                          same_net_pad_via_keepout_cells)
 from routing_context import _add_free_via_positions  # noqa: E402
 from net_rescue import _fence_window, _result_escapes_window  # noqa: E402
 from single_ended_routing import route_net_with_obstacles  # noqa: E402
@@ -69,16 +68,6 @@ def make_config(pcb: PCBData, track: float, clearance: float,
     with contextlib.redirect_stdout(io.StringIO()):
         install_layer_clearances(cfg, None, None, pcb)
     return cfg
-
-
-def _band_cells(coord: GridCoord, window: PCBData, band,
-                layers: List[str], slack: float) -> np.ndarray:
-    """Every window cell outside the band, as ONE (N, 3) int32 array
-    (the strips of _band_cell_strips concatenated; probes use it)."""
-    parts = list(_band_cell_strips(coord, window, band, layers, slack))
-    if not parts:
-        return np.zeros((0, 3), dtype=np.int32)
-    return np.concatenate(parts)
 
 
 def _band_cell_strips(coord: GridCoord, window: PCBData, band,
@@ -130,11 +119,7 @@ def connect(pcb: PCBData, net_id: int, a: Point, a_layer: str,
             virtual: Optional[List[Tuple[Point, Point, str]]] = None,
             window_pts: Optional[List[Point]] = None,
             virtual_vias: Optional[List[Point]] = None,
-            b_alts: Optional[List[Tuple[float, float, str]]] = None,
             report: Optional[dict] = None,
-            soft: Optional[List[Tuple[Point, Point, str, float]]] = None,
-            soft_vias: Optional[List[Tuple[float, float, float]]] = None,
-            soft_cost: float = 5.0,
             own_ids: Optional[List[int]] = None,
             virtual_size: Optional[Tuple[float, float]] = None,
             ) -> Optional[Tuple[List[Segment], List[Via]]]:
@@ -166,12 +151,7 @@ def connect(pcb: PCBData, net_id: int, a: Point, a_layer: str,
     the A* tried to expand into and found blocked (`blocked`, absolute
     grid (gx, gy, layer)), the window it searched (`window`) and the
     config (`cfg`) -- what a blocker analysis needs to name the copper
-    that boxed the net. `soft`: copper that is a PRICE, not a wall --
-    (p, q, layer, width) centrelines and `soft_vias` (x, y, size) whose
-    clearance footprint costs `soft_cost` mm-equivalent per cell instead
-    of being blocked, so a search through it finds the path that
-    crosses the FEWEST such pieces (a min-cut probe); the caller keeps
-    that copper OUT of `pcb` and never adds the probe's path.
+    that boxed the net.
     """
     coord = GridCoord(cfg.grid_step)
     layer_map = build_layer_map(cfg.layers)
@@ -239,6 +219,14 @@ def connect(pcb: PCBData, net_id: int, a: Point, a_layer: str,
         keep = same_net_pad_via_keepout_cells(pcb, _oid, cfg)
         if len(keep):
             obstacles.add_blocked_vias_batch(keep)
+    if virtual:
+        # a VIA kept off a reserved line by the ring the line's own lane will meet it at: a via laid now blocks that
+        # lane's track cells to its ring (pairs.via_ring: the clearance rounded up to whole cells and a quarter), where
+        # the line, stamped as a track, keeps a via off by the bare clearance -- a lane laid first took a via site 0.3005
+        # mm from the next lane's planned line, legal by 0.29, and that lane, its ring 0.306, was left open
+        vc_ = _virtual_via_cells(virtual, cfg, v_track)
+        if len(vc_):
+            obstacles.add_blocked_vias_batch(vc_)
     _m('fence, free vias, keepouts')
     if band is not None and (isinstance(band, dict) or callable(band)
                              or band[0] is not None or band[1] is not None):
@@ -260,11 +248,6 @@ def connect(pcb: PCBData, net_id: int, a: Point, a_layer: str,
             stamp(cells)
         _m(f'band stamped {n_band} cells')
 
-    if soft or soft_vias:
-        _stamp_soft(obstacles, coord, layer_map, cfg, soft or (),
-                    soft_vias or (), soft_cost)
-        _m('soft stamped')
-
     x0, y0, x1, y1 = window.board_info.board_bounds
     g0 = coord.to_grid(x0, y0)
     g1 = coord.to_grid(x1, y1)
@@ -273,15 +256,6 @@ def connect(pcb: PCBData, net_id: int, a: Point, a_layer: str,
     gb = coord.to_grid(*b)
     sources = [(ga[0], ga[1], layer_map[a_layer], a[0], a[1])]
     targets = [(gb[0], gb[1], layer_map[b_layer], b[0], b[1])]
-    # b_alts: ALTERNATIVE finish points (earlier stops on the dest
-    # stub) -- the search terminates at whichever target it reaches
-    # cheapest, so a lane that passes the pad no longer climbs to the
-    # stub tip and pays the span twice (#622 berth overshoot)
-    for (xx, yy, ll) in (b_alts or ()):
-        if ll not in layer_map:
-            continue
-        gg = coord.to_grid(xx, yy)
-        targets.append((gg[0], gg[1], layer_map[ll], xx, yy))
     if len(own) > 1:
         # an ENVELOPE lane owns every leg's copper, but the router's
         # terminal-short gate measures foreign copper against `net_id`
@@ -330,7 +304,6 @@ def connect_pair(pcb: PCBData, p_id: int, n_id: int,
                  a_dir: Optional[Point] = None, b_dir: Optional[Point] = None,
                  lead: float = 0.15,
                  a_n_layer: Optional[str] = None, b_n_layer: Optional[str] = None,
-                 a_conn: Optional[Point] = None, b_conn: Optional[Point] = None,
                  a_given=None, b_given=None, x_given=None,
                  ) -> Optional[Tuple[List[Segment], List[Via]]]:
     """The pair form of `connect` (#622 pairs, 2026-09-20): route the
@@ -367,7 +340,7 @@ def connect_pair(pcb: PCBData, p_id: int, n_id: int,
         import pairs as _pairs
         ha = _pairs.hand(a_dir, a_p, a_n)
         hb = _pairs.hand(b_dir, b_p, b_n, arriving=True)
-        if ha and hb and ha != hb and awx_settings.get('BRAID_PAIR_CROSS', '1') != '0':
+        if ha and hb and ha != hb:
             # OPPOSITE HANDS (2026-09-22): the production router refuses a
             # polarity mismatch outright (a pad swap is never allowed on real
             # nets, a flipped connector only where a direction was not forced),
@@ -386,7 +359,7 @@ def connect_pair(pcb: PCBData, p_id: int, n_id: int,
     return _connect_pair_prod(pcb, p_id, n_id, a_p, a_n, a_layer, b_p, b_n, b_layer,
                                   cfg, band, margin, band_slack, virtual, window_pts,
                                   virtual_vias, report, g, a_dir, b_dir, half,
-                                  a_conn=a_conn, b_conn=b_conn, a_given=a_given, b_given=b_given)
+                                  a_given=a_given, b_given=b_given)
 
 
 STRAIGHTEN_STEPS = 1.2   # a staircase's chord may stand this many grid steps off it
@@ -720,7 +693,7 @@ def _connect_pair_cross(pcb, p_id, n_id, a_p, a_n, a_layer, b_p, b_n, b_layer,
                 legs = a[2] + b[2]              # each carries its approach piece
                 vias_ = vias0 + [a[3], b[3]]
                 why = _pairs.intra_ok(legs, vias_, p_id, n_id, cfg.track_width,
-                                      cfg.via_size, cfg.clearance)
+                                      cfg.via_size, cfg.clearance, h2h=_h2h(cfg))
                 if why is None:
                     return (legs, vias_), f'{"P" if first == p_id else "N"} first, {a[1]}, {b[1]}'
                 why_last = why
@@ -776,6 +749,43 @@ def _cross_slides(poly, a_layer, b_layer, keep):
                 [(a_layer, before), (b_layer, after)]
 
 
+def _virtual_via_cells(virtual, cfg, v_track):
+    """(N, 2) grid cells a via may not stand on beside the reserved lines `virtual`: within the via ring a track of
+    width `v_track` keeps from a via (pairs.via_ring), on every layer -- a via's barrel is"""
+    import numpy as np
+    import pairs as _pairs_v
+    g = cfg.grid_step
+    R = _pairs_v.via_ring(cfg) + (v_track - cfg.track_width) / 2
+    out = []
+    for (p, q, _L) in virtual:
+        x0, x1 = min(p[0], q[0]) - R, max(p[0], q[0]) + R
+        y0, y1 = min(p[1], q[1]) - R, max(p[1], q[1]) + R
+        gx = np.arange(int(math.floor(x0 / g)), int(math.ceil(x1 / g)) + 1)
+        gy = np.arange(int(math.floor(y0 / g)), int(math.ceil(y1 / g)) + 1)
+        X, Y = np.meshgrid(gx * g, gy * g, indexing='ij')
+        dx, dy = q[0] - p[0], q[1] - p[1]
+        L2 = dx * dx + dy * dy
+        t = np.clip(((X - p[0]) * dx + (Y - p[1]) * dy) / L2, 0.0, 1.0) if L2 > 1e-12 else np.zeros_like(X)
+        d = np.hypot(p[0] + t * dx - X, p[1] + t * dy - Y)
+        ii, jj = np.nonzero(d < R - 1e-9)
+        if len(ii):
+            out.append(np.stack([gx[ii], gy[jj]], axis=1))
+    if not out:
+        return np.empty((0, 2), dtype=np.int32)
+    # (each cell once, in np.unique's own order of the rows -- by one number a cell: sorted as rows they were a third
+    # of a lane's lay)
+    a = np.concatenate(out).astype(np.int64)
+    x0, y0 = int(a[:, 0].min()), int(a[:, 1].min())
+    span = int(a[:, 1].max()) - y0 + 1
+    key = np.unique((a[:, 0] - x0) * span + (a[:, 1] - y0))
+    return np.stack([key // span + x0, key % span + y0], axis=1).astype(np.int32)
+
+
+def _h2h(cfg):
+    """the board's hole to hole the run routes at (run_config's cfg), drill edge to drill edge; 0 where none is set"""
+    return getattr(cfg, 'hole_to_hole_clearance', 0.0) or 0.0
+
+
 def _legs_clear(window, legs, own, cfg, virtual, layer_map, band=None, ends=None, virt_tol=0.0, vias=()):
     """Why a connector's legs (Segments) are NOT clean against the
     window's foreign copper and the virtual lines -- a string -- or None.
@@ -786,8 +796,10 @@ def _legs_clear(window, legs, own, cfg, virtual, layer_map, band=None, ends=None
     connector's own barrels, each checked as its copper disc on every
     layer."""
     import pairs as _pairs
+    import board_rules
     clr = cfg.clearance
     tw = cfg.track_width
+    hole_bar = board_rules.hole_track_clear(window, clr)
     own = set(own)
     dist = _pairs._seg_seg_dist
 
@@ -815,18 +827,37 @@ def _legs_clear(window, legs, own, cfg, virtual, layer_map, band=None, ends=None
                 return f'leg on {L} grazes net {v.net_id} via at ({v.x:.2f},{v.y:.2f})'
         for fp in window.footprints.values():
             for pad in fp.pads:
-                if pad.net_id in own or pad.pad_type == 'np_thru_hole':
+                if pad.net_id in own:
+                    continue
+                if pad.pad_type == 'np_thru_hole':
+                    # (a hole with no copper: the leg off its WALL at the router's NPTH floor, every layer)
+                    if pad.drill and dist(s, pt(pad.global_x, pad.global_y, L)) \
+                            < hole_bar + s.width / 2 + pad.drill / 2 - 1e-6:
+                        return f'leg on {L} grazes hole {fp.reference}.{pad.pad_number}'
                     continue
                 if not (pad.drill > 0 or L in pad.layers
                         or any(l_.startswith('*') and l_.endswith('.Cu') for l_ in pad.layers)):
                     continue
                 r = math.hypot(pad.size_x, pad.size_y) / 2
                 if dist(s, pt(pad.global_x, pad.global_y, L)) < clr + s.width / 2 + r - 1e-6:
-                    # the disc is conservative: the rectangle's nearer edge decides
-                    ex = max(abs(pad.global_x - (s.start_x + s.end_x) / 2) - pad.size_x / 2, 0.0)
-                    ey = max(abs(pad.global_y - (s.start_y + s.end_y) / 2) - pad.size_y / 2, 0.0)
-                    if math.hypot(ex, ey) < clr + s.width / 2 - 1e-6:
+                    # (the disc is conservative: the pad's copper itself decides, measured from the segment's
+                    # nearest point -- from its MIDPOINT, a long leg ending on a pad passed as clean)
+                    if _pairs.seg_pad_distance((s.start_x, s.start_y), (s.end_x, s.end_y), pad) \
+                            < clr + s.width / 2 - 1e-6:
                         return f'leg on {L} grazes pad {fp.reference}.{pad.pad_number}'
+    # (the connector's own barrels, drill to drill, against every other hole near them -- any net's: hole to hole is
+    # the fab's, net-blind -- a via, a drilled pad's hole)
+    h2h = _h2h(cfg)
+    vd_ = getattr(cfg, 'via_drill', 0.0) or 0.0
+    for b_ in vias:
+        bd_ = getattr(b_, 'drill', 0.0) or vd_
+        holes_ = [(v.x, v.y, getattr(v, 'drill', 0.0) or vd_, f'via at ({v.x:.2f},{v.y:.2f})') for v in window.vias] \
+            + [(p_.global_x, p_.global_y, p_.drill, f'hole {fp.reference}.{p_.pad_number}')
+               for fp in window.footprints.values() for p_ in fp.pads if p_.drill]
+        for hx_, hy_, hd_, what_ in holes_:
+            d_ = math.hypot(hx_ - b_.x, hy_ - b_.y)
+            if 1e-6 < d_ < (bd_ + hd_) / 2 + h2h - 1e-6:
+                return f'barrel at ({b_.x:.2f},{b_.y:.2f}) within hole to hole of the {what_}'
     if band is not None and callable(band) and ends:
         for (x, y, L) in ends:
             ok = np.asarray(band(np.array([x]), np.array([y]), L), dtype=bool)
@@ -875,11 +906,19 @@ def _connect_pair_crossover(pcb, p_id, n_id, a_p, a_n, a_layer, b_p, b_n, b_laye
                  if math.hypot(b_[0] - a_[0], b_[1] - a_[1]) > 1e-9]
         segs_ = list(more_segs) + joins + list(segs_g)
         vias_ = list(more_vias) + list(vias_g)
-        vw = make_local_window(pcb_, mg_[0], mg_[1], 2 * half + cfg.via_size + 3 * cfg.clearance + 1.0)
-        if _legs_clear(vw, joins, [p_id, n_id], cfg, virtual, layer_map) is not None:
+        # (EVERY piece laid here against the board's other copper -- the crossover's legs and barrels and the given
+        # connector with the joins: the joins alone were asked, and the rest went down unchecked -- in a window round
+        # all of it)
+        xs_ = [x_ for s_ in segs_ for x_ in (s_.start_x, s_.end_x)] + [v_.x for v_ in vias_]
+        ys_ = [y_ for s_ in segs_ for y_ in (s_.start_y, s_.end_y)] + [v_.y for v_ in vias_]
+        vw = make_local_window(pcb_, (min(xs_) + max(xs_)) / 2, (min(ys_) + max(ys_)) / 2,
+                               max(max(xs_) - min(xs_), max(ys_) - min(ys_)) / 2
+                               + cfg.via_size + 3 * cfg.clearance + 1.0)
+        if _legs_clear(vw, segs_, [p_id, n_id], cfg, virtual, layer_map, vias=vias_) is not None:
             return None
         import pairs as _pairs
-        if _pairs.intra_ok(segs_, vias_, p_id, n_id, cfg.track_width, cfg.via_size, cfg.clearance) is not None:
+        if _pairs.intra_ok(segs_, vias_, p_id, n_id, cfg.track_width, cfg.via_size, cfg.clearance,
+                           h2h=_h2h(cfg)) is not None:
             return None
         return segs_, vias_
     first = joined(pcb, (tuple(ent['P']), tuple(ent['N']), L1), a_given, xsegs, xvias)
@@ -908,156 +947,10 @@ def _connect_pair_crossover(pcb, p_id, n_id, a_p, a_n, a_layer, b_p, b_n, b_laye
     return list(first[0]) + list(second[0]), list(first[1]) + list(second[1])
 
 
-def _geo_connector(tip_p, tip_n, d, t, layer, half, cfg, p_id, n_id, lead=0.3, fwd=0.0):
-    """A pair's connector from two tips to a coupled pose running along
-    `t` (the planned lane's direction), when the teeth point ACROSS the
-    lane (the escape direction `d` has a component across `t`): the leg
-    whose tip is AHEAD along `t` runs straight along `t` from its tip;
-    the leg behind first runs forward along `d` until it stands a pair
-    pitch beyond the ahead leg's line, then turns along `t` -- passing
-    the ahead tooth a pitch away, which is at least track + clearance
-    (pairs.pitch). Both legs end `lead` past the later turn, at the pair
-    pitch, the pose's direction `t`. Returns (segments, end_p, end_n) or
-    None when the teeth are not across the lane (|d . n| < 0.5 -- the
-    straight approach converges those), when the tips are too close
-    along `t` to pass each other, or when a leg would have to run
-    backwards into its tooth."""
-    import pairs as _pairs
-    n = _pairs._left(t)
-    dn = d[0] * n[0] + d[1] * n[1]
-    if abs(dn) < 0.5:
-        return None
-    mid = _pairs.mid(tip_p, tip_n)
-    tw = cfg.track_width
-    pitch = 2 * half
-
-    def along(p):
-        return (p[0] - mid[0]) * t[0] + (p[1] - mid[1]) * t[1]
-
-    def u(p):
-        return (p[0] - mid[0]) * d[0] + (p[1] - mid[1]) * d[1]
-    tips = {'p': tip_p, 'n': tip_n}
-    if abs(along(tip_p) - along(tip_n)) < tw + cfg.clearance + 0.02:
-        return None
-    ahead, behind = ('p', 'n') if along(tip_p) > along(tip_n) else ('n', 'p')
-    u_a, u_b = u(tips[ahead]), u(tips[behind])
-    # forward (along d) coordinates of the two runs: the behind leg a
-    # pitch beyond the ahead leg, neither behind its own tip
-    # `fwd`: both legs advance this far along d before the turn, so a
-    # run along the row of tips clears the neighbouring tips
-    U_a = max(u_a, u_b - pitch / abs(dn)) + fwd
-    U_b = U_a + pitch / abs(dn)
-    turns = {}
-    for leg, U, u0 in ((ahead, U_a, u_a), (behind, U_b, u_b)):
-        delta = U - u0
-        if delta < -1e-6:
-            return None
-        tp = tips[leg]
-        turns[leg] = (tp[0] + d[0] * delta, tp[1] + d[1] * delta) if delta > 1e-6 else tp
-    a_end = max(along(turns[ahead]), along(turns[behind])) + lead
-    segs = {}
-    ends = {}
-    for leg in ('p', 'n'):
-        tp, tr = tips[leg], turns[leg]
-        run = a_end - along(tr)
-        if run < tw:
-            return None
-        end = (tr[0] + t[0] * run, tr[1] + t[1] * run)
-        nid = p_id if leg == 'p' else n_id
-        pieces = []
-        if tr is not tp:
-            pieces.append(Segment(tp[0], tp[1], tr[0], tr[1], tw, layer, nid))
-        pieces.append(Segment(tr[0], tr[1], end[0], end[1], tw, layer, nid))
-        segs[leg] = pieces
-        ends[leg] = end
-    # the ends stand a pitch apart across t by construction
-    return segs['p'] + segs['n'], ends['p'], ends['n']
-
-
-def _routed_connector(pcb, p_id, n_id, tip_p, tip_n, d, layer, far, cfg, half, via_half,
-                      band, margin, band_slack, virtual, virtual_vias, lead=0.15):
-    """One end's ROUTED connector (see _connect_pair_prod): the envelope
-    centreline from `lead` mm in front of the tips (along `d`) to `far`,
-    routed by `connect` on the tips' layer, split into the two legs
-    (pairs.split_envelope, the tips as their starts), the far end left
-    open. Returns (segments, vias, end_p, end_n, end_dir) -- the two legs'
-    open ends and the direction they leave in -- or None."""
-    import copy as _copy
-    import pairs as _pairs
-    mid = _pairs.mid(tip_p, tip_n)
-    a_pt = (mid[0] + d[0] * lead, mid[1] + d[1] * lead)
-    ecfg = _copy.copy(cfg)
-    ecfg.track_width = round(2 * half + cfg.track_width, 6)
-    ecfg.via_size = round(2 * via_half + cfg.via_size, 6)
-    ecfg.via_drill = round(ecfg.via_size - (cfg.via_size - cfg.via_drill), 6)
-    dbg = awx_settings.get('BRAID_PAIR_DEBUG')
-    res = None
-    # the far point's layer: the one the BAND is open on there (the plan's
-    # page past the fan-in; a berth whose lane arrives on the other layer
-    # has its connector dive), the tips' layer first when both are open
-    order = [layer] + [L for L in cfg.layers if L != layer]
-    if band is not None and callable(band):
-        def _open(L):
-            try:
-                return bool(np.asarray(band(np.array([far[0]]), np.array([far[1]]), L), dtype=bool).ravel()[0])
-            except Exception:
-                return True
-        order = [L for L in order if _open(L)] + [L for L in order if not _open(L)]
-    for far_layer in order:
-        # the reservations at the size of the copper they stand for (single
-        # tracks, single barrels), not the envelope's: stamped at ecfg's
-        # width each stood 0.136 mm a side too wide on the bench
-        res = connect(pcb, p_id, a_pt, layer, far, far_layer, ecfg, band=band, margin=margin,
-                      band_slack=band_slack, virtual=virtual, window_pts=[tip_p, tip_n, far],
-                      virtual_vias=virtual_vias, own_ids=[p_id, n_id],
-                      virtual_size=(cfg.track_width, cfg.via_size))
-        if dbg:
-            print(f"    connector envelope {a_pt[0]:.2f},{a_pt[1]:.2f} {layer} -> {far[0]:.2f},{far[1]:.2f} "
-                  f"{far_layer} w={ecfg.track_width} via={ecfg.via_size}: "
-                  + ('no route' if res is None else f'{len(res[0])} seg(s) {len(res[1])} via(s)'))
-        if res is not None:
-            break
-    if res is None:
-        return None
-    segs, vias = res
-    runs, left = _pairs._chain(segs, a_pt)
-    if left or not runs:
-        if dbg:
-            print(f"    connector envelope: chain left {len(left)} segment(s) unchained")
-        return None
-    runs = [(L, _pairs._simplify(pts)) for (L, pts) in runs]
-    runs = [(L, pts) for (L, pts) in runs if len(pts) >= 2]
-    if not runs:
-        return None
-    # the open end: the last run's direction, the legs' offsets there
-    L_end, pts = runs[-1]
-    d_end = _pairs._unit(pts[-2], pts[-1])
-    n_end = _pairs._left(d_end)
-    d0 = _pairs._unit(runs[0][1][0], runs[0][1][1])
-    s_p = 1.0 if _pairs._cross(d0, (tip_p[0] - a_pt[0], tip_p[1] - a_pt[1])) >= 0 else -1.0
-    end_p = (pts[-1][0] + s_p * n_end[0] * half, pts[-1][1] + s_p * n_end[1] * half)
-    end_n = (pts[-1][0] - s_p * n_end[0] * half, pts[-1][1] - s_p * n_end[1] * half)
-    out = _pairs.split_envelope(segs, vias, tip_p, tip_n, end_p, end_n, a_pt, pts[-1],
-                                half, via_half, cfg.track_width, cfg.via_size, cfg.via_drill,
-                                p_id, n_id, cfg.layers, cross=False,
-                                tip_layers=(layer, layer, L_end, L_end))
-    if out is None:
-        if dbg:
-            print("    connector split: none")
-        return None
-    segs2, vias2, _ = out
-    why = _pairs.intra_ok(segs2, vias2, p_id, n_id, cfg.track_width, cfg.via_size, cfg.clearance)
-    if why is not None:
-        if dbg:
-            print(f"    connector split not clean: {why}")
-        return None
-    return segs2, vias2, end_p, end_n, d_end, L_end
-
-
 def _connect_pair_prod(pcb, p_id, n_id, a_p, a_n, a_layer, b_p, b_n, b_layer,
                        cfg, band, margin, band_slack, virtual, window_pts,
                        virtual_vias, report, gap, a_dir=None, b_dir=None, half=None,
-                       a_conn=None, b_conn=None, appr_scale=1.0, attempt=0, a_given=None, b_given=None):
+                       appr_scale=1.0, attempt=0, a_given=None, b_given=None):
     """connect_pair on the production pair router (see connect_pair), given
     CLEAN ENDS: a coupled APPROACH is laid first at each end -- each leg
     from its tip straight out along the escape direction for a via pitch,
@@ -1076,7 +969,7 @@ def _connect_pair_prod(pcb, p_id, n_id, a_p, a_n, a_layer, b_p, b_n, b_layer,
     approach = []
     connectors = []
     conn_vias = []
-    connected = set()        # the ends whose routed connector stands
+    connected = set()        # the ends whose given connector stands
     # the validation window: the same copper the pose router sees (the
     # connectors and the approach are checked against it)
     vw = None
@@ -1107,114 +1000,13 @@ def _connect_pair_prod(pcb, p_id, n_id, a_p, a_n, a_layer, b_p, b_n, b_layer,
         else:
             b_p, b_n, b_dir, b_layer = end_p, end_n, end_dir, end_layer
         connected.add(end)
-    if a_dir is not None and b_dir is not None and half is not None and (a_conn or b_conn):
-        # BETTER CONNECTORS (Andy, 2026-09-20): the fan-in in front of the
-        # teeth is where every neighbour's lane crosses, and a straight
-        # approach plus the router's setback search found no clear start
-        # there. So each end's connector is ROUTED: an envelope piece (one
-        # track as wide as both legs, the corridor's own connect, inside
-        # the band, both legs' copper exempt) from the tips to a point on
-        # the planned lane past the fan-in, split into the two legs; the
-        # pose router then runs between the connectors' ends, which stand
-        # in the open corridor. Either connector that cannot be routed
-        # falls back to the straight approach piece.
-        via_half = _pairs.envelope_via_half(cfg, half)
-        dbg = awx_settings.get('BRAID_PAIR_DEBUG')
-        for end, tip_p, tip_n, d, layer, far in (('a', a_p, a_n, a_dir, a_layer, a_conn),
-                                                   ('b', b_p, b_n, b_dir, b_layer, b_conn)):
-            if far is None:
-                continue
-            # `far`: a point, a (point, lane direction) pair, or a list of
-            # such pairs (candidates in order: the lane's leaving run, then
-            # the next)
-            cands = far if isinstance(far, list) else [far]
-            cands = [(f[0], f[1]) if (isinstance(f, tuple) and len(f) == 2 and isinstance(f[0], tuple))
-                     else (f, None) for f in cands]
-            far = cands[0][0]
-            c = None
-            for far_c, lane_dir in cands:
-                if lane_dir is None or c is not None:
-                    continue
-                # GEOMETRIC first: the legs turned into the lane's direction
-                # (no search), validated against the window's copper, the
-                # virtual lines and the band
-                gc = None
-                for fwd in (cfg.clearance + cfg.track_width, 0.0):
-                    gc = _geo_connector(tip_p, tip_n, d, lane_dir, layer, half, cfg, p_id, n_id, fwd=fwd)
-                    if gc is None:
-                        break
-                    segs_g, ep, en = gc
-                    why = _legs_clear(vw, segs_g, [p_id, n_id], cfg, virtual, layer_map, band=band,
-                                      ends=[(ep[0], ep[1], layer), (en[0], en[1], layer)])
-                    if dbg:
-                        print(f"    connector {end} (geometric, along ({lane_dir[0]:.2f},{lane_dir[1]:.2f}), fwd {fwd:.3f}): "
-                              f"{len(segs_g)} seg(s), ends ({ep[0]:.2f},{ep[1]:.2f})/({en[0]:.2f},{en[1]:.2f}): "
-                              + (why or 'clean'))
-                    if why is None:
-                        c = (segs_g, [], ep, en, lane_dir, layer)
-                        break
-                if gc is None and dbg:
-                    print(f"    connector {end} (geometric, along ({lane_dir[0]:.2f},{lane_dir[1]:.2f})): "
-                          f"not this shape (teeth along the lane, or too close)")
-            if c is None:
-                c = _routed_connector(pcb, p_id, n_id, tip_p, tip_n, d, layer, far, cfg, half, via_half,
-                                      band, margin, band_slack, virtual, virtual_vias)
-            if awx_settings.get('BRAID_PAIR_DEBUG'):
-                print(f"    connector {end}: tips ({tip_p[0]:.2f},{tip_p[1]:.2f})/({tip_n[0]:.2f},{tip_n[1]:.2f}) "
-                      f"d=({d[0]:.2f},{d[1]:.2f}) {layer} -> far ({far[0]:.2f},{far[1]:.2f}): "
-                      + ('NONE (straight approach instead)' if c is None else
-                         f"{len(c[0])} seg(s) {len(c[1])} via(s), ends ({c[2][0]:.2f},{c[2][1]:.2f})/"
-                         f"({c[3][0]:.2f},{c[3][1]:.2f}) d_end=({c[4][0]:.2f},{c[4][1]:.2f}) {c[5]}"))
-            if c is None:
-                continue
-            segs_c, vias_c, end_p, end_n, end_dir, end_layer = c
-            connectors += segs_c
-            conn_vias += vias_c
-            if end == 'a':
-                a_p, a_n, a_dir, a_layer = end_p, end_n, end_dir, end_layer
-            else:
-                b_p, b_n, b_dir, b_layer = end_p, end_n, end_dir, end_layer
-            connected.add(end)
     if a_dir is not None and b_dir is not None and half is not None:
-        def _appr(tip_p, tip_n, d, layer, lane=None):
+        def _appr(tip_p, tip_n, d, layer):
             mid = _pairs.mid(tip_p, tip_n)
             n = _pairs._left(d)
             sgn = 1.0 if _pairs._cross(d, (tip_p[0] - mid[0], tip_p[1] - mid[1])) >= 0 else -1.0
             sep = abs((tip_p[0] - tip_n[0]) * n[0] + (tip_p[1] - tip_n[1]) * n[1])
             why = None
-            if lane is not None and vw is not None and sep > 2 * half + 2 * cfg.track_width:
-                # ONTO THE PLANNED LANE: tips far apart along a comb, each leg
-                # runs on along its escape until the two can bend onto the
-                # lane's point `far`, at the pair pitch either side of it,
-                # heading the lane's way (a straight convergence along the
-                # escape ends in a neighbour's slot: zynq K47, both DQS pairs
-                # refused in every order at 2.2 mm past their teeth)
-                far, ld = lane
-                nl = _pairs._left(ld)
-                sg2 = 1.0 if _pairs._cross(ld, (tip_p[0] - far[0], tip_p[1] - far[1])) >= 0 else -1.0
-                ep = (far[0] + sg2 * nl[0] * half, far[1] + sg2 * nl[1] * half)
-                en = (far[0] - sg2 * nl[0] * half, far[1] - sg2 * nl[1] * half)
-                run = 0.0
-                while run <= 3.0 + 1e-9:
-                    kp = (tip_p[0] + d[0] * run, tip_p[1] + d[1] * run)
-                    kn = (tip_n[0] + d[0] * run, tip_n[1] + d[1] * run)
-                    legs = []
-                    if run > 1e-6:
-                        legs += [Segment(tip_p[0], tip_p[1], kp[0], kp[1], cfg.track_width, layer, p_id),
-                                 Segment(tip_n[0], tip_n[1], kn[0], kn[1], cfg.track_width, layer, n_id)]
-                    legs += [Segment(kp[0], kp[1], ep[0], ep[1], cfg.track_width, layer, p_id),
-                             Segment(kn[0], kn[1], en[0], en[1], cfg.track_width, layer, n_id)]
-                    # the bends must not cross each other
-                    if _pairs._seg_seg_dist(legs[-1], legs[-2]) >= cfg.track_width + cfg.clearance - 1e-6:
-                        why = _legs_clear(vw, legs, [p_id, n_id], cfg, virtual, layer_map)
-                        if why is None:
-                            if awx_settings.get('BRAID_PAIR_DEBUG'):
-                                print(f"    approach: tips {sep:.2f} mm apart -- legs run {run:.1f} mm, then bend onto the "
-                                      f"planned lane at ({far[0]:.2f},{far[1]:.2f}) heading ({ld[0]:.2f},{ld[1]:.2f})")
-                            return legs, ep, en, ld
-                    run += 0.1
-                if awx_settings.get('BRAID_PAIR_DEBUG'):
-                    print(f"    approach: no clean bend onto the planned lane within 3 mm ({why}); converging along the escape")
             if sep > 2 * half + 2 * cfg.track_width and vw is not None:
                 # TIPS FAR APART across the escape (a comb of teeth between
                 # them, or two columns' balls): each leg runs on along its
@@ -1250,16 +1042,11 @@ def _connect_pair_prod(pcb, p_id, n_id, a_p, a_n, a_layer, b_p, b_n, b_layer,
             return [Segment(tip_p[0], tip_p[1], end_p[0], end_p[1], cfg.track_width, layer, p_id),
                     Segment(tip_n[0], tip_n[1], end_n[0], end_n[1], cfg.track_width, layer, n_id)], end_p, end_n, d
 
-        def _lane_of(conn):
-            c0 = (conn[0] if isinstance(conn, list) else conn) if conn else None
-            if isinstance(c0, tuple) and len(c0) == 2 and isinstance(c0[0], tuple):
-                return (c0[0], c0[1])
-            return None
         if 'a' not in connected:
-            sa, a_p, a_n, a_dir = _appr(a_p, a_n, a_dir, a_layer, lane=_lane_of(a_conn))
+            sa, a_p, a_n, a_dir = _appr(a_p, a_n, a_dir, a_layer)
             approach += sa
         if 'b' not in connected:
-            sb, b_p, b_n, b_dir = _appr(b_p, b_n, b_dir, b_layer, lane=_lane_of(b_conn))
+            sb, b_p, b_n, b_dir = _appr(b_p, b_n, b_dir, b_layer)
             approach += sb
     pts = [a_p, a_n, b_p, b_n] + list(window_pts or [])
     # ...and 1.5 mm past each end along its direction: a connector's ends
@@ -1426,7 +1213,7 @@ def _connect_pair_prod(pcb, p_id, n_id, a_p, a_n, a_layer, b_p, b_n, b_layer,
             return _connect_pair_prod(pcb, p_id, n_id, a_p0, a_n0, a_layer0, b_p0, b_n0, b_layer0,
                                       cfg, band, margin, band_slack, virtual, window_pts,
                                       virtual_vias, report, gap, a_dir0, b_dir0, half,
-                                      a_conn=None, b_conn=None, appr_scale=float(attempt + 2),
+                                      appr_scale=float(attempt + 2),
                                       attempt=attempt + 1)
         if report is not None and result:
             report['blocked'] = blocked
@@ -1438,126 +1225,8 @@ def _connect_pair_prod(pcb, p_id, n_id, a_p, a_n, a_layer, b_p, b_n, b_layer,
     if not result.get('new_segments'):
         # a probe that stopped at the source returns no failure flag and no
         # copper -- and a lane of approach pieces alone "landed" (K36 SDQS0)
-        if attempt < 2 and (a_conn is not None or b_conn is not None):
-            # ...most often because a LANE-GUIDED connector's pose has no
-            # room at its end (zynq K47 DQS0: the planned lane hooks into
-            # the berths from the north, 0.3 mm from them, between a
-            # reserved lane and a cap; the same pair lands at once along
-            # the berths' own direction): the ends are tried again with
-            # the plain approaches along the escape and arrival directions
-            if awx_settings.get('BRAID_PAIR_DEBUG'):
-                print("    pair route made no copper -- retrying with the plain approaches at both ends")
-            return _connect_pair_prod(pcb, p_id, n_id, a_p0, a_n0, a_layer0, b_p0, b_n0, b_layer0,
-                                      cfg, band, margin, band_slack, virtual, window_pts,
-                                      virtual_vias, report, gap, a_dir0, b_dir0, half,
-                                      a_conn=None, b_conn=None, appr_scale=appr_scale,
-                                      attempt=attempt + 1)
         if report is not None:
             report['empty'] = True
         return None
     return connectors + approach + list(result.get('new_segments') or []), \
         conn_vias + list(result.get('new_vias') or [])
-
-
-def _walk_capsule_cells(pts: np.ndarray, hw: int) -> Tuple[np.ndarray, np.ndarray]:
-    """The cells of the union of the integer discs of radius `hw` (every
-    (ex, ey) with ex*ex + ey*ey <= hw*hw) centred on each point of a
-    Bresenham walk `pts` ((n, 2) int, connected, monotone), as (gx, gy)
-    int32 arrays with NO cell twice. Exact: the walk visits every column
-    between its ends and consecutive centres differ by at most one cell
-    in each coordinate, so in any column the discs' intervals overlap or
-    touch and their union is ONE span, [min over the taps of (the walk's
-    lowest y in the tapped column - h), max of (highest + h)], with
-    h(ex) = isqrt(hw*hw - ex*ex). One disc per point was 197 cells at
-    hw 8 for every point of every priced lane -- 12 million rows for a
-    K28 min-cut probe, 660 MB at the peak of the braid (README TODO 10)."""
-    px = pts[:, 0].astype(np.int64)
-    py = pts[:, 1].astype(np.int64)
-    xmin = int(px.min())
-    n = int(px.max()) - xmin + 1
-    BIG = np.int64(1 << 40)
-    ymin = np.full(n + 2 * hw, BIG, dtype=np.int64)
-    ymax = np.full(n + 2 * hw, -BIG, dtype=np.int64)
-    idx = px - xmin + hw
-    np.minimum.at(ymin, idx, py)
-    np.maximum.at(ymax, idx, py)
-    taps = 2 * hw + 1
-    ex = np.arange(-hw, hw + 1)
-    h = np.array([math.isqrt(hw * hw - int(e) * int(e)) for e in ex], dtype=np.int64)
-    # output column c = xmin - hw + i, i in [0, n + 2hw); tap j = hw - ex
-    # reads the walk's column c - ex, which sits at padded index i + j
-    from numpy.lib.stride_tricks import sliding_window_view
-    pad_lo = np.concatenate([np.full(hw, BIG, dtype=np.int64), ymin, np.full(hw, BIG, dtype=np.int64)])
-    pad_hi = np.concatenate([np.full(hw, -BIG, dtype=np.int64), ymax, np.full(hw, -BIG, dtype=np.int64)])
-    lo = (sliding_window_view(pad_lo, taps) - h[None, ::-1]).min(axis=1)
-    hi = (sliding_window_view(pad_hi, taps) + h[None, ::-1]).max(axis=1)
-    cols = np.arange(xmin - hw, xmin - hw + n + 2 * hw, dtype=np.int64)
-    lens = hi - lo + 1
-    total = int(lens.sum())
-    gx = np.repeat(cols, lens)
-    starts = np.cumsum(lens) - lens
-    gy = np.repeat(lo, lens) + (np.arange(total, dtype=np.int64) - np.repeat(starts, lens))
-    return gx.astype(np.int32), gy.astype(np.int32)
-
-
-def _stamp_soft(obstacles, coord: GridCoord, layer_map, cfg: GridRouteConfig,
-                soft, soft_vias, soft_cost: float) -> None:
-    """Price the clearance footprint of `soft` copper per cell on its
-    layer (set_layer_proximity_batch, which keeps the MAX per cell), and
-    of `soft_vias` on every layer. The footprint is the obstacle model's
-    own: half the copper width + the clearance + half a track of the
-    searching net -- a cell whose centre lies inside it is one the hard
-    model would have blocked. Each piece's footprint is stamped ONCE per
-    cell (_walk_capsule_cells): the map keeps the max per cell, so the
-    map is the one a disc per walk point made, in a twentieth of the
-    rows."""
-    from bresenham_utils import walk_line
-    cost = cfg.cell_cost(soft_cost)
-    rows = []
-    disks = {}
-
-    def disk(r_grid):
-        d = disks.get(r_grid)
-        if d is None:
-            rr = range(-r_grid, r_grid + 1)
-            d = np.array([(ex, ey) for ex in rr for ey in rr
-                          if ex * ex + ey * ey <= r_grid * r_grid],
-                         dtype=np.int32)
-            disks[r_grid] = d
-        return d
-
-    def stamp(li, gx, gy):
-        r = np.empty((gx.size, 4), dtype=np.int32)
-        r[:, 0] = li
-        r[:, 1] = gx
-        r[:, 2] = gy
-        r[:, 3] = cost
-        rows.append(r)
-    for (p, q, layer, w) in soft:
-        li = layer_map.get(layer)
-        if li is None:
-            continue
-        hw = coord.to_grid_dist(w / 2 + cfg.clearance + cfg.track_width / 2)
-        gx1, gy1 = coord.to_grid(p[0], p[1])
-        gx2, gy2 = coord.to_grid(q[0], q[1])
-        pts = np.asarray(list(walk_line(gx1, gy1, gx2, gy2)), dtype=np.int64)
-        gx, gy = _walk_capsule_cells(pts, int(hw))
-        stamp(li, gx, gy)
-    for (x, y, size) in soft_vias:
-        hw = coord.to_grid_dist(size / 2 + cfg.clearance + cfg.track_width / 2)
-        gx0, gy0 = coord.to_grid(x, y)
-        off = disk(hw)
-        for li in range(len(cfg.layers)):
-            stamp(li, gx0 + off[:, 0], gy0 + off[:, 1])
-    if not rows:
-        return
-    # no np.unique(axis=0): the map keeps the MAX cost per cell, so a cell
-    # stamped twice at the same cost is the same map, and the row sort
-    # was 41 of the K41 braid's 172 profiled seconds (2026-09-08)
-    arr = np.ascontiguousarray(np.concatenate(rows))
-    obstacles.set_layer_proximity_batch(arr)
-
-
-def seg_len(segs: List[Segment]) -> float:
-    return sum(math.hypot(s.end_x - s.start_x, s.end_y - s.start_y)
-               for s in segs)

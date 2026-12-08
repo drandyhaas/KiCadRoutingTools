@@ -4875,6 +4875,13 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                         config.net_track_widths = {}
                     config.net_track_widths[_nid] = _w_in
             existing_rippable.extend(_pe_auto)
+    # A net this run's plan routed (plan_together.KEPT) is no rip candidate of a lap of the same run: the plan is one
+    # consistent set, and a lap that takes one net of it apart trades a joined net for another.
+    if existing_rippable and 'plan_together' in sys.modules:
+        _kept_pt = sys.modules['plan_together'].KEPT
+        if _kept_pt:
+            existing_rippable = [n for n in existing_rippable
+                                 if not (n in pcb_data.nets and pcb_data.nets[n].name in _kept_pt)]
     # #1156: this run's rip authority over pre-existing copper (--rip-existing-
     # nets matches plus the automatic candidacy above), for the blocker hint:
     # it used to tell the agent to grant --rip-existing-nets for nets this
@@ -4909,6 +4916,43 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         given=pour_barriers)
     _clk.mark("pour guard (KiCad zone refill + island scan)")
     _reconcile_kwargs['pour_barriers'] = list(config.pour_barriers)
+    # The run's nets planned together (plan_together, KICAD_PLAN_TOGETHER): here, once the run's rules stand -- its
+    # clearances above, its guarded pours just now -- since the plan is made on a base obstacle map built as the
+    # run's own. Top-level runs only: a lap routes what the run left, on the board the plan's routes already stand on.
+    if final_reconcile and env_knobs.PLAN_TOGETHER:
+        from plan_together import plan_run
+        plan_run(pcb_data, config, single_ended_nets, net_clearances=net_clearances,
+                 tap_ids=list(all_net_ids_to_route))
+        # The supply pads' vias the plan found with the routes (KICAD_PLAN_TAPS) are this run's copper outside any
+        # net's result, as a stub's layer-swap via is: laid on the board now -- before the run's maps and its record
+        # of the input's copper, so every map holds them and no sync takes them off -- and shipped through the same
+        # channel, which the writers of both fronts emit and every removal of the run's own copper reaches.
+        _taps_pt = getattr(config, '_planned_taps', None) or ()
+        if _taps_pt:
+            from pcb_modification import bump_copper_epoch as _bce_pt
+            for _r_pt in _taps_pt:
+                pcb_data.segments.extend(_r_pt['new_segments'])
+                all_swap_segments.extend(_r_pt['new_segments'])
+                pcb_data.vias.extend(_r_pt['new_vias'])
+                all_swap_vias.extend(_r_pt['new_vias'])
+            _bce_pt(pcb_data)
+            print(f"Plan: {len(_taps_pt)} supply pad(s) tapped by the plan laid "
+                  f"({sum(len(r['new_segments']) for r in _taps_pt)} track(s), "
+                  f"{sum(len(r['new_vias']) for r in _taps_pt)} via(s))", flush=True)
+        # The nets the plan found no way of their own for at the run's grid: asked at the rescue's finer grid and floor
+        # sizes NOW, among the plan's routes, before any route is laid (net_rescue.route_boxed_first); each it joins
+        # is laid with the plan's routes.
+        _boxed_pt = getattr(config, '_plan_boxed', None) or ()
+        if _boxed_pt:
+            from net_rescue import route_boxed_first
+            _first_pt, _gave_pt = route_boxed_first(pcb_data, config, list(_boxed_pt),
+                                                    net_clearances=net_clearances,
+                                                    keep=getattr(config, '_planned_routes', None) or {},
+                                                    scope=all_net_ids_to_route)
+            if _first_pt or _gave_pt:
+                config._planned_routes = {n: r for n, r in (getattr(config, '_planned_routes', None) or {}).items()
+                                          if n not in _gave_pt}
+                config._planned_routes.update(_first_pt)
     # ...and the out-of-scope zone nets it left crossable (a routed net has a
     # pad inside their pour), whose connectivity the end of the run grades
     # again on the shipped copper. Outermost run only.

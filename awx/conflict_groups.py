@@ -1,5 +1,5 @@
 """conflict_groups(menu) -- the whole route's move conflicts (select_moves._conflict, strict, stack: what
-pages_first._conflicts(menu, strict=True, stack=True) lists pair by pair) stated COMPACTLY, for a CP-SAT model:
+select_moves._conflicts(menu, strict=True, stack=True) lists pair by pair) stated COMPACTLY, for a CP-SAT model:
 
   cliques     sets of moves that all conflict pairwise -- one AtMostOne each
   bicliques   (A, B): every move of A conflicts with every move of B -- one auxiliary each (y_A + y_B + the moves in
@@ -19,7 +19,7 @@ The relation's five parts:
 
 Every part applies the relation's own test to its members, so the union states exactly its pairs. zynq U1's bus with
 every move escape_moves has (4848 moves, climbs across the array): 3,098,663 pairs either way, none missing, none
-extra; pages_first._conflicts listed them in 129 s."""
+extra; select_moves._conflicts listed them in 129 s."""
 import collections
 
 import select_moves as sm
@@ -151,7 +151,8 @@ def conflict_groups(menu, stack=True, stack_pitch=None, via_r=None, reach_extra=
     else:
         def reach(m):
             return via_r(m) + reach_extra
-    R_max = max((reach(m) for mem in by_site.values() for _k, _i, m in mem), default=sm._VIA_REACH)
+    reach_of = {(k, i): reach(m) for mem in by_site.values() for k, i, m in mem}   # (once a move, not once a span)
+    R_max = max(reach_of.values(), default=sm._VIA_REACH)
     span_c = int(R_max * 10) + 2                          # 0.1 mm cells either side that can hold a reached lane
     coord_index = collections.defaultdict(list)          # (axis, 0.1 mm cell) -> lane coordinates
     by_coord = collections.defaultdict(list)
@@ -162,19 +163,19 @@ def conflict_groups(menu, stack=True, stack_pitch=None, via_r=None, reach_extra=
     for sk, mem in by_site.items():
         for axis in ('row', 'col'):
             perp = sk[1] if axis == 'row' else sk[0]
+            # each of the site's moves: its via across the lane (p_), along it (al), and its reach
+            at = [((k, i),) + ((m.site[1], m.site[0]) if axis == 'row' else tuple(m.site)) + (reach_of[(k, i)],)
+                  for k, i, m in mem]
             cand = set()
             for dc in range(-span_c, span_c + 1):
                 cand.update(coord_index.get((axis, int(perp * 10) + dc), ()))
             for c in cand:
+                near = [(ki, al, R_) for ki, p_, al, R_ in at if abs(p_ - c) < R_]    # (the lane within its reach)
+                if not near:
+                    continue
                 reached = collections.defaultdict(set)   # frozenset of the site's moves -> the runs' moves
                 for s in by_coord[(axis, c)]:
-                    who = []
-                    for k, i, m in mem:
-                        sx, sy = m.site
-                        p_, al = (sy, sx) if axis == 'row' else (sx, sy)
-                        R_ = reach(m)
-                        if abs(p_ - c) < R_ and s[3] - R_ < al < s[4] + R_:
-                            who.append((k, i))
+                    who = [ki for ki, al, R_ in near if s[3] - R_ < al < s[4] + R_]
                     if who:
                         reached[frozenset(who)].add(s[5])
                 for who, runs in reached.items():

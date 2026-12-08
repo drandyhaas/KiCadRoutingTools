@@ -124,6 +124,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
+import env_knobs  # noqa: E402
 
 TOOLS = {
     'planes': os.path.join(HERE, 'route_planes.py'),
@@ -1742,6 +1743,24 @@ def route_tags(a):
     return out
 
 
+def _later_args(args):
+    """A route pass after a rung's first, as the environment has it:
+    KICAD_AUTOROUTE_LATER_RIP=1 lets it rip any copper the earlier passes
+    laid (--rip-existing-nets '*': the glob never selects a protected net nor
+    locked copper, and a ripped net's copper comes back if its reroute
+    fails); KICAD_AUTOROUTE_LATER_ITERATIONS=N has it search from a budget of
+    N iterations (--max-iterations N). Neither set: ARGS as given."""
+    args = list(args)
+    if env_knobs.AUTOROUTE_LATER_RIP:
+        if '--rip-existing-nets' in args:
+            args.insert(args.index('--rip-existing-nets') + 1, '*')
+        else:
+            args += ['--rip-existing-nets', '*']
+    if env_knobs.AUTOROUTE_LATER_ITERATIONS:
+        args += ['--max-iterations', str(env_knobs.AUTOROUTE_LATER_ITERATIONS)]
+    return args
+
+
 def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), reroute=()):
     """6. route every net at the chain's first size rung; up to two more
     passes while nets are open, each pass improves on the best board so far,
@@ -1877,8 +1896,10 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
                                      f"--effort-factor {effort_factor:g} x the rung's "
                                      f"first pass's {first}")
                     break
-            out = route_pass(base + ['--layers', *L, '--layer-costs',
-                                     *(crossing if i else costs)], passes[i])
+            args = base + ['--layers', *L, '--layer-costs', *(crossing if i else costs)]
+            if i:
+                args = _later_args(args)
+            out = route_pass(args, passes[i])
             if ch.last_iterations is not None:
                 spent = (spent or 0) + ch.last_iterations
                 if first is None:

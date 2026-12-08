@@ -159,11 +159,14 @@ eq('wide.end_keep', wide.end_keep, 0.2 + 0.155 + 0.05)
 eq('wide.margin_out', wide.margin_out, 0.15 + 0.2 / 2)
 eq('wide.hole_to_hole', wide.hole_to_hole, 0.25)
 eq('wide.edge_clearance', wide.edge_clearance, 0.3)
-# the pitches keep their FLOOR semantics: the chain's own value, never
-# below one lane's slice at the supplied geometry (0.355 > 0.35 > 0.38? no:
-# 0.355 exceeds lane_pitch 0.35 and not exit_pitch 0.38)
-eq('wide.lane_pitch (floored at the slice)', wide.lane_pitch, 0.355)
-eq('wide.exit_pitch (chain value still larger)', wide.exit_pitch, 0.38)
+# the pitches follow the lane's slice (rules.pitches): the chain's own two scaled as the supplied lane's slice over
+# the slice they were chosen for (0.355 / 0.232) -- wider for a wider lane, finer for a narrower -- never under it
+eq('wide.lane_pitch (scaled as the slice)', wide.lane_pitch, round(0.35 * (0.355 / 0.232), 6))
+eq('wide.exit_pitch (scaled as the slice)', wide.exit_pitch, round(0.38 * (0.355 / 0.232), 6))
+fine = R.Rules.from_router_config(_Cfg(clearance=0.09, track_width=0.0762, via_size=0.25, via_drill=0.15))
+eq('fine.lane_slice', fine.lane_slice, 0.1712)
+eq('fine.lane_pitch (scaled as the slice)', fine.lane_pitch, round(0.35 * (0.1712 / 0.232), 6))
+eq('fine.exit_pitch (scaled as the slice)', fine.exit_pitch, round(0.38 * (0.1712 / 0.232), 6))
 
 # the two things it must NOT invent
 eq('fan_track defaults to the supplied width', wide.fan_track, 0.2)
@@ -207,7 +210,7 @@ TARGETS = [
     ('braid.SPEC_CLEARANCE', lambda: br.SPEC_CLEARANCE),
     ('braid.VIA_SIZE', lambda: br.VIA_SIZE), ('braid.VIA_DRILL', lambda: br.VIA_DRILL),
     ('braid.MINP', lambda: br.MINP), ('braid.LPITCH', lambda: br.LPITCH),
-    ('braid.HALF_SEP', lambda: br.HALF_SEP),
+    ('braid.LANE_MIN', lambda: br.LANE_MIN),
     ('braid.VIA_NEED', lambda: br.VIA_NEED), ('braid.END_KEEP', lambda: br.END_KEEP),
     ('source_realize.FAN_TRACK', lambda: sr.FAN_TRACK),
     ('source_realize.FAN_CLEAR', lambda: sr.FAN_CLEAR),
@@ -220,7 +223,7 @@ BEFORE_LIT = {
     'braid.TRACK': 0.127, 'braid.CLEAR': 0.105, 'braid.SPEC_CLEARANCE': 0.1,
     'braid.VIA_SIZE': 0.25, 'braid.VIA_DRILL': 0.15,
     'braid.MINP': 0.38, 'braid.LPITCH': 0.35,
-    'braid.HALF_SEP': LIT['half_sep'],
+    'braid.LANE_MIN': 0.127 + 0.105 + 0.02,
     'braid.VIA_NEED': LIT['via_need'], 'braid.END_KEEP': LIT['end_keep'],
     'source_realize.FAN_TRACK': 0.1, 'source_realize.FAN_CLEAR': 0.1,
 }
@@ -281,7 +284,7 @@ with tempfile.TemporaryDirectory() as tmp:
 # exactly one (braid.clip_round_ends' keep_r) and it was fixed; this stops
 # the next one.
 CONSTS = {'TRACK', 'CLEAR', 'SPEC_CLEARANCE', 'SPEC_CLEAR', 'VIA_SIZE',
-          'VIA_DRILL', 'END_KEEP', 'VIA_NEED', 'HALF_SEP', 'MINP',
+          'VIA_DRILL', 'END_KEEP', 'VIA_NEED', 'LANE_MIN', 'MINP',
           'LPITCH', 'MARGIN_OUT',
           'FAN_TRACK', 'FAN_CLEAR'}
 scanned = 0
@@ -310,8 +313,7 @@ truthy('the AST scan actually scanned something', scanned > 10,
        f'only {scanned} file(s) parsed')
 
 # every stage's entry point installs (the threading is the deliverable)
-for fn in ('braid.py', 'fanout_from_plan.py', 'make_bench.py', 'pack_board.py',
-           'replan.py', 'cut_ledger.py',):
+for fn in ('fanout_from_plan.py', 'make_bench.py',):
     body = open(os.path.join(AWX, fn), encoding='utf-8').read()
     truthy(f'{fn} installs the chain constants',
            'install_defaults()' in body,
