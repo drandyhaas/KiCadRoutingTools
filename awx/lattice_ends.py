@@ -2132,14 +2132,7 @@ def solve_pair(cap, Bp, rules, layers, passes=6, ban=None, start=0, laid=None, f
     B = RE.Array(pcb, drefs[0], layers, rules, centre(st['sref']), pairs=two)
     # (the sites a walled pad's lesson names: a via there of that pad's own net alone)
     ban_pts = dict(ban or {})
-    for (bx_, by_), bn_ in ban_pts.items():
-        for R_ in (A, B):
-            for i_ in range(R_.ni):
-                for j_ in range(R_.nj):
-                    q_ = R_.xy((i_, j_))
-                    if math.hypot(q_[0] - bx_, q_[1] - by_) < 0.01:
-                        R_.site_ok.discard((i_, j_))
-                        R_.site_nets[(i_, j_)] = bn_
+    RE.leave_sites((A, B), ban_pts)
     legs = [l_ for l_ in st['src_pad'] if l_ in st['dst_pad']]
     pl = A.pad_layer
     zones = getattr(pcb, 'zones', []) or []

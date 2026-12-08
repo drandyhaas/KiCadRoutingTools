@@ -554,13 +554,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
     for ref, oc in [(sref, allc)] + [(caps[bus]['st']['dref'], cen(sref)) for bus in caps if arr_bus[bus]]:
         R = RE.Array(Bp, ref, layers, rules, oc, pairs=bool(mate))
         # (the sites a walled pad's lesson names: a via there of that pad's own net alone)
-        for (bx_, by_), bn_ in ban.items():
-            for i_ in range(R.ni):
-                for j_ in range(R.nj):
-                    q_ = R.xy((i_, j_))
-                    if math.hypot(q_[0] - bx_, q_[1] - by_) < 0.01:
-                        R.site_ok.discard((i_, j_))
-                        R.site_nets[(i_, j_)] = bn_
+        RE.leave_sites((R,), ban)
         bus_pads = {(ref, pads[k][e].pad_number) for k in lanes for e in (0, 1) if pads[k][e].component_ref == ref}
         R.far_keep = frozenset(far)         # (the pads beneath it the field walled in: FL.prepare)
         FL.prepare(R, Bp, layers, rules, bus_pads, plane_nets, 1.0)

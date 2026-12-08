@@ -1603,7 +1603,9 @@ python3 tests/stress/bus_boards.py --cases kintex,h616 --set GROUP_ENDS_LATTICE=
   ends, and it was laid with 52 vias for 58.
 - **The pads the field walls in** (`group_ends.field_walls`, the step's own
   cage test): the sites its lesson names are left to that pad's own net and
-  the field is laid again, at most three times.
+  the field is laid again, at most three times. A lesson only restricts a
+  site (`lattice_array.leave_sites`): one the board's own copper already
+  shuts to that net stays shut (`tests/test_622_lattice_lesson_sites.py`).
 - **A row part's own supply pin keeps its via place** from the first lay
   (`choose_berths`): a pin on a poured net that pours on none of the pin's
   layers -- a fine-pitch connector's ground pin between its signal pins, the
