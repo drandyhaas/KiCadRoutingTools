@@ -1775,8 +1775,9 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
         """THE WAYS OUT of `balls` ('REF.PAD') that the router buses' routes wall in on OUT (routed from LAY_BOARD):
         each found between those routes as kept_ways finds one between a plan's lanes (ball_channel: the copper
         route.py laid the soft walls, every other wall hard -- the buses' lanes, the protected, the pours, the pads),
-        and recorded as kept_ways lays it: the fab ladder's finest track and a raster cell either side wide.
-        ([way], [ball with none])"""
+        and recorded as kept_ways lays it: the fab ladder's finest track and a raster cell either side wide -- where it
+        asks a route to move (lanes_to_move: a way through room the routes already leave frees the ball of no wall of
+        theirs). ([way], [ball with none], [ball whose way asks no route to move, handed on])"""
         po, pl = parse_kicad_pcb_quiet(out), parse_kicad_pcb_quiet(lay_board)
         rid = {i for i, n in po.nets.items() if n.name and keys.get(n.name, n.name) in set(nets)}
         r3 = lambda v: round(v, 3)  # noqa: E731
@@ -1793,7 +1794,7 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
         cu = list(po.board_info.copper_layers)
         import rules as _rules
         drill = min(_rules.active().via_drill, rung[1] / 2)
-        found, none = [], []
+        found, none, idle = [], [], []
         for k_ in balls:
             ref, num = k_.split('.', 1)
             pad = next((p for p in po.footprints[ref].pads if p.pad_number == num), None) if ref in po.footprints \
@@ -1806,13 +1807,16 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
             if not tr:
                 none.append(k_)
                 continue
+            if not lanes_to_move(ch):
+                idle.append(k_)
+                continue
             found.append({'ball': k_, 'net': pad.net_name, 'net_id': pad.net_id, 'tracks': tr,
                           'vias': [{'x': round(x, 4), 'y': round(y, 4), 'size': rung[1], 'drill': drill,
                                     'layers': [cu[0], cu[-1]], 'net_id': pad.net_id} for x, y in ch['vias']],
                           'lanes': list(ch['lanes']), 'short': ch['short'], 'end': ch['end'],
                           'length': round(sum(math.hypot(t['end'][0] - t['start'][0], t['end'][1] - t['start'][1])
                                               for t in tr), 3)})
-        return found, none
+        return found, none, idle
 
     def boxed_ways(r, names):
         """THE WAYS OF THE NETS `names` (the whole route's names) THE ROUTES LEFT NO WAY on round R's board (plan_boxed,
@@ -1940,11 +1944,12 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
             # a plan's lanes -- route.py routes round it, and it is taken up after. Its net ships open past the
             # protected routes, and no later step reaches it)
             tried.update(walls)
-            got_w, none_w = ways_for(rounds[-1]['board'], lay['out'], lay, walls)
+            got_w, none_w, idle_w = ways_for(rounds[-1]['board'], lay['out'], lay, walls)
             ball_ways += got_w
             log(f'  router round {r}: walled in by the router buses\' routes: {", ".join(walls)}'
                 + (f' -- the way out of {", ".join(w_["ball"] for w_ in got_w)} kept for the round' if got_w else '')
-                + (f'; no way between the routes out of {", ".join(none_w)}' if none_w else ''))
+                + (f'; no way between the routes out of {", ".join(none_w)}' if none_w else '')
+                + (f'; the way out of {", ".join(idle_w)} asks no route to move -- handed on' if idle_w else ''))
         if boxed:
             # (A NET THE ROUTES LEFT NO WAY: its way on the lay, where the route step's plan had one, kept for the round
             # as a ball's way out is -- route.py routes round it, and it is taken up after. Else it ships open past the
@@ -2664,12 +2669,9 @@ def walled_grade(board, routed, refs, names, log=print, field=None, pads=True):
     pads_ = {r: [p.pad_number for p in ps] for r, ps in _cage_pads(
         b_out, refs, bus, [s for s in b_out.segments if s.net_id in ids_],
         [v for v in b_out.vias if v.net_id in ids_]).items()} if pads else {}
-    cu_ = [(x, y) for s in b_out.segments if s.net_id in ids_
-           for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y))] + [(v.x, v.y) for v in b_out.vias if v.net_id in ids_]
-    reach = (min(x for x, _y in cu_) - CAGE_VIEW, min(y for _x, y in cu_) - CAGE_VIEW,
-             max(x for x, _y in cu_) + CAGE_VIEW, max(y for _x, y in cu_) + CAGE_VIEW) if cu_ else None
-    now = _caged_on(b_out, asked, fixed_out, rung, far=True, reach=reach, sites=_array_sites(b_out, refs))
-    now_p = _caged_on(b_out, pads_, fixed_out, rung, far=True, reach=reach)
+    reach = _cage_reach(b_out, bus)
+    now = _caged_on(b_out, asked, fixed_out, rung, reach=reach, sites=_array_sites(b_out, refs))
+    now_p = _caged_on(b_out, pads_, fixed_out, rung, reach=reach)
     walled, by_field, parsed = [], [], {}
 
     def on(path):
@@ -2685,7 +2687,7 @@ def walled_grade(board, routed, refs, names, log=print, field=None, pads=True):
         by_ref = collections.defaultdict(list)
         for k in keys:
             by_ref[k.split('.', 1)[0]].append(k.split('.', 1)[1])
-        return set(_caged_on(pcb_, dict(by_ref), _fixed_nets(pcb_, path, bus), rung, far=True, reach=reach,
+        return set(_caged_on(pcb_, dict(by_ref), _fixed_nets(pcb_, path, bus), rung, reach=reach,
                              sites=_array_sites(pcb_, refs) if balls else None))
     if now:
         was = caged_of(board, now, balls=True)
@@ -3391,12 +3393,18 @@ def _site_via(sites):
     return lambda o: not hasattr(o, 'start_x') and any(b[0] <= o.x <= b[2] and b[1] <= o.y <= b[3] for b in sites)
 
 
-def _caged_on(pcb, keys, fixed, rung, near=None, far=False, reach=None, sites=None):
+def _caged_on(pcb, keys, fixed, rung, near=None, reach=None, sites=None, drop=None):
     """['REF.PAD'] of `keys` ({ref: [pad number]}) caged on `pcb` with `fixed`'s copper the walls (`near`: {ref: the
-    board _cropped round it}, reused). `far`: a ball free in its view whose net lies past it asked again over the
-    whole way to its net (_far_caged) -- the step's grade's question, once a round. `reach` (x0, y0, x1, y1), with
-    `far`: a ball caged in the far test's own box asked once more in the box that holds `reach` too, its answer the
-    one taken.
+    board _cropped round it}, reused; `drop`: ids of copper of `pcb` no wall, whatever its net -- what a remedy takes
+    away). THE ONE CAGE QUESTION, the step's grade's and its remedies' alike: a ball free in its view whose net has a
+    pad on another part is asked again over the whole way to that net (_far_caged). `reach` (x0, y0, x1, y1;
+    _cage_reach): a ball caged in the far test's own box asked once more in the box that holds `reach` too, its
+    answer the one taken.
+    THE FAR QUESTION IS ASKED WHEREVER THE NET'S OTHER PAD IS: the view's edge is a way out, so a ball whose net's
+    pad stands inside the view was free in it by a way out to the edge that went nowhere -- a memory's calibration
+    ball, its resistor 3 mm off, boxed in by the bus's lanes on both layers, free in the grade and in every remedy,
+    and the route step found no way for it. Asked by the grade alone, the remedies could not see such a wall, and a
+    wall only the grade sees sends the whole group up a rung for one ball.
     `sites` (_array_sites' boxes): EVERY VIA ON AN ARRAY'S SITES A WALL TOO, whatever its net, in the test of each
     ball's view. Under an array each ball has its own via on a site of its own, and a later step moves no other
     ball's: the route step lays a net on from its escape and leaves the others' as they stand -- with no site free
@@ -3408,9 +3416,10 @@ def _caged_on(pcb, keys, fixed, rung, near=None, far=False, reach=None, sites=No
     out = []
     # (a poured net's pad is its pour's to join -- plane_balls_grade's question, not a track's)
     poured_ = {z_.net_id for z_ in (pcb.zones or ()) if z_.net_id}
-    keep = lambda o: o.net_id in fixed or is_immutable_copper(o) or _peer(o)       # noqa: E731
+    gone = (lambda o: id(o) in drop) if drop else (lambda o: False)
+    keep = lambda o: not gone(o) and (o.net_id in fixed or is_immutable_copper(o) or _peer(o))      # noqa: E731
     on_site = _site_via(sites) if sites else None
-    keep_view = keep if on_site is None else (lambda o: keep(o) or on_site(o))
+    keep_view = keep if on_site is None else (lambda o: keep(o) or (on_site(o) and not gone(o)))
     asked, order = collections.defaultdict(list), {}        # (the far questions: a net and part's balls, one raster)
     for r in keys:
         foot = pcb.footprints.get(r)
@@ -3431,18 +3440,15 @@ def _caged_on(pcb, keys, fixed, rung, near=None, far=False, reach=None, sites=No
                 if _caged(crop, by_num[n], *rung, arrays=arr[kv_]):
                     out.append(f'{r}.{n}')
                     continue
-                # ...and one free in its view whose net's nearest pad off its part lies past the view, asked again in a
-                # view that reaches that pad, the whole board's walls: the view's edge is a way out only where the view
-                # holds none of the net, and a memory bus's trunk ran a millimetre past the end of a VREF ball's stub,
-                # between its edge and the net's capacitors on the array's far side -- free in the view, walled from its
-                # net, and the net shipped open past the locked lanes
+                # ...and one free in its view whose net has a pad on another part, asked again in a view that reaches
+                # that pad, the whole board's walls: a memory bus's trunk ran a millimetre past the end of a VREF ball's
+                # stub, between its edge and the net's capacitors on the array's far side -- free in the view, walled
+                # from its net, and the net shipped open past the locked lanes
                 q = by_num[n]
-                far_ = [(math.hypot(o.global_x - q.global_x, o.global_y - q.global_y), o)
-                       for o in (pcb.nets[q.net_id].pads if q.net_id in pcb.nets else ())
-                       if o.component_ref != r]
-                if not far or not far_ or min(far_, key=lambda t_: t_[0])[0] <= CAGE_VIEW or q.net_id in poured_:
+                far_ = [o for o in (pcb.nets[q.net_id].pads if q.net_id in pcb.nets else ()) if o.component_ref != r]
+                if not far_ or q.net_id in poured_:
                     continue
-                asked[(q.net_id, r)].append((q, [o for _d, o in far_]))
+                asked[(q.net_id, r)].append((q, far_))
     if asked:
         whole = _CageCrop(pcb, keep)
         for balls in asked.values():
@@ -3456,9 +3462,19 @@ def _caged_on(pcb, keys, fixed, rung, near=None, far=False, reach=None, sites=No
     return out
 
 
+def _cage_reach(pcb, bus):
+    """_caged_on's `reach`: the box of the copper of `bus` (full net names) on `pcb`, CAGE_VIEW round it (None with
+    none) -- the one box the grade and its remedies ask a ball again in"""
+    ids_ = {i for i, nn in pcb.nets.items() if nn.name in set(bus)}
+    cu_ = [(x, y) for s in pcb.segments if s.net_id in ids_
+           for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y))] + [(v.x, v.y) for v in pcb.vias if v.net_id in ids_]
+    return (min(x for x, _y in cu_) - CAGE_VIEW, min(y for _x, y in cu_) - CAGE_VIEW,
+            max(x for x, _y in cu_) + CAGE_VIEW, max(y for _x, y in cu_) + CAGE_VIEW) if cu_ else None
+
+
 def _far_caged(a, balls, rung, to, reach=None):
     """for each of `balls` -- pads of ONE net on ONE part -- whether no track of `rung` gets from it to any of its
-    net's pads `to` (those off its part, the nearest past CAGE_VIEW) -- in the box of them all and the part grown by a
+    net's pads `to` (those off its part) -- in the box of them all and the part grown by a
     view (a way out of an array runs round it: a VREF ball's out through the array's middle and round its far side),
     and `reach` (x0, y0, x1, y1) where it is given, the walls those of `a` (_CageCrop of the whole board, its `keep`
     the walls' filter: _walls), the layers joined
@@ -3469,7 +3485,10 @@ def _far_caged(a, balls, rung, to, reach=None):
     coarser): a cell free where a track has its bare room -- no cell to spare, as _caged asks one: with that margin a
     gap of exactly a track and its clearances between two of an array's balls read closed in the far view and open in
     the near one --, the layers' free rooms joined at the via sites, a target every free cell in a far pad's own
-    window on a layer it stands on. Compiled (grid_router.far_cage_test, the cells the
+    window on a layer it stands on. A VIA SITE IS MEASURED ON THE WALLS' SHAPES, at the tap grid's own point: the
+    raster's room reads a wall up to a cell nearer than it is, and a two-pad net's way out ran through two vias 0.075
+    mm from two lanes at a clearance of 0.1 -- free in the grade, no way for the route step -- while a margin of a
+    cell closed a dogbone site with 0.018 mm to spare. Compiled (grid_router.far_cage_test, the cells the
     slack field's own): the raster of a net and part is one, and one walk of its room from the targets answers each
     of its balls"""
     import numpy as np
@@ -3480,7 +3499,7 @@ def _far_caged(a, balls, rung, to, reach=None):
         from grid_router import far_cage_test
     except ImportError as exc:
         raise SystemExit(f'route_bus: grid_router has no far_cage_test ({exc}) -- rebuild it: python3 build_router.py')
-    from routing_defaults import FINE_TAP_GRID_STEP as g
+    from routing_defaults import FINE_TAP_GRID_STEP as g, RESCUE_GRID_STEP
     track, via, clearance = rung
     pad = balls[0]
     part_ = a.pcb.footprints[pad.component_ref].pads
@@ -3494,12 +3513,15 @@ def _far_caged(a, balls, rung, to, reach=None):
     h = int(math.ceil((view[3] - view[1]) / step))
     layers = a.layers
     room = max(view[2] - view[0], view[3] - view[1])
-    # (the route step's tap grid: the via sites, _tap_cells)
-    cx = [int((i * g - view[0]) / step) for i in range(int(math.ceil(view[0] / g)), int(math.floor(view[2] / g)) + 1)]
-    cy = [int((j * g - view[1]) / step) for j in range(int(math.ceil(view[1] / g)), int(math.floor(view[3] / g)) + 1)]
-    cx, cy = [c for c in cx if 0 <= c < w], [c for c in cy if 0 <= c < h]
-    if not (cx and cy):
-        cx, cy = [], []
+    # (the route step's tap grid: the via sites, _tap_cells -- each cell with the grid's own point in it, where the
+    # compiled test measures a via against the walls' shapes)
+    px_ = [(int((i * g - view[0]) / step), i * g)
+           for i in range(int(math.ceil(view[0] / g)), int(math.floor(view[2] / g)) + 1)]
+    py_ = [(int((j * g - view[1]) / step), j * g)
+           for j in range(int(math.ceil(view[1] / g)), int(math.floor(view[3] / g)) + 1)]
+    px_, py_ = [c for c in px_ if 0 <= c[0] < w], [c for c in py_ if 0 <= c[0] < h]
+    if not (px_ and py_):
+        px_, py_ = [], []
     cell = lambda x, y: (min(w - 1, max(0, int((x - view[0]) / step))), min(h - 1, max(0, int((y - view[1]) / step))))   # noqa: E731
     mask = lambda on: sum(1 << i for i, L in enumerate(layers) if on(L))        # noqa: E731
     tgt = [(*cell(o.global_x, o.global_y), max(1, int(min(o.size_x, o.size_y) / 2 / step)),
@@ -3508,8 +3530,9 @@ def _far_caged(a, balls, rung, to, reach=None):
               for q in balls]
     return far_cage_test(view, w, h, step, len(layers), a.segs, a.seg_layer, a.seg_net, a.seg_keep, a.vias, a.via_net,
                          a.via_keep, a.holes, a.pads, a.pad_mask, a.pad_net, a.pad_polys, a.keepouts, int(pad.net_id),
-                         float(clearance), float(track), float(via), room, 2.0 * room + 1.0, cx, cy,
-                         np.array(tgt, dtype=np.int64).reshape(-1, 4), np.array(starts, dtype=np.int64).reshape(-1, 3))
+                         float(clearance), float(track), float(via), room, 2.0 * room + 1.0,
+                         [c for c, _m in px_], [c for c, _m in py_], [m for _c, m in px_], [m for _c, m in py_],
+                         RESCUE_GRID_STEP, np.array(tgt, dtype=np.int64).reshape(-1, 4), np.array(starts, dtype=np.int64).reshape(-1, 3))
 
 
 def _peer(o):
@@ -3546,7 +3569,7 @@ def caps_walling(before, after, refs, bus, moved):
         return [], []
     with contextlib.redirect_stdout(io.StringIO()):
         b_pre, b_post = parse_kicad_pcb(before), parse_kicad_pcb(after)
-    fixed, rung = _fixed_nets(b_post, after, bus), _cage_rung(b_post)
+    fixed, rung, reach = _fixed_nets(b_post, after, bus), _cage_rung(b_post), _cage_reach(b_post, bus)
     out = set()
     for k in g['walled']:
         r, n = k.split('.', 1)
@@ -3562,7 +3585,7 @@ def caps_walling(before, after, refs, bus, moved):
             for q, q0 in zip(post_, pre_):
                 q.global_x, q.global_y, q.size_x, q.size_y, q.rect_rotation = \
                     q0.global_x, q0.global_y, q0.size_x, q0.size_y, q0.rect_rotation
-            free_ = not _caged_on(b_post, {r: [n]}, fixed, rung)
+            free_ = not _caged_on(b_post, {r: [n]}, fixed, rung, reach=reach)
             for q, s_ in zip(post_, keep_):
                 q.global_x, q.global_y, q.size_x, q.size_y, q.rect_rotation = s_
             if free_:
@@ -3631,7 +3654,7 @@ def walls_made(before, after, refs, bus, moved, project=None, only=None, pads=Fa
     fanout under the ball named that lane, and lifting the lane freed nothing. `pads`: THE PADS LATER ROUTES MUST REACH
     beside the arrays asked too (_cage_pads: another part's, by the moved copper or beneath an array), as balls are --
     the lanes' own remedies (route_lanes.lift_walls, kept_ways, the relayer) ask them; a fanout's do not"""
-    from kicad_parser import parse_kicad_pcb, is_immutable_copper
+    from kicad_parser import parse_kicad_pcb
     with contextlib.redirect_stdout(io.StringIO()):
         b_out, b_in = (parse_kicad_pcb(b) if isinstance(b, str) else b for b in (after, before))
     after, before = (b if isinstance(b, str) else project for b in (after, before))
@@ -3694,11 +3717,12 @@ def walls_made(before, after, refs, bus, moved, project=None, only=None, pads=Fa
     cand = {r: {p.pad_number: near_nets(p) for p in ps} for r, ps in asked_.items()}
     cand = {r: {n: d for n, d in v.items() if d} for r, v in cand.items()}
     crops = {r: _cropped(b_out, b_out.footprints[r]) for r in cand if cand[r]}
-    now = _caged_on(b_out, {r: list(v) for r, v in cand.items() if v}, fixed, rung, crops)
+    reach = _cage_reach(b_out, bus)
+    now = _caged_on(b_out, {r: list(v) for r, v in cand.items() if v}, fixed, rung, crops, reach=reach)
     if not now:
         return {}
     was = set(_caged_on(b_in, {r: [k.split('.', 1)[1] for k in now if k.split('.', 1)[0] == r] for r in crops},
-                        _fixed_nets(b_in, before, bus), rung))
+                        _fixed_nets(b_in, before, bus), rung, reach=reach))
     out = {}
     for k in now:
         if k in was:
@@ -3708,13 +3732,11 @@ def walls_made(before, after, refs, bus, moved, project=None, only=None, pads=Fa
         order = sorted(cand[r][n], key=cand[r][n].get)
 
         def frees(drop):
+            # (the grade's own question, the far one too: a wall only the grade saw named no net to lift)
             if only is None:
-                return not _caged(_walls(crops[r], fixed - set(drop), pad.net_id, is_immutable_copper), pad, *rung)
+                return not _caged_on(b_out, {r: [n]}, fixed - set(drop), rung, crops, reach=reach)
             ids_ = set().union(*(only.get(b_out.nets[i].name, ()) for i in drop))
-            c_ = copy.copy(crops[r])
-            c_.segments = [s for s in c_.segments if id(s) not in ids_]
-            c_.vias = [v for v in c_.vias if id(v) not in ids_]
-            return not _caged(_walls(c_, fixed, pad.net_id, is_immutable_copper), pad, *rung)
+            return not _caged_on(b_out, {r: [n]}, fixed, rung, crops, reach=reach, drop=ids_)
         who = next(([i] for i in order if frees([i])), None)
         if who is None:
             who = next((order[:j] for j in range(2, len(order) + 1) if frees(order[:j])), [])
@@ -4184,6 +4206,21 @@ def ball_channel(pcb, pad, fixed, rung, soft):
     last = cells[-1]
     return dict(lines=lines, vias=vias_, lanes=sorted(first, key=lambda m: (first[m], str(m))),
                 short=round(len(short) * step, 3), end='net' if own[last[0]][last[1], last[2]] else 'edge')
+
+
+def lanes_to_move(ch, laid=None):
+    """THE LANES A WALLED BALL'S REMEDY MOVES -- of its way out between them (`ch`, ball_channel's), those it is short
+    of room to; of `laid` (the lanes a remedy can lay again) where it is given. A REMEDY ONLY WHERE THERE ARE SOME
+    (kept_ways.find, route_lanes.lift_walls, the router step's ways_for): a way that asks no lane to move is room the
+    lanes already leave, which no lane moved and no way kept adds to, so the wall the grade sees is none of the lanes'
+    -- the route step's grid finds no way through room the raster reads open, or the wall stands past the near view
+    the way reaches. Such a ball is named and handed on. Asked after every lane's wall, nine of a memory bus's balls
+    had ways kept that asked no lane to move: the plan's loop ran again on them and the lay routed each walling lane
+    again round six via sites, 135 s for the same seven balls walled, and every lane of the bus moved by the plan the
+    kept ways had changed. [] where `ch` is None"""
+    if not ch:
+        return []
+    return [m for m in ch['lanes'] if laid is None or m in laid]
 
 
 def changed_nets(board, routed, names):

@@ -15,7 +15,9 @@ balls of the bus's parts on no bus net are given the step's own cage test (route
 ladder's finest rung). For each ball that copper walls in and the bench alone does not, its way out is found
 BETWEEN the plan's lanes -- route_bus.ball_channel, the cage test's own way from the end of the ball's copper to
 the rest of its net or the edge of its view, never across a lane, the singles soft and the pairs walls, since the
-pairs are laid first and held -- and written into a copy of the bench, OUT, as a track of the ball's own net: the
+pairs are laid first and held -- and, where it asks a lane to move (route_bus.lanes_to_move: a way through room the
+lanes already leave frees the ball of no wall of theirs, and the ball is handed on), written into a copy of the
+bench, OUT, as a track of the ball's own net: the
 rung's track and a cell of the cage test's raster either side wide, which is the room that test asks a way to
 have. The loop is then run again on OUT (whole_route.loop's keep_ways): the geometry holds every lane to its side
 of the way and moves them off it together, the polish, the snap and their audits hold them there, the solve is
@@ -119,9 +121,9 @@ def with_copper(pcb, segs, vias):
 def find(bench, plan, nets, dest):
     """THE WAYS: [{'ball', 'net', 'net_id', 'tracks', 'vias', 'lanes', 'short', 'length', 'end'}] one for each ball of
     the bus's parts on no bus net -- or another part's pad beside the lanes a later route must reach (route_bus.
-    _cage_pads) -- that `plan`'s lanes wall in on the bench and that has a way out between them, and
-    the balls walled in with none [(ball, why)]. `tracks` [{'start', 'end', 'width', 'layer', 'net_id'}] and `vias`
-    [{'x', 'y', 'size', 'drill', 'layers', 'net_id'}] as the board's writer takes them"""
+    _cage_pads) -- that `plan`'s lanes wall in on the bench and that has a way out between them asking a lane to move
+    (route_bus.lanes_to_move), and the balls walled in with none [(ball, why)]. `tracks` [{'start', 'end', 'width',
+    'layer', 'net_id'}] and `vias` [{'x', 'y', 'size', 'drill', 'layers', 'net_id'}] as the board's writer takes them"""
     import route_bus as rb
     import rules as _rules
     from coherent_nets import by_key
@@ -164,6 +166,10 @@ def find(bench, plan, nets, dest):
             ch = rb.ball_channel(asked, pad, fixed, rung, soft)
         if ch is None:
             none.append((k, 'no way out between the lanes'))
+            continue
+        if not rb.lanes_to_move(ch):
+            # (a way that asks no lane to move: kept, it adds no room the lanes do not leave -- rb.lanes_to_move)
+            none.append((k, 'its way out asks no lane to move -- no way kept frees it, handed on'))
             continue
         tr = [{'start': (round(a[0], 4), round(a[1], 4)), 'end': (round(b[0], 4), round(b[1], 4)), 'width': round(wide, 4),
                'layer': L, 'net_id': pad.net_id} for a, b, L in ch['lines']

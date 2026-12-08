@@ -5,7 +5,7 @@ The compiled half of KiCad Routing Tools: the Python extension module
 searches and obstacle map, the placer's per-move kernels, and the grid searches
 of the `awx/` whole-route bus router. The rest is Python that calls in here.
 
-**Current Version: 0.24.16** (the crate version in `Cargo.toml`)
+**Current Version: 0.24.17** (the crate version in `Cargo.toml`)
 
 > **Release note:** the newest published release is
 > [v0.24.5](https://github.com/drandyhaas/KiCadRoutingTools/releases/tag/v0.24.5)
@@ -455,6 +455,19 @@ src/
 - **Placement kernels**: the trees and gap trees keep the Python's float expressions in order; the crossing and pad-hit kernels skip pairs whose boxes cannot meet; the congestion kernels sum a move's change over the cells it reaches, so their totals can differ from a whole-window Python sum in the last bits
 
 ## Version History
+
+### 0.24.17 (2026-12-08)
+
+- **The far cage test's via site is the route step's** (`cage.rs`: `ViaSites`; `far_cage_test` takes the tap grid's
+  points in each cell, `tap_mx` / `tap_my`, and `fine`, the route step's finest grid). A raster cell was a via site
+  when the slack at its centre held the via, so a site the route step cannot use read open: on a 0.1 mm raster a via
+  0.005 mm short of the room between four balls read free, and a ball whose only way was that via read joined to its
+  net. The raster's sites are now a prefilter (the need less half a cell's diagonal), and each is asked at the tap
+  grid's points in it on the walls' own shapes (a segment's capsule, a pad's rectangle with its corners rounded at
+  `check_drc.pad_corner_radius`, tilted, a custom pad by its outlines, a hole, a rule area) held to route.py's
+  keep-outs at `fine`: half a cell more off a pad's corner (`pad_blocked_cells_array`'s `corner_buffer`), and a via's
+  distance from the cell its centre rounds to, less how far the centre stands off it (`_add_via_obstacle`). The
+  sites are bucketed and memoised, so a call costs 0.2 to 1.6 s more on a memory bus's grade.
 
 ### 0.24.16 (2026-12-08)
 

@@ -133,13 +133,13 @@ def array_board(shape):
 
 
 def cases(pcb, via=RUNG[1]):
-    """(the near test's verdict, _caged_on's with the far test) for U1.5, FENCE's copper the walls"""
+    """(the near test's verdict, _caged_on's -- the far test too) for U1.5, FENCE's copper the walls"""
     ball = next(p for p in pcb.footprints['U1'].pads if p.pad_number == '5')
     fixed = {i for i, nn in pcb.nets.items() if nn.name == 'FENCE'}
     rung = (RUNG[0], via, RUNG[2])
     crop = rb._cropped(pcb, pcb.footprints['U1'])
     near = rb._caged(rb._walls(crop, fixed, ball.net_id, is_immutable_copper), ball, *rung)
-    far = rb._caged_on(pcb, {'U1': ['5']}, fixed, rung, far=True)
+    far = rb._caged_on(pcb, {'U1': ['5']}, fixed, rung)
     return bool(near), far == ['U1.5']
 
 

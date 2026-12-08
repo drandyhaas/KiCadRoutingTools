@@ -1996,7 +1996,8 @@ WALL_CANDS = 10     # (field_walls) the field's vias nearest such a pad asked of
 def walled_on(before, after, refs, bus, prot, balls=False):
     """(the walls' nets of `after`, the rung, ['REF.PAD']): the pads later routes must reach beside the arrays `refs`
     and beneath them (route_bus._cage_pads, `after`'s copper the copper near) that the step's own cage test
-    (route_bus._caged, at the fab ladder's finest rung) finds walled in on `after` and free on `before` (both parsed).
+    (route_bus._caged_on, at the fab ladder's finest rung: the grade's question, the far one too) finds walled in on
+    `after` and free on `before` (both parsed).
     The walls are the bus's nets (`bus`, full names), the protected ones (`prot`) and the poured ones. `balls`: the
     arrays' own balls asked instead (route_bus._cage_balls, a poured net's left to its pour), every via on an array's
     sites a wall too (route_bus._caged_on's `sites`) -- the step's grade's question of them"""
@@ -2015,13 +2016,15 @@ def walled_on(before, after, refs, bus, prot, balls=False):
     else:
         asked = {r: [p.pad_number for p in ps] for r, ps in rb._cage_pads(after, refs, bus, after.segments,
                                                                              after.vias).items()}
-    now = rb._caged_on(after, asked, ff, rung, sites=rb._array_sites(after, refs) if balls else None)
+    reach = rb._cage_reach(after, bus)
+    now = rb._caged_on(after, asked, ff, rung, reach=reach, sites=rb._array_sites(after, refs) if balls else None)
     if not now:
         return ff, rung, []
     was_k = collections.defaultdict(list)
     for k in now:
         was_k[k.split('.', 1)[0]].append(k.split('.', 1)[1])
-    was = set(rb._caged_on(before, dict(was_k), fb, rung, sites=rb._array_sites(before, refs) if balls else None))
+    was = set(rb._caged_on(before, dict(was_k), fb, rung, reach=reach,
+                           sites=rb._array_sites(before, refs) if balls else None))
     return ff, rung, [k for k in now if k not in was]
 
 
@@ -2045,7 +2048,6 @@ def field_walls(bare, bare_path, field, refs, bus, every=None):
     order they are asked, the first the one `what` gives -- the least sets of vias whose moving frees it, as they
     are wanted (the lattice's local answer moves a few vias and asks the field again: lattice_group.solve).
     [(the pad 'REF.PAD', its net, kind, what)]"""
-    import copy
     import itertools
     import route_bus as rb
     from kicad_parser import parse_kicad_pcb, is_immutable_copper
@@ -2055,6 +2057,7 @@ def field_walls(bare, bare_path, field, refs, bus, every=None):
     bus = set(bus)
     prot = set(read_protected_nets(pro_path_for_board(bare_path)))
     ff, rung, walled = walled_on(bare, f, refs, bus, prot)
+    reach = rb._cage_reach(f, bus)
     cl = rung[2]
 
     def gap(o, p):
@@ -2088,9 +2091,8 @@ def field_walls(bare, bare_path, field, refs, bus, every=None):
                 gone = {id(cands[i]) for i in c_}
                 if any(g_ <= gone for g_ in given):
                     continue
-                w = copy.copy(crop)
-                w.vias = [v for v in crop.vias if id(v) not in gone]
-                if not rb._caged(rb._walls(w, walls, pad.net_id, is_immutable_copper, sites=sites), pad, *rung):
+                # (the grade's own question, the far one too)
+                if not rb._caged_on(f, {r: [n]}, walls, rung, near={r: crop}, reach=reach, sites=sites, drop=gone):
                     given.append(gone)
                     yield pad, [(round(cands[i].x, 4), round(cands[i].y, 4)) for i in c_], nc
         yield pad, None, nc
@@ -2283,16 +2285,16 @@ def tie_walls(untied, tied, ties, refs, bus, prot):
     untied field (`untied`) leaves free (walled_on: the step's own cage test). A rail's tie run round another cap
     under the array, from a via on one side of it back along the other, closed that cap's pad off from every way
     out; its net shipped open past copper the bus step protects. The pad nothing frees is named"""
-    import copy
     import types
     import field_ties
     import route_bus as rb
-    from kicad_parser import parse_kicad_pcb, is_immutable_copper
+    from kicad_parser import parse_kicad_pcb
     with contextlib.redirect_stdout(io.StringIO()):
         a, b = parse_kicad_pcb(untied), parse_kicad_pcb(tied)
     ff, rung, walled = walled_on(a, b, refs, bus, prot)
     if not walled:
         return set(), set(), []
+    reach = rb._cage_reach(b, bus)
     ts = [types.SimpleNamespace(start_x=t['start'][0], start_y=t['start'][1], end_x=t['end'][0], end_y=t['end'][1],
                                 width=t['width'], layer=t['layer'], net_id=t['net_id'])
           for t in ties.get('tracks') or ()]
@@ -2317,10 +2319,9 @@ def tie_walls(untied, tied, ties, refs, bus, prot):
         for pc_ in near:
             gone_s = {sk(ts[i]) for i in by_pc[pc_][0]}
             gone_v = {vk(vs[j]) for j in by_pc[pc_][1]}
-            w = copy.copy(crop)
-            w.segments = [s_ for s_ in crop.segments if sk(s_) not in gone_s]
-            w.vias = [v_ for v_ in crop.vias if vk(v_) not in gone_v]
-            if not rb._caged(rb._walls(w, ff, pad.net_id, is_immutable_copper), pad, *rung):
+            gone = {id(s_) for s_ in crop.segments if sk(s_) in gone_s} | \
+                {id(v_) for v_ in crop.vias if vk(v_) in gone_v}
+            if not rb._caged_on(b, {r: [n]}, ff, rung, near={r: crop}, reach=reach, drop=gone):
                 hit = pc_
                 break
         if hit is None:

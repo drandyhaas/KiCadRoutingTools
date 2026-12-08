@@ -8,12 +8,14 @@ awx/lp_memo.py: the LPs of whole_geo, whole_embed and whole_polish).
    own copper's islands and the free room's labelled and joined -- the test keeps that code as its reference, each
    pad stamped as check_drc grades its copper: `true_shape`) is the compiled one's. On a bus fixture's largest array, with copper strewn over it from a fixed seed (tracks of every
    width on every layer, vias, a rule area no track crosses, the board's own tilted pads and drills): each ball against
-   three wall sets and three rungs, by _caged_on (a crop's arrays built once) and by _caged on a _walls copy, and some
+   three wall sets and three rungs, by _caged on the crop's arrays built once (_caged_on's near test) and by _caged on
+   a _walls copy, and some
    balls must come out caged and some free, or the test proves nothing.
 2. THE FAR CAGE TEST compiled (grid_router.far_cage_test): the question asked of a ball free in its own view whose
-   net lies past it -- no way to any of its net's pads off its part, over the box of them all -- answered as the
-   Python raster answered it (each layer's free room labelled, the labels joined at the via sites, the far pads'
-   windows the targets: kept here as the reference). On the same strewn board, balls of the array whose nets have
+   net has a pad on another part -- no way to any of its net's pads off its part, over the box of them all --
+   answered as the Python raster answered it (each layer's free room labelled, the labels joined at the via sites,
+   the far pads' windows the targets: kept here as the reference), each via site measured at the tap grid's points
+   on the walls' own shapes, held to the route step's keep-outs at its finest grid (via_sites_ref). On the same strewn board, balls of the array whose nets have
    pads off it, against two wall sets and three rungs; the balls of one net asked in one call answered as one by
    one; and both verdicts must appear.
 3. THE LP MEMO: the same LP asked again in a process is answered as it was -- a hit, the very values -- and a copy (the
@@ -189,6 +191,111 @@ def _caged_ref(pcb, pad, track, via, clearance):
     return not any(ffind(int(i)) == root for lab, t in zip(flabs, tgt) for i in np.unique(lab[t & (lab > 0)]))
 
 
+def via_sites_ref(walls, own, view, step, via, clearance, cand):
+    """of the raster's cells `cand` (rows, cols), those where a via of `via` fits at a point of the route step's tap
+    grid (routing_defaults.FINE_TAP_GRID_STEP) in the cell, measured on the walls' own shapes (`walls`: the ball's
+    _walls; the copper of net `own` no wall): each wall's distance less `clearance` at least via / 2 -- a pad's (its
+    rectangle with corners rounded at check_drc.pad_corner_radius, tilted; a custom pad by its outlines) less half a
+    cell of the route step's finest grid (routing_defaults.RESCUE_GRID_STEP) off its corner, as route.py's
+    pad_blocked_cells_array stamps it (corner_buffer); a via's from the cell its centre rounds to, less how far the
+    centre stands off it, as route.py's _add_via_obstacle stamps it"""
+    from routing_defaults import FINE_TAP_GRID_STEP as g, RESCUE_GRID_STEP as fine
+    a = rb._CageCrop(walls, lambda o: True)
+    nl = len(a.layers)
+    full = (1 << nl) - 1
+    rows, cols = cand
+    if not len(rows):
+        return np.zeros(0, dtype=bool)
+    col_mm, row_mm = {}, {}
+    for i in range(int(math.ceil(view[0] / g)), int(math.floor(view[2] / g)) + 1):
+        col_mm.setdefault(int((i * g - view[0]) / step), []).append(i * g)
+    for j in range(int(math.ceil(view[1] / g)), int(math.floor(view[3] / g)) + 1):
+        row_mm.setdefault(int((j * g - view[1]) / step), []).append(j * g)
+    owner, px, py = [], [], []
+    for k, (r, c) in enumerate(zip(rows.tolist(), cols.tolist())):
+        for x in col_mm.get(c, ()):
+            for y in row_mm.get(r, ()):
+                owner.append(k)
+                px.append(x)
+                py.append(y)
+    owner, px, py = np.array(owner, dtype=np.int64), np.array(px), np.array(py)
+    room = np.full(len(px), np.inf)
+    grow = via / 2.0 + clearance + fine + 1e-6
+
+    def near(x0, y0, x1, y1):
+        return np.nonzero((px >= x0 - grow) & (px <= x1 + grow) & (py >= y0 - grow) & (py <= y1 + grow))[0]
+
+    def seg_d(ix, x0, y0, x1, y1):
+        dx, dy = x1 - x0, y1 - y0
+        l2 = dx * dx + dy * dy
+        t = np.zeros(len(ix)) if l2 < 1e-12 else np.clip(((px[ix] - x0) * dx + (py[ix] - y0) * dy) / l2, 0.0, 1.0)
+        return np.hypot(px[ix] - (x0 + t * dx), py[ix] - (y0 + t * dy))
+
+    def poly_d(ix, poly, holes):
+        d = np.full(len(ix), np.inf)
+        inside = np.zeros(len(ix), dtype=bool)
+        for ring_, sign in [(poly, True)] + [(h_, False) for h_ in holes if len(h_) >= 3]:
+            n_ = len(ring_)
+            ins = np.zeros(len(ix), dtype=bool)
+            for i_ in range(n_):
+                (ax, ay), (bx, by) = ring_[i_], ring_[(i_ + n_ - 1) % n_]
+                d = np.minimum(d, seg_d(ix, ax, ay, bx, by))
+                cross = ((ay > py[ix]) != (by > py[ix])) & (
+                    px[ix] < (bx - ax) * (py[ix] - ay) / np.where(by - ay == 0, 1e-300, by - ay) + ax)
+                ins ^= cross
+            inside = (inside | ins) if sign else (inside & ~ins)
+        return np.where(inside, -d, d)
+
+    for i in range(a.segs.shape[0]):
+        if a.seg_layer[i] < 0 or a.seg_layer[i] >= nl or a.seg_net[i] == own:
+            continue
+        x0, y0, x1, y1, r = a.segs[i]
+        ix = near(min(x0, x1) - r, min(y0, y1) - r, max(x0, x1) + r, max(y0, y1) + r)
+        room[ix] = np.minimum(room[ix], seg_d(ix, x0, y0, x1, y1) - r)
+    for i in range(a.vias.shape[0]):
+        if a.via_net[i] == own:
+            continue
+        x, y, r = a.vias[i]
+        cx, cy = round(x / fine) * fine, round(y / fine) * fine
+        ix = near(x - r, y - r, x + r, y + r)
+        room[ix] = np.minimum(room[ix], np.hypot(px[ix] - cx, py[ix] - cy) - math.hypot(x - cx, y - cy) - r)
+    for i in range(a.holes.shape[0]):
+        x0, y0, x1, y1, r = a.holes[i]
+        ix = near(min(x0, x1) - r, min(y0, y1) - r, max(x0, x1) + r, max(y0, y1) + r)
+        room[ix] = np.minimum(room[ix], seg_d(ix, x0, y0, x1, y1) - r)
+    polys = {}
+    for i_, poly in a.pad_polys:
+        polys.setdefault(i_, []).append(poly)
+    for i in range(a.pads.shape[0]):
+        if not (int(a.pad_mask[i]) & full) or a.pad_net[i] == own:
+            continue
+        cx, cy, sx, sy, reach, tilt, c, s_, r = a.pads[i]
+        ix = near(cx - reach, cy - reach, cx + reach, cy + reach)
+        if i in polys:
+            d = np.min([poly_d(ix, P, []) for P in polys[i] if len(P) >= 3], axis=0)
+        else:
+            qx, qy = px[ix] - cx, py[ix] - cy
+            if tilt:
+                qx, qy = qx * c - qy * s_, qx * s_ + qy * c
+            r = max(0.0, min(r, min(sx, sy) / 2.0))
+            ax, ay = np.abs(qx) - (sx / 2.0 - r), np.abs(qy) - (sy / 2.0 - r)
+            thr = 0.0 if r > 0 else fine / 2.0
+            corner = (ax > -thr) & (ay > -thr)
+            d = np.hypot(np.maximum(ax, 0.0), np.maximum(ay, 0.0)) + np.minimum(np.maximum(ax, ay), 0.0) - r \
+                - np.where(corner, fine / 2.0, 0.0)
+        room[ix] = np.minimum(room[ix], d)
+    for mask, poly, hs in a.keepouts:
+        if not (int(mask) & full) or len(poly) < 3:
+            continue
+        xs_, ys_ = [q[0] for q in poly], [q[1] for q in poly]
+        ix = near(min(xs_), min(ys_), max(xs_), max(ys_))
+        room[ix] = np.minimum(room[ix], poly_d(ix, poly, hs))
+    fits = room - clearance >= via / 2.0
+    out = np.zeros(len(rows), dtype=bool)
+    out[owner[fits]] = True
+    return out
+
+
 def far_caged_ref(pcb, pad, fixed, rung, to):
     """the far cage test as the Python ran it before it was compiled (route_bus._far_field and _far_caged, word for
     word; the pads stamped by their true shape: true_shape)"""
@@ -213,9 +320,13 @@ def _far_caged_ref(pcb, pad, fixed, rung, to):
         lab, n = ndimage.label(s >= track)
         labs.append(np.where(lab > 0, lab + nlab, 0))
         nlab += n
-        via_ok = (D >= via / 2.0) if via_ok is None else via_ok & (D >= via / 2.0)
+        # (the raster's sites at the need less half a cell's diagonal, each then asked on the walls' shapes)
+        pre = D >= via / 2.0 - step * math.sqrt(0.5) - 1e-9
+        via_ok = pre if via_ok is None else via_ok & pre
     H, W = via_ok.shape
     via_ok &= rb._tap_cells(view, W, H, step)
+    cand = np.nonzero(via_ok)
+    via_ok[cand] = via_sites_ref(walls, pad.net_id, view, step, via, clearance, cand)
     parent = list(range(nlab + 1))
 
     def find(a):
@@ -293,7 +404,10 @@ def test_cage():
         for rung in rungs:
             ref_ = {f'{ref}.{q.pad_number}' for q in asked
                     if caged_ref(rb._walls(crop, fixed, q.net_id, is_immutable_copper), q, *rung)}
-            got = set(rb._caged_on(pcb, {ref: [q.pad_number for q in asked]}, fixed, rung))
+            # (the near test as _caged_on asks it -- the crop's arrays built once; the far question it asks after,
+            # of a ball whose net has a pad on another part, is test_far_cage's)
+            arr = rb._CageCrop(crop, lambda o, fixed=fixed: o.net_id in fixed or is_immutable_copper(o) or rb._peer(o))
+            got = {f'{ref}.{q.pad_number}' for q in asked if rb._caged(crop, q, *rung, arrays=arr)}
             check(f'{wn}, rung {rung}: {len(asked)} balls, {len(ref_)} caged -- the compiled verdicts the Python\'s',
                   got == ref_, sorted(got ^ ref_)[:6])
             caged += len(ref_)
