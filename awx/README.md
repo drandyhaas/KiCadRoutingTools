@@ -262,8 +262,9 @@ FANOUT_NETS="$NETS" FEEDBACK=FEEDBACK.json INCREMENTAL=tmp/e/fo.plan.json \
 ### The bus step on a real board
 
 `route_bus.py` is the bus step of the production chains: the
-`/plan-pcb-routing` skill's Step 1a, and the GUI's Bus tab, which runs it as
-the skill does. It takes a board
+`/plan-pcb-routing` skill's Step 1a, the GUI's Bus tab, and, with
+`--bus-step`, `py_router/autoroute.py`'s step 2a; each runs it as the skill
+does. It takes a board
 as the chain hands it on, finds its buses, and writes the board back with
 them laid, in the board's own frame:
 
@@ -387,7 +388,9 @@ is two groups': a bus that would share an array with an earlier group is
 left, named.
 
 `--find` prints the plan -- the buses in order and the parts not taken, each
-with why -- then the `--bus` line that names them, and stops.
+with why -- then whether the full-route ways run the step
+(`routing_defaults.BUS_STEP`, ON or OFF: which buses the plan skill plans it
+for), then the `--bus` line that names them, and stops.
 `--bus SRC:DEST`, repeated, names the buses and their order instead (DEST a
 part, or several, `U4+U3`: a group bus); the buses it names off one source
 are one group too, and a bus that shares an array with another source's is

@@ -246,6 +246,29 @@ for ref, fp in pcb.footprints.items():
         grid_cols, grid_rows = len(xs), len(ys)
 ```
 
+### Buses: ask the bus step (every board with a ball array)
+
+A board with a ball array (`route_bus.is_array`: a BGA, an LGA with interior
+balls) may carry buses the topo bus step routes whole (Step 1a). It finds them
+itself, at the chain's sizes -- run its `--find` (read-only, seconds) with the
+sizes Step 4 settles:
+
+```bash
+python3 -X utf8 awx/route_bus.py board.kicad_pcb --find \
+    --clearance-ceiling 0.1 --track-width 0.1 --via-size 0.35
+```
+
+Each line names a bus (source, destination or group, its nets, why it is one)
+or a part left to the router with why; the line before the last says whether the
+bus step is ON or OFF for the full-route ways (`routing_defaults.BUS_STEP`), and
+the last line is the `--bus` list. Put the buses in the plan's report, and plan
+Step 1a as that line says:
+
+- **ON**: for every bus `--find` lists (the step decides which). The plan
+  checker refuses a plan that leaves one to the fanouts (R21, with `--board`).
+- **OFF**: for a bus between two ball arrays, or a ball array and a QFN/QFP;
+  leave the other buses it lists to the fanouts and the router. R21 does not ask.
+
 ### Does this part actually BENEFIT from fanout? (check before planning it)
 
 A name/pad-count match is a candidate, not a decision. Fanout (escape routing)
@@ -1087,9 +1110,9 @@ If DDR signals detected:
   under a prefix the board proves is DRAM (#1247). Preview it with
   `classify_ddr_nets` (snippet in the DDR section below). Any DDR net it
   lists as not grouped needs its own `--length-match-group` patterns
-- If the DDR runs between two ball arrays (a SoC and its memory), plan the
-  topo bus step for it (Step 1a, experimental) -- `awx/route_bus.py --find`
-  names the bus.
+- A DDR between two ball arrays (a SoC and its memory) is a bus for the topo
+  bus step (Step 1a, experimental) -- `awx/route_bus.py --find` (Step 3) lists
+  it with the board's other buses.
 
 Report to user:
 - List of detected differential pairs (or "none found")
@@ -1700,14 +1723,16 @@ Based on the analysis, generate a step-by-step plan. The general order is:
    +3V3 pour ONE intact island, GND weld copper cut to a third, connectivity
    net-better, DRC clean. With planes poured signals-first style instead, the
    pour under a BGA arrives pre-shredded and every drop via needs repair welds.
-1a. **Buses between two ball arrays — the topo bus step (EXPERIMENTAL)** —
-   `awx/route_bus.py`, on the poured board, before any other fanout: each
-   array-to-array bus (DDR, LVDS, a QFN PHY's bus off a BGA) is planned and
-   laid whole -- its fanout at both arrays, the order and layers of every
-   lane, the vias -- and handed on protected. It is still experimental (the
-   `awx` research tree): **for now, use it on every such bus**, and check what
-   it hands on (Step 1a). The other arrays' fanouts follow it, round its
-   protected nets.
+1a. **Buses — the topo bus step (EXPERIMENTAL)** — `awx/route_bus.py`, on the
+   poured board, before any other fanout, on the buses Step 3's `--find` says:
+   with the bus step ON, every bus it lists (a ball array to another ball array
+   -- a DDR, an LVDS bus -- or to a fine-pitch row part: a QFN PHY, an FFC);
+   OFF, every bus between two ball arrays, or a ball array and a QFN/QFP. It
+   plans and lays each whole -- its fanout at both ends, the order and layers
+   of every lane, the vias -- handing it on protected. It is still experimental
+   (the `awx` research tree): check what it hands on (Step 1a). The other
+   arrays' fanouts follow it, round its protected nets. A board with no such
+   bus skips it.
 1b. **Fanout** (if needed) - Escape routing on the poured board. Exclude the
    plane nets (`"*" "!GND" "!VCC"`) — that exclusion marks them for automatic
    **plane-drop vias** (#424), and because the pour already exists the drop
@@ -1895,15 +1920,16 @@ route step's pour-launch and in-run finalize (everything else). Grade plane
 connectivity after the Step 2 route.
 ```
 
-### Step 1a: Route the array-to-array buses (the topo bus step — EXPERIMENTAL)
+### Step 1a: Route the buses (the topo bus step — EXPERIMENTAL)
 
 **Experimental.** `awx/route_bus.py` is the topological bus router of the `awx`
 research tree: it plans a bus WHOLE -- the order of every lane, which layer each
 runs on, where each changes layer, both ends' fanout -- before laying any copper,
 instead of routing the nets one at a time. It is still being developed and its
-problems are being fixed so it always beats the A* router on a bus. **For now,
-advise it for every bus between two ball arrays (or a ball array and a QFN/QFP),
-and say in the plan that it is experimental.** Measured, each the same chain with and without it (KiCad's count
+problems are being fixed so it always beats the A* router on a bus. **Run it on
+the buses Step 3's `--find` says -- ON, every bus it lists; OFF, every bus
+between two ball arrays (or a ball array and a QFN/QFP) -- and say in the plan
+that it is experimental.** Measured, each the same chain with and without it (KiCad's count
 of open nets on the finished board): zynq_ad9364 with four buses 10 against 30;
 sdi_mipi_conv 29 against 37; h616_lpddr4 2 to 4 against 5, with every LPDDR4 net
 connected and 0 skew violations against 48. One run each -- per-board spread is 2
