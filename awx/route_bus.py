@@ -2568,7 +2568,7 @@ def _route(board, out, src, dest, k, rounds, inproc, log, run_rules, json_out=No
     # (THE LATTICE'S CAPTURE, GROUP_ENDS_LATTICE=1 under ENDS_CAPTURE: the group's lattice reads each net's pads, the
     # bus's frame and a row part's escapes -- none of the source's fanout -- so the capture is written from the base
     # board here and the run ends: lattice_capture)
-    if not group and awx_settings.get('ENDS_CAPTURE') and (awx_settings.get('GROUP_ENDS_LATTICE') or '0') == '1':
+    if not group and awx_settings.get('ENDS_CAPTURE') and awx_settings.group_ends_lattice():
         import lattice_capture
         rc_ = lattice_capture.capture(base, src, dest, names, short,
                                       {**awx_settings.environ(), **(settings or {}), **STEP_SETTINGS,
@@ -6195,6 +6195,12 @@ def main():
     ap.add_argument('--find', action='store_true',
                     help='print the buses the step would route, in order, and the ones it would not, each with why, '
                          'then the --bus line that names them -- at the sizes given -- and stop')
+    import routing_defaults as _rd
+    ap.add_argument('--bus-step', action=argparse.BooleanOptionalAction, default=_rd.BUS_STEP,
+                    help='with --find: whether the full-route ways run the bus step, as its line before the --bus '
+                         'line says (ON: the plan skill plans it for every bus listed; OFF: for a bus between two ball '
+                         'arrays, or a ball array and a QFN/QFP). Default: routing_defaults.BUS_STEP, which main ships '
+                         'off; a route of the buses reads nothing from it')
     ap.add_argument('--bus', action='append', metavar='SRC:DEST',
                     help='a bus to route, in the order given (repeat for each), instead of the buses bus_plan finds; '
                          'DEST may be a row part (a QFN), and may name several parts, U4+U3 (a group bus, one source '
@@ -6203,8 +6209,11 @@ def main():
     import routing_defaults as defaults
     ap.add_argument('--k', type=int, help="the ladder's first K nets (default: the whole ladder)")
     ap.add_argument('--rounds', type=int, default=defaults.BUS_ROUNDS,
-                    help='the whole route\'s rounds at most, each a draw under the next seed (default '
-                         f'{defaults.BUS_ROUNDS})')
+                    help='rounds at most (default '
+                         f'{defaults.BUS_ROUNDS}): a group\'s, with the menus finding its ends '
+                         '(GROUP_ENDS_LATTICE=0) -- on the ball lattice, the default, a group runs one round whatever '
+                         'this says; a bus routed by itself (--src/--dest): its whole route\'s, each a draw under '
+                         'the next seed')
     ap.add_argument('--feedback-rounds', type=int, default=defaults.BUS_FEEDBACK_ROUNDS, metavar='F',
                     help='after each draw that leaves nets open, up to F of the rounds under its seed, the fanout '
                          'fed what the round before found (its crowded ends, its lanes over two vias, its open nets) '
@@ -6270,9 +6279,9 @@ def main():
         for ln in plan_lines(plan):
             print(ln)
         step = [f"{b['src']}:{b['dest']}" for b in plan['buses']]
-        import routing_defaults as defaults_
-        on_ = bool(defaults_.BUS_STEP)
-        print('the full-route ways: the bus step ' + ('ON' if on_ else 'OFF') + ' (routing_defaults.BUS_STEP) -- '
+        on_ = bool(a.bus_step)
+        print('the full-route ways: the bus step ' + ('ON' if on_ else 'OFF') + ' (routing_defaults.BUS_STEP, or '
+              '--bus-step) -- '
               + ('plan it for every bus listed; the plan checker\'s R21 holds the plan to that' if on_ else
                  'plan it for a bus between two ball arrays, or a ball array and a QFN/QFP; R21 does not ask'))
         print('the step: ' + (' '.join(f'--bus {s_}' for s_ in step) or 'no bus -- OUT the board as it came'))

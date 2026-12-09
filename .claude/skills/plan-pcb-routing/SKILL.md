@@ -260,9 +260,10 @@ python3 -X utf8 awx/route_bus.py board.kicad_pcb --find \
 
 Each line names a bus (source, destination or group, its nets, why it is one)
 or a part left to the router with why; the line before the last says whether the
-bus step is ON or OFF for the full-route ways (`routing_defaults.BUS_STEP`), and
-the last line is the `--bus` list. Put the buses in the plan's report, and plan
-Step 1a as that line says:
+bus step is ON or OFF for the full-route ways (`routing_defaults.BUS_STEP`; a
+session working on the bus step passes `--bus-step` to `--find` and to the plan
+checker instead of editing it), and the last line is the `--bus` list. Put the
+buses in the plan's report, and plan Step 1a as that line says:
 
 - **ON**: for every bus `--find` lists (the step decides which). The plan
   checker refuses a plan that leaves one to the fanouts (R21, with `--board`).
@@ -2126,8 +2127,9 @@ pitch, not the net class's diff-pair gap (DDR 0.093/0.093 on h616_lpddr4,
 routed at 0.24 mm centre to centre), so state it where impedance matters; a
 two-sided edge connector (fingers on both faces) and a coarse-pitch connector
 are left to the router (`--find` names them); a small pour on a routing layer
-can be cut, as above; a group of several buses off one large array can spend
-an hour or two in its ends model. None of these is a reason to skip it: what it
+can be cut, as above; a group of several buses off one large array can take
+most of an hour (the longest bus step of the seven test boards, four buses off
+one FPGA, ran 36 minutes). None of these is a reason to skip it: what it
 refuses or leaves open goes back to the A* chain as it came.
 
 ### Step 1b: Fanout U9 (PGA120) - All Non-Plane Nets
