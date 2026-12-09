@@ -18,11 +18,19 @@ elsewhere (the benches were judged over three: 0,0  0.3,0  0,0.7). route.py runs
 copper layer (the outer two at cost 1.0, the inner at 1.5), the supply nets as power nets, --escalation as given
 (fab, the toolchain's default, unless told), and writes OUT/<arm>[_shift]/<bench>.json.
 
-One line a bench (open nets, vias, the route's narrowings below the board's rules, seconds) and the totals.
+A bench whose board carries differential pairs (spec 'pairs', benches_pairs.txt) has them routed as pairs first:
+route_diff.py for the pair nets (each pair at its net class's width and gap), then route.py for every net. Each pair
+is graded twice: AT THE LATTICE (the lattice arm: pair_exits -- at each part laid, its two lanes out on one layer, no
+other lane's exit on that layer between them, in the order its destination asks), and AFTER THE ROUTE (route_diff's
+own report: coupled, or a coupled trunk with a short single-ended leg).
+
+One line a bench (open nets, vias, the route's narrowings below the board's rules, seconds; and the pairs) and the
+totals.
 """
 import argparse
 import concurrent.futures as cf
 import json
+import math
 import os
 import re
 import shutil
@@ -114,6 +122,90 @@ def shift_board(src, dst, dx, dy):
     copy_siblings(src, dst)
 
 
+def pair_exits(lat, pcb, spec):
+    """THE PAIRS AT THE LATTICE, read off the lattice's own report (`lat`, qfn_lattice's JSON: each part's exits
+    {net: [layer, x, y, via]}) and the board's pads: {pair: {part: verdict}} -- 'ok', or what is wrong: a leg not out,
+    the two on two layers, another lane's exit between them on their layer, or their order round the part the other
+    than their destination's (the partner's exits for the net where a partner laid it, else the net's nearest pad on
+    another part), each read by its angle round the part's middle"""
+    out = {}
+    parts = lat.get('parts') or {}
+
+    def ang(c, q):
+        return math.atan2(q[1] - c[1], q[0] - c[0])
+
+    def turn(a1, a2):
+        return (a2 - a1 + math.pi) % (2 * math.pi) - math.pi
+    for pn, nn in spec.get('pairs') or ():
+        name = pn[:-2] if pn.endswith('_P') else pn
+        for ref, r_ in sorted(parts.items()):
+            ex = r_.get('exits') or {}
+            mine = [n_ for n_ in (pn, nn) if n_ in ex or n_ in (r_.get('no_way') or ())]
+            if not mine:
+                continue
+            if len(mine) < 2 or pn not in ex or nn not in ex:
+                out.setdefault(name, {})[ref] = 'a leg not out'
+                continue
+            bx = r_['box']
+            c = ((bx[0] + bx[2]) / 2, (bx[1] + bx[3]) / 2)
+            ep, en = ex[pn], ex[nn]
+            if ep[0] != en[0]:
+                out.setdefault(name, {})[ref] = f'two layers ({ep[0]}, {en[0]})'
+                continue
+            ap, an = ang(c, ep[1:3]), ang(c, en[1:3])
+            d = turn(ap, an)
+            lo, w = (ap, d) if d > 0 else (an, -d)
+            between = [k for k, e in ex.items() if k not in (pn, nn) and e[0] == ep[0] and 1e-9 < turn(lo, ang(c, e[1:3])) < w - 1e-9]
+            if between:
+                out.setdefault(name, {})[ref] = f'{len(between)} lane(s) between them'
+                continue
+            dst = []
+            for n_ in (pn, nn):
+                q = next((parts[o]['exits'][n_][1:3] for o in sorted(parts) if o != ref and n_ in (parts[o].get('exits') or {})), None)
+                if q is None:
+                    net = next(v for v in pcb.nets.values() if v.name == n_)
+                    me = [x for x in net.pads if x.component_ref == ref]
+                    oth = [x for x in net.pads if x.component_ref != ref]
+                    x0 = me[0] if me else oth[0]
+                    o_ = min(oth, key=lambda q_: (math.hypot(q_.global_x - x0.global_x, q_.global_y - x0.global_y), q_.component_ref))
+                    q = (o_.global_x, o_.global_y)
+                dst.append(q)
+            dd = turn(ang(c, dst[0]), ang(c, dst[1]))
+            out.setdefault(name, {})[ref] = 'ok' if d * dd > 0 else 'the other order than its destination'
+    return out
+
+
+def route_pairs(src, mid, spec, grid, a, od, name):
+    """route_diff.py over the bench's pairs, a call for each width and gap their net classes give: the board it
+    leaves (`mid`), {pair: (outcome, coupled share)} from its own report, and the vias it laid"""
+    from list_nets import class_diff_pair_geometry, read_design_rules, resolve_net_class
+    rules = read_design_rules(src)
+    groups = {}
+    for pn, nn in spec['pairs']:
+        g = class_diff_pair_geometry(rules['classes'].get(resolve_net_class(pn, rules), {}), rules['classes'].get('Default'))
+        groups.setdefault(g, []).extend([pn, nn])
+    lay = spec['layers']
+    cur, got, nv = src, {}, 0
+    for gi, ((w, gap), nets) in enumerate(sorted(groups.items())):
+        out = mid if gi == len(groups) - 1 else mid[:-len('.kicad_pcb')] + f'_{gi}.kicad_pcb'
+        js = os.path.join(od, name + f'_diff{gi}.json')
+        rc = run(PY + ['py_router/route_diff.py', cur, out, '--nets', *nets, '--clearance', str(spec['clearance']),
+                       '--track-width', str(w), '--diff-pair-gap', str(gap), '--via-size', str(spec['via']), '--via-drill', str(spec['drill']),
+                       '--escalation', a.escalation, '--no-fix-drc-settings', '--grid-step', grid, '--layers', *lay,
+                       '--layer-costs', *['1.0' if i in (0, len(lay) - 1) else '1.5' for i in range(len(lay))], '--json-out', js],
+                 os.path.join(od, name + f'_diff{gi}.log'), env=dict(os.environ, PYTHONHASHSEED='0'))
+        try:
+            d = json.load(open(js))
+        except (OSError, ValueError):
+            raise RuntimeError(f'{name}: route_diff rc={rc}, no JSON')
+        for r_ in d.get('pair_reports') or ():
+            cop = r_.get('copper') or {}
+            got[r_['pair']] = (r_['outcome'], cop.get('coupled_share'))
+        nv += d.get('total_vias') or 0
+        cur = out
+    return cur, got, nv
+
+
 def one(b, a, od):
     name = bench_name(b)
     t0 = time.time()
@@ -153,6 +245,29 @@ def one(b, a, od):
     for e in ('.kicad_pro', '.kicad_pcb'):
         if os.path.exists(out[:-len('.kicad_pcb')] + e):
             os.remove(out[:-len('.kicad_pcb')] + e)
+    tail = ''
+    if spec.get('pairs'):
+        # (the pairs first, as pairs: then every net)
+        sys.path[:0] = [os.path.join(ROOT, 'py_router')]
+        if a.arm == 'lattice':
+            import contextlib
+            import io
+            from kicad_parser import parse_kicad_pcb
+            with contextlib.redirect_stdout(io.StringIO()):
+                pcb_ = parse_kicad_pcb(raw)
+            ex = pair_exits(json.load(open(os.path.join(od, name + '_lattice.json'))), pcb_, spec)
+            bad = {k: v for k, v in ex.items() if any(x != 'ok' for x in v.values())}
+            tail += f' exits {sum(1 for v in ex.values() for x in v.values() if x == "ok")}/{sum(len(v) for v in ex.values())}' + (f' {bad}' if bad else '')
+        mid = os.path.join(od, name + '_pairs.kicad_pcb')
+        for e in ('.kicad_pro', '.kicad_pcb'):
+            if os.path.exists(mid[:-len('.kicad_pcb')] + e):
+                os.remove(mid[:-len('.kicad_pcb')] + e)
+        try:
+            src, prs, nv = route_pairs(src, mid, spec, grid, a, od, name)
+        except RuntimeError as e_:
+            return f'{name:<24} {e_}'
+        cpl = sum(1 for o_, _sh in prs.values() if o_ in ('coupled', 'partial'))
+        tail += f' pair_vias {nv} coupled {cpl}/{len(spec["pairs"])}' + (f' {dict((k, v[0]) for k, v in prs.items() if v[0] not in ("coupled", "partial"))}' if cpl < len(spec['pairs']) else '')
     sup = spec['supply_nets']
     lay = spec['layers']
     cmd = PY + ['py_router/route.py', src, out, '--nets', '*', '--no-bga-zones', '--max-ripup', '5'] + sizes + [
@@ -169,7 +284,7 @@ def one(b, a, od):
                  | set(d.get('ripped_open') or []))
     narrow = (d.get('design_rules') or {}).get('count', 0)
     return (f'{name:<24} open {len(opn):>2} (signal {sum(1 for n in opn if n not in sup):>2}) vias {d.get("total_vias")!s:>4} '
-            f'narrowed {narrow:>3} {time.time() - t0:6.0f}s {opn if opn else ""}')
+            f'narrowed {narrow:>3} {time.time() - t0:6.0f}s {opn if opn else ""}' + tail)
 
 
 def main(argv=None):

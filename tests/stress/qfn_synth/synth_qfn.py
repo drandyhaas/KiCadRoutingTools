@@ -112,6 +112,14 @@ for _n, _f in list(FAMILIES.items()):
         _nets = {n_ for n_, _l in _f['pours']}
         _p = ([('GND', 'In1.Cu')] if 'GND' in _nets else []) + ([('+3V3', f'In{_L - 2}.Cu')] if '+3V3' in _nets else [])
         FAMILIES[f'{_n}L{_L}'] = dict(_f, layers=_L, pours=_p)
+# PAIR FAMILIES: a family again with `pairs` differential pairs (name + 'dp'): each two signal pins side by side, named
+# DP<i>_P / DP<i>_N, going together to one destination -- a part of two pads on the rings or two pads of one connector
+# row -- in an order of their own, of a net class (DIFF) with its own width and gap (PAIR_RULES). The rest of the bench
+# is the family's own (its generator seeded by the family's name)
+PAIR_RULES = {'fine': (0.1, 0.12), 'std': (0.15, 0.2), 'coarse': (0.25, 0.25)}     # (width, gap)
+for _n, _k in (('q32p5', 3), ('q56p4', 4), ('q20p65', 2), ('q32p65', 3), ('q36p5', 3), ('q68p4', 5), ('q40p4', 3),
+               ('q48p4', 4), ('q64p5', 4), ('q56p4L6', 4)):
+    FAMILIES[_n + 'dp'] = dict(FAMILIES[_n], pairs=_k, rng=_n)
 
 
 class B:
@@ -239,19 +247,43 @@ def supply_layout(f, pins, rnd):
     return kind
 
 
+def choose_pairs(f, pins, kind, prnd):
+    """DIFF PAIRS: f['pairs'] of them, each two signal pins side by side on one face (no two pairs abutting), its P on
+    either pin -- [(leader pin, follower pin, the leader is P)], the leader the lower pin"""
+    face = {p[0]: p[5] for p in pins}
+    sig = [p[0] for p in pins if kind.get(p[0], 'sig') == 'sig']
+    cand = [(a, b_) for a, b_ in zip(sig, sig[1:]) if b_ == a + 1 and face[a] == face[b_]]
+    prnd.shuffle(cand)
+    out, used = [], set()
+    for a, b_ in cand:
+        if len(out) >= f.get('pairs', 0):
+            break
+        if {a - 1, a, b_, b_ + 1} & used:
+            continue
+        used |= {a, b_}
+        out.append((a, b_, prnd.random() < 0.5))
+    return sorted(out)
+
+
 def build(family, order, seed=0, multi=0, fill=0.0):
     f = FAMILIES[family]
-    rnd = random.Random(seed * 1000 + sum(map(ord, family)))
+    rnd = random.Random(seed * 1000 + sum(map(ord, f.get('rng', family))))
     layers = LAYER_IDS[f['layers']]
     clr, trk, via, drill = RULES[f['rules']]
     b = B(layers)
     pins = qfn_pins(f)
     kind = supply_layout(f, pins, rnd)
     NET = {'pwr': '+3V3', 'gnd': 'GND', 'rail': 'VCORE', 'nc': ''}
+    # (the pairs, chosen on a generator of their own: the rest of the bench is its sibling's without pairs)
+    prnd = random.Random(seed * 7919 + sum(map(ord, family)) + 1)
+    pairs = choose_pairs(f, pins, kind, prnd) if f.get('pairs') else []
+    rename = {}
+    for i_, (a, b_, a_p) in enumerate(pairs):
+        rename[a], rename[b_] = (f'DP{i_}_P', f'DP{i_}_N') if a_p else (f'DP{i_}_N', f'DP{i_}_P')
     qpads = []; sig = []
     for num, x, y, sx, sy, face in pins:
         k = kind.get(num, 'sig')
-        net = NET.get(k, 'S%02d' % num)
+        net = rename.get(num) or NET.get(k, 'S%02d' % num)
         qpads.append((str(num), x, y, sx, sy, net))
         if k == 'sig': sig.append(dict(num=num, x=x, y=y, face=face, net=net, a=math.atan2(y, x)))
     if f['ep']:
@@ -303,6 +335,28 @@ def build(family, order, seed=0, multi=0, fill=0.0):
             conn.append((s, pool[i::K]))
     elif order != 'same':
         raise SystemExit('unknown order ' + order)
+    # --- a PAIR goes where its leader (its lower pin) goes: one destination for both nets -- a part of two pads side by
+    # side on the rings, or two pads side by side in one row of a connector -- the two in an order of their own
+    by_num = {q['num']: q for q in sig}
+    for a, b_, a_p in pairs:
+        lead, fol = by_num[a], by_num[b_]
+        fol['lead'], fol['t'] = lead, lead['t']
+        pq, nq = (lead, fol) if a_p else (fol, lead)
+        lead['unit'] = [pq, nq] if prnd.random() < 0.5 else [nq, pq]
+    if pairs:
+        ring_sig = [q for q in ring_sig if 'lead' not in q]
+        conn = [(s, [q for q in nets if 'lead' not in q]) for s, nets in conn]
+        for s, nets in conn:
+            # (each row filled in the dealt order, a pair kept within one row)
+            units = [q['unit'] if 'unit' in q else [q] for q in nets]
+            per_row = (sum(len(u_) for u_ in units) + 1) // 2
+            rows = [[], []]
+            for u_ in units:
+                rows[0 if len(rows[0]) + len(u_) <= per_row else 1].extend(u_)
+            nets[:] = rows[0] + rows[1]
+            for row, qs in enumerate(rows):
+                for j, q in enumerate(qs):
+                    q['slot'] = (row, j, per_row)
     # --- ring destinations: along the inner ring in order of the wanted position, sliding past a taken slot or
     # a corner; what slides too far goes to the outer ring
     def corner_free(s, D):
@@ -331,8 +385,20 @@ def build(family, order, seed=0, multi=0, fill=0.0):
         else:
             raise SystemExit('no room on the rings for ' + q['net'])
     rn = 0
+    dn = 0
     for q in ring_sig:
-        x, y, (ox, oy) = q['pos']; rn += 1
+        x, y, (ox, oy) = q['pos']
+        if 'unit' in q:
+            # (a pair's part: its two pads side by side along the ring, in the pair's order)
+            dn += 1
+            tx, ty = abs(oy), abs(ox)
+            pads = []
+            for i_, (m_, o_) in enumerate(zip(q['unit'], (-0.45, 0.45))):
+                pads.append((str(i_ + 1), tx * o_, ty * o_, 0.5 if tx else 0.8, 0.8 if tx else 0.5, m_['net']))
+                m_['pos'] = (x + tx * o_, y + ty * o_, (ox, oy))
+            b.fp('D%d' % dn, 'Package_TO_SOT_SMD:pair_synth', CX + x, CY + y, pads)
+            continue
+        rn += 1
         if ox == 0: pads = [('1', 0, -oy * 0.8, 0.9, 0.8, q['net']), ('2', 0, oy * 0.8, 0.9, 0.8, '')]
         else: pads = [('1', -ox * 0.8, 0, 0.8, 0.9, q['net']), ('2', ox * 0.8, 0, 0.8, 0.9, '')]
         b.fp('R%d' % rn, 'Resistor_SMD:R_0603_1608Metric', CX + x, CY + y, pads)
@@ -344,6 +410,8 @@ def build(family, order, seed=0, multi=0, fill=0.0):
         pads = []
         for i, q in enumerate(nets):
             row, j = divmod(i, per_row)
+            if 'slot' in q:
+                row, j, per_row = q['slot']
             u = (j - (per_row - 1) / 2) * 0.5
             v = -0.9 if row == 0 else 0.9            # row 0 toward the part
             if s == 'E': pads.append((str(i + 1), v, u, 1.2, 0.3, q['net'])); q['pos'] = (D + v, u, (1, 0))
@@ -426,12 +494,16 @@ def build(family, order, seed=0, multi=0, fill=0.0):
                 pours=[[n_, l] for n_, l in f['pours'] if n_ in nets_used],
                 supply_nets=sorted(n_ for n_ in ('GND', '+3V3', 'VCORE') if n_ in nets_used),
                 signals=len(sig), pins=len(pins), crossings_asked=best)
+    if pairs:
+        pw, pg = PAIR_RULES[f['rules']]
+        spec.update(pairs=[sorted((by_num[a]['net'], by_num[b_]['net']), key=lambda n_: not n_.endswith('_P')) for a, b_, _ap in pairs],
+                    pair_width=pw, pair_gap=pg)
     return b, spec
 
 
 def project(spec):
     clr, trk, via, drill = spec['clearance'], spec['track'], spec['via'], spec['drill']
-    return {"board": {"design_settings": {"rules": {
+    pro = {"board": {"design_settings": {"rules": {
         "min_clearance": clr, "min_copper_edge_clearance": 0.3, "min_hole_clearance": 0.2,
         "min_hole_to_hole": 0.25, "min_through_hole_diameter": drill, "min_track_width": min(trk, 0.1),
         "min_via_annular_width": 0.1, "min_via_diameter": via}}},
@@ -440,6 +512,11 @@ def project(spec):
                                       "diff_pair_width": trk, "microvia_diameter": 0.3, "microvia_drill": 0.1}],
                          "netclass_patterns": []},
         "meta": {"filename": "synth.kicad_pro", "version": 3}}
+    if spec.get('pairs'):
+        ns = pro['net_settings']
+        ns['classes'].append(dict(ns['classes'][0], name='DIFF', diff_pair_width=spec['pair_width'], diff_pair_gap=spec['pair_gap']))
+        ns['netclass_patterns'].append({'netclass': 'DIFF', 'pattern': 'DP*'})
+    return pro
 
 
 if __name__ == '__main__':
