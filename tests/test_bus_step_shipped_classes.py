@@ -12,6 +12,9 @@ class at 0.2 mm and a Wide class at 0.4 mm with nets in it, OUT's project after 
 2. run at --clearance 0.2: the lanes stand closer than Wide asks, so Wide is clamped to 0.2 too;
 3. run at --clearance 0.4 (bus_clearance's, with --board-rules): every class kept -- Wide stays 0.4, and Default
    stays 0.2 (the Default class is lowered only, never raised).
+
+It passes on main too, by design: shipped_rules is not changed here. It pins the behaviour autoroute.bus_clearance
+relies on (test_autoroute_bus_step tests that change), so a change to the clamp that broke it fails here.
 """
 import contextlib
 import io
