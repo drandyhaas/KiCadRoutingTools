@@ -34,7 +34,7 @@ A third case boxes SIG10 as well: no assignment escapes the whole side,
 the greedy stagger already reaches the best count, and the output must
 equal main's (23 escaped, no joint search).
 
-    python3 tests/test_NNNN_qfn_joint_escape.py
+    python3 tests/test_2140_qfn_joint_escape.py
 """
 import json
 import math
