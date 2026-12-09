@@ -886,9 +886,17 @@ pad's own rail's ties stand); an escape the chain's fanout of a part lost,
 the ties on the ground that escape takes on the board untied
 (`_escape_ways`). A tie goes by the piece (`pieces_of`: a rail
 run pad to pad a piece a span), and no distance round a pad decides which.
+What that leaves of the copper the piece met, joined to nothing -- its
+removal changes no join among its net's pads, the board read as the pass
+that laid the ties read it -- goes with it (`left_joining_nothing`: of a
+stub to a test point a take-out took the run from the lane and left a via
+and two runs on the pad). The pads tied are counted on the board as it
+ends, those the ties join to a pad of their net that was not being tied
+(`tied_by_copper`, check_connected's test): copper merely touching a pad
+does not tie it, and a via whose barrel overlaps it does.
 The nets that plan has no way for on the group's board as its lanes left it
 are named in the log (`tests/test_622_supply_ties_packs.py`,
-`tests/test_622_tie_gate.py`).
+`tests/test_622_tie_gate.py`, `tests/test_622_tie_takeout_remnants.py`).
 
 #### Each source's buses, one group
 

@@ -1575,7 +1575,7 @@ def _nearest_piece(pcb, name, pieces, own, gone=()):
     return list(best[1]) if best else []
 
 
-def _tie_gate(board, base_b, tied_b, tracks, vs, g, g0, names, boxed=(), ways0=None, stubs=()):
+def _tie_gate(board, base_b, tied_b, tracks, vs, g, g0, names, boxed=(), ways0=None, stubs=(), bare_nets=None):
     """WHAT A TIE STEP'S OWN TIES CUT OFF OR WALLED IN, ANSWERED -- one gate for the supply ties (_supply_ties) and for
     the ties of the loads the lanes cut (_cut_ties). BASE_B: the board the step's ties were laid on; TIED_B: that board
     with them (`tracks`, `vs` as field_ties._pass returns them), graded `g` where BASE_B graded `g0`; BOARD the board
@@ -1602,7 +1602,9 @@ def _tie_gate(board, base_b, tied_b, tracks, vs, g, g0, names, boxed=(), ways0=N
       * AN ESCAPE THE CHAIN'S FANOUT OF A PART LOSES (`stubs` [(part, net name, the ground that escape takes on
         BASE_B -- _escape_ways)]: the chain's own fanouts asked of both boards, _fanouts_lost) has the ties
         standing on that ground taken out; a tie of the escape's own net stands.
-    A tie goes by the PIECE (field_ties.pieces_of: a rail's run pad to pad is a piece a span).
+    A tie goes by the PIECE (field_ties.pieces_of: a rail's run pad to pad is a piece a span), and what that leaves
+    of the copper it met, joined to nothing, goes with it (field_ties.left_joining_nothing, the board read as the
+    pass that laid the ties read it: `bare_nets` as field_ties._tie_view takes them, None for the board as it stands).
 
     Returns (tracks, vs, told): the step's ties as they now stand, laid on TIED_B in place (a way laid for a load is
     one of them), and what was done, a phrase each -- [] where nothing named could be answered: the caller's verdict
@@ -1672,10 +1674,22 @@ def _tie_gate(board, base_b, tied_b, tracks, vs, g, g0, names, boxed=(), ways0=N
     if drop:
         gone = {id(o) for o in drop}
         gone = {id(o) for pc in pieces if any(id(o) in gone for o in pc) for o in pc}
+        t0_, v0_ = tracks, vs
         tracks, vs = [t for t in tracks if id(t) not in gone], [v for v in vs if id(v) not in gone]
         with contextlib.redirect_stdout(io.StringIO()):
             copy_board(base_b, tied_b)
         field_ties.relay(tied_b, tracks, vs)
+        # (...AND WHAT THE TAKE-OUT LEFT OF A PIECE JOINED TO NOTHING, taken out with it (field_ties.left_joining_nothing,
+        # the board read as the pass that laid the ties read it: `bare_nets`): a take-out goes by the span between pads,
+        # and of a stub to a test point it took the run from the lane and left a via and two runs on the pad)
+        dead = {id(o) for o in field_ties.left_joining_nothing(tied_b, t0_, v0_, gone, bare_nets)}
+        if dead:
+            n_t, n_v = sum(1 for t in tracks if id(t) in dead), sum(1 for v in vs if id(v) in dead)
+            tracks, vs = [t for t in tracks if id(t) not in dead], [v for v in vs if id(v) not in dead]
+            with contextlib.redirect_stdout(io.StringIO()):
+                copy_board(base_b, tied_b)
+            field_ties.relay(tied_b, tracks, vs)
+            told.append(f'what that left joined to nothing taken out too ({n_t} track(s), {n_v} via(s))')
     return tracks, vs, told
 
 
@@ -1787,17 +1801,19 @@ def _supply_ties(board, step_out, step_json, sj, grp, log, chain=None):
         tr2, vs2, did = _tie_gate(board, step_out, tied_b, got['tracks'], got['vs'], g, g0, names_,
                                   boxed=new_b + new_p, ways0=ways0,
                                   stubs=[(ref, nm, fan_ways[ref, nm]) for ref, nets in new_f for nm in nets
-                                         if (ref, nm) in fan_ways])
+                                         if (ref, nm) in fan_ways], bare_nets=list(got.get('bare_nets') or ()))
         if not did:
             break
-        pcb_t = parse_kicad_pcb_quiet(tied_b)
-        now = {(q.component_ref, q.pad_number) for fp_ in pcb_t.footprints.values() for q in fp_.pads
-               if field_ties.joined(pcb_t, q)}
-        got = dict(got, tracks=tr2, vs=vs2, segments=len(tr2), vias=len(vs2),
-                   tied=[(p_.component_ref, p_.pad_number) for p_ in got['pads']
-                         if (p_.component_ref, p_.pad_number) in now])
+        got = dict(got, tracks=tr2, vs=vs2, segments=len(tr2), vias=len(vs2))
         told += did
         lap += 1
+    # THE PADS TIED, counted on the board as it ends: those the ties standing join to their net, read as the pass read
+    # the board (field_ties.tied_by_copper) -- not those some copper of their net touches (a take-out of a tie's middle
+    # left its end on a test point, and the pad was counted tied), nor only those a piece of the pass ended on (a pad a
+    # via's barrel overlaps off its centre is joined, and route.py laid nothing for it)
+    now = field_ties.tied_by_copper(tied_b, got['pads'], got.get('bare_nets') or ())
+    got = dict(got, tied=[(p_.component_ref, p_.pad_number) for p_ in got['pads']
+                          if (p_.component_ref, p_.pad_number) in now])
     left = sorted({f'{p_.component_ref}.{p_.pad_number}' for p_ in got['pads']} - {f'{r_}.{n_}' for r_, n_ in got['tied']})
     said = (f'{len(got["tied"])} of {len(got["pads"])} pad(s) beneath {", ".join(parts)} and at its packs that a pour '
             f'alone joined, or no copper, tied by copper -- {got["segments"]} tracks, {got["vias"]} vias'

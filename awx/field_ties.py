@@ -25,6 +25,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PYR = os.path.join(HERE, '..', 'py_router')
@@ -231,6 +232,113 @@ def joined(pcb, p):
                and abs(x - p.global_x) <= hx and abs(y - p.global_y) <= hy
                for s in pcb.segments if not getattr(s, 'graphic', False)
                for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y)))
+
+
+def _tie_view(board, bare_nets=()):
+    """the board file `board` as a tie pass reads it, parsed: lay_after's (`bare_nets` a list, maybe empty) without the
+    outer layers' pours of a net poured on an inner layer too, or of `bare_nets` (without_outer_pours); as it stands,
+    every pour read, with `bare_nets` None (_cut_ties' pass: a load is tied to its own island, on whatever layer).
+    Returns (the board, {net id: its tracks}, {net id: its vias}, {net id: its zones})"""
+    from copy_board import copy_board
+    tmp = tempfile.mkdtemp(prefix='field_ties.', dir=os.path.dirname(os.path.abspath(board)))
+    try:
+        view = os.path.join(tmp, 'view.kicad_pcb')
+        with contextlib.redirect_stdout(io.StringIO()):
+            copy_board(board, view)
+        cu = list(_load(view).board_info.copper_layers)
+        if cu and bare_nets is not None:        # (a board that declares no copper layer has no outer pour to leave out)
+            without_outer_pours(view, [cu[0], cu[-1]], bare_nets)
+        pcb = _load(view)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    segs, vias, zones = (collections.defaultdict(list) for _ in range(3))
+    for s in pcb.segments:
+        if not getattr(s, 'graphic', False):
+            segs[s.net_id].append(s)
+    for v in pcb.vias:
+        vias[v.net_id].append(v)
+    for z in pcb.zones or ():
+        zones[z.net_id].append(z)
+    return pcb, segs, vias, zones
+
+
+def _joins(pcb, nid, segs, vias, zones):
+    """{(ref, x, y) of a pad of net `nid`: the ids of its pieces} -- check_connected's test, zones credited, as the
+    grade's open_on reads a net"""
+    import check_connected as _cc
+    ps = [q for q in pcb.nets[nid].pads if q.pad_type != 'np_thru_hole']
+    with contextlib.redirect_stdout(io.StringIO()):
+        r = _cc.check_net_connectivity(nid, segs, vias, ps, zones, pcb_data=pcb)
+    comp = collections.defaultdict(set)
+    for (x, y, _layer, ref), c in (r.get('pad_components') or {}).items():
+        comp[(ref, round(x, 4), round(y, 4))].add(c)
+    return comp
+
+
+def _pad_key(q):
+    return q.component_ref, round(q.global_x, 4), round(q.global_y, 4)
+
+
+def tied_by_copper(board, pads, bare_nets=()):
+    """THE PADS OF `pads` [Pad] THAT COPPER TIES TO THEIR NET on the board file `board`: {(ref, pad number)} -- those
+    one piece (check_connected's test, zones credited, as the grade's open_on reads a net) with a pad of their net that
+    is none of `pads`, on the board as lay_after's pass reads it (_tie_view). A pad some copper of its net merely
+    touches is not tied by it (joined): a take-out of a tie's middle left its end on a test point, and the pad was
+    counted tied; and a pad a via's barrel overlaps off its centre is (route.py laid nothing for it)"""
+    want = {(p.component_ref, p.pad_number) for p in pads}
+    pcb, segs, vias, zones = _tie_view(board, list(bare_nets))
+    out = set()
+    for nid in sorted({p.net_id for p in pads if p.net_id in pcb.nets}):
+        ps = [q for q in pcb.nets[nid].pads if q.pad_type != 'np_thru_hole']
+        comp = _joins(pcb, nid, segs[nid], vias[nid], zones[nid])
+        anchor = {c for q in ps if (q.component_ref, q.pad_number) not in want for c in comp.get(_pad_key(q), ())}
+        out |= {(q.component_ref, q.pad_number) for q in ps
+                if (q.component_ref, q.pad_number) in want and comp.get(_pad_key(q), set()) & anchor}
+    return out
+
+
+def left_joining_nothing(board, tracks, vs, gone, bare_nets=None):
+    """THE COPPER A TAKE-OUT LEFT JOINED TO NOTHING: of the ties `tracks`, `vs` (as _pass returns them) of which the
+    items `gone` (ids) were taken out and the rest stand on the board file `board`, each REMNANT -- what stands of a
+    piece of one net whose copper meets (pieces(): a run's end on another run, a run or a via in a via) and lost some
+    of it to the take-out -- whose copper taken away changes no join among its net's pads, read as the pass that laid
+    the ties reads the board (_tie_view: `bare_nets` as it takes them; check_connected's test). A take-out goes by the span between pads (pieces_of), and of a stub to
+    a test point it took the run from the lane and left the rest standing on the pad, a via and two runs joined to
+    nothing else; a remnant that still joins a pad to its net -- a tie whose run beyond its via was taken out -- stands.
+    Returns the remnants' tracks and vias (the objects given), [] where none"""
+    items = [('s', types.SimpleNamespace(start_x=t['start'][0], start_y=t['start'][1], end_x=t['end'][0],
+                                         end_y=t['end'][1], width=t['width'], layer=t['layer'], net_id=t['net_id'], o=t))
+             for t in tracks] + \
+        [('v', types.SimpleNamespace(x=v['x'], y=v['y'], size=v['size'], net_id=v['net_id'], o=v)) for v in vs]
+    by_pc = collections.defaultdict(list)
+    for _k, o, pc in pieces([o for k, o in items if k == 's'], [o for k, o in items if k == 'v']):
+        by_pc[pc].append(o.o)
+    rest = [[o for o in pc if id(o) not in gone] for pc in by_pc.values()
+            if any(id(o) in gone for o in pc) and any(id(o) not in gone for o in pc)]
+    if not rest:
+        return []
+    pcb, segs, vias, zones = _tie_view(board, bare_nets)
+    r3 = lambda v: round(v, 3)      # noqa: E731
+    out = []
+    for rem in rest:
+        nid = rem[0]['net_id']
+        if nid not in pcb.nets:
+            continue
+        ks = {(t['layer'], r3(t['start'][0]), r3(t['start'][1]), r3(t['end'][0]), r3(t['end'][1]))
+              for t in rem if 'start' in t}
+        kv = {(r3(v['x']), r3(v['y'])) for v in rem if 'x' in v}
+        s_without = [s for s in segs[nid] if (s.layer, r3(s.start_x), r3(s.start_y), r3(s.end_x), r3(s.end_y)) not in ks]
+        v_without = [v for v in vias[nid] if (r3(v.x), r3(v.y)) not in kv]
+
+        def parts(comp):
+            groups = collections.defaultdict(set)
+            for k, cs in comp.items():
+                groups[min(cs)].add(k)
+            return {frozenset(g) for g in groups.values()}
+        if parts(_joins(pcb, nid, segs[nid], vias[nid], zones[nid])) == \
+                parts(_joins(pcb, nid, s_without, v_without, zones[nid])):
+            out += rem
+    return out
 
 
 def _pass(field, nets, pads, wayouts, within=None, outer=False, bare_outer=False, bare_nets=(), together=False,
@@ -847,8 +955,8 @@ def lay_after(board, arrays, log=None, packs=(), lanes=()):
     The pass is the chain's own (route.py on those pads' nets), on a copy of the board read WITHOUT the pours of its
     outer layers (those of a net poured on an inner layer too), every other net with copper protected, so it rips
     nothing and the lanes stand as laid; of what it lays, the pieces that reach one of those pads are kept. Returns
-    {'pads': those pads, 'tied': the ones the kept copper reaches, 'segments', 'vias', 'tracks', 'vs', 'secs'} --
-    None with no such pad"""
+    {'pads': those pads, 'tied': the ones the kept copper reaches, 'segments', 'vias', 'tracks', 'vs', 'bare_nets': the
+    nets whose outer pours the pass did not read for being a pack's rail, 'secs'} -- None with no such pad"""
     import time
     t0 = time.time()
     a = _load(board)
@@ -873,11 +981,12 @@ def lay_after(board, arrays, log=None, packs=(), lanes=()):
     pads = pads + rail + stub
     if not pads:
         return None
-    got = _pass(board, {a.nets[p.net_id].name for p in pads}, pads, (), bare_outer=True,
-                bare_nets={a.nets[p.net_id].name for p in rail}, together=bool(stub))
+    bare = {a.nets[p.net_id].name for p in rail}
+    got = _pass(board, {a.nets[p.net_id].name for p in pads}, pads, (), bare_outer=True, bare_nets=bare,
+                together=bool(stub))
     if not got['tied'] and got['exit'] and log:
         log(f'  supply ties: the pass ended with exit {got["exit"]} -- ({board[:-len(".kicad_pcb")]}.ties.log)')
-    return dict(got, pads=pads, secs=time.time() - t0)
+    return dict(got, pads=pads, bare_nets=sorted(bare), secs=time.time() - t0)
 
 
 def beneath_nets(pcb, arrays, skip=()):
