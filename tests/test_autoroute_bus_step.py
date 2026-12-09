@@ -36,6 +36,9 @@
    plans no bus step, its analysis carries no bus record and says the step is
    off, and every array's fanout is an ordinary row; with neither flag it
    plans the bus step exactly when routing_defaults.BUS_STEP is on.
+9. --keep-placement with --bus-step: the bus step moves the parts by its
+   arrays, so the bus record says it will not run and why, its row says NOT
+   RUN, and every array's fanout is an ordinary row.
 """
 import contextlib
 import io
@@ -148,6 +151,20 @@ def test_switch():
     has = any(r['tool'] == 'bus' for r in p.get('steps', []))
     expect(has == on and a.get('bus_step') is on,
            f"neither flag: the bus step planned iff routing_defaults.BUS_STEP ({on}): planned {has}")
+
+
+def test_keep_placement():
+    print("--keep-placement")
+    p, prose = _plan(BUS, flags=('--bus-step', '--keep-placement'))
+    row = {r['tag']: r for r in p.get('steps', [])}
+    missing = (p.get('bus') or {}).get('missing') or ''
+    expect('--keep-placement' in missing and 'moves the parts' in missing,
+           f"the bus record says the step will not run, and why ({missing!r})")
+    expect('NOT RUN' in row.get('bus', {}).get('why', ''), "the bus row says it will not run")
+    expect(row.get('fanout_U3') and not row['fanout_U3'].get('optional')
+           and not row.get('fanout_U4', {}).get('optional', True),
+           "...and the arrays' fanouts are ordinary rows")
+    expect(any('--keep-placement' in ln for ln in prose), "the run says so in its prose too")
 
 
 class Scripted(AP.ChainEvents):
@@ -412,6 +429,7 @@ def main():
     test_plan()
     test_no_ortools()
     test_switch()
+    test_keep_placement()
     test_bus_step()
     test_run_plan()
     test_handoff()
