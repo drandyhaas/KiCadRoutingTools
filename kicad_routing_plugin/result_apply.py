@@ -622,7 +622,7 @@ def apply_classes(board, rows, pcbnew):
 
 # -------------------------------------------------------------- the whole
 
-NOTHING_TO_CHANGE =("Nothing to change: the open board already matches the "
+NOTHING_TO_CHANGE = ("Nothing to change: the open board already matches the "
                      "result -- its parts, locks, tracks, vias and zones.")
 
 
