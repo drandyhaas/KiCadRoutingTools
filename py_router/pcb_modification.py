@@ -3154,6 +3154,36 @@ def sweep_dangling_via_branches(board, net_ids, protected_ids=frozenset(),
     def keep_out(item):
         return _locked(item) or id(item) in protected_ids
 
+    def in_own_fill(segs):
+        """``inside(x, y, layer)``: the point lies in one of the net's FILLED
+        copper shapes on that layer (``graphic_ring``, a circle on its true
+        radius) -- None where the net has none. A track end there joins the
+        shape, as KiCad's connectivity and check_net_connectivity have it; the
+        shape's strokes alone are its outline, and an end past them, in the
+        interior, touches none."""
+        fills = {}
+        for g in segs:
+            ring = getattr(g, 'graphic_ring', None)
+            if ring and getattr(g, 'graphic', False):
+                fills.setdefault((id(ring), g.layer),
+                                 (g.layer, getattr(g, 'graphic_circle', None),
+                                  list(ring)))
+        if not fills:
+            return None
+        shapes = list(fills.values())
+
+        def inside(x, y, layer):
+            for L, circle, ring in shapes:
+                if L != layer:
+                    continue
+                if circle:
+                    if math.hypot(x - circle[0], y - circle[1]) <= circle[2]:
+                        return True
+                elif len(ring) >= 3 and point_in_polygon(x, y, ring):
+                    return True
+            return False
+        return inside
+
     def _end_is_free(s, at_start, orig, segs, vias, pads, degree, seg_index):
         """Does ``s``'s end join nothing (check_weird's dangling-end test)?
         ``orig`` is the net's segment ``s`` stands in for in the models."""
@@ -3290,7 +3320,15 @@ def sweep_dangling_via_branches(board, net_ids, protected_ids=frozenset(),
                           if keep_out(x) or getattr(x, 'graphic', False)]
             _fixed_ids = {id(x) for x in fixed_segs}
             cands = [x for x in segs if id(x) not in _fixed_ids]
-            _kept, dead = prune_dead_end_segments(cands, fixed_segs, vias, pads)
+            # (an end INSIDE the net's own filled art joins it. The run
+            # routes to such an island at a terminal it adds in the shape's
+            # interior and takes away before this sweep (art_terminals), and
+            # the strokes are the outline alone: read by them, the leg that
+            # joined a filled rectangle at its middle was a dead tail, went,
+            # and the island shipped unjoined on a net graded whole.)
+            _in_fill = in_own_fill(segs)
+            _kept, dead = prune_dead_end_segments(cands, fixed_segs, vias, pads,
+                                                  fill_anchor=_in_fill)
             if dead:
                 did = {id(x) for x in dead}
                 t_segs = [x for x in segs if id(x) not in did]
@@ -3312,6 +3350,10 @@ def sweep_dangling_via_branches(board, net_ids, protected_ids=frozenset(),
             # the other end's tail.
             for x, _end in [(x, e) for x in segs if id(x) not in _fixed_ids
                             for e in (True, False)]:
+                if _in_fill is not None and (
+                        _in_fill(x.start_x, x.start_y, x.layer)
+                        or _in_fill(x.end_x, x.end_y, x.layer)):
+                    continue
                 _tr = trim_tail_at_body_anchor(
                     x, segs, vias, pads, via_pts=via_pts, pad_pts=pad_pts,
                     degree=degree, seg_index=seg_index, cell=1.0,
