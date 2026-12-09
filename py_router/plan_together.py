@@ -97,7 +97,20 @@ it gives, a pass at a time:
        pour beyond the cut or to the other copper of its net. Measured: the pad the plane step most often gave a via
        by taking a signal up;
      - a via may land on any piece of its net's pour that two or more of the net's pads stand over, not on the
-       largest piece alone. Measured: a pour in two large pieces, the pads over the second with no via at all.
+       largest piece alone. Measured: a pour in two large pieces, the pads over the second with no via at all;
+     - ...AND SUCH A PIECE IS ITSELF JOINED TO THE POUR'S MAIN BODY BY THE PLAN (piece_joins) -- a piece two or
+       more pads stand over, the one this reading made the pour's own ground; a sliver round one pad's via is left
+       as it was. A piece of a pour
+       that is not its main body joins its pads to one another and to nothing else: read as the pour's own ground
+       and no more, its join was no route of the plan -- the net is poured, so it is no net of the plan's, and its
+       pads have their vias, so none is a pad with no via -- and it was left to the net's own search, asked after
+       two hundred routes. A rail's piece under an array, two balls and a capacitor on it, then had its one corridor
+       to the rest crossed by two signals the plan had laid, and the rail shipped open; on the plan's other grid the
+       same two signals kept to their columns and the search got through. The join is a start as a pad's via is:
+       from the copper of the net that stands in the piece (its vias and plated pads, read by the fill model; or
+       the pads over it where none does yet) to the main body of one of the net's pours, within TAP_REACH and the
+       piece's own gap to it, or to copper of the net that stands in a main body -- negotiated with the signals,
+       and kept or left to the plane step as a via is. Named 'NET at PART.PAD piece'.
 KICAD_PLAN_TAPS_PADS="PART.PAD, ..." names pads outright: each has its copper from the plan's first round. It is
 what a second run of the same step is given for the pads the first left stranded after ALL its routes -- the
 search's too, and the repairs', which a plan cannot foresee (the chain does it: autoroute.feed_back).
@@ -268,7 +281,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     LC = [c / 1000.0 if c > 0 else -1.0 for c in config.get_layer_costs()]
     routable = [i for i in range(nL) if LC[i] > 0]
     rep = dict(nets=0, planned=0, boxed=[], shared=[], close=[], partial=[], part=[], keepout=[], rounds=0, vias=0,
-               seconds=0.0, asks={}, ask_legs={}, taps=dict(named=[]))
+               seconds=0.0, asks={}, ask_legs={}, taps=dict(named=[], joins=[]))
     soft = set(soft or ()) & set(net_ids)
     bounds = pcb.board_info.board_bounds
     if not routable or not bounds:
@@ -326,6 +339,76 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                   if sg.layer in lidx and (K(sg.start_x, sg.start_y), lidx[sg.layer]) in seen],
                  [(pt, li) for pt, li in seen if pt in at_pad and li in routable]),
             tap=(zl, [(q.global_x, q.global_y) for q in pads_], [(v.x, v.y) for v in vias[nid]], list(more)))
+
+    def piece_joins(nid, zl, pieces):
+        """THE JOINS OF A POUR'S PIECES THAT ARE NOT ITS MAIN BODY (the module's text), each a start: the copper of
+        the net that stands in such a piece of a pour of `zl` that the plan reads as the pour's own ground (two or
+        more of the net's pads stand over it: tap_nets' `pieces`) -- a via or a plated pad of one of `pieces`, read
+        by the fill model; or, where none does, a pad over the piece, whose via will -- and that no copper joins to
+        a main body. Copper in one piece, on any layer, is one start: a route
+        from it to a main body of the net's pours (within TAP_REACH and the piece's own gap to it) or to copper of
+        the net that stands in one."""
+        size = {K(v.x, v.y): v.size for v in vias[nid]}
+
+        def held(pads_, seen):
+            # (where the piece's copper joins every layer: its vias, its plated pads)
+            return sorted({(pt, size[pt]) for pt, _li in seen if pt in size}
+                          | {(K(q.global_x, q.global_y), min(q.size_x, q.size_y)) for q in pads_ if q.drill})
+        zl = [(li, w) for li, w in zl if w is not None and w.pieces and w.main]
+        cut, joined, linked = [], [], set()       # (cut: [(a copper piece, {(layer, fill piece): its ground})])
+        for pc in pieces:
+            hp = held(*pc)
+            labs = [(li, w, w.piece_at(x, y, sz)) for (x, y), sz in hp for li, w in zl]
+            if any(c == w.main for _li, w, c in labs):
+                # (joined to a main body: so is every other piece of a pour its copper stands in)
+                joined.append(pc)
+                linked |= {(li, c) for li, _w, c in labs if c}
+                continue
+            # (...A PIECE THE PLAN READS AS THE POUR'S OWN GROUND -- two or more of the net's pads stand over it --
+            # and no other: a sliver of a plane round one ball's via was never such ground, its ball is joined by
+            # its net's own search or the plane step as before, and a join asked for each -- eleven on one board,
+            # one of them thirty-five millimetres for a gap of four -- took the corridor of a net the plan does not
+            # see, which then shipped open)
+            at = {(li, c): w for li, w, c in labs if w.owns(c)}
+            if not hp:
+                for q in pc[0]:
+                    for li, w in zl:
+                        c = w.piece_at(q.global_x, q.global_y)
+                        if c != w.main and w.owns(c):
+                            at[li, c] = w
+            if at:
+                cut.append((pc, at))
+        # (the copper pieces that share a piece of a pour, on any layer, are one group)
+        group = list(range(len(cut)))
+
+        def find(a):
+            while group[a] != a:
+                group[a] = group[group[a]]
+                a = group[a]
+            return a
+        first = {}
+        for k, (_pc, at) in enumerate(cut):
+            for key in at:
+                group[find(k)] = find(first.setdefault(key, k))
+        out = []
+        for root in sorted({find(k) for k in range(len(cut))}):
+            mem = [cut[k] for k in range(len(cut)) if find(k) == root]
+            keys = {key: w for _pc, at in mem for key, w in at.items()}
+            if any(key in linked for key in keys):
+                continue
+            pcs = [pc for pc, _at in mem]
+            src = [pc for pc in pcs if held(*pc)] or pcs      # (the copper that stands in the piece, where any does)
+            pads_ = sorted((q for pc in src for q in pc[0]), key=lambda q: (str(q.component_ref), str(q.pad_number)))
+            seen = set().union(*(pc[1] for pc in src))
+            more = sorted({(pt, l_) for pc in joined for pt, l_ in pc[1] if l_ in routable})
+            st = tap_start(nid, pads_, seen, [(li, w.main_only()) for li, w in zl], more)
+            st['name'] += ' piece'
+            zl_, pts, own_v, more_ = st['tap']
+            st['tap'] = (zl_, pts + [pt for pc in src for pt, _sz in held(*pc)], own_v, more_)
+            st['reach'] = TAP_REACH + min(w.gap(c) for (_li, c), w in keys.items())
+            st['join'] = [pc[0][0] for pc in pcs]
+            out.append(st)
+        return out
 
     def rest_of(nid, pads_, off=()):
         """the points of the net's other copper: its other pieces' pads, track ends and vias, on the layers routed
@@ -428,6 +511,12 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                     rep['taps']['named'].append(f'{net.name} at {pads_[0].component_ref}.{pads_[0].pad_number}')
                 starts.append(tap_start(nid, pads_, seen, z_, more))
                 tap_of[nid, id(pads_[0])] = starts[-1]
+            # ...AND THE POUR'S PIECES THAT ARE NOT ITS MAIN BODY (piece_joins): each one's join a start of the plan
+            for st in piece_joins(nid, zl, pieces):
+                starts.append(st)
+                rep['taps']['joins'].append(st['name'])
+                for q in st['join']:
+                    tap_of.setdefault((nid, id(q)), st)
             continue
         if len(pieces) < 2:
             continue
@@ -701,7 +790,8 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             # A SUPPLY PAD'S VIA: from the piece to any place within TAP_REACH of a pad of it on a layer its net
             # pours on (where the pour is the net's), or to a via the net has within the reach
             zl, pts, own_v, more = s['tap']
-            kr = max(1, int(round(TAP_REACH / h)))
+            reach_ = s.get('reach', TAP_REACH)    # (a piece's join: its gap to the main body more -- piece_joins)
+            kr = max(1, int(round(reach_ / h)))
             tgt = {li * N + cell(*pt) for pt, li in more}
             for x, y in pts:
                 i_, j_ = G(x) - I0, G(y) - J0
@@ -715,7 +805,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                     # -- its own pad's --, and a track's end there would stand nearer that copper than the spacing)
                     tgt.update(u for u in (li * N + jj[ok] * W + ii[ok]).tolist() if OWN[u] in (0, s['nid']))
                 for vx, vy in own_v:
-                    if math.hypot(vx - x, vy - y) <= TAP_REACH and any(
+                    if math.hypot(vx - x, vy - y) <= reach_ and any(
                             where is None or bool(where.contains_xy(np.array([vx]), np.array([vy]))[0])
                             for _li, where in zl):
                         tgt.update(L * N + cell(vx, vy) for L in routable)
@@ -1451,7 +1541,8 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         for s, zl in again:
             old.append((s, s['path'], s['tap']))
             stamp(s, -1)
-            s['tap'] = (zl,) + tuple(s['tap'][1:])
+            # (a piece's join ends on the pour's main body as the routes leave it, never on a piece again)
+            s['tap'] = ([(li_, w_.main_only()) for li_, w_ in zl] if s.get('join') else zl,) + tuple(s['tap'][1:])
             ready(s)
             s['again'] = s.get('again', 0) + 1
             rep['taps']['again'] = rep['taps'].get('again', 0) + 1
@@ -1606,6 +1697,36 @@ def tap_nets(pcb, tap_ids, mode=1, model_of=None, pieces=False):
             self.fill = fill
             self.main = fill.largest_component() if fill is not None else 0
             self.good = np.array(sorted({self.main} | set(also)), dtype=np.int64)
+            self.pieces = bool(pieces)
+            self._far = None
+
+        def piece_at(self, x, y, size=0.0):
+            """the piece of the fill a point -- a via or a hole of `size` there -- stands in, as the fill model
+            answers it (query_component: its label; 0 where there is no fill, or no model)"""
+            c = self.fill.query_component(x, y, size) if self.fill is not None else 0
+            return int(c or 0)
+
+        def owns(self, c):
+            """whether the piece `c` is ground the plan reads as the pour's own"""
+            return bool(c) and bool(np.isin(c, self.good))
+
+        def main_only(self):
+            """this ground with the pour's MAIN BODY alone its own: where the join of another piece ends"""
+            import copy as _copy
+            w = _copy.copy(self)
+            w.good = np.array([self.main], dtype=np.int64)
+            return w
+
+        def gap(self, c):
+            """the least distance (mm) from the fill's piece `c` to its main body"""
+            f = self.fill
+            if f is None or not self.main:
+                return 0.0
+            if self._far is None:
+                from scipy import ndimage
+                self._far = ndimage.distance_transform_edt(f.labels != self.main) * f.cell
+            m = f.labels == c
+            return float(self._far[m].min()) if m.any() else 0.0
 
         def contains_xy(self, xs, ys):
             xs, ys = np.asarray(xs, dtype=float), np.asarray(ys, dtype=float)
@@ -1922,6 +2043,11 @@ def plan_run(pcb_data, config, net_ids, net_clearances=None, tap_ids=()):
                          if tc else '')
               + (f"; left to the plane step: {', '.join(n.split('/')[-1] for n in tl[:8])}"
                  f"{', ...' if len(tl) > 8 else ''}" if tl else ''), flush=True)
+        jn = rep['taps'].get('joins') or []
+        if jn:
+            jk = [n for n in jn if n not in tl]
+            print(f"Plan: {len(jk)} of {len(jn)} piece(s) of a pour off its main body joined to it by the same plan "
+                  f"({', '.join(n.split('/')[-1] for n in jn[:8])}{', ...' if len(jn) > 8 else ''})", flush=True)
         for k, (n_isl, names, again) in enumerate(rep['taps'].get('passes') or ()):
             print(f"Plan: pass {k + 1} over the pads not joined with the plan's routes laid: {n_isl} island(s), "
                   f"{len(names)} with no via and no way of its own to one"

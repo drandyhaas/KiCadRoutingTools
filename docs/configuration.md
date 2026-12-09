@@ -1119,6 +1119,10 @@ fill, and runs its rounds again from what it gives, a pass at a time:
   which has no other layer to take a via to, is given copper of its own layer to the pour beyond the cut or to the
   other copper of its net; and a via may land on any piece of its net's pour that two or more of the net's pads
   stand over, not on the largest alone (a pour in two large pieces left the pads over the second with no via).
+  Such a piece is itself joined to the pour's main body by the plan: a route from the net's copper standing in the
+  piece to the main body, or to copper of the net standing in one, negotiated with the signals as a pad's via is
+  (`Plan: N of M piece(s) of a pour off its main body joined to it by the same plan`; a join is named
+  `NET at PART.PAD piece`).
 
 The run prints `Plan: pass K over the pads not joined with the plan's routes laid: ...` for each pass. A pass
 after the first ends once 8 of its rounds have left no fewer routes on shared ground than the pass before it left

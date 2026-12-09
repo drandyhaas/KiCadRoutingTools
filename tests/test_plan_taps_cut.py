@@ -30,6 +30,15 @@ process on the parsed board, the knobs in the environment as the step reads them
 7. The plan's verdict alone (KICAD_PLAN_ONLY, what a caller asks of a board before the step runs) names THE SUPPLY
    PADS IT FOUND NO PLACE FOR A VIA, `taps_boxed`: the pocket with its mouth walled shut, a pad under the pad on the
    far face -- no via stands anywhere its copper reaches. The pocket with its mouth open names none.
+8. KICAD_PLAN_TAPS_CUT=3 -- A PIECE OF A POUR THAT IS NOT ITS MAIN BODY IS JOINED TO IT BY THE PLAN: a pour a track of
+   another net on its own layer parts in two, two plated pads of the net standing in each piece. The second piece is
+   ground two pads stand over, and the plan read it as the pour's own: nothing joined it to the main body, the
+   signals were planned across the way it had, and the rail's own search came after them all. The plan now lays that
+   join as a route of its own, from the piece's copper to copper standing in the main body. With the knob off it
+   asks none. A THIRD piece, one plated pad standing in it, is no ground the plan ever read as the pour's own (a
+   sliver one pad stands over): it is asked no join -- its pad is its net's own search's, as before. A join asked
+   for every such sliver laid one of thirty-five millimetres for a gap of four, across the one corridor of a net
+   the plan does not see.
 
 The lines that say "knob off", check 2's level 2 (which lays nothing on that board) and check 6 are the controls:
 they hold on a tree without the knobs too. Every other line names a knob and fails there, the knob being read by
@@ -64,9 +73,10 @@ def check(what, ok, detail=''):
     print(('ok   ' if ok else 'FAIL ') + what + (f' -- {detail}' if detail else ''))
 
 
-def write_board(path, pads, zones, w=20, h=20):
+def write_board(path, pads, zones, w=20, h=20, tracks=()):
     """a board: `pads` [(ref, x, y, net name, kind, size x, size y)] -- kind 'th' a plated hole on every layer, else
-    the layer of an SMD pad --, `zones` [(net name, layer, outline)], the outline (0, 0)-(w, h)"""
+    the layer of an SMD pad --, `zones` [(net name, layer, outline)], `tracks` [(net name, layer, x1, y1, x2, y2,
+    width)], the outline (0, 0)-(w, h)"""
     U = lambda: str(uuid.uuid4())  # noqa: E731
     nid = {n: i + 1 for i, n in enumerate(sorted({p[3] for p in pads} | {z[0] for z in zones}))}
     L = ['(kicad_pcb', '\t(version 20241229)', '\t(generator "pcbnew")', '\t(generator_version "9.0")',
@@ -88,6 +98,9 @@ def write_board(path, pads, zones, w=20, h=20):
               f'\t\t(connect_pads yes (clearance {CLEAR}))', '\t\t(min_thickness 0.2) (filled_areas_thickness no)',
               '\t\t(fill yes (thermal_gap 0.3) (thermal_bridge_width 0.3))',
               '\t\t(polygon (pts ' + ' '.join(f'(xy {x} {y})' for x, y in pts) + '))', '\t)']
+    for net, layer, x1, y1, x2, y2, wd in tracks:
+        L.append(f'\t(segment (start {x1} {y1}) (end {x2} {y2}) (width {wd}) (layer "{layer}") (net {nid[net]}) '
+                 f'(uuid "{U()}"))')
     for (x1, y1), (x2, y2) in (((0, 0), (w, 0)), ((w, 0), (w, h)), ((w, h), (0, h)), ((0, h), (0, 0))):
         L.append(f'\t(gr_line (start {x1} {y1}) (end {x2} {y2}) (stroke (width 0.1) (type default)) (layer "Edge.Cuts") (uuid "{U()}"))')
     L.append(')')
@@ -307,6 +320,35 @@ with tempfile.TemporaryDirectory() as td:
           f'taps_boxed {shut.get("taps_boxed")}' if 'taps_boxed' in shut else 'the verdict names no supply pad')
     check('7. ...and the pocket with its mouth open names none', wide.get('taps_boxed') == [] and 'G at P.1' in
           (wide.get('ways') or {}), f'taps_boxed {wide.get("taps_boxed")}; a way for {sorted(wide.get("ways") or {})}')
+
+    # ---- 8. a piece of a pour off its main body: its join a route of the plan
+    pads_ = [('L1', 4.0, 5.0, 'R', 'th', 0.8, 0.8), ('L2', 4.0, 8.0, 'R', 'th', 0.8, 0.8),
+             ('R1', 15.0, 5.0, 'R', 'th', 0.8, 0.8), ('R2', 15.0, 8.0, 'R', 'th', 0.8, 0.8),
+             ('X1', 15.0, 16.0, 'R', 'th', 0.8, 0.8),
+             ('WP', 18.5, 18.5, 'W', 'F.Cu', 0.4, 0.4),
+             ('S1', 3.0, 16.0, 'S', 'F.Cu', 0.4, 0.4), ('S2', 6.0, 16.0, 'S', 'F.Cu', 0.4, 0.4),
+             ('T1', 3.0, 3.0, 'T', 'F.Cu', 0.4, 0.4), ('T2', 6.0, 3.0, 'T', 'F.Cu', 0.4, 0.4)]
+    p8 = os.path.join(td, 'two_pieces.kicad_pcb')
+    write_board(p8, pads_, [('R', 'In1.Cu', FULL)], tracks=[('W', 'In1.Cu', 12.0, 0.6, 12.0, 19.4, 0.3),
+                                                            ('W', 'In1.Cu', 12.0, 12.0, 19.4, 12.0, 0.3)])
+    taps, routes, lines = plan(p8, ['S', 'T'], KICAD_PLAN_TAPS_CUT=3)
+    join = [k for k in taps if k.endswith(' piece')]
+    said8 = [ln for ln in lines if 'off its main body' in ln]
+    tracks8, vias8 = taps.get(join[0], ([], [])) if join else ([], [])
+    ends8 = {(x, y) for x1, y1, x2, y2, _L in tracks8 for x, y in ((x1, y1), (x2, y2))}
+    check('8. KICAD_PLAN_TAPS_CUT=3: the second piece of the pour is joined to the main body by the plan -- one join, '
+          'from a pad standing in the piece to a pad standing in the main body',
+          bool(join) and join[0] == 'R at R1.1 piece' and bool(tracks8)
+          and bool(ends8 & {(15.0, 5.0), (15.0, 8.0)}) and bool(ends8 & {(4.0, 5.0), (4.0, 8.0)})
+          and len(said8) == 1,
+          f'{join}; {len(tracks8)} track(s), {len(vias8)} via(s); ' + ('; '.join(said8) if said8 else
+                                                                      'the plan asks no join for the piece'))
+    check('8. ...and the third piece, one pad standing in it, is asked none: a sliver was never the pour\'s own ground',
+          join == ['R at R1.1 piece'] and not any('X1' in ln for ln in said8),
+          f'{join}' + ('' if join == ['R at R1.1 piece'] else ' -- a join is asked for a sliver one pad stands over'))
+    taps, routes, lines = plan(p8, ['S', 'T'])
+    check('8. knob off: no join is asked', not [k for k in taps if k.endswith(' piece')]
+          and not [ln for ln in lines if 'off its main body' in ln], f'{sorted(taps)}')
 
 print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)
