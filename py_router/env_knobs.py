@@ -370,6 +370,11 @@ def refresh() -> None:
     except ValueError:
         g['POUR_LAUNCH_FRAG'] = 1.0
     g['GATE_DEBUG'] = _truthy('KICAD_GATE_DEBUG')
+    # Mirror pads (opt-in, mirror_pads.py): the bus nets of a part mirrored
+    # by a part on the other face get shared vias, stubs and an inner trunk
+    # before the main route; `plan` lays them and routes nothing.
+    _mp = _s('KICAD_MIRROR_PADS').strip().lower()
+    g['MIRROR_PADS'] = '' if _mp in ('', '0', 'false', 'off', 'no') else _mp
     g['NO_SWEEP_PLATED'] = _truthy('KICAD_NO_SWEEP_PLATED')
     g['NO_SOFT_JOINT_BRIDGE'] = _truthy('KICAD_NO_SOFT_JOINT_BRIDGE')
     # #811 collinear merge (default ON, KICAD_MERGE_COLLINEAR=0 ablates).
