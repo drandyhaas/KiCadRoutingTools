@@ -386,7 +386,7 @@ class Array:
     # array's below; a row part on four faces answers its own (QfnArray)
     kind = 'bga'
     shares_sites = False        # (balls of a poured net with a via site in common tied as one, lattice_ends.prepare)
-    reads_keepouts = False      # (the board's keep-out areas kept off the lattice's points and via sites: _keep_out)
+    reads_keepouts = True       # (the board's keep-out areas kept off the lattice's points and via sites: _keep_out)
     ko_sites = frozenset()      # (...the via sites a keep-out area takes)
     served = frozenset()        # (pad numbers whose copper the board already joins to their net: no plan of the array's)
 
@@ -854,7 +854,6 @@ class QfnArray(Array):
     middle; a pad the board already joins to its net by a via in it is served (no plan of the array's)."""
     kind = 'qfn'
     shares_sites = True
-    reads_keepouts = True
 
     def __init__(self, pcb, ref, layers, rules, other_c, pairs=False, geo=None, lanes=None, dests=None, partners=None):
         self.ref, self.layers = ref, layers
