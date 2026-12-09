@@ -2705,6 +2705,22 @@ def own_uuid_from_text(block_text: str) -> str:
     return ''
 
 
+# A FLAT footprint shape, matched whole: `(fp_xxx child child ...)` whose every
+# child is `(name atoms...)` or one level deeper (`(stroke (width w) (type t))`),
+# each atom a bare token or a quoted string with no paren and no backslash in
+# it. Such a block is balanced by construction and none of its parens is
+# quoted, so where this matches at a `(`, its end IS the paren
+# `find_matching_paren` walks to -- found in one C-level match instead of a
+# search per paren. A shape it does not fit (an fp_poly's nested pts, a string
+# with an escape) is walked as before. A board whose footprints carry their
+# mechanical drawings as tens of thousands of fp_lines (97 000 on one
+# eight-layer board, 17 of its 20 MB) spent most of every parse walking them.
+_FLAT_ATOM = r'(?:[^()"\\\s]+|"[^"\\()]*")'
+_FLAT_CHILD = r'\(\w+(?:\s+' + _FLAT_ATOM + r')*\s*\)'
+_FLAT_FP_SHAPE = re.compile(
+    r'\(fp_\w+(?:\s+(?:' + _FLAT_CHILD + r'|\(\w+(?:\s+' + _FLAT_CHILD + r')+\s*\)))+\s*\)')
+
+
 def find_matching_paren(content: str, open_idx: int) -> int:
     """Return the index just past the ``)`` matching the ``(`` at ``open_idx``.
 
@@ -2725,6 +2741,7 @@ def find_matching_paren(content: str, open_idx: int) -> int:
     n = len(content)
     search = _PAREN_OR_QUOTE.search
     find_quote = content.find
+    flat = _FLAT_FP_SHAPE.match
     while True:
         m = search(content, i)
         if m is None:
@@ -2732,6 +2749,15 @@ def find_matching_paren(content: str, open_idx: int) -> int:
         j = m.start()
         c = content[j]
         if c == '(':
+            if content.startswith('(fp_', j):
+                # a flat shape, matched whole (_FLAT_FP_SHAPE): the walk's own
+                # end of it. At depth 0 it is the block asked for.
+                ms = flat(content, j)
+                if ms is not None:
+                    if depth == 0:
+                        return ms.end()
+                    i = ms.end()
+                    continue
             depth += 1
             i = j + 1
         elif c == ')':
@@ -7304,6 +7330,13 @@ def extract_segments(content: str, name_to_id: Dict[str, int] = None) -> List[Se
 
             _mark_from = len(segments)
             for tag, blk in _footprint_shapes(_gcontent, _fstart, fp_text):
+                if '.Cu"' not in blk:
+                    # no quoted name ends in .Cu, so _blk_fields would give no
+                    # copper layer (its names are the quoted tokens of the
+                    # layer / layers field): the shape is skipped as below,
+                    # without its four field searches. Most shapes of a
+                    # footprint are silk, fab and user drawings.
+                    continue
                 layers, w, nid, uuid = _blk_fields(blk)
                 if not layers:
                     continue
@@ -7380,6 +7413,42 @@ def _iter_zone_blocks(content: str):
         yield body, in_footprint
 
 
+_ZONE_START = re.compile(r'\r?\n([\t ]*)\(zone(?=[\s(])')
+
+
+def _zone_starts(content: str):
+    """The matches `re.finditer(_ZONE_START, content)` gives, in its order,
+    found from each `(zone` by `str.find` instead of trying the pattern at
+    every line break of the file (a 20 MB board has half a million, and the
+    scan ran forty times a parse).
+
+    A match of the pattern ends at a `(zone` and begins at the line break
+    before the run of tabs and spaces in front of it -- at the `\r` of a
+    `\r\n`. So each `(zone` is walked back over its indentation to that line
+    break and the pattern is tried there alone; a `(zone` with anything else
+    before it on its line, or with no token boundary after it, matches
+    nowhere, as in the scan. Matches cannot overlap (each ends at its own
+    `(zone`), so finditer's leftmost-first order is the order of the `(zone`s.
+    """
+    pos = 0
+    while True:
+        i = content.find('(zone', pos)
+        if i < 0:
+            return
+        pos = i + 5
+        j = i
+        while j > 0 and content[j - 1] in '\t ':
+            j -= 1
+        if j == 0 or content[j - 1] != '\n':
+            continue
+        j -= 1
+        if j > 0 and content[j - 1] == '\r':
+            j -= 1
+        m = _ZONE_START.match(content, j)
+        if m is not None and m.end() == i + 5:
+            yield m
+
+
 def _iter_zone_spans(content: str):
     """Yield `(offset, body, in_footprint)` for each ``(zone ...)`` block: the
     offset of its opening paren in `content`, which names the footprint block
@@ -7403,9 +7472,8 @@ def _iter_zone_spans(content: str):
     # polygon points are stored in BOARD coordinates, except under a
     # `(transform ...)` pose, where they are in the footprint's own frame and
     # are carried to the board here.
-    zone_start_pattern = r'\r?\n([\t ]*)\(zone(?=[\s(])'
     own_frame = None
-    for start_match in re.finditer(zone_start_pattern, content):
+    for start_match in _zone_starts(content):
         indent = start_match.group(1)
         in_footprint = indent.count('\t') >= 2 or \
             ('\t' not in indent and len(indent) >= 4)
