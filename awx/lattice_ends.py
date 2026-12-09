@@ -1545,7 +1545,7 @@ def couple_starts(R, bp, bn, pl, inner):
     if not out and 'ball' in holds.values() and not inner:
         return [], f'its legs leave single-ended, short: between two vias alone a gap holds it, and its balls stand within {UNCOUPLED_MM} mm of the array\'s edge'
     if not out:
-        return [], f'its balls stand either side of no gap that holds it ({", ".join(f"{"xy"[a_]}: {g_}" for a_, g_ in sorted(holds.items()))} gaps do)'
+        return [], f'its balls stand either side of no gap that holds it ({", ".join("xy"[a_] + ": " + str(g_) for a_, g_ in sorted(holds.items()))} gaps do)'
     return out, None
 
 
