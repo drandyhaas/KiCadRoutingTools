@@ -122,12 +122,42 @@ def shift_board(src, dst, dx, dy):
     copy_siblings(src, dst)
 
 
+NRM = {'N': (0, -1), 'S': (0, 1), 'W': (-1, 0), 'E': (1, 0)}
+
+
+def hand(d, p, n):
+    """the side of the way d a pair's P stands on beside its N: +1 / -1, 0 where neither -- two tracks laid side by side
+    keep it from end to end, so a pair's legs leave the lattice with the hand they arrive with, or cross"""
+    c = d[0] * (p[1] - n[1]) - d[1] * (p[0] - n[0])
+    return 0 if abs(c) < 1e-6 else (1 if c > 0 else -1)
+
+
+def row_face(pcb, a, b):
+    """the face (N, E, S, W) of the row part on which pads a and b stand side by side in one row, read off the pads
+    themselves: two pads of one part, both longer across their row than along it, on one line along the row, the part's
+    middle on the side the face is not; None where they are not so"""
+    if a.component_ref != b.component_ref or a.component_ref not in pcb.footprints:
+        return None
+    fp = pcb.footprints[a.component_ref]
+    if len(fp.pads) < 6:
+        return None
+    cx = sum(p.global_x for p in fp.pads) / len(fp.pads)
+    cy = sum(p.global_y for p in fp.pads) / len(fp.pads)
+    if abs(a.global_y - b.global_y) < 1e-3 and a.size_y > 1.2 * a.size_x and b.size_y > 1.2 * b.size_x:
+        return 'N' if a.global_y < cy else 'S'
+    if abs(a.global_x - b.global_x) < 1e-3 and a.size_x > 1.2 * a.size_y and b.size_x > 1.2 * b.size_y:
+        return 'W' if a.global_x < cx else 'E'
+    return None
+
+
 def pair_exits(lat, pcb, spec):
     """THE PAIRS AT THE LATTICE, read off the lattice's own report (`lat`, qfn_lattice's JSON: each part's exits
-    {net: [layer, x, y, via]}) and the board's pads: {pair: {part: verdict}} -- 'ok', or what is wrong: a leg not out,
-    the two on two layers, another lane's exit between them on their layer, or their order round the part the other
-    than their destination's (the partner's exits for the net where a partner laid it, else the net's nearest pad on
-    another part), each read by its angle round the part's middle"""
+    {net: [layer, x, y, via, face]}, its box) and the board's pads: {pair: {part: verdict}} -- 'ok', or what is wrong: a
+    leg not out, the two on two layers, another lane's exit between them on their layer (read round the part's middle),
+    or the hand they leave with (out of the face they stand on) other than the hand they arrive with at their
+    destination: into the partner's face where a partner laid the net, into a row part's row where the two pads stand
+    in one (row_face), else across the line between the two pads from the part's side ('undecided' where that is not
+    one way)"""
     out = {}
     parts = lat.get('parts') or {}
 
@@ -136,6 +166,10 @@ def pair_exits(lat, pcb, spec):
 
     def turn(a1, a2):
         return (a2 - a1 + math.pi) % (2 * math.pi) - math.pi
+
+    def face(bx, q):
+        d = {'W': abs(q[0] - bx[0]), 'E': abs(q[0] - bx[2]), 'N': abs(q[1] - bx[1]), 'S': abs(q[1] - bx[3])}
+        return min(d, key=d.get)
     for pn, nn in spec.get('pairs') or ():
         name = pn[:-2] if pn.endswith('_P') else pn
         for ref, r_ in sorted(parts.items()):
@@ -159,19 +193,32 @@ def pair_exits(lat, pcb, spec):
             if between:
                 out.setdefault(name, {})[ref] = f'{len(between)} lane(s) between them'
                 continue
-            dst = []
-            for n_ in (pn, nn):
-                q = next((parts[o]['exits'][n_][1:3] for o in sorted(parts) if o != ref and n_ in (parts[o].get('exits') or {})), None)
-                if q is None:
+            h_out = hand(NRM[face(bx, ep[1:3])], ep[1:3], en[1:3])
+            # (where they arrive: the partner's exits for the nets, into its face; else the nets' pads elsewhere)
+            o_ = next((o for o in sorted(parts) if o != ref and pn in (parts[o].get('exits') or {}) and nn in parts[o]['exits']), None)
+            if o_ is not None:
+                qp, qn = parts[o_]['exits'][pn], parts[o_]['exits'][nn]
+                f_ = qp[4] if len(qp) > 4 and qp[4] == (qn[4] if len(qn) > 4 else None) else face(parts[o_]['box'], qp[1:3])
+                h_in = hand((-NRM[f_][0], -NRM[f_][1]), qp[1:3], qn[1:3])
+            else:
+                dp_ = []
+                for n_ in (pn, nn):
                     net = next(v for v in pcb.nets.values() if v.name == n_)
                     me = [x for x in net.pads if x.component_ref == ref]
                     oth = [x for x in net.pads if x.component_ref != ref]
-                    x0 = me[0] if me else oth[0]
-                    o_ = min(oth, key=lambda q_: (math.hypot(q_.global_x - x0.global_x, q_.global_y - x0.global_y), q_.component_ref))
-                    q = (o_.global_x, o_.global_y)
-                dst.append(q)
-            dd = turn(ang(c, dst[0]), ang(c, dst[1]))
-            out.setdefault(name, {})[ref] = 'ok' if d * dd > 0 else 'the other order than its destination'
+                    dp_.append(min(oth, key=lambda q_: (math.hypot(q_.global_x - me[0].global_x, q_.global_y - me[0].global_y), q_.component_ref)))
+                dst = [(q_.global_x, q_.global_y) for q_ in dp_]
+                # (two pads of a row part side by side on one row: into that row -- its face's outward way, reversed)
+                rf = row_face(pcb, dp_[0], dp_[1])
+                if rf is not None:
+                    h_in = hand((-NRM[rf][0], -NRM[rf][1]), dst[0], dst[1])
+                else:
+                    v = (dst[1][0] - dst[0][0], dst[1][1] - dst[0][1])
+                    nd = (-v[1], v[0])
+                    m = ((dst[0][0] + dst[1][0]) / 2 - c[0], (dst[0][1] + dst[1][1]) / 2 - c[1])
+                    dm = nd[0] * m[0] + nd[1] * m[1]
+                    h_in = 0 if abs(dm) < 0.2 * math.hypot(*nd) * math.hypot(*m) else hand(nd if dm > 0 else (-nd[0], -nd[1]), dst[0], dst[1])
+            out.setdefault(name, {})[ref] = 'undecided' if not h_in else 'ok' if h_out == h_in else 'the other order than its destination'
     return out
 
 
@@ -256,8 +303,8 @@ def one(b, a, od):
             with contextlib.redirect_stdout(io.StringIO()):
                 pcb_ = parse_kicad_pcb(raw)
             ex = pair_exits(json.load(open(os.path.join(od, name + '_lattice.json'))), pcb_, spec)
-            bad = {k: v for k, v in ex.items() if any(x != 'ok' for x in v.values())}
-            tail += f' exits {sum(1 for v in ex.values() for x in v.values() if x == "ok")}/{sum(len(v) for v in ex.values())}' + (f' {bad}' if bad else '')
+            bad = {k: v for k, v in ex.items() if any(x not in ('ok', 'undecided') for x in v.values())}
+            tail += f' exits {sum(1 for v in ex.values() for x in v.values() if x in ("ok", "undecided"))}/{sum(len(v) for v in ex.values())}' + (f' {bad}' if bad else '')
         mid = os.path.join(od, name + '_pairs.kicad_pcb')
         for e in ('.kicad_pro', '.kicad_pcb'):
             if os.path.exists(mid[:-len('.kicad_pcb')] + e):
