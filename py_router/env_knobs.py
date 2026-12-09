@@ -23,6 +23,18 @@ from __future__ import annotations
 
 import os
 
+# BLAS thread pools: default to 1 thread when the user has not chosen. The
+# routers' numpy work is small-array elementwise/reduction ops, for which
+# OpenBLAS/MKL worker threads only spin-wait (measured: route.py --help burned
+# 2.25s user CPU in 0.68s wall, a full esp_prog route 10.0s vs 6.1s CPU at
+# equal wall time). Must be set before numpy loads; this module is the first
+# import of the router CLIs. A pre-set value (any) is respected.
+for _blas_threads_var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS",
+                          "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS",
+                          "VECLIB_MAXIMUM_THREADS"):
+    os.environ.setdefault(_blas_threads_var, "1")
+del _blas_threads_var
+
 _OFF = ('0', 'off', 'false')
 _ON = ('1', 'true', 'on')
 
