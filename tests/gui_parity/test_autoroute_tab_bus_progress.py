@@ -92,6 +92,7 @@ def main():
     sys.path.insert(0, REPO)
     from kicad_routing_plugin.autoroute_gui import AutorouteTab
     app = wx.App(False)  # noqa: F841
+    wx.Log.SetActiveTarget(wx.LogStderr())
     frame = wx.Frame(None)
     tab = AutorouteTab(frame, None)
     tmp = tempfile.mkdtemp(prefix='krt_ar_bus_')
