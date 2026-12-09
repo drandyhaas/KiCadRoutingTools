@@ -2127,8 +2127,9 @@ pitch, not the net class's diff-pair gap (DDR 0.093/0.093 on h616_lpddr4,
 routed at 0.24 mm centre to centre), so state it where impedance matters; a
 two-sided edge connector (fingers on both faces) and a coarse-pitch connector
 are left to the router (`--find` names them); a small pour on a routing layer
-can be cut, as above; a group of several buses off one large array can spend
-an hour or two in its ends model. None of these is a reason to skip it: what it
+can be cut, as above; a group of several buses off one large array can take
+most of an hour (the longest bus step of the seven test boards, four buses off
+one FPGA, ran 36 minutes). None of these is a reason to skip it: what it
 refuses or leaves open goes back to the A* chain as it came.
 
 ### Step 1b: Fanout U9 (PGA120) - All Non-Plane Nets

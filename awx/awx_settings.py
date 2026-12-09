@@ -37,12 +37,16 @@ def get(name, default=None):
     return _source().get(name, default)
 
 
+#: GROUP_ENDS_LATTICE's values that pick the menus (group_ends_lattice); any other, or none, picks the lattice
+LATTICE_OFF = ('0', 'off', 'false', 'no')
+
+
 def group_ends_lattice():
-    """THE BUS STEP FINDS ITS ENDS ON THE BALL LATTICE (lattice_group) unless GROUP_ENDS_LATTICE is 0: the
-    configuration every validation of the step on the test boards ran, and the one that routes where the older ends
-    model (the menus) finds no option for a ball. group_ends, negotiated_buses and route_bus ask it here, by this one
-    definition"""
-    return (get('GROUP_ENDS_LATTICE') or '1') == '1'
+    """THE BUS STEP FINDS ITS ENDS ON THE BALL LATTICE (lattice_group) unless GROUP_ENDS_LATTICE says off (0, off,
+    false, no: LATTICE_OFF): the configuration every validation of the step on the test boards ran, and the one that
+    routes where the older ends model (the menus) finds no option for a ball. group_ends, negotiated_buses and
+    route_bus ask it here, by this one definition"""
+    return (get('GROUP_ENDS_LATTICE') or '').strip().lower() not in LATTICE_OFF
 
 
 def req(name):
