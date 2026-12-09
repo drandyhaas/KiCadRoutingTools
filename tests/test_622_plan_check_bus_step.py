@@ -15,6 +15,8 @@ R21 asks route_bus.bus_plan, at the plan's route.py sizes, for the board's buses
 Rows 1-5 pass --bus-step. R21 is asked only where the bus step is on for the full-route ways:
 6. the row 1 plan with --no-bus-step: R21 is skipped, saying why (routing_defaults.BUS_STEP), and refuses nothing;
 7. ...with neither flag: R21 refuses exactly when routing_defaults.BUS_STEP is on.
+8. route_bus.py --find, which the skill plans by: its line before the last says the bus step is ON exactly when
+   routing_defaults.BUS_STEP is (OFF otherwise), and its last line is still the --bus list.
 """
 import gzip
 import os
@@ -96,6 +98,12 @@ def main():
         skip = [ln for ln in r.stdout.splitlines() if ln.strip().startswith('SKIP') and 'R21' in ln]
         check(not failed and skip and 'routing_defaults.BUS_STEP' in skip[0],
               f'6: --no-bus-step -- R21 skipped, saying why, nothing refused: {sorted(failed)} {skip}')
+        f = subprocess.run([sys.executable, '-X', 'utf8', os.path.join(ROOT, 'awx', 'route_bus.py'), BUS_BOARD,
+                            '--find'], capture_output=True, text=True, timeout=600)
+        ln = f.stdout.strip().splitlines()
+        want = 'the bus step ' + ('ON' if routing_defaults.BUS_STEP else 'OFF') + ' (routing_defaults.BUS_STEP)'
+        check(f.returncode == 0 and len(ln) >= 2 and want in ln[-2] and ln[-1].startswith('the step: --bus U3:U4'),
+              f'8: --find says {want!r} before its --bus line: {ln[-2:]}')
         r, failed = run(tmp, 'default.sh', BUS_BOARD, flags=())
         check(('R21' in failed) == bool(routing_defaults.BUS_STEP),
               f'7: neither flag -- R21 refuses iff routing_defaults.BUS_STEP ({routing_defaults.BUS_STEP}): '
