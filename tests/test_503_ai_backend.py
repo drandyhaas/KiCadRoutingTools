@@ -1,7 +1,7 @@
-"""#503: AI backend abstraction (Claude Code / opencode).
+"""#503: AI backend abstraction (Claude Code/opencode/Codex/Agy).
 
 Headless tests (no wx, no CLI): per-backend argv construction, skill-prompt
-phrasing, streaming-event parsing on recorded-shape fixtures for BOTH wire
+phrasing, streaming-event parsing on recorded-shape fixtures for every wire
 formats, the RESULT= output contract, auth hints, and extract_narrative's
 dual-schema transcript support.
 """
@@ -37,7 +37,7 @@ def check(name, cond, detail=""):
 
 # ------------------------------------------------------------------ registry
 
-check("registry ids", BACKEND_IDS == ("claude", "opencode"))
+check("registry ids", BACKEND_IDS == ("claude", "opencode", "codex", "agy"))
 check("default backend", DEFAULT_BACKEND_ID == "claude")
 check("get_backend known", get_backend("opencode").id == "opencode")
 check("get_backend unknown falls back", get_backend("gpt-cli").id == "claude")
@@ -45,6 +45,8 @@ check("get_backend None falls back", get_backend(None).id == "claude")
 
 claude = BACKENDS["claude"]
 oc = BACKENDS["opencode"]
+codex = BACKENDS["codex"]
+agy = BACKENDS["agy"]
 
 # ---------------------------------------------------------------------- argv
 
@@ -71,6 +73,34 @@ check("opencode argv shape",
 cmd = oc.build_cmd("opencode", "P")
 check("opencode argv omits default model/variant",
       "--model" not in cmd and "--variant" not in cmd, str(cmd))
+
+cmd = codex.build_cmd("/usr/bin/codex", "PROMPT", model="gpt-test",
+                      effort="high")
+check("codex analysis argv shape",
+      cmd[:2] == ["/usr/bin/codex", "exec"]
+      and cmd[cmd.index("--sandbox") + 1] == "read-only"
+      and cmd[cmd.index("--model") + 1] == "gpt-test"
+      and 'model_reasoning_effort="high"' in cmd
+      and cmd[-1] == "PROMPT", str(cmd))
+cmd = codex.build_cmd("codex", "P", allowed_tools="Read,Write",
+                      add_dirs=("/tmp/run",))
+check("codex placement is workspace-write without conflicting approval flag",
+      cmd[cmd.index("--sandbox") + 1] == "workspace-write"
+      and cmd[cmd.index("--add-dir") + 1] == "/tmp/run"
+      and "--approve-for-me" not in cmd, str(cmd))
+
+cmd = agy.build_cmd("/usr/bin/agy", "PROMPT", model="gemini-test",
+                    effort="high")
+check("agy analysis argv shape",
+      cmd[:3] == ["/usr/bin/agy", "--print", "PROMPT"]
+      and cmd[cmd.index("--mode") + 1] == "plan"
+      and cmd[cmd.index("--model") + 1] == "gemini-test"
+      and cmd[cmd.index("--effort") + 1] == "high", str(cmd))
+cmd = agy.build_cmd("agy", "P", allowed_tools="Write,Edit",
+                    add_dirs=("/tmp/run",))
+check("agy placement argv shape",
+      cmd[cmd.index("--mode") + 1] == "accept-edits"
+      and cmd[cmd.index("--add-dir") + 1] == "/tmp/run", str(cmd))
 
 # The analysis agent the GUI selects must actually exist in the repo config.
 oc_cfg = json.load(open(os.path.join(os.path.dirname(__file__), "..",
@@ -119,6 +149,12 @@ check("claude skill prompt uses slash syntax",
 p = oc.skill_prompt("plan-pcb-routing", "/tmp/b.kicad_pcb", "analysis only")
 check("opencode skill prompt names the skill tool",
       "plan-pcb-routing" in p and "skill" in p.lower() and not p.startswith("/"), p)
+p = codex.skill_prompt("plan-pcb-routing", "/tmp/b.kicad_pcb", "analysis only")
+check("codex skill prompt names the skill file",
+      ".claude/skills/plan-pcb-routing/SKILL.md" in p, p)
+p = agy.skill_prompt("plan-pcb-routing", "/tmp/b.kicad_pcb", "analysis only")
+check("agy skill prompt names the skill file",
+      ".claude/skills/plan-pcb-routing/SKILL.md" in p, p)
 
 # ------------------------------------------------------- claude stream state
 
@@ -194,6 +230,49 @@ check("opencode auth hint fires",
 state = oc.stream_state()
 result, error = state.finish(1, "")
 check("opencode empty run errors", result is None and "exited with code 1" in error)
+
+# --------------------------------------------------------- codex stream state
+
+state = codex.stream_state()
+t = state.feed({"type": "item.completed", "item": {
+    "type": "command_execution", "command": "python3 check.py"}})
+check("codex command event formatted", t and "Bash: python3 check.py" in t)
+t = state.feed({"type": "item.completed", "item": {
+    "type": "agent_message", "text": "report\nRESULT=codex-ok"}})
+check("codex message event formatted", t and "RESULT=codex-ok" in t)
+result, error = state.finish(0, "ignored warning")
+check("codex finish returns final message",
+      error is None and extract_result_line(result) == "codex-ok")
+state = codex.stream_state()
+state.feed({"type": "turn.failed", "error": {"message": "auth failed"}})
+result, error = state.finish(1, "")
+check("codex failure event wins", result is None and error == "auth failed")
+
+# ----------------------------------------------------------- agy stream state
+
+state = agy.stream_state()
+t = state.feed({"event": "init", "init": {
+    "cwd": "/repo", "permission_mode": "always-proceed"}})
+check("agy init event formatted", t and "Agy started" in t and "/repo" in t)
+t = state.feed({"event": "step_update", "step_update": {
+    "state": "ACTIVE", "step_type": "tool", "tool_name": "run_command",
+    "tool_info": {"parameters": {"CommandLine": "python3 check.py"}}}})
+check("agy tool start formatted", t and "run_command: python3 check.py" in t)
+t = state.feed({"event": "step_update", "step_update": {
+    "state": "DONE", "step_type": "tool", "tool_name": "run_command",
+    "tool_info": {"output": "Command exited with code 0.\nNo output."}}})
+check("agy tool result formatted", t and "[ok] Command exited" in t)
+check("agy result event swallowed",
+      state.feed({"event": "result", "result": {
+          "status": "SUCCESS", "response": "report\nRESULT=agy-ok\n"}}) is None)
+result, error = state.finish(0, "")
+check("agy finish returns result",
+      error is None and extract_result_line(result) == "agy-ok")
+state = agy.stream_state()
+state.feed({"event": "result", "result": {
+    "status": "ERROR", "error": "not authenticated"}})
+result, error = state.finish(1, "")
+check("agy failed result", result is None and error == "not authenticated")
 
 # ----------------------------------------------------------- misc primitives
 

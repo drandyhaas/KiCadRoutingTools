@@ -80,12 +80,9 @@ PLACEMENT_SKILL_MODES = {
     "place_route": "full",
 }
 
-# Backends that can drive a placement run today. The tab shows ALL backends
-# in its dropdown (so the UI already communicates future harness support) but
-# reverts any unsupported pick: the skills must WRITE, and e.g. opencode's
-# pcb-analysis agent denies edits. Growing this tuple (plus per-backend
-# allowlist handling in build_cmd) is the whole cost of adding a harness.
-PLACEMENT_SUPPORTED_BACKENDS = ("claude",)
+# Placement writes staged boards and reports. These backends have an explicit
+# write-capable execution mode; opencode remains analysis-only.
+PLACEMENT_SUPPORTED_BACKENDS = ("claude", "codex", "agy")
 
 # The folder beside the board that holds one directory per run (#1057).
 RUNS_DIRNAME = "krt_placement"

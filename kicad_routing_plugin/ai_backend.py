@@ -3,8 +3,7 @@ KiCad Routing Tools - AI backend abstraction (issue #503).
 
 The GUI's AI features and the stress harness drive an agent CLI headless.
 Historically that CLI was Claude Code only; this module makes the backend
-pluggable so opencode (https://opencode.ai) can be used as a configurable
-alternative with any model provider it supports.
+pluggable so opencode, Codex, and Agy can be used as alternatives.
 
 Each backend knows how to:
   - locate its CLI (`find_cli`), including the common install spots KiCad
@@ -331,7 +330,9 @@ def summarize_tool_use(name, tool_input, _KEYS={
         "websearch": ("query",),
         "webfetch": ("url",),
         "skill": ("name", "skill"),
-        "task": ("description",)}):
+        "task": ("description",),
+        "run_command": ("CommandLine", "command", "description"),
+        "view_file": ("AbsolutePath", "path", "file_path"),}):
     """One-line human-readable summary of a tool call (both backends'
     tool/input names are covered; unknown tools dump their input JSON)."""
     detail = None
@@ -599,9 +600,9 @@ class OpencodeBackend(AIBackend):
         # opencode has no per-run allowlist flag: the agent pinned below IS the
         # allowlist. So a request this agent cannot grant is REFUSED, not
         # dropped (#552 item 4). Before this, the two kwargs were bound and
-        # never read, and `PLACEMENT_SUPPORTED_BACKENDS = ("claude",)` was the
-        # only thing standing between a write-capable caller and a run that
-        # would fail deep inside the skill instead of at launch.
+        # never read, and the placement backend allowlist was the only thing
+        # standing between a write-capable caller and a run that would fail
+        # deep inside the skill instead of at launch.
         #
         # add_dirs is deliberately NOT refused: opencode grants the agent
         # `external_directory`, so having no --add-dir costs the run nothing.
@@ -610,8 +611,8 @@ class OpencodeBackend(AIBackend):
             raise ValueError(
                 "the opencode backend cannot grant " + ", ".join(denied)
                 + f": it runs the read-only '{OPENCODE_ANALYSIS_AGENT}' agent, "
-                "whose opencode.json permissions deny edits. Use the Claude "
-                "backend for a skill that writes.")
+                "whose opencode.json permissions deny edits. Use Claude Code, "
+                "Codex, or Agy for a skill that writes.")
         # (#926) The refusal above is only worth anything if the pinned agent is
         # really the one that runs. `--agent <unknown>` does not fail -- it
         # warns and falls back to the DEFAULT agent, which has no such
@@ -656,10 +657,192 @@ class OpencodeBackend(AIBackend):
         return _OpencodeStreamState()
 
 
+# ---------------------------------------------------------------------- Codex
+
+
+class _CodexStreamState(_StreamState):
+    """Parses `codex exec --json` JSONL events."""
+
+    def __init__(self):
+        self._texts = []
+        self._errors = []
+
+    def feed(self, event):
+        etype = event.get("type")
+        item = event.get("item") or {}
+        if etype == "item.completed" and item.get("type") == "agent_message":
+            value = str(item.get("text") or "").strip()
+            if value:
+                self._texts.append(value)
+                return value + "\n"
+        if etype == "item.completed" and item.get("type") == "command_execution":
+            command = str(item.get("command") or "").strip()
+            return f"  -> Bash: {command}\n" if command else None
+        if etype in ("turn.failed", "error"):
+            error = event.get("error") or {}
+            message = error.get("message") if isinstance(error, dict) else error
+            self._errors.append(str(message or "unknown error from Codex"))
+        return None
+
+    def finish(self, returncode, stderr):
+        if self._errors:
+            return None, "; ".join(self._errors)
+        if returncode != 0:
+            return None, (stderr or "").strip() or f"codex exited with code {returncode}"
+        if not self._texts:
+            return None, (stderr or "").strip() or "Codex returned no final message"
+        return "\n".join(self._texts), None
+
+
+class CodexBackend(AIBackend):
+    id = "codex"
+    label = "Codex"
+    cli_name = "codex"
+    install_url = "https://developers.openai.com/codex/cli"
+    login_hint = ("Codex is installed but not logged in: open a terminal, "
+                  "run `codex login`, then retry.")
+    candidates = (
+        os.path.expanduser("~/.local/bin/codex"),
+        "/Applications/ChatGPT.app/Contents/Resources/codex-cli/"
+        "CodexCLI.app/Contents/MacOS/codex",
+        "/opt/homebrew/bin/codex",
+        "/usr/local/bin/codex",
+        "/usr/bin/codex",
+        os.path.expandvars(r"%APPDATA%\npm\codex.cmd"),
+        os.path.expandvars(r"%LOCALAPPDATA%\Programs\Codex\codex.exe"),
+    )
+    model_suggestions = ("Default", "gpt-6.2-sol", "gpt-6.2-astra")
+    effort_suggestions = ("Default", "low", "medium", "high", "xhigh", "max")
+    model_tooltip = (
+        "Model for `codex exec --model`. Default = your Codex configuration.")
+    effort_tooltip = (
+        "Codex model reasoning effort. Higher is more thorough but slower.")
+    _auth_markers = ("not logged in", "login", "authentication", "unauthorized",
+                     "api key", "401")
+
+    def skill_prompt(self, skill, args, instructions):
+        return (f"Read and follow .claude/skills/{skill}/SKILL.md for: "
+                f"{args} — {instructions}")
+
+    def build_cmd(self, cli_path, prompt, model=None, effort=None,
+                  allowed_tools=None, add_dirs=()):
+        writes = bool(_denied_opencode_tools(allowed_tools))
+        cmd = [
+            cli_path, "exec", "--ephemeral", "--skip-git-repo-check",
+            "--json", "--color", "never", "--sandbox",
+            "workspace-write" if writes else "read-only",
+        ]
+        for directory in add_dirs:
+            cmd += ["--add-dir", directory]
+        if model:
+            cmd += ["--model", model]
+        if effort:
+            cmd += ["--config", f'model_reasoning_effort="{effort}"']
+        cmd.append(prompt)
+        return cmd
+
+    def stream_state(self):
+        return _CodexStreamState()
+
+
+# ------------------------------------------------------------------------ Agy
+
+
+class _AgyStreamState(_StreamState):
+    """Parses `agy --output-format stream-json` events."""
+
+    def __init__(self):
+        self._final = None
+        self._errors = []
+
+    def feed(self, event):
+        etype = event.get("event")
+        if etype == "init":
+            init = event.get("init") or {}
+            mode = init.get("permission_mode", "unknown")
+            return f"Agy started | mode: {mode}\ncwd: {init.get('cwd', '?')}\n\n"
+        if etype == "result":
+            self._final = event.get("result") or {}
+            return None
+        if etype == "error":
+            self._errors.append(str(event.get("error") or "unknown error from Agy"))
+            return None
+        update = event.get("step_update") or {}
+        if etype == "step_update" and update.get("step_type") == "tool":
+            tool = update.get("tool_name") or (update.get("tool_info") or {}).get("name") or "tool"
+            info = update.get("tool_info") or {}
+            if update.get("state") == "ACTIVE":
+                return "  -> " + summarize_tool_use(tool, info.get("parameters") or {}) + "\n"
+            if update.get("state") == "DONE":
+                output = str(info.get("output") or "").strip()
+                first = output.splitlines()[0] if output else "done"
+                if len(first) > 120:
+                    first = first[:120] + "..."
+                return f"     [ok] {first}\n"
+        if (etype == "step_update" and update.get("state") == "ACTIVE"
+                and update.get("step_type") == "agent_response"):
+            return str(update.get("text_delta") or "") or None
+        return None
+
+    def finish(self, returncode, stderr):
+        if self._errors:
+            return None, "; ".join(self._errors)
+        if self._final is None:
+            return None, (stderr or "").strip() or f"agy exited with code {returncode}"
+        if str(self._final.get("status", "")).upper() != "SUCCESS":
+            return None, str(self._final.get("error") or self._final.get("response")
+                             or "Agy run failed")
+        return str(self._final.get("response") or ""), None
+
+
+class AgyBackend(AIBackend):
+    id = "agy"
+    label = "Agy"
+    cli_name = "agy"
+    install_url = "https://antigravity.google"
+    login_hint = ("Agy is installed but not authenticated: open a terminal, "
+                  "run `agy`, and complete sign-in.")
+    candidates = (
+        os.path.expanduser("~/.local/bin/agy"),
+        "/opt/homebrew/bin/agy",
+        "/usr/local/bin/agy",
+        "/usr/bin/agy",
+        os.path.expandvars(r"%LOCALAPPDATA%\Programs\Agy\agy.exe"),
+    )
+    model_suggestions = ("Default",)
+    effort_suggestions = ("Default", "low", "medium", "high", "xhigh", "max")
+    model_tooltip = "Model for the Agy CLI. Default = your current Agy model."
+    effort_tooltip = "Agy reasoning effort: low/medium/high/xhigh/max."
+    _auth_markers = ("auth", "login", "sign in", "credential", "unauthorized")
+
+    def skill_prompt(self, skill, args, instructions):
+        return (f"Read and follow .claude/skills/{skill}/SKILL.md for: "
+                f"{args} — {instructions}")
+
+    def build_cmd(self, cli_path, prompt, model=None, effort=None,
+                  allowed_tools=None, add_dirs=()):
+        writes = bool(_denied_opencode_tools(allowed_tools))
+        cmd = [
+            cli_path, "--print", prompt, "--output-format", "stream-json",
+            "--mode", "accept-edits" if writes else "plan",
+        ]
+        for directory in add_dirs:
+            cmd += ["--add-dir", directory]
+        if model:
+            cmd += ["--model", model]
+        if effort:
+            cmd += ["--effort", effort]
+        return cmd
+
+    def stream_state(self):
+        return _AgyStreamState()
+
+
 # ------------------------------------------------------------------ registry
 
-BACKENDS = {b.id: b for b in (ClaudeBackend(), OpencodeBackend())}
-BACKEND_IDS = tuple(BACKENDS)          # ("claude", "opencode")
+BACKENDS = {b.id: b for b in (
+    ClaudeBackend(), OpencodeBackend(), CodexBackend(), AgyBackend())}
+BACKEND_IDS = tuple(BACKENDS)
 DEFAULT_BACKEND_ID = "claude"
 
 
