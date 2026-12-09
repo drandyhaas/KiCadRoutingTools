@@ -83,6 +83,7 @@ source to zero at the radius.
 | `keep_away_free` | `1.5` | Radius around the routed net's own pads where the keep-away band is not priced |
 | `keep_away_cost` | `0.5` | Cost per cell inside a keep-away band (0 = measure and report only) |
 | `plan_probe` | `False` | Marks a config as the global plan's (#589) rough-route PROBE, whose relaxed legality lets probe terminals overlap future nets' copper. Set only on the plan's `replace()` clone — never on a config that emits copper |
+| `island_first` | `False` | A search whose answer is the path alone (the net rescue's window searches, whose failed frontier and iteration counts decide nothing): when both direction probes run to their budget it first searches from the side with fewer seeds, aiming at the other side's seeds and every state that side leaves an unenterable seed by, and answers no route outright when that search runs out of states -- the answer both full searches would give, the forward one often only at its budget. Set by the rescue on its rung routes; never on a search whose frontier feeds rip-up |
 | `ripped_route_avoidance_radius` | `1.0` | Radius around just-ripped routes |
 | `ripped_route_avoidance_cost` | `0.1` | Cost for other nets near a ripped net's former route, reserving it for that net's reroute (the ripped net itself never pays it) |
 

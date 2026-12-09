@@ -193,6 +193,15 @@ class GridRouteConfig:
     # terminals legitimately overlap future nets' copper. Set only on the
     # global plan's replace() clone; never on a config that emits copper.
     plan_probe: bool = False
+    # A search whose answer is the path alone (a rescue window's, where the
+    # failed search's frontier and iteration counts decide nothing): when
+    # both probes run to their budget, it first searches from the side with
+    # fewer seeds and answers no route outright if that search runs out of
+    # states, which neither full search could then change
+    # (single_ended_routing._probe_route_with_frontier_once). Set by the net
+    # rescue on its rungs' route calls; never on a search whose frontier
+    # feeds rip-up.
+    island_first: bool = False
     turn_cost: int = 1000  # Penalty for direction changes (encourages straighter paths)
     # BGA exclusion zones (auto-detected from PCB) - vias blocked inside these areas
     bga_exclusion_zones: List[Tuple[float, float, float, float]] = field(default_factory=list)

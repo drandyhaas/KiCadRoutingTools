@@ -659,3 +659,497 @@ def format_pour_cuts(rows) -> str:
             f"pour of a zone net outside its nets, where a routed net's pad "
             f"inside the pour kept it crossable; nothing in this run repairs "
             f"it, so route that net in a later step or reroute the crossing")
+
+
+def _union_find():
+    """(find, union) over hashable tokens."""
+    parent: Dict[object, object] = {}
+
+    def find(a):
+        parent.setdefault(a, a)
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+
+    def union(a, b):
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[ra] = rb
+    return find, union
+
+
+def _valid_polygon(ring):
+    """A fill island's polygon as one valid shapely geometry, or None. KiCad
+    writes each island fractured, its holes joined to the outline by slits,
+    which shapely reads as a self-touching ring."""
+    import shapely
+    from shapely.geometry import Polygon
+    if len(ring) < 3:
+        return None
+    g = Polygon(ring)
+    if not g.is_valid:
+        g = shapely.make_valid(g)
+        parts = [p for p in shapely.get_parts(g)
+                 if p.geom_type in ('Polygon', 'MultiPolygon')]
+        if not parts:
+            return None
+        g = shapely.union_all(parts)
+    return None if g.is_empty else g
+
+
+def _pad_shape(pad, grow: float = 0.0):
+    """The pad's copper outline in board space, grown by `grow`."""
+    from shapely.geometry import Point, box
+    from shapely import affinity
+    if getattr(pad, 'shape', '') == 'circle':
+        return Point(pad.global_x, pad.global_y).buffer(
+            pad.size_x / 2.0 + grow, quad_segs=4)
+    g = box(pad.global_x - pad.size_x / 2.0, pad.global_y - pad.size_y / 2.0,
+            pad.global_x + pad.size_x / 2.0, pad.global_y + pad.size_y / 2.0)
+    rot = getattr(pad, 'rect_rotation', 0.0) or 0.0
+    if rot:
+        g = affinity.rotate(g, rot, origin=(pad.global_x, pad.global_y))
+    return g.buffer(grow, quad_segs=4) if grow > 0 else g
+
+
+def _seg_shape(s, grow: float = 0.0):
+    from shapely.geometry import LineString, Point
+    r = s.width / 2.0 + grow
+    if math.hypot(s.end_x - s.start_x, s.end_y - s.start_y) < 1e-9:
+        return Point(s.start_x, s.start_y).buffer(r, quad_segs=4)
+    return LineString([(s.start_x, s.start_y),
+                       (s.end_x, s.end_y)]).buffer(r, quad_segs=4)
+
+
+#: how near copper must come to a fill piece to touch it, mm (a thermal
+#: spoke ends on its pad's edge)
+_TOUCH = 0.02
+
+
+class _NetCopper:
+    """One poured net's own copper, for the split check: each pad, via and
+    track as a shape on the copper layers it stands on, with the copper
+    component it belongs to (pads, tracks and vias joined by copper alone,
+    no fill), and the fill pieces of the net each component touches."""
+
+    def __init__(self, pcb_data, net_id, pieces):
+        from shapely import STRtree
+        from check_connected import check_net_connectivity
+        from geometry_utils import via_copper_layers
+        from net_queries import expand_pad_layers
+        layers = list(pcb_data.board_info.copper_layers or ())
+        segs = [s for s in pcb_data.segments
+                if s.net_id == net_id and not getattr(s, 'graphic', False)]
+        vias = [v for v in pcb_data.vias if v.net_id == net_id]
+        pads = [p for p in (pcb_data.pads_by_net or {}).get(net_id, []) or []
+                if p.pad_type != 'np_thru_hole']
+        g = check_net_connectivity(net_id, segs, vias, pads, [],
+                                   return_graph=True,
+                                   pcb_data=pcb_data).get('graph') or {}
+        find, union = _union_find()
+        for a, b in g.get('edges') or []:
+            union(a, b)
+        pad_repr = g.get('pad_index_repr') or {}
+        via_repr = g.get('via_index_repr') or {}
+        self.geoms: Dict[str, list] = {L: [] for L in layers}
+        self.comps: Dict[str, list] = {L: [] for L in layers}
+        self.pad_comps = set()
+        self.pad_of: Dict[object, str] = {}
+        for i, p in enumerate(pads):
+            c = ('c', find(pad_repr[i])) if i in pad_repr else ('pad', i)
+            self.pad_comps.add(c)
+            self.pad_of.setdefault(c, f'{p.component_ref}.{p.pad_number}')
+            shape = _pad_shape(p, _TOUCH)
+            for L in (layers if (p.drill or 0) > 0
+                      else expand_pad_layers(p.layers or [], layers)):
+                if L in self.geoms:
+                    self.geoms[L].append(shape)
+                    self.comps[L].append(c)
+        for i, v in enumerate(vias):
+            c = ('c', find(via_repr[i])) if i in via_repr else ('via', i)
+            from shapely.geometry import Point
+            shape = Point(v.x, v.y).buffer(v.size / 2.0 + _TOUCH, quad_segs=4)
+            for L in via_copper_layers(v, layers):
+                if L in self.geoms:
+                    self.geoms[L].append(shape)
+                    self.comps[L].append(c)
+        for i, s in enumerate(segs):
+            if s.layer in self.geoms:
+                self.geoms[s.layer].append(_seg_shape(s, _TOUCH))
+                self.comps[s.layer].append(('c', find(2 * i)))
+        self.tree = {L: STRtree(gs) for L, gs in self.geoms.items() if gs}
+        # each fill piece's components, and the items that touch it
+        self.links: Dict[tuple, set] = {}
+        self.touch: Dict[tuple, list] = {}
+        for (L, k), piece in pieces.items():
+            t = self.tree.get(L)
+            idx = (t.query(piece, predicate='intersects').tolist()
+                   if t is not None else [])
+            self.touch[(L, k)] = idx
+            self.links[(L, k)] = {self.comps[L][i] for i in idx}
+
+
+class PourSplitCheck:
+    """Does moving one net's track split another net's pour so that pads the
+    pour joined are joined no longer? The octolinear smoothing asks it before
+    each straightened chain is kept (#536).
+
+    Read on the EXACT fill: `fill_islands` -- KiCad's own fill of the board
+    this run started from (the live board in the GUI, a refill of the source
+    file on the CLI), memoised and shared with the plane-fragility field, so
+    a route step normally pays no refill for it; the zone outlines when there
+    is no KiCad to fill with. Only the pours of other nets on the changed
+    layer whose fill pieces the change reaches are read, and only in a window
+    round the change: the copper standing there now is knocked out of the
+    piece at the clearance KiCad fills with (the larger of the zone's and the
+    two nets'), and a neck narrower than the zone's min_thickness is lost as
+    KiCad loses it. The same window is read with the chain as it stands and
+    as straightened. Its pieces join the net's copper components (pads,
+    tracks and vias joined by copper alone) and, through them, the net's
+    other fill pieces; the part of the piece outside the window is one more
+    node, joined to every window piece that reaches the window's edge. That
+    node is the piece as filled, and copper laid since may have split it
+    outside the window, so a change that divides a window piece reaching the
+    edge or touching the net's copper (cuts a part off from the edge, or
+    makes one edge-reaching part two) is read again in a window four times
+    as wide, until it divides none or the window holds the whole piece. The
+    change splits the pour when the net's pads fall into more groups after
+    it than before."""
+
+    WINDOW_MM = 1.0
+    WINDOW_GROWTH = 4.0
+
+    def __init__(self, pcb_data, clearance_of):
+        """`clearance_of(net_id, layer)` -> mm: the clearance the caller holds
+        between that net's copper and another's on the layer."""
+        self.pcb = pcb_data
+        self.clearance_of = clearance_of
+        layers = set(pcb_data.board_info.copper_layers or ())
+        self.zones = []
+        for z in pour_zones(getattr(pcb_data, 'zones', None) or []):
+            if not z.net_id or z.layer not in layers or len(z.polygon or ()) < 3:
+                continue
+            xs = [p[0] for p in z.polygon]
+            ys = [p[1] for p in z.polygon]
+            self.zones.append((z, (min(xs), min(ys), max(xs), max(ys))))
+        self._pieces = None          # {(net_id, layer): [geometry, ...]}
+        self.source = None
+        self.why = ''
+        self._index = None
+        self._copper: Dict[int, _NetCopper] = {}
+        self._clr: Dict[tuple, float] = {}
+        self._outline: Dict[tuple, object] = {}
+        self.secs = 0.0
+        self.checked = 0
+
+    # -- the fill, and the copper standing on it now ------------------------
+    def _fill(self):
+        if self._pieces is None:
+            wanted: Dict[Tuple[str, str], list] = {}
+            ids: Dict[Tuple[str, str], int] = {}
+            for z, _bb in self.zones:
+                name = _zone_net_name(self.pcb, z)
+                if name:
+                    wanted.setdefault((name, z.layer), []).append(list(z.polygon))
+                    ids[(name, z.layer)] = z.net_id
+            islands, self.source, self.why = fill_islands(self.pcb, wanted)
+            self._pieces = {}
+            for key, polys in islands.items():
+                if key not in ids:
+                    continue
+                gs = [g for g in (_valid_polygon(p) for p in polys or ())
+                      if g is not None]
+                self._pieces[(ids[key], key[1])] = gs
+        return self._pieces
+
+    def _build_index(self):
+        from geometry_utils import via_copper_layers
+        from net_queries import expand_pad_layers
+        layers = list(self.pcb.board_info.copper_layers or ())
+        idx = {}
+        for L in layers:
+            segs = [s for s in self.pcb.segments if s.layer == L]
+            idx[L] = {'segs': segs, 'alive': np.ones(len(segs), dtype=bool),
+                      'box': (np.array([[min(s.start_x, s.end_x) - s.width / 2,
+                                         min(s.start_y, s.end_y) - s.width / 2,
+                                         max(s.start_x, s.end_x) + s.width / 2,
+                                         max(s.start_y, s.end_y) + s.width / 2]
+                                        for s in segs], dtype=np.float64)
+                              .reshape(-1, 4)),
+                      'pos': {id(s): i for i, s in enumerate(segs)},
+                      'extra': [], 'vias': [], 'pads': []}
+        for v in self.pcb.vias:
+            for L in via_copper_layers(v, layers):
+                if L in idx:
+                    idx[L]['vias'].append(v)
+        for fp in (self.pcb.footprints or {}).values():
+            for p in fp.pads or ():
+                if p.pad_type == 'np_thru_hole':
+                    continue
+                for L in (layers if (p.drill or 0) > 0
+                          else expand_pad_layers(p.layers or [], layers)):
+                    if L in idx:
+                        idx[L]['pads'].append(p)
+        for row in idx.values():
+            row['vxy'] = (np.array([(v.x, v.y, v.size / 2.0) for v in row['vias']],
+                                   dtype=np.float64).reshape(-1, 3))
+            row['pxy'] = (np.array([(p.global_x, p.global_y,
+                                     math.hypot(p.size_x, p.size_y) / 2.0)
+                                    for p in row['pads']], dtype=np.float64)
+                          .reshape(-1, 3))
+        self._index = idx
+
+    def commit(self, net_id, removed, added):
+        """The chain was straightened: `removed` left the board, `added` is on
+        it."""
+        if self._index is not None:
+            for s in removed:
+                row = self._index.get(s.layer)
+                if row is not None and id(s) in row['pos']:
+                    row['alive'][row['pos'][id(s)]] = False
+                elif row is not None:
+                    row['extra'] = [e for e in row['extra'] if e is not s]
+            for s in added:
+                if s.layer in self._index:
+                    self._index[s.layer]['extra'].append(s)
+        self._copper.pop(net_id, None)
+
+    def _clearance(self, net_id, layer):
+        key = (net_id, layer)
+        if key not in self._clr:
+            self._clr[key] = float(self.clearance_of(net_id, layer))
+        return self._clr[key]
+
+    def _knockouts(self, zone_net, layer, win, zone_clr, skip):
+        """The copper of other nets standing in `win` on `layer` now (but the
+        segments in `skip`), each grown by the clearance KiCad fills round it."""
+        import shapely
+        if self._index is None:
+            self._build_index()
+        x0, y0, x1, y1 = win
+        zc = max(zone_clr, self._clearance(zone_net, layer))
+        out = []
+        row = self._index.get(layer)
+        if row is not None:
+            b = row['box']
+            pad = 2.0
+            hit = (np.flatnonzero(row['alive'] & (b[:, 0] <= x1 + pad) & (b[:, 2] >= x0 - pad)
+                                  & (b[:, 1] <= y1 + pad) & (b[:, 3] >= y0 - pad))
+                   if len(b) else [])
+            for s in [row['segs'][i] for i in hit] + row['extra']:
+                if s.net_id == zone_net or id(s) in skip:
+                    continue
+                c = max(zc, self._clearance(s.net_id, layer))
+                if (min(s.start_x, s.end_x) - s.width / 2 - c > x1
+                        or max(s.start_x, s.end_x) + s.width / 2 + c < x0
+                        or min(s.start_y, s.end_y) - s.width / 2 - c > y1
+                        or max(s.start_y, s.end_y) + s.width / 2 + c < y0):
+                    continue
+                out.append(_seg_shape(s, c))
+        from shapely.geometry import Point
+        if row is not None:
+            pad = 2.0
+            for key, items in (('vxy', row['vias']), ('pxy', row['pads'])):
+                a = row[key]
+                if not len(a):
+                    continue
+                hit = np.flatnonzero((a[:, 0] - a[:, 2] <= x1 + pad) & (a[:, 0] + a[:, 2] >= x0 - pad)
+                                     & (a[:, 1] - a[:, 2] <= y1 + pad) & (a[:, 1] + a[:, 2] >= y0 - pad))
+                for i in hit.tolist():
+                    it = items[i]
+                    if it.net_id == zone_net:
+                        continue
+                    c = max(zc, self._clearance(it.net_id, layer))
+                    r = a[i, 2] + c
+                    if a[i, 0] - r > x1 or a[i, 0] + r < x0 or a[i, 1] - r > y1 or a[i, 1] + r < y0:
+                        continue
+                    out.append(Point(it.x, it.y).buffer(r, quad_segs=4) if key == 'vxy'
+                               else _pad_shape(it, c))
+        return shapely.union_all(out) if out else None
+
+    # -- the check ----------------------------------------------------------
+    def cut(self, net_id, layer, width, removed, added) -> Optional[str]:
+        """None, or '<net> (<pad>)': the pour `removed` -> `added` (one net's
+        chain on one layer) splits, and a pad it leaves apart from the rest."""
+        import time
+        t0 = time.time()
+        try:
+            pts = ([(s.start_x, s.start_y) for s in removed + added]
+                   + [(s.end_x, s.end_y) for s in removed + added])
+            if not pts:
+                return None
+            bx = (min(p[0] for p in pts), min(p[1] for p in pts),
+                  max(p[0] for p in pts), max(p[1] for p in pts))
+            near = {}
+            for z, (zx0, zy0, zx1, zy1) in self.zones:
+                if z.layer != layer or z.net_id == net_id:
+                    continue
+                if zx0 > bx[2] + 2 or zx1 < bx[0] - 2 or zy0 > bx[3] + 2 or zy1 < bx[1] - 2:
+                    continue
+                near.setdefault(z.net_id, []).append(z)
+            if not near:
+                return None
+            self.checked += 1
+            from routing_defaults import PLANE_MIN_THICKNESS
+            pieces = self._fill()
+            for zn in sorted(near):
+                zs = near[zn]
+                zclr = max(float(z.clearance or 0.0) for z in zs)
+                # (a neck of exactly the least width stays, as a thermal
+                # spoke of that width does in KiCad's fill)
+                half = max((z.min_thickness if z.min_thickness is not None
+                            else PLANE_MIN_THICKNESS) for z in zs) / 2.0 - 0.005
+                reach = (max(zclr, self._clearance(net_id, layer),
+                             self._clearance(zn, layer)) + width / 2.0)
+                for k, P in enumerate(pieces.get((zn, layer), [])):
+                    px0, py0, px1, py1 = P.bounds
+                    m = reach + half
+                    if (px0 > bx[2] + m or px1 < bx[0] - m
+                            or py0 > bx[3] + m or py1 < bx[1] - m):
+                        continue
+                    hit = self._split(zn, layer, k, P, net_id, removed, added,
+                                      bx, reach, half, zclr)
+                    if hit:
+                        return hit
+            return None
+        finally:
+            self.secs += time.time() - t0
+
+    def _split(self, zn, layer, k, P, net_id, removed, added, bx, reach, half,
+               zclr):
+        import shapely
+        from shapely.geometry import box, Polygon
+        clr = reach - (max(s.width for s in removed + added) / 2.0)
+        legs_b = shapely.union_all([_seg_shape(s, clr) for s in removed])
+        legs_a = shapely.union_all([_seg_shape(s, clr) for s in added])
+        # Only copper the chain did not stand on can take fill away: with none
+        # of it on this piece, the piece after holds the piece before.
+        shapely.prepare(P)
+        if not P.intersects(legs_a.difference(legs_b)):
+            return None
+        # where the chain stood, the pour fills again inside its outline (the
+        # fill the run started from may have been knocked out round it)
+        key = (zn, layer)
+        outline = self._outline.get(key)
+        if outline is None:
+            mine = [z for z, _bb in self.zones if z.net_id == zn and z.layer == layer]
+            outline = shapely.union_all([g for g in (_valid_polygon(z.polygon)
+                                                     for z in mine) if g is not None])
+            for z in mine:
+                for h in getattr(z, 'holes', None) or ():
+                    if len(h) >= 3:
+                        outline = outline.difference(Polygon(h))
+            self._outline[key] = outline
+        regrow = shapely.intersection(legs_b, outline)
+        skip = {id(s) for s in removed}
+        cu = self._copper.get(zn)
+        if cu is None:
+            cu = self._copper[zn] = _NetCopper(
+                self.pcb, zn, {(L, i): g for (n, L), gs in self._fill().items()
+                               if n == zn for i, g in enumerate(gs)})
+        m = self.WINDOW_MM
+        px0, py0, px1, py1 = P.bounds
+        while True:
+            e = reach + half + m
+            win = (bx[0] - e, bx[1] - e, bx[2] + e, bx[3] + e)
+            full = (win[0] <= px0 and win[1] <= py0 and win[2] >= px1
+                    and win[3] >= py1)
+            if full:
+                win = (min(win[0], px0 - 0.1), min(win[1], py0 - 0.1),
+                       max(win[2], px1 + 0.1), max(win[3], py1 + 0.1))
+            g = half + 0.05
+            wx = (win[0] - g, win[1] - g, win[2] + g, win[3] + g)
+            base = shapely.clip_by_rect(P, *wx)
+            if base.is_empty:
+                return None
+            ko = self._knockouts(zn, layer, wx, zclr, skip)
+            before = base.difference(legs_b)
+            after = shapely.clip_by_rect(shapely.union(base, regrow), *wx)
+            if ko is not None:
+                before = before.difference(ko)
+                after = after.difference(ko)
+            W = box(*win)
+            qb = shapely.intersection(before.buffer(-half), W)
+            qa = shapely.intersection(after.difference(legs_a).buffer(-half), W)
+            cb = [c for c in shapely.get_parts(qb) if not c.is_empty]
+            ca = [c for c in shapely.get_parts(qa) if not c.is_empty]
+            if full or self._settled(cu, layer, cb, ca, W, half):
+                break
+            m *= self.WINDOW_GROWTH
+        fb = self._groups(cu, layer, k, cb, W, full, half)
+        fa = self._groups(cu, layer, k, ca, W, full, half)
+        roots_b = {fb(c) for c in cu.pad_comps}
+        roots_a = {fa(c) for c in cu.pad_comps}
+        if len(roots_a) <= len(roots_b):
+            return None
+        # a pad the change leaves apart from the rest of its group
+        by = {}
+        for c in sorted(cu.pad_comps, key=str):
+            by.setdefault(fb(c), []).append(c)
+        for grp in by.values():
+            parts = {}
+            for c in grp:
+                parts.setdefault(fa(c), []).append(c)
+            if len(parts) > 1:
+                keep = max(parts.values(), key=len)
+                lost = sorted(cu.pad_of[c] for p in parts.values()
+                              if p is not keep for c in p)
+                name = getattr(self.pcb.nets.get(zn), 'name', '') or str(zn)
+                return f"{name} ({', '.join(lost[:3])})"
+        return None
+
+    @staticmethod
+    def _settled(cu, layer, before, after, W, half):
+        """True when the window settles the change: no piece of the window
+        that matters -- one reaching the window's edge or touching the net's
+        copper -- is divided by it or taken away. The rest of the piece
+        outside the window stands as one node, and that holds only for the
+        fill the check reads: copper laid since may have split the piece out
+        there, so a change that divides such a piece (a part cut off from the
+        edge, or one edge-reaching part made two) is read again in a wider
+        window, until it divides none or the window holds the whole piece."""
+        import shapely
+        tree = cu.tree.get(layer)
+        edge = W.exterior
+
+        def matters(g):
+            return (shapely.dwithin(g, edge, 1e-4) or (
+                tree is not None and len(tree.query(
+                    g, predicate='dwithin', distance=half)) > 0))
+        kept = [g for g in after if matters(g)]
+        for b in before:
+            if not matters(b):
+                continue
+            if sum(1 for a in kept
+                   if shapely.intersection(a, b).area > 1e-9) != 1:
+                return False
+        return True
+
+    @staticmethod
+    def _groups(cu, layer, k, local, W, full, half):
+        """`find` over the net's copper components, joined by its fill: every
+        piece but piece `k` on `layer` as filled, that piece as the window's
+        `local` pieces, and (unless the window holds it all) one node for the
+        rest of it outside the window."""
+        import shapely
+        find, union = _union_find()
+        for key, cs in cu.links.items():
+            if key == (layer, k):
+                continue
+            for c in cs:
+                union(c, ('piece',) + key)
+        tree = cu.tree.get(layer)
+        edge = W.exterior
+        for j, g in enumerate(local):
+            if tree is not None:
+                for i in tree.query(g, predicate='dwithin',
+                                    distance=half).tolist():
+                    union(cu.comps[layer][i], ('q', j))
+            if not full and shapely.dwithin(g, edge, 1e-4):
+                union(('q', j), 'out')
+        if not full:
+            for i in cu.touch.get((layer, k), ()):
+                if not W.contains(cu.geoms[layer][i]):
+                    union(cu.comps[layer][i], 'out')
+        return find
