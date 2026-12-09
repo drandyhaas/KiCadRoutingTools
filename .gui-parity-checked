@@ -1,3 +1,84 @@
+92bfbe76e621f25c89904974773ee9cdd9eb7079 2026-12-09 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Audit of d1783bc74..92bfbe76e: the 1208-1209 rounds for v0.24.18 (51
+commits in d1783bc74..205905207, 22 first-parent, merges included; plus the
+fix below) -- the reverts of the 1207 earlier-step nets, fan vias, QFN via
+tips and Phase 3 re-span; the bus step, its Bus tab and the opt-in route-step
+plan (plan_together) from the bus branch; the awx QFN lattice (opt-in);
+#2135 parser flat scans; #2136 dead tail in its net's own fill; #2137 rescue
+far window / gap exchange / rejoin, pour split check, cut pour pieces
+repaired by moving this run's routes; #2139 BLAS threads 1, tap memo 16, Rust
+A* hot loop (crate 0.24.18); #2145 autoroute's bus step 2a behind
+--bus-step; #2146 the bus step's keep rule, --board-rules keeps net classes;
+#2148 ball-lattice keep-outs; #2149 bus ends on the lattice by default.
+macOS, KiCad 10.0.6.
+(A) Flags: autoroute.py adds --bus-step / --no-bus-step (default
+  routing_defaults.BUS_STEP, off): the Autorouter tab's "Bus step,
+  experimental" box reads the same constant, is in get_config / set_config /
+  reset_to_defaults (saved under autoroute_options) and passes the flag only
+  where it differs from that default; --keep-placement also skips the bus
+  step, in the CLI the tab runs. awx/route_bus.py is a new chain tool, run by
+  the Bus tab as a child on a snapshot: its 16 routing flags reach the tab's
+  BusOptionsPanel (rounds, feedback_rounds, k, inproc, pack, round_edits,
+  fanout_track_width with its box; BUS_ROUNDS / BUS_FEEDBACK_ROUNDS read
+  from routing_defaults by both) or the shared size boxes (_bus_sizes: Min
+  Clearance as --clearance, or --clearance-ceiling with the ceiling box;
+  Escalation); manifest_to_plan maps it to a `bus` step (TOOL_FLAG_PARAMS,
+  BOOL_FLAGS --inproc / --pack, --bus as the step's `buses`), ai_plan runs
+  that step through the Bus tab, reset_params_to_defaults resets the tab's
+  options and settings_persistence saves them (bus_options). --json-out,
+  --find, --src, --dest and --bus-step are CLI-only (BUS_CLI_ONLY).
+  place_fanout_clearance.py adds --near REF.. (repair_fanout_clearance
+  near_refs): CLI-only on purpose, as --lock is -- only route_bus's own cap
+  pass and autoroute's decap step after a kept bus step pass it, and the GUI
+  reaches both through those CLIs (Bus tab, Autorouter tab); the plan
+  skill's cap step and ai_plan's optimize_caps never take it, so the Fanout
+  tab's default () is the CLI's. No other flag added or removed; no default
+  changed on either front.
+(B) Engine params: batch_route loses operator_rip_nets / step_scope_nets
+  (the earlier_nets revert; neither front passed them); GridRouteConfig
+  loses fan_via_* (the fan_vias revert) and gains island_first (set by the
+  net rescue only); build_base_obstacle_map gains via_exact (the plan's),
+  make_local_window half_y, repair_fanout_clearance near_refs (default ()),
+  rip_up_net loses note_preexisting -- engine-internal, or the default on
+  both fronts. create_plane, the fanout entry points, _repair_planes_all and
+  batch_route_diff_pairs keep their signatures (the exact_only escape hint
+  is awx's). The new env knobs (KICAD_PLAN_TOGETHER and its PLAN_* hooks,
+  KICAD_RESCUE_TRIES_BY_PARTS, KICAD_AUTOROUTE_LATER_RIP / _ITERATIONS,
+  KRT_NO_PCBNEW, the BLAS thread defaults) are read by the engine or by the
+  CLI the GUI runs as a child, so they act alike on both fronts.
+  FIXED in 92bfbe76e: plan_together.KEPT (the nets the run's plan routed,
+  dropped from every lap's rip candidates) is process-wide and was never
+  emptied: a CLI step starts with it empty, the GUI's next run in KiCad's
+  process inherited the last run's names. A top-level batch_route now
+  empties it as it starts (tests/test_plan_kept_per_run.py fails on
+  205905207).
+(C) Post-passes: none added to a CLI main (test_cli_postpass_coverage). The
+  cut-pour exchange (pour_cut_exchange) runs in batch_route's finalize on
+  both fronts; on the GUI the copper it takes and lays goes back through
+  _merge_staged_oracle_copper, as the oracle leg's does. The dead-tail
+  sweep's own-fill join is in sweep_dangling_via_branches, which the late
+  sweep runs on both fronts; the smoothing's pour split check reads the
+  live board's fill on the GUI and a refill of the file on the CLI
+  (pour_guard.fill_islands). The plan's taps and kept parts ride the swap
+  channels both writers emit.
+(D) Results data: the JSON summary drops earlier_nets (revert) and adds
+  pour_cut_exchange; cleanup counts add smoothed_pour_kept; the blocking
+  analysis adds run_tracks (printed in both fronts' logs). Disclosure only;
+  no GUI summary reads them. The AUTOROUTE_ events add the plan's `bus`, the
+  `bus` / `planes` decisions and a step's `events` file: the Autorouter tab
+  prints the plan line, files each decision on its planned row and follows
+  the bus step's progress file. The parser changes (#2135 flat-shape and
+  zone scans, the copper-layer prefilter, the parse-cache lock) give the
+  same PCBData, so build_pcb_data_from_board needs no mirror.
+(E) Gates: run_gui_parity.py on 205905207 98/99, the one failure
+  (test_bus_tab_gui) fixed in a1704b5b5 and passing. On 92bfbe76e:
+  test_manifest_plan_parity PASS (9189 flag-checks across 540 manifests, 0
+  mismatches; route_bus.py 21 flags, 5 cli-only, 16 reached);
+  test_cli_postpass_coverage PASS (22 registered, 41 in active CLI use, 8
+  CLI-only acknowledged, 0 failures); test_plan_kept_per_run, the
+  plan_together tests and test_subrun_no_rip_candidates PASS.
+
+---- previous audit ----
 d1783bc748ac8f529e180c21640cba399593b06d 2026-12-07 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
 Audit of 73dec8787..d1783bc74: the 1207 round (53 commits, merges included) --
 route groups for pairwise .kicad_dru rules, fill models on huge zones with an
