@@ -3216,6 +3216,14 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         _rpm666 = sys.modules.get('repair_planes')
         if _rpm666 is not None and hasattr(_rpm666, 'repair_planes'):
             _rpm666.repair_planes.handed_back_cap_moves = []
+        # The nets this run's plan routes (plan_together.KEPT), which no lap
+        # of the run rips: process-wide for the laps, so it starts empty here,
+        # as in a CLI step's own process. The GUI runs every step in KiCad's
+        # one process, where an earlier run's names kept their nets from
+        # every later run's rip candidates.
+        _pt_kept = sys.modules.get('plan_together')
+        if _pt_kept is not None:
+            _pt_kept.KEPT.clear()
     # #1621: a net this step's --nets negates ('!/RF') is hands-off for every
     # pass of the run that picks a net to rip -- the main pass's candidacy,
     # the plane finalize's blocker rip-up and the sub-runs sharing this

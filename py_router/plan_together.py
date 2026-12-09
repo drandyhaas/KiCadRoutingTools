@@ -136,7 +136,8 @@ STALL_LATE = 8         # ...and a pass after the first (the supply pads' vias fo
 SQUEEZE = 5            # a via among another route's tracks costs 1/SQUEEZE of a via for each such route
 CROSS = 600            # a step onto another route's line costs CROSS cells within its pitch
 LANE = 10              # ground of a LANE (copper laid before, which gives way only if laid again) costs LANE times a route's
-KEPT = set()           # the names of the nets this process's run routed by its plan: no lap of it rips one
+KEPT = set()           # the names of the nets the run routed by its plan: no lap of it rips one (a top-level
+                       # batch_route empties it as it starts: the GUI runs every step in one process)
 TAP_REACH = 1.0        # (mm) how far from its pad a supply pad's via may stand
 JOIN_MM = 2.0          # (mm) two pads of a net left to the search this near on one layer: a join the plan keeps clear
 MAX_PADS = 6           # a net of more pads is asked once the other routes stand (the module's text)
