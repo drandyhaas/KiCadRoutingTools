@@ -209,7 +209,8 @@ content, n_v = remove_vias_from_content(content, moved_v, n2n)
 if n_s != len(moved_s) or n_v != len(moved_v):
     print(f'ends_nudge: WARNING strip matched {n_s}/{len(moved_s)} tracks, {n_v}/{len(moved_v)} vias')
 tmp = out + '.tmp'
-open(tmp, 'w', encoding='utf-8').write(content)
+with open(tmp, 'w', encoding='utf-8') as fh_w_:
+    fh_w_.write(content)
 add_tracks_and_vias_to_pcb(
     tmp, out,
     [{'start': a2, 'end': b2, 'width': s.width, 'layer': s.layer, 'net_id': nid} for s, a2, b2 in tracks if s in moved_s],
@@ -219,7 +220,8 @@ add_tracks_and_vias_to_pcb(
 os.remove(tmp)
 if t2 is not None:
     side['ends'][lane][0] = [round(t2[0], 4), round(t2[1], 4)]
-json.dump(side, open(os.path.splitext(out)[0] + '.plan.json', 'w'), indent=1)
+with open(os.path.splitext(out)[0] + '.plan.json', 'w') as fh_w_:
+    json.dump(side, fh_w_, indent=1)
 for ext in ('.kicad_pro', '.kicad_dru'):
     s_ = os.path.splitext(bench)[0] + ext
     if os.path.isfile(s_):

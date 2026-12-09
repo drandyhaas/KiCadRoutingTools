@@ -283,8 +283,9 @@ def conflicts(out, bus_of, path, log=print):
     from coherent_nets import net_keys
     from kicad_parser import parse_kicad_pcb
     jp = path[:-len('.json')] + '.drc.json'
-    subprocess.run([sys.executable, os.path.join(HERE, '..', 'py_router', 'check_drc.py'), out, '--clearance-margin',
-                    '0.1', '--max-print', '0', '--json', jp], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    import whole_route as wr
+    subprocess.run([sys.executable, os.path.join(HERE, '..', 'py_router', 'check_drc.py'), out, *wr.DRC_TOL,
+                    '--max-print', '0', '--json', jp], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         items = [it for it in (json.load(open(jp)).get('items') or []) if not it.get('accepted')]
     except (OSError, ValueError):
@@ -439,7 +440,9 @@ def _capture_all(jobs, files, log, src=None):
                 bus_events.emit('capture', 'end', group=src, bus=f'{src}:{name}', ok=got[name], exit=p.returncode,
                                 secs=int(time.time() - t0), log=next(lp for n_, _a, _e, lp in jobs if n_ == name))
             if left:
-                time.sleep(POLL)
+                # (EXIT_POLL, as the buses' exits are seen: at POLL a capture that stood was read up to 5 s late --
+                # four buses' captures stood 12 to 21 s in and the group's ends began at 25)
+                time.sleep(EXIT_POLL)
         return got
     finally:
         for p, f in procs.values():

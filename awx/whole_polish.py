@@ -1478,5 +1478,6 @@ if HELD:
     if ROBBED:
         log(f'the laid pairs left {len({r_[3] for r_ in ROBBED})} single(s) short at {len(ROBBED)} point(s) before a '
             f'vertex moved: {sorted({r_[3] for r_ in ROBBED})}')
-json.dump(res, open(OUT, 'w'))
+with open(OUT, 'w') as fh_w_:
+    json.dump(res, fh_w_)
 log(f'wrote {OUT}: {len(res["lanes"])} lanes, {len(res["vias"])} vias')

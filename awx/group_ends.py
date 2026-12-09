@@ -1993,11 +1993,15 @@ WALL_VIAS = 2       # (field_walls) the most of the field's vias round a walled 
 WALL_CANDS = 10     # (field_walls) the field's vias nearest such a pad asked of, alone and two at a time
 
 
-def walled_on(before, after, refs, bus, prot):
+def walled_on(before, after, refs, bus, prot, balls=False):
     """(the walls' nets of `after`, the rung, ['REF.PAD']): the pads later routes must reach beside the arrays `refs`
     and beneath them (route_bus._cage_pads, `after`'s copper the copper near) that the step's own cage test
-    (route_bus._caged, at the fab ladder's finest rung) finds walled in on `after` and free on `before` (both parsed).
-    The walls are the bus's nets (`bus`, full names), the protected ones (`prot`) and the poured ones"""
+    (route_bus._caged_on, at the fab ladder's finest rung: the grade's question, the far one too, on the raster: a
+    remedy's selection, its lessons' own test the route grid's too) finds walled in on `after` and free on `before`
+    (both parsed).
+    The walls are the bus's nets (`bus`, full names), the protected ones (`prot`) and the poured ones. `balls`: the
+    arrays' own balls asked instead (route_bus._cage_balls, a poured net's left to its pour), every via on an array's
+    sites a wall too (route_bus._caged_on's `sites`) -- the step's grade's question of them"""
     import route_bus as rb
     bus, prot = set(bus), set(prot)
 
@@ -2006,19 +2010,28 @@ def walled_on(before, after, refs, bus, prot):
             {z.net_id for z in (pcb.zones or []) if z.net_id}
     ff, fb = fixed_of(after), fixed_of(before)
     rung = rb._cage_rung(after)
-    asked = {r: [p.pad_number for p in ps] for r, ps in rb._cage_pads(after, refs, bus, after.segments,
-                                                                         after.vias).items()}
-    now = rb._caged_on(after, asked, ff, rung)
+    if balls:
+        poured = {z.net_id for z in (after.zones or []) if z.net_id}
+        asked = {r: [p.pad_number for p in ps if p.net_id not in poured]
+                 for r, ps in rb._cage_balls(after, refs, bus).items()}
+    else:
+        asked = {r: [p.pad_number for p in ps] for r, ps in rb._cage_pads(after, refs, bus, after.segments,
+                                                                             after.vias).items()}
+    reach = rb._cage_reach(after, bus)
+    # (a SELECTION, on the raster: the lessons' own test asks the route grid too -- route_bus._caged_on's `grid`)
+    now = rb._caged_on(after, asked, ff, rung, reach=reach, sites=rb._array_sites(after, refs) if balls else None,
+                       grid=False)
     if not now:
         return ff, rung, []
     was_k = collections.defaultdict(list)
     for k in now:
         was_k[k.split('.', 1)[0]].append(k.split('.', 1)[1])
-    was = set(rb._caged_on(before, dict(was_k), fb, rung))
+    was = set(rb._caged_on(before, dict(was_k), fb, rung, reach=reach,
+                           sites=rb._array_sites(before, refs) if balls else None, grid=False))
     return ff, rung, [k for k in now if k not in was]
 
 
-def field_walls(bare, bare_path, field, refs, bus):
+def field_walls(bare, bare_path, field, refs, bus, every=None):
     """THE PADS THE FIELD WALLS IN, and each one's lesson: the pads later routes must reach beside the arrays `refs`
     and beneath them (route_bus._cage_pads -- a decoupling capacitor's, a test point's) that the step's own cage test
     (route_bus._caged, at the fab ladder's finest rung) finds walled in on the laid `field` and free on the bare board
@@ -2032,9 +2045,12 @@ def field_walls(bare, bare_path, field, refs, bus):
     'sites' -- the fewest of the field's vias of other nets round it (WALL_CANDS nearest within WALL_NEAR, one, else
     WALL_VIAS of them, the nearest first; no bus net's, no locked one) whose sites, left to no other net's drop, free it
     (`what`: their centres) -- the balls dropped there take another site, share a via of their net or are strapped;
-    None -- no such sites free it (`what`: why).
+    None -- no such sites free it (`what`: why); 'ball' -- so for a ball of an array (below). And each supply island
+    the field's vias cut (island_cuts).
+    `every` (a dict, filled): for each ball of an array and each island so named, its key -> EVERY such lesson in the
+    order they are asked, the first the one `what` gives -- the least sets of vias whose moving frees it, as they
+    are wanted (the lattice's local answer moves a few vias and asks the field again: lattice_group.solve).
     [(the pad 'REF.PAD', its net, kind, what)]"""
-    import copy
     import itertools
     import route_bus as rb
     from kicad_parser import parse_kicad_pcb, is_immutable_copper
@@ -2044,6 +2060,7 @@ def field_walls(bare, bare_path, field, refs, bus):
     bus = set(bus)
     prot = set(read_protected_nets(pro_path_for_board(bare_path)))
     ff, rung, walled = walled_on(bare, f, refs, bus, prot)
+    reach = rb._cage_reach(f, bus)
     cl = rung[2]
 
     def gap(o, p):
@@ -2051,31 +2068,65 @@ def field_walls(bare, bare_path, field, refs, bus):
         hx, hy = p.size_x / 2, p.size_y / 2
         return math.hypot(max(abs(o.x - p.global_x) - hx, 0.0), max(abs(o.y - p.global_y) - hy, 0.0)) - o.size / 2
 
-    def lesson(k, walls):
-        """(the pad, the sites of the fewest of the field's vias of other nets round it -- `walls`' nets, no bus net's,
-        no locked one -- whose moving frees it, or None; how many were asked)"""
+    def lessons(k, walls, sites=None):
+        """the pad `k`'s lessons, each as it is asked for: (the pad, the sites of the fewest of the field's vias of
+        other nets round it -- `walls`' nets, no bus net's, no locked one -- whose moving frees it, how many were
+        asked), the first the fewest and nearest; no set that holds one given before. With `sites`
+        (route_bus._array_sites), a ball's: every via on them a wall, and after the moves of `walls`' vias another
+        ball's via there is asked too -- a drop moved takes another site, shares a via of its net or is strapped,
+        where a ball whose escape moved loses the site it had, and one field so freed a ball by ringing in its
+        neighbour's. At the end (the pad, None, how many were asked)"""
         r, n = k.split('.', 1)
         pad = next(p for p in f.footprints[r].pads if p.pad_number == n)
         crop = rb._cropped(f, f.footprints[r])
-        cands = sorted(((gap(v, pad), i) for i, v in enumerate(crop.vias)
-                        if v.net_id != pad.net_id and v.net_id in walls and f.nets[v.net_id].name not in bus
-                        and not is_immutable_copper(v)), key=lambda t: t[0])
-        cands = [crop.vias[i] for d_, i in cands if d_ <= rb.WALL_NEAR][:WALL_CANDS]
-        combos = sorted((c_ for size in range(1, WALL_VIAS + 1)
-                         for c_ in itertools.combinations(range(len(cands)), size)), key=lambda c_: (len(c_), sum(c_)))
-        for c_ in combos:
-            gone = {id(cands[i]) for i in c_}
-            w = copy.copy(crop)
-            w.vias = [v for v in crop.vias if id(v) not in gone]
-            if not rb._caged(rb._walls(w, walls, pad.net_id, is_immutable_copper), pad, *rung):
-                return pad, [(round(cands[i].x, 4), round(cands[i].y, 4)) for i in c_], len(cands)
-        return pad, None, len(cands)
+        on_site = rb._site_via(sites) if sites else None
+        nc, given = 0, []
+        for ok in [lambda v: v.net_id in walls] + ([lambda v: v.net_id in walls or on_site(v)] if on_site else []):
+            cands = sorted(((gap(v, pad), i) for i, v in enumerate(crop.vias)
+                            if v.net_id != pad.net_id and ok(v) and f.nets[v.net_id].name not in bus
+                            and not is_immutable_copper(v)), key=lambda t: t[0])
+            cands = [crop.vias[i] for d_, i in cands if d_ <= rb.WALL_NEAR][:WALL_CANDS]
+            nc = len(cands)
+            combos = sorted((c_ for size in range(1, WALL_VIAS + 1)
+                             for c_ in itertools.combinations(range(len(cands)), size)),
+                            key=lambda c_: (len(c_), sum(c_)))
+            for c_ in combos:
+                gone = {id(cands[i]) for i in c_}
+                if any(g_ <= gone for g_ in given):
+                    continue
+                # (the grade's own question, the far one too)
+                if not rb._caged_on(f, {r: [n]}, walls, rung, near={r: crop}, reach=reach, sites=sites, drop=gone):
+                    given.append(gone)
+                    yield pad, [(round(cands[i].x, 4), round(cands[i].y, 4)) for i in c_], nc
+        yield pad, None, nc
+
+    def lesson(k, walls, sites=None, rest=None):
+        """the first of lessons(); `rest` (a list, filled): the lesson given, then those after it as they are asked"""
+        it = lessons(k, walls, sites)
+        pad, hit, nc = next(it)
+        if rest is not None and hit:
+            rest.append(itertools.chain([hit], (h_ for _p, h_, _n in it if h_)))
+        return pad, hit, nc
 
     out = []
     for k in walled:
         pad, hit, nc = lesson(k, ff)
         out.append((k, pad.net_name, 'sites', hit) if hit else
                    (k, pad.net_name, None, f'no {WALL_VIAS} of the {nc} vias of other nets round it free it'))
+    # (...AND A BALL OF THE ARRAYS THE FIELD WALLS IN -- the step's grade's question of it (walled_on's `balls`): every
+    # via on an array's sites a wall, whatever its net. Each ball's way out under its array is its own via's, through
+    # the sites the field leaves empty, and a ball whose via the field ringed with the drops and escapes of the balls
+    # round it shipped open, the route step finding no way for it. Its lesson is a pad's: the sites of the fewest vias
+    # round it whose moving frees it, left to no other net's via; a ball none frees is named, the field kept no place)
+    sites = rb._array_sites(f, refs)
+    _fb, _r, walled_b = walled_on(bare, f, refs, bus, prot, balls=True)
+    for k in walled_b:
+        rest = []
+        pad, hit, nc = lesson(k, ff, sites, rest)
+        out.append((k, pad.net_name, 'sites', hit) if hit else
+                   (k, pad.net_name, 'ball', f'no {WALL_VIAS} of the {nc} vias round its own free it'))
+        if every is not None and rest:
+            every[k] = rest[0]
     # (...AND A PAD THE FIELD'S COPPER, ALL OF IT, WALLS IN, THAT NO MOVE OF A FEW OF ITS OTHER NETS' VIAS FREES: the
     # walls above are the copper no later step moves -- the bus's, the protected nets', the poured nets' -- and the
     # other nets' copper the field laid, their balls' escapes, is a later route's to move. Under an array it is not
@@ -2094,6 +2145,91 @@ def field_walls(bare, bare_path, field, refs, bus):
         if hit is None:
             out.append((k, pad.net_name, None, f'the field\'s copper, all of it, walls it in, and no {WALL_VIAS} of the '
                                                f'{nc} vias of other nets round it free it'))
+    cuts = island_cuts(bare, f, bus)
+    if every is not None:
+        every.update((k, [what]) for k, _n, kind, what in cuts if kind == 'sites')
+    return out + cuts
+
+
+def island_cuts(bare, f, bus):
+    """THE SUPPLY ISLANDS THE FIELD'S VIAS CUT IN TWO, and each one's lesson: a rail's island on a split power layer
+    (route_bus.supply_islands, read on the bare board `bare`) whose pads -- its balls and its loads inside its outline
+    -- the laid field `f` (both parsed) leaves in more pieces of two pads or more, its pour reckoned by the fill model
+    (check_connected.check_net_connectivity on plane_fill_model), than the field does without the vias of other nets
+    it laid there. Under an array the field stands a via of another net on nearly every site; where they stand across
+    a neck of the island's outline no fill of its minimum width is left between them, the island pours in two, the
+    loads tied to one piece are cut off the balls of the other, and the net shipped open (the step's grade,
+    route_bus.supply_cuts, reads it once the field is braided and tied; the drops, each laid where its own plane is,
+    never asked it). A piece holding one pad alone is that pad cut off its pour -- a plane ball's drop in a pocket of
+    vias, which the plane balls' grade names and the route step taps -- not the island cut in two.
+    Each one's lesson is a pad's: the sites of the fewest of those vias (no bus net's, no locked one; among those whose
+    clearance meets two pieces of its fill, one, else WALL_VIAS of the WALL_CANDS meeting the most) whose moving joins
+    it again, left to no other net's via; an island none joins is named ('island').
+    [(the island 'NET@LAYER', its net, kind, what)]"""
+    import plane_fill_model as pfm
+    import route_bus as rb
+    from check_connected import check_net_connectivity
+    from geometry_utils import via_on_layer
+    from kicad_parser import is_immutable_copper
+    had = {(round(v.x, 3), round(v.y, 3)) for v in bare.vias}
+    ids = {n.name: i for i, n in f.nets.items() if n.name}
+    bus = set(bus)
+    out = []
+    for L, nid0, poly, box in rb.supply_islands(bare):
+        nm = bare.nets[nid0].name
+        nid = ids.get(nm)
+        zs = [z for z in (f.zones or ()) if z.net_id == nid]
+        zl = [z for z in zs if z.layer == L]
+        if nid is None or not zl:
+            continue
+        segs = [s for s in f.segments if s.net_id == nid]
+        pads = [p for p in f.nets[nid].pads if rb._in_poly_((p.global_x, p.global_y), poly)]
+
+        def pieces(gone):
+            """(the island's pieces of two pads or more with the vias `gone` (ids) taken off, the board so seen)"""
+            vs = [v for v in f.vias if id(v) not in gone]
+            view = pfm.CopperView(f, f.segments, vs)
+            got = check_net_connectivity(nid, segs, [v for v in vs if v.net_id == nid], pads, zs, pcb_data=view)
+            n_ = collections.Counter(got['pad_components'].values())
+            return sum(1 for c_ in n_.values() if c_ >= 2), view
+        grow = max((z.clearance or 0.0) + (z.min_thickness or 0.0) for z in zl)
+        laid = [v for v in f.vias if v.net_id != nid and (round(v.x, 3), round(v.y, 3)) not in had
+                and via_on_layer(v, L) and box[0] - grow - v.size <= v.x <= box[2] + grow + v.size
+                and box[1] - grow - v.size <= v.y <= box[3] + grow + v.size]
+        if len(pads) < 2 or not laid:
+            continue
+        ref = pieces({id(v) for v in laid})[0]
+        gone, n_c = [], 0
+        while True:
+            now, view = pieces({id(v) for v in gone})
+            if now <= ref:
+                break
+            # (the vias whose clearance meets two pieces of the fill, those meeting the most first)
+            models = [m for m in (pfm.get_zone_model(view, z) for z in zl) if m is not None]
+            meet = []
+            for v in laid:
+                if any(v is g for g in gone) or f.nets[v.net_id].name in bus or is_immutable_copper(v):
+                    continue
+                for m in models:
+                    r = v.size / 2 + grow + m.cell
+                    lab = {m.query_component(v.x + r * math.cos(a * math.pi / 8), v.y + r * math.sin(a * math.pi / 8))
+                           for a in range(16)} - {0, None}
+                    if len(lab) >= 2:
+                        meet.append((-len(lab), round(v.x, 4), round(v.y, 4), v))
+                        break
+            meet = [t[3] for t in sorted(meet, key=lambda t: t[:3])]
+            n_c = max(n_c, len(meet))
+            hit = next((c_ for size in range(1, WALL_VIAS + 1)
+                        for c_ in itertools.combinations(meet if size == 1 else meet[:WALL_CANDS], size)
+                        if pieces({id(v) for v in gone + list(c_)})[0] < now), None)
+            if hit is None:
+                break
+            gone += list(hit)
+        key = f'{nm}@{L}'
+        if gone:
+            out.append((key, nm, 'sites', [(round(v.x, 4), round(v.y, 4)) for v in gone]))
+        elif now > ref:
+            out.append((key, nm, 'island', f'no {WALL_VIAS} of the {n_c} vias of other nets at its cut join it'))
     return out
 
 
@@ -2104,8 +2240,9 @@ def ties_boxed(out, tied, ties, genv, log):
     The walls' test of the ties (tie_walls) asks for a way out of a pad at the fab ladder's finest rung, and passed a
     field on which a ground tie's via stood a third of a millimetre in front of a signal's edge stub, the stub's
     neighbours either side: the net had no way on the board the buses were then laid on, and shipped open. The ties
-    round such a net's free ends go (route_bus._free_ends, TIE_REACH; a rail run pad to pad loses the span beside
-    them, not the rail), as the ties laid after the lanes do. `out`: the group's directory, for the untied copy."""
+    STANDING ON THE WAY THE PLAN FOUND FOR SUCH A NET ON THE FIELD UNTIED go (plan_boxed_start's `ways`, each tie
+    measured against it: field_ties.on_way; a rail run pad to pad loses the span on it, not the rail), as the ties
+    laid after the lanes do (route_bus._tie_gate). `out`: the group's directory, for the untied copy."""
     import field_ties
     import route_bus as rb
     from kicad_parser import parse_kicad_pcb
@@ -2119,6 +2256,7 @@ def ties_boxed(out, tied, ties, genv, log):
         # waits on the other, and one after the other they were the check's time twice)
         ask_was, ask_now = rb.plan_boxed_start(unt), rb.plan_boxed_start(tied)
         was, now = ask_was(), ask_now()
+        ways0 = ask_was.ways()
         if was is None:
             now = None          # (no verdict on the field untied: the tied field's is read against nothing)
     new = sorted((now or set()) - (was or set()))
@@ -2127,21 +2265,16 @@ def ties_boxed(out, tied, ties, genv, log):
     with contextlib.redirect_stdout(io.StringIO()):
         pcb = parse_kicad_pcb(tied)
     ids = {n.name: i for i, n in pcb.nets.items() if n.name}
-    pts = [pt for n in new if n in ids for pt in rb._free_ends(pcb, ids[n])]
-    pad_at = collections.defaultdict(list)
-    for f in pcb.footprints.values():
-        for q in f.pads:
-            pad_at[q.net_id].append(q)
-    tr2, vs2 = field_ties.clear_of(
-        ties['tracks'], ties['vs'], pts, rb.TIE_REACH,
-        cut=lambda nid, x, y: any(abs(x - q.global_x) <= q.size_x / 2 + 1e-6 and abs(y - q.global_y) <= q.size_y / 2 + 1e-6
-                                  for q in pad_at.get(nid, ())))
-    gone_s = {i for i, t in enumerate(ties['tracks']) if not any(t is k for k in tr2)}
-    gone_v = {j for j, v in enumerate(ties['vs']) if not any(v is k for k in vs2)}
+    hit = {id(o) for n in new if ways0.get(n)
+           for o in field_ties.on_way(ties['tracks'], ties['vs'], ways0[n], own=rb.plan_net(n, ids))}
+    gone = {id(o) for pc in field_ties.pieces_of(ties['tracks'], ties['vs'], rb._on_pad(pcb))
+            if any(id(o) in hit for o in pc) for o in pc}
+    gone_s = {i for i, t in enumerate(ties['tracks']) if id(t) in gone}
+    gone_v = {j for j, v in enumerate(ties['vs']) if id(v) in gone}
     log('  field ties: leaving no way in the route step\'s plan for ' + ', '.join(n.split('/')[-1] for n in new)
-        + (f' -- the ties round {"its" if len(new) == 1 else "their"} free ends taken out ({len(gone_s)} track(s) and '
-           f'{len(gone_v)} via(s))' if gone_s or gone_v else
-           f' -- no tie within {rb.TIE_REACH:g} mm of {"its" if len(new) == 1 else "their"} free ends: the ties stand'))
+        + (f' -- the ties on the way the plan had for {"it" if len(new) == 1 else "them"} taken out ({len(gone_s)} '
+           f'track(s) and {len(gone_v)} via(s))' if gone_s or gone_v else
+           f' -- no tie stands on the way the plan had for {"it" if len(new) == 1 else "them"}: the ties stand'))
     return gone_s, gone_v
 
 
@@ -2152,16 +2285,16 @@ def tie_walls(untied, tied, ties, refs, bus, prot):
     untied field (`untied`) leaves free (walled_on: the step's own cage test). A rail's tie run round another cap
     under the array, from a via on one side of it back along the other, closed that cap's pad off from every way
     out; its net shipped open past copper the bus step protects. The pad nothing frees is named"""
-    import copy
     import types
     import field_ties
     import route_bus as rb
-    from kicad_parser import parse_kicad_pcb, is_immutable_copper
+    from kicad_parser import parse_kicad_pcb
     with contextlib.redirect_stdout(io.StringIO()):
         a, b = parse_kicad_pcb(untied), parse_kicad_pcb(tied)
     ff, rung, walled = walled_on(a, b, refs, bus, prot)
     if not walled:
         return set(), set(), []
+    reach = rb._cage_reach(b, bus)
     ts = [types.SimpleNamespace(start_x=t['start'][0], start_y=t['start'][1], end_x=t['end'][0], end_y=t['end'][1],
                                 width=t['width'], layer=t['layer'], net_id=t['net_id'])
           for t in ties.get('tracks') or ()]
@@ -2186,10 +2319,9 @@ def tie_walls(untied, tied, ties, refs, bus, prot):
         for pc_ in near:
             gone_s = {sk(ts[i]) for i in by_pc[pc_][0]}
             gone_v = {vk(vs[j]) for j in by_pc[pc_][1]}
-            w = copy.copy(crop)
-            w.segments = [s_ for s_ in crop.segments if sk(s_) not in gone_s]
-            w.vias = [v_ for v_ in crop.vias if vk(v_) not in gone_v]
-            if not rb._caged(rb._walls(w, ff, pad.net_id, is_immutable_copper), pad, *rung):
+            gone = {id(s_) for s_ in crop.segments if sk(s_) in gone_s} | \
+                {id(v_) for v_ in crop.vias if vk(v_) in gone_v}
+            if not rb._caged_on(b, {r: [n]}, ff, rung, near={r: crop}, reach=reach, drop=gone):
                 hit = pc_
                 break
         if hit is None:
@@ -4456,7 +4588,8 @@ def bus_check(b, laid, RL, save=None, plans=None):
         if save:
             # (the check's own solve, as it said it: a check's trace -- group_ends' checks.jsonl names the file)
             os.makedirs(os.path.dirname(save), exist_ok=True)
-            open(save, 'w', encoding='utf-8').write(buf_.getvalue())
+            with open(save, 'w', encoding='utf-8') as fh_w_:
+                fh_w_.write(buf_.getvalue())
 
 
 def _bus_check(b, ctx, dest_, RL, buf_, whole_frame, whole_solve, hint_=None):
@@ -5384,7 +5517,7 @@ def main():
         jp = os.path.join(out, f'field_drc_{sub_}.json')
         if os.path.exists(jp):
             os.remove(jp)
-        wr.run([os.path.join(HERE, '..', 'py_router', 'check_drc.py'), path, '--clearance-margin', '0.1',
+        wr.run([os.path.join(HERE, '..', 'py_router', 'check_drc.py'), path, *wr.DRC_TOL,
                 '--max-print', '0', '--json', jp], awx_settings.environ(), log_path=jp[:-len('.json')] + '.log',
                own_process=True)
         return wr.drc_count(jp)[0], jp
@@ -7028,8 +7161,8 @@ def main():
                             log(f'    {b.name}: a state without what it was taught as {a_[1:]} ({len(v_)}); without '
                                 f'one of them alone: ' + (', '.join(str(sorted(x_) if isinstance(x_, frozenset) else x_)
                                                                     for x_ in which_)[:600] or 'none'))
-                json.dump({'status': 'INFEASIBLE', 'core': [list(n_) for n_ in core_]},
-                          open(os.path.join(out, 'group.json'), 'w'), indent=1)
+                with open(os.path.join(out, 'group.json'), 'w') as fh_w_:
+                    json.dump({'status': 'INFEASIBLE', 'core': [list(n_) for n_ in core_]}, fh_w_, indent=1)
                 raise SystemExit(3)
             # (neither found nor ruled out in its time: after a refusal there is a state at hand -- the one refused --
             # for THE REPAIR to start from, which asks the same question with most lanes held; only with none is
@@ -7332,7 +7465,8 @@ def main():
             if '--model' in flags:
                 # (a bench's: the model the search takes, and which of its variables are which lane's and ball's)
                 m.ExportToFile(os.path.join(out, 'model.pb.txt'))
-                json.dump(meta_, open(os.path.join(out, 'tiers.json'), 'w'))
+                with open(os.path.join(out, 'tiers.json'), 'w') as fh_w_:
+                    json.dump(meta_, fh_w_)
             # (THE EPOCHS, at the first check: the start alone on the first tiers, then each stretch's rounds)
             pool_ = None
             if in_epoch and narrow_vals is not None and stretches and 0 <= epoch < len(stretches):
@@ -7433,9 +7567,9 @@ def main():
             if '--model' in flags:
                 m.ExportToFile(os.path.join(out, 'model.pb.txt'))   # (a bench's: the model as the search takes it, its start in it)
                 # (...and which of its variables are which bus's lanes' ends, for a bench that holds some and frees others)
-                json.dump({'buses': {b.name: {l_: [[v.Index() for v in b.J.xs[k_][l_].values()] for k_ in (0, 1)]
-                                              for l_ in b.J.lanes} for b in buses}},
-                          open(os.path.join(out, 'model_groups.json'), 'w'))
+                with open(os.path.join(out, 'model_groups.json'), 'w') as fh_w_:
+                    json.dump({'buses': {b.name: {l_: [[v.Index() for v in b.J.xs[k_][l_].values()] for k_ in (0, 1)]
+                                              for l_ in b.J.lanes} for b in buses}}, fh_w_)
             # ---- the search -- or none: a model solved again after a check's refusal, every bus's ends searched before on
             # the menus' tier it stands on (`searched`), takes the START as its answer -- the state nearest the one refused
             # that holds what the refusal taught, the rest searched with those ends held -- where that state IS near: no
@@ -7731,8 +7865,10 @@ def main():
                                                         'in_pad': bool(A.drops[k][j][0].inpad)})
             log(f'  {ref}\'s other balls: ' + (', '.join(f'{n} {a} {b_}' for (a, b_), n in sorted(how.items())) or 'none'))
             os.makedirs(os.path.join(out, ref), exist_ok=True)
-            json.dump(rep['arrays'][ref]['exits'], open(os.path.join(out, ref, 'exits.json'), 'w'), indent=0)
-            json.dump(rep['arrays'][ref]['drops'], open(os.path.join(out, ref, 'drops.json'), 'w'), indent=0)
+            with open(os.path.join(out, ref, 'exits.json'), 'w') as fh_w_:
+                json.dump(rep['arrays'][ref]['exits'], fh_w_, indent=0)
+            with open(os.path.join(out, ref, 'drops.json'), 'w') as fh_w_:
+                json.dump(rep['arrays'][ref]['drops'], fh_w_, indent=0)
         # ---- THE EPOCHS (TIER_MENU, at the first check): the stretch just searched back on its first tiers, each lane
         # on the move it took, and the next stretch of lanes round the source offered their whole menus -- with every
         # ball near a plane ball still fanned out, whose drops something stands in the way of -- and the model built
@@ -8294,7 +8430,8 @@ def main():
         bus_events.emit('ends', 'check', group=sref, bus=None, check=chk_try + 1, refused=list(unplanned))
     # (every lane's way out of its exit, arrays' and row parts': a bench's, to lay the field's ties again)
     rep['ways_out'] = [[n_, list(e_), d_, L_] for n_, e_, d_, L_ in wayouts + row_ways]
-    json.dump(rep, open(os.path.join(out, 'group.json'), 'w'), indent=1, default=str)
+    with open(os.path.join(out, 'group.json'), 'w') as fh_w_:
+        json.dump(rep, fh_w_, indent=1, default=str)
     TR.rec('done', checks=chk_try + 1, no_plan=no_plan or [], secs=round(time.time() - t_all, 1))
     # (the run as it ends, for a run FROM it: --from)
     pickle.dump({'wide': set(wide), 'lined': set(lined), 'prev_bus': prev_bus, 'prev_oth': prev_oth, 'learned': learned,
@@ -8383,7 +8520,8 @@ def main():
             if named_:
                 log('  field ties: walling a pad in -- ' + '; '.join(f'{k_}: {w_}' for k_, w_ in named_)
                     + (f' ({len(out_s)} track(s) and {len(out_v)} via(s) not kept)' if out_s or out_v else ''))
-            json.dump({'tracks': T_['tracks'], 'vias': T_['vs']}, open(os.path.join(out, 'field_ties.json'), 'w'))
+            with open(os.path.join(out, 'field_ties.json'), 'w') as fh_w_:
+                json.dump({'tracks': T_['tracks'], 'vias': T_['vs']}, fh_w_)
             log(f'  field ties: {len(T_["tied"])} of the {len(T_["pads"])} pad(s) on a poured net beneath or beside '
                 f'{", ".join(sorted(parts_))} tied before the lanes -- {T_["segments"]} tracks, {T_["vias"]} vias, '
                 f'{T_["secs"]:.0f} s; DRC {d_t}'

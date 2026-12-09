@@ -1764,7 +1764,17 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
                 m.Add(br_ == 0).OnlyEnforceIf(kept(n_, fam='keepout'))
             continue
         par = m.NewBoolVar('')
-        m.AddBoolXOr(bef + [par.Not()])                        # par: an odd number of changes before the span
+        # (each change BEFORE the span that is LAID: an unused one stands one step past the lane's last change place,
+        # so a span past that place -- in the lane's end room -- has every unused change before it, and counted, its
+        # KMAX of them flipped the layer the span is read on: a lane on its cut's layer all the way to its end read as
+        # off it, the cut broken whatever the plan, and the hard solve with no plan. A crossing's bits are a laid
+        # change's only (before[key]); so are these)
+        laid_ = []
+        for b_, a_ in zip(bef, act_l):
+            o_ = m.NewBoolVar('')
+            m.AddBoolAnd([b_, a_]).OnlyEnforceIf(o_); m.AddBoolOr([b_.Not(), a_.Not()]).OnlyEnforceIf(o_.Not())
+            laid_.append(o_)
+        m.AddBoolXOr(laid_ + [par.Not()])                      # par: an odd number of laid changes before the span
         m.Add(par == (tl[n_] ^ L_)).OnlyEnforceIf(br_.Not())
         # (a cut held FIRM priced so on two layers too: soft here whatever its file said)
         (firm_broken if cut_ in CHAN_FIRM else soft_broken)[bkey_] = br_
@@ -3402,12 +3412,14 @@ def main():
             if noch_ or xcore_:
                 print(f'   crossings core: {xcore_}; lanes with no place for a change of layer: {noch_}')
             if (Jc is not None and Jc.get('crowded')) or rules_:
-                json.dump({'crowded': (Jc or {}).get('crowded') or [], 'rules': rules_},
-                          open(out[:-len('.json')] + '.crowded.json', 'w'), indent=0)
+                with open(out[:-len('.json')] + '.crowded.json', 'w') as fh_w_:
+                    json.dump({'crowded': (Jc or {}).get('crowded') or [], 'rules': rules_}, fh_w_, indent=0)
         sys.exit(1)
-    json.dump(J, open(out, 'w'), indent=0)
+    with open(out, 'w') as fh_w_:
+        json.dump(J, fh_w_, indent=0)
     if STATUS.get('vals') is not None and out.endswith('.json'):
-        json.dump(STATUS['vals'], open(out[:-len('.json')] + '.vals.json', 'w'))
+        with open(out[:-len('.json')] + '.vals.json', 'w') as fh_w_:
+            json.dump(STATUS['vals'], fh_w_)
 
 
 if __name__ == '__main__':

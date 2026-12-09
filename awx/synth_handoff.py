@@ -294,7 +294,8 @@ def modal_rows(a, cases):
     if a.modal:
         fn = modal.Function.from_name(a.modal, 'run_synth')
         calls = {tag: fn.spawn(tag).object_id for tag, _K, _args in cases}
-        json.dump({'app': a.modal, 'calls': calls}, open(cf, 'w'), indent=1)
+        with open(cf, 'w') as fh_w_:
+            json.dump({'app': a.modal, 'calls': calls}, fh_w_, indent=1)
         print(f'{len(calls)} cases spawned on {a.modal}; calls in {cf}', flush=True)
     kept = json.load(open(cf))
     calls, app = (kept['calls'], kept.get('app')) if 'calls' in kept else (kept, None)
@@ -309,7 +310,8 @@ def modal_rows(a, cases):
                 continue
             with tarfile.open(fileobj=io.BytesIO(res['tgz']), mode='r:gz') as t:
                 t.extractall(a.outdir, filter='data')
-            open(os.path.join(a.outdir, f'{tag}.modal.log'), 'w').write(res['log'])
+            with open(os.path.join(a.outdir, f'{tag}.modal.log'), 'w') as fh_w_:
+                fh_w_.write(res['log'])
             r = res['row'] or {'tag': tag, 'verdict': f'NO ROW (rc {res["rc"]})'}
             rows[tag] = r
             print('  '.join(f'{c}={r.get(c)}' for c in COLS if c != 'args'), flush=True)

@@ -72,6 +72,11 @@ def key(*parts):
     return h.digest()
 
 
+def held(k):
+    """whether an answer of key `k` is kept"""
+    return k in _MEMO
+
+
 def solved(k, solve):
     """solve() -- or, where an LP of key `k` was solved before in this process, its answer again (a copy)"""
     if k in _MEMO:

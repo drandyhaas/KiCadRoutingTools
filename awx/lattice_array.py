@@ -39,6 +39,18 @@ def pad_gap(p, q, reach=None, far=1.0):
     return point_to_pad_distance(q[0], q[1], p)
 
 
+def leave_sites(arrays, ban):
+    """each site of `arrays` (Array) at a point of `ban` {(x, y): net} -- the points no via of another net may stand
+    on, the walled pads' and cut islands' lessons -- left to a via of that net alone (Array.leave_to)"""
+    for (bx_, by_), bn_ in (ban or {}).items():
+        for R_ in arrays:
+            for i_ in range(R_.ni):
+                for j_ in range(R_.nj):
+                    q_ = R_.xy((i_, j_))
+                    if math.hypot(q_[0] - bx_, q_[1] - by_) < 0.01:
+                        R_.leave_to((i_, j_), bn_)
+
+
 def lattice(vals, tol=0.02):
     out = []
     for v in sorted(vals):
@@ -449,6 +461,19 @@ class Array:
         ok = self.give_up(s)
         self.match, self.shared = m0, s0
         return ok
+
+    def leave_to(self, n, net):
+        """THE SITE n LEFT TO A VIA OF `net` ALONE -- a walled pad's or a cut island's lesson (leave_sites): no via of
+        another net there. It restricts the site and never opens it: a site the board's own copper already shuts to
+        every net but one -- a pad or a via of that net too near it, on any layer -- is shut to `net` too unless that
+        net is `net`, and a site shut to every net stays shut. Stamped over the site's own reading, a lesson's site
+        beside a supply ball, on a ground capacitor's pad on the far face (left to ground's vias alone), was handed to
+        the supply ball's drop, and the field laid a via on the pad"""
+        if n in self.site_ok:
+            self.site_ok.discard(n)
+            self.site_nets[n] = net
+        elif self.site_nets.get(n) != net:
+            self.site_nets.pop(n, None)
 
     def xy(self, n):
         if self.m == 1:

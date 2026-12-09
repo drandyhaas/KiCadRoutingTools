@@ -14,6 +14,12 @@ gives every stage the same policy, so what an early stage's import read is what 
 import contextlib
 import os
 
+#: THE CHAIN'S ROUTE STEP GIVES THE SUPPLY PADS THEIR VIAS IN THE PLAN IT MAKES OF ITS NETS: the two settings of the
+#: shared router that say so. chain_after_bus.CHAIN_ENV holds them, read from here, and the bus step's ask of that
+#: plan for the pads reads them here too (route_bus.plan_boxed_start) -- what the route step will ask of a board, the
+#: bus step asks, by one definition
+CHAIN_PLAN_PADS = {'KICAD_PLAN_TAPS': '1', 'KICAD_PLAN_TAPS_CUT': '3'}
+
 _GIVEN = []                 # a stack of the values given: the innermost answers
 # the names read while a stage runs in this process and its run is recorded (stage_memo): each set gets every name
 # asked for, and '*' for a copy of them all

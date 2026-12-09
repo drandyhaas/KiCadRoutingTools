@@ -16,7 +16,9 @@ step's own plan found the net no way on it.
 2. lay_beneath joins it whole: a stub on the array's face to a via on one of the four sites round the ball, a track
    on the far face from the via to the pad; the ball and the pad then carry copper;
 3. two such nets that want one site are both joined, their vias apart;
-4. ties_boxed: a tie that closes the one gap a net had is named and taken out, a tie elsewhere is left.
+4. ties_boxed: the tie that stands on the way the plan had for a net it then leaves no way -- across the one gap
+   the net had, on the way's layer -- is taken out; the tie across the gap on the other layer and a tie elsewhere
+   are left (no radius round the net's ends decides).
 """
 import math
 import os
@@ -158,7 +160,8 @@ try:
                            for t in gap + off], 'vs': []}
         said = []
         gs, gv = group_ends.ties_boxed(td, tied, ties, dict(os.environ), said.append)
-        check('4. the ties across the gap go, the tie elsewhere stays', (sorted(gs), sorted(gv)), ([0, 1], []))
+        check('4. the tie across the gap on the layer of the way the plan had goes; the one across it on the other '
+              'layer and the tie elsewhere stay', (sorted(gs), sorted(gv)), ([0], []))
         check('4. ...and the run names the net left no way', any('no way in the route step\'s plan for A' in s_
                                                                  for s_ in said), True)
         write_board(tied, parts, tracks=off)
