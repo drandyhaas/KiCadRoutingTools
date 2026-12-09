@@ -1516,6 +1516,7 @@ def _cage_ties(pcb, path, keys, pieces, names, no_site=()):
     `grid` False; for one of `no_site`, a via site of its own: _site_free). The pieces asked are those with copper in
     the cage's own view of the pad (CAGE_VIEW): copper past it is in no raster the question reads. `names`: the bus
     nets, full. Returns the pieces' copper (the tracks and vias as given), [] for a key nothing frees"""
+    import field_ties
     fixed, rung, reach = _fixed_nets(pcb, path, names), _cage_rung(pcb), _cage_reach(pcb, names)
     sk = lambda s_: (s_.net_id, s_.layer, round(s_.start_x, 3), round(s_.start_y, 3), round(s_.end_x, 3),  # noqa: E731
                      round(s_.end_y, 3))
