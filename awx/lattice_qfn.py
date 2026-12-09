@@ -89,6 +89,20 @@ GROW_TOWARD = 1
 # against any, a planned lane's off its layer, the room in front) is read on the rays to the destinations, as the
 # lanes go on from the boundary -- the place draws the exit alone. 0 off)
 PLAN_TARGETS = 0
+# (DIFF PAIRS LAID TOGETHER: a differential pair of the board's (list_nets.find_differential_pairs) whose two pins stand
+# side by side on one face is ONE unit: its two lanes laid together -- the first as a lane is, the second kept within the
+# pair's pitch of it (its TUBE: lay_pair), its via beside the first's where the two keep their order -- out on one
+# layer, side by side at the boundary, no other lane's exit between them, with the hand its legs arrive at their
+# destination with (hand(): two tracks side by side keep it end to end, so a pair whose pins stand the other way
+# round crosses inside the lattice). Every lane's exit is priced so (make_exit: PAIR_X); the state's worth counts a
+# pair not so as what must not be, after a lane with no way (est); a pair laid together is moved by no other lane. A
+# pair whose pins do not stand side by side, or that cannot be laid so, is reported with why. Its width and gap: its
+# net class's or a rule's (pair_geometry). 0 off)
+PAIRS = 1
+PAIR_X = 50.0           # (a pair out on two layers, apart, another lane between, in the other order: in a lane's exit's
+#                         price, as lattice_ends prices a pair's tips apart; in the state's worth, what must not be)
+PAIR_ROOM = 5.0         # (a pair's first leg's exit with no free point beside it, on the side its mate must stand)
+PAIR_APART = 2.0        # (a pair as a pair at the boundary, its legs laid apart inside: in vias, est)
 STARTS = ('by name', 'round the part', 'round the part, the other way', 'by target', 'crossers first')
 
 
@@ -185,11 +199,20 @@ def lis_cyclic(seq, P):
 
 class End:
     """where another part's lattice left a net: a point of that lattice's boundary and the layer the net stands on
-    there -- a lane's destination in place of the net's pad on that part (read as a pad of no size on one layer)"""
+    there -- a lane's destination in place of the net's pad on that part (read as a pad of no size on one layer) --
+    and the face of that boundary it stands on, where given"""
     drill, size_x, size_y = 0, 0.0, 0.0
 
-    def __init__(self, ref, x, y, layer):
-        self.component_ref, self.global_x, self.global_y, self.layers = ref, x, y, [layer]
+    def __init__(self, ref, x, y, layer, face=None):
+        self.component_ref, self.global_x, self.global_y, self.layers, self.face = ref, x, y, [layer], face
+
+
+def hand(d, p, n):
+    """the side of the way d a pair's P stands on beside its N (points p, n): +1 / -1 (lattice_ends.hand_sign's), 0
+    where neither. Two tracks laid side by side keep it all along: a pair's legs leave the lattice with the hand they
+    arrive at their destination with, or cross"""
+    c = d[0] * (p[1] - n[1]) - d[1] * (p[0] - n[0])
+    return 0 if abs(c) < 1e-6 else (1 if c > 0 else -1)
 
 
 class QfnLanes:
@@ -199,8 +222,9 @@ class QfnLanes:
     between the two. `ends` {net name: (part, x, y, layer)}: where a partner's lattice left a net, that lane's
     destination here: its place round the boundary and its layer are read off the partner's exit, not off the pad"""
 
-    def __init__(self, pcb, ref, layers, rules, nbus=NBUS, log=print, partners=None, ends=None):
+    def __init__(self, pcb, ref, layers, rules, nbus=NBUS, log=print, partners=None, ends=None, cross=None):
         self.pcb, self.ref, self.layers, self.rules, self.log = pcb, ref, list(layers), rules, log
+        self.cross_asked = dict(cross or {})
         t0 = time.time()
         geo = RE.qfn_geometry(pcb.footprints[ref])
         if geo is None:
@@ -215,7 +239,6 @@ class QfnLanes:
                 e_ = (ends or {}).get(p.net_name or str(p.net_id))
                 if e_ is not None:
                     dests[p.pad_number] = (e_[1], e_[2])
-        self.hplan = LP.plan(pcb, ref, self.layers, rules) if PLAN_TARGETS else None
         R = RE.QfnArray(pcb, ref, self.layers, rules, (0.0, 0.0), geo=geo, dests=dests if GROW_TOWARD else None, partners=partners)
         self.R = R
         # ---- the lanes: each signal pin with a pad of its net on another part
@@ -232,6 +255,14 @@ class QfnLanes:
             if ends and k in ends:
                 self.dest[k] = End(*ends[k])
         self.lanes = sorted(self.pad)
+        # ---- PAIRS: the board's diff pairs whose two pins stand side by side here, each one unit -- of the plan too
+        self.pairs, self.mate, self.pair_why, self.pair_geo, self.pair_sg, self.pair_swap = [], {}, {}, {}, {}, {}
+        self.together, self.tube_for, self.only, self.pair_first, self.pair_note, self._geo = set(), {}, {}, {}, {}, {}
+        self.pin_hand, self.unpin = {}, False
+        if PAIRS:
+            self.read_pairs(pcb, rules)
+        self.hplan = LP.plan(pcb, ref, self.layers, rules, pairs=[(pn, nn, self.pair_sg[(pn, nn)]) for pn, nn in self.pairs]) \
+            if PLAN_TARGETS else None
         plane_nets = {z.net_id for z in (pcb.zones or []) if z.net_id}
         # (the lanes that keep their layer by order alone, read before the array is prepared: their targets)
         s_of0, toward0, P0 = LG.ring(R)
@@ -438,10 +469,386 @@ class QfnLanes:
             out[b] = (ts[i_] + g_ / 2) % R.P if len(ts) > 1 else (ts[0] + R.P / 2) % R.P
         return out
 
+    # ---------------------------------------------------------------- the pairs
+    def pair_geometry(self, pcb, pn, nn, rules):
+        """pair (pn, nn)'s geometry: {'width': its own track, 'drawn': its legs' track inside the lattice (its own, no
+        wider than the lattice's), 'gap': its gap, 'pitch': the two legs' centres apart inside the lattice -- its drawn
+        width and gap, no nearer than the lattice lays two tracks (a track and the clearance) --, 'near': the farthest its
+        two exits stand apart and are side by side (two pitches and a step), 'source': where the width and gap were
+        read}. The width and gap are the pair's net class's diff pair width and gap, or a .kicad_dru rule's that binds
+        the pair (design_rules: a class value is the constraint's opt, a custom rule's replaces it); the run's track
+        and clearance where the board declares none"""
+        from design_rules import DesignRules
+        if getattr(self, '_dr', None) is None:
+            self._dr = DesignRules.from_project(pcb)
+        dr = self._dr
+        w_lat = max(rules['fan_track'], rules['track'])
+        ip, in_ = (dr.item_for_net(self.nid[x], 'track', diff_pair=True) for x in (pn, nn))
+        cw, cg = dr.resolve('track_width', ip), dr.resolve('diff_pair_gap', ip, in_)
+        w = cw.opt if cw.opt else None
+        g = cg.opt if cg.opt else cg.min
+        src = f'width {cw.source}, gap ' + (cg.source if cg.source.startswith('rule') or not cg.opt else f'netclass {dr.effective_class(self.nid[pn])}')
+        if w is None or g is None:
+            w, g, src = w or rules['track'], g or rules['clearance'], src + ' (the run\'s sizes where none is declared)'
+        wd = min(w, w_lat)
+        pitch = max(wd + g, w_lat + rules['clearance'])
+        st = max(self.R.sx, self.R.sy)
+        return dict(width=round(w, 4), drawn=round(wd, 4), gap=round(g, 4), pitch=round(pitch, 4), near=round(2 * pitch + st, 4), source=src)
+
+    def read_pairs(self, pcb, rules):
+        """the board's diff pairs (list_nets.find_differential_pairs) both of whose nets are lanes here: those whose pins
+        stand side by side on one face are units (self.pairs, self.mate), each with its geometry (pair_geometry), the
+        order round the boundary its destination asks (pair_sg: +1 its N after its P, -1 before, 0 undecided -- the hand
+        its legs arrive with, arrival_hand, or the one `cross` asks) and whether its pins stand the other way round
+        (pair_swap: its legs cross inside the lattice); the rest are reported (pair_why)"""
+        from list_nets import find_differential_pairs
+        R = self.R
+        at_ = {p.pad_number: (f, i) for f, ps in R.geo['faces'].items() for i, p in enumerate(ps)}
+        for pn, nn in find_differential_pairs(pcb):
+            if pn not in self.pad and nn not in self.pad:
+                continue
+            nm_ = f'{pn}/{nn}'
+            if pn not in self.pad or nn not in self.pad:
+                self.pair_why[nm_] = f'{nn if pn in self.pad else pn} has no lane of {self.ref}: its other leg laid as a lane'
+                continue
+            a_, b_ = at_.get(self.pad[pn].pad_number), at_.get(self.pad[nn].pad_number)
+            if a_ is None or b_ is None or a_[0] != b_[0] or abs(a_[1] - b_[1]) != 1:
+                self.pair_why[nm_] = (f'its pins {self.pad[pn].pad_number} and {self.pad[nn].pad_number} do not stand side by '
+                                      f'side on one face of {self.ref}: laid as two lanes')
+                continue
+            key = (pn, nn)
+            self.pairs.append(key)
+            self.mate[pn], self.mate[nn] = nn, pn
+            self.pair_geo[key] = self.pair_geometry(pcb, pn, nn, rules)
+            # (the hand its legs arrive with: out of the boundary they leave with it -- on a face its N after its P round
+            # the boundary where the hand is -1 (hand() on the face's outward way) -- and its pins' own, out of their face)
+            f_ = R.pin_face[self.pad[pn].pad_number]
+            hp = hand(RE._NRM[f_], (self.pad[pn].global_x, self.pad[pn].global_y), (self.pad[nn].global_x, self.pad[nn].global_y))
+            self.pin_hand[key] = hp
+            # (`cross`: whether its legs cross here, asked -- else read off its destinations)
+            h = (-hp if self.cross_asked[key] else hp) if key in self.cross_asked else self.arrival_hand(pn, nn)
+            self.pair_sg[key] = -h
+            self.pair_swap[key] = h * hp < 0
+
+    def arrival_hand(self, pn, nn):
+        """the hand (hand()) pair (pn, nn)'s legs arrive at their destinations with, laid side by side: the way they
+        arrive is into a partner's boundary across the face its exits stand on (End.face), else across the line from
+        its P's destination pad to its N's, from this part's side; 0 where it is not one way (two destinations apart,
+        or standing one behind the other as seen from here)"""
+        qp, qn = self.dest[pn], self.dest[nn]
+        a, b = (qp.global_x, qp.global_y), (qn.global_x, qn.global_y)
+        g_ = self.pair_geo[(pn, nn)]
+        if math.hypot(b[0] - a[0], b[1] - a[1]) > 2 * g_['near'] + max(qp.size_x, qp.size_y, qn.size_x, qn.size_y):
+            return 0
+        f_ = getattr(qp, 'face', None)
+        if f_ is None and qp.component_ref == qn.component_ref and qp.component_ref in self.pcb.footprints:
+            # (two pads of a row part: into the face they stand on -- from behind, a row turned away)
+            gm = self._geo.setdefault(qp.component_ref, RE.qfn_geometry(self.pcb.footprints[qp.component_ref]))
+            fs = {f: {id(x) for x in ps} for f, ps in (gm['faces'].items() if gm else ())}
+            f_ = next((f for f, ids in fs.items() if id(qp) in ids and id(qn) in ids), None)
+            if f_ is not None:
+                return hand((-RE._NRM[f_][0], -RE._NRM[f_][1]), a, b)
+        if f_ is not None and f_ == getattr(qn, 'face', None):
+            d = (-RE._NRM[f_][0], -RE._NRM[f_][1])
+        else:
+            v = (b[0] - a[0], b[1] - a[1])
+            nv = math.hypot(*v)
+            if nv < 1e-9:
+                return 0
+            d = (-v[1] / nv, v[0] / nv)
+            m = ((a[0] + b[0]) / 2 - self.R.c[0], (a[1] + b[1]) / 2 - self.R.c[1])
+            dm = d[0] * m[0] + d[1] * m[1]
+            if abs(dm) < 0.2 * math.hypot(*m):
+                return 0
+            if dm < 0:
+                d = (-d[0], -d[1])
+        return hand(d, a, b)
+
+    def pair_key(self, k):
+        m_ = self.mate[k]
+        return (k, m_) if (k, m_) in self.pair_geo else (m_, k)
+
+    def pair_state(self, key, E):
+        """None where pair `key` stands at the boundary as a pair should (E: exits()) -- both out, on one layer, its
+        pair's pitch twice apart at most, no other lane's exit between them, in the order its destination asks -- else
+        what it is not"""
+        pn, nn = key
+        if pn not in E or nn not in E:
+            return 'a leg not out'
+        ep, en = E[pn], E[nn]
+        if ep[0] != en[0]:
+            return f'out on two layers ({ep[0]}, {en[0]})'
+        P, hP = self.R.P, self.R.P / 2
+        d = ((en[1] - ep[1] + hP) % P) - hP
+        mid = [j for j, e in E.items() if j not in key and e[0] == ep[0] and 0 < (((e[1] - ep[1] + hP) % P) - hP) * d
+               and abs(((e[1] - ep[1] + hP) % P) - hP) < abs(d) - TIE]
+        if mid:
+            return f'{len(mid)} lane(s) between them ({", ".join(sorted(mid)[:3])})'
+        if abs(d) > self.pair_geo[key]['near'] + 1e-9:
+            return f'{abs(d):.2f} mm apart'
+        if self.pair_sg[key] and d * self.pair_sg[key] < 0:
+            return 'in the other order than its destination'
+        return None
+
+    def room_beside(self, L, side, lo, hi):
+        """for each edge point (R.s_row's order): a free edge point of layer L -- open to a track, no lane on it -- `lo`
+        to `hi` mm round the boundary from it, on `side` (+1 on, -1 back, 0 either)"""
+        R = self.R
+        fr = R.free.get(L, ())
+        ss = np.array(sorted(R.s[n] for n in self.edge_pts if n in fr and R.occ[L].get(n) is None))
+        if not len(ss):
+            return np.zeros(len(R.s_row), bool)
+        ext = np.concatenate([ss - R.P, ss, ss + R.P])
+        s_ = R.s_row
+        out = np.zeros(len(s_), bool)
+        for sd in ((1, -1) if not side else (side,)):
+            a, b = (s_ + lo, s_ + hi) if sd > 0 else (s_ - hi, s_ - lo)
+            out |= np.searchsorted(ext, b, side='right') > np.searchsorted(ext, a, side='left')
+        return out
+
+    def pair_price(self, k, L, E):
+        """what pairs ask of lane k's exit on layer L (an array, R.s_row's order; E: the other lanes' exits): not between
+        another pair's two exits there; for a pair's leg, beside its mate where the mate is out -- on its layer, in the
+        order its destination asks, no other lane between, near (its pitch a pull, twice it a defect) -- else with room
+        beside it for its mate"""
+        R = self.R
+        P, hP = R.P, R.P / 2
+        s_all = R.s_row
+        c = np.zeros(len(s_all))
+        for key in self.pairs:
+            pn, nn = key
+            if k in key or pn not in E or nn not in E or E[pn][0] != L or E[nn][0] != L:
+                continue
+            d0 = ((E[nn][1] - E[pn][1] + hP) % P) - hP
+            u = ((s_all - E[pn][1] + hP) % P) - hP
+            c += PAIR_X * ((u * d0 > 0) & (np.abs(u) < abs(d0) - TIE))
+        m_ = self.mate.get(k)
+        if m_ is None:
+            return c
+        key = self.pair_key(k)
+        g_ = self.pair_geo[key]
+        sg = self.pair_sg[key]
+        side = sg if k == key[0] else -sg           # (where its mate stands round the boundary from it)
+        em = E.get(m_)
+        if em is None:
+            return c + PAIR_ROOM * ~self.room_beside(L, side, g_['pitch'] - TIE, g_['near'])
+        c += PAIR_X * (L != em[0])
+        u = ((s_all - em[1] + hP) % P) - hP          # (its exit from its mate's)
+        if sg:
+            c += PAIR_X * (u * side > 0)
+        c += PAIR_X * (np.abs(u) > g_['near'] + 1e-9) + LG.ALIGN_MM * np.maximum(np.abs(u) - g_['pitch'], 0.0)
+        so = np.array([e[1] for j, e in E.items() if j not in key and e[0] == L])
+        if len(so):
+            v = ((so - em[1] + hP) % P) - hP
+            c += PAIR_X * ((u[:, None] * v[None, :] > 0) & (np.abs(v)[None, :] < np.abs(u)[:, None] - TIE)).sum(axis=1)
+        return c
+
+    def tube_mask(self, k):
+        """lane k's TUBE, k the pair's second leg laid: the lattice's points (a flat 0/1 array) within the pair's pitch
+        and a step of its mate's way as laid, on any layer -- within two vias' least spacing and a via site's pitch of its
+        mate's via -- and its own start (its ball, its corridor, its straight start). A CROSSED pair's (pair_swap): within
+        a via's bar off a track and a via site's pitch of its mate's way, so its via may stand beside that way where the
+        two cross, on the far side; a pair that keeps its order: nothing of its mate's way, nor beneath its mate's pad"""
+        R = self.R
+        r = R.routes[self.name[self.tube_for[k]]]
+        memo = (k, tuple(r['pts']), r['via'])
+        if getattr(self, '_tube', (None,))[0] == memo:
+            return self._tube[1]
+        key = self.pair_key(k)
+        g_ = self.pair_geo[key]
+        st = max(R.sx, R.sy)
+        rad = g_['pitch'] + st
+        if self.pair_swap[key]:
+            w_ = max(self.rules['fan_track'], self.rules['track'])
+            rad = max(rad, self.rules['via_size'] / 2 + self.rules['clearance'] + w_ / 2 + R.m * st)
+        out = np.zeros(R.ni * R.nj, np.uint8)
+
+        def mark(ps, rad):
+            # (every point within rad of any of ps)
+            A, B = int(math.ceil(rad / R.sx)), int(math.ceil(rad / R.sy))
+            I, J = np.meshgrid(np.arange(-A, A + 1), np.arange(-B, B + 1), indexing='ij')
+            sel = np.hypot(I * R.sx, J * R.sy) < rad + 1e-9
+            di, dj = I[sel], J[sel]
+            P_ = np.array(sorted(ps), dtype=np.int64).reshape(-1, 2)
+            ii, jj = (P_[:, 0:1] + di[None, :]).ravel(), (P_[:, 1:2] + dj[None, :]).ravel()
+            ok_ = (ii >= 0) & (ii < R.ni) & (jj >= 0) & (jj < R.nj)
+            out[ii[ok_] * R.nj + jj[ok_]] = 1
+        mark({p for _L, p in r['pts']}, rad)
+        if r['via'] is not None:
+            # (...its via a via site's pitch past the least two vias stand apart: the ring of sites round it, a leg's way
+            # round it a via's bar off)
+            mark({r['via']}, R.vv + R.m * st)
+        if not self.pair_swap[key]:
+            # (A PAIR THAT KEEPS ITS ORDER: its second leg crosses its first nowhere, on no layer -- not its way's points, not
+            # the corners its diagonal steps pass between, not beneath its pad)
+            pts = [p for _L, p in r['pts']]
+            off = set(pts)
+            for p1, p2 in zip(pts, pts[1:]):
+                if abs(p2[0] - p1[0]) == 1 and abs(p2[1] - p1[1]) == 1:
+                    off |= {(p1[0], p2[1]), (p2[0], p1[1])}
+            pd = self.pad[self.tube_for[k]]
+            at_ = type(R).at                    # (R.at is the boundary's index once prepared)
+            (i0, j0), (i1, j1) = at_(R, (pd.global_x - pd.size_x / 2, pd.global_y - pd.size_y / 2)), at_(R, (pd.global_x + pd.size_x / 2, pd.global_y + pd.size_y / 2))
+            off |= {(i_, j_) for i_ in range(i0, i1 + 1) for j_ in range(j0, j1 + 1)}
+            for p in off:
+                if 0 <= p[0] < R.ni and 0 <= p[1] < R.nj:
+                    out[p[0] * R.nj + p[1]] = 0
+        for p in {R.ball[self.pad[k].pad_number]} | self.corr[k] | self.keep_t[k]:
+            out[p[0] * R.nj + p[1]] = 1
+        self._tube = (memo, out)
+        return out
+
+    def beside_via(self, k):
+        """the via sites lane k (the pair's second leg) may take: where its mate has a via and the pair keeps its order (its
+        legs are not crossed), those level with it across the way it goes there (a step either way), on its own side of
+        it (the hand of its pins) -- side by side; where its mate has none, none (the pair keeps one layer); a crossed
+        pair's legs, any. A predicate (site), or None"""
+        R = self.R
+        a = self.tube_for[k]
+        r = R.routes[self.name[a]]
+        if r['via'] is None:
+            return lambda s_: False
+        key = self.pair_key(k)
+        if self.pair_swap[key]:
+            return None
+        pts = [p for _L, p in r['pts']]
+        i_ = pts.index(r['via']) if r['via'] in pts else 0
+        q0, q1 = R.xy(pts[max(0, i_ - 4)]), R.xy(pts[min(len(pts) - 1, i_ + 4)])
+        dx, dy = q1[0] - q0[0], q1[1] - q0[1]
+        n_ = math.hypot(dx, dy)
+        if n_ < 1e-9:
+            dx, dy = RE._NRM[R.pin_face[self.pad[a].pad_number]]
+            n_ = math.hypot(dx, dy)
+        dx, dy = dx / n_, dy / n_
+        v0 = R.xy(r['via'])
+        st = max(R.sx, R.sy)
+        hp, k_is_p = self.pin_hand[key], k == key[0]
+
+        def ok(s_):
+            q = R.xy(s_)
+            return abs((q[0] - v0[0]) * dx + (q[1] - v0[1]) * dy) <= st + 1e-9 \
+                and hand((dx, dy), *((q, v0) if k_is_p else (v0, q))) == hp
+        return ok
+
+    def snap(self):
+        return FL.state(self.R), set(self.together), dict(self.pair_note)
+
+    def back(self, sn):
+        FL.restore(self.R, sn[0])
+        self.together, self.pair_note = set(sn[1]), dict(sn[2])
+
+    def lay_pair(self, k, first=None, deep=0, apart_ok=True):
+        """lane k's PAIR laid again together: both legs off, the first (`first`, else the one laid first last time, else
+        the pair's P) laid as a lane is (do) -- its exit priced for room beside it for its mate --, then the second within
+        the pair's tube round it (tube_mask), its via beside the first's (beside_via). Where the second finds no way so,
+        the other leg first; and where neither, `apart_ok`: the second laid as a lane is, beside its mate's exit as its
+        price asks, and the pair said laid apart (pair_note). True where both are out; laid together, no other lane
+        moves them (together)"""
+        R = self.R
+        key = self.pair_key(k)
+        firsts = [first] if first else [self.pair_first.get(key, key[0])]
+        if not first:
+            firsts.append(self.mate[firsts[0]])
+        for x in key:
+            self.together.discard(self.name[x])
+        alone_no = set()            # (a leg that found no way laid first, alone: none beside its mate either)
+        for a in firsts:
+            b = self.mate[a]
+            for x in key:
+                FL.rip(R, self.name[x])
+            if b in alone_no:
+                self.do(a, deep)
+                break
+            if not self.do(a, deep):
+                alone_no.add(a)
+                continue
+            self.tube_for[b] = a
+            try:
+                ok = self.do(b, deep)
+            finally:
+                self.tube_for.pop(b, None)
+            if ok and all(self.name[x] in R.routes for x in key):
+                self.together |= {self.name[x] for x in key}
+                self.pair_first[key] = a
+                self.pair_note.pop(key, None)
+                return True
+        if not apart_ok:
+            return False
+        for x in key:
+            if self.name[x] not in R.routes and x not in alone_no:
+                self.do(x, deep)
+        self.pair_note[key] = (f'{", ".join(sorted(alone_no))} found no way out even alone' if alone_no else
+                               'its second leg found no way within its pitch of the first (and its via beside the first\'s), either leg first: laid apart')
+        return all(self.name[x] in R.routes for x in key)
+
+    def relay(self, k, deep=0):
+        """lane k laid again: a pair's leg with its mate (lay_pair), any other alone (do)"""
+        return self.lay_pair(k, deep=deep) if k in self.mate else self.do(k, deep)
+
+    def pair_fix(self, quick=False):
+        """A PAIR NOT AS A PAIR SHOULD BE (pair_state), or laid apart: laid again together on each layer in turn, each leg
+        first in turn -- the lanes it moves laid again after it -- and the best kept where the state is worth more than
+        the one it came from (est): lattice_ends' pair_fix. `quick` (each start's): only a pair out but not as a pair,
+        the layers its legs stand on first, the first try that mends it kept. The pairs so mended"""
+        R = self.R
+        n_ok = 0
+        for key in self.pairs:
+            E = self.exits()
+            st0 = self.pair_state(key, E)
+            if not st0 and self.name[key[0]] in self.together:
+                continue
+            if quick and (not st0 or st0 == 'a leg not out'):
+                continue
+            was, sn = self.est(), self.snap()
+            best, tries = None, {}
+            lays = list(dict.fromkeys([E[x][0] for x in key if x in E] + list(self.lays))) if quick else self.lays
+            for Lp in lays:
+                if quick and best is not None and best[0] < was and best[3] is None:
+                    break
+                for first in key:
+                    self.back(sn)
+                    for x in key:
+                        self.only[x] = Lp
+                    self.budget[0] = 100
+                    try:
+                        ok = self.lay_pair(key[0], first=first, apart_ok=False)
+                    finally:
+                        for x in key:
+                            self.only.pop(x, None)
+                    if not ok:
+                        tries.setdefault(Lp, 'a leg no way')
+                        continue
+                    for j in self.lanes:
+                        if self.name[j] not in R.routes:
+                            self.relay(j)
+                    w_ = self.pair_state(key, self.exits())
+                    if tries.get(Lp) in (None, 'a leg no way') or w_ is None:
+                        tries[Lp] = w_ or 'as a pair'
+                    e_ = self.est()
+                    if best is None or e_ < best[0]:
+                        best = (e_, self.snap(), first, w_)
+            if best is not None and best[0] < was:
+                self.back(best[1])
+                self.pair_first[key] = best[2]
+                n_ok += 1
+            else:
+                self.back(sn)
+            st_ = self.pair_state(key, self.exits())
+            if st_ and self.pair_swap[key]:
+                # (what each try came to: the legs must cross, each with one via at most)
+                self.pair_note[key] = (f'its pins stand the other way round from its destination: its legs must cross inside, '
+                                       f'each with a via, on one layer -- laid again on each layer, either leg first: '
+                                       + '; '.join(f'{L_}: {w_}' for L_, w_ in sorted(tries.items())))
+        return n_ok
+
     # ---------------------------------------------------------------- the plan's places as targets
-    def planned(self, k):
+    def planned(self, k, alone=False):
         """the layer the plan gives lane k where the search can lay it there in order (one via at most): the pads' for a
-        lane kept on it, its family's for a lane of a family; None for a lane left out of every layer's order"""
+        lane kept on it, its family's for a lane of a family; None for a lane left out of every layer's order -- and
+        for a pair's lane whose mate the plan gives no such layer, or another"""
+        if k in self.mate and not alone:
+            E = self.planned(k, True)
+            return E if E is not None and E == self.planned(self.mate[k], True) else None
         v = self.hplan['lanes'].get(k)
         if v is None or v.get('slot') is None or v.get('exit') is None:
             return None
@@ -784,7 +1191,7 @@ class QfnLanes:
         R = self.R
         E = self.exits()
         oth = [(j, E[j]) for j in self.lanes if j != k and j in E]
-        key = (k, tuple((j, e) for j, e in oth))
+        key = (k, tuple((j, e) for j, e in oth), self.only.get(k))
         had = self.EXIT_MEMO.get(key)
         if had is not None:
             return had
@@ -844,6 +1251,10 @@ class QfnLanes:
                 if L == R.pad_layer:
                     rig = np.array([e[0] == R.pad_layer and not e[2] for _j, e in ob])
                     c += (FL.FRONT2 - FL.TIGHT) * (nr & rig[None, :]).sum(axis=1)
+            if self.pairs:
+                c += self.pair_price(k, L, dict(oth))
+            if self.only.get(k) is not None and L != self.only[k]:
+                c += 200.0
             tables[L] = c
             return c
         at = R.at
@@ -904,6 +1315,15 @@ class QfnLanes:
                 for i_ in on:
                     if self.over_runs(L, [s_[i_]], [d_[i_]], cov - 1)[0]:
                         v += ROOM_RIGID + (self.run_price(L) - LG.ALIGN_MM) * abs(d_[i_])
+        if self.pairs:
+            # (A PAIR NOT AS A PAIR SHOULD BE at the boundary: what must not be, after a lane with no way; laid apart inside
+            # it, PAIR_APART in vias)
+            # (two adjacent on one layer in the other order -- legs that must cross and found no way to, inside -- are
+            # less than two apart: the route after crosses them where it can)
+            bad = sum(0 if st_ is None else 1 if st_.startswith('in the other order') else 2
+                      for st_ in (self.pair_state(key, E) for key in self.pairs if key[0] in E and key[1] in E))
+            v += PAIR_APART * sum(1 for key in self.pairs if key[0] in E and key[1] in E and self.name[key[0]] not in self.together)
+            return (miss + lost, bad, round(v, 6), x, round(fine, 6))
         return (miss + lost, round(v, 6), x, round(fine, 6))
 
     # ---------------------------------------------------------------- laying
@@ -971,6 +1391,11 @@ class QfnLanes:
         track off -- open to it"""
         R = self.R
         held_idx = None
+        # (a pair laid together is moved by no other lane; a pair's second leg moves not its first, and keeps to its tube)
+        if (self.together and not self.unpin) or self.tube_for:
+            pin_ = (set() if self.unpin else set(self.together)) | {self.name[a_] for a_ in self.tube_for.values()}
+            keep = tuple(keep) + tuple(sorted(n_ for n_ in pin_ if n_ != name and n_ in R.routes and n_ not in keep))
+        tube = self.tube_mask(k) if k is not None and k in self.tube_for and self.name[self.tube_for[k]] in R.routes else None
         if HOLD_UNLAID_SITES:
             # (each point a track of this way would take an unlaid lane's fan site from -- a lane that will dive, not one
             # kept on the pads' layer by order)
@@ -980,7 +1405,7 @@ class QfnLanes:
                     want |= {q[0] * R.nj + q[1] for q in z_}
             if want:
                 held_idx = np.array(sorted(want), dtype=np.int64)
-        if open_idx is None and held_idx is None:
+        if open_idx is None and held_idx is None and tube is None:
             return FL.route(R, name, pad, net, self.layers, R.pad_layer, inn, exit_cost, forbid, push=push, keep=keep)
         FL.N_ROUTE[0] += 1
         pl = R.pad_layer
@@ -999,7 +1424,15 @@ class QfnLanes:
             for L in inn:
                 free[L] = free[L].copy()
                 free[L][held_idx] = 0
-        got = R.lat.route(R.ver, R.occ, R.vias, ball, lay, list(self.layers), free, lr['cut'], lr['pat'], vc, R.valid, net,
+        valid = R.valid
+        if tube is not None:
+            for L in lay:
+                free[L] = free[L] & tube
+            vb = self.beside_via(k)
+            if vb is not None:
+                # (its via beside its mate's: asked afresh, not the net's cache)
+                valid, vc = (lambda s_, n_: R.valid(s_, n_) and vb(s_)), np.zeros(R.ni * R.nj, np.uint8)
+        got = R.lat.route(R.ver, R.occ, R.vias, ball, lay, list(self.layers), free, lr['cut'], lr['pat'], vc, valid, net,
                           R.resv.match, forbid, keep, name, push, R.step,
                           [dear.get(L, 0.0) / R.m for L in lay], FL.RING / R.m, FL.SOFT, FL.RIP, FL.SITEC, FL.VIA, FL.INPAD, FL.PAT,
                           FL.pat_site(R, ball), FL.VIA_BESIDE, exit_cost)
@@ -1033,6 +1466,11 @@ class QfnLanes:
             if attempt == 0 and not push and deep == 0 and budget[0] > 0 and self.want[k] is not None and r['exit'][0] != self.want[k]:
                 r2 = self.route_k(name, self.pad[k], self.nid[k], inn, self.make_exit(k), forbid, push=True, k=k)
                 if r2 is not None and r2['exit'][0] == self.want[k] and r2['cost'] < r['cost'] - 0.5:
+                    r = r2
+            if k in self.tube_for and not push and budget[0] > 0 and r['cost'] >= PAIR_X:
+                # (a pair's second leg kept from its mate's side by another lane: that lane pushed aside -- lattice_ends')
+                r2 = self.route_k(name, self.pad[k], self.nid[k], inn, self.make_exit(k), forbid, push=True, k=k)
+                if r2 is not None and r2['cost'] < r['cost'] - 1.0:
                     r = r2
             mv = FL.moved_by(R, name, r, self.layers)
             if any(v_[0] != '#' for v_ in mv):
@@ -1079,16 +1517,18 @@ class QfnLanes:
         self.walled0 = R.walled0 = [key for key in sorted(R.others) if key not in R.routes and not self.escape(key)]
         for k in order:
             if self.name[k] not in R.routes:
-                self.do(k)
+                self.relay(k)
         hist = [self.est()]
         for _p in range(passes):
             moved = 0
             for k in order:
+                if k in self.mate and k != self.pair_key(k)[0]:
+                    continue                # (a pair laid again once, both legs, at its P)
                 before = R.routes.get(self.name[k])
-                was, sn = self.est(), FL.state(R)
-                self.do(k)
+                was, sn = self.est(), self.snap()
+                self.relay(k)
                 if self.est() > was:
-                    FL.restore(R, sn)
+                    self.back(sn)
                 after = R.routes.get(self.name[k])
                 moved += after is not before and (before is None or after is None or after['pts'] != before['pts'])
             hist.append(self.est())
@@ -1105,28 +1545,42 @@ class QfnLanes:
                 if not queue:
                     break
                 k = queue.pop(0)
-                if self.do(k):
+                if self.relay(k):
                     continue
                 name = self.name[k]
                 r = self.route_k(name, self.pad[k], self.nid[k], R.inner, self.make_exit(k), self.forbid_of(k), push=True,
                                  keep=kept, k=k)
+                if r is None and self.together:
+                    # (...through a pair laid together too, where nothing else lets it out: the pair laid again after it)
+                    self.unpin = True
+                    try:
+                        r = self.route_k(name, self.pad[k], self.nid[k], R.inner, self.make_exit(k), self.forbid_of(k), push=True,
+                                         keep=kept, k=k)
+                    finally:
+                        self.unpin = False
                 if r is None:
                     continue
                 mv = FL.moved_by(R, name, r, self.layers)
+                mv |= {self.name[self.mate[self.key_of[m_]]] for m_ in mv if m_[0] != '#' and self.key_of[m_] in self.mate}
                 for m_ in mv:
+                    self.together.discard(m_)
                     FL.rip(R, m_)
                 hold = FL.held_by(R, r)
                 FL.put(R, name, r)
                 if not FL.settle(R, hold)[0]:
                     FL.rip(R, name)
                     for m_ in sorted(mv, key=lambda v_: (v_[0] == '#', v_)):
-                        (self.escape(m_) if m_[0] == '#' else self.do(self.key_of[m_]))
+                        if m_[0] != '#' and self.key_of[m_] in self.mate and m_ in R.routes:
+                            continue            # (a pair's leg laid with its mate already)
+                        (self.escape(m_) if m_[0] == '#' else self.relay(self.key_of[m_]))
                     continue
                 kept.add(name)
                 for m_ in sorted(mv, key=lambda v_: (v_[0] == '#', v_)):
                     if m_[0] == '#':
                         self.escape(m_)
-                    elif not self.do(self.key_of[m_]):
+                    elif self.key_of[m_] in self.mate and m_ in R.routes:
+                        continue
+                    elif not self.relay(self.key_of[m_]):
                         queue.append(self.key_of[m_])
         # (A LANE STILL IN, ITS NEIGHBOURHOOD LAID AGAIN WITH IT FIRST: the lanes near its ball taken off, it laid, then
         # they -- kept where the state is worth more; solve_array's local repair of a leg)
@@ -1137,19 +1591,25 @@ class QfnLanes:
             for k in bad:
                 if self.name[k] in R.routes:
                     continue
-                was, sn = self.est(), FL.state(R)
+                was, sn = self.est(), self.snap()
                 b_ = R.ball[self.pad[k].pad_number]
                 rad = (6 + 4 * rnd) * R.m
                 near_ = [j for j in self.lanes if j != k and self.name[j] in R.routes and any(
                     abs(p_[0] - b_[0]) <= rad and abs(p_[1] - b_[1]) <= rad for _L, p_ in R.routes[self.name[j]]['pts'])]
+                # (a pair's leg taken off with its mate)
+                near_ += sorted({self.mate[j] for j in near_ if j in self.mate} - set(near_) - {k})
                 for j in near_:
+                    self.together.discard(self.name[j])
                     FL.rip(R, self.name[j])
                 self.budget[0] = 300
-                self.do(k)
+                self.relay(k)
                 for j in sorted(near_, key=lambda j_: (-min(abs(R.ball[self.pad[j_].pad_number][0] - b_[0]), 99), j_)):
-                    self.do(j)
+                    if j not in self.mate or self.name[j] not in R.routes:
+                        self.relay(j)
                 if not self.est() < was:
-                    FL.restore(R, sn)
+                    self.back(sn)
+        if self.pairs:
+            self.pair_fix(quick=True)
         hist.append(self.est())
         self.hist = hist
         self.work = FL.N_ROUTE[0] - n0
@@ -1157,22 +1617,26 @@ class QfnLanes:
 
     def solve(self, starts=None, passes=4):
         """every start laid from the array as prepared, the best by its worth kept (lattice_group's starts, one process)"""
-        R = self.R
-        base = FL.state(R)
+        base = self.snap()
         best = None
         self.by_start = {}
         names = STARTS
         for st in (range(len(names)) if starts is None else starts):
-            FL.restore(R, base)
+            self.back(base)
             t0 = time.time()
             w = self.lay(st, passes)
             self.by_start[st] = (w, time.time() - t0, self.work, list(self.hist))
             self.log(f'  start {st} ({names[st]}): (no way, vias-worth, crossings, fine) {w}  hist {[h[:3] for h in self.hist]}  '
                      f'{self.work} routes  [{time.time() - t0:.1f} s]')
             if best is None or w < best[0]:
-                best = (w, st, FL.state(R))
-        FL.restore(R, best[2])
+                best = (w, st, self.snap())
+        self.back(best[2])
         self.start = best[1]
+        if self.pairs:
+            # (the pairs not as pairs, on the best start's state: laid again together -- pair_fix)
+            self.budget = [600]
+            self.pair_fix()
+            return self.est()
         return best[0]
 
     # ---------------------------------------------------------------- the reading
@@ -1291,4 +1755,79 @@ class QfnLanes:
                 took[k] = sorted(hit)
         out['stuck_site_taken'] = took
         out['audit'] = FL.audit(R)
+        if self.pairs or self.pair_why:
+            out['pairs'] = self.pair_report(E)
+        return out
+
+    def apart_mm(self, a, b):
+        """how far lane a's track runs inside the lattice farther than its pair's pitch (and half a step) from lane b's
+        on the same layer, mm: read every 10 um"""
+        R = self.R
+        lim = self.pair_geo[self.pair_key(a)]['pitch'] + max(R.sx, R.sy) / 2 + 1e-6
+
+        def segs(k):
+            pts = R.routes[self.name[k]]['pts']
+            return [(L1, np.array(R.xy(p1)), np.array(R.xy(p2))) for (L1, p1), (L2, p2) in zip(pts, pts[1:]) if L1 == L2 and p1 != p2]
+        mine, theirs = segs(a), segs(b)
+        out = 0.0
+        for L, p1, p2 in mine:
+            ln = float(np.hypot(*(p2 - p1)))
+            n_ = max(1, int(ln / 0.01))
+            x = p1[None, :] + (np.arange(n_)[:, None] + 0.5) / n_ * (p2 - p1)[None, :]
+            best = np.full(n_, 1e9)
+            for L2, q1, q2 in theirs:
+                if L2 != L:
+                    continue
+                v = q2 - q1
+                t = np.clip(((x - q1) @ v) / max(float(v @ v), 1e-12), 0.0, 1.0)
+                best = np.minimum(best, np.hypot(*(x - q1 - t[:, None] * v).T))
+            out += ln / n_ * int((best > lim).sum())
+        return round(out, 3)
+
+    def pair_report(self, E):
+        """each pair laid as one: {pins, width, gap, pitch (its legs' centres apart inside the lattice), source (where
+        its width and gap were read), crossed (its pins stand in the other order than its destination asks: its legs
+        cross inside), together (laid together: the second leg within the first's tube), layer, apart (its exits, mm
+        round the boundary), vias ('none', 'side by side', 'staggered', 'crossed', 'one'), uncoupled (mm, the more of its two legs
+        runs farther than its pitch from the other inside the lattice), ok (as a pair should be at the boundary), why};
+        and each pair not laid as one, with why"""
+        R = self.R
+        out = {}
+        for key in self.pairs:
+            pn, nn = key
+            g_ = self.pair_geo[key]
+            st_ = self.pair_state(key, E)
+            rec = dict(nets=[pn, nn], pins=[self.pad[pn].pad_number, self.pad[nn].pad_number], width=g_['drawn'], gap=g_['gap'],
+                       pitch=g_['pitch'], source=g_['source'], crossed=bool(self.pair_swap[key]),
+                       together=self.name[pn] in self.together and self.name[nn] in self.together)
+            if pn in E and nn in E:
+                hP = R.P / 2
+                rec['layer'] = E[pn][0] if E[pn][0] == E[nn][0] else [E[pn][0], E[nn][0]]
+                rec['apart'] = round(abs(((E[nn][1] - E[pn][1] + hP) % R.P) - hP), 3)
+                vp, vn = R.routes[self.name[pn]]['via'], R.routes[self.name[nn]]['via']
+                if vp is None and vn is None:
+                    rec['vias'] = 'none'
+                elif vp is None or vn is None:
+                    rec['vias'] = 'one'
+                elif self.pair_swap[key]:
+                    rec['vias'] = 'crossed'
+                else:
+                    self.tube_for[nn] = pn
+                    try:
+                        lvl = self.beside_via(nn)
+                    finally:
+                        self.tube_for.pop(nn, None)
+                    rec['vias'] = 'side by side' if lvl is None or lvl(vn) else 'staggered'
+                rec['uncoupled'] = max(self.apart_mm(pn, nn), self.apart_mm(nn, pn))
+                if E[pn][0] == E[nn][0]:
+                    # (whether its legs cross inside, as laid: the hand they leave with against their pins')
+                    xy_ = [R.xy(R.routes[self.name[x]]['exit'][1]) for x in key]
+                    rec['legs_cross'] = hand(RE._NRM[R.face_of[R.routes[self.name[pn]]['exit'][1]]], *xy_) * self.pin_hand[key] < 0
+            rec['ok'] = st_ is None
+            if st_ or not rec['together']:
+                note = self.pair_note.get(key)
+                rec['why'] = (st_ + (f' -- {note}' if note else '')) if st_ else (note or 'laid apart')
+            out[f'{pn}/{nn}'] = rec
+        for nm_, why in sorted(self.pair_why.items()):
+            out[nm_] = dict(ok=False, why=why)
         return out

@@ -123,12 +123,16 @@ def spread(want, pitch, P, order=None, raw=False):
     return out
 
 
-def plan(pcb, ref, layers, rules):
+def plan(pcb, ref, layers, rules, pairs=None):
     """the plan of row part `ref`'s lanes: {'lanes': {net: {...}}, 'sides': {face: {...}}, 'counts': {...}, 'ring'}.
     A lane: its pin and face, p (its pin's place round the ring the fan ends on), t (its target's), its destination's
     part and layer, way ('straight', 'via', 'round', 'unplannable' with why), exit (its layer at the boundary), slot
     (its place round the ring), run (a round's running layer), track, stretch, vias (inside), beyond (changes of layer
-    past the boundary)"""
+    past the boundary).
+    `pairs` [(P net, N net, order)]: each a diff pair planned as ONE unit -- one way, one exit layer, its two slots side
+    by side in its order (+1 its N's slot after its P's round the ring, -1 before, 0 either), and in no straight set or
+    family where its pins stand in the other order (its legs cross: it goes round); a pair whose two lanes the tracks
+    part goes free whole"""
     fp = pcb.footprints[ref]
     geo = RE.qfn_geometry(fp)
     if geo is None:
@@ -194,6 +198,30 @@ def plan(pcb, ref, layers, rules):
             L[p.net_name or str(p.net_id)] = dict(pin=p.pad_number, face=f, p=u_of(xy[0], xy[1], f) % P, t=toward(q.global_x, q.global_y),
                                                   dest=q.component_ref, dest_layer=dl, walled=wl, gap=gap, way=None)
     names = sorted(L, key=lambda k: L[k]['p'])
+    # ---- THE PAIRS: each one unit (unit: a net -> its pair), crossed where its pins stand in the other order
+    unit, crossed = {}, set()
+    for pn, nn, sg in pairs or ():
+        if pn in L and nn in L:
+            unit[pn] = unit[nn] = (pn, nn, sg)
+            d_ = (L[nn]['p'] - L[pn]['p'] + P / 2) % P - P / 2
+            if sg and d_ * sg < 0:
+                crossed.add(pn)
+
+    def mean_(a, b):
+        return (a + ((b - a + P / 2) % P - P / 2) / 2) % P
+
+    def units(ks, ok):
+        """lanes `ks` with each pair's two (both in ks, `ok` for it) as one: [(p, t, [members])]"""
+        out, seen = [], set()
+        for k in ks:
+            u = unit.get(k)
+            if u is None:
+                out.append((L[k]['p'], L[k]['t'], [k]))
+            elif u[0] not in seen:
+                seen.add(u[0])
+                if u[0] in ks and u[1] in ks and ok(u):
+                    out.append((mean_(L[u[0]]['p'], L[u[1]]['p']), mean_(L[u[0]]['t'], L[u[1]]['t']), [u[0], u[1]]))
+        return out
     # (where a lane stands once its face's fan has spread it: its place from the face's middle, by the fan's pitch)
     for v in L.values():
         f = v['face']
@@ -225,32 +253,39 @@ def plan(pcb, ref, layers, rules):
         # that side, in its place among the lanes there -- brought round inside the ring, not beyond it)
         own = E == pad_layer
         cand = [k for k in names if L[k]['way'] is None and reaches(k, E) is not None and (not own or face_at(L[k]['t']) == L[k]['face'])]
-        for i_ in lis_near([L[k]['p'] for k in cand], [L[k]['t'] for k in cand], P):
-            k = cand[i_]
-            if own:
-                L[k].update(way='straight' if E == pad_layer else 'via', exit=E, vias=0 if E == pad_layer else 1, beyond=reaches(k, E))
-            else:
-                L[k].update(way='round', exit=E, run=E, fam=E, vias=1, beyond=reaches(k, E))
-            on[E].append(k)
+        # (a pair one unit, and in no straight set or family where its legs cross)
+        cu = units(cand, lambda u: u[0] not in crossed)
+        for i_ in lis_near([c_[0] for c_ in cu], [c_[1] for c_ in cu], P):
+            for k in cu[i_][2]:
+                if own:
+                    L[k].update(way='straight' if E == pad_layer else 'via', exit=E, vias=0 if E == pad_layer else 1, beyond=reaches(k, E))
+                else:
+                    L[k].update(way='round', exit=E, run=E, fam=E, vias=1, beyond=reaches(k, E))
+                on[E].append(k)
     # ---- the rest go round, on the rounds' layer: out on it (one via) or back on another layer at the slot (two)
     run0 = run_layers[0] if run_layers else None
     for k in names:
         v = L[k]
         if v['way'] is not None:
             continue
+        # (a pair's two on one exit layer: the layer the two reach for least)
+        ms = [k] if k not in unit else [m_ for m_ in unit[k][:2]]
         opts = []
         for i_, E in enumerate(layers):
-            ch = reaches(k, E)
-            if ch is None or run0 is None or (E in pour and E != run0):
+            chs = [reaches(m_, E) for m_ in ms]
+            if None in chs or run0 is None or (E in pour and E != run0):
                 continue
-            opts.append(((1 if E == run0 else 2) + ch, 0 if E == (v['dest_layer'] or E) else 1, i_, E, ch))
+            opts.append((sum((1 if E == run0 else 2) + ch for ch in chs), sum(0 if E == (L[m_]['dest_layer'] or E) else 1 for m_ in ms), i_, E, chs))
         if not opts:
-            v.update(way='unplannable', why='no layer reaches its destination: a pad on one layer'
-                     + (', walled by its own part\'s row,' if v['walled'] else '') + f' {v["gap"]:.2f} mm past the fan, no room for a via before it')
+            for m_ in ms:
+                L[m_].update(way='unplannable', why='no layer reaches its destination: a pad on one layer'
+                             + (', walled by its own part\'s row,' if L[m_]['walled'] else '') + f' {L[m_]["gap"]:.2f} mm past the fan, no room for a via before it'
+                             + ('' if len(ms) == 1 else ' (or its pair\'s other)'))
             continue
-        nv, _d, _i, E, ch = min(opts)
-        v.update(way='round', exit=E, run=run0, vias=nv - ch, beyond=ch)
-        on[E].append(k)
+        _nv, _d, _i, E, chs = min(opts)
+        for m_, ch in zip(ms, chs):
+            L[m_].update(way='round', exit=E, run=run0, vias=(1 if E == run0 else 2), beyond=ch)
+            on[E].append(m_)
     track_need = lane_w
     # ---- THE SLOTS: on every exit layer the lanes stand in their targets' order, a lane's pitch apart -- a straight
     # lane as near straight out of its pin as that leaves it, a lane that goes round as near its target (its way round
@@ -276,6 +311,11 @@ def plan(pcb, ref, layers, rules):
             ks = sorted(ks, key=lambda k: (L[k]['p'], k))
             r = max(range(len(ks)), key=lambda i: (L[ks[i]]['p'] - L[ks[i - 1]]['p']) % P) if len(ks) > 1 else 0
             ks = ks[r:] + ks[:r]
+            # (a crossed pair's two side by side in its order, not its pins')
+            for i_ in range(len(ks) - 1):
+                a_, b_ = ks[i_], ks[i_ + 1]
+                if a_ in unit and unit[a_] == unit.get(b_) and unit[a_][2] and (a_ == unit[a_][1]) == (unit[a_][2] > 0):
+                    ks[i_], ks[i_ + 1] = b_, a_
             pu = [L[ks[0]]['p'] + ((L[k]['p'] - L[ks[0]]['p']) % P) for k in ks]
             T = [pu[a] + ((L[k]['t'] - L[k]['p'] + P / 2) % P - P / 2) for a, k in enumerate(ks)]
             mid = sorted(T)[len(T) // 2]
@@ -285,7 +325,14 @@ def plan(pcb, ref, layers, rules):
             for a, k in enumerate(ks):
                 L[k]['unrolled'] = (pu[a], got[a])
         else:
-            got = spread([L[k]['t'] if L[k]['way'] == 'round' else L[k]['p'] for k in ks], slot_p[E], P, [L[k]['t'] for k in ks])
+            if unit:
+                # (a pair's two at their mean target, side by side in its order)
+                tu = {k: (mean_(L[unit[k][0]]['t'], L[unit[k][1]]['t']), unit[k][0], int((k == unit[k][1]) == (unit[k][2] >= 0)))
+                      if k in unit and unit[k][0] in ks and unit[k][1] in ks else (L[k]['t'], k, 0) for k in ks}
+                ks = sorted(ks, key=lambda k: tu[k])
+                got = spread([tu[k][0] if L[k]['way'] == 'round' else L[k]['p'] for k in ks], slot_p[E], P, [tu[k][0] for k in ks])
+            else:
+                got = spread([L[k]['t'] if L[k]['way'] == 'round' else L[k]['p'] for k in ks], slot_p[E], P, [L[k]['t'] for k in ks])
         for k, s_ in zip(ks, got):
             L[k]['slot'] = s_ % P
     # ---- THE ROOM a side leaves the ring: a round runs beneath the pads' layer, so what stands in its way is a
@@ -347,6 +394,16 @@ def plan(pcb, ref, layers, rules):
     got_ = _assign(L, names, rounds, run_layers, layers, P, span, room, block, chan, lane_w, via_p, vneed,
                    {f: up(track_need, ux if f in 'WE' else uy) for f in 'NESW'}, vneed - via / 2 - clr + max(ux, uy), opposite, face_at, on)
     cap, rp_f, off0 = got_['cap'], got_['rp'], got_['off0']
+    # (a pair whose two lanes the tracks part goes free whole)
+    for pn, nn, _sg in sorted(set(unit.values())):
+        a_, b_ = L[pn], L[nn]
+        if (a_['way'], a_.get('exit'), a_.get('fam')) != (b_['way'], b_.get('exit'), b_.get('fam')):
+            whys = {id(v_): v_.get('why') or f'goes {v_["way"]}' for v_ in (a_, b_)}
+            for v_, o_ in ((a_, b_), (b_, a_)):
+                if v_['way'] != 'free' and v_.get('exit') in on and any(x_ in (pn, nn) for x_ in on[v_['exit']]):
+                    on[v_['exit']] = [x_ for x_ in on[v_['exit']] if x_ not in (pn, nn)]
+                if v_['way'] not in ('free', 'unplannable'):
+                    v_.update(way='free', why='its pair\'s other lane: ' + whys[id(o_)], vias=1, beyond=None)
     # ---- the ring's depth on each side (decision B): its tracks, a lane's pitch each, and a via's room past the last
     sides = {}
     for f in 'NESW':

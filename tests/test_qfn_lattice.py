@@ -11,6 +11,13 @@
 3. TYPE VII: a via the lattice lays in a pad or a paste opening of its net ships declared filled and capped, and
    check_drc finds no via in paste unprotected. The bench is written as a KiCad 10 file: an older format cannot carry
    the declaration per via (fab_notes.PER_VIA_PROTECTION_MIN_VERSION), and the stamp then only discloses it.
+4. PAIRS: a 0.5 mm QFN-64 on four layers with four diff pairs (DP<i>_P / DP<i>_N, a net class of their own width and
+   gap), each going to a part of two pads in an order of its own -- some whose pins stand the other way round, whose
+   legs must cross inside. Every pair leaves side by side on one layer, no other lane between them, in the order its
+   destination asks: by the lattice's own report (laid together, its legs within the pair's pitch of each other) and by
+   the bench's own reading of the exits (qfn_bench.pair_exits). A crossed pair is among them, and its legs cross. The
+   legs are drawn at the pair's class width, and the board is DRC-clean. The witness: with pairs off
+   (lattice_qfn.PAIRS 0) the bench's reading finds pairs that do not.
 """
 import contextlib
 import io
@@ -175,6 +182,44 @@ def main():
         copy_siblings(out, bare)
         vip0 = [r_ for r_ in drc(bare, spec) if r_.get('type') == 'via-in-paste']
         ok('witness: struck out, check_drc finds them', len(vip0) == rec.get('count', -1), (len(vip0), rec.get('count')))
+    print('4. a pair leaves side by side on one layer, in its order')
+    with tempfile.TemporaryDirectory() as td:
+        sys.path.insert(0, os.path.join(ROOT, 'tests', 'stress', 'qfn_synth'))
+        import qfn_bench
+        import lattice_qfn
+        raw = os.path.join(td, 'q64_pairs.kicad_pcb')
+        subprocess.run([sys.executable, os.path.join(ROOT, 'tests', 'stress', 'qfn_synth', 'synth_qfn.py'), raw,
+                        '--family', 'q64p5dp', '--order', 'wrap:0.3', '--seed', '0', '--fill', '0.5'], check=True, capture_output=True)
+        run_utils.evidence(raw, 'the generated pair bench')
+        with open(raw[:-len('.kicad_pcb')] + '.json') as fh:
+            spec = json.load(fh)
+        pcb = parse(raw)
+        ok('the bench carries pairs the router reads as pairs', len(spec['pairs']) == 4, spec.get('pairs'))
+        out = os.path.join(td, 'pairs.kicad_pcb')
+        g = lattice(raw, out, ['U1'], spec)
+        rep = g['parts']['U1'].get('pairs') or {}
+        ok('every pair is laid as one', len(rep) == len(spec['pairs']), sorted(rep))
+        bad = {k: v.get('why') for k, v in rep.items() if not (v.get('ok') and v.get('together'))}
+        ok('each leaves side by side on one layer, in its order, laid together (the lattice\'s report)', not bad, bad)
+        ex = qfn_bench.pair_exits(g, pcb, spec)
+        bad = {k: v for k, v in ex.items() if any(x not in ('ok', 'undecided') for x in v.values())}
+        ok('...and so read off the exits (qfn_bench.pair_exits)', len(ex) == len(spec['pairs']) and not bad, (ex, bad))
+        crossed = [k for k, v in rep.items() if v.get('crossed')]
+        ok('a pair whose legs must cross is among them, and they cross', crossed and all(rep[k].get('legs_cross') for k in crossed),
+           {k: (v.get('crossed'), v.get('legs_cross')) for k, v in rep.items()})
+        ids = {n.name: i for i, n in pcb.nets.items()}
+        w = {round(s_.width, 4) for s_ in parse(out).segments if s_.net_id in {ids[n] for pr in spec['pairs'] for n in pr}}
+        ok(f'the legs drawn at the pair\'s class width ({spec["pair_width"]})', w == {spec['pair_width']}, w)
+        bad = drc(out, spec)
+        ok('DRC-clean at the bench\'s sizes', not bad, [(r_.get('type'), r_.get('message', '')[:80]) for r_ in bad[:5]])
+        was = lattice_qfn.PAIRS
+        try:
+            lattice_qfn.PAIRS = 0
+            g0 = lattice(raw, os.path.join(td, 'nopairs.kicad_pcb'), ['U1'], spec)
+        finally:
+            lattice_qfn.PAIRS = was
+        ex0 = qfn_bench.pair_exits(g0, pcb, spec)
+        ok('witness: pairs off, the exits read otherwise', any(x not in ('ok', 'undecided') for v in ex0.values() for x in v.values()), ex0)
     print('PASS' if not FAILS else f'FAILED: {FAILS}')
     return 1 if FAILS else 0
 

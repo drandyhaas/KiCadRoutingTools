@@ -22,10 +22,16 @@ output's .kicad_pro then declares a net class `lattice_rung` of that rung's size
 Setup minimums no higher. --cap-room: each decoupling cap's pad (a poured net's, on another part, in or near the
 lattice) keeps its nearest via site and the way to it from every lane (lattice_qfn.CAP_ROOM; off by default).
 
+A differential pair whose two pins stand side by side on a face is laid as one unit (lattice_qfn.PAIRS): its legs
+together, out side by side on one layer in the order its destination asks, at its net class's width and gap; between
+two parts, the first keeps round after round whether the pair's legs cross there, as the round before made the two
+agree. Each part's pairs are reported (`pairs`), with why where one is not laid as a pair.
+
 The output carries every lane's copper and the supply copper (the supply pins' vias and straps, the rails' ways). A
 via the lattice lays in a pad or a paste opening of its net is declared filled and capped (IPC-4761 Type VII,
 fab_notes.via_protection_stamps). The board's siblings (.kicad_pro, .kicad_dru, ...) are carried over. One QFN_LATTICE
-line a part; --json-out writes {"parts": {ref: {...}}, "escalation": {...}, "via_protection": {...}, "secs": s}.
+line a part; --json-out writes {"parts": {ref: {...}}, "escalation": {...}, "via_protection": {...}, "secs": s} -- a
+part's exits {net: [layer, x, y, has a via, face]}, its pairs {"P/N": {...}}.
 
 Opt-in: no chain step runs it.
 """
@@ -96,8 +102,10 @@ def draw(Q, rules, cu):
     R = Q.R
     tracks, vias = [], []
     w_ = rules['fan_track']
-    ways = [(Q.name[k], Q.nid[k], Q.pad[k]) for k in Q.lanes] + [(key, R.others[key][0], R.others[key][1][0]) for key in sorted(R.others)]
-    for nm_, net, pad_ in ways:
+    # (a pair's legs at the pair's own width: lattice_qfn.pair_geometry, no wider than the lattice's track)
+    ways = [(Q.name[k], Q.nid[k], Q.pad[k], Q.pair_geo[Q.pair_key(k)]['drawn'] if k in Q.mate else w_) for k in Q.lanes] \
+        + [(key, R.others[key][0], R.others[key][1][0], w_) for key in sorted(R.others)]
+    for nm_, net, pad_, w_ in ways:
         r = R.routes.get(nm_)
         if r is None:
             continue
@@ -124,8 +132,9 @@ def draw(Q, rules, cu):
     return {'tracks': tracks + st_, 'vias': vias + sv_}
 
 
-def lay_part(board, ref, rules, partners=None, ends=None, plan=False, cap_room=False, log=print):
-    """part `ref`'s lattice laid on `board` (a file): (its report, its copper)"""
+def lay_part(board, ref, rules, partners=None, ends=None, plan=False, cap_room=False, log=print, cross=None):
+    """part `ref`'s lattice laid on `board` (a file): (its report, its copper). `cross` {(P net, N net): whether the
+    pair's legs cross here} (lattice_qfn.QfnLanes')"""
     import lattice_qfn as LQ
     pcb = _quiet_parse(board)
     cu = list(pcb.board_info.copper_layers)
@@ -134,7 +143,7 @@ def lay_part(board, ref, rules, partners=None, ends=None, plan=False, cap_room=F
     LQ.PLAN_TARGETS, LQ.CAP_ROOM = (1 if plan else 0), (1 if cap_room else 0)
     try:
         Q = LQ.QfnLanes(pcb, ref, cu, rules, partners=set(partners) if partners else None,
-                        ends={k: tuple(v) for k, v in ends.items()} if ends else None, log=log)
+                        ends={k: tuple(v) for k, v in ends.items()} if ends else None, log=log, cross=cross)
         worth = Q.solve()
         g = Q.grade()
     finally:
@@ -144,9 +153,11 @@ def lay_part(board, ref, rules, partners=None, ends=None, plan=False, cap_room=F
                keepers=len(Q.keepers), planned=len(Q.place), start=Q.start, worth=list(worth), secs=round(time.time() - t0, 1),
                supply=dict(vias=g['supply']['vias'], served_by=g['supply']['served_by'], left=g['supply']['left']),
                rails=dict(ways=len(R.others), laid=sum(1 for k_ in R.others if k_ in R.routes)), audit=len(g['audit']),
-               exits={k: [R.routes[Q.name[k]]['exit'][0], *R.xy(R.routes[Q.name[k]]['exit'][1]), R.routes[Q.name[k]]['via'] is not None]
-                      for k in Q.lanes if Q.name[k] in R.routes},
+               exits={k: [R.routes[Q.name[k]]['exit'][0], *R.xy(R.routes[Q.name[k]]['exit'][1]), R.routes[Q.name[k]]['via'] is not None,
+                          R.face_of[R.routes[Q.name[k]]['exit'][1]]] for k in Q.lanes if Q.name[k] in R.routes},
                box=[*R.xy((0, 0)), *R.xy((R.ni - 1, R.nj - 1))])
+    if g.get('pairs'):
+        rep['pairs'] = g['pairs']
     return rep, draw(Q, rules, cu)
 
 
@@ -244,6 +255,10 @@ def main(argv=None):
     print(f'QFN lattice: {", ".join(parts)} -- clearance {sizes["clearance"]} track {sizes["track_width"]} via {sizes["via_diameter"]}/'
           f'{sizes["via_drill"]} grid {grid}; {rounds} round(s); escalation {a.escalation}' + (f' ({len(rungs)} rung(s))' if rungs else ''), flush=True)
     rep, cop, used = {}, {}, {}
+    # (A PAIR BETWEEN PARTS, WHERE ITS LEGS CROSS: a pair whose pins stand the other way round at its two parts crosses
+    # in one of them. The first part keeps, round after round, what the round before made agree -- its legs crossing
+    # there or not, as the partner laid after it took them; else it reads the order off the partner's exits again)
+    held = {}
     with tempfile.TemporaryDirectory() as td:
         for rnd in range(rounds):
             for ref in parts:
@@ -252,15 +267,16 @@ def main(argv=None):
                 compose(a.input, inp, [cop[r] for r in others], names)
                 copy_siblings(a.input, inp)
                 partners = [r for r in parts if r != ref] or None
-                ends = {k: [r, e[1], e[2], e[0]] for r in others for k, e in rep[r]['exits'].items()} or None
+                ends = {k: [r, e[1], e[2], e[0], e[4]] for r in others for k, e in rep[r]['exits'].items()} or None
+                cross = held if ref == parts[0] else None
                 got = lay_part(inp, ref, lattice_rules(sizes, grid, board_rules), partners, ends, plan=ref == parts[0],
-                               cap_room=a.cap_room, log=lambda *_a, **_k: None)
+                               cap_room=a.cap_room, log=lambda *_a, **_k: None, cross=cross)
                 used.pop(ref, None)
                 if rungs and got[0]['no_way']:
                     for r_ in rungs:
                         sz = {q: min(sizes[q], r_[q]) for q in SIZE_KEYS}
                         g2 = lay_part(inp, ref, lattice_rules(sz, grid, board_rules, handoff=sizes['clearance'] + sizes['track_width']),
-                                      partners, ends, plan=ref == parts[0], cap_room=a.cap_room, log=lambda *_a, **_k: None)
+                                      partners, ends, plan=ref == parts[0], cap_room=a.cap_room, log=lambda *_a, **_k: None, cross=cross)
                         if len(g2[0]['no_way']) < len(got[0]['no_way']):
                             got, used[ref] = g2, sz
                         if not got[0]['no_way']:
@@ -269,6 +285,13 @@ def main(argv=None):
                 r_ = rep[ref]
                 print(f'  round {rnd + 1} {ref}: lanes {r_["lanes"]}, no way {len(r_["no_way"])}, vias {r_["vias"]}, crossings beyond {r_["cross"]}'
                       + (f', laid at {used[ref]}' if ref in used else '') + f' [{r_["secs"]} s]', flush=True)
+            if len(parts) > 1:
+                # (the first part's pairs the partners laid after it agree with: whether their legs cross there, kept)
+                held = {}
+                for nm_, v in (rep[parts[0]].get('pairs') or {}).items():
+                    oth = [rep[o]['pairs'][nm_] for o in parts[1:] if nm_ in (rep[o].get('pairs') or {})]
+                    if 'legs_cross' in v and oth and all(o_.get('ok') and 'legs_cross' in o_ for o_ in oth):
+                        held[tuple(v['nets'])] = v['legs_cross']
         # ---- the output: every part's copper on the input board, the vias in solder declared, the siblings carried
         tr, vi = [], []
         for ref in parts:
@@ -284,7 +307,12 @@ def main(argv=None):
         r_ = rep[ref]
         print(f'QFN_LATTICE {ref}: lanes {r_["lanes"]} out {r_["lanes"] - len(r_["no_way"])} no_way {len(r_["no_way"])} vias {r_["vias"]} '
               f'changes {r_["changes"]} cross {r_["cross"]} supply_vias {r_["supply"]["vias"]} rails {r_["rails"]["laid"]}/{r_["rails"]["ways"]} '
-              f'audit {r_["audit"]}' + (f' escalated {used[ref]}' if ref in used else '') + (f' NO WAY {r_["no_way"]}' if r_['no_way'] else ''), flush=True)
+              f'audit {r_["audit"]}' + (f' escalated {used[ref]}' if ref in used else '') + (f' NO WAY {r_["no_way"]}' if r_['no_way'] else '')
+              + (f' pairs {sum(1 for v in r_["pairs"].values() if v.get("ok") and v.get("together"))}/{len(r_["pairs"])} as pairs' if r_.get('pairs') else ''),
+              flush=True)
+        for nm_, v in sorted((r_.get('pairs') or {}).items()):
+            if not (v.get('ok') and v.get('together')):
+                print(f'  {ref} pair {nm_}: {v.get("why")}', flush=True)
     print(f'wrote {a.output}: {len(tr)} tracks, {len(vi)} vias [{time.time() - t0:.1f} s]', flush=True)
     if a.json_out:
         with open(a.json_out, 'w') as fh:
