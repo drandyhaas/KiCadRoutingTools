@@ -110,16 +110,19 @@ impl NodeStore {
         tile_idx * TILE_CELLS + Self::slot_of(gx, gy)
     }
 
-    /// (g, closed) at a position; (i32::MAX, false) when unvisited. The one
-    /// combined read the neighbor loops need (old: closed.contains + g_costs.get).
+    /// (g, closed, node index) at a position; (i32::MAX, false, None) when
+    /// unvisited. The one combined read the neighbor loops need (old:
+    /// closed.contains + g_costs.get), carrying the index so a following
+    /// relax can skip re-probing the tile hashmap for the same cell.
     #[inline]
-    fn g_closed_at(&self, gx: i32, gy: i32, layer: u8) -> (i32, bool) {
+    fn g_closed_idx_at(&self, gx: i32, gy: i32, layer: u8) -> (i32, bool, Option<u32>) {
         match self.index.get(&Self::tile_key(gx, gy, layer)) {
             Some(&t) => {
                 let s = &self.tiles[t as usize].slots[Self::slot_of(gx, gy) as usize];
-                (s.g, s.parent & CLOSED_BIT32 != 0)
+                (s.g, s.parent & CLOSED_BIT32 != 0,
+                 Some(t * TILE_CELLS + Self::slot_of(gx, gy)))
             }
-            None => (i32::MAX, false),
+            None => (i32::MAX, false, None),
         }
     }
 
@@ -178,10 +181,16 @@ impl NodeStore {
     }
 
     /// Relax a node: g + parent + steps written together. Never called on a
-    /// closed node (call sites check the closed flag first).
+    /// closed node (call sites check the closed flag first). Reuses an index
+    /// from `g_closed_idx_at` (None = tile absent, allocate it): indices stay
+    /// valid across tile allocation (slots are addressed by position).
     #[inline]
-    fn relax(&mut self, gx: i32, gy: i32, layer: u8, g: i32, parent_idx: u32, steps: i32) {
-        let idx = self.ensure_index(gx, gy, layer);
+    fn relax_idx(&mut self, idx: Option<u32>, gx: i32, gy: i32, layer: u8,
+                 g: i32, parent_idx: u32, steps: i32) {
+        let idx = match idx {
+            Some(i) => i,
+            None => self.ensure_index(gx, gy, layer),
+        };
         *self.slot_mut(idx) = NodeSlot { g, parent: parent_idx, steps };
     }
 
@@ -378,6 +387,9 @@ pub(crate) struct GridSearch {
     pub(crate) iterations: u32,
     pub(crate) max_iterations: u32,
     target_set: FxHashSet<u64>,
+    /// The one target's key when there is exactly one (the common case):
+    /// the per-pop target test is then one integer compare, no hash probe.
+    sole_target_key: Option<u64>,
     target_states: Vec<GridState>,
     target_hint: TargetHint,
     opts: SearchOptions,
@@ -434,6 +446,9 @@ impl GridSearch {
             .map(|(gx, gy, layer)| GridState::new(*gx, *gy, *layer))
             .collect();
         let target_hint = TargetHint::from_states(&target_states);
+        let sole_target_key = if target_states.len() == 1 {
+            Some(target_states[0].as_key())
+        } else { None };
 
         let mut open_set = BinaryHeap::new();
         let mut store = NodeStore::new();
@@ -484,6 +499,7 @@ impl GridSearch {
             iterations: 0,
             max_iterations,
             target_set,
+            sole_target_key,
             target_states,
             target_hint,
             opts,
@@ -594,7 +610,11 @@ impl GridSearch {
         }
 
         // Check if reached target
-        if self.target_set.contains(&current_key) {
+        let is_target = match self.sole_target_key {
+            Some(k) => current_key == k,
+            None => self.target_set.contains(&current_key),
+        };
+        if is_target {
             // If end_direction is specified, verify we arrived from a compatible direction
             let arrival_ok = if let Some((end_dx, end_dy)) = self.opts.norm_end_dir {
                 if let Some(parent_idx) = self.store.parent(current_idx) {
@@ -670,6 +690,13 @@ impl GridSearch {
                                            current.gy - rc, current.gy + rc,
                                            current.layer as usize)
             };
+            // Loop invariants of the direction loop: the current layer's cost
+            // multiplier and its direction preference do not depend on (dx, dy).
+            let layer_multiplier = router.layer_cost_or_default(current.layer as usize);
+            let dir_preferred = if router.direction_preference_cost > 0 {
+                router.layer_direction_preferences
+                    .get(current.layer as usize).copied().unwrap_or(255)
+            } else { 255 };
             for (dx, dy) in DIRECTIONS {
                 // Just came through a via: only the exact pre-via direction is allowed
                 if let Some((req_dx, req_dy)) = required_direction {
@@ -711,14 +738,15 @@ impl GridSearch {
                 let neighbor = GridState::new(ngx, ngy, current.layer);
                 let neighbor_key = neighbor.as_key();
 
-                let (existing_g, neighbor_closed) = self.store.g_closed_at(ngx, ngy, current.layer);
+                let (existing_g, neighbor_closed, neighbor_idx) =
+                    self.store.g_closed_idx_at(ngx, ngy, current.layer);
                 if neighbor_closed {
                     continue;
                 }
 
                 let base_move_cost = if dx != 0 && dy != 0 { DIAG_COST } else { ORTHO_COST };
-                // Apply layer cost multiplier (1000 = 1.0x, 1500 = 1.5x, etc.)
-                let layer_multiplier = router.layer_cost_or_default(current.layer as usize);
+                // Apply layer cost multiplier (1000 = 1.0x, 1500 = 1.5x, etc.),
+                // hoisted above the loop.
                 let move_cost = (base_move_cost as i64 * layer_multiplier as i64 / 1000) as i32;
                 // Turn cost proportional to the turn ANGLE (soft-knobs N5):
                 // the knob is the 90-degree anchor; a 45-degree kink costs
@@ -748,8 +776,7 @@ impl GridSearch {
                     router.vertical_attraction_radius, router.vertical_attraction_bonus);
                 // Layer direction preference penalty (0=horizontal pref, 1=vertical pref)
                 let direction_penalty = if router.direction_preference_cost > 0 {
-                    let preferred = router.layer_direction_preferences
-                        .get(current.layer as usize).copied().unwrap_or(255);
+                    let preferred = dir_preferred;
                     // Charge progress along the NON-PREFERRED axis, diagonals
                     // included (#452). Charging only PURE axis moves
                     // (`dy != 0 && dx == 0`) left a free staircase: a 45 move
@@ -785,7 +812,8 @@ impl GridSearch {
                     if existing_g != i32::MAX {
                         sink.on_revisit();
                     }
-                    self.store.relax(ngx, ngy, current.layer, new_g, current_idx, current_steps + 1);
+                    self.store.relax_idx(neighbor_idx, ngx, ngy, current.layer,
+                                         new_g, current_idx, current_steps + 1);
                     // Propagate via list to neighbor (same vias since no layer change)
                     if self.opts.via_exclusion_radius > 0 {
                         self.path_vias.insert(neighbor_key, current_vias.clone());
@@ -860,6 +888,8 @@ impl GridSearch {
         let free_here = obstacles.is_free_via(current.gx, current.gy);
         if can_place_via && (!via_too_close || free_here)
             && (!obstacles.is_via_blocked_rung(current.gx, current.gy, self.opts.via_rung) || free_here) {
+            // Loop-invariant over destination layers.
+            let current_layer_cost = router.layer_cost_or_default(current.layer as usize);
             for layer in 0..obstacles.num_layers as u8 {
                 if layer == current.layer {
                     continue;
@@ -879,7 +909,8 @@ impl GridSearch {
                 let neighbor = GridState::new(current.gx, current.gy, layer);
                 let neighbor_key = neighbor.as_key();
 
-                let (existing_g, neighbor_closed) = self.store.g_closed_at(current.gx, current.gy, layer);
+                let (existing_g, neighbor_closed, neighbor_idx) =
+                    self.store.g_closed_idx_at(current.gx, current.gy, layer);
                 if neighbor_closed {
                     continue;
                 }
@@ -892,8 +923,7 @@ impl GridSearch {
                     + obstacles.get_layer_proximity_cost(current.gx, current.gy, layer as usize))
                     * router.via_proximity_cost;
                 // Layer transition cost: penalize switching TO expensive layers,
-                // discount switching to cheaper ones
-                let current_layer_cost = router.layer_cost_or_default(current.layer as usize);
+                // discount switching to cheaper ones (current layer cost hoisted above).
                 let dest_layer_cost = router.layer_cost_or_default(layer as usize);
                 let layer_transition_cost = dest_layer_cost - current_layer_cost;
                 // Combined via cost can be as low as 0 when switching to a much cheaper layer
@@ -904,7 +934,8 @@ impl GridSearch {
                     if existing_g != i32::MAX {
                         sink.on_revisit();
                     }
-                    self.store.relax(current.gx, current.gy, layer, new_g, current_idx, current_steps);
+                    self.store.relax_idx(neighbor_idx, current.gx, current.gy, layer,
+                                         new_g, current_idx, current_steps);
                     // Track via positions (only real vias, not free vias at through-holes)
                     if self.opts.via_exclusion_radius > 0 {
                         if free_here {
@@ -942,6 +973,8 @@ pub struct GridRouter {
     vertical_attraction_radius: i32,  // Grid units for cross-layer attraction lookup (0 = disabled)
     vertical_attraction_bonus: i32,   // Cost reduction for positions aligned with other-layer tracks
     layer_costs: Vec<i32>,  // Per-layer cost multipliers (1000 = 1.0x, 1500 = 1.5x penalty)
+    min_layer_cost: i32,  // Cached min_valid_layer_cost(); layer_costs is fixed at
+                          // construction (no setter), so this never goes stale.
     proximity_heuristic_cost: i32,  // Expected proximity cost per grid step (added to heuristic)
     layer_direction_preferences: Vec<u8>,  // Per-layer direction preference (0=horizontal, 1=vertical, 255=none)
     direction_preference_cost: i32,  // Cost penalty for non-preferred direction moves
@@ -968,6 +1001,9 @@ impl GridRouter {
                layer_costs: Option<Vec<i32>>, proximity_heuristic_cost: Option<i32>,
                layer_direction_preferences: Option<Vec<u8>>, direction_preference_cost: i32,
                lane_free: i32, lane_ramp: i32, lane_prices: Option<Vec<i32>>) -> Self {
+        let layer_costs = layer_costs.unwrap_or_default();
+        let min_layer_cost = layer_costs.iter().copied()
+            .filter(|&c| c >= 0).min().unwrap_or(1000);
         Self {
             via_cost,
             h_weight,
@@ -975,7 +1011,8 @@ impl GridRouter {
             via_proximity_cost: via_proximity_cost.unwrap_or(1),
             vertical_attraction_radius,
             vertical_attraction_bonus,
-            layer_costs: layer_costs.unwrap_or_default(),
+            layer_costs,
+            min_layer_cost,
             proximity_heuristic_cost: proximity_heuristic_cost.unwrap_or(0),  // Default: no proximity estimate
             layer_direction_preferences: layer_direction_preferences.unwrap_or_default(),
             direction_preference_cost,
@@ -1186,7 +1223,7 @@ impl GridRouter {
     /// admissibility-scaled heuristic). Shared by the source init + heuristic.
     #[inline]
     fn min_valid_layer_cost(&self) -> i32 {
-        self.layer_costs.iter().copied().filter(|&c| c >= 0).min().unwrap_or(1000)
+        self.min_layer_cost
     }
 
     /// Octile distance heuristic to nearest target

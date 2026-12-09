@@ -1406,6 +1406,10 @@ impl GridObstacleMap {
     /// Returns 0 if position is within endpoint_exempt_radius of any endpoint
     #[inline]
     pub fn get_stub_proximity_cost(&self, gx: i32, gy: i32) -> i32 {
+        // Empty map (no proximity set for this search): skip the hash probe.
+        if self.stub_proximity.is_empty() {
+            return 0;
+        }
         // Lookup FIRST, exemption scan only on a nonzero hit (soft-knobs P4:
         // the exempt loop ran per lookup even for cells with no stub cost --
         // and the C5 single-ended exemptions made the list longer).
@@ -1455,7 +1459,7 @@ impl GridObstacleMap {
     /// Get layer-specific proximity cost
     #[inline]
     pub fn get_layer_proximity_cost(&self, gx: i32, gy: i32, layer: usize) -> i32 {
-        if layer >= self.num_layers {
+        if layer >= self.num_layers || self.layer_proximity_costs[layer].is_empty() {
             return 0;
         }
         self.layer_proximity_costs[layer]
@@ -1611,7 +1615,8 @@ impl GridObstacleMap {
     /// Check if position is a free via (zero-cost layer change)
     #[inline]
     pub fn is_free_via(&self, gx: i32, gy: i32) -> bool {
-        self.free_via_positions.contains(&pack_xy(gx, gy))
+        !self.free_via_positions.is_empty()
+            && self.free_via_positions.contains(&pack_xy(gx, gy))
     }
 
     /// Clear all free via positions
