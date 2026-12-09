@@ -23,6 +23,7 @@ fine grid, and a rail shipped open three steps later -- on a board every measure
 `--served`: parts read as the bus step's own whatever copper they carry yet -- mid-run a later group's arrays are
 bare, and the chain will find them served.
 """
+KRT_TOOL = {'scope': [], 'kind': 'instrument'}   # a research tool (awx), catalogued, shown at no door
 import argparse
 import json
 import os

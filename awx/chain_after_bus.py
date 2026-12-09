@@ -39,6 +39,7 @@ without kicad-cli) -- with the vias, segments and copper length. The grade's fil
 
 Any other argument goes to autoroute as given (e.g. --plane-layer-cost 3).
 """
+KRT_TOOL = {'scope': [], 'kind': 'actor'}   # a research tool (awx), catalogued, shown at no door
 import argparse
 import collections
 import contextlib
