@@ -1847,10 +1847,17 @@ def plan_run(pcb_data, config, net_ids, net_clearances=None, tap_ids=()):
     # routes anything, and the run's search finishes the net from it -- route.py, single_ended_loop)
     _part = {nid for nid in routes if pcb_data.nets[nid].name in set(rep['part'])}
     config._planned_parts = {nid: config._planned_routes.pop(nid) for nid in sorted(_part)}
-    # (the nets with no way of their own -- none at all, or one only over ground a kept route takes -- for the run to
-    # ask at its finer grid before it lays a route: net_rescue's route_boxed_first)
+    # (THE NETS THE PLAN LEAVES WITH NO ROUTE OF THEIR OWN -- no way at all, a way only over ground a kept route takes,
+    # or a way it found and did not keep as drawn -- for the run to ask at its finer grid before it lays a route:
+    # net_rescue's route_boxed_first, which leaves to the search every one of them the search has a way for itself.
+    # A way the plan found may be one the search cannot take: the plan reads a via at its exact reach and the search
+    # a quarter cell wider (the module's text: one reading), so a net whose one way out of a pocket of vias is an
+    # exact fit has a plan and no search. Its route dropped as drawn -- a new via of it a micrometre inside the
+    # reach of another kept route's diagonal run -- and the net not asked here, it was searched late on the router's
+    # own map, found no way at any size, and shipped open.)
     _by_name = {pcb_data.nets[nid].name: nid for nid in ids}
-    config._plan_boxed = [_by_name[n] for n in rep['boxed'] + rep['shared'] if n in _by_name]
+    config._plan_boxed = [_by_name[n] for n in rep['boxed'] + rep['shared'] + rep['close'] + rep['keepout']
+                          if n in _by_name]
     left = [f"{len(v)} {what} ({', '.join(n.split('/')[-1] for n in v[:6])}{', ...' if len(v) > 6 else ''})"
             for what, v in (('with no way', rep['boxed']), ('on ground another route keeps', rep['shared']),
                             ('too close as drawn, to a route kept or its own vias to one another', rep['close']),

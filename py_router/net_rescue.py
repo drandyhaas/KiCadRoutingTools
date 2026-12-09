@@ -1734,9 +1734,10 @@ def _pour_nets_reached(pcb_data, net_id, segments, vias):
 
 
 def route_boxed_first(pcb_data, config, net_ids, net_clearances=None, keep=None, scope=None):
-    """THE NETS A RUN'S PLAN LEAVES WITH NO WAY OF THEIR OWN (plan_together's `boxed`: no way from their pads on the
-    run's own map; and `shared`: a way only over ground a kept route takes), each routed by this module's scoped
-    search before the run lays a route -> ({net id: a result to lay as a planned route}, {net ids of `keep` whose
+    """THE NETS A RUN'S PLAN LEAVES WITH NO ROUTE OF THEIR OWN (plan_together's `boxed`: no way from their pads on the
+    plan's map; `shared`: a way only over ground a kept route takes; `close` and `keepout`: a way found and not kept
+    as drawn -- which may be one the run's search cannot take, the plan reading a via at its exact reach), each
+    routed by this module's scoped search before the run lays a route -> ({net id: a result to lay as a planned route}, {net ids of `keep` whose
     planned route is not to be laid: routed here, or left to the run's search}).
 
     A ball inside a fine-pitch array whose neighbours each have a via of their own stands in a pocket of vias a pitch
