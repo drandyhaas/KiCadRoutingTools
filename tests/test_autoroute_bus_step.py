@@ -11,10 +11,21 @@
    in a child) the plan still lists the bus row, says it will not run and how
    to install the library, and the arrays' fanouts are ordinary rows again.
 3. `bus_step` with a scripted chain: not run without ortools; a failed step,
-   a step that laid no copper on its arrays, and one whose board ranks below
-   the board before it are not kept and the chain stays on that board; a step
-   that ranks no lower is kept. The command is the plan skill's: the step's
-   default --rounds (routing_defaults.BUS_ROUNDS), --inproc, the chain's clearance ceiling and track, the bus's via.
+   a step that laid no copper on its arrays, one refused on the board it hands
+   on (bus_shortfalls: a violation more than the board before it, a bus's
+   process failed or wrote no summary of its nets) and one whose board ranks
+   below the board before it are not kept and the chain stays on that board;
+   any other step that ranks no lower is kept -- a net of its own (routed or
+   put back, its bus's own summary) left open on that board, under its board
+   name, is named in the decision (left_open), not refused; a bus's own grade
+   line, written before the group's buses are merged, is not read; a ball it
+   reads walled in is said. The command is the plan skill's: the step's
+   default --rounds (routing_defaults.BUS_ROUNDS), --inproc, the chain's clearance ceiling and track, the bus's via;
+   with --board-rules, bus_clearance's clearance and --escalation board, no ceiling.
+3b. `bus_clearance` on a board with a wider net class (flat_hierarchy: Default 0.2, Wide 0.4, four nets in
+   it): the chain's clearance without --board-rules; with it, the widest class of a net with a pad on the
+   parts given (the ball arrays), and why -- a wider class with no net on them is not asked; a chain
+   clearance above every class is kept.
 4. `run_plan` with a scripted chain: after a kept bus step no fanout runs on
    a ball array it served, every other fanout excludes the nets it handed on
    protected, a four-sided package it served is fanned out for its other
@@ -61,6 +72,7 @@ SCRIPT = os.path.join(ROOT, 'py_router', 'autoroute.py')
 NO_ARRAY = os.path.join(ROOT, 'kicad_files', 'splitflap_driver.kicad_pcb')
 ARRAY_NO_BUS = os.path.join(ROOT, 'kicad_files', 'glasgow_revC.kicad_pcb')
 BUS = os.path.join(ROOT, 'kicad_files', 'orangecrab_ext_pll.kicad_pcb')
+CLASSES = os.path.join(ROOT, 'kicad_files', 'flat_hierarchy.kicad_pcb')
 FAILS = []
 
 
@@ -167,12 +179,31 @@ def test_keep_placement():
     expect(any('--keep-placement' in ln for ln in prose), "the run says so in its prose too")
 
 
+#: the bus's own summary (routed and put back, the bus step's own names), written where route_bus's summary points
+BUS_NETS_JSON = os.path.join(tempfile.mkdtemp(prefix='bus_nets_'), 'U3-U4.summary.json')
+with open(BUS_NETS_JSON, 'w', encoding='utf-8') as _f:
+    json.dump({'routed': ['D0', 'D1'], 'refused': {'D2': 'no ends in the group\'s model'}}, _f)
+#: route_bus's summary of one bus, its process ended (its BUS grade line as route_bus writes it, which the keep test
+#: does not read: it is written before the group's buses are merged)
+CLEAN_BUS = {'buses': [{'src': 'U3', 'dest': 'U4', 'exit': 0, 'summary': BUS_NETS_JSON,
+                        'grade': 'BUS U3->U4 K=23 round=1 lanes=23/23 vias=10 open=0 | on the board: '
+                                 'vias=10 connected=1 drc=0 (bus 0, board 0 vs 0 in) walled=0'}]}
+
+
+def _bus_summary(grade=None, exit=0, summary=BUS_NETS_JSON):
+    b = dict(CLEAN_BUS['buses'][0], exit=exit, summary=summary)
+    if grade is not None:
+        b['grade'] = grade
+    return {'buses': [b]}
+
+
 class Scripted(AP.ChainEvents):
     """Chain.run / grade / drc_nets / check_drc replaced by a script: a tag in
     FAIL produces no board, a fanout escapes 10 balls, GRADES maps a board to
     its grade."""
 
-    def __init__(self, fail=(), grades=None):
+    def __init__(self, fail=(), grades=None, bus_summary=None):
+        self.bus_summary = CLEAN_BUS if bus_summary is None else bus_summary
         self.cur = 'in'
         self.steps = []
         self.calls = []
@@ -184,7 +215,8 @@ class Scripted(AP.ChainEvents):
         self.end_step()
         self.calls.append((kind, tag, list(args)))
         out = None if tag in self.fail else f'{tag}.kicad_pcb'
-        s = {'escaped': 10, 'failed': 0} if kind in ('bga', 'qfn') else {}
+        s = ({'escaped': 10, 'failed': 0} if kind in ('bga', 'qfn')
+             else self.bus_summary if kind == 'bus' else {})
         self.steps.append({'tag': tag, 'ok': bool(out), 'result': 'ran'})
         if hold and out:
             self.held = {'tag': tag, 'result': 'ran', '_index': len(self.steps) - 1}
@@ -217,7 +249,9 @@ def _bus_a(**bus):
 
 def test_bus_step():
     print("bus_step with a scripted chain")
-    saved = AP.bus_handoff
+    saved = AP.bus_handoff, AP._bus_net_key
+    # (the board is a name in this script: a net's bus-step name is its own, a sheet's path dropped)
+    AP._bus_net_key = lambda board: (lambda name: name.rsplit('/', 1)[-1])
     try:
         ch = Scripted()
         h = _quiet(AP.bus_step, ch, _bus_a(missing='the bus step needs ortools: not installed'))
@@ -244,13 +278,72 @@ def test_bus_step():
         ch = Scripted(grades={'in': {'open': 40, 'drc': 0}, 'bus.kicad_pcb': {'open': 41, 'drc': 0}})
         h = _quiet(AP.bus_step, ch, _bus_a())
         expect(h is None and ch.cur == 'in', "a board ranking below the one before it: not kept")
-        ch = Scripted(grades={'in': {'open': 40, 'drc': 0}, 'bus.kicad_pcb': {'open': 20, 'drc': 1}})
+        g = CLEAN_BUS['buses'][0]['grade']
+        before = {'open': 40, 'drc': 0, 'open_nets': ['D0', 'D1', 'D2', 'GND']}
+        for after, summ, what in (
+                ({'open': 20, 'drc': 1, 'open_nets': []}, None, '1 violation(s) more'),
+                ({'open': 20, 'drc': 0, 'open_nets': []}, _bus_summary(g, 3), 'exited 3'),
+                ({'open': 20, 'drc': 0, 'open_nets': []}, _bus_summary(g, 0, '/no/such.json'),
+                 'wrote no summary')):
+            ch = Scripted(grades={'in': before, 'bus.kicad_pcb': after}, bus_summary=summ)
+            h = _quiet(AP.bus_step, ch, _bus_a())
+            why = ch.decisions[-1]['why']
+            expect(h is None and ch.cur == 'in' and ch.decisions[-1]['kept'] is False
+                   and 'refused on the board it hands on' in why and what in why,
+                   f"ranks higher but refused on the board it hands on ({what}): not kept, said ({why[:110]})")
+        for opens, what in ((['/sheet/D1', 'GND'], '/sheet/D1'), (['D2'], 'D2')):
+            ch = Scripted(grades={'in': before, 'bus.kicad_pcb': {'open': 20, 'drc': 0, 'open_nets': opens}})
+            h = _quiet(AP.bus_step, ch, _bus_a())
+            d = ch.decisions[-1]
+            expect(h is not None and d['kept'] is True and d.get('left_open') == [what]
+                   and 'left open for the route step' in d['why'] and what in d['why'],
+                   f"a net of its own ({what}: routed, or put back) left open on the board it hands on: kept, "
+                   f"named ({d.get('left_open')})")
+        ch = Scripted(grades={'in': before, 'bus.kicad_pcb': {'open': 20, 'drc': 0, 'open_nets': ['GND', 'X9']}},
+                      bus_summary=_bus_summary(g.replace('open=0', 'open=2')))
         h = _quiet(AP.bus_step, ch, _bus_a())
-        expect(h and h['served'] == ['U3', 'U4'] and ch.cur == 'bus.kicad_pcb'
-               and ch.decisions[-1]['kept'] is True,
-               "fewer open nets, if with a violation more: kept (completion first)")
+        expect(h is not None and ch.cur == 'bus.kicad_pcb',
+               "a bus's own grade line says 2 open, the board handed on has none of its nets open (the step's "
+               "repair joined them; a supply and another net open are the chain's): kept")
+        ch = Scripted(bus_summary=_bus_summary(g.replace('walled=0', 'walled=9')))
+        h = _quiet(AP.bus_step, ch, _bus_a())
+        expect(h is not None and ch.cur == 'bus.kicad_pcb',
+               "clean but for balls its own far grade reads walled in: kept")
+        ch = Scripted(bus_summary={})
+        h = _quiet(AP.bus_step, ch, _bus_a())
+        expect(h is None and 'names no bus' in ch.decisions[-1]['why'],
+               "a summary naming no bus: not kept")
+        a = dict(_bus_a(clearance=0.4), board_rules=True)
+        ch = Scripted()
+        _quiet(AP.bus_step, ch, a)
+        args = ch.calls[0][2]
+        expect('--clearance-ceiling' not in args and args[args.index('--clearance') + 1] == '0.4'
+               and args[args.index('--escalation') + 1] == 'board',
+               f"--board-rules: the bus's clearance and the board's escalation, no ceiling ({args})")
     finally:
-        AP.bus_handoff = saved
+        AP.bus_handoff, AP._bus_net_key = saved
+
+
+def test_bus_clearance():
+    print("bus_clearance")
+    from kicad_parser import parse_kicad_pcb
+    from list_nets import net_clearance_map_by_id
+    pcb = _quiet(parse_kicad_pcb, CLASSES)
+    wide = set(net_clearance_map_by_id(CLASSES, {i: n.name for i, n in pcb.nets.items() if n.name}))
+    on = sorted(r for r, fp in pcb.footprints.items() if any(p.net_id in wide for p in fp.pads))
+    off = sorted(r for r, fp in pcb.footprints.items()
+                 if fp.pads and not any(p.net_id in wide for p in fp.pads) and any(p.net_id for p in fp.pads))
+    if not (on and off):
+        raise SystemExit(f'BROKEN TEST: {CLASSES} has no part with a Wide net ({on}) or none without ({off[:3]})')
+    expect(AP.bus_clearance(CLASSES, pcb, 0.2, False, on) == (0.2, None),
+           "without --board-rules: the chain's clearance, a ceiling")
+    c, why = AP.bus_clearance(CLASSES, pcb, 0.2, True, on[:1])
+    expect(c == 0.4 and why and 'widest net class' in why,
+           f"--board-rules: the widest class of a net on the arrays, and why ({c}, {why})")
+    expect(AP.bus_clearance(CLASSES, pcb, 0.2, True, off[:3]) == (0.2, None),
+           f"--board-rules: a wider class with no net on the arrays ({', '.join(off[:3])}) is not asked")
+    expect(AP.bus_clearance(CLASSES, pcb, 0.5, True, on) == (0.5, None),
+           "--board-rules, a chain clearance above every class: kept")
 
 
 def test_run_plan():
@@ -258,7 +351,8 @@ def test_run_plan():
     a = _quiet(AP.analyze, BUS, bus_step=True)
     a['planes'] = []
     pair = a['pair_nets'][:2]
-    saved = (AP.Chain, AP.bus_handoff, AP.route_passes)
+    saved = (AP.Chain, AP.bus_handoff, AP.route_passes, AP._bus_net_key)
+    AP._bus_net_key = lambda board: (lambda name: name.rsplit('/', 1)[-1])
     made = []
 
     def chain(*args, **kw):
@@ -348,7 +442,7 @@ def test_run_plan():
                and not [d for d in made[-1].decisions if d['tag'] == 'planes'],
                f"...and the planes stay forbidden, as planned ({plane_costs(fan)})")
     finally:
-        AP.Chain, AP.bus_handoff, AP.route_passes = saved
+        AP.Chain, AP.bus_handoff, AP.route_passes, AP._bus_net_key = saved
 
 
 def test_handoff():
@@ -431,6 +525,7 @@ def main():
     test_switch()
     test_keep_placement()
     test_bus_step()
+    test_bus_clearance()
     test_run_plan()
     test_handoff()
     test_summary()
