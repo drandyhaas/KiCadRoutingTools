@@ -6194,6 +6194,12 @@ def main():
     ap.add_argument('--find', action='store_true',
                     help='print the buses the step would route, in order, and the ones it would not, each with why, '
                          'then the --bus line that names them -- at the sizes given -- and stop')
+    import routing_defaults as _rd
+    ap.add_argument('--bus-step', action=argparse.BooleanOptionalAction, default=_rd.BUS_STEP,
+                    help='with --find: whether the full-route ways run the bus step, as its line before the --bus '
+                         'line says (ON: the plan skill plans it for every bus listed; OFF: for a bus between two ball '
+                         'arrays, or a ball array and a QFN/QFP). Default: routing_defaults.BUS_STEP, which main ships '
+                         'off; a route of the buses reads nothing from it'),
     ap.add_argument('--bus', action='append', metavar='SRC:DEST',
                     help='a bus to route, in the order given (repeat for each), instead of the buses bus_plan finds; '
                          'DEST may be a row part (a QFN), and may name several parts, U4+U3 (a group bus, one source '
@@ -6269,9 +6275,9 @@ def main():
         for ln in plan_lines(plan):
             print(ln)
         step = [f"{b['src']}:{b['dest']}" for b in plan['buses']]
-        import routing_defaults as defaults_
-        on_ = bool(defaults_.BUS_STEP)
-        print('the full-route ways: the bus step ' + ('ON' if on_ else 'OFF') + ' (routing_defaults.BUS_STEP) -- '
+        on_ = bool(a.bus_step)
+        print('the full-route ways: the bus step ' + ('ON' if on_ else 'OFF') + ' (routing_defaults.BUS_STEP, or '
+              '--bus-step) -- '
               + ('plan it for every bus listed; the plan checker\'s R21 holds the plan to that' if on_ else
                  'plan it for a bus between two ball arrays, or a ball array and a QFN/QFP; R21 does not ask'))
         print('the step: ' + (' '.join(f'--bus {s_}' for s_ in step) or 'no bus -- OUT the board as it came'))
