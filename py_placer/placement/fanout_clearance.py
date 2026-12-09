@@ -38,21 +38,22 @@ displacement cap; if it still can't, it's reported unresolved.
 from __future__ import annotations
 
 import math
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from kicad_parser import (PCBData, Segment, find_components_by_type,
                           is_immutable_copper)
 import routing_defaults as defaults
 from net_queries import pad_on_layer
 from bga_fanout.grid import analyze_bga_grid
-from placement.parser import extract_courtyard_bboxes, extract_locked_refs
+from placement.parser import (extract_courtyard_bboxes,
+                              extract_courtyard_shapes, extract_locked_refs)
 from placement.utility import compute_footprint_bbox_local, snap_to_grid
 from placement.legality import (BoardOutlineGate, PadClearanceModel, PadFloor,
                                 footprint_side, side_of_layer,
                                 _pad_carries_copper, format_required_clause,
-                                pad_copper_box, pad_rect, point_to_seg_dist,
-                                rect_gap, ring_is_rect,
-                                rotate_local_bounds)
+                                pad_copper_box, pad_rect, place_local_shape,
+                                point_to_seg_dist, rect_gap, ring_is_rect,
+                                rotate_local_bounds, shape_overlap)
 
 ROTATIONS = [0.0, 90.0, 180.0, 270.0]
 EPS = 1e-6
@@ -545,6 +546,32 @@ _ring_is_rect = ring_is_rect
 _rect_gap = rect_gap
 _point_to_seg_dist = point_to_seg_dist
 
+
+def _off_lattice(rot) -> bool:
+    """True when a part at `rot` stands off the quarter-turn lattice (#2111).
+
+    There the box around its rotated courtyard (`_rotate_local_bounds`) is
+    wider than the courtyard -- a 0603 at 135 degrees gets a 3.13 mm square
+    for a 2.96 x 1.46 mm courtyard -- so a courtyard pair with such a member
+    is measured on the courtyards themselves (`_Repair._overlap`). On the
+    lattice the box IS the courtyard's extent and stays the whole test."""
+    return abs((float(rot) + 45.0) % 90.0 - 45.0) > 0.01
+
+
+def _court_local(shapes, ref, side, local_bounds):
+    """A part's courtyard in its own frame, the shape `_Repair._overlap`
+    measures off the lattice (#2111): the outline drawn on its side (the
+    other side's when only that one is drawn, as the bbox rule reads it),
+    else the box the step already uses for it. Never larger than that box:
+    `local_bounds` is the union over both sides of the drawn courtyard, or
+    the pad/body box where none is drawn."""
+    from placement.body import _shape_for_side
+    g = _shape_for_side((shapes or {}).get(ref), side)
+    if g is not None:
+        return g
+    from shapely.geometry import box
+    return box(*local_bounds)
+
 # Objective weights. Foreign-copper clearance (via + track + pad grazes, see
 # graze_penalty) dominates everything, then pulling pads onto same-net balls,
 # then a mild displacement regularizer (so caps that are already fine and far
@@ -853,13 +880,114 @@ def is_near_bga_cap(ref, fp, local_bounds, cap_prefixes, locked, bga_boxes,
     return beneath_boxes is None or pads_beneath(fp, beneath_boxes) is not None
 
 
+#: How near another segment must pass to SHARE a track's end (mm), 1 um: the
+#: board's own joints -- a vertex two segments share, a T onto another track
+#: -- with room for a file's 6-decimal coordinates, and far short of any
+#: track's width.
+_JOINT_TOL = 1e-3
+
+
+def routed_refs(pcb_data, refs=None) -> Set[str]:
+    """The parts a track DEAD-ENDS on: a pad of theirs reached by a track end
+    of its own net (`connectivity.endpoint_reaches_pad`, the pad's real
+    copper on that layer) which nothing else of the net shares -- no other
+    segment passing within `_JOINT_TOL` of it, no via of the net under it.
+    Moved, such a part leaves that end on no copper at all, the track
+    hanging and the pad on no track, so it is none of this step's movers.
+
+    An end the copper shares is no tie: an interior vertex of a polyline
+    across the pad, a T onto another track, an end at a via in the pad. The
+    copper stays joined where the part leaves it, exactly as under a bare via
+    on a pad, which the step itself pulls a cap's pad onto -- and the fanout
+    lays its dog-bones to vias in the pads of parts it expects this step to
+    move.
+
+    `refs` limits the parts examined (None: every part)."""
+    from connectivity import endpoint_reaches_pad, endpoint_reaches_via
+    from geometry_utils import point_to_segment_distance
+    cell = 0.5
+    grid: Dict[Tuple[int, int, int], List[int]] = {}
+    segs = []
+    for s in pcb_data.segments:
+        if not s.net_id or getattr(s, 'graphic', False):
+            continue
+        if math.hypot(s.end_x - s.start_x, s.end_y - s.start_y) <= _JOINT_TOL:
+            continue                        # a dot joins nothing to anything
+        i = len(segs)
+        segs.append(s)
+        for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y)):
+            grid.setdefault((s.net_id, math.floor(x / cell),
+                             math.floor(y / cell)), []).append(i)
+    if not segs:
+        return set()
+    vias: Dict[int, List] = {}
+    for v in pcb_data.vias:
+        vias.setdefault(v.net_id, []).append(v)
+    by_net: Dict[Tuple[int, str], List[int]] = {}
+    for i, s in enumerate(segs):
+        by_net.setdefault((s.net_id, s.layer), []).append(i)
+    copper = list(pcb_data.board_info.copper_layers or ('F.Cu', 'B.Cu'))
+    half = max(s.width for s in segs) / 2.0
+
+    def span(s):
+        a = (round(s.start_x, 6), round(s.start_y, 6))
+        b = (round(s.end_x, 6), round(s.end_y, 6))
+        return (s.layer, a, b) if a <= b else (s.layer, b, a)
+
+    def dead_end(i, x, y):
+        s = segs[i]
+        mine = span(s)
+        for j in by_net[(s.net_id, s.layer)]:
+            t = segs[j]
+            if (j == i or x < min(t.start_x, t.end_x) - _JOINT_TOL
+                    or x > max(t.start_x, t.end_x) + _JOINT_TOL
+                    or y < min(t.start_y, t.end_y) - _JOINT_TOL
+                    or y > max(t.start_y, t.end_y) + _JOINT_TOL):
+                continue
+            # (another COPY of this span is the same track, not a sharer)
+            if span(t) != mine and point_to_segment_distance(
+                    x, y, t.start_x, t.start_y, t.end_x, t.end_y) <= _JOINT_TOL:
+                return False
+        return not any(endpoint_reaches_via(x, y, s.width / 2.0, v, [s.layer],
+                                            copper)
+                       for v in vias.get(s.net_id, ()))
+
+    def dead_end_on(p):
+        reach = math.hypot(p.size_x, p.size_y) / 2.0
+        for attr in ('polygons', 'join_polygons'):
+            for poly in getattr(p, attr, None) or ():
+                for px, py in poly:
+                    reach = max(reach, math.hypot(px - p.global_x,
+                                                  py - p.global_y))
+        reach += half + 0.05
+        for gx in range(math.floor((p.global_x - reach) / cell),
+                        math.floor((p.global_x + reach) / cell) + 1):
+            for gy in range(math.floor((p.global_y - reach) / cell),
+                            math.floor((p.global_y + reach) / cell) + 1):
+                for i in grid.get((p.net_id, gx, gy), ()):
+                    s = segs[i]
+                    for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y)):
+                        if (math.hypot(x - p.global_x, y - p.global_y) <= reach
+                                and endpoint_reaches_pad(x, y, s.width / 2.0,
+                                                         [s.layer], p)
+                                and dead_end(i, x, y)):
+                            return True
+        return False
+
+    return {ref for ref, fp in pcb_data.footprints.items()
+            if (refs is None or ref in refs)
+            and any(p.net_id and dead_end_on(p) for p in fp.pads)}
+
+
 def movable_cap_refs(pcb_data, pcb_file, cap_prefix=DEFAULT_CAP_PREFIX,
-                     near_margin=DEFAULT_NEAR_MARGIN, extra_locked=(), beneath_only=False) -> Set[str]:
+                     near_margin=DEFAULT_NEAR_MARGIN, extra_locked=(), beneath_only=False,
+                     near_refs=()) -> Set[str]:
     """The refs this step would move on `pcb_data` (is_near_bga_cap, at the
-    step's defaults): what a step BEFORE it -- the fanout's joint planning
-    (awx joint_escape.movable_refs) -- may treat as not there. `pcb_file`
+    step's defaults): what a step BEFORE it -- the BGA fanout's deferred
+    grazes (bga_fanout.geometry.decap_deferred_refs) -- leaves to it. `pcb_file`
     supplies the courtyards and the locks, as the step reads them; without one
-    each part's own box and lock flag stand in."""
+    each part's own box and lock flag stand in. `near_refs`: those near these
+    parts instead of a BGA's (the step's --near), nothing beneath held."""
     prefixes = tuple(p.strip() for p in str(cap_prefix).split(',')
                      if p.strip()) or ('C',)
     courtyards = extract_courtyard_bboxes(pcb_file) if pcb_file else {}
@@ -869,10 +997,15 @@ def movable_cap_refs(pcb_data, pcb_file, cap_prefix=DEFAULT_CAP_PREFIX,
     bgas = find_components_by_type(pcb_data, 'BGA')
     boxes = [ball_field_box(fp) for fp in bgas]
     pkgs = [package_box(fp, courtyards) for fp in bgas]
-    return {ref for ref, fp in pcb_data.footprints.items()
+    if near_refs:
+        boxes = [ball_field_box(pcb_data.footprints[r]) for r in near_refs if r in pcb_data.footprints]
+        beneath_only = False
+    near = {ref for ref, fp in pcb_data.footprints.items()
             if fp.pads and is_near_bga_cap(ref, fp, courtyards.get(ref) or compute_footprint_bbox_local(fp),
                                            prefixes, locked, boxes, near_margin,
                                            beneath_boxes=pkgs if beneath_only else None)}
+    # (a part a track dead-ends on is held where it stands: routed_refs)
+    return near - routed_refs(pcb_data, near)
 
 
 class _Cap:
@@ -998,6 +1131,14 @@ class _Cap:
         # (millions of times on a dense board), so memoize it per angle and
         # just translate per call. Keyed by rounded rotation.
         self._rect_cache: Dict[float, Tuple[float, float, float, float]] = {}
+        # #2111: the courtyard itself (local frame), measured only where the
+        # part or its neighbour is off the quarter-turn lattice; None = the
+        # box `local_bounds` (the owner sets the drawn outline when it has
+        # one). Rotated per angle like the rect, then translated per pose.
+        self.court_local = None
+        self._court_cache: Dict[float, object] = {}
+        self._ct_key = None
+        self._ct_out = None
         self._pad_cache: Dict[float, list] = {}
         self._pad_bbox_cache: Dict[float, Tuple[float, float, float, float]] = {}
         # #1520: per angle, each pad's (half_x, half_y, cos, sin, radius) in
@@ -1031,6 +1172,29 @@ class _Cap:
             self._rect_cache[key] = b
         out = (x + b[0], y + b[1], x + b[2], y + b[3])
         self._rc_key, self._rc_out = pose, out
+        return out
+
+    def court(self, x=None, y=None, rot=None):
+        """The courtyard at a pose, as board-frame geometry (#2111): what
+        `rect` is the box around. Rotated once per angle and translated."""
+        x = self.x if x is None else x
+        y = self.y if y is None else y
+        rot = self.rot if rot is None else rot
+        pose = (x, y, rot)
+        if pose == self._ct_key:
+            return self._ct_out
+        key = round(rot, 3)
+        g = self._court_cache.get(key)
+        if g is None:
+            local = self.court_local
+            if local is None:
+                from shapely.geometry import box
+                local = box(*self.local_bounds)
+            g = place_local_shape(local, 0.0, 0.0, rot)
+            self._court_cache[key] = g
+        from shapely import affinity
+        out = affinity.translate(g, x, y)
+        self._ct_key, self._ct_out = pose, out
         return out
 
     def _pad_cache_for(self, rot):
@@ -1181,7 +1345,8 @@ class _Repair:
                  cap_prefix: str, extra_locked: Set[str],
                  max_displacement_cap: float = 3.0,
                  netclass_ceiling: Optional[float] = None,
-                 beneath_only: bool = False):
+                 beneath_only: bool = False,
+                 near_refs: Sequence[str] = ()):
         bounds = pcb_data.board_info.board_bounds
         if bounds is None:
             raise ValueError("No board boundary (Edge.Cuts) found")
@@ -1416,6 +1581,12 @@ class _Repair:
                                    if p.strip()) or ('C',)
 
         courtyards = extract_courtyard_bboxes(pcb_file)
+        # #2111: the drawn courtyards, read only when some part stands off
+        # the quarter-turn lattice -- the one case the boxes are not exact
+        court_shapes = (extract_courtyard_shapes(pcb_file)
+                        if any(_off_lattice(fp.rotation)
+                               for fp in pcb_data.footprints.values())
+                        else {})
         locked = set(extract_locked_refs(pcb_file)) | extra_locked
         self.locked_refs = locked
 
@@ -1521,6 +1692,15 @@ class _Repair:
                 if p.net_id > 0:
                     self.attract.setdefault(p.net_id, []).append(
                         (p.global_x, p.global_y))
+        # (`near_refs`: the parts whose passives this pass moves INSTEAD of a
+        # BGA's -- each part's own box the region a cap is near, nothing
+        # beneath held: a QFN whose decoupling cap stands across a pad's only
+        # escape, straight out of its row)
+        near_ = [pcb_data.footprints[r] for r in (near_refs or ())
+                 if r in pcb_data.footprints]
+        if near_refs:
+            bga_bboxes = [ball_field_box(fp) for fp in near_]
+            beneath_only = False
 
         # --- static obstacle rects (locked parts incl. BGAs) ---
         # and movable caps near a BGA. Courtyard collisions are checked
@@ -1578,6 +1758,13 @@ class _Repair:
         self._fp_frame_by_id: Dict[int, Tuple] = {}
         self.caps: Dict[str, _Cap] = {}
         self.static_rects: List[Tuple[Tuple[float, float, float, float], str]] = []
+        # #2111, index-aligned with static_rects: whether the part stands off
+        # the quarter-turn lattice, and (local courtyard, x, y, rot) to place
+        # its courtyard from when a pair is measured on the shapes
+        self.static_off: List[bool] = []
+        self._static_court_src: List[Tuple] = []
+        self._static_court: Dict[int, object] = {}
+        self._court_shapes = court_shapes
         from kicad_parser import non_aperture_pads
         for ref, fp in pcb_data.footprints.items():
             if not non_aperture_pads(fp):   # apertures are not pads (#1143)
@@ -1592,6 +1779,9 @@ class _Repair:
             if is_near_bga_cap(ref, fp, lb, self._cap_prefixes, locked,
                                bga_bboxes, near_margin, beneath_boxes=bga_pkgs if beneath_only else None):
                 self.caps[ref] = _Cap(fp, lb, self._floors, self._all_cu_ordered)
+                if court_shapes:
+                    self.caps[ref].court_local = _court_local(
+                        court_shapes, ref, footprint_side(fp), lb)
                 if beneath_only:
                     self.caps[ref].beneath = pads_beneath(fp, bga_pkgs)
                 continue
@@ -1600,6 +1790,9 @@ class _Repair:
             b = _rotate_local_bounds(*lb, fp.rotation)
             self.static_rects.append(((fp.x + b[0], fp.y + b[1],
                                        fp.x + b[2], fp.y + b[3]), side))
+            self.static_off.append(_off_lattice(fp.rotation))
+            self._static_court_src.append(
+                (ref, side, lb, fp.x, fp.y, fp.rotation))
             # record this part's copper pads as foreign-pad keep-outs
             from check_drc import _pad_has_no_copper
             from kicad_parser import pad_drill_circles
@@ -1664,6 +1857,15 @@ class _Repair:
                 self.foreign_pad_floors.append(_fl)
                 self.foreign_pad_mf.append(
                     0.0 if _fl is None else self._floors.max_floor(_fl))
+
+        # HELD (routed_refs): a mover a track of its own net DEAD-ENDS on -- a
+        # bus's end, a pull joined to its lane. Moved, it would leave that end
+        # on no copper, so it stays where it stands; but it is graded with the
+        # movers, as it was before it was held, so a graze it starts with is
+        # counted and, where nothing frees it, reported unresolved rather than
+        # dropped from the count. Every move site passes over it, and to the
+        # others it is a mover that does not move (_blocked_geom).
+        self.held: Set[str] = routed_refs(pcb_data, set(self.caps))
 
         # Per-cap spatially-pruned neighbour lists (perf). A cap moves at most
         # max_displacement_cap from its seed, so anything whose seed gap already
@@ -1792,20 +1994,26 @@ class _Repair:
         # scored RELATIVE to these: the repair must not introduce or worsen a
         # courtyard overlap, but it leaves pre-existing tight placements alone
         # (those aren't this issue's concern, and chasing them causes churn).
+        # #2111: measured by the same `_overlap` the gate uses, on the
+        # courtyards where a member is off the quarter-turn lattice -- the
+        # baseline must be in the SAME currency as the candidate it gates, or
+        # a box overlap the input has reads as pre-existing and licenses a
+        # move that takes two clear courtyards into each other.
         self.base_static: Dict[Tuple[str, int], float] = {}
         for ref, cap in self.caps.items():
             seed_rect = cap.rect()
             for idx, (r, side) in enumerate(self.static_rects):
                 if side == cap.side:
-                    self.base_static[(ref, idx)] = self._overlap(seed_rect, r)
+                    self.base_static[(ref, idx)] = self._overlap_static(
+                        cap, seed_rect, cap.x, cap.y, cap.rot, idx, r)
         self.base_cap: Dict[frozenset, float] = {}
         cap_items = list(self.caps.items())
         for i, (ra, ca) in enumerate(cap_items):
             ra_rect = ca.rect()
             for rb, cb in cap_items[i + 1:]:
                 if cb.side == ca.side:
-                    self.base_cap[frozenset((ra, rb))] = self._overlap(
-                        ra_rect, cb.rect())
+                    self.base_cap[frozenset((ra, rb))] = self._overlap_cap(
+                        ca, ra_rect, ca.x, ca.y, ca.rot, cb)
         # #441: PER-NET seed shortfall {snet: pen}, so the accept gate forbids
         # penetrating a net that was clear at the seed (not just worsening the
         # summed total).
@@ -3103,14 +3311,84 @@ class _Repair:
         rows.sort(key=lambda r: (-r[2], r[0], r[1]))
         return rows[:limit]
 
-    def _overlap(self, a, b):
+    def _overlap(self, a, b, court_a=None, court_b=None, above=None):
         """Courtyard-clearance shortfall between two rects (0 if clear).
 
         Deliberately NOT #725-converted: a courtyard is a mechanical/assembly
         extent, not copper, so charging a netclass or a pad override here would
         move caps for a reason KiCad's DRC never raises. The cap_static prune
-        that gates it is therefore still exact at the flat scalar."""
-        return max(0.0, self.clearance - _rect_gap(a, b))
+        that gates it is therefore still exact at the flat scalar.
+
+        #2111: `court_a` / `court_b` are zero-argument callables giving the
+        two courtyards as placed geometry, passed only when a member of the
+        pair stands off the quarter-turn lattice, where each rect is the box
+        AROUND a rotated courtyard and wider than it. The rects stay the broad
+        phase; a pair they put within `clearance` is then measured on the
+        courtyards -- `clearance` + the overlap's depth where they intersect
+        (the rect channel's own reading: its negative gap is the shallower
+        penetration), else `clearance` less their distance -- as
+        check_assembly and KiCad measure it. The courtyards lie inside their
+        rects, so this never reads more than the rects do.
+
+        `above`: a gate asking only whether the shortfall exceeds `above` +
+        EPS. The answer is then exact for that question and nothing more: a
+        rect reading already at or under it is returned unmeasured, and where
+        the courtyards intersect while `above` is under `clearance` the
+        overlap's depth -- the costly part -- is not measured."""
+        ov = max(0.0, self.clearance - _rect_gap(a, b))
+        if ov <= 0.0 or court_a is None or court_b is None:
+            return ov
+        if above is not None and ov <= above + EPS:
+            return ov
+        ga, gb = court_a(), court_b()
+        if above is not None and above + EPS < self.clearance:
+            if ga.intersection(gb).area > EPS:
+                return self.clearance
+            return max(0.0, self.clearance - ga.distance(gb))
+        area, depth, _ix = shape_overlap(ga, gb)
+        if area > 0.0:
+            # a sliver's thickness can come back NaN from shapely; an overlap
+            # must still read above any clear baseline, never compare False
+            return self.clearance + (depth if depth > 0.0 else 0.0)
+        return max(0.0, self.clearance - ga.distance(gb))
+
+    def _static_court_at(self, idx):
+        """Static part `idx`'s courtyard placed at its pose (#2111), built
+        on first use."""
+        g = self._static_court.get(idx)
+        if g is None:
+            ref, side, lb, x, y, rot = self._static_court_src[idx]
+            g = place_local_shape(
+                _court_local(self._court_shapes, ref, side, lb), x, y, rot)
+            self._static_court[idx] = g
+        return g
+
+    def _overlap_static(self, cap, rect, x, y, rot, idx, r, off=None,
+                        above=None):
+        """`_overlap` of a cap at (x, y, rot) -- whose rect is `rect` --
+        against static part `idx` (rect `r`): on the courtyards when either
+        stands off the quarter-turn lattice (#2111). `off` is
+        `_off_lattice(rot)` when the caller has it; `above` as `_overlap`."""
+        if off is None:
+            off = _off_lattice(rot)
+        if not (off or self.static_off[idx]):
+            return self._overlap(rect, r)
+        return self._overlap(rect, r, lambda: cap.court(x, y, rot),
+                             lambda: self._static_court_at(idx), above)
+
+    def _overlap_cap(self, cap, rect, x, y, rot, other, off=None,
+                     above=None):
+        """`_overlap` of a cap at (x, y, rot) against another mover at its
+        current pose: on the courtyards when either stands off the
+        quarter-turn lattice (#2111). `off` and `above` as
+        `_overlap_static`."""
+        orect = other.rect()
+        if off is None:
+            off = _off_lattice(rot)
+        if not (off or _off_lattice(other.rot)):
+            return self._overlap(rect, orect)
+        return self._overlap(rect, orect, lambda: cap.court(x, y, rot),
+                             other.court, above)
 
     def via_penalty(self, cap, x, y, rot, vias=None, ref=None):
         """Sum of foreign-net via penetration depths for a cap placement
@@ -3431,18 +3709,23 @@ class _Repair:
                 and self._rect_edge_blocked(rect, ref=ref):
             return True
         # only same-side parts/caps within reach can collide (pre-pruned)
+        off = _off_lattice(rot)
         for idx, r in self.cap_static[ref]:
             base = self.base_static.get((ref, idx), 0.0)
-            if self._overlap(rect, r) > base + EPS:
+            if self._overlap_static(cap, rect, x, y, rot, idx, r, off,
+                                    base) > base + EPS:
                 return True
         cand_pads = None
         cand_bbox = None
         for other_ref in self.cap_caps[ref]:
             pair = frozenset((ref, other_ref))
             other = self.caps[other_ref]
-            if self._overlap(rect, other.rect()) > \
-                    self.base_cap.get(pair, 0.0) + EPS:
-                if blockers is None:
+            base = self.base_cap.get(pair, 0.0)
+            # (a HELD mover cannot make room: it blocks as a static part does)
+            fixed = other_ref in getattr(self, 'held', ())
+            if self._overlap_cap(cap, rect, x, y, rot, other, off,
+                                 base) > base + EPS:
+                if blockers is None or fixed:
                     return True
                 blockers.append(other_ref)
                 continue
@@ -3473,7 +3756,7 @@ class _Repair:
                                    _frames_of(cap, x, y, rot),
                                    _frames_of(other, None, None, None)) > \
                     self.base_cap_pad.get(pair, 0.0) + EPS:
-                if blockers is None:
+                if blockers is None or fixed:
                     return True
                 blockers.append(other_ref)
         return False
@@ -3820,6 +4103,7 @@ def repair_fanout_clearance(pcb_data: PCBData, pcb_file: str,
                             on_move=None,
                             progress_callback=None,
                             beneath_only: bool = False,
+                            near_refs: Sequence[str] = (),
                             intent=None) -> Dict:
     """Nudge near-BGA decoupling caps off foreign-net fanout copper (vias
     #130, escape tracks #278, component pads #275) and toward same-net balls.
@@ -3996,6 +4280,10 @@ def _repair_one_arm(pcb_data: PCBData, pcb_file: str,
                             # beneath it (is_near_bga_cap, _Cap.stays_beneath): awx's joint fanout, whose bus leaves
                             # the arrays across the channel a nudged part beside them would land in
                             beneath_only: bool = False,
+                            # (--near REF..) the parts whose passives the pass moves INSTEAD of the BGAs': each
+                            # part's own box the region a cap is near, nothing beneath held -- awx's bus step to a
+                            # QFN, whose decoupling cap stood across a pad's only escape, straight out of its row
+                            near_refs: Sequence[str] = (),
                             # #1067: a `floorplan.Intent`; its decap limits
                             # (decap_distance, decap_pin_distance at ERROR)
                             # are held no worse per claim. None = no gate.
@@ -4120,11 +4408,14 @@ def _repair_one_arm(pcb_data: PCBData, pcb_file: str,
                  default_via_size, cap_prefix, extra_locked,
                  max_displacement_cap=max_displacement_cap,
                  netclass_ceiling=netclass_ceiling,
-                 beneath_only=beneath_only)
+                 beneath_only=beneath_only, near_refs=near_refs)
 
     print(f"BGAs: {', '.join(st.bga_refs) or '(none)'}  "
           f"fanout vias: {len(st.vias)}  "
-          f"movable near-BGA caps: {len(st.caps)}")
+          f"movable near-BGA caps: {len(st.caps) - len(st.held)}"
+          + (f" (+{len(st.held)} held where they stand, a track of their own "
+             f"net dead-ending on a pad: {', '.join(sorted(st.held))})"
+             if st.held else ""))
     # #725: the early returns carry 'required' / 'clearance_notes' too, so a
     # caller does not have to special-case a no-op board for them. (They still
     # omit 'via_moves' / 'new_segments' -- and, since #746, 'via_resolved' /
@@ -4245,7 +4536,8 @@ def _repair_one_arm(pcb_data: PCBData, pcb_file: str,
     # #1681: {cap: the other mover the fallback moved to make room for it}
     made_room: Dict[str, str] = {}
     # process worst violators first
-    order = sorted(st.caps, key=lambda r: st.graze_penalty(
+    order = sorted((r for r in st.caps if r not in st.held),
+                   key=lambda r: st.graze_penalty(
         r, st.caps[r], st.caps[r].x, st.caps[r].y, st.caps[r].rot),
         reverse=True)
 
@@ -4294,8 +4586,16 @@ def _repair_one_arm(pcb_data: PCBData, pcb_file: str,
             residual = {r: st.graze_penalty(r, st.caps[r], st.caps[r].x,
                                             st.caps[r].y, st.caps[r].rot)
                         for r in st.caps}
-            still = [r for r, p in residual.items() if p > EPS]
+            still = [r for r, p in residual.items()
+                     if p > EPS and r not in st.held]
             if not still:
+                _held_grazing = sorted(r for r in st.held
+                                       if residual[r] > EPS)
+                if _held_grazing:
+                    print(f"Every mover's foreign-copper grazes cleared after "
+                          f"{pass_num} pass(es); held, still grazing: "
+                          f"{', '.join(_held_grazing)}.")
+                    break
                 print(f"All foreign-copper grazes cleared after {pass_num} "
                       f"pass(es).")
                 break
@@ -4338,8 +4638,8 @@ def _repair_one_arm(pcb_data: PCBData, pcb_file: str,
         # trade-off. If no clean via-clearing spot exists the cap is left
         # as-is and reported unresolved (needs a via re-drop, not a move).
         if via_clear_fallback:
-            stuck = [r for r in st.caps
-                     if st.graze_penalty(r, st.caps[r], st.caps[r].x,
+            stuck = [r for r in st.caps if r not in st.held
+                     and st.graze_penalty(r, st.caps[r], st.caps[r].x,
                                          st.caps[r].y,
                                          st.caps[r].rot) > EPS]
             _fb_step = min(step, FALLBACK_STEP)
@@ -4621,12 +4921,21 @@ def _repair_one_arm(pcb_data: PCBData, pcb_file: str,
     # #1563: of the unresolved, the ones whose copper still TOUCHES a foreign
     # net's (a short, not a graze), and the ones moved off a short to graze,
     # whichever search moved them (#1681: the descent named none of its own).
-    shorted = [r for r in unresolved
-               if st.contact_depth(r, st.caps[r], st.caps[r].x, st.caps[r].y,
-                                   st.caps[r].rot) > EPS]
+    # (a HELD part was searched for no pose, so it is in neither list below:
+    # its own line names it, unresolved and whether it touches)
+    shorted = [r for r in unresolved if r not in st.held
+               and st.contact_depth(r, st.caps[r], st.caps[r].x, st.caps[r].y,
+                                    st.caps[r].rot) > EPS]
     parted = [r for r in unresolved
               if r in seed_shorted and r not in shorted
-              and r not in below_parts]
+              and r not in below_parts and r not in st.held]
+    held_open = [r for r in unresolved if r in st.held]
+    if held_open:
+        print(f"  HELD where they stand, a track of their own net dead-ending "
+              f"on a pad, and still grazing foreign copper: "
+              + ', '.join(f"{r} (in contact)" if st.contact_depth(
+                  r, st.caps[r], st.caps[r].x, st.caps[r].y, st.caps[r].rot)
+                  > EPS else r for r in sorted(held_open)))
     for _b in below_hole_floor:
         print(f"  BELOW min_hole_to_hole, KiCad fails this hole pair: "
               f"{_b['net']} via moved to ({_b['at'][0]:.3f}, {_b['at'][1]:.3f}) "
@@ -4659,7 +4968,8 @@ def _repair_one_arm(pcb_data: PCBData, pcb_file: str,
            'via_resolved': via_resolved, 'regrazed': regrazed,
            'parted': parted, 'shorted': shorted,
            'made_room': dict(made_room), 'below_hole_floor': below_hole_floor,
-           'required': required, 'clearance_notes': list(st.clearance_notes)}
+           'required': required, 'clearance_notes': list(st.clearance_notes),
+           'held': sorted(st.held)}
     if claims1122:
         out['declared_rotations'] = {
             r: c[0] if c[0] is not None else [float(a) for a in c[1]]

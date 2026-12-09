@@ -29,7 +29,10 @@ Appends a routed result's copper to `pcb_data.segments` / `pcb_data.vias`,
 `Segment`) and `'new_vias'` (list of `Via`). Mutates `pcb_data` in place and
 also replaces `result['new_segments']` with the cleaned list, so the same
 result dict can go straight to the writer. `trace_event='restore'` marks a
-re-commit of ripped copper, which must land exactly as it was.
+re-commit of ripped copper, which must land exactly as it was: steps 1 and 2
+below are skipped for it (#2093), since a partly routed input net has dead
+ends by design and a route this run committed was cleaned at its first
+commit.
 
 Cleanup (per net, on this result's new segments only):
 

@@ -9,7 +9,8 @@ its window the step printed nothing and reported nothing. check_drc and
 KiCad still graded the shipped board.
 
 The chain is tests/test_1798_late_collapse_skew.py's: an underpad QFN
-fanout, then route_diff. A redundant detour is added beside one segment of
+fanout, then route_diff -- its board frozen as that test's fixture
+(tests/fixtures/1798/csi_d0_clk_routed.kicad_pcb, ROUTED_BY there). A redundant detour is added beside one segment of
 CSI_D0_N (that test's `add_detour`), the pair record is taken off the board
 and a length rule binds CSI_D0_N with a window 0.1 mm either side of its
 length WITH the detour. The all-nets `route.py --nets '*'` step's end-of-run
@@ -217,17 +218,11 @@ def routed_yield(tmp):
 def main():
     tmp = tempfile.mkdtemp(prefix='t1851_')
     try:
-        a, f, b, e, le, lec = (os.path.join(tmp, f'{t}.kicad_pcb')
-                               for t in ('a', 'f', 'b', 'e', 'le', 'lec'))
-        chain.py(tool('copy_board.py'), chain.BOARD, a)
-        chain.py(tool('qfn_fanout.py'), evidence(a, 'board copy'), '-o', f,
-                 '--component', 'U1', '--nets', 'CSI_*', '--escape-method', 'underpad',
-                 '--layer', 'In1.Cu', '--width', '0.127', '--via-size', '0.5',
-                 '--via-drill', '0.2', '--allow-via-in-pad')
-        chain.py(tool('route_diff.py'), evidence(f, 'fanout board'), b,
-                 '--nets', 'CSI_D0*', 'CSI_CLK*', '--layers', 'F.Cu', 'In1.Cu',
-                 '--track-width', '0.127', '--diff-pair-gap', '0.2', '--via-size', '0.6',
-                 '--diff-pair-intra-match')
+        b, e, le, lec = (os.path.join(tmp, f'{t}.kicad_pcb')
+                         for t in ('b', 'e', 'le', 'lec'))
+        # (the chain's route_diff board, frozen: test_1798's ROUTED, made as
+        # its ROUTED_BY says)
+        chain.py(tool('copy_board.py'), evidence(chain.ROUTED, 'the route_diff board'), b)
         chain.add_detour(evidence(b, 'route_diff board'), e)
         with_detour = chain.length_rule_board(evidence(e, 'detour board'), le, NET, NET)
 

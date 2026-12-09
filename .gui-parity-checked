@@ -1,3 +1,156 @@
+d1783bc748ac8f529e180c21640cba399593b06d 2026-12-07 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Audit of 73dec8787..d1783bc74: the 1207 round (53 commits, merges included) --
+route groups for pairwise .kicad_dru rules, fill models on huge zones with an
+exact incremental update, the Phase 3 GND re-span, earlier-step nets kept
+connected, the QFN flat fan with per-net fan vias, --defer-audits, and the
+exact speedups (finalize, pour-launch weld, fill-model reuse, foreign-copper
+row grid, tail, blocker hint, fragility). macOS, KiCad 10.0.6.
+(A) Flags: route.py adds --defer-audits (argparse -> batch_route kwarg ->
+  swig_gui `defer_audits` checkbox named after the param, config dict, engine
+  call, reset_params_to_defaults; not saved with the dialog settings, on
+  purpose -- it is a chain-position flag; manifest_to_plan BOOL_FLAGS).
+  list_nets.py adds --route-groups (analysis only; autoroute reads the same
+  list_nets.route_group_steps). No default changed on either front; the QFN
+  flat fan and fan vias are engine behaviour with no knob, so both fronts
+  get them through generate_qfn_fanout / batch_route.
+(B) Engine params: batch_route gains defer_audits (both fronts),
+  operator_rip_nets and step_scope_nets (set only by the engine's own
+  reconciliation sub-runs; neither front passes them). The re-grade and the
+  route summary gain owed/deferred arguments, internal to batch_route.
+(C) Post-passes: none added to a CLI main (test_cli_postpass_coverage). The
+  deferred-audits record is saved at the three GUI apply points (ai_plan,
+  gui_utils.persist_live_tool_records, the dialog's apply) through
+  protected_nets.persist_deferred_audits, as the CLI's writer saves it.
+(D) Results data: JSON summary adds earlier_nets, deferred_audits /
+  deferred_audits_run / still_owed, regrade.deferred; the GUI summary prints
+  the deferred note from results_data. cleanup_disconnected lists are sorted.
+(E) Gates: run_gui_parity.py 97/97 PASS on d1783bc74 (25 min, none
+  skipped); test_manifest_plan_parity, test_cli_postpass_coverage PASS;
+  settings round trip PASS. Modal suite 1540/1541 (test_1592 rule count,
+  fixed test-only in the next commit).
+
+---- previous audit ----
+0eff32def242ba4fef6d040dd584a4a643dcee46 2026-12-06 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Audit of 52c01eaf0..0eff32def: the work since v0.24.4 -- #2120 fill model /
+exact fill, #2122 plane-repair tap transaction and #666 recheck, #2123,
+#2124, #2125 net names, #2126 MST in Rust, #2129, #2130 lane price
+(grid_router 0.24.5) with their review fixes (58 commits, merges
+included), macOS, KiCad 10.0.6.
+(A) Flags: route.py / route_diff.py drop --bus-attraction-radius/-bonus;
+  none added, no default changed. The GUI drops both Advanced controls,
+  their reset_params rows, settings keys and the Differential tab's
+  kwargs. No FLAG_PARAMS row and no recorded manifest carries them; an old
+  settings dict restores clean (keys read one by one, the re-save drops
+  them).
+(B) Engine params: batch_route / batch_route_diff_pairs /
+  get_common_config_kwargs lose bus_attraction_*. GridRouteConfig gains
+  lane_free_mm, computed by the engine, with no flag or control by design.
+  rip_preexisting defaults off without a final reconcile; neither front
+  passes final_reconcile. create_plane, _repair_planes_all, the fanout
+  entry points and repair_fanout_clearance keep their signatures.
+(C) Post-passes: none added to a CLI main. The tap transaction is in
+  _repair_planes_all; the #666 recheck runs at both appliers (CLI file
+  write and the GUI's in-run moves before apply_cap_moves_to_live_board);
+  the take-up runs in the chain the Autorouter tab launches.
+(D) Results data: repair_fanout_clearance adds 'held'. Neither front's
+  summary reads it; the engine's HELD line reaches the Fanout tab's log,
+  and a held part still grazing is in 'unresolved' on both fronts. Zone
+  priority, island removal and holes are on both parse paths.
+(E) #2125: both fronts select through named_net; ai_plan picks pairs with
+  net_queries.diff_pairs_selected (route_diff's own selection). The
+  namesake notice is CLI-only (disclosure). KICAD_FORCE_COLOR is not
+  replayed.
+  FIXED in 0eff32def: autoroute's take-up decision was emitted under its
+  step's tag (diffpairs_uncoupled), which no Autorouter-tab row carries,
+  so the tab dropped it -- it is now the pair row's decision; ai_plan's
+  plane-net exclusion reads board_net_names (pad-only names too).
+GATES: tests/gui_parity/run_gui_parity.py on e0afd7c2c (the merged tree but
+test-only commits), 97 passed, 0 failed, 0 declared SKIP. On 0eff32def
+test_autoroute_tab_gui, test_manifest_plan_parity and
+test_cli_postpass_coverage pass. Modal suite on 3a0e7d890 1509 passed / 0
+failed (+44 self-skipped), 50/50 shards.
+
+52c01eaf0b7fdb76f8f7195b54f212c3f2c6fde7 2026-12-06 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Audit of 364a2466d..52c01eaf0: the work since v0.24.3 -- #2113's one
+via-pair rule, the tee-tail cleanup, #2116/#2117, autoroute's grid
+alignment and kept pours, the QFN fan-angle cap, the copper-art perf series
+(grid_router 0.24.4's wide-track box test) and the pin-field package fix
+(30 commits, merges included), macOS, KiCad 10.0.6.
+(A) Flags: none added or removed, no default changed; no dialog control,
+  settings key, reset_params or manifest_to_plan mapping changes.
+  batch_route, batch_route_diff_pairs, create_plane, the fanout entry
+  points and _repair_planes_all unchanged. enforce_fab_floors gains
+  via_explicit (both --via-size and --via-drill), passed by all six mains;
+  the GUI's _effective_via_size calls the same fab_tiers.resolve_via_pair
+  (explicit = both via override boxes, board ring = _board_via_ring), so
+  a class via pinned at the fab floor holds the declared ring on both
+  fronts (gate test_via_pair_parity_gui.py, every tab's config).
+  autoroute.py's align step (place_pose), kept pours and grid decision run
+  in the CLI the Autorouter tab launches; the tab counts pose moves.
+(B) Post-passes and results data: the tee-tail trim is inside
+  _late_dangling_via_sweep1166, whose GUI leg adds a 'tee_tail_trim'
+  result and strips the replaced segment. net_connectivity_map(reuse=) is
+  passed on both legs. The new PCBData memos (_foreign_seg_arr_fixed/_pin,
+  _foreign_art_cols_cache) are in LIVE_COPPER_MEMOS; the rest are identity-
+  or value-keyed, and the in-place layer-rewrite count is noted inside the
+  shared stub layer switch. The QFN fan-angle cap is in the engine;
+  off_grid_ends is read by autoroute only. detect_package_type reads
+  footprint_name, pad_type and drill, filled alike on both parse paths, and
+  the BGA zones are set up inside batch_route.
+  FIXED in 52c01eaf0: the GUI drew a via the shared rule grew to hold its
+  ring without a word, where the CLI guard warns -- both now say
+  fab_tiers.via_ring_pin_warning's line (test_resolve_via_pair check 5,
+  whose GUI half fails on d8f43877b); autoroute's grid decision was emitted
+  under a tag no Autorouter-tab row carries, so the tab dropped it -- it is
+  now the route row's decision. The chain descriptions name the alignment
+  step.
+GATES: tests/gui_parity/run_gui_parity.py on d8f43877b, 97 passed, 0 failed,
+0 declared SKIP; test_gui_engine_parity copper sets IDENTICAL (799 segments,
+128 vias, 0 DRC both fronts). On 52c01eaf0 test_via_pair_parity_gui and
+test_autoroute_tab_gui pass again; test_manifest_plan_parity and
+test_cli_postpass_coverage pass. Modal suite on d8f43877b + 52c01eaf0's
+changes 1496 passed / 0 failed (+44 self-skipped).
+
+364a2466d1cd4ec93b6d0141b0ea769c452276cf 2026-12-02 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Audit of a4bd19216..364a2466d: the work since v0.24.2 -- the #2039-#2111
+issue rounds, PRs #2040-#2101, #2003's Rust geometry kernels and #2079's
+incremental rescue maps (grid_router 0.24.3) (159 commits, merges
+included), macOS, KiCad 10.0.6.
+(A) Flags: bga_fanout.py / qfn_fanout.py add --hole-to-hole-clearance
+  (#2106); none removed, no default changed. The Fanout tab passes the Basic
+  tab's resolved hole-to-hole to both engines and writes the engine's
+  LAST_HOLE_TO_HOLE back as the CLI does (none on a micro span);
+  manifest_to_plan maps it. No dialog control added, so no settings or
+  reset_params change. Signatures: generate_qfn_fanout gains
+  hole_to_hole_clearance; _repair_planes_all gains net_track_widths /
+  net_layer_widths / join_design_rules / netclass_width_floors, which
+  route.py's plane finalize passes on both legs. batch_route,
+  batch_route_diff_pairs and create_plane unchanged.
+(B) Post-passes and results data: report_below_project_rules (--escalation
+  off, writeback off) is report-only and registered CLI-only. The #2105
+  edge rule, escalation-off RunMinima and #2060 record have their
+  update_live_drc_floors halves; free vias (#2067) have apply_via_free on
+  every apply path and the GetIsFree parse twin; trapezoid pads (#2103),
+  copper circles (#2110) and netclass_patterns (#2102) are on both parse
+  paths. _rescue_base_cache (#2079) is in LIVE_COPPER_MEMOS, so a live
+  re-sync drops it.
+  FIXED in db264db86: a stub layer switch's new_width is applied on the live
+  board (board_swaps._apply_segment_layer_mods, #2084); the Differential and
+  Fanout tabs move board text and graphics off copper as the CLI writers do
+  (gui_utils.move_copper_off_copper_board, #2104); the Planes tab refuses a
+  malformed design brief before the run when stitching is on (#2066).
+  KNOWN DIVERGENCE, recorded here: route.py's CLI leg discloses keep-away
+  pour bands on KiCad's refill of the written file when one exists, the GUI
+  leg on zone outlines (disclosure only; pricing identical). The Planes
+  tab's board-text move follows the shared "Move copper text" box, the CLI
+  writer always moves it.
+GATES: tests/gui_parity/run_gui_parity.py on db264db86, 96 passed, 0 failed,
+0 declared SKIP; test_gui_engine_parity copper sets IDENTICAL (799 segments,
+128 vias, 0 DRC both fronts). db264db86..364a2466d changes only the Rust
+CountGrid saturation, incremental_net_map / rebase_no_net_map's refusal of
+a saturated base, and their tests (no CLI or GUI layer). Modal suite on
+44892c977 (tree of 364a2466d) 1477 passed / 0 failed (+44 self-skipped).
+
 a4bd19216d0510d50a7048c3e1af452b38a27c82 2026-11-22 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
 Audit of 501ec2a5..a4bd19216: the work since v0.24.1, #2021's autoroute size
 ladder and #2031 (126 commits, merges included), macOS, KiCad 10.0.6.

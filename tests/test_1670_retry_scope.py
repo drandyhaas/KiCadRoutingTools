@@ -39,7 +39,8 @@ def flat(path):
 def main():
     src = flat(ROUTE)
     print('A. the mechanism the skills cite')
-    check('a blocker inside --nets is kept at any size', 'if _mnf(_bn, net_names): _keep103.append(_bn)' in src)
+    # (net_names is the run's expanded names, tested as names: net_queries.named_net)
+    check('a blocker inside --nets is kept at any size', 'if _bn in _scope103: _keep103.append(_bn)' in src)
     check('one with a pour outside --nets is dropped', 'if _bid is None or _bid in _zone_ids103: continue' in src)
     check('so is one over 30 segments or 6 vias', 'if _bsegs > 30 or _bvias > 6: continue' in src)
 

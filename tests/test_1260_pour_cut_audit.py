@@ -67,7 +67,7 @@ def write_crosscut(path, with_j1=True):
     corners = [(0, 0), (40, 0), (40, 30), (0, 30)]
     for i in range(4):
         parts.append(_edge(*corners[i], *corners[(i + 1) % 4]))
-    parts.append(_zone('ZONE_NET', [(14, 1), (26, 1), (26, 29), (14, 29)]))
+    parts.append(_zone('ZONE_NET', [(14, 0), (26, 0), (26, 30), (14, 30)]))
     parts.append(')\n')
     with open(path, 'w', encoding='utf-8', newline='\n') as fh:
         fh.write(''.join(parts))

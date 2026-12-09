@@ -544,15 +544,22 @@ def preexisting_blocker_hint(blocked_cells, config, pcb_data, net_id,
         return (text, names) if return_names else text
     if not blocked_cells or pcb_data is None:
         return _ret("", [])
-    import io
     import math
-    from contextlib import redirect_stdout
-    from plane_blocker_detection import find_route_blocker_from_frontier
+    from plane_blocker_detection import (frontier_block_counts,
+                                         pick_frontier_blocker)
     protected = set(routed_net_ids) | {net_id, 0}
     from kicad_parser import pour_zones
     # Plane nets are never named as blockers; a teardropped signal net is not
     # one (#1164).
     protected |= {z.net_id for z in pour_zones(getattr(pcb_data, 'zones', None))}
+    # The board's segments, read once for the two tallies and the two rings
+    # below (none of which changes the board); without it each walks them.
+    try:
+        from plane_blocker_detection import FrontierCopper
+        copper = FrontierCopper(pcb_data, config)
+    except Exception:
+        copper = None
+    segs = copper.segments if copper is not None else pcb_data.segments
 
     # Attribute NEAR-ENDPOINT cells first: the decisive blockers of a boxed-in
     # pad are the couple of stubs at the corridor mouth, while a whole-frontier
@@ -581,16 +588,21 @@ def preexisting_blocker_hint(blocked_cells, config, pcb_data, net_id,
     # Rank by blocked-cell count, but the DECISIVE blocker of a boxed pad can
     # be a small stub ranked below bigger bystanders (GPIO5's stub vs GPIO2's
     # on rp2350_dev) -- so name a generous candidate set rather than a top-3.
+    # The tally of one frontier does not depend on `protected`, so it is
+    # counted once per frontier and each further name is picked from it
+    # (find_route_blocker_from_frontier's own pick, without its chatter).
     names = []
     for cell_set in (near_cells, blocked_cells):
         if not cell_set:
             continue
+        tally = None
         for _ in range(8):
             if len(names) >= 6:
                 break
-            with redirect_stdout(io.StringIO()):  # silence the helper's
-                blocker = find_route_blocker_from_frontier(  # protected-net chatter
-                    cell_set, pcb_data, config, net_id, protected)
+            if tally is None:
+                tally = frontier_block_counts(cell_set, pcb_data, config,
+                                              net_id, copper=copper) or {}
+            blocker = pick_frontier_blocker(tally, protected)
             if blocker is None:
                 break
             protected.add(blocker)
@@ -605,7 +617,10 @@ def preexisting_blocker_hint(blocked_cells, config, pcb_data, net_id,
     try:
         seen = set(names)
         for ax, ay in anchors:
-            for s in pcb_data.segments:
+            # (the segments whose 1 mm box holds the anchor, in board order)
+            for i in (copper.near(ax, ay, 1.0) if copper is not None
+                      else range(len(segs))):
+                s = segs[i]
                 if s.net_id in protected or s.net_id == net_id:
                     continue
                 # coarse distance to segment bbox, then exact point-to-segment
@@ -642,7 +657,9 @@ def preexisting_blocker_hint(blocked_cells, config, pcb_data, net_id,
             from geometry_utils import point_to_segment_distance
             _pnames = []
             _pids = {i for i, n in pcb_data.nets.items() if n.name in _pmap}
-            for s2 in pcb_data.segments:
+            for i in (copper.of_nets(_pids) if copper is not None
+                      else range(len(segs))):
+                s2 = segs[i]
                 if s2.net_id not in _pids:
                     continue
                 nm2 = pcb_data.nets[s2.net_id].name

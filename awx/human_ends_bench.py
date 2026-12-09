@@ -29,9 +29,8 @@ cannot read as drawn, all handled here:
     ending on another's interior) is joined explicitly -- a bridge to the via
     centre, a split at the T -- or the braid reads the overlap as a free end;
   * a via that lands in a pad is stamped Type VII as the chain's own are.
-The bench gets the chain's DRC floor in its .kicad_pro. Never give a chain TAG
-that collides with the bench's name up to case (macOS paths are case-blind,
-and chain_k.sh removes its outputs before it writes them).
+The bench gets the chain's DRC floor in its .kicad_pro. Never give a run an OUTDIR
+that collides with the bench's name up to case (macOS paths are case-blind).
 """
 KRT_TOOL = {'scope': [], 'kind': 'actor'}   # #937: a research tool (awx), catalogued, shown at no door
 import argparse
@@ -245,7 +244,7 @@ def write_sidecar(board, nets, dest, out, marker):
     import braid as te
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
-        ctx, groups = te.setup(board, nets, dest, lambda m='': None, plan=None)
+        ctx, _groups = te.setup(board, nets, dest, lambda m='': None, plan=None)
     if ctx.M is not None:
         raise SystemExit('the pair reads mirrored (chirality -1): turn it with flow_frame.py first')
     keep = [nm for nm in nets if nm in ctx.ends]
@@ -257,9 +256,10 @@ def write_sidecar(board, nets, dest, out, marker):
          'stub_dir': {nm: [float(v) for v in ctx.stub_dir[nm]] for nm in keep}}
     if marker:
         d['pages_first'] = True
-    json.dump(d, open(out, 'w'), indent=1)
+    with open(out, 'w') as fh_w_:
+        json.dump(d, fh_w_, indent=1)
     print(f'wrote {out}: {len(d["ends"])} ends; tooth layers {dict(collections.Counter(d["tooth_layer"].values()))}; '
-          f'berth layers {dict(collections.Counter(d["dest_layer"].values()))}; groups {[len(g) for g in groups]}')
+          f'berth layers {dict(collections.Counter(d["dest_layer"].values()))}')
 
 
 def main(argv=None):
@@ -382,7 +382,8 @@ def main(argv=None):
     assert body.endswith(')')
     body = body[:-1].rstrip() + '\n' + '\n'.join(emit) + '\n)\n'
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
-    open(a.out, 'w', encoding='utf-8').write(body)
+    with open(a.out, 'w', encoding='utf-8') as fh_w_:
+        fh_w_.write(body)
     stem = a.out[:-len('.kicad_pcb')]
     pro = a.pro or (a.human[:-len('.kicad_pcb')] + '.kicad_pro')
     if os.path.exists(pro):

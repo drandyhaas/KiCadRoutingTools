@@ -5,12 +5,11 @@ The compiled half of KiCad Routing Tools: the Python extension module
 searches and obstacle map, the placer's per-move kernels, and the grid searches
 of the `awx/` whole-route bus router. The rest is Python that calls in here.
 
-**Current Version: 0.24.1** (the crate version in `Cargo.toml`)
+**Current Version: 0.24.18** (the crate version in `Cargo.toml`)
 
 > **Release note:** the newest published release is
-> [v0.24.1](https://github.com/drandyhaas/KiCadRoutingTools/releases/tag/v0.24.1)
-> (2026-11-16), and its binaries are crate 0.24.1 (the pose router's heading,
-> #1441).
+> [v0.24.5](https://github.com/drandyhaas/KiCadRoutingTools/releases/tag/v0.24.5)
+> (2026-12-06), and its binaries are crate 0.24.5 (a net's lane priced, not rewarded).
 >
 > A release's binaries are built from the crate at its tag, and `/VERSION` can
 > lead `Cargo.toml` (a Python-only release bumps only `/VERSION`), so a release
@@ -18,7 +17,10 @@ of the `awx/` whole-route bus router. The rest is Python that calls in here.
 >
 > | Release | Crate binaries |
 > |---|---|
-> | v0.24.1 | 0.24.1 |
+> | v0.24.5 | 0.24.5 |
+> | v0.24.4 | 0.24.4 |
+> | v0.24.3 | 0.24.3 |
+> | v0.24.1, v0.24.2 | 0.24.1 |
 > | v0.23.7 to v0.24.0 | 0.23.7 |
 > | v0.23.1 | 0.23.1 |
 > | v0.23.0 | 0.23.0 |
@@ -39,7 +41,7 @@ the original pure-Python A* it replaced (measured then; there is no Python A* le
 - **Turn cost** proportional to the turn angle, for straighter paths with fewer wiggles
 - **Proximity costs**: stub proximity, per-layer track proximity, BGA exclusion zones and their proximity rings, and an optional proximity term in the heuristic for dense boards
 - **Cross-layer track attraction** ("vertical alignment"): routes stack over tracks on other layers, leaving room for vias
-- **Bus path attraction**: a member follows an earlier member's path, by a direction-aware step discount and an optional potential-shaped term (#656)
+- **A net's lane**: a way the net is to keep to -- a bus member's corridor, a plan's way for it -- at a price for each cell entered off it
 - **Wide tracks**: an exact swept-capsule clearance check with a fractional, per-layer margin (#156/#173)
 - **Via legality per via size** ("rungs", #568/#530), and **free vias**: an existing same-net hole is reused at no cost
 - **Pose-based routing with a Dubins heuristic** for differential-pair centerlines: headings at both ends, P/N via spacing, straight runs around vias, GND-via sites, a cumulative-turn limit
@@ -292,8 +294,7 @@ router = GridRouter(via_cost, h_weight, turn_cost=None, via_proximity_cost=1,
                     vertical_attraction_radius=0, vertical_attraction_bonus=0,
                     layer_costs=None, proximity_heuristic_cost=None,
                     layer_direction_preferences=None, direction_preference_cost=0,
-                    attraction_radius=0, attraction_bonus=0,
-                    attraction_cross_layer_pct=0, attraction_potential=0)
+                    lane_free=0, lane_ramp=0, lane_prices=None)
 ```
 
 Parameters:
@@ -305,9 +306,7 @@ Parameters:
 - `layer_costs`: per-layer multipliers (1000 = 1.0x, 3000 = 3.0x) on moves, on starting on a layer and on vias (a via onto a cheaper layer is discounted, down to free); a negative entry forbids the layer
 - `proximity_heuristic_cost`: expected proximity cost per grid step added to the heuristic (None = 0, off). Python sets it before each route with `set_proximity_heuristic_cost`, from the proximity zones the route's ends lie in (`GridRouteConfig.get_proximity_heuristic_for_zones`: each such zone's cost times its radius, summed, times `--proximity-heuristic-factor`); a route with both ends outside every zone gets 0
 - `layer_direction_preferences`: per layer 0 = horizontal, 1 = vertical, 255 = none; `direction_preference_cost`: charged per move that advances along the non-preferred axis, diagonals included (0 = off)
-- `attraction_radius`, `attraction_bonus`: bus path attraction to the path given by `set_attraction_path` -- a discount on moves in the same direction as the path near it, `attraction_bonus / 50` percent at full strength, capped at 90% (0 = off)
-- `attraction_cross_layer_pct`: percent of that attraction granted on layers other than the path's (0 = same layer only)
-- `attraction_potential`: strength of the potential-shaped attraction (#656): moves are charged the change in a potential that peaks on the path, so cycles never pay and a via onto the path's layer earns a one-time gain (0 = off)
+- `lane_free`, `lane_ramp`, `lane_prices`: the price of leaving the lane given by `set_lane_path` -- a cell within `lane_free` grid units of a lane point on its own layer is free, the price of entering a cell rises linearly over `lane_ramp` to `lane_prices[layer]` (cost units, one per layer; none = no lane priced), and every cell farther from the lane, or on a layer the lane is not on there, costs that. A price and not a discount: the search is weighted, and a discount along a lane never outweighs the heuristic's pull along the straight line
 
 Methods:
 - `route_multi(obstacles, sources, targets, max_iterations, collinear_vias=False, via_exclusion_radius=0, start_direction=None, end_direction=None, direction_steps=2, track_margin=0.0, max_iterations_ceiling=0, quantum_cells=2.0, quantum_pct=2.0, grace_tranches=0, via_rung=0)` -- a path from any source to any target; sources and targets are lists of (gx, gy, layer)
@@ -320,7 +319,7 @@ Methods:
   - `via_rung`: which via size's legality to search with (0 = the configured via)
 - `route_with_frontier(...)`: the same arguments; returns `(path, iterations, blocked_cells)`, where `blocked_cells` (a list of (gx, gy, layer) that stopped the search) is empty on success
 - `set_proximity_heuristic_cost(cost)`: set before each route
-- `set_attraction_path([(gx, gy, layer), ...])`, `clear_attraction_path()`: the path bus members are attracted to (an empty list clears it)
+- `set_lane_path([(gx, gy, layer), ...])`, `clear_lane_path()`: the lane the net being routed keeps to, a point a cell (an empty list clears it)
 
 ### PoseRouter
 
@@ -432,17 +431,20 @@ src/
 ├── lib.rs                # module registration, identify_blocking_obstacles, the mimalloc allocator
 ├── types.rs              # state keys, open-set entries, DIRECTIONS, costs, search sinks, RouteStats
 ├── obstacle_map.rs       # GridObstacleMap
+├── count_grid.rs         # CountGrid: 64 x 64 tiles of u16 refcounts behind the obstacle map
 ├── router.rs             # GridRouter: the grid A* (one GridSearch core, tiled NodeStore)
 ├── dubins.rs             # Dubins path length, the PoseRouter heuristic
 ├── pose_router.rs        # PoseRouter: orientation-aware A* for diff-pair centerlines
 ├── placement_kernels.rs  # the placer's per-move kernels
 ├── lane_search.rs        # awx whole-route snap: a single lane's grid search
-└── pair_search.rs        # awx whole-route snap: a pair's grid search
+├── pair_search.rs        # awx whole-route snap: a pair's grid search
+├── cage.rs               # awx bus step: the cage tests of its walled grade, near and far
+└── lattice_route.rs      # awx lattice ends: an array's live state, a lane's way out, the other balls' plan
 ```
 
 ### Key Components
 
-- **GridObstacleMap**: reference-counted FxHashMaps (cells per layer, vias, one per via rung) are the truth; a per-layer bitmap caches "count above zero" for the hot `is_blocked` test, and permanent geometry is held only in static bitmaps
+- **GridObstacleMap**: reference-counted CountGrids (cells per layer, vias, one per via rung: 64 x 64 tiles of u16 counts, allocated on first stamp) are the truth; a per-layer bitmap caches "count above zero" for the hot `is_blocked` test, and permanent geometry is held only in static bitmaps
 - **GridRouter**: one `GridSearch` core behind both entry points (`route_multi` collects stats, `route_with_frontier` collects the frontier); a binary heap, and nodes in a tiled store (64 x 64-cell tiles, 12 bytes a node, the closed flag in the parent index's top bit)
 - **PoseRouter**: one `pose_search` core behind `route_pose` / `route_pose_with_frontier`, each pose's state in one FxHashMap entry
 - **DubinsCalculator**: Computes shortest Dubins path length (LSL, RSR, LSR, RSL, RLR, LRL)
@@ -454,7 +456,240 @@ src/
 
 ## Version History
 
-### 0.24.1 (2026-11-16)
+### 0.24.18 (2026-12-09)
+
+- **Less work per step of the A\* search, the same paths** (`router.rs`, `obstacle_map.rs`; #2139): the least layer
+  cost is read once when the router is built (`min_layer_cost`; the layer costs have no setter), the current layer's
+  cost, its direction preference and the via branch's current-layer cost are read once per expansion rather than per
+  neighbour, a relax reuses the node index its read of the neighbour found (`relax_idx`), a search with one target
+  compares its key rather than probing a set, and an empty stub-proximity, layer-proximity or free-via map answers
+  without a hash probe. The search's iterations and paths are unchanged.
+
+### 0.24.17 (2026-12-08)
+
+- **The far cage test's via site is the route step's** (`cage.rs`: `ViaSites`; `far_cage_test` takes the tap grid's
+  points in each cell, `tap_mx` / `tap_my`, and `fine`, the route step's finest grid). A raster cell was a via site
+  when the slack at its centre held the via, so a site the route step cannot use read open: on a 0.1 mm raster a via
+  0.005 mm short of the room between four balls read free, and a ball whose only way was that via read joined to its
+  net. The raster's sites are now a prefilter (the need less half a cell's diagonal), and each is asked at the tap
+  grid's points in it on the walls' own shapes (a segment's capsule, a pad's rectangle with its corners rounded at
+  `check_drc.pad_corner_radius`, tilted, a custom pad by its outlines, a hole, a rule area) held to route.py's
+  keep-outs at `fine`: half a cell more off a pad's corner (`pad_blocked_cells_array`'s `corner_buffer`), and a via's
+  distance from the cell its centre rounds to, less how far the centre stands off it (`_add_via_obstacle`). The
+  sites are bucketed and memoised, so a call costs 0.2 to 1.6 s more on a memory bus's grade.
+
+### 0.24.16 (2026-12-08)
+
+- **The cage raster stamps a pad as check_drc grades its copper** (`cage.rs`: `Raster::rect`, `fields`;
+  `cage_test` and `far_cage_test` take `pad_polys`). `ras.rect` stamped every pad as its full rectangle, so a round
+  ball was its square: between four 0.23 mm balls of a 0.5 mm array a via site had 0.101 mm of room for a via's
+  0.125 where the copper leaves 0.149, and a ball whose only way out was a via between its neighbours read walled
+  in; a 2 mm round pin of a header was a 2 mm square, its corners 0.41 mm past its copper. A pad's row now carries
+  its corner radius (`check_drc.pad_corner_radius`: half the short side for a circle or an oval, the ratio of the
+  short side for a roundrect, 0 for a rectangle), and the rectangle is stamped with its corners rounded at it; a
+  custom pad is stamped by its outlines (`pad.polygons`), as the keep-outs are. The rectangle the corners leave is
+  not the inscribed square: a cell is copper where the pad's copper covers its centre. The walled grade reads both
+  the balls and the pads beside the arrays against the board as it came (`route_bus.walled_grade`), the pads the
+  field walled in before any lane named apart and counted.
+
+### 0.24.15 (2026-12-07)
+
+- **main merged in** (its own releases 0.24.5 and 0.24.6, different crates from this branch's 0.24.5 and 0.24.6
+  below): the lane price of its 0.24.5 (this branch's own 0.24.5, as main took it) and the wide-track box test on a
+  board with a BGA exclusion zone of its 0.24.6, beside this branch's 0.24.7 to 0.24.14.
+
+#### main's 0.24.6 (2026-12-07)
+- **The wide-track box test also runs on a board with a BGA exclusion zone (#2121).** `rect_surely_free` answered
+  false for every rectangle while any BGA zone was in the map, so a board with a ball array paid the per-cell scan
+  for every wide-track move, even far from the array. A rectangle now falls back to the exact per-cell test only
+  when it overlaps a zone rectangle (inside one, a cell is blocked unless it is an allowed cell); off the zones a
+  cell is blocked only by the two bitmaps, which the box test already reads. Exact: `rect_tests::
+  rect_surely_free_exact_with_bga_zones` checks 20,000 random boxes against `is_blocked` with two zones and a
+  channel of allowed cells.
+
+#### main's 0.24.5 (2026-12-06)
+
+- **A net's lane is priced, not rewarded.** `GridRouter` took a path to attract a net to and gave a discount of up to
+  90% on steps along it, with an optional potential-shaped term (#656). Neither bent a route: the search is weighted
+  (`f = g + w h`, `h` at the full step price), so a discount lowers `g` along the lane and leaves `w h` as it was, and
+  the potential's change over a whole route between two fixed ends is the same whichever way it goes. The discount
+  also counted only steps in the direction the path was listed. `lane_free`, `lane_ramp` and `lane_prices` replace
+  `attraction_radius`, `attraction_bonus`, `attraction_cross_layer_pct` and `attraction_potential`, and
+  `set_lane_path` / `clear_lane_path` replace `set_attraction_path` / `clear_attraction_path`: entering a cell off the
+  lane costs up to `lane_prices[layer]`, on every layer and in either direction. The cross-layer ("vertical")
+  attraction is as it was.
+
+### 0.24.14 (2026-12-07)
+
+- **`lattice_route` takes a FINE lattice: `m` points to a half pitch, near tables by a point's class**
+  (`lattice_route.rs`, `Mirror::set_fine`). Where a gap between two balls (on the pads' layer) or between two vias
+  beside balls (on another layer) holds two or three tracks with a step of the run's grid to spare
+  (`awx/lattice_array.py`), it gets that many lines and the lattice is `m` times as fine. What stands too near what is
+  then a table by the point's class in the period `2m`, the same tables the Python reads: another lane's track off a
+  track (`ftt`), a via off a track and a track off a via on the pads' layer and on another (`ftv`), and the points a
+  ball's first step on the diagonal passes nearer than either of its ends (`td`), which that step treats as its own.
+  A ball's first diagonal step goes `m` points to the site beside it, each point on the way tested; its first step
+  along a row or a column goes past its own pad, the points inside the pad left off the occupancy test (`way()` reads
+  the long step back). A point pays `sitec` for each site of the pattern another ball wants that stands too near a
+  track on it, so a track passing a site pays as one through it does on the half-pitch lattice. `set_fine` refuses
+  tables of the wrong size; with none given the half-pitch lattice is searched as before.
+- **On the half-pitch lattice, a track kept off a via that would draw it into a pad** (`Mirror::set_push`,
+  `LatticeState.set_push`, `lattice_route(..., pb=)`). The field draws a lane's track a step beside another lane's
+  via a hair off that via. Where a pad of another part stands among the balls, that hair can bring the track nearer
+  the pad than the clearance though the point itself clears it. `Array.pushed_into_pad` measures each point and each
+  way it can be drawn as `check_drc` does; the search treats another lane's via behind such a point as in the way
+  (priced to move it under push), a site another ball wants there as taken (`sitec`), and `taken()` no longer gives
+  such a site to a supply ball.
+
+### 0.24.13 (2026-12-06)
+
+- **Lattice ends: two lanes' tracks a step apart kept to the rules** (`lattice_route.rs`, `awx/lattice_ends.py`).
+  Two lanes on neighbouring points of a layer stand a half pitch apart, less however far each is drawn off a via a
+  step behind it. Where the board's sizes can bring that under a track and the clearance (`lattice_ends.nb_rules`:
+  a fine pitch, or a via that draws its neighbours far off it), the lattice keeps a lane off a point that would, and
+  a via off a site that would push a lane into the next one -- in the Python and in the compiled state alike.
+  Elsewhere it asks nothing and the ends are unchanged. `LatticeState` and `lattice_route` take the rule (`nb`,
+  `nbh`) and refuse one given for a different number of layers than the array's; `tests/test_622_lattice_state.py`
+  walks its arrays again at a pitch where the rule is on.
+
+### 0.24.12 (2026-12-06)
+
+- **main merged in** (its own releases 0.24.3 and 0.24.4, different crates from this branch's 0.24.3 and 0.24.4
+  below): the geometry kernels and the CountGrid of its 0.24.3, the wide track's box test of its 0.24.4, beside this
+  branch's 0.24.5 to 0.24.11.
+
+#### main's 0.24.4 (2026-12-06)
+- **A wide track's clearance test reads a clear box a word at a time**
+  (`obstacle_map.rs`, `router.rs`). `segment_blocked` tested every cell of
+  each move's bounding box, two bitmap loads per cell, before taking the
+  step: hundreds of loads per expansion for a 1.0 mm power track on a 0.1 mm
+  grid. `BlockedBitmap::any_in_rect` now reads the box a 64-bit word per row
+  span, and `GridObstacleMap::rect_surely_free` answers "nothing here can
+  block" from both bitmaps; the A* asks it once per expanded node for the box
+  of all eight moves, and `segment_blocked` once per move, and only a box
+  holding a set bit (or a BGA zone, or overflow cells outside the window)
+  goes on to the exact per-cell capsule test. Routes are unchanged: a clear
+  box is exactly the case where that test finds nothing. A unit test holds
+  `any_in_rect` to the cell-by-cell answer on 20,000 random boxes, overflow
+  included. A two-layer board whose power nets route at 0.6-1.0 mm: the
+  route step 1487 s -> 737 s, the same board segment for segment.
+
+#### main's 0.24.3 (2026-12-02)
+- **Geometry kernels** (`geometry_kernels.rs`) for three pure-compute Python
+  loops of the route, each the computation it replaces operation for
+  operation (same float expressions in the same order, CPython's `min`/`max`
+  tie rules, `v**2` as the CRT `pow`), so routes are unchanged:
+  `capsule_spans` / `capsule_cells` compute a cache miss of
+  `routing_utils.segment_blocked_spans` / `segment_blocked_cells_array`
+  (the `_capsule_mask` predicate with `GRID_TIE_EPS`, one shared loop);
+  `poly_keepout_cells` is the BGA/QFN escape occupancy's polygon keepout
+  (`_Occ.block_poly`); `component_labels` is the union-find of
+  `check_connected.analyze_conn_excluding`. `point_segment_distances` is
+  `geometry_utils.point_to_segment_distance` over arrays.
+  `tests/test_geometry_kernels.py` holds each to the Python on thousands of
+  seeded random cases. The capsule kernels refuse (ValueError) a non-finite
+  argument, a step that is not positive and a lattice box past the i32 grid
+  index, where the Python raised, instead of looping over the box.
+- **CountGrid** (`count_grid.rs`): blocked cells, via blocks and via rungs
+  move from refcount hash maps to tiled dense u16 counts. Stamp, unstamp and
+  lookup are an index; clone and merge copy tiles. `CountGrid::sub` saturates
+  at zero like the hash map's removal. A count saturates at the top of its
+  u16 range and stays there (a cell stamped that often stays blocked rather
+  than wrapping to free), and `has_saturated_counts` makes the incremental
+  rescue maps refuse such a base.
+- `GridObstacleMap.subtract_counts` (one map's counts off another, for the
+  incremental rescue maps) and `content_digest` (a hash of a map's cells,
+  for `KICAD_NET_MAP_VERIFY=1`).
+
+### 0.24.11 (2026-12-05)
+
+- **`plan_search`: the costs found so far kept in arrays over the search's window** (`py_router/plan_together.py`,
+  the route step's plan). The search kept each cell's cost and way in by hash maps; in a plan's later rounds, its
+  routes priced high on each other's ground, a search reads nearly every cell of its window, and a stub from a long
+  lane to its pack searched a window the size of the board several times a round. The call now takes the window
+  (`win`, the box its board cells lie in) and keeps the costs in arrays over that box and the cells beside it, a map
+  for any cell outside (a source standing there, and its vias). Same doubles in the same order, so the same ways:
+  `tests/test_plan_together.py` holds the crate's search to the module's own.
+
+### 0.24.10 (2026-12-05)
+
+- **`LatticeState`: an array's live state for the lattice ends, kept between calls** (`awx/lattice_ends.py`, the bus
+  step's optional lattice ends). `lattice_route` read the array's state off the Python dicts at every call -- each
+  layer's tracks, the vias -- and the step asked which other balls a change cut off (`serve`) and which kept sites
+  stood under copper (`taken`) in Python after every lane put. A `LatticeState`, one an array, keeps the tracks and
+  vias as arrays by the routes' version: a lane put or taken off is followed point by point (`put` / `rip`), a state
+  gone back to undoes them (`back`), and wherever the arrays are not at the version asked they are read off the
+  dicts again; the kept sites are read at every call, as before. `route` is `lattice_route`'s search on it -- owners
+  classed by number, a point's price asked once a search, a step that cannot better a point not priced -- and a
+  lane routed again with everything its search read unchanged has that search's exits priced again in the same order
+  rather than searched again (a search kept a lane, 32 MB an array at most). `unserved` is `serve`'s plan of the
+  other balls' copper, its tests in its order, returning the balls left; `taken_of` the kept sites under copper, in
+  the dict's order. Same routes, same balls, same sites: `lattice_route` stays as the dict-reading reference, and
+  `tests/test_622_lattice_state.py` holds the two together. `lattice_ends` asks for the class and says to rebuild
+  where the loaded binary lacks it; nothing else reads it. One start of the search on a three-bus group: 2896 G
+  instructions before, 1485 G after.
+
+### 0.24.9 (2026-12-05)
+
+- **`far_cage_test`: the bus step's far cage test** (`awx/route_bus.py` `_far_caged`, the second question of the
+  step's walled grade): whether no track of the finest rung gets from a ball to any of its net's pads off its part,
+  over the box of them all, the box's edge no way out. `cage_test`'s raster (the slack field's cells, one layer after
+  another -- the two now share it) with the far question's own thresholds; the free room is walked once from the
+  far pads' windows toward each ball asked, the cells nearest the ball first, and no further than the ball. One call
+  answers every ball of a net and part. The verdicts are the Python raster's (its labels joined at the via sites),
+  which `tests/test_622_lanes_speed.py` keeps as the reference. `route_bus` asks for it and says to rebuild where the
+  loaded binary lacks it; nothing else reads it.
+
+### 0.24.8 (2026-12-04)
+
+- **`lattice_route`: one lane's way out of a ball array on the lattice** (`awx/lattice_ends.py` `route()`, the bus
+  step's optional lattice ends, `GROUP_ENDS_LATTICE=1`). Dijkstra over (layer, lattice point) from the lane's ball to
+  the array's edge -- a step along a row or column, the ball's first step on the diagonal too, a via to each other
+  layer -- its end priced by the caller's `exit_cost`, asked of each edge point in the order the search reaches it.
+  Exact: the same doubles in the same order as the Python search and the heap ordered as its tuples are, so the same
+  path comes back; the array's live state is read off the Python's own dicts at each call. `lattice_ends` asks for it
+  when it is imported and says to rebuild where the loaded binary lacks it; nothing else reads it.
+
+### 0.24.7 (2026-12-02)
+
+- **`EndsNbhd`: the bus step's ends search's neighbourhood models, built compiled** (`awx/ends_lns.py`, the group's
+  own-model search). For one round of the search -- the units it frees -- the neighbourhood's own CP-SAT model: the
+  freed units' options, every aux whose definitions read them, the rows any of those is in, every other variable a
+  constant at the state's value, written straight out as a serialized `CpModelProto` with the state as its hint; a
+  variable no row can push off its cheaper bound is fixed there (exact dual fixing).
+- **`PrepHits` / `prep_hypot`: the group's array copper test** (`awx/ghit.py`, `group_ends`' drop and tie rows):
+  whether two options' copper can both be laid, each piece registered once and asked one against many, with the
+  Python's own arithmetic so every answer is the Python's bit for bit.
+- **`cage_test`: the bus step's cage test** (`awx/route_bus.py` `_caged`): whether no track of the finest rung gets
+  from a ball to the rest of its net within the cage's view, changing layers where a via fits -- the Python raster's
+  answer cell for cell.
+
+### 0.24.6 (2026-11-24)
+
+- **`plan_search`: the search of a run's nets planned together** (`py_router/plan_together.py`,
+  `KICAD_PLAN_TOGETHER=1`). One net's way over the board's cells, layer by layer, from any cell of its own copper to
+  any cell of the pieces it has yet to reach: each move pays its length times its layer's cost, times one plus the
+  cell's history of having been shared, times one plus the present price of each other net's route standing on it; a
+  change of layer pays the via's cost the same way. It is the module's own search ported exactly -- the same doubles
+  formed in the same order, the heap ordered as Python's tuples order -- so a plan is the same routes with either; a
+  plan of 82 nets over a six-layer board at a 0.05 mm grid takes 47 s with it against 13 min.
+
+### 0.24.5 (2026-11-23)
+
+- **A net's lane is priced, not rewarded.** `GridRouter` took a path to attract a net to and gave a discount of up to
+  90% on steps along it, with an optional potential-shaped term (#656). Neither bent a route: the search is weighted
+  (`f = g + w h`, `h` at the full step price), so a discount lowers `g` along the lane and leaves `w h` as it was, and
+  the potential's change over a whole route between two fixed ends is the same whichever way it goes. The discount
+  also counted only steps in the direction the path was listed. `lane_free`, `lane_ramp` and `lane_prices` replace
+  `attraction_radius`, `attraction_bonus`, `attraction_cross_layer_pct` and `attraction_potential`, and
+  `set_lane_path` / `clear_lane_path` replace `set_attraction_path` / `clear_attraction_path`: entering a cell off the
+  lane costs up to `lane_prices[layer]`, on every layer and in either direction. The cross-layer ("vertical")
+  attraction is as it was.
+
+### 0.24.4 (2026-11-16)
+
+- **main merged in** (its own release 0.24.1, a different crate from this branch's 0.24.1 below):
+
 - **The pose router's Dubins heuristic reads headings in the grid's frame**
   (`types.rs`, #1441): `PoseState::theta_radians` returned `theta_idx * pi/4`,
   a y-up angle, while `DIRECTIONS` and the heuristic's coordinates are y-down,
@@ -463,6 +698,64 @@ src/
   It is now `-theta_idx * pi/4`; a unit test holds the straight-ahead case to
   the straight-line length for all 8 headings. Every coupled diff pair routes
   through it.
+
+### 0.24.3 (2026-11-04)
+
+- **`EndsKernel` is the only ends estimate**: the Python scorer is gone and
+  `awx/ends_kernel.py` refuses a binary without the kernel. It now scores a
+  destination GROUP (`whole_frame.Group`: each berth option's way in, its place
+  on the group's walk, the cut there that crosses fewest against the teeth's
+  order, pocket conflicts, pair splits per part, a pocket leg's price), a
+  plane's routing layer's price in the layer colouring (per run, a ground
+  plane's and a power plane's each its own), and the fixed ends the
+  solve could not hold (`set_learned(..., end, has_end)`). `parts(state, wcut,
+  exact)` returns every part the whole route reads, the route exact on the
+  orders called back into the Python's CP-SAT where the estimate would stand;
+  `terms` is gone.
+- **The far face's price is the lane's own** (`far_w`, one a lane, in place of
+  the constant `FAR_TOOTH`, whose slot leaves `consts`): `FAR_TOOTH` for a lane
+  with another way out of the source, none for one whose every other way passes
+  another bus's laid lanes (`Ends.far_w`). Summed before it is added, so a model
+  whose every lane pays `FAR_TOOTH` scores as it did.
+
+### 0.24.2 (2026-11-02)
+
+- **`EndsKernel`: a tie is no crossing**: two lanes whose places round the
+  source's box or the destination's stand within `TIE_MM` of each other (one
+  exit, two layers) do not cross -- `whole_ends._crossed`, the Python's rule
+  since 2026-10-27, which the kernel still read as two strict orders: since
+  then a bus scored in the kernel counted such ties as crossings (in the
+  inversions and in the source's far-face cut) where the Python did not.
+- **`lane_search(..., far=True)`**: the search with no estimate and the end on
+  any heading, returning the state farthest along the lane it popped -- where a
+  lane with no path is stuck, which the snap had searched for in Python; it
+  returns that as a third value (None without `far`).
+
+### 0.24.1 (2026-10-25)
+
+- **`EndsKernel` on two routing layers**: the ends estimate's own two-layer
+  route (`Ends._score_at`: each layer's cover, the settling of lanes whose
+  ends differ by a minimum cut, the coupling of shared settlings) scored in
+  the kernel, from the same tables, the same doubles; the learned crossings
+  stay unpriced there, as in the Python. The ends search on two layers runs
+  in the kernel too.
+
+### 0.24.0 (2026-10-20)
+
+- **`EndsKernel`**: the whole route's ENDS ESTIMATE (`awx/whole_ends.py`,
+  `Ends._score` on more routing layers than two, one destination) and the
+  ends search's own loop (`Ends.search`: each improving change of one lane's
+  tooth or berth, one other lane ejected where it alone is in the way, sweep
+  after sweep), scored from tables `awx/ends_kernel.py` reads off a model once
+  -- each option's point, layer domain, legs, conflict keys and hands; each
+  tooth and berth's ride together; each pair of options' stacked exits and runs
+  met; the plane ways each option kills; the feedback's tables -- each state's
+  objective memoised in the kernel. Ported exactly: the same operations in the
+  same order as the Python, so the same doubles, Python's compensated float
+  `sum()` (3.12 and later) included. A four-layer board's first ends choice:
+  374 000 states, 200 s in Python, 6.4 s, the same choice. `ENDS_KERNEL=0`
+  scores in Python, `ENDS_KERNEL=check` scores every state both ways and
+  raises on a difference.
 
 ### 0.23.7 (2026-10-18)
 - **Congestion priced only where it can change** (`placement_kernels.rs`):

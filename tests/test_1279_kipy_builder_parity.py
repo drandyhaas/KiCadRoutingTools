@@ -41,6 +41,17 @@ board, so each is ported there and graded here:
   L.        Pad.layer_copper (a front/inner/back pad's per-layer copper) and
             Pad.join_polygons (a custom pad's unfilled circle joins on its
             centreline), through the text path's shared helpers
+  M.        #2103 trapezoid pads: the box grown by the max |delta| over the
+            padstack's copper layers (read off each PadStackLayer's proto
+            `trapezoid_delta`) and a normal padstack's exact outline, at
+            footprint 0/90/180/37/-90 degrees and the pad at 0/90/30 to it,
+            deltas along x, along y, both and zero, plus a front/inner/back
+            stack whose B.Cu delta is the largest; and a #1450 chamfered pad
+            in a rotated footprint (K holds one only at footprint 0)
+  N.        #2110 copper circles: a board gr_circle and a footprint fp_circle
+            (footprint at 0/37/90/-120, front and flipped) are the shared inscribed n-gon
+            (`circle_outline_points`), the text parser's vertex for vertex,
+            from the 16-vertex floor up to a 7 mm radius
 
 WHY A HAND-BUILT kipy BOARD. The builder reaches a RUNNING KiCad over a
 socket, and `fake_ipc_board` serves reads by re-parsing the file, which would
@@ -72,8 +83,14 @@ try:
                                PolyLineNode, Vector2)
     from kipy.proto.board import board_types_pb2 as bt
 except Exception as _e:                                          # noqa: BLE001
-    print(f"SKIP: kipy is not importable ({type(_e).__name__}: {_e}); install "
-          f"kicad-python, which requirements.txt lists on this branch")
+    # An old kicad-python (0.5 has no Group) is as good as none: run under
+    # KiCad's bundled python, which carries the release the plugin targets.
+    if __name__ == '__main__':
+        import headless_plan
+        headless_plan.reexec_into_kicad(os.path.abspath(__file__))
+    print(f"SKIP: kipy is not importable ({type(_e).__name__}: {_e}) and no KiCad "
+          f"python with it was found; install kicad-python, which "
+          f"requirements.txt lists on this branch")
     sys.exit(77)
 
 import kicad_ipc_adapter as adapter                              # noqa: E402
@@ -1000,6 +1017,279 @@ def test_main_round_ports(tmp):
           "vertex")
 
 
+#: (footprint angle, pad angle relative to it, (dx, dy)) for section M.
+TRAP_FP_ROTS = (0, 90, 180, 37, -90)
+TRAP_PAD_RELS = (0, 90, 30)
+TRAP_DELTAS = ((0.6, 0), (0, 0.4), (-0.3, 0.2), (0, 0))
+TRAP_SIZE = (1.025, 1.4)
+TRAP_AT = (0.5, 0.25)          # the pad's place in its footprint
+
+
+def _trap_cases():
+    cases = []
+    for fr in TRAP_FP_ROTS:
+        for prel in TRAP_PAD_RELS:
+            for d in TRAP_DELTAS:
+                i = len(cases)
+                cases.append((f'D{i}', 10 + (i % 10) * 5, 10 + (i // 10) * 5,
+                              fr, prel, d))
+    return cases
+
+
+def _trap_board(cases):
+    fps = []
+    for ref, x, y, fr, prel, (dx, dy) in cases:
+        fps.append(
+            f'  (footprint "lib:D" (layer "F.Cu") (at {x} {y} {fr})\n'
+            f'    (property "Reference" "{ref}" (at 0 0) (layer "F.SilkS"))\n'
+            f'    (pad "1" smd trapezoid (at {TRAP_AT[0]} {TRAP_AT[1]} {fr + prel}) '
+            f'(size {TRAP_SIZE[0]} {TRAP_SIZE[1]}) (rect_delta {dx} {dy})\n'
+            f'      (layers "F.Cu" "F.Mask") (net 1 "SIG")))')
+    # A front/inner/back stack: the outline is left to the grown box, which
+    # holds the LARGEST delta (B.Cu's here), on both paths.
+    fps.append(
+        '  (footprint "lib:T" (layer "F.Cu") (at 70 70 90)\n'
+        '    (property "Reference" "T1" (at 0 0) (layer "F.SilkS"))\n'
+        '    (pad "1" thru_hole trapezoid (at 0 0 90) (size 2 1.5) (rect_delta 0 0.2)'
+        ' (drill 0.6)\n'
+        '      (layers "*.Cu" "*.Mask")\n'
+        '      (padstack (mode front_inner_back)\n'
+        '        (layer "Inner" (shape trapezoid) (size 2 1.5) (rect_delta 0 0.2))\n'
+        '        (layer "B.Cu" (shape trapezoid) (size 2 1.5) (rect_delta 0.5 0.8)))\n'
+        '      (net 1 "SIG")))')
+    # #1450 in a ROTATED footprint (K's chamfered pad sits in one at 0).
+    fps.append(
+        '  (footprint "lib:C" (layer "F.Cu") (at 80 70 90)\n'
+        '    (property "Reference" "CH1" (at 0 0) (layer "F.SilkS"))\n'
+        '    (pad "1" smd roundrect (at 0 0 120) (size 2 1) (layers "F.Cu")\n'
+        '      (roundrect_rratio 0.25) (chamfer_ratio 0.2)'
+        ' (chamfer top_left bottom_right) (net 1 "SIG")))')
+    return ('(kicad_pcb (version 20260206) (generator "pcbnew")\n'
+            '  (general (thickness 1.6))\n'
+            '  (layers (0 "F.Cu" signal) (4 "In1.Cu" signal) (2 "B.Cu" signal)\n'
+            '    (1 "F.Mask" user) (3 "B.Mask" user) (5 "F.SilkS" user)'
+            ' (25 "Edge.Cuts" user))\n'
+            '  (net 0 "") (net 1 "SIG")\n' + '\n'.join(fps) + '\n)\n')
+
+
+def _pad_key(pad):
+    return (r6(pad.size_x), r6(pad.size_y), r6(pad.rect_rotation),
+            [[(r6(x), r6(y)) for x, y in ring] for ring in (pad.polygons or [])])
+
+
+def test_trapezoid_pads(tmp):
+    """#2103 on the kipy builder: each kipy pad goes through the REAL
+    `_build_pad_from_kipy` and is held to the text parse of the same pad --
+    the grown box (size_x, size_y, rect_rotation) and Pad.polygons."""
+    cases = _trap_cases()
+    path = os.path.join(tmp, 'trapezoid.kicad_pcb')
+    with open(path, 'w', encoding='utf-8', newline='\n') as f:
+        f.write(_trap_board(cases))
+    txt = kp.parse_kicad_pcb(path)
+    copper = ['F.Cu', 'In1.Cu', 'B.Cu']
+
+    def build(kpad, ref, x, y, fr):
+        return kp._build_pad_from_kipy(kpad, ref, x, y, fr, kp._kipy_layer_token,
+                                       lambda n: (1, 'SIG'), copper)
+
+    tp0 = {ref: txt.footprints[ref].pads[0] for ref, *_ in cases}
+    live = [ref for ref, *_r, d in cases if any(d)]
+    flat = [ref for ref, *_r, d in cases if not any(d)]
+    check(all(tp0[r].polygons for r in live) and not any(tp0[r].polygons for r in flat)
+          and all((r6(tp0[r].size_x), r6(tp0[r].size_y)) not in
+                  ((r6(TRAP_SIZE[0]), r6(TRAP_SIZE[1])), (r6(TRAP_SIZE[1]), r6(TRAP_SIZE[0])))
+                  for r in live),
+          f"the fixture is the case: the text parse grows and outlines the "
+          f"{len(live)} pads with a delta and leaves the {len(flat)} zero-delta "
+          f"pads a plain rectangle")
+
+    bad = {fr: [] for fr in TRAP_FP_ROTS}
+    for ref, x, y, fr, prel, (dx, dy) in cases:
+        kpad = make_pad('1', g(x, y, fr, *TRAP_AT), bt.PT_SMD, 'SIG',
+                        [bt.BL_F_Cu, bt.BL_F_Mask], bt.PSS_TRAPEZOID, TRAP_SIZE)
+        cl = kpad.padstack.proto.copper_layers[0]
+        cl.trapezoid_delta.x_nm, cl.trapezoid_delta.y_nm = nm(dx), nm(dy)
+        kpad.padstack.proto.angle.value_degrees = fr + prel
+        ip = build(kpad, ref, x, y, fr)
+        if ip is None or _pad_key(ip) != _pad_key(tp0[ref]):
+            bad[fr].append((prel, (dx, dy), None if ip is None else _pad_key(ip),
+                            _pad_key(tp0[ref])))
+    for fr in TRAP_FP_ROTS:
+        first = bad[fr][0] if bad[fr] else None
+        check(not bad[fr],
+              f"footprint at {fr}: {len(TRAP_PAD_RELS) * len(TRAP_DELTAS)} trapezoid "
+              f"pads (pad at {'/'.join(map(str, TRAP_PAD_RELS))} to it, deltas "
+              f"x, y, both, zero): box and outline == text"
+              + (f" -- {len(bad[fr])} differ, first (pad {first[0]}, delta "
+                 f"{first[1]}): kipy {first[2]} text {first[3]}" if first else ""))
+
+    # The front/inner/back stack: growth is the max |delta| over the layers.
+    tt = txt.footprints['T1'].pads[0]
+    kt = make_pad('1', (70, 70), bt.PT_PTH, 'SIG',
+                  [bt.BL_F_Cu, bt.BL_In1_Cu, bt.BL_B_Cu, bt.BL_F_Mask, bt.BL_B_Mask],
+                  bt.PSS_TRAPEZOID, (2, 1.5), drill=0.6,
+                  extra_layers=[(bt.BL_In1_Cu, (2, 1.5)), (bt.BL_B_Cu, (2, 1.5))])
+    kt.padstack.type = bt.PST_FRONT_INNER_BACK
+    for cl, (dx, dy) in zip(kt.padstack.proto.copper_layers,
+                            ((0, 0.2), (0, 0.2), (0.5, 0.8))):
+        cl.shape = bt.PSS_TRAPEZOID
+        cl.trapezoid_delta.x_nm, cl.trapezoid_delta.y_nm = nm(dx), nm(dy)
+    kt.padstack.proto.angle.value_degrees = 90
+    it = build(kt, 'T1', 70, 70, 90)
+    check(not tt.polygons and (r6(tt.size_x), r6(tt.size_y)) == (r6(1.5 + 0.5), r6(2 + 0.8)),
+          f"the fixture is the case: the text parse grows the front/inner/back pad "
+          f"by B.Cu's delta and gives it no outline ({tt.size_x:g} x {tt.size_y:g})")
+    check(it is not None and _pad_key(it) == _pad_key(tt),
+          f"front/inner/back trapezoid: kipy {None if it is None else _pad_key(it)} "
+          f"== text {_pad_key(tt)}")
+
+    tc = txt.footprints['CH1'].pads[0]
+    kc = make_pad('1', (80, 70), bt.PT_SMD, 'SIG', [bt.BL_F_Cu],
+                  bt.PSS_CHAMFEREDRECT, (2, 1))
+    cl = kc.padstack.proto.copper_layers[0]
+    cl.corner_rounding_ratio, cl.chamfer_ratio = 0.25, 0.2
+    cl.chamfered_corners.top_left = cl.chamfered_corners.bottom_right = True
+    kc.padstack.proto.angle.value_degrees = 120
+    ic = build(kc, 'CH1', 80, 70, 90)
+    check(bool(tc.polygons) and ic is not None and _pad_key(ic) == _pad_key(tc),
+          f"#1450 chamfered pad (absolute angle 120) in a footprint at 90: "
+          f"kipy {None if ic is None else _pad_key(ic)} == text {_pad_key(tc)}")
+
+
+CIRCLE_BOARD_RADII = ((0.05, True), (0.3, False), (0.8, True), (2.5, False), (7, True))
+CIRCLE_FP_ROTS = (0, 37, 90, -120)
+CIRCLE_FP_LOCAL = ((1.5, 0.5), 0.8)    # the fp_circle's local centre and radius
+
+
+def _circle_fp_poses():
+    return [(fr, side) for fr in CIRCLE_FP_ROTS for side in ('F.Cu', 'B.Cu')]
+
+
+def _circle_text_board():
+    rows = ['(kicad_pcb (version 20260206) (generator "pcbnew")',
+            '  (general (thickness 1.6))',
+            '  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (1 "F.Mask" user)'
+            ' (5 "F.SilkS" user) (25 "Edge.Cuts" user))',
+            '  (net 0 "") (net 1 "SIG")']
+    for i, (r, filled) in enumerate(CIRCLE_BOARD_RADII):
+        cx, cy = 10 + 16 * i, 10
+        rows.append(f'  (gr_circle (center {cx} {cy}) (end {cx + r} {cy}) '
+                    f'(stroke (width 0.1) (type solid)) (fill {"solid" if filled else "none"})'
+                    f' (layer "F.Cu"))')
+    (lx, ly), r = CIRCLE_FP_LOCAL
+    for i, (fr, side) in enumerate(_circle_fp_poses()):
+        rows.append(
+            f'  (footprint "lib:RING" (layer "{side}") (at {10 + 10 * i} 40 {fr})\n'
+            f'    (property "Reference" "RING{i}" (at 0 0) (layer "F.SilkS"))\n'
+            f'    (pad "1" smd rect (at 0 0 {fr}) (size 0.6 0.6) (layers "{side}")'
+            f' (net 1 "SIG"))\n'
+            f'    (fp_circle (center {lx} {ly}) (end {lx + r} {ly})'
+            f' (stroke (width 0.2) (type solid)) (fill none) (layer "{side}")))')
+    return '\n'.join(rows) + '\n)\n'
+
+
+def _circle_kipy_board():
+    b = FakeBoard()
+    for i, (r, filled) in enumerate(CIRCLE_BOARD_RADII):
+        cx, cy = 10 + 16 * i, 10
+        b.shapes.append(circle_shape((cx, cy), (cx + r, cy), bt.BL_F_Cu, 0.1, filled))
+    (lx, ly), r = CIRCLE_FP_LOCAL
+    for i, (fr, side) in enumerate(_circle_fp_poses()):
+        bl = bt.BL_F_Cu if side == 'F.Cu' else bt.BL_B_Cu
+        fx, fy = 10 + 10 * i, 40
+        fp = FootprintInstance()
+        fp.position = vec(fx, fy)
+        fp.proto.orientation.value_degrees = fr
+        fp.layer = bl
+        fp.reference_field.text.value = f'RING{i}'
+        p = make_pad('1', (fx, fy), bt.PT_SMD, 'SIG', [bl],
+                     bt.PSS_RECTANGLE, (0.6, 0.6))
+        p.padstack.proto.copper_layers[0].layer = bl
+        p.padstack.proto.angle.value_degrees = fr
+        fp.definition.add_item(p)
+        # A flipped footprint's file numbers are already mirrored, so its
+        # board points are the same turn and shift as a front one's.
+        c = g(fx, fy, fr, lx, ly)
+        e = g(fx, fy, fr, lx + r, ly)
+        fp.definition.add_item(circle_shape(c, e, bl, 0.2, False))
+        fp.definition._pack()
+        b.fps.append(fp)
+    return b
+
+
+def test_circle_outlines(tmp):
+    """#2110 on the kipy builder: every copper circle -- a board gr_circle or
+    a pad-bearing footprint's fp_circle -- is `circle_outline_points`' n-gon
+    in the board frame, so the text parse and the kipy build agree segment
+    for segment."""
+    path = os.path.join(tmp, 'circles.kicad_pcb')
+    with open(path, 'w', encoding='utf-8', newline='\n') as f:
+        f.write(_circle_text_board())
+    txt = kp.parse_kicad_pcb(path)
+    orig = adapter.get_board_full_path
+    adapter.get_board_full_path = lambda *a, **k: path
+    try:
+        ipc = kp.build_pcb_data_from_board(_circle_kipy_board())
+    finally:
+        adapter.get_board_full_path = orig
+    tname = {nid: n.name for nid, n in txt.nets.items()}
+    iname = {nid: n.name for nid, n in ipc.nets.items()}
+    tname[0] = iname[0] = ''
+
+    def per_circle(pcb, name_of):
+        """{(centre, radius, owner): [segment, ...] in emission order}."""
+        out = {}
+        for s in pcb.segments:
+            if s.graphic and s.graphic_kind == 'circle':
+                cx, cy, cr = s.graphic_circle
+                key = (round(cx, 5), round(cy, 5), round(cr, 5), s.owner_ref or '')
+                out.setdefault(key, []).append(s)
+        return out
+
+    def outline_gap(a_segs, b_segs, a_names, b_names):
+        """The largest endpoint difference in mm, or None when the two are
+        not the same polygon (vertex count, width, layer, net, fill)."""
+        if len(a_segs) != len(b_segs):
+            return None
+        gap = 0.0
+        for a, b in zip(a_segs, b_segs):
+            if ((r6(a.width), a.layer, a_names.get(a.net_id), bool(a.graphic_filled))
+                    != (r6(b.width), b.layer, b_names.get(b.net_id),
+                        bool(b.graphic_filled))):
+                return None
+            gap = max(gap, abs(a.start_x - b.start_x), abs(a.start_y - b.start_y),
+                      abs(a.end_x - b.end_x), abs(a.end_y - b.end_y))
+        return gap
+
+    tc, ic = per_circle(txt, tname), per_circle(ipc, iname)
+    want = len(CIRCLE_BOARD_RADII) + len(_circle_fp_poses())
+    tn = sorted(len(v) for v in tc.values())
+    check(len(tc) == want and tn and tn[0] == 16 and tn[-1] > 16,
+          f"the fixture is the case: the text parse draws {len(tc)}/{want} circles "
+          f"as n-gons of {tn} segments (the 16 floor and more than 16)")
+    check(set(ic) == set(tc),
+          f"the same circles on both paths (kipy {len(ic)}, text {len(tc)})")
+    # kipy hands over a rotated footprint's circle in integer nanometres
+    # (KiCad's own grid) where the text parser turns the file's local numbers
+    # in float: 0.3 nm apart here. 10 nm holds that and nothing else -- a
+    # vertex phase or count change moves the endpoints by microns.
+    tol = 1e-5
+    diff = []
+    for k in tc:
+        gap = outline_gap(ic.get(k, []), tc[k], iname, tname)
+        if gap is None or gap > tol:
+            diff.append((k, len(ic.get(k, ())), len(tc[k]), gap))
+    check(not diff,
+          f"every circle's outline is the text parser's, vertex for vertex "
+          f"(within {tol * 1e6:g} nm)"
+          + (f" -- {len(diff)} differ, (circle, kipy n, text n, gap mm): {diff[:3]}"
+             if diff else ""))
+    fp_keys = [k for k in tc if k[3].startswith('RING')]
+    check(len(fp_keys) == len(_circle_fp_poses()),
+          f"each rotated footprint's fp_circle, front and flipped, is modelled "
+          f"({len(fp_keys)})")
+
+
 def test_negative_controls(b):
     """The old readers' failures, reproduced, so a passing check above is the
     port and not the fixture."""
@@ -1041,6 +1331,10 @@ def main():
         test_padstack_layer_copper_and_join(tmp)
         print("K. chamfered pads (#1450), carried windows (#1409), edge arcs (#1404)")
         test_main_round_ports(tmp)
+        print("M. trapezoid pads (#2103), a chamfered pad in a rotated footprint (#1450)")
+        test_trapezoid_pads(tmp)
+        print("N. copper circle outlines (#2110)")
+        test_circle_outlines(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     if FAILS:
@@ -1048,7 +1342,7 @@ def main():
         return 1
     print("\nPASS  kipy builder parity with the text parser (#1268 #1279 #1164 "
           "#967 #1248 #1211 #481 #304 #829 #337 #908 #1329, zone_connect, "
-          "copper_box, #1450 #1409 #1404)")
+          "copper_box, #1450 #1409 #1404 #2103 #2110)")
     return 0
 
 

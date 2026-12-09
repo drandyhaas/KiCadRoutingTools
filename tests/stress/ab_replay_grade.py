@@ -720,6 +720,24 @@ def _fmt(v):
     return "-" if v is None else str(v)
 
 
+def web_delta(o, n):
+    """(web delta, the two floors when they differ else None) for one board's
+    pair of rows (#406, #2118). Each arm's kicad_connection_width is graded at
+    that arm's OWN floor -- its .kicad_pro's min_track_width, which the
+    post-route ledger lowers to the thinnest track that run laid -- so an arm
+    that avoided one thin escalated track grades its copper on a stricter
+    ruler. Two floors are two rulers (as graded_clearance): the delta is 0
+    then, and the caller says why. A count or floor missing on either side
+    contributes nothing / compares as before. ab_wave_report calls this too,
+    so the two graders cannot diverge."""
+    ocw, ncw = o.get("kicad_connection_width"), n.get("kicad_connection_width")
+    ocwm, ncwm = o.get("connection_width_min"), n.get("connection_width_min")
+    if (ocwm is not None and ncwm is not None
+            and abs(float(ocwm) - float(ncwm)) > 1e-9):
+        return 0, (ocwm, ncwm)
+    return ((ncw - ocw) if (ocw is not None and ncw is not None) else 0), None
+
+
 def compare(old_json, new_json):
     old = {r["board"]: r for r in json.loads(Path(old_json).read_text())}
     new = {r["board"]: r for r in json.loads(Path(new_json).read_text())}
@@ -765,7 +783,7 @@ def compare(old_json, new_json):
         dd = (nd - od) if (od is not None and nd is not None) else 0
         cd = (ni - oi) if (oi is not None and ni is not None) else 0  # incomplete-net delta
         ocw, ncw = _cw(o), _cw(n)
-        cwd = (ncw - ocw) if (ocw is not None and ncw is not None) else 0  # web delta (#406)
+        cwd, web_floors = web_delta(o, n)   # (#406; 0 at two floors, #2118)
         drc_delta += dd; incompl_delta += cd; cw_delta += cwd
         # coupled diff-pair count (fewer coupled = quality regression)
         ocp, ncp = o.get("diff_pairs_coupled"), n.get("diff_pairs_coupled")
@@ -806,6 +824,9 @@ def compare(old_json, new_json):
         # 0.254 its route step asked for, reports 49. Name it rather than
         # quietly re-grading: which arm is right is a question about the
         # WRITEBACK, and the answer is not always the higher floor.
+        if web_floors:
+            flag += (f"  (web floors differ {web_floors[0]} vs {web_floors[1]}: "
+                     f"connw {_fmt(ocw)} -> {_fmt(ncw)} not counted)")
         ogc, ngc = o.get("graded_clearance"), n.get("graded_clearance")
         if (ogc is not None and ngc is not None
                 and abs(float(ogc) - float(ngc)) > 1e-9):

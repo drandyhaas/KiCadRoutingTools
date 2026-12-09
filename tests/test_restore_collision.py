@@ -76,6 +76,22 @@ def run():
     check("5b parallel within clearance refused",
           _saved_route_collides(saved5, _pcb([far5]), [93], clearance=0.1))
 
+    # 6. Copper laid AT the clearance is no collision: two 0.1 mm tracks on the grid, 0.2 mm between centres, read
+    #    0.19999999999998863 apart in floating point (a USB pair member put back beside a debug net the run laid
+    #    exactly at 0.1; the refused restore left the member open). 1 um short of the clearance still collides.
+    saved6 = {'new_segments': [_seg(155.1, 111.7, 155.1, 113.15, net=93, w=0.1)], 'new_vias': []}
+    at = _seg(154.9, 112.65, 154.9, 113.3, net=45, w=0.1)
+    check("6a a track exactly at the clearance is no collision",
+          not _saved_route_collides(saved6, _pcb([at]), [93], clearance=0.1))
+    short = _seg(154.901, 112.65, 154.901, 113.3, net=45, w=0.1)
+    check("6b 1 um short of the clearance collides",
+          _saved_route_collides(saved6, _pcb([short]), [93], clearance=0.1))
+    # (0.35 mm between the centres of two 0.25 vias reads 0.3499999999999943)
+    vsaved = {'new_segments': [], 'new_vias': [_via(155.275, 112.9, net=93, size=0.25)]}
+    check("6c two vias exactly at the clearance are no collision",
+          not _saved_route_collides(vsaved, _pcb([], [_via(154.925, 112.9, net=45, size=0.25)]), [93],
+                                    clearance=0.1))
+
     print("=" * 60)
     if fails:
         for f in fails:
@@ -84,8 +100,8 @@ def run():
         return 1
     print("  PASS  refuses restores that short other-net copper (collinear seg,")
     print("        via-on-trace, within-clearance parallel); allows same-net and")
-    print("        clear restores")
-    print("\n6/6 checks passed")
+    print("        clear restores, and copper laid at the clearance itself")
+    print("\n9/9 checks passed")
     return 0
 
 

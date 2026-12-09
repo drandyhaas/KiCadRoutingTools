@@ -12,11 +12,20 @@
    form neither shape are not.
 3. `analyze` on in-repo boards: planes on B.Cu for 2 layers and on the first
    two inner layers for 4+, plane layers priced up, fine-pitch parts fanned
-   out on the fine grid.
+   out on the fine grid. `kept_pours`: a pour the board already has of a
+   planned plane is kept as drawn when it covers half the board or more,
+   and a planned plane with only a local fill redraws them all.
+   `lattice_plan`: a fine-pitch four-sided part is nudged onto the 0.1 mm
+   grid (place_pose takes the move, after which none is needed) and the
+   board plans 0.1; a part held (--keep-placement), with copper on its pads,
+   or a fine grid array keeps the board on 0.05 and says why.
 4. `route_passes` with a scripted chain: a pass is kept when it ranks above
    the best so far, fewer open nets first, then fewer DRC; --finish keeps the input
    unless a pass beats it; the iteration budget is a forecast from reported
-   counts, and a pass that reports none starts no other.
+   counts, and a pass that reports none starts no other. With route groups
+   (a .kicad_dru rule keeping nets apart) a pass is one call per group, each
+   from the board the one before laid, its iterations summed, and a pass not
+   kept leaves the chain on the best board.
 5. --effort-factor refuses a non-finite or negative value.
 6. Real runs on splitflap_driver: end to end, --finish, and --finish on a
    board inside the output's own work directory with a stale sibling at the
@@ -257,6 +266,86 @@ def test_analyze():
            f"glasgow: IO bank supplies no pattern names are rails by their power pins ({c['power_nets']})")
 
 
+def test_kept_pours():
+    """A board's own pour of a planned plane is kept as drawn when it covers
+    half the board or more; a local fill of a planned plane redraws them all."""
+    print("kept pours")
+
+    def Z(net, layer, w, h):
+        return SimpleNamespace(net_name=net, layer=layer,
+                               polygon=[(0, 0), (w, 0), (w, h), (0, h)])
+    planes = [('GND', 'B.Cu')]
+    expect(AP.kept_pours(planes, [Z('GND', 'B.Cu', 90, 90)], 100 * 100) == planes,
+           "a pour over 81% of the board is the plane: kept")
+    expect(AP.kept_pours(planes, [Z('GND', 'B.Cu', 10, 10)], 100 * 100) == [],
+           "a 1% local fill: redrawn")
+    expect(AP.kept_pours(planes, [Z('GND', 'B.Cu', 10, 10), Z('GND', 'B.Cu', 90, 90)],
+                         100 * 100) == planes,
+           "a local fill beside the plane-sized pour: the plane is there, kept")
+    expect(AP.kept_pours(planes, [Z('GND', 'F.Cu', 90, 90), Z('VCC', 'B.Cu', 90, 90)],
+                         100 * 100) == [],
+           "another layer's pour or another net's: nothing to keep")
+    p4 = [('GND', 'In1.Cu'), ('VCC', 'In2.Cu')]
+    expect(AP.kept_pours(p4, [Z('GND', 'In1.Cu', 90, 90), Z('VCC', 'In2.Cu', 20, 20)],
+                         100 * 100) == [],
+           "one planned plane only a local fill: none kept, the step keeps all or none")
+    a = AP.analyze(BOARD)
+    expect(a['kept_pours'] == [], f"splitflap: no pour of its own to keep ({a['kept_pours']})")
+
+
+def test_lattice_plan():
+    """A fine-pitch four-sided part is put on the 0.1 mm grid rather than the
+    board on 0.05: the move that puts its pin rows on the grid, or why not."""
+    print("lattice plan")
+    expect(AP._row_offset([179.65, 179.25, 180.05], 0.1) == -0.05 or
+           abs(AP._row_offset([179.65, 179.25, 180.05], 0.1) + 0.05) < 1e-9,
+           "a row 0.05 off the grid moves 0.05 back")
+    expect(AP._row_offset([0.0, 0.5, 1.0], 0.1) == 0.0, "a row on the grid stays")
+    expect(AP._row_offset([0.0, 0.35], 0.1) is None, "rows at two offsets: no one move")
+    expect(AP._row_offset([], 0.1) == 0.0, "no row along this axis: no move")
+
+    def plan(name, **kw):
+        with contextlib.redirect_stdout(io.StringIO()):
+            return AP.analyze(os.path.join(ROOT, 'kicad_files', name), **kw)
+    g = plan('glasgow_revC.kicad_pcb')
+    mv = g['moves'].get('U1')
+    expect(g['grid'] == 0.1 and g['lattice_parts'] == ['U1'] and mv
+           and abs(mv[0]) < 1e-9 and abs(mv[1] + 0.05) < 1e-9,
+           f"glasgow: U1 (0.5 mm QFN) nudged (0, -0.05) and the board on 0.1 ({g['grid']}, {g['moves']})")
+    rows = {r['tag']: r for r in AP.plan_steps(g)['steps']}
+    expect('align' in rows and 'U1' in rows['align']['what'],
+           f"glasgow: the plan carries the align step ({list(rows)})")
+    k = plan('glasgow_revC.kicad_pcb', keep_placement=True)
+    expect(k['grid'] == 0.05 and not k['moves'] and 'keep-placement' in k['fine_why'],
+           f"glasgow --keep-placement: no move, the board on 0.05 ({k['fine_why']})")
+    h = plan('haasoscope_pro_max_test.kicad_pcb')
+    expect(h['grid'] == 0.1 and h['moves'] == {} and h['lattice_parts'] == ['U2'],
+           f"haasoscope: U2 already on the grid, nothing moves ({h['moves']})")
+    q = plan('qfn_diffpair_escape.kicad_pcb')
+    expect(q['grid'] == 0.05 and 'copper already ends on its pads' in q['fine_why'],
+           f"copper on the part's pads: it stays, the board on 0.05 ({q['fine_why']})")
+    o = plan('orangecrab_ext_pll.kicad_pcb')
+    expect(o['grid'] == 0.05 and 'bga_fanout' in o['fine_why'],
+           f"a fine grid array keeps the board on 0.05 ({o['fine_why']})")
+
+    # the move itself: place_pose takes it, and the moved part needs none
+    with tempfile.TemporaryDirectory() as td:
+        out = os.path.join(td, 'moved.kicad_pcb')
+        dx, dy, x, y, _rot = mv
+        r = subprocess.run([sys.executable, '-X', 'utf8',
+                            os.path.join(ROOT, 'py_placer', 'place_pose.py'),
+                            os.path.join(ROOT, 'kicad_files', 'glasgow_revC.kicad_pcb'), out,
+                            'set', 'U1', f'{x + dx:.6f}', f'{y + dy:.6f}', '--allow-routed'],
+                           capture_output=True, text=True)
+        expect(r.returncode == 0 and os.path.isfile(out),
+               f"place_pose takes the nudge (exit {r.returncode}: {r.stdout[-200:]})")
+        if os.path.isfile(out):
+            with contextlib.redirect_stdout(io.StringIO()):
+                m = AP.analyze(out)
+            expect(m['moves'] == {} and m['grid'] == 0.1,
+                   f"the nudged part is on the grid: nothing more to move ({m['moves']})")
+
+
 class ScriptedChain(AP.ChainEvents):
     """Chain.run and Chain.grade replaced by a script: per pass
     (grade or None, iterations or None); `input` grades the starting board."""
@@ -337,6 +426,61 @@ def test_passes():
            "a fully connected input runs no pass")
     expect(_passes([(G(2), 100)], finish=True, input_grade=None) == (0, None, None),
            "an input that cannot be graded runs no pass")
+
+
+class GroupChain(AP.ChainEvents):
+    """A scripted chain that records each call: (tag, parent, the board it
+    read, its --nets) and returns out<n>; ITERS per call, GRADES per board."""
+
+    def __init__(self, iters, grades):
+        self.iters, self.grades = list(iters), grades
+        self.calls, self.cur, self.steps = [], 'in', []
+        self.last_iterations = None
+
+    def grade(self, board):
+        return self.grades[board]
+
+    def run(self, kind, args, tag, parent=None, hold=False):
+        self.calls.append((tag, parent, self.cur, args[args.index('--nets') + 1:args.index('--no-bga-zones')]))
+        self.deferred = getattr(self, 'deferred', []) + ['--defer-audits' in args]
+        self.last_iterations = self.iters[len(self.calls) - 1]
+        self.steps.append({'tag': tag, 'ok': True})
+        return f'out{len(self.calls)}', {}, {}
+
+    def accept(self, out):
+        self.cur = out
+
+
+def test_route_groups():
+    print("route_passes with route groups (a .kicad_dru rule keeping nets apart)")
+    groups = [['*', '!A', '!B'], ['A'], ['B']]
+    a = dict(clearance=0.1, track=0.1, via=0.45, drill=0.2, grid=0.1,
+             power_nets=[], congested=False, globs={}, route_groups=groups)
+    # pass 1: 40+30+30 = 100 iterations, 5 open; pass 2: 3 x 40, 3 open;
+    # pass 3 would make 100 + 120 + 120 > 2 x 100 and is not started
+    ch = GroupChain([40, 30, 30, 40, 40, 40], {'out3': G(5), 'out6': G(3)})
+    _, best, g = AP.route_passes(ch, a, ['F.Cu', 'B.Cu'], ['1', '1.5'])
+    expect([c[0] for c in ch.calls] == ['route', 'route_g2', 'route_g3',
+                                        'route_p2', 'route_p2_g2', 'route_p2_g3'],
+           f"each pass is one call per group, the first under the pass's own tag ({[c[0] for c in ch.calls]})")
+    expect([c[1] for c in ch.calls] == [None, 'route', 'route', None, 'route_p2', 'route_p2'],
+           "the added calls sit under the pass's row")
+    expect([c[3] for c in ch.calls[:3]] == groups, "each call routes its group's --nets")
+    expect(ch.deferred == [True, True, False, True, True, False],
+           f"every call of a pass but its last defers the end-of-run audits ({ch.deferred})")
+    expect([c[2] for c in ch.calls] == ['in', 'out1', 'out2', 'out3', 'out4', 'out5'],
+           "each call reads the board the one before it laid; a kept pass's board starts the next")
+    expect(best == 'out6' and g['open'] == 3 and len(ch.calls) == 6,
+           "the iteration budget sums a pass's calls: pass 3 not started (100 + 120 + 120 > 200)")
+    ch = GroupChain([40, 30, 30, 40, 40, 40], {'out3': G(5), 'out6': G(5)})
+    _, best, g = AP.route_passes(ch, a, ['F.Cu', 'B.Cu'], ['1', '1.5'])
+    expect(best == 'out3' and ch.cur == 'out3',
+           f"a pass not kept leaves the chain on the best board, not on its own last call's ({best}, {ch.cur})")
+    ch = GroupChain([100, 50, 10], {'out1': G(5), 'out2': G(3), 'out3': G(1)})
+    _, best, _ = AP.route_passes(ch, dict(a, route_groups=[]), ['F.Cu', 'B.Cu'], ['1', '1.5'])
+    expect([c[3] for c in ch.calls] == [['*']] * 3 and best == 'out3',
+           "no route groups: one '*' call per pass, as before")
+    expect(ch.deferred == [False] * 3, "...and none of them defers its audits")
 
 
 def _events(text):
@@ -555,7 +699,10 @@ def main():
     test_glob()
     test_fanout_parts()
     test_analyze()
+    test_kept_pours()
+    test_lattice_plan()
     test_passes()
+    test_route_groups()
     test_plane_layers()
     test_effort_factor()
     test_skip_reasons()

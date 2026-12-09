@@ -76,6 +76,10 @@ Engine parameters and defaults:
   reaches is gated on "Fix DRC settings" (#693).
 - `test_966_unset_clearance.py` — clearance resolution in every tab's shared
   config (#966).
+- `test_via_pair_parity_gui.py` — the via pair in every tab's shared config
+  against the one route.py hands `batch_route`: a class or explicit via whose
+  drill the fab floor pins holds the board's annular ring on both fronts
+  (#2113, `fab_tiers.resolve_via_pair`).
 - `test_1691_ceiling_fab_floor_gui.py` — a plan's Clearance ceiling below the
   physical fab floor is held at it: each tab's config, and the classes the route
   step writes, against the CLI's (#1691).
@@ -131,7 +135,11 @@ Live-board writeback and records: `test_900_live_class_clearance.py`,
 `test_1133_staged_save_widths.py` (all described below), and
 `test_ui_thread_save.py` — `save_board_on_ui_thread` marshals a save from a
 worker thread, and gives up instead of blocking when the UI thread is not
-pumping (#688).
+pumping (#688). `test_2104_copper_text_gui.py` — the Route and Planes tabs'
+real apply take board text off every copper layer to the same layer, knockout
+flag kept, as the CLI writer's `move_copper_text_to_silkscreen`, and leave it
+where it was with the shared Move copper text box unchecked (#2104). Seconds
+to run.
 
 The live model's re-sync between steps: `test_footprint_position_sync.py` and
 `test_1279_sense_branch_live.py` (below), `test_726_gui_sync.py` (both blocks
@@ -163,6 +171,17 @@ Apply the live board, saved as KiCad saves it, must grade as the CLI's output
 tracks and vias; a step made to fail (`KRT_AUTOROUTE_FAIL_STEPS`) must show in
 its row and the detail pane, a run that fails outright must say FAILED, and
 Stop must end a run mid-route. About two minutes.
+
+Bus tab: `test_bus_tab_gui.py` -- the REAL tab on a 12-net synthetic pair of
+ball arrays (`awx/synth_bus.py`): the page after Fanout; the step's python
+probed in a child (KiCad's own reported with why it is not ready, where it is
+not); `--find` lists the bus; the tab's command equals the CLI's argument for
+argument and, with REDO_MANIFEST set, is recorded as one manifest line; its
+events fill the rows and the gauges; its output grades as the CLI run's (the
+step's summary, check_connected, check_drc, the bus copper and locks to the
+nm); Apply, a one-step AI plan `bus` step through the real PlanExecutor, and
+Stop. Needs a python with OR-Tools for the step (`--python`, else
+`$KRT_BUS_PYTHON`, else python3 on PATH); exits 77 without one. About 90 s.
 
 AI Placement tab: `test_placement_apply_locks.py` (below),
 `test_placement_apply_graphics.py` (Apply lays tracks, never the result's

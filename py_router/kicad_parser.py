@@ -771,6 +771,25 @@ class Via:
                         print("    " + ln.rstrip().replace("\n", " | "))
                     break
 
+#: How many times a pass has rewritten the LAYER of a board segment in place
+#: (the stub layer switch and its revert). single_ended_routing's foreign-copper
+#: cache keys on this count rather than re-reading every segment's layer per
+#: check (#803's digest hashed all of them: 6.5 ms a check on a 100k-segment
+#: board, ~5,400 checks a route step). Every in-place `seg.layer = ...` on a
+#: segment that is in a board's list calls note_segment_layer_edit();
+#: tests/test_segment_layer_edits_noted.py holds the sites to it.
+_SEGMENT_LAYER_EDITS = [0]
+
+
+def note_segment_layer_edit() -> None:
+    """Record an in-place layer rewrite of a board segment (see above)."""
+    _SEGMENT_LAYER_EDITS[0] += 1
+
+
+def segment_layer_edits() -> int:
+    return _SEGMENT_LAYER_EDITS[0]
+
+
 @dataclass
 class Segment:
     """Represents a track segment."""
@@ -811,9 +830,9 @@ class Segment:
     drawn_width: Optional[float] = None
     # #962: the primitive this graphic segment came from ('line', 'arc',
     # 'poly', 'rect', 'circle'; '' for tracks), and for a circle its TRUE
-    # geometry, global (cx, cy, r). The outline emitter draws a circle as a
-    # 16-gon whose chord midpoints sit 1.9% of r inside the real curve, so a
-    # measurement taken on the chords under-reads a circle's reach.
+    # geometry, global (cx, cy, r). The outline emitter draws a circle as an
+    # inscribed n-gon (`circle_outline_points`, sagitta <= 5 um, #2110) whose
+    # chords still sit inside the real curve, so a reach measurement reads this.
     graphic_kind: str = ""
     graphic_circle: Optional[Tuple[float, float, float]] = None
     # #962: a closed graphic (poly/rect/circle) whose INTERIOR is copper, by
@@ -1823,6 +1842,64 @@ def chamfered_pad_from_text(pad_text: str, pad_shape: str, w: float, h: float,
                                     ratio, rratio * min(w, h))], rratio)
 
 
+def trapezoid_pad_polygon(cx: float, cy: float, w: float, h: float,
+                          dx: float, dy: float,
+                          abs_rotation_deg: float) -> List[Tuple[float, float]]:
+    """The copper outline of KiCad's trapezoid pad, in board mm (#2103).
+
+    `w` x `h` is the pad-frame `(size ...)` and (`dx`, `dy`) its
+    `(rect_delta ...)`: each corner moves by half the delta, as pcbnew's
+    PAD::BuildEffectiveShapes builds it -- dx shortens the +x side and
+    lengthens the -x side, dy widens the +y side and narrows the -y side.
+    The corners are turned by the pad's ABSOLUTE angle with KiCad's negate
+    convention (as chamfered_rect_polygon) about the copper centre (`cx`,
+    `cy`). Exact: a trapezoid has no curve."""
+    hx, hy, tx, ty = w / 2.0, h / 2.0, dx / 2.0, dy / 2.0
+    # Clockwise on screen from the top-left corner, as pcbnew lists them.
+    local = [(-hx + ty, -hy - tx), (hx - ty, -hy + tx),
+             (hx + ty, hy - tx), (-hx - ty, hy + tx)]
+    rad = math.radians(-abs_rotation_deg)
+    c, s = math.cos(rad), math.sin(rad)
+    return [(cx + x * c - y * s, cy + x * s + y * c) for x, y in local]
+
+
+def trapezoid_delta_from_text(pad_text: str, pad_layers: Sequence[str],
+                              board_copper: Sequence[str]):
+    """`((dx, dy), (grow_x, grow_y))` for a trapezoid pad block (#2103).
+
+    (dx, dy) is the base `(rect_delta ...)`, the one the outline is built
+    from; (grow_x, grow_y) is how far the pad-frame box must grow so it still
+    holds the copper -- |dy| across, |dx| along -- as the MAX over the copper
+    layers the pad is on, read from a KiCad 9 `(padstack ...)` the way
+    `_padstack_copper_size` reads sizes (build_pcb_data_from_board takes the
+    same max over PAD.GetDelta(layer))."""
+    delta_re = r'\(rect_delta\s+(%s)\s+(%s)\)' % (AT_NUM, AT_NUM)
+    pm = re.search(r'\(padstack\b', pad_text)
+    head = pad_text[:pm.start()] if pm else pad_text
+    m = re.search(delta_re, head)
+    base = (float(m.group(1)), float(m.group(2))) if m else (0.0, 0.0)
+    deltas = [base]
+    if pm:
+        blk = pad_text[pm.start():find_matching_paren(pad_text, pm.start())]
+        mm = re.search(r'\(mode\s+(\w+)\)', blk)
+        mode = mm.group(1) if mm else 'normal'
+        per = {}
+        for lm in re.finditer(r'\(layer\s+"([^"]+)"', blk):
+            lb = blk[lm.start():find_matching_paren(blk, lm.start())]
+            dm = re.search(delta_re, lb)
+            if dm:
+                per[lm.group(1)] = (float(dm.group(1)), float(dm.group(2)))
+        on = [ln for ln in board_copper if '*.Cu' in pad_layers or ln in pad_layers]
+        for ln in on:
+            if ln == 'F.Cu' or mode not in ('front_inner_back', 'custom'):
+                continue
+            if mode == 'front_inner_back':
+                deltas.append(per.get('B.Cu' if ln == 'B.Cu' else 'Inner', base))
+            else:
+                deltas.append(per.get(ln, base))
+    return base, (max(abs(d[1]) for d in deltas), max(abs(d[0]) for d in deltas))
+
+
 def _custom_pad_global_polygons(pad_text: str, global_x: float, global_y: float,
                                 pad_abs_rotation_deg: float):
     """Real copper outline(s) of a custom pad in GLOBAL board mm (issue #188).
@@ -2256,20 +2333,27 @@ def _pcbnew_custom_copper_is_anchor(pad, to_mm, eps: float = 1e-4) -> bool:
         return False
 
 
-def _pcbnew_chamfered_pad_polygons(pad, to_mm):
-    """`[outline]` in board mm for a live pcbnew chamfered-rect pad, else None
-    (#1450) -- `chamfered_pad_from_text` for the GUI path.
+def _pcbnew_effective_pad_polygons(pad, to_mm):
+    """`[outline]` in board mm for a live pcbnew chamfered-rect pad (#1450) or
+    trapezoid pad with a non-zero delta (#2103), else None --
+    `chamfered_pad_from_text` / `trapezoid_pad_polygon` for the GUI path.
 
     The outline is pcbnew's effective polygon, which tests/
-    test_1450_chamfered_pad_pcbnew.py holds the text path's
-    chamfered_rect_polygon to. Should pcbnew give none, the pad keeps its box
-    (as a custom pad does). A per-layer padstack is left to its box, as on the
-    text path."""
+    test_1450_chamfered_pad_pcbnew.py and test_2103_trapezoid_pad_pcbnew.py
+    hold the text path's builders to. Should pcbnew give none, the pad keeps
+    its box (as a custom pad does). A per-layer padstack is left to its box,
+    as on the text path."""
     try:
         import pcbnew as _pn
-        if pad.GetShape() != getattr(_pn, 'PAD_SHAPE_CHAMFERED_RECT', object()):
-            return None
-        if not pad.GetChamferPositions():
+        shape = pad.GetShape()
+        if shape == getattr(_pn, 'PAD_SHAPE_CHAMFERED_RECT', object()):
+            if not pad.GetChamferPositions():
+                return None
+        elif shape == getattr(_pn, 'PAD_SHAPE_TRAPEZOID', object()):
+            _d = pad.GetDelta(pad.GetLayer())
+            if not _d.x and not _d.y:
+                return None
+        else:
             return None
         if hasattr(pad, 'Padstack') and pad.Padstack().Mode() != _pn.PADSTACK.MODE_NORMAL:
             return None
@@ -2627,6 +2711,22 @@ def own_uuid_from_text(block_text: str) -> str:
     return ''
 
 
+# A FLAT footprint shape, matched whole: `(fp_xxx child child ...)` whose every
+# child is `(name atoms...)` or one level deeper (`(stroke (width w) (type t))`),
+# each atom a bare token or a quoted string with no paren and no backslash in
+# it. Such a block is balanced by construction and none of its parens is
+# quoted, so where this matches at a `(`, its end IS the paren
+# `find_matching_paren` walks to -- found in one C-level match instead of a
+# search per paren. A shape it does not fit (an fp_poly's nested pts, a string
+# with an escape) is walked as before. A board whose footprints carry their
+# mechanical drawings as tens of thousands of fp_lines (97 000 on one
+# eight-layer board, 17 of its 20 MB) spent most of every parse walking them.
+_FLAT_ATOM = r'(?:[^()"\\\s]+|"[^"\\()]*")'
+_FLAT_CHILD = r'\(\w+(?:\s+' + _FLAT_ATOM + r')*\s*\)'
+_FLAT_FP_SHAPE = re.compile(
+    r'\(fp_\w+(?:\s+(?:' + _FLAT_CHILD + r'|\(\w+(?:\s+' + _FLAT_CHILD + r')+\s*\)))+\s*\)')
+
+
 def find_matching_paren(content: str, open_idx: int) -> int:
     """Return the index just past the ``)`` matching the ``(`` at ``open_idx``.
 
@@ -2647,6 +2747,7 @@ def find_matching_paren(content: str, open_idx: int) -> int:
     n = len(content)
     search = _PAREN_OR_QUOTE.search
     find_quote = content.find
+    flat = _FLAT_FP_SHAPE.match
     while True:
         m = search(content, i)
         if m is None:
@@ -2654,6 +2755,15 @@ def find_matching_paren(content: str, open_idx: int) -> int:
         j = m.start()
         c = content[j]
         if c == '(':
+            if content.startswith('(fp_', j):
+                # a flat shape, matched whole (_FLAT_FP_SHAPE): the walk's own
+                # end of it. At depth 0 it is the block asked for.
+                ms = flat(content, j)
+                if ms is not None:
+                    if depth == 0:
+                        return ms.end()
+                    i = ms.end()
+                    continue
             depth += 1
             i = j + 1
         elif c == ')':
@@ -2886,6 +2996,31 @@ def extract_stackup(content: str) -> List[StackupLayer]:
 #: What asks whether a ring fits the bounds reads the bounds at the ring's sag
 #: (`floorplan.outline_state`).
 BOUNDS_CHORD_EPS = 0.005
+
+
+def circle_outline_points(cx: float, cy: float, r: float,
+                          eps: float = 0.005) -> List[Tuple[float, float]]:
+    """The vertices of a copper circle's outline: an INSCRIBED n-gon about
+    (cx, cy), first vertex at angle 0.
+
+    A fixed 16-gon left its chord midpoints 1.9% of r inside the real curve
+    (#2110): a via KiCad measures 0.172 mm from a 1.6 mm circle read 0.203 mm
+    off the chords, so the router placed it and check_drc graded it clean at
+    clearance 0.2. n is chosen for a sagitta of at most `eps` (5 um, as
+    `_arc_to_segments` and the pad anchor circle use), never fewer than 16,
+    rounded up to a multiple of 8 so a vertex still sits at every 45 degrees,
+    and capped at 512 as `_arc_to_segments` is. The polygon stays inscribed --
+    it never exceeds the real copper, so it adds no phantom graze. n is
+    computed from r rounded to 1 um, so the text and pcbnew parse paths, whose
+    radii differ in the last float bits, pick the same n.
+    """
+    rq = round(r, 3)
+    n = 16
+    if rq > eps:
+        n = max(16, int(math.ceil(math.pi / math.acos(1.0 - eps / rq))))
+        n = min(512, -(-n // 8) * 8)
+    return [(cx + r * math.cos(2.0 * k * math.pi / n),
+             cy + r * math.sin(2.0 * k * math.pi / n)) for k in range(n)]
 
 
 def _arc_to_segments(start: Tuple[float, float], mid: Tuple[float, float],
@@ -3421,6 +3556,34 @@ def footprint_copper_is_functional(pad_count: int) -> bool:
     counts pads in its own idiom and there is nothing else to disagree about.
     """
     return pad_count > 0
+
+
+_INNER_COPPER_LAYER_RE = re.compile(r'In\d+\.Cu')
+
+
+def copper_text_destination(layer: str):
+    """The layer board-level text on copper layer `layer` is MOVED to, or
+    None when `layer` is not copper (#2104).
+
+    Board text (`gr_text`, `gr_text_box`) is not modelled as copper, so a
+    text left on a copper layer is a short the router never saw. The writers
+    therefore move it off copper rather than model it: F.Cu -> F.SilkS,
+    B.Cu -> B.SilkS (kept visible on the matching face), and any INNER
+    copper layer -> Cmts.User (an inner layer has no silkscreen). A
+    knockout text is moved like any other; the caller keeps its knockout
+    flag, which KiCad loads on the destination layer.
+
+    Takes a canonical layer NAME, so the CLI writer (file text) and the GUI
+    mover (pcbnew layer id -> `BOARD.GetStandardLayerName`) ask the same
+    question and cannot answer it differently.
+    """
+    if layer == 'F.Cu':
+        return 'F.SilkS'
+    if layer == 'B.Cu':
+        return 'B.SilkS'
+    if _INNER_COPPER_LAYER_RE.fullmatch(layer or ''):
+        return 'Cmts.User'
+    return None
 
 
 def _footprint_edge_points(content: str, chord_eps: float = BOUNDS_CHORD_EPS
@@ -5334,6 +5497,15 @@ def extract_footprints_and_pads(content: str, nets: Dict[int, Net],
             # geometry stays exact; genuine diagonal pads keep a residual
             # rect_rotation the obstacle/DRC geometry applies.
             _frame_size = (size_x, size_y)  # pad frame, for a chamfer (#1450)
+            # A trapezoid (#2103): its `(rect_delta dx dy)` moves each corner
+            # by half the delta, so the copper reaches |dy|/2 past the size
+            # across and |dx|/2 along. Grow the box to hold it, for every
+            # reader that takes the box; the exact outline is set below.
+            _trap_delta = None
+            if pad_shape == 'trapezoid':
+                _trap_delta, (_gx, _gy) = trapezoid_delta_from_text(
+                    pad_text, pad_layers, board_copper)
+                size_x, size_y = size_x + _gx, size_y + _gy
             if not custom_resolved:
                 size_x, size_y, rect_rotation = _resolve_pad_rect(size_x, size_y, pad_rotation)
 
@@ -5442,6 +5614,13 @@ def extract_footprints_and_pads(content: str, nets: Dict[int, Net],
                 if _chamfered is not None:
                     pad_polygons, roundrect_rratio = _chamfered
                     pad_shape = 'roundrect'
+            elif (_trap_delta is not None and any(_trap_delta)
+                  and not re.search(r'\(padstack\s', pad_text)):
+                # The trapezoid's own outline (#2103). A per-layer padstack is
+                # left to its grown box, as a chamfered one is.
+                pad_polygons = [trapezoid_pad_polygon(
+                    global_x, global_y, _frame_size[0], _frame_size[1],
+                    _trap_delta[0], _trap_delta[1], pad_rotation)]
 
             pad = Pad(
                 component_ref=reference,
@@ -5787,7 +5966,8 @@ _VIA_PREFIX_RE = re.compile(
 # -- the same disappearance #748 is about, by a different route.
 _VIA_NET_RE = re.compile(r'\(net\s+(?:"((?:[^"\\]|\\.)*)"|(\d+))\)')
 _VIA_UUID_RE = re.compile(r'\(uuid\s+"([^"]+)"\)')
-_VIA_FREE_RE = re.compile(r'\(free\s+yes\)')
+# KiCad 8+ writes `(free yes)`; KiCad 6/7 wrote a bare `(free)` (#2067).
+_VIA_FREE_RE = re.compile(r'\(free(?:\s+yes)?\s*\)')
 # KiCad's via type is a bare word of the via block (`(via micro (at ...`,
 # `(via buried ...`); a block with none is a THROUGH via. KiCad 9 writes
 # `blind` for its BLIND_BURIED type; KiCad 10 also writes `buried`.
@@ -7017,9 +7197,8 @@ def extract_segments(content: str, name_to_id: Dict[str, int] = None) -> List[Se
                     c, e = _xy(blk, 'center'), _xy(blk, 'end')
                     if c and e:
                         r = math.hypot(e[0] - c[0], e[1] - c[1])
-                        _emit_outline([(c[0] + r * math.cos(k * math.pi / 8),
-                                        c[1] + r * math.sin(k * math.pi / 8))
-                                       for k in range(16)], w, layer, nid, uuid,
+                        _emit_outline(circle_outline_points(c[0], c[1], r),
+                                      w, layer, nid, uuid,
                                       kind='circle', circle=(c[0], c[1], r),
                                       filled=_shape_filled(blk, 'circle', w))
 
@@ -7072,6 +7251,13 @@ def extract_segments(content: str, name_to_id: Dict[str, int] = None) -> List[Se
 
             _mark_from = len(segments)
             for tag, blk in _footprint_shapes(_gcontent, _fstart, fp_text):
+                if '.Cu"' not in blk:
+                    # no quoted name ends in .Cu, so _blk_fields would give no
+                    # copper layer (its names are the quoted tokens of the
+                    # layer / layers field): the shape is skipped as below,
+                    # without its four field searches. Most shapes of a
+                    # footprint are silk, fab and user drawings.
+                    continue
                 layers, w, nid, uuid = _blk_fields(blk)
                 if not layers:
                     continue
@@ -7123,10 +7309,13 @@ def extract_segments(content: str, name_to_id: Dict[str, int] = None) -> List[Se
                         if c and e:
                             r = math.hypot(e[0] - c[0], e[1] - c[1])
                             _gc = _g(*c)
+                            # Vertices in the BOARD frame (board angle 0,
+                            # 360/n, ...) about the transformed centre, as the
+                            # live path builds them, so a footprint at any
+                            # rotation gives both paths one outline.
                             _emit_outline(
-                                [_g(c[0] + r * math.cos(k * math.pi / 8),
-                                    c[1] + r * math.sin(k * math.pi / 8))
-                                 for k in range(16)], w, layer, nid, uuid,
+                                circle_outline_points(_gc[0], _gc[1], r),
+                                w, layer, nid, uuid,
                                 kind='circle', circle=(_gc[0], _gc[1], r),
                                 filled=_shape_filled(blk, 'circle', w))
             # Tag afterwards rather than threading an owner through
@@ -7143,6 +7332,42 @@ def _iter_zone_blocks(content: str):
     (`_iter_zone_spans` without the offset)."""
     for _at, body, in_footprint in _iter_zone_spans(content):
         yield body, in_footprint
+
+
+_ZONE_START = re.compile(r'\r?\n([\t ]*)\(zone(?=[\s(])')
+
+
+def _zone_starts(content: str):
+    """The matches `re.finditer(_ZONE_START, content)` gives, in its order,
+    found from each `(zone` by `str.find` instead of trying the pattern at
+    every line break of the file (a 20 MB board has half a million, and the
+    scan ran forty times a parse).
+
+    A match of the pattern ends at a `(zone` and begins at the line break
+    before the run of tabs and spaces in front of it -- at the `\r` of a
+    `\r\n`. So each `(zone` is walked back over its indentation to that line
+    break and the pattern is tried there alone; a `(zone` with anything else
+    before it on its line, or with no token boundary after it, matches
+    nowhere, as in the scan. Matches cannot overlap (each ends at its own
+    `(zone`), so finditer's leftmost-first order is the order of the `(zone`s.
+    """
+    pos = 0
+    while True:
+        i = content.find('(zone', pos)
+        if i < 0:
+            return
+        pos = i + 5
+        j = i
+        while j > 0 and content[j - 1] in '\t ':
+            j -= 1
+        if j == 0 or content[j - 1] != '\n':
+            continue
+        j -= 1
+        if j > 0 and content[j - 1] == '\r':
+            j -= 1
+        m = _ZONE_START.match(content, j)
+        if m is not None and m.end() == i + 5:
+            yield m
 
 
 def _iter_zone_spans(content: str):
@@ -7168,9 +7393,8 @@ def _iter_zone_spans(content: str):
     # polygon points are stored in BOARD coordinates, except under a
     # `(transform ...)` pose, where they are in the footprint's own frame and
     # are carried to the board here.
-    zone_start_pattern = r'\r?\n([\t ]*)\(zone(?=[\s(])'
     own_frame = None
-    for start_match in re.finditer(zone_start_pattern, content):
+    for start_match in _zone_starts(content):
         indent = start_match.group(1)
         in_footprint = indent.count('\t') >= 2 or \
             ('\t' not in indent and len(indent) >= 4)
@@ -8071,6 +8295,7 @@ def release_text_caches() -> None:
 # KRT_PARSE_CACHE=0 turns it off.
 _PARSE_CACHE = collections.OrderedDict()
 _PARSE_CACHE_SIZE = 4
+_PARSE_CACHE_LOCK = threading.Lock()
 
 
 def _parse_cache_key(filepath, guide_layer, keepout_layer):
@@ -8086,7 +8311,8 @@ def _parse_cache_key(filepath, guide_layer, keepout_layer):
 
 def clear_parse_cache() -> None:
     """Forget every cached parse (tests that patch the parser's internals)."""
-    _PARSE_CACHE.clear()
+    with _PARSE_CACHE_LOCK:
+        _PARSE_CACHE.clear()
 
 
 class _ParseOutputTee:
@@ -8139,13 +8365,19 @@ def parse_kicad_pcb(filepath: str, guide_layer: str = "User.1",
 
     Returns:
         PCBData object containing all parsed data
+
+    A board whose text was parsed before in this process (the same path, the
+    same bytes, the same layers) is answered from that parse (`_PARSE_CACHE`):
+    a copy of its own, as a fresh parse would be.
     """
     global _PARSE_MEMO
     key = _parse_cache_key(filepath, guide_layer, keepout_layer)
     if key is not None:
-        hit = _PARSE_CACHE.get(key)
+        with _PARSE_CACHE_LOCK:
+            hit = _PARSE_CACHE.get(key)
+            if hit is not None:
+                _PARSE_CACHE.move_to_end(key)
         if hit is not None:
-            _PARSE_CACHE.move_to_end(key)
             blob, said = hit
             for err, text in said:
                 (sys.stderr if err else sys.stdout).write(text)
@@ -8168,9 +8400,10 @@ def parse_kicad_pcb(filepath: str, guide_layer: str = "User.1",
         except Exception:
             blob = None
         if blob is not None:
-            _PARSE_CACHE[key] = (blob, tuple(tee.said))
-            while len(_PARSE_CACHE) > _PARSE_CACHE_SIZE:
-                _PARSE_CACHE.popitem(last=False)
+            with _PARSE_CACHE_LOCK:
+                _PARSE_CACHE[key] = (blob, tuple(tee.said))
+                while len(_PARSE_CACHE) > _PARSE_CACHE_SIZE:
+                    _PARSE_CACHE.popitem(last=False)
     return pcb
 
 
@@ -8818,17 +9051,20 @@ def _resolve_net_to_class(net_name: str, patterns: List[Tuple[str, str]],
     """Match a net to its class using KiCad's lookup order.
 
     1. explicit assignment in `netclass_assignments`
-    2. first matching glob in `netclass_patterns`
+    2. first matching entry in `netclass_patterns`, by KiCad's own rule
+       (`design_rules.netclass_pattern_matches`, #2102: a wildcard or a
+       regular expression, as KiCad reads it -- never a bare fnmatch glob,
+       which put regex-pattern classes on the wrong nets)
     3. fallback 'Default'
     """
     if not net_name:
         return "Default"
     if net_name in explicit:
         return explicit[net_name]
-    from fnmatch import fnmatchcase
+    from design_rules import netclass_pattern_matches
     for pat, cls in patterns:
         try:
-            if fnmatchcase(net_name, pat):
+            if netclass_pattern_matches(pat, net_name):
                 return cls
         except Exception:
             continue
@@ -10567,13 +10803,51 @@ def _build_pad_from_kipy(pad, reference: str, fp_x: float, fp_y: float,
             if ext_y > 0:
                 size_y = max(size_y, 2.0 * ext_y)
 
-        total_rotation = (pad_rotation + fp_rotation) % 360
+        # The padstack angle is the pad's ABSOLUTE board angle (as
+        # _resolve_pad_rect below reads it): do NOT add the footprint's
+        # again (#369 A4, as the text parser and main's pcbnew builder hold
+        # it). Adding it turned every pad of a rotated footprint -- its
+        # rotation, a chamfered (#1450) or trapezoid (#2103) outline -- by
+        # the footprint's angle twice.
+        total_rotation = pad_rotation % 360
+        # A trapezoid (#2103): its delta moves each corner by half of it, so
+        # the copper reaches |dy|/2 past the size across and |dx|/2 along. The
+        # box grows to hold it, the max over the padstack's copper layers (the
+        # text path's trapezoid_delta_from_text, the SWIG builder's
+        # PAD.GetDelta(layer)); kipy wraps no delta, so it is read off each
+        # PadStackLayer's proto.
+        _trap_frame = (size_x, size_y)
+        _trap_delta = None
+        if shape == "trapezoid" and primary_layer is not None:
+            try:
+                def _kipy_trap_delta(lyr):
+                    d = getattr(lyr, "proto", lyr).trapezoid_delta
+                    return _nm_to_mm(d.x_nm), _nm_to_mm(d.y_nm)
+                _ds = [_kipy_trap_delta(lyr) for lyr in copper_layers]
+                _trap_delta = _ds[0]
+                size_x += max(abs(d[1]) for d in _ds)
+                size_y += max(abs(d[0]) for d in _ds)
+            except Exception:
+                _trap_delta = None
         # A chamfered rect (#1450): its cut corners are not copper. The
         # outline the text parser builds (chamfered_rect_polygon), from the
         # pad-frame size, before it is resolved into board space below.
         _cham_polys = _kipy_chamfered_pad_polygons(
             padstack, primary_layer, size_x, size_y, global_x, global_y,
             total_rotation)
+        if _cham_polys is None and _trap_delta is not None and any(_trap_delta):
+            # The trapezoid's own outline (#2103), from the base delta. A
+            # per-layer padstack is left to its grown box, as on both other
+            # paths and as a chamfered one is.
+            try:
+                from kipy.proto.board import board_types_pb2 as _bt
+                _pt = getattr(getattr(padstack, "proto", None), "type", None)
+                if _pt is None or int(_pt) in (_bt.PST_NORMAL, _bt.PST_UNKNOWN):
+                    _cham_polys = [trapezoid_pad_polygon(
+                        global_x, global_y, _trap_frame[0], _trap_frame[1],
+                        _trap_delta[0], _trap_delta[1], total_rotation)]
+            except Exception:
+                pass
         # Padstack size is in pad-local coordinates; resolve it into board space
         # (swaps near 90° and carries a residual rect_rotation for diagonal pads),
         # mirroring the text-parser path so GUI/IPC geometry matches the CLI.
@@ -11328,10 +11602,12 @@ def _extract_stackup_kipy(board) -> List[StackupLayer]:
 #: port deleted; via_span.py imports it on both branches.)
 LIVE_COPPER_MEMOS = (
     '_protection_map_memo', '_locked_net_ids_memo',
-    '_foreign_seg_arr_cache', '_foreign_seg_arr_trust',
+    '_foreign_seg_arr_cache', '_foreign_seg_arr_trust', '_foreign_seg_arr_fixed',
+    '_foreign_seg_arr_pin',
     '_foreign_via_arr_cache', '_gopn_cache', '_net_graph_cache',
     '_pourable_anchor_cache', '_tap_spatial_index_cache', '_attach_pts_memo',
-    '_blockid_geom_memo', '_via_place_fail_memo')
+    '_blockid_geom_memo', '_via_place_fail_memo', '_rescue_base_cache',
+    '_foreign_art_cols_cache')
 
 
 def _general_thickness_kipy() -> Optional[float]:
@@ -11881,9 +12157,9 @@ def kipy_graphic_copper(drawings, footprints, resolve_net) -> List[Segment]:
             elif kind == "circle":
                 c, e = _vec_to_xy_mm(d.center), _vec_to_xy_mm(d.radius_point)
                 r = math.hypot(e[0] - c[0], e[1] - c[1])
-                emit_outline([(c[0] + r * math.cos(k * math.pi / 8),
-                               c[1] + r * math.sin(k * math.pi / 8))
-                              for k in range(16)],
+                # The shared inscribed n-gon (#2110), as the text and pcbnew
+                # paths draw it: a fixed 16-gon sat 1.9% of r inside the curve.
+                emit_outline(circle_outline_points(c[0], c[1], r),
                              kind_='circle', circle=(c[0], c[1], r))
         except Exception:
             continue
@@ -12819,6 +13095,17 @@ def _is_ball_grid(pads) -> bool:
     """
     if len(pads) < 16:
         return False
+    # A grid of PLATED THROUGH-HOLES is not a ball array: a board-to-board
+    # connector, a header block, a module's pin field, or an exposed pad's
+    # thermal-via field. Every pin is reachable on every layer, so it needs
+    # neither a BGA escape nor an exclusion zone walling the tracks out from
+    # between its pins -- the PLCC socket rule in detect_package_type. Measured
+    # over corpus sets 1-28: 19 footprints on 9 boards read as ball grids this
+    # way (24-pin automotive connectors at 3.4 mm, a BeagleBone module, an RPi
+    # Pico, Feather headers, power MOSFETs' thermal-via fields), and not one
+    # of them is a ball array.
+    if 2 * sum(1 for p in pads if pad_is_plated_through(p)) > len(pads):
+        return False
     size_counts = {}
     for p in pads:
         key = (round(p.size_x, 2), round(p.size_y, 2))
@@ -12871,7 +13158,14 @@ def detect_package_type(footprint: Footprint) -> str:
     # WLCSP/WLP (wafer-level chip-scale = micro-BGA), CGA (column grid). Without
     # this an LGA-12 etc. is too small for the geometric grid gate below and falls
     # through to OTHER, so its interior lands get routed over (issue #144).
-    if any(k in fp_name for k in ('BGA', 'FBGA', 'LFBGA', 'LGA', 'CSP', 'WLCSP', 'WLP', 'CGA')):
+    # Two names carry 'CSP' without being a ball array: an ICSP header
+    # (in-circuit serial programming, a 2x3 or 1x5 pin strip) and an LFCSP
+    # (lead-frame chip-scale package, a QFN by another name: perimeter pads
+    # and an exposed pad). Read as BGA they were walled behind exclusion zones.
+    if 'LFCSP' in fp_name:
+        return 'QFN'
+    _bga_name = fp_name.replace('ICSP', '')
+    if any(k in _bga_name for k in ('BGA', 'FBGA', 'LFBGA', 'LGA', 'CSP', 'WLCSP', 'WLP', 'CGA')):
         return 'BGA'
     if 'QFN' in fp_name or 'DFN' in fp_name or 'MLF' in fp_name:
         return 'QFN'

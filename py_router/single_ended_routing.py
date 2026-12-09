@@ -5,6 +5,7 @@ Routes individual nets using A* pathfinding on a grid obstacle map.
 """
 from __future__ import annotations
 
+from lane_price import lane_terms
 import env_knobs
 import itertools
 import math
@@ -18,7 +19,7 @@ from routing_defaults import PAD_ENTRY_NECK_MM
 
 from dataclasses import replace
 from kicad_parser import (PCBData, Segment, Via, pad_is_plated_through,
-                          plated_drill_exposed, flush_drill_peg)
+                          plated_drill_exposed, flush_drill_peg, segment_layer_edits)
 from routing_config import GridRouteConfig, GridCoord
 from via_span import via_layer_pair, via_kind
 from routing_utils import build_layer_map, pad_rect_halfspan
@@ -67,6 +68,11 @@ def _unblock_debug() -> bool:
 # margin) so routing stays byte-for-byte identical.
 _FOREIGN_PAD_WINDOW = 5.0  # mm
 _LAYER_OF = attrgetter('layer')
+_GRAPHIC_OF = attrgetter('graphic')
+_NET_OF = attrgetter('net_id')
+_SEG_NUM_FIELDS = (attrgetter('start_x'), attrgetter('start_y'),
+                   attrgetter('end_x'), attrgetter('end_y'))
+_WIDTH_OF = attrgetter('width')
 # The sample-by-foreign sweeps below (_seg_foreign_pad_dist,
 # _seg_foreign_seg_dist) run in ROW CHUNKS so that no matrix exceeds this
 # many elements (512 KB of float64). Every element is computed from its own
@@ -724,7 +730,7 @@ def _seg_foreign_pad_dist(pcb_data, net_id, x1, y1, x2, y2, layer,
     return min(best, best_custom)
 
 
-def _foreign_seg_arrays(pcb_data, layer):
+def _foreign_seg_arrays(pcb_data, layer, net_id=None):
     """Cached per-layer numpy arrays (net_id, x1, y1, x2, y2, half_width) for every
     routed SEGMENT on `layer`, plus every VIA folded in as a degenerate (zero-length)
     segment of half_width = via radius. Unlike pads, copper changes as nets route, so
@@ -745,12 +751,17 @@ def _foreign_seg_arrays(pcb_data, layer):
     # the fields the arrays are BUILT from, so an in-place edit moves the
     # signature.
     segs, vias = pcb_data.segments, pcb_data.vias
-    tail = segs[-1] if segs else None
-    vtail = vias[-1] if vias else None
-    sig = (len(segs), len(vias), id(segs), id(vias),
-           (tail.start_x, tail.start_y, tail.end_x, tail.end_y,
-            tail.layer, tail.width, tail.net_id) if tail is not None else None,
-           (vtail.x, vtail.y, vtail.size, vtail.net_id) if vtail is not None else None)
+    cache = getattr(pcb_data, '_foreign_seg_arr_cache', None)
+    # A pass that edits only one net's copper may pin the cache to that net
+    # (`_foreign_seg_arr_pin`, smooth_octolinear_chains): for a query about
+    # that net its arrays are
+    # still exact -- the net's own rows are the ones every query masks out,
+    # and nothing else moved -- so they serve without a check or a rebuild.
+    if (net_id is not None and cache is not None
+            and getattr(pcb_data, '_foreign_seg_arr_pin', None) == net_id):
+        sig = cache[0]
+    else:
+        sig = _foreign_seg_base_sig(pcb_data)
     # The whole-list digest below is O(segments) per call. A caller that
     # never edits copper in place and DROPS the cache itself at every
     # splice (smooth_octolinear_chains: `_foreign_seg_arr_cache = None`
@@ -760,13 +771,18 @@ def _foreign_seg_arrays(pcb_data, layer):
     # that was never stale (2026-09-06). The identity of the list, its
     # length and its tail are still checked. Unset (the default), every
     # call pays the #803 digest as before.
-    if not getattr(pcb_data, '_foreign_seg_arr_trust', False):
-        # attrgetter builds the same tuple as a generator over sg.layer at C
-        # speed -- this digest runs on every call (2026-10-08: 227 us of a
-        # 746 us query on an 8.9k-segment board).
-        sig = sig + (sum(map(id, segs)), sum(map(id, vias)),
-                     hash(tuple(map(_LAYER_OF, segs))))
-    cache = getattr(pcb_data, '_foreign_seg_arr_cache', None)
+    # Inside a `fixed_copper` scope the digest was taken once, at its entry,
+    # and the copper has not changed since: the cache built or checked there
+    # is current while the cheap part above still matches it.
+    if cache is not None and sig is cache[0]:
+        pass                                    # pinned (above)
+    elif getattr(pcb_data, '_foreign_seg_arr_trust', False):
+        pass
+    elif (cache is not None and getattr(pcb_data, '_foreign_seg_arr_fixed', None) == sig
+          and cache[0][:len(sig)] == sig):
+        sig = cache[0]
+    else:
+        sig = sig + _foreign_seg_digest(segs, vias)
     if cache is None or cache[0] != sig:
         cache = (sig, {})
         pcb_data._foreign_seg_arr_cache = cache
@@ -781,6 +797,10 @@ def _foreign_seg_arrays(pcb_data, layer):
         # smoothing pass). The rows of a layer are its segments in list
         # order, then every via, exactly as before.
         snap = per_layer.get('_all')
+        if snap is None:
+            snap = _copper_snapshot(pcb_data)
+            if snap is not None:
+                per_layer['_all'] = snap
         if snap is None:
             segs = pcb_data.segments
             lay = np.asarray([s.layer for s in segs], dtype=object)
@@ -840,6 +860,142 @@ def _foreign_seg_arrays(pcb_data, layer):
     return arr
 
 
+def _foreign_seg_base_sig(pcb_data):
+    """The cheap part of _foreign_seg_arrays' cache key: the copper lists'
+    identity and lengths, and their last items' geometry."""
+    segs, vias = pcb_data.segments, pcb_data.vias
+    tail = segs[-1] if segs else None
+    vtail = vias[-1] if vias else None
+    return (len(segs), len(vias), id(segs), id(vias),
+            (tail.start_x, tail.start_y, tail.end_x, tail.end_y,
+             tail.layer, tail.width, tail.net_id) if tail is not None else None,
+            (vtail.x, vtail.y, vtail.size, vtail.net_id) if vtail is not None else None)
+
+
+def _foreign_seg_digest(segs, vias):
+    """The O(copper) part (#803): which items, and how many in-place layer
+    rewrites the board's segments have had. A layer rewritten in place keeps
+    every list, length, tail and id, which is why #803 added this part; the
+    rewrites now announce themselves (kicad_parser.note_segment_layer_edit),
+    so the count stands for the hash of every segment's layer it replaces
+    (6.5 ms a check on a 100k-segment board, ~5,400 checks a route step)."""
+    return (sum(map(id, segs)), sum(map(id, vias)), segment_layer_edits())
+
+
+def _seg_columns(seq):
+    """(layer, net, x1, y1, x2, y2, half_width) arrays of the segments `seq`,
+    each read at C speed: the values the per-item comprehensions read, the
+    half width `(w if w > 0 else 0.0) / 2.0` as the same float operations."""
+    n = len(seq)
+    lay = np.fromiter(map(_LAYER_OF, seq), dtype=object, count=n)
+    nid = np.fromiter(map(_NET_OF, seq), dtype=np.int64, count=n)
+    ax, ay, bx, by = (np.fromiter(map(f, seq), dtype=float, count=n)
+                      for f in _SEG_NUM_FIELDS)
+    w = np.fromiter(map(_WIDTH_OF, seq), dtype=float, count=n)
+    return lay, nid, ax, ay, bx, by, np.where(w > 0, w, 0.0) / 2.0
+
+
+def _copper_snapshot(pcb_data):
+    """_foreign_seg_arrays' whole-board snapshot, the copper ART read once.
+
+    Copper art is input no pass edits (#337; `_net_stub_ends_key` relies on
+    the same), so its rows are a function of which art objects the list holds,
+    in order: they are kept on pcb_data (`_foreign_art_cols_cache`, keyed on the art's
+    ids, holding the objects so no id is reused under it) and only the routed
+    segments are read per rebuild. On a board whose 89k art segments stand
+    beside 11k routed ones a rebuild read 100k segments seven times per copper
+    change. The rows come out in list order, as before. None when a segment
+    lacks a field (the caller then builds the snapshot per item)."""
+    segs = pcb_data.segments
+    n = len(segs)
+    try:
+        gflag = np.fromiter(map(_GRAPHIC_OF, segs), dtype=bool, count=n)
+        art = list(itertools.compress(segs, gflag))
+        art_ids = tuple(map(id, art))
+        memo = getattr(pcb_data, '_foreign_art_cols_cache', None)
+        if memo is None or memo[0] != art_ids:
+            art_k = {i: k for k, i in enumerate(art_ids)}
+            memo = (art_ids, tuple(art), _seg_columns(art), sum(art_ids),
+                    art_k if len(art_k) == len(art_ids) else None)
+            pcb_data._foreign_art_cols_cache = memo
+        rcols = _seg_columns(list(itertools.compress(segs, ~gflag)))
+    except (AttributeError, TypeError, ValueError):
+        return None
+    cols = []
+    for a, r in zip(memo[2], rcols):
+        out = np.empty(n, dtype=a.dtype)
+        out[gflag] = a
+        out[~gflag] = r
+        cols.append(out)
+    lay, s_nid, s_ax, s_ay, s_bx, s_by, s_hw = cols
+    vias = pcb_data.vias
+    v_nid = np.asarray([v.net_id for v in vias], dtype=np.int64)
+    v_x = np.asarray([v.x for v in vias], dtype=float)
+    v_y = np.asarray([v.y for v in vias], dtype=float)
+    v_hw = np.asarray([(v.size if getattr(v, 'size', 0) and v.size > 0 else 0.0) / 2.0
+                       for v in vias], dtype=float)
+    # #908's own-copper lift rows, as the per-item build finds them: the art
+    # positions in list order whose own-pad lift is non-empty.
+    g_lift = []
+    gpos = np.flatnonzero(gflag)
+    if len(gpos):
+        _own_pad_nets = _cached_own_pad_nets(
+            pcb_data, (id(segs), id(getattr(pcb_data, 'footprints', None)),
+                       len(gpos), memo[3]))
+        art_k = memo[4]
+        if art_k is None:       # an art object listed twice: walk it per item
+            for i in gpos.tolist():
+                _lift = _own_pad_nets.get(id(segs[i]))
+                if _lift:
+                    g_lift.append((i, _lift))
+        else:
+            hits = sorted((art_k[i_], lift) for i_, lift in _own_pad_nets.items()
+                          if lift and i_ in art_k)
+            g_lift = [(int(gpos[k]), lift) for k, lift in hits]
+    return (lay, s_nid, s_ax, s_ay, s_bx, s_by, s_hw, v_nid, v_x, v_y, v_hw, g_lift)
+
+
+@contextmanager
+def fixed_copper(pcb_data):
+    """A stretch of code that QUERIES the copper and never edits it: the
+    foreign-segment cache's digest is taken once, here, instead of on every
+    query. On a 104k-segment board 63k queries spent 590 s of a route step
+    re-taking it, between edits that never came. The cheap part of the key
+    (the lists, their lengths and tails) is still compared on every query,
+    and any mismatch there falls back to the full check. Nests."""
+    if getattr(pcb_data, '_foreign_seg_arr_fixed', None) is not None:
+        yield
+        return
+    base = _foreign_seg_base_sig(pcb_data)
+    full = base + _foreign_seg_digest(pcb_data.segments, pcb_data.vias)
+    cache = getattr(pcb_data, '_foreign_seg_arr_cache', None)
+    if cache is None or cache[0] != full:
+        pcb_data._foreign_seg_arr_cache = (full, {})
+    pcb_data._foreign_seg_arr_fixed = base
+    try:
+        yield
+    finally:
+        pcb_data._foreign_seg_arr_fixed = None
+
+
+def _queries_copper(fn):
+    """Run FN, which reads the copper and never edits it, in a `fixed_copper`
+    scope on its `pcb_data` argument."""
+    import functools
+    import inspect
+    pos = list(inspect.signature(fn).parameters).index('pcb_data')
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        pcb = kwargs.get('pcb_data') if 'pcb_data' in kwargs else (
+            args[pos] if pos < len(args) else None)
+        if pcb is None:
+            return fn(*args, **kwargs)
+        with fixed_copper(pcb):
+            return fn(*args, **kwargs)
+    return wrapper
+
+
 def _cached_own_pad_nets(pcb_data, sig):
     """`graphic_own_pad_nets` memoised on pcb_data, keyed on the graphic
     segments and the footprints it reads (`sig`: the segment list's identity,
@@ -896,6 +1052,105 @@ def _foreign_seg_bboxes(pcb_data, layer, validated=False):
     if not validated:
         _foreign_seg_arrays(pcb_data, layer)
     return pcb_data._foreign_seg_arr_cache[1][(layer, 'bbox')]
+
+
+#: Grid buckets over a layer's foreign-copper rows (_RowGrid): the bucket edge
+#: in mm, the most buckets one row is entered in (a longer row is read by every
+#: query instead), the fewest rows worth bucketing, and how many window queries
+#: one copper state answers by reading every row before its rows are bucketed
+#: (copper changes rebuild the arrays, and a state asked a handful of times is
+#: cheaper read whole than bucketed).
+_ROW_GRID_MM = 2.5
+_ROW_GRID_MAX_CELLS = 64
+_ROW_GRID_MIN_ROWS = 4096
+_ROW_GRID_AFTER = 16
+
+
+def _row_bucket(v, origin, n):
+    """The bucket of coordinate `v` (the arrays' own formula), clamped to
+    [0, n - 1]."""
+    return min(n - 1, max(0, int(math.floor((v - origin) / _ROW_GRID_MM))))
+
+
+class _RowGrid:
+    """Grid buckets over the boxes of one layer's foreign-copper rows.
+
+    `candidates` returns, in ascending order, a superset of the rows whose box
+    meets a window: a row is entered in every bucket its box spans, and a box
+    and a window that meet share a point, whose bucket -- by one monotone
+    formula on both sides -- lies in both bucket ranges. A row spanning more
+    than _ROW_GRID_MAX_CELLS buckets is returned for every window. The caller
+    applies its own box test to the candidates, so what it selects is exactly
+    what that test over every row selects, in the same order."""
+
+    def __init__(self, lo_x, hi_x, lo_y, hi_y):
+        g = _ROW_GRID_MM
+        self.x0 = float(lo_x.min())
+        self.y0 = float(lo_y.min())
+        bx0 = np.floor((lo_x - self.x0) / g).astype(np.int64)
+        bx1 = np.floor((hi_x - self.x0) / g).astype(np.int64)
+        by0 = np.floor((lo_y - self.y0) / g).astype(np.int64)
+        by1 = np.floor((hi_y - self.y0) / g).astype(np.int64)
+        self.nbx = int(bx1.max()) + 1
+        self.nby = int(by1.max()) + 1
+        sx = bx1 - bx0 + 1
+        cells = sx * (by1 - by0 + 1)
+        wide = cells > _ROW_GRID_MAX_CELLS
+        self.wide = np.flatnonzero(wide)
+        rows = np.flatnonzero(~wide)
+        c = cells[rows]
+        rep = np.repeat(rows, c)
+        k = np.arange(int(c.sum()), dtype=np.int64) - np.repeat(np.cumsum(c) - c, c)
+        sxr = np.repeat(sx[rows], c)
+        bid = ((np.repeat(bx0[rows], c) + k % sxr) * self.nby
+               + np.repeat(by0[rows], c) + k // sxr)
+        order = np.argsort(bid, kind='stable')
+        self.bid = bid[order]
+        self.rows = rep[order]
+
+    def candidates(self, lo_x, hi_x, lo_y, hi_y):
+        """Ascending candidate rows for the window, or None when the window
+        covers so much of the grid that reading every row is cheaper."""
+        i0 = _row_bucket(lo_x, self.x0, self.nbx)
+        i1 = _row_bucket(hi_x, self.x0, self.nbx)
+        j0 = _row_bucket(lo_y, self.y0, self.nby)
+        j1 = _row_bucket(hi_y, self.y0, self.nby)
+        if (i1 - i0 + 1) * (j1 - j0 + 1) * 4 > self.nbx * self.nby:
+            return None
+        parts = [self.wide]
+        for i in range(i0, i1 + 1):
+            col = i * self.nby
+            a = int(np.searchsorted(self.bid, col + j0, side='left'))
+            b = int(np.searchsorted(self.bid, col + j1, side='right'))
+            if b > a:
+                parts.append(self.rows[a:b])
+        return np.unique(np.concatenate(parts))
+
+
+def _foreign_seg_rows(pcb_data, layer, nid, net_id, lo_x, hi_x, lo_y, hi_y):
+    """Ascending indices of the foreign-copper rows of `layer` (arrays the
+    caller just validated with _foreign_seg_arrays; `nid` their net column)
+    whose box meets [lo_x, hi_x] x [lo_y, hi_y] and whose net is not
+    `net_id` -- np.flatnonzero of that test over every row, the same rows in
+    the same order. Once a copper state has answered _ROW_GRID_AFTER windows,
+    its rows are bucketed (_RowGrid) and only the candidates are tested."""
+    per_layer = pcb_data._foreign_seg_arr_cache[1]
+    bb = per_layer[(layer, 'bbox')]
+    fminx, fmaxx, fminy, fmaxy = bb
+    ent = per_layer.get((layer, 'rowgrid'))
+    if ent is None or ent[0] is not bb:
+        ent = per_layer[(layer, 'rowgrid')] = [bb, 0, None]
+    grid = ent[2]
+    if grid is None and nid.size >= _ROW_GRID_MIN_ROWS:
+        ent[1] += 1
+        if ent[1] > _ROW_GRID_AFTER:
+            grid = ent[2] = _RowGrid(fminx, fmaxx, fminy, fmaxy)
+    cand = grid.candidates(lo_x, hi_x, lo_y, hi_y) if grid is not None else None
+    if cand is None:
+        return np.flatnonzero((fmaxx >= lo_x) & (fminx <= hi_x) & (fmaxy >= lo_y)
+                              & (fminy <= hi_y) & (nid != net_id))
+    return cand[(fmaxx[cand] >= lo_x) & (fminx[cand] <= hi_x) & (fmaxy[cand] >= lo_y)
+                & (fminy[cand] <= hi_y) & (nid[cand] != net_id)]
 
 
 _NET_EXCESS_CACHE = {}
@@ -1010,18 +1265,22 @@ def _seg_foreign_seg_dist(pcb_data, net_id, x1, y1, x2, y2, layer,
     `own_type` item ('track', or 'via' for a via probed as a zero-length
     segment). A pass that MOVES copper must pass it, or it can lay copper
     inside a rule the router held (a 0.6 mm HV-to-HV rule smoothed to 0.2)."""
-    nid, fax, fay, fbx, fby, fhw = _foreign_seg_arrays(pcb_data, layer)
+    nid, fax, fay, fbx, fby, fhw = _foreign_seg_arrays(pcb_data, layer, net_id)
     if nid.size == 0:
         return 1e9
     n = max(2, int(math.hypot(x2 - x1, y2 - y1) / 0.02) + 1)
     R = _FOREIGN_PAD_WINDOW
     # The arrays were validated just above; the helpers would each pay the
     # cache signature again (two thirds of a query's time, 2026-10-08).
-    fminx, fmaxx, fminy, fmaxy = _foreign_seg_bboxes(pcb_data, layer, validated=True)
-    near = ((fmaxx >= min(x1, x2) - R) & (fminx <= max(x1, x2) + R) &
-            (fmaxy >= min(y1, y2) - R) & (fminy <= max(y1, y2) + R) & (nid != net_id))
-    near &= ~_foreign_seg_exempt(pcb_data, layer, net_id, nid.size, validated=True)
-    if not near.any():
+    # The rows near the segment, ascending (_foreign_seg_rows: the box test
+    # over every row, bucketed once a copper state is asked often).
+    near = _foreign_seg_rows(pcb_data, layer, nid, net_id,
+                             min(x1, x2) - R, max(x1, x2) + R,
+                             min(y1, y2) - R, max(y1, y2) + R)
+    if near.size:
+        near = near[~_foreign_seg_exempt(pcb_data, layer, net_id, nid.size,
+                                         validated=True)[near]]
+    if not near.size:
         return 1e9
     ax, ay, bx, by, hw = fax[near], fay[near], fbx[near], fby[near], fhw[near]
     t = np.linspace(0.0, 1.0, n + 1)
@@ -1048,8 +1307,10 @@ def _seg_foreign_seg_dist(pcb_data, net_id, x1, y1, x2, y2, layer,
         excess = _fold_scoped_excess(excess, sx_)
     if config is not None and getattr(config, 'area_clearance', None) is not None:
         # #1843: a rule area binding the moving track or the foreign copper
+        _near_mask = np.zeros(nid.size, dtype=bool)
+        _near_mask[near] = True
         _ax = _area_excess(config, pcb_data, net_id, x1, y1, x2, y2, layer, 'seg',
-                           (nid, fax, fay, fbx, fby, fhw), near, base_clearance,
+                           (nid, fax, fay, fbx, fby, fhw), _near_mask, base_clearance,
                            'track', own_type=own_type)
         if _ax is not None:
             excess = _fold_scoped_excess(excess, _ax)
@@ -1062,7 +1323,7 @@ def _seg_foreign_seg_dist(pcb_data, net_id, x1, y1, x2, y2, layer,
         # #1853: the moving via's hole against the foreign tracks
         _own = _own_via_hole_excess(config, config.hole_rules, base_clearance)
         if _own is not None:
-            excess = _raise_excess(excess, np.full(int(near.sum()), _own))
+            excess = _raise_excess(excess, np.full(int(near.size), _own))
     if need is not None and not exact:
         return _seg_dist_need(x1, y1, x2, y2, sx, sy, ax, ay, bx, by, abx, aby, L2, safe_L2, hw, excess, need)
     if exact:
@@ -1365,6 +1626,7 @@ def _pair_floor(config, net_id, layer=None):
     return own, (getattr(config, 'net_clearances', None) or None)
 
 
+@_queries_copper
 def _unblock_via_refit(pcb_data, net_id, x, y, rec, config):
     """Re-validate a registered #189 unblock via against CURRENT copper (#339).
 
@@ -1605,6 +1867,7 @@ def _touches_terminal(s, term_pts):
     return False
 
 
+@_queries_copper
 def _terminal_room(s, term_pts, pcb_data, net_id, config):
     """The room terminal segment `s` has, for `_neck_terminal_grazes` and the
     forced-link graze test: ``(own_l, d, edge_room, sense_d)``.
@@ -1651,6 +1914,7 @@ def _terminal_room(s, term_pts, pcb_data, net_id, config):
     return own_l, d, d_edge - edge_clr, sense_d
 
 
+@_queries_copper
 def _terminal_short_by(s, term_pts, pcb_data, net_id, config):
     """(short_by, own_l, d, edge_room, sense_d) of terminal segment `s`, the
     worst over the pieces it ships as (#1843: a track that leaves a tightened
@@ -1673,6 +1937,7 @@ def _terminal_short_by(s, term_pts, pcb_data, net_id, config):
     return worst
 
 
+@_queries_copper
 def terminal_graze(segments, term_pts, pcb_data, net_id, config):
     """The worst clearance graze a route's terminal copper still has, AFTER
     its neck: ``(short_by mm, segment)``, or None when every terminal segment
@@ -1695,6 +1960,7 @@ def terminal_graze(segments, term_pts, pcb_data, net_id, config):
     return worst
 
 
+@_queries_copper
 def _neck_terminal_grazes(segments, term_pts, pcb_data, net_id, config, floor=None,
                           area_neck=True):
     """Neck a TERMINAL-connection segment that grazes foreign copper, down to `floor`.
@@ -1924,6 +2190,45 @@ def _print_obstacle_map(obstacles: 'GridObstacleMap', center_gx: int, center_gy:
         print(f"{print_prefix}    {''.join(row)}")
 
 
+def _near_blocked_masks(blocked, segs, vias, pads, expansion_grid,
+                        via_expansion_grid):
+    """Row masks (segments, vias, pads) of the rows
+    `grid_router.identify_blocking_obstacles` can count against `blocked`.
+
+    The scan counts a segment when a cell of its grid line has a blocked
+    cell within `expansion_grid` (Chebyshev), a via within
+    `via_expansion_grid` of its centre, a pad within its own (exp_x, exp_y)
+    box. Every cell of a segment's line lies in the box of its two ends, so a
+    row whose box, grown by its reach, misses the box of the blocked cells is
+    counted for none of them: leaving it out changes no count. The masks keep
+    row order, and with nothing blocked every row is kept (the scan then
+    counts nothing either way)."""
+    if not len(blocked):
+        return (np.ones(len(segs), dtype=bool), np.ones(len(vias), dtype=bool),
+                np.ones(len(pads), dtype=bool))
+    bx0, by0 = int(blocked[:, 0].min()), int(blocked[:, 1].min())
+    bx1, by1 = int(blocked[:, 0].max()), int(blocked[:, 1].max())
+    e, ve = expansion_grid, via_expansion_grid
+    if len(segs):
+        near_s = ((np.maximum(segs[:, 0], segs[:, 2]) >= bx0 - e)
+                  & (np.minimum(segs[:, 0], segs[:, 2]) <= bx1 + e)
+                  & (np.maximum(segs[:, 1], segs[:, 3]) >= by0 - e)
+                  & (np.minimum(segs[:, 1], segs[:, 3]) <= by1 + e))
+    else:
+        near_s = np.ones(0, dtype=bool)
+    if len(vias):
+        near_v = ((vias[:, 0] >= bx0 - ve) & (vias[:, 0] <= bx1 + ve)
+                  & (vias[:, 1] >= by0 - ve) & (vias[:, 1] <= by1 + ve))
+    else:
+        near_v = np.ones(0, dtype=bool)
+    if len(pads):
+        near_p = ((pads[:, 0] + pads[:, 2] >= bx0) & (pads[:, 0] - pads[:, 2] <= bx1)
+                  & (pads[:, 1] + pads[:, 3] >= by0) & (pads[:, 1] - pads[:, 3] <= by1))
+    else:
+        near_p = np.ones(0, dtype=bool)
+    return near_s, near_v, near_p
+
+
 def _identify_blocking_obstacles(
     blocked_positions: List[Tuple[int, int, int]],
     pcb_data: PCBData,
@@ -1975,32 +2280,37 @@ def _identify_blocking_obstacles(
         # directly, not through _cached_own_pad_nets: that memo keys on
         # _foreign_seg_arr_cache, which the octolinear post-passes set to
         # None, and this memo already caches the answer per copper epoch.
-        try:
-            from check_drc import graphic_own_pad_nets
-            own_pad = graphic_own_pad_nets(pcb_data)
-        except Exception:
-            own_pad = {}
-        seg_rows = []
-        seg_lifts = {}
-        for seg in pcb_data.segments:
-            li = layer_map.get(seg.layer)
-            if li is None:
-                continue
-            gx1, gy1 = coord.to_grid(seg.start_x, seg.start_y)
-            gx2, gy2 = coord.to_grid(seg.end_x, seg.end_y)
-            lift = own_pad.get(id(seg))
-            if lift:
-                seg_lifts[len(seg_rows)] = lift
-            seg_rows.append((gx1, gy1, gx2, gy2, li, seg.net_id))
-        segs_all = (np.asarray(seg_rows, dtype=np.int64) if seg_rows
-                    else np.empty((0, 6), dtype=np.int64))
-
-        via_rows = []
-        for via in pcb_data.vias:
-            gx, gy = coord.to_grid(via.x, via.y)
-            via_rows.append((gx, gy, via.net_id))
-        vias_all = (np.asarray(via_rows, dtype=np.int64) if via_rows
-                    else np.empty((0, 3), dtype=np.int64))
+        # The board's segments and vias in list order, as the foreign-copper
+        # cache's whole-board snapshot holds them (coordinates, net ids, and
+        # the graphic rows the obstacle map lifts with the nets they are
+        # lifted for, from the same graphic_own_pad_nets), rounded onto the
+        # grid as GridCoord.to_grid rounds: np.rint of the same product is
+        # Python's round, half to even. A rebuild per copper epoch walked
+        # every segment in Python, two to_grid calls each.
+        if config.layers:
+            _foreign_seg_arrays(pcb_data, config.layers[0])
+        snap = (pcb_data._foreign_seg_arr_cache[1].get('_all')
+                if config.layers and getattr(pcb_data, '_foreign_seg_arr_cache', None) else None)
+        inv = coord.inv_step
+        if snap is not None:
+            lay, s_nid, s_ax, s_ay, s_bx, s_by, _hw, v_nid, v_x, v_y, _vhw, g_lift = snap
+            li = np.fromiter((layer_map.get(l, -1) for l in lay), dtype=np.int64, count=len(lay))
+            keep = li >= 0
+            segs_all = np.stack([np.rint(s_ax[keep] * inv), np.rint(s_ay[keep] * inv),
+                                 np.rint(s_bx[keep] * inv), np.rint(s_by[keep] * inv),
+                                 li[keep], s_nid[keep]], axis=1).astype(np.int64) \
+                if keep.any() else np.empty((0, 6), dtype=np.int64)
+            row_of = np.cumsum(keep) - 1
+            seg_lifts = {int(row_of[i]): lift for i, lift in g_lift if keep[i]}
+            vias_all = (np.stack([np.rint(v_x * inv), np.rint(v_y * inv), v_nid],
+                                 axis=1).astype(np.int64) if len(v_x)
+                        else np.empty((0, 3), dtype=np.int64))
+        else:                       # no routing layer: vias only, as before
+            segs_all = np.empty((0, 6), dtype=np.int64)
+            seg_lifts = {}
+            via_rows = [(*coord.to_grid(via.x, via.y), via.net_id) for via in pcb_data.vias]
+            vias_all = (np.asarray(via_rows, dtype=np.int64) if via_rows
+                        else np.empty((0, 3), dtype=np.int64))
 
         pad_rows = []
         for ref, footprint in pcb_data.footprints.items():
@@ -2028,17 +2338,23 @@ def _identify_blocking_obstacles(
         pcb_data._blockid_geom_memo = (_gkey, segs_all, vias_all, pads_all,
                                        seg_lifts)
 
+    # Only the rows that can reach a blocked cell go to the scan
+    # (`_near_blocked_masks`): it walks every row it is given, and a board
+    # carries its whole copper here for a frontier a few cells wide.
+    near_s, near_v, near_p = _near_blocked_masks(
+        blocked, segs_all, vias_all, pads_all,
+        int(expansion_grid), int(via_expansion_grid))
     if len(segs_all):
         keep = segs_all[:, 5] != current_net_id
         for row, lift in seg_lifts.items():
             if current_net_id in lift:
                 keep[row] = False
-        segs = segs_all[keep]
+        segs = segs_all[keep & near_s]
     else:
         segs = segs_all
-    vias = vias_all[vias_all[:, 2] != current_net_id] if len(vias_all) \
+    vias = vias_all[(vias_all[:, 2] != current_net_id) & near_v] if len(vias_all) \
         else vias_all
-    pads = pads_all[pads_all[:, 4] != current_net_id] if len(pads_all) \
+    pads = pads_all[(pads_all[:, 4] != current_net_id) & near_p] if len(pads_all) \
         else pads_all
 
     # Two calls, split by obstacle KIND (run-6 fix): copper (segments+vias,
@@ -2511,14 +2827,72 @@ def _probe_route_with_frontier_once(
     _diag(f"{print_prefix}Probe: {first_label}={first_probe_iters}, {second_label}={second_probe_iters} iters, trying {first_label} with full iterations...")
 
     _dyn_base, _dyn_kw = _dynamic_iterations(config)
-    path, full_iters, full_blocked = router.route_with_frontier(
-        obstacles, forward_sources, forward_targets, _dyn_base, track_margin=track_margin, via_exclusion_radius=_ver, via_rung=_vrung,
-        collinear_vias=env_knobs.COLLINEAR_VIAS, **_dyn_kw)
-    _note_dynamic_extension(full_iters, _dyn_base, print_prefix)
+
+    def _full(src, tgt):
+        return router.route_with_frontier(
+            obstacles, src, tgt, _dyn_base, track_margin=track_margin, via_exclusion_radius=_ver, via_rung=_vrung,
+            collinear_vias=env_knobs.COLLINEAR_VIAS, **_dyn_kw)
+
+    # A full search the island-first check below already ran, by direction.
+    known = {}
+    if (getattr(config, 'island_first', False) and not _ver
+            and not env_knobs.COLLINEAR_VIAS):
+        # The island first (GridRouteConfig.island_first): search from the
+        # side with fewer seeds to the other side's seeds AND every state a
+        # move takes the search to from one of those seeds it cannot enter.
+        # Every path either full search could find, read backwards where it
+        # runs the other way, is then a path this search finds: a move's
+        # legality is symmetric between its two cells but at a seed, which a
+        # search leaves without the test it applies on entering (a wide
+        # track's own disc, a blocked cell), and the aims hold the states
+        # past such a seed. So when this search runs out of states (below its
+        # budget) without reaching an aim, neither full search can join the
+        # two sides: both would answer no route, the forward one often only
+        # at its budget, so the answer is the same and the budget is not spent.
+        from_targets = len(forward_targets) <= len(forward_sources)
+        island, other = ((forward_targets, forward_sources) if from_targets
+                         else (forward_sources, forward_targets))
+        exits = _seed_exits(obstacles, other, track_margin,
+                            config.get_layer_costs(), _vrung)
+        p_path, p_iters, p_blocked = _full(island, list(other) + exits)
+        _note_dynamic_extension(p_iters, _dyn_base, print_prefix)
+        if p_path is None and p_iters < _dyn_base:
+            _diag(f"{print_prefix}No way: the {second_label if from_targets else first_label} side's "
+                  f"search ran out of states in {p_iters} iterations")
+            total_iterations += p_iters
+            if from_targets:
+                second_total_iters += p_iters
+                backward_blocked = p_blocked
+            else:
+                first_total_iters += p_iters
+                forward_blocked = p_blocked
+            fwd_iters, bwd_iters = get_fwd_bwd_iters()
+            return None, total_iterations, forward_blocked, backward_blocked, False, fwd_iters, bwd_iters
+        if not exits:
+            # (the aims are the other side's seeds alone: this was one of the
+            # two full searches, and is not run again)
+            known['B' if from_targets else 'F'] = (p_path, p_iters, p_blocked)
+        else:
+            total_iterations += p_iters
+            if from_targets:
+                second_total_iters += p_iters
+            else:
+                first_total_iters += p_iters
+
+    if 'F' in known:
+        path, full_iters, full_blocked = known['F']
+    else:
+        path, full_iters, full_blocked = _full(forward_sources, forward_targets)
+        _note_dynamic_extension(full_iters, _dyn_base, print_prefix)
     first_total_iters += full_iters
     total_iterations += full_iters
 
     if path is not None:
+        if 'B' in known:
+            # (the island-first search ran, and found the other side; its
+            # path is not used, the iterations were spent)
+            second_total_iters += known['B'][1]
+            total_iterations += known['B'][1]
         forward_blocked = []
         fwd_iters, bwd_iters = get_fwd_bwd_iters()
         return path, total_iterations, forward_blocked, backward_blocked, False, fwd_iters, bwd_iters
@@ -2527,10 +2901,11 @@ def _probe_route_with_frontier_once(
     _diag(f"{print_prefix}No route found after {full_iters} iterations ({first_label}), trying {second_label}...")
     forward_blocked = full_blocked
 
-    path, backward_full_iters, backward_full_blocked = router.route_with_frontier(
-        obstacles, forward_targets, forward_sources, _dyn_base, track_margin=track_margin, via_exclusion_radius=_ver, via_rung=_vrung,
-        collinear_vias=env_knobs.COLLINEAR_VIAS, **_dyn_kw)
-    _note_dynamic_extension(backward_full_iters, _dyn_base, print_prefix)
+    if 'B' in known:
+        path, backward_full_iters, backward_full_blocked = known['B']
+    else:
+        path, backward_full_iters, backward_full_blocked = _full(forward_targets, forward_sources)
+        _note_dynamic_extension(backward_full_iters, _dyn_base, print_prefix)
     second_total_iters += backward_full_iters
     total_iterations += backward_full_iters
 
@@ -2542,6 +2917,55 @@ def _probe_route_with_frontier_once(
     backward_blocked = backward_full_blocked
     fwd_iters, bwd_iters = get_fwd_bwd_iters()
     return None, total_iterations, forward_blocked, backward_blocked, False, fwd_iters, bwd_iters
+
+
+def _seed_exits(obstacles, seeds, track_margin, layer_costs, via_rung):
+    """The states a search may move to from one of `seeds` it could not
+    ENTER, that are not seeds themselves -- the A*'s own move rules
+    (grid_router's step()) read at those seeds. A search starts on its seeds
+    without testing them, and tests a state only as it enters it: a planar
+    move tests its swept capsule (just the destination cell for a base-width
+    track), a via the destination layer's disc and the via cell. A seed is
+    entered by the reverse of the first move out of it only when its own
+    disc is clear; for any other seed the reverse of a path stops one move
+    short, at one of these states. (Via exclusion and collinear vias are
+    path-dependent and are not read here: the caller applies this with
+    neither.)"""
+    n_layers = obstacles.num_layers
+
+    def forbidden(L):
+        return L < len(layer_costs) and layer_costs[L] < 0
+
+    try:
+        per_layer = [float(m) for m in track_margin]
+    except TypeError:
+        per_layer = None
+
+    def margin(L):
+        # (grid_router's TrackMarginArg.at: a per-layer list shorter than the
+        # layers reads 0 past its end)
+        if per_layer is not None:
+            return per_layer[L] if L < len(per_layer) else 0.0
+        return float(track_margin or 0.0)
+
+    own = {(int(gx), int(gy), int(L)) for gx, gy, L in seeds}
+    out = []
+    for gx, gy, L in sorted(own):
+        if not forbidden(L) and not obstacles.segment_blocked(gx, gy, gx, gy, L, margin(L)):
+            continue                                      # enterable
+        if not forbidden(L):
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    if (dx or dy) and not obstacles.segment_blocked(
+                            gx, gy, gx + dx, gy + dy, L, margin(L)):
+                        if (gx + dx, gy + dy, L) not in own:
+                            out.append((gx + dx, gy + dy, L))
+        if obstacles.is_free_via(gx, gy) or not obstacles.is_via_blocked_rung(gx, gy, via_rung):
+            for L2 in range(n_layers):
+                if L2 != L and not forbidden(L2) and (gx, gy, L2) not in own \
+                        and not obstacles.segment_blocked(gx, gy, gx, gy, L2, margin(L2)):
+                    out.append((gx, gy, L2))
+    return sorted(set(out))
 
 
 def _free_on_pad_cells(pad, layer_idx, config, obstacles, coord,
@@ -2853,7 +3277,7 @@ def island_launch_rows(pcb_data: PCBData, net_id: int, end, other,
 
 def route_oracle_links(pcb_data: PCBData, net_id: int, config: GridRouteConfig,
                        obstacles: GridObstacleMap, links,
-                       attraction_path=None) -> Optional[dict]:
+                       lane_path=None) -> Optional[dict]:
     """Route the plane-finalize oracle's EXACT remaining links (#572, fix
     direction 2). `links` are remaining_links-shaped endpoint pairs
     ((ax, ay, layer, kind), (bx, by, layer, kind)) whose coordinates are
@@ -2913,7 +3337,7 @@ def route_oracle_links(pcb_data: PCBData, net_id: int, config: GridRouteConfig,
         rows_b = [(gbx, gby, layer_idx[l], bx, by) for l in lbs]
         result = route_net_with_obstacles(
             pcb_data, net_id, config, obstacles,
-            attraction_path=attraction_path,
+            lane_path=lane_path,
             sources_override=rows_a, targets_override=rows_b)
         # The anchors' cells are obstacle-exempt, so the copper between them
         # can land inside the clearance of foreign copper beside the gap --
@@ -2941,7 +3365,7 @@ def route_oracle_links(pcb_data: PCBData, net_id: int, config: GridRouteConfig,
             if isl_a or isl_b:
                 result = route_net_with_obstacles(
                     pcb_data, net_id, config, obstacles,
-                    attraction_path=attraction_path,
+                    lane_path=lane_path,
                     sources_override=isl_a or rows_a,
                     targets_override=isl_b or rows_b)
                 graze = _forced_link_graze(result, (ax, ay), (bx, by),
@@ -3035,7 +3459,7 @@ def route_net_with_obstacles(pcb_data: PCBData, net_id: int, config: GridRouteCo
         # on a whole-board route only: a scoped one (a rescue's window or
         # gap, `bounds` / the endpoint overrides) sees part of the copper,
         # and would read a pour the rest of the board touches as untouched
-        _scope = dict(zip(('attraction_path', 'reverse_direction', 'bounds',
+        _scope = dict(zip(('lane_path', 'reverse_direction', 'bounds',
                            'sources_override', 'targets_override'), args))
         _scope.update(kwargs)
         _whole = all(_scope.get(k) is None for k in
@@ -3056,7 +3480,7 @@ def route_net_with_obstacles(pcb_data: PCBData, net_id: int, config: GridRouteCo
 
 def _route_net_with_obstacles_impl(pcb_data: PCBData, net_id: int, config: GridRouteConfig,
                               obstacles: GridObstacleMap,
-                              attraction_path: Optional[List[Tuple[int, int, int]]] = None,
+                              lane_path: Optional[List[Tuple[int, int, int]]] = None,
                               reverse_direction: bool = False,
                               bounds: Optional[Tuple[int, int, int, int]] = None,
                               sources_override: Optional[List[Tuple]] = None,
@@ -3068,7 +3492,7 @@ def _route_net_with_obstacles_impl(pcb_data: PCBData, net_id: int, config: GridR
         net_id: Net ID to route
         config: Routing configuration
         obstacles: Pre-built obstacle map
-        attraction_path: Optional path to attract to (for bus routing).
+        lane_path: Optional path to attract to (for bus routing).
                         List of (gx, gy, layer) tuples from a previously routed neighbor.
         reverse_direction: If True, swap sources and targets (route from targets to sources).
                           Used for bus routing when the clique was formed by targets.
@@ -3241,24 +3665,8 @@ def _route_net_with_obstacles_impl(pcb_data: PCBData, net_id: int, config: GridR
         if tgt_in_bga: zones.append("tgt:bga")
         print(f"  proximity_heuristic_cost={prox_h_cost} zones=[{', '.join(zones) if zones else 'none'}]")
 
-    # Calculate bus attraction parameters
-    bus_attraction_radius_grid = coord.to_grid_dist(config.bus_attraction_radius) if config.bus_attraction_radius > 0 else 0
-    bus_attraction_bonus = config.scaled_cell_units(config.bus_attraction_bonus) if config.bus_attraction_bonus > 0 else 0
-
-    # Cross-layer fraction of the bus attraction bonus (#296 R9 phase B):
-    # keeps a planned corridor guiding a member across via transitions.
-    # Experimental default 35% when bus routing is on; override with
-    # KICAD_BUS_XLAYER_PCT (0 = legacy same-layer-only attraction).
-    bus_xlayer_pct = 0
-    # #589 owner attraction: plan corridors change layers (~1 via/net in a
-    # negotiated plan), so cross-layer pull must arm for plan-attracted
-    # nets too, not only bus members.
-    if bus_attraction_bonus > 0 and (getattr(config, 'bus_enabled', False)
-                                     or env_knobs.GLOBAL_PLAN.get('attract')):
-        try:
-            bus_xlayer_pct = env_knobs.BUS_XLAYER_PCT
-        except ValueError:
-            bus_xlayer_pct = 35
+    # The net's lane (a bus member's corridor, a plan's way for it): what leaving it costs (lane_price)
+    lane_free_grid, lane_ramp_grid, lane_prices = lane_terms(config, net_id, lane_path)
 
     router = GridRouter(via_cost=config.via_cost_units(), h_weight=config.heuristic_weight,
                         turn_cost=config.turn_cost, via_proximity_cost=config.via_proximity_cost_int(),
@@ -3268,17 +3676,14 @@ def _route_net_with_obstacles_impl(pcb_data: PCBData, net_id: int, config: GridR
                         proximity_heuristic_cost=prox_h_cost,
                         layer_direction_preferences=config.get_layer_direction_preferences(),
                         direction_preference_cost=config.direction_preference_cost,
-                        attraction_radius=bus_attraction_radius_grid,
-                        attraction_bonus=bus_attraction_bonus,
-                        attraction_cross_layer_pct=bus_xlayer_pct,
-                        attraction_potential=env_knobs.GLOBAL_PLAN.get('attract_potential', 0))
+                        lane_free=lane_free_grid, lane_ramp=lane_ramp_grid, lane_prices=lane_prices)
 
     # Set attraction path for bus routing (if provided)
-    if attraction_path:
-        router.set_attraction_path(attraction_path)
+    if lane_path:
+        router.set_lane_path(lane_path)
         if config.verbose:
-            layers_in_path = set(p[2] for p in attraction_path)
-            print(f"    Bus attraction: {len(attraction_path)} path points, layers={layers_in_path}, radius={bus_attraction_radius_grid} grid, bonus={bus_attraction_bonus}")
+            layers_in_path = set(p[2] for p in lane_path)
+            print(f"    Lane: {len(lane_path)} points, layers={layers_in_path}, free {lane_free_grid} + ramp {lane_ramp_grid} grid, prices {lane_prices}")
 
     # Per-layer fractional track margins (#156): the net's extra half-width --
     # power override OR impedance layer width -- over what the obstacle stamps
@@ -4748,8 +5153,24 @@ def _route_main_connection(router, obstacles, config, sources, targets, track_ma
                 and _impedance_neckdown_allowed())
     if result[0] is not None or not (power_wide or imp_wide):
         return result + (False, None)
+    # A neck that the net's own rule minimum forbids on every layer gains
+    # nothing: the route keeps its width and fails honestly instead of
+    # shipping copper below the rule (a 0.18 mm DDR rule necked to the
+    # 0.1016 mm nominal: every neck and taper piece a DRC violation).
+    _neck_ws = [(config.get_track_width(l) if power_wide else config.track_width)
+                for l in config.layers]
+    if all(_floored_neck_width(config, net_id, l, w)
+           >= config.get_net_track_width(net_id, l) - 1e-9
+           for l, w in zip(config.layers, _neck_ws)):
+        return result + (False, None)
     span_mm = _edge_span_mm(sources, targets, config.grid_step)
     neck_floor = layer_w if power_wide else config.track_width
+    # The ladder's bottom rung is the LOWEST per-layer floor: each rung is
+    # drawn and priced at its own layer's floor (_neck_margins, the
+    # _apply_neckdown_widths pass), so a layer whose rule minimum sits under
+    # another's still necks all the way down.
+    neck_floor = min(_floored_neck_width(config, net_id, l, neck_floor)
+                     for l in config.layers)
 
     def _pad_entry_neck(prior):
         # #1452: --escalation off refused (or could not use) the ladder.
@@ -4757,8 +5178,7 @@ def _route_main_connection(router, obstacles, config, sources, targets, track_ma
         from fab_tiers import may_narrow
         if may_narrow() or not config.power_tap_neckdown:
             return prior + (False, None)
-        n_margins = (config.base_track_margins() if power_wide
-                     else config.track_margins_for_width(config.track_width))
+        n_margins = _neck_margins(config, net_id, _neck_ws)
         path, it = _pad_entry_neck_route(
             router, obstacles, config, sources, targets, track_margin, n_margins,
             pcb_data, net_id, print_prefix, direction_labels, single_direction,
@@ -4800,8 +5220,13 @@ def _route_main_connection(router, obstacles, config, sources, targets, track_ma
     if span_mm <= SHORT_POWER_EDGE_MM:
         # Short edge: step the width down, widest-that-fits wins; segments use it.
         total_iters = result[1]
+        _seen_tm = set()
         for w in _power_width_ladder(net_w, neck_floor):
-            tm = config.track_margins_for_width(w)
+            _fw = tuple(_floored_neck_width(config, net_id, l, w) for l in config.layers)
+            if _fw in _seen_tm:
+                continue    # a rung the rule floor lifted onto an earlier one
+            _seen_tm.add(_fw)
+            tm = _neck_margins(config, net_id, [w] * len(config.layers))
             r = _route_connection_at_margin(
                 router, obstacles, config, sources, targets, tm,
                 pcb_data, net_id, print_prefix, direction_labels, single_direction, waypoints)
@@ -4828,8 +5253,7 @@ def _route_main_connection(router, obstacles, config, sources, targets, track_ma
     # on impedance runs, 0 on plain runs); an impedance net necks to the
     # NOMINAL width (its margins vs the stamps' reserve, usually all-zero).
     print(f"{print_prefix}{YELLOW}Wide route blocked - retrying at default track width (neck-down){RESET}")
-    retry_margins = (config.base_track_margins() if power_wide
-                     else config.track_margins_for_width(config.track_width))
+    retry_margins = _neck_margins(config, net_id, _neck_ws)
     retry = _route_connection_at_margin(
         router, obstacles, config, sources, targets, retry_margins,
         pcb_data, net_id, print_prefix, direction_labels, single_direction, waypoints)
@@ -5086,6 +5510,10 @@ def _launch_weld_test(pcb_data, net_id, config, coord, layer_names, forbid):
 
     Returns ok(fx, fy, layer_idx) -> bool, memoised per weld point. A layer
     the config forbids track on draws no bridge (#1292), so it always passes.
+    A bridge with an end inside a rule area forbidding tracks on its layer is
+    turned down before the distance scans (`track_banned_at`): the gate would
+    refuse it whatever they measured, and a pour under such an area offers
+    every cell of it.
     """
     floor = config.track_floor(net_id, None, _fab_track_floor(pcb_data)) \
         if hasattr(config, 'track_floor') else _fab_track_floor(pcb_data)
@@ -5093,6 +5521,7 @@ def _launch_weld_test(pcb_data, net_id, config, coord, layer_names, forbid):
     own = (config.obstacle_clearance(net_id)
            if hasattr(config, 'obstacle_clearance') else config.clearance)
     gate = _keepout_gate(pcb_data)
+    banned = getattr(gate, 'track_banned_at', None)
     memo = {}
 
     def ok(fx, fy, li):
@@ -5104,6 +5533,9 @@ def _launch_weld_test(pcb_data, net_id, config, coord, layer_names, forbid):
             return hit
         layer = layer_names[li]
         gx, gy = coord.to_float(*coord.to_grid(fx, fy))
+        if banned is not None and banned(layer, (gx, fx), (gy, fy)).any():
+            memo[key] = False
+            return False
         own_l = (config.layer_clearance(layer, own)
                  if hasattr(config, 'layer_clearance') else own)
         d = min(_seg_foreign_pad_dist(pcb_data, net_id, gx, gy, fx, fy, layer,
@@ -5383,6 +5815,7 @@ def _with_tap_copper(result, taps):
     return result
 
 
+@_queries_copper
 def _pour_launch_region_cells(pcb_data, net_id, pad_info, pad_components,
                               layer_names, coord, island_cells, config):
     """#544/#562 POUR-LAUNCH ladder v3: per-REGION fill launch cells.
@@ -5441,6 +5874,7 @@ def _pour_launch_region_cells(pcb_data, net_id, pad_info, pad_components,
     _mk = (net_id, id(pad_components), len(pad_info), _forbid, _edge_need)
     try:
         from plane_fill_model import get_zone_model
+        from plane_fill_model import box_meets_window as _box_meets
         from plane_fragility import _erode_depth
         import numpy as _np
     except Exception:
@@ -5478,11 +5912,18 @@ def _pour_launch_region_cells(pcb_data, net_id, pad_info, pad_components,
     out = {}
     _bare_kept = 0
     _on_layer = _terminal_layer_test(pcb_data, net_id, layer_names)
+    # A fill cell inside a rule area forbidding tracks on its layer fails the
+    # weld test whatever else it measures (_launch_weld_test), so it is never
+    # kept: dropped from the windows in one call instead of tested one by
+    # one -- a pour under such an area held every candidate of every rung.
+    _gate = _keepout_gate(pcb_data)
+    _banned = getattr(_gate, 'track_banned_at', None)
     try:
         for _z, _m in zip(_zones, _models):
             if _m is None:
                 continue
             _li = layer_names.index(_z.layer)
+            _ban_here = _banned if _li not in _forbid else None
             # region -> covered terminal indices; a terminal covers a region
             # only on a layer it has copper on (#1777)
             _cov = {}
@@ -5524,6 +5965,10 @@ def _pour_launch_region_cells(pcb_data, net_id, pad_info, pad_components,
                                if pad_components.get(_i, _i) != _comp]
                 _dc = max(1, int(round(_DEEP_MM / _m.cell)))
                 _depth_cache = {}
+                # A window that misses this region's box holds none of its
+                # cells: nothing to erode, nothing to offer. A pour of many
+                # islands asked every straggler's four windows of each one.
+                _box = (getattr(_m, 'label_boxes', lambda: None)() or {}).get(_lb)
                 for _sx, _sy in _stragglers:
                     _found = []
                     _kept = []
@@ -5536,7 +5981,9 @@ def _pour_launch_region_cells(pcb_data, net_id, pad_info, pad_components,
                         _i1 = min(_m.nx, int((_sx + _r - _m.x0) / _m.cell) + 1 + _dc)
                         _j0 = max(0, int((_sy - _r - _m.y0) / _m.cell) - _dc)
                         _j1 = min(_m.ny, int((_sy + _r - _m.y0) / _m.cell) + 1 + _dc)
-                        if _i0 < _i1 and _j0 < _j1:
+                        if (_i0 < _i1 and _j0 < _j1
+                                and (_box is None
+                                     or _box_meets(_box, _i0, _i1, _j0, _j1))):
                             _ck = (_i0, _i1, _j0, _j1)
                             _dep = _depth_cache.get(_ck)
                             _win = _m.labels[_i0:_i1, _j0:_j1]
@@ -5545,6 +5992,12 @@ def _pour_launch_region_cells(pcb_data, net_id, pad_info, pad_components,
                                 _depth_cache[_ck] = _dep
                             # labels is [x, y] (query_component's indexing)
                             _xi, _yi = _np.nonzero(_win == _lb)
+                            if _ban_here is not None and _xi.size:
+                                _free = ~_ban_here(
+                                    _z.layer,
+                                    _m.x0 + (_xi + _i0).astype(_np.float64) * _m.cell,
+                                    _m.y0 + (_yi + _j0).astype(_np.float64) * _m.cell)
+                                _xi, _yi = _xi[_free], _yi[_free]
                             for _a, _b in zip(_xi, _yi):
                                 _fx = _m.x0 + float(_a + _i0) * _m.cell
                                 _fy = _m.y0 + float(_b + _j0) * _m.cell
@@ -5584,6 +6037,7 @@ def _pour_launch_region_cells(pcb_data, net_id, pad_info, pad_components,
     return out
 
 
+@_queries_copper
 def _pour_launch_pair_anchors(pcb_data, net_id, sources, targets,
                               layer_names, coord, config, bounds=None):
     """#544: fill anchors for the 2-group endpoint path.
@@ -5748,7 +6202,7 @@ def _pour_launch_pair_anchors(pcb_data, net_id, sources, targets,
 
 
 def _select_multipoint_main_edge(pcb_data, pad_info, pad_components,
-                                 mst_edges, attraction_path):
+                                 mst_edges, lane_path):
     """Pick which MST edge Phase 1 routes NOW; the rest defer to Phase 3.
 
     Phase 3 runs after every other net's main route, so the deferred
@@ -5776,9 +6230,9 @@ def _select_multipoint_main_edge(pcb_data, pad_info, pad_components,
     def comp(i):
         return pad_components.get(i, i)
 
-    if attraction_path and env_knobs.BUS_MULTIPOINT_SPAN:
-        p0 = attraction_path[0]
-        p1 = attraction_path[-1]
+    if lane_path and env_knobs.BUS_MULTIPOINT_SPAN:
+        p0 = lane_path[0]
+        p1 = lane_path[-1]
         # Best cross-component terminal pair bridging the corridor's ends
         # (orientation-free score, grid Manhattan like the MST itself).
         best = None
@@ -5936,7 +6390,7 @@ def _route_multipoint_main_impl(
     config: GridRouteConfig,
     obstacles: 'GridObstacleMap',
     pad_info: List[Tuple],
-    attraction_path: Optional[List[Tuple[int, int, int]]] = None,
+    lane_path: Optional[List[Tuple[int, int, int]]] = None,
     state=None,
     _stub_switch_round: bool = False,
     _deferred_main_edges: frozenset = frozenset(),
@@ -5957,7 +6411,7 @@ def _route_multipoint_main_impl(
         config: Grid routing configuration
         obstacles: Pre-built obstacle map
         pad_info: List of (gx, gy, layer_idx, orig_x, orig_y, pad) from get_multipoint_net_pads()
-        attraction_path: Optional bus-corridor centerline (grid coords). The
+        lane_path: Optional bus-corridor centerline (grid coords). The
             main edge is chosen to SPAN it (see _select_multipoint_main_edge)
             and the router attracts toward it, exactly as in
             route_net_with_obstacles -- multipoint bus members used to route
@@ -6135,7 +6589,7 @@ def _route_multipoint_main_impl(
     _edges_before = list(mst_edges)
     mst_edges = _select_multipoint_main_edge(pcb_data, pad_info,
                                              pad_components, mst_edges,
-                                             attraction_path)
+                                             lane_path)
     # A main edge whose terminal copper overlapped foreign copper on an earlier
     # pass goes to the back, not away: Phase 1 tries the next edge first and
     # Phase 3 still routes this one as a tap.
@@ -6149,7 +6603,7 @@ def _route_multipoint_main_impl(
     if mst_edges and _edges_before and mst_edges[0] != _edges_before[0]:
         _sel_note = {'mode': ('terminal-gate-deferred'
                               if mst_edges[0] != _selected_front
-                              else 'corridor-span' if attraction_path
+                              else 'corridor-span' if lane_path
                               else 'dense-first'),
                      'main_edge': list(mst_edges[0][:2]),
                      'displaced_longest': list(_edges_before[0][:2])}
@@ -6204,21 +6658,8 @@ def _route_multipoint_main_impl(
         if tgt_in_bga: zones.append("tgt:bga")
         print(f"  proximity_heuristic_cost={prox_h_cost} zones=[{', '.join(zones) if zones else 'none'}]")
 
-    # Bus attraction parameters -- same math as route_net_with_obstacles
-    # (multipoint members' mains used to skip this entirely, so a bus net
-    # whose topology was multipoint routed its trunk OFF the corridor).
-    bus_attraction_radius_grid = coord.to_grid_dist(config.bus_attraction_radius) if config.bus_attraction_radius > 0 else 0
-    bus_attraction_bonus = config.scaled_cell_units(config.bus_attraction_bonus) if config.bus_attraction_bonus > 0 else 0
-    bus_xlayer_pct = 0
-    # #589 owner attraction: plan corridors change layers (~1 via/net in a
-    # negotiated plan), so cross-layer pull must arm for plan-attracted
-    # nets too, not only bus members.
-    if bus_attraction_bonus > 0 and (getattr(config, 'bus_enabled', False)
-                                     or env_knobs.GLOBAL_PLAN.get('attract')):
-        try:
-            bus_xlayer_pct = env_knobs.BUS_XLAYER_PCT
-        except ValueError:
-            bus_xlayer_pct = 35
+    # The net's lane, as route_net_with_obstacles prices it (a multipoint member's main keeps to the corridor too)
+    lane_free_grid, lane_ramp_grid, lane_prices = lane_terms(config, net_id, lane_path)
 
     # Route farthest pair with probe routing (same as single-ended)
     router = GridRouter(via_cost=config.via_cost_units(), h_weight=config.heuristic_weight,
@@ -6229,16 +6670,13 @@ def _route_multipoint_main_impl(
                         proximity_heuristic_cost=prox_h_cost,
                         layer_direction_preferences=config.get_layer_direction_preferences(),
                         direction_preference_cost=config.direction_preference_cost,
-                        attraction_radius=bus_attraction_radius_grid,
-                        attraction_bonus=bus_attraction_bonus,
-                        attraction_cross_layer_pct=bus_xlayer_pct,
-                        attraction_potential=env_knobs.GLOBAL_PLAN.get('attract_potential', 0))
+                        lane_free=lane_free_grid, lane_ramp=lane_ramp_grid, lane_prices=lane_prices)
 
-    if attraction_path:
-        router.set_attraction_path(attraction_path)
+    if lane_path:
+        router.set_lane_path(lane_path)
         if config.verbose:
-            layers_in_path = set(p[2] for p in attraction_path)
-            print(f"    Bus attraction: {len(attraction_path)} path points, layers={layers_in_path}, radius={bus_attraction_radius_grid} grid, bonus={bus_attraction_bonus}")
+            layers_in_path = set(p[2] for p in lane_path)
+            print(f"    Lane: {len(lane_path)} points, layers={layers_in_path}, free {lane_free_grid} + ramp {lane_ramp_grid} grid, prices {lane_prices}")
 
     # Per-layer fractional track margins (#156): exact extra half-width over
     # the stamps' reserve, no ceil, no +1 (see track_margins_for_net).
@@ -6373,7 +6811,7 @@ def _route_multipoint_main_impl(
             if new_pad_info:
                 retry = route_multipoint_main(
                     pcb_data, net_id, config, obstacles, new_pad_info,
-                    attraction_path=attraction_path, state=state,
+                    lane_path=lane_path, state=state,
                     _stub_switch_round=True)
             if retry and not retry.get('failed') and retry.get('path'):
                 print(f"  MULTIPOINT STUB SWITCH: main edge routed after "
@@ -6559,7 +6997,7 @@ def _route_multipoint_main_impl(
                   f"Phase 1 tries the next edge")
             retry = route_multipoint_main(
                 pcb_data, net_id, config, obstacles, pad_info,
-                attraction_path=attraction_path, state=state,
+                lane_path=lane_path, state=state,
                 _stub_switch_round=_stub_switch_round,
                 _deferred_main_edges=frozenset(_deferred))
             if retry is not None:
@@ -7984,6 +8422,7 @@ def _reusable_same_net_via(pcb_data, net_id, x, y, new_drill, config,
     return best[1] if best else None
 
 
+@_queries_copper
 def _path_to_segments_vias(
     path: List[Tuple[int, int, int]],
     coord: GridCoord,
@@ -8504,15 +8943,63 @@ def _assign_wide_route_widths(segments, config: GridRouteConfig, net_id: int,
     return segments
 
 
+def _neck_rule_min(config: GridRouteConfig, net_id: int, layer: str) -> float:
+    """The track_width minimum KiCad's DRC holds this net to on `layer` (its
+    .kicad_dru rule / Board Setup minimum, `kicad_min`: not the fab tier's
+    floor, which the run's own nominal width may already sit under), 0.0 when
+    none binds it. A neck-down never narrows below it, except under
+    --escalation fab, which may go below rule minimums (as
+    config.rule_floors). Cached per (net, layer): the neck pass asks once per
+    segment."""
+    from fab_tiers import get_escalation_policy
+    rules = config.rules
+    policy = get_escalation_policy()[0]
+    cache = config.__dict__.get('_neck_rule_min_cache')
+    if cache is None or cache.get('_rules') is not rules or cache.get('_policy') != policy:
+        cache = {'_rules': rules, '_policy': policy}
+        config.__dict__['_neck_rule_min_cache'] = cache
+    key = (net_id, layer)
+    v = cache.get(key)
+    if v is None:
+        v = 0.0
+        if rules is not None and (getattr(rules, 'rules', None)
+                                  or getattr(rules, 'board_min', None)):
+            try:
+                if policy != 'fab':
+                    c = rules.resolve_for_copper(
+                        'track_width', rules.item_for_net(net_id, 'track', layer),
+                        None, layer)
+                    v = float(getattr(c, 'kicad_min', None) or 0.0)
+            except Exception:                                  # noqa: BLE001
+                v = 0.0
+        cache[key] = v
+    return v
+
+
+def _floored_neck_width(config: GridRouteConfig, net_id: int, layer: str,
+                        width: float) -> float:
+    """`width` raised to the net's rule minimum on `layer` (_neck_rule_min)."""
+    return max(width, _neck_rule_min(config, net_id, layer))
+
+
+def _neck_margins(config: GridRouteConfig, net_id: int, widths) -> List[float]:
+    """Per-layer A* margins for a neck at `widths` (one per config.layers
+    entry), each floored at the net's rule minimum on that layer."""
+    return [config._phase_exact_margin(l, _floored_neck_width(config, net_id, l, w))
+            for l, w in zip(config.layers, widths)]
+
+
 def _neck_width_for_net(config: GridRouteConfig, net_id: int, layer: str) -> float:
     """The width a neck-down narrows to on `layer` for this net: a POWER net
     (configured wider than the layer routing width) necks to the LAYER width,
     exactly as always; an IMPEDANCE-width net (layer width above nominal,
-    KICAD_IMPEDANCE_NECKDOWN allow, #465) necks to the NOMINAL track width."""
+    KICAD_IMPEDANCE_NECKDOWN allow, #465) necks to the NOMINAL track width.
+    Never below the net's own rule minimum on the layer (_neck_rule_min): a
+    0.18 mm DDR rule is not necked to a 0.1016 mm nominal."""
     lw = config.get_track_width(layer)
     if config.get_net_track_width(net_id, layer) > lw + 1e-9:
-        return lw
-    return min(lw, config.track_width)
+        return _floored_neck_width(config, net_id, layer, lw)
+    return _floored_neck_width(config, net_id, layer, min(lw, config.track_width))
 
 
 # #1033: granularity of the piecewise widen-back. A segment that does not fit
@@ -8666,7 +9153,8 @@ def _neck_pass(segments, config: GridRouteConfig, obstacles, coord: GridCoord,
     out = []  # built in reverse (pad-first)
     cum = 0.0
     for seg in reversed(segments):
-        narrow_w = (neck_w if neck_w is not None
+        narrow_w = (_floored_neck_width(config, net_id, seg.layer, neck_w)
+                    if neck_w is not None
                     else _neck_width_for_net(config, net_id, seg.layer))
         length = _seg_length(seg)
         if seg.width <= narrow_w:
@@ -8708,7 +9196,8 @@ def _apply_neckdown_widths(segments, config: GridRouteConfig, net_id: int,
     layer_map = {name: i for i, name in enumerate(layer_names)}
 
     def _nw(layer):
-        return (neck_w if neck_w is not None
+        return (_floored_neck_width(config, net_id, layer, neck_w)
+                if neck_w is not None
                 else _neck_width_for_net(config, net_id, layer))
 
     out = _neck_pass(segments, config, obstacles, coord, layer_map, track_margin,

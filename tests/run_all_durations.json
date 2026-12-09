@@ -173,7 +173,6 @@
 "test_530_replay_env_defaults.py": 0.1,
 "test_530_rule_widths_route.py": 1.7,
 "test_530_rung_mirror_layout.py": 0.2,
-"test_540_immediate_coupling.py": 0.3,
 "test_546_edge_band_kernels.py": 0.7,
 "test_549_floorplan_grade.py": 69.7,
 "test_549_floorplan_schema.py": 0.2,

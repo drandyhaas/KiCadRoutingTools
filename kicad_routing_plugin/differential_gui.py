@@ -28,7 +28,7 @@ for _sib in ('py_placer', 'py_tools'):
 
 import routing_defaults as defaults
 from kicad_parser import mm_to_iu
-from keep_away import split_keep_away_specs
+from keep_away_specs import split_keep_away_specs
 # board_minima_from_live is NOT imported here (IPC): it is main's SWIG twin
 # of fix_kicad_drc_settings.scan_board_minima, and exists only to avoid
 # re-parsing the board inside a wx TIMER dispatch, where the allocation
@@ -907,6 +907,8 @@ class DifferentialTab(wx.Panel):
             return
 
         routing_config = self.get_routing_config()
+        # The shared "Move copper text" box, read where the apply can see it.
+        self._move_copper_text = routing_config.get('move_copper_text', True)
         if not routing_config.get('layers'):
             wx.MessageBox(
                 "Please select at least one layer on the Basic tab.",
@@ -1151,10 +1153,6 @@ class DifferentialTab(wx.Panel):
                 bus_enabled=config.get('bus_enabled', False),
                 bus_detection_radius=config.get('bus_detection_radius',
                                                 defaults.BUS_DETECTION_RADIUS),
-                bus_attraction_radius=config.get('bus_attraction_radius',
-                                                 defaults.BUS_ATTRACTION_RADIUS),
-                bus_attraction_bonus=config.get('bus_attraction_bonus',
-                                                defaults.BUS_ATTRACTION_BONUS),
                 bus_min_nets=config.get('bus_min_nets', defaults.BUS_MIN_NETS),
                 stub_proximity_radius=config.get('stub_proximity_radius', 2.0),
                 stub_proximity_cost=config.get('stub_proximity_cost', 0.2),
@@ -1426,6 +1424,17 @@ class DifferentialTab(wx.Panel):
             return 0, 0, 0
 
         self._apply_status("Applying diff-pair copper to the board...")
+
+        # Board text and copper graphics off copper, as route_diff.py's writer
+        # (output_writer.write_routed_output) does (#2104; graphics always,
+        # text on the shared "Move copper text" box). Its own commit, so its
+        # own undo step.
+        from kicad_ipc_adapter import move_copper_off_copper
+        try:
+            move_copper_off_copper(
+                board, move_text=getattr(self, '_move_copper_text', True))
+        except Exception as e:
+            print(f"Warning: failed to move copper text/graphics: {e}")
 
         # Pad/stub net swaps (polarity fixes, target swaps) and stub layer mods
         # are applied inside apply_routing_results below via the IPC adapter -

@@ -2,8 +2,8 @@
 """synth_bus.py -- generated bus articles with KNOWN ANSWERS (#622).
 
 Every number in this campaign comes from ONE bench (`fb_t2q_fresh`, an H3
-to a DDR3) graded against ONE human layout, so the ladder and
-`judge_gate.py` see a comparison but never an OPTIMUM. This writes bus
+to a DDR3) graded against ONE human layout, so the ladder sees
+a comparison but never an OPTIMUM. This writes bus
 problems whose optimum is known by construction, so "how far off is the
 plan" becomes a number rather than a ranking.
 
@@ -420,7 +420,7 @@ def wind_length(w, n, k):
 def wind_cut_k(w, n, c):
     """lane n's winding (-1, 0, 1) with ONE cut round the destination at c (a place round it, as q; not on the facing
     face): its place taken in the turn of the perimeter between the cut and itself that holds the facing face"""
-    q, P, Wd, H = w['q'][n], w['P'], w['Wd'], w['H']
+    q, Wd, H = w['q'][n], w['Wd'], w['H']
     if c > Wd + H:                       # (on the south or the far face: past it, round the north)
         return -1 if q > c else 0
     return 1 if q < c else 0             # (on the north face: short of it, round the south)
@@ -572,10 +572,10 @@ def lower_bound(order_src, order_dst):
 # --- the PLANNER'S OWN model, solved exactly ---------------------------------
 #
 # The three answers above price the PROBLEM. This prices the MODEL: the best
-# plan `pages_first.py` is able to express at all. Its variables are a page
-# per net and an end per net, and its one hard rule is that two nets on the
-# same page are never inverted; a net that fits neither page is left to SWIM
-# at a fixed price (`PLAN_PAGES_SWIM`, 100 vias as shipped).
+# plan the two-page model is able to express at all. Its variables are a
+# page per net and an end per net, and its one hard rule is that two nets on
+# the same page are never inverted; a net that fits neither page is left to
+# SWIM at a fixed price (100 vias).
 #
 # Two lanes are inverted exactly when they cross, so "a page" is a
 # crossing-free set is an INCREASING SUBSEQUENCE of the destination ranks in
@@ -603,7 +603,7 @@ def pages_model(order_src, order_dst, tooth_layer=None, berth_layer=None,
 
     `swim` is the model's price for a lane it cannot page (vias);
     `mismatch` the price of one end whose layer differs from its page --
-    both as `pages_first` spells them. Returns a dict:
+    both as the two-page model spells them. Returns a dict:
 
         cost      the model's objective at its optimum (vias)
         page      lane id -> 'F.Cu' | 'B.Cu' | 'swim'
@@ -1358,17 +1358,17 @@ def cap_survey(seeds=5, ks=(8, 10, 12, 14, 16, 20, 24, 32), cap=2):
               f'{" (highest rung with any feasible seed: K=%d)" % max(ever) if ever else ""}.')
     else:
         print('Every rung tested had a feasible seed.')
-    print(f'  So the directive is a property of the ARRANGEMENT, not a rule '
-          f'of the channel.')
+    print('  So the directive is a property of the ARRANGEMENT, not a rule '
+          'of the channel.')
     if f_bad:
         print(f'  A cap of {2 * cap} is not free either -- it failed at '
               f'K={", ".join(str(k) for k in f_bad)}.')
     else:
         print(f'  A cap of {2 * cap} held at every rung tested.')
-    print(f'  Above the failing K the directive is reachable only by LEAVING '
-          f'the channel --')
-    print(f'  un-crossing pairs by going around an array, which this model '
-          f'does not contain.')
+    print('  Above the failing K the directive is reachable only by LEAVING '
+          'the channel --')
+    print('  un-crossing pairs by going around an array, which this model '
+          'does not contain.')
     return 0
 
 
@@ -1405,7 +1405,7 @@ def plan_pool(order_src, order_dst, tooth_layer=None, berth_layer=None,
 
 def plan_objective(plan, tooth_layer=None, berth_layer=None,
                    swim=100.0, mismatch=1.0):
-    """`pages_first`'s objective for one plan, in vias, with the ends fixed.
+    """The two-page model's objective for one plan, in vias, with the ends fixed.
 
     That is the whole of it on a peripheral bus: the per-net berth and tooth
     terms are constant when the ends cannot move, so what the solver is
@@ -1645,7 +1645,7 @@ def pad_block(name, lx, ly, rot, net_id, net_name, side, key, pad=PAD, drill=Non
 
 
 def array_block(ref, cx, cy, rows, cols, rot, side, assign, pitch=PITCH, pad=PAD,
-                pad_inner=None, inner_drill=None):
+                pad_inner=None, inner_drill=None, fill=None):
     """A BGA array footprint. `assign` maps (row, col) -> (net_id, net_name);
     every other ball is net 0 -- a real package's power and ground balls,
     and an obstacle either way; `inner_drill`, those plated through at that
@@ -1680,7 +1680,7 @@ def array_block(ref, cx, cy, rows, cols, rot, side, assign, pitch=PITCH, pad=PAD
                    f'\t\t\t(uuid "{uid(key, "box")}")\n\t\t)\n')
     for r in range(rows):
         for c in range(cols):
-            nid, nname = assign.get((r, c), (0, ''))
+            nid, nname = assign.get((r, c), fill or (0, ''))
             lx = -w / 2 + c * pitch
             ly = -h / 2 + r * pitch
             out.append(pad_block(f'{row_name(r)}{c + 1}', lx, ly, rot, nid, nname,
@@ -1893,6 +1893,8 @@ def obstacle_block(ref, cx, cy, w, h, key, pitch=1.0):
 
 def build(a):
     """The board text and the truth sidecar for one case."""
+    global PITCH
+    PITCH = getattr(a, 'pitch', None) or PITCH
     K = a.k
     depth = max(1, a.depth)
     # rows-2 usable slots a column (the corners are skipped, see face_slots)
@@ -1973,7 +1975,7 @@ def build(a):
     # source order and in the planted destination order -- named
     # SYPj_P / SYPj_N so pairs.pair_names finds them; spread along the bus.
     # The truth is unchanged (a pair is two nets of the pattern); what the
-    # chain must add is COUPLING, which grade_k's PAIR lines report.
+    # chain must add is COUPLING.
     if getattr(a, 'pairs', 0):
         cands = [i for i in range(K - 1) if abs(pi[i] - pi[i + 1]) == 1]
         chosen, used = [], set()
@@ -2016,10 +2018,19 @@ def build(a):
     # --closed: the unused balls plated through (at --pad-inner, else 0.6), each interior closed on every layer
     closed = getattr(a, 'closed', False)
     p_in, d_in = (a.pad_inner or 0.6, CLOSED_DRILL) if closed else (a.pad_inner, None)
+    fill_ = (K + 1, a.fill_net) if getattr(a, 'fill_net', None) else None
     txt.append(array_block(a.src, sx, sy, rows, cols, 0, 'F', src_assign, PITCH,
-                           a.pad, p_in, inner_drill=d_in))
+                           a.pad, p_in, inner_drill=d_in, fill=fill_))
     txt.append(array_block(a.dst, sx + dx, sy + dy, rows, dcols, a.dst_rot, 'F', dst_assign,
-                           PITCH, a.pad, p_in, inner_drill=d_in))
+                           PITCH, a.pad, p_in, inner_drill=d_in, fill=fill_))
+    for zl_ in (getattr(a, 'fill_pour', None) or '').split(','):
+        if zl_ and fill_:
+            txt.append(f'\t(zone\n\t\t(net "{fill_[1]}")\n\t\t(layer "{zl_}")\n\t\t(uuid "{uid("zone", zl_)}")\n'
+                       f'\t\t(hatch edge 0.5)\n\t\t(connect_pads yes\n\t\t\t(clearance {a.pour_clearance})\n\t\t)\n'
+                       f'\t\t(min_thickness 0.1)\n\t\t(fill yes\n\t\t\t(thermal_gap 0.2)\n\t\t\t(thermal_bridge_width 0.2)\n'
+                       f'\t\t\t(island_removal_mode 0)\n\t\t)\n\t\t(polygon\n\t\t\t(pts\n'
+                       f'\t\t\t\t(xy {x0 + 0.5:.3f} {y0 + 0.5:.3f}) (xy {x1 - 0.5:.3f} {y0 + 0.5:.3f}) (xy {x1 - 0.5:.3f} {y1 - 0.5:.3f}) (xy {x0 + 0.5:.3f} {y1 - 0.5:.3f})\n'
+                       f'\t\t\t)\n\t\t)\n\t)\n')
     # foreign parts: a row of caps on the BACK face under each array, as
     # the corpus bench carries -- they take room out of the B page's
     # escape field without touching a bus net
@@ -2170,6 +2181,10 @@ def main(argv=None):
                          'and the planted optimum is unchanged, so the same '
                          'case at offset 0 is the negative control.')
     ap.add_argument('--cols', type=int, default=4)
+    ap.add_argument('--pitch', type=float, default=PITCH, help='ball pitch, mm (both arrays)')
+    ap.add_argument('--fill-net', default=None, help='every ball not of the bus on this net (one net, a supply)')
+    ap.add_argument('--fill-pour', default=None, help='a pour of --fill-net over the board on these layers (comma separated)')
+    ap.add_argument('--pour-clearance', type=float, default=0.1)
     ap.add_argument('--depth', type=int, default=1,
                     help='how many columns deep the bus balls are drawn from '
                          '(1 = peripheral, the clean known answer)')

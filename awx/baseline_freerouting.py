@@ -154,7 +154,8 @@ def without_placement(ses):
             break
         j += 1
     out = ses[:-len('.ses')] + '_routes.ses'
-    open(out, 'w').write(s[:i] + s[j + 1:])
+    with open(out, 'w') as fh_w_:
+        fh_w_.write(s[:i] + s[j + 1:])
     return out
 
 

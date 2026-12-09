@@ -831,6 +831,17 @@ class PlanesTab(wx.Panel):
             wx.MessageBox(_ncl_err, "Invalid Net Clearances File",
                           wx.OK | wx.ICON_WARNING)
             return
+        # #2066: the stitch pass reads the design brief's keep_away; a
+        # malformed one is refused before the run, as route_planes.py refuses
+        # it at argparse time, not after the pours as a failed operation.
+        if config.get('stitch_vias') or config.get('stitch_edge_fence'):
+            try:
+                from keep_away import read_brief_keep_away
+                read_brief_keep_away(self.board_filename)
+            except ValueError as e:
+                wx.MessageBox(str(e), "Invalid Keep-away Rule",
+                              wx.OK | wx.ICON_WARNING)
+                return
 
         # Disable UI
         self.action_btn.Disable()
@@ -1473,7 +1484,7 @@ class PlanesTab(wx.Panel):
 
     def _apply_results_to_board_body(self):
         from kicad_ipc_adapter import (apply_planes_results, get_board,
-                                        move_copper_graphics_to_silkscreen)
+                                        move_copper_off_copper)
 
         # Reset before the early return below, so the completion message can
         # never report a PREVIOUS run's zone tally.
@@ -1495,8 +1506,32 @@ class PlanesTab(wx.Panel):
         self._new_zones = []
         self._strip_segments = []
 
+        board = get_board()
+        if board is None:
+            wx.MessageBox("Board is no longer open", "Error",
+                          wx.OK | wx.ICON_ERROR)
+            return
+
+        # Before the empty-result return below: the CLI plane writer moves
+        # text and graphics off copper whatever the step drew, so a run that
+        # adds nothing still leaves the board as the CLI's would be.
+        # Relocate net-less copper logos/graphics to silkscreen (issue #146),
+        # matching the CLI plane writer: a copper logo is not a router obstacle,
+        # so the pour/repair copper added here would short against it. Done via
+        # the IPC adapter (kipy), not the SWIG pcbnew path. The ripped-net old
+        # copper is removed inside apply_planes_results below (ripped_net_ids=).
+        # Board text off copper too (#2104), as the CLI plane writer does with
+        # move_copper_text_to_silkscreen: F.Cu/B.Cu text to silkscreen, inner
+        # text to Cmts.User. Gated on the shared "Move copper text" box,
+        # exactly as the Route tab's apply is, so the two tabs agree.
+        move_copper_off_copper(
+            board, move_text=(getattr(self, '_plane_drc_config', None) or {}).get(
+                'move_copper_text', True))
+
         if not (new_vias or new_segments or new_zones or strips):
             return
+
+        self._apply_status("Applying plane copper to the board...")
 
         # The copper this step drew, for its DRC floors (#1319): every via
         # and track but the soft-joint bridges, which join copper the board
@@ -1504,23 +1539,6 @@ class PlanesTab(wx.Panel):
         from fix_kicad_drc_settings import plane_floor_segments
         _floor_vias = list(new_vias)
         _floor_segs = plane_floor_segments(new_segments)
-
-        board = get_board()
-        if board is None:
-            wx.MessageBox("Board is no longer open", "Error",
-                          wx.OK | wx.ICON_ERROR)
-            return
-
-        self._apply_status("Applying plane copper to the board...")
-
-        # Relocate net-less copper logos/graphics to silkscreen (issue #146),
-        # matching the CLI plane writer: a copper logo is not a router obstacle,
-        # so the pour/repair copper added here would short against it. Done via
-        # the IPC adapter (kipy), not the SWIG pcbnew path. The ripped-net old
-        # copper is removed inside apply_planes_results below (ripped_net_ids=).
-        gfx_moved = move_copper_graphics_to_silkscreen(board)
-        if gfx_moved:
-            print(f"Moved {gfx_moved} copper graphic(s)/logo(s) to silkscreen")
 
         try:
             counts = apply_planes_results(

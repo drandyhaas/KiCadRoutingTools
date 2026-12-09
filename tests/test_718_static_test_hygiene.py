@@ -1012,7 +1012,7 @@ _UNRESOLVABLE = {}
 #: went with the film tools they mutated; 88 until the placement retirement
 #: deleted 62 batteries of the code it removed (56 in ecd673eb, 3 in
 #: 5dccf2fa, 3 in e1e4777e); 26 before #1295 added `mutate_1295.py`.
-_BATTERY_COUNT = 27
+_BATTERY_COUNT = 28
 
 #: A floor well under today's 484, not a target. Same purpose as
 #: `test_the_scanners_still_match_something`: prove the corpus is populated.

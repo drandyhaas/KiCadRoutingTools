@@ -23,6 +23,18 @@ from __future__ import annotations
 
 import os
 
+# BLAS thread pools: default to 1 thread when the user has not chosen. The
+# routers' numpy work is small-array elementwise/reduction ops, for which
+# OpenBLAS/MKL worker threads only spin-wait (measured: route.py --help burned
+# 2.25s user CPU in 0.68s wall, a full esp_prog route 10.0s vs 6.1s CPU at
+# equal wall time). Must be set before numpy loads; this module is the first
+# import of the router CLIs. A pre-set value (any) is respected.
+for _blas_threads_var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS",
+                          "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS",
+                          "VECLIB_MAXIMUM_THREADS"):
+    os.environ.setdefault(_blas_threads_var, "1")
+del _blas_threads_var
+
 _OFF = ('0', 'off', 'false')
 _ON = ('1', 'true', 'on')
 
@@ -57,6 +69,10 @@ def _s(name: str, dflt: str = '') -> str:
     return os.environ.get(name, dflt)
 
 
+#: KICAD_PROXIMITY_SUM values already warned about (refresh() re-reads).
+_WARNED_PROXIMITY_SUM: set = set()
+
+
 def refresh() -> None:
     """(Re)read every knob from os.environ (tests / in-process mutation)."""
     g = globals()
@@ -79,6 +95,10 @@ def refresh() -> None:
     # exact-fill source carries the geometry. =0 restores the pure exact
     # source for A/B.
     g['ORACLE_UNION'] = _s('KICAD_ORACLE_UNION', '1') != '0'
+    # oracle_reconnect's base obstacle map is EXTENDED with the copper each
+    # landed link adds instead of rebuilt (IncrementalBaseMap); =0 rebuilds
+    # it on every board change, the old behaviour, for A/B.
+    g['ORACLE_BASE_INCREMENTAL'] = _s('KICAD_ORACLE_BASE_INCREMENTAL', '1') != '0'
     # #650 in-run DRC floor sync: before anything grades the board mid-run,
     # lower the output's sibling .kicad_pro to the COPPER floors this run
     # routed to, so the in-run audit fills the pours the way the SHIPPED
@@ -90,6 +110,11 @@ def refresh() -> None:
     # for A/B.
     g['INRUN_FLOOR_SYNC'] = _s('KICAD_INRUN_FLOOR_SYNC', '1') != '0'
     g['NET_RESCUE'] = _s('KICAD_NET_RESCUE', '1') != '0'
+    # KICAD_RESCUE_TRIES_BY_PARTS=1: the net rescue and the whole-net retries give a net in k parts 2(k-1) gap tries
+    # (net_rescue._gap_tries) -- each part but the main one joined once and asked once in vain -- in place of
+    # routing_defaults.RESCUE_MAX_EDGES_PER_NET, which stops a net in more than 9 parts short even when every try
+    # joins one. Opt-in.
+    g['RESCUE_TRIES_BY_PARTS'] = _opt_in('KICAD_RESCUE_TRIES_BY_PARTS')
     # #658 in-run river packing: pack each routed bus member's runs against
     # already-committed sibling runs at the copper choke point, BEFORE the
     # route becomes an obstacle -- the vacated lane is then free for every
@@ -145,9 +170,21 @@ def refresh() -> None:
     # lean -45% vs old defaults) at +37% CPU. zoned/sum/softcap remain opt-in
     # (retry-tier on knob-sensitive boards).
     _ps = _s('KICAD_PROXIMITY_SUM', '').strip().lower()
-    g['PROXIMITY_SUM_MODE'] = ('zoned' if _ps == 'zoned'
-                               else 'softcap' if _ps == 'softcap'
-                               else 'sum' if _ps in _ON else '')
+    if _ps in ('sum', 'zoned', 'softcap'):
+        g['PROXIMITY_SUM_MODE'] = _ps
+    elif _ps in _ON:
+        g['PROXIMITY_SUM_MODE'] = 'sum'
+    else:
+        # A value no mode reads (a typo, an undocumented spelling) used to
+        # fall through to MAX in silence, so a run "with" a composition
+        # mode measured the default.
+        if _ps and _ps not in _OFF and _ps not in _WARNED_PROXIMITY_SUM:
+            _WARNED_PROXIMITY_SUM.add(_ps)
+            import sys
+            print(f"WARNING: KICAD_PROXIMITY_SUM={_ps!r} is not a composition "
+                  f"mode (1/true/on/sum, zoned, softcap; 0/off/false = max): "
+                  f"proximity costs compose by MAX", file=sys.stderr)
+        g['PROXIMITY_SUM_MODE'] = ''
     g['PROXIMITY_SUM'] = bool(g['PROXIMITY_SUM_MODE'])
     g['PROXIMITY_SOFTCAP_ALPHA'] = _f('KICAD_PROXIMITY_SOFTCAP_ALPHA', 0.3)
     # #585 item 1: layer-aware stub proximity. The stub's OWN layer keeps the
@@ -268,6 +305,10 @@ def refresh() -> None:
     g['UNBLOCK_DEBUG'] = _truthy('KICAD_UNBLOCK_DEBUG')
     g['TAP_CROSS_SCAN'] = _truthy('KICAD_TAP_CROSS_SCAN')
     g['OBSTACLE_AUDIT'] = _truthy('KICAD_OBSTACLE_AUDIT')
+    # Check every single-net map derived incrementally from a shared no-net
+    # base (obstacle_map.incremental_net_map) against a fresh build, by
+    # content digest; a mismatch raises. Debug only: it pays the full build.
+    g['NET_MAP_VERIFY'] = _truthy('KICAD_NET_MAP_VERIFY')
     g['PLANE_MAP_PARITY'] = _truthy('KICAD_PLANE_MAP_PARITY')
     # #678 pour-promise DEFENCE (the copper-changing half: the
     # pad-anchored custody weld links and the ship-time promise-scoped
@@ -384,7 +425,6 @@ def refresh() -> None:
     # stress workers multiply per-process caches -- export a smaller value
     # there.
     g['RASTER_CACHE_MB'] = _f('KICAD_RASTER_CACHE_MB', 256.0)
-    g['BUS_XLAYER_PCT'] = _i('KICAD_BUS_XLAYER_PCT', 35)
     # #622 victim-priority restore (ported from bus622-take2 a693919b): a rip
     # victim whose terminal reroute failed AND whose full restore is
     # short-refused gets its channel back -- the squatting nets (routed since
@@ -468,8 +508,49 @@ def refresh() -> None:
     # net ordering. See global_plan.py. Opt-in experiment; 'cost' and 'order'
     # are independent so the A/B arms (reservations-only / order-only / both)
     # are all expressible under the one master gate.
+    # A RUN'S NETS PLANNED TOGETHER (plan_together): whole routes for the run's signal nets, found with one another
+    # in view before any is routed, each then routed by its plan in place of a search. Opt-in.
+    g['PLAN_TOGETHER'] = _opt_in('KICAD_PLAN_TOGETHER')
+    # ...and its hooks for a step that runs it for its own ends (the bus step: its pass for the parts its lanes' nets
+    # end on, and its check of the board it hands on): the most pads a planned net may have and the plan's rounds
+    # (0: the module's own), and a file for the plan's verdict alone -- its report written there as JSON, the run
+    # ended before it routes anything.
+    g['PLAN_MAX_PADS'] = _i('KICAD_PLAN_MAX_PADS', 0)
+    g['PLAN_ROUNDS'] = _i('KICAD_PLAN_ROUNDS', 0)
+    g['PLAN_ONLY'] = _s('KICAD_PLAN_ONLY')
+    # ...and THE SUPPLY PADS' VIAS planned with them (plan_together.plan_run, `taps`): 1 the pads on no layer their
+    # net pours on, 2 those of a net poured on an inner layer too whose own layer's pour is an outer one. Opt-in.
+    g['PLAN_TAPS'] = _i('KICAD_PLAN_TAPS', 0)
+    # ...and of the pads left to a pour of their own layer, THOSE THE PLAN'S ROUTES CUT OFF IT (plan_together.
+    # cut_judge), where no way is left them to a via among the routes: each given a via by the same plan, the routes
+    # found again round it. 1 the pads the pour joined before the plan, 2 those it did not join either, 3 as 2 on the
+    # fill that is sure to be made (no marginal channel credited), and: a via of the plan the routes fenced off its
+    # pour found again; a pad of a net with one pour given copper of its own layer to the pour beyond the cut; a via
+    # may land on any piece of its net's pour that two or more of the net's pads stand over. Opt-in, with
+    # KICAD_PLAN_TAPS.
+    g['PLAN_TAPS_CUT'] = _i('KICAD_PLAN_TAPS_CUT', 0)
+    # ...and THE PADS NAMED TO THE PLAN, as PART.PAD with commas or spaces between: those an earlier pass of the same
+    # step found on an island of their layer's pour after all its routes -- each given a via by the plan from its
+    # first round. With KICAD_PLAN_TAPS.
+    g['PLAN_TAPS_PADS'] = _s('KICAD_PLAN_TAPS_PADS')
+    # THE CHAIN'S OWN (autoroute.route_passes, _later_args), each off unless set:
+    # - KICAD_AUTOROUTE_LATER_RIP=1: a route pass after a rung's first may rip any copper the passes before it laid
+    #   (--rip-existing-nets '*': never a protected net nor locked copper);
+    # - KICAD_AUTOROUTE_LATER_ITERATIONS=N: ...and searches from a budget of N iterations (--max-iterations N).
+    g['AUTOROUTE_LATER_RIP'] = _opt_in('KICAD_AUTOROUTE_LATER_RIP')
+    g['AUTOROUTE_LATER_ITERATIONS'] = _i('KICAD_AUTOROUTE_LATER_ITERATIONS', 0)
     g['GLOBAL_PLAN'] = {
         'enable': _opt_in('KICAD_GLOBAL_PLAN'),
+        # a plan made OUTSIDE the router: JSON {net name: [[x mm, y mm, layer name], ...]}, read in place of the
+        # probes (global_plan._plan_from_file); the plan's other knobs apply to it as to a probed one
+        'file': _s('KICAD_GLOBAL_PLAN_FILE', ''),
+        # THE NET'S OWN WAY IN THE PLAN AS ITS LANE (global_plan.plan_lane_path, lane_price): what a step off it costs
+        # the net, in steps on the lane (0 = the plan's ways are no lanes). Free within lane_free mm of the way on the
+        # way's layer there, the price rising over lane_ramp mm to the full one. A bus's corridor is priced the same
+        # way, at routing_defaults.LANE_COST where this is 0.
+        'lane_cost': _f('KICAD_GLOBAL_PLAN_LANE_COST', 0.0),
+        'lane_free': _f('KICAD_GLOBAL_PLAN_LANE_FREE', 0.2),
+        'lane_ramp': _f('KICAD_GLOBAL_PLAN_LANE_RAMP', 1.0),
         'cost': _f('KICAD_GLOBAL_PLAN_COST', 0.0),      # mm-equiv reservation cost; 0 = no reservations (glasgow: 0.15 HURT, 0.05 mildly helped)
         'radius': _f('KICAD_GLOBAL_PLAN_RADIUS', 1.0),  # falloff radius (mm) beyond half-width
         'hweight': _f('KICAD_GLOBAL_PLAN_HWEIGHT', 2.3),  # probe A* weight (glasgow: 2.3 == 4.0 verdict+cost; 1.0 worse AND 72x probes)
@@ -490,9 +571,6 @@ def refresh() -> None:
         # layers).
         'layer': _s('KICAD_GLOBAL_PLAN_LAYER', ''),     # '' off | 'pref'
         'layer_discount': _f('KICAD_GLOBAL_PLAN_LAYER_DISCOUNT', 0.7),
-        # #658: emit each assigned net's ATTRACTION lane on its home layer
-        # (the #656 potential does the pulling the soft discount cannot).
-        'attract_home': _opt_in('KICAD_GLOBAL_PLAN_ATTRACT_HOME'),
         # #658: multiply NON-home cheap layers' step costs for assigned
         # nets (defection tax; 1.0 = off). The discount alone is proven
         # too weak to pack buses.
@@ -532,20 +610,6 @@ def refresh() -> None:
         # probe will trade many mm of lateral squeeze before paying a via
         # pair -- the human solution pays ~1 via/net to spread layers.
         'probe_via_cost': _i('KICAD_GLOBAL_PLAN_VIA_COST', 0),
-        # Owner attraction (#589 v2 handoff): each net's detailed route is
-        # ATTRACTED to its own rough corridor via the bus attraction
-        # machinery (set_attraction_path; bonus/radius are the config's
-        # bus_attraction_* knobs, armed by default). v1 reservations are
-        # repulsion-only -- everyone is pushed off everyone's lane but
-        # nobody is guided INTO their own, so a near-disjoint negotiated
-        # plan had no consumer. Bus corridors take precedence for bus
-        # members.
-        'attract': _opt_in('KICAD_GLOBAL_PLAN_ATTRACT'),
-        # #656 potential-based attraction strength (cost units of the
-        # potential's PEAK; 0 = legacy discount-only). Loop-proof by
-        # construction (see rust GridRouter.attraction_potential). Sized
-        # against via_cost: ~60-70 lets a planned dive outbid a 75 via.
-        'attract_potential': _i('KICAD_ATTRACT_POTENTIAL', 0),
         # Front-load list (#589 escape-risk ordering experiment): a file of
         # net names (one per line); listed nets move to the FRONT of their
         # #472 partition block in file order, others keep relative order.
@@ -631,6 +695,8 @@ def active_env_knobs() -> dict:
             continue
         if _INSTALL_PREFIX.match(k) or k in _INSTALL_NAMES:
             continue
+        if _IPC_SESSION.match(k):
+            continue
         out[k] = v if len(v) <= 200 else v[:197] + '...'
     return dict(sorted(out.items()))
 
@@ -639,11 +705,22 @@ def active_env_knobs() -> dict:
 #: the recording machine (an interpreter, kicad-cli, a directory) or belongs
 #: to a harness (the cloud sweep, a timing ledger, a GUI-gate save log) says
 #: nothing about the copper, and replayed on another machine it points at a
-#: path that is not there.
+#: path that is not there. KICAD_FORCE_COLOR is the console's colour, which
+#: the plugin sets in KiCad's process for its Log tab (kicad_routing_plugin/
+#: __init__.py): a CLI the GUI runs as a child inherits it, and its recorded
+#: line would carry it where the same command typed in a terminal does not.
+#: KRT_NO_PCBNEW is the bus step's own (swig_compat.keep_pcbnew_out): the step
+#: sets it as it starts, so its line and its stages' never need to say it.
 _NOT_REPLAYED = __import__('re').compile(
     r'^(KICAD|KRT)_(\w*PYTHON\w*|CLI(_\w+)?|SWEEP_\w+|\w+_DIR)$')
+#: KiCad's IPC session (KICAD_API_SOCKET, KICAD_API_TOKEN): set by KiCad in
+#: an IPC plugin's environment and inherited by the child steps the plugin
+#: runs. Not a knob: a socket that dies with the session, and a token that is
+#: a credential. Neither replayed nor printed on the ENV KNOBS line.
+_IPC_SESSION = __import__('re').compile(r'^KICAD_API_\w+$')
 _NOT_REPLAYED_NAMES = frozenset({'KICAD_SAVELOG', 'KICAD_IMAGE',
-                                 'KRT_CMD_TIMING_LEDGER'})
+                                 'KRT_CMD_TIMING_LEDGER', 'KICAD_FORCE_COLOR',
+                                 'KRT_NO_PCBNEW'})
 
 
 def is_replay_knob(name: str) -> bool:
@@ -653,7 +730,8 @@ def is_replay_knob(name: str) -> bool:
         return False
     if _INSTALL_PREFIX.match(name) or name in _INSTALL_NAMES:
         return False
-    return not (_NOT_REPLAYED.match(name) or name in _NOT_REPLAYED_NAMES)
+    return not (_NOT_REPLAYED.match(name) or name in _NOT_REPLAYED_NAMES
+                or _IPC_SESSION.match(name))
 
 
 def replay_env_knobs() -> dict:

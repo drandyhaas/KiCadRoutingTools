@@ -152,10 +152,20 @@ def fetch_release(tag):
 
 
 def download_to(url, dst_path):
-    """Stream a URL to disk."""
+    """Stream a URL to disk, into a new file renamed over DST_PATH: a library
+    written over the old one in place keeps the old file, and macOS kills the
+    next import of a file whose signed code changed under it (exit 137, no
+    message) -- the same trap build_from_source's copy avoids. A failed
+    download leaves the old file as it was."""
     req = urllib.request.Request(url, headers={'User-Agent': 'build_router.py'})
-    with urllib.request.urlopen(req, timeout=120, context=_SSL_CTX) as resp, open(dst_path, 'wb') as f:
-        shutil.copyfileobj(resp, f)
+    part = dst_path + '.part'
+    try:
+        with urllib.request.urlopen(req, timeout=120, context=_SSL_CTX) as resp, open(part, 'wb') as f:
+            shutil.copyfileobj(resp, f)
+        os.replace(part, dst_path)
+    finally:
+        if os.path.exists(part):
+            os.remove(part)
 
 
 def try_download_prebuilt(script_dir, rust_dir, tag):
@@ -310,6 +320,10 @@ def build_from_source(script_dir, rust_dir):
         dst = os.path.join(rust_dir, 'grid_router.so')
 
     print("Copying %s -> %s" % (src, dst))
+    # (a new file, never the old one written over: macOS keeps a loaded library's code signature by its file, and a
+    # library copied over it in place is killed on import -- exit 137, no message)
+    if os.path.exists(dst):
+        os.remove(dst)
     shutil.copy2(src, dst)
 
     _remove_stale_copies(script_dir)

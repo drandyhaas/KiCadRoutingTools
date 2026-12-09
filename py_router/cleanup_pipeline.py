@@ -96,6 +96,12 @@ def strict_collapse_deferred() -> bool:
     return _STRICT_COLLAPSE_DEFERRED[0] > 0
 
 
+def _lane_net_ids(config):
+    """the nets routed along a way of their own at a price (global_plan.lane_net_ids): not smoothed"""
+    from global_plan import lane_net_ids
+    return lane_net_ids(config)
+
+
 def _smooth_skip_net_ids(pcb_data):
     """Nets the #536 octolinear smoothing pass must never touch: protected
     nets (length/time-matched groups, coupled diff pairs, KiCad-locked
@@ -676,9 +682,10 @@ def run_post_route_cleanup(results, pcb_data, scope_net_ids, config, *,
     # kwarg: ON for the single-ended route step, OFF for diff pairs (pair
     # geometry is the spec; their nets are skip-listed anyway) and the
     # plane fronts' file-round-trip. KICAD_SMOOTH_ROUTE overrides both
-    # ways ('1' on / '0' off, '' = front default). Pour cuts the shortcut
-    # may inflict are repaired downstream by the plane finalize /
-    # kicad-oracle recheck, exactly as for routing-inflicted cuts.
+    # ways ('1' on / '0' off, '' = front default). A shortcut that would
+    # split another net's pour off a pad is not taken (the pass's own pour
+    # check): the plane finalize repairs such a cut only where a tap still
+    # finds room.
     # Guide-corridor steps (#7) keep the front default OFF: the route hugs a
     # USER-DRAWN polyline on purpose, and smoothing would flatten the arch
     # (run_all guide gate caught this on default-on). Same doctrine as
@@ -695,10 +702,20 @@ def run_post_route_cleanup(results, pcb_data, scope_net_ids, config, *,
             keep_input_copper=keep_input_copper,
             net_clearances=_nc, board_edge_clearance=_bec,
             config=config,
-            skip_net_ids=_smooth_skip_net_ids(pcb_data))
+            skip_net_ids=_smooth_skip_net_ids(pcb_data) | _lane_net_ids(config))
         counts['smoothed_spans'] = _sm_stats.get('spans', 0)
         counts['smoothed_saved_mm'] = _sm_stats.get('saved_mm', 0.0)
+        counts['smoothed_pour_kept'] = _sm_stats.get('chains_pour_kept', 0)
         _trace('smooth')
+        if _sm_stats.get('chains_pour_kept'):
+            print(f"{label}Octolinear smoothing: kept {_sm_stats['chains_pour_kept']} "
+                  f"staircase chain(s) as routed -- straightened, each would split "
+                  f"another net's pour off a pad ("
+                  + "; ".join(_sm_stats['pour_kept'][:4])
+                  + (" ..." if len(_sm_stats['pour_kept']) > 4 else "") + ")")
+        if 'pour_check_s' in _sm_stats:
+            print(f"{label}Octolinear smoothing: pour check {_sm_stats['pour_check_s']:.2f} s "
+                  f"on the {_sm_stats.get('pour_fill')} fill")
         strip.extend(_sm_strip)
         if _sm_n:
             print(f"{label}Octolinear smoothing: collapsed "

@@ -1211,8 +1211,11 @@ def score_impedance(root: str, board: str, nets, tmp: str, pcb=None) -> dict:
 
     declared_set = set(declared)
 
+    from net_queries import board_net_names
+    _names = board_net_names(pcb) if pcb is not None else None
+
     def named(n):
-        return bool(asked) and matches_net_filter(n, asked)
+        return bool(asked) and matches_net_filter(n, asked, _names)
     # One rule for a broken promise, check_impedance's own (#1582: it no
     # longer counts the samples at the net's own pad).
     from check_impedance import promise_broken
@@ -1459,7 +1462,8 @@ def score_return_vias(pcb, nets) -> dict:
     from net_queries import board_net_names, matches_net_filter
     from return_vias import return_via_coverage
     from routing_defaults import GND_VIA_DISTANCE
-    want = {n for n in board_net_names(pcb) if matches_net_filter(n, nets)}
+    _names = board_net_names(pcb)
+    want = {n for n in _names if matches_net_filter(n, nets, _names)}
     rep = return_via_coverage(
         pcb, GND_VIA_DISTANCE,
         net_ids={nid for nid, n in pcb.nets.items() if n.name in want})

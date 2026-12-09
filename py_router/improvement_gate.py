@@ -86,7 +86,8 @@ from typing import Dict, List, Optional, Tuple
 def net_connectivity_map(pcb_data, tolerance: float = 0.02,
                          segs_by_net: Optional[Dict[int, list]] = None,
                          vias_by_net: Optional[Dict[int, list]] = None,
-                         zones_by_net: Optional[Dict[int, list]] = None
+                         zones_by_net: Optional[Dict[int, list]] = None,
+                         reuse: Optional[tuple] = None
                          ) -> Dict[int, Tuple[bool, int, int]]:
     """{net_id: (fully_connected, disconnected_pad_count, joins_needed)} per
     multi-pad net.
@@ -101,13 +102,28 @@ def net_connectivity_map(pcb_data, tolerance: float = 0.02,
     Copper defaults to the board's own segments/vias/zones; pass the
     *_by_net overrides to measure a WRITE MODEL (the copper a run is about
     to emit) instead of what is currently in pcb_data.
+
+    `reuse` = (other_board, other_map): the map of the board this one is
+    compared with, graded at the same tolerance on that board's own copper.
+    A net whose grade cannot differ between the two takes the other board's
+    entry instead of being graded again (`_GradeReuse` says when), so a gate
+    comparing a run's input with its output grades only what the run could
+    have changed -- on a board of 43 copper-art strips, ~0.3 s a strip.
     """
     segs_by_net, vias_by_net, zones_by_net = _copper_by_net(
         pcb_data, segs_by_net, vias_by_net, zones_by_net)
+    _reuse = _GradeReuse.make(pcb_data, reuse, tolerance)
     out: Dict[int, Tuple[bool, int, int]] = {}
     for net_id, pads in (pcb_data.pads_by_net or {}).items():
         if not net_id or len(pads or []) < 2:
             continue          # net 0 pseudo-net / trivially connected
+        if _reuse is not None:
+            hit = _reuse.entry(net_id, pads, segs_by_net.get(net_id, []),
+                               vias_by_net.get(net_id, []),
+                               zones_by_net.get(net_id, []))
+            if hit is not None:
+                out[net_id] = hit
+                continue
         broken, dis_pads, pairs = _grade_net(
             pcb_data, net_id, pads, segs_by_net.get(net_id, []),
             vias_by_net.get(net_id, []), zones_by_net.get(net_id, []),
@@ -115,6 +131,73 @@ def net_connectivity_map(pcb_data, tolerance: float = 0.02,
         joins = max(1, pairs[0] - pairs[1]) if broken else 0
         out[net_id] = (not broken, len(dis_pads) if broken else 0, joins)
     return out
+
+
+class _GradeReuse:
+    """When another board's grade of a net is this board's too.
+
+    A net's grade reads its own pads, tracks, vias and zones, the board's
+    outlines (the #479 per-outline tally) and its copper layers -- nothing
+    else (`_grade_net`). So on two boards with the same outlines and copper
+    layers, a net that has no zone on either board and whose pads, tracks
+    and vias are equal in order, attribute by attribute (all but `uuid`),
+    grades the same. A zone net never qualifies: its fill is cut by every
+    other net's copper. Anything that cannot be compared is graded."""
+
+    def __init__(self, other, other_map, segs, vias, zones):
+        self.other, self.other_map = other, other_map
+        self.segs, self.vias, self.zones = segs, vias, zones
+        self.reused = 0
+
+    @classmethod
+    def make(cls, pcb_data, reuse, tolerance):
+        if not reuse:
+            return None
+        other, other_map = reuse[0], reuse[1]
+        if len(reuse) > 2 and reuse[2] != tolerance:
+            return None
+        bi, obi = pcb_data.board_info, other.board_info
+        try:
+            if (getattr(bi, 'board_outlines', None) != getattr(obi, 'board_outlines', None)
+                    or list(getattr(bi, 'copper_layers', None) or [])
+                    != list(getattr(obi, 'copper_layers', None) or [])):
+                return None
+        except Exception:                                   # noqa: BLE001
+            return None
+        segs, vias, zones = _copper_by_net(other, None, None, None)
+        return cls(other, other_map, segs, vias, zones)
+
+    def entry(self, net_id, pads, segs, vias, zones):
+        hit = self.other_map.get(net_id)
+        if hit is None or zones or self.zones.get(net_id):
+            return None
+        try:
+            # equal pads carry the same net_name, so the net is the same net
+            same = (_same_items(pads, (self.other.pads_by_net or {}).get(net_id) or [])
+                    and _same_items(segs, self.segs.get(net_id, []))
+                    and _same_items(vias, self.vias.get(net_id, [])))
+        except Exception:                                   # noqa: BLE001
+            return None
+        if not same:
+            return None
+        self.reused += 1
+        return hit
+
+
+def _same_items(a, b) -> bool:
+    """Same items in the same order, compared on every attribute but `uuid`."""
+    if len(a) != len(b):
+        return False
+    for x, y in zip(a, b):
+        if x is y:
+            continue
+        dx, dy = vars(x), vars(y)
+        if dx.keys() != dy.keys():
+            return False
+        for k, v in dx.items():
+            if k != 'uuid' and not bool(v == dy[k]):
+                return False
+    return True
 
 
 def entry_joins(entry) -> Optional[int]:

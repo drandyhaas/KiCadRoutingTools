@@ -367,7 +367,8 @@ def _net_has_pourable_anchor(pcb_data, net_id: int, plane_layer: str) -> bool:
 
 
 def _island_kept_by_filler(pcb_data, net_id: int, plane_layer: str, patch,
-                           coord, analysis_grid_step: float) -> bool:
+                           coord, analysis_grid_step: float,
+                           own_copper=None) -> bool:
     """Would KiCad's filler KEEP the fill at this modeled orphan patch? (#350)
 
     island_removal_mode deletes only ISOLATED fragments -- a fragment touching
@@ -382,6 +383,10 @@ def _island_kept_by_filler(pcb_data, net_id: int, plane_layer: str, patch,
     it at or above island_area_min). The owning zone is the highest-priority
     own-net zone containing the patch; a patch outside every parsed outline
     keeps the old always-join behavior.
+
+    ``own_copper`` = (vias, segments): the net's own, in board order, from a
+    caller that asks about many patches of one board (`_net_copper`); the
+    board's whole lists otherwise. Only the net's items are read either way.
     """
     from check_connected import point_in_polygon
 
@@ -396,14 +401,16 @@ def _island_kept_by_filler(pcb_data, net_id: int, plane_layer: str, patch,
                     return True
         return False
 
-    for v in pcb_data.vias:
+    _vias, _segs = (own_copper if own_copper is not None
+                    else (pcb_data.vias, pcb_data.segments))
+    for v in _vias:
         if v.net_id == net_id and _near_patch(v.x, v.y):
             return True
     for p in pcb_data.pads_by_net.get(net_id, []):
         if (p.drill > 0 or plane_layer in (p.layers or [])
                 or '*.Cu' in (p.layers or [])) and _near_patch(p.global_x, p.global_y):
             return True
-    for s in pcb_data.segments:
+    for s in _segs:
         if s.net_id == net_id and s.layer == plane_layer and (
                 _near_patch(s.start_x, s.start_y) or _near_patch(s.end_x, s.end_y)):
             return True
@@ -443,6 +450,14 @@ def _island_kept_by_filler(pcb_data, net_id: int, plane_layer: str, patch,
     if not _net_has_pourable_anchor(pcb_data, net_id, plane_layer):
         return True
     return False  # mode 0: the filler deletes truly isolated islands
+
+
+def _net_copper(pcb_data, net_id):
+    """(vias, segments) of ``net_id``, in board order: what
+    `_island_kept_by_filler` reads of the board's copper, found once for the
+    many patches one region discovery asks about (it lays no copper)."""
+    return ([v for v in pcb_data.vias if v.net_id == net_id],
+            [s for s in pcb_data.segments if s.net_id == net_id])
 
 
 def _regions_from_fill_models(net_id, pcb_data, coord, plane_layer,
@@ -737,7 +752,7 @@ def _regions_from_fill_models(net_id, pcb_data, coord, plane_layer,
         poured layer means the island is genuinely connected through the
         stack -- the union gate just missed it because the model blocks cells
         at the barrel. Suppress the split report for it."""
-        for v in pcb_data.vias:
+        for v in _own_copper[0]:
             if v.net_id != net_id:
                 continue
             cgx, cgy = coord.to_grid(v.x, v.y)
@@ -752,6 +767,8 @@ def _regions_from_fill_models(net_id, pcb_data, coord, plane_layer,
                     return True
         return False
 
+    # (the net's copper, read once for every patch below)
+    _own_copper = _net_copper(pcb_data, net_id)
     for root, cset in orphan_cells.items():
         if len(cset) < min_patch_cells:
             # Below the JOIN bar. A bare sliver is noise (the filler deletes
@@ -764,14 +781,16 @@ def _regions_from_fill_models(net_id, pcb_data, coord, plane_layer,
             # kicad-cli oracle (a last resort).
             if (len(cset) >= kept_floor_cells
                     and _island_kept_by_filler(pcb_data, net_id, plane_layer,
-                                               cset, coord, analysis_grid_step)
+                                               cset, coord, analysis_grid_step,
+                                               own_copper=_own_copper)
                     and not _connected_through_a_via(plane_layer, cset)):
                 region_anchors.append([])
                 region_cells.append(cset)
                 region_islands.append(islands_by_root.get(root, set()))
             continue
         if _island_kept_by_filler(pcb_data, net_id, plane_layer, cset,
-                                  coord, analysis_grid_step):
+                                  coord, analysis_grid_step,
+                                  own_copper=_own_copper):
             region_anchors.append([])
             region_cells.append(cset)
             region_islands.append(islands_by_root.get(root, set()))
@@ -827,7 +846,8 @@ def _regions_from_fill_models(net_id, pcb_data, coord, plane_layer,
         if total_cells < kept_floor_cells:
             continue
         kept = any(_island_kept_by_filler(pcb_data, net_id, l, c, coord,
-                                          analysis_grid_step)
+                                          analysis_grid_step,
+                                          own_copper=_own_copper)
                    and not _connected_through_a_via(l, c)
                    for l, c in bylayer.items())
         if kept:
@@ -1619,8 +1639,58 @@ def npth_floor_ok(x, y, pcb_data, track_half: float, config=None) -> bool:
     return True
 
 
+class _FillPointCopper:
+    """The foreign copper `_real_fill_point` tests a point against -- every
+    other net's vias, its segments on the plane layer, its pads with copper
+    there -- held as reach boxes, so a point reads only the items whose box
+    its margin meets and runs the exact tests on those. The per-point scan of
+    the whole board was 348 s of one route step on a board with 89k copper art
+    segments. Valid while the board's copper stands still:
+    route_disconnected_regions keeps its straps in its own lists."""
+    _EPS = 1e-9
+
+    def __init__(self, pcb_data, net_id, plane_layer):
+        from check_drc import _pad_reach_box
+        self.vias = [v for v in pcb_data.vias if v.net_id != net_id]
+        self.v_x = np.array([v.x for v in self.vias], dtype=float)
+        self.v_y = np.array([v.y for v in self.vias], dtype=float)
+        self.v_r = np.array([v.size / 2 for v in self.vias], dtype=float)
+        self.segs = [s for s in pcb_data.segments
+                     if s.net_id != net_id and s.layer == plane_layer]
+        hw = np.array([s.width / 2 for s in self.segs], dtype=float)
+        ax = np.array([s.start_x for s in self.segs], dtype=float)
+        ay = np.array([s.start_y for s in self.segs], dtype=float)
+        bx = np.array([s.end_x for s in self.segs], dtype=float)
+        by = np.array([s.end_y for s in self.segs], dtype=float)
+        self.s_box = (np.minimum(ax, bx) - hw, np.minimum(ay, by) - hw,
+                      np.maximum(ax, bx) + hw, np.maximum(ay, by) + hw)
+        self.pads = [p for pads in pcb_data.pads_by_net.values() for p in pads
+                     if p.net_id != net_id
+                     and not (p.drill <= 0 and plane_layer not in p.layers
+                              and '*.Cu' not in p.layers)]
+        boxes = np.array([_pad_reach_box(p) for p in self.pads], dtype=float).reshape(-1, 4)
+        self.p_box = (boxes[:, 0], boxes[:, 1], boxes[:, 2], boxes[:, 3])
+
+    def _near(self, box, x, y, m):
+        m = m + self._EPS
+        return np.nonzero((box[0] - m <= x) & (x <= box[2] + m)
+                          & (box[1] - m <= y) & (y <= box[3] + m))[0]
+
+    def vias_near(self, x, y, m):
+        r = self.v_r + (m + self._EPS)
+        idx = np.nonzero((np.abs(self.v_x - x) <= r) & (np.abs(self.v_y - y) <= r))[0]
+        return [self.vias[i] for i in idx]
+
+    def segs_near(self, x, y, m):
+        return [self.segs[i] for i in self._near(self.s_box, x, y, m)]
+
+    def pads_near(self, x, y, m):
+        return [self.pads[i] for i in self._near(self.p_box, x, y, m)]
+
+
 def _real_fill_point(pt, net_id, pcb_data, zone_polys, plane_layer,
-                     margin: float, npth_track_half: float = 0.0) -> bool:
+                     margin: float, npth_track_half: float = 0.0,
+                     copper: Optional[_FillPointCopper] = None) -> bool:
     """True when a disc of radius `margin` around pt provably sits in REAL
     zone fill: fully inside one outline and at least `margin` clear of every
     foreign copper item on the plane layer (the coarse flood model blurs the
@@ -1629,7 +1699,11 @@ def _real_fill_point(pt, net_id, pcb_data, zone_polys, plane_layer,
 
     `npth_track_half` is the half-width of the track that will terminate at
     an accepted point: the NPTH-to-track fab floor is enforced at that width
-    and is NOT subject to the caller's margin relaxation (#390)."""
+    and is NOT subject to the caller's margin relaxation (#390).
+
+    `copper`: the foreign copper of (net_id, plane_layer) as a
+    `_FillPointCopper` built on this board's current copper; the items
+    tested are then those whose reach meets the margin, the verdict the same."""
     if not npth_floor_ok(pt[0], pt[1], pcb_data, npth_track_half):
         return False
     from check_connected import point_in_polygon
@@ -1663,11 +1737,11 @@ def _real_fill_point(pt, net_id, pcb_data, zone_polys, plane_layer,
                for poly in zone_polys):
         return False
     m2 = margin
-    for v in pcb_data.vias:
+    for v in (pcb_data.vias if copper is None else copper.vias_near(x, y, m2)):
         if v.net_id != net_id and \
                 math.hypot(x - v.x, y - v.y) < v.size / 2 + m2:
             return False
-    for s in pcb_data.segments:
+    for s in (pcb_data.segments if copper is None else copper.segs_near(x, y, m2)):
         if s.net_id == net_id or s.layer != plane_layer:
             continue
         dx, dy = s.end_x - s.start_x, s.end_y - s.start_y
@@ -1676,7 +1750,8 @@ def _real_fill_point(pt, net_id, pcb_data, zone_polys, plane_layer,
         if math.hypot(x - (s.start_x + t * dx), y - (s.start_y + t * dy)) < s.width / 2 + m2:
             return False
     from check_drc import point_to_pad_distance
-    for pads in pcb_data.pads_by_net.values():
+    for pads in (pcb_data.pads_by_net.values() if copper is None
+                 else (copper.pads_near(x, y, m2),)):
         for p in pads:
             if p.net_id == net_id:
                 continue
@@ -1939,6 +2014,22 @@ def _calculate_clearance(
 from terminal_colors import GREEN, RED, YELLOW, RESET
 
 
+def join_width_ladder(min_w: float, max_w: float,
+                      base: Optional[float] = None) -> List[float]:
+    """The widths a region join tries, narrowest first: ``min_w``, then
+    base*2, base*4, ... above ``min_w`` up to ``max_w``, then ``max_w``.
+    ``base`` None is ``min_w`` (min, 2min, 4min, ...)."""
+    widths = [min_w]
+    w = (base or min_w) * 2
+    while w <= max_w:
+        if w > min_w + 1e-9:
+            widths.append(w)
+        w = w * 2
+    if widths[-1] < max_w:
+        widths.append(max_w)
+    return widths
+
+
 def _try_route_between_regions(
     anchors_i: List[Tuple[float, float]],
     anchors_j: List[Tuple[float, float]],
@@ -1958,6 +2049,8 @@ def _try_route_between_regions(
     net_id: Optional[int] = None,
     open_ok_i=None,
     open_ok_j=None,
+    widen_obstacles: Optional[GridObstacleMap] = None,
+    widen_map_width: Optional[float] = None,
 ) -> Tuple[Optional[Tuple[List[Tuple[float, float, str]], List[Tuple[float, float]]]], float, Optional[Tuple[float, float]]]:
     """
     Try to route between two regions, attempting multiple track widths.
@@ -1983,6 +2076,13 @@ def _try_route_between_regions(
             so a fallback seed can only be a point the join's endpoint
             verification would accept as that region's material. Omitted
             (None) restores the pre-fix behavior of seeding any open cell.
+        widen_obstacles / widen_map_width: a map stamped at a width below
+            min_track_width (a caller that raised the min, e.g. --escalation
+            off), and that width. The min-width route uses base_obstacles;
+            the widening steps use this map, with margins from its width,
+            and that width's doublings -- the steps a run starting at it
+            tries -- so a raised min never ends a join narrower than that
+            run would. None = widen on base_obstacles, as before.
 
     Returns:
         Tuple of (route_result, track_width_used, open_space_via_if_used)
@@ -2025,7 +2125,7 @@ def _try_route_between_regions(
             out.append(pt)
         return out
 
-    def _try_route(src, tgt, margin, iters, label):
+    def _try_route(src, tgt, margin, iters, label, obstacles=None):
         """Helper to attempt one route and track stats."""
         nonlocal _attempt_count, _total_route_time
         _t0 = _time.time()
@@ -2033,7 +2133,8 @@ def _try_route_between_regions(
             _lift(src), _lift(tgt),
             plane_layer_idx=plane_layer_idx,
             routing_layers=routing_layers,
-            base_obstacles=base_obstacles,
+            base_obstacles=(base_obstacles if obstacles is None
+                            else obstacles),
             config=config,
             net_vias=net_vias,
             track_margin=margin,
@@ -2053,14 +2154,12 @@ def _try_route_between_regions(
     if not anchors_i or not anchors_j:
         return None, min_track_width, None, False
 
-    # Generate width steps: min, min*2, min*4, ..., up to max
-    track_widths_narrow_first = [min_track_width]
-    w = min_track_width * 2
-    while w <= max_track_width:
-        track_widths_narrow_first.append(w)
-        w = w * 2
-    if track_widths_narrow_first[-1] < max_track_width:
-        track_widths_narrow_first.append(max_track_width)
+    if widen_obstacles is not None and widen_map_width:
+        wide_map, wide_map_w = widen_obstacles, widen_map_width
+    else:
+        wide_map, wide_map_w = base_obstacles, min_track_width
+    track_widths_narrow_first = join_width_ladder(
+        min_track_width, max_track_width, wide_map_w)
 
     result = None
     track_width = min_track_width
@@ -2149,16 +2248,16 @@ def _try_route_between_regions(
             # is the real gate, so the bigger margin only refused good
             # corridors (sechzig: identical DRC, 2.0mm trunks 9 -> 4).
             track_margin = 1.0 + _track_margin_for_width(
-                try_width, min_track_width, config.grid_step)
+                try_width, wide_map_w, config.grid_step)
 
             wider, _ = _try_route(
                 lo_src, hi_tgt, track_margin, iter_budget,
-                f"w={try_width:.2f}mm few->many")
+                f"w={try_width:.2f}mm few->many", wide_map)
 
             if wider is None:
                 wider, _ = _try_route(
                     hi_tgt, lo_src, track_margin, iter_budget,
-                    f"w={try_width:.2f}mm many->few")
+                    f"w={try_width:.2f}mm many->few", wide_map)
 
             if wider is not None:
                 # Seed cells are exemption-cleared (clone_fresh), so the
@@ -2223,7 +2322,9 @@ def route_disconnected_regions(
     zone_clearances: Optional[Dict[str, float]] = None,
     progress_callback=None,
     cancel_check=None,
-    split_report: bool = True
+    split_report: bool = True,
+    narrow_track_width: Optional[float] = None,
+    widen_map_width: Optional[float] = None
 ) -> Tuple[List[Dict], List[Dict], int, List[List[Tuple[float, float]]], List[Tuple[List[Tuple[float, float]], str]]]:
     """
     Detect and route between disconnected zone regions.
@@ -2254,6 +2355,14 @@ def route_disconnected_regions(
             dropped-island, #611 kept-island). Used by the per-layer
             follow-up joins so the banners the primary call already printed
             are not repeated; the tallies are still recorded.
+        narrow_track_width: The width of the last-resort narrow bridge
+            (#217), tried when no join fits at min_track_width. None = the
+            run's --track-width (config.track_width).
+        widen_map_width: The run's own minimum join width, when the caller
+            raised min_track_width above it. The joins then widen on a map
+            stamped at this width (built lazily, like the narrow map), with
+            its doublings, as a run starting at it would. None = widen on
+            base_obstacles from min_track_width, as before.
 
     Returns:
         Tuple of (list of segment dicts, list of via dicts, number of routes added,
@@ -2651,8 +2760,33 @@ def route_disconnected_regions(
     previous_routes: List[List[Tuple[float, float]]] = []
 
     # Create a single reusable router for all MST edges
-    narrow_obstacles = None       # lazily-built map stamped at config.track_width
+    if narrow_track_width is None:
+        narrow_track_width = config.track_width
+    narrow_obstacles = None       # lazily-built map stamped at narrow_track_width
     routes_added_replay = []      # connections added this loop, replayed onto it
+    if widen_map_width is not None and widen_map_width >= min_track_width - 1e-9:
+        widen_map_width = None
+    widen_obstacles = None
+
+    def _widen_map():
+        nonlocal widen_obstacles
+        if widen_map_width is None:
+            return None
+        if widen_obstacles is None:
+            widen_obstacles, _ = build_base_obstacles(
+                exclude_net_ids={net_id},
+                routing_layers=routing_layers,
+                pcb_data=pcb_data,
+                config=config,
+                track_width=widen_map_width,
+                track_via_clearance=track_via_clearance,
+                hole_to_hole_clearance=hole_to_hole_clearance)
+            for (_rp, _vp, _tw) in routes_added_replay:
+                add_route_to_obstacles(
+                    widen_obstacles, _rp, _vp, layer_map, _tw,
+                    config.clearance, track_via_clearance, config,
+                    hole_to_hole_clearance)
+        return widen_obstacles
     plane_router = GridRouter(
         via_cost=config.via_cost_units(),
         h_weight=config.heuristic_weight,
@@ -2663,6 +2797,7 @@ def route_disconnected_regions(
         proximity_heuristic_cost=config.get_proximity_heuristic_cost()
     )
 
+    _fill_copper: Dict[str, _FillPointCopper] = {}
     while len(comp_roots) > 1 and fail_budget > 0:
         if cancel_check and cancel_check():
             print("    (cancelled)")
@@ -2696,17 +2831,26 @@ def route_disconnected_regions(
                        and getattr(z, 'polygon', None)]
         _margin = zone_clearance + min_track_width / 2
 
+        # the board's copper stands still through this loop: one set of
+        # arrays per plane layer serves every join
+        _fcopper = _fill_copper.get(_plane_layer_name)
+        if _fcopper is None:
+            _fcopper = _fill_copper[_plane_layer_name] = _FillPointCopper(
+                pcb_data, net_id, _plane_layer_name)
+
         def _valid_fill(pt):
             return _real_fill_point(pt, net_id, pcb_data, _zone_polys,
                                     _plane_layer_name, _margin,
-                                    npth_track_half=min_track_width / 2)
+                                    npth_track_half=min_track_width / 2,
+                                    copper=_fcopper)
 
         def _valid_fill_relaxed(pt):
             # Relaxes the fill margin only -- the NPTH fab floor inside
             # _real_fill_point stays enforced at full track width (#390).
             return _real_fill_point(pt, net_id, pcb_data, _zone_polys,
                                     _plane_layer_name, zone_clearance,
-                                    npth_track_half=min_track_width / 2)
+                                    npth_track_half=min_track_width / 2,
+                                    copper=_fcopper)
 
         def _cells_for(root, near_pt):
             # Nearest fill cells across ALL member regions of the component.
@@ -2766,6 +2910,8 @@ def route_disconnected_regions(
                 net_vias=net_vias,
                 max_track_width=max_track_width,
                 min_track_width=min_track_width,
+                widen_obstacles=_widen_map(),
+                widen_map_width=widen_map_width,
                 max_iterations=max_iterations,
                 coord=coord,
                 verbose=verbose,
@@ -2807,6 +2953,8 @@ def route_disconnected_regions(
                 net_vias=net_vias,
                 max_track_width=max_track_width,
                 min_track_width=min_track_width,
+                widen_obstacles=_widen_map(),
+                widen_map_width=widen_map_width,
                 max_iterations=min(max_iterations * 5, 1_000_000),
                 coord=coord,
                 verbose=verbose,
@@ -2825,7 +2973,7 @@ def route_disconnected_regions(
         # narrow width -- built lazily once per net and kept in sync with the
         # connections already added this loop. A narrow bridge beats a split
         # plane.
-        if result is None and config.track_width < min_track_width - 1e-9:
+        if result is None and narrow_track_width < min_track_width - 1e-9:
             if narrow_obstacles is None:
                 print(f"{YELLOW}narrow-map{RESET} ", end="", flush=True)
                 narrow_obstacles, _ = build_base_obstacles(
@@ -2833,7 +2981,7 @@ def route_disconnected_regions(
                     routing_layers=routing_layers,
                     pcb_data=pcb_data,
                     config=config,
-                    track_width=config.track_width,
+                    track_width=narrow_track_width,
                     track_via_clearance=track_via_clearance,
                     hole_to_hole_clearance=hole_to_hole_clearance)
                 for (_rp, _vp, _tw) in routes_added_replay:
@@ -2841,7 +2989,7 @@ def route_disconnected_regions(
                         narrow_obstacles, _rp, _vp, layer_map, _tw,
                         config.clearance, track_via_clearance, config,
                         hole_to_hole_clearance)
-            print(f"{YELLOW}narrow-width {config.track_width:.3f}{RESET} ",
+            print(f"{YELLOW}narrow-width {narrow_track_width:.3f}{RESET} ",
                   end="", flush=True)
             result, track_width, open_space_via, _ = _try_route_between_regions(
                 full_i, full_j,
@@ -2851,8 +2999,8 @@ def route_disconnected_regions(
                 config=config,
                 bounds=zone_bounds,
                 net_vias=net_vias,
-                max_track_width=config.track_width,
-                min_track_width=config.track_width,
+                max_track_width=narrow_track_width,
+                min_track_width=narrow_track_width,
                 max_iterations=min(max_iterations * 5, 1_000_000),
                 coord=coord,
                 verbose=verbose,
@@ -3017,12 +3165,13 @@ def route_disconnected_regions(
             hole_to_hole_clearance
         )
         routes_added_replay.append((route_points, via_positions, track_width))
-        if narrow_obstacles is not None:
-            add_route_to_obstacles(
-                narrow_obstacles, route_points, via_positions, layer_map,
-                track_width, config.clearance, track_via_clearance, config,
-                hole_to_hole_clearance
-            )
+        for _m in (narrow_obstacles, widen_obstacles):
+            if _m is not None:
+                add_route_to_obstacles(
+                    _m, route_points, via_positions, layer_map,
+                    track_width, config.clearance, track_via_clearance, config,
+                    hole_to_hole_clearance
+                )
 
         # Keep track of route for debug output
         previous_routes.append([(p[0], p[1]) for p in route_points])
@@ -3572,9 +3721,7 @@ def build_base_obstacles(
     # Via reuse is handled separately by snapping routes to existing vias
     via_centers_by_radius: Dict[int, List[Tuple[int, int]]] = {}
     for via in pcb_data.vias:
-        vdrill = via.drill if via.drill and via.drill > 0 else config.via_drill
-        r = max(1, coord.to_grid_dist_safe(
-            hole_to_hole_clearance + vdrill / 2 + config.via_drill / 2))
+        r = _base_via_hole_radius(via, coord, config, hole_to_hole_clearance)
         via_centers_by_radius.setdefault(r, []).append(coord.to_grid(via.x, via.y))
     for radius, centers in via_centers_by_radius.items():
         hole_circle_offsets = _precompute_circle_offsets(radius * radius)
@@ -3608,33 +3755,7 @@ def build_base_obstacles(
     for seg in pcb_data.segments:
         if seg.net_id in exclude_net_ids:
             continue
-        layer_idx = layer_map.get(seg.layer)
-        _gr = getattr(seg, 'graphic', False)    # #1931: a Graphic to a scoped rule
-        _seg_clr = config.layer_clearance(  # #498 (#434 cross-class)
-            seg.layer, config.obstacle_clearance(seg.net_id, graphic=_gr), seg.net_id,
-            graphic=_gr)
-        if layer_idx is None:
-            # Copper on a layer OUTSIDE routing_layers (repair joins route on
-            # the plane layers only): tracks cannot go there, but a repair
-            # via is a THROUGH via whose annulus spans the whole stack, so it
-            # must still respect it (audit H8; obstacle_map.py grew the same
-            # guard for butterstick DQ11). Stamp the via keep-out only.
-            if seg.layer.endswith('.Cu'):
-                via_seg_expansion_mm = (config.via_size / 2 + seg.width / 2
-                                        + _seg_clr + cushion)
-                _block_segment_via_obstacle(obstacles, seg, coord,
-                                            via_seg_expansion_mm)
-            continue
-        # #1135: the track stamp also takes the .kicad_dru track-to-track rule
-        # (#735, raise-only; the via stamp below does not -- it binds tracks)
-        seg_expansion_mm = (track_width / 2 + seg.width / 2
-                            + config.track_obstacle_clearance(seg.net_id, _seg_clr,
-                                                              graphic=_gr)
-                            + cushion)
-        _block_segment_obstacle(obstacles, seg, coord, layer_idx, seg_expansion_mm)
-        # Also block vias along this segment - must include segment width for proper clearance
-        via_seg_expansion_mm = config.via_size / 2 + seg.width / 2 + _seg_clr + cushion
-        _block_segment_via_obstacle(obstacles, seg, coord, via_seg_expansion_mm)
+        _stamp_base_segment(obstacles, seg, coord, layer_map, config, track_width, cushion)
 
     # Block pads from non-plane nets on their respective layers
     # (plane net pads are excluded here - they're anchors; other plane nets' pads
@@ -3787,6 +3908,176 @@ def build_base_obstacles(
             obstacles.add_blocked_vias_batch(cells)
 
     return obstacles, layer_map
+
+
+def _stamp_base_segment(obstacles, seg, coord, layer_map, config, track_width, cushion):
+    """build_base_obstacles' stamp of one foreign segment (track keep-out on its
+    routing layer, via keep-out along it). Shared with extend_base_obstacles."""
+    layer_idx = layer_map.get(seg.layer)
+    _gr = getattr(seg, 'graphic', False)    # #1931: a Graphic to a scoped rule
+    _seg_clr = config.layer_clearance(  # #498 (#434 cross-class)
+        seg.layer, config.obstacle_clearance(seg.net_id, graphic=_gr), seg.net_id,
+        graphic=_gr)
+    if layer_idx is None:
+        # Copper on a layer OUTSIDE routing_layers (repair joins route on
+        # the plane layers only): tracks cannot go there, but a repair
+        # via is a THROUGH via whose annulus spans the whole stack, so it
+        # must still respect it (audit H8; obstacle_map.py grew the same
+        # guard for butterstick DQ11). Stamp the via keep-out only.
+        if seg.layer.endswith('.Cu'):
+            via_seg_expansion_mm = (config.via_size / 2 + seg.width / 2
+                                    + _seg_clr + cushion)
+            _block_segment_via_obstacle(obstacles, seg, coord,
+                                        via_seg_expansion_mm)
+        return
+    # #1135: the track stamp also takes the .kicad_dru track-to-track rule
+    # (#735, raise-only; the via stamp below does not -- it binds tracks)
+    seg_expansion_mm = (track_width / 2 + seg.width / 2
+                        + config.track_obstacle_clearance(seg.net_id, _seg_clr,
+                                                          graphic=_gr)
+                        + cushion)
+    _block_segment_obstacle(obstacles, seg, coord, layer_idx, seg_expansion_mm)
+    # Also block vias along this segment - must include segment width for proper clearance
+    via_seg_expansion_mm = config.via_size / 2 + seg.width / 2 + _seg_clr + cushion
+    _block_segment_via_obstacle(obstacles, seg, coord, via_seg_expansion_mm)
+
+
+def _base_via_hole_radius(via, coord, config, hole_to_hole_clearance):
+    """Grid radius of build_base_obstacles' hole-to-hole via keep-out around an
+    existing via (every net). Shared with extend_base_obstacles."""
+    vdrill = via.drill if via.drill and via.drill > 0 else config.via_drill
+    return max(1, coord.to_grid_dist_safe(
+        hole_to_hole_clearance + vdrill / 2 + config.via_drill / 2))
+
+
+def extend_base_obstacles(obstacles, new_segments, new_vias, exclude_net_ids,
+                          routing_layers, config, track_width,
+                          hole_to_hole_clearance=0.3) -> bool:
+    """Stamp copper ADDED since `obstacles` was built by build_base_obstacles
+    with the same arguments, so the result equals a fresh build on the grown
+    board. Every add is a per-cell refcount increment, so the order and the
+    batching do not matter.
+
+    Returns False (map untouched) when the delta needs a full build: a new
+    foreign via (its proximity costs are not split-safe) or an area-clearance
+    composition. The caller guarantees nothing was removed or changed and
+    that no excluded net has a protected sense branch (#1279 stamps them).
+    """
+    if getattr(config, 'area_clearance', None):
+        return False
+    if any(v.net_id not in exclude_net_ids for v in new_vias):
+        return False
+    coord = GridCoord(config.grid_step)
+    cushion = config.grid_step / 2
+    layer_map = {layer: idx for idx, layer in enumerate(routing_layers)}
+    for via in new_vias:
+        r = _base_via_hole_radius(via, coord, config, hole_to_hole_clearance)
+        _batch_block_circles_via(obstacles, [coord.to_grid(via.x, via.y)],
+                                 _precompute_circle_offsets(r * r))
+    for seg in new_segments:
+        if seg.net_id in exclude_net_ids:
+            continue
+        _stamp_base_segment(obstacles, seg, coord, layer_map, config, track_width, cushion)
+    return True
+
+
+def _seg_value(seg):
+    return (seg.start_x, seg.start_y, seg.end_x, seg.end_y, seg.width, seg.layer,
+            seg.net_id, getattr(seg, 'graphic', False))
+
+
+def _via_value(via):
+    return (via.x, via.y, via.size, via.drill, tuple(via.layers or ()), via.net_id)
+
+
+class IncrementalBaseMap:
+    """One live base obstacle map for one net on one board object, kept current
+    as copper lands (oracle_reconnect's per-link map).
+
+    get() returns the map for `pcb_data` NOW. When the board only GREW since the
+    last call (the old segments and vias are a value prefix of the new ones),
+    the cached map is extended with the new copper (`extend`, which returns
+    False when it cannot do that exactly); anything else -- another net,
+    another board object, another `stamp` (what the map depends on besides
+    copper: base_map_stamp), a removed or edited item, a protected sense branch of
+    the net (#1279 stamps those from the net's own copper), or
+    KICAD_ORACLE_BASE_INCREMENTAL=0 -- rebuilds it with `build`. The map is
+    mutated in place, so callers must clone it (route_plane_connection_wide
+    does, clone_fresh) and must not keep it across get() calls.
+    """
+
+    def __init__(self):
+        self.key = None
+        self.board = None
+        self.stamp = None
+        self.keep = None
+        self.obstacles = None
+        self.segs = None
+        self.vias = None
+        self.builds = 0
+        self.extends = 0
+
+    def get(self, net_id, pcb_data, build, extend, stamp=None, keep=None):
+        import env_knobs
+        from sense_branch import protected_branches
+        segs = [_seg_value(s) for s in pcb_data.segments]
+        vias = [_via_value(v) for v in pcb_data.vias]
+        same = (self.key == net_id and self.board is pcb_data
+                and self.stamp == stamp)
+        if same and segs == self.segs and vias == self.vias:
+            return self.obstacles
+        if (env_knobs.ORACLE_BASE_INCREMENTAL and same
+                and len(segs) >= len(self.segs) and len(vias) >= len(self.vias)
+                and segs[:len(self.segs)] == self.segs
+                and vias[:len(self.vias)] == self.vias
+                and not protected_branches(pcb_data, net_id)
+                and extend(self.obstacles, pcb_data.segments[len(self.segs):],
+                           pcb_data.vias[len(self.vias):])):
+            self.extends += 1
+        else:
+            self.obstacles = None   # keep exactly one map alive
+            self.obstacles = build()
+            self.builds += 1
+        self.key, self.board, self.segs, self.vias = net_id, pcb_data, segs, vias
+        self.stamp, self.keep = stamp, keep
+        return self.obstacles
+
+
+def _rules_digest(rules, keep):
+    """A design-rule table by the content of its declared fields. The private
+    ones are left out: the resolver's memos fill on a read-only query, and a
+    graded table holds its board, which does not pickle."""
+    import dataclasses
+    from net_rescue import _value_digest
+    if not dataclasses.is_dataclass(rules) or isinstance(rules, type):
+        return _value_digest(rules, keep)
+    return tuple((f.name, _value_digest(getattr(rules, f.name), keep))
+                 for f in dataclasses.fields(rules) if not f.name.startswith('_'))
+
+
+def base_map_stamp(pcb_data, config, *args):
+    """What build_base_obstacles reads besides tracks and vias, as (stamp,
+    keep) for IncrementalBaseMap.get: the config by field, the pads by
+    content, the copper-to-hole floor (read off the project file or the live
+    design settings, so a writeback changes it under an unchanged board
+    object), the mask flag and the keep-outs by value, the zones and
+    footprints by identity (net_rescue's base fingerprint), and the call's
+    own arguments. `keep` holds the objects compared by identity."""
+    from net_rescue import _branches_digest, _non_copper_fingerprint, _value_digest
+    import routing_defaults
+    cfg_fp, board_fp, keep = _non_copper_fingerprint(pcb_data, config)
+    # Edited in place under an unchanged object, so compared by value: the
+    # design rules (a class or board minimum), the board cutouts, the
+    # net-specific keep-outs and the sense branches (a branch dropped while
+    # its copper stays leaves its blocks in an extended map). The mask flag
+    # None means the module default, so that is part of the value too.
+    bi = getattr(pcb_data, 'board_info', None)
+    more = (_rules_digest(getattr(config, 'rules', None), keep),
+            _value_digest(getattr(bi, 'board_cutouts', None), keep),
+            _value_digest(getattr(pcb_data, '_net_keepouts', None), keep),
+            _branches_digest(getattr(pcb_data, 'sense_branches', None), keep),
+            routing_defaults.MASK_KEEPOUTS)
+    return (cfg_fp, board_fp, more, args), keep
 
 
 def add_route_to_obstacles(

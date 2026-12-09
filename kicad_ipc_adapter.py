@@ -328,6 +328,9 @@ def _build_layer_maps():
         "F.Paste": BoardLayer.BL_F_Paste,
         "B.Paste": BoardLayer.BL_B_Paste,
         "Edge.Cuts": BoardLayer.BL_Edge_Cuts,
+        # #2104: inner-layer board text is moved here (an inner layer has
+        # no silkscreen), as kicad_parser.copper_text_destination answers.
+        "Cmts.User": BoardLayer.BL_Cmts_User,
     }
     for i in range(1, 31):
         attr = f"BL_In{i}_Cu"
@@ -553,6 +556,12 @@ def make_via(net_map: NetMap, x_mm: float, y_mm: float, size_mm: float,
     the padstack (`kicad_parser.kipy_set_via_protection`); empty or None
     writes nothing, so the via inherits the board's `(setup ...)` -- what
     pcbnew does for a via the GUI adds.
+
+    A via's `free` flag (#2067: stitch, fence and GND return vias, which the
+    file writer and main's pcbnew front mark free so KiCad never re-nets them
+    from a stale fill) is NOT set here: kipy 0.7.1's Via has no free field.
+    Such a via is created with its net, and it keeps it once the zones are
+    refilled; a saved board reloaded with a stale fill is the gap.
     """
     v = _ensure_kipy().Via()
     v.position = vec_mm(x_mm, y_mm)
@@ -1009,6 +1018,12 @@ def _apply_board_swaps(commit: _Commit, board, results_data: dict, pcb_data) -> 
             target = next((t for t in tracks if matches(t, False)), None)
         if target is not None and new_layer_id is not None:
             target.layer = new_layer_id
+            # A move under a per-layer width rule re-widths the copper
+            # (#2084), as kicad_writer.modify_segment_layers rewrites the
+            # file's width. Mods apply in order, so a chain ends at its last
+            # re-width, the writer's rule.
+            if 'new_width' in mod:
+                target.width = _mm_to_nm(mod['new_width'])
             commit.update(target)
             modified += 1
 
@@ -1971,45 +1986,58 @@ def _add_debug_lines(commit: _Commit, results_data: dict) -> int:
 # --- Text move helper -------------------------------------------------------
 
 def move_copper_text_to_silkscreen(board) -> int:
-    """Move PCB text from F.Cu/B.Cu onto the matching silkscreen layer.
+    """Move board-level text (PCB_TEXT, PCB_TEXTBOX) off copper layers -- the
+    IPC twin of kicad_writer.move_copper_text_to_silkscreen and main's
+    gui_utils.move_copper_text_off_copper_board (#2104).
+
+    Both fronts ask `kicad_parser.copper_text_destination` with the layer's
+    file token: F.Cu -> F.SilkS, B.Cu -> B.SilkS, any inner copper layer ->
+    Cmts.User. Footprint text is not touched (board.get_text() lists board
+    items only). Read through get_text(), never get_shapes(): kipy's
+    get_shapes() leaves text out, so a mover reading it moved nothing.
 
     Returns the count of moved items. Wrapped in its own commit so it
     appears as a separate undo step from the route.
     """
-    BoardLayer = _ensure_kipy().BoardLayer
+    from kicad_parser import copper_text_destination
+    name_to_bl, bl_to_name = layer_maps()
     moved = []
     try:
-        items = board.get_shapes()
+        items = board.get_text()
     except AttributeError:
         return 0
-    f_cu = BoardLayer.BL_F_Cu
-    b_cu = BoardLayer.BL_B_Cu
-    f_silk = BoardLayer.BL_F_SilkS
-    b_silk = BoardLayer.BL_B_SilkS
     for item in items:
-        # We only want PCB_TEXT-equivalents; the kipy shape API distinguishes
-        # text via `kind`/class attributes that vary across kipy versions, so
-        # check defensively.
-        cls = type(item).__name__
-        if "Text" not in cls:
-            continue
         layer = getattr(item, "layer", None)
-        if layer == f_cu:
-            item.layer = f_silk
-            moved.append(item)
-        elif layer == b_cu:
-            item.layer = b_silk
+        dest = copper_text_destination(bl_to_name.get(layer, ""))
+        if dest and dest in name_to_bl:
+            item.layer = name_to_bl[dest]
             moved.append(item)
     if not moved:
         return 0
     handle = board.begin_commit()
     try:
         board.update_items(moved)
-        board.push_commit(handle, "Move copper text to silkscreen")
+        board.push_commit(handle, "Move copper text off copper layers")
     except Exception:
         board.drop_commit(handle)
         raise
     return len(moved)
+
+
+def move_copper_off_copper(board, move_text=True):
+    """The CLI writers' text and graphic relocation on the live board, for a
+    tab's apply -- the IPC twin of main's gui_utils.move_copper_off_copper_board:
+    net-less copper logos and graphics always (a pad-less logo is no
+    obstacle, so the copper just applied could short it; #146), board text
+    when the shared "Move copper text" box is on (#2104). Returns
+    (text_moved, graphics_moved)."""
+    gfx = move_copper_graphics_to_silkscreen(board)
+    if gfx:
+        print(f"Moved {gfx} copper graphic(s)/logo(s) to silkscreen")
+    text = move_copper_text_to_silkscreen(board) if move_text else 0
+    if text:
+        print(f"Moved {text} text element(s) off copper layers")
+    return text, gfx
 
 
 def move_copper_graphics_to_silkscreen(board) -> int:

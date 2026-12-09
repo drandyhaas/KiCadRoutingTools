@@ -11,6 +11,7 @@
     "layers_est": 4,
     "packages": "BGA,QFN,SOIC,SOT,SDRAM",
     "license": "unspecified",
+    "short_name": "fpga_sdram",
     "note": "FPGA + SDRAM board (FPGA_SDRAM), 4-layer, KiCad 10 (126 footprints, 305 nets)"
   },
   {

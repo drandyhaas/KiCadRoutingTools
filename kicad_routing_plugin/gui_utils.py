@@ -342,8 +342,9 @@ def apply_drc_settings_fix(cfg, *, diff_pair=False, fix_kwargs=None,
 def persist_live_tool_records(board=None, same_net_pad_clearance=None):
     """Record the step's tool records -- protected nets, impedance
     declarations, the P/N skews matched (#1503), the power widths asked for
-    (#1379), pour-served balls (#678) and an active same-net pad via
-    clearance (#581) -- the IPC twin of main's helper of the same name, and
+    (#1379), pour-served balls (#678), the audits a route step deferred
+    (--defer-audits) and an active same-net pad via clearance (#581) -- the
+    IPC twin of main's helper of the same name, and
     INDEPENDENT of the DRC-floor writeback: "Fix DRC settings after routing"
     unchecked keeps the floors where they are, it must not void the step's
     records (#1415).
@@ -381,6 +382,11 @@ def persist_live_tool_records(board=None, same_net_pad_clearance=None):
         from improvement_gate import consume_lap_history
         from protected_nets import persist_lap_history
         persist_lap_history(_pro, consume_lap_history())
+        # --defer-audits: what this step left to a later route step, or the
+        # cleared record of a step that ran what earlier ones left.
+        from deferred_audits import consume as _consume_deferred
+        from protected_nets import persist_deferred_audits
+        persist_deferred_audits(_pro, _consume_deferred())
         if same_net_pad_clearance is not None and same_net_pad_clearance > 0:
             persist_same_net_pad_clearance(_pro, same_net_pad_clearance)
     except Exception:

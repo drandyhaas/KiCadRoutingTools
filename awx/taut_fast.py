@@ -1,10 +1,9 @@
 """taut_fast.py -- the taut-string relaxation, vectorised and convergent.
-The DEFAULT relaxation of detect_buses.taut_paths since 2026-09-08
-(TAUT_FAST=0 selects the old per-string topo_strings.relax).
+The relaxation of detect_buses.taut_paths.
 
-The same model as topo_strings.relax (curve shortening on a densified
+The model is curve shortening on a densified
 polyline against discs and capsules, the ends frozen, a shortcut every
-so often), with three changes that were measured to matter
+so often, with three choices that were measured to matter
 (README, "The taut memo, sharded; and why the relaxation itself is
 not fast", 2026-09-08):
 
@@ -25,7 +24,7 @@ not fast", 2026-09-08):
    only); pushing the crossing points sideways every round was the
    other limit cycle. A capsule whose axis is more than ~30 degrees off
    the string's local direction no longer pushes; one the string runs
-   along still does, so the mean spine stays off foreign tracks.
+   along still does.
 
 3. EVERY ROUND IS A FEW NUMPY OPERATIONS over all points and all nearby
    obstacles at once (a Jacobi sweep, diffusion number 1/4, stable),
@@ -40,7 +39,7 @@ crossings. Deterministic and translation-invariant.
 from __future__ import annotations
 
 import math
-from typing import List, Tuple
+from typing import Tuple
 
 import numpy as np
 
@@ -55,20 +54,6 @@ MARGIN = 2.0                 # candidate obstacles: within this of the string's 
 OUT = 1e-3                   # a projected point sits this far outside the boundary (mm)
 CROSS_SIN = 0.5              # |sin(angle)| above which a capsule is a crossing, not a wall
 PUSHES = 6                   # projections per round for a point wedged between obstacles
-
-
-def _arrays(obs):
-    """The (surviving) discs and capsules of an obstacle model as arrays.
-    A derived model (Obstacles.exclude) shares the base's lists and
-    rewrites its cells, so the survivors are the cells' contents."""
-    di = sorted({i for v in getattr(obs, '_near_d', {}).values() for i in v})
-    ci = sorted({i for v in getattr(obs, '_near_c', {}).values() for i in v})
-    D = np.array([(obs.discs[i][0], obs.discs[i][1], obs.discs[i][2]) for i in di],
-                 dtype=float).reshape(-1, 3)
-    C = np.array([(a[0], a[1], b[0] - a[0], b[1] - a[1], r)
-                  for i in ci for (a, b, r, _n) in (obs.caps[i],)],
-                 dtype=float).reshape(-1, 5)
-    return D, C
 
 
 def _near(D, C, P):
@@ -93,70 +78,6 @@ def _near(D, C, P):
     return Dn, Cn
 
 
-def _deepest(Q, T, D, C):
-    """Per point: the deepest violated obstacle -> (depth, nx, ny), depth
-    <= 0 where none. `T` is the unit tangent per point, for the capsule
-    crossing rule."""
-    n = len(Q)
-    best = np.full(n, -np.inf)
-    nx = np.ones(n)
-    ny = np.zeros(n)
-    if len(D):
-        ex = Q[:, None, 0] - D[None, :, 0]
-        ey = Q[:, None, 1] - D[None, :, 1]
-        d = np.hypot(ex, ey)
-        depth = D[None, :, 2] - d
-        j = depth.argmax(1)
-        ar = np.arange(n)
-        bd = depth[ar, j]
-        dd = d[ar, j]
-        safe = np.where(dd < 1e-9, 1.0, dd)
-        ux = np.where(dd < 1e-9, 1.0, ex[ar, j] / safe)
-        uy = np.where(dd < 1e-9, 0.0, ey[ar, j] / safe)
-        m = bd > best
-        best[m], nx[m], ny[m] = bd[m], ux[m], uy[m]
-    if len(C):
-        ax, ay, sx, sy, r = C.T
-        L2 = sx * sx + sy * sy
-        L = np.sqrt(np.where(L2 > 0, L2, 1.0))
-        px = Q[:, None, 0] - ax[None]
-        py = Q[:, None, 1] - ay[None]
-        t = (px * sx[None] + py * sy[None]) / np.where(L2 > 1e-12, L2, 1.0)[None]
-        t = np.clip(np.where(L2[None] > 1e-12, t, 0.0), 0.0, 1.0)
-        ex = px - t * sx[None]
-        ey = py - t * sy[None]
-        d = np.hypot(ex, ey)
-        depth = r[None] - d
-        # a capsule crossed transversally is a dive: transparent
-        ux_ = (sx / L)[None]
-        uy_ = (sy / L)[None]
-        cross = np.abs(T[:, None, 0] * uy_ - T[:, None, 1] * ux_)
-        depth = np.where(cross > CROSS_SIN, -np.inf, depth)
-        j = depth.argmax(1)
-        ar = np.arange(n)
-        bd = depth[ar, j]
-        dd = d[ar, j]
-        safe = np.where(dd < 1e-9, 1.0, dd)
-        # the normal: away from the closest axis point, or the axis normal when on it
-        nax = (-sy / L)[j]
-        nay = (sx / L)[j]
-        ux = np.where(dd < 1e-9, nax, ex[ar, j] / safe)
-        uy = np.where(dd < 1e-9, nay, ey[ar, j] / safe)
-        m = bd > best
-        best[m], nx[m], ny[m] = bd[m], ux[m], uy[m]
-    return best, nx, ny
-
-
-def _tangents(P):
-    T = np.empty_like(P)
-    T[1:-1] = P[2:] - P[:-2]
-    T[0] = P[1] - P[0]
-    T[-1] = P[-1] - P[-2]
-    L = np.hypot(T[:, 0], T[:, 1])
-    L = np.where(L < 1e-12, 1.0, L)
-    return T / L[:, None]
-
-
 CAP = 0.05        # a point moves at most this per round: below a thin
                   # capsule's radius, so a step can never jump one
 REACH = 0.9       # per-point candidate obstacles: within this of the point
@@ -165,50 +86,10 @@ REACH = 0.9       # per-point candidate obstacles: within this of the point
 KMAX = 16         # candidates kept per point (the nearest)
 
 
-def _candidates(P, D, C, extra=None):
-    """Per point, the indices of the nearest obstacles within REACH, as
-    padded (N, KMAX) index arrays (-1 = none) -- the spatial hash, in
-    numpy, rebuilt at every resample. `extra`: a per-point reach on top
-    (relax_spine's ramp inflation, plus the drift before a rebuild)."""
-    n = len(P)
-    if extra is None:
-        reach = REACH
-    else:
-        ex = np.asarray(extra, dtype=float)
-        reach = REACH + (ex[:, None] if ex.ndim else float(ex))
-    if len(D):
-        dd = np.hypot(P[:, None, 0] - D[None, :, 0], P[:, None, 1] - D[None, :, 1]) - D[None, :, 2]
-        dd = np.where(dd <= reach, dd, np.inf)
-        k = min(KMAX, dd.shape[1])
-        od = np.argsort(dd, axis=1)[:, :k]
-        vd = np.take_along_axis(dd, od, 1) < np.inf
-        od = np.where(vd, od, -1)
-    else:
-        od = np.full((n, 0), -1)
-    if len(C):
-        ax, ay, sx, sy, r = C.T
-        L2 = np.where(sx * sx + sy * sy > 1e-12, sx * sx + sy * sy, 1.0)
-        px = P[:, None, 0] - ax[None]
-        py = P[:, None, 1] - ay[None]
-        t = np.clip((px * sx[None] + py * sy[None]) / L2[None], 0.0, 1.0)
-        dc = np.hypot(px - t * sx[None], py - t * sy[None]) - r[None]
-        dc = np.where(dc <= reach, dc, np.inf)
-        k = min(KMAX, dc.shape[1])
-        oc = np.argsort(dc, axis=1)[:, :k]
-        vc = np.take_along_axis(dc, oc, 1) < np.inf
-        oc = np.where(vc, oc, -1)
-    else:
-        oc = np.full((n, 0), -1)
-    return od, oc
-
-
-def _deepest_k(Q, T, D, C, od, oc, dend=None, infl_d=None, infl_c=None, pad_d=None):
-    """_deepest over each point's own candidates. The spine's model
-    (corridor.RampedObstacles): `pad_d` per POINT inflates every disc
-    (the along-flow ramp, part_inflation); `dend` (per point, the
-    distance to the nearer end) with `infl_c` per capsule inflates the
-    tubes, ramped radially. `infl_d` per disc with `dend` is the radial
-    form for discs. None = the strings' model."""
+def _deepest_k(Q, T, D, C, od, oc):
+    """Per point, over its own candidates (`od`, `oc`): the deepest
+    violated obstacle -> (depth, nx, ny), depth <= 0 where none; `T` the
+    unit tangent per point, for the capsule crossing rule."""
     n = len(Q)
     best = np.full(n, -np.inf)
     nx = np.ones(n)
@@ -221,11 +102,6 @@ def _deepest_k(Q, T, D, C, od, oc, dend=None, infl_d=None, infl_c=None, pad_d=No
         ey = Q[:, None, 1] - Ds[:, :, 1]
         d = np.hypot(ex, ey)
         depth = np.where(valid, Ds[:, :, 2] - d, -np.inf)
-        if pad_d is not None:
-            depth = depth + pad_d[:, None]
-        elif dend is not None and infl_d is not None:
-            inf = infl_d[np.where(valid, od, 0)]
-            depth = depth + np.clip(dend[:, None] - inf, 0.0, inf)
         j = depth.argmax(1)
         bd = depth[ar, j]
         dd = d[ar, j]
@@ -247,9 +123,6 @@ def _deepest_k(Q, T, D, C, od, oc, dend=None, infl_d=None, infl_c=None, pad_d=No
         ey = py - t * sy
         d = np.hypot(ex, ey)
         depth = r - d
-        if dend is not None:
-            inf = infl_c[np.where(valid, oc, 0)]
-            depth = depth + np.clip(dend[:, None] - inf, 0.0, inf)
         cross = np.abs(T[:, None, 0] * (sy / L) - T[:, None, 1] * (sx / L))
         depth = np.where(valid & (cross <= CROSS_SIN), depth, -np.inf)
         j = depth.argmax(1)
@@ -263,35 +136,6 @@ def _deepest_k(Q, T, D, C, od, oc, dend=None, infl_d=None, infl_c=None, pad_d=No
         m = bd > best
         best[m], nx[m], ny[m] = bd[m], ux[m], uy[m]
     return best, nx, ny
-
-
-def _project(P, free, D, C, od, oc, T=None):
-    """Push the free points out of their obstacles, onto the boundary
-    plus OUT; up to PUSHES times for a point wedged between two."""
-    idx = np.nonzero(free)[0]
-    if T is None:
-        T = _tangents(P)
-    for _k in range(PUSHES):
-        if not len(idx):
-            break
-        depth, ux, uy = _deepest_k(P[idx], T[idx], D, C, od[idx], oc[idx])
-        v = depth > 0.0
-        if not v.any():
-            break
-        sub = idx[v]
-        P[sub, 0] += ux[v] * (depth[v] + OUT)
-        P[sub, 1] += uy[v] * (depth[v] + OUT)
-        idx = sub
-    return P
-
-
-def _free_mask(P, ends):
-    n = len(P)
-    free = np.ones(n, dtype=bool)
-    free[0] = free[-1] = False
-    d0 = np.hypot(P[:, 0] - ends[0][0], P[:, 1] - ends[0][1])
-    d1 = np.hypot(P[:, 0] - ends[1][0], P[:, 1] - ends[1][1])
-    return free & (d0 >= FREEZE) & (d1 >= FREEZE)
 
 
 def _simplify(P, tol=2e-4):
@@ -360,52 +204,36 @@ def _hausdorff(A, B):
 BLOCK = 25        # rounds between shortcut-and-densify resamples, as before
 
 
-def _relax_level(P, ends, D, C, rounds, tol_h, step, obs):
-    """Blocks of BLOCK Jacobi rounds, a shortcut-and-densify after each
-    (the global straightening the diffusion cannot do), done when the
-    resampled polyline stops moving (Hausdorff below tol_h) or `rounds`
-    are spent. Returns (points, rounds used)."""
-    used = 0
-    prev = None
-    while used < rounds:
-        od, oc = _candidates(P, D, C)
-        anchor = P.copy()
-        for _it in range(BLOCK):
-            used += 1
-            n = len(P)
-            if n < 3:
-                break
-            free = _free_mask(P, ends)
-            Q = P.copy()
-            Q[1:-1] = 0.5 * P[1:-1] + 0.25 * (P[:-2] + P[2:])
-            dx = Q[:, 0] - P[:, 0]
-            dy = Q[:, 1] - P[:, 1]
-            mag = np.hypot(dx, dy)
-            sc = np.where(mag > CAP, CAP / np.where(mag > 0, mag, 1.0), 1.0)
-            Q[:, 0] = P[:, 0] + dx * sc
-            Q[:, 1] = P[:, 1] + dy * sc
-            Q[~free] = P[~free]
-            Q = _project(Q, free, D, C, od, oc, _tangents(Q))
-            P = Q
-            if np.hypot(P[:, 0] - anchor[:, 0], P[:, 1] - anchor[:, 1]).max() > 0.5:
-                od, oc = _candidates(P, D, C)
-                anchor = P.copy()
-        R = _resample(P, obs, step)
-        if prev is not None and len(prev) and _hausdorff(R, prev) < tol_h:
-            P = R
-            break
-        prev = R
-        P = R
-    return P, used
+RUN = 256         # (_batch_candidates) points measured together: a run of the points' array, neighbours on a string
+
+
+def _near_table(P, own, onet, lo, hi, dist):
+    """the (points, obstacles) table of `dist` where it is within REACH and the obstacle another net's, inf elsewhere
+    -- measured only for the obstacles whose reach (`lo`, `hi`: its box, REACH and its radius round it) meets a RUN
+    of points' box: a point within REACH of an obstacle stands in that box, so every other entry is past REACH, as
+    the whole table had it. `dist(rows, cols)`: the distances of the points `rows` (a slice) to the obstacles `cols`"""
+    m, n = len(P), len(onet)
+    out = np.full((m, n), np.inf)
+    for r0 in range(0, m, RUN):
+        rows = slice(r0, min(m, r0 + RUN))
+        Q = P[rows]
+        cols = np.flatnonzero((lo[:, 0] <= Q[:, 0].max()) & (hi[:, 0] >= Q[:, 0].min())
+                              & (lo[:, 1] <= Q[:, 1].max()) & (hi[:, 1] >= Q[:, 1].min()))
+        if len(cols):
+            d = dist(rows, cols)
+            out[rows, cols] = np.where((d <= REACH) & (onet[None, cols] != own[rows, None]), d, np.inf)
+    return out
 
 
 def _batch_candidates(P, own, D, C, dnet, cnet):
     """Per point, the nearest obstacles within REACH that are not the
     point's own net, as padded (M, KMAX) index arrays (-1 = none)."""
     m = len(P)
+    pad = REACH + 1e-6          # (an obstacle's box a hair wider than its reach: the table's own test decides)
     if len(D):
-        dd = np.hypot(P[:, None, 0] - D[None, :, 0], P[:, None, 1] - D[None, :, 1]) - D[None, :, 2]
-        dd = np.where((dd <= REACH) & (dnet[None, :] != own[:, None]), dd, np.inf)
+        rr = (D[:, 2] + pad)[:, None]
+        dd = _near_table(P, own, dnet, D[:, :2] - rr, D[:, :2] + rr, lambda rows, cols: np.hypot(
+            P[rows, None, 0] - D[None, cols, 0], P[rows, None, 1] - D[None, cols, 1]) - D[None, cols, 2])
         k = min(KMAX, dd.shape[1])
         od = np.argpartition(dd, k - 1, axis=1)[:, :k] if dd.shape[1] > k else np.argsort(dd, axis=1)
         vd = np.take_along_axis(dd, od, 1) < np.inf
@@ -415,11 +243,15 @@ def _batch_candidates(P, own, D, C, dnet, cnet):
     if len(C):
         ax, ay, sx, sy, r = C.T
         L2 = np.where(sx * sx + sy * sy > 1e-12, sx * sx + sy * sy, 1.0)
-        px = P[:, None, 0] - ax[None]
-        py = P[:, None, 1] - ay[None]
-        t = np.clip((px * sx[None] + py * sy[None]) / L2[None], 0.0, 1.0)
-        dc = np.hypot(px - t * sx[None], py - t * sy[None]) - r[None]
-        dc = np.where((dc <= REACH) & (cnet[None, :] != own[:, None]), dc, np.inf)
+
+        def seg_dist(rows, cols):
+            px = P[rows, None, 0] - ax[None, cols]
+            py = P[rows, None, 1] - ay[None, cols]
+            t = np.clip((px * sx[None, cols] + py * sy[None, cols]) / L2[None, cols], 0.0, 1.0)
+            return np.hypot(px - t * sx[None, cols], py - t * sy[None, cols]) - r[None, cols]
+        rr = (r + pad)[:, None]
+        ends = np.stack([np.stack([ax, ay], 1), np.stack([ax + sx, ay + sy], 1)])
+        dc = _near_table(P, own, cnet, ends.min(0) - rr, ends.max(0) + rr, seg_dist)
         k = min(KMAX, dc.shape[1])
         oc = np.argpartition(dc, k - 1, axis=1)[:, :k] if dc.shape[1] > k else np.argsort(dc, axis=1)
         vc = np.take_along_axis(dc, oc, 1) < np.inf
@@ -497,15 +329,26 @@ def _round_b(B, D, C, od, oc):
     return moved
 
 
-def _level_many(polys, ends, nids, obss, D, C, dnet, cnet, rounds, tol_h, step):
+def _chord(end, step):
+    """a string's CHORD between its two ends, at `step`: what a string that is no taut path is taken as (a string
+    several chords long is wedged between overlapping pushes, not taut round anything)"""
+    return np.array(ts.densify([tuple(end[0]), tuple(end[1])], step), dtype=float)
+
+
+def _level_many(polys, ends, nids, obss, D, C, dnet, cnet, rounds, tol_h, step, frozen=()):
     """One spacing level for every string at once. Strings drop out of
-    the batch as they converge. Returns (polys, rounds used per string)."""
+    the batch as they converge. Returns (polys, rounds used per string, the
+    strings that DIVERGED here -- each taken as its chord). `frozen`: the
+    strings an earlier level found diverged, kept as they are."""
     n = len(polys)
     done = [None] * n
     used = [0] * n
     prev = [None] * n
-    active = list(range(n))
+    for s in frozen:
+        done[s] = polys[s]
+    active = [s for s in range(n) if s not in set(frozen)]
     cur = list(polys)
+    diverged_ = set()
     while active:
         B = _Batch([cur[s] for s in active], [ends[s] for s in active], [nids[s] for s in active])
         od, oc = _batch_candidates(B.P, B.own, D, C, dnet, cnet)
@@ -526,9 +369,14 @@ def _level_many(polys, ends, nids, obss, D, C, dnet, cnet, rounds, tol_h, step):
             R = _resample(parts[k], obss[s], step)
             diverged = len(R) > MAX_STRING_PTS
             if diverged:
+                # (taken as its CHORD, and relaxed no more: frozen where it stood, a string folded among overlapping
+                # pushes thousands of points long was densified four times over, relaxed again at the fine level and
+                # handed on as the lane's taut path -- 150 mm for a 20 mm chord)
                 import sys as _sys
-                print(f'  taut: string {s} DIVERGED ({len(R)} points at step {step}) -- frozen where it stands',
+                print(f'  taut: string {s} DIVERGED ({len(R)} points at step {step}) -- its chord taken',
                       file=_sys.stderr, flush=True)
+                R = _chord(ends[s], step)
+                diverged_.add(s)
             settled = diverged \
                 or (prev[s] is not None and len(prev[s]) and _hausdorff(R, prev[s]) < tol_h) \
                 or (used[s] >= rounds) or (moved[B.off[k]:B.off[k + 1]].max() < 1e-6)
@@ -539,7 +387,7 @@ def _level_many(polys, ends, nids, obss, D, C, dnet, cnet, rounds, tol_h, step):
             else:
                 nxt_active.append(s)
         active = nxt_active
-    return [done[s] if done[s] is not None else cur[s] for s in range(n)], used
+    return [done[s] if done[s] is not None else cur[s] for s in range(n)], used, diverged_
 
 
 def pad_discs(caps, cnets):
@@ -601,11 +449,16 @@ def relax_many(items, rounds: int = 400, start=None):
     # exact solver's string, to be polished where its contacts did not settle)
     polys = [np.array(ts.densify(list(start[k]) if start and start[k] is not None else [src, dst], COARSE), dtype=float)
              for k, (src, dst, _o) in enumerate(items)]
-    polys, u1 = _level_many(polys, ends, nids, obss, D, C, dnet, cnet, rounds, 0.02, COARSE)
+    polys, u1, div1 = _level_many(polys, ends, nids, obss, D, C, dnet, cnet, rounds, 0.02, COARSE)
     polys = [np.array(ts.densify([tuple(p) for p in P], STEP), dtype=float) for P in polys]
-    polys, u2 = _level_many(polys, ends, nids, obss, D, C, dnet, cnet, rounds, 0.02, STEP)
+    polys, u2, div2 = _level_many(polys, ends, nids, obss, D, C, dnet, cnet, rounds, 0.02, STEP, frozen=div1)
     out = []
     for s, P in enumerate(polys):
+        # (no taut path -- diverged at either level, or several chords long: its chord, unpushed)
+        chord_ = math.hypot(ends[s][1][0] - ends[s][0][0], ends[s][1][1] - ends[s][0][1])
+        if s in div1 or s in div2 or float(np.hypot(np.diff(P[:, 0]), np.diff(P[:, 1])).sum()) > 3.0 * chord_ + 10.0:
+            out.append(([tuple(map(float, q)) for q in _chord(ends[s], STEP)], u1[s] + u2[s]))
+            continue
         R = _resample(P, obss[s], STEP)
         B = _Batch([R], [ends[s]], [nids[s]])
         od, oc = _batch_candidates(B.P, B.own, D, C, dnet, cnet)
@@ -627,118 +480,6 @@ def relax_many(items, rounds: int = 400, start=None):
     return out
 
 
-def relax_spine(init, robs, rounds: int = 400):
-    """The corridor SPINE, relaxed from `init` -- the members' mean taut
-    path between the two end zones -- against a corridor.RampedObstacles:
-    the strings' own rounds (Jacobi smoothing under the trust region, the
-    projection onto the boundary, a shortcut-and-densify after every
-    block, coarse then fine, done when the resampled polyline stops
-    moving), with every obstacle inflated by its OWN ramped amount
-    (RampedObstacles.inflation: the bundle's half-width for a part, that
-    plus the other corridor's for a laid corridor's tube, nothing within
-    the amount of either end). A tube the spine crosses transversally is
-    transparent (the lanes cross it on either layer); one it runs along
-    pushes it a half-width off. The candidate reach carries the largest
-    inflation plus the drift allowed before a rebuild, so no inflated
-    boundary can slip in unseen. A string several chords long is not a
-    corridor axis (wedged between overlapping pushes it wanders; take4
-    measured hours on K51's corner corridor): the chord is returned."""
-    base = robs.base
-    D = np.array([(x, y, r) for (x, y, r, _n) in base.discs], dtype=float).reshape(-1, 3)
-    infl_d = np.full(len(D), float(robs.H))
-    C = np.array([(a[0], a[1], b[0] - a[0], b[1] - a[1], r) for (a, b, r, _i) in robs.extra_raw],
-                 dtype=float).reshape(-1, 5)
-    infl_c = np.array([i for (_a, _b, _r, i) in robs.extra_raw], dtype=float)
-    E = np.array(robs.ends, dtype=float)
-    reach_x = max([float(robs.H)] + [float(i) for i in infl_c]) + 0.6
-
-    def dend(P):
-        return np.minimum(np.hypot(P[:, 0] - E[0, 0], P[:, 1] - E[0, 1]),
-                          np.hypot(P[:, 0] - E[1, 0], P[:, 1] - E[1, 1]))
-
-    zones = getattr(robs, 'zones', None)
-
-    def pad_parts(P):
-        """The parts' inflation per point: the along-flow ramp when the
-        model carries end zones, else the radial one."""
-        if zones is None:
-            return np.clip(dend(P) - robs.H, 0.0, robs.H)
-        al = np.full(len(P), np.inf)
-        for (c, u, r) in zones:
-            al = np.minimum(al, (P[:, 0] - c[0]) * u[0] + (P[:, 1] - c[1]) * u[1] - r)
-        return np.clip(al, 0.0, robs.H)
-
-    def length(P):
-        return float(np.hypot(np.diff(P[:, 0]), np.diff(P[:, 1])).sum())
-
-    def project(Q, free, od, oc):
-        T = _tangents(Q)
-        de = dend(Q)
-        idx = np.nonzero(free)[0]
-        for _k in range(PUSHES):
-            if not len(idx):
-                break
-            depth, ux, uy = _deepest_k(Q[idx], T[idx], D, C, od[idx], oc[idx],
-                                       de[idx], infl_d, infl_c, pad_parts(Q)[idx])
-            v = depth > 0.0
-            if not v.any():
-                break
-            sub = idx[v]
-            Q[sub, 0] += ux[v] * (depth[v] + OUT)
-            Q[sub, 1] += uy[v] * (depth[v] + OUT)
-            idx = sub
-        return Q
-
-    ends = (tuple(init[0]), tuple(init[-1]))
-    chord = math.hypot(ends[1][0] - ends[0][0], ends[1][1] - ends[0][1])
-    cap = 3.0 * chord + 10.0
-    P = np.array(ts.densify([tuple(p) for p in init], COARSE), dtype=float)
-    used = 0
-    for step in (COARSE, STEP):
-        P = np.array(ts.densify([tuple(p) for p in P], step), dtype=float)
-        prev = None
-        quiet = False
-        while used < rounds and not quiet:
-            od, oc = _candidates(P, D, C, reach_x)
-            anchor = P.copy()
-            for _it in range(BLOCK):
-                used += 1
-                if len(P) < 3:
-                    quiet = True
-                    break
-                free = _free_mask(P, ends)
-                Q = P.copy()
-                Q[1:-1] = 0.5 * P[1:-1] + 0.25 * (P[:-2] + P[2:])
-                dx = Q[:, 0] - P[:, 0]
-                dy = Q[:, 1] - P[:, 1]
-                mag = np.hypot(dx, dy)
-                sc = np.where(mag > CAP, CAP / np.where(mag > 0, mag, 1.0), 1.0)
-                Q[:, 0] = P[:, 0] + dx * sc
-                Q[:, 1] = P[:, 1] + dy * sc
-                Q[~free] = P[~free]
-                Q = project(Q, free, od, oc)
-                moved = np.hypot(Q[:, 0] - P[:, 0], Q[:, 1] - P[:, 1])
-                P = Q
-                if np.hypot(P[:, 0] - anchor[:, 0], P[:, 1] - anchor[:, 1]).max() > 0.5:
-                    od, oc = _candidates(P, D, C, reach_x)
-                    anchor = P.copy()
-                if moved.max() < 1e-6:
-                    quiet = True          # nothing touched anything: done
-                    break
-            if length(P) > cap:
-                return ts.densify([ends[0], ends[1]]), used
-            R = _resample(P, robs, step)
-            if prev is not None and len(prev) and _hausdorff(R, prev) < 0.02:
-                P = R
-                break
-            prev = R
-            P = R
-    # the last projection, so the answer sits on the boundary
-    od, oc = _candidates(P, D, C, reach_x)
-    P = project(P, _free_mask(P, ends), od, oc)
-    return [tuple(map(float, q)) for q in P], used
-
-
 def _own_net(obs):
     """The net a derived model excludes: the one whose items are in the
     base lists but in none of its cells."""
@@ -753,8 +494,3 @@ def _own_net(obs):
             if obs.cnets[i] is not None:
                 return int(obs.cnets[i])
     return -2
-
-
-def relax(src: Pt, dst: Pt, obs, rounds: int = 400) -> Tuple[List[Pt], int]:
-    """Drop-in for topo_strings.relax: (points, rounds used)."""
-    return relax_many([(src, dst, obs)], rounds)[0]

@@ -14,7 +14,7 @@ Both preserve the original file content and append/edit in place — nothing
 else in the file is regenerated, so user edits, footprints, and zones
 survive untouched. Every new element gets a fresh UUID. The file-level
 writers also make small edits of their own on every write: copper text
-and net-less copper logos move to silkscreen ([below](#text-and-teardrops)),
+and net-less copper logos move off copper ([below](#text-and-teardrops)),
 and zero-length Edge.Cuts primitives are dropped (`strip_zero_length_edge_cuts`;
 KiCad reads each as a malformed outline). `add_tracks_and_vias_to_pcb` and
 `write_routed_output` first copy the input's sibling files (`.kicad_pro`,
@@ -72,8 +72,18 @@ Via dicts:
  'size': 0.6, 'drill': 0.3,        # mm
  'layers': ['F.Cu', 'B.Cu'],
  'net_id': 42,
- 'free': False}                    # optional; True adds (free yes)
+ 'free': False}                    # optional; True marks the via free
 ```
+
+A FREE via keeps the net the file gives it: KiCad's connectivity pass never
+re-nets it from the copper it touches. Set it on a via whose only connection
+is its pour (stitching and fence vias, GND return vias), as KiCad's own via
+tool does for a via placed on a zone with no track or pad under it; without
+it `pcbnew.LoadBoard` and kicad-cli give such a via the net of any stored
+fill of another net it sits in (#2067). The token follows the board's file
+format (`via_free_sexpr`): `(free yes)` from KiCad 8's format on
+(`FREE_VIA_BOOL_MIN_VERSION`), a bare `(free)` before it, which is all a KiCad
+6/7 reader takes. The writers pass `file_version=` for it.
 
 A via dict that re-emits a via the board already had also carries that via's
 `'tenting_attrs'`, `'inherit_when_unspecified': True` and `'via_type'` (see
@@ -152,7 +162,8 @@ yourself:
 generate_segment_sexpr(start, end, width, layer, net_id, net_name=None) -> str
 generate_via_sexpr(x, y, size, drill, layers, net_id,
                    free=False, net_name=None, tenting_attrs=None,
-                   inherit_when_unspecified=False, via_type=None) -> str
+                   inherit_when_unspecified=False, via_type=None,
+                   file_version=None) -> str
 generate_gr_line_sexpr(start, end, width, layer) -> str      # debug graphics
 generate_gr_text_sexpr(text, x, y, layer, size=0.5, angle=0) -> str
 generate_zone_sexpr(net_id, net_name, layer, polygon_points,
@@ -452,8 +463,13 @@ while this repo's own text checkers grade it normally.
 move_copper_text_to_silkscreen(content: str) -> str
 ```
 
-Moves `gr_text` from `F.Cu`/`B.Cu` to the matching silkscreen layer so text
-doesn't collide with routed copper. `write_routed_output` and
+Moves board text (`gr_text` and `gr_text_box`) off every copper layer so it
+doesn't collide with routed copper (board text is not modelled as copper):
+`F.Cu`/`B.Cu` to the matching silkscreen layer, an inner copper layer to
+`Cmts.User` (#2104). Knockout text keeps its `knockout` token on the new layer.
+The mapping is `kicad_parser.copper_text_destination(layer)`, which the GUI's
+mover (`gui_utils.move_copper_text_off_copper_board`, run on apply when *Move
+copper text to silkscreen* is checked) asks too. `write_routed_output` and
 `add_tracks_*` call this automatically. A companion
 `move_copper_graphics_to_silkscreen(content)` does the same for net-less copper
 logos/artwork (graphic polys, lines, arcs). The GUI plugin mirrors both moves on
@@ -538,8 +554,8 @@ write.
 Steps, in order (the order matters — layer modifications are recorded with
 post-swap net IDs, so swaps must hit the file first):
 
-1. Seed the output's sibling files; move copper text and logos to
-   silkscreen; drop zero-length Edge.Cuts
+1. Seed the output's sibling files; move copper text and logos off
+   copper; drop zero-length Edge.Cuts
 2. Add pad teardrops (optional)
 3. Strip `segments_to_remove` / `vias_to_remove`
 4. Apply diff-pair target swaps (segments, vias, pads)

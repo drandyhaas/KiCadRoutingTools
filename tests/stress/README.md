@@ -316,7 +316,10 @@ bisect on the cloud", with the rules that make their results trustworthy:
 
 Other directories here: `modal_sweep/` (routing-parameter sweeps on Modal, and
 the engine behind the cloud replay), `modal_suite/` (the test suite on Modal;
-see `tests/README.md`) and `placement_ab/` (judging placements by routing them).
+see `tests/README.md`), `placement_ab/` (judging placements by routing them) and
+`qfn_synth/` (generated QFN escape benches: `synth_qfn.py` builds one, `qfn_bench.py`
+fans each of `benches.txt` out by one arm -- none, `qfn_fanout.py`, or
+`awx/qfn_lattice.py` -- and routes it).
 
 ## Routing-constraint validation (what params to route with)
 

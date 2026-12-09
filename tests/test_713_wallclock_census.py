@@ -105,6 +105,11 @@ REGISTRY = {
         'a ~5 s log throttle and a 0.25 s progress-callback throttle, so a '
         'minutes-long build is visibly progressing. Its own docstring: '
         '"Reporting only: the map contents are untouched."'),
+    'py_router/setup_clock.py': (
+        'throttle',
+        "batch_route's setup stage timer: a 1 s threshold decides only "
+        'whether a stage\'s time is PRINTED; nothing it reads reaches a '
+        'routing decision.'),
     'kicad_routing_plugin/gui_utils.py': (
         'throttle',
         'a 0.05 s UI repaint throttle so a fast per-ball burst costs a '
@@ -172,8 +177,18 @@ REGISTRY = {
     'py_router/cli_banner.py': (
         'reporting', "the CLI's whole-run `Wall time:` line before EXIT="),
     'py_router/global_plan.py': ('reporting', 'plan timing print'),
+    'py_router/plan_together.py': (
+        'reporting', "the plan's elapsed seconds in its round and summary lines and its "
+        "record's `seconds`, which nothing compares"),
     'py_router/leg_rip.py': ('reporting', 'per-rip ms print'),
     'py_router/net_rescue.py': ('reporting', "per-net timing and summary['time']"),
+    'py_router/pour_guard.py': (
+        'reporting', "PourSplitCheck's `secs`, the time its pour checks took: "
+        "the smoothing prints it (`pour check N s`) and returns it in its "
+        "stats as `pour_check_s`; nothing compares it"),
+    'py_router/pour_cut_exchange.py': (
+        'reporting', "repair_cut_pieces' `time`, its elapsed seconds in "
+        "JSON_SUMMARY's `pour_cut_exchange` entry; nothing compares it"),
     'py_router/phase3_routing.py': ('reporting', 'stats.total_time'),
     'py_router/plane_fragility.py': ('reporting', 'refresh_s accumulator'),
     'py_router/plane_obstacle_builder.py': ('reporting', 'per-stage timing prints'),
@@ -252,6 +267,14 @@ REGISTRY = {
     'kicad_routing_plugin/placement_run.py': (
         'file_mtime',
         'strftime run-directory name, and picks the newest artifact by mtime'),
+    'py_router/tool_records.py': (
+        'file_mtime',
+        'caches each board/project namespace on its (st_mtime_ns, size, inode) '
+        'stamp, and compares that mtime with time.time_ns() to tell a stamp '
+        'too young to vouch for the content (#2051: two same-size writes in '
+        'one mtime tick): such an entry is re-checked against a content '
+        'digest. The clock decides only whether the file is re-hashed, never '
+        'what is read'),
     'py_router/route_movie.py': (
         'file_mtime',
         'orders a run directory\'s boards by os.path.getmtime (then name) '
@@ -271,6 +294,18 @@ REGISTRY = {
         'has not exited 3 s later (_kill_at, read on the UI tick), SIGKILL; '
         'the run then reads Stopped with no result to apply, never a result. '
         'The rest is elapsed time shown in the step rows and the status.'),
+
+    'kicad_routing_plugin/child_run.py': (
+        'hang_detector',
+        "ChildProcess.stop sends SIGTERM to a CLI child's process group and, "
+        'if it has not exited 3 s later (_kill_at, read on the tab\'s UI '
+        'tick), SIGKILL; the run then reads Stopped with no result to apply.'),
+    'kicad_routing_plugin/bus_gui.py': (
+        'hang_detector',
+        "the Bus tab: a --find child killed for a plan step's run is waited "
+        'for 5 s at most (_abort_child) and its state cleared; the rest is '
+        "elapsed time shown in the rows and the status. The step's result is "
+        'its own exit and output, never a clock.'),
 
     # --- an event-loop yield ------------------------------------------------
     'kicad_routing_plugin/differential_gui.py': (

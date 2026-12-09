@@ -38,7 +38,13 @@ Items handed out by get_tracks()/get_vias() are REAL kipy objects (built through
 the adapter's own make_track/make_via), so the adapter's attribute reads,
 position maths and identity-based removal all behave as they do in production --
 which is how the bare `.x_mm` bug (kipy 0.7.1 Vector2 has only integer-nm .x/.y)
-was caught.
+was caught. get_text() likewise hands out real kipy BoardText/BoardTextBox
+objects read off the file, and an update of one writes its layer back (#2104).
+A commit does NOT move board text off copper by itself (the CLI plane writer
+the flush goes through would): only the plugin's own text mover does. It still
+relocates copper GRAPHICS on every commit, as that writer does, because
+get_shapes() is not modelled -- so no gate here can tell whether the plugin's
+graphics mover ran.
 
 Needs kipy importable. KiCad's bundled python does not ship it; install with
     <kicad_python> -m pip install --user 'kicad-python>=0.7.0'
@@ -391,6 +397,131 @@ class _Deg:
         self.degrees = degrees
 
 
+# -- board text (#2104) -------------------------------------------------------
+#
+# kipy's `Board.get_text()` lists the board-level `gr_text` / `gr_text_box`
+# items (KOT_PCB_TEXT, KOT_PCB_TEXTBOX), never a footprint's own text. The
+# fake serves them as REAL kipy BoardText / BoardTextBox objects read off the
+# file, and an `update_items` of one writes its layer (and a BoardText's
+# knockout flag, which the proto carries) back into that text's block, matched
+# by uuid. Creating or removing text is not modelled: nothing in the plugin
+# does either, and a commit that tries is REPORTED, never silently dropped.
+
+
+def _iter_children(content, start, end):
+    """(start, end) spans of the parenthesised children directly inside the
+    block content[start:end] (start at its own '('). Quoted strings are
+    skipped, so a text value holding a paren is not read as a child."""
+    from kicad_parser import find_matching_paren
+    i = start + 1
+    while i < end - 1:
+        c = content[i]
+        if c == '"':
+            j = i + 1
+            while j < end:
+                if content[j] == '\\':
+                    j += 2
+                    continue
+                if content[j] == '"':
+                    break
+                j += 1
+            i = j + 1
+        elif c == '(':
+            e = find_matching_paren(content, i)
+            yield i, e
+            i = e
+        else:
+            i += 1
+
+
+def _block_tag(content, s):
+    j = s + 1
+    while j < len(content) and content[j] not in ' \t\r\n()':
+        j += 1
+    return content[s + 1:j]
+
+
+def _text_blocks(content):
+    """[(start, end, tag)] of the board-level gr_text / gr_text_box blocks."""
+    root = content.find('(kicad_pcb')
+    if root < 0:
+        return []
+    from kicad_parser import find_matching_paren
+    rend = find_matching_paren(content, root)
+    return [(s, e, _block_tag(content, s)) for s, e in _iter_children(content, root, rend)
+            if _block_tag(content, s) in ('gr_text', 'gr_text_box')]
+
+
+def _child(content, s, e, tag):
+    """The first direct child of block [s, e) whose tag is `tag`, or None."""
+    for cs, ce in _iter_children(content, s, e):
+        if _block_tag(content, cs) == tag:
+            return cs, ce
+    return None
+
+
+def _layer_enum(name):
+    """BoardLayer for a file layer token ('F.Cu', 'Cmts.User', 'In1.Cu')."""
+    from kipy.board_types import BoardLayer
+    return getattr(BoardLayer, 'BL_' + (name or '').replace('.', '_'),
+                   BoardLayer.BL_UNDEFINED)
+
+
+def _layer_token(bl):
+    """The file token for a BoardLayer: 'BL_F_SilkS' -> 'F.SilkS'."""
+    from kipy.board_types import BoardLayer
+    try:
+        n = BoardLayer.Name(bl)
+    except ValueError:
+        return None
+    if not n.startswith('BL_') or n == 'BL_UNDEFINED':
+        return None
+    return n[3:].replace('_', '.', 1)
+
+
+def _kipy_text_from_block(block, tag):
+    """(kipy item, layer token, knockout) for one gr_text / gr_text_box block,
+    or None when it carries no uuid or layer."""
+    import re
+    from kipy.board_types import BoardText, BoardTextBox
+    from kipy.geometry import Vector2
+    from kicad_parser import _unescape_kicad_string
+    lay = _child(block, 0, len(block), 'layer')
+    uid = _child(block, 0, len(block), 'uuid')
+    if lay is None or uid is None:
+        return None
+    lm = re.match(r'\(layer\s+"([^"]*)"(.*)\)\s*$', block[lay[0]:lay[1]], re.S)
+    um = re.search(r'"?([0-9a-fA-F-]{8,})"?', block[uid[0]:uid[1]])
+    if not lm or not um:
+        return None
+    layer, knockout = lm.group(1), 'knockout' in lm.group(2).split()
+    vm = re.match(r'\(' + tag + r'\s+"((?:[^"\\]|\\.)*)"', block, re.S)
+    value = _unescape_kicad_string(vm.group(1)) if vm else ''
+    item = BoardText() if tag == 'gr_text' else BoardTextBox()
+    item.proto.id.value = um.group(1)
+    item.layer = _layer_enum(layer)
+    item.value = value
+
+    def _xy(child_tag):
+        c = _child(block, 0, len(block), child_tag)
+        if c is None:
+            return None
+        nums = re.findall(r'-?\d+(?:\.\d+)?', block[c[0]:c[1]])
+        return Vector2.from_xy_mm(float(nums[0]), float(nums[1])) if len(nums) >= 2 else None
+    if tag == 'gr_text':
+        item.proto.knockout = knockout
+        p = _xy('at')
+        if p is not None:
+            item.position = p
+    else:
+        tl, br = _xy('start'), _xy('end')
+        if tl is not None:
+            item.top_left = tl
+        if br is not None:
+            item.bottom_right = br
+    return item, layer, knockout
+
+
 class FakeIpcBoard:
     """The kipy Board slice `kicad_ipc_adapter` uses, backed by `path`.
 
@@ -465,6 +596,20 @@ class FakeIpcBoard:
             for z, layers in by_zone.values()
         ]
 
+        # Board text (#2104): real kipy BoardText / BoardTextBox, and
+        # id(item) -> (uuid, layer token, knockout) as read, so a flush writes
+        # only what an update CHANGED.
+        self._texts, self._text_src = [], {}
+        with open(self.path, 'r', encoding='utf-8') as f:
+            content = f.read()
+        for s, e, tag in _text_blocks(content):
+            got = _kipy_text_from_block(content[s:e], tag)
+            if got is None:
+                continue
+            item, layer, knockout = got
+            self._texts.append(item)
+            self._text_src[id(item)] = (item.proto.id.value, layer, knockout)
+
         # Pending, flushed on push_commit.
         self._added, self._removed, self._updated = [], [], []
         self._zone_sexprs = []
@@ -506,6 +651,11 @@ class FakeIpcBoard:
         re-run look like a fresh board.
         """
         return list(self._zones)
+
+    def get_text(self):
+        """The board-level text items, as kipy's `Board.get_text()` lists
+        them: BoardText and BoardTextBox, no footprint text."""
+        return list(self._texts)
 
     def get_shapes(self):
         return []
@@ -663,6 +813,11 @@ class FakeIpcBoard:
 
         segs, vias = [], []
         for it in self._added:
+            if type(it).__name__ in ('BoardText', 'BoardTextBox'):
+                # Not modelled (see the board-text note above): said, not
+                # dropped in silence, and never mistaken for a via below.
+                print("  FakeIpcBoard: a created board text was NOT written")
+                continue
             if hasattr(it, 'start') and hasattr(it, 'end'):
                 sx, sy = _vec_xy_mm(it.start)
                 ex, ey = _vec_xy_mm(it.end)
@@ -739,12 +894,34 @@ class FakeIpcBoard:
                          if isinstance(it, _FakeZone)} - {''}
 
         zone_sexpr = '\n'.join(self._zone_sexprs) if self._zone_sexprs else None
-        ok = write_plane_output(
-            self.path, self.path, zone_sexpr, vias, segs,
-            net_id_to_name=self._name_of,
-            removed_segments=rm_segs or None)
+        # write_plane_output is the CLI plane WRITER, and that writer moves
+        # every board text off copper unconditionally. A commit writes only
+        # what was committed: board text moves when the PLUGIN moves it
+        # (get_text + update_items, flushed by _flush_text_updates below), or
+        # the fake would move it on any commit -- with the "Move copper text"
+        # box off too, and with the plugin's own text mover broken (#2104).
+        import plane_io
+        _real_text_mover = plane_io.move_copper_text_to_silkscreen
+        plane_io.move_copper_text_to_silkscreen = lambda content: content
+        try:
+            ok = write_plane_output(
+                self.path, self.path, zone_sexpr, vias, segs,
+                net_id_to_name=self._name_of,
+                removed_segments=rm_segs or None)
+        finally:
+            plane_io.move_copper_text_to_silkscreen = _real_text_mover
         if not ok:
             raise RuntimeError("FakeIpcBoard: write_plane_output failed")
+
+        texts = [it for it in self._updated
+                 if type(it).__name__ in ('BoardText', 'BoardTextBox')]
+        if texts:
+            self._updated = [it for it in self._updated
+                             if type(it).__name__ not in ('BoardText', 'BoardTextBox')]
+            self._flush_text_updates(texts)
+        if any(type(it).__name__ in ('BoardText', 'BoardTextBox')
+               for it in self._removed):
+            print("  FakeIpcBoard: a removed board text was NOT stripped")
 
         if rm_vias:
             self._strip_vias(rm_vias)
@@ -755,6 +932,51 @@ class FakeIpcBoard:
 
         self._zone_sexprs = []
         self._reseed()
+
+    def _flush_text_updates(self, items):
+        """Write the layer (and a BoardText's knockout) of each updated board
+        text into its block, matched by uuid. Only a CHANGED field is written;
+        an item this board did not hand out, or whose uuid is not in the file,
+        is REPORTED, as _strip_vias reports its misses."""
+        with open(self.path, 'r', encoding='utf-8') as f:
+            content = f.read()
+        want = {}
+        for it in items:
+            src = self._text_src.get(id(it))
+            if src is None:
+                print("  FakeIpcBoard: an updated board text this board did "
+                      "not hand out was NOT written")
+                continue
+            uid, layer, knockout = src
+            new_layer = _layer_token(it.layer)
+            new_ko = (bool(it.proto.knockout)
+                      if type(it).__name__ == 'BoardText' else knockout)
+            if new_layer is None:
+                print(f"  FakeIpcBoard: text {uid} updated to an unnamed "
+                      f"layer {it.layer}; NOT written")
+                continue
+            if (new_layer, new_ko) != (layer, knockout):
+                want[uid] = (new_layer, new_ko)
+        if not want:
+            return
+        import re
+        edits = []
+        for s, e, _tag in _text_blocks(content):
+            uid = _child(content, s, e, 'uuid')
+            m = uid and re.search(r'"?([0-9a-fA-F-]{8,})"?', content[uid[0]:uid[1]])
+            if not m or m.group(1) not in want:
+                continue
+            lay = _child(content, s, e, 'layer')
+            new_layer, new_ko = want.pop(m.group(1))
+            edits.append((lay[0], lay[1], f'(layer "{new_layer}"'
+                          + (' knockout' if new_ko else '') + ')'))
+        for a, b, rep in sorted(edits, reverse=True):
+            content = content[:a] + rep + content[b:]
+        if want:
+            print(f"  FakeIpcBoard: {len(want)} updated board text(s) could "
+                  f"not be matched in the file and were NOT written")
+        with open(self.path, 'w', encoding='utf-8') as f:
+            f.write(content)
 
     def _strip_vias(self, vias):
         """Delete the file's `(via ...)` blocks for vias the adapter removed.
