@@ -37,6 +37,7 @@ import argparse
 import concurrent.futures
 import json
 import os
+import platform
 import re
 import subprocess
 import sys
@@ -197,12 +198,91 @@ def _tool_of(argv):
     return argv[-1] if argv else "?"
 
 
+def host_info():
+    """The machine a replay ran on: its CPU model and how many CPUs this process
+    may use. CPU seconds are the cost metric that a busy shared host does not
+    inflate the way it does wall time, but they still scale with the processor:
+    two rows' CPU seconds compare only on the same model, and a cloud arm's
+    containers land on mixed hosts. A model nothing reports is None."""
+    model = None
+    try:
+        with open("/proc/cpuinfo") as fh:
+            for ln in fh:
+                if ln.lower().startswith("model name"):
+                    model = ln.split(":", 1)[1].strip() or None
+                    break
+    except OSError:
+        pass
+    if model is None and sys.platform == "darwin":
+        try:
+            model = subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True,
+                                   text=True, timeout=10).stdout.strip() or None
+        except (OSError, subprocess.SubprocessError):
+            pass
+    if model is None:
+        model = platform.processor() or platform.machine() or None
+    try:
+        cpus = len(os.sched_getaffinity(0))
+    except AttributeError:
+        cpus = os.cpu_count()
+    return {"cpu_model": model, "cpus": cpus}
+
+
+def timing_fields(timings_path):
+    """The replay's per-command timings (redo_stress_test --timings-out) as the
+    row's fields: `steps` (each command's tool, wall seconds, CPU seconds where
+    the platform measures them, peak RSS, rc), wall / CPU / peak RSS per tool
+    (`time_by_tool`, `cpu_by_tool`, `peak_by_tool` -- a peak is the max, not a
+    sum) and for the board, and on darwin the footprint peaks. A timings file
+    with no CPU figure (Windows has no getrusage) gives no `cpu_by_tool` and
+    a 0.0 `cpu_seconds`, as before."""
+    steps, time_by_tool, cpu_by_tool, peak_by_tool = [], {}, {}, {}
+    total_s = total_cpu = peak_board = peak_fp_board = 0.0
+    peak_fp_by_tool = {}
+    if os.path.exists(timings_path):
+        for c in json.loads(Path(timings_path).read_text()).get("commands", []):
+            tool = _tool_of(c.get("argv", []))
+            sec = c.get("seconds", 0.0)
+            cpu = c.get("cpu_seconds")
+            pk = c.get("peak_rss_mb", 0.0)
+            # peak_footprint_mb (darwin only): the authoritative memory number
+            # RSS under-reports -- mimalloc-retained + IOAccelerator-tagged pages
+            # (issue #419). Absent on non-darwin timings; treated as 0 then.
+            fp = c.get("peak_footprint_mb", 0.0) or 0.0
+            step = {"tool": tool, "seconds": sec, "peak_rss_mb": pk, "rc": c.get("returncode")}
+            if cpu is not None:
+                step["cpu_seconds"] = cpu
+                cpu_by_tool[tool] = round(cpu_by_tool.get(tool, 0.0) + cpu, 3)
+                total_cpu += cpu
+            if fp:
+                step["peak_footprint_mb"] = fp
+            steps.append(step)
+            time_by_tool[tool] = round(time_by_tool.get(tool, 0.0) + sec, 3)
+            peak_by_tool[tool] = round(max(peak_by_tool.get(tool, 0.0), pk), 1)  # max, not sum
+            if fp:
+                peak_fp_by_tool[tool] = round(max(peak_fp_by_tool.get(tool, 0.0), fp), 1)
+            total_s += sec
+            peak_board = max(peak_board, pk)
+            peak_fp_board = max(peak_fp_board, fp)
+    out = {"total_seconds": round(total_s, 3), "cpu_seconds": round(total_cpu, 3),
+           "peak_rss_mb": round(peak_board, 1),
+           "time_by_tool": time_by_tool, "peak_by_tool": peak_by_tool, "steps": steps}
+    if cpu_by_tool:
+        out["cpu_by_tool"] = cpu_by_tool
+    # Footprint (darwin) is the memory number that actually caught issue #419;
+    # keep it additive so non-darwin records are unchanged.
+    if peak_fp_board:
+        out["peak_footprint_mb"] = round(peak_fp_board, 1)
+        out["peak_footprint_by_tool"] = peak_fp_by_tool
+    return out
+
+
 #: What the replay itself measured (ab_replay_grade's run row, plus the fields
 #: modal_app stamps on a cloud row). A regrade re-runs no command, so it keeps
 #: these from the row it replaces rather than dropping them.
 RUN_FIELDS = ("replay_rc", "total_seconds", "cpu_seconds", "total_iterations",
-              "peak_rss_mb", "time_by_tool", "peak_by_tool", "steps",
-              "rescue_steps", "peak_footprint_mb", "peak_footprint_by_tool",
+              "peak_rss_mb", "time_by_tool", "cpu_by_tool", "peak_by_tool", "steps",
+              "host", "rescue_steps", "peak_footprint_mb", "peak_footprint_by_tool",
               "arm", "set", "git", "deps", "rc", "sweep_wall_s",
               "patched_defaults", "env_overrides", "artifacts")
 
@@ -523,34 +603,10 @@ def do_board(set_dir, out_dir, label, board):
                                "--skip-checks", "--continue-on-error",
                                "--timings-out", timings_path],
                             stdout=log, stderr=subprocess.STDOUT).returncode
-    # Per-step wall-clock (for A/B timing comparison): keep the raw per-command
-    # list and a per-tool sum (route.py / route_planes.py / ... -- where the
-    # vectorization speedups land), plus the total.
-    steps, time_by_tool, peak_by_tool, total_s, peak_board = [], {}, {}, 0.0, 0.0
-    total_cpu = 0.0
-    peak_fp_by_tool, peak_fp_board = {}, 0.0
-    if os.path.exists(timings_path):
-        for c in json.loads(Path(timings_path).read_text()).get("commands", []):
-            tool = _tool_of(c.get("argv", []))
-            sec = c.get("seconds", 0.0)
-            cpu = c.get("cpu_seconds", 0.0)
-            pk = c.get("peak_rss_mb", 0.0)
-            # peak_footprint_mb (darwin only): the authoritative memory number
-            # RSS under-reports -- mimalloc-retained + IOAccelerator-tagged pages
-            # (issue #419). Absent on non-darwin timings; treated as 0 then.
-            fp = c.get("peak_footprint_mb", 0.0) or 0.0
-            step = {"tool": tool, "seconds": sec, "peak_rss_mb": pk, "rc": c.get("returncode")}
-            if fp:
-                step["peak_footprint_mb"] = fp
-            steps.append(step)
-            time_by_tool[tool] = round(time_by_tool.get(tool, 0.0) + sec, 3)
-            peak_by_tool[tool] = round(max(peak_by_tool.get(tool, 0.0), pk), 1)  # max, not sum
-            if fp:
-                peak_fp_by_tool[tool] = round(max(peak_fp_by_tool.get(tool, 0.0), fp), 1)
-            total_s += sec
-            total_cpu += cpu
-            peak_board = max(peak_board, pk)
-            peak_fp_board = max(peak_fp_board, fp)
+    # Per-step wall, CPU and peak RSS (for A/B cost comparison): the raw
+    # per-command list and per-tool sums (route.py / route_planes.py / ... --
+    # where a speedup lands), plus the board's totals and the host they ran on.
+    timing = timing_fields(timings_path)
     # Coupled diff-pair completion is parsed from route_diff's JSON_SUMMARY in the
     # replay log (captured above), so it reflects what actually coupled-routed.
     log_path = f"{dst}/_replay.log"
@@ -573,19 +629,11 @@ def do_board(set_dir, out_dir, label, board):
            "final": fname if done else None, "chain_complete": done,
            "drc": None, "conn": None, "nets_total": None, "nets_incomplete": None,
            "completion_pct": None,
-           "total_seconds": round(total_s, 3), "cpu_seconds": round(total_cpu, 3),
-           "total_iterations": total_iters,
-           "peak_rss_mb": round(peak_board, 1),
-           "time_by_tool": time_by_tool, "peak_by_tool": peak_by_tool, "steps": steps,
+           **timing, "total_iterations": total_iters, "host": host_info(),
            # Chain shape, so a consumer can tell a routing result from a replay
            # artifact without re-reading the manifest (see rescue_steps).
            "rescue_steps": rescue_steps(txt),
            **dp}
-    # Footprint (darwin) is the memory number that actually caught issue #419;
-    # keep it additive so non-darwin records are unchanged.
-    if peak_fp_board:
-        res["peak_footprint_mb"] = round(peak_fp_board, 1)
-        res["peak_footprint_by_tool"] = peak_fp_by_tool
     if done:
         # Unrouted-input baseline (#326/#338): the manifest's first command's
         # first .kicad_pcb argument is the pristine input board; its kicad
