@@ -231,6 +231,10 @@ REFUSED_TOOLS = {
         'development grades it (autoroute\'s chain from its bus step on); the '
         'plan\'s steps after the bus step are its own steps, not this. Run it '
         'on the CLI'),
+    'qfn_lattice.py': (
+        'lays a row part\'s lanes on its lattice (awx, opt-in): no GUI tab '
+        'runs it, and the plan\'s QFN fanout step is qfn_fanout.py, not this. '
+        'Run it on the CLI'),
     'whole_passages.py': (
         'reads the passages a bus\'s lanes take through an awx bench and '
         'checks a plan against them; a research tool, not a board-chain step. '

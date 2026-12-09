@@ -117,32 +117,14 @@ NRMV = {'N': (0, -1), 'S': (0, 1), 'W': (-1, 0), 'E': (1, 0)}
 
 
 def sites_of(R, b):
-    """the points a via of ball b may stand on beside it: the four in the gaps round it -- and, of a ball of the
-    array's outer row or column, the one straight off the edge (EDGEVIA)"""
-    m = R.m
-    out = [(b[0] + m * a_, b[1] + m * c_) for a_, c_ in DIAG]
-    if EDGEVIA:
-        if b[0] == 2 * m:
-            out.append((m, b[1]))
-        if b[0] == R.ni - 1 - 2 * m:
-            out.append((R.ni - 1 - m, b[1]))
-        if b[1] == 2 * m:
-            out.append((b[0], m))
-        if b[1] == R.nj - 1 - 2 * m:
-            out.append((b[0], R.nj - 1 - m))
-    # (...none whose stub from the ball does not clear a pad on the pads' layer)
-    cut_ = R.cut[R.pad_layer]
-    if cut_:
-        out = [s_ for s_ in out if (b, s_) not in cut_]
-    return out
+    """the points a via of ball b may stand on beside it -- the array's own geometry (lattice_array.Array.sites_of: a
+    ball array's four in the gaps round it and, EDGEVIA, the one straight off the edge of an outer ball)"""
+    return R.sites_of(b, EDGEVIA)
 
 
 def around(R, b):
-    """the points round ball b its first steps and its vias stand on: its sites (the diagonals, m on) and the points
-    between it and the next balls along its row and its column, as far as their middle -- the half-pitch lattice's
-    eight round it"""
-    m = R.m
-    return [(b[0] + m * a_, b[1] + m * c_) for a_, c_ in DIAG] + [(b[0] + t_ * a_, b[1] + t_ * c_) for a_, c_ in ORTH for t_ in range(1, m + 1)]
+    """the points round ball b its first steps and its vias stand on (lattice_array.Array.around)"""
+    return R.around(b)
 
 
 def beside_site(R, h):
@@ -154,9 +136,8 @@ def beside_site(R, h):
 
 
 def balls_by(R, s):
-    """the lattice points whose ball could have its via on site s: diagonally beside it, and straight inside it"""
-    m = R.m
-    return [(s[0] + m * a_, s[1] + m * c_) for a_, c_ in DIAG] + ([(s[0] + m * a_, s[1] + m * c_) for a_, c_ in ORTH] if EDGEVIA else [])
+    """the lattice points whose ball could have its via on site s (lattice_array.Array.balls_by)"""
+    return R.balls_by(s, EDGEVIA)
 
 
 def via_off(rules, h):
@@ -445,9 +426,8 @@ class Rooms:
 
 
 def pat_site(R, b):
-    """ball b's own via site of THE PATTERN: beside it on the diagonal away from the array's middle -- every ball its
-    own, none shared (a dog-bone fanout's rule)"""
-    return (b[0] + (R.m if 2 * b[0] >= R.ni - 1 else -R.m), b[1] + (R.m if 2 * b[1] >= R.nj - 1 else -R.m))
+    """ball b's own via site of THE PATTERN (lattice_array.Array.pat_site)"""
+    return R.pat_site(b)
 
 
 def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
@@ -457,8 +437,7 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
     # (THE POINTS TOO NEAR A VIA FOR ANOTHER: every step off it, of the eight round it, shorter than a via and the
     # clearance -- by this array's own half pitch and the board's rules. Along a row or a column always; on the
     # diagonal where the pitch is that fine. Two vias, whoever's and of whatever nets, stand on no two such points)
-    R.vnear = tuple((R.m * a_, R.m * c_) for a_ in (-1, 0, 1) for c_ in (-1, 0, 1) if (a_, c_) != (0, 0)
-                    and math.hypot(a_ * R.hx, c_ * R.hy) < via + clr - 1e-6)
+    R.vnear = R.via_near(via, clr)
     # (FINE: what stands too near what, point by point -- Array.near_tables; None on the half-pitch lattice)
     R.near = R.near_tables(rules) if R.m > 1 else None
     if R.near is not None:
@@ -681,7 +660,7 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
     by = collections.defaultdict(list)
     for p in R.pads:
         # (a net of one pad on the whole board joins nothing: a ball left unconnected wants no way out)
-        if p.net_id and (R.ref, p.pad_number) not in bus_pads and npads[p.net_id] > 1:
+        if p.net_id and (R.ref, p.pad_number) not in bus_pads and npads[p.net_id] > 1 and p.pad_number not in R.served:
             by[p.net_id].append(p)
     for net, pads in by.items():
         if net in plane_nets:
@@ -706,6 +685,14 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
                                 and not any(st_ in R.cut[R.pad_layer] for st_ in zip(way_, way_[1:])):   # (TIES: every poured ball a site of its own)
                             seen.add(nb)
                             stack.append(nb)
+                    if R.shares_sites:
+                        # (...and, where the array says so, balls of the net with a site in common: one via there
+                        # serves them all -- a row part's two pins of a net at a corner)
+                        mine_ = set(sites_of(R, b))
+                        for nb in sorted(pts):
+                            if nb not in seen and mine_ & set(sites_of(R, nb)):
+                                seen.add(nb)
+                                stack.append(nb)
                 for b in grp:
                     for a_, c_ in ORTH:
                         if TIES == 1 and (b[0] + 2 * R.m * a_, b[1] + 2 * R.m * c_) in pts:
@@ -755,7 +742,7 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
         for p in R.pads:
             if p.net_id and npads[p.net_id] > 1:
                 b_ = R.ball[p.pad_number]
-                for s_ in sites_of(R, b_)[4:] + ([b_] if b_ in R.inpad else []):
+                for s_ in R.edge_sites(b_, EDGEVIA) + ([b_] if b_ in R.inpad else []):
                     if valid(s_, p.net_id):
                         R.pat_of.setdefault(s_, b_)
     if far_:
@@ -1258,7 +1245,14 @@ def supply_copper(R, rules, plan=None):
     need = rules['via_size'] / 2 + rules['clearance'] + rules['fan_track'] / 2
     vnet, own, pending = plan if plan is not None else serve(R)
     drawn = lambda b: OTHERS_VIA or R.sup[b] in R.plane_nets
-    is_site = lambda b, t: abs(t[0] - b[0]) <= R.m and abs(t[1] - b[1]) <= R.m
+    is_site = R.is_site
+    # (A BALL OFF ITS PAD -- a row part's pin served by a point beside it, lattice_array.QfnArray -- its stub from the
+    # pad to that point, drawn with whatever joins the ball to a via)
+    pad_at = {R.ball[p.pad_number]: p for p in R.pads}
+    for b in sorted(own):
+        st_ = R.pad_stub(pad_at[b]) if drawn(b) and b in pad_at else None
+        if st_ is not None:
+            tracks.append({'start': st_[0], 'end': st_[1], 'width': rules['fan_track'], 'layer': pl, 'net_id': R.sup[b]})
     # (the vias, each once: on a site a poured net's ball stands by)
     for b, t in sorted(own.items()):
         if not (drawn(b) and is_site(b, t)):

@@ -1701,6 +1701,59 @@ What it does not do yet:
   whole, the fifth after the first four, and most of what is left of a
   search is the price of a lane's end, asked exit by exit in Python.
 
+#### A row part's lattice (`qfn_lattice.py`, opt-in)
+
+The same lattice on a QFN, a QFP or a two-row connector: a row part on four
+faces, read off its pads (`lattice_array.qfn_geometry`, `QfnArray`). The
+lattice runs from the part's middle out to a BOUNDARY past its pads, as far as
+its faces' fans need and the room round the part allows, further on a side the
+lanes are headed for. Every signal pin's LANE is laid from its pad to that
+boundary (`lattice_qfn.QfnLanes`), there in the order and on a layer from which
+it goes on to its destination without crossing another. A lane's exit is priced
+by how far it stands from where its destination lies round the boundary, by the
+runs beyond the boundary it would cross, and by the room in front of the face to
+run along it. The five starts are each laid, then laid again in passes while a
+lane moves, and the best is kept. Before any lane, the supply pins are served:
+a poured net's pin gets a via, and a rail's run of pins gets one way out toward
+its cap. A pin's fan site is kept for it while its lane is unlaid.
+
+- **The plan's places** (`lattice_plan.plan`, `lattice_qfn.PLAN_TARGETS`). Before
+  anything is laid, the order on each layer is planned from the destinations.
+  On the pads' layer the largest set of lanes already in order stays straight.
+  On each layer beneath it, a family takes the largest set of the lanes left
+  whose targets stand in their pins' order. A lane of either is headed for its
+  place in that layer's order, and two of them on one layer cross only where
+  their exits stand in the other order than their places. The search still
+  lays every lane, and the plan lays nothing.
+- **Two lattices.** A part whose nets go to a connector is laid with that
+  connector's lattice beside it (`--component U1 --component J1`). Each lattice
+  keeps to its half of the room between the two. Each takes where the other
+  left a net for that lane's destination, place and layer. They are laid in
+  turn, twice, and the route after joins the two ends.
+- **Keep-outs.** The board's keep-out areas are kept off the lattice's points
+  and via sites, the rule areas and the mask artwork alike, as the router
+  stamps them (`QfnArray._keep_out`).
+- **Vias in solder.** A via the lattice lays in a pad or a paste opening of its
+  net ships declared filled and capped (`fab_notes.via_protection_stamps`).
+- **`--escalation board|fab`** (off by default). A lattice that leaves a lane
+  with no way is laid again at each rung the policy allows, and the first rung
+  that leaves none is kept. That rung's sizes are then declared as a net class
+  on the part's lanes' nets.
+- **`--cap-room`** (off). Each decoupling cap's pad keeps its nearest via site,
+  and the way to it, from every lane.
+
+```bash
+python3 awx/qfn_lattice.py board.kicad_pcb out.kicad_pcb --component U1 [--component J1] [--json-out out.json]
+```
+
+No chain step runs it. Its benches are `tests/stress/qfn_synth/` (see
+`tests/stress/README.md`): 54 generated boards, a QFN of 15 families (0.4 to
+0.65 mm pitch, square and oblong, with and without an exposed pad, 2 to 8
+layers) whose nets go out round it in every order, or to one to three
+connectors. `qfn_bench.py lattice` lays each and routes it.
+`tests/test_qfn_lattice.py` covers two lattices, a keep-out and the vias in
+solder.
+
 ### Building the zynq article
 
 The second bench is built from a public board: `ZYNQ7020_AD9364_V2` from
