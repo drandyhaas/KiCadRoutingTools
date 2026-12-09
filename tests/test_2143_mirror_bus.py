@@ -75,7 +75,7 @@ def _fp(ref, x, y, pads, layer):
 
 def _board(names, body, box):
     nets = ['(net 0 "")'] + [f'(net {1 + i} "{n}")' for i, n in enumerate(names)]
-    return ('(kicad_pcb\n\t(version 20241229)\n\t(generator "test_NNNN_mirror_pads")\n'
+    return ('(kicad_pcb\n\t(version 20241229)\n\t(generator "test_2143_mirror_bus")\n'
             '\t(general\n\t\t(thickness 1.6)\n\t)\n'
             '\t(layers\n\t\t(0 "F.Cu" signal)\n\t\t(4 "In1.Cu" signal)\n'
             '\t\t(6 "In2.Cu" signal)\n\t\t(2 "B.Cu" signal)\n\t\t(44 "Edge.Cuts" user)\n\t)\n\t'
