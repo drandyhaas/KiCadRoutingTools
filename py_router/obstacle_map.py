@@ -495,7 +495,8 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
                             _only_nets=None,
                             _only_copper=None,
                             _rung_parent_static=None,
-                            _rung_proxy_out=None) -> GridObstacleMap:
+                            _rung_proxy_out=None,
+                            via_exact: bool = False) -> GridObstacleMap:
     """Build base obstacle map with static obstacles (BGA zones, pads, pre-existing tracks/vias).
 
     Excludes all nets that will be routed (nets_to_route) - their stubs will be added
@@ -527,6 +528,14 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
             The difference between two no-net builds whose boards differ only
             in such copper (`rebase_no_net_map`). Raises `DeltaIneligible` on
             a copper graphic, whose stamp depends on the pads around it.
+        via_exact: stamp each via's keep-outs EXACTLY -- the cells nearer its
+            true centre than the reach, a cell at exactly the reach open, as
+            a track's capsule is stamped (`_add_via_obstacle`'s `exact`) --
+            instead of the disc of whole cells with its diagonal margin. For
+            a map read by a search that tests a diagonal step's two side
+            cells itself (plan_together's). The router's own maps keep the
+            default: its search tests a diagonal on its two end cells alone,
+            which is what the margin is for.
     """
     # #1842: under a via span this reads the board as the span sees it
     # (via_span.obstacle_board), at every call -- the run's first build and
@@ -969,7 +978,10 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
         # the base map holds the excluded nets' (GND/P3.3V) fanout vias, and without
         # the diagonal margin a 45deg track grazes them a sub-cell under clearance.
         _add_via_obstacle(obstacles, via, coord, num_layers, via_track_expansion_grid,
-                          via_via_expansion_grid, diagonal_margin=defaults.DIAGONAL_MARGIN, routing_layers=config.layers)
+                          via_via_expansion_grid, diagonal_margin=defaults.DIAGONAL_MARGIN, routing_layers=config.layers,
+                          exact=(_via_track_reach_mm_per_layer(via_size, config, via_clearance, extra_clearance,
+                                                               net_id=via.net_id, via=via), via_via_mm)
+                          if via_exact else None)
     if _only_copper is not None:
         # The vias' drills, as add_drill_hole_obstacles stamps every via's
         # (net-independent, one additive disc per hole); nothing else a
@@ -1093,7 +1105,7 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
     if _area is not None:
         _compose_area_passes(_area, _area_config, _stamp_target, pcb_data,
                              nets_to_route, extra_clearance, stamp_pads,
-                             _real_obstacles)
+                             _real_obstacles, via_exact=via_exact)
         # #1843: no via of the run straddles a tight area's edge
         _band = _area.via_band_cells(config.grid_step)
         if len(_band):
@@ -1169,7 +1181,7 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
                     nets_to_route, extra_clearance, net_clearances,
                     static_base=False, _rung_pass=True, stamp_pads=stamp_pads,
                     _rung_parent_static=_parent_static,
-                    _rung_proxy_out=_proxy_out)
+                    _rung_proxy_out=_proxy_out, via_exact=via_exact)
                 _cells = np.asarray(_sub.blocked_via_cells_at_rung(0),
                                     dtype=np.int32).reshape(-1, 2)
                 del _sub
@@ -1212,7 +1224,7 @@ _LIFT_RECORDS = (('_net_tie_lift', 'cells'), ('_graphic_own_pad_lift', 'cell_spa
 
 
 def _compose_area_passes(area, config, target, pcb_data, nets_to_route,
-                         extra_clearance, stamp_pads, real) -> None:
+                         extra_clearance, stamp_pads, real, via_exact=False) -> None:
     """#1843: stamp ``target`` inside each rule area at the area's
     clearance, and compose the lift records the same way -- a record names
     the rows a map holds for one piece of copper, so it is cut exactly as
@@ -1225,7 +1237,7 @@ def _compose_area_passes(area, config, target, pcb_data, nets_to_route,
             build_base_obstacle_map(
                 pcb_data, area.region_config(config, i), nets_to_route,
                 extra_clearance, {}, stamp_pads=stamp_pads,
-                _area_pass=(area, i, target, config, real))
+                _area_pass=(area, i, target, config, real), via_exact=via_exact)
             inner.append({k: getattr(pcb_data, k, None) or {} for k, _ in _LIFT_RECORDS})
     finally:
         for key, kind in _LIFT_RECORDS:
@@ -5154,12 +5166,33 @@ def _via_track_expansion_per_layer(via_size: float, config: GridRouteConfig,
     return out
 
 
+def _via_track_reach_mm_per_layer(via_size: float, config: GridRouteConfig,
+                                  clearance: float, extra_clearance: float = 0.0,
+                                  net_id: Optional[int] = None, via=None):
+    """`_via_track_expansion_per_layer`'s reach in MILLIMETRES, per layer, before
+    it is rounded up to whole cells: the radius of the exact stamp
+    (`_add_via_obstacle`'s `exact`). The same terms in the same order -- the
+    cells that helper returns are max(1, ceil(this / grid step))."""
+    out = [via_size / 2 + config.route_reserve_width(layer) / 2
+           + config.layer_clearance(layer, clearance, net_id)
+           + extra_on_layer(extra_clearance, layer)
+           for layer in config.layers]
+    if via is not None and getattr(config, 'hole_rules', None) is not None:
+        from hole_rule_routing import via_track_reach
+        for i, layer in enumerate(config.layers):
+            reach = via_track_reach(config, via, layer, config.route_reserve_width(layer),
+                                    extra_on_layer(extra_clearance, layer))
+            if reach is not None:
+                out[i] = max(out[i], reach)
+    return out
+
+
 def _add_via_obstacle(obstacles: GridObstacleMap, via, coord: GridCoord,
                       num_layers: int, via_track_expansion_grid, via_via_expansion_grid: int,
                       diagonal_margin: float = 0.0,
                       blocked_cells: List[Set[Tuple[int, int]]] = None,
                       blocked_vias: Set[Tuple[int, int]] = None,
-                      routing_layers=None):
+                      routing_layers=None, exact=None):
     """Add a via as obstacle to the map.
 
     Args:
@@ -5169,7 +5202,26 @@ def _add_via_obstacle(obstacles: GridObstacleMap, via, coord: GridCoord,
                         segments that pass between grid points. Use 0.25 for single-ended routing.
         blocked_cells: Optional per-layer sets to collect blocked cells for visualization
         blocked_vias: Optional set to collect blocked via positions for visualization
+        exact: (track reach in mm per layer, via-to-via reach in mm) -- THE EXACT STAMP
+               (build_base_obstacle_map's `via_exact`): the cells whose centre is nearer the
+               via's TRUE centre than the reach, a cell at exactly the reach OPEN. A via is a
+               capsule of no length, and this is the predicate a track's capsule is stamped by
+               (segment_blocked_cells_array, GRID_TIE_EPS). The reach is not rounded up to whole
+               cells, carries no diagonal margin and is not grown for a centre off the grid:
+               those three belong to a search that tests a diagonal step on its two end cells
+               alone, and the exact stamp is for one that tests the two side cells as well.
+               The other three arguments of the stamp are not read then.
     """
+    if exact is not None:
+        track_mm, via_mm = exact
+        span = via_span_layer_indices(via, routing_layers, num_layers)
+        if not isinstance(obstacles, _RungViaSink):
+            for layer_idx in span:
+                _batch_cells_one_layer(obstacles, segment_blocked_cells_array(
+                    via.x, via.y, via.x, via.y, track_mm[layer_idx], coord.grid_step), layer_idx, blocked_cells)
+        _batch_vias(obstacles, segment_blocked_cells_array(via.x, via.y, via.x, via.y, via_mm, coord.grid_step),
+                    blocked_vias)
+        return
     gx, gy = coord.to_grid(via.x, via.y)
     center = np.array([gx, gy], dtype=np.int32)
 

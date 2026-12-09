@@ -1065,7 +1065,10 @@ that is best for it alone, and on a crowded board the ways close regions on one 
 together some stay open whatever the order. With the variable set, `route.py` first finds whole routes for the run's
 signal nets with one another in view (`py_router/plan_together.py`): every net's route is priced for the ground it
 shares with the others' and found again while it shares any, the price of sharing rising round by round, until the
-routes stand clear of one another. A route is found a leg at a time: a later leg rides the vias of the legs before it
+routes stand clear of one another. The plan reads a via's keep-out one way, whichever net the via is of: a place at
+exactly the reach -- a track there stands exactly the clearance off the via -- is open, so a track takes the way
+between two vias two reaches apart (the router's own search reads a via a quarter of a grid step wider, for its
+diagonal steps). A route is found a leg at a time: a later leg rides the vias of the legs before it
 (a barrel joins every layer) and lays none within the drill hole-to-hole floor of one, and a route whose own vias
 stand closer than that floor as drawn is left to the search. Each net the plan routes is then laid by its plan in
 place of a search, ahead of the nets left to the search, and is not ripped for one of those. A net with a pour, a width or a clearance of its own

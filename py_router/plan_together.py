@@ -13,6 +13,18 @@ Here every net's whole route is found with all the others' before any is laid:
   of the board closes to the nets it names, an edge connector's finger strip and its contact fingers, a net's own
   edge floor): the router stamps them into its map while a net they bind routes, and each search of the plan is
   given them through the same call, on the plan's own tables.
+  ONE READING OF A VIA'S AND A TRACK'S REACH, whichever table holds it: a cell is closed where its centre is nearer
+  the copper than the reach (the copper's half width, the clearance, half a track), and A CELL AT EXACTLY THE REACH IS
+  OPEN -- a track there stands exactly the clearance off, which the board's rules allow (routing_utils.GRID_TIE_EPS).
+  The plan's map is built with each via stamped so (plan_base: build_base_obstacle_map's `via_exact`), as a track's
+  capsule is on every map, and the planned nets' own copper is painted so (_paint). The router's own map closes a
+  via's ground a quarter cell wider, the reach rounded up to whole cells, for its search's diagonal steps, which are
+  tested on their two end cells alone; a step of the plan's search is taken only between two cells free to the net
+  on either side of it, so the plan needs neither. Read both ways -- a planned net's via exact, any other net's
+  wider -- a net's way between two vias two reaches apart was open or closed by WHICH nets were planned: a net an
+  earlier step had finished closed it, and the same board read with and without that step's copper named a net
+  with no way that no copper of the step stood near. And the painted reach, compared `<=` on cell centres counted
+  from the board's origin, closed the cell at exactly the reach on one side of a via and left it open on the other.
 - A ROUTE runs from the largest piece of its net's copper to the net's other pieces, one leg after another: a leg
   from any point of the copper and of the legs before it to any point of the nearest piece left. A via of a leg before
   it is the net's copper on every layer, and no via of a later leg stands within the drill hole-to-hole floor of it:
@@ -133,7 +145,10 @@ def _on(layers_of, name):
 def _paint(pcb, nets, layers, track, clearance, h, I0, J0, W, H, pads_only=False):
     """The copper of the nets `nets` on a grid (cell (i, j) of the window at ((I0 + i) h, (J0 + j) h)), each piece at
     the reach a track's centre keeps from it, per layer of `layers`: 0 free, a net's id (its own copper's reach
-    alone), -1 two nets' reaches."""
+    alone), -1 two nets' reaches. A cell at EXACTLY the reach is free (the module's text: one reading): every reach
+    is compared a nanometre short, as the base map's capsules are (routing_utils.GRID_TIE_EPS), so the cell is free
+    wherever on the board it stands, not by how its centre's coordinate happens to round."""
+    from routing_utils import GRID_TIE_EPS
     nL = len(layers)
     G = lambda v: int(round(v / h))  # noqa: E731
     own = np.zeros((nL, H, W), dtype=np.int32)
@@ -153,24 +168,27 @@ def _paint(pcb, nets, layers, track, clearance, h, I0, J0, W, H, pads_only=False
         return G(x0 - r) - I0 - 1, G(y0 - r) - J0 - 1, G(x1 + r) - I0 + 1, G(y1 + r) - J0 + 1
 
     def disc(li, x, y, r, nid):
-        mark(li, *win(x, y, x, y, r), lambda X, Y: (X - x) ** 2 + (Y - y) ** 2 <= r * r, nid)
+        r2 = (r - GRID_TIE_EPS) ** 2
+        mark(li, *win(x, y, x, y, r), lambda X, Y: (X - x) ** 2 + (Y - y) ** 2 < r2, nid)
 
     def capsule(li, x1, y1, x2, y2, r, nid):
         vx, vy = x2 - x1, y2 - y1
         L2 = vx * vx + vy * vy
+        r2 = (r - GRID_TIE_EPS) ** 2
 
         def fn(X, Y):
             u = np.clip(((X - x1) * vx + (Y - y1) * vy) / L2, 0.0, 1.0) if L2 > 0 else 0.0
-            return (X - x1 - u * vx) ** 2 + (Y - y1 - u * vy) ** 2 <= r * r
+            return (X - x1 - u * vx) ** 2 + (Y - y1 - u * vy) ** 2 < r2
         mark(li, *win(min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2), r), fn, nid)
 
     def rect(li, x, y, sx, sy, rot, r, nid):
         c, s = math.cos(math.radians(rot)), math.sin(math.radians(rot))
         R = math.hypot(sx, sy) / 2
+        r2 = (r - GRID_TIE_EPS) ** 2
 
         def fn(X, Y):
             u, v = (X - x) * c + (Y - y) * s, -(X - x) * s + (Y - y) * c
-            return np.maximum(np.abs(u) - sx / 2, 0.0) ** 2 + np.maximum(np.abs(v) - sy / 2, 0.0) ** 2 <= r * r
+            return np.maximum(np.abs(u) - sx / 2, 0.0) ** 2 + np.maximum(np.abs(v) - sy / 2, 0.0) ** 2 < r2
         mark(li, *win(x - R, y - R, x + R, y + R, r), fn, nid)
 
     wx0, wy0, wx1, wy1 = I0 * h, J0 * h, (I0 + W) * h, (J0 + H) * h
@@ -1753,6 +1771,17 @@ def short_joins(pcb, config, nids):
     return out
 
 
+def plan_base(pcb_data, config, planned, net_clearances=None):
+    """THE PLAN'S OWN BASE OBSTACLE MAP: the run's, built as the run's is and holding every net but `planned` (ids)
+    -- with each via stamped at its exact reach, a cell at exactly the reach open (build_base_obstacle_map's
+    `via_exact`; the module's text: one reading). plan_routes' `base` and `late_base` are made here."""
+    from obstacle_map import build_base_obstacle_map
+    from via_span import obstacle_board
+    # (the board the run's own map is built of: under a via span, the copper the span has)
+    return build_base_obstacle_map(obstacle_board(pcb_data, config), config, list(planned),
+                                   net_clearances=net_clearances, via_exact=True)
+
+
 def plan_run(pcb_data, config, net_ids, net_clearances=None, tap_ids=()):
     """A ROUTE RUN'S PLAN (KICAD_PLAN_TOGETHER=1): whole routes for its nets `net_ids` [(name, id)], left on
     `config._planned_routes` for the run's loop to take (the module's text). Made on a base obstacle map of its own,
@@ -1760,7 +1789,6 @@ def plan_run(pcb_data, config, net_ids, net_clearances=None, tap_ids=()):
     clearances, its guarded pours)."""
     if not env_knobs.PLAN_TOGETHER or not net_ids:
         return
-    from obstacle_map import build_base_obstacle_map
     t0 = time.time()
     # The routes are laid at the run's own track and clearance: a net with a pour, a width or a clearance of its own
     # is left to the router. A net of more than MAX_PADS pads is asked once the other routes stand (`late`, the
@@ -1795,11 +1823,8 @@ def plan_run(pcb_data, config, net_ids, net_clearances=None, tap_ids=()):
         return
     taps = tap_nets(pcb_data, [n for n in tap_ids if n not in ids], env_knobs.PLAN_TAPS,
                     pieces=env_knobs.PLAN_TAPS_CUT >= 3) if env_knobs.PLAN_TAPS else {}
-    # (the board the run's own map is built of: under a via span, the copper the span has)
-    from via_span import obstacle_board
-    base = build_base_obstacle_map(obstacle_board(pcb_data, config), config, ids + sorted(taps), net_clearances=ncl)
-    late_base = build_base_obstacle_map(obstacle_board(pcb_data, config), config, ids + late + sorted(taps),
-                                        net_clearances=ncl) if late else None
+    base = plan_base(pcb_data, config, ids + sorted(taps), ncl)
+    late_base = plan_base(pcb_data, config, ids + late + sorted(taps), ncl) if late else None
     routes, rep = plan_routes(pcb_data, config, ids, base, rounds=env_knobs.PLAN_ROUNDS or ROUNDS,
                               log=print if config.verbose else None, taps=taps,
                               cut=cut_judge(pcb_data, config, taps, env_knobs.PLAN_TAPS_CUT >= 3)

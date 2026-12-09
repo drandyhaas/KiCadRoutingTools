@@ -157,7 +157,7 @@ REGISTRY = {
         NO_LIFT, 'plane region join'),
     ('py_router/plane_region_connector.py', 'route_plane_connection_wide'): (
         NO_LIFT, 'wide plane region join'),
-    ('py_router/plan_together.py', 'plan_run'): (
+    ('py_router/plan_together.py', 'plan_base'): (
         NO_LIFT, "the opt-in route-step plan's base map (KICAD_PLAN_TOGETHER): "
                  'its search reads the map unlifted and the loop lays its '
                  "routes as planned, so a planned route keeps off its own "
