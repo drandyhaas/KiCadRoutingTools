@@ -2567,7 +2567,7 @@ def _route(board, out, src, dest, k, rounds, inproc, log, run_rules, json_out=No
     # (THE LATTICE'S CAPTURE, GROUP_ENDS_LATTICE=1 under ENDS_CAPTURE: the group's lattice reads each net's pads, the
     # bus's frame and a row part's escapes -- none of the source's fanout -- so the capture is written from the base
     # board here and the run ends: lattice_capture)
-    if not group and awx_settings.get('ENDS_CAPTURE') and (awx_settings.get('GROUP_ENDS_LATTICE') or '0') == '1':
+    if not group and awx_settings.get('ENDS_CAPTURE') and awx_settings.group_ends_lattice():
         import lattice_capture
         rc_ = lattice_capture.capture(base, src, dest, names, short,
                                       {**awx_settings.environ(), **(settings or {}), **STEP_SETTINGS,
