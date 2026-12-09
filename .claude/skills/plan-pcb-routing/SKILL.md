@@ -261,7 +261,9 @@ python3 -X utf8 awx/route_bus.py board.kicad_pcb --find \
 Each line names a bus (source, destination or group, its nets, why it is one)
 or a part left to the router with why; the last line is the `--bus` list. Put
 the buses in the plan's report. The plan checker refuses a plan that runs no
-bus step on a board where `--find` lists one (R21, with `--board`).
+bus step on a board where `--find` lists one (R21, with `--board`, where the
+bus step is on for the full-route ways: `routing_defaults.BUS_STEP`, or the
+checker's `--bus-step`).
 
 ### Does this part actually BENEFIT from fanout? (check before planning it)
 

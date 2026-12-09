@@ -1095,7 +1095,7 @@ RULES = (
     ('R20', 'the last route step does not defer its audits',
      'Step 4d route groups',
      r_last_route_step_runs_its_audits),
-    ('R21', 'a board with a bus runs the bus step [needs --board]', 'Step 1a',
+    ('R21', 'a board with a bus runs the bus step [needs --board, --bus-step]', 'Step 1a',
      r_buses_routed_by_the_bus_step),
 )
 
@@ -1125,9 +1125,12 @@ def read_chain_commands(manifest, text):
     return [(None, shlex.split(s)) for s in steps]
 
 
-def check(path, board_path=None):
+def check(path, board_path=None, bus_step=None):
     """(plan, failures, skipped) -- failures is [(id, what, cite, [reasons])],
-    skipped [(id, what, cite, why)]."""
+    skipped [(id, what, cite, why)]. BUS_STEP (None: routing_defaults.BUS_STEP)
+    asks R21; off, R21 is skipped with why."""
+    if bus_step is None:
+        bus_step = routing_defaults.BUS_STEP
     sys.path.insert(0, os.path.join(ROOT, 'py_router'))
     from make_plan import plan_commands, resolve_manifest
     manifest = resolve_manifest(path)
@@ -1149,6 +1152,10 @@ def check(path, board_path=None):
         if board is None and 'needs --board' in what:
             skipped.append((rid, what, cite, 'pass --board to check it'))
             continue
+        if not bus_step and '--bus-step' in what:
+            skipped.append((rid, what, cite, 'the bus step is off for the full-route ways '
+                                             '(routing_defaults.BUS_STEP); pass --bus-step to check it'))
+            continue
         if chain and rid in NOT_ASKED_OF_A_CHAIN:
             skipped.append((rid, what, cite, NOT_ASKED_OF_A_CHAIN[rid]))
             continue
@@ -1169,6 +1176,11 @@ def main(argv=None):
     ap.add_argument('--board', default=None,
                     help='the board the plan is about; enables the rules '
                          'whose antecedent is a fact about the board')
+    ap.add_argument('--bus-step', action=argparse.BooleanOptionalAction,
+                    default=routing_defaults.BUS_STEP,
+                    help='ask R21 (a board with a bus runs the bus step); default: '
+                         + ('on' if routing_defaults.BUS_STEP else 'off')
+                         + ', routing_defaults.BUS_STEP')
     ap.add_argument('--list', action='store_true',
                     help='every rule and every DELEGATED check, then exit')
     a = ap.parse_args(argv)
@@ -1187,7 +1199,7 @@ def main(argv=None):
         return USAGE
 
     try:
-        plan, failures, skipped = check(a.plan, a.board)
+        plan, failures, skipped = check(a.plan, a.board, bus_step=a.bus_step)
     except FileNotFoundError as exc:
         print(f'route_plan_check: {exc}', file=sys.stderr)
         return UNREADABLE

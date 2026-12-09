@@ -57,6 +57,9 @@ try:
     DEFAULT_PLANE_LAYER_COST = _AR.PLANE_LAYER_COST
 except Exception:                                               # noqa: BLE001
     DEFAULT_EFFORT_FACTOR, DEFAULT_PLANE_LAYER_COST = 2.0, -1.0
+#: --bus-step's default, the one constant both fronts read.
+import routing_defaults as _RD                                  # noqa: E402
+DEFAULT_BUS_STEP = bool(_RD.BUS_STEP)
 
 
 def _drc_text(g):
@@ -193,6 +196,15 @@ class AutorouteOptionsPanel(wx.Panel):
             "part onto the routing grid (that board then routes on the fine grid).")
         grid.Add(self.keep_placement, 0, wx.ALIGN_CENTER_VERTICAL)
         grid.AddSpacer(0)
+        self.bus_step = wx.CheckBox(self, label="Bus step, experimental (--bus-step)")
+        self.bus_step.SetValue(DEFAULT_BUS_STEP)
+        self.bus_step.SetToolTip(
+            "On a board with a ball array, route the buses the bus step finds whole "
+            "(awx/route_bus.py), after the planes and before every fanout; its arrays' "
+            "fanouts then run only if it hands no bus on. Unticked, every array is "
+            "fanned out (--no-bus-step).")
+        grid.Add(self.bus_step, 0, wx.ALIGN_CENTER_VERTICAL)
+        grid.AddSpacer(0)
         self.write_fill = wx.CheckBox(self, label="Write filled zones (--write-fill)")
         self.write_fill.SetToolTip(
             "Write the shipped board with its zones filled by KiCad's own filler, so "
@@ -208,6 +220,7 @@ class AutorouteOptionsPanel(wx.Panel):
                 'board_rules': self.board_rules.GetValue(),
                 'floor_first': self.floor_first.GetValue(),
                 'keep_placement': self.keep_placement.GetValue(),
+                'bus_step': self.bus_step.GetValue(),
                 'write_fill': self.write_fill.GetValue()}
 
     def set_config(self, cfg):
@@ -218,7 +231,8 @@ class AutorouteOptionsPanel(wx.Panel):
                 self.effort_factor.SetValue(float(cfg['effort_factor']))
             if 'plane_layer_cost' in cfg:
                 self.plane_layer_cost.SetValue(float(cfg['plane_layer_cost']))
-            for key in ('board_rules', 'floor_first', 'keep_placement', 'write_fill'):
+            for key in ('board_rules', 'floor_first', 'keep_placement', 'bus_step',
+                        'write_fill'):
                 if key in cfg:
                     getattr(self, key).SetValue(bool(cfg[key]))
         except (TypeError, ValueError):
@@ -229,6 +243,7 @@ class AutorouteOptionsPanel(wx.Panel):
                          'plane_layer_cost': DEFAULT_PLANE_LAYER_COST,
                          'board_rules': False, 'floor_first': False,
                          'keep_placement': False,
+                         'bus_step': DEFAULT_BUS_STEP,
                          'write_fill': False})
 
     def cli_args(self):
@@ -247,6 +262,10 @@ class AutorouteOptionsPanel(wx.Panel):
         for key in ('board_rules', 'floor_first', 'keep_placement', 'write_fill'):
             if cfg.get(key):
                 args.append('--' + key.replace('_', '-'))
+        # (said only where it differs from the CLI's default, both read from
+        # routing_defaults.BUS_STEP)
+        if bool(cfg.get('bus_step', DEFAULT_BUS_STEP)) != DEFAULT_BUS_STEP:
+            args.append('--bus-step' if cfg.get('bus_step') else '--no-bus-step')
         return args
 
 

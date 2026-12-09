@@ -32,6 +32,10 @@
 7. The bus step's AUTOROUTE_STEP events name its progress events file
    (`events`, route_bus's own <OUT stem>.bus/events.jsonl), a BUS_EVENTS this
    process was given or not; another step's name none.
+8. The switch: rows 1 and 2 pass --bus-step. With --no-bus-step the bus board
+   plans no bus step, its analysis carries no bus record and says the step is
+   off, and every array's fanout is an ordinary row; with neither flag it
+   plans the bus step exactly when routing_defaults.BUS_STEP is on.
 """
 import contextlib
 import io
@@ -47,6 +51,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))
 sys.path.insert(0, os.path.join(ROOT, 'tests'))
 import autoroute as AP                                        # noqa: E402
+import routing_defaults                                      # noqa: E402
 from run_utils import evidence                               # noqa: E402
 
 SCRIPT = os.path.join(ROOT, 'py_router', 'autoroute.py')
@@ -62,12 +67,16 @@ def expect(cond, what):
         FAILS.append(what)
 
 
-def _plan(board, env=None):
-    """(AUTOROUTE_PLAN payload, the run's prose lines) of a --dry-run."""
+def _plan(board, env=None, flags=('--bus-step',), analysis=None):
+    """(AUTOROUTE_PLAN payload, the run's prose lines) of a --dry-run; the
+    AUTOROUTE_ANALYSIS payload into ANALYSIS (a dict) when given."""
     with tempfile.TemporaryDirectory() as tmp:
         r = subprocess.run([sys.executable, '-X', 'utf8', SCRIPT, board,
-                            os.path.join(tmp, 'out.kicad_pcb'), '--dry-run'],
+                            os.path.join(tmp, 'out.kicad_pcb'), '--dry-run', *flags],
                            capture_output=True, text=True, timeout=600, env=env)
+    if analysis is not None:
+        analysis.update(next((json.loads(ln[len('AUTOROUTE_ANALYSIS: '):]) for ln in r.stdout.splitlines()
+                              if ln.startswith('AUTOROUTE_ANALYSIS: ')), {}))
     expect(r.returncode == 0 and 'Traceback' not in r.stdout + r.stderr,
            f"--dry-run on {os.path.basename(board)} exits 0 (rc={r.returncode})")
     plan = next((json.loads(ln[len('AUTOROUTE_PLAN: '):]) for ln in r.stdout.splitlines()
@@ -121,6 +130,24 @@ def test_no_ortools():
     expect(not row.get('fanout_U3', {}).get('optional', True),
            "the arrays' fanouts are ordinary rows")
     expect(any('ortools' in ln for ln in prose), "the run says so in its prose too")
+
+
+def test_switch():
+    print("the switch")
+    a = {}
+    p, _ = _plan(BUS, flags=('--no-bus-step',), analysis=a)
+    row = {r['tag']: r for r in p.get('steps', [])}
+    expect('bus' not in p and 'bus' not in row and a.get('bus_step') is False,
+           "--no-bus-step: no bus record, no bus step, the analysis says the step is off")
+    expect(row.get('fanout_U3') and not row['fanout_U3'].get('optional')
+           and not row.get('fanout_U4', {}).get('optional', True),
+           "...and the arrays' fanouts are ordinary rows")
+    a = {}
+    p, _ = _plan(BUS, flags=(), analysis=a)
+    on = bool(routing_defaults.BUS_STEP)
+    has = any(r['tool'] == 'bus' for r in p.get('steps', []))
+    expect(has == on and a.get('bus_step') is on,
+           f"neither flag: the bus step planned iff routing_defaults.BUS_STEP ({on}): planned {has}")
 
 
 class Scripted(AP.ChainEvents):
@@ -211,7 +238,7 @@ def test_bus_step():
 
 def test_run_plan():
     print("run_plan after the bus step, with a scripted chain")
-    a = _quiet(AP.analyze, BUS)
+    a = _quiet(AP.analyze, BUS, bus_step=True)
     a['planes'] = []
     pair = a['pair_nets'][:2]
     saved = (AP.Chain, AP.bus_handoff, AP.route_passes)
@@ -384,6 +411,7 @@ def test_events_named():
 def main():
     test_plan()
     test_no_ortools()
+    test_switch()
     test_bus_step()
     test_run_plan()
     test_handoff()

@@ -12,6 +12,9 @@ R21 asks route_bus.bus_plan, at the plan's route.py sizes, for the board's buses
 4. qfn_interior_pads (a QFN, no ball array, no bus) and the plan with no bus step: R21 holds;
 5. a board whose bus is already routed, and the plan with no bus step: R21 holds (the step would strip that
    copper and lay the bus again).
+Rows 1-5 pass --bus-step. R21 is asked only where the bus step is on for the full-route ways:
+6. the row 1 plan with --no-bus-step: R21 is skipped, saying why (routing_defaults.BUS_STEP), and refuses nothing;
+7. ...with neither flag: R21 refuses exactly when routing_defaults.BUS_STEP is on.
 """
 import gzip
 import os
@@ -22,6 +25,8 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CHECKER = os.path.join(ROOT, '.claude', 'skills', 'plan-pcb-routing', 'scripts', 'route_plan_check.py')
+sys.path.insert(0, os.path.join(ROOT, 'py_router'))
+import routing_defaults  # noqa: E402
 FIXTURE = os.path.join(ROOT, 'tests', 'fixtures', 'bus_boards', 'orangecrab.kicad_pcb.gz')
 ROUTED_BUS_BOARD = os.path.join(ROOT, 'kicad_files', 'orangecrab_ext_pll.kicad_pcb')
 NO_BUS_BOARD = os.path.join(ROOT, 'kicad_files', 'qfn_interior_pads.kicad_pcb')
@@ -51,13 +56,13 @@ def check(ok, what):
         fails.append(what)
 
 
-def run(tmp, name, board, bus=''):
+def run(tmp, name, board, bus='', flags=('--bus-step',)):
     plan = PLAN.format(bus=bus, last='s1a.kicad_pcb' if 'route_bus' in bus and '--find' not in bus else 's1.kicad_pcb')
     path = os.path.join(tmp, name)
     with open(path, 'w') as f:
         f.write(plan)
-    r = subprocess.run([sys.executable, '-X', 'utf8', CHECKER, path, '--board', board], capture_output=True, text=True,
-                       timeout=600)
+    r = subprocess.run([sys.executable, '-X', 'utf8', CHECKER, path, '--board', board, *flags], capture_output=True,
+                       text=True, timeout=600)
     failed = {ln.split()[1] for ln in r.stdout.splitlines() if ln.strip().startswith('FAIL')}
     return r, failed
 
@@ -87,6 +92,14 @@ def main():
         check('R21' not in failed, f'4: a board with no bus, no bus step -- R21 holds: {sorted(failed)}')
         r, failed = run(tmp, 'routed.sh', ROUTED_BUS_BOARD)
         check('R21' not in failed, f'5: a bus the board carries routed, no bus step -- R21 holds: {sorted(failed)}')
+        r, failed = run(tmp, 'off.sh', BUS_BOARD, flags=('--no-bus-step',))
+        skip = [ln for ln in r.stdout.splitlines() if ln.strip().startswith('SKIP') and 'R21' in ln]
+        check(not failed and skip and 'routing_defaults.BUS_STEP' in skip[0],
+              f'6: --no-bus-step -- R21 skipped, saying why, nothing refused: {sorted(failed)} {skip}')
+        r, failed = run(tmp, 'default.sh', BUS_BOARD, flags=())
+        check(('R21' in failed) == bool(routing_defaults.BUS_STEP),
+              f'7: neither flag -- R21 refuses iff routing_defaults.BUS_STEP ({routing_defaults.BUS_STEP}): '
+              f'{sorted(failed)}')
     print('plan check bus step: ' + ('FAIL' if fails else 'PASS'))
     return 1 if fails else 0
 

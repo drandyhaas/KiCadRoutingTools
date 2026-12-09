@@ -32,7 +32,8 @@ congestion before the router starts:
                    already has of that net on that layer, covering half the
                    board or more, is kept as drawn (its holes, its setback
                    from the edge); a smaller one is redrawn to the full pour
-  2a. buses        EXPERIMENTAL, on a board with a ball array: the buses
+  2a. buses        EXPERIMENTAL, with --bus-step (routing_defaults.BUS_STEP),
+                   on a board with a ball array: the buses
                    awx/route_bus.py finds at the chain's sizes (bus_plan, what
                    its --find prints) routed whole in one call on the poured
                    board, as the plan skill's bus step -- lane order, layers,
@@ -113,7 +114,8 @@ each, which the plugin's Autorouter tab reads (and a script may):
                              only if what comes before it calls for it (a
                              route pass while nets are open, an array's
                              fanout when the bus step lays no copper on it);
-                             on a board with a ball array, `bus`: the buses
+                             with --bus-step, on a board with a ball array,
+                             `bus`: the buses
                              found and the pairs not taken, each with why,
                              the arrays the step serves and its via
   AUTOROUTE_STEP: {...}      a step starting (state "running") and ending
@@ -687,7 +689,12 @@ def _board_rule_sizes(rules, floor):
 
 
 def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
-            floor_first=False, keep_placement=False):
+            floor_first=False, keep_placement=False, bus_step=None):
+    """The board read for the chain. BUS_STEP (None: routing_defaults.BUS_STEP,
+    the --bus-step default) asks the bus step for the board's buses (step 2a);
+    off, the analysis carries no bus record and the plan no bus step."""
+    if bus_step is None:
+        bus_step = routing_defaults.BUS_STEP
     from kicad_parser import parse_kicad_pcb, pour_zones
     from list_nets import (read_design_rules, effective_floors,
                            find_power_nets, find_differential_pairs,
@@ -832,9 +839,10 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
              if pairs[i] in globs and pairs[i + 1] in globs]
 
     # The buses, on a board with a ball array: the bus step routes them whole
-    # on the poured board, before the fanouts (not on a board --finish takes).
+    # on the poured board, before the fanouts (not on a board --finish takes,
+    # and only with --bus-step).
     extra = {}
-    if not finish:
+    if not finish and bus_step:
         bus = bus_census(board, pcb, census, clearance, track, via, drill,
                          fine_via, fine_drill)
         if bus is not None:
@@ -843,7 +851,7 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
     return dict(layers=layers, clearance=clearance, track=track, via=via,
                 drill=drill, fine_via=fine_via, fine_drill=fine_drill,
                 pair_gap=pair_gap, pair_width=pair_width, board_rules=bool(board_rules),
-                floor_first=bool(floor_first), size_rungs=rungs,
+                floor_first=bool(floor_first), bus_step=bool(bus_step), size_rungs=rungs,
                 planes=planes, kept_pours=[] if finish else keep,
                 plane_nets=plane_nets, power_nets=power_nets,
                 layer_costs=layer_costs, parts=parts, grid=grid,
@@ -2415,6 +2423,14 @@ def main():
     ap.add_argument('--keep-placement', action='store_true',
                     help='no step moves a part: the decap step, which moves '
                          'decoupling caps off the fanout copper, is not run')
+    ap.add_argument('--bus-step', action=argparse.BooleanOptionalAction,
+                    default=routing_defaults.BUS_STEP,
+                    help='EXPERIMENTAL: on a board with a ball array, route the buses '
+                         'the bus step (awx/route_bus.py) finds whole, after the planes '
+                         'and before every fanout (step 2a); --no-bus-step leaves every '
+                         'array to the fanouts (default: '
+                         + ('on' if routing_defaults.BUS_STEP else 'off')
+                         + ', routing_defaults.BUS_STEP)')
     ap.add_argument('--write-fill', action='store_true',
                     help='write the shipped board with its zones FILLED (KiCad\'s own '
                          'ZONE_FILLER, needs KiCad\'s python), so it reads no phantom '
@@ -2427,7 +2443,7 @@ def main():
                  'pass one')
     a = analyze(args.input_file, finish=args.finish, plane_cost=args.plane_layer_cost,
                 board_rules=args.board_rules, floor_first=args.floor_first,
-                keep_placement=args.keep_placement)
+                keep_placement=args.keep_placement, bus_step=args.bus_step)
     print("AUTOROUTE_ANALYSIS: " + json.dumps(a, sort_keys=True), flush=True)
     plan = plan_steps(a, finish=args.finish, effort_factor=args.effort_factor,
                       keep_placement=args.keep_placement)

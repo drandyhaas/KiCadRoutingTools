@@ -2890,7 +2890,10 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    boards, where the pour is an outer layer the signals share. Rails are the nets
    `list_nets.find_power_nets` names, and nets carrying power pins
    (`power_in`/`power_out`) of two or more parts that are not a diff pair.
-2a. **Buses (experimental)**: on a board with a ball array
+2a. **Buses (experimental, with `--bus-step`)**: off by default
+   (`routing_defaults.BUS_STEP`, which the Autorouter tab's *Bus step* box
+   reads too), and then every array is fanned out as in step 3. On, on a board
+   with a ball array
    (`route_bus.is_array`), the buses the bus step finds at the chain's sizes
    (`route_bus.bus_plan`, what `awx/route_bus.py --find` prints: a ball array
    to another ball array sharing 8 nets or more, or to a row part no track
@@ -3061,6 +3064,11 @@ Options:
                      (#1522). Not with --board-rules.
   --keep-placement   No step moves a part: the decap step, which moves
                      decoupling caps off the fanout copper, is not run.
+  --bus-step, --no-bus-step
+                     EXPERIMENTAL: on a board with a ball array, route the
+                     buses the bus step (awx/route_bus.py) finds whole, after
+                     the planes and before every fanout (step 2a). Default:
+                     routing_defaults.BUS_STEP (off).
   --write-fill       Write the shipped board with its zones filled by KiCad's
                      own ZONE_FILLER (needs KiCad's python), so it reads no
                      phantom plane opens when opened or graded before a
