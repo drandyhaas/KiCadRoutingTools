@@ -140,7 +140,7 @@ The step writes what it is doing, as it does it, to `<OUT stem>.bus/events.jsonl
 | group | start / round / end | the step | its `buses`, its `work` folder; a group round's `open`, `drc`, `walled`, `secs`; its `exit`, `open`, `drc`, `walled` |
 | capture | start / end | the group | the buses; each bus's `ok`, `secs`, `log` |
 | ends | start / end | the group | the group's model's `round`, `exit`, `secs`, `log` |
-| ends | solve / check / field / no_plan / done | the group's model | each solve's `check`, `status`, `secs`, `rest` (vias' worth), `bound`, `walled`, `changing_layer`; a check's `refused` buses; the field's `drc`, `drc_bare`, `lessons`; the model's end |
+| ends | solve / check / field / no_plan / done | the group's model, where the menus find the ends (`GROUP_ENDS_LATTICE=0`; the ball lattice, the default, sends only the stage's start and end) | each solve's `check`, `status`, `secs`, `rest` (vias' worth), `bound`, `walled`, `changing_layer`; a check's `refused` buses; the field's `drc`, `drc_bare`, `lessons`; the model's end |
 | route | start | the group | the `buses` routed on the shared field, `negotiated` |
 | bus | exit | the group | a bus's process ended: `exit`, `secs`, `log` |
 | merge, grade | end | the group | the merged board's `conflicts` between buses; its `open`, `drc`, `walled` |
