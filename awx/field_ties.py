@@ -402,11 +402,10 @@ def floors_to_drawn(board, tracks, vias):
     return was, now
 
 
-def clear_of(tracks, vs, pts, reach, cut=None):
-    """of the copper a pass kept (`tracks`, `vs` as _pass returns them), the pieces with no track or via within
-    `reach` of one of the points `pts` [(x, y)] -- (tracks, vias). A piece: tracks and vias of one net that share an
-    end -- but not an end `cut(net id, x, y)` names (one on a pad of the net: a rail run pad to pad is a piece a
-    span, and the span beside a walled pad goes, not the rail)"""
+def pieces_of(tracks, vs, cut=None):
+    """the copper a pass kept (`tracks`, `vs` as _pass returns them) in PIECES: [[its tracks and vias]]. A piece:
+    tracks and vias of one net that share an end -- but not an end `cut(net id, x, y)` names (one on a pad of the
+    net: a rail run pad to pad is a piece a span, and where a span is in the way the span goes, not the rail)"""
     items = [('s', t) for t in tracks] + [('v', v) for v in vs]
     par = list(range(len(items)))
 
@@ -426,18 +425,51 @@ def clear_of(tracks, vs, pts, reach, cut=None):
                 par[find(i)] = find(node[key])
             else:
                 node[key] = i
+    out = collections.defaultdict(list)
+    for i, (_k, o) in enumerate(items):
+        out[find(i)].append(o)
+    return list(out.values())
 
-    def dist(k, o, px, py):
-        if k == 'v':
-            return math.hypot(o['x'] - px, o['y'] - py)
-        (ax, ay), (bx, by) = o['start'], o['end']
-        dx, dy = bx - ax, by - ay
-        L2 = dx * dx + dy * dy
-        t = 0.0 if L2 <= 0 else max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / L2))
-        return math.hypot(ax + t * dx - px, ay + t * dy - py)
-    near = {find(i) for i, (k, o) in enumerate(items) if any(dist(k, o, px, py) <= reach for px, py in pts)}
-    return ([o for i, (k, o) in enumerate(items) if k == 's' and find(i) not in near],
-            [o for i, (k, o) in enumerate(items) if k == 'v' and find(i) not in near])
+
+def _off(o, px, py):
+    """the distance (mm) from the point to the centre line of a track, or the centre of a via (as _pass returns them)"""
+    if 'x' in o:
+        return math.hypot(o['x'] - px, o['y'] - py)
+    (ax, ay), (bx, by) = o['start'], o['end']
+    dx, dy = bx - ax, by - ay
+    L2 = dx * dx + dy * dy
+    t = 0.0 if L2 <= 0 else max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / L2))
+    return math.hypot(ax + t * dx - px, ay + t * dy - py)
+
+
+def on_way(tracks, vs, way, own=None):
+    """THE COPPER STANDING ON A WAY: of `tracks`, `vs` (as _pass returns them), those of a net other than `own` that
+    leave the way no room. `way`: {'runs': [(layer, [(x, y), ...])] -- the points a track's centre takes, a layer at
+    a time --, 'places': [(x, y)] where it changes layer, 'half': half the track's width, 'via': the via's size,
+    'clearance', 'slack': how much further a point of the way must stand from copper than the track itself needs
+    (the measure the way was found on: route_bus._pour_reach's two cells, 0 for a way as drawn)}.
+    A track stands on a run of its own layer where its copper comes nearer a point of the run than the clearance and
+    the track's half width (and the slack); a via, on a run of any layer (a barrel is on them all); and on a place, a track of any
+    layer or a via whose copper comes nearer the place than the clearance and half the via. Measured, each one:
+    no radius round anything."""
+    need = way['clearance'] + way['half'] + way.get('slack', 0.0)
+    at = way['clearance'] + way['via'] / 2.0 + way.get('slack', 0.0)
+    out = []
+    for o in list(tracks) + list(vs):
+        if own is not None and o['net_id'] == own:
+            continue
+        r = (o['size'] if 'x' in o else o['width']) / 2.0
+        hit = any(_off(o, px, py) < r + at for px, py in way.get('places') or ())
+        if not hit:
+            for layer, pts in way.get('runs') or ():
+                if 'x' not in o and o['layer'] != layer:
+                    continue
+                if any(_off(o, px, py) < r + need for px, py in pts):
+                    hit = True
+                    break
+        if hit:
+            out.append(o)
+    return out
 
 
 def relay(board, tracks, vs):

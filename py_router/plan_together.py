@@ -443,7 +443,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             dict(nid=nid, name=net.name, own=copper(*pieces[k0]),
                  parts=[copper(*pc) for k, pc in enumerate(pieces) if k != k0]))
     rep['nets'] = sum(1 for s in starts if not s.get('tap'))
-    rep['taps'].update(asked=sum(1 for s in starts if s.get('tap')), kept=0, left=[], cut=[])
+    rep['taps'].update(asked=sum(1 for s in starts if s.get('tap')), kept=0, left=[], cut=[], boxed=[])
     rep['tap_routes'] = []
     if not starts:
         return {}, rep
@@ -1184,6 +1184,10 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         for s in starts:
             if not s['path']:
                 (rep['taps']['left'] if s.get('tap') else rep['boxed']).append(s['name'])
+                # (a supply pad with NO PLACE FOR A VIA AT ALL is named apart from the pads left for another reason
+                # -- its via on a route's ground, too close as drawn: it is to the pads what `boxed` is to the nets)
+                if s.get('tap') and s['name'] not in rep['taps']['boxed']:
+                    rep['taps']['boxed'].append(s['name'])
             elif not s['full']:
                 rep['partial'].append(s['name'])
                 if s.get('tap'):
@@ -1771,6 +1775,32 @@ def short_joins(pcb, config, nids):
     return out
 
 
+def _ways_found(found):
+    """plan_routes' `dbg` as {net name: [leg, ...]}, a leg the corners [x, y, layer name] of the way the search
+    found for it -- where its direction or its layer changes, and its two ends; a net with no way has none"""
+    if not found or not found.get('nets'):
+        return {}
+    N, W, I0, J0, h, layers = (found[k] for k in ('N', 'W', 'I0', 'J0', 'h', 'layers'))
+    pt = lambda u: (round((u % N % W + I0) * h, 6), round((u % N // W + J0) * h, 6), layers[u // N])  # noqa: E731
+    out = {}
+    for s in found['nets']:
+        legs, leg = [], []
+        for u in list(s.get('path') or ()) + [None]:
+            if u is None:
+                if len(leg) > 1:
+                    pts = [pt(v) for v in leg]
+                    keep = [pts[0]] + [b for a, b, c in zip(pts, pts[1:], pts[2:])
+                                       if b[2] != a[2] or b[2] != c[2]
+                                       or abs((b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0])) > 1e-12] + [pts[-1]]
+                    legs.append([list(q) for q in keep])
+                leg = []
+            else:
+                leg.append(u)
+        if legs:
+            out[s['name']] = legs
+    return out
+
+
 def plan_base(pcb_data, config, planned, net_clearances=None):
     """THE PLAN'S OWN BASE OBSTACLE MAP: the run's, built as the run's is and holding every net but `planned` (ids)
     -- with each via stamped at its exact reach, a cell at exactly the reach open (build_base_obstacle_map's
@@ -1825,7 +1855,8 @@ def plan_run(pcb_data, config, net_ids, net_clearances=None, tap_ids=()):
                     pieces=env_knobs.PLAN_TAPS_CUT >= 3) if env_knobs.PLAN_TAPS else {}
     base = plan_base(pcb_data, config, ids + sorted(taps), ncl)
     late_base = plan_base(pcb_data, config, ids + late + sorted(taps), ncl) if late else None
-    routes, rep = plan_routes(pcb_data, config, ids, base, rounds=env_knobs.PLAN_ROUNDS or ROUNDS,
+    found = {} if env_knobs.PLAN_ONLY else None
+    routes, rep = plan_routes(pcb_data, config, ids, base, rounds=env_knobs.PLAN_ROUNDS or ROUNDS, dbg=found,
                               log=print if config.verbose else None, taps=taps,
                               cut=cut_judge(pcb_data, config, taps, env_knobs.PLAN_TAPS_CUT >= 3)
                               if taps and env_knobs.PLAN_TAPS_CUT else None,
@@ -1838,9 +1869,17 @@ def plan_run(pcb_data, config, net_ids, net_clearances=None, tap_ids=()):
         # (the plan's verdict alone, for a caller that asks which nets have no way on this board: written, and the
         # run ends before it routes anything)
         import json
+        out = {k: rep[k] for k in ('nets', 'planned', 'boxed', 'shared', 'close', 'partial', 'part', 'keepout',
+                                   'rounds')}
+        # (...and THE WAY EACH NET WAS FOUND, kept or not: {name: its legs, each the corners [x, y, layer] of its
+        # track, a change of layer two corners at one place}. A caller that asks which nets a step's copper left no
+        # way reads here the way each had without it, and so which of that copper stands on it)
+        out['ways'] = _ways_found(found)
+        # (...and THE SUPPLY PADS IT FOUND NO PLACE FOR A VIA, 'NET at REF.PAD' (KICAD_PLAN_TAPS): to that caller
+        # a pad's via is a way as a net's is, and `ways` holds the one each pad had)
+        out['taps_boxed'] = list(rep['taps'].get('boxed') or ())
         with open(env_knobs.PLAN_ONLY, 'w', encoding='utf-8') as f:
-            json.dump({k: rep[k] for k in ('nets', 'planned', 'boxed', 'shared', 'close', 'partial', 'part',
-                                           'keepout', 'rounds')}, f)
+            json.dump(out, f)
         raise SystemExit(0)
     config._planned_routes = route_results(config, routes)
     # (a route kept as far as it reaches is not the net's route: it is laid as the net's copper before the run

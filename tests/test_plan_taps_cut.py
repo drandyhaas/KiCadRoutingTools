@@ -27,6 +27,9 @@ process on the parsed board, the knobs in the environment as the step reads them
    the plan's first round, and the judging passes are not run for it; a name no pad has is no pad's.
 6. With the knobs off the plan of every board above is the plan the tree gave before the knobs were there: the same
    rounds, the same routes, the same vias (recorded from that tree; --record prints them).
+7. The plan's verdict alone (KICAD_PLAN_ONLY, what a caller asks of a board before the step runs) names THE SUPPLY
+   PADS IT FOUND NO PLACE FOR A VIA, `taps_boxed`: the pocket with its mouth walled shut, a pad under the pad on the
+   far face -- no via stands anywhere its copper reaches. The pocket with its mouth open names none.
 
 The lines that say "knob off", check 2's level 2 (which lays nothing on that board) and check 6 are the controls:
 they hold on a tree without the knobs too. Every other line names a knob and fails there, the knob being read by
@@ -34,6 +37,7 @@ nothing.
 """
 import contextlib
 import io
+import json
 import os
 import re
 import sys
@@ -284,6 +288,25 @@ with tempfile.TemporaryDirectory() as td:
         got = (rounds(lines), taps, routes)
         check(f'6. knobs off, the board "{name}": the plan the tree gave before the knobs', got == BEFORE[name],
               '' if got == BEFORE[name] else f'{got}')
+
+    # ---- 7. the plan's verdict alone names the supply pads with no place for a via
+    def verdict(name, pads_, zones_):
+        p_, rep_ = os.path.join(td, name + '.kicad_pcb'), os.path.join(td, name + '.plan.json')
+        write_board(p_, pads_, zones_)
+        try:
+            plan(p_, ['S', 'T'], KICAD_PLAN_TAPS_CUT=3, KICAD_PLAN_ONLY=rep_, KICAD_PLAN_ROUNDS=1)
+        except SystemExit:
+            pass
+        with open(rep_) as f:
+            return json.load(f)
+    pads_, zones_ = pocket()
+    shut = verdict('shut', pads_ + [('WS', 10.0, 10.95, 'W', 'F.Cu', 2.0, 0.6)], zones_)
+    wide = verdict('open', pads_, zones_)
+    check('7. KICAD_PLAN_ONLY: a supply pad walled in, a pad under it, is named in the verdict as a pad the plan '
+          'found no place for a via', shut.get('taps_boxed') == ['G at P.1'],
+          f'taps_boxed {shut.get("taps_boxed")}' if 'taps_boxed' in shut else 'the verdict names no supply pad')
+    check('7. ...and the pocket with its mouth open names none', wide.get('taps_boxed') == [] and 'G at P.1' in
+          (wide.get('ways') or {}), f'taps_boxed {wide.get("taps_boxed")}; a way for {sorted(wide.get("ways") or {})}')
 
 print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)

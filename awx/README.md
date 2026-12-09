@@ -848,17 +848,34 @@ open, violations, balls or pads walled in) and the route step's own plan
 still has a way for every net it had one for (`plan_boxed`: the first round
 of the plan the chain's route step makes of its nets together, on its grid
 and at its sizes, ended before it routes; a net with no way in it is walled
-in for that step, whatever a finer measure reads). The plan is asked of the
+in for that step, whatever a finer measure reads) and a place for the via
+of every supply pad it had one for (`plan_boxed_start`'s `pads`: the route
+step gives the supply pads their vias in that same plan, so the pass asks
+the plan with the chain's own settings for them
+(`awx_settings.CHAIN_PLAN_PADS`, which `CHAIN_ENV` holds); a rail's
+tie through the one gap two capacitor pads of another rail had for a via
+left that rail open at the end of the chain, on a board every other measure
+passed). The plan is asked of the
 board as it stood and of the tied board while the tied board is graded --
 each check a process of its own beside the step's (`plan_boxed_start`,
 `beside`: `SIDE_PROCS` of them at most, a grade's three `check_drc` runs
-among them), since none of the three reads another's answer. Where a tie
-walls a pad in or leaves a net no way, the ties round it are taken out and
-the rest graded again (`field_ties.clear_of`: the pieces with copper within
-`TIE_REACH` of the walled pad or of the net's free ends, a rail run pad to
-pad a piece a span), `TIE_LAPS` times at most. The nets that plan has no
-way for on the group's board as its lanes left it are named in the log
-(`tests/test_622_supply_ties_packs.py`).
+among them), since none of the three reads another's answer. What the ties
+cut off, wall in or leave no way is answered by the measure that named it,
+and the rest graded again, `TIE_LAPS` times at most (`_tie_gate`, the gate
+of the supply cuts' ties as well). A supply load of another rail that a tie
+cut off its island is tied too, by its own way with every tie standing
+(`field_ties.ways`); one with no such way has the ties standing on the way
+the grade counted on taken out (`supply_way`: the rooms and via places of
+the grade's own test, each tie measured against them, `field_ties.on_way`).
+A ball or a pad walled in loses the nearest tie piece whose copper taken
+away frees it, by the cage's own question (`_cage_ties`); a net left no way
+in the plan, or a supply pad left no place for its via, the ties on the way
+the plan found for it on the board untied (`plan_boxed_start`'s `ways`; a
+pad's own rail's ties stand). A tie goes by the piece (`pieces_of`: a rail
+run pad to pad a piece a span), and no distance round a pad decides which.
+The nets that plan has no way for on the group's board as its lanes left it
+are named in the log (`tests/test_622_supply_ties_packs.py`,
+`tests/test_622_tie_gate.py`).
 
 #### Each source's buses, one group
 
@@ -1044,7 +1061,12 @@ alone on its array a group of one:
    no such way goes to route.py on its net, every other net protected
    (`field_ties._pass`), every piece it lays in the box kept; and where the
    ways leave the board not clean, the same sizes are tried by that pass
-   alone. All of it at the sizes the group stands at and then on each finer
+   alone. A tie that cuts ANOTHER rail's load off its island is not thrown
+   away for it: that load is tied too, by its own way, and the board graded
+   again (`_tie_gate`, the supply ties' gate) -- a capacitor's way had run
+   across the one channel the capacitor beside it had to its own island,
+   and every rung's tie graded one load walled for one tied. All of it at
+   the sizes the group stands at and then on each finer
    rung for those ties alone, the project's minimums lowered to what they
    draw (`field_ties.floors_to_drawn`), and each try graded at the sizes
    the group stands at. Clean, the board stands; else the escalation goes
@@ -1052,7 +1074,7 @@ alone on its array a group of one:
    a whole rung down -- its lay done again at finer sizes -- where a few
    millimetres of track at the step's own sizes joined each load
    (`tests/test_622_supply_cut_ties.py`,
-   `tests/test_622_supply_cut_way.py`).
+   `tests/test_622_supply_cut_way.py`, `tests/test_622_tie_gate.py`).
 
 The groups go in turn, each on the board the one before handed on. Each bus
 is its own routing step, with its own process and its own pool of threads,
@@ -1181,9 +1203,9 @@ on its array is a group of one. The step:
    layer and a via, inside its part's fan; of what the pass lays only such
    pieces that reach a pad beneath a part are kept, and the field's DRC is
    measured again -- ties that add a violation are taken out. So are the
-   ties round the free ends of a net the route step's own plan finds no way
-   for on the tied field and found one for on the field untied
-   (`ties_boxed`, `route_bus.plan_boxed`): the walls' test of the ties asks
+   ties standing on the way the route step's own plan found, on the field
+   untied, for a net it finds no way for on the tied field (`ties_boxed`,
+   `route_bus.plan_boxed_start`'s `ways`): the walls' test of the ties asks
    for a way out of a pad at the fab ladder's finest rung, and passed that
    field.
    Before any of it, on the board the menus are measured on, **a ball is

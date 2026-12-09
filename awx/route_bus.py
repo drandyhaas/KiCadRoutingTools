@@ -1240,28 +1240,9 @@ def _transplant(path, src, pcb, names):
     return len(blocks)
 
 
-#: a tie is taken out for a pad it walled in when its piece has copper this near the pad (mm): the cage of a pad is
-#: copper within a track or two of it
-TIE_REACH = 1.0
-#: ...and the ties are graded again this many times at most, the ones round what they still wall taken out each time
+#: a tie step's ties are graded again this many times at most, what they still cut or wall answered each time
+#: (_tie_gate)
 TIE_LAPS = 3
-
-
-def _free_ends(pcb, nid):
-    """the FREE ENDS of the net `nid` on `pcb` [(x, y)]: its pads that no copper of it joins, and the ends of its
-    tracks that stand on no pad, via or other track of it -- where a net with no way is walled in"""
-    import field_ties
-    pads = [q for fp_ in pcb.footprints.values() for q in fp_.pads if q.net_id == nid]
-    out = [(q.global_x, q.global_y) for q in pads if q.pad_type != 'np_thru_hole' and not field_ties.joined(pcb, q)]
-    segs = [s_ for s_ in pcb.segments if s_.net_id == nid and not getattr(s_, 'graphic', False)]
-    K = lambda x, y: (round(x, 3), round(y, 3))     # noqa: E731
-    n = collections.Counter(k for s_ in segs for k in (K(s_.start_x, s_.start_y), K(s_.end_x, s_.end_y)))
-    vias = {K(v.x, v.y) for v in pcb.vias if v.net_id == nid}
-    for k, c in n.items():
-        if c == 1 and k not in vias and not any(abs(k[0] - q.global_x) <= q.size_x / 2 + 1e-6
-                                                and abs(k[1] - q.global_y) <= q.size_y / 2 + 1e-6 for q in pads):
-            out.append(k)
-    return out
 
 
 #: the step's side processes at once, at most (beside): with the process that starts them, a job's share of a
@@ -1307,12 +1288,25 @@ def plan_boxed(path):
     return plan_boxed_start(path)()
 
 
-def plan_boxed_start(path):
+def plan_net(name, ids):
+    """the net id (of `ids` {net name: id}) a name of the plan's answer stands for: a net's own name, or a supply
+    pad's ('NET at REF.PAD', plan_boxed) -- its net's"""
+    return ids[name] if name in ids else ids.get(name.rsplit(' at ', 1)[0])
+
+
+def plan_boxed_start(path, pads=False):
     """plan_boxed's check of the board `path` STARTED, its route.py running beside the caller (beside); returns the
     call that waits for it and gives plan_boxed's answer. The board is read and the run's rules and settings taken
     here, by the caller; the process and its report are all that runs beside it. What reading the board prints (the
     parser's warning of a board's net-tagged art) is printed by that call, before its answer -- where plan_boxed
-    printed it: a run's lines keep the order they had with one check after another"""
+    printed it: a run's lines keep the order they had with one check after another.
+
+    With `pads`, THE SUPPLY PADS THAT PLAN FINDS NO PLACE FOR A VIA are asked with the nets, 'NET at REF.PAD' (the
+    answer's `pads()`, once the answer is in): the chain's route step gives the supply pads their vias in that same
+    plan (awx_settings.CHAIN_PLAN_PADS, which chain_after_bus.CHAIN_ENV holds: one definition), and the plan asked
+    without them read a board as fine on which a rail's tie ran through the one gap two capacitor pads of another
+    rail had for a via -- the route step's plan then had no via for either, the plane step no strap, and the net
+    shipped open. What the route step will ask of the board, the step that lays the rails' ties asks"""
     import shutil
     import subprocess
     import autoroute as ar
@@ -1335,22 +1329,48 @@ def plan_boxed_start(path):
             '--clearance-ceiling', f'{R.clearance:g}', '--track-width', f'{R.track:g}',
             '--via-size', f'{R.via_size:g}', '--via-drill', f'{R.via_drill:g}']
     env = dict(awx_settings.environ(), KICAD_PLAN_TOGETHER='1', KICAD_PLAN_ROUNDS='1', KICAD_PLAN_ONLY=rep)
+    if pads:
+        env.update(awx_settings.CHAIN_PLAN_PADS)
+
+    found, no_via = {}, set()
 
     def run():
         try:
             subprocess.run(argv, env=env, capture_output=True, text=True)
             try:
                 with open(rep, encoding='utf-8') as f:
-                    return set(json.load(f).get('boxed') or ())
+                    doc = json.load(f)
+                found.update(doc.get('ways') or {})
+                no_via.update(doc.get('taps_boxed') or ())
+                return set(doc.get('boxed') or ())
             except (OSError, ValueError):
                 return None
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
     wait = beside(run)
+    g_, sizes_ = _route_grid(pcb), dict(half=R.track / 2.0, via=R.via_size, clearance=R.clearance, slack=0.0)
 
     def answer():
         sys.stdout.write(said.getvalue())
         return wait()
+
+    def ways():
+        """{net name: THE WAY THE PLAN FOUND FOR IT on this board, as field_ties.on_way reads one} -- its track's
+        centre a grid step at a time on each layer, the places it changes layer; asked once the answer is in"""
+        out = {}
+        for nm, legs in found.items():
+            runs, places = [], []
+            for leg in legs:
+                for (x1, y1, l1), (x2, y2, l2) in zip(leg, leg[1:]):
+                    if l1 != l2:
+                        places.append((x1, y1))
+                        continue
+                    n_ = max(1, int(math.ceil(math.hypot(x2 - x1, y2 - y1) / g_)))
+                    runs.append((l1, [(x1 + (x2 - x1) * k_ / n_, y1 + (y2 - y1) * k_ / n_) for k_ in range(n_ + 1)]))
+            out[nm] = dict(sizes_, runs=runs, places=places)
+        return out
+    answer.ways = ways
+    answer.pads = lambda: set(no_via)
     return answer
 
 
@@ -1365,6 +1385,172 @@ def _packs(path, sj, parts):
     mine = {n for r_ in sj.get('buses') or () for n in (_bus_nets(r_) or ())}
     on = [p for fp in pcb.footprints.values() for p in fp.pads if p.net_name and keys.get(p.net_name, p.net_name) in mine]
     return sorted({p.component_ref for p in on} - set(parts)), sorted({p.net_name for p in on})
+
+
+def _on_pad(pcb):
+    """field_ties.pieces_of's `cut` on `pcb`: whether a point is on a pad of the net named"""
+    on_ = collections.defaultdict(list)
+    for fp_ in pcb.footprints.values():
+        for q in fp_.pads:
+            on_[q.net_id].append(q)
+    return lambda nid_, x_, y_: any(abs(x_ - q.global_x) <= q.size_x / 2 + 1e-6
+                                    and abs(y_ - q.global_y) <= q.size_y / 2 + 1e-6 for q in on_.get(nid_, ()))
+
+
+def _cage_ties(pcb, path, keys, pieces, names, no_site=()):
+    """THE TIE PIECES THAT WALL A BALL OR A PAD IN: for each of `keys` ('REF.PAD', walled on the board `pcb` at `path`
+    and not without the ties), of `pieces` (field_ties.pieces_of) the one nearest it whose copper taken away alone
+    frees it, else the fewest nearest first -- asked by the cage's own question as a remedy selects by it (_caged_on,
+    `grid` False; for one of `no_site`, a via site of its own: _site_free). The pieces asked are those with copper in
+    the cage's own view of the pad (CAGE_VIEW): copper past it is in no raster the question reads. `names`: the bus
+    nets, full. Returns the pieces' copper (the tracks and vias as given), [] for a key nothing frees"""
+    fixed, rung, reach = _fixed_nets(pcb, path, names), _cage_rung(pcb), _cage_reach(pcb, names)
+    sk = lambda s_: (s_.net_id, s_.layer, round(s_.start_x, 3), round(s_.start_y, 3), round(s_.end_x, 3),  # noqa: E731
+                     round(s_.end_y, 3))
+    by_s = {sk(s_): s_ for s_ in pcb.segments if not getattr(s_, 'graphic', False)}
+    by_v = {(v_.net_id, round(v_.x, 3), round(v_.y, 3)): v_ for v_ in pcb.vias}
+
+    def ids(pc):
+        got = [by_v.get((o['net_id'], round(o['x'], 3), round(o['y'], 3))) if 'x' in o else
+               by_s.get((o['net_id'], o['layer'], round(o['start'][0], 3), round(o['start'][1], 3),
+                         round(o['end'][0], 3), round(o['end'][1], 3))) for o in pc]
+        return {id(o) for o in got if o is not None}
+    out = []
+    for k in keys:
+        r, n = k.split('.', 1)
+        foot = pcb.footprints.get(r)
+        pad = next((q for q in foot.pads if str(q.pad_number) == n), None) if foot is not None else None
+        if pad is None:
+            continue
+        crop = _cropped(pcb, foot)
+        off = lambda pc: min(field_ties._off(o, pad.global_x, pad.global_y) for o in pc)        # noqa: E731
+        cand = sorted((pc for pc in pieces if pc[0]['net_id'] != pad.net_id and off(pc) <= CAGE_VIEW), key=off)
+
+        def frees(pcs):
+            gone = set().union(*(ids(pc) for pc in pcs))
+            if k in no_site:
+                c_ = copy.copy(crop)
+                c_.segments = [s_ for s_ in c_.segments if id(s_) not in gone]
+                c_.vias = [v_ for v_ in c_.vias if id(v_) not in gone]
+                return _site_free(c_, pad, fixed, rung)
+            return not _caged_on(pcb, {r: [n]}, fixed, rung, {r: crop}, reach=reach, drop=gone, grid=False)
+        who = next(([pc] for pc in cand if frees([pc])), None)
+        if who is None:
+            who = next((cand[:j] for j in range(2, len(cand) + 1) if frees(cand[:j])), [])
+        out += [o for pc in who for o in pc]
+    return out
+
+
+def _nearest_piece(pcb, name, pieces, own, gone=()):
+    """the tie piece (of `pieces`, field_ties.pieces_of) with copper of a net other than `own` nearest the supply pad
+    `name` ('NET at REF.PAD'), as its copper -- [] where the pad is not on the board or no such piece is left
+    (`gone`: the ids of copper already going)"""
+    import field_ties
+    ref, _dot, num = name.rsplit(' at ', 1)[-1].rpartition('.')
+    fp = pcb.footprints.get(ref)
+    pad = next((q for q in (fp.pads if fp is not None else ()) if q.pad_number == num), None)
+    if pad is None:
+        return []
+    best = None
+    for pc in pieces:
+        if any(id(o) in gone for o in pc) or all(o['net_id'] == own for o in pc):
+            continue
+        d = min(field_ties._off(o, pad.global_x, pad.global_y) - (o['size'] if 'x' in o else o['width']) / 2.0
+                for o in pc if o['net_id'] != own)
+        if best is None or d < best[0]:
+            best = (d, pc)
+    return list(best[1]) if best else []
+
+
+def _tie_gate(board, base_b, tied_b, tracks, vs, g, g0, names, boxed=(), ways0=None):
+    """WHAT A TIE STEP'S OWN TIES CUT OFF OR WALLED IN, ANSWERED -- one gate for the supply ties (_supply_ties) and for
+    the ties of the loads the lanes cut (_cut_ties). BASE_B: the board the step's ties were laid on; TIED_B: that board
+    with them (`tracks`, `vs` as field_ties._pass returns them), graded `g` where BASE_B graded `g0`; BOARD the board
+    the group came in with; `names` the bus nets, full; `boxed` the nets the route step's plan finds no way for on
+    TIED_B and had one for on BASE_B, `ways0` the ways it found there (plan_boxed_start's `ways`).
+
+    A tie is copper of one rail laid where another rail's pad had its way: a capacitor's tie to its ball's via ran
+    across the one channel the capacitor beside it had to its own island, on the one layer both stand on. The step's
+    grade names that pad, and the step threw every tie away for it -- or took out whatever tie had copper within a
+    millimetre of the pad, which the ties in its way did not. Each thing named is answered by the measure that named
+    it, with no distance but the copper's own:
+      * A SUPPLY LOAD CUT OFF ITS ISLAND (supply_cuts) IS TIED TOO, by its own way with every tie standing
+        (field_ties.ways, the box and the fill the grade hands on) -- what the supply cuts' own step does for a load
+        the lanes cut. Joining a load to its rail is right whoever cut it.
+      * ...and one with no such way has THE STEP'S TIES STANDING ON THE WAY THE GRADE COUNTED ON taken out: the way
+        the grade finds for it on BASE_B (supply_way: _pour_reach's own rooms and via places), each tie measured
+        against it (field_ties.on_way). The load is then as it stood before the step, a later step's to join.
+      * A BALL OR A PAD WALLED IN (the cage, a via site) has the nearest tie piece whose copper taken away frees it
+        taken out, else the fewest nearest first, by the cage's own question (_cage_ties).
+      * A NET LEFT NO WAY IN THE ROUTE STEP'S PLAN, OR A SUPPLY PAD LEFT NO PLACE FOR ITS VIA THERE, has the ties
+        standing on the way the plan found for it on BASE_B taken out (`ways0`; a pad's own rail's ties stand). A
+        pad the plan asked no via on BASE_B (its pour joined it) has no such way: the tie piece of another rail
+        nearest it goes, one a call, and the plan asked again says whether it was the one (_nearest_piece).
+    A tie goes by the PIECE (field_ties.pieces_of: a rail's run pad to pad is a piece a span).
+
+    Returns (tracks, vs, told): the step's ties as they now stand, laid on TIED_B in place (a way laid for a load is
+    one of them), and what was done, a phrase each -- [] where nothing named could be answered: the caller's verdict
+    on `g` stands. The caller grades again."""
+    import field_ties
+    from copy_board import copy_board
+    new = sorted(set(g['walled']['walled']) - set((g0 or {}).get('walled', {}).get('walled') or ()))
+    cut = {c.split(' ', 1)[0]: c for c in g['walled'].get('supply_cut') or ()}
+    at, to = g['walled'].get('supply_cut_at') or {}, g['walled'].get('supply_cut_to') or {}
+    tracks, vs, told, drop = list(tracks), list(vs), [], []
+    loads = [(k, at[cut[k]], to.get(cut[k]) or []) for k in new if k in cut and cut[k] in at]
+    laid = {}
+    if loads:
+        w = field_ties.ways(tied_b, loads)
+        laid = dict(w.get('laid') or {})
+        tracks, vs = tracks + list(w.get('tracks') or ()), vs + list(w.get('vs') or ())
+        told += [f'{k} tied too, by its own way into its island ({mm} mm)' for k, mm in sorted(laid.items())]
+    for k in new:
+        if k in cut and k not in laid:
+            way = supply_way(base_b, board, k)
+            hit = field_ties.on_way(tracks, vs, way, own=way['net']) if way else []
+            if hit:
+                drop += hit
+                told.append(f'the ties on the way {k} had into its island taken out')
+    rest = [k for k in new if k not in cut]
+    pcb = pieces = None
+    if rest or boxed or drop:
+        pcb = parse_kicad_pcb_quiet(tied_b)
+        pieces = field_ties.pieces_of(tracks, vs, _on_pad(pcb))
+    if rest:
+        hit = _cage_ties(pcb, tied_b, rest, pieces, names, no_site=set(g['walled'].get('no_site') or ()))
+        if hit:
+            drop += hit
+            told.append(f'the ties that walled {", ".join(rest)} in taken out')
+    if boxed:
+        ids = {n_.name: i for i, n_ in pcb.nets.items() if n_.name}
+        got, near = [], []
+        for n in boxed:
+            way = (ways0 or {}).get(n)
+            hit = field_ties.on_way(tracks, vs, way, own=plan_net(n, ids)) if way else []
+            if hit:
+                drop += hit
+                got.append(n.split('/')[-1])
+            elif way is None and n not in ids:
+                # (A PAD THE PLAN ASKED NO VIA ON BASE_B -- its pour joined it there, and a tie parted the two: there
+                # is no way of the plan's to measure the ties against. The tie piece of another rail NEAREST THE PAD
+                # goes, one a lap, and the caller asks the plan again: the plan's own answer says when it is enough)
+                hit = _nearest_piece(pcb, n, pieces, plan_net(n, ids), {id(o) for o in drop})
+                if hit:
+                    drop += hit
+                    near.append(n.split('/')[-1])
+        if got:
+            told.append(f'the ties on the way the route step\'s plan had for {", ".join(got)} taken out')
+        if near:
+            told.append(f'the tie nearest {", ".join(near)} taken out (its pour joined it before the ties, and the '
+                        f'plan has no place for its via with them)')
+    if drop:
+        gone = {id(o) for o in drop}
+        gone = {id(o) for pc in pieces if any(id(o) in gone for o in pc) for o in pc}
+        tracks, vs = [t for t in tracks if id(t) not in gone], [v for v in vs if id(v) not in gone]
+        with contextlib.redirect_stdout(io.StringIO()):
+            copy_board(base_b, tied_b)
+        field_ties.relay(tied_b, tracks, vs)
+    return tracks, vs, told
 
 
 def _supply_ties(board, step_out, step_json, sj, grp, log):
@@ -1404,10 +1590,14 @@ def _supply_ties(board, step_out, step_json, sj, grp, log):
     # (...ASKED OF BOTH BOARDS WHILE THE TIED ONE IS GRADED, plan_boxed_start: the three wait on none of each other,
     # and one after another they were most of the ties' time -- 228 s of a three-bus group's 367, 42 of a small
     # board's 55. None is started before the ties are laid: a pass that ties nothing asks neither)
-    ask0, boxed0 = plan_boxed_start(step_out), None
-    took, lap, new_w, new_b = [], 0, [], []
+    # (...AND THE SUPPLY PADS THAT PLAN FINDS NO PLACE FOR A VIA, asked with the nets (plan_boxed_start's `pads`): the
+    # route step gives those vias in the same plan, and a tie through the one gap another rail's pads had for theirs
+    # left that rail open at the end of the chain on a board every measure here passed)
+    ask0, boxed0, ways0, pads0 = plan_boxed_start(step_out, pads=True), None, None, set()
+    names_ = sorted({n_ for _s, _d, ns_ in bus for n_ in ns_})
+    told, lap, new_w, new_b, new_p = [], 0, [], [], []
     while True:
-        ask = plan_boxed_start(tied_b) if ask0 or boxed0 is not None else None
+        ask = plan_boxed_start(tied_b, pads=True) if ask0 or boxed0 is not None else None
         # (what the first grade writes of its own -- a parser's warnings of the board's parts -- held until the plan's
         # line below is logged: the run's lines keep the order they had with one check after another)
         held = io.StringIO()
@@ -1415,56 +1605,47 @@ def _supply_ties(board, step_out, step_json, sj, grp, log):
             g = board_grade(board, tied_b, bus, os.path.join(os.path.dirname(step_out), 'ties'),
                             log=lambda *a_: None, tag=f'ties{lap or ""}', field=sj.get('field'), router=router)
         if ask0:
-            boxed0, ask0 = ask0(), None
+            boxed0, ways0, pads0, ask0 = ask0(), ask0.ways(), ask0.pads(), None
             if boxed0:
                 log(f"route_bus: the route step's plan finds no way for {len(boxed0)} net(s) on the group's board as "
                     f"it stands: {', '.join(sorted(n.split('/')[-1] for n in boxed0))}")
+            if boxed0 is not None and pads0:
+                log(f"route_bus: the route step's plan finds no place for the via of {len(pads0)} supply pad(s) on "
+                    f"the group's board as it stands: {', '.join(sorted(pads0))}")
             sys.stderr.write(held.getvalue())
         boxed = ask() if ask else None
         if boxed0 is None:
             boxed = None        # (no verdict on the board as it stood: the tied board's is read against nothing)
         new_b = sorted((boxed or set()) - (boxed0 or set()))
+        new_p = sorted(ask.pads() - pads0) if boxed is not None else []
         new_w = sorted(set(g['walled']['walled']) - set(g0['walled']['walled'])) if g0 is not None else []
-        if g0 is None or not (new_w or new_b) or rank(g)[:2] > rank(g0)[:2] or lap >= TIE_LAPS:
+        if g0 is None or not (new_w or new_b or new_p) or rank(g)[:2] > rank(g0)[:2] or lap >= TIE_LAPS:
             break
-        # THE TIES ROUND A PAD THEY WALLED IN, OR ROUND THE FREE ENDS OF A NET THEY LEFT NO WAY, TAKEN OUT, the rest
-        # graded again: one tie of dozens closed the last way out of a pad beside it, and the whole pass was thrown
-        # away for it -- the rail pads of every pack with it. (TIE_REACH: the pieces with copper that near)
-        pcb_t = parse_kicad_pcb_quiet(tied_b)
-        at = [(q.global_x, q.global_y) for w_ in new_w for q in
-              (pcb_t.footprints[w_.rsplit('.', 1)[0]].pads if w_.rsplit('.', 1)[0] in pcb_t.footprints else ())
-              if q.pad_number == w_.rsplit('.', 1)[1]]
-        ids_b = {i_ for i_, n_ in pcb_t.nets.items() if n_.name in set(new_b)}
-        at += [pt for i_ in sorted(ids_b) for pt in _free_ends(pcb_t, i_)]
-        on_ = collections.defaultdict(list)
-        for fp_ in pcb_t.footprints.values():
-            for q in fp_.pads:
-                on_[q.net_id].append(q)
-        tr2, vs2 = field_ties.clear_of(
-            got['tracks'], got['vs'], at, TIE_REACH,
-            cut=lambda nid_, x_, y_: any(abs(x_ - q.global_x) <= q.size_x / 2 + 1e-6
-                                         and abs(y_ - q.global_y) <= q.size_y / 2 + 1e-6 for q in on_.get(nid_, ())))
-        if not at or (len(tr2), len(vs2)) == (len(got['tracks']), len(got['vs'])):
+        # WHAT THE TIES CUT OFF, WALLED IN OR LEFT NO WAY, ANSWERED BY THE MEASURE THAT NAMED IT (_tie_gate), and the
+        # rest graded again: one tie of dozens closed the last way of a pad beside it, and the whole pass was thrown
+        # away for it -- the rail pads of every pack with it
+        tr2, vs2, did = _tie_gate(board, step_out, tied_b, got['tracks'], got['vs'], g, g0, names_,
+                                  boxed=new_b + new_p, ways0=ways0)
+        if not did:
             break
-        with contextlib.redirect_stdout(io.StringIO()):
-            copy_board(step_out, tied_b)
-        field_ties.relay(tied_b, tr2, vs2)
         pcb_t = parse_kicad_pcb_quiet(tied_b)
         now = {(q.component_ref, q.pad_number) for fp_ in pcb_t.footprints.values() for q in fp_.pads
                if field_ties.joined(pcb_t, q)}
         got = dict(got, tracks=tr2, vs=vs2, segments=len(tr2), vias=len(vs2),
-                   tied=[t_ for t_ in got['tied'] if tuple(t_) in now])
-        took += new_w + [n_.split('/')[-1] for n_ in new_b]
+                   tied=[(p_.component_ref, p_.pad_number) for p_ in got['pads']
+                         if (p_.component_ref, p_.pad_number) in now])
+        told += did
         lap += 1
     left = sorted({f'{p_.component_ref}.{p_.pad_number}' for p_ in got['pads']} - {f'{r_}.{n_}' for r_, n_ in got['tied']})
     said = (f'{len(got["tied"])} of {len(got["pads"])} pad(s) beneath {", ".join(parts)} and at its packs that a pour '
             f'alone joined, or no copper, tied by copper -- {got["segments"]} tracks, {got["vias"]} vias'
-            + (f'; the ties round {", ".join(took)} (walled in by them) taken out' if took else '')
+            + (f'; {"; ".join(told)}' if told else '')
             + (f'; left: {", ".join(left)}' if left else ''))
-    if g0 is None or rank(g) > rank(g0) or new_b or not (got['segments'] or got['vias']):
+    if g0 is None or rank(g) > rank(g0) or new_b or new_p or not (got['segments'] or got['vias']):
         log(f'route_bus: supply ties: {said} -- NOT KEPT: the board graded {rank(g)} with them (nets open, violations, '
             f'walled) against {rank(g0) if g0 else "no grade"} without'
-            + (f"; the route step's plan with no way for {', '.join(n_.split('/')[-1] for n_ in new_b)}" if new_b else ''))
+            + (f"; the route step's plan with no way for {', '.join(n_.split('/')[-1] for n_ in new_b)}" if new_b else '')
+            + (f"; the route step's plan with no place for the via of {', '.join(new_p)}" if new_p else ''))
         return step_out, step_json, sj
     sj_new = dict(sj, grade=g, supply_ties=dict(pads=len(got['pads']), tied=[f'{r_}.{n_}' for r_, n_ in got['tied']],
                                                 left=left, tracks=got['segments'], vias=got['vias'],
@@ -1488,6 +1669,13 @@ def cuts_first(sj):
     if not cut or set(g['walled']['walled']) - {c.split(' ', 1)[0] for c in cut}:
         return None
     return cut
+
+
+def _clean_grade(g):
+    """whether a group's grade is clean: nothing open (the router buses' nets neither), no violation, nothing walled
+    in, no plane ball off its pour"""
+    return _group_key(dict(grade=g)) == (0, 0, 0) and not (g.get('router') or {}).get('open') \
+        and not (g.get('plane_balls') or {}).get('off')
 
 
 def _cut_ties(board, step_out, step_json, sj, grp, log, sizes):
@@ -1519,6 +1707,7 @@ def _cut_ties(board, step_out, step_json, sj, grp, log, sizes):
     out_b, js_new = stem + '.cuts.kicad_pcb', stem + '.cuts.summary.json'
     bus = [(r_['src'], r_['dest'].split('+'), sorted(_bus_nets(r_) or ())) for r_ in sj.get('buses') or ()]
     router = [(b_['src'], b_['dest'].split('+'), b_['nets']) for b_ in (sj.get('router') or {}).get('buses') or ()]
+    names_ = sorted({n_ for _s, _d, ns_ in bus for n_ in ns_})
     key_of = {c: c.split(' ', 1)[0] for c in cut}
     net_of = {c: c.split(' ', 1)[1][1:-1] for c in cut}
     keys = [key_of[c] for c in cut]
@@ -1564,13 +1753,31 @@ def _cut_ties(board, step_out, step_json, sj, grp, log, sizes):
             with _installed(rules0):
                 g = board_grade(board, out_b, bus, os.path.join(os.path.dirname(step_out), 'cuts'),
                                 log=lambda *a_: None, tag=f'cuts{i}', field=sj.get('field'), router=router)
+            # A TIE THAT CUTS ANOTHER RAIL'S LOAD OFF ITS ISLAND IS NOT THROWN AWAY FOR IT: that load is tied too, by
+            # its own way, and the board graded again (_tie_gate, the supply ties' gate as well). A capacitor's way
+            # into its island ran across the one channel the capacitor beside it, of another rail, had to its own;
+            # every rung's tie graded one load walled for one tied, and the whole group was routed again a rung down.
+            told = []
+            for lap_ in range(TIE_LAPS):
+                if _clean_grade(g):
+                    break
+                with _installed(rr):
+                    tracks, vs, did = _tie_gate(board, step_out, out_b, tracks, vs, g, g0, names_)
+                if not did:
+                    break
+                told += did
+                if i > i0:
+                    field_ties.floors_to_drawn(out_b, tracks, vs)
+                with _installed(rules0):
+                    g = board_grade(board, out_b, bus, os.path.join(os.path.dirname(step_out), 'cuts'),
+                                    log=lambda *a_: None, tag=f'cuts{i}g{lap_}', field=sj.get('field'), router=router)
             key = _group_key(dict(grade=g))
-            clean = key == (0, 0, 0) and not (g.get('router') or {}).get('open') \
-                and not (g.get('plane_balls') or {}).get('off')
+            clean = _clean_grade(g)
             said = (f'{", ".join(keys)} tied at {at_} -- {len(tracks)} tracks, {len(vs)} vias'
                     + (' (' + ', '.join(f'{k_} by its way into the island, {mm} mm'
                                         + (f' -- {over[k_]} mm of it over other nets\' pours' if over.get(k_) else '')
-                                        for k_, mm in sorted(laid.items())) + ')' if laid else ''))
+                                        for k_, mm in sorted(laid.items())) + ')' if laid else '')
+                    + (f'; {"; ".join(told)}' if told else ''))
             if not clean:
                 log(f'route_bus: supply cuts: {said}; the board grades {key} (nets open, violations, walled) -- not '
                     f'kept')
@@ -2941,17 +3148,10 @@ def supply_cuts(routed, board, log=print, work=None):
             nid = next((i for i, n_ in pcb.nets.items() if n_.name == nm), None)
             if nid is None:
                 continue
-            il = [(L_, P) for (n_, L_), ps in fill.items() if n_ == nm for P in ps]
-            with contextlib.redirect_stdout(io.StringIO()):
-                cl = kf.exact_clusters(pcb, nid, il) if il else []
-            cl_all = cl
-            cl = [c for c in cl if c.get('islands')]
-            if not cl:
+            il, cl_all, main, mpolys = _balls_piece(pcb, nid, nm, fill, arrays)
+            if main is None:
                 out[(L, nm)] = set()
                 continue
-            main = max(cl, key=lambda c: (sum(1 for p in c.get('pads') or () if p.component_ref in arrays),
-                                          len(c.get('islands') or ())))
-            mpolys = [(il[k][0], il[k][1]) for k in main.get('islands') or ()]
             polys = [P for L_, P in mpolys if L_ == L]
             # (a load in the balls' piece's own cluster -- its copper and fill joined to them -- is reached, however
             # far its pad stands from the piece: a tie's track and via into the piece join it)
@@ -3014,6 +3214,54 @@ def supply_cuts(routed, board, log=print, work=None):
     return dict(cut=cut, islands=islands, at=at, to=to, secs=round(time.time() - t0, 1))
 
 
+def _balls_piece(pcb, nid, nm, fill, arrays):
+    """A SUPPLY NET'S FILL AND ITS BALLS' PIECE on `pcb` (`fill`: every pour as KiCad fills it, kicad_exact_fill;
+    `arrays`: the ball arrays' references): (the net's fill [(layer, polygon)], every cluster of its fill and copper
+    (exact_clusters), the cluster holding the most of its array balls, that cluster's fill [(layer, polygon)]) --
+    the last two None where none of its clusters holds fill. The one reading of "its island's balls' piece", the
+    grade's (supply_cuts) and a remedy's (supply_way)"""
+    import kicad_exact_fill as kf
+    il = [(L_, P) for (n_, L_), ps in fill.items() if n_ == nm for P in ps]
+    with contextlib.redirect_stdout(io.StringIO()):
+        cl_all = kf.exact_clusters(pcb, nid, il) if il else []
+    cl = [c for c in cl_all if c.get('islands')]
+    if not cl:
+        return il, cl_all, None, None
+    main = max(cl, key=lambda c: (sum(1 for p in c.get('pads') or () if p.component_ref in arrays),
+                                  len(c.get('islands') or ())))
+    return il, cl_all, main, [(il[k][0], il[k][1]) for k in main.get('islands') or ()]
+
+
+def supply_way(path, board, key):
+    """THE WAY THE GRADE COUNTS ON for the supply load `key` ('REF.PAD') on the board at `path` (`board`: the board
+    the step came in with, whose islands are read as supply_cuts reads them): from its pad into its island's balls'
+    piece, by _pour_reach's own rooms and via places -- field_ties.on_way's `way`, with `net` the pad's net id on
+    that board -- or None where the grade finds none (or there is no KiCad to pour with)"""
+    import kicad_exact_fill as kf
+    import rules as _rules
+    from kicad_parser import parse_kicad_pcb
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        pcb0, pcb = parse_kicad_pcb(board), parse_kicad_pcb(path)
+    ref, num = key.rsplit('.', 1)
+    pad = next((p for p in pcb.footprints[ref].pads if p.pad_number == num), None) if ref in pcb.footprints else None
+    fill, _st = kf.refill_islands_ex(path)
+    if pad is None or fill is None or pad.net_id not in pcb.nets:
+        return None
+    nm = pcb.nets[pad.net_id].name
+    arrays = {r_ for r_, f in pcb0.footprints.items() if is_array(f)}
+    r = _rules.active()
+    for _L, nid0, poly, _box in supply_islands(pcb0):
+        if pcb0.nets[nid0].name != nm or not _in_poly_((pad.global_x, pad.global_y), poly):
+            continue
+        _il, _all, main, mpolys = _balls_piece(pcb, pad.net_id, nm, fill, arrays)
+        if main is None:
+            continue
+        w = _pour_reach(pcb, pad, _fixed_nets(pcb, path, ()), (r.track, r.via_size, r.clearance), mpolys, way=True)
+        if w:
+            return dict(w, net=pad.net_id)
+    return None
+
+
 def _clip_box(poly, box, grow=0.0):
     """the fill polygon `poly` cut to the box (x0, y0, x1, y1) grown by `grow`, as a polygon read the way a fill is --
     a point is in it where a line from it crosses its ring an odd number of times (_in_poly_) -- or [] where none of
@@ -3068,11 +3316,13 @@ def _cut_box(pad, clusters, il, main, r):
     return [round(x0 - g, 3), round(y0 - g, 3), round(x1 + g, 3), round(y1 + g, 3)]
 
 
-def _pour_reach(pcb, pad, fixed, rung, polys):
+def _pour_reach(pcb, pad, fixed, rung, polys, way=False):
     """whether a track of `rung` (track, via, clearance) gets from `pad` into any of the fill `polys` [(layer,
     polygon)] -- _far_field's raster (each layer's room labelled, the layers joined where a via of `rung` fits on the
     route step's tap grid) over the box of the pad and the polygons grown by a view, `fixed`'s copper the walls, the
-    target every cell inside a polygon on its layer"""
+    target every cell inside a polygon on its layer. With `way`: THE WAY ITSELF, as field_ties.on_way reads one --
+    the cells it takes through each room, the via places between the rooms (the fewest, each the nearest the pad) --
+    or None where there is none: what a remedy measures a step's copper against (_tie_gate)"""
     import numpy as np
     from scipy import ndimage
     from PIL import Image, ImageDraw
@@ -3124,7 +3374,73 @@ def _pour_reach(pcb, pad, fixed, rung, polys):
     sx = min(W - 1, max(0, int((pad.global_x - view[0]) / step)))
     start = {find(int(labs[i][sy, sx])) for i, L in enumerate(layers) if labs[i][sy, sx]
              and (L in pad.layers or '*.Cu' in pad.layers)}
-    return bool(start & tgt)
+    if not way:
+        return bool(start & tgt)
+    if not (start & tgt):
+        return None
+    # ---- the way: the rooms as they are labelled (not their unions), joined by the via places
+    room_of = {int(v): i for i in range(len(layers)) for v in np.unique(labs[i]) if v}
+    join = collections.defaultdict(dict)        # room -> room -> the via place (x, y cell) nearest the pad
+    if len(yy):
+        for row, y_, x_ in zip(np.stack([lb[yy, xx] for lb in labs], axis=1).tolist(), yy.tolist(), xx.tolist()):
+            row = [v for v in row if v]
+            d_ = (x_ - sx) ** 2 + (y_ - sy) ** 2
+            for a in row:
+                for b in row:
+                    if a != b and (b not in join[a] or d_ < join[a][b][2]):
+                        join[a][b] = (x_, y_, d_)
+    ends = set()
+    for L, P in polys:
+        if L in layers:
+            im = Image.new('1', (W, H), 0)
+            ImageDraw.Draw(im).polygon([((q[0] - view[0]) / step - 0.5, (q[1] - view[1]) / step - 0.5) for q in P],
+                                       fill=1)
+            ends |= {int(v) for v in np.unique(labs[layers.index(L)][np.array(im, dtype=bool)]) if v}
+    first = [int(labs[i][sy, sx]) for i, L in enumerate(layers) if labs[i][sy, sx]
+             and (L in pad.layers or '*.Cu' in pad.layers)]
+    prev, todo, hit = {v: None for v in first}, collections.deque(first), None
+    while todo:
+        u = todo.popleft()
+        if u in ends:
+            hit = u
+            break
+        for v in join.get(u, ()):
+            if v not in prev:
+                prev[v] = u
+                todo.append(v)
+    if hit is None:
+        return None
+    chain = []
+    while hit is not None:
+        chain.append(hit)
+        hit = prev[hit]
+    chain.reverse()
+
+    def run(room, a, b):
+        """the cells of `room` from cell a to cell b (x, y), by the fewest steps, as points"""
+        m = labs[room_of[room]] == room
+        par, dq = {a: None}, collections.deque([a])
+        while dq:
+            c = dq.popleft()
+            if c == b:
+                break
+            for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                n_ = (c[0] + dx, c[1] + dy)
+                if 0 <= n_[0] < W and 0 <= n_[1] < H and n_ not in par and m[n_[1], n_[0]]:
+                    par[n_] = c
+                    dq.append(n_)
+        out, c = [], b if b in par else None
+        while c is not None:
+            out.append((view[0] + (c[0] + 0.5) * step, view[1] + (c[1] + 0.5) * step))
+            c = par[c]
+        return out[::-1]
+    runs, places, at = [], [], (sx, sy)
+    for a, b in zip(chain, chain[1:]):
+        x_, y_, _d = join[a][b]
+        runs.append((layers[room_of[a]], run(a, at, (x_, y_))))
+        places.append((view[0] + (x_ + 0.5) * step, view[1] + (y_ + 0.5) * step))
+        at = (x_, y_)
+    return dict(runs=runs, places=places, half=track / 2.0, via=via, clearance=clearance, slack=2 * step)
 
 
 def _seg_pt(p, a, b):

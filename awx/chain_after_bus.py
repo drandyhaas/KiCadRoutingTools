@@ -52,12 +52,12 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 PY = os.path.join(HERE, '..', 'py_router')
 sys.path.insert(0, PY)
+import awx_settings  # noqa: E402  (beside this file; it reads nothing as it is imported)
 
 #: The bus chain's settings (the module's text), each an opt-in of the shared router.
 CHAIN_ENV = {
     'KICAD_PLAN_TOGETHER': '1',
-    'KICAD_PLAN_TAPS': '1',
-    'KICAD_PLAN_TAPS_CUT': '3',
+    **awx_settings.CHAIN_PLAN_PADS,     # (KICAD_PLAN_TAPS, KICAD_PLAN_TAPS_CUT: the bus step's ask reads the same)
     'KICAD_AUTOROUTE_LATER_RIP': '1',
     'KICAD_AUTOROUTE_LATER_ITERATIONS': '3000000',
     'KICAD_RESCUE_TRIES_BY_PARTS': '1',

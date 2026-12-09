@@ -2240,8 +2240,9 @@ def ties_boxed(out, tied, ties, genv, log):
     The walls' test of the ties (tie_walls) asks for a way out of a pad at the fab ladder's finest rung, and passed a
     field on which a ground tie's via stood a third of a millimetre in front of a signal's edge stub, the stub's
     neighbours either side: the net had no way on the board the buses were then laid on, and shipped open. The ties
-    round such a net's free ends go (route_bus._free_ends, TIE_REACH; a rail run pad to pad loses the span beside
-    them, not the rail), as the ties laid after the lanes do. `out`: the group's directory, for the untied copy."""
+    STANDING ON THE WAY THE PLAN FOUND FOR SUCH A NET ON THE FIELD UNTIED go (plan_boxed_start's `ways`, each tie
+    measured against it: field_ties.on_way; a rail run pad to pad loses the span on it, not the rail), as the ties
+    laid after the lanes do (route_bus._tie_gate). `out`: the group's directory, for the untied copy."""
     import field_ties
     import route_bus as rb
     from kicad_parser import parse_kicad_pcb
@@ -2255,6 +2256,7 @@ def ties_boxed(out, tied, ties, genv, log):
         # waits on the other, and one after the other they were the check's time twice)
         ask_was, ask_now = rb.plan_boxed_start(unt), rb.plan_boxed_start(tied)
         was, now = ask_was(), ask_now()
+        ways0 = ask_was.ways()
         if was is None:
             now = None          # (no verdict on the field untied: the tied field's is read against nothing)
     new = sorted((now or set()) - (was or set()))
@@ -2263,21 +2265,16 @@ def ties_boxed(out, tied, ties, genv, log):
     with contextlib.redirect_stdout(io.StringIO()):
         pcb = parse_kicad_pcb(tied)
     ids = {n.name: i for i, n in pcb.nets.items() if n.name}
-    pts = [pt for n in new if n in ids for pt in rb._free_ends(pcb, ids[n])]
-    pad_at = collections.defaultdict(list)
-    for f in pcb.footprints.values():
-        for q in f.pads:
-            pad_at[q.net_id].append(q)
-    tr2, vs2 = field_ties.clear_of(
-        ties['tracks'], ties['vs'], pts, rb.TIE_REACH,
-        cut=lambda nid, x, y: any(abs(x - q.global_x) <= q.size_x / 2 + 1e-6 and abs(y - q.global_y) <= q.size_y / 2 + 1e-6
-                                  for q in pad_at.get(nid, ())))
-    gone_s = {i for i, t in enumerate(ties['tracks']) if not any(t is k for k in tr2)}
-    gone_v = {j for j, v in enumerate(ties['vs']) if not any(v is k for k in vs2)}
+    hit = {id(o) for n in new if ways0.get(n)
+           for o in field_ties.on_way(ties['tracks'], ties['vs'], ways0[n], own=rb.plan_net(n, ids))}
+    gone = {id(o) for pc in field_ties.pieces_of(ties['tracks'], ties['vs'], rb._on_pad(pcb))
+            if any(id(o) in hit for o in pc) for o in pc}
+    gone_s = {i for i, t in enumerate(ties['tracks']) if id(t) in gone}
+    gone_v = {j for j, v in enumerate(ties['vs']) if id(v) in gone}
     log('  field ties: leaving no way in the route step\'s plan for ' + ', '.join(n.split('/')[-1] for n in new)
-        + (f' -- the ties round {"its" if len(new) == 1 else "their"} free ends taken out ({len(gone_s)} track(s) and '
-           f'{len(gone_v)} via(s))' if gone_s or gone_v else
-           f' -- no tie within {rb.TIE_REACH:g} mm of {"its" if len(new) == 1 else "their"} free ends: the ties stand'))
+        + (f' -- the ties on the way the plan had for {"it" if len(new) == 1 else "them"} taken out ({len(gone_s)} '
+           f'track(s) and {len(gone_v)} via(s))' if gone_s or gone_v else
+           f' -- no tie stands on the way the plan had for {"it" if len(new) == 1 else "them"}: the ties stand'))
     return gone_s, gone_v
 
 
