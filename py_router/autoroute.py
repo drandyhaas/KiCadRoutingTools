@@ -39,9 +39,13 @@ congestion before the router starts:
                    board, as the plan skill's bus step -- lane order, layers,
                    vias and both ends' fanout planned together, every ball of
                    each bus's arrays served, the lanes handed on protected
-                   and locked. Kept when it laid copper on an array it serves
-                   and its board ranks no lower than the board before it;
-                   else the chain goes on from that board. Needs ortools: without
+                   and locked. Kept when it laid copper on an array it serves,
+                   every bus it routed is clean by its own grade (its nets
+                   joined, no violation) and its board ranks no lower than the
+                   board before it; else the chain goes on from that board.
+                   With --board-rules it routes at the widest net class with a
+                   net on the board (one clearance for every lane), so no
+                   class is clamped. Needs ortools: without
                    it the plan says so, with how to install it, and the chain
                    runs without the step
   3. fanout        every grid array with interior depth or fine pitch
@@ -582,7 +586,7 @@ BUS_KEEP_PLACEMENT = ('--keep-placement: no step moves a part, and the bus step 
 
 
 def bus_census(board, pcb, census, clearance, track, via, drill, fine_via, fine_drill,
-               keep_placement=False):
+               keep_placement=False, board_rules=False):
     """The buses the bus step (awx/route_bus.py) finds on PCB at the chain's
     sizes, or None when the board has no ball array (route_bus.is_array):
     {buses: [{src, dest, nets, why}], not_taken: [{src, dest, nets, why}],
@@ -592,7 +596,8 @@ def bus_census(board, pcb, census, clearance, track, via, drill, fine_via, fine_
     fine via when one of those arrays is at FINE_VIA_PITCH or finer, as the
     fanout's first rung takes it), missing: why it cannot run here (ortools
     absent, with how to install it; KEEP_PLACEMENT, since it moves the parts
-    by its arrays), error: why the buses could not be found}.
+    by its arrays), error: why the buses could not be found, clearance (with
+    BOARD_RULES) and clearance_why: the clearance it routes at (bus_clearance).
     Read-only, in this process: route_bus.bus_plan, as `route_bus.py --find`
     prints it."""
     try:
@@ -600,10 +605,12 @@ def bus_census(board, pcb, census, clearance, track, via, drill, fine_via, fine_
         arrays = [ref for ref, fp in pcb.footprints.items() if rb.is_array(fp)]
         if not arrays:
             return None
+        bc, bc_why = bus_clearance(board, pcb, clearance, board_rules)
         with contextlib.redirect_stdout(sys.stderr):
-            rules = rb.resolve_rules(board, log=lambda *a, **k: None,
-                                     clearance_ceiling=clearance, track_width=track,
-                                     fanout_track_width=track, via_size=via, via_drill=drill)
+            sizes = (dict(clearance=bc) if board_rules else dict(clearance_ceiling=clearance))
+            rules = rb.resolve_rules(board, log=lambda *a, **k: None, track_width=track,
+                                     fanout_track_width=track, via_size=via, via_drill=drill,
+                                     **sizes)
             plan = rb.bus_plan(pcb, rules)
     except Exception as e:                                  # noqa: BLE001
         why = f'the buses could not be found: {type(e).__name__}: {e}'
@@ -632,7 +639,27 @@ def bus_census(board, pcb, census, clearance, track, via, drill, fine_via, fine_
               "step: " + missing, flush=True)
     return {'buses': [dict(b) for b in plan['buses']],
             'not_taken': [dict(b) for b in plan['left']],
-            'arrays': served, 'via': v, 'drill': d, 'missing': missing, 'error': None}
+            'arrays': served, 'via': v, 'drill': d, 'missing': missing, 'error': None,
+            'clearance': bc, 'clearance_why': bc_why}
+
+
+def bus_clearance(board, pcb, clearance, board_rules):
+    """(the clearance the bus step routes at, why) -- the chain's CLEARANCE,
+    a ceiling every net class is clamped to in the project the step ships;
+    with BOARD_RULES, where every class keeps its own, the widest clearance a
+    class with a net on the board declares, when it is above CLEARANCE: the
+    step lays every lane at ONE clearance, so only the widest keeps KiCad's
+    max(class A, class B) for every pair it lays, and no class is clamped."""
+    if not board_rules:
+        return clearance, None
+    from list_nets import net_clearance_map_by_id
+    by_net = net_clearance_map_by_id(board, {i: n.name for i, n in pcb.nets.items() if n.name})
+    wide = max(by_net.values(), default=0.0)
+    if wide <= clearance + 1e-9:
+        return clearance, None
+    return _num(wide), (f"the widest net class the board declares ({wide:g} mm): the bus "
+                        f"step lays every lane at one clearance, and --board-rules keeps "
+                        f"every class at its own")
 
 
 #: A pour the board already has, of a planned net on its planned layer, that
@@ -854,7 +881,8 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
     extra = {}
     if not finish and bus_step:
         bus = bus_census(board, pcb, census, clearance, track, via, drill,
-                         fine_via, fine_drill, keep_placement=keep_placement)
+                         fine_via, fine_drill, keep_placement=keep_placement,
+                         board_rules=board_rules)
         if bus is not None:
             extra['bus'] = bus
 
@@ -967,17 +995,17 @@ def bus_events_path(out):
 
 
 def bus_grade_fields(line):
-    """{lanes, vias, copper, connected, drc, walled} from a bus's BUS grade line
-    (`BUS U1->U2 ... lanes=34/34 ... | on the board: vias=.. copper=..mm
-    connected=1 drc=0 ... walled=0 ...`): the lanes laid, and the rest as
-    graded on the board the step handed on."""
+    """{lanes, vias, copper, connected, open, drc, walled} from a bus's BUS grade
+    line (`BUS U1->U2 ... lanes=34/34 ... open=0 | on the board: vias=..
+    copper=..mm connected=1 drc=0 ... walled=0 ...`): the lanes laid, the bus's
+    own nets left open, and the rest as graded on the board the step handed on."""
     if not line:
         return {}
     head, _, board = line.partition('| on the board:')
     got = dict(re.findall(r'(\w+)=(\S+)', head))
     got.update(re.findall(r'(\w+)=(\S+)', board))
-    return {k: got[k] for k in ('lanes', 'vias', 'copper', 'connected', 'drc', 'walled')
-            if k in got}
+    return {k: got[k] for k in ('lanes', 'vias', 'copper', 'connected', 'open', 'drc',
+                                'walled') if k in got}
 
 
 def step_summary(kind, text, summary, summary_min):
@@ -1338,6 +1366,8 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
                 'poured board, and handed on protected; every ball of '
                 + ', '.join(bus['arrays']) + ' leaves it served, so their fanouts run '
                 'only if it hands no bus on'
+                + (f"; at {bus['clearance']:g} mm, {bus['clearance_why']}"
+                   if bus.get('clearance_why') else '')
                 + (f"; NOT RUN: {bus['missing']}" if bus.get('missing') else ''))
         by_bus = set(bus.get('arrays') or ()) if bus.get('buses') and not bus.get('missing') \
             else set()
@@ -1481,11 +1511,15 @@ def bus_step(ch, a):
     """2a. The buses (analyze's `bus`), routed whole by route_bus on the poured
     board at the chain's sizes, as the plan skill's bus step: one call, every
     bus it finds, at the step's default rounds (routing_defaults.BUS_ROUNDS,
-    passed so the recorded command carries it). Kept when it laid copper on an array
-    it serves and its board ranks no lower than the board before it (fewer
-    open nets, then fewer violations); else, like a failed step, the chain
-    continues from the board before it and the arrays are fanned out as
-    usual. Returns bus_handoff's record for a kept step, else None."""
+    passed so the recorded command carries it), at the chain's clearance as a
+    ceiling, or with --board-rules at bus_clearance's with the board's own
+    escalation (no class clamped). Kept when it laid copper on an array it
+    serves, every bus it routed is clean by its own grade (bus_shortfalls: its
+    nets joined, no violation) and its board ranks no lower than the board
+    before it (fewer open nets, then fewer violations); else, like a failed
+    step, the chain continues from the board before it and the arrays are
+    fanned out as usual -- the chain the step's switch would run off. Returns
+    bus_handoff's record for a kept step, else None."""
     bus = a.get('bus') or {}
     if not bus.get('buses'):
         return None
@@ -1495,9 +1529,10 @@ def bus_step(ch, a):
                                 f"as usual")
         return None
     before = ch.cur
-    out, _, _ = ch.run('bus', [
-        '{IN}', '{OUT}', '--rounds', str(routing_defaults.BUS_ROUNDS), '--inproc',
-        '--clearance-ceiling', str(a['clearance']),
+    rules_ = (['--clearance', str(bus.get('clearance') or a['clearance']), '--escalation', 'board']
+              if a.get('board_rules') else ['--clearance-ceiling', str(a['clearance'])])
+    out, summary, _ = ch.run('bus', [
+        '{IN}', '{OUT}', '--rounds', str(routing_defaults.BUS_ROUNDS), '--inproc', *rules_,
         '--track-width', str(a['track']), '--fanout-track-width', str(a['track']),
         '--via-size', str(bus['via']), '--via-drill', str(bus['drill'])], 'bus', hold=True)
     after_it = '; the chain continues from the board before it and fans the arrays out as usual'
@@ -1510,6 +1545,12 @@ def bus_step(ch, a):
         ch.end_step(result=base + '; laid no copper on its arrays: not kept', kept=False)
         ch.decide('bus', False, f"it laid no copper on {', '.join(bus['arrays'])}: "
                                 f"every bus came through as it came" + after_it)
+        return None
+    short = bus_shortfalls(summary)
+    if short:
+        said = 'not clean by its own grade: ' + '; '.join(short)
+        ch.end_step(result=f"{base}; {said}: not kept", kept=False)
+        ch.decide('bus', False, said + after_it)
         return None
     g0, g1 = ch.grade(before), ch.grade(out)
     if g1 is None or (g0 is not None and _improves(g0, g1)):
@@ -1531,6 +1572,41 @@ def bus_step(ch, a):
                 f"fanouts and the pair step", served=h['served'], protected=h['nets'],
               board=out)
     return h
+
+
+def bus_shortfalls(summary):
+    """Why the bus step's result is not clean by its own grade, one line per bus
+    ([] when it is): a bus whose process failed, one that left a net of its
+    own open, or one that left a violation on the board it handed on (route_bus's
+    summary, each bus's BUS grade line, bus_grade_fields). A walled ball is said
+    in the step's result, not counted here: the step's own far grade can read a
+    ball walled in that the chain still joins."""
+    buses = (summary or {}).get('buses') or []
+    if not buses:
+        return ['its summary names no bus']
+    out = []
+    for b in buses:
+        name = f"{b.get('src')}->{b.get('dest')}"
+        g = bus_grade_fields(b.get('grade'))
+        if b.get('exit') != 0:
+            out.append(f"{name} exited {b.get('exit')}")
+            continue
+        why = []
+        if _count(g.get('open')):
+            why.append(f"{g['open']} of its nets open")
+        if _count(g.get('drc')):
+            why.append(f"{g['drc']} violation(s) on the board")
+        if why:
+            out.append(f"{name}: " + ', '.join(why))
+    return out
+
+
+def _count(v):
+    """A grade line's count (0 for none or unreadable as one)."""
+    try:
+        return int(float(v or 0))
+    except (TypeError, ValueError):
+        return 0
 
 
 def costs_after_bus(ch, h, costs):
