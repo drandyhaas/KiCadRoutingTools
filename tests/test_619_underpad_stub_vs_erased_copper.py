@@ -670,7 +670,10 @@ BOARD_ROWS = [
     # U6.24 (SWCLK), joined to its via the same way, is no longer dropped.
     (ORANGE, "U3", (31, 31, 53), (1, 14, 11)),   # (27, 27, 58)
     (RP2350, "U6", (6, 6, 37), (2, 11, 1)),      # (6, 3, 41)
-    (TIGARD, "U3", (43, 43, 5), (0, 0, 4)),     # pad half only
+    # #2140: the joint side search escapes the GND pad the greedy staggers
+    # dropped (43 -> 44); /AD0, Net-(C23-Pad1), Net-(R7-Pad2) and VREG stay
+    # dropped, every emitted stub still clear of erased copper.
+    (TIGARD, "U3", (44, 44, 4), (0, 0, 4)),     # pad half only; (43, 43, 5)
     (WATCHY, "J3", (12, 12, 7), (0, 0, 9)),     # pad half only
 ]
 

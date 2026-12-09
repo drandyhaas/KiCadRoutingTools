@@ -261,12 +261,11 @@ class _LazySites:
                 self._seen.append(nxt)
                 yield nxt
             i += 1
-# #qfn-joint: search steps (pads visited plus sites accepted) per pad of a
-# side the joint side search may spend before the greedy result stands (a
-# work bound, not a geometric limit). Rejected site tests are not counted:
-# each step may rescan a pad's static sites against the run's vias, so the
-# cost is about this x pads x sites per pad x vias placed, and a side with no
-# better assignment spends all of it.
+# #qfn-joint: via site tests (each a `site_clears_run` call, accepted or
+# rejected, the precheck included) per pad of a side the joint side search
+# may spend before the greedy result stands. A work bound, not a geometric
+# limit: it caps the search at about this x pads x the cost of one greedy
+# trial's site test, however many ladder rungs re-run the side.
 _JOINT_SITE_TESTS_PER_PAD = 10
 
 
@@ -1790,9 +1789,9 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
         `trial`), nearest first, cutting every branch that can no longer
         place `need` pads, so only an assignment placing `need` or more is
         returned (idx->pos|None), else None. Runs only on a side the greedy configs left short, so a
-        side they escape fully is unchanged. `budget` caps the search steps (the
-        search is exponential in the worst case); when it runs out, the best
-        greedy result stands."""
+        side they escape fully is unchanged. `budget` caps the via site tests
+        (every branch point pays at least one; the search is exponential in
+        the worst case); when it runs out, the best greedy result stands."""
         n = len(pis)
         # A pad with no legal site against the committed vias alone has none
         # once more vias are placed, so it can only be served in-run by a
@@ -1800,16 +1799,26 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
         # branch that cannot reach `need` is cut.
         nets = [p.pad.net_id for p in pis]
         sites = [_LazySites(static_sites(p, 'near')) for p in pis]
+        budget = [_JOINT_SITE_TESTS_PER_PAD * n]
+
+        def legal(i, placed):
+            # `pin_sites` over the cached static sites, every run test paid
+            # from `budget`; stops when it runs out.
+            for site in sites[i]:
+                if budget[0] <= 0:
+                    return
+                budget[0] -= 1
+                if site_clears_run(pis[i], site, placed):
+                    yield (site[0], site[1])
+
         can = [nets.count(nets[i]) > 1
-               or next(pin_sites(pis[i], 'near', committed, sites[i]), None)
-               is not None
+               or next(legal(i, committed), None) is not None
                for i in range(n)]
         reach = [0] * (n + 1)
         for i in range(n - 1, -1, -1):
             reach[i] = reach[i + 1] + can[i]
-        if reach[0] < need:
+        if reach[0] < need or budget[0] <= 0:
             return None
-        budget = [_JOINT_SITE_TESTS_PER_PAD * n]
 
         def rec(i, placed, got_n, res):
             if i == n:
@@ -1825,10 +1834,8 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
                 got = rec(i + 1, placed, got_n + 1, res)
                 del res[i]
                 return got
-            budget[0] -= 1
             if can[i]:
-                for pos in pin_sites(pis[i], 'near', placed, sites[i]):
-                    budget[0] -= 1
+                for pos in legal(i, placed):
                     res[i] = pos
                     placed.append((pos[0], pos[1], pad.net_id,
                                    pad.global_x, pad.global_y))
@@ -1839,6 +1846,8 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
                         return got
                     if budget[0] <= 0:
                         return None
+            if budget[0] <= 0:
+                return None
             res[i] = None
             got = rec(i + 1, placed, got_n, res)
             del res[i]
