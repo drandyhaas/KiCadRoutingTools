@@ -253,6 +253,8 @@ def step_label(index, step):
     action = step["action"]
     if action == "fanout":
         kind = step.get("kind", "bga").upper()
+        if kind != "BGA" and (step.get("params") or {}).get("qfn_lattice"):
+            kind += " lattice"      # the QFN panel's lattice option (experimental)
         return f"{index}. Fanout {step.get('component')} ({kind})"
     if action == "optimize_caps":
         return f"{index}. Optimize decoupling cap placement"
@@ -1683,6 +1685,12 @@ class PlanExecutor:
             for index in self.indices[:self._completed]:
                 step = self.steps[index]
                 p = step.get('params') or {}
+                if step.get('action') == 'fanout' and p.get('qfn_lattice'):
+                    # The QFN lattice (awx/qfn_lattice.py) writes no floor of
+                    # its sizes: its output's project is its input's, but for
+                    # the net class an escalation declares, which the tab's
+                    # apply carries onto the board itself.
+                    continue
                 _keys = _FLOOR_KEYS
                 if step.get('action') == 'optimize_caps':
                     # #772: place_fanout_clearance's --board-edge-clearance

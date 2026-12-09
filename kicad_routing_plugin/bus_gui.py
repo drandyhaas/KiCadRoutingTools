@@ -146,9 +146,9 @@ class BusOptionsPanel(wx.Panel):
         self.bus_python = wx.TextCtrl(self, size=(150, -1))
         self.bus_python.SetHint("KiCad's python")
         self.bus_python.SetToolTip(
-            "The Python the bus step runs under (it needs OR-Tools). Empty: the "
-            "Python KiCad runs plugins with. The step never runs in KiCad's own "
-            "process.")
+            "The Python the bus step runs under (it needs OR-Tools), and the "
+            "Fanout tab's QFN lattice too. Empty: the Python KiCad runs plugins "
+            "with. Neither ever runs in KiCad's own process.")
         py.Add(self.bus_python, 1, wx.EXPAND)
         self.bus_python_btn = wx.Button(self, label="...", size=(30, -1))
         self.bus_python_btn.Bind(wx.EVT_BUTTON, self._browse_python)
