@@ -855,7 +855,14 @@ the plan with the chain's own settings for them
 (`awx_settings.CHAIN_PLAN_PADS`, which `CHAIN_ENV` holds); a rail's
 tie through the one gap two capacitor pads of another rail had for a via
 left that rail open at the end of the chain, on a board every other measure
-passed). The plan is asked of the
+passed), and the chain's own fanouts keep every escape they had
+(`fanout_ask`: `chain_fanouts.py` runs `chain_after_bus`'s own main --
+autoroute's plan of the board, each part's fanout ladder -- and stops it
+after the fanouts; asked of the board as it stood, and of the tied board
+only where a tie stands on the ground an escape takes, `_fanouts_lost`. A
+tie past the ends of two pads of a small four-sided part took their stubs:
+the chain kept the part's next rung, routed the whole board on its fine
+grid for it, and a rail shipped open). The plan is asked of the
 board as it stood and of the tied board while the tied board is graded --
 each check a process of its own beside the step's (`plan_boxed_start`,
 `beside`: `SIDE_PROCS` of them at most, a grade's three `check_drc` runs
@@ -871,7 +878,9 @@ A ball or a pad walled in loses the nearest tie piece whose copper taken
 away frees it, by the cage's own question (`_cage_ties`); a net left no way
 in the plan, or a supply pad left no place for its via, the ties on the way
 the plan found for it on the board untied (`plan_boxed_start`'s `ways`; a
-pad's own rail's ties stand). A tie goes by the piece (`pieces_of`: a rail
+pad's own rail's ties stand); an escape the chain's fanout of a part lost,
+the ties on the ground that escape takes on the board untied
+(`_escape_ways`). A tie goes by the piece (`pieces_of`: a rail
 run pad to pad a piece a span), and no distance round a pad decides which.
 The nets that plan has no way for on the group's board as its lanes left it
 are named in the log (`tests/test_622_supply_ties_packs.py`,

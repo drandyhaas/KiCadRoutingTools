@@ -800,7 +800,9 @@ def _route_buses(board, out, work, buses, k, rounds, inproc, log, json_out, feed
             # THE SUPPLY PADS BENEATH THE GROUP'S PARTS, tied by copper now that its lanes stand (_supply_ties)
             if os.path.isfile(step_out) and sj_.get('grade') and not sj_['grade'].get('dead'):
                 with _installed(_standing_sizes(cur, sj_, sizes)[0]):
-                    step_out, step_json, sj_ = _supply_ties(cur, step_out, step_json, sj_, grp, log)
+                    step_out, step_json, sj_ = _supply_ties(
+                        cur, step_out, step_json, sj_, grp, log,
+                        chain=dict(pre=board, buses=[b_ for g_ in groups.values() for b_ in g_], sizes=sizes))
             codes.append(code)
             for r_ in got or [dict(src=s, dest=g_[1], exit=None, grade=None, summary=None) for g_ in grp]:
                 runs.append(dict(src=r_['src'], dest=r_['dest'], exit=1 if r_['exit'] is None else r_['exit'],
@@ -1374,6 +1376,112 @@ def plan_boxed_start(path, pads=False):
     return answer
 
 
+def _fan_facts(sizes=None):
+    """what a fanout ask reads of the step's own state, read on the caller's thread (an ask may run on another:
+    beside): (the four sizes the chain is run with -- the step's own as it was given them, the active rules' for one
+    it was not --, the environment its process is given, the rules' clearance and grid)"""
+    import awx_settings
+    import rules as _rules
+    R, sz = _rules.active(), sizes or {}
+    four = [sz.get('clearance_ceiling') or sz.get('clearance') or R.clearance, sz.get('track_width') or R.track,
+            sz.get('via_size') or R.via_size, sz.get('via_drill') or R.via_drill]
+    return four, dict(awx_settings.environ()), R.clearance, R.grid
+
+
+def fanout_ask(pre, path, buses, facts, escapes=True):
+    """THE CHAIN'S OWN FANOUTS ASKED OF THE BOARD `path`, and waited for: chain_fanouts.py -- chain_after_bus's own
+    main, autoroute's plan of the board and each part's fanout ladder run on a copy of it, stopped at its first step
+    that is no fanout. `pre`: the board the bus step came in with (the hand-off is read off the two); `buses`
+    [(source, destinations)]: every bus of the step -- their parts are the step's own, laid yet or not; `facts`:
+    _fan_facts'. -> (chain_fanouts' "parts" {part: {rung, escaped, failed, runs, escapes}}, None where it did not
+    run; its seconds). `escapes` False: the copper each rung laid is not read back (an ask that is compared with
+    another's needs none). It reads no state of this process but its arguments, and prints nothing: a caller may
+    run it beside its own work (beside)"""
+    import shutil
+    import subprocess
+    from copy_board import SIBLING_EXTS
+    four, env = facts[0], facts[1]
+    tmp = tempfile.mkdtemp(prefix='fan_ask.', dir=os.path.dirname(os.path.abspath(path)))
+    try:
+        bus_b, rep_ = os.path.join(tmp, 'bus.kicad_pcb'), os.path.join(tmp, 'fanouts.json')
+        stem = path[:-len('.kicad_pcb')]
+        shutil.copyfile(path, bus_b)
+        for ext in SIBLING_EXTS:
+            if ext != '.kicad_pcb' and os.path.isfile(stem + ext):
+                shutil.copyfile(stem + ext, bus_b[:-len('.kicad_pcb')] + ext)
+        os.makedirs(os.path.join(tmp, 'bus.bus'))
+        with open(os.path.join(tmp, 'bus.bus', 'summary.json'), 'w', encoding='utf-8') as f:
+            json.dump({'buses': [dict(src=s_, dest=d_) for s_, d_ in buses]}, f)
+        arrays = sorted({r_ for s_, d_ in buses for r_ in [s_] + str(d_).split('+')})
+        argv = [sys.executable, '-X', 'utf8', os.path.join(HERE, 'chain_fanouts.py'), os.path.abspath(pre), bus_b,
+                rep_, '--sizes', ','.join(f'{v:g}' for v in four), *([] if escapes else ['--no-escapes']),
+                '--served', *arrays]
+        subprocess.run(argv, env=env, capture_output=True, text=True)
+        try:
+            with open(rep_, encoding='utf-8') as f:
+                doc = json.load(f)
+            return doc.get('parts') or {}, float(doc.get('secs') or 0.0)
+        except (OSError, ValueError):
+            return None, 0.0
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _escape_ways(fans, ids, clearance, grid):
+    """the escapes of the chain's fanouts `fans` (fanout_ask's parts) as field_ties.on_way reads a way: {(part, net
+    name): THE GROUND ONE ESCAPE TAKES -- its tracks a `grid` step at a time on their layers, its vias the places,
+    its own width and via, the rules' `clearance`; 'net' its net's id of `ids` {name: id}}"""
+    out = {}
+    for ref, f in (fans or {}).items():
+        for nm, e in (f.get('escapes') or {}).items():
+            runs = []
+            for x1, y1, x2, y2, _w, layer in e.get('tracks') or ():
+                n_ = max(1, int(math.ceil(math.hypot(x2 - x1, y2 - y1) / grid)))
+                runs.append((layer, [(x1 + (x2 - x1) * k_ / n_, y1 + (y2 - y1) * k_ / n_) for k_ in range(n_ + 1)]))
+            vias = e.get('vias') or ()
+            out[ref, nm] = dict(runs=runs, places=[(x, y) for x, y, _s in vias],
+                                half=max((t_[4] for t_ in e.get('tracks') or ()), default=0.0) / 2.0,
+                                via=max((v_[2] for v_ in vias), default=0.0), clearance=clearance, slack=0.0,
+                                net=ids.get(nm))
+    return out
+
+
+def _fanouts_lost(chain, tied_b, fans0, ways, tracks, vs, facts, seen=None):
+    """WHAT A TIE STEP'S TIES COST THE CHAIN'S FANOUTS: ([(part, [the nets whose escapes it loses])], the seconds
+    the ask took). `fans0`: the chain's fanouts asked of the board without the ties, `ways` their escapes
+    (_escape_ways); `tracks`, `vs` the ties. ONLY A PART WHOSE ESCAPES' GROUND A TIE STANDS ON IS ASKED AGAIN --
+    the fanout's own reach, measured (field_ties.on_way) -- and the chain's fanouts are run on TIED_B only where
+    there is one. A part is worse off where the ladder keeps a later rung than it kept without the ties, or escapes
+    fewer pads; the nets are those the rung kept without them leaves unescaped now and escaped then -- or, where
+    that rung names none (a graze, a rung not run), every escape of the part. `seen` (a set, kept by the caller
+    from call to call): the ties that stood on a part's escapes at an ask that found the part no worse off -- while
+    no other tie stands there the part is not asked again (a tie taken away costs a fanout nothing)"""
+    import field_ties
+    key = lambda o: (o['net_id'], o.get('layer', ''), o.get('start', (o.get('x'), o.get('y'))), o.get('end'))  # noqa: E731
+    on = collections.defaultdict(set)
+    for (ref, _nm), w in ways.items():
+        on[ref] |= {key(o) for o in field_ties.on_way(tracks, vs, w, own=w['net'])}
+    touched = sorted(ref for ref, ks in on.items() if ks and not (seen is not None and ks <= seen))
+    if not touched:
+        return [], 0.0
+    fans1, secs = fanout_ask(chain['pre'], tied_b, chain['buses'], facts, escapes=False)
+    if fans1 is None:
+        return [], secs
+    lost = []
+    for ref in touched:
+        a, b = fans0.get(ref) or {}, fans1.get(ref) or {}
+        ra, rb = a.get('rung'), b.get('rung')
+        if ra is None or not (rb is None or rb > ra or (b.get('escaped') or 0) < (a.get('escaped') or 0)):
+            if seen is not None:
+                seen |= on[ref]
+            continue
+        ua = next((set(r_['unescaped']) for r_ in a.get('runs') or () if r_['rung'] == ra), set())
+        ub = next((set(r_['unescaped']) for r_ in b.get('runs') or () if r_['rung'] == ra), None)
+        nets = sorted(ub - ua) if ub is not None and ub - ua else sorted(nm for r_, nm in ways if r_ == ref)
+        lost.append((ref, nets))
+    return lost, secs
+
+
 def _packs(path, sj, parts):
     """THE PACKS of a group (its summary SJ, its own parts `parts`) on the board `path`: the other parts a net of one
     of its buses has a pad on -- a termination pack, a pull-up at a lane's end -- and those nets' names on the board.
@@ -1462,7 +1570,7 @@ def _nearest_piece(pcb, name, pieces, own, gone=()):
     return list(best[1]) if best else []
 
 
-def _tie_gate(board, base_b, tied_b, tracks, vs, g, g0, names, boxed=(), ways0=None):
+def _tie_gate(board, base_b, tied_b, tracks, vs, g, g0, names, boxed=(), ways0=None, stubs=()):
     """WHAT A TIE STEP'S OWN TIES CUT OFF OR WALLED IN, ANSWERED -- one gate for the supply ties (_supply_ties) and for
     the ties of the loads the lanes cut (_cut_ties). BASE_B: the board the step's ties were laid on; TIED_B: that board
     with them (`tracks`, `vs` as field_ties._pass returns them), graded `g` where BASE_B graded `g0`; BOARD the board
@@ -1486,6 +1594,9 @@ def _tie_gate(board, base_b, tied_b, tracks, vs, g, g0, names, boxed=(), ways0=N
         standing on the way the plan found for it on BASE_B taken out (`ways0`; a pad's own rail's ties stand). A
         pad the plan asked no via on BASE_B (its pour joined it) has no such way: the tie piece of another rail
         nearest it goes, one a call, and the plan asked again says whether it was the one (_nearest_piece).
+      * AN ESCAPE THE CHAIN'S FANOUT OF A PART LOSES (`stubs` [(part, net name, the ground that escape takes on
+        BASE_B -- _escape_ways)]: the chain's own fanouts asked of both boards, _fanouts_lost) has the ties
+        standing on that ground taken out; a tie of the escape's own net stands.
     A tie goes by the PIECE (field_ties.pieces_of: a rail's run pad to pad is a piece a span).
 
     Returns (tracks, vs, told): the step's ties as they now stand, laid on TIED_B in place (a way laid for a load is
@@ -1513,7 +1624,7 @@ def _tie_gate(board, base_b, tied_b, tracks, vs, g, g0, names, boxed=(), ways0=N
                 told.append(f'the ties on the way {k} had into its island taken out')
     rest = [k for k in new if k not in cut]
     pcb = pieces = None
-    if rest or boxed or drop:
+    if rest or boxed or drop or stubs:
         pcb = parse_kicad_pcb_quiet(tied_b)
         pieces = field_ties.pieces_of(tracks, vs, _on_pad(pcb))
     if rest:
@@ -1543,6 +1654,16 @@ def _tie_gate(board, base_b, tied_b, tracks, vs, g, g0, names, boxed=(), ways0=N
         if near:
             told.append(f'the tie nearest {", ".join(near)} taken out (its pour joined it before the ties, and the '
                         f'plan has no place for its via with them)')
+    if stubs:
+        got = collections.OrderedDict()
+        for ref, nm, way in stubs:
+            hit = field_ties.on_way(tracks, vs, way, own=way.get('net'))
+            if hit:
+                drop += hit
+                got.setdefault(ref, []).append(nm.split('/')[-1])
+        if got:
+            told.append('the ties on the ground of the escapes the chain\'s fanout of '
+                        + '; '.join(f'{ref} lost ({", ".join(ns)})' for ref, ns in got.items()) + ' taken out')
     if drop:
         gone = {id(o) for o in drop}
         gone = {id(o) for pc in pieces if any(id(o) in gone for o in pc) for o in pc}
@@ -1553,7 +1674,7 @@ def _tie_gate(board, base_b, tied_b, tracks, vs, g, g0, names, boxed=(), ways0=N
     return tracks, vs, told
 
 
-def _supply_ties(board, step_out, step_json, sj, grp, log):
+def _supply_ties(board, step_out, step_json, sj, grp, log, chain=None):
     """THE SUPPLY PADS BENEATH A GROUP'S PARTS TIED BY COPPER after its lay (route_buses): on a copy of the group's
     board STEP_OUT (its summary SJ; BOARD the board the group came in with), every pad of another part on a poured
     net beneath one of the group's parts that only a pour of its own layer joins is given a track and a via of its
@@ -1564,7 +1685,12 @@ def _supply_ties(board, step_out, step_json, sj, grp, log):
     KEPT when the board grades no worse for it (board_grade: no more nets open, no more violations, no more balls
     or pads walled in); else the board stands as it was and the run says why. Returns (OUT, its summary's path, its
     summary): the tied board's, its summary the group's with the new `grade` and `supply_ties` {pads, tied, left,
-    tracks, vias, secs}; STEP_OUT's own where nothing was tied or the ties were not kept"""
+    tracks, vias, secs}; STEP_OUT's own where nothing was tied or the ties were not kept.
+
+    `chain` {'pre': the board the bus step came in with, 'buses': [(source, destinations)] every bus of the step,
+    'sizes': the step's own}: THE CHAIN'S OWN FANOUTS ARE ASKED TOO (fanout_ask, _fanouts_lost) -- of the board as it
+    stood and, where a tie stands on an escape's ground, of the tied board, both beside the first grade: an escape
+    the ties cost a part is a thing the gate answers, and a pass that still costs one is not kept"""
     import field_ties
     from copy_board import copy_board
     t0 = time.time()
@@ -1594,8 +1720,23 @@ def _supply_ties(board, step_out, step_json, sj, grp, log):
     # route step gives those vias in the same plan, and a tie through the one gap another rail's pads had for theirs
     # left that rail open at the end of the chain on a board every measure here passed)
     ask0, boxed0, ways0, pads0 = plan_boxed_start(step_out, pads=True), None, None, set()
+    # (...AND THE CHAIN'S OWN FANOUTS, asked of the board as it stood beside the plan's ask: a tie across the ground
+    # a small part's stub escapes take cost that part its rung, the board its routing grid and a rail its way)
+    fan0, fans0, fan_ways, fan_secs, fan_seen, facts = None, None, {}, 0.0, set(), None
+    if chain:
+        facts = _fan_facts(chain.get('sizes'))
+        ids_f = {n_.name: i_ for i_, n_ in parse_kicad_pcb_quiet(step_out).nets.items() if n_.name}
+        tr0, vs0 = list(got['tracks']), list(got['vs'])
+
+        def fan_job():
+            # (the two asks one after the other, beside the grade: the second only where a tie touches an escape)
+            f0, s0 = fanout_ask(chain['pre'], step_out, chain['buses'], facts)
+            w0 = _escape_ways(f0 or {}, ids_f, facts[2], facts[3])
+            lost, s1 = _fanouts_lost(chain, tied_b, f0 or {}, w0, tr0, vs0, facts, fan_seen)
+            return f0 or {}, w0, lost, s0 + s1
+        fan0 = beside(fan_job)
     names_ = sorted({n_ for _s, _d, ns_ in bus for n_ in ns_})
-    told, lap, new_w, new_b, new_p = [], 0, [], [], []
+    told, lap, new_w, new_b, new_p, new_f = [], 0, [], [], [], []
     while True:
         ask = plan_boxed_start(tied_b, pads=True) if ask0 or boxed0 is not None else None
         # (what the first grade writes of its own -- a parser's warnings of the board's parts -- held until the plan's
@@ -1619,13 +1760,22 @@ def _supply_ties(board, step_out, step_json, sj, grp, log):
         new_b = sorted((boxed or set()) - (boxed0 or set()))
         new_p = sorted(ask.pads() - pads0) if boxed is not None else []
         new_w = sorted(set(g['walled']['walled']) - set(g0['walled']['walled'])) if g0 is not None else []
-        if g0 is None or not (new_w or new_b or new_p) or rank(g)[:2] > rank(g0)[:2] or lap >= TIE_LAPS:
+        new_f = []
+        if fan0:
+            (fans0, fan_ways, new_f, secs_), fan0 = fan0(), None
+            fan_secs += secs_
+        elif fans0:
+            new_f, secs_ = _fanouts_lost(chain, tied_b, fans0, fan_ways, got['tracks'], got['vs'], facts, fan_seen)
+            fan_secs += secs_
+        if g0 is None or not (new_w or new_b or new_p or new_f) or rank(g)[:2] > rank(g0)[:2] or lap >= TIE_LAPS:
             break
         # WHAT THE TIES CUT OFF, WALLED IN OR LEFT NO WAY, ANSWERED BY THE MEASURE THAT NAMED IT (_tie_gate), and the
         # rest graded again: one tie of dozens closed the last way of a pad beside it, and the whole pass was thrown
         # away for it -- the rail pads of every pack with it
         tr2, vs2, did = _tie_gate(board, step_out, tied_b, got['tracks'], got['vs'], g, g0, names_,
-                                  boxed=new_b + new_p, ways0=ways0)
+                                  boxed=new_b + new_p, ways0=ways0,
+                                  stubs=[(ref, nm, fan_ways[ref, nm]) for ref, nets in new_f for nm in nets
+                                         if (ref, nm) in fan_ways])
         if not did:
             break
         pcb_t = parse_kicad_pcb_quiet(tied_b)
@@ -1641,19 +1791,25 @@ def _supply_ties(board, step_out, step_json, sj, grp, log):
             f'alone joined, or no copper, tied by copper -- {got["segments"]} tracks, {got["vias"]} vias'
             + (f'; {"; ".join(told)}' if told else '')
             + (f'; left: {", ".join(left)}' if left else ''))
-    if g0 is None or rank(g) > rank(g0) or new_b or new_p or not (got['segments'] or got['vias']):
+    if g0 is None or rank(g) > rank(g0) or new_b or new_p or new_f or not (got['segments'] or got['vias']):
         log(f'route_bus: supply ties: {said} -- NOT KEPT: the board graded {rank(g)} with them (nets open, violations, '
             f'walled) against {rank(g0) if g0 else "no grade"} without'
             + (f"; the route step's plan with no way for {', '.join(n_.split('/')[-1] for n_ in new_b)}" if new_b else '')
-            + (f"; the route step's plan with no place for the via of {', '.join(new_p)}" if new_p else ''))
+            + (f"; the route step's plan with no place for the via of {', '.join(new_p)}" if new_p else '')
+            + ("; the chain's fanout of " + '; '.join(f'{ref} with {len(ns)} escape(s) lost' for ref, ns in new_f)
+               if new_f else ''))
         return step_out, step_json, sj
     sj_new = dict(sj, grade=g, supply_ties=dict(pads=len(got['pads']), tied=[f'{r_}.{n_}' for r_, n_ in got['tied']],
                                                 left=left, tracks=got['segments'], vias=got['vias'],
-                                                secs=int(time.time() - t0)))
+                                                secs=int(time.time() - t0),
+                                                **({'fanout_ask_secs': round(fan_secs, 1),
+                                                    'fanout_ask_parts': sorted(fans0 or ())} if chain else {})))
     with open(js_new, 'w', encoding='utf-8') as f:
         json.dump(sj_new, f, indent=1)
     log(f'route_bus: supply ties: {said}; the board grades {rank(g)} (nets open, violations, walled), kept '
-        f'({int(time.time() - t0)} s)')
+        f'({int(time.time() - t0)} s'
+        + (f"; the chain's own fanouts asked of {len(fans0 or ())} part(s), {fan_secs:.0f} s of its processes"
+           if chain else '') + ')')
     return tied_b, js_new, sj_new
 
 

@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""THE FANOUTS THE CHAIN AFTER THE BUS STEP WOULD RUN ON A BOARD, RUN, AND NOTHING AFTER THEM.
+
+    python3 awx/chain_fanouts.py PRE_BUS BUS OUT.json [--sizes CLR,TRK,VIA,DRILL] [--served REF ...] [--no-escapes]
+
+chain_after_bus's own main -- autoroute's analysis and plan of BUS, the bus step's hand-off read off the two boards,
+each part's fanout ladder run and the rung of it kept: the chain's code, none of it copied here -- stopped at its
+first step that is not a fanout (the decap step, the pairs, the route). BUS has its summary beside it as
+chain_after_bus reads one. What the fanouts did is written to OUT.json:
+
+  {"parts": {REF: {"rung": the rung kept (null: none), "escaped": n, "failed": n,
+                   "runs": [{"rung": i, "escaped": n, "failed": n, "grazes": n, "unescaped": [net name]}],
+                   "escapes": {net name: {"tracks": [[x1, y1, x2, y2, width, layer]], "vias": [[x, y, size]]}}}},
+   "secs": seconds}
+
+`runs`: every rung the ladder ran, in order. `escapes`: the copper the rung kept laid, by net -- the board it wrote
+less the board it read: THE GROUND A PART'S ESCAPES TAKE (left out with --no-escapes: the asker reads none).
+
+For a step of the bus step that asks what its own copper costs the chain's fanouts (route_bus._supply_ties): a tie
+laid 0.15 mm past the ends of two pads of a small four-sided part took their stub escapes; the chain's fanout kept
+its next rung, under-pad vias; no fanout of the part then said where its escapes end, the whole board routed on its
+fine grid, and a rail shipped open three steps later -- on a board every measure of the bus step had passed.
+`--served`: parts read as the bus step's own whatever copper they carry yet -- mid-run a later group's arrays are
+bare, and the chain will find them served.
+"""
+import argparse
+import json
+import os
+import re
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import chain_after_bus as cab  # noqa: E402  (puts the router's modules on the path)
+
+#: The chain's steps that are a fanout's, or come before one (a part moved onto the grid).
+FAN_KINDS = ('pose', 'bga', 'qfn')
+
+
+class _Done(BaseException):
+    """the chain reached its first step after the fanouts"""
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    p.add_argument('pre_bus')
+    p.add_argument('bus')
+    p.add_argument('out_json')
+    p.add_argument('--sizes')
+    p.add_argument('--served', nargs='*', default=[])
+    p.add_argument('--no-escapes', action='store_true')
+    args = p.parse_args(argv)
+    t0 = time.time()
+    for k, v in cab.CHAIN_ENV.items():
+        os.environ.setdefault(k, v)
+    import autoroute as ar          # (after the settings, as chain_after_bus reads it)
+    runs, said = [], []
+    run0, decide0, handoff0 = ar.Chain.run, ar.Chain.decide, ar.bus_handoff
+
+    def run(self, kind, a, tag, *rest, **kw):
+        if kind not in FAN_KINDS:
+            raise _Done()
+        src = self.cur
+        got = run0(self, kind, a, tag, *rest, **kw)
+        runs.append(dict(kind=kind, tag=tag, input=src, out=got[0], summary=got[1] or {}))
+        return got
+
+    def decide(self, tag, kept, why, **extra):
+        said.append(dict(tag=tag, kept=kept, board=extra.get('board')))
+        return decide0(self, tag, kept, why, **extra)
+
+    def handoff(before, after, arrays):
+        h = handoff0(before, after, arrays)
+        h['served'] = sorted(set(h['served']) | (set(args.served) & set(arrays)))
+        return h
+    ar.Chain.run, ar.Chain.decide, ar.bus_handoff = run, decide, handoff
+    work = os.path.dirname(os.path.abspath(args.out_json))
+    try:
+        cab.main([args.pre_bus, args.bus, os.path.join(work, 'chain.kicad_pcb')]
+                 + (['--sizes', args.sizes] if args.sizes else []))
+    except _Done:
+        pass
+    finally:
+        ar.Chain.run, ar.Chain.decide, ar.bus_handoff = run0, decide0, handoff0
+
+    parts = {}
+    for r in runs:
+        m = re.fullmatch(r'fanout_(.+?)(?:_r(\d+))?', r['tag'])
+        if r['kind'] == 'pose' or not m:
+            continue
+        s = r['summary']
+        parts.setdefault(m.group(1), dict(rung=None, escaped=0, failed=0, runs=[], escapes={}))['runs'].append(
+            dict(rung=int(m.group(2) or 0), escaped=int(s.get('escaped') or 0), failed=int(s.get('failed') or 0),
+                 grazes=ar.rung_grazes(s), unescaped=sorted(s.get('unescaped_nets') or ()), out=r['out'],
+                 input=r['input']))
+    boards = {}
+
+    def copper(path):
+        if path not in boards:
+            from kicad_parser import parse_kicad_pcb
+            import contextlib
+            import io
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                b = parse_kicad_pcb(path)
+            name = {i: n.name for i, n in b.nets.items()}
+            boards[path] = (
+                {(name.get(s_.net_id, ''), s_.layer, round(s_.start_x, 4), round(s_.start_y, 4), round(s_.end_x, 4),
+                  round(s_.end_y, 4), round(s_.width, 4)) for s_ in b.segments if not getattr(s_, 'graphic', False)},
+                {(name.get(v.net_id, ''), round(v.x, 4), round(v.y, 4), round(v.size, 4)) for v in b.vias})
+        return boards[path]
+    for d in said:
+        m = re.fullmatch(r'fanout_(.+)', d['tag'] or '')
+        if not m or m.group(1) not in parts or not d['kept']:
+            continue
+        part = parts[m.group(1)]
+        kept = next((r for r in part['runs'] if r['out'] and r['out'] == d['board']), None)
+        if kept is None:
+            continue
+        part.update(rung=kept['rung'], escaped=kept['escaped'], failed=kept['failed'])
+        if args.no_escapes:
+            continue
+        (s0, v0), (s1, v1) = copper(kept['input']), copper(kept['out'])
+        for nm, layer, x1, y1, x2, y2, w in sorted(s1 - s0):
+            part['escapes'].setdefault(nm, dict(tracks=[], vias=[]))['tracks'].append([x1, y1, x2, y2, w, layer])
+        for nm, x, y, size in sorted(v1 - v0):
+            part['escapes'].setdefault(nm, dict(tracks=[], vias=[]))['vias'].append([x, y, size])
+    for part in parts.values():
+        for r in part['runs']:
+            r.pop('out', None)
+            r.pop('input', None)
+    with open(args.out_json, 'w', encoding='utf-8') as f:
+        json.dump(dict(parts=parts, secs=round(time.time() - t0, 1)), f, indent=1)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
