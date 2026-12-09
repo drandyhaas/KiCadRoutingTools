@@ -12,7 +12,7 @@ too large for its pins (0.3 mm clearance and track) so the lattice's escalation 
   layout   the QFN panel shows the option OFF, its escalation item 0 the lattice's own 'off', no partners, no cap room,
            and its controls greyed while it is off
   python   the lattice runs under the Bus tab's Python when it is set, else KiCad's own, probed in a child (its
-           modules need a newer Python than some KiCad builds bundle): KiCad's is reported with the reason it is
+           modules need numpy, shapely and the Rust router): KiCad's is reported with the reason it is
            not ready, where it is not
   off      with the option off, Fanout runs the stub fanout (qfn_fanout's engine) and never the lattice
   run      on, the tab's command is the CLI's, argument for argument (but the python and the work-folder paths); with
@@ -161,8 +161,8 @@ def main():
     sys.path[:0] = [REPO, os.path.join(REPO, 'py_router'), os.path.join(REPO, 'tests', 'gui_parity')]
     py = lattice_python()
     if py is None:
-        print("SKIP: no python here runs the lattice (its modules must load under it: a newer Python than some KiCad "
-              "builds bundle, numpy, shapely, the Rust router); pass --python PY or set KRT_BUS_PYTHON")
+        print("SKIP: no python here runs the lattice (its modules must load under it: numpy, shapely, "
+              "the Rust router); pass --python PY or set KRT_BUS_PYTHON")
         return 77
     print(f"the lattice's python: {py}", flush=True)
     keep = _arg('--keep')

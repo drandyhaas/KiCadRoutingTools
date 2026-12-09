@@ -98,9 +98,9 @@ def build_argv(python, board, out, part, partners=(), escalation=None, cap_room=
 
 
 #: The child-python probe, run in a child, never in KiCad's process: the
-#: lattice's modules load under it -- their source needs a newer Python than
-#: some KiCad builds bundle, and they need numpy, shapely and the Rust
-#: router's LatticeState -- with pcbnew kept out, as the bus step's probe
+#: lattice's modules load under it -- they need numpy, shapely and the Rust
+#: router's LatticeState, and their source parses under KiCad's own 3.9
+#: (tests/test_kicad_python_syntax.py) -- with pcbnew kept out, as the bus step's probe
 #: keeps it. Each problem a PROBLEM: line, the last line OK or NOT OK, in the
 #: bus probe's format (bus_progress.probe_verdict reads both).
 PROBE = r"""
