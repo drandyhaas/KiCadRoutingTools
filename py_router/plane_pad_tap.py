@@ -705,7 +705,13 @@ def make_local_window(pcb_data: PCBData, cx: float, cy: float,
 # window attributes -- plus config, net and arguments, and hands back a clone
 # of the stored map, so callers may mutate the result (corridor ghosts do).
 # KRT_TAP_MAP_CACHE sets the number of maps kept (0 disables the memo).
-_TAP_MAP_CACHE_SIZE = int(os.environ.get('KRT_TAP_MAP_CACHE', '96'))
+# Default 16, not 96: every kept entry is a full cloned obstacle map held for
+# the rest of the run, and the repeats are temporally local (ladder retries
+# rebuild the same window back-to-back), so a small LRU keeps ~96% of the
+# hits (watchy: 3348 builds at 16 vs 3204 at 96 over 6844 memo calls) while
+# holding ~1/6 of the clones. Measured peak RSS (wait4, interleaved):
+# esp_prog 220MB@96 -> 200MB@16, watchy 439MB@96 -> 398MB@16.
+_TAP_MAP_CACHE_SIZE = int(os.environ.get('KRT_TAP_MAP_CACHE', '16'))
 _SCALARS = (int, float, str, bool, type(None))
 
 

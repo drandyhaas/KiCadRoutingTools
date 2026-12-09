@@ -8863,8 +8863,11 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                             summary['pour_cut_exchange'] = {
                                 k: _cut9[k] for k in ('repaired', 'tried',
                                                       'time')}
-                        if _cut9['repaired']:
-                            _rep9 = set(_cut9['repaired'])
+                        if _cut9.get('whole'):
+                            # (a net the repair joined a piece of but left in
+                            # more than one keeps its links: the reconcile
+                            # still owes it the rest)
+                            _rep9 = set(_cut9['whole'])
                             _left9 = [l for l in _orc['remaining_links']
                                       if l[0] not in _rep9]
                             _orc['remaining'] = max(

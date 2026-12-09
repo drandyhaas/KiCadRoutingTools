@@ -1754,6 +1754,13 @@ connectors. `qfn_bench.py lattice` lays each and routes it.
 `tests/test_qfn_lattice.py` covers two lattices, a keep-out and the vias in
 solder.
 
+Measured on those 54 benches, `qfn_bench.py` at `--escalation fab` over three
+draws of each board against the grid (`--shift` none, `0.3,0` and `0,0.7`):
+6.0 nets open a draw with the lattice, 9.7 with `qfn_fanout.py`'s stubs and
+17.3 with no fanout. The lattice's boards carry about a third fewer vias than
+`qfn_fanout.py`'s (3,260 a draw against 4,835) and about a third of its
+narrowings (1,010 against 2,850).
+
 ### Building the zynq article
 
 The second bench is built from a public board: `ZYNQ7020_AD9364_V2` from

@@ -131,10 +131,10 @@ def repair_cut_pieces(board_file, links, movable, config, project_from=None, net
     from kicad_parser import board_uses_name_nets, is_immutable_copper, parse_kicad_pcb, pour_zones
     from kicad_writer import (generate_segment_sexpr, generate_via_sexpr, remove_segments_from_content,
                               remove_vias_from_content)
-    from net_rescue import _net_component_info, _rejoin_parts
+    from net_rescue import _net_component_info, _note_rungs, _rejoin_parts
 
     t0 = time.time()
-    out = {'repaired': [], 'tried': 0, 'time': 0.0, 'new_segments': [], 'new_vias': [],
+    out = {'repaired': [], 'whole': [], 'tried': 0, 'time': 0.0, 'new_segments': [], 'new_vias': [],
            'removed_segments': [], 'removed_vias': []}
     names = sorted({lk[0] for lk in links or ()})
     if not names or not movable:
@@ -279,7 +279,8 @@ def repair_cut_pieces(board_file, links, movable, config, project_from=None, net
                     _install(pcb1, cfg, cid1)
                     goal = _quiet(_net_component_info, pcb, cid)[0]
                     seg_ids, via_ids = {id(s) for s in pcb1.segments}, {id(v) for v in pcb1.vias}
-                    got = _quiet(_rejoin_parts, pcb1, cid1, cfg, _ncl(cfg), goal)
+                    rejoined = []
+                    got = _quiet(_rejoin_parts, pcb1, cid1, cfg, _ncl(cfg), goal, rejoined)
                     if got > goal:
                         log(f"  Cut-piece repair: {name}'s piece joined with {cname}'s route off the pour, but "
                             f"{cname} has no way round it ({got} part(s), {goal} before) -- undone")
@@ -319,6 +320,9 @@ def repair_cut_pieces(board_file, links, movable, config, project_from=None, net
                     out['new_segments'] += new_s
                     out['new_vias'] += new_v
                     out['repaired'].append(name)
+                    if after.get(name, 2) <= 1:
+                        out['whole'].append(name)
+                    _note_rungs(pcb1, cfg, rejoined, 'pour cut repair: a moved net joined again')
                     log(f"  Cut-piece repair: {name}'s piece at {piece['pads'][0].component_ref}."
                         f"{piece['pads'][0].pad_number} joined by moving {cname}'s route off it "
                         f"({len(take_s)} seg(s), {len(take_v)} via(s) taken; {len(new_s)} seg(s), "

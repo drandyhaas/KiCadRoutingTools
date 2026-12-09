@@ -138,10 +138,11 @@ def main():
         keyed = (all(o.net_id == ids['SIG'] for o in out['new_segments'] + out['removed_segments'])
                  and len(out['removed_segments']) == 1 and out['removed_segments'][0].layer == 'B.Cu'
                  and bool(out['new_segments']))
-        check("1. the pour is joined by moving the route: P in one piece by KiCad's refill, S in one part, S off "
+        check("1. the pour is joined by moving the route (and listed whole, so its links leave the reconcile): P in one piece by KiCad's refill, S in one part, S off "
               "the pour's layer where it crossed, its copper returned in the oracle's keys",
-              out['repaired'] == ['GND'] and n1 == 1 and sparts == 1 and not crossing and keyed,
-              f"repaired {out['repaired']}, GND {n0} -> {n1} piece(s), SIG {sparts} part(s), "
+              out['repaired'] == ['GND'] and out.get('whole') == ['GND'] and n1 == 1 and sparts == 1 and not crossing
+              and keyed,
+              f"repaired {out['repaired']}, whole {out.get('whole')}, GND {n0} -> {n1} piece(s), SIG {sparts} part(s), "
               f"{len(crossing)} crossing seg(s), -{len(out['removed_segments'])} +{len(out['new_segments'])} "
               f"seg(s); {[ln for ln in log if 'joined' in ln][:1]}")
     finally:
