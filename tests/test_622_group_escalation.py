@@ -111,8 +111,8 @@ check('1. a run at the floor: no rung', ladder('fab', **floor)[1] == [])
 
 # 2. the key
 def grade(n_open, drc=0, walled=0):
-    return {'grade': {'open': [f'N{i}' for i in range(n_open)], 'drc': {'n': drc},
-                      'walled': {'walled': [f'B{i}' for i in range(walled)]}}}
+    return {'board': BOARD, 'grade': {'open': [f'N{i}' for i in range(n_open)], 'drc': {'n': drc},
+                                    'walled': {'walled': [f'B{i}' for i in range(walled)]}}}
 
 
 check('2. (open, violations, walled)', rb._group_key(grade(2, 3, 1)) == (2, 3, 1))
@@ -286,8 +286,8 @@ def group_sj(td, buses, open_, drc=0, walled=0, tag=''):
         json.dump({'routed': [n for n in nets if n not in open_], 'refused': {n: 'open' for n in nets if n in open_}},
                   open(p_, 'w'))
         rows.append({'src': 'U1', 'dest': d_, 'exit': 0, 'routed': len(nets), 'grade': None, 'summary': p_})
-    return {'buses': rows, 'grade': {'open': sorted(open_), 'drc': {'n': drc},
-                                     'walled': {'walled': [f'B{i}' for i in range(walled)]}}}
+    return {'board': BOARD, 'buses': rows, 'grade': {'open': sorted(open_), 'drc': {'n': drc},
+                                                     'walled': {'walled': [f'B{i}' for i in range(walled)]}}}
 
 
 GRP = [('U1', 'A'), ('U1', 'B'), ('U1', 'C')]

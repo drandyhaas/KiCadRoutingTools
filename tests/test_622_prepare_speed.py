@@ -109,7 +109,9 @@ import pairs as _pairs  # noqa: E402
 
 def clashes_all(pcb, runs, layers, clear, why=None):
     """relayer.clashes as it was: every run against every segment and pad of each layer"""
+    from net_queries import KICAD_DRC_EPSILON_MM
     SLACK, seg_seg_dist = relayer.SLACK, relayer.seg_seg_dist
+    home = {k: {s.layer for s in segs} for k, (_n, segs) in runs.items()}
     moving = {id(s) for _nids, segs in runs.values() for s in segs}
     arr = lambda segs: (np.array([(s.start_x, s.start_y) for s in segs], float).reshape(-1, 2),   # noqa: E731
                         np.array([(s.end_x, s.end_y) for s in segs], float).reshape(-1, 2),
@@ -124,10 +126,11 @@ def clashes_all(pcb, runs, layers, clear, why=None):
         for k, (nids, _segs) in runs.items():
             a0, a1, ah = R[k]
             an = RN[k]
+            sl_ = SLACK if L in home[k] else KICAD_DRC_EPSILON_MM
             oth = [s for s in fixed if not (len(nids) == 1 and s.net_id in nids)]
             b0, b1, bh = arr(oth)
             foreign = an[:, None] != np.array([s.net_id for s in oth])[None, :]
-            close_ = ((seg_seg_dist(a0, a1, b0, b1) < ah[:, None] + bh[None, :] + clear - SLACK) & foreign) \
+            close_ = ((seg_seg_dist(a0, a1, b0, b1) < ah[:, None] + bh[None, :] + clear - sl_) & foreign) \
                 if len(oth) else None
             hit = close_ is not None and bool(close_.any())
             if hit and why is not None:
@@ -137,7 +140,7 @@ def clashes_all(pcb, runs, layers, clear, why=None):
                 why[(k, L)] = (f'segment {getattr(pcb.nets.get(o_.net_id), "name", None) or o_.net_id} '
                                f'({o_.start_x:.2f},{o_.start_y:.2f})-({o_.end_x:.2f},{o_.end_y:.2f}) w {o_.width:.3f}; '
                                f'run ({a0[i_][0]:.2f},{a0[i_][1]:.2f})-({a1[i_][0]:.2f},{a1[i_][1]:.2f}); centre gap '
-                               f'{g_:.3f} < {ah[i_] + bh[j_] + clear - SLACK:.3f}')
+                               f'{g_:.3f} < {ah[i_] + bh[j_] + clear - sl_:.3f}')
             for p in pads:
                 if hit:
                     break
@@ -145,12 +148,13 @@ def clashes_all(pcb, runs, layers, clear, why=None):
                 if own.all():
                     continue
                 hx, hy, t_ = p.size_x / 2, p.size_y / 2, _pairs.pad_tilt(p)
+                cr = min(_pairs.pad_corner_radius(p), hx, hy)
                 r0 = np.stack(_pairs.into_pad(a0[:, 0] - p.global_x, a0[:, 1] - p.global_y, t_), axis=1)
                 r1 = np.stack(_pairs.into_pad(a1[:, 0] - p.global_x, a1[:, 1] - p.global_y, t_), axis=1)
-                c = [(-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy)]
+                c = [(-hx + cr, -hy + cr), (hx - cr, -hy + cr), (hx - cr, hy - cr), (-hx + cr, hy - cr)]
                 e0, e1 = np.array(c, float), np.array(c[1:] + c[:1], float)
-                inside = ((np.abs(r0[:, 0]) <= hx) & (np.abs(r0[:, 1]) <= hy) & ~own).any()
-                hit = bool(inside or ((seg_seg_dist(r0, r1, e0, e1) < ah[:, None] + clear - SLACK).any(axis=1)
+                inside = ((_pairs.pad_distance(r0[:, 0], r0[:, 1], hx, hy, cr) <= 0) & ~own).any()
+                hit = bool(inside or ((seg_seg_dist(r0, r1, e0, e1) - cr < ah[:, None] + clear - sl_).any(axis=1)
                                       & ~own).any())
                 if hit and why is not None:
                     why[(k, L)] = (f'pad {p.component_ref}.{p.pad_number} {p.net_name or ""}'.rstrip()
@@ -164,7 +168,8 @@ def clashes_all(pcb, runs, layers, clear, why=None):
             if runs[k1][0] & runs[k2][0]:
                 continue
             (a0, a1, ah), (b0, b1, bh) = R[k1], R[k2]
-            if (seg_seg_dist(a0, a1, b0, b1) < ah[:, None] + bh[None, :] + clear - SLACK).any():
+            sl_ = SLACK if home[k1] & home[k2] else KICAD_DRC_EPSILON_MM
+            if (seg_seg_dist(a0, a1, b0, b1) < ah[:, None] + bh[None, :] + clear - sl_).any():
                 sep.append((k1, k2))
     return ban, sep
 
@@ -185,7 +190,8 @@ for t in range(40):
             global_x=x + 0.5 * j, global_y=y, size_x=rng.uniform(0.2, 0.8), size_y=rng.uniform(0.2, 0.8),
             layers=[rng.choice(LAYERS[:2] + ['*.Cu'])], pad_type=rng.choice(['smd', 'thru_hole', 'np_thru_hole']),
             net_id=rng.randint(0, 8), rect_rotation=rng.choice([0.0, 0.0, 45.0, 30.0]), component_ref=f'P{f}',
-            pad_number=str(j), net_name=f'N{j}') for j in range(2)])
+            pad_number=str(j), net_name=f'N{j}', shape=rng.choice(['rect', 'roundrect', 'circle', 'oval']),
+            roundrect_rratio=0.25) for j in range(2)])
     runs = {}
     for k in range(8):
         x, y = rng.uniform(0, W), rng.uniform(0, W)

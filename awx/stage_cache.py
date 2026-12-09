@@ -232,8 +232,10 @@ def main():
         os.remove(meta_p)
     for i, o in enumerate(outs):
         shutil.copyfile(o, os.path.join(entry, f'out{i}'))
-    open(os.path.join(entry, 'log'), 'w').write(log.getvalue())
-    json.dump({'script': script, 'args': sargs, **ev}, open(meta_p + '.tmp', 'w'), indent=0)
+    with open(os.path.join(entry, 'log'), 'w') as fh_w_:
+        fh_w_.write(log.getvalue())
+    with open(meta_p + '.tmp', 'w') as fh_w_:
+        json.dump({'script': script, 'args': sargs, **ev}, fh_w_, indent=0)
     os.replace(meta_p + '.tmp', meta_p)
     sys.exit(0)
 

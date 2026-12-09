@@ -25,7 +25,8 @@ sys.path.insert(0, os.path.join(HERE, '..', 'py_router'))
 import pairs as _pairs  # noqa: E402
 
 TOL = 1e-3                  # a stub's end, a segment's end and a via's centre: one point within this (mm)
-SLACK = 0.01                # (clashes) under the rule by more than this: the fanout's own grid lays a hair under it
+SLACK = 0.01                # (clashes) on the layer a run is laid on, under the rule by more than this: the fanout's
+                            # own grid lays a hair under it. On any other layer the rule is KiCad's (clashes)
 
 
 def barrels(pcb, nid, vias=None):
@@ -114,6 +115,25 @@ def seg_seg_dist(A0, A1, B0, B1):
     return np.sqrt(np.where(x, 0.0, d2))
 
 
+def _pad_polys(p):
+    """a custom pad's copper outlines on the board (check_drc grades such a pad by them, not its anchor's size)"""
+    return [q for q in (getattr(p, 'polygons', None) or ()) if len(q) >= 3]
+
+
+def _in_polys(P, polys):
+    """whether each point of P (n, 2) stands inside one of the outlines `polys` (even-odd, each on its own)"""
+    out = np.zeros(len(P), bool)
+    x, y = P[:, 0], P[:, 1]
+    for q in polys:
+        Q = np.asarray(q, float)
+        Q1 = np.roll(Q, -1, axis=0)
+        xi, yi, xj, yj = Q[:, 0][None], Q[:, 1][None], Q1[:, 0][None], Q1[:, 1][None]
+        cross = ((yi > y[:, None]) != (yj > y[:, None])) & \
+            (x[:, None] < (xj - xi) * (y[:, None] - yi) / np.where(yj == yi, 1e-12, yj - yi) + xi)
+        out |= (cross.sum(axis=1) % 2) == 1
+    return out
+
+
 def clashes(pcb, runs, layers, clear, why=None):
     """what a via end's run would stand beside on another layer. `runs` {key: (its nets' ids, its segments)} -- each
     end's runs to its vias (run_to_via), a pair's both legs. Returns (ban {key: the layers whose copper -- another net's
@@ -121,7 +141,15 @@ def clashes(pcb, runs, layers, clear, why=None):
     sep [(key, key): two runs within the rule of each other, so on different layers wherever they end]). Each run
     segment is held off every net's copper but its own -- a pair's partner leg's too: its ball on the surface, where
     the run moved was the relayer's, shorted the zynq LVDS bus's TX_D5_P onto TX_D5_N's ball, U1.Y14. `why`, a dict:
-    filled with {(key, layer): the copper that bans it -- 'segment NET' or 'pad REF.PAD NET', the first found}"""
+    filled with {(key, layer): the copper that bans it -- 'segment NET' or 'pad REF.PAD NET', the first found}.
+    THE RULE ON A LAYER THE RUN IS MOVED TO IS THE RULE ITSELF, to KiCad's own tolerance: SLACK (the fanout's grid a
+    hair under) holds only on the layer a run is laid on, beside the copper the fanout laid it against, and between two
+    runs laid on one layer. Moved, a run keeps its path and the copper beside it is another layer's, which nothing drew
+    it to: a run moved onto the back with SLACK stood 0.0819 from a capacitor's pad there, 0.09 asked, and KiCad's DRC
+    failed it"""
+    from net_queries import KICAD_DRC_EPSILON_MM
+    home = {k: {s.layer for s in segs} for k, (_n, segs) in runs.items()}
+    slack = lambda k, L: SLACK if L in home[k] else KICAD_DRC_EPSILON_MM     # noqa: E731
     moving = {id(s) for _nids, segs in runs.values() for s in segs}
     arr = lambda segs: (np.array([(s.start_x, s.start_y) for s in segs], float).reshape(-1, 2),
                         np.array([(s.end_x, s.end_y) for s in segs], float).reshape(-1, 2),
@@ -146,13 +174,16 @@ def clashes(pcb, runs, layers, clear, why=None):
         FN = np.array([s.net_id for s in fixed])
         FB = (np.minimum(F0[:, 0], F1[:, 0]), np.minimum(F0[:, 1], F1[:, 1]),
               np.maximum(F0[:, 0], F1[:, 0]), np.maximum(F0[:, 1], F1[:, 1]))
-        # (a pad's reach from its centre: its half diagonal, whatever its tilt)
+        # (a pad's reach from its centre: its half diagonal, whatever its tilt -- a custom pad's, its outlines')
         PX = np.array([p.global_x for p in pads], float)
         PY = np.array([p.global_y for p in pads], float)
-        PR = np.array([math.hypot(p.size_x / 2, p.size_y / 2) for p in pads], float)
+        PR = np.array([max([math.hypot(p.size_x / 2, p.size_y / 2)]
+                           + [math.hypot(x_ - p.global_x, y_ - p.global_y) for q in _pad_polys(p) for x_, y_ in q])
+                       for p in pads], float)
         for k, (nids, _segs) in runs.items():
             a0, a1, ah = R[k]
             an = RN[k]
+            sl_ = slack(k, L)
             if k in RB:
                 x0_, y0_, x1_, y1_, hm_ = RB[k]
                 gap_ = hm_ + FH + clear + 1e-6
@@ -168,7 +199,7 @@ def clashes(pcb, runs, layers, clear, why=None):
             oth = [fixed[i_] for i_ in ix_]
             b0, b1, bh = F0[ix_], F1[ix_], FH[ix_]
             foreign = an[:, None] != np.array([s.net_id for s in oth])[None, :]
-            close_ = ((seg_seg_dist(a0, a1, b0, b1) < ah[:, None] + bh[None, :] + clear - SLACK) & foreign) \
+            close_ = ((seg_seg_dist(a0, a1, b0, b1) < ah[:, None] + bh[None, :] + clear - sl_) & foreign) \
                 if len(oth) else None
             hit = close_ is not None and bool(close_.any())
             if hit and why is not None:
@@ -178,7 +209,7 @@ def clashes(pcb, runs, layers, clear, why=None):
                 why[(k, L)] = (f'segment {getattr(pcb.nets.get(o_.net_id), "name", None) or o_.net_id} '
                                f'({o_.start_x:.2f},{o_.start_y:.2f})-({o_.end_x:.2f},{o_.end_y:.2f}) w {o_.width:.3f}; '
                                f'run ({a0[i_][0]:.2f},{a0[i_][1]:.2f})-({a1[i_][0]:.2f},{a1[i_][1]:.2f}); centre gap '
-                               f'{g_:.3f} < {ah[i_] + bh[j_] + clear - SLACK:.3f}')
+                               f'{g_:.3f} < {ah[i_] + bh[j_] + clear - sl_:.3f}')
             for p, pn_ in zip(pads, pnear_):
                 if hit:
                     break
@@ -187,16 +218,28 @@ def clashes(pcb, runs, layers, clear, why=None):
                 own = an == p.net_id
                 if own.all():
                     continue
-                # (the run in the pad's own frame, where its copper is the axis-aligned box: read on the board's
-                # axes, a 0402 turned 45 degrees stood 0.1 mm short of its corners, and a dog-bone's run moved onto
-                # its layer 0.053 mm off it, 0.1 asked)
-                hx, hy, t_ = p.size_x / 2, p.size_y / 2, _pairs.pad_tilt(p)
-                r0 = np.stack(_pairs.into_pad(a0[:, 0] - p.global_x, a0[:, 1] - p.global_y, t_), axis=1)
-                r1 = np.stack(_pairs.into_pad(a1[:, 0] - p.global_x, a1[:, 1] - p.global_y, t_), axis=1)
-                c = [(-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy)]
-                e0, e1 = np.array(c, float), np.array(c[1:] + c[:1], float)
-                inside = ((np.abs(r0[:, 0]) <= hx) & (np.abs(r0[:, 1]) <= hy) & ~own).any()
-                hit = bool(inside or ((seg_seg_dist(r0, r1, e0, e1) < ah[:, None] + clear - SLACK).any(axis=1)
+                # (the pad's COPPER as check_drc grades it: a custom pad's outlines, else its rectangle with its
+                # corners rounded (pairs.pad_corner_radius) -- the run read against the rectangle the corners leave,
+                # that radius off it. Read as its square box, a round ball's corner stood 0.05 mm nearer a run than
+                # its copper, which the rule itself on a layer moved to refuses)
+                polys = _pad_polys(p)
+                if polys:
+                    e0 = np.array([q[i] for q in polys for i in range(len(q))], float)
+                    e1 = np.array([q[(i + 1) % len(q)] for q in polys for i in range(len(q))], float)
+                    r0, r1, cr = a0, a1, 0.0
+                    inside = (_in_polys(r0, polys) & ~own).any()
+                else:
+                    # (the run in the pad's own frame, where its copper is axis-aligned: read on the board's axes, a
+                    # 0402 turned 45 degrees stood 0.1 mm short of its corners, and a dog-bone's run moved onto its
+                    # layer 0.053 mm off it, 0.1 asked)
+                    hx, hy, t_ = p.size_x / 2, p.size_y / 2, _pairs.pad_tilt(p)
+                    cr = min(_pairs.pad_corner_radius(p), hx, hy)
+                    r0 = np.stack(_pairs.into_pad(a0[:, 0] - p.global_x, a0[:, 1] - p.global_y, t_), axis=1)
+                    r1 = np.stack(_pairs.into_pad(a1[:, 0] - p.global_x, a1[:, 1] - p.global_y, t_), axis=1)
+                    c = [(-hx + cr, -hy + cr), (hx - cr, -hy + cr), (hx - cr, hy - cr), (-hx + cr, hy - cr)]
+                    e0, e1 = np.array(c, float), np.array(c[1:] + c[:1], float)
+                    inside = ((_pairs.pad_distance(r0[:, 0], r0[:, 1], hx, hy, cr) <= 0) & ~own).any()
+                hit = bool(inside or ((seg_seg_dist(r0, r1, e0, e1) - cr < ah[:, None] + clear - sl_).any(axis=1)
                                       & ~own).any())
                 if hit and why is not None:
                     why[(k, L)] = (f'pad {p.component_ref}.{p.pad_number} {p.net_name or ""}'.rstrip()
@@ -210,7 +253,10 @@ def clashes(pcb, runs, layers, clear, why=None):
             if runs[k1][0] & runs[k2][0]:
                 continue
             (a0, a1, ah), (b0, b1, bh) = R[k1], R[k2]
-            if (seg_seg_dist(a0, a1, b0, b1) < ah[:, None] + bh[None, :] + clear - SLACK).any():
+            # (two runs laid on one layer stand as the fanout laid them; laid on two, wherever they meet is a layer
+            # one of them moved to)
+            sl_ = SLACK if home[k1] & home[k2] else KICAD_DRC_EPSILON_MM
+            if (seg_seg_dist(a0, a1, b0, b1) < ah[:, None] + bh[None, :] + clear - sl_).any():
                 sep.append((k1, k2))
     return ban, sep
 

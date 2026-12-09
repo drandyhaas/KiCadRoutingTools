@@ -37,7 +37,8 @@ if '--hot' in sys.argv:
     for c_ in geo.get('conflicts', ()):
         if c_.get('frame') == 'snap':
             hot.append([float(c_['xy'][0]), float(c_['xy'][1]), 'SNAP', list(c_['lanes'])])
-    json.dump({'hot': hot}, open(sys.argv[sys.argv.index('--hot') + 1], 'w'))
+    with open(sys.argv[sys.argv.index('--hot') + 1], 'w') as fh_w_:
+        json.dump({'hot': hot}, fh_w_)
 lanes = set(geo['lanes'])
 
 SUMMARY = {'PITCH': r'^PITCH (\d+) pair\(s\) short', 'DIVE': r'^DIVE \d+ planned via sites.*failing: (\{.*\})',

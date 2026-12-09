@@ -76,7 +76,8 @@ def via(x, y, net, size=0.45):
 
 
 def pad(x, y, net, layers=('F.Cu',), size=0.4, kind='smd'):
-    return NS(global_x=x, global_y=y, size_x=size, size_y=size, layers=list(layers), pad_type=kind, net_id=net)
+    return NS(global_x=x, global_y=y, size_x=size, size_y=size, layers=list(layers), pad_type=kind, net_id=net,
+              shape='rect')
 
 
 # net 1: a dog-bone -- its pad at (0, 0), a neck on F.Cu to its via at (0.4, 0.4), then its run on B.Cu out to (3, 0.4)
@@ -130,7 +131,7 @@ check(not ban6, 'the run\'s own net\'s pad bans nothing')
 # a pad turned 45 degrees (a 0402's 0.46 x 0.4, rect_rotation -45): its corner reaches 0.304 below its centre, where
 # its box on the board's axes stopped at 0.2 -- a run 0.375 below the centre 0.021 off its copper, 0.09 asked
 tilted = lambda y: NS(global_x=2.0, global_y=y, size_x=0.46, size_y=0.4, rect_rotation=-45.0, layers=['F.Cu'],
-                      pad_type='smd', net_id=7)
+                      pad_type='smd', net_id=7, shape='rect')
 banT, _ = relayer.clashes(NS(segments=list(runA), vias=[], footprints={'C1': NS(pads=[tilted(0.375)])}),
                           {'A': ({1}, runA)}, L3, CL)
 check(banT.get('A') == {'F.Cu'}, 'a pad turned 45 degrees bans F.Cu where its corner comes within the rule')

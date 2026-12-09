@@ -3661,5 +3661,6 @@ for (k_, pa_, pb_, labs_) in BREACH:
         res['lcuts'].append(c_)
 res['changes'] = {n: list(chg.get(n, [])) for n in res['lanes']}
 if OUT != '/dev/null':
-    json.dump(res, open(OUT, 'w'))
+    with open(OUT, 'w') as fh_w_:
+        json.dump(res, fh_w_)
     log(f'wrote {OUT}: {len(res["lanes"])} lanes, {len(res["vias"])} vias; via cuts {[(c_["lane"], round(c_["u"], 2)) for c_ in res["vcuts"]]}')

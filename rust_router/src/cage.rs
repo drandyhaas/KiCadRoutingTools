@@ -3,7 +3,9 @@
 //! via fits on every layer or at a via of the net's own -- and `far_cage_test` (`_far_caged`), the same question over
 //! the whole way to the net's pads off the ball's part, at the end of this file. The Python's raster
 //! (placement/reachability.py's slack field per layer: `_capsule`, `_rect`, `_region` stamped on the cells' centres,
-//! one clearance class), with its answer cell for cell:
+//! one clearance class), with its answer cell for cell -- but for a pad's copper, stamped as check_drc grades it (a
+//! circle round, an oval or a roundrect with its corners' arcs, a custom pad by its outlines) where the slack field
+//! stamps the pad's rectangle:
 //!
 //! - the room a cell has is the clearance-adjusted distance to the nearest foreign copper, D = min(sqrt(e) * step -
 //!   clearance, open room), e the squared distance in cells (scipy's exact transform), -1 on copper. Every test the
@@ -184,10 +186,14 @@ impl Raster {
         }
     }
 
-    /// reachability._rect: a pad's rectangle (`reach` its half diagonal, as the Python's math.hypot gave it; a tilted
-    /// pad's cosine and sine of minus its residual angle)
+    /// a pad's copper as check_drc grades it (point_to_pad_distance): its rectangle with corners rounded at `r`
+    /// (check_drc.pad_corner_radius -- half the short side for a circle or an oval, the ratio of a roundrect, 0 for a
+    /// plain rectangle), a cell stamped where its centre lies on the copper. `reach` its half diagonal; a tilted pad's
+    /// cosine and sine of minus its residual angle. With `r` 0 this is reachability._rect, cell for cell; a round
+    /// ball stamped as its square read the via sites between an array's balls as having no room (0.101 against the
+    /// 0.149 a 0.23 mm ball at a 0.5 mm pitch leaves at a 0.09 clearance) and walled in balls a via escapes
     #[allow(clippy::too_many_arguments)]
-    fn rect(&self, g: &mut Bits, cx: f64, cy: f64, sx: f64, sy: f64, reach: f64, tilt: bool, c: f64, s: f64) {
+    fn rect(&self, g: &mut Bits, cx: f64, cy: f64, sx: f64, sy: f64, reach: f64, tilt: bool, c: f64, s: f64, r: f64) {
         let (w, h) = (self.w as i64, self.h as i64);
         let gx0 = pyint((cx - reach - self.vx0) / self.step).max(0);
         let gx1 = (pyint((cx + reach - self.vx0) / self.step) + 2).min(w);
@@ -198,12 +204,20 @@ impl Raster {
         }
         let hx = sx / 2.0;
         let hy = sy / 2.0;
+        // (the straight sides' half lengths: past them a corner's arc)
+        let (ix, iy) = (hx - r, hy - r);
         for ys in gy0..gy1 {
             let py0 = self.vy0 + (ys as f64 + 0.5) * self.step - cy;
             for xs in gx0..gx1 {
                 let px0 = self.vx0 + (xs as f64 + 0.5) * self.step - cx;
                 let (px, py) = if tilt { (px0 * c - py0 * s, px0 * s + py0 * c) } else { (px0, py0) };
                 if px.abs() <= hx && py.abs() <= hy {
+                    if r > 0.0 {
+                        let (ax, ay) = (px.abs() - ix, py.abs() - iy);
+                        if ax > 0.0 && ay > 0.0 && ax.hypot(ay) > r {
+                            continue;
+                        }
+                    }
                     g.set(xs as usize, ys as usize);
                 }
             }
@@ -290,6 +304,7 @@ struct Copper<'a> {
     pads: ArrayView2<'a, f64>,
     pad_mask: ArrayView1<'a, i64>,
     pad_net: ArrayView1<'a, i64>,
+    pad_polys: &'a [(usize, Vec<(f64, f64)>)],
     keepouts: &'a [(i64, Vec<(f64, f64)>, Vec<Vec<(f64, f64)>>)],
 }
 
@@ -336,6 +351,12 @@ fn fields(
     let mut own: Vec<Bits> = Vec::with_capacity(nl);
     let mut free: Vec<Bits> = Vec::with_capacity(nl);
     let mut via_ok = Bits::new(w, h);
+    let mut has_poly = vec![false; cu.pads.nrows()];
+    for (i, poly) in cu.pad_polys {
+        if *i < has_poly.len() && poly.len() >= 3 {
+            has_poly[*i] = true;
+        }
+    }
     // the via sites: the route step's tap grid
     for &cy in tap_y {
         for &cx in tap_x {
@@ -365,12 +386,21 @@ fn fields(
                         cu.holes[[i, 4]]);
         }
         for i in 0..cu.pads.nrows() {
-            if (cu.pad_mask[i] >> bl) & 1 == 0 {
+            if (cu.pad_mask[i] >> bl) & 1 == 0 || has_poly[i] {
                 continue;
             }
             let g = if cu.pad_net[i] == own_net { &mut o } else { &mut occ };
             ras.rect(g, cu.pads[[i, 0]], cu.pads[[i, 1]], cu.pads[[i, 2]], cu.pads[[i, 3]], cu.pads[[i, 4]],
-                     cu.pads[[i, 5]] != 0.0, cu.pads[[i, 6]], cu.pads[[i, 7]]);
+                     cu.pads[[i, 5]] != 0.0, cu.pads[[i, 6]], cu.pads[[i, 7]], cu.pads[[i, 8]]);
+        }
+        // (a custom or chamfered pad: its own outlines, as check_drc reads them)
+        for (i, poly) in cu.pad_polys {
+            let i = *i;
+            if i >= cu.pads.nrows() || (cu.pad_mask[i] >> bl) & 1 == 0 || poly.len() < 3 {
+                continue;
+            }
+            let g = if cu.pad_net[i] == own_net { &mut o } else { &mut occ };
+            ras.region(g, poly, &[]);
         }
         for (mask, poly, hs) in cu.keepouts {
             if (mask >> bl) & 1 != 0 && poly.len() >= 3 {
@@ -434,7 +464,9 @@ fn fields(
 ///   segs  N x 5 (x0, y0, x1, y1, half width), seg_layer, seg_net, seg_keep (a wall whatever the ball's net)
 ///   vias  M x 3 (x, y, half size), via_net, via_keep
 ///   holes K x 5 (x0, y0, x1, y1, r): the NPTH drills (pad_drill_capsule), every layer
-///   pads  P x 8 (cx, cy, sx, sy, reach, tilted, cos, sin), pad_mask (pad_on_layer), pad_net
+///   pads  P x 9 (cx, cy, sx, sy, reach, tilted, cos, sin, corner radius), pad_mask (pad_on_layer), pad_net
+///   pad_polys [(pad index, outline)]: a custom or chamfered pad's copper outlines (Pad.polygons), stamped for its
+///         rectangle
 ///   keepouts [(layer mask, polygon, holes)]: the rule areas no track may cross
 ///   order: the layers in the Python's order (the ball's home first), as board layer indices
 ///   npads Q x 3 (cell x, cell y, board layer mask: the layers it is joined on) of the net's pads
@@ -457,6 +489,7 @@ pub fn cage_test(
     pads: PyReadonlyArray2<f64>,
     pad_mask: PyReadonlyArray1<i64>,
     pad_net: PyReadonlyArray1<i64>,
+    pad_polys: Vec<(usize, Vec<(f64, f64)>)>,
     keepouts: Vec<(i64, Vec<(f64, f64)>, Vec<Vec<(f64, f64)>>)>,
     own_net: i64,
     clearance: f64,
@@ -482,6 +515,7 @@ pub fn cage_test(
         pads: pads.as_array(),
         pad_mask: pad_mask.as_array(),
         pad_net: pad_net.as_array(),
+        pad_polys: &pad_polys,
         keepouts: &keepouts,
     };
     let (vias, via_net) = (cu.vias, cu.via_net);
@@ -601,14 +635,266 @@ pub fn cage_test(
     true
 }
 
+/// THE FAR TEST'S VIA SITES, MEASURED ON THE WALLS' OWN SHAPES. The raster's room at a cell is the distance from its
+/// centre to the nearest cell centre on foreign copper: it reads a wall up to a cell nearer than it is, and a site's
+/// cell centre stands up to half a cell's diagonal off the tap grid's point the route step drops its via on. A gap of
+/// a via and its clearances short by 0.025 mm read as a via site, and the far test found a two-pad net's way out
+/// through two such vias, 0.075 mm from two lanes at a clearance of 0.1, where the route step found none; a margin of
+/// a cell read the other way where an array's dogbone site had 0.018 mm to spare. So a tap cell the raster passes --
+/// at the via's need less half a cell's diagonal, which no site the shapes pass fails -- is asked once more, when the
+/// walk reaches it: the via, at the tap grid's own point, against every foreign wall in reach on every layer (a
+/// track's or a hole's capsule, a via's disc, a pad's rounded rectangle or its outlines, a rule area), each at the
+/// clearance
+struct ViaSites<'a> {
+    cu: &'a Copper<'a>,
+    clearance: f64,
+    vneed: f64,
+    // (the route step's finest grid: a pad's corner keeps half its cell more, a via is held off from its cell)
+    fine: f64,
+    has_poly: Vec<bool>,
+    col_mm: Vec<Vec<f64>>,
+    row_mm: Vec<Vec<f64>>,
+    // (the walls by bucket: their reach grown by the via's need and the clearance)
+    bx0: f64,
+    by0: f64,
+    bs: f64,
+    bw: usize,
+    bh: usize,
+    buckets: Vec<Vec<(u8, u32)>>,
+    memo: std::collections::HashMap<usize, bool>,
+}
+
+/// the distance from (px, py) to the segment (x0, y0)-(x1, y1)
+#[inline]
+fn seg_dist(px: f64, py: f64, x0: f64, y0: f64, x1: f64, y1: f64) -> f64 {
+    let (dx, dy) = (x1 - x0, y1 - y0);
+    let l2 = dx * dx + dy * dy;
+    if l2 < 1e-12 {
+        return (px - x0).hypot(py - y0);
+    }
+    let t = (((px - x0) * dx + (py - y0) * dy) / l2).max(0.0).min(1.0);
+    (px - (x0 + t * dx)).hypot(py - (y0 + t * dy))
+}
+
+/// the distance from (px, py) to a polygon's outline (and its holes'), negative inside it
+fn poly_dist(px: f64, py: f64, poly: &[(f64, f64)], holes: &[Vec<(f64, f64)>]) -> f64 {
+    let mut d = f64::INFINITY;
+    let mut edges = |p: &[(f64, f64)]| {
+        let n = p.len();
+        for i in 0..n {
+            let (a, b) = (p[i], p[(i + n - 1) % n]);
+            d = d.min(seg_dist(px, py, a.0, a.1, b.0, b.1));
+        }
+    };
+    edges(poly);
+    for hole in holes {
+        if hole.len() >= 3 {
+            edges(hole);
+        }
+    }
+    let mut inside = pip(px, py, poly);
+    if inside {
+        for hole in holes {
+            if hole.len() >= 3 && pip(px, py, hole) {
+                inside = false;
+            }
+        }
+    }
+    if inside {
+        -d
+    } else {
+        d
+    }
+}
+
+impl<'a> ViaSites<'a> {
+    #[allow(clippy::too_many_arguments)]
+    fn new(cu: &'a Copper<'a>, ras: &Raster, nl: usize, own_net: i64, clearance: f64, vneed: f64, fine: f64,
+           tap_x: &[i64], tap_y: &[i64], tap_mx: &[f64], tap_my: &[f64]) -> ViaSites<'a> {
+        let (w, h) = (ras.w, ras.h);
+        let mut col_mm: Vec<Vec<f64>> = vec![Vec::new(); w];
+        let mut row_mm: Vec<Vec<f64>> = vec![Vec::new(); h];
+        for (c, x) in tap_x.iter().zip(tap_mx) {
+            if *c >= 0 && (*c as usize) < w {
+                col_mm[*c as usize].push(*x);
+            }
+        }
+        for (c, y) in tap_y.iter().zip(tap_my) {
+            if *c >= 0 && (*c as usize) < h {
+                row_mm[*c as usize].push(*y);
+            }
+        }
+        let mut has_poly = vec![false; cu.pads.nrows()];
+        for (i, poly) in cu.pad_polys {
+            if *i < has_poly.len() && poly.len() >= 3 {
+                has_poly[*i] = true;
+            }
+        }
+        let full: i64 = if nl >= 63 { -1 } else { (1i64 << nl) - 1 };
+        let bs = 0.5f64;
+        let (bx0, by0) = (ras.vx0, ras.vy0);
+        let bw = ((w as f64 * ras.step) / bs).ceil() as usize + 1;
+        let bh = ((h as f64 * ras.step) / bs).ceil() as usize + 1;
+        let mut vs = ViaSites {
+            cu, clearance, vneed, fine, has_poly, col_mm, row_mm, bx0, by0, bs, bw, bh,
+            buckets: vec![Vec::new(); bw * bh], memo: std::collections::HashMap::new(),
+        };
+        let grow = vneed + clearance + fine + 1e-6;
+        let put = |vs: &mut ViaSites, kind: u8, i: usize, x0: f64, y0: f64, x1: f64, y1: f64| {
+            let gx0 = ((x0 - grow - vs.bx0) / vs.bs).floor().max(0.0) as usize;
+            let gy0 = ((y0 - grow - vs.by0) / vs.bs).floor().max(0.0) as usize;
+            let gx1 = ((x1 + grow - vs.bx0) / vs.bs).floor();
+            let gy1 = ((y1 + grow - vs.by0) / vs.bs).floor();
+            if gx1 < 0.0 || gy1 < 0.0 {
+                return;
+            }
+            let (gx1, gy1) = ((gx1 as usize).min(vs.bw - 1), (gy1 as usize).min(vs.bh - 1));
+            for gy in gy0..=gy1 {
+                for gx in gx0..=gx1 {
+                    vs.buckets[gy * vs.bw + gx].push((kind, i as u32));
+                }
+            }
+        };
+        for i in 0..cu.segs.nrows() {
+            if (cu.seg_layer[i] as usize) >= nl || !cu.seg_keep[i] || cu.seg_net[i] == own_net {
+                continue;
+            }
+            let (x0, y0, x1, y1, r) = (cu.segs[[i, 0]], cu.segs[[i, 1]], cu.segs[[i, 2]], cu.segs[[i, 3]],
+                                       cu.segs[[i, 4]]);
+            put(&mut vs, 0, i, x0.min(x1) - r, y0.min(y1) - r, x0.max(x1) + r, y0.max(y1) + r);
+        }
+        for i in 0..cu.vias.nrows() {
+            if !cu.via_keep[i] || cu.via_net[i] == own_net {
+                continue;
+            }
+            let (x, y, r) = (cu.vias[[i, 0]], cu.vias[[i, 1]], cu.vias[[i, 2]]);
+            put(&mut vs, 1, i, x - r, y - r, x + r, y + r);
+        }
+        for i in 0..cu.holes.nrows() {
+            let (x0, y0, x1, y1, r) = (cu.holes[[i, 0]], cu.holes[[i, 1]], cu.holes[[i, 2]], cu.holes[[i, 3]],
+                                       cu.holes[[i, 4]]);
+            put(&mut vs, 2, i, x0.min(x1) - r, y0.min(y1) - r, x0.max(x1) + r, y0.max(y1) + r);
+        }
+        for i in 0..cu.pads.nrows() {
+            if cu.pad_mask[i] & full == 0 || cu.pad_net[i] == own_net {
+                continue;
+            }
+            let (x, y, reach) = (cu.pads[[i, 0]], cu.pads[[i, 1]], cu.pads[[i, 4]]);
+            put(&mut vs, 3, i, x - reach, y - reach, x + reach, y + reach);
+        }
+        for (k, (mask, poly, _hs)) in cu.keepouts.iter().enumerate() {
+            if mask & full == 0 || poly.len() < 3 {
+                continue;
+            }
+            let (mut a, mut b, mut c, mut d) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+            for &(x, y) in poly {
+                a = a.min(x);
+                b = b.min(y);
+                c = c.max(x);
+                d = d.max(y);
+            }
+            put(&mut vs, 4, k, a, b, c, d);
+        }
+        vs
+    }
+
+    /// the room of a via at (px, py) against the wall `(kind, i)`: its distance less the clearance
+    fn room(&self, px: f64, py: f64, kind: u8, i: usize) -> f64 {
+        let cu = self.cu;
+        let d = match kind {
+            0 => seg_dist(px, py, cu.segs[[i, 0]], cu.segs[[i, 1]], cu.segs[[i, 2]], cu.segs[[i, 3]]) - cu.segs[[i, 4]],
+            1 => {
+                // (the route step stamps a via's keep-out round the cell its centre rounds to, grown by how far the
+                // centre stands off that cell)
+                let (x, y) = (cu.vias[[i, 0]], cu.vias[[i, 1]]);
+                if self.fine > 0.0 {
+                    let (cx, cy) = ((x / self.fine).round() * self.fine, (y / self.fine).round() * self.fine);
+                    (px - cx).hypot(py - cy) - (x - cx).hypot(y - cy) - cu.vias[[i, 2]]
+                } else {
+                    (px - x).hypot(py - y) - cu.vias[[i, 2]]
+                }
+            }
+            2 => seg_dist(px, py, cu.holes[[i, 0]], cu.holes[[i, 1]], cu.holes[[i, 2]], cu.holes[[i, 3]])
+                - cu.holes[[i, 4]],
+            3 => {
+                if self.has_poly[i] {
+                    let mut d = f64::INFINITY;
+                    for (j, poly) in cu.pad_polys {
+                        if *j == i && poly.len() >= 3 {
+                            d = d.min(poly_dist(px, py, poly, &[]));
+                        }
+                    }
+                    d
+                } else {
+                    let (cx, cy, sx, sy) = (cu.pads[[i, 0]], cu.pads[[i, 1]], cu.pads[[i, 2]], cu.pads[[i, 3]]);
+                    let (tilt, c, s, r) = (cu.pads[[i, 5]] != 0.0, cu.pads[[i, 6]], cu.pads[[i, 7]], cu.pads[[i, 8]]);
+                    let (px0, py0) = (px - cx, py - cy);
+                    let (qx, qy) = if tilt { (px0 * c - py0 * s, px0 * s + py0 * c) } else { (px0, py0) };
+                    // (the rectangle with its corners rounded at r: its signed distance)
+                    let r = r.max(0.0).min(sx.min(sy) / 2.0);
+                    let (ax, ay) = (qx.abs() - (sx / 2.0 - r), qy.abs() - (sy / 2.0 - r));
+                    // (the route step keeps half its cell more off a pad's corner -- for a round pad everywhere but
+                    // along its axes; for a square corner the corner's last half cell along each side too)
+                    let thr = if r > 0.0 { 0.0 } else { self.fine / 2.0 };
+                    let corner = ax > -thr && ay > -thr;
+                    ax.max(0.0).hypot(ay.max(0.0)) + ax.max(ay).min(0.0) - r - if corner { self.fine / 2.0 } else { 0.0 }
+                }
+            }
+            _ => {
+                let (_m, poly, hs) = &cu.keepouts[i];
+                poly_dist(px, py, poly, hs)
+            }
+        };
+        d - self.clearance
+    }
+
+    /// whether a via has its room at the tap grid's point (px, py) on every layer
+    fn fits_at(&self, px: f64, py: f64) -> bool {
+        let gx = ((px - self.bx0) / self.bs).floor();
+        let gy = ((py - self.by0) / self.bs).floor();
+        if gx < 0.0 || gy < 0.0 || gx as usize >= self.bw || gy as usize >= self.bh {
+            return true;
+        }
+        for &(kind, i) in &self.buckets[gy as usize * self.bw + gx as usize] {
+            if self.room(px, py, kind, i as usize) < self.vneed {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// whether the tap cell (x, y) holds a point where a via has its room (the raster passed it already)
+    fn ok(&mut self, x: usize, y: usize, w: usize) -> bool {
+        let key = y * w + x;
+        if let Some(&v) = self.memo.get(&key) {
+            return v;
+        }
+        let mut v = false;
+        'pts: for &py in &self.row_mm[y] {
+            for &px in &self.col_mm[x] {
+                if self.fits_at(px, py) {
+                    v = true;
+                    break 'pts;
+                }
+            }
+        }
+        self.memo.insert(key, v);
+        v
+    }
+}
+
 /// THE FAR CAGE TEST (awx/route_bus.py `_caged_on`'s second question, `_far_caged`): no track of the finest rung gets
 /// from a ball to any of its net's pads off its part, in the box of them all and the ball's part grown by a view --
 /// the box's edge no way out. The Python's raster (the slack field per layer at the view's own cell; a cell free
-/// where 2 D >= track, a via site a tap-grid cell with D >= via / 2 on every layer; each layer's free room labelled
-/// by its sides and the labels joined at the via sites), read here as one walk of the free room FROM THE TARGETS:
+/// where 2 D >= track, a via site a tap-grid cell where a via of the rung has its clearance to every wall on every
+/// layer, measured at the tap grid's point on the walls' own shapes (ViaSites); each layer's free room labelled by
+/// its sides and the labels joined at the via sites), read here as one walk of the free room FROM THE TARGETS:
 /// a ball is free when a cell of its own on a layer it stands on is reached. One call answers every ball of a net
 /// and part (`starts`), whose raster is one. cage_test's arrays; besides
 ///   nl: the board's copper layers, in the board's order
+///   tap_mx, tap_my: the tap grid's points (mm) of the cells tap_x, tap_y, in their order
+///   fine: the route step's finest grid (mm), whose keep-outs a via site is held to: half its cell more off a pad's
+///         corner, a via's keep-out round the cell its centre rounds to (0: the walls' shapes bare)
 ///   targets T x 4 (cell x, cell y, the half window in cells, layer mask): the net's pads off the part
 ///   starts  S x 3 (cell x, cell y, layer mask): the balls asked
 /// -> for each start, True when it is caged
@@ -631,6 +917,7 @@ pub fn far_cage_test(
     pads: PyReadonlyArray2<f64>,
     pad_mask: PyReadonlyArray1<i64>,
     pad_net: PyReadonlyArray1<i64>,
+    pad_polys: Vec<(usize, Vec<(f64, f64)>)>,
     keepouts: Vec<(i64, Vec<(f64, f64)>, Vec<Vec<(f64, f64)>>)>,
     own_net: i64,
     clearance: f64,
@@ -640,6 +927,9 @@ pub fn far_cage_test(
     own_slack: f64,
     tap_x: Vec<i64>,
     tap_y: Vec<i64>,
+    tap_mx: Vec<f64>,
+    tap_my: Vec<f64>,
+    fine: f64,
     targets: PyReadonlyArray2<i64>,
     starts: PyReadonlyArray2<i64>,
 ) -> Vec<bool> {
@@ -655,14 +945,19 @@ pub fn far_cage_test(
         pads: pads.as_array(),
         pad_mask: pad_mask.as_array(),
         pad_net: pad_net.as_array(),
+        pad_polys: &pad_polys,
         keepouts: &keepouts,
     };
     let targets = targets.as_array();
     let starts = starts.as_array();
     let ras = Raster { w, h, vx0: view.0, vy0: view.1, step };
     let order: Vec<usize> = (0..nl).collect();
+    // (the raster's via sites at the need less half a cell's diagonal: every site the walls' shapes pass among them,
+    // each asked of the shapes when the walk reaches it -- ViaSites)
+    let vpre = via / 2.0 - step * std::f64::consts::FRAC_1_SQRT_2 - 1e-9;
     let (_own, free, via_ok) =
-        fields(&ras, &cu, &order, own_net, clearance, track, via / 2.0, open_room, own_slack, &tap_x, &tap_y);
+        fields(&ras, &cu, &order, own_net, clearance, track, vpre, open_room, own_slack, &tap_x, &tap_y);
+    let mut sites = ViaSites::new(&cu, &ras, nl, own_net, clearance, via / 2.0, fine, &tap_x, &tap_y, &tap_mx, &tap_my);
     // the walk, from the targets: toward one ball at a time -- the cells nearest it first (buckets by their distance
     // along the rows and columns) -- and no further than the ball; a ball the walk has passed already is reached, and
     // one it ends short of, every cell of the targets' room walked, is caged. Which cells are walked changes nothing
@@ -725,7 +1020,7 @@ pub fn far_cage_test(
                 continue;
             };
             let (l, x, y) = (l as usize, x as usize, y as usize);
-            if via_ok.get(x, y) {
+            if via_ok.get(x, y) && sites.ok(x, y, w) {
                 for l2 in 0..nl {
                     if free[l2].get(x, y) && !seen[l2].get(x, y) {
                         seen[l2].set(x, y);

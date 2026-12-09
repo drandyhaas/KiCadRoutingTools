@@ -256,7 +256,8 @@ def write_sidecar(board, nets, dest, out, marker):
          'stub_dir': {nm: [float(v) for v in ctx.stub_dir[nm]] for nm in keep}}
     if marker:
         d['pages_first'] = True
-    json.dump(d, open(out, 'w'), indent=1)
+    with open(out, 'w') as fh_w_:
+        json.dump(d, fh_w_, indent=1)
     print(f'wrote {out}: {len(d["ends"])} ends; tooth layers {dict(collections.Counter(d["tooth_layer"].values()))}; '
           f'berth layers {dict(collections.Counter(d["dest_layer"].values()))}')
 
@@ -381,7 +382,8 @@ def main(argv=None):
     assert body.endswith(')')
     body = body[:-1].rstrip() + '\n' + '\n'.join(emit) + '\n)\n'
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
-    open(a.out, 'w', encoding='utf-8').write(body)
+    with open(a.out, 'w', encoding='utf-8') as fh_w_:
+        fh_w_.write(body)
     stem = a.out[:-len('.kicad_pcb')]
     pro = a.pro or (a.human[:-len('.kicad_pcb')] + '.kicad_pro')
     if os.path.exists(pro):

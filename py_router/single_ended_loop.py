@@ -715,13 +715,16 @@ def route_single_ended_nets(
                 _stop_after_idx = _i
     # The nets routed by a plan made of them together (plan_together, KICAD_PLAN_TOGETHER) go first, each by its plan
     # and no search; the plan is one consistent set, so none of them is ripped for a net searched after.
+    # ...and a net whose route the plan kept as far as it reaches (its copper laid already: route.py) is finished by
+    # the search first among the nets searched, and held as the planned ones are.
     _planned = getattr(config, '_planned_routes', None) or {}
-    if _planned:
-        single_ended_nets = sorted(single_ended_nets, key=lambda t: t[1] not in _planned)
-        state.restore_protected_net_ids |= set(_planned)
+    _parts = getattr(config, '_planned_parts', None) or {}
+    if _planned or _parts:
+        single_ended_nets = sorted(single_ended_nets, key=lambda t: (t[1] not in _planned, t[1] not in _parts))
+        state.restore_protected_net_ids |= set(_planned) | set(_parts)
         import plan_together as _pt
         from protected_nets import protect_planned
-        for _n in _planned:
+        for _n in list(_planned) + list(_parts):
             if _n in pcb_data.nets:
                 _pt.KEPT.add(pcb_data.nets[_n].name)
                 protect_planned(pcb_data, pcb_data.nets[_n].name)

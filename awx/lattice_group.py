@@ -121,6 +121,101 @@ local_ = [None]         # (_solve's `prev`: the names of the routes a round laid
 MORE_ROUNDS = 3         # the arrays laid in turn again at most this often while something that must not be is left
 
 
+def answer_in_place(c_, fld, walls):
+    """A FIELD ANSWERED WHERE IT RINGS A BALL IN OR CUTS AN ISLAND, NO LANE MOVED: round `c_`'s field as written at
+    `fld` (c_['rings']: [(the ball 'REF.PAD' or the island 'NET@LAYER', its net, its lessons in turn)] -- the fewest
+    of the field's vias whose moving frees it, a drop before another ball's escape, group_ends.field_walls' `every`;
+    of several rings, a lesson that frees another of them too before one that frees it alone).
+    Each lesson is tried as a move of those vias alone: the supply's plan gives each ball they served another place
+    (c_['draw'], _solve's: replan -- a via of its net beside it, a strap, a free site, its pad, the site of another
+    ball's via moved in turn; none of those left, an outer ball of a net with no pour no via, its own layer straight
+    off the edge), the field is drawn again from the lanes as laid (lay) and asked again (`walls`:
+    (parsed bare board, arrays, bus nets) -> (field_walls' answer, its `every`)). THE MOVE STANDS ONLY WHERE the ball
+    is free, nothing is named that was not -- no other ball rung in, no pad walled in, no island cut: a move that
+    passes its trouble on is no answer --, each bus's plan is as it was written and no ball is lost to the drawing;
+    else that plan is ruled out and the next asked, at most group_ends.WALL_CANDS drawings a ball.
+    The field is left drawn with the moves that stand (c_['moved']: what draws them again, c_['got']: what it then
+    names); the keys of those no move answered are returned"""
+    import contextlib
+    import io
+    import group_ends as ge
+    lay_, replan_, plans_, lost_ = c_['draw']
+    plans0, lost0 = json.dumps(plans_, sort_keys=True), set(lost_)
+    pro_ = fld[:-len('.kicad_pcb')] + '.kicad_pro'
+    pro0 = open(pro_).read() if os.path.isfile(pro_) else None
+    steps, on_file, left = [], [[]], []         # (the moves that stand; those the field on file is drawn with)
+
+    def draw(steps_):
+        """the field drawn with the moves `steps_`: (what `walls` then names -- None where the drawing is not the
+        plans as written --, its lessons, the balls the last move placed and how, said); None where the supply's
+        plan has no such move"""
+        got_ = replan_(steps_)
+        if got_ is None:
+            return None
+        if pro0 is not None:
+            # (the project as the first drawing left it: a drawing lowers its minimums to what it drew, never back)
+            with open(pro_, 'w') as f_:
+                f_.write(pro0)
+        with contextlib.redirect_stdout(io.StringIO()):
+            rc_, _bn, pl_, ls_ = lay_(moved=got_[0], stood=got_[1])
+        on_file[0] = list(steps_)
+        if rc_ != c_['rc'] or json.dumps(pl_, sort_keys=True) != plans0 or not set(ls_) <= lost0:
+            return None, {}, got_[2], got_[3]
+        return tuple(walls(c_['Bp'], c_['refs'], c_['bus'])[:2]) + (got_[2], got_[3])
+
+    def in_turn(rings):
+        """`rings` as they are asked: of two or more, each one's lessons with those that free another of them too
+        first -- a via in the rings of two balls frees both by the one move, where the lesson of each alone moved
+        two and, under an array with no site to spare, left the second no place"""
+        if len(rings) < 2:
+            return list(rings)
+        rings = [(k_, n_, [list(w_) for w_ in l_]) for k_, n_, l_ in rings]
+        sets_ = {k_: [frozenset(w_) for w_ in l_] for k_, _n, l_ in rings}
+
+        def also(k_, w_):
+            return sum(1 for j_, ls_ in sets_.items() if j_ != k_ and any(x_ <= frozenset(w_) for x_ in ls_))
+        return [(k_, n_, sorted(l_, key=lambda w_: -also(k_, w_))) for k_, n_, l_ in rings]
+    todo = in_turn(c_['rings'])
+    while todo:
+        key_, net_, lessons_ = todo.pop(0)
+        now = {k_ for k_, *_r in c_['got']}
+        done, n_ = None, 0
+        for what_ in lessons_:
+            no_ = {}
+            while n_ < ge.WALL_CANDS:
+                res_ = draw(steps + [(list(what_), no_)])
+                if res_ is None:
+                    break
+                n_ += 1
+                got2, more2, how_, said_ = res_
+                if got2 is not None and key_ not in {k_ for k_, *_r in got2} and {k_ for k_, *_r in got2} <= now:
+                    done = (list(what_), no_, got2, more2, said_)
+                    break
+                # (these places do not answer it: the plan ruled out, the next asked)
+                no_ = {r_: set(v_) for r_, v_ in no_.items()}
+                for r_, hw_ in how_.items():
+                    no_.setdefault(r_, set()).add(frozenset((b_, pl_) for b_, (_w, pl_) in hw_.items()))
+            if done or n_ >= ge.WALL_CANDS:
+                break
+        what_n = 'cuts in two' if '@' in key_ else 'rings in'
+        if done:
+            steps, c_['got'] = steps + [(done[0], done[1])], done[2]
+            # (the rest asked of the field as it now stands: their lessons its own)
+            todo = in_turn([(k_, n2_, done[3][k_]) for k_, n2_, kind_, _w in c_['got']
+                            if kind_ == 'sites' and k_ in done[3] and k_ not in left])
+            print(f'  {key_} ({net_}), which the field {what_n}: the via(s) on '
+                  + ', '.join(f'({x_:.2f}, {y_:.2f})' for x_, y_ in done[0]) + ' moved, no lane touched -- '
+                  + '; '.join(done[4]) + f'  [{n_} drawing(s)]', flush=True)
+        else:
+            left.append(key_)
+            print(f'  {key_} ({net_}), which the field {what_n}: no move of the vias round it alone answers it'
+                  f'  [{n_} drawing(s)]', flush=True)
+    if on_file[0] != steps:
+        draw(steps)
+    c_['moved'] = steps
+    return left
+
+
 def solve(cap_dir, board, out, passes=4):
     """the group's ends on the lattice: CAP_DIR's captures (DEST.ends.pkl, each bus's ends model's inputs as its own run
     built them), BOARD the board the group's step prepared; written to OUT as the group's model writes its result --
@@ -140,14 +235,33 @@ def solve(cap_dir, board, out, passes=4):
     from every start with every place kept so far kept from the outset -- the order the lanes leave in is the search's,
     and a lane the places leave no room for in one start's order has it in another's -- at most FULL_AGAIN times.
     The field laid at the end is the one worth the most of all the rounds laid: the fewest that must not be, then the
-    fewest pads walled in, then its worth; its walled pads named"""
+    fewest pads walled in, then its worth; its walled pads named.
+
+    A BALL OF AN ARRAY THE FIELD RINGS IN, A SUPPLY ISLAND ITS VIAS CUT (field_walls' ball pass,
+    group_ends.island_cuts) IS ANSWERED WHERE IT STANDS, NO LANE MOVED (answer_in_place): once no pad's lesson is
+    left to lay the field again for, the few vias its lesson names are given other places by the supply's own plan,
+    the field is drawn again from the same lanes and asked again, and the move stands only where it frees the ball
+    and names nothing new. Laid again for it as for a pad, one ball's lesson moved the buses' ends: the loops and the
+    routes after them ran on another field, slower, and nets the field as first laid had routed shipped open. Only a
+    ball no such move answers has a pad's lesson, the field laid again where it walls"""
     import contextlib
     import io
     import group_ends as ge
     ban, far, rc, chosen = {}, set(), 1, None
     prev = None         # (the last round taken: its state, worth, walled pads, and what it was laid with)
-    best = None         # (the round worth the most so far)
+    rounds = []         # (every round laid)
     full, n_full = True, 0      # (this round searched from every start; how often after the first)
+    fld = os.path.join(out, 'shared_field.kicad_pcb')
+
+    def walls(Bp_, refs_, bus_):
+        """(field_walls of the field as written, {a ringed ball's or a cut island's key: its lessons in turn})"""
+        more_ = {}
+        with contextlib.redirect_stdout(io.StringIO()):
+            got_ = ge.field_walls(Bp_, board, fld, sorted(refs_), bus_, every=more_)
+        return got_, more_
+
+    def key_of(c_):
+        return (c_['w'][0], len(c_['walled'])) + tuple(c_['w'][1:])
     for rnd in range(WALL_ROUNDS + 1):
         seen, laid = None, None
         if full and STARTS > 1 and STARTS_AT_ONCE > 1:
@@ -163,32 +277,33 @@ def solve(cap_dir, board, out, passes=4):
             print(f'  the best of {len(seen)} starts, searched {min(STARTS_AT_ONCE, len(seen))} at once: {chosen} '
                   f'({START_NAMES[chosen]})  [{time.time() - t_:.1f} s]', flush=True)
         # (a round laid again where it walls takes the start the round before chose, from the field it laid)
-        rc, Bp, refs, bus_names, s_got, w_got, fin = _solve(cap_dir, board, out, passes, ban,
-                                                            starts=None if (full and seen is None) else [chosen],
-                                                            laid=laid, far=far,
-                                                            prev=None if full else prev['fin'])
+        rc, Bp, refs, bus_names, s_got, w_got, fin, drw = _solve(cap_dir, board, out, passes, ban,
+                                                                 starts=None if (full and seen is None) else [chosen],
+                                                                 laid=laid, far=far,
+                                                                 prev=None if full else prev['fin'])
         if not full and FL.CARRIED[0] is False:
             # (...NOTHING of the field before stands on the places now kept or ruled out: the lattice is as it was, and
             # the lesson -- a site ruled out the field drew a via of another net on -- is not in it. The start searched
             # whole with it. Laid where it walls, the field stood unchanged; drawn with the lesson it walled nothing,
             # but the bus's loop on it never passed, and an array ball was left walled in)
             print('  ...the start searched whole with them', flush=True)
-            rc, Bp, refs, bus_names, s_got, w_got, fin = _solve(cap_dir, board, out, passes, ban, starts=[chosen], far=far)
+            rc, Bp, refs, bus_names, s_got, w_got, fin, drw = _solve(cap_dir, board, out, passes, ban, starts=[chosen], far=far)
         if seen is not None and list(w_got) != list(seen[chosen]):
             # (the state put on this process's arrays is not worth what its own process measured: the two prepared
             # them differently -- said, and the start searched here as it would have been)
             print(f'  START {chosen} HERE IS NOT AS ITS OWN PROCESS FOUND IT: {tuple(w_got[:3])} against '
                   f'{tuple(seen[chosen][:3])} -- searched again here', flush=True)
-            rc, Bp, refs, bus_names, s_got, w_got, fin = _solve(cap_dir, board, out, passes, ban, starts=[chosen], far=far)
+            rc, Bp, refs, bus_names, s_got, w_got, fin, drw = _solve(cap_dir, board, out, passes, ban, starts=[chosen], far=far)
         chosen = s_got
         t0 = time.time()
-        with contextlib.redirect_stdout(io.StringIO()):
-            got = ge.field_walls(Bp, board, os.path.join(out, 'shared_field.kicad_pcb'), sorted(refs), bus_names)
-        cur = {'fin': fin, 'w': list(w_got), 'walled': {k_ for k_, *_r in got}, 'far': set(far), 'ban': dict(ban),
-               'start': chosen, 'rnd': rnd + 1}
-        cur['key'] = (cur['w'][0], len(cur['walled'])) + tuple(cur['w'][1:])
-        if best is None or cur['key'] < best['key']:
-            best = cur
+        got, more = walls(Bp, refs, bus_names)
+        # (A BALL THE FIELD RINGS IN, AN ISLAND IT CUTS, each with a lesson: answered where it stands once no pad's
+        # lesson is left, answer_in_place -- none of the pads a round is judged by, and no pad's lesson)
+        ring = [(k_, n_, more[k_]) for k_, n_, kind_, _w in got if kind_ == 'sites' and k_ in more]
+        cur = {'fin': fin, 'w': list(w_got), 'far': set(far), 'ban': dict(ban), 'start': chosen, 'rnd': rnd + 1,
+               'rc': rc, 'Bp': Bp, 'refs': refs, 'bus': bus_names, 'draw': drw, 'got': got, 'rings': ring, 'moved': None,
+               'walled': {k_ for k_, _n, kind_, _w in got if k_ not in more and kind_ != 'island'}}
+        rounds.append(cur)
         if not full and cur['w'][0] > prev['w'][0]:
             # (THE ROUND LEFT MORE THAT MUST NOT BE -- a lane with no way out, a pair apart -- than the field it was laid
             # from: not taken. Searched again from every start with every place kept so far, while that is allowed)
@@ -203,6 +318,13 @@ def solve(cap_dir, board, out, passes=4):
         by_name = {n_.name: i_ for i_, n_ in Bp.nets.items() if n_.name}
         new, pads_, said = {}, set(), []
         for key_, net_, kind_, what_ in got:
+            if key_ in more:
+                continue
+            if kind_ in ('ball', 'island'):
+                # (a ball of an array no moving of the vias round it frees, a supply island none joins: no place of
+                # another part's pad to keep)
+                said.append(f'{key_} ({net_}): NO WAY KEPT -- {what_}')
+                continue
             if kind_ != 'sites':
                 # (no other net's vias to move: the pad keeps a place for a via of its own -- beneath an array a
                 # site of its net's, FL.prepare; within a row part's box the place in it, choose_berths)
@@ -217,44 +339,80 @@ def solve(cap_dir, board, out, passes=4):
             said.append(f'{key_} ({net_}): the site(s) ' + ', '.join(f'({x_:.2f}, {y_:.2f})' for x_, y_ in what_)
                         + (' left to no other net\'s via' if fresh else ' ruled out already, walled all the same'))
             new.update(fresh)
-        print(f'  the field walls in {len(got)} pad(s) later routes must reach'
-              + (' -- ' + '; '.join(said) if got else '') + f'  [{time.time() - t0:.1f} s]', flush=True)
+        print(f'  the field walls in {len(got) - len(ring)} pad(s) later routes must reach'
+              + (' -- ' + '; '.join(said) if said else '')
+              + (f'; it rings in or cuts {len(ring)} with vias to move: ' + ', '.join(f'{k_} ({n_})' for k_, n_, _l in ring)
+                 if ring else '') + f'  [{time.time() - t0:.1f} s]', flush=True)
         prev, full = cur, False
+        if not (new or pads_) and ring and min(rounds, key=lambda c_: (key_of(c_), c_['rnd'])) is cur:
+            # (no pad's lesson left to lay the field again for, and no round before it worth more: the balls it rings
+            # in answered where they stand. One no such move answers has a pad's lesson, the field laid again)
+            t0 = time.time()
+            left_ = answer_in_place(cur, fld, walls)
+            cur['walled'] |= set(left_)
+            for key_, net_, kind_, what_ in cur['got']:
+                if key_ in left_ and kind_ == 'sites':
+                    new.update({(round(x_, 3), round(y_, 3)): by_name.get(net_, 0) for x_, y_ in what_
+                                if (round(x_, 3), round(y_, 3)) not in ban})
+            print(f'  ...{len(ring) - len(left_)} of {len(ring)} answered where they stand, the lanes as laid'
+                  f'  [{time.time() - t0:.1f} s]', flush=True)
         if not (new or pads_) or rnd == WALL_ROUNDS:
             break
         ban.update(new)
         far |= pads_
         print(f'  ...the field laid again where it walls them with {len(new)} more site(s) left to those pads\' own nets'
               + (f' and {len(pads_)} pad(s)\' own via places kept' if pads_ else '') + f' (round {rnd + 2})', flush=True)
+    best = min(rounds, key=lambda c_: (key_of(c_), c_['rnd']))
+    late = bool(best['rings']) and best['moved'] is None
     if best is not cur:
-        # (the field worth the most is a round's before the last: laid again as it stood)
+        # (the field worth the most is a round's before the last: laid again as it stood -- with the vias its balls'
+        # answers moved, or those answers asked of it now)
         print(f'  the field worth the most is round {best["rnd"]}\'s ({best["w"][0]} that must not be, '
               f'{len(best["walled"])} pad(s) walled in: {", ".join(sorted(best["walled"])) or "none"}) -- laid as it stood', flush=True)
-        rc = _solve(cap_dir, board, out, passes, best['ban'], starts=[best['start']], laid=best['fin'], far=best['far'])[0]
-    elif best['walled']:
+        got_ = _solve(cap_dir, board, out, passes, best['ban'], starts=[best['start']], laid=best['fin'], far=best['far'])
+        rc, best['draw'] = got_[0], got_[7]
+        if best['moved']:
+            with contextlib.redirect_stdout(io.StringIO()):
+                m_ = best['draw'][1](best['moved'])
+                if m_ is not None:
+                    best['draw'][0](moved=m_[0], stood=m_[1])
+    if late:
+        best['walled'] |= set(answer_in_place(best, fld, walls))
+    if best['walled'] and (best is cur or late):
         print(f'  walled in all the same: {", ".join(sorted(best["walled"]))}', flush=True)
     return rc
 
 
 def _measure_starts(cap_dir, board, out, passes, ban, far=()):
     """({start: its worth (the search's est)}, {start: its state}) -- every start searched, at most STARTS_AT_ONCE
-    processes side by side (lattice_group.py --measure, each a share of the starts), on the captures and the board as
+    processes side by side (lattice_group.py --measure), on the captures and the board as
     given (`ban`, `far`: _solve's), nothing laid; each process's console in OUT/starts/<i>.log, and the state of the best of its starts (the
-    arrays', the ends at the row parts: _solve's `keep`) in OUT/starts/<i>.pkl, read back here"""
+    arrays', the ends at the row parts: _solve's `keep`) in OUT/starts/<i>.pkl, read back here.
+    THE STARTS ARE TAKEN FROM ONE QUEUE: each process begins with a start of its own and then takes whichever is
+    not yet taken (OUT/starts/claims/<start>, made by the process that takes it: _claim) -- a start's search reads
+    nothing of the one before it in its process, so which process runs it changes no worth and no state. Shared out
+    beforehand, the fifth start of five stood behind the first in its process while three processes had ended: a
+    four-bus group's search took its first start's 60 s and then the fifth's 30"""
+    import shutil
     import subprocess
     wd = os.path.join(out, 'starts')
     os.makedirs(wd, exist_ok=True)
     jb = os.path.join(wd, 'ban.json')
     with open(jb, 'w') as f:
         json.dump({'ban': [[x_, y_, n_] for (x_, y_), n_ in sorted(ban.items())], 'far': sorted(far)}, f)
+    cd = os.path.join(wd, 'claims')
+    shutil.rmtree(cd, ignore_errors=True)
+    os.makedirs(cd)
     all_ = list(range(STARTS))
     n = min(STARTS_AT_ONCE, len(all_))
     procs = []
     for i in range(n):
         res = os.path.join(wd, f'{i}.json')
         log_ = open(os.path.join(wd, f'{i}.log'), 'w')
+        # (its own first, then the rest in their order: the first not yet taken)
+        mine_ = [all_[i]] + [s_ for s_ in all_ if s_ != all_[i]]
         procs.append((subprocess.Popen([sys.executable, '-u', '-X', 'utf8', os.path.abspath(__file__), '--measure', cap_dir,
-                                        board, res, jb, str(passes), ','.join(str(s_) for s_ in all_[i::n])],
+                                        board, res, jb, str(passes), ','.join(str(s_) for s_ in mine_), cd],
                                        stdout=log_, stderr=subprocess.STDOUT), res, log_))
     seen, kept = {}, {}
     for p_, res, log_ in procs:
@@ -266,11 +424,25 @@ def _measure_starts(cap_dir, board, out, passes, ban, far=()):
             seen.update({int(k_): v_ for k_, v_ in json.load(f).items()})
         with open(res[:-len('.json')] + '.pkl', 'rb') as f:
             k_ = pickle.load(f)
-        kept[k_['start']] = k_['state']
+        if k_:
+            kept[k_['start']] = k_['state']
+    if sorted(seen) != all_:
+        raise SystemExit(f'lattice_group: the starts searched {sorted(seen)} are not all of {all_} -- {wd}')
     return seen, kept
 
 
-def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, laid=None, keep=None, far=(), prev=None):
+def _claim(cd, start):
+    """whether this process takes `start`: it does where it is the one to make the start's file in `cd` (made whole
+    or not at all: one process alone takes a start)"""
+    try:
+        os.close(os.open(os.path.join(cd, str(int(start))), os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+        return True
+    except FileExistsError:
+        return False
+
+
+def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, laid=None, keep=None, far=(), prev=None,
+           claim=None):
     """one laying of the group's ends (solve): `ban` {(x, y): net} the points no via of another net may stand on;
     `starts` the starts searched (START_NAMES; all where None), the best by its worth laid. Returns (0 or 1, the board
     parsed, the arrays' references, the bus nets' full names, the start laid, its worth, its state as `laid` takes it)
@@ -280,7 +452,12 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
     on the arrays as prepared here and measured, nothing searched.
     `prev`: the state a round before laid with less kept (`far`) or ruled out (`ban`) -- put on the arrays as prepared
     here, what stands on a place now kept or ruled out taken off, and only that laid again (the start named's search
-    otherwise as it runs, its passes over the lanes taken off alone)"""
+    otherwise as it runs, its passes over the lanes taken off alone).
+    `claim` (measure_only): asked of each start before it is searched -- False, another process has taken it
+    (_measure_starts' queue) and it is passed over here.
+    The last returned is the field's own drawing, for solve's local answer to a ball it rings in: (lay, replan, the
+    plans as written, the balls read back unjoined) -- lay() draws the field again from the lanes as laid with the
+    supply's plan replan() gives, a few of its vias moved"""
     starts_ = list(range(STARTS)) if starts is None else list(starts)
     local_[0] = FL.CARRIED[0] = None
     os.makedirs(out, exist_ok=True)
@@ -404,13 +581,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
     for ref, oc in [(sref, allc)] + [(caps[bus]['st']['dref'], cen(sref)) for bus in caps if arr_bus[bus]]:
         R = RE.Array(Bp, ref, layers, rules, oc, pairs=bool(mate))
         # (the sites a walled pad's lesson names: a via there of that pad's own net alone)
-        for (bx_, by_), bn_ in ban.items():
-            for i_ in range(R.ni):
-                for j_ in range(R.nj):
-                    q_ = R.xy((i_, j_))
-                    if math.hypot(q_[0] - bx_, q_[1] - by_) < 0.01:
-                        R.site_ok.discard((i_, j_))
-                        R.site_nets[(i_, j_)] = bn_
+        RE.leave_sites((R,), ban)
         bus_pads = {(ref, pads[k][e].pad_number) for k in lanes for e in (0, 1) if pads[k][e].component_ref == ref}
         R.far_keep = frozenset(far)         # (the pads beneath it the field walled in: FL.prepare)
         FL.prepare(R, Bp, layers, rules, bus_pads, plane_nets, 1.0)
@@ -1992,6 +2163,8 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
         # array (lattice_ends.solve_pair) -- where a group's lanes each aim at their own other end
         best_, seen_ = None, {}
         for start_ in starts_:
+            if claim is not None and not claim(start_):
+                continue
             A_, B_, w_ = FL.solve_pair(caps[one_], Bp, rules, layers, ban=ban, start=start_, laid=laid, far=far,
                                         prev=prev if laid is None else None)
             seen_[start_] = list(w_)
@@ -2000,7 +2173,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
             if best_ is None or w_ < best_[0]:
                 best_ = (w_, start_, A_, B_)
         if measure_only:
-            if keep is not None:
+            if keep is not None and best_ is not None:
                 keep.update(start=best_[1], state=(FL.state(best_[2]), FL.state(best_[3])))
             return seen_
         w_, s_best, A_, B_ = best_
@@ -2015,6 +2188,8 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
         base_ = {ref: FL.state(R) for ref, R in arrays.items()}     # (the prepared arrays: every start's beginning)
         best_, seen_ = None, {}
         for start_ in starts_:
+            if claim is not None and not claim(start_):
+                continue
             for ref, R in arrays.items():
                 FL.restore(R, base_[ref])
             berth.clear()
@@ -2245,7 +2420,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
             if best_ is None or w_ < best_[0]:
                 best_ = (w_, start_, {ref: FL.state(R) for ref, R in arrays.items()}, dict(berth), dict(res))
         if measure_only:
-            if keep is not None:
+            if keep is not None and best_ is not None:
                 keep.update(start=best_[1], state=tuple(best_[2:]))
             return seen_
         w_, s_best, st_, bt_, res = best_
@@ -2261,169 +2436,228 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
               f'{[b_ for b_ in caps if not arr_bus[b_]]}; vias + changes + 2 x dips counted at the arrays {vias}; not out {sum(v[0] for v in res.values())}; '
               f'ENDS FOUND IN {dt:.1f} s')
     # ---- the ends as copper on the bare board, and each bus's plan in its own frame
-    NRM = {'N': (0, -1), 'S': (0, 1), 'W': (-1, 0), 'E': (1, 0)}
-    tracks, vias_, ends = [], [], {}
-    need = via_s / 2 + clr + trk / 2
-    for ref, R in arrays.items():
-        left_ = ()
-        if FL.SUPPLY_DRAWN:
-            # (the supply balls' copper first: a lane's track beside one of its vias is then drawn a hair off it too)
-            t_, v_, left_ = FL.supply_copper(R, rules)
-            tracks += t_
-            vias_ += v_
-            print(f'  {ref}: {sum(1 for b_, net_ in R.sup.items() if net_ in R.plane_nets)} supply balls -- {len(v_)} vias '
-                  f'({sum(1 for x_ in v_ if x_["size"] < via_s - 1e-6)} finer, in a pad), {len(t_)} stubs and straps, {len(left_)} left unserved')
-        pushes = {}
-        # (FINE: no track drawn off a via -- a point too near one was closed while it stood, R.near)
-        pbn_ = getattr(R, 'pb_near', None) or {}
-        for vp in (R.vias if R.near is None else ()):
-            for b_, (a_, c_) in enumerate(ORTH):
-                dl, dl2 = FL.via_off(rules, R.hx if a_ else R.hy)
-                if dl <= 0 and dl2 <= 0:
-                    continue
-                pt_ = (vp[0] + a_, vp[1] + c_)
-                q, vq = R.xy(pt_), R.xy(vp)
-                # (the layers where the lanes' audit's hair would draw a track there into a pad: the pads' layer's alone)
-                near_ = frozenset(L_ for L_, v_ in pbn_.items() if v_.get(pt_, 0) >> b_ & 1)
-                pushes.setdefault((round(q[0], 4), round(q[1], 4)), []).append(((round(vq[0], 4), round(vq[1], 4)), (a_, c_), max(dl, 0.0), max(dl2, 0.0), near_))
+    as_laid = {ref: FL.state(R) for ref, R in arrays.items()}       # (the lanes as laid: what every drawing starts from)
+    left0 = {ref: set(FL.serve(R)[2]) for ref, R in arrays.items()} if FL.SUPPLY_DRAWN else {}
+    drawn_ = []
 
-        def off_(q_, own, L_=None):
-            """point q_ drawn a hair off each via beside it but its lane's own -- on a layer other than the pads', by
-            what the lanes' route's audit asks of a lane beside a via (FL.via_off), but where that would draw it into a
-            pad (R.pb_near): there by the pads' layer's hair"""
-            ps_ = [(d_[0][0] * d_[i_], d_[0][1] * d_[i_])
-                   for vk_, *d_ in pushes.get((round(q_[0], 4), round(q_[1], 4)), ()) if vk_ != own
-                   for i_ in (1 if (L_ is None or L_ == R.pad_layer or L_ in d_[3]) else 2,)]
-            return (q_[0] + sum(d_[0] for d_ in ps_), q_[1] + sum(d_[1] for d_ in ps_))
+    def lay(moved=None, stood=None):
+        """THE FIELD DRAWN from the lanes as laid: the supply balls' and the other balls' copper as planned
+        (lattice_ends.serve) -- or, `moved` {array: a plan}, that plan with a few vias moved (serve's `again`: the
+        local answer to a ball the field rings in, solve) -- with the lanes' and each bus's plan in its own frame,
+        written to OUT. `stood` {array: sites}: the sites those vias stood on. A ball such a plan leaves no via
+        that the plan as laid gave one is an outer ball left its own layer straight off the edge (R.no_via), read
+        back apart. (0 or 1 as solve's, the bus nets' full names, the plans as written, the balls read back not
+        joined to a via that neither the bare array cuts off nor the plan left so)"""
+        if drawn_:
+            for ref, R in arrays.items():
+                FL.restore(R, as_laid[ref])
+        drawn_.append(1)
+        NRM = {'N': (0, -1), 'S': (0, 1), 'W': (-1, 0), 'E': (1, 0)}
+        tracks, vias_, ends = [], [], {}
+        need = via_s / 2 + clr + trk / 2
+        for ref, R in arrays.items():
+            left_ = ()
+            if FL.SUPPLY_DRAWN:
+                # (the supply balls' copper first: a lane's track beside one of its vias is then drawn a hair off it too)
+                plan_ = (moved or {}).get(ref)
+                R.no_via = set(plan_[2]) - left0[ref] if plan_ is not None else set()
+                t_, v_, left_ = FL.supply_copper(R, rules, plan=plan_)
+                tracks += t_
+                vias_ += v_
+                print(f'  {ref}: {sum(1 for b_, net_ in R.sup.items() if net_ in R.plane_nets)} supply balls -- {len(v_)} vias '
+                      f'({sum(1 for x_ in v_ if x_["size"] < via_s - 1e-6)} finer, in a pad), {len(t_)} stubs and straps, {len(left_)} left unserved')
+            pushes = {}
+            # (FINE: no track drawn off a via -- a point too near one was closed while it stood, R.near)
+            pbn_ = getattr(R, 'pb_near', None) or {}
+            # (...a via moved off its site, `stood`: a track beside that site stays the hair off it that it was drawn,
+            # where no via standing asks one of it -- the lanes as they were drawn, to the hair)
+            was_ = [s_ for s_ in sorted((stood or {}).get(ref, ())) if s_ not in R.vias]
+            for vp in (list(R.vias) + was_ if R.near is None else ()):
+                for b_, (a_, c_) in enumerate(ORTH):
+                    dl, dl2 = FL.via_off(rules, R.hx if a_ else R.hy)
+                    if dl <= 0 and dl2 <= 0:
+                        continue
+                    pt_ = (vp[0] + a_, vp[1] + c_)
+                    q, vq = R.xy(pt_), R.xy(vp)
+                    if vp not in R.vias and any(v_ in R.vias for v_ in ((pt_[0] + x_, pt_[1] + y_) for x_, y_ in ORTH)):
+                        continue
+                    # (the layers where the lanes' audit's hair would draw a track there into a pad: the pads' layer's alone)
+                    near_ = frozenset(L_ for L_, v_ in pbn_.items() if v_.get(pt_, 0) >> b_ & 1)
+                    pushes.setdefault((round(q[0], 4), round(q[1], 4)), []).append(((round(vq[0], 4), round(vq[1], 4)), (a_, c_), max(dl, 0.0), max(dl2, 0.0), near_))
 
-        def draw(r, net_):
-            """route r drawn as net_'s copper: its tracks, a hair off each via beside them but its own, and its via;
-            the points as drawn"""
-            vq = R.xy(r['via']) if r['via'] is not None else None
-            own = (round(vq[0], 4), round(vq[1], 4)) if vq is not None else None
-            pts = []
-            for i_, (L, p) in enumerate(r['pts']):
-                q = R.xy(p)
-                pts.append((L, tuple(q) if (i_ == 0 or (round(q[0], 4), round(q[1], 4)) == own) else off_(q, own, L)))
-            for (L1, p1), (L2, p2) in zip(pts, pts[1:]):
-                if L1 == L2 and math.hypot(p2[0] - p1[0], p2[1] - p1[1]) > 1e-6:
-                    tracks.append({'start': tuple(p1), 'end': tuple(p2), 'width': trk, 'layer': L1, 'net_id': net_})
-            if vq is not None:
-                vias_.append({'x': vq[0], 'y': vq[1], 'size': via_s, 'drill': rules['via_drill'], 'layers': ['F.Cu', 'B.Cu'], 'net_id': net_})
-            return pts
-        for k in lanes:
-            for e in (0, 1):
-                if pads[k][e].component_ref != ref or (e == 1 and not arr_bus[k[0]]):
+            def off_(q_, own, L_=None):
+                """point q_ drawn a hair off each via beside it but its lane's own -- on a layer other than the pads', by
+                what the lanes' route's audit asks of a lane beside a via (FL.via_off), but where that would draw it into a
+                pad (R.pb_near): there by the pads' layer's hair"""
+                ps_ = [(d_[0][0] * d_[i_], d_[0][1] * d_[i_])
+                       for vk_, *d_ in pushes.get((round(q_[0], 4), round(q_[1], 4)), ()) if vk_ != own
+                       for i_ in (1 if (L_ is None or L_ == R.pad_layer or L_ in d_[3]) else 2,)]
+                return (q_[0] + sum(d_[0] for d_ in ps_), q_[1] + sum(d_[1] for d_ in ps_))
+
+            def draw(r, net_):
+                """route r drawn as net_'s copper: its tracks, a hair off each via beside them but its own, and its via;
+                the points as drawn"""
+                vq = R.xy(r['via']) if r['via'] is not None else None
+                own = (round(vq[0], 4), round(vq[1], 4)) if vq is not None else None
+                pts = []
+                for i_, (L, p) in enumerate(r['pts']):
+                    q = R.xy(p)
+                    pts.append((L, tuple(q) if (i_ == 0 or (round(q[0], 4), round(q[1], 4)) == own) else off_(q, own, L)))
+                for (L1, p1), (L2, p2) in zip(pts, pts[1:]):
+                    if L1 == L2 and math.hypot(p2[0] - p1[0], p2[1] - p1[1]) > 1e-6:
+                        tracks.append({'start': tuple(p1), 'end': tuple(p2), 'width': trk, 'layer': L1, 'net_id': net_})
+                if vq is not None:
+                    vias_.append({'x': vq[0], 'y': vq[1], 'size': via_s, 'drill': rules['via_drill'], 'layers': ['F.Cu', 'B.Cu'], 'net_id': net_})
+                return pts
+            for k in lanes:
+                for e in (0, 1):
+                    if pads[k][e].component_ref != ref or (e == 1 and not arr_bus[k[0]]):
+                        continue
+                    r = R.routes.get(key_name(k))
+                    if r is None:
+                        continue
+                    pts = draw(r, nid[k])
+                    ends.setdefault(k, [None, None])[e] = (pts[-1][1], r['exit'][0], vec_frame(k[0], NRM[R.face(r['exit'][1])]))
+            # (A BALL OF ANOTHER NET THE ARRAY GIVES NO VIA PLACE, still unserved: its way out of the array, drawn as the
+            # lanes' are -- FL.CUT_OUT)
+            cut_ = getattr(R, 'cutout', None) or {}
+            R.cutout_drawn = set()
+            for key_, b_ in sorted(cut_.items()):
+                if key_ in R.routes and b_ in left_:
+                    draw(R.routes[key_], R.others[key_][0])
+                    R.cutout_drawn.add(b_)
+            if cut_:
+                print(f'  {ref}: balls the bare array gives no via place: {len(cut_)}; ways out of the array drawn {len(R.cutout_drawn)}'
+                      + (f'; no way {sorted(k_ for k_ in cut_ if k_ not in R.routes)}' if any(k_ not in R.routes for k_ in cut_) else ''), flush=True)
+        for k, b_ in berth.items():
+            for p_, q_, L_ in b_['tracks']:
+                tracks.append({'start': tuple(p_), 'end': tuple(q_), 'width': trk, 'layer': L_, 'net_id': nid[k]})
+            if b_['via'] is not None:
+                vias_.append({'x': b_['via'][0], 'y': b_['via'][1], 'size': via_s, 'drill': rules['via_drill'], 'layers': ['F.Cu', 'B.Cu'], 'net_id': nid[k]})
+            ends.setdefault(k, [None, None])[1] = (b_['exit'], b_['layer'], FAR[b_['move'].direction])
+        out_g = {'buses': {}, 'arrays': {}, 'status': 'the lattice\'s ends'}
+        for bus, cap in caps.items():
+            st = cap['st']
+            plan = {'ends': {}, 'tooth_layer': {}, 'dest_layer': {}, 'tooth_dir': {}, 'stub_dir': {}, 'chi': int(st['chi']),
+                    'end_layers': {}, 'nets': [], 'front': {}, 'held_layers': []}
+            for nm in st['launch']:
+                e = ends.get((bus, nm))
+                if not e or e[0] is None or e[1] is None:
                     continue
-                r = R.routes.get(key_name(k))
-                if r is None:
-                    continue
-                pts = draw(r, nid[k])
-                ends.setdefault(k, [None, None])[e] = (pts[-1][1], r['exit'][0], vec_frame(k[0], NRM[R.face(r['exit'][1])]))
-        # (A BALL OF ANOTHER NET THE ARRAY GIVES NO VIA PLACE, still unserved: its way out of the array, drawn as the
-        # lanes' are -- FL.CUT_OUT)
-        cut_ = getattr(R, 'cutout', None) or {}
-        R.cutout_drawn = set()
-        for key_, b_ in sorted(cut_.items()):
-            if key_ in R.routes and b_ in left_:
-                draw(R.routes[key_], R.others[key_][0])
-                R.cutout_drawn.add(b_)
-        if cut_:
-            print(f'  {ref}: balls the bare array gives no via place: {len(cut_)}; ways out of the array drawn {len(R.cutout_drawn)}'
-                  + (f'; no way {sorted(k_ for k_ in cut_ if k_ not in R.routes)}' if any(k_ not in R.routes for k_ in cut_) else ''), flush=True)
-    for k, b_ in berth.items():
-        for p_, q_, L_ in b_['tracks']:
-            tracks.append({'start': tuple(p_), 'end': tuple(q_), 'width': trk, 'layer': L_, 'net_id': nid[k]})
-        if b_['via'] is not None:
-            vias_.append({'x': b_['via'][0], 'y': b_['via'][1], 'size': via_s, 'drill': rules['via_drill'], 'layers': ['F.Cu', 'B.Cu'], 'net_id': nid[k]})
-        ends.setdefault(k, [None, None])[1] = (b_['exit'], b_['layer'], FAR[b_['move'].direction])
-    out_g = {'buses': {}, 'arrays': {}, 'status': 'the lattice\'s ends'}
-    for bus, cap in caps.items():
-        st = cap['st']
-        plan = {'ends': {}, 'tooth_layer': {}, 'dest_layer': {}, 'tooth_dir': {}, 'stub_dir': {}, 'chi': int(st['chi']),
-                'end_layers': {}, 'nets': [], 'front': {}, 'held_layers': []}
-        for nm in st['launch']:
-            e = ends.get((bus, nm))
-            if not e or e[0] is None or e[1] is None:
-                continue
-            plan['nets'].append(nm)
-            plan['ends'][nm] = [list(to_frame(bus, e[0][0])), list(to_frame(bus, e[1][0]))]
-            plan['tooth_layer'][nm], plan['dest_layer'][nm] = e[0][1], e[1][1]
-            plan['tooth_dir'][nm], plan['stub_dir'][nm] = [int(round(v)) for v in e[0][2]], [int(round(v)) for v in e[1][2]]
-            plan['end_layers'][nm] = [None, None]
-            for e_ in (0, 1):
-                # (each end's front, told to the bus's own solve: FL.told_front)
-                R_ = arrays.get(pads[(bus, nm)][e_].component_ref) if (e_ == 0 or arr_bus[bus]) else None
-                r_ = R_.routes.get(key_name((bus, nm))) if R_ is not None else None
-                if r_ is None:
-                    continue
-                plan['end_layers'][nm][e_], sp_ = FL.told_front(
-                    FR, R_, fskip.get((bus, e_)), nid[(bus, nm)], r_['via'] is not None, (bus, nm) not in mate,
-                    r_['exit'][0], r_['exit'][1], layers)
-                if sp_ is not None:
-                    plan['front'].setdefault(nm, {})[str(e_)] = sp_
-        # (THE CUTS, as the group's model gives them to the bus's own frame, each read off the bus's own board: the shared
-        # source's far face's -- its middle, by the one side every reader takes; the destination's -- a ball array's
-        # middle, a row part's the one its own capture's run chose; and to a destination of SEVERAL PARTS each lane's
-        # WAY IN: the place on the group's walk nearest its berth)
-        fpcb = st['pcb']
-        sb_ = wf.box_of(fpcb, sref)
-        plan['src_cut'] = scut[bus]
-        dests_ = list(st.get('dests') or [st['dref']])
-        if arr_bus[bus]:
-            db_ = wf.box_of(fpcb, st['dref'])
-            plan['dest_cut'] = float((db_[1] + db_[3]) / 2)
-        else:
-            c_ = (cap.get('last') or {}).get('cut')
-            if c_ is not None:
-                plan['dest_cut'] = [c_[0]] + [float(v) for v in c_[1:]] if isinstance(c_, (list, tuple)) else float(c_)
-            if len(dests_) > 1 or wf.group_of_one(fpcb, dests_, sref):
-                G_ = wf.Group(fpcb, dests_, ((sb_[0] + sb_[2]) / 2, (sb_[1] + sb_[3]) / 2))
-                plan['dest_entry'] = {nm: list(G_.pt(G_.s(tuple(plan['ends'][nm][1])))) for nm in plan['nets']}
-        # (the bus's own frame, which two of the source's pads place)
-        sp_ = sorted(Bp.footprints[sref].pads, key=lambda p: p.pad_number)
-        fr = {p.pad_number: list(to_frame(bus, (p.global_x, p.global_y))) for p in (sp_[0], sp_[-1])}
-        out_g['buses'][bus] = {'plan': plan, 'src': sref, 'frame': fr, 'state': {}}
-        nl = [nm for nm in st['launch'] if nm not in plan['ends']]
-        print(f'  {bus}: {len(plan["nets"])} of {len(st["launch"])} nets with both ends' + (f'; WITHOUT: {nl[:10]}' if nl else '')
-              + f'; teeth by layer {dict(collections.Counter(plan["tooth_layer"].values()))}, berths {dict(collections.Counter(plan["dest_layer"].values()))}, '
-              f'ends on two layers {sum(1 for nm in plan["nets"] if plan["tooth_layer"][nm] != plan["dest_layer"][nm])}')
-    from kicad_writer import add_tracks_and_vias_to_pcb
-    from copy_board import copy_board
-    import shutil
-    bare2, fld = os.path.join(out, 'bare.kicad_pcb'), os.path.join(out, 'shared_field.kicad_pcb')
-    copy_board(board, bare2)
-    if FL.SUPPLY_DRAWN:
-        FL.read_back(list(arrays.values()), tracks, vias_)
-    # (A VIA THE BOARD ALREADY CARRIES at a site serves its net there: none is laid on it again -- a bus laid again on
-    # a board that keeps the group's other buses found every other ball's via standing, and laid each a second time)
-    n_was = len(vias_)
-    vias_ = [v_ for v_ in vias_ if not any(n_ == v_['net_id'] and math.hypot(x_ - v_['x'], y_ - v_['y']) < 1e-3
-                                           for x_, y_, n_ in board_vias)]
-    if len(vias_) < n_was:
-        print(f'  vias the board already carries at their sites, not laid again: {n_was - len(vias_)}')
-    add_tracks_and_vias_to_pcb(bare2, fld, tracks, vias_, [], net_id_to_name={i: n.name for i, n in Bp.nets.items()})
-    FL.declare_under_solder(fld, Bp)
-    import group_ends as ge
-    said_t = []
-    n_tie = len(ge.lay_ties(fld, ties_of, said_t))
-    if n_tie or said_t:
-        print(f'  ties under the destinations\' balls: {n_tie} via(s) laid' + (' -- ' + '; '.join(said_t[:6]) if said_t else ''))
-    if os.path.isfile(bare2[:-10] + '.kicad_pro') and not os.path.isfile(fld[:-10] + '.kicad_pro'):
-        shutil.copyfile(bare2[:-10] + '.kicad_pro', fld[:-10] + '.kicad_pro')
-    # (THE PROJECT'S MINIMUMS FOLLOW WHAT WAS DRAWN, lower only -- a via laid in a pad on a finer rung of the fab ladder is
-    # graded at its own size, as a route step's writeback does for one it lays: field_ties.floors_to_drawn)
-    import field_ties as ft_
-    low_ = ft_.floors_to_drawn(fld, tracks, vias_)
-    if low_:
-        print(f'  the project\'s minimums lowered to what was drawn: {low_[0]} -> {low_[1]}')
-    json.dump(out_g, open(os.path.join(out, 'group.json'), 'w'), indent=1)
-    print(f'  drawn: {len(tracks)} tracks, {len(vias_)} vias -> {fld}; plans -> {out}/group.json  [{time.time() - t0:.1f} s in all]')
-    bus_names = sorted({cap['st']['byname'][n_][1].name for cap in caps.values() for n_ in cap['st']['launch']
-                        if n_ in cap['st']['byname']})
-    rc = 0 if all(len(gb_['plan']['nets']) == len(caps[b_]['st']['launch']) for b_, gb_ in out_g['buses'].items()) else 1
+                plan['nets'].append(nm)
+                plan['ends'][nm] = [list(to_frame(bus, e[0][0])), list(to_frame(bus, e[1][0]))]
+                plan['tooth_layer'][nm], plan['dest_layer'][nm] = e[0][1], e[1][1]
+                plan['tooth_dir'][nm], plan['stub_dir'][nm] = [int(round(v)) for v in e[0][2]], [int(round(v)) for v in e[1][2]]
+                plan['end_layers'][nm] = [None, None]
+                for e_ in (0, 1):
+                    # (each end's front, told to the bus's own solve: FL.told_front)
+                    R_ = arrays.get(pads[(bus, nm)][e_].component_ref) if (e_ == 0 or arr_bus[bus]) else None
+                    r_ = R_.routes.get(key_name((bus, nm))) if R_ is not None else None
+                    if r_ is None:
+                        continue
+                    plan['end_layers'][nm][e_], sp_ = FL.told_front(
+                        FR, R_, fskip.get((bus, e_)), nid[(bus, nm)], r_['via'] is not None, (bus, nm) not in mate,
+                        r_['exit'][0], r_['exit'][1], layers)
+                    if sp_ is not None:
+                        plan['front'].setdefault(nm, {})[str(e_)] = sp_
+            # (THE CUTS, as the group's model gives them to the bus's own frame, each read off the bus's own board: the shared
+            # source's far face's -- its middle, by the one side every reader takes; the destination's -- a ball array's
+            # middle, a row part's the one its own capture's run chose; and to a destination of SEVERAL PARTS each lane's
+            # WAY IN: the place on the group's walk nearest its berth)
+            fpcb = st['pcb']
+            sb_ = wf.box_of(fpcb, sref)
+            plan['src_cut'] = scut[bus]
+            dests_ = list(st.get('dests') or [st['dref']])
+            if arr_bus[bus]:
+                db_ = wf.box_of(fpcb, st['dref'])
+                plan['dest_cut'] = float((db_[1] + db_[3]) / 2)
+            else:
+                c_ = (cap.get('last') or {}).get('cut')
+                if c_ is not None:
+                    plan['dest_cut'] = [c_[0]] + [float(v) for v in c_[1:]] if isinstance(c_, (list, tuple)) else float(c_)
+                if len(dests_) > 1 or wf.group_of_one(fpcb, dests_, sref):
+                    G_ = wf.Group(fpcb, dests_, ((sb_[0] + sb_[2]) / 2, (sb_[1] + sb_[3]) / 2))
+                    plan['dest_entry'] = {nm: list(G_.pt(G_.s(tuple(plan['ends'][nm][1])))) for nm in plan['nets']}
+            # (the bus's own frame, which two of the source's pads place)
+            sp_ = sorted(Bp.footprints[sref].pads, key=lambda p: p.pad_number)
+            fr = {p.pad_number: list(to_frame(bus, (p.global_x, p.global_y))) for p in (sp_[0], sp_[-1])}
+            out_g['buses'][bus] = {'plan': plan, 'src': sref, 'frame': fr, 'state': {}}
+            nl = [nm for nm in st['launch'] if nm not in plan['ends']]
+            print(f'  {bus}: {len(plan["nets"])} of {len(st["launch"])} nets with both ends' + (f'; WITHOUT: {nl[:10]}' if nl else '')
+                  + f'; teeth by layer {dict(collections.Counter(plan["tooth_layer"].values()))}, berths {dict(collections.Counter(plan["dest_layer"].values()))}, '
+                  f'ends on two layers {sum(1 for nm in plan["nets"] if plan["tooth_layer"][nm] != plan["dest_layer"][nm])}')
+        from kicad_writer import add_tracks_and_vias_to_pcb
+        from copy_board import copy_board
+        import shutil
+        bare2, fld = os.path.join(out, 'bare.kicad_pcb'), os.path.join(out, 'shared_field.kicad_pcb')
+        copy_board(board, bare2)
+        lost_ = FL.read_back(list(arrays.values()), tracks, vias_) if FL.SUPPLY_DRAWN else []
+        # (A VIA THE BOARD ALREADY CARRIES at a site serves its net there: none is laid on it again -- a bus laid again on
+        # a board that keeps the group's other buses found every other ball's via standing, and laid each a second time)
+        n_was = len(vias_)
+        vias_ = [v_ for v_ in vias_ if not any(n_ == v_['net_id'] and math.hypot(x_ - v_['x'], y_ - v_['y']) < 1e-3
+                                               for x_, y_, n_ in board_vias)]
+        if len(vias_) < n_was:
+            print(f'  vias the board already carries at their sites, not laid again: {n_was - len(vias_)}')
+        add_tracks_and_vias_to_pcb(bare2, fld, tracks, vias_, [], net_id_to_name={i: n.name for i, n in Bp.nets.items()})
+        FL.declare_under_solder(fld, Bp)
+        said_t = []
+        n_tie = len(ge.lay_ties(fld, ties_of, said_t))
+        if n_tie or said_t:
+            print(f'  ties under the destinations\' balls: {n_tie} via(s) laid' + (' -- ' + '; '.join(said_t[:6]) if said_t else ''))
+        if os.path.isfile(bare2[:-10] + '.kicad_pro') and not os.path.isfile(fld[:-10] + '.kicad_pro'):
+            shutil.copyfile(bare2[:-10] + '.kicad_pro', fld[:-10] + '.kicad_pro')
+        # (THE PROJECT'S MINIMUMS FOLLOW WHAT WAS DRAWN, lower only -- a via laid in a pad on a finer rung of the fab ladder is
+        # graded at its own size, as a route step's writeback does for one it lays: field_ties.floors_to_drawn)
+        import field_ties as ft_
+        low_ = ft_.floors_to_drawn(fld, tracks, vias_)
+        if low_:
+            print(f'  the project\'s minimums lowered to what was drawn: {low_[0]} -> {low_[1]}')
+        with open(os.path.join(out, 'group.json'), 'w') as fh_w_:
+            json.dump(out_g, fh_w_, indent=1)
+        print(f'  drawn: {len(tracks)} tracks, {len(vias_)} vias -> {fld}; plans -> {out}/group.json  [{time.time() - t0:.1f} s in all]')
+        bus_names = sorted({cap['st']['byname'][n_][1].name for cap in caps.values() for n_ in cap['st']['launch']
+                            if n_ in cap['st']['byname']})
+        rc = 0 if all(len(gb_['plan']['nets']) == len(caps[b_]['st']['launch']) for b_, gb_ in out_g['buses'].items()) else 1
+        return rc, bus_names, out_g, lost_
+
+    def replan(steps):
+        """THE SUPPLY'S PLAN WITH A FEW VIAS MOVED (lattice_ends.serve's `again`), on the lanes as laid: `steps`
+        [(the points [(x, y)] of vias of the plan as it then stands, {array: the places {(ball, place)} not to take})]
+        in turn, each giving the balls those vias served other places, on no site a step before it cleared --
+        ({array: its plan}, {array: the sites cleared}, {array: {ball: (how, its place)}} the last step's, the same
+        said), as lay() takes the first two; None where a point holds no via of the plan, or a ball so moved is left
+        with no copper"""
+        plan, bar, how, said_ = {}, collections.defaultdict(set), {}, []
+        for ref, R in arrays.items():
+            FL.restore(R, as_laid[ref])
+            plan[ref] = FL.serve(R)
+        for spots, no in steps:
+            at = {}
+            for ref, R in arrays.items():
+                for s_ in plan[ref][0]:
+                    q_ = R.xy(s_)
+                    at[(round(q_[0], 3), round(q_[1], 3))] = (ref, s_)
+            hit = [at.get((round(x_, 3), round(y_, 3))) for x_, y_ in spots]
+            if None in hit:
+                return None
+            how, said_ = {}, []
+            for ref in sorted({r_ for r_, _s in hit}):
+                R = arrays[ref]
+                bar[ref] |= {s_ for r_, s_ in hit if r_ == ref}
+                got_ = FL.serve(R, again=(plan[ref], bar[ref], (no or {}).get(ref, ())))
+                if got_ is None:
+                    return None
+                plan[ref], how[ref] = got_
+                num = {R.ball[p_.pad_number]: p_ for p_ in R.pads}
+                for b_, (way_, pl_) in sorted(how[ref].items()):
+                    q_ = R.xy(pl_) if pl_ is not None else None
+                    said_.append(f'{ref}.{num[b_].pad_number} ({num[b_].net_name}) to {way_}'
+                                 + (f', ({q_[0]:.2f}, {q_[1]:.2f})' if q_ else ''))
+        return {ref: plan[ref] for ref in bar}, dict(bar), how, said_
+    rc, bus_names, plans_, lost_0 = lay()
     local_[0] = None
-    return rc, Bp, list(arrays), bus_names, s_best, list(w_), fin_
+    return rc, Bp, list(arrays), bus_names, s_best, list(w_), fin_, (lay, replan, plans_, lost_0)
 
 
 if __name__ == '__main__' and sys.argv[1:2] == ['--measure']:
@@ -2431,6 +2665,7 @@ if __name__ == '__main__' and sys.argv[1:2] == ['--measure']:
     # group's settings as the step's group_ends sets them before its ends, the starts named searched, their worths
     # written, and beside them the state of the best of them)
     cap_dir_, board_, res_, jb_, passes_, sts_ = sys.argv[2:8]
+    cd_ = sys.argv[8] if len(sys.argv) > 8 else None        # (the starts' queue: _measure_starts)
     import awx_settings
     import group_ends as ge_
     first_ = next(pickle.load(open(os.path.join(cap_dir_, f_), 'rb')) for f_ in sorted(os.listdir(cap_dir_)) if f_.endswith('.ends.pkl'))
@@ -2447,7 +2682,8 @@ if __name__ == '__main__' and sys.argv[1:2] == ['--measure']:
         ban_ = {(x_, y_): n_ for x_, y_, n_ in d_['ban']}
         keep_ = {}
         seen_ = _solve(cap_dir_, board_, os.path.dirname(res_), int(passes_), ban_,
-                       starts=[int(s_) for s_ in sts_.split(',')], measure_only=True, keep=keep_, far=set(d_['far']))
+                       starts=[int(s_) for s_ in sts_.split(',')], measure_only=True, keep=keep_, far=set(d_['far']),
+                       claim=(lambda s_: _claim(cd_, s_)) if cd_ else None)
     with open(res_[:-len('.json')] + '.pkl', 'wb') as f_:
         pickle.dump(keep_, f_)
     with open(res_, 'w') as f_:

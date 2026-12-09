@@ -1066,11 +1066,20 @@ that is best for it alone, and on a crowded board the ways close regions on one 
 together some stay open whatever the order. With the variable set, `route.py` first finds whole routes for the run's
 signal nets with one another in view (`py_router/plan_together.py`): every net's route is priced for the ground it
 shares with the others' and found again while it shares any, the price of sharing rising round by round, until the
-routes stand clear of one another. A route is found a leg at a time: a later leg rides the vias of the legs before it
+routes stand clear of one another. The plan reads a via's keep-out one way, whichever net the via is of: a place at
+exactly the reach -- a track there stands exactly the clearance off the via -- is open, so a track takes the way
+between two vias two reaches apart (the router's own search reads a via a quarter of a grid step wider, for its
+diagonal steps). A route is found a leg at a time: a later leg rides the vias of the legs before it
 (a barrel joins every layer) and lays none within the drill hole-to-hole floor of one, and a route whose own vias
 stand closer than that floor as drawn is left to the search. Each net the plan routes is then laid by its plan in
-place of a search, ahead of the nets left to the search, and is not ripped for one of those. A net with a pour, a width or a clearance of its own, or
-with more than six pads, is not planned; nor is a net whose plan ends on ground another route keeps. The plan holds
+place of a search, ahead of the nets left to the search, and is not ripped for one of those. A net with a pour, a width or a clearance of its own
+is not planned; nor is a net whose plan ends on ground another route keeps. A net of more than six pads is asked once
+the other routes stand, each of them a wall to it: it takes free ground alone, so no route that stands is moved, and
+a leg with no way but across a route is left to the search (`Plan: N signal(s) of many pads ... asked once the other
+routes stand`). No such net is asked with `KICAD_PLAN_MAX_PADS` set. A route that
+reaches some of its net's pads and has no way to the rest is kept for those it reaches: laid before the run routes
+anything, the net then finished by the search first among the nets searched and held as the planned ones are
+(`Plan: ... N laid as far as its route reaches, the search's to finish`). The plan holds
 the keep-outs that bind some nets and not others as the search does (the net-filtered keep-outs above, an edge
 connector's finger strip and contact fingers, a net's own edge floor): each of its searches runs with the regions
 that bind its net closed, by the call the router's own search of that net makes, and what it keeps is judged once
@@ -1085,8 +1094,9 @@ and the net shipped open). The run prints
 `Plan: N of M net(s) routed by a plan made of them together`. Off by default. Three more variables serve a step
 that runs the plan for its own ends, as the bus step does: `KICAD_PLAN_MAX_PADS` (the most pads a planned net may
 have), `KICAD_PLAN_ROUNDS` (the plan's rounds), and `KICAD_PLAN_ONLY=<file>` (the plan's report -- the nets planned,
-those with no way, those left on another's ground -- written there as JSON, and the run ended before it routes
-anything). `KICAD_PLAN_TAPS` (opt-in, default 0) plans the supply pads' vias with the routes: a piece of a poured
+those with no way, those left on another's ground, under `ways` the way found for each net, its legs' corners
+`[x, y, layer]`, and under `taps_boxed` the supply pads it found no place for a via, `NET at REF.PAD`, with
+`KICAD_PLAN_TAPS` -- written there as JSON, and the run ended before it routes anything). `KICAD_PLAN_TAPS` (opt-in, default 0) plans the supply pads' vias with the routes: a piece of a poured
 net's copper among the run's nets that no via or plated hole joins to its pours is a route of the plan too, from the
 piece to a layer its net pours on within 1 mm of its pad (or to a via of the net there), so a pad's via and a signal
 give way to one another before either is laid. `1` asks it of the pads on no layer their net pours on; `2` too of a
@@ -1110,6 +1120,10 @@ fill, and runs its rounds again from what it gives, a pass at a time:
   which has no other layer to take a via to, is given copper of its own layer to the pour beyond the cut or to the
   other copper of its net; and a via may land on any piece of its net's pour that two or more of the net's pads
   stand over, not on the largest alone (a pour in two large pieces left the pads over the second with no via).
+  Such a piece is itself joined to the pour's main body by the plan: a route from the net's copper standing in the
+  piece to the main body, or to copper of the net standing in one, negotiated with the signals as a pad's via is
+  (`Plan: N of M piece(s) of a pour off its main body joined to it by the same plan`; a join is named
+  `NET at PART.PAD piece`).
 
 The run prints `Plan: pass K over the pads not joined with the plan's routes laid: ...` for each pass. A pass
 after the first ends once 8 of its rounds have left no fewer routes on shared ground than the pass before it left

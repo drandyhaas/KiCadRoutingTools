@@ -18,8 +18,9 @@ instead of being routed again whole a rung down.
 4. _cut_box: the box covers the load's piece -- its pads, copper and fill -- grown by its distance to the balls' piece,
    a via with its clearance and a grid step, so it reaches into that piece;
 5. _cut_ties: kept at the standing sizes when the board grades clean (the project untouched); a finer rung tried, its
-   minimums lowered, when the first grades not clean; a try that lays nothing is not graded; None when no try is
-   clean, and None without a pass when the grade fails on something else.
+   minimums lowered, when the first grades not clean; a try that lays nothing is not graded; every try graded at the
+   sizes the group stands at, whatever rung its ties were laid at; None when no try is clean, and None without a pass
+   when the grade fails on something else.
 """
 import contextlib
 import json
@@ -171,17 +172,22 @@ board_pcb = make_pcb(nets=nets, footprints={'C1': types.SimpleNamespace(pads=[pa
 
 def cut_ties(sj, passes, grades):
     """_cut_ties with the pass and the grade scripted per try: `passes` [(tracks, vias)], `grades` [grade]. Returns
-    (its result, the rungs whose rules each pass ran under, the floors lowered [rung], the grades asked)"""
+    (its result, the rungs whose rules each pass ran under, the floors lowered [the rung of the pass before], the
+    grades asked [the rung of the pass before]); `under` is the rules each grade ran under"""
     import copy_board as cb
     ran, floors, asked = [], [], []
+    del under[:]
     cur = [None]
     saved = (rb._standing_sizes, rb._ladder, rb._installed, rb.parse_kicad_pcb_quiet, rb.board_grade, ft._pass,
              ft.floors_to_drawn, cb.copy_board)
 
     @contextlib.contextmanager
     def installed(rr):
-        cur[0] = rr
-        yield
+        prev, cur[0] = cur[0], rr
+        try:
+            yield
+        finally:
+            cur[0] = prev
 
     def fake_pass(field, nets_, pads_, wayouts, **kw):
         ran.append(cur[0].name)
@@ -191,7 +197,8 @@ def cut_ties(sj, passes, grades):
                                                                      'drill': cur[0].via_drill}] * v, 'strayed': 0}
 
     def fake_grade(*a, **k):
-        asked.append(cur[0].name)
+        asked.append(ran[-1])
+        under.append(cur[0].name if cur[0] is not None else None)
         return grades[len(asked) - 1]
     rb._standing_sizes = lambda board, sj_, sizes: (R0, dict(sizes))
     rb._ladder = lambda board, sizes: (R0, 'fab', [R1, R2])
@@ -199,7 +206,7 @@ def cut_ties(sj, passes, grades):
     rb.parse_kicad_pcb_quiet = lambda path: board_pcb
     rb.board_grade = fake_grade
     ft._pass = fake_pass
-    ft.floors_to_drawn = lambda b, tr, vs: floors.append(cur[0].name)
+    ft.floors_to_drawn = lambda b, tr, vs: floors.append(ran[-1])
     cb.copy_board = lambda s, d: open(d, 'w').write('(kicad_pcb)\n')
     try:
         with tempfile.TemporaryDirectory() as td:
@@ -216,6 +223,7 @@ def cut_ties(sj, passes, grades):
          ft.floors_to_drawn, cb.copy_board) = saved
 
 
+under = []
 clean = grade(walled=(), cut=())
 sj0 = {'grade': grade(), 'buses': [], 'field': None}
 got, ran, floors, asked = cut_ties(sj0, [(3, 0)], [clean])
@@ -226,6 +234,8 @@ check(got is not None and got[:2] == ('g.cuts.kicad_pcb', 'g.cuts.summary.json')
 got, ran, floors, asked = cut_ties(sj0, [(3, 0), (2, 1)], [grade(), clean])
 check(got is not None and got[2]['cut_ties']['rung'] == 1 and ran == ['R0', 'R1'] and floors == ['R1'],
       f'5. not clean at its own sizes: the next rung for the ties alone, its minimums lowered -- {ran} {floors}')
+check(under == ['R0', 'R0'],
+      f'5. each try graded at the sizes the group stands at, the finer rung\'s ties too -- {under}')
 got, ran, floors, asked = cut_ties(sj0, [(0, 0), (2, 0), (1, 0)], [grade(), grade()])
 check(got is None and ran == ['R0', 'R1', 'R2'] and asked == ['R1', 'R2'],
       f'5. a try that lays nothing is not graded; no try clean: None -- {ran} {asked}')

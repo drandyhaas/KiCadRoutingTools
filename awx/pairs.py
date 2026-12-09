@@ -953,10 +953,15 @@ def pair_waypoints(pcb, p_id: int, n_id: int, src_ref: str, dst_ref: str, each: 
     out = []
     arrays = [pcb.footprints.get(r) for r in (src_ref, dst_ref)]
     array_pads = [q for fp in arrays if fp is not None for q in fp.pads if q.net_id in (p_id, n_id)]
+    # (a part's pads by the NETS' own pads, net.pads: a pull pad a bus step reads off its net is its lane's copper on
+    # the bench (braid.own_pulls) but no pad of the net -- the step lays the pair two-ended, through no stop. Read off
+    # the pads' net ids, a clock pair's termination came back as a stop, the pair was laid through it out of its band,
+    # and three lanes beside it were refused)
+    mine = {(q.component_ref, str(q.pad_number)) for i_ in (p_id, n_id) if i_ in pcb.nets for q in pcb.nets[i_].pads}
     for fp in pcb.footprints.values():
         if fp.reference in (src_ref, dst_ref) or len(fp.pads) != 2:
             continue
-        nets = {q.net_id for q in fp.pads}
+        nets = {q.net_id for q in fp.pads if (q.component_ref, str(q.pad_number)) in mine}
         if nets == {p_id, n_id}:
             pp = [q for q in fp.pads if q.net_id == p_id][0]
             pn = [q for q in fp.pads if q.net_id == n_id][0]

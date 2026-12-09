@@ -226,6 +226,11 @@ REFUSED_TOOLS = {
         'the coupled solve of the awx buses off one array, a stage of '
         'route_bus; the plan\'s bus step is route_bus.py, not this. Run it on '
         'the CLI'),
+    'chain_after_bus.py': (
+        'runs the rest of a board\'s chain after an awx bus step, as the bus '
+        'development grades it (autoroute\'s chain from its bus step on); the '
+        'plan\'s steps after the bus step are its own steps, not this. Run it '
+        'on the CLI'),
     'whole_passages.py': (
         'reads the passages a bus\'s lanes take through an awx bench and '
         'checks a plan against them; a research tool, not a board-chain step. '

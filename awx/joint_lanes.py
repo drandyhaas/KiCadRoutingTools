@@ -152,19 +152,46 @@ def version_path(jd, peer, n):
     return os.path.join(_vdir(jd, peer), f'{n:06d}.json') if n else ''
 
 
+def bench_path(jd, bus, r):
+    """a bus's BENCH as relayed for round r's coupled plan, published by itself (publish_bench): JOINT_DIR/lanes/
+    BUS.b/rR.json -- beside the numbered versions, never one of them: no mark names it and no number moves"""
+    return os.path.join(jd, 'lanes', f'{bus}.b', f'r{int(r)}.json')
+
+
+def bench_round(path):
+    """(the peer, the round) a path names where it is a bench publication (bench_path), else None"""
+    d_, f_ = os.path.split(path or '')
+    if d_.endswith('.b') and f_.startswith('r') and f_.endswith('.json') and f_[1:-len('.json')].isdigit():
+        return os.path.basename(d_)[:-len('.b')], int(f_[1:-len('.json')])
+    return None
+
+
 def pins(jd, bus, peers, cut, early=None, ended=(), wait=3600.0 * 4, poll=0.5, say=None):
     """'peer=path;...': each peer's version at `cut` -- at `early` for a peer whose PLANNED lanes this bus reads (it
     stands against this bus: stands), where given; and a peer whose whole route ENDED before this round (`ended`) at
     its end, its copper final -- waiting for a peer not yet past its cut (an empty path: the peer had published
-    nothing)"""
+    nothing).
+    A PEER THIS BUS DOES NOT PLAN ROUND IS NOT WAITED FOR AT THE ROUND'S COUPLED PLANS (cut (r, 0, 0, 2)) once its
+    bench stands published (bench_path): under the standing order this bus reads of such a peer its bench's copper
+    alone (foreign: its planned lanes are no copper here), and the peer's version at that cut carries that same
+    bench -- written from the same board -- beside the lanes of a layout this bus never reads. Waited for, every
+    earlier bus sat through the layout of the slowest later one before its own loop began"""
     import time
     ordr = order()
     out, t0 = [], time.time()
     for p_ in sorted(peers):
         c_ = (END, 0, 0, 0) if p_ in ended else early if early is not None and stands(p_, bus, ordr) else cut
+        # (the bench alone will do: a standing order, the peer not standing against this bus, the cut the coupled
+        # plans' -- foreign()'s own test of whose planned lanes are copper)
+        b_ = bench_path(jd, p_, c_[0]) if (ordr and c_ is cut and tuple(c_[1:]) == (0, 0, 2)
+                                             and not stands(p_, bus, ordr)) else None
+        path = None
         while True:
             n = at_cut(jd, p_, c_)
             if n is not None:
+                break
+            if b_ is not None and os.path.isfile(b_):
+                path = b_
                 break
             if time.time() - t0 > wait:
                 n = _nver(_vdir(jd, p_))
@@ -172,8 +199,26 @@ def pins(jd, bus, peers, cut, early=None, ended=(), wait=3600.0 * 4, poll=0.5, s
                     say(f'  pinned reads: {p_} not past {c_} after {wait:.0f} s -- its last version')
                 break
             time.sleep(poll)
-        out.append(f'{p_}={version_path(jd, p_, n)}')
+        out.append(f'{p_}={path if path is not None else version_path(jd, p_, n)}')
     return ';'.join(out)
+
+
+def real_pin(jd, path, wait=3600.0 * 4, poll=0.5):
+    """the numbered version a pinned path stands for: `path` itself, or -- a bench publication (bench_path), pinned
+    where its bus's lanes were not yet laid out -- that bus's version at the round's coupled plans, waited for: what
+    a reader of the peer's LANES (their names: whole_route.peer_lanes) is to read, as before there were bench
+    publications"""
+    import time
+    br = bench_round(path)
+    if br is None:
+        return path
+    peer, r = br
+    t0 = time.time()
+    while True:
+        n = at_cut(jd, peer, (r, 0, 0, 2))
+        if n is not None or time.time() - t0 > wait:
+            return version_path(jd, peer, n or _nver(_vdir(jd, peer)))
+        time.sleep(poll)
 
 
 def publish(plan_path, stage):
@@ -211,6 +256,47 @@ def publish(plan_path, stage):
                                 q, cx, cy)
     _write(jd, bus, {'bus': bus, 'stage': stage, 'from': os.path.abspath(plan_path), 'pieces': pcs, 'vias': vs,
                      'bench': {'pieces': pcs_b, 'vias': vs_b}})
+
+
+def publish_bench(r):
+    """this bus's ENDS AS ITS BENCH HAS THEM NOW (BENCH: relayed for round r's coupled plan) published by themselves
+    (bench_path), before that plan is laid out: the `bench` part publish() writes with the plan's lanes, from the
+    same board by the same reading, and no lane -- for the buses that read this bus's bench alone (pins)"""
+    me = _me()
+    if me is None:
+        return
+    jd, bus, (q, cx, cy) = me
+    import whole_ctx
+    ctx, _cs = whole_ctx.plan()
+    kids = getattr(ctx, 'kids', set()) or set()
+    pcs_b, vs_b = _bench_copper(awx_settings.get('BENCH'),
+                                {nm for nm, v in (getattr(ctx, 'byname', None) or {}).items() if v[0] in kids},
+                                q, cx, cy)
+    path = bench_path(jd, bus, r)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = os.path.join(os.path.dirname(path), f'.r{int(r)}.json.tmp')
+    with open(tmp, 'w') as f:
+        json.dump({'bus': bus, 'stage': f'round {int(r)} coupled bench', 'from': os.path.abspath(awx_settings.get('BENCH') or ''),
+                   'pieces': [], 'vias': [], 'bench': {'pieces': pcs_b, 'vias': vs_b}}, f)
+    os.replace(tmp, path)
+
+
+def bench_to_version(jd, bus, r):
+    """this bus's last publication written again as a numbered version with the bench published for round r
+    (publish_bench) in place of its own: the version its mark at the round's coupled plans names then carries the
+    bench the bench publication does"""
+    try:
+        with open(bench_path(jd, bus, r)) as f:
+            b_ = json.load(f)
+    except (OSError, ValueError):
+        return
+    try:
+        with open(os.path.join(jd, 'lanes', f'{bus}.json')) as f:
+            doc = json.load(f)
+    except (OSError, ValueError):
+        doc = {'bus': bus, 'pieces': [], 'vias': []}
+    doc.update(stage=b_.get('stage'), bench=b_.get('bench') or {})
+    _write(jd, bus, doc)
 
 
 def _bench_copper(bench, names, q, cx, cy):

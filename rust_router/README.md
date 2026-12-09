@@ -5,7 +5,7 @@ The compiled half of KiCad Routing Tools: the Python extension module
 searches and obstacle map, the placer's per-move kernels, and the grid searches
 of the `awx/` whole-route bus router. The rest is Python that calls in here.
 
-**Current Version: 0.24.15** (the crate version in `Cargo.toml`)
+**Current Version: 0.24.17** (the crate version in `Cargo.toml`)
 
 > **Release note:** the newest published release is
 > [v0.24.5](https://github.com/drandyhaas/KiCadRoutingTools/releases/tag/v0.24.5)
@@ -455,6 +455,33 @@ src/
 - **Placement kernels**: the trees and gap trees keep the Python's float expressions in order; the crossing and pad-hit kernels skip pairs whose boxes cannot meet; the congestion kernels sum a move's change over the cells it reaches, so their totals can differ from a whole-window Python sum in the last bits
 
 ## Version History
+
+### 0.24.17 (2026-12-08)
+
+- **The far cage test's via site is the route step's** (`cage.rs`: `ViaSites`; `far_cage_test` takes the tap grid's
+  points in each cell, `tap_mx` / `tap_my`, and `fine`, the route step's finest grid). A raster cell was a via site
+  when the slack at its centre held the via, so a site the route step cannot use read open: on a 0.1 mm raster a via
+  0.005 mm short of the room between four balls read free, and a ball whose only way was that via read joined to its
+  net. The raster's sites are now a prefilter (the need less half a cell's diagonal), and each is asked at the tap
+  grid's points in it on the walls' own shapes (a segment's capsule, a pad's rectangle with its corners rounded at
+  `check_drc.pad_corner_radius`, tilted, a custom pad by its outlines, a hole, a rule area) held to route.py's
+  keep-outs at `fine`: half a cell more off a pad's corner (`pad_blocked_cells_array`'s `corner_buffer`), and a via's
+  distance from the cell its centre rounds to, less how far the centre stands off it (`_add_via_obstacle`). The
+  sites are bucketed and memoised, so a call costs 0.2 to 1.6 s more on a memory bus's grade.
+
+### 0.24.16 (2026-12-08)
+
+- **The cage raster stamps a pad as check_drc grades its copper** (`cage.rs`: `Raster::rect`, `fields`;
+  `cage_test` and `far_cage_test` take `pad_polys`). `ras.rect` stamped every pad as its full rectangle, so a round
+  ball was its square: between four 0.23 mm balls of a 0.5 mm array a via site had 0.101 mm of room for a via's
+  0.125 where the copper leaves 0.149, and a ball whose only way out was a via between its neighbours read walled
+  in; a 2 mm round pin of a header was a 2 mm square, its corners 0.41 mm past its copper. A pad's row now carries
+  its corner radius (`check_drc.pad_corner_radius`: half the short side for a circle or an oval, the ratio of the
+  short side for a roundrect, 0 for a rectangle), and the rectangle is stamped with its corners rounded at it; a
+  custom pad is stamped by its outlines (`pad.polygons`), as the keep-outs are. The rectangle the corners leave is
+  not the inscribed square: a cell is copper where the pad's copper covers its centre. The walled grade reads both
+  the balls and the pads beside the arrays against the board as it came (`route_bus.walled_grade`), the pads the
+  field walled in before any lane named apart and counted.
 
 ### 0.24.15 (2026-12-07)
 
