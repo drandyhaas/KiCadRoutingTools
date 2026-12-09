@@ -20,8 +20,22 @@ The corridor opens only at its far end, `OPEN` mm west of A. The gap A-B is 1 mm
 5. ...and the rescue names the net the way would cut;
 6. control, the same chamber with no pour: the net is joined, its copper through the door.
 
+A far way is kept only where it closes its net: a board on F.Cu alone where the net's corridor and a later net's
+corridor, one above the other, both open far west, and the channel between them, the only way back east, holds one
+track and not two. The net has a third pad, which nothing reaches.
+
+7. the net's far way, which leaves it open (its third pad), is taken back, and the later net is joined by its own
+   far way along the channel -- one net open, where keeping the first far way leaves two;
+8. ...and the rescue says why;
+9. control, the same board without the third pad: the net's far way closes it and is kept; the later net is left open.
+10. a join in its own window is not part of that transaction: on check 7's board without the later net, the net's
+    main part has a second pad 1 mm east of the first, and a fourth pad 2.5 mm east of it, in the open -- a gap
+    longer than the corridor's, so asked after it. Its own window joins it, and that join stays when the far way
+    is taken back (all of a net's own windows are asked before its first far ask).
+
 Checks 1, 5 and 6 fail on a tree without the second window, and 4 on one whose second window keeps a way that cuts
-another net's pour; 2 and 3 are controls.
+another net's pour; 7, 8 and 10 on one that keeps a far way that leaves its net open, and 10 also on one whose
+transaction takes back the own-window joins made after the net's first far ask; 2, 3 and 9 are controls.
 """
 import math
 import os
@@ -142,6 +156,49 @@ def rescue(open_x, chamber=False, pour=False):
     return summary, mine, walls, asked, pcb, buf.getvalue()
 
 
+SHARED = 0.5                                  # checks 7-10: the channel's clear width (one track, not two)
+LATER = 3                                     # ...the later net's id
+
+
+def shared_channel_rescue(third_pad=True, later=True, own_gap=False):
+    """checks 7-10: -> (summary, {net id: parts after}, the rescue's printed lines, the board); `own_gap`: check 10's
+    two pads east of the net's second, the first tied to it by a track"""
+    import contextlib
+    import io
+    north = HALF_W + WALL_W + SHARED           # the channel's north wall, the later net's corridor's south wall
+    bi = BoardInfo(layers={0: 'F.Cu'}, copper_layers=['F.Cu'], board_bounds=(-13.0, -2.0, 6.0, north + 1.2))
+
+    def pad(net, name, x, y, ref):
+        return make_pad(net, x, y, ref=ref, num='1', net_name=name, size_x=0.3, size_y=0.3)
+    pads = {NET: [pad(NET, 'N', 0.0, 0.0, 'U1'), pad(NET, 'N', 1.0, 0.0, 'U2')]
+            + ([pad(NET, 'N', 2.0, -1.2, 'U3')] if third_pad else [])           # (south of the south wall)
+            + ([pad(NET, 'N', 2.0, 0.0, 'U6'), pad(NET, 'N', 4.5, 0.0, 'U7')] if own_gap else []), WALL: []}
+    nets = {NET: make_net(NET, 'N'), WALL: make_net(WALL, 'W')}
+    order = [('N', NET)]
+    if later:
+        pads[LATER] = [pad(LATER, 'P', 0.0, north + 0.5, 'U4'), pad(LATER, 'P', 1.0, north + 0.5, 'U5')]
+        nets[LATER] = make_net(LATER, 'P')
+        order.append(('P', LATER))
+    walls = [make_seg(ax, ay, bx, by, net_id=WALL, width=WALL_W) for ax, ay, bx, by in (
+        (-13.0, -HALF_W, 6.0, -HALF_W),                       # south, the board's width
+        (-9.0, HALF_W, CLOSED_X, HALF_W),                     # the net's corridor, the channel's south wall
+        (CLOSED_X, -HALF_W, CLOSED_X, HALF_W),                # ...its closed end
+        (-9.0, north, CLOSED_X, north),                       # the channel's north wall, the later net's corridor
+        (CLOSED_X, north, CLOSED_X, north + 1.0),             # ...its closed end
+        (-13.0, north + 1.0, 6.0, north + 1.0))]              # north, the board's width
+    if own_gap:
+        walls.append(make_seg(1.0, 0.0, 2.0, 0.0, net_id=NET, width=0.15))  # (the main part: two pads and a track)
+    pcb = make_pcb(nets=nets, segments=walls, pads_by_net=pads, board_info=bi)
+    c = cfg()
+    c.layers = ['F.Cu']
+    state = SimpleNamespace(pcb_data=pcb, config=c, routed_results={}, results=[],
+                            remaining_net_ids=[n for _m, n in order], routed_net_ids=[], net_history={}, route_index=0)
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        summary = net_rescue.rescue_failed_nets(state, order)
+    return summary, {n: net_rescue._net_component_info(pcb, n)[0] for _m, n in order}, buf.getvalue(), pcb
+
+
 def main():
     s, mine, walls, asked, pcb, _log = rescue(-9.0)
     num = net_rescue._net_component_info(pcb, NET)[0]
@@ -181,6 +238,27 @@ def main():
     check("6. control, the chamber with no pour: the net is joined through the door",
           bool(s) and s.get('recovered') == ['N'] and dy is not None and dy < CHAMBER[1],
           f"summary {s and s.get('recovered')}, north-most y {dy}")
+
+    s, parts, log, _pcb = shared_channel_rescue()
+    check("7. the net's far way, which leaves it open, is taken back; the later net is joined by its own far way "
+          "(one net open, not two)",
+          bool(s) and parts == {NET: 3, LATER: 1} and s.get('recovered') == ['P'] and s.get('unchanged') == ['N'],
+          f"parts {parts}, summary {s and {k: s.get(k) for k in ('recovered', 'improved', 'unchanged')}}")
+    check('8. ...and the rescue says why', 'kept only where it closes its net' in log,
+          next((ln.strip() for ln in log.splitlines() if 'taken back' in ln), 'no such line'))
+
+    s, parts, log, _pcb = shared_channel_rescue(third_pad=False)
+    check("9. control, without the third pad: the net's far way closes it and is kept, the later net left open",
+          bool(s) and parts == {NET: 1, LATER: 2} and s.get('recovered') == ['N'] and 'taken back' not in log,
+          f"parts {parts}, summary {s and {k: s.get(k) for k in ('recovered', 'unchanged')}}")
+
+    s, parts, log, pcb = shared_channel_rescue(later=False, own_gap=True)
+    _n, _cp, comp = net_rescue._net_component_info(pcb, NET)
+    together = {frozenset(p.component_ref for p in pads) for pads in comp.values()}
+    check("10. the net's own-window join stays when its far way is taken back: the main part holds the fourth pad, "
+          "the corridor's pad is apart",
+          frozenset({'U2', 'U6', 'U7'}) in together and frozenset({'U1'}) in together and 'taken back' in log,
+          f"parts {sorted(sorted(t) for t in together)}")
 
     print(f"{N[0] - len(BAD)}/{N[0]} checks passed")
     return 1 if BAD else 0

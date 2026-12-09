@@ -40,6 +40,11 @@ Design constraints (#331/#371 review):
     the walls open, which may lie past the square's edge however near the
     rest of its net stands. That way may run far from its gap: it is kept
     only if no other net is left in more parts (a pad cut off its pour).
+  - A far way (the far window's, or a move's) is kept only where it closes
+    its net: its ground lies past its gap, where other nets' ways lie, and a
+    join that leaves its net open leaves the net to every later pass all the
+    same. A net's gaps are all asked in their own windows first; its far asks
+    after them are one transaction, undone unless the net ends whole.
   - Always on, no flags: lives inside batch_route so the CLI and the GUI
     plugin share it (CLAUDE.md parity rule). Set KICAD_NET_RESCUE=0 to
     disable for A/B debugging.
@@ -2680,11 +2685,31 @@ def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
         edge_results = []
         used_widths = []
         stepped_vias = []   # (via the edge's rung drew, vias it shipped)
+        notes = []          # the below-nominal clearances the kept gaps routed at
+        seen = {}           # gap key -> the asks it had in vain (1-3), or 'undone' (a way that joined nothing)
+        # A FAR WAY IS KEPT ONLY WHERE IT CLOSES ITS NET. Its own window bounds
+        # the ground a gap's way takes; a far way -- the far window's, or a
+        # move's -- takes ground well past its gap, where the ways of other
+        # nets lie: of the nets the rescue asks after it, and of those the
+        # passes after the rescue and the next step route, to whom it is fixed
+        # copper. What it buys is a join, and a join that leaves its net open
+        # leaves the net in every one of those passes all the same. So the
+        # net's gaps are asked in their own windows first, every one (turn 0);
+        # then the far ways' turn (2) asks the far window and a move for each
+        # gap whose own window has none, as one transaction: the board as it
+        # stood before the first far ask (`far_mark`, other nets' routes a
+        # move takes included) comes back unless the net ends whole. A join in
+        # its own window is never part of the transaction (the first turn
+        # makes them all), but one the far ways' turn makes is: its gap came
+        # of the far ways' copper.
+        far_mark = None
+        far_keys = []       # the gaps a far way joined
+        turn = 0
         failed_gaps = set()
         attempts = 0
         num = num0
         tries = _gap_tries(num0)
-        while attempts < tries and num > 1:
+        while num > 1:
             if cancel_check and cancel_check():
                 break  # additive copper: keep what landed, stop attempting
             main = _main_component(comp_pads)
@@ -2699,11 +2724,22 @@ def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
                        round((pair[2] + pair[4]) / 2, 2))
                 if key not in failed_gaps:
                     gaps.append((key, pair, cid))
+            # (a try is one gap and all its asks: in the far ways' turn, the
+            # far asks of a gap whose own window had no way go on its try, and
+            # any other gap is a try of its own)
+            gaps = [g for g in gaps if attempts < tries or (turn and seen.get(g[0]) == 1)]
             if not gaps:
-                break
+                if turn:
+                    break
+                # (the far ways' turn: each gap asked from the ask after the
+                # last it had in vain)
+                turn = 2
+                failed_gaps = {k for k, v in seen.items() if v == 'undone'}
+                continue
             gaps.sort(key=lambda g: g[1][0])
             key, gap, gap_cid = gaps[0]
-            attempts += 1
+            if seen.get(key) != 1:
+                attempts += 1
             # The rescue KNOWS the partition -- hand the island's own points
             # to the window split so the route is aimed island<->trunk by
             # MEMBERSHIP. Proximity assignment put trunk cells on both sides
@@ -2718,41 +2754,63 @@ def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
                 progress_callback(_cand_idx + 1, len(candidates),
                                   f"Rescue: {net_name} gap {attempts}/{tries}")
             _gst, _g0 = {}, time.time()
-            result, used_cfg = _attempt_edge(pcb_data, net_id, gap, config,
-                                             net_clearances,
-                                             island_points=_isl, stats=_gst)
-            poured = {}
-            if result is None and not (cancel_check and cancel_check()):
-                # No way in the gap's own square window: a part walled in by
-                # the copper round it (a ball in a fine-pitch array, its
-                # neighbours' vias and lanes on every side) has its way out
-                # where the walls open, which may lie well past the window's
-                # edge -- however near the rest of its net stands. Asked again
-                # in the window the cell budget leaves at the finest grid
-                # (fit_gap), as route_boxed_first asks. Such a way may run far
-                # from its gap, across other nets' pours: it is kept only if
-                # it leaves no other net in more parts (a pad its pour joined,
-                # cut off).
-                result, used_cfg = _attempt_edge(pcb_data, net_id, gap, config,
-                                                 net_clearances,
-                                                 island_points=_isl, stats=_gst,
-                                                 fit_gap=True)
-                if result is not None:
-                    poured = {n: _net_component_info(pcb_data, n)[0]
-                              for n in _pour_nets_reached(
-                                  pcb_data, net_id, result['new_segments'],
-                                  result.get('new_vias') or [])}
-            moved = {}
-            if result is None and not (cancel_check and cancel_check()):
-                # No way in either window: where another net's route of this
-                # run takes the only one, a transaction moves it
-                # (_exchange_gap, which checks the pours itself).
-                exch = _exchange_gap(state, net_id, gap, _isl, net_clearances)
-                if exch is not None:
-                    result, used_cfg, moved = exch
+            # The asks the gap has in this turn, from the first it has not had
+            # in vain: its own window; in the far ways' turn, the far window
+            # and a move.
+            result = used_cfg = None
+            poured, moved = {}, {}
+            ask = seen.get(key, 0)
+            while result is None and ask <= turn:
+                if ask and cancel_check and cancel_check():
+                    break
+                if ask and far_mark is None:
+                    # (a move changes other nets' results of this run in
+                    # place: they are held too)
+                    far_mark = (list(pcb_data.segments), list(pcb_data.vias),
+                                [(n, r, list(r.get('new_segments') or []),
+                                  list(r.get('new_vias') or []))
+                                 for n, r in routed_results.items() if r and n != net_id],
+                                len(edge_results), len(used_widths),
+                                len(stepped_vias), len(notes),
+                                len(summary.get('exchanges') or []))
+                if ask == 0:
+                    result, used_cfg = _attempt_edge(pcb_data, net_id, gap, config,
+                                                     net_clearances,
+                                                     island_points=_isl, stats=_gst)
+                elif ask == 1:
+                    # No way in the gap's own square window: a part walled in
+                    # by the copper round it (a ball in a fine-pitch array,
+                    # its neighbours' vias and lanes on every side) has its
+                    # way out where the walls open, which may lie well past
+                    # the window's edge -- however near the rest of its net
+                    # stands. Asked again in the window the cell budget leaves
+                    # at the finest grid (fit_gap), as route_boxed_first asks.
+                    # Such a way may run far from its gap, across other nets'
+                    # pours: it is kept only if it leaves no other net in more
+                    # parts (a pad its pour joined, cut off).
+                    result, used_cfg = _attempt_edge(pcb_data, net_id, gap, config,
+                                                     net_clearances,
+                                                     island_points=_isl, stats=_gst,
+                                                     fit_gap=True)
+                    if result is not None:
+                        poured = {n: _net_component_info(pcb_data, n)[0]
+                                  for n in _pour_nets_reached(
+                                      pcb_data, net_id, result['new_segments'],
+                                      result.get('new_vias') or [])}
+                else:
+                    # No way in either window: where another net's route of
+                    # this run takes the only one, a transaction moves it
+                    # (_exchange_gap, which checks the pours itself).
+                    exch = _exchange_gap(state, net_id, gap, _isl, net_clearances)
+                    if exch is not None:
+                        result, used_cfg, moved = exch
+                if result is None:
+                    ask += 1
+                    seen[key] = ask
             _gk = (attempts, tries, gap)
             if result is None:
-                print(_gap_line(*_gk, "no route", _gst, time.time() - _g0))
+                print(_gap_line(*_gk, "no route" if turn else "no route in its own window",
+                                _gst, time.time() - _g0))
                 failed_gaps.add(key)
                 continue
             add_route_to_pcb_data(pcb_data, result,
@@ -2765,6 +2823,7 @@ def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
             if num_after >= num or _cut:
                 # Window connectivity lied (copper outside the window), or the
                 # way cuts another net's pad off its pour - undo.
+                seen[key] = 'undone'
                 remove_route_from_pcb_data(pcb_data, result)
                 num, comp_points, comp_pads = _net_component_info(pcb_data,
                                                                   net_id)
@@ -2785,10 +2844,10 @@ def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
                     {'net': net_name,
                      'moved': sorted(pcb_data.nets[n].name for n in moved)})
             num = num_after
+            if ask:
+                far_keys.append(key)
             if used_cfg.clearance < config.clearance - 1e-9:
-                note_clearance_used(pcb_data, used_cfg.clearance, net_id=net_id,
-                                    requested=config.clearance,
-                                    site='net rescue')
+                notes.append(used_cfg.clearance)
             edge_results.append(result)
             used_widths.append(used_cfg.track_width)
             if result.get('new_vias') and \
@@ -2808,6 +2867,40 @@ def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
                   f"{_seg_txt} ({len(result['new_segments'])} segs, "
                   f"{len(result.get('new_vias', []))} vias, "
                   f"{result.get('iterations', 0)} iters)")
+
+        if far_keys and num > 1:
+            segs0, vias0, held, ne, nw, nv, nn, nx = far_mark
+            pcb_data.segments[:] = segs0
+            pcb_data.vias[:] = vias0
+            pcb_data._copper_epoch = getattr(pcb_data, '_copper_epoch', 0) + 1
+            moved_back = []
+            for n, r, rs, rv in held:
+                if [id(o) for o in (r.get('new_segments') or [])] != [id(o) for o in rs] \
+                        or [id(o) for o in (r.get('new_vias') or [])] != [id(o) for o in rv]:
+                    moved_back.append(n)
+                    for k, v in (('new_segments', rs), ('new_vias', rv)):
+                        if r.get(k) is None:
+                            r[k] = []
+                        r[k][:] = v
+            if moved_back:
+                from obstacle_cache import refresh_net_obstacles
+                refresh_net_obstacles(getattr(state, 'working_obstacles', None),
+                                      getattr(state, 'net_obstacles_cache', None),
+                                      pcb_data, config, moved_back)
+            if 'exchanges' in summary:
+                del summary['exchanges'][nx:]
+                if not summary['exchanges']:
+                    del summary['exchanges']
+            del edge_results[ne:], used_widths[nw:], stepped_vias[nv:], notes[nn:]
+            num_far = num
+            num, comp_points, comp_pads = _net_component_info(pcb_data, net_id)
+            record_net_event(state, net_id, "rescue_far_withdrawn",
+                             {"components_with": num_far, "components": num})
+            print(f"    far way(s) taken back: the net stays open in {num_far} parts with them, "
+                  f"{num} without (a far way is kept only where it closes its net)")
+        for _clearance in notes:
+            note_clearance_used(pcb_data, _clearance, net_id=net_id,
+                                requested=config.clearance, site='net rescue')
 
         if tap_results and num <= 1:
             tap_results = _withdraw_unused_escapes(pcb_data, net_id,
