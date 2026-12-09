@@ -14,7 +14,8 @@ ball array (is_array) and another part that the whole route admits -- another ba
 more, or a ROW PART no track passes between the pads of (row_gap), the row parts off one face of the source one GROUP
 BUS (SRC:U4+U3: one source and several ends, planned and laid whole in one frame -- the whole route's trunk runs to the
 first, and each other's lanes leave it on a branch, whole_frame). --find prints the buses, in order, and the parts left
-to the router, each with why, then the --bus line that names them, and stops. EACH SOURCE'S BUSES ARE ONE GROUP
+to the router, each with why, then whether the full-route ways run the step (routing_defaults.BUS_STEP: which buses the
+plan skill plans it for), then the --bus line that names them, and stops. EACH SOURCE'S BUSES ARE ONE GROUP
 (negotiated_buses.route_grouped): each bus's ends model captured by itself, every bus's ends chosen in one model with
 the arrays' fanout (group_ends.py), and every bus routed on that field at the same time, their solves coupled; the
 groups in turn, each on the board the one before handed on. The lanes run on every copper layer (all_layers). A group
@@ -6268,10 +6269,15 @@ def main():
         for ln in plan_lines(plan):
             print(ln)
         step = [f"{b['src']}:{b['dest']}" for b in plan['buses']]
+        import routing_defaults as defaults_
+        on_ = bool(defaults_.BUS_STEP)
+        print('the full-route ways: the bus step ' + ('ON' if on_ else 'OFF') + ' (routing_defaults.BUS_STEP) -- '
+              + ('plan it for every bus listed; the plan checker\'s R21 holds the plan to that' if on_ else
+                 'plan it for a bus between two ball arrays, or a ball array and a QFN/QFP; R21 does not ask'))
         print('the step: ' + (' '.join(f'--bus {s_}' for s_ in step) or 'no bus -- OUT the board as it came'))
         if a.json_out:
             with open(a.json_out, 'w', encoding='utf-8') as f:
-                json.dump(dict(plan, step=step, arrays=sorted(r for r, fp in pcb.footprints.items()
+                json.dump(dict(plan, step=step, bus_step=on_, arrays=sorted(r for r, fp in pcb.footprints.items()
                                                               if len(fp.pads) > 8 and is_array(fp))), f, indent=1)
         sys.exit(0)
     if not a.out or (a.src is None) != (a.dest is None):

@@ -221,8 +221,8 @@ All of these are also available inside KiCad without leaving the plugin - see [A
 **Option C: Command Line -- route a whole board with `autoroute.py`**
 
 ```bash
-# Route the whole board: planes, fanouts, decap clearance, diff pairs and route
-# passes, chosen from the board's own rules, footprints and nets
+# Route the whole board: planes, buses (experimental, with --bus-step), fanouts, decap
+# clearance, diff pairs and route passes, chosen from the board's own rules, footprints and nets
 python3 py_router/autoroute.py my_board.kicad_pcb routed.kicad_pcb
 
 # See its plan first, without running anything
@@ -238,7 +238,7 @@ plugin's **Auto › Autorouter** tab runs the same script on the open board.
 **Option D: A hand-built chain (the manual / expert path)**
 
 When a board needs steps `autoroute.py` does not take -- impedance control, length
-matching, keep-away rules, buses, a particular plane map, or a net class that is a
+matching, keep-away rules, round edits to a bus, a particular plane map, or a net class that is a
 real requirement rather than aspirational -- run the tools yourself, the kind of chain
 `/plan-pcb-routing` plans:
 
@@ -369,17 +369,22 @@ python3 package_pcm.py --binary-dir ./path/to/release/artifacts
   [`autoroute.py`](docs/utilities.md#deterministic-plan-router-autoroutepy) as a
   subprocess on a snapshot of the open board (with its `.kicad_pro` / `.kicad_dru`),
   in a temp work folder. Its **Plan** pane shows what it read off the board -- the
-  design rules and where they came from, the planes, the parts it fans out and the
-  ones it does not, with why, the diff pairs and power nets -- and its **Steps**
+  design rules and where they came from, the planes, the buses its bus step will
+  route whole (and the ones it leaves, with why, or why the step cannot run here),
+  the parts it fans out and the ones it does not, with why, the diff pairs and
+  power nets -- and its **Steps**
   checklist one row per step, pending / running (time ticking) / done / FAILED /
   skipped, with each step's result (escapes and grazes, caps moved, pairs routed,
   each route pass's open nets and DRC, which pass shipped, why a pass did not run);
   the rows the run adds (a fanout's next rung, a re-fan) appear as they start.
+  The bus step's row follows that step's own progress events while it runs: its
+  result shows the latest event and how many of its group's stages and buses have
+  finished, and selecting it lists the step's groups, buses and stages.
   Selecting a row shows its command line, decisions, summary and log tail (a failed
   one its exit code and error). Options: *Finish only* (`--finish`), *Effort factor*
   (`--effort-factor`), *Plane layer cost* (`--plane-layer-cost`), *Board's own rules*
-  (`--board-rules`), *Start at the fab floor* (`--floor-first`), *Keep placement* (`--keep-placement`), *Write filled zones*
-  (`--write-fill`). **Stop** kills the
+  (`--board-rules`), *Start at the fab floor* (`--floor-first`), *Keep placement* (`--keep-placement`), *Bus step, experimental*
+  (`--bus-step`), *Write filled zones* (`--write-fill`). **Stop** kills the
   run and its steps. **Apply Result to Board** makes the open board match the shipped
   result -- footprint poses (the decap step moves caps), tracks and vias (live copper
   the result does not have is removed), the zones with their fills (not refilled), and
@@ -475,7 +480,7 @@ All `--nets` options support fnmatch-style wildcards and exclusion patterns:
 
 `autoroute.py` routes a whole board with no agent (the other way is the
 `/plan-pcb-routing` skill): it reads the board's rules, footprints and nets, plans the
-chain (planes, fanouts, decap clearance, diff pairs, route passes) and runs it, each
+chain (planes, buses with `--bus-step`, fanouts, decap clearance, diff pairs, route passes) and runs it, each
 step as its own process. The commands below are the tools it runs, for a hand-built
 chain.
 
