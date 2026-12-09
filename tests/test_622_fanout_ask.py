@@ -106,21 +106,25 @@ with tempfile.TemporaryDirectory() as td:
         try:
             chain = dict(pre=bare, buses=[], sizes={})
             facts = rb._fan_facts({})
-            fans0, _s = rb.fanout_ask(bare, bare, [], facts)
+            fans0, _s, _w = rb.fanout_ask(bare, bare, [], facts)
+            # (an ask whose driver writes no report says why, never reads as a part that lost nothing)
+            fx_, _sx, why_x = rb.fanout_ask(bare[:-len('.kicad_pcb')] + '.missing.kicad_pcb', bare, [], facts)
+            check(fx_ is None and bool(why_x) and 'wrote no report' in why_x,
+                  f'2. an ask whose driver fails returns no parts and says why -- {fx_!r}, {why_x!r}')
             ways = rb._escape_ways(fans0, {'TIE': 9, net: 1}, RULES.clearance, RULES.grid)
             asked = []
             real = rb.fanout_ask
             rb.fanout_ask = lambda *a_, **k_: (asked.append(a_[1]), real(*a_, **k_))[1]
             tie = [dict(start=TIE[:2], end=TIE[2:], width=0.127, layer='F.Cu', net_id=9)]
             off = [dict(start=(20.0, 20.0), end=(21.0, 20.0), width=0.127, layer='F.Cu', net_id=9)]
-            lost0, _s = rb._fanouts_lost(chain, tied, fans0, ways, off, [], facts)
+            lost0, _s, _w = rb._fanouts_lost(chain, tied, fans0, ways, off, [], facts)
             n0 = len(asked)
-            lost1, _s = rb._fanouts_lost(chain, tied, fans0, ways, tie + off, [], facts)
+            lost1, _s, _w = rb._fanouts_lost(chain, tied, fans0, ways, tie + off, [], facts)
             # (a part an ask found no worse off is not asked again while the same ties stand on its escapes)
             seen = set()
-            same0, _s = rb._fanouts_lost(chain, bare, fans0, ways, tie, [], facts, seen)
+            same0, _s, _w = rb._fanouts_lost(chain, bare, fans0, ways, tie, [], facts, seen)
             n1 = len(asked)
-            same1, _s = rb._fanouts_lost(chain, bare, fans0, ways, tie, [], facts, seen)
+            same1, _s, _w = rb._fanouts_lost(chain, bare, fans0, ways, tie, [], facts, seen)
             rb.fanout_ask = real
             check(lost0 == [] and n0 == 0,
                   f'2. no tie on an escape\'s ground: the tied board is not asked and nothing is lost -- {lost0}, '
@@ -192,7 +196,7 @@ else:
         return ({'U9': dict(rung=1, escaped=3, failed=0,
                             runs=[dict(rung=0, escaped=2, failed=1, grazes=0, unescaped=['S']),
                                   dict(rung=1, escaped=3, failed=0, grazes=0, unescaped=[])], escapes={})} if hit
-                else part0), 1.0
+                else part0), 1.0, None
 
     def fake_plan(path, pads=False):
         a_ = lambda: set()     # noqa: E731
@@ -230,6 +234,24 @@ else:
         check('fanout_ask_secs' in st and st.get('fanout_ask_parts') == ['U9'],
               f'4. ...and the step\'s summary says what the ask cost -- {st.get("fanout_ask_secs")} s, parts '
               f'{st.get("fanout_ask_parts")}')
+        # ---- 5. an ask that does not run is SAID: a WARNING line, the summary's reason, the step's last line
+        why5 = "chain_fanouts.py wrote no report (exit 1: an error)"
+        rb.fanout_ask = lambda *a_, **k_: (None, 0.0, why5)
+        said.clear()
+        state['tracks'] = list(pass_tracks)
+        with tempfile.TemporaryDirectory() as td:
+            step_out = os.path.join(td, 'g.kicad_pcb')
+            open(step_out, 'w').write('(kicad_pcb)\n')
+            _b5, _j5, sj5 = rb._supply_ties(
+                os.path.join(td, 'in.kicad_pcb'), step_out, os.path.join(td, 'g.summary.json'),
+                {'grade': g, 'buses': [], 'field': None}, [('U1', 'U2')],
+                lambda *a_: said.append(' '.join(str(x) for x in a_)),
+                chain=dict(pre=os.path.join(td, 'in.kicad_pcb'), buses=[('U1', 'U2')], sizes={}))
+        st5 = sj5.get('supply_ties') or {}
+        check(any('WARNING' in s_ and why5 in s_ for s_ in said) and st5.get('fanout_ask_failed') == why5
+              and any('NOT asked' in s_ for s_ in said),
+              f'5. an ask that did not run is said: a WARNING, the summary\'s reason, the last line -- '
+              f'{st5.get("fanout_ask_failed")!r}; {[s_[-160:] for s_ in said][-2:]}')
     finally:
         (rb._installed, rb.parse_kicad_pcb_quiet, rb.board_grade, rb.plan_boxed_start, rb._packs,
          rb.fanout_ask, ft.lay_after, ft.relay, cb.copy_board, _rules.active) = (
