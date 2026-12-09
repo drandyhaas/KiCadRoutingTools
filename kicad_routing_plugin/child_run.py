@@ -12,6 +12,9 @@ prints while it runs. The pieces both use:
   ChildProcess     Popen in its own process group, a reader thread queueing
                    its output (kept whole in a log file), drained by the
                    tab's wx timer; Stop is SIGTERM, then SIGKILL
+  child_env        the environment a child python starts with: KiCad's,
+                   unbuffered, less the variables that point an interpreter
+                   at KiCad's own library when the python is another one
 
 Nothing here imports wx: the tabs own the UI.
 """
@@ -23,6 +26,22 @@ import signal
 import subprocess
 import threading
 import time
+
+#: The environment a python of the user's own choosing must not inherit from
+#: KiCad's: these point an interpreter at KiCad's own library.
+FOREIGN_PYTHON_VARS = ('PYTHONHOME', 'PYTHONPATH', 'PYTHONEXECUTABLE', '__PYVENV_LAUNCHER__',
+                       'PYTHONSTARTUP')
+
+
+def child_env(python, own_python):
+    """os.environ for a child run under PYTHON, unbuffered; when PYTHON is not
+    OWN_PYTHON (the one KiCad runs plugins with) without FOREIGN_PYTHON_VARS.
+    The Bus tab's step and the Fanout tab's QFN lattice start with it."""
+    env = dict(os.environ, PYTHONUNBUFFERED='1')
+    if os.path.normcase(os.path.abspath(python)) != os.path.normcase(os.path.abspath(own_python)):
+        for k in FOREIGN_PYTHON_VARS:
+            env.pop(k, None)
+    return env
 
 
 def snapshot_board(workdir, board_filename, name='input.kicad_pcb'):

@@ -46,7 +46,7 @@ import wx
 
 from . import bus_progress as bp
 from .autoroute_gui import _fmt_secs, _prune_workdirs, _tail_file, python_for_subprocess
-from .child_run import ChildProcess, snapshot_board
+from .child_run import ChildProcess, child_env, snapshot_board
 
 #: Each run's work folder is a temp folder with this prefix; a new run keeps
 #: the newest KEEP_RUNS - 1 earlier ones.
@@ -64,10 +64,6 @@ _STATE_COLOURS = {
 
 _COLUMNS = (("Group / bus / stage", 230), ("State", 90), ("Time", 56), ("Result", 420))
 
-#: The environment a python of the user's own choosing must not inherit from
-#: KiCad's: these point an interpreter at KiCad's own library.
-_FOREIGN_PYTHON_VARS = ('PYTHONHOME', 'PYTHONPATH', 'PYTHONEXECUTABLE', '__PYVENV_LAUNCHER__',
-                        'PYTHONSTARTUP')
 
 
 def _defaults():
@@ -613,14 +609,10 @@ class BusTab(wx.Panel):
         return self.options.bus_python.GetValue().strip() or python_for_subprocess()
 
     def _child_env(self, python):
-        env = dict(os.environ, PYTHONUNBUFFERED='1')
+        env = child_env(python, python_for_subprocess())
         # (the step's events go to its default file, <OUT stem>.bus/events.jsonl)
         env.pop('BUS_EVENTS', None)
         env.pop('BUS_EVENTS_BUS', None)
-        if os.path.normcase(os.path.abspath(python)) != os.path.normcase(
-                os.path.abspath(python_for_subprocess())):
-            for k in _FOREIGN_PYTHON_VARS:
-                env.pop(k, None)
         return env
 
     def check_python(self, force=False):
