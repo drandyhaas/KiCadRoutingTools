@@ -262,8 +262,9 @@ FANOUT_NETS="$NETS" FEEDBACK=FEEDBACK.json INCREMENTAL=tmp/e/fo.plan.json \
 ### The bus step on a real board
 
 `route_bus.py` is the bus step of the production chains: the
-`/plan-pcb-routing` skill's Step 1a, and the GUI's Bus tab, which runs it as
-the skill does. It takes a board
+`/plan-pcb-routing` skill's Step 1a, the GUI's Bus tab, and, with
+`--bus-step`, `py_router/autoroute.py`'s step 2a; each runs it as the skill
+does. It takes a board
 as the chain hands it on, finds its buses, and writes the board back with
 them laid, in the board's own frame:
 
