@@ -6,15 +6,15 @@
 The lattice is where the bus step's lanes and vias at a ball array stand. It read the board's keep-out areas (the
 rule areas and the mask artwork, mask_artwork.routing_keepouts) only for a row part (QfnArray), so a lane or a via
 the bus step laid at a BGA could stand inside a rule area that keeps tracks and vias off. On a 4-layer board's
-0.8 mm ball array (an 11 x 11 BGA), with a rule area over its north-east corner on In1.Cu that keeps tracks and vias
-off:
+0.8 mm ball array (an 11 x 11 BGA), with a rule area over its north-east corner on the board's second copper layer
+(an inner one, read off the board) that keeps tracks and vias off:
 
 The lattice as the class ships (Array.reads_keepouts as it stands):
 
-1. no lattice point on In1.Cu stands within a track's half and the clearance of the area;
+1. no lattice point on that layer stands within a track's half and the clearance of the area;
 2. no via site stands within a via's half and the clearance of it, on any layer (a via spans them all), and those
    sites are the array's ko_sites;
-3. the points on the other layers are as they were (the area keeps In1.Cu alone);
+3. the points on the other layers are as they were (the area keeps that layer alone);
 4. the witness: with the areas not read (Array.reads_keepouts False) the same lattice has points and via sites
    inside that reach, so checks 1-2 can fail.
 """
@@ -47,8 +47,8 @@ def check(ok, what):
         fails.append(what)
 
 
-def with_area(src, dst):
-    zone = ('  (zone (net 0) (net_name "") (layers "In1.Cu") (uuid "00000000-0000-4000-8000-0000000ba11a") '
+def with_area(src, dst, layer):
+    zone = (f'  (zone (net 0) (net_name "") (layers "{layer}") (uuid "00000000-0000-4000-8000-0000000ba11a") '
             '(name "corner")\n'
             '    (hatch edge 0.5) (connect_pads (clearance 0)) (min_thickness 0.25) (filled_areas_thickness no)\n'
             '    (keepout (tracks not_allowed) (vias not_allowed) (pads allowed) (copperpour allowed) '
@@ -79,7 +79,12 @@ def main():
     td = tempfile.mkdtemp()
     try:
         board = os.path.join(td, 'area.kicad_pcb')
-        with_area(BOARD, board)
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            layers = list(parse_kicad_pcb(BOARD).board_info.copper_layers)
+        if len(layers) < 3:
+            raise SystemExit(f'BROKEN TEST: {BOARD} has no inner copper layer ({layers})')
+        inner = layers[1]
+        with_area(BOARD, board, inner)
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             pcb = parse_kicad_pcb(board)
         if not any(k_.get('name') == 'corner' for k_ in pcb.board_info.keepouts):
@@ -94,11 +99,11 @@ def main():
             return area.distance(shapely.Point(A.X[q[0]], A.Y[q[1]])) < r - 1e-6
 
         def census(A):
-            return ([q for q in A.free['In1.Cu'] if near(A, q, r_t)], [q for q in A.site_ok if near(A, q, r_v)],
-                    {l_: len(A.free[l_]) for l_ in A.free if l_ != 'In1.Cu'})
+            return ([q for q in A.free[inner] if near(A, q, r_t)], [q for q in A.site_ok if near(A, q, r_v)],
+                    {l_: len(A.free[l_]) for l_ in A.free if l_ != inner})
         off, on = lattice(pcb, False), lattice(pcb)
         (t0, v0, o0), (t1, v1, o1) = census(off), census(on)
-        check(not t1, f'1: no In1.Cu point within a track\'s reach of the area ({len(t1)} left)')
+        check(not t1, f'1: no point on the area\'s layer within a track\'s reach of it ({len(t1)} left)')
         check(not v1 and on.ko_sites and all(near(on, q, r_v) for q in on.ko_sites),
               f'2: no via site within a via\'s reach of it ({len(v1)} left), {len(on.ko_sites)} taken as ko_sites')
         check(o1 == o0, f'3: the other layers\' points as they were ({o1} vs {o0})')
