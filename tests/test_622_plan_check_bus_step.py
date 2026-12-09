@@ -5,12 +5,12 @@
 
 R19 asks route_bus.bus_plan, at the plan's route.py sizes, for the board's buses. On tracked boards, with --board:
 
-1. the bus boards' orangecrab, its planes poured and no bus copper yet (its ECP5 to its DDR3: a bus), and a plan with
+1. a bus test board, its planes poured and no bus copper yet (its FPGA to its DRAM: a bus), and a plan with
    no awx/route_bus.py step: R19 refuses, naming the bus -- and only R19 (the plan is otherwise compliant);
 2. the same plan with the bus step (no --bus: the step routes what it finds): R19 holds;
 3. ...and with a --bus naming every bus found: R19 holds; with the step's --find form alone: R19 refuses;
 4. qfn_interior_pads (a QFN, no ball array, no bus) and the plan with no bus step: R19 holds;
-5. orangecrab_ext_pll, its bus already routed, and the plan with no bus step: R19 holds (the step would strip that
+5. a board whose bus is already routed, and the plan with no bus step: R19 holds (the step would strip that
    copper and lay the bus again).
 """
 import gzip
