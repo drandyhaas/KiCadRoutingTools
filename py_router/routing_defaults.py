@@ -36,7 +36,7 @@ BUS_FEEDBACK_ROUNDS = 0
 # refuses a plan that leaves such a bus to the fanouts (its --bus-step /
 # --no-bus-step default). Off, autoroute fans every array out as before and R21
 # holds every plan; the skill's own Step 1a and the Bus tab run the step either way.
-BUS_STEP = False
+BUS_STEP = True
 
 # Grid parameters
 GRID_STEP = 0.1  # mm
