@@ -289,8 +289,7 @@ def repair_cut_pieces(board_file, links, movable, config, project_from=None, net
                     new_v = [v for v in pcb1.vias if id(v) not in via_ids]
                     sx = [generate_segment_sexpr((s.start_x, s.start_y), (s.end_x, s.end_y), s.width, s.layer,
                                                  cid, cname if v10 else None) for s in new_s]
-                    cu1 = list(pcb1.board_info.copper_layers or ())
-                    sx += [generate_via_sexpr(v.x, v.y, v.size, v.drill, list(v.layers or [cu1[0], cu1[-1]]), cid,
+                    sx += [generate_via_sexpr(v.x, v.y, v.size, v.drill, list(v.layers or ['F.Cu', 'B.Cu']), cid,
                                               net_name=cname if v10 else None, via_type=getattr(v, 'via_type', None))
                            for v in new_v]
                     idx = c1.rfind(')')
