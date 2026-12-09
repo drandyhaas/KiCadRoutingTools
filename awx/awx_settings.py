@@ -37,6 +37,14 @@ def get(name, default=None):
     return _source().get(name, default)
 
 
+def group_ends_lattice():
+    """THE BUS STEP FINDS ITS ENDS ON THE BALL LATTICE (lattice_group) unless GROUP_ENDS_LATTICE is 0: the
+    configuration every validation of the step on the test boards ran, and the one that routes where the older ends
+    model (the menus) finds no option for a ball. group_ends, negotiated_buses and route_bus ask it here, by this one
+    definition"""
+    return (get('GROUP_ENDS_LATTICE') or '1') == '1'
+
+
 def req(name):
     """the value NAME has, a KeyError when it has none (os.environ[name])"""
     for w_ in _WATCH:

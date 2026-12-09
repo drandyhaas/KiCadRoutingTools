@@ -5106,7 +5106,7 @@ def main():
         # ---- THE ENDS ON THE BALL LATTICE (GROUP_ENDS_LATTICE=1): on the board prepared above, every bus's ends found
         # by the lattice (lattice_group.solve) in place of the menus and the model below -- the same result written
         # (OUT/shared_field.kicad_pcb, OUT/group.json: each bus's plan, its frame, its cuts) for the same lay
-        if (awx_settings.get('GROUP_ENDS_LATTICE') or '0') == '1':
+        if awx_settings.group_ends_lattice():
             import lattice_group
             rc_ = lattice_group.solve(cap_dir, board, out)
             log(f'group ends: {time.time() - t_all:.0f} s in all -> {os.path.join(out, "group.json")} (the lattice)')
