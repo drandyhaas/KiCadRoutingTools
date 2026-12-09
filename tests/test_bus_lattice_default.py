@@ -6,8 +6,8 @@
 The lattice (lattice_group.solve) is the configuration every validation of the bus step on the test boards ran; the
 older ends model (the menus) finds no option for two of the in-repo bus fixture's balls and routes nothing there.
 
-1. with GROUP_ENDS_LATTICE unset (or empty) the step uses the lattice; with GROUP_ENDS_LATTICE=0 the menus; with
-   =1 the lattice;
+1. with GROUP_ENDS_LATTICE unset (or empty) the step uses the lattice; with 0, off, false or no (any case, spaces
+   round it) the menus; with 1, on, true, yes the lattice;
 2. a value given for the call (awx_settings.given) answers as the environment does;
 3. one definition: no module under awx/ reads GROUP_ENDS_LATTICE but awx_settings -- group_ends, negotiated_buses and
    route_bus ask group_ends_lattice().
@@ -33,7 +33,8 @@ def main():
     saved = os.environ.pop('GROUP_ENDS_LATTICE', None)
     try:
         check(awx_settings.group_ends_lattice() is True, '1: unset -- the lattice')
-        for v, want in (('', True), ('0', False), ('1', True)):
+        for v, want in (('', True), ('0', False), ('1', True), ('off', False), ('FALSE', False), (' no ', False),
+                        ('on', True), ('true', True), ('yes', True)):
             os.environ['GROUP_ENDS_LATTICE'] = v
             check(awx_settings.group_ends_lattice() is want, f'1: GROUP_ENDS_LATTICE={v!r} -- '
                   + ('the lattice' if want else 'the menus'))

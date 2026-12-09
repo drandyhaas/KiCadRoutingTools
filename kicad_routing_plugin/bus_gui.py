@@ -87,10 +87,12 @@ class BusOptionsPanel(wx.Panel):
         grid.Add(wx.StaticText(self, label="Rounds:"), 0, wx.ALIGN_CENTER_VERTICAL)
         self.rounds = wx.SpinCtrl(self, min=1, max=50, initial=d.BUS_ROUNDS, size=(80, -1))
         self.rounds.SetToolTip(
-            "--rounds: the group's rounds at most. A round that leaves the board "
-            "short of clean (a net open, a violation, a ball walled in) sends what "
-            "its buses found back to the group's ends model, and the buses are "
-            "routed again; the best round's board is kept.")
+            "--rounds: the group's rounds at most, with the menus finding its ends "
+            "(GROUP_ENDS_LATTICE=0). A round that leaves the board short of clean "
+            "(a net open, a violation, a ball walled in) sends what its buses found "
+            "back to the group's ends model, and the buses are routed again; the "
+            "best round's board is kept. On the ball lattice, the bus step's default, "
+            "a group runs one round whatever this says.")
         grid.Add(self.rounds, 0)
         grid.Add(wx.StaticText(self, label="Feedback rounds:"), 0, wx.ALIGN_CENTER_VERTICAL)
         self.feedback_rounds = wx.SpinCtrl(self, min=0, max=50, initial=d.BUS_FEEDBACK_ROUNDS,
