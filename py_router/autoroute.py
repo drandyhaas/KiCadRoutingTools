@@ -575,7 +575,14 @@ def _awx():
     return route_bus
 
 
-def bus_census(board, pcb, census, clearance, track, via, drill, fine_via, fine_drill):
+#: Why the bus step is not run under --keep-placement: route_bus moves the
+#: passives by its arrays (place_fanout_clearance) and has no way to hold them.
+BUS_KEEP_PLACEMENT = ('--keep-placement: no step moves a part, and the bus step '
+                      'moves the parts by its arrays')
+
+
+def bus_census(board, pcb, census, clearance, track, via, drill, fine_via, fine_drill,
+               keep_placement=False):
     """The buses the bus step (awx/route_bus.py) finds on PCB at the chain's
     sizes, or None when the board has no ball array (route_bus.is_array):
     {buses: [{src, dest, nets, why}], not_taken: [{src, dest, nets, why}],
@@ -584,7 +591,8 @@ def bus_census(board, pcb, census, clearance, track, via, drill, fine_via, fine_
     dropped to its plane or strapped), via/drill: the via it routes at (the
     fine via when one of those arrays is at FINE_VIA_PITCH or finer, as the
     fanout's first rung takes it), missing: why it cannot run here (ortools
-    absent, with how to install it), error: why the buses could not be found}.
+    absent, with how to install it; KEEP_PLACEMENT, since it moves the parts
+    by its arrays), error: why the buses could not be found}.
     Read-only, in this process: route_bus.bus_plan, as `route_bus.py --find`
     prints it."""
     try:
@@ -617,6 +625,8 @@ def bus_census(board, pcb, census, clearance, track, via, drill, fine_via, fine_
     fine = any((pitch(r) or 1e9) <= FINE_VIA_PITCH for r in served)
     v, d = (fine_via, fine_drill) if fine else (via, drill)
     missing = bus_missing() if plan['buses'] else None
+    if plan['buses'] and not missing and keep_placement:
+        missing = BUS_KEEP_PLACEMENT
     if missing:
         print("AUTOROUTE: the board has buses, but the chain runs without the bus "
               "step: " + missing, flush=True)
@@ -844,7 +854,7 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
     extra = {}
     if not finish and bus_step:
         bus = bus_census(board, pcb, census, clearance, track, via, drill,
-                         fine_via, fine_drill)
+                         fine_via, fine_drill, keep_placement=keep_placement)
         if bus is not None:
             extra['bus'] = bus
 
@@ -1468,7 +1478,7 @@ def bus_handoff(before, after, arrays):
 
 
 def bus_step(ch, a):
-    """1a. The buses (analyze's `bus`), routed whole by route_bus on the poured
+    """2a. The buses (analyze's `bus`), routed whole by route_bus on the poured
     board at the chain's sizes, as the plan skill's bus step: one call, every
     bus it finds, at the step's default rounds (routing_defaults.BUS_ROUNDS,
     passed so the recorded command carries it). Kept when it laid copper on an array
@@ -2422,7 +2432,8 @@ def main():
                          'tier with the floor below it as a size rung (#1522, #2021)')
     ap.add_argument('--keep-placement', action='store_true',
                     help='no step moves a part: the decap step, which moves '
-                         'decoupling caps off the fanout copper, is not run')
+                         'decoupling caps off the fanout copper, is not run, nor '
+                         'the bus step (--bus-step), which moves the parts by its arrays')
     ap.add_argument('--bus-step', action=argparse.BooleanOptionalAction,
                     default=routing_defaults.BUS_STEP,
                     help='EXPERIMENTAL: on a board with a ball array, route the buses '

@@ -193,7 +193,8 @@ class AutorouteOptionsPanel(wx.Panel):
         self.keep_placement.SetToolTip(
             "No step moves a part: the decap step, which moves decoupling caps off "
             "the fanout copper, is not run, nor the step that nudges a fine-pitch "
-            "part onto the routing grid (that board then routes on the fine grid).")
+            "part onto the routing grid (that board then routes on the fine grid), "
+            "nor the bus step, which moves the parts by its arrays.")
         grid.Add(self.keep_placement, 0, wx.ALIGN_CENTER_VERTICAL)
         grid.AddSpacer(0)
         self.bus_step = wx.CheckBox(self, label="Bus step, experimental (--bus-step)")

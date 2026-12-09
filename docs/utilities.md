@@ -3063,7 +3063,9 @@ Options:
                      instead of the standard tier with the floor below it
                      (#1522). Not with --board-rules.
   --keep-placement   No step moves a part: the decap step, which moves
-                     decoupling caps off the fanout copper, is not run.
+                     decoupling caps off the fanout copper, is not run, nor
+                     the bus step (--bus-step), which moves the parts by
+                     its arrays.
   --bus-step, --no-bus-step
                      EXPERIMENTAL: on a board with a ball array, route the
                      buses the bus step (awx/route_bus.py) finds whole, after
