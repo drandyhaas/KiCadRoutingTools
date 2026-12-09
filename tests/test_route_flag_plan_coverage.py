@@ -56,7 +56,7 @@ class TheEnumeration(unittest.TestCase):
     and exactly once."""
 
     TOOLS = ('route.py', 'route_diff.py', 'route_planes.py', 'bga_fanout.py',
-             'qfn_fanout.py', 'route_bus.py')
+             'qfn_fanout.py', 'route_bus.py', 'qfn_lattice.py')
 
     @classmethod
     def setUpClass(cls):
