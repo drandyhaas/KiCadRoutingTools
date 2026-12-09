@@ -363,58 +363,6 @@
    "uniques": 24
   }
  ],
- "2026-11-07": [
-  {
-   "count": 2204,
-   "referrer": "linkedin.com",
-   "uniques": 1782
-  },
-  {
-   "count": 1601,
-   "referrer": "aocr.org",
-   "uniques": 1578
-  },
-  {
-   "count": 1100,
-   "referrer": "com.linkedin.android",
-   "uniques": 928
-  },
-  {
-   "count": 739,
-   "referrer": "Google",
-   "uniques": 489
-  },
-  {
-   "count": 427,
-   "referrer": "github.com",
-   "uniques": 260
-  },
-  {
-   "count": 205,
-   "referrer": "l.facebook.com",
-   "uniques": 124
-  },
-  {
-   "count": 191,
-   "referrer": "forum.kicad.info",
-   "uniques": 137
-  },
-  {
-   "count": 104,
-   "referrer": "lnkd.in",
-   "uniques": 94
-  },
-  {
-   "count": 65,
-   "referrer": "facebook.com",
-   "uniques": 55
-  },
-  {
-   "count": 52,
-   "referrer": "Bing",
-   "uniques": 31
-  }
- ],
  "2026-11-08": [
   {
    "count": 1552,
@@ -1973,6 +1921,58 @@
    "count": 17,
    "referrer": "hackaday.io",
    "uniques": 16
+  }
+ ],
+ "2026-12-09": [
+  {
+   "count": 545,
+   "referrer": "Google",
+   "uniques": 359
+  },
+  {
+   "count": 466,
+   "referrer": "linkedin.com",
+   "uniques": 349
+  },
+  {
+   "count": 236,
+   "referrer": "github.com",
+   "uniques": 154
+  },
+  {
+   "count": 138,
+   "referrer": "forum.kicad.info",
+   "uniques": 97
+  },
+  {
+   "count": 87,
+   "referrer": "com.linkedin.android",
+   "uniques": 75
+  },
+  {
+   "count": 39,
+   "referrer": "DuckDuckGo",
+   "uniques": 19
+  },
+  {
+   "count": 24,
+   "referrer": "Bing",
+   "uniques": 21
+  },
+  {
+   "count": 19,
+   "referrer": "hackaday.io",
+   "uniques": 17
+  },
+  {
+   "count": 19,
+   "referrer": "search.brave.com",
+   "uniques": 15
+  },
+  {
+   "count": 18,
+   "referrer": "l.facebook.com",
+   "uniques": 10
   }
  ]
 }
