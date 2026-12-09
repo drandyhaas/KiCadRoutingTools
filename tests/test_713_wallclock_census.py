@@ -303,6 +303,12 @@ REGISTRY = {
         'for 5 s at most (_abort_child) and its state cleared; the rest is '
         "elapsed time shown in the rows and the status. The step's result is "
         'its own exit and output, never a clock.'),
+    'kicad_routing_plugin/fanout_gui.py': (
+        'hang_detector',
+        "the Fanout tab's QFN lattice option probes its python in a child "
+        '(qfn_lattice_run.PROBE) under a 180 s timeout; its expiry reads the '
+        'python as not ready, named, and the lattice does not run. The run\'s '
+        'result is the child\'s own exit and output, never a clock.'),
 
     # --- an event-loop yield ------------------------------------------------
     'kicad_routing_plugin/differential_gui.py': (
