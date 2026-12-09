@@ -984,6 +984,12 @@ def apply_step_params(step, dialog):
                     notes.append(f"ignored non-numeric diff_pair_gap={params['diff_pair_gap']!r}")
         else:
             opts = dialog.fanout_tab.qfn_options
+            # The lattice option is a feature toggle: absent means OFF, so a
+            # stub QFN step (qfn_fanout.py's) never runs as the lattice
+            # whatever an earlier step left ticked.
+            if hasattr(opts, "qfn_lattice"):
+                opts.qfn_lattice.SetValue(bool(params.get("qfn_lattice")))
+                opts.sync_lattice_enables()
             if "extension" in params:
                 try:
                     opts.extension.SetValue(float(params["extension"]))
