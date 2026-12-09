@@ -5,7 +5,7 @@ The compiled half of KiCad Routing Tools: the Python extension module
 searches and obstacle map, the placer's per-move kernels, and the grid searches
 of the `awx/` whole-route bus router. The rest is Python that calls in here.
 
-**Current Version: 0.24.17** (the crate version in `Cargo.toml`)
+**Current Version: 0.24.18** (the crate version in `Cargo.toml`)
 
 > **Release note:** the newest published release is
 > [v0.24.5](https://github.com/drandyhaas/KiCadRoutingTools/releases/tag/v0.24.5)
@@ -455,6 +455,15 @@ src/
 - **Placement kernels**: the trees and gap trees keep the Python's float expressions in order; the crossing and pad-hit kernels skip pairs whose boxes cannot meet; the congestion kernels sum a move's change over the cells it reaches, so their totals can differ from a whole-window Python sum in the last bits
 
 ## Version History
+
+### 0.24.18 (2026-12-09)
+
+- **Less work per step of the A\* search, the same paths** (`router.rs`, `obstacle_map.rs`; #2139): the least layer
+  cost is read once when the router is built (`min_layer_cost`; the layer costs have no setter), the current layer's
+  cost, its direction preference and the via branch's current-layer cost are read once per expansion rather than per
+  neighbour, a relax reuses the node index its read of the neighbour found (`relax_idx`), a search with one target
+  compares its key rather than probing a set, and an empty stub-proximity, layer-proximity or free-via map answers
+  without a hash probe. The search's iterations and paths are unchanged.
 
 ### 0.24.17 (2026-12-08)
 
