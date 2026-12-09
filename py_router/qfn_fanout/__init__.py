@@ -261,10 +261,12 @@ class _LazySites:
                 self._seen.append(nxt)
                 yield nxt
             i += 1
-# #qfn-joint: site tests per pad of a side the joint side search may spend
-# before the greedy result stands (a work bound, not a geometric limit; a
-# run-output test costs milliseconds on a dense board, and a side with no
-# better assignment spends all of it).
+# #qfn-joint: search steps (pads visited plus sites accepted) per pad of a
+# side the joint side search may spend before the greedy result stands (a
+# work bound, not a geometric limit). Rejected site tests are not counted:
+# each step may rescan a pad's static sites against the run's vias, so the
+# cost is about this x pads x sites per pad x vias placed, and a side with no
+# better assignment spends all of it.
 _JOINT_SITE_TESTS_PER_PAD = 10
 
 
@@ -1788,7 +1790,7 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
         `trial`), nearest first, cutting every branch that can no longer
         place `need` pads, so only an assignment placing `need` or more is
         returned (idx->pos|None), else None. Runs only on a side the greedy configs left short, so a
-        side they escape fully is unchanged. `budget` caps the site tests (the
+        side they escape fully is unchanged. `budget` caps the search steps (the
         search is exponential in the worst case); when it runs out, the best
         greedy result stands."""
         n = len(pis)
@@ -1811,7 +1813,10 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
 
         def rec(i, placed, got_n, res):
             if i == n:
-                return dict(res)
+                # The cut below lets a last pad with no site through at
+                # need-1; such a leaf ties the greedy result and must not
+                # replace it.
+                return dict(res) if got_n >= need else None
             if budget[0] <= 0 or got_n + reach[i] < need:
                 return None
             pad = pis[i].pad

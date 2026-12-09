@@ -30,6 +30,9 @@ Checks per rule set (base and hostile):
   2. check_drc.py at margin 0 finds no clearance row.
   3. kicad-cli DRC finds no clearance, hole or short violation (skipped
      when kicad-cli is missing).
+A third case boxes SIG10 as well: no assignment escapes the whole side,
+the greedy stagger already reaches the best count, and the output must
+equal main's (23 escaped, no joint search).
 
     python3 tests/test_NNNN_qfn_joint_escape.py
 """
@@ -53,6 +56,10 @@ CX, CY = 10.0, 10.0
 GRID = 0.05
 # Allowed rung interval (lo, hi) per bottom-side pad (SIG6..SIG11).
 ALLOWED = {0: (0, 0), 1: (1, 2), 2: (1, 1), 3: (2, 2), 4: (2, 3), 5: (0, 0)}
+# Same side with SIG10 boxed too: no assignment escapes all four, the
+# greedy stagger already reaches the best count (3), and the joint search
+# must not replace it with a tied assignment.
+ALLOWED_TIE = {0: (0, 0), 1: (1, 2), 2: (1, 1), 3: (2, 2), 4: (0, 0), 5: (0, 0)}
 RULE_SETS = {
     'base':    dict(clearance=0.12, track=0.12, via=0.45, drill=0.2, h2h=0.25),
     'hostile': dict(clearance=0.15, track=0.15, via=0.5, drill=0.25, h2h=0.3),
@@ -79,7 +86,7 @@ def rungs(r):
     return [round((base + k * step) / GRID) * GRID for k in range(9)], step
 
 
-def blockers(r):
+def blockers(r, allowed=ALLOWED):
     """F.Cu GND pads over each bottom-side column leaving only its allowed
     rungs: a via keeps via/2 + clearance from a foreign pad edge, so a pad
     edge `margin` beyond a free rung blocks the rung one step further."""
@@ -87,7 +94,7 @@ def blockers(r):
     margin = r['via'] / 2 + r['clearance'] + step / 2
     width = 0.1
     out = []
-    for col, (lo, hi) in ALLOWED.items():
+    for col, (lo, hi) in allowed.items():
         x = (col - 2.5) * PITCH
         if lo > 0:
             a, b = 0.0, R[lo] - margin
@@ -144,9 +151,9 @@ def board_text(blk):
             '(type solid)) (fill none) (uuid "edge"))\n)\n')
 
 
-def stage(dst, r):
+def stage(dst, r, allowed=ALLOWED):
     with open(dst, 'w', encoding='utf-8', newline='\n') as f:
-        f.write(board_text(blockers(r)))
+        f.write(board_text(blockers(r, allowed)))
     default = {'name': 'Default', 'clearance': r['clearance'], 'track_width': r['track'],
                'via_diameter': r['via'], 'via_drill': r['drill'],
                'priority': 2147483647}
@@ -226,7 +233,7 @@ def main():
             out = os.path.join(tmp, f'{name}_fan.kicad_pcb')
             js, log = fan(inp, out, r)
             print(f"     {log}")
-            check("all 24 pads escaped (main: 23, SIG8 dropped)",
+            check("all 24 pads escaped (upstream main escapes 23 and drops SIG8)",
                   js.get('escaped') == 24 and js.get('failed') == 0,
                   f"escaped={js.get('escaped')} failed={js.get('failed')}")
             rows = drc(out)
@@ -237,6 +244,17 @@ def main():
             else:
                 check("kicad-cli DRC finds no clearance/hole/short violation",
                       not kd, f"{kd}")
+        r = RULE_SETS['base']
+        print(f"{len(RULE_SETS) + 1}. tie: SIG10 also boxed, base rules")
+        inp = stage(os.path.join(tmp, 'tie.kicad_pcb'), r, ALLOWED_TIE)
+        out = os.path.join(tmp, 'tie_fan.kicad_pcb')
+        js, log = fan(inp, out, r)
+        print(f"     {log}")
+        check("23 pads escaped, 1 failed (as upstream main)",
+              js.get('escaped') == 23 and js.get('failed') == 1,
+              f"escaped={js.get('escaped')} failed={js.get('failed')}")
+        check("joint search does not replace a greedy result it only ties",
+              'joint search' not in log, log)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
