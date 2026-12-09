@@ -889,7 +889,9 @@ def exchange_refusal(pcb_data, net_id: int) -> Optional[str]:
     net = pcb_data.nets.get(net_id) if pcb_data is not None else None
     if net is None or not net.name:
         return 'unknown net'
-    reason = cached_protection_map(pcb_data).get(net.name)
+    # (a net this very step matched -- length or time, or a routed pair -- is noted here and written to the project
+    # only at the step's end: its meanders are as much the match as the project's record would be)
+    reason = _notes.get(PRO_KEY, {}).get(net.name) or cached_protection_map(pcb_data).get(net.name)
     if not reason or reason == PLANNED:
         return None
     from kicad_parser import pour_zones

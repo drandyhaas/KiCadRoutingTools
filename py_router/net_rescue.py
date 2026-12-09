@@ -2027,10 +2027,12 @@ def route_boxed_first(pcb_data, config, net_ids, net_clearances=None, keep=None,
     return out, set(gave)
 
 
-def _rejoin_parts(pcb_data, net_id, config, net_clearances, parts_goal):
+def _rejoin_parts(pcb_data, net_id, config, net_clearances, parts_goal, used_out=None):
     """The net's parts joined again by this module's search, each way laid as it is found, until it stands in no more
-    than `parts_goal` parts -> its part count after (the ways it laid stay on the board; the caller undoes them)."""
-    from pcb_modification import add_route_to_pcb_data
+    than `parts_goal` parts -> its part count after (the ways it laid stay on the board; the caller undoes them). A way
+    that leaves the net in no fewer parts is taken back at once. `used_out`: a list each kept way's (net id, rung
+    config) is appended to, for the caller to disclose once it keeps them (_note_rungs)."""
+    from pcb_modification import add_route_to_pcb_data, remove_route_from_pcb_data
     num, comp_points, comp_pads = _net_component_info(pcb_data, net_id)
     failed, tries = set(), _gap_tries(num)
     while num > parts_goal and tries > 0:
@@ -2051,17 +2053,45 @@ def _rejoin_parts(pcb_data, net_id, config, net_clearances, parts_goal):
         _d, key, gap, cid = min(gaps)
         isl = {(round(x, 3), round(y, 3)) for x, y in comp_points.get(cid, [])}
         isl.update((round(p.global_x, 3), round(p.global_y, 3)) for p in comp_pads.get(cid, []))
-        result, _used = _attempt_edge(pcb_data, net_id, gap, config, net_clearances, island_points=isl, fit_gap=True)
+        result, used = _attempt_edge(pcb_data, net_id, gap, config, net_clearances, island_points=isl, fit_gap=True)
         if result is None:
             failed.add(key)
             continue
         add_route_to_pcb_data(pcb_data, result, debug_lines=config.debug_lines)
         n2, comp_points, comp_pads = _net_component_info(pcb_data, net_id)
         if n2 >= num:
+            # (a way that joined nothing -- the window read the parts apart that the board has together -- goes
+            # again at once: kept, it would ship as dead copper with the transaction)
+            remove_route_from_pcb_data(pcb_data, result)
+            num, comp_points, comp_pads = _net_component_info(pcb_data, net_id)
             failed.add(key)
             continue
         num = n2
+        if used_out is not None:
+            used_out.append((net_id, used))
     return num
+
+
+def _note_rungs(pcb_data, config, used, site):
+    """the narrowings of the ways a transaction KEPT, each against the sizes its net was asked at (`used`: [(net id,
+    rung config)] from _rejoin_parts): a clearance below the run's (note_clearance_used, which also lowers the
+    board's running minimum), a narrower track, a smaller via (fab_tiers.note_narrowing) -- as the rescue's own joins
+    disclose theirs"""
+    from fab_tiers import note_narrowing
+    from plane_pad_tap import note_clearance_used
+    for nid, u in used:
+        if u is None:
+            continue
+        name = getattr((getattr(pcb_data, 'nets', None) or {}).get(nid), 'name', None)
+        if u.clearance < config.clearance - 1e-9:
+            note_clearance_used(pcb_data, u.clearance, net_id=nid, requested=config.clearance, site=site)
+        try:
+            L0 = config.layers[0]
+            note_narrowing(nid, 'track_width', config.get_net_track_width(nid, L0), u.get_net_track_width(nid, L0),
+                           site, net_name=name)
+            note_narrowing(nid, 'via_diameter', config.net_via(nid)[0], u.net_via(nid)[0], site, net_name=name)
+        except Exception:                                       # noqa: BLE001
+            pass
 
 
 def _exchange_gap(state, net_id, gap, island_points, net_clearances):
@@ -2133,8 +2163,9 @@ def _exchange_gap(state, net_id, gap, island_points, net_clearances):
     pcb_data.vias[:] = [v for v in vias0 if id(v) not in taken] + way_v
     pcb_data._copper_epoch = getattr(pcb_data, '_copper_epoch', 0) + 1
     ok = True
+    rejoined = []
     for n in moved:
-        if _rejoin_parts(pcb_data, n, config, net_clearances, before[n]) > before[n]:
+        if _rejoin_parts(pcb_data, n, config, net_clearances, before[n], used_out=rejoined) > before[n]:
             ok = False
             break
     if ok:
@@ -2159,6 +2190,7 @@ def _exchange_gap(state, net_id, gap, island_points, net_clearances):
     if not ok:
         _restore()
         return None
+    _note_rungs(pcb_data, config, rejoined, 'rescue exchange: a moved net joined again')
     out = {}
     for n in moved:
         r = routed[n]
