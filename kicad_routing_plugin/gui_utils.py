@@ -1154,6 +1154,10 @@ def persist_live_tool_records(board, same_net_pad_clearance=None):
             from improvement_gate import consume_lap_history
             from protected_nets import persist_lap_history
             persist_lap_history(_pro, consume_lap_history(), board=board)
+            # --defer-audits: the record a route step left, if not yet written.
+            from deferred_audits import consume as _consume_deferred
+            from protected_nets import persist_deferred_audits
+            persist_deferred_audits(_pro, _consume_deferred(), board=board)
             # #581: an ACTIVE same-net pad via clearance, as every CLI routing
             # step records it, so a later chain step keeps vias off same-net
             # pads too (the persist is a no-op for <= 0).

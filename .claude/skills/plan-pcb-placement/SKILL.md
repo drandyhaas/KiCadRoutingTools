@@ -1300,7 +1300,10 @@ python3 -X utf8 py_placer/place_simple.py wk/<run>/fixed.kicad_pcb 'wk/<run>/s{s
    it before any seed is routed:
    `python3 -X utf8 .claude/skills/plan-pcb-routing/scripts/route_plan_check.py
    wk/<run>/judge_chain.txt --board <board>` (it reads the file as a chain,
-   and does not ask it for the plan's `cd`, #1592). The same file routes one
+   and does not ask it for the plan's `cd`, #1592). When the board's
+   `.kicad_dru` keeps groups of nets apart, the route step is one step per
+   group (plan-pcb-routing Step 4d, `list_nets.py <board> --route-groups`),
+   and the checker refuses a chain that mixes them (R19). The same file routes one
    seed at the full level, with per-step boards, `chain.log` and that
    route's own `redo_commands.sh` in `s<S>_full_route/`:
    `judge_seeds.py wk/<run>/judge.json --chain wk/<run>/judge_chain.txt --seeds S --full`.

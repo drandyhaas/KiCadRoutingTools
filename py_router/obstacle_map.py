@@ -340,11 +340,17 @@ def incremental_net_eligible(pcb_data, config, extra_clearance=0.0,
         return False
     if getattr(config, 'via_span', None) or getattr(config, 'area_clearance', None):
         return False
-    # #1491 scoped .kicad_dru rules are installed for the routed net set
-    # (a rule binds "against a routed net"), so a no-net base prices foreign
-    # copper differently from a build for [net_id].
-    if getattr(config, 'scoped_clearance', None) is not None:
-        return False
+    # #1491 scoped .kicad_dru rules: a stamp is read off the config's install
+    # (the routed groups it was made for), never off the build's own net list,
+    # so a no-net base prices foreign copper as a build for [net_id] does --
+    # provided a stamp only READS. One that can record a held-up relaxing
+    # rule (`ScopedClearanceInstall.stamp`) is recorded per obstacle a build
+    # stamps, and a base stamps the net's own copper too.
+    _sc = getattr(config, 'scoped_clearance', None)
+    if _sc is not None:
+        _pure = getattr(_sc, 'stamps_never_hold', None)
+        if _pure is None or not _pure(config):
+            return False
     # #530 per-net rungs are sub-builds at their own via geometry, which no
     # single-net delta reproduces. The #568 small rung (slot 1) is never
     # stamped by a build (it keeps its static discipline), so a board whose
@@ -1595,6 +1601,15 @@ def _block_cells_on_layers(obstacles: GridObstacleMap, gx_flat, gy_flat, mask, l
         add(np.hstack([cells, layer_col]))
 
 
+def _stamps_spans(obstacles) -> bool:
+    """Whether `obstacles` stamps a span row exactly as it stamps that
+    span's cells one by one: the map itself (one count per cell either way)
+    and the static-base proxy (one bit per cell either way, and the same via
+    record). Any other sink -- a recorder, a filtered view, a rung pass --
+    keeps the cell form it was written for."""
+    return type(obstacles) in (GridObstacleMap, _StaticStampProxy)
+
+
 def _block_cells_sel(obstacles: GridObstacleMap, gx_sel, gy_sel, layer_idxs,
                      static: bool = False):
     """:func:`_block_cells_on_layers` for cells already reduced by their mask
@@ -1966,7 +1981,8 @@ def point_to_polygon_edge_distance(x: float, y: float, polygon: List[Tuple[float
 def add_rule_area_keepout_obstacles(obstacles: GridObstacleMap, pcb_data: PCBData,
                                     config: GridRouteConfig,
                                     layers: Optional[List[str]] = None,
-                                    extra_clearance: float = 0.0):
+                                    extra_clearance: float = 0.0,
+                                    track_cells: bool = True):
     """Block tracks/vias inside KiCad keep-out rule areas.
 
     Each keepout (parsed from `(zone ... (keepout ...))`) blocks track cells on its
@@ -1983,6 +1999,11 @@ def add_rule_area_keepout_obstacles(obstacles: GridObstacleMap, pcb_data: PCBDat
     copper reached into the area (lvds_converter_dualclk /CLK+: KiCad
     items_not_allowed; found reviewing #1278). Where it differs by layer (the
     member half-pitch, #1729) each layer's track band takes its own.
+
+    ``track_cells=False`` stamps the via cells alone, for a map that is read
+    for via sites only (`plane_pad_tap.SharedViaMaps`): the via cells are the
+    ones the full call stamps (same box, same holes), the track bands are
+    left out.
     """
     from mask_artwork import routing_keepouts
     keepouts = routing_keepouts(pcb_data)
@@ -2047,7 +2068,7 @@ def add_rule_area_keepout_obstacles(obstacles: GridObstacleMap, pcb_data: PCBDat
         # The keep-out's track layers by the track band each takes: one entry
         # unless the extra clearance differs by layer.
         track_groups: Dict[float, List[int]] = {}
-        for _li in (layer_idxs if block_tracks else ()):
+        for _li in (layer_idxs if block_tracks and track_cells else ()):
             _tc = ko_track_of[extra_on_layer(extra_clearance, layer_list[_li])]
             track_groups.setdefault(_tc, []).append(_li)
 
@@ -2106,14 +2127,29 @@ def add_rule_area_keepout_obstacles(obstacles: GridObstacleMap, pcb_data: PCBDat
                     track_mask[idx[h_sel_edge >= _tc - GRID_TIE_EPS]] = False
                 via_mask[idx[h_sel_edge >= ko_via - GRID_TIE_EPS]] = False
 
+        # A keep-out is a filled region, so its cells are stamped as column
+        # runs where the map takes them (`_stamps_spans`): the same cells,
+        # each once, in a row per run instead of a row per cell and layer --
+        # a whole-board mask artwork is millions of cells at every build.
+        _as_spans = _stamps_spans(obstacles)
         for _tc, _idxs in track_groups.items():
             track_mask = track_masks[_tc]
             if track_mask.any():
-                t_gx, t_gy = _box_masked_cells(o_gx_lo, o_gy_lo, o_nx, track_mask)
-                _block_cells_sel(obstacles, t_gx, t_gy, _idxs)
+                if _as_spans:
+                    _runs = _box_column_runs(o_gx_lo, o_gy_lo, o_nx, o_ny, track_mask)
+                    for _li in _idxs:
+                        obstacles.add_blocked_cell_spans_batch(
+                            _interior_run_rows(_runs, _li))
+                else:
+                    t_gx, t_gy = _box_masked_cells(o_gx_lo, o_gy_lo, o_nx, track_mask)
+                    _block_cells_sel(obstacles, t_gx, t_gy, _idxs)
         if block_vias and via_mask.any():
-            v_gx, v_gy = _box_masked_cells(o_gx_lo, o_gy_lo, o_nx, via_mask)
-            obstacles.add_blocked_vias_batch(np.column_stack([v_gx, v_gy]))
+            if _as_spans:
+                obstacles.add_blocked_via_spans_batch(_interior_run_rows(
+                    _box_column_runs(o_gx_lo, o_gy_lo, o_nx, o_ny, via_mask)))
+            else:
+                v_gx, v_gy = _box_masked_cells(o_gx_lo, o_gy_lo, o_nx, via_mask)
+                obstacles.add_blocked_vias_batch(np.column_stack([v_gx, v_gy]))
 
 
 def add_pour_barrier_obstacles(obstacles: GridObstacleMap, pcb_data: PCBData,

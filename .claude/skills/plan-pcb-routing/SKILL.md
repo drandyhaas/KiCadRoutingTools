@@ -261,7 +261,7 @@ python3 -X utf8 awx/route_bus.py board.kicad_pcb --find \
 Each line names a bus (source, destination or group, its nets, why it is one)
 or a part left to the router with why; the last line is the `--bus` list. Put
 the buses in the plan's report. The plan checker refuses a plan that runs no
-bus step on a board where `--find` lists one (R19, with `--board`).
+bus step on a board where `--find` lists one (R21, with `--board`).
 
 ### Does this part actually BENEFIT from fanout? (check before planning it)
 
@@ -1409,6 +1409,81 @@ band included. After any soft-cost retry, or with the Step 2c env stack, re-read
   corridor with U7's analog inputs (codec analog pins, datasheet section N)."
 - When not added: "**Keep-away:** none — no clock/switching-node and analog mix
   found (all-digital board)."
+
+### Step 4d: A clearance rule that keeps two groups apart — one route step per group
+
+**When it applies:** the board's `.kicad_dru` has a clearance rule between two
+groups of nets, for example `(constraint clearance (min 1mm))` for fast lines
+against comparator inputs. Unlike `--keep-away` (Step 4c), this is a hard
+clearance the board itself declares. The check is always one command:
+
+```bash
+python3 py_router/list_nets.py <board> --route-groups
+```
+
+It prints `Route groups: none` on almost every board, and then the plan is
+unchanged. Otherwise it lists two or more groups, each with the `--nets` its
+step passes.
+
+**Why:** a route.py call prices each obstacle ONCE, at the widest clearance any
+net it routes needs against it. In one `--nets '*'` call:
+- every fast pad is priced at the rule's 1 mm, because the comparator inputs are
+  routed too, and that 1 mm also walls in the fast nets beside it, which need
+  only the class clearance from each other;
+- every comparator input is priced the same against everything.
+
+Parts whose fast pins alternate on a fine pitch (shift registers, comparator
+outputs next to inputs) then have every pin boxed in. Most of the step fails,
+and the step spends its time on searches that cannot succeed. Measured on a
+detector readout: one all-nets step left 168 of the 265 nets it routed open;
+one step per group, the 87 comparator-input nets all closed in 2 minutes and
+the 114 fast nets left 10 short in 4.
+
+**What the plan does:** the chain's route step becomes one route.py step per
+group, in the printed order, each with the plan's other route flags unchanged:
+- first each group the rule binds, by its nets' own names, fewest nets first;
+- then every other net, as `'*'` less the bound nets, in the printed `--nets`.
+
+The bound groups go first because they are the constrained nets: a rule that
+keeps comparator inputs away from fast lines usually comes with others that
+keep the inputs off layers, and copper laid before them takes their only
+corridors. The net-coverage rule (Step 5b, R14) accepts the earlier claim,
+because nothing pours these nets.
+
+Each step's routed set is then one group, so the rule prices exactly the pairs
+it binds: a later step meets the earlier groups' copper as foreign copper at
+the rule's value. route.py keeps it that way. A net an earlier step routed in
+another group is not one of its rip candidates, because a rip candidate is
+priced as a routed net and would bring the mixed pricing back; the run prints
+`N pre-existing net(s) left out of rip candidacy`. The same split goes into a
+placement run's judging chain (plan-pcb-placement §3.7 writes this skill's
+recipe), and `autoroute.py` routes each of its passes this way.
+`route_plan_check.py --board <board>` refuses a plan whose route step mixes the
+groups (R19), and route.py prints a WARNING when a step does.
+
+**Every route step but the chain's last passes `--defer-audits`.** A route
+step ends with passes that only report: the final re-grade of the written
+board, the pour-cut audit, the pad-contact and keep-out audits. On a large
+board they are a fixed cost per step, and each would read a board the next
+group's step is about to change. With `--defer-audits` a step skips them and
+records what it owes in its output's `.kicad_pro`; the next route.py step
+WITHOUT the flag runs them once, over the whole board, the deferring steps'
+nets included. Everything that changes copper still runs in every step, and so
+does the improvement gate.
+- A deferring step says so: `DEFERRED (--defer-audits)` on the console,
+  `deferred_audits` in JSON_SUMMARY_MIN and `--json-out`. Its tally is its
+  passes' own, not a re-grade, so read the chain's verdict off the LAST route
+  step (`regrade.deferred` lists the earlier steps' nets it found broken) and
+  off the checkers.
+- The chain's LAST route.py step never passes it, retries included: a retry
+  step added after the planned last one is the new last step.
+  `route_plan_check.py` refuses a plan whose last route step defers (R20).
+- It applies to any chain with more than one route.py step, not only to route
+  groups.
+
+**Presenting:** "**Route groups:** 3: the rule 'fast lines keep 1 mm from the
+comparator inputs' binds 87 + 114 nets, routed in steps of their own before the
+other 550."
 
 ## Step 5: Review Power and Ground Net Strategy (delegate to /recommend-plane-mappings)
 

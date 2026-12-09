@@ -691,7 +691,7 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
     from kicad_parser import parse_kicad_pcb, pour_zones
     from list_nets import (read_design_rules, effective_floors,
                            find_power_nets, find_differential_pairs,
-                           power_pin_parts, power_net_order)
+                           power_pin_parts, power_net_order, route_group_steps)
 
     pcb = parse_kicad_pcb(board)
     layers = list(pcb.board_info.copper_layers)
@@ -856,6 +856,9 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
                 fine_why=fine_why,
                 congested=congested, n_nets=n_nets, pair_nets=pairs,
                 globs=globs,
+                # a .kicad_dru rule keeping groups of nets apart: each route
+                # pass routes them in these steps, in this order ([] = one call)
+                route_groups=route_group_steps(pcb, board),
                 # Why, for a reader (AUTOROUTE_PLAN, the plugin's tab): where
                 # the rules came from, why each part is fanned out or not,
                 # and the grounds and rails found by name and power pins.
@@ -1355,7 +1358,10 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
            if a['power_nets'] else '')
         + (', deeper rip-up (congested)' if a['congested'] else '')
         + ('; signals kept off the inner planes' if any(
-            float(c) < 0 for c in a['layer_costs']) else ''))
+            float(c) < 0 for c in a['layer_costs']) else '')
+        + (f"; {len(a['route_groups'])} route.py calls per pass, each group a "
+           f".kicad_dru clearance rule keeps apart first, then the other nets"
+           if a.get('route_groups') else ''))
     rungs = a.get('size_rungs') or [{'name': 'floor', 'clearance': a['clearance'],
                                      'track': a['track']}]
     for k, (r, tags) in enumerate(zip(rungs, route_tags(a))):
@@ -2149,6 +2155,37 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
             b += ['--rip-existing-nets', *rip]
         return b
 
+    groups = a.get('route_groups') or []
+
+    def route_pass(args, tag):
+        """One route pass from the current board: one call, or -- when a
+        .kicad_dru clearance rule keeps groups of nets apart -- one call per
+        route group, each from the board the one before laid (one call would
+        price every net at the widest clearance any of them needs, walling in
+        nets the rule does not bind). The first call keeps the planned TAG, the
+        others are added under it. Every call but the pass's last passes
+        --defer-audits: the last runs the end-of-run audits once, over what
+        all of them laid. Returns the pass's board or None, with
+        ch.last_iterations summed over its calls and the current board back
+        where the pass started, as for one call."""
+        if not groups:
+            out, _, _ = ch.run('route', args, tag, hold=True)
+            return out
+        start, out, its = ch.cur, None, None
+        for j, nets in enumerate(groups):
+            last = j == len(groups) - 1
+            o, _, _ = ch.run('route', args[:2] + ['--nets', *nets] + args[4:]
+                             + ([] if last else ['--defer-audits']),
+                             tag if j == 0 else f'{tag}_g{j + 1}',
+                             parent=None if j == 0 else tag,
+                             hold=j == len(groups) - 1)
+            if ch.last_iterations is not None:
+                its = (its or 0) + ch.last_iterations
+            if o:
+                out = ch.cur = o
+        ch.cur, ch.last_iterations = start, its
+        return out
+
     def skip_from(k, i, why):
         """Skip rung K's passes from I on, and every later rung's."""
         for j in range(k, len(tags)):
@@ -2222,7 +2259,7 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
             args = base + ['--layers', *L, '--layer-costs', *(crossing if i else costs)]
             if i:
                 args = _later_args(args)
-            out, _, _ = ch.run('route', args, passes[i], hold=True)
+            out = route_pass(args, passes[i])
             if ch.last_iterations is not None:
                 spent = (spent or 0) + ch.last_iterations
                 if first is None:

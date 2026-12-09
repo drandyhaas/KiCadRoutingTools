@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""route_plan_check R19: a board with a bus runs the topo bus step (plan-pcb-routing Step 1a).
+"""route_plan_check R21: a board with a bus runs the topo bus step (plan-pcb-routing Step 1a).
 
   python3 tests/test_622_plan_check_bus_step.py
 
-R19 asks route_bus.bus_plan, at the plan's route.py sizes, for the board's buses. On tracked boards, with --board:
+R21 asks route_bus.bus_plan, at the plan's route.py sizes, for the board's buses. On tracked boards, with --board:
 
 1. a bus test board, its planes poured and no bus copper yet (its FPGA to its DRAM: a bus), and a plan with
-   no awx/route_bus.py step: R19 refuses, naming the bus -- and only R19 (the plan is otherwise compliant);
-2. the same plan with the bus step (no --bus: the step routes what it finds): R19 holds;
-3. ...and with a --bus naming every bus found: R19 holds; with the step's --find form alone: R19 refuses;
-4. qfn_interior_pads (a QFN, no ball array, no bus) and the plan with no bus step: R19 holds;
-5. a board whose bus is already routed, and the plan with no bus step: R19 holds (the step would strip that
+   no awx/route_bus.py step: R21 refuses, naming the bus -- and only R21 (the plan is otherwise compliant);
+2. the same plan with the bus step (no --bus: the step routes what it finds): R21 holds;
+3. ...and with a --bus naming every bus found: R21 holds; with the step's --find form alone: R21 refuses;
+4. qfn_interior_pads (a QFN, no ball array, no bus) and the plan with no bus step: R21 holds;
+5. a board whose bus is already routed, and the plan with no bus step: R21 holds (the step would strip that
    copper and lay the bus again).
 """
 import gzip
@@ -72,21 +72,21 @@ def main():
             shutil.copyfileobj(fi, fo)
         shutil.copy(FIXTURE[:-len('.kicad_pcb.gz')] + '.kicad_pro', BUS_BOARD[:-len('.kicad_pcb')] + '.kicad_pro')
         r, failed = run(tmp, 'none.sh', BUS_BOARD)
-        check(failed == {'R19'} and 'U3:U4' in r.stdout,
-              f'1: no bus step on a board with a bus -- R19 alone refuses, naming U3:U4: {sorted(failed)}')
-        if 'R19' not in failed:
+        check(failed == {'R21'} and 'U3:U4' in r.stdout,
+              f'1: no bus step on a board with a bus -- R21 alone refuses, naming U3:U4: {sorted(failed)}')
+        if 'R21' not in failed:
             print(r.stdout[-1500:])
         r, failed = run(tmp, 'step.sh', BUS_BOARD, STEP.format(extra=''))
-        check('R19' not in failed, f'2: the bus step, no --bus -- R19 holds: {sorted(failed)}')
+        check('R21' not in failed, f'2: the bus step, no --bus -- R21 holds: {sorted(failed)}')
         r, failed = run(tmp, 'named.sh', BUS_BOARD, STEP.format(extra=' --bus U3:U4'))
-        check('R19' not in failed, f'3: the bus step naming U3:U4 -- R19 holds: {sorted(failed)}')
+        check('R21' not in failed, f'3: the bus step naming U3:U4 -- R21 holds: {sorted(failed)}')
         find = '# cwd=/repo\npython3 -u -X utf8 awx/route_bus.py s1.kicad_pcb --find\n'
         r, failed = run(tmp, 'find.sh', BUS_BOARD, find)
-        check('R19' in failed, f'3: the --find form alone is no bus step -- R19 refuses: {sorted(failed)}')
+        check('R21' in failed, f'3: the --find form alone is no bus step -- R21 refuses: {sorted(failed)}')
         r, failed = run(tmp, 'nobus.sh', NO_BUS_BOARD)
-        check('R19' not in failed, f'4: a board with no bus, no bus step -- R19 holds: {sorted(failed)}')
+        check('R21' not in failed, f'4: a board with no bus, no bus step -- R21 holds: {sorted(failed)}')
         r, failed = run(tmp, 'routed.sh', ROUTED_BUS_BOARD)
-        check('R19' not in failed, f'5: a bus the board carries routed, no bus step -- R19 holds: {sorted(failed)}')
+        check('R21' not in failed, f'5: a bus the board carries routed, no bus step -- R21 holds: {sorted(failed)}')
     print('plan check bus step: ' + ('FAIL' if fails else 'PASS'))
     return 1 if fails else 0
 

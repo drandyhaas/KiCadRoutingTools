@@ -307,6 +307,58 @@ def persist_lap_history(pro_path: str, history: Optional[list],
         return False
 
 
+def persist_deferred_audits(pro_path: str, record: Optional[dict],
+                            verbose: bool = True, board=None) -> bool:
+    """The audits route steps deferred to the chain's last route step
+    (deferred_audits.KEY), REPLACING the previous record: a deferring step
+    built it from that record plus its own, and the step that ran the owed
+    audits hands {} -- which removes the key. None is a no-op (the step
+    neither deferred nor ran anything owed). FILE (``board`` None) into the
+    project, LIVE into the live board's records, as persist_lap_history."""
+    if record is None:
+        return False
+    from deferred_audits import KEY
+    value = json.loads(json.dumps(record))
+
+    def _apply(ns):
+        if (ns.get(KEY) or {}) == value:
+            return False
+        if value:
+            ns[KEY] = value
+        else:
+            ns.pop(KEY, None)
+        return True
+    try:
+        if board is not None:
+            changed = tool_records.update_live_namespace(board, _apply)
+        else:
+            if not pro_path or not os.path.isfile(pro_path):
+                if value and verbose:
+                    print("  WARNING: the deferred audits could not be "
+                          "recorded (no .kicad_pro beside the output): no "
+                          "later step will know it owes them")
+                return False
+            proj = tool_records.load_project(pro_path)
+            changed = _apply(proj.setdefault(PRO_NAMESPACE, {}))
+            if changed:
+                tool_records.stamp_revision(proj)
+                with open(pro_path, 'w', encoding='utf-8') as f:
+                    json.dump(proj, f, indent=2)
+        if changed and verbose:
+            if value:
+                print(f"  Deferred audits recorded for the chain's last "
+                      f"route step: {value['steps']} step(s), "
+                      f"{len(value['nets'])} net(s) to re-grade")
+            else:
+                print("  Deferred audits: record cleared (run by this step)")
+        return changed
+    except Exception as e:
+        if verbose:
+            print(f"  WARNING: the deferred-audits record was not written "
+                  f"({type(e).__name__}: {e})")
+        return False
+
+
 def persist_protected_nets(pro_path: str, mapping: Dict[str, str],
                            verbose: bool = True, board=None) -> bool:
     return _persist_map(pro_path, PRO_KEY, mapping,

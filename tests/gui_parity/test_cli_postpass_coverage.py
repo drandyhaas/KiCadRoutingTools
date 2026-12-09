@@ -103,6 +103,10 @@ REGISTRY = {
     # into the output project, the Route tab's apply and the shared GUI record
     # writer onto the live board.
     'persist_lap_history': ['persist_lap_history'],
+    # --defer-audits: the record of the audits a route step left to the
+    # chain's last route step (batch_route notes it on both fronts); written
+    # at the same step boundaries as the gate's trade record.
+    'persist_deferred_audits': ['persist_deferred_audits'],
     # GND return vias near signal vias
     'add_gnd_vias_to_existing_board': ['add_gnd_vias_to_existing_board'],
     # run-6 fix 1.7: castellated-landing retract (route.py + both plane

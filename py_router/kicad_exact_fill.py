@@ -1224,15 +1224,24 @@ def exact_unconnected(board_file: str, net_names=None, pcb_data=None,
 
     # Debris sweep on every other net with copper: pad-less components.
     from kicad_oracle import _net_track_components
+    # Each net's copper in board order, bucketed once: the sweep reads the
+    # board and moves nothing, and a scan of every track per net was the
+    # sweep's own cost on a board of many nets.
+    segs_of: Dict[int, list] = {}
+    for s in pcb_data.segments:
+        segs_of.setdefault(s.net_id, []).append(s)
+    vias_of: Dict[int, list] = {}
+    for v in pcb_data.vias:
+        vias_of.setdefault(v.net_id, []).append(v)
     for nid, net in pcb_data.nets.items():
         if not net.name or net.name in names:
             continue
-        segs = [s for s in pcb_data.segments if s.net_id == nid]
-        vias = [v for v in pcb_data.vias if v.net_id == nid]
+        segs = segs_of.get(nid, [])
+        vias = vias_of.get(nid, [])
         if not segs and not vias:
             continue
         pads = pcb_data.pads_by_net.get(nid, [])
-        comps = _net_track_components(pcb_data, nid)
+        comps = _net_track_components(pcb_data, nid, net_copper=(segs, vias))
         comp_of_seg, comp_of_via, csegs, cvias, _cl2 = comps
         if not comp_of_seg and not comp_of_via:
             continue

@@ -422,9 +422,12 @@ def identify_target_pads(
 
 def _foreign_filled_graphic_interiors(pcb_data: PCBData, coord: GridCoord,
                                       exclude_net_id: int):
-    """``[(layer, gx, gy)]``: the interior cells of every FILLED copper
+    """``[(layer, runs)]``: the interior cells of every FILLED copper
     graphic foreign to ``exclude_net_id`` (#1545), as the routing map stamps
-    them (#1181, `obstacle_map.build_base_obstacle_map`).
+    them (#1181, `obstacle_map.build_base_obstacle_map`) and in the form it
+    stamps them: column runs ``(K, 3)`` [gx, gy_lo, gy_hi]
+    (`obstacle_map.filled_graphic_interior_runs`, which keeps a board-level
+    shape's runs between builds), a fresh array per shape.
 
     The perimeter is stamped with the other segments; the interior was free
     to these maps, so a tap or last-resort via landed wholly inside a filled
@@ -434,7 +437,7 @@ def _foreign_filled_graphic_interiors(pcb_data: PCBData, coord: GridCoord,
     """
     from check_drc import (filled_graphic_shapes, filled_graphic_lift_nets,
                            graphic_own_pad_nets)
-    from obstacle_map import filled_graphic_interior_cells
+    from obstacle_map import filled_graphic_interior_runs
     shapes = filled_graphic_shapes(pcb_data)
     if not shapes:
         return []
@@ -448,9 +451,9 @@ def _foreign_filled_graphic_interiors(pcb_data: PCBData, coord: GridCoord,
             continue
         if own and exclude_net_id in filled_graphic_lift_nets(sh, own, fps):
             continue
-        gx, gy = filled_graphic_interior_cells(pcb_data, coord, sh, clip)
-        if len(gx):
-            out.append((sh.layer, gx, gy))
+        runs = filled_graphic_interior_runs(pcb_data, coord, sh, clip)
+        if len(runs):
+            out.append((sh.layer, runs))
     return out
 
 
@@ -462,6 +465,7 @@ def build_via_obstacle_map(
     verbose: bool = True,
     same_net_pad_clearance: float = -1.0,
     _into=None,
+    keepout_track_cells: bool = True,
 ) -> GridObstacleMap:
     """
     Build obstacle map for via placement.
@@ -484,6 +488,13 @@ def build_via_obstacle_map(
             persisted .kicad_pro record) applies — so every via map built from a
             config that carries the constraint honors it, including callers that
             never learned the parameter (repair_planes taps, the #562 finalize).
+        keepout_track_cells: False leaves out the track bands of the keep-out
+            rule areas (`add_rule_area_keepout_obstacles(track_cells=False)`),
+            for a map read for via sites only (is_via_blocked,
+            open_via_cells_within): every via cell is the one the full build
+            stamps. The keep-outs are the only track cells this map stamps
+            that cost: on a board with whole-board mask artwork they were most
+            of a build.
     """
     import time
     t_start = time.time()
@@ -583,12 +594,10 @@ def build_via_obstacle_map(
             np.ascontiguousarray(_vall.astype(np.int32)))
     # #1545: a filled graphic's interior; a via spans the stack, so a shape
     # on any copper layer blocks it.
-    from obstacle_map import filled_graphic_interior_spans
-    for _layer, _gx, _gy in _foreign_filled_graphic_interiors(
+    for _layer, _runs in _foreign_filled_graphic_interiors(
             pcb_data, coord, exclude_net_id):
         if _layer.endswith('.Cu'):
-            obstacles.add_blocked_via_spans_batch(
-                filled_graphic_interior_spans(_gx, _gy))
+            obstacles.add_blocked_via_spans_batch(_runs)
     if verbose:
         print(f"  Segments: {seg_count} tracks in {time.time() - t0:.2f}s")
 
@@ -633,7 +642,8 @@ def build_via_obstacle_map(
     # Keep stitching vias out of user-drawn keepouts (#27) and KiCad keep-out
     # rule areas (#25).
     add_user_keepout_obstacles(obstacles, pcb_data, config, coord, num_layers)
-    add_rule_area_keepout_obstacles(obstacles, pcb_data, config)
+    add_rule_area_keepout_obstacles(obstacles, pcb_data, config,
+                                    track_cells=keepout_track_cells)
     # #1279: the target net's protected sense branches are foreign to it.
     from sense_branch import stamp_plane_obstacles
     stamp_plane_obstacles(obstacles, pcb_data, config, exclude_net_id,
@@ -1469,12 +1479,12 @@ def build_routing_obstacle_map(
         _rows[:, 3] = layer_idx
         obstacles.add_blocked_cell_spans_batch(np.ascontiguousarray(_rows))
     # #1545: a filled graphic's interior on this layer.
-    from obstacle_map import filled_graphic_interior_spans
-    for _layer, _gx, _gy in _foreign_filled_graphic_interiors(
+    from obstacle_map import _interior_run_rows
+    for _layer, _runs in _foreign_filled_graphic_interiors(
             pcb_data, coord, exclude_net_id):
         if _layer == route_layer:
             obstacles.add_blocked_cell_spans_batch(
-                filled_graphic_interior_spans(_gx, _gy, layer_idx))
+                _interior_run_rows(_runs, layer_idx))
     if verbose:
         print(f"  Segments: {seg_count} tracks in {time.time() - t0:.2f}s")
 

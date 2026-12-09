@@ -473,6 +473,10 @@ BOOL_FLAGS = {
     # #515 / PR #533: rip+re-route the selected nets from scratch. Same-named
     # basic-tab checkbox; applied by the plan executor's generic loop.
     '--force-reroute': 'force_reroute',
+    # route.py --defer-audits: an intermediate route step leaves its
+    # disclosure-only end-of-run passes to the chain's last route step. The
+    # Route tab's checkbox has the engine param's name.
+    '--defer-audits': 'defer_audits',
     # #860 follow-up: qfn_fanout's under-pad via-in-pad opt-in. #846 made
     # this flag consequential (a via that OVERLAPS its pad is now
     # classified and clamped as one), and it reached the GUI through

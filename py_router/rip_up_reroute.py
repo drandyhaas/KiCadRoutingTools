@@ -495,7 +495,8 @@ class _BoxIndex:
 
 def _saved_route_collides(saved_result: dict, pcb_data: PCBData,
                           own_net_ids: List[int], clearance: float,
-                          config: Optional[GridRouteConfig] = None) -> bool:
+                          config: Optional[GridRouteConfig] = None,
+                          near=None) -> bool:
     """Issue #134: return True if restoring saved_result's copper verbatim would
     violate clearance against another net's copper currently in pcb_data.
 
@@ -512,7 +513,7 @@ def _saved_route_collides(saved_result: dict, pcb_data: PCBData,
     """
     return bool(_saved_route_colliders(saved_result, pcb_data, own_net_ids,
                                        clearance, first_only=True,
-                                       config=config))
+                                       config=config, near=near))
 
 
 #: A spacing short of the clearance by no more than this (mm) is no collision: copper laid AT the clearance -- two
@@ -522,14 +523,118 @@ def _saved_route_collides(saved_result: dict, pcb_data: PCBData,
 RESTORE_TOL = 1e-6
 
 
+def _restore_reach(segs, vias, clearance: float,
+                   config: Optional[GridRouteConfig], pairwise: bool):
+    """((minx, maxx, miny, maxy), margin, h2h) of saved copper: the box the
+    restore test reaches, the reach it indexes the foreign copper at, and the
+    hole-to-hole floor (0.0 = none).
+
+    #1138: the box reaches the largest threshold any pair can have -- the
+    widest restored item's half size plus the widest pair clearance -- and
+    each foreign item's box grows by its own half size, so the prefilter
+    drops only copper that cannot collide. (It was a fixed 1 mm, which a
+    2 mm power track's threshold already exceeds before any clearance.)
+    Every term grows with the saved copper (a wider item, a larger drill, a
+    point further out), so the box of a set holds the box of each subset."""
+    xs, ys = [], []
+    own_half = 0.0
+    for s in segs:
+        xs.extend((s.start_x, s.end_x))
+        ys.extend((s.start_y, s.end_y))
+        own_half = max(own_half, s.width / 2.0)
+    for v in vias:
+        xs.append(v.x)
+        ys.append(v.y)
+        own_half = max(own_half, v.size / 2.0)
+    margin = own_half + (config.max_pair_clearance(base=clearance)
+                         if pairwise else clearance)
+    # A restored via is also held off a foreign via's DRILL at the
+    # hole-to-hole floor, which is net-blind and, between two fab-tier vias,
+    # wider than their copper clearance; the box reaches that too (a foreign
+    # via's own box already grows by its size, which covers its drill). A
+    # pair of vias the step was HANDED stood on the input board, so it is
+    # never the reason to refuse (#980's rule, applied to the drills).
+    h2h = (getattr(config, 'hole_to_hole_clearance', 0.0) or 0.0) if config else 0.0
+    if h2h > 0 and vias:
+        margin = max(margin, max(v.drill for v in vias) / 2.0 + h2h)
+    # ... and a `.kicad_dru` hole_clearance rule, measured from either item's
+    # hole to the other's copper (`_hole_rule_colliders` names its culprit
+    # from the copper this box keeps).
+    if config is not None and getattr(config, 'hole_rules', None) is not None:
+        from check_drc import _hole_rule_reach
+        margin = max(margin, own_half + _hole_rule_reach(getattr(config, 'rules', None)))
+    return ((min(xs) - margin, max(xs) + margin,
+             min(ys) - margin, max(ys) + margin), margin, h2h)
+
+
+def _foreign_in_box(seg_src, via_src, own, box):
+    """(segments, vias) of `seg_src` / `via_src`, in their order, of a net
+    other than 0 and `own` whose box, grown by its own half size, meets
+    `box` (minx, maxx, miny, maxy)."""
+    minx, maxx, miny, maxy = box
+
+    def _in_box(lo_x, hi_x, lo_y, hi_y):
+        return not (hi_x < minx or lo_x > maxx or hi_y < miny or lo_y > maxy)
+
+    # `_in_box` inlined (this loop scans the whole board per call): an item
+    # is dropped when its grown box lies wholly outside the saved route's.
+    o_segs = []
+    for s in seg_src:
+        n = s.net_id
+        if n == 0 or n in own:
+            continue
+        h = s.width / 2.0
+        ax, bx = s.start_x, s.end_x
+        if ax > bx:
+            ax, bx = bx, ax
+        if bx + h < minx or ax - h > maxx:
+            continue
+        ay, by = s.start_y, s.end_y
+        if ay > by:
+            ay, by = by, ay
+        if by + h < miny or ay - h > maxy:
+            continue
+        o_segs.append(s)
+    o_vias = []
+    for v in via_src:
+        if v.net_id in own or v.net_id == 0:
+            continue
+        h = v.size / 2.0
+        if _in_box(v.x - h, v.x + h, v.y - h, v.y + h):
+            o_vias.append(v)
+    return o_segs, o_vias
+
+
+def restore_candidates(saved_result: dict, pcb_data: PCBData,
+                       own_net_ids: List[int], clearance: float,
+                       config: Optional[GridRouteConfig] = None):
+    """The board's foreign (segments, vias) the restore test of ANY part of
+    `saved_result` can reach, in board order: pass it as `near` to the
+    piece-by-piece tests of that copper (`_saved_route_collides`), which then
+    scan it in place of the whole board, with the same verdicts while the
+    board's copper does not change. A piece's box lies inside the box of the
+    copper it is part of (`_restore_reach`), so each piece's prefilter keeps
+    from this list exactly what it keeps from the board, in the same order."""
+    segs = saved_result.get('new_segments', []) or []
+    vias = saved_result.get('new_vias', []) or []
+    if not segs and not vias:
+        return [], []
+    pairwise = config is not None and not config.pair_clearance_inert()
+    box, _margin, _h2h = _restore_reach(segs, vias, clearance, config, pairwise)
+    return _foreign_in_box(pcb_data.segments, pcb_data.vias, set(own_net_ids), box)
+
+
 def _saved_route_colliders(saved_result: dict, pcb_data: PCBData,
                            own_net_ids: List[int], clearance: float,
                            first_only: bool = False,
-                           config: Optional[GridRouteConfig] = None) -> list:
+                           config: Optional[GridRouteConfig] = None,
+                           near=None) -> list:
     """The items behind a _saved_route_collides verdict (#517 instrumentation):
     every foreign pcb_data segment/via within clearance of the saved copper,
     as ('segment'|'via', obj) pairs, deduplicated. Same geometry as the
     boolean test; first_only preserves its early-exit for the hot path.
+    `near` (segments, vias) is scanned in place of the board's copper: a
+    `restore_candidates` list of copper this is part of.
 
     #980: with `config`, a pair is priced at `config.pair_clearance` -- the
     two nets' classes and the .kicad_dru layer rule, starting from
@@ -561,73 +666,12 @@ def _saved_route_colliders(saved_result: dict, pcb_data: PCBData,
             return clearance
         return c
 
-    # Bounding box of the saved route, expanded, to prefilter pcb_data copper.
-    # #1138: the box reaches the largest threshold any pair can have -- the
-    # widest restored item's half size plus the widest pair clearance -- and
-    # each foreign item's box grows by its own half size, so the prefilter
-    # drops only copper that cannot collide. (It was a fixed 1 mm, which a
-    # 2 mm power track's threshold already exceeds before any clearance.)
-    xs, ys = [], []
-    own_half = 0.0
-    for s in segs:
-        xs.extend((s.start_x, s.end_x))
-        ys.extend((s.start_y, s.end_y))
-        own_half = max(own_half, s.width / 2.0)
-    for v in vias:
-        xs.append(v.x)
-        ys.append(v.y)
-        own_half = max(own_half, v.size / 2.0)
-    margin = own_half + (config.max_pair_clearance(base=clearance)
-                         if pairwise else clearance)
-    # A restored via is also held off a foreign via's DRILL at the
-    # hole-to-hole floor, which is net-blind and, between two fab-tier vias,
-    # wider than their copper clearance; the box reaches that too (a foreign
-    # via's own box already grows by its size, which covers its drill). A
-    # pair of vias the step was HANDED stood on the input board, so it is
-    # never the reason to refuse (#980's rule, applied to the drills).
-    h2h = (getattr(config, 'hole_to_hole_clearance', 0.0) or 0.0) if config else 0.0
+    box, margin, h2h = _restore_reach(segs, vias, clearance, config, pairwise)
     _inp_all = getattr(pcb_data, '_input_copper', None)
     inp_all = _inp_all[0] if _inp_all else frozenset()
-    if h2h > 0 and vias:
-        margin = max(margin, max(v.drill for v in vias) / 2.0 + h2h)
-    # ... and a `.kicad_dru` hole_clearance rule, measured from either item's
-    # hole to the other's copper (`_hole_rule_colliders` names its culprit
-    # from the copper this box keeps).
-    if config is not None and getattr(config, 'hole_rules', None) is not None:
-        from check_drc import _hole_rule_reach
-        margin = max(margin, own_half + _hole_rule_reach(getattr(config, 'rules', None)))
-    minx, maxx = min(xs) - margin, max(xs) + margin
-    miny, maxy = min(ys) - margin, max(ys) + margin
-
-    def _in_box(lo_x, hi_x, lo_y, hi_y):
-        return not (hi_x < minx or lo_x > maxx or hi_y < miny or lo_y > maxy)
-
-    # `_in_box` inlined (this loop scans the whole board per call): an item
-    # is dropped when its grown box lies wholly outside the saved route's.
-    o_segs = []
-    for s in pcb_data.segments:
-        n = s.net_id
-        if n == 0 or n in own:
-            continue
-        h = s.width / 2.0
-        ax, bx = s.start_x, s.end_x
-        if ax > bx:
-            ax, bx = bx, ax
-        if bx + h < minx or ax - h > maxx:
-            continue
-        ay, by = s.start_y, s.end_y
-        if ay > by:
-            ay, by = by, ay
-        if by + h < miny or ay - h > maxy:
-            continue
-        o_segs.append(s)
-    o_vias = []
-    for v in pcb_data.vias:
-        if v.net_id in own or v.net_id == 0:
-            continue
-        h = v.size / 2.0
-        if _in_box(v.x - h, v.x + h, v.y - h, v.y + h):
-            o_vias.append(v)
+    o_segs, o_vias = _foreign_in_box(
+        *(near if near is not None else (pcb_data.segments, pcb_data.vias)),
+        own, box)
 
     hits = []
     seen = set()

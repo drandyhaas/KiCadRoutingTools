@@ -30,6 +30,7 @@ import os
 import re
 from collections import defaultdict
 from fnmatch import fnmatchcase
+from typing import List
 from kicad_parser import parse_kicad_pcb, find_components_by_type
 
 
@@ -1536,6 +1537,64 @@ def find_high_connection_nets(pcb_data, top_n=10):
     return nets_by_count[:top_n]
 
 
+def route_group_nets_args(groups, i) -> List[str]:
+    """The `--nets` patterns route.py step `i` of `groups`
+    (kicad_dru.scoped_route_groups) passes: a group a rule binds by its nets'
+    own names (a literal names its net alone, #2125); the nets no rule binds
+    as '*' less every bound net, so the step needs no list of hundreds."""
+    g = groups[i]
+    if g['bound']:
+        return list(g['names'])
+    return ['*'] + ['!' + n for h in groups if h['bound'] for n in h['names']]
+
+
+def route_group_order(groups) -> List[int]:
+    """The order the route.py steps of `groups` run in: each group a rule
+    binds first (fewest nets first), then the nets no rule binds. The bound
+    nets are the constrained ones -- a rule keeping comparator inputs 1 mm
+    from fast lines typically comes with others keeping the inputs off
+    layers -- and copper laid before them takes their only corridors. The
+    plan checker's net-coverage rule (R14) counts the earlier claim for a
+    net nothing pours."""
+    return ([i for i, g in enumerate(groups) if g['bound']]
+            + [i for i, g in enumerate(groups) if not g['bound']])
+
+
+def route_group_steps(pcb_data, pcb_path=None) -> List[List[str]]:
+    """Every route.py step's `--nets` patterns for a board whose .kicad_dru
+    keeps groups of nets apart (kicad_dru.scoped_route_groups), in the order
+    they run; [] when one step serves every net. The plan skill prints them
+    (--route-groups) and autoroute routes each pass this way."""
+    from kicad_dru import scoped_route_groups
+    groups = scoped_route_groups(pcb_data, pcb_path)
+    return [route_group_nets_args(groups, i) for i in route_group_order(groups)]
+
+
+def print_route_groups(pcb_data, pcb_path) -> None:
+    """--route-groups: the separate route.py steps a pairwise scoped
+    clearance rule needs (kicad_dru.scoped_route_groups)."""
+    import shlex
+    from kicad_dru import scoped_route_groups
+    groups = scoped_route_groups(pcb_data, pcb_path)
+    if not groups:
+        print("\nRoute groups: none -- no .kicad_dru clearance rule prices two groups of "
+              "nets apart, so one route.py step serves every net")
+        return
+    print(f"\nRoute groups ({len(groups)}): a .kicad_dru clearance rule keeps some nets apart, "
+          f"and a route.py call stamps each obstacle at the widest clearance ANY net it "
+          f"routes needs against it -- one call routing them all walls in nets the rule "
+          f"does not bind. Route each group in its own route.py step, in this order "
+          f"(every other flag as the plan's route step):")
+    for k, i in enumerate(route_group_order(groups), 1):
+        g = groups[i]
+        what = (f"bound by {', '.join(repr(r) for r in g['rules'])}" if g['bound']
+                else "no scoped rule binds them")
+        print(f"  {k}. {len(g['nets'])} net(s), {what}: e.g. {', '.join(g['names'][:6])}"
+              + (' ...' if len(g['names']) > 6 else ''))
+        print(f"     --nets {' '.join(shlex.quote(a) for a in route_group_nets_args(groups, i))}")
+    print()
+
+
 def main():
     parser = argparse.ArgumentParser(
         description='List and analyze nets in a KiCad PCB file',
@@ -1551,6 +1610,10 @@ def main():
                         help="Show net-class design rules (clearance/track/via/diff-pair) "
                              "from the .kicad_pro (or .kicad_pcb net_class) and the CLI "
                              "flags to pass them to the routing tools")
+    parser.add_argument('--route-groups', '-g', action='store_true',
+                        help="Show the groups of nets a pairwise .kicad_dru clearance rule "
+                             "needs routed in SEPARATE route.py steps, each with the --nets "
+                             "that step passes (kicad_dru.scoped_route_groups)")
     parser.add_argument('--top', '-t', type=int, default=10, help='Show top N most-connected nets (default: 10)')
     parser.add_argument('--pattern', help='Filter nets by glob pattern')
 
@@ -1565,6 +1628,11 @@ def main():
             return
 
     pcb_data = parse_kicad_pcb(args.pcb)
+
+    if args.route_groups:
+        print_route_groups(pcb_data, args.pcb)
+        if not (args.component or args.diff_pairs or args.power):
+            return 0
 
     # If no specific analysis requested and no component, show help
     if not args.component and not args.diff_pairs and not args.power:

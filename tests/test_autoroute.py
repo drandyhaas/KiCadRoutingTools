@@ -22,7 +22,10 @@
 4. `route_passes` with a scripted chain: a pass is kept when it ranks above
    the best so far, fewer open nets first, then fewer DRC; --finish keeps the input
    unless a pass beats it; the iteration budget is a forecast from reported
-   counts, and a pass that reports none starts no other.
+   counts, and a pass that reports none starts no other. With route groups
+   (a .kicad_dru rule keeping nets apart) a pass is one call per group, each
+   from the board the one before laid, its iterations summed, and a pass not
+   kept leaves the chain on the best board.
 5. --effort-factor refuses a non-finite or negative value.
 6. Real runs on splitflap_driver: end to end, --finish, and --finish on a
    board inside the output's own work directory with a stale sibling at the
@@ -425,6 +428,61 @@ def test_passes():
            "an input that cannot be graded runs no pass")
 
 
+class GroupChain(AP.ChainEvents):
+    """A scripted chain that records each call: (tag, parent, the board it
+    read, its --nets) and returns out<n>; ITERS per call, GRADES per board."""
+
+    def __init__(self, iters, grades):
+        self.iters, self.grades = list(iters), grades
+        self.calls, self.cur, self.steps = [], 'in', []
+        self.last_iterations = None
+
+    def grade(self, board):
+        return self.grades[board]
+
+    def run(self, kind, args, tag, parent=None, hold=False):
+        self.calls.append((tag, parent, self.cur, args[args.index('--nets') + 1:args.index('--no-bga-zones')]))
+        self.deferred = getattr(self, 'deferred', []) + ['--defer-audits' in args]
+        self.last_iterations = self.iters[len(self.calls) - 1]
+        self.steps.append({'tag': tag, 'ok': True})
+        return f'out{len(self.calls)}', {}, {}
+
+    def accept(self, out):
+        self.cur = out
+
+
+def test_route_groups():
+    print("route_passes with route groups (a .kicad_dru rule keeping nets apart)")
+    groups = [['*', '!A', '!B'], ['A'], ['B']]
+    a = dict(clearance=0.1, track=0.1, via=0.45, drill=0.2, grid=0.1,
+             power_nets=[], congested=False, globs={}, route_groups=groups)
+    # pass 1: 40+30+30 = 100 iterations, 5 open; pass 2: 3 x 40, 3 open;
+    # pass 3 would make 100 + 120 + 120 > 2 x 100 and is not started
+    ch = GroupChain([40, 30, 30, 40, 40, 40], {'out3': G(5), 'out6': G(3)})
+    _, best, g = AP.route_passes(ch, a, ['F.Cu', 'B.Cu'], ['1', '1.5'])
+    expect([c[0] for c in ch.calls] == ['route', 'route_g2', 'route_g3',
+                                        'route_p2', 'route_p2_g2', 'route_p2_g3'],
+           f"each pass is one call per group, the first under the pass's own tag ({[c[0] for c in ch.calls]})")
+    expect([c[1] for c in ch.calls] == [None, 'route', 'route', None, 'route_p2', 'route_p2'],
+           "the added calls sit under the pass's row")
+    expect([c[3] for c in ch.calls[:3]] == groups, "each call routes its group's --nets")
+    expect(ch.deferred == [True, True, False, True, True, False],
+           f"every call of a pass but its last defers the end-of-run audits ({ch.deferred})")
+    expect([c[2] for c in ch.calls] == ['in', 'out1', 'out2', 'out3', 'out4', 'out5'],
+           "each call reads the board the one before it laid; a kept pass's board starts the next")
+    expect(best == 'out6' and g['open'] == 3 and len(ch.calls) == 6,
+           "the iteration budget sums a pass's calls: pass 3 not started (100 + 120 + 120 > 200)")
+    ch = GroupChain([40, 30, 30, 40, 40, 40], {'out3': G(5), 'out6': G(5)})
+    _, best, g = AP.route_passes(ch, a, ['F.Cu', 'B.Cu'], ['1', '1.5'])
+    expect(best == 'out3' and ch.cur == 'out3',
+           f"a pass not kept leaves the chain on the best board, not on its own last call's ({best}, {ch.cur})")
+    ch = GroupChain([100, 50, 10], {'out1': G(5), 'out2': G(3), 'out3': G(1)})
+    _, best, _ = AP.route_passes(ch, dict(a, route_groups=[]), ['F.Cu', 'B.Cu'], ['1', '1.5'])
+    expect([c[3] for c in ch.calls] == [['*']] * 3 and best == 'out3',
+           "no route groups: one '*' call per pass, as before")
+    expect(ch.deferred == [False] * 3, "...and none of them defers its audits")
+
+
 def _events(text):
     """[(token, payload)] for the AUTOROUTE_* JSON lines of TEXT, in order."""
     out = []
@@ -644,6 +702,7 @@ def main():
     test_kept_pours()
     test_lattice_plan()
     test_passes()
+    test_route_groups()
     test_plane_layers()
     test_effort_factor()
     test_skip_reasons()

@@ -501,6 +501,41 @@ def merge_summaries(summaries: List[Dict], aborted: bool = False,
     return merged
 
 
+def apply_unregraded_tally(merged: Optional[Dict], summaries: List[Dict]):
+    """The merged tally of a run whose final re-grade was DEFERRED
+    (--defer-audits), in place: what its summaries say between them, with no
+    board read.
+
+    The fallback failure state is the LAST summary's, and after a
+    reconciliation lap that summary counts only the lap's own nets: a step
+    that routed 111 nets and retried 3 read `successful: 0`. Here the routed
+    nets are every net a summary routed, less those the merged failure state
+    still names, and the multipoint pad totals are the first pass's, less the
+    pads still named failed. The failure lists themselves are left as merged.
+    Still a claim, not a grade: the step's `deferred_audits` says so.
+    """
+    if not merged or len(summaries) < 2:
+        return merged
+    broken = (set(merged.get('failed_single') or [])
+              | set(merged.get('open_single') or [])
+              | {_fm_name(d) for d in (merged.get('failed_multipoint') or [])})
+    routed: List[str] = []
+    for s in summaries:
+        for n in s.get('routed_single') or []:
+            if n not in broken and n not in routed:
+                routed.append(n)
+    merged['routed_single'] = routed
+    merged['successful'] = len(routed)
+    first = summaries[0]
+    if 'multipoint_pads_total' in first:
+        off = sum(len(d.get('failed_pads') or ()) for d in
+                  (merged.get('failed_multipoint') or []) if isinstance(d, dict))
+        merged['multipoint_pads_total'] = first['multipoint_pads_total']
+        merged['multipoint_pads_connected'] = max(
+            0, first['multipoint_pads_total'] - off)
+    return merged
+
+
 def _fm_name(entry) -> str:
     return entry.get('net_name') if isinstance(entry, dict) else entry
 
