@@ -294,4 +294,6 @@ def main(argv=None):
 
 
 if __name__ == '__main__':
+    from redo_record import record_invocation
+    record_invocation()     # the redo manifest (#132), a terminal run's or the Fanout tab's child's; no-op without REDO_MANIFEST
     sys.exit(main())
