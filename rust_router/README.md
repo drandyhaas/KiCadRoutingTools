@@ -643,7 +643,7 @@ src/
 ### 0.24.8 (2026-12-04)
 
 - **`lattice_route`: one lane's way out of a ball array on the lattice** (`awx/lattice_ends.py` `route()`, the bus
-  step's optional lattice ends, `GROUP_ENDS_LATTICE=1`). Dijkstra over (layer, lattice point) from the lane's ball to
+  step's lattice ends, its default; `GROUP_ENDS_LATTICE=0` runs the menus instead). Dijkstra over (layer, lattice point) from the lane's ball to
   the array's edge -- a step along a row or column, the ball's first step on the diagonal too, a via to each other
   layer -- its end priced by the caller's `exit_cost`, asked of each edge point in the order the search reaches it.
   Exact: the same doubles in the same order as the Python search and the heap ordered as its tuples are, so the same

@@ -2900,16 +2900,31 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    passes between the pads of) are routed whole by `awx/route_bus.py` in one
    call on the poured board, before any other fanout, as the
    `/plan-pcb-routing` skill's bus step does: `--inproc` at the step's default
-   rounds (`routing_defaults.BUS_ROUNDS`, 2), the
+   rounds (`routing_defaults.BUS_ROUNDS`, 2; on the ball lattice, the
+   step's default ends, a group runs one round whatever it says), the
    chain's clearance ceiling and track for the lanes and the escapes, and the
    fine via when one of the bus's arrays is at 0.65 mm or finer (the via the
    fanout's first rung would take), else the working via. The step plans each
    bus's lane order, layers, vias and both ends' fanout together, serves every
    ball of its arrays, and hands the lanes on protected (#521) and locked. It
-   is kept when it laid copper on an array it serves and its board ranks no
-   lower than the board before it (open nets, then violations); otherwise,
-   as for a failed step, the chain goes on from the board before it and the
-   arrays are fanned out as usual. It needs `ortools`: without it the plan's
+   is kept when it laid copper on an array it serves, nothing on the board it
+   hands on refuses it -- graded by the chain after the group's buses are
+   merged and the step's repairs and ties are done: every bus's process exited
+   0 and named its nets, and the board has no violation the board before it
+   had not. The step's own nets (each bus's, routed or put back) that board
+   still has open are named in the step's result and decision, not refused:
+   the route step joins them, as it joins every one the step leaves on the
+   test boards, which a fanout of the arrays would not; a ball its own far
+   grade reads walled in is said too. And that board must rank no lower than
+   the board before it (open nets, then violations); otherwise, as
+   for a failed step, the chain goes on from the board before it and the
+   arrays are fanned out as usual -- the chain the switch would run off. With
+   `--board-rules` it routes at the widest clearance a net class declares for
+   a net with a pad on the ball arrays, since it lays every lane at one
+   clearance, so every class keeps its own in the project it ships (a lane
+   that comes near a wider class elsewhere is a violation the keep test
+   refuses); otherwise at the chain's clearance as a ceiling, every class
+   clamped to it as on the route steps. It needs `ortools`: without it the plan's
    bus row says so, with the `pip install` line, and the chain runs without
    the step. A board where it finds no bus plans no bus step.
 3. **Fanout**: the part's shape is read from its copper pads, in its own

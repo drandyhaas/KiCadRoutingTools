@@ -927,6 +927,10 @@ BUS_CLI_ONLY = {
     '--src': "one bus by itself, outside its group (a debugging aid); the "
              "converter refuses the command",
     '--dest': "goes with --src; the converter refuses the command",
+    # --no-bus-step is the same flag's other spelling (BooleanOptionalAction).
+    '--bus-step': "changes only --find's printed line (which buses the plan "
+                  "skill plans the step for); a route of the buses reads "
+                  "nothing from it, and the converter ignores it",
 }
 
 QFN_CLI_ONLY = {f: ROUTE_CLI_ONLY[f] for f in ('--enable-used-layers',

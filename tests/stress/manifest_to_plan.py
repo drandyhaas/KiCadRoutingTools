@@ -573,7 +573,11 @@ IGNORE_FLAGS = {'--output', '--summary-json', '--schematic-dir', '--report',
                 # #857: a HARNESS exit-code flag (non-zero when anything was
                 # delivered below its requested size); changes no copper, and
                 # the GUI's results panel is its equivalent.
-                '--strict-sizes'}
+                '--strict-sizes',
+                # route_bus.py's: it changes only --find's printed line (which
+                # buses the plan skill plans the step for); a route of the
+                # buses reads nothing from it.
+                '--bus-step', '--no-bus-step'}
 
 # Per-tool flag renames: bga_fanout calls the trace width --width (routed to the
 # Basic-tab track_width, which BGA fanout reads). qfn_fanout also uses --width

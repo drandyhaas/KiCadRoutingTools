@@ -14,7 +14,9 @@ replayed by replaying the step. Checks:
 3. a refused run (a part the board does not have) leaves no record (#1640);
 4. a run that routes a bus (a 12-net synthetic pair, about 30 s): the manifest still holds only the step's own line --
    none of its stages', which self-record when they see a manifest -- and the events file has an event from each
-   stage that ran: capture, the group's model, routing, fanout, solve, loop, lay, grade, the bus's process exit;
+   stage that ran: capture, the group's ends (on the ball lattice, the step's default: its start and end -- the
+   menus' model, GROUP_ENDS_LATTICE=0, adds its solves), routing, fanout, solve, loop, lay, grade, the bus's process
+   exit;
 5. the --rounds / --feedback-rounds defaults are routing_defaults' (the GUI passes a flag only where its control
    differs from them).
 """
@@ -124,7 +126,7 @@ def main():
     ok('exactly one command recorded, route_bus.py', len(cmds) == 1 and 'route_bus.py' in cmds[0], cmds)
     kinds = [(e['stage'], e['kind']) for e in (json.loads(ln) for ln in open(
         evidence(os.path.join(td, 'bus.bus', 'events.jsonl'), 'events'), encoding='utf-8'))]
-    for want in (('capture', 'end'), ('ends', 'solve'), ('route', 'start'), ('fanout', 'end'), ('solve', 'end'),
+    for want in (('capture', 'end'), ('ends', 'end'), ('route', 'start'), ('fanout', 'end'), ('solve', 'end'),
                  ('loop', 'end'), ('lay', 'end'), ('bus', 'graded'), ('bus', 'exit'), ('step', 'end')):
         ok(f'an event {want[0]} {want[1]}, from the stage that ran it', want in kinds)
 
