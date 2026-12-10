@@ -217,8 +217,8 @@ def main():
     except ValueError as e:
         print(f'board_frame: REFUSED: {e}', flush=True)
         return 2
-    print(f'board_frame: {args.output} = {args.input} shifted by ({args.shift[0]}, {args.shift[1]}) mm, every pad, '
-          f'track, via and zone outline checked', flush=True)
+    print(f'board_frame: {os.path.basename(args.output)} = {os.path.basename(args.input)} shifted by '
+          f'({args.shift[0]}, {args.shift[1]}) mm, every pad, track, via and zone outline checked', flush=True)
     return 0
 
 
