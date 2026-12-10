@@ -35,7 +35,9 @@ complete. Without it the sizes are autoroute's.
 --grade GRADE.json: OUT graded board-wide when the chain ends -- open nets by check_connected (zone-aware, the KiCad
 cross-check off), copper DRC by check_drc at the board's recorded floors (--clearance-margin 0.1), and KiCad's own DRC
 after refilling the zones (its unconnected items and the nets they name, its copper violations; skipped, and said,
-without kicad-cli) -- with the vias, segments and copper length. The grade's files go beside GRADE.json.
+without kicad-cli) -- with the vias, segments and copper length. KiCad's violations PRE_BUS already carries (a pad
+the placement put inside the board's edge rule) are counted apart, kc_preexisting / kc_copper_preexisting, and left
+out of kc_copper, as the corpus grader subtracts its input board's. The grade's files go beside GRADE.json.
 
 Any other argument goes to autoroute as given (e.g. --plane-layer-cost 3).
 """
@@ -76,8 +78,36 @@ def bus_summary(bus):
                 None)
 
 
-def grade(board, out_json):
-    """BOARD graded board-wide into OUT_JSON (the module's text) -> the grade"""
+def _kc_key(v):
+    """a KiCad violation's identity across two boards: its type and its items, each by its description and place --
+    so one the board's input already carried (an edge connector's pad inside the board's own edge rule) is known
+    again on the board routed from it, and one on an item a step moved is not"""
+    def at(it):
+        q = it.get('pos') or {}
+        return (it.get('description', ''), round(float(q.get('x', 0.0)), 3), round(float(q.get('y', 0.0)), 3))
+    return v.get('type'), tuple(sorted(at(it) for it in v.get('items') or ()))
+
+
+def split_preexisting(violations, baseline):
+    """(new, pre-existing): a routed board's KiCad violations split by whether its input (`baseline`, the input's
+    own) already had each -- counted occurrence by occurrence, as the corpus grader subtracts its baseline"""
+    left = collections.Counter(_kc_key(v) for v in baseline)
+    new, old = [], []
+    for v in violations:
+        k = _kc_key(v)
+        if left[k] > 0:
+            left[k] -= 1
+            old.append(v)
+        else:
+            new.append(v)
+    return new, old
+
+
+def grade(board, out_json, baseline=None):
+    """BOARD graded board-wide into OUT_JSON (the module's text) -> the grade. With BASELINE (the board the chain's
+    bus step was given), KiCad's violations the baseline already carries are counted apart (kc_preexisting,
+    kc_copper_preexisting) and left out of kc_copper -- the corpus grader's baseline subtraction: a pad placed
+    inside the board's edge rule is no routing step's"""
     from check_connected import run_connectivity_check
     from kicad_oracle import find_kicad_cli
     from kicad_parser import parse_kicad_pcb
@@ -113,7 +143,18 @@ def grade(board, out_json):
                     if m:
                         nets.add(m.group(1))
                         break
-            v = collections.Counter(x['type'] for x in kj.get('violations', []))
+            viol = kj.get('violations', [])
+            old = []
+            if baseline and os.path.isfile(baseline):
+                kb_p = os.path.join(d, 'g_kc_input.json')
+                subprocess.run([kc, 'pcb', 'drc', '--refill-zones', '--severity-error', '--format', 'json',
+                                '--output', kb_p, baseline], capture_output=True)
+                with open(kb_p) as f:
+                    viol, old = split_preexisting(viol, json.load(f).get('violations', []))
+                g['kc_preexisting'] = len(old)
+                g['kc_copper_preexisting'] = dict(collections.Counter(
+                    x['type'] for x in old if x['type'] in COPPER))
+            v = collections.Counter(x['type'] for x in viol)
             g['kc_unconnected_items'] = len(kj.get('unconnected_items', []))
             g['kc_open_nets'] = sorted(nets)
             g['kc_copper'] = {k: n for k, n in v.items() if k in COPPER}
@@ -188,7 +229,7 @@ def main(argv=None):
     sys.argv = ['autoroute.py', bus, out] + (['--dry-run'] if args.dry_run else []) + rest
     rc = ar.main()
     if args.grade and not args.dry_run and os.path.isfile(out):
-        grade(out, os.path.abspath(args.grade))
+        grade(out, os.path.abspath(args.grade), baseline=pre)
     return rc
 
 

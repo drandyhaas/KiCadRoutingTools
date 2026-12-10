@@ -647,7 +647,11 @@ development routes under -- the route step's plan and its supply-pad vias, the
 later route passes' leave to rip and their search budget, and the rescue's
 tries from a net's own count of parts, each an opt-in of the shared router
 (`CHAIN_ENV`, the script's text). `--grade` grades OUT board-wide: open nets,
-`check_drc`, and KiCad's own DRC after a refill.
+`check_drc`, and KiCad's own DRC after a refill -- the violations PRE_BUS
+already carries (a pad the placement put inside the board's edge rule) counted
+apart (`kc_preexisting`, `kc_copper_preexisting`) and left out of `kc_copper`,
+as the corpus grader subtracts its input board's
+(`tests/test_622_chain_grade_preexisting.py`).
 
 #### Row parts, pulls and group buses
 
