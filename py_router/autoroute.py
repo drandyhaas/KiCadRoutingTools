@@ -562,16 +562,22 @@ def plane_layers(n):
 
 
 #: A rail is poured from this many pads: the dominant rail as the rail
-#: layer's plane, and a rail with this many balls on two ball arrays or more
-#: as a region of that layer (shared_rails).
+#: layer's plane.
 RAIL_PLANE_PADS = 10
+
+#: A rail with balls on two ball arrays or more is poured as a region of the
+#: rail layer from this many balls on them in all (shared_rails). A reference
+#: has one or two balls on a chip (a memory's command and data references, a
+#: bank's), four at most on two arrays; a rail of twice that is a supply whose
+#: balls tracks would have to join through both arrays.
+SHARED_RAIL_BALLS = 8
 
 
 def shared_rails(pcb, rails, census):
     """The rails of RAILS ([(name, pads)], the dominant rail's left out) poured
     as REGIONS of the rail layer, beside its dominant rail: each with balls on
-    two ball arrays or more (CENSUS's 'bga' parts), RAIL_PLANE_PADS of them in
-    all. Such a rail is the supply of what runs between the arrays -- a
+    two ball arrays or more (CENSUS's 'bga' parts), SHARED_RAIL_BALLS of them
+    in all. Such a rail is the supply of what runs between the arrays -- a
     memory's and its controller's I/O bank -- and its balls stand among the
     signal balls at both ends. Joined by tracks, its balls each need a way out
     of their array and on across the field between the arrays: the room the
@@ -587,7 +593,7 @@ def shared_rails(pcb, rails, census):
         net = by_name.get(name)
         on = Counter(p.component_ref for p in (net.pads if net else ())
                      if p.component_ref in arrays)
-        if len(on) >= 2 and sum(on.values()) >= RAIL_PLANE_PADS:
+        if len(on) >= 2 and sum(on.values()) >= SHARED_RAIL_BALLS:
             out.append(name)
     return out
 

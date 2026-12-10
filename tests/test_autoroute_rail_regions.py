@@ -3,13 +3,14 @@
 rail layer, beside the layer's dominant rail (autoroute.shared_rails).
 
 1. shared_rails on stub boards: a rail with balls on two ball arrays,
-   RAIL_PLANE_PADS of them in all, is a region; a reference net (two balls
-   on each array), a rail on one array however many balls it has there, and
-   a rail whose pads stand on parts that are not ball arrays are not.
+   SHARED_RAIL_BALLS of them in all, is a region -- at the bar, not one ball
+   short of it; a reference net (two balls on each array), a rail on one
+   array however many balls it has there, and a rail whose pads stand on
+   parts that are not ball arrays are not.
 2. analyze on every bus fixture (boards with ball arrays and a memory bus
    between two of them, their planes already poured): each region planned is
    a rail other than GND and the dominant rail, with balls on two ball arrays
-   and RAIL_PLANE_PADS of them, on the dominant rail's layer, a plane net and
+   and SHARED_RAIL_BALLS of them, on the dominant rail's layer, a plane net and
    a power net; the board's own plane-sized pours stay kept as drawn (a
    region asks for no board-sized pour); --finish reads the pours and plans
    none. At least one fixture plans a region: the witness that the rule
@@ -62,15 +63,18 @@ def test_shared_rails():
         'REF': [('U1', 2), ('U2', 2), ('C1', 7)],        # a reference: two balls each
         'CORE': [('U1', 30), ('C1', 30)],                # one array's own rail
         'IO': [('U3', 12), ('J1', 12)],                  # no ball array at all
-        'FEW': [('U1', 4), ('U2', 4), ('C1', 4)],        # on both, too few balls to pour
+        'BAR': [('U1', 3), ('U2', 5), ('C1', 4)],        # on both, at the bar
+        'FEW': [('U1', 3), ('U2', 4), ('C1', 4)],        # on both, one ball short of it
     })
     rails = [(n.name, len(n.pads)) for n in pcb.nets.values()]
     if not hasattr(AP, 'shared_rails'):
         expect(False, "autoroute plans no rail as a region (no shared_rails)")
         return
     got = AP.shared_rails(pcb, rails, census)
-    expect(got == ['MEM'], f"only the rail with {AP.RAIL_PLANE_PADS}+ balls on two ball arrays ({got})")
-    expect(AP.shared_rails(pcb, [r for r in rails if r[0] != 'MEM'], census) == [],
+    bar = getattr(AP, 'SHARED_RAIL_BALLS', None)
+    expect(bar == 8, f"the bar: 8 balls on the arrays in all ({bar})")
+    expect(got == ['MEM', 'BAR'], f"only the rails with {bar}+ balls on two ball arrays ({got})")
+    expect(AP.shared_rails(pcb, [r for r in rails if r[0] not in ('MEM', 'BAR')], census) == [],
            "none when no rail stands on two ball arrays")
 
 
@@ -113,8 +117,8 @@ def test_analyze_fixtures():
                 expect(rail is not None and rail[0] != a['planes'][0][0] and net not in (a['planes'][0][0], rail[0])
                        and layer == rail[1],
                        f"a region on the dominant rail's layer, beside it ({net} on {layer}; rail {rail})")
-                expect(len(on) >= 2 and sum(on.values()) >= AP.RAIL_PLANE_PADS,
-                       f"its balls on two ball arrays, {AP.RAIL_PLANE_PADS}+ of them ({dict(on)})")
+                expect(len(on) >= 2 and sum(on.values()) >= AP.SHARED_RAIL_BALLS,
+                       f"its balls on two ball arrays, {AP.SHARED_RAIL_BALLS}+ of them ({dict(on)})")
                 expect((net, layer) in a['planes'] and net in a['plane_nets'] and net in a['power_nets'],
                        "the region a planned plane, a plane net and a power net")
             from kicad_parser import pour_zones
