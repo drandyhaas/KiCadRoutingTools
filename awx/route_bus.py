@@ -5556,19 +5556,32 @@ def _router_on():
 
 
 def bus_leftovers(pcb, sj, group):
-    """THE NETS A GROUP'S LAY LEFT OPEN AT A SMALL PART: of each bus of the group's summary SJ whose destination is no
-    ball array (`pcb`: the board the group hands on), the nets of its own that the group's grade has open -- the
-    router's, as a router bus's are (_router_step). The plan draws a bus's lanes side by side in their order, each on
-    its layer, and where it cannot draw one into a small part's pads -- a via with no room in front of them, a run
-    that does not fit beside them -- what is left of that net is a short route round the lanes laid, which route.py
-    finds on the board as it is. A lane left open between two ball arrays stays the whole route's. Entries as
-    router_buses gives them: [{src, dest, group, nets, names (the whole route's), legs}]"""
+    """THE NETS A GROUP'S LAY LEFT OPEN: of each bus of the group's summary SJ (`pcb`: the board the group hands on),
+    the nets of its own that the group's grade has open -- the router's, as a router bus's are (_router_step). The
+    plan draws a bus's lanes side by side in their order, each on its layer, and where it cannot draw one into a small
+    part's pads -- a via with no room in front of them, a run that does not fit beside them -- what is left of that
+    net is a short route round the lanes laid, which route.py finds on the board as it is.
+    A SINGLE NET LEFT OPEN BETWEEN TWO BALL ARRAYS is the router's too: route.py lays it on the board as it stands,
+    every lane laid held, and where it cannot complete at the sizes asked it narrows that net alone -- a smaller via, a
+    narrower neck at the one place that needs it (its own fab escalation) -- while the rest of the bus stays as the
+    lay left it. Routed again whole a rung down the fab ladder instead, the buses that left three address lines open
+    were laid anew at the advanced tier's sizes in three rungs of 200-1500 s each; route.py joined the same lines on
+    the group's board as it stood in 27 s, none narrowed but one via. A PAIR's legs left open between ball arrays stay
+    the whole route's: route.py lays a net, not a coupled pair. Entries as router_buses gives them: [{src, dest,
+    group, nets, names (the whole route's), legs}]"""
     from coherent_nets import net_keys
+    import pairs as _pairs
     keys = net_keys(pcb)
     open_ = {keys.get(n, n) for n in (sj.get('grade') or {}).get('open') or ()}
+    short_names = set(keys.values())
+    legs = {leg for b_, (pn, nn) in _pairs.pair_names(sorted(short_names), admit_all=True).items()
+            if b_ not in short_names for leg in (pn, nn)}
     out = []
     for r in sj.get('buses') or ():
         if any(d in pcb.footprints and is_array(pcb.footprints[d]) for d in r['dest'].split('+')):
+            names = sorted(((_bus_nets(r) or set()) & open_) - legs)
+            if names:
+                out.append(dict(src=r['src'], dest=r['dest'], group=group, nets=len(names), names=names, legs=[]))
             continue
         # (...and the nets it laid to a GATHER short of their pads -- a pair whose legs end on parts apart,
         # group_ends.gather_berths: their last hop is the router's by plan, open in no grade before it)
@@ -5585,8 +5598,8 @@ def bus_leftovers(pcb, sj, group):
 def router_first(pcb, sj, group):
     """THE ROUTER BEFORE THE FAB ESCALATION: the group's leftovers (bus_leftovers, on the board `pcb` the group hands
     on -- or its path, read only when the grade asks it -- its summary SJ) where every net its grade leaves open is one
-    of them -- a short route round the lanes laid into a small part's pads -- with nothing walled and no violation;
-    else None (the escalation's, as before)"""
+    of them -- a short route round the lanes laid into a small part's pads, or a single net between two ball arrays
+    -- with nothing walled and no violation; else None (the escalation's, as before)"""
     from coherent_nets import net_keys
     key = _group_key(sj)
     if not (0 < key[0] < math.inf and key[1:] == (0, 0)):

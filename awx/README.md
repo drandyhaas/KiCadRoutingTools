@@ -848,7 +848,19 @@ pose of another heading where it must
 the nets of its buses that end at a small part and that the lay left short
 of it -- a gathered pair's last hops, a lane the plan could not draw into
 the part's pads -- are routed on the group's board, each net it connects
-protected. A net left open is reserved first in a round after: routed alone
+protected. So is A SINGLE NET LEFT OPEN BETWEEN TWO BALL ARRAYS: route.py
+lays it on the group's board as it stands, every lane laid held, and where
+it cannot complete at the sizes asked it narrows that net alone -- a smaller
+via, a narrower neck at the one place that needs it -- while the rest of the
+bus stays as laid. Before any rung of the fab escalation the router takes
+such a group first (`router_first`): routed again whole a rung down, the
+two buses that left three address lines and two data lines open were laid
+anew at the advanced tier's sizes in three rungs, 1840 s; route.py joined
+the same five nets on the group's board as it stood in 27 s, one via
+narrowed. A pair's legs left open between ball arrays stay the whole
+route's: route.py lays a net, not a coupled pair
+(`tests/test_622_group_escalation.py` 19).
+A net left open is reserved first in a round after: routed alone
 before the others or, where the lanes took its way, found on the group's
 field and kept there while the group is laid again. The round that stands
 is the least by `router_round_key`: the nets it leaves open and, counted
