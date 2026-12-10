@@ -2946,23 +2946,31 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    under (`awx/chain_after_bus.py` runs that same chain on a board a bus step
    already routed). The bus step itself runs without them, and a setting the
    environment already gives is kept as it is.
-   **The frame** (`autoroute.field_frame`, the `frame` row and decision): the
-   steps after the bus step route on the board shifted -- rigidly, to the
-   nanometre, by `py_router/board_frame.py` -- so the ball rows and columns of
-   the arrays it serves stand on the 0.1 mm grid, and the board ships shifted
-   back. The bus step escapes every ball to a via a half pitch off it on each
-   axis, so the channel between two neighbouring vias runs along a ball row or
-   column with a spare of (pitch - via - track - 2 x clearance) / 2 either side
-   of its middle (0.025 mm for 0.45 mm vias at 0.8 mm, 0.1/0.1 mm), and a grid
-   passes it only where one of its lines lies inside that spare. Every channel
-   of an array lies as far off the grid as its balls, so an array placed a few
-   hundredths of a millimetre off the 0.1 mm grid closed its whole field to
-   that grid and the route step found the way only at 0.05 mm (four times the
-   cells). The shift, per axis, is the one that puts the most of the arrays'
-   balls on a row or column inside its spare (an array with no spare has no
-   say), the smaller one on a tie; none when they stand on the grid already.
-   The fine-pitch parts the align step moves are put on the grid of that
-   frame, and the chain's DRC baseline is shifted with the board.
+2b. **The frame** (`autoroute.field_frame`, the `frame` row and decision): the
+   fanouts and every step after them route on the board shifted -- rigidly, to
+   the nanometre, by `py_router/board_frame.py` -- so the ball rows and columns
+   of the arrays the chain routes through (those the bus step serves, and
+   every other it fans out) stand on the grid, and the board ships shifted
+   back. The bus step and a fanout escape every ball to a via a half pitch off
+   it on each axis, so the channel between two neighbouring vias runs along a
+   ball row or column with a spare of (pitch - via - track - 2 x clearance) / 2
+   either side of its middle (0.025 mm for 0.45 mm vias at 0.8 mm, 0.1/0.1 mm),
+   and a grid passes it only where one of its lines lies inside that spare.
+   Every channel of an array lies as far off the grid as its balls, so an
+   array placed a few hundredths of a millimetre off the 0.1 mm grid closed its
+   whole field to that grid and the route step found the way only at 0.05 mm
+   (four times the cells). The shift, per axis, is the one that puts the most
+   of the arrays' balls on a row or column inside its spare (an array with no
+   spare has no say), the smaller one on a tie; none when they stand on the
+   grid already. After a bus step it is the 0.1 mm grid's frame. Without one it
+   is the frame of the grid the board routes on, never at the cost of the
+   0.1 mm grid: a board whose fine-pitch parts can go onto the 0.1 mm grid in
+   its own frame but not in the arrays' routes on 0.1 mm in its own, and a
+   board on 0.05 mm routes in the arrays' frame of that grid (none where every
+   row and column lies inside its spare of it already). The fine-pitch parts
+   the align step moves are put on the grid of that frame, the grid decision
+   after the fanouts reads their escapes in it, and the chain's DRC baseline
+   is shifted with the board.
 3. **Fanout**: the part's shape is read from its copper pads, in its own
    frame, one land per pin, with each exposed pad set aside together with the
    pads under it, and each marker (a net-less pad unlike the part's commonest

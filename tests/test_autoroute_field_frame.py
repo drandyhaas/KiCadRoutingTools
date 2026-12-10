@@ -18,10 +18,22 @@
    (lattice_plan's origin).
 5. run_plan with a scripted chain: the frame step runs right after the bus step, before any fanout, shifting by the
    frame; said as a decision; leave_frame shifts the routed board back by the opposite shift.
+6. Without a bus step (a board of its own: an 0.8 mm array whose balls stand 0.064285 / 0.058 mm off the 0.1 mm
+   grid, its inner rings wired to a two-row part): the arrays the chain fans out give the frame, of the grid the
+   board routes on -- none on a board on the fine grid whose arrays lie inside their spare of it (the in-repo board
+   of 4.), and none, the analysis and plan as the board's own, for the same board with its array on the grid. The
+   frame never costs the board the coarse grid: with a four-sided 0.5 mm part on the grid that may not move
+   (--keep-placement) the board routes coarse in its own frame; free to move, the part is put on the frame's grid.
+7. End to end, autoroute.py on that board with no bus step: the summary names the frame, the frame step runs before
+   the fanout and the shift back last, and the board ships in its own frame -- every footprint where the input had
+   it, every via of the array's nets where the chain laid it shifted back by the frame (standing against its
+   ball as it stood in the frame), every net connected.
 """
 import contextlib
 import io
+import json
 import os
+import subprocess
 import sys
 import tempfile
 
@@ -29,6 +41,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))
 import autoroute as AP                                        # noqa: E402
 import board_frame as BF                                      # noqa: E402
+sys.path.insert(0, os.path.join(ROOT, 'tests'))
+from run_utils import evidence                                # noqa: E402
 
 BUS = os.path.join(ROOT, 'kicad_files', 'orangecrab_ext_pll.kicad_pcb')
 QFN = os.path.join(ROOT, 'kicad_files', 'haasoscope_pro_max_test.kicad_pcb')
@@ -196,7 +210,9 @@ def test_analyze():
                f"the 0.8 mm array a half step off on x gives the frame, the 0.5 mm one (no spare) no say ({fr})")
     with contextlib.redirect_stdout(io.StringIO()):
         a2 = AP.analyze(BUS, bus_step=False)
-    expect('frame' not in a2, "without the bus step there is no frame")
+    expect(a2['grid'] == AP.GRID_FINE and 'frame' not in a2,
+           f"without the bus step the board routes on the fine grid, inside whose spare its arrays lie: no frame "
+           f"({a2['grid']}, {a2.get('frame')})")
     with contextlib.redirect_stdout(io.StringIO()):
         pcb = _parse(QFN)
     fine = [(r, t) for r, (t, p, _w) in AP.fanout_census(pcb).items() if t and p <= AP.GRID_FINE_PITCH]
@@ -267,11 +283,219 @@ def test_run_plan():
         AP.Chain, AP.bus_step, AP.route_passes = saved
 
 
+PLAIN_X0, PLAIN_Y0, PLAIN_N = '10.064285', '10.058', 7     # the plain board's array: first ball, N x N balls
+
+
+def plain_text(x0=PLAIN_X0, y0=PLAIN_Y0, qfn_at=None):
+    """A 4-layer board with no bus step to plan: U1, PLAIN_N x PLAIN_N balls at 0.8 mm from (X0, Y0), each ball of
+    its inner rings wired to a pad of J1 (two rows of pads, not fanned out); QFN_AT: a four-sided 0.5 mm part U2 there,
+    its pins wired to J2 (at 20.15 30.15 its pins on the 0.1 mm grid)"""
+    nets, fps, k = ['(net 0 "")'], [], 0
+    u1, j1 = [], []
+    n = PLAIN_N
+    for i in range(n):
+        for j in range(n):
+            net = ''
+            if min(i, j, n - 1 - i, n - 1 - j) > 0:
+                k += 1
+                nets.append(f'(net {k} "S{k}")')
+                net = f' (net {k} "S{k}")'
+                r, c = divmod(len(j1), 2)
+                j1.append(f'(pad "{len(j1) + 1}" smd rect (at {c * 2.0:.4f} {r * 1.0:.4f}) (size 1.2 0.6) '
+                          f'(layers "F.Cu" "F.Paste" "F.Mask"){net})')
+            u1.append(f'(pad "{chr(65 + j)}{i + 1}" smd circle (at {i * PITCH:.4f} {j * PITCH:.4f}) (size 0.4 0.4) '
+                      f'(layers "F.Cu" "F.Paste" "F.Mask"){net})')
+    fps.append(f'(footprint "t:BGA" (layer "F.Cu") (at {x0} {y0})\n'
+               f'    (property "Reference" "U1" (at 0 -2 0) (layer "F.SilkS"))\n    ' + '\n    '.join(u1) + ')')
+    fps.append('(footprint "t:Pads" (layer "F.Cu") (at 30.1 8.1)\n'
+               '    (property "Reference" "J1" (at 0 -2 0) (layer "F.SilkS"))\n    ' + '\n    '.join(j1) + ')')
+    if qfn_at:
+        q, j2, side, qp = [], [], 8, 0.5
+        pins = []
+        for s in range(side):
+            o = -(side - 1) * qp / 2 + s * qp
+            pins += [(o, -2.0, 0.25, 0.8), (2.0, o, 0.8, 0.25), (-o, 2.0, 0.25, 0.8), (-2.0, -o, 0.8, 0.25)]
+        for m, (px, py, w, h) in enumerate(pins):
+            k += 1
+            nets.append(f'(net {k} "Q{m}")')
+            q.append(f'(pad "{m + 1}" smd rect (at {px:.4f} {py:.4f}) (size {w} {h}) (layers "F.Cu" "F.Paste" '
+                     f'"F.Mask") (net {k} "Q{m}"))')
+            r, c = divmod(m, 2)
+            j2.append(f'(pad "{m + 1}" smd rect (at {c * 2.0:.4f} {r * 1.0:.4f}) (size 1.2 0.6) '
+                      f'(layers "F.Cu" "F.Paste" "F.Mask") (net {k} "Q{m}"))')
+        fps.append(f'(footprint "t:QFN" (layer "F.Cu") (at {qfn_at[0]} {qfn_at[1]})\n'
+                   '    (property "Reference" "U2" (at 0 -3 0) (layer "F.SilkS"))\n    ' + '\n    '.join(q) + ')')
+        fps.append('(footprint "t:Pads" (layer "F.Cu") (at 30.1 22.1)\n'
+                   '    (property "Reference" "J2" (at 0 -2 0) (layer "F.SilkS"))\n    ' + '\n    '.join(j2) + ')')
+    return ('(kicad_pcb (version 20240108) (generator "t") (generator_version "8.0")\n'
+            '  (general (thickness 1.6) (legacy_teardrops no))\n  (paper "A4")\n'
+            '  (layers (0 "F.Cu" signal) (1 "In1.Cu" signal) (2 "In2.Cu" signal) (31 "B.Cu" signal)\n'
+            '    (35 "F.Paste" user) (37 "F.SilkS" user) (39 "F.Mask" user) (44 "Edge.Cuts" user))\n'
+            '  (setup (pad_to_mask_clearance 0))\n  ' + '\n  '.join(nets) + '\n  ' + '\n  '.join(fps) + '\n'
+            '  (gr_rect (start 0 0) (end 40 40) (stroke (width 0.05) (type default)) (fill none) (layer "Edge.Cuts"))\n'
+            ')\n')
+
+
+def _write(path, text):
+    with open(path, 'w', encoding='utf-8') as fh:
+        fh.write(text)
+    return path
+
+
+def test_plain(tmp):
+    print("without a bus step: the frame of the arrays the chain fans out, on the grid the board routes on")
+    off = _write(os.path.join(tmp, 'plain_off.kicad_pcb'), plain_text())
+    with contextlib.redirect_stdout(io.StringIO()):
+        a = AP.analyze(off, bus_step=False)
+        plan = AP.plan_steps(a)
+    fr = a.get('frame') or {}
+    expect(a['parts'] == [('U1', 'bga', PITCH)] and a['grid'] == AP.GRID_COARSE
+           and (fr.get('dx'), fr.get('dy'), fr.get('grid')) == (0.035715, 0.042, AP.GRID_COARSE)
+           and (fr.get('on'), fr.get('of')) == (2 * PLAIN_N, 2 * PLAIN_N),
+           f"the array the chain fans out gives the frame of the coarse grid the board routes on ({fr})")
+    tags = [r['tag'] for r in plan['steps']]
+    expect('frame' in tags and tags.index('frame') < tags.index('fanout_U1'),
+           f"the plan shifts the board before the fanout ({tags[:3]})")
+
+    on = _write(os.path.join(tmp, 'plain_on.kicad_pcb'), plain_text('10.1', '10.1'))
+    saved = AP.field_frame
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            a_on = AP.analyze(on, bus_step=False)
+            plan_on = AP.plan_steps(a_on)
+            AP.field_frame = lambda *a_, **k_: None          # (the board's own frame, as before the frame)
+            a_own = AP.analyze(on, bus_step=False)
+            plan_own = AP.plan_steps(a_own)
+    finally:
+        AP.field_frame = saved
+    expect('frame' not in a_on and a_on == a_own and plan_on == plan_own,
+           "the same board with its array on the grid: no frame, the analysis and plan its own frame gives")
+
+    qfn = _write(os.path.join(tmp, 'plain_qfn.kicad_pcb'), plain_text(qfn_at=('20.15', '30.15')))
+    with contextlib.redirect_stdout(io.StringIO()):
+        held = AP.analyze(qfn, bus_step=False, keep_placement=True)
+        free = AP.analyze(qfn, bus_step=False)
+    expect('frame' not in held and held['grid'] == AP.GRID_COARSE and held['lattice_parts'] == ['U2'],
+           f"a 0.5 mm part on the grid that may not move: the board routes coarse in its own frame "
+           f"({held['grid']}, {held.get('frame')}, {held['fine_why']!r})")
+    mv = (free.get('moves') or {}).get('U2', [None, None])[:2]
+    expect(free.get('frame') and free['grid'] == AP.GRID_COARSE and mv == [-0.035715, -0.042],
+           f"free to move, it is put on the frame's grid: moved back by the shift ({mv})")
+    return off
+
+
+def _scan(path):
+    pcb = _parse(path)
+    return pcb, {r: (fp.x, fp.y, fp.rotation) for r, fp in pcb.footprints.items()}
+
+
+def test_plain_run(src, tmp):
+    print("end to end without a bus step: routed in the frame, shipped in the board's own")
+    out = os.path.join(tmp, 'plain_routed.kicad_pcb')
+    r = subprocess.run([sys.executable, '-X', 'utf8', os.path.join(ROOT, 'py_router', 'autoroute.py'), src, out,
+                        '--no-bus-step'], capture_output=True, text=True, timeout=1800)
+    summ = [ln for ln in r.stdout.splitlines() if ln.startswith('AUTOROUTE_SUMMARY: ')]
+    summ = json.loads(summ[-1][len('AUTOROUTE_SUMMARY: '):]) if summ else {}
+    expect(r.returncode == 0 and summ.get('frame') == [0.035715, 0.042],
+           f"autoroute exits 0 and its summary names the frame (rc={r.returncode}, {summ.get('frame')})")
+    if r.returncode:
+        print(r.stdout[-3000:], r.stderr[-3000:])
+        return
+    evidence(out, 'routed board')
+    tags = list(dict.fromkeys(json.loads(ln.split(': ', 1)[1])['tag'] for ln in r.stdout.splitlines()
+                              if ln.startswith('AUTOROUTE_STEP: ') and '"running"' in ln))
+    expect('frame' in tags and 'fanout_U1' in tags and tags.index('frame') < tags.index('fanout_U1')
+           and tags[-1] == 'frame_back',
+           f"the frame step runs before the fanout, the shift back last ({tags})")
+    pin, at_in = _scan(src)
+    pout, at_out = _scan(out)
+    expect(at_out == at_in, "every footprint ships where the input had it")
+    # the routed board the chain shipped from, in its frame: the shipped board's copper is its copper shifted back,
+    # each via where it stood against the balls
+    routed = os.path.join(out + '.autoroute', summ.get('final_step') or '')
+    evidence(routed, 'the routed board in the frame')
+    pfr, _ = _scan(routed)
+    u1 = pin.footprints['U1']
+    nets = {p.net_id for p in u1.pads if p.net_id}
+    balls = [(p.global_x, p.global_y) for p in u1.pads if p.net_id]
+    dx, dy = summ['frame']
+
+    def key(v, ox=0.0, oy=0.0):
+        return (round(v.x - ox, 6), round(v.y - oy, 6))
+    shipped = sorted(key(v) for v in pout.vias if v.net_id in nets)
+    framed = sorted(key(v, dx, dy) for v in pfr.vias if v.net_id in nets)
+    expect(shipped and shipped == framed,
+           f"the vias of the array's nets ship where the chain laid them, shifted back by the frame ({len(shipped)})")
+
+    def against(vs, ox, oy):
+        out_ = []
+        for v in vs:
+            bx, by = min(balls, key=lambda b: (b[0] + ox - v.x) ** 2 + (b[1] + oy - v.y) ** 2)
+            out_.append((round(v.x - bx - ox, 6), round(v.y - by - oy, 6)))
+        return sorted(out_)
+    expect(against([v for v in pout.vias if v.net_id in nets], 0, 0)
+           == against([v for v in pfr.vias if v.net_id in nets], dx, dy),
+           "...each standing against its ball as it stood in the frame")
+    from check_connected import run_connectivity_check
+    with contextlib.redirect_stdout(io.StringIO()):
+        issues = run_connectivity_check(out, quiet=True)
+    opened = sorted({i.get('net_name') for i in issues})
+    expect(summ.get('open') == 0 and not opened,
+           f"every net of the shipped board connected (check_connected: {opened}; the chain's grade "
+           f"{summ.get('open')} open)")
+
+
+class Refusing(Scripted):
+    """Scripted, but place_pose refuses the steps tagged in REFUSE"""
+
+    def __init__(self, refuse):
+        super().__init__()
+        self.refuse = set(refuse)
+
+    def run(self, kind, args, tag, parent=None, hold=False):
+        out, s, m = super().run(kind, args, tag, parent=parent, hold=hold)
+        if kind == 'qfn':
+            s = dict(s, off_grid_ends=[])            # (every escape on the grid it ran on)
+        return (None, {}, {}) if tag in self.refuse else (out, s, m)
+
+
+def test_align_refused(tmp):
+    print("run_plan: the align the frame needs refused -- the board's own frame, never the fine grid for the frame")
+    cases = [('on its grid in its own frame', ('20.15', '30.15'), ['align'], ['align'], AP.GRID_COARSE),
+             ('a move from its own grid', ('20.17', '30.15'), ['align'], ['align', 'align_own'], AP.GRID_COARSE),
+             ('...that move refused too', ('20.17', '30.15'), ['align', 'align_own'], ['align', 'align_own'],
+              AP.GRID_FINE)]
+    saved = (AP.Chain, AP.route_passes)
+    try:
+        for what, at, refuse, poses, grid in cases:
+            src = _write(os.path.join(tmp, 'refused.kicad_pcb'), plain_text(qfn_at=at))
+            with contextlib.redirect_stdout(io.StringIO()):
+                a = AP.analyze(src, bus_step=False)
+            own = a.get('own_frame') or {}
+            made = []
+            AP.Chain = lambda *a_, **k_: (made.append(Refusing(refuse)), made[-1])[1]
+            AP.route_passes = lambda ch, *a_, **k_: (ch, ch.cur, None)
+            with contextlib.redirect_stdout(io.StringIO()):
+                ch, _final, _g = AP.run_plan(src, 'out', a, tmp, effort_factor=2.0)
+            tags = [t for _k, t, _a, _p in ch.calls]
+            said = [d for d in ch.decisions if d['tag'] == 'align']
+            expect([t for t in tags if t.startswith('align')] == poses and 'frame' not in tags
+                   and a['grid'] == grid and ch.frame is None and said
+                   and said[-1]['kept'] == (grid == AP.GRID_COARSE) and own.get('frame') is None,
+                   f"{what}: place_pose runs {poses}, the board routes on {grid:g} mm in its own frame "
+                   f"({tags[:4]}, {a['grid']}, {said[-1]['why'] if said else None})")
+    finally:
+        AP.Chain, AP.route_passes = saved
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         src = test_reason(tmp)
         test_array_frame(src)
         test_shift(src, tmp)
+        plain = test_plain(tmp)
+        test_align_refused(tmp)
+        test_plain_run(plain, tmp)
     test_analyze()
     test_run_plan()
     if FAILS:
