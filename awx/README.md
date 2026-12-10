@@ -1752,6 +1752,28 @@ its cap. A pin's fan site is kept for it while its lane is unlaid.
   stamps them (`QfnArray._keep_out`).
 - **Vias in solder.** A via the lattice lays in a pad or a paste opening of its
   net ships declared filled and capped (`fab_notes.via_protection_stamps`).
+- **Diff pairs** (`lattice_qfn.PAIRS`). A differential pair of the board's
+  (`list_nets.find_differential_pairs`) whose two pins stand side by side on one
+  face is one unit, at its net class's or a `.kicad_dru` rule's width and gap
+  (`pair_geometry`). The plan gives its two lanes one way, one exit layer and two
+  slots side by side. The first leg is laid as a lane is, its exit priced for room
+  beside it for its mate; the second within the pair's tube round the first (its
+  pitch off the first's way, the ring of via sites round the first's via), its via
+  beside the first's on its own side, crossing the first nowhere. At the boundary
+  the two stand side by side on one layer, no lane between them, with the hand they
+  arrive at their destination with: the side of its way the P leg stands on, which
+  two tracks laid side by side keep from end to end. A pair whose pins stand the
+  other way round crosses inside: each leg takes one via, the second passing the
+  first where it dives, both out on one layer beneath the pads'. Every lane's exit
+  is priced so, and the state's worth counts a pair not so as what must not be,
+  after a lane with no way. A pair not so is laid again together on each layer,
+  either leg first; a lane left with no way may move a pair laid together, as a
+  last repair. Between two lattices the first part keeps, round after round,
+  whether its legs cross there, as the round before made the two agree. Each pair
+  is reported (`QFN_LATTICE ... pairs`, and per pair in `--json-out`: its layer,
+  its vias side by side or crossed, how far its legs run apart inside), with why
+  where it is not a pair: its pins not side by side, a leg with no way out, legs
+  that must cross and found no way to.
 - **`--escalation board|fab`** (off by default). A lattice that leaves a lane
   with no way is laid again at each rung the policy allows, and the first rung
   that leaves none is kept. That rung's sizes are then declared as a net class
@@ -1768,8 +1790,15 @@ No chain step runs it; the GUI's Fanout tab runs it as an experimental option, o
 0.65 mm pitch, square and oblong, with and without an exposed pad, 2 to 8
 layers) whose nets go out round it in every order, or to one to three
 connectors. `qfn_bench.py lattice` lays each and routes it.
-`tests/test_qfn_lattice.py` covers two lattices, a keep-out and the vias in
-solder.
+`benches_pairs.txt` is 14 more, of 10 families that carry 2 to 5 diff pairs
+(47 pairs, 0.4 to 0.65 mm pitch, 2 to 6 layers), each going to a part of two
+pads or to two pads of one connector row, in an order of its own; there
+`qfn_bench.py` routes the pairs with `route_diff.py` before every net with
+`route.py`, and grades each pair at the lattice (`pair_exits`: out side by side
+on one layer, in its destination's order) and after the route.
+`tests/test_qfn_lattice.py` covers two lattices, a keep-out, the vias in
+solder and a pair leaving side by side on one layer in its order, crossed or
+not.
 
 Measured on those 54 benches, `qfn_bench.py` at `--escalation fab` over three
 draws of each board against the grid (`--shift` none, `0.3,0` and `0,0.7`):
@@ -1777,6 +1806,18 @@ draws of each board against the grid (`--shift` none, `0.3,0` and `0,0.7`):
 17.3 with no fanout. The lattice's boards carry about a third fewer vias than
 `qfn_fanout.py`'s (3,260 a draw against 4,835) and about a third of its
 narrowings (1,010 against 2,850).
+
+With the pairs laid as pairs, the 54 benches carry the same copper as before
+and route the same. On the 14 pair benches, over the same three draws, a pair
+leaves a lattice side by side on one layer in its destination's order at 66 of
+its 75 ends (22 before), and 42 or 43 of the 47 pairs route coupled (38 or 39);
+2.7 nets are left open a draw (2.3, on other benches each draw), with 750
+vias a draw, the pairs' own counted (748). Of the 9 ends left, 7 are a pair
+whose leg finds no way out of a 0.4 mm QFN at standard sizes, as it found none
+before, and its other end; one pair on two layers with a pour beneath cannot
+cross (a leg has no via place); one leaves on two layers. The lattice takes
+1.1 times as long on the pair benches (408 s against 367 for the 14, six at a
+time on one machine), and as long on the slowest within 6%.
 
 ### Building the zynq article
 
