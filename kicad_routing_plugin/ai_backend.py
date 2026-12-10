@@ -3,8 +3,7 @@ KiCad Routing Tools - AI backend abstraction (issue #503).
 
 The GUI's AI features and the stress harness drive an agent CLI headless.
 Historically that CLI was Claude Code only; this module makes the backend
-pluggable so opencode (https://opencode.ai) can be used as a configurable
-alternative with any model provider it supports.
+pluggable so opencode and Codex can be used as alternatives.
 
 Each backend knows how to:
   - locate its CLI (`find_cli`), including the common install spots KiCad
@@ -286,14 +285,15 @@ class AIBackend:
         raise NotImplementedError
 
     def build_cmd(self, cli_path, prompt, model=None, effort=None,
-                  allowed_tools=None, add_dirs=()):
+                  allowed_tools=None, add_dirs=(), datasheet_dir=None,
+                  working_dir=None):
         """The headless argv streaming one JSON event per stdout line.
 
-        allowed_tools/add_dirs are honored by Claude Code (per-run tool
-        allowlist and extra directories). opencode has no per-run allowlist
-        flag -- its agent config in opencode.json is the equivalent -- so it
-        ignores add_dirs and REFUSES an allowed_tools its pinned agent cannot
-        serve rather than dropping it silently (#552).
+        Backends translate allowed_tools/add_dirs/datasheet_dir/working_dir to
+        their own permission and workspace flags. opencode has no per-run
+        allowlist flag -- its agent config in opencode.json is the equivalent
+        -- so it ignores directories and REFUSES an allowed_tools its pinned
+        agent cannot serve rather than dropping it silently (#552).
         """
         raise NotImplementedError
 
@@ -314,6 +314,22 @@ class _StreamState:
 
     def finish(self, returncode, stderr):
         raise NotImplementedError
+
+
+def consume_jsonl(stream, state, on_event=None, on_text=None):
+    """Feed JSON-object lines to a backend state, ignoring malformed values."""
+    for line in stream:
+        try:
+            event = json.loads(line)
+        except (json.JSONDecodeError, ValueError, TypeError):
+            continue
+        if not isinstance(event, dict):
+            continue
+        if on_event is not None:
+            on_event(event)
+        text = state.feed(event)
+        if text and on_text is not None:
+            on_text(text)
 
 
 # --------------------------------------------------------------------- Claude
@@ -451,7 +467,8 @@ class ClaudeBackend(AIBackend):
         return f"/{skill} {args} — {instructions}"
 
     def build_cmd(self, cli_path, prompt, model=None, effort=None,
-                  allowed_tools=None, add_dirs=()):
+                  allowed_tools=None, add_dirs=(), datasheet_dir=None,
+                  working_dir=None):
         cmd = [
             cli_path, "-p", prompt,
             # stream-json (requires --verbose in -p mode) emits one JSON
@@ -595,13 +612,14 @@ class OpencodeBackend(AIBackend):
                 f"it for: {args} — {instructions}")
 
     def build_cmd(self, cli_path, prompt, model=None, effort=None,
-                  allowed_tools=None, add_dirs=()):
+                  allowed_tools=None, add_dirs=(), datasheet_dir=None,
+                  working_dir=None):
         # opencode has no per-run allowlist flag: the agent pinned below IS the
         # allowlist. So a request this agent cannot grant is REFUSED, not
         # dropped (#552 item 4). Before this, the two kwargs were bound and
-        # never read, and `PLACEMENT_SUPPORTED_BACKENDS = ("claude",)` was the
-        # only thing standing between a write-capable caller and a run that
-        # would fail deep inside the skill instead of at launch.
+        # never read, and the placement backend allowlist was the only thing
+        # standing between a write-capable caller and a run that would fail
+        # deep inside the skill instead of at launch.
         #
         # add_dirs is deliberately NOT refused: opencode grants the agent
         # `external_directory`, so having no --add-dir costs the run nothing.
@@ -656,10 +674,132 @@ class OpencodeBackend(AIBackend):
         return _OpencodeStreamState()
 
 
+# ---------------------------------------------------------------------- Codex
+
+
+class _CodexStreamState(_StreamState):
+    """Parses `codex exec --json` JSONL events."""
+
+    def __init__(self):
+        self._texts = []
+        self._failure = None
+        self._notices = []
+
+    def feed(self, event):
+        etype = event.get("type")
+        item = event.get("item") or {}
+        if etype == "item.completed" and item.get("type") == "agent_message":
+            value = str(item.get("text") or "").strip()
+            if value:
+                self._texts.append(value)
+                return value + "\n"
+        if etype == "item.completed" and item.get("type") == "command_execution":
+            command = str(item.get("command") or "").strip()
+            return f"  -> Bash: {command}\n" if command else None
+        if etype == "turn.completed":
+            return None
+        if etype == "turn.failed":
+            error = event.get("error") or {}
+            message = error.get("message") if isinstance(error, dict) else error
+            self._failure = str(message or "unknown error from Codex")
+        if etype == "error":
+            # Codex uses these for retry notices too (for example a temporary
+            # reconnect). Keep them visible, but a later completed turn wins.
+            message = event.get("message")
+            if message:
+                self._notices.append(str(message))
+                return f"Codex: {message}\n"
+        return None
+
+    def finish(self, returncode, stderr):
+        if self._failure:
+            return None, self._failure
+        if returncode != 0:
+            return None, ((stderr or "").strip()
+                          or "; ".join(self._notices)
+                          or f"codex exited with code {returncode}")
+        if not self._texts:
+            return None, ((stderr or "").strip()
+                          or "; ".join(self._notices)
+                          or "Codex returned no final message")
+        return "\n".join(self._texts), None
+
+
+class CodexBackend(AIBackend):
+    id = "codex"
+    label = "Codex"
+    cli_name = "codex"
+    install_url = "https://developers.openai.com/codex/cli"
+    login_hint = ("Codex is installed but not logged in: open a terminal, "
+                  "run `codex login`, then retry.")
+    candidates = (
+        os.path.expanduser("~/.local/bin/codex"),
+        "/Applications/ChatGPT.app/Contents/Resources/codex-cli/"
+        "CodexCLI.app/Contents/MacOS/codex",
+        "/opt/homebrew/bin/codex",
+        "/usr/local/bin/codex",
+        "/usr/bin/codex",
+        os.path.expandvars(r"%APPDATA%\npm\codex.cmd"),
+        os.path.expandvars(r"%LOCALAPPDATA%\Programs\Codex\codex.exe"),
+    )
+    model_suggestions = ("Default", "gpt-6.2-sol", "gpt-6.2-astra")
+    effort_suggestions = ("Default", "low", "medium", "high", "xhigh", "max")
+    model_tooltip = (
+        "Model for `codex exec --model`. Default = your Codex configuration.")
+    effort_tooltip = (
+        "Codex model reasoning effort. Higher is more thorough but slower.")
+    _auth_markers = ("not logged in", "login", "authentication", "unauthorized",
+                     "api key", "401")
+
+    def skill_prompt(self, skill, args, instructions):
+        skill_file = os.path.join(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__))), ".claude", "skills", skill, "SKILL.md")
+        return (f"Read and follow {skill_file} for: "
+                f"{args} — {instructions}")
+
+    def build_cmd(self, cli_path, prompt, model=None, effort=None,
+                  allowed_tools=None, add_dirs=(), datasheet_dir=None,
+                  working_dir=None):
+        # Even analysis needs a writable datasheet scratch directory. Make it
+        # the workspace root so workspace-write does not expose the repo.
+        workspace = working_dir or datasheet_dir
+        cmd = [
+            cli_path, "exec", "--ephemeral", "--skip-git-repo-check",
+            "--json", "--color", "never", "--sandbox",
+            "workspace-write",
+            "--config", "sandbox_workspace_write.network_access=true",
+        ]
+        if workspace:
+            cmd += ["--cd", workspace]
+        writable_dirs = list(add_dirs)
+        if datasheet_dir and datasheet_dir != workspace:
+            writable_dirs.append(datasheet_dir)
+        for directory in dict.fromkeys(writable_dirs):
+            cmd += ["--add-dir", directory]
+        if model:
+            cmd += ["--model", model]
+        if effort:
+            cmd += ["--config", f'model_reasoning_effort="{effort}"']
+        cmd.append(prompt)
+        return cmd
+
+    def stdin_prompt(self, cmd, prompt):
+        """Codex reads its prompt from stdin when the positional value is `-`."""
+        if cmd and cmd[-1] == prompt:
+            cmd = list(cmd)
+            cmd[-1] = "-"
+            return cmd, prompt
+        return cmd, None
+
+    def stream_state(self):
+        return _CodexStreamState()
+
+
 # ------------------------------------------------------------------ registry
 
-BACKENDS = {b.id: b for b in (ClaudeBackend(), OpencodeBackend())}
-BACKEND_IDS = tuple(BACKENDS)          # ("claude", "opencode")
+BACKENDS = {b.id: b for b in (
+    ClaudeBackend(), OpencodeBackend(), CodexBackend())}
+BACKEND_IDS = tuple(BACKENDS)
 DEFAULT_BACKEND_ID = "claude"
 
 
