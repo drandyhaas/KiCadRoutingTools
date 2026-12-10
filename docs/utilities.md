@@ -3089,7 +3089,9 @@ Options:
                      net class's clearance, track width, via and diff-pair
                      gap/width, each held at its Board Setup minimums (the via
                      grown to the minimum annular ring), every other class at
-                     its own clearance, and a net that cannot complete there
+                     its own clearance and track width (route.py
+                     --class-track-widths: a power net of such a class at
+                     its class width, not 0.3), and a net that cannot complete there
                      narrowed only down to those minimums (--escalation
                      board), as the skill routes the user's own rules. Such
                      a net lowers its class in the output project, and the

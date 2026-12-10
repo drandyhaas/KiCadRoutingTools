@@ -136,6 +136,7 @@ def get_dialog_settings(dialog):
         'mps_reverse_rounds': dialog.mps_reverse_rounds.GetValue(),
         'mps_layer_swap': dialog.mps_layer_swap.GetValue(),
         'keep_input_copper': dialog.keep_input_copper.GetValue(),
+        'class_track_widths': dialog.class_track_widths.GetValue(),
         'smoothing': dialog.smoothing.GetValue(),
         'force_reroute': dialog.force_reroute.GetValue(),
         'mps_segment_intersection': dialog.mps_segment_intersection.GetValue(),
@@ -542,6 +543,8 @@ def restore_dialog_settings(dialog, settings):
         dialog.mps_layer_swap.SetValue(settings['mps_layer_swap'])
     if 'keep_input_copper' in settings:
         dialog.keep_input_copper.SetValue(settings['keep_input_copper'])
+    if 'class_track_widths' in settings:
+        dialog.class_track_widths.SetValue(settings['class_track_widths'])
     if 'smoothing' in settings:
         dialog.smoothing.SetValue(settings['smoothing'])
     if 'force_reroute' in settings:

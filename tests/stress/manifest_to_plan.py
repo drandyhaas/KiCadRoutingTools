@@ -488,6 +488,9 @@ BOOL_FLAGS = {
     # disclosure-only end-of-run passes to the chain's last route step. The
     # Route tab's checkbox has the engine param's name.
     '--defer-audits': 'defer_audits',
+    # route.py --class-track-widths: non-Default classes at their own width
+    # with an explicit --track-width. The Route tab's box has the param's name.
+    '--class-track-widths': 'class_track_widths',
     # #860 follow-up: qfn_fanout's under-pad via-in-pad opt-in. #846 made
     # this flag consequential (a via that OVERLAPS its pad is now
     # classified and clamped as one), and it reached the GUI through

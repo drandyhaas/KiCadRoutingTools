@@ -1220,7 +1220,8 @@ class GridRouteConfig:
            does not list falls through to the next rung.
         3. Per-net netclass width (net_track_widths) -- the net's OWN class width,
            EXACTLY (may be narrower than the global track_width); floored at the fab
-           minimum by the caller. Only populated when --track-width was omitted.
+           minimum by the caller. Only populated when --track-width was omitted,
+           or with --class-track-widths.
         4. Per-net COPLANAR impedance width (coplanar_layer_widths, #486) -- the
            net was declared to run through a ground pour, so its width comes
            from the CPW-over-ground model rather than microstrip.

@@ -1721,6 +1721,19 @@ class RoutingDialog(wx.Dialog):
             "last route step")
         options_inner.Add(self.defer_audits, 0, wx.ALL, 3)
 
+        # --class-track-widths: named after the engine param, so a plan step
+        # sets it by name.
+        self.class_track_widths = wx.CheckBox(
+            options_scroll, label="Net-class widths with a set track width")
+        self.class_track_widths.SetToolTip(
+            "With the Track Width override checked: every net of a non-Default "
+            "net class still routes at its OWN class width (the override then "
+            "sizes the Default class only), as when the override is unchecked; "
+            "a power net with a class width of its own routes at it rather than "
+            "at its power width. Kept through rip-up and reroute. "
+            "(--class-track-widths)")
+        options_inner.Add(self.class_track_widths, 0, wx.ALL, 3)
+
         # #536 octolinear smoothing, ON by default (the brief OFF default was
         # refuted by a 147-board A/B: ON 129 incomplete nets vs OFF 149). Named
         # `smoothing` to match the engine param, so the plan executor sets it by name.
@@ -3269,6 +3282,7 @@ class RoutingDialog(wx.Dialog):
         self.mps_layer_swap.SetValue(False)
         self.keep_input_copper.SetValue(False)
         self.defer_audits.SetValue(False)
+        self.class_track_widths.SetValue(False)
         self.smoothing.SetValue(True)
         self.mps_segment_intersection.SetValue(False)
         self.bus_enabled.SetValue(False)
@@ -3683,6 +3697,7 @@ class RoutingDialog(wx.Dialog):
             'mps_layer_swap': self.mps_layer_swap.GetValue(),
             'keep_input_copper': self.keep_input_copper.GetValue(),
             'defer_audits': self.defer_audits.GetValue(),
+            'class_track_widths': self.class_track_widths.GetValue(),
             'smoothing': self.smoothing.GetValue(),
             'force_reroute': self.force_reroute.GetValue(),
             'mps_segment_intersection': self.mps_segment_intersection.GetValue(),
@@ -4239,6 +4254,7 @@ class RoutingDialog(wx.Dialog):
                     mps_layer_swap=config.get('mps_layer_swap', False),
                     keep_input_copper=config.get('keep_input_copper', False),
                     defer_audits=config.get('defer_audits', False),
+                    class_track_widths=config.get('class_track_widths', False),
                     smoothing=config.get('smoothing', True),
                     mps_segment_intersection=config.get('mps_segment_intersection', False),
                     bus_enabled=config.get('bus_enabled', False),

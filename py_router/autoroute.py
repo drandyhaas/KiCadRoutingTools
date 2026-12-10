@@ -1432,7 +1432,11 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
         + (f" ({a['fine_why']})" if a.get('fine_why') and not finish else '')
         + (', power nets ' + ', '.join(a['power_nets'][:6])
            + (' ...' if len(a['power_nets']) > 6 else '') + f' at {RAIL_WIDTH:g} mm'
+           + (' (one with a net-class width of its own at that width)'
+              if a.get('board_rules') else '')
            if a['power_nets'] else '')
+        + ('; every non-Default net class at its own track width'
+           if a.get('board_rules') else '')
         + (', deeper rip-up (congested)' if a['congested'] else '')
         + ('; signals kept off the inner planes' if any(
             float(c) < 0 for c in a['layer_costs']) else '')
@@ -2451,6 +2455,11 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
              '--track-width', str(r['track']),
              '--via-size', str(a['via']), '--via-drill', str(a['drill']),
              '--grid-step', str(a['grid'])]
+        if a.get('board_rules'):
+            # the board's own rules: --track-width sizes the Default class,
+            # every other class routes at its own width, and a power net of
+            # such a class at its class width rather than RAIL_WIDTH
+            b.append('--class-track-widths')
         if a['power_nets']:
             b += ['--power-nets', *[a['globs'][n] for n in a['power_nets']],
                   '--power-nets-widths',
@@ -2710,7 +2719,7 @@ def main():
                     help='route to the board\'s own declared rules: its Default net '
                          'class\'s clearance, track width, via and diff-pair gap/width, '
                          'held at its Board Setup minimums, every other class at its '
-                         'own, and a net that cannot complete there narrowed only down '
+                         'own clearance and track width, and a net that cannot complete there narrowed only down '
                          'to those minimums (--escalation board); such a net lowers '
                          'its class in the output project, and the grade says it is '
                          'at relaxed rules')
