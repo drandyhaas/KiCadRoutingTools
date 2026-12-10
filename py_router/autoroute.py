@@ -1188,6 +1188,7 @@ class Chain(ChainEvents):
             return None
         ungraded = ungraded_rule_names(d)
         return {'open': len(open_nets), 'open_nets': open_nets, 'drc': int(d['violations']),
+                'drc_by_type': dict(d.get('by_type') or {}),
                 'drc_items': _named_items(d),
                 # #2060: what the count is not -- the .kicad_dru rules it
                 # left ungraded, and the classes it graded relaxed
@@ -1606,7 +1607,8 @@ def bus_shortfalls(summary, g0, g1, out):
     there, after the group's buses are merged and the step's repairs and ties are done, never on a bus's own grade
     line, which is written before them. Refused, one line per reason ([] when nothing is): a bus whose process failed
     or wrote no summary of its nets (route_bus's summary), or a violation OUT has that the board before it (G0) had
-    not (G1, the chain's grade of OUT). LEFT OPEN: every net a bus of the step routed or put back (its own summary)
+    not (G1, the chain's grade of OUT) -- a net's length rules left out (_routing_violations: the path the chain takes
+    without the step tunes no length either). LEFT OPEN: every net a bus of the step routed or put back (its own summary)
     that G1 reads open on OUT, by its board name. They are said, not refused: the chain's route step joins such nets
     (on the test boards it joins every one the step leaves, which a fanout of the arrays would not), so a step that
     leaves a few does better kept than thrown away. A walled ball is said in the step's result, not counted here."""
@@ -1623,12 +1625,27 @@ def bus_shortfalls(summary, g0, g1, out):
             refused.append(f"{b.get('src')}->{b.get('dest')} wrote no summary of its nets")
             continue
         names |= set(s_.get('routed') or []) | set(s_.get('refused') or {})
-    added = g1.get('drc', 0) - (g0 or {}).get('drc', 0)
+    added = _routing_violations(g1) - _routing_violations(g0 or {})
     if added > 0:
         refused.append(f"{added} violation(s) more than the board before it")
     key = _bus_net_key(out) if names else (lambda n: n)
     left = sorted(n for n in (g1.get('open_nets') or ()) if n in names or key(n) in names)
     return refused, left
+
+
+#: check_drc's violations of a net's LENGTH rules (.kicad_dru length / skew constraints): no step of the chain tunes a
+#: length, the bus step's lanes no more than the fanouts and route passes that run in its place, so the bus step's keep
+#: test does not count them as a violation the step made (#2155)
+LENGTH_RULE_TYPES = frozenset({'length-out-of-range', 'skew-out-of-range'})
+
+
+def _routing_violations(g):
+    """A chain grade's violations, less those of a net's length rules (LENGTH_RULE_TYPES); the plain count where the
+    grade carries no per-type count"""
+    by = g.get('drc_by_type')
+    if by is None:
+        return g.get('drc', 0) or 0
+    return sum(n for k, n in by.items() if k not in LENGTH_RULE_TYPES)
 
 
 def _bus_net_key(board):
