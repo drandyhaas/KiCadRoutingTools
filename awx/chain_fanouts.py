@@ -57,7 +57,7 @@ def main(argv=None):
         os.environ.setdefault(k, v)
     import autoroute as ar          # (after the settings, as chain_after_bus reads it)
     runs, said = [], []
-    run0, decide0, handoff0 = ar.Chain.run, ar.Chain.decide, ar.bus_handoff
+    run0, decide0, handoff0, refan0 = ar.Chain.run, ar.Chain.decide, ar.bus_handoff, ar.refan_served_pairs
 
     def run(self, kind, a, tag, *rest, **kw):
         if kind not in FAN_KINDS:
@@ -76,6 +76,11 @@ def main(argv=None):
         h['served'] = sorted(set(h['served']) | (set(args.served) & set(arrays)))
         return h
     ar.Chain.run, ar.Chain.decide, ar.bus_handoff = run, decide, handoff
+    # (the pairs' balls of an array the bus step served, fanned out again by the chain -- autoroute.refan_served_pairs
+    # -- are not asked: that fanout runs on the step's finished board, round its ties, every part held, and keeps
+    # the step's own escapes for a pair it cannot escape whole, so no tie costs it a ball; and asked, it would run
+    # at every array the step serves, twice in each pass of the ties)
+    ar.refan_served_pairs = lambda *a_, **k_: None
     work = os.path.dirname(os.path.abspath(args.out_json))
     try:
         cab.main([args.pre_bus, args.bus, os.path.join(work, 'chain.kicad_pcb')]
@@ -84,6 +89,7 @@ def main(argv=None):
         pass
     finally:
         ar.Chain.run, ar.Chain.decide, ar.bus_handoff = run0, decide0, handoff0
+        ar.refan_served_pairs = refan0
 
     parts = {}
     for r in runs:

@@ -61,8 +61,10 @@ congestion before the router starts:
                    then with the fine via (BGA), then with the
                    dogbone (BGA) or under-pad (QFN) method, keeping the attempt
                    that escaped most, then grazed least; an array the kept bus
-                   step laid copper on is not fanned out again, and every
-                   fanout leaves out the nets it handed on protected
+                   step laid copper on is not fanned out again but for the
+                   balls of its differential pairs the step does not route,
+                   fanned out again as pairs first (refan_served_pairs), and
+                   every fanout leaves out the nets it handed on protected
   4. decaps        place_fanout_clearance once, after the fanouts (after a
                    kept bus step only by the ball arrays the chain fanned out:
                    the parts by an array the bus step served stand where its
@@ -1403,6 +1405,8 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
                 a.get('fanout_why', {}).get(ref, '') + '; a rung that drops escapes '
                 'or grazes is retried with the next'
                 + ('; only if the bus step, which serves it, lays no copper on it'
+                   + ('; else the balls of its differential pairs the step does not route, '
+                      'fanned out again as pairs' if tool == 'bga' else '')
                    if ref in by_bus else ''), optional=ref in by_bus)
         if a['parts'] and keep_placement:
             row('decap', 'decap', 'not run: --keep-placement',
@@ -1492,9 +1496,11 @@ def bus_handoff(before, after, arrays):
     """What the bus step handed on, read off the boards BEFORE and AFTER it:
     {'served': the ARRAYS with copper the step laid (a track end or a via, on
     the pad's own net) on a pad of them -- an array it fanned out, which no
-    later fanout may fan again --, 'nets': the nets AFTER's records hold
+    later fanout fans again but for its differential pairs' balls
+    (refan_served_pairs) --, 'nets': the nets AFTER's records hold
     protected and BEFORE's do not (the lanes handed on, and the poured nets
-    the step laid copper of), 'names': every net name of AFTER}."""
+    the step laid copper of), 'names': every net name of AFTER, 'balls':
+    {served array: the net names of its pads}, 'before': BEFORE}."""
     from kicad_parser import parse_kicad_pcb
     from protected_nets import read_protected_nets, pro_path_for_board
     with contextlib.redirect_stdout(sys.stderr):
@@ -1529,7 +1535,10 @@ def bus_handoff(before, after, arrays):
     nets = sorted(set(read_protected_nets(pro_path_for_board(after)))
                   - set(read_protected_nets(pro_path_for_board(before))))
     return {'served': served, 'nets': nets,
-            'names': sorted({n.name for n in pb.nets.values() if n.name})}
+            'names': sorted({n.name for n in pb.nets.values() if n.name}),
+            'balls': {ref: sorted({p.net_name for p in pb.footprints[ref].pads if p.net_name})
+                      for ref in served},
+            'before': before}
 
 
 def bus_step(ch, a):
@@ -1687,14 +1696,16 @@ def costs_after_bus(ch, h, costs):
     return priced
 
 
-def take_up_laid(ch, before, after, names, tag, parent):
+def take_up_laid(ch, before, after, names, tag, parent, said=None, within=None):
     """The board AFTER with the tracks and vias of the nets NAMES that BEFORE
     did not have (by uuid) taken out -- the copper one step laid for them --
     written as the chain's next board (siblings carried, named for TAG), its
     path returned; AFTER itself when the step laid them nothing. Said as a
     decision about PARENT, the step whose copper it takes up, so the
     Autorouter tab shows it on that step's row (a decision is matched to a
-    row by its tag)."""
+    row by its tag). SAID(nets, tracks, vias): the decision's words, when the
+    copper is not the pair step's single-ended fallback's. WITHIN (x0, y0,
+    x1, y1): only a via in the box, and a track with an end in it."""
     import contextlib
     import io as _io
     from copy_board import copy_board
@@ -1706,6 +1717,11 @@ def take_up_laid(ch, before, after, names, tag, parent):
     ids = {i for i, n in pa.nets.items() if n.name in set(names)}
     segs = [s for s in pa.segments if s.net_id in ids and s.uuid and s.uuid not in had]
     vias = [v for v in pa.vias if v.net_id in ids and v.uuid and v.uuid not in had]
+    if within:
+        def inside(x, y):
+            return within[0] <= x <= within[2] and within[1] <= y <= within[3]
+        segs = [s for s in segs if inside(s.start_x, s.start_y) or inside(s.end_x, s.end_y)]
+        vias = [v for v in vias if inside(v.x, v.y)]
     if not segs and not vias:
         return after
     with open(after, encoding='utf-8') as fh:
@@ -1722,10 +1738,147 @@ def take_up_laid(ch, before, after, names, tag, parent):
     with open(out, 'w', encoding='utf-8') as fh:
         fh.write(content)
     nets = sorted({pa.nets[x.net_id].name for x in segs + vias})
-    ch.decide(parent, True, f"took up the copper the pair step laid single-ended for {len(nets)} pair net(s) it "
-                         f"could not couple ({n_s} track(s), {n_v} via(s)): the route step routes them with every "
-                         f"other net", board=out, nets=nets, step=tag)
+    ch.decide(parent, True, said(nets, n_s, n_v) if said else
+              f"took up the copper the pair step laid single-ended for {len(nets)} pair net(s) it "
+              f"could not couple ({n_s} track(s), {n_v} via(s)): the route step routes them with every "
+              f"other net", board=out, nets=nets, step=tag)
     return out
+
+
+def _bga_variants(a, ref, pitch, L, costs, r, nets, extra=(), dogbone=True):
+    """REF's escape attempts with bga_fanout at size rung R, as (args, name):
+    the working via, then the fine via (one rung when they are the same via),
+    then (DOGBONE) the fine via with dogbone escapes. NETS: its --nets; EXTRA:
+    more of its arguments."""
+    fine = pitch <= FINE_VIA_PITCH
+    v, d = (a['fine_via'], a['fine_drill']) if fine else (a['via'], a['drill'])
+    base = ['{IN}', '--output', '{OUT}', '--component', ref,
+            '--nets', *nets, '--layers', *L, '--layer-costs', *costs,
+            '--track-width', str(r['track']), '--grid-step', str(a['grid']),
+            # the ceiling too, as on the route steps: bga_fanout
+            # honours and keeps the net classes without one (#1529)
+            *_fanout_rules_args(a, r['clearance']), *extra]
+    vias = dict.fromkeys([(v, d), (a['fine_via'], a['fine_drill'])])
+    out = [(base + ['--via-size', str(sv), '--via-drill', str(sd)],
+            f'{sv:g}/{sd:g} via') for sv, sd in vias]
+    if dogbone:
+        out.append((out[-1][0] + ['--escape-method', 'dogbone'],
+                    out[-1][1] + ', dogbone'))
+    return out
+
+
+def _rung_ladder(variants, rungs):
+    """A part's fanout ladder from VARIANTS(rung) at the chain's size RUNGS, as
+    (args list, names): #2021, the part's first escape at the first rung, then
+    every escape at the fab floor -- the plan skill's fanout retry, which re-runs
+    a part that drops balls or grazes at the manufacturing floor."""
+    if len(rungs) > 1:
+        tried = [(args, f"{name}, {rungs[0]['name']} {rungs[0]['clearance']:g} mm")
+                 for args, name in variants(rungs[0])[:1]]
+        tried += [(args, f"{name}, {rungs[-1]['name']} {rungs[-1]['clearance']:g} mm")
+                  for args, name in variants(rungs[-1])]
+    else:
+        tried = variants(rungs[0])
+    return [t[0] for t in tried], [t[1] for t in tried]
+
+
+def served_pair_legs(a, h, ref):
+    """The legs (P, N in turn) of the differential pairs of a['pair_nets'] the
+    bus step H did not hand on and both of whose legs have a ball on REF, an
+    array it served."""
+    on = set(((h or {}).get('balls') or {}).get(ref) or ())
+    bus = set((h or {}).get('nets') or ())
+    pn = a['pair_nets']
+    return [n for i in range(0, len(pn) - 1, 2) for n in pn[i:i + 2]
+            if not {pn[i], pn[i + 1]} & bus and {pn[i], pn[i + 1]} <= on]
+
+
+def refan_served_pairs(ch, a, h, ref, pitch, L, costs, rungs):
+    """3a. The balls of the differential pairs on REF, a ball array the bus
+    step H served (served_pair_legs), fanned out again as pairs.
+
+    The bus step serves every ball of an array it fans out, a ball of a net it
+    does not route with a via beside it, from which the route step goes on.
+    The pair step cannot go on from two such vias: it starts a coupled pair at
+    its two legs' escapes, and inside the ball field the vias of the other
+    balls leave no room for one -- every via site taken, one track between two
+    rows of vias -- so such a pair went to the route step single-ended. So
+    their copper is taken up and bga_fanout escapes those balls again with
+    --diff-pairs, each pair's two legs together to the array's edge, as it does
+    an array the chain fans out, holding every part where it stands (no later
+    step moves a part by an array the bus step served) -- by its ladder but the
+    dogbone escape, which is the bus step's own again (a via at the gap site
+    beside each ball, a single run from it), the pair's legs apart. The other
+    balls, the bus's lanes and its other copper stay as the step left them.
+
+    A pair the fanout cannot escape whole -- a ball of it dropped, or its
+    copper in a violation -- keeps the bus step's escapes: a ball is never
+    left bare that had one, nor the field left with a violation it did not
+    have. The fanout is run again for the pairs it escaped whole, until it
+    escapes every pair it is given, or none is left. Returns the kept rung
+    (fan_ladder's), or None when no pair was fanned again (the board as the
+    bus step left it)."""
+    legs = served_pair_legs(a, h, ref)
+    if not legs or not h.get('before'):
+        return None
+    from kicad_parser import parse_kicad_pcb
+    from bga_fanout.geometry import movable_passive
+    with contextlib.redirect_stdout(sys.stderr):
+        pcb = parse_kicad_pcb(ch.cur)
+    held = sorted({fp.reference for k, fp in pcb.footprints.items()
+                   if k != ref and fp.reference and movable_passive(
+                       fp, pcb, [p for p in fp.pads if any(str(l).endswith('.Cu') for l in p.layers)])})
+    gap = str(a.get('pair_gap', _num(max(0.1, a['clearance']))))
+    # (the escapes taken up are the step's at this array alone: a pair with balls on two arrays it served keeps its
+    # copper at the other, and there the copper an earlier array's fanout laid it)
+    xs = [p.global_x for p in pcb.footprints[ref].pads]
+    ys = [p.global_y for p in pcb.footprints[ref].pads]
+    box = (min(xs) - pitch, min(ys) - pitch, max(xs) + pitch, max(ys) + pitch)
+    start, left = ch.cur, list(legs)
+
+    def pairs_of(ns):
+        return [ns[i:i + 2] for i in range(0, len(ns) - 1, 2)]
+
+    def base(n):
+        return n[:-2] if n[-2:] in ('_P', '_N') else n[:-1]
+    while left:
+        globs = [a['globs'].get(n, n) for n in left]
+        ch.cur = take_up_laid(
+            ch, h['before'], start, left, f'fanout_{ref}_pairs', f'fanout_{ref}',
+            said=lambda nets, n_s, n_v: (
+                f"took up the bus step's escapes of the balls of {len(nets) // 2} differential "
+                f"pair(s) on {ref} ({n_s} track(s), {n_v} via(s)), to fan them out again as pairs"),
+            within=box)
+        extra = (['--diff-pairs', *globs, '--diff-pair-gap', gap]
+                 + (['--immovable-refs', ','.join(held)] if held else []))
+        ladder, names = _rung_ladder(
+            lambda r: _bga_variants(a, ref, pitch, L, costs, r, globs, extra, dogbone=False), rungs)
+        best = fan_ladder(ch, {'ref': ref, 'tool': 'bga', 'ladder': ladder, 'input': ch.cur,
+                               'rung_names': names})
+        lost = set(best['unescaped']) if best else set(left)
+        if best and best['grazes']:
+            # (a pair whose escape a violation names is no more escaped whole than one with a ball dropped: the
+            # bus step left its field clean)
+            lost |= set(ch.drc_nets(best['out']) or ()) & set(left)
+        whole = [n for pr in pairs_of(left) if not set(pr) & lost for n in pr]
+        if whole == left:
+            ch.accept(best['out'])
+            kept = [base(pr[0]) for pr in pairs_of(legs) if pr[0] not in left]
+            ch.decide(f'fanout_{ref}', True,
+                      f"the balls of {len(left) // 2} differential pair(s) the bus step served "
+                      f"with a via beside each fanned out again as pairs (from no via in the "
+                      f"ball field does a coupled pair leave it): kept rung {best['rung']} "
+                      f"({names[best['rung']]}), escaped {best['escaped']}, "
+                      f"{best['grazes']} graze(s)"
+                      + (f"; {', '.join(kept)} keep the bus step's escapes: the fanout could not "
+                         f"escape both their balls" if kept else ''), board=best['out'])
+            return best
+        left = whole
+    ch.cur = start
+    ch.decide(f'fanout_{ref}', False,
+              f"the fanout escaped no differential pair on {ref} whole: every pair keeps the "
+              f"bus step's escapes")
+    return None
 
 
 def pair_step_followups(ch, a, pair_in, out, s, before, pairs=None):
@@ -1838,39 +1991,33 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
     names_ = h['names'] if h else []
     pair_excl = [f'!{g}' if _selects_exactly(g, n, names_) else f'!{n}'
                  for n in a['pair_nets'] for g in (_glob(n),)]
+    # 3a. a ball array the bus step served: its differential pairs' balls
+    # fanned out again as pairs, before every other fanout (refan_served_pairs)
+    refanned = {ref for ref, tool, _p in a['parts'] if ref in served and tool == 'bga'
+                and served_pair_legs(a, h, ref)}
+    for ref, tool, pitch in a['parts']:
+        if ref in refanned:
+            refan_served_pairs(ch, a, h, ref, pitch, L, costs, rungs)
     for ref, tool, pitch in a['parts']:
         # (a ball array the bus step served is its field's: every ball fanned
-        # out, the bus's on their lanes and the others' beside them. A
+        # out, the bus's on their lanes and the others' beside them -- its
+        # differential pairs' fanned out again above. A
         # four-sided package it served carries only its bus's lanes, to the
         # bus's pins: its other pins are fanned out here, the nets the step
         # handed on and the pairs' left out. Left bare, a supply pin whose
         # cap sits just beyond it had a pair's run laid across its end by the
         # pair step, and shipped open)
         if ref in served and tool != 'qfn':
-            ch.skip(f'fanout_{ref}', 'the bus step served every ball of it')
+            if ref not in refanned:
+                ch.skip(f'fanout_{ref}', 'the bus step served every ball of it')
             continue
         excl_ = list(dict.fromkeys(excl + pair_excl)) if ref in served else excl
-        fine = pitch <= FINE_VIA_PITCH
-        v, d = (a['fine_via'], a['fine_drill']) if fine else (a['via'], a['drill'])
 
         def variants(r):
             """The part's escape attempts at size rung R, as (args, name)."""
-            tw = str(r['track'])
             if tool == 'bga':
-                base = ['{IN}', '--output', '{OUT}', '--component', ref,
-                        '--nets', '*', *excl, '--layers', *L, '--layer-costs', *costs,
-                        '--track-width', tw, '--grid-step', str(a['grid']),
-                        # the ceiling too, as on the route steps: bga_fanout
-                        # honours and keeps the net classes without one (#1529)
-                        *_fanout_rules_args(a, r['clearance'])]
-                # The working via, then the fine via (one rung when they are
-                # the same via), then the fine via with dogbone escapes.
-                vias = dict.fromkeys([(v, d), (a['fine_via'], a['fine_drill'])])
-                out = [(base + ['--via-size', str(sv), '--via-drill', str(sd)],
-                        f'{sv:g}/{sd:g} via') for sv, sd in vias]
-                out.append((out[-1][0] + ['--escape-method', 'dogbone'],
-                            out[-1][1] + ', dogbone'))
-                return out
+                return _bga_variants(a, ref, pitch, L, costs, r, ['*', *excl])
+            tw = str(r['track'])
             base = ['{IN}', '--output', '{OUT}', '--component', ref,
                     '--nets', '*', *excl_, '--width', tw,
                     '--grid-step', str(a['grid']),
@@ -1883,19 +2030,7 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
                             '--allow-via-in-pad'],
                     f"under-pad escape, {a['fine_via']:g}/{a['fine_drill']:g} via in pad")]
             return out[1:] if tool == 'mezz' else out
-        # #2021: the part's first escape at the chain's first size rung, then
-        # every escape at the fab floor -- the plan skill's fanout retry, which
-        # re-runs a part that drops balls or grazes at the manufacturing floor
-        if len(rungs) > 1:
-            first = variants(rungs[0])[:1]
-            tried = [(args, f"{name}, {rungs[0]['name']} {rungs[0]['clearance']:g} mm")
-                     for args, name in first]
-            tried += [(args, f"{name}, {rungs[-1]['name']} {rungs[-1]['clearance']:g} mm")
-                      for args, name in variants(rungs[-1])]
-        else:
-            tried = variants(rungs[0])
-        ladder = [t[0] for t in tried]
-        names = [t[1] for t in tried]
+        ladder, names = _rung_ladder(variants, rungs)
         fan = {'ref': ref, 'tool': tool, 'ladder': ladder, 'input': ch.cur,
                'rung_names': names}
         best = fan_ladder(ch, fan)
@@ -1953,7 +2088,9 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
         ch.skip('decap', '--keep-placement: no step moves a part')
     elif fanned and near == []:
         ch.skip('decap', 'the bus step served every ball array and cleared the caps beneath them '
-                         'itself; the chain fanned out no array of balls')
+                         'itself; the chain fanned out no array of balls'
+                         + (', only the pairs\' balls of one it served, every part held'
+                            if refanned else ''))
     elif fanned:
         decap = ['{IN}', '{OUT}', '--clearance', str(a['clearance'])] + (['--near', *near] if near else [])
         out, _, _ = ch.run('decap', decap, 'decap')
@@ -2003,7 +2140,8 @@ def fan_ladder(ch, fan, rungs=None, hold=(), tag=''):
     """Run FAN's fanout ladder (or the RUNGS of it named) until a rung escapes
     every ball and leaves no graze; returns the rung that escaped most, then
     grazed least (#1685), the earliest of equals, as {'escaped', 'failed',
-    'grazes', 'out', 'rung'}, or None when no rung produced a board. HOLD names
+    'grazes', 'out', 'rung', 'unescaped' (the nets of its balls it did not
+    escape)}, or None when no rung produced a board. HOLD names
     the parts the fanout keeps off as if locked (bga_fanout --immovable-refs)."""
     ref = fan['ref']
     best = None
@@ -2020,6 +2158,7 @@ def fan_ladder(ch, fan, rungs=None, hold=(), tag=''):
         if best is None or (escaped, -grazes) > (best['escaped'], -best['grazes']):
             best = {'escaped': escaped, 'failed': failed, 'grazes': grazes,
                     'out': out, 'rung': i,
+                    'unescaped': list((s or {}).get('unescaped_nets') or ()),
                     # the escapes off --grid-step, or None when the run did
                     # not say (a via-drop, a grid array)
                     'off_grid': (s or {}).get('off_grid_ends')}

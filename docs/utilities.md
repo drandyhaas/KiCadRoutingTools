@@ -2958,7 +2958,15 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    connector, socket, header or magnetics by footprint name
    (`autoroute.NOT_FANOUT_NAMES`) is not fanned out. Plane nets are excluded.
    An array the kept bus step laid copper on is not fanned out again, and
-   every fanout also excludes the nets the bus step handed on protected.
+   every fanout also excludes the nets the bus step handed on protected --
+   but for the balls of its differential pairs the step does not route: the
+   step served each with a via beside it, and from two vias inside a ball
+   field the pair step finds no room to start a coupled pair, so those
+   escapes are taken up and the balls fanned out again first, with
+   `bga_fanout --diff-pairs`, every part held (`--immovable-refs`) and
+   without the dogbone method (the step's own escape over again). A pair it
+   cannot escape whole -- a ball dropped, or its copper in a violation --
+   keeps the bus step's escapes, and the rest are fanned out again without it.
    A part that drops escapes or leaves grazes at the first size rung is
    retried at the fab floor, as the skill retries a fanout at the
    manufacturing floor (its writeback then puts the floor into the project
