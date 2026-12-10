@@ -26,7 +26,9 @@ congestion before the router starts:
   2. planes        on 4+ layer boards the fewest inner layers that put a
                    plane next to every signal layer (In1+In2 on 4 layers,
                    In1+In4 on 6, In1+In3+In6 on 8): GND, then the dominant
-                   rail, then GND again; GND on B.Cu on 2-layer boards;
+                   rail, then GND again; a rail with balls on two ball arrays
+                   a region of the dominant rail's layer (shared_rails);
+                   GND on B.Cu on 2-layer boards;
                    poured first, and signals kept off the inner planes
                    until the route step's later passes. A pour the board
                    already has of that net on that layer, covering half the
@@ -559,6 +561,37 @@ def plane_layers(n):
     return list(range(1, n - 1))
 
 
+#: A rail is poured from this many pads: the dominant rail as the rail
+#: layer's plane, and a rail with this many balls on two ball arrays or more
+#: as a region of that layer (shared_rails).
+RAIL_PLANE_PADS = 10
+
+
+def shared_rails(pcb, rails, census):
+    """The rails of RAILS ([(name, pads)], the dominant rail's left out) poured
+    as REGIONS of the rail layer, beside its dominant rail: each with balls on
+    two ball arrays or more (CENSUS's 'bga' parts), RAIL_PLANE_PADS of them in
+    all. Such a rail is the supply of what runs between the arrays -- a
+    memory's and its controller's I/O bank -- and its balls stand among the
+    signal balls at both ends. Joined by tracks, its balls each need a way out
+    of their array and on across the field between the arrays: the room the
+    signals between them need, taken twice. A region of the rail layer joins
+    them all, each by the via under it, with no track; the dominant rail keeps
+    the rest of the layer. A net of one or two balls on each array (a
+    reference) is joined by a track or two, and is not one."""
+    from collections import Counter
+    arrays = {ref for ref, (tool, _p, _w) in census.items() if tool == 'bga'}
+    by_name = {n.name: n for n in pcb.nets.values() if n.name}
+    out = []
+    for name, _n in rails:
+        net = by_name.get(name)
+        on = Counter(p.component_ref for p in (net.pads if net else ())
+                     if p.component_ref in arrays)
+        if len(on) >= 2 and sum(on.values()) >= RAIL_PLANE_PADS:
+            out.append(name)
+    return out
+
+
 def bus_missing():
     """What the bus step needs and this Python lacks (ortools; constrained triangles), in one line
     with how to install it, or None. The bus step's own gate
@@ -690,13 +723,15 @@ def _polygon_area(poly):
                    in zip(poly, list(poly[1:]) + list(poly[:1])))) / 2.0
 
 
-def kept_pours(planes, zones, board_area):
+def kept_pours(planes, zones, board_area, regions=()):
     """The planned (net, layer) planes the board has already poured, for the
     planes step to keep as drawn (its outline, its holes, its setback from
     the edge) rather than redraw to the board's bounds; [] to redraw them
     all. A planned plane whose only same-net pour on its layer is a local
     fill (under PLANE_POUR_SHARE of the board) needs the full pour, and the
-    step keeps all or none, so then none is kept. ZONES are the board's own
+    step keeps all or none, so then none is kept. A planned REGION (of
+    REGIONS: a rail poured as a region of a layer, shared_rails) is a local
+    fill by design: any pour of it is it as drawn. ZONES are the board's own
     pours (no footprint's, no teardrop)."""
     if not board_area:
         return []
@@ -705,7 +740,7 @@ def kept_pours(planes, zones, board_area):
         key = (z.net_name, z.layer)
         if key in planes:
             share[key] = max(share.get(key, 0.0), _polygon_area(z.polygon) / board_area)
-    if any(s < PLANE_POUR_SHARE for s in share.values()):
+    if any(s < PLANE_POUR_SHARE for k, s in share.items() if k not in regions):
         return []
     return sorted(share)
 
@@ -816,21 +851,27 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
     # ties by name, never by board file order (#1755)
     gnd = sorted(filter(real, gnd), key=power_net_order)
     rails = sorted(filter(real, vcc), key=power_net_order)
+    census = fanout_census(pcb)
     planes = []                         # [(net, layer)]
+    regions = []                        # the rails poured as regions of the rail layer
     if gnd:
         if n_layers >= 4:
-            nets = [gnd[0][0]] * len(plane_layers(n_layers))
-            if rails and rails[0][1] >= 10 and len(nets) > 1:
+            at = plane_layers(n_layers)
+            nets = [gnd[0][0]] * len(at)
+            if rails and rails[0][1] >= RAIL_PLANE_PADS and len(nets) > 1:
                 nets[1] = rails[0][0]
-            planes = [(n, layers[i]) for n, i in zip(nets, plane_layers(n_layers))]
+                regions = shared_rails(pcb, rails[1:], census)
+            planes = [(n, layers[i]) for n, i in zip(nets, at)]
+            planes += [(n, layers[at[1]]) for n in regions]
         else:
             planes.append((gnd[0][0], layers[-1]))
     # route_planes takes EXACT names: a name argparse cannot carry stays a
     # power net (passed as a pattern) instead of a plane.
     planes = [(n, l) for n, l in planes if _exact_ok(n)]
+    regions = [(n, l) for n, l in planes if n in regions]
     keep = kept_pours(planes, [z for z in pour_zones(pcb.zones)
                                if not z.in_footprint and z.net_name],
-                      _board_area(pcb.board_info))
+                      _board_area(pcb.board_info), regions=regions)
     plane_nets = list(dict.fromkeys(n for n, _ in planes))
     power_nets = plane_nets + [n for n, _ in rails if n not in plane_nets]
     power_nets += [n for n, _ in gnd[1:] if n not in power_nets]
@@ -850,7 +891,6 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
     else:
         layer_costs = [plane_cost if l in solid else 1.0 for l in layers]
 
-    census = fanout_census(pcb)
     parts = sorted((ref, tool, pitch) for ref, (tool, pitch, _w) in census.items() if tool)
     fanout_why = {ref: census[ref][2] for ref, _t, _p in parts}
     not_fanned = sorted(
@@ -908,6 +948,7 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
                 pair_gap=pair_gap, pair_width=pair_width, board_rules=bool(board_rules),
                 floor_first=bool(floor_first), bus_step=bool(bus_step), size_rungs=rungs,
                 planes=planes, kept_pours=[] if finish else keep,
+                regions=[] if finish else regions,
                 plane_nets=plane_nets, power_nets=power_nets,
                 layer_costs=layer_costs, parts=parts, grid=grid,
                 # the fine-pitch parts whose fanout must end every escape on
@@ -1381,7 +1422,9 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
             row('planes', 'planes', f'pour {pours}',
                 ('a GND pour on the bottom of a 2-layer board' if len(a['layers']) == 2
                  else 'the fewest inner planes that put one next to every signal '
-                      'layer; GND, then the dominant rail') + kept)
+                      'layer; GND, then the dominant rail')
+                + ''.join(f'; {n} a region of {l}: a rail with balls on two ball arrays'
+                          for n, l in a.get('regions') or ()) + kept)
         bus = a.get('bus') or {}
         if bus.get('buses'):
             row('bus', 'bus',
