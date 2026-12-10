@@ -29,8 +29,12 @@ Checks, on a small in-repo board with a pour, routed in three steps:
   9. a step without the flag that routes nothing runs none of what is owed:
      it says STILL OWED (console, JSON_SUMMARY_MIN) and leaves the record
 
-    python3 tests/test_defer_audits.py
+`run_all` runs it as two units (`RUN_ALL_PARTS`): rows 1-4 and 9, which read
+the chain, and rows 5-8, which do not.
+
+    python3 tests/test_defer_audits.py [--part I/2]
 """
+import argparse
 import contextlib
 import io
 import json
@@ -53,6 +57,8 @@ STEP_NETS = (['Net-(D*'], ['Net-(R*', 'Net-(Q*'], ['*'])
 POUR_BOARD = os.path.join(ROOT, 'kicad_files', 'kit-dev-coldfire-xilinx_5213.kicad_pcb')
 POUR_NETS = ['GND', '+3.3V']
 FAILS = []
+#: the two halves of PARTS below
+RUN_ALL_PARTS = 2
 
 
 def check(name, cond, detail=''):
@@ -109,9 +115,9 @@ def chain(d, defer):
     return out
 
 
-def main():
+def chained(td):
+    """Rows 1-4 and 9: the three-step chain routed with and without the flag."""
     evidence(BOARD, 'fixture board')
-    td = tempfile.mkdtemp(prefix='defer_audits_')
     full = chain(os.path.join(td, 'full'), False)
     dfr = chain(os.path.join(td, 'defer'), True)
 
@@ -194,6 +200,25 @@ def main():
     check('4. ...and does not count it in its own failed', doc.get('failed') == 0
           and victim not in (doc.get('failed_single') or []) + (doc.get('open_single') or []))
 
+    print('9. a step without the flag that routes nothing')
+    d9 = os.path.join(td, 'idle')
+    os.makedirs(d9)
+    src9 = os.path.join(d9, 's2.kicad_pcb')
+    shutil.copy(dfr[1][0], src9)
+    shutil.copy(os.path.splitext(dfr[1][0])[0] + '.kicad_pro', os.path.splitext(src9)[0] + '.kicad_pro')
+    done = sorted(full[0][2]['routed_single'])[:3]      # step 1's, routed
+    out9 = os.path.join(d9, 'idle.kicad_pcb')
+    log, doc, mn = route(src9, out9, done)
+    check('9. the fixture: the step finds its nets already connected',
+          done and mn and mn.get('status') == 'already_connected', f'{done} {mn}')
+    check('9. it says the deferred audits are still owed, and which',
+          'STILL OWED: 2 earlier route step(s) deferred their end-of-run audits' in log
+          and mn.get('deferred_audits_owed') == r2['audits'], f'{mn}')
+    check('9. ...and leaves the record as it was', record(out9) == r2, f'{record(out9)}')
+
+
+def apart(td):
+    """Rows 5-8: a pour net's step, a bare board, the record and the audit."""
     print('5. a deferring step that owns a pour net')
     d5 = os.path.join(td, 'pour')
     os.makedirs(d5)
@@ -293,22 +318,34 @@ def main():
     check('8. no row when the board is no worse than the recorded reading',
           pour_guard.audit_pour_cuts(pcb, after, pcb, after, [net], baseline={net: oa}) == [])
 
-    print('9. a step without the flag that routes nothing')
-    d9 = os.path.join(td, 'idle')
-    os.makedirs(d9)
-    src9 = os.path.join(d9, 's2.kicad_pcb')
-    shutil.copy(dfr[1][0], src9)
-    shutil.copy(os.path.splitext(dfr[1][0])[0] + '.kicad_pro', os.path.splitext(src9)[0] + '.kicad_pro')
-    done = sorted(full[0][2]['routed_single'])[:3]      # step 1's, routed
-    out9 = os.path.join(d9, 'idle.kicad_pcb')
-    log, doc, mn = route(src9, out9, done)
-    check('9. the fixture: the step finds its nets already connected',
-          done and mn and mn.get('status') == 'already_connected', f'{done} {mn}')
-    check('9. it says the deferred audits are still owed, and which',
-          'STILL OWED: 2 earlier route step(s) deferred their end-of-run audits' in log
-          and mn.get('deferred_audits_owed') == r2['audits'], f'{mn}')
-    check('9. ...and leaves the record as it was', record(out9) == r2, f'{record(out9)}')
 
+#: rows 1-4 and 9 | rows 5-8; each half routes its own boards
+PARTS = [chained, apart]
+
+
+def _part(text):
+    i, _, n = text.partition('/')
+    try:
+        i, n = int(i), int(n)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f'--part wants I/N, got {text!r}')
+    if not 0 <= i < n:
+        raise argparse.ArgumentTypeError(f'--part {text}: need 0 <= I < N')
+    return i, n
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--part', type=_part, default=None, metavar='I/N',
+                    help='run every N-th of PARTS from the I-th (0-based)')
+    i, n = ap.parse_args().part or (0, 1)
+    parts = PARTS[i::n]
+    if not parts:
+        print('part is EMPTY -- nothing to run, asserting nothing')
+        return 0
+    td = tempfile.mkdtemp(prefix='defer_audits_')
+    for part in parts:
+        part(td)
     shutil.rmtree(td, ignore_errors=True)
     print()
     if FAILS:

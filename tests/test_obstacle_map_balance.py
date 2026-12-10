@@ -151,7 +151,9 @@ def stage_route(tmp):
     # congestion, never delete): the two-layer recipe stopped churning once
     # the engine gained pre-existing rip candidacy + the plain-net via rung --
     # it routes clean at ANY fatness on two layers. Single-layer restores real
-    # churn: 64 rips / 13 tap windows, maps still BALANCED.
+    # churn: 64 rips / 13 tap windows, maps still BALANCED. Its 2026-12-10
+    # narrowing to the auto-named and sheet nets (CHURN_ARGS' comment): 6 rips
+    # / 4 tap windows / 3 rescue commits, BALANCED, in 12 s rather than 505 s.
     rc, log = run_cmd(["py_router/route.py", content.CHURN_BOARD, out1]
                       + list(content.CHURN_ARGS),
                       ledger=True, fragility_off=True)
