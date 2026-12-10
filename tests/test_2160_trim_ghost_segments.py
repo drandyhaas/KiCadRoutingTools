@@ -16,7 +16,7 @@ that was still written (shorting_items and clearance violations).
 The test asserts the invariant, with its own negative control: without the
 swap list handed over the ghost must appear.
 
-    python3 tests/test_805_trim_ghost_segments.py
+    python3 tests/test_2160_trim_ghost_segments.py
 """
 import os
 import sys
@@ -144,7 +144,7 @@ def main():
     if FAILURES:
         print(f"\n{len(FAILURES)} failure(s): {', '.join(FAILURES)}")
         return 1
-    print('\ntest_805_trim_ghost_segments: all checks passed')
+    print('\ntest_2160_trim_ghost_segments: all checks passed')
     return 0
 
 

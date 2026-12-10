@@ -3,9 +3,8 @@
 The endgame restore rips the nets holding a stub victim's channel and
 requeues them. A requeued squatter that comes back partial loses up to
 (its pads - 1) connections; the restore gains at most (victim pads - 1).
-Measured on one card: a 2-pad victim's restore ripped a 19-pad power tree
-routed as signal copper, which came back with 17 of its connections open,
-so the board shipped 12 more opens than without the restore.
+A 2-pad victim can otherwise rip a many-pad net that comes back with most of
+its connections open.
 
 Rule: a squatter whose possible loss (its pads - 1) exceeds the restore's
 gain (sum over the victim's legs of leg pads - 1) is never ripped for it.
