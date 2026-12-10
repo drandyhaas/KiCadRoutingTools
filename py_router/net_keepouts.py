@@ -665,6 +665,12 @@ FINGER_EDGE_REACH = 2.0
 #: (a keying notch, a split connector) ends a run: the band does not bridge it.
 FINGER_RUN_BREAK = 2.0
 
+#: How far inward from a finger's inner end its EXIT runs (KICAD_FINGER_EXITS):
+#: room for the finger's own track to leave on its own layer and turn before
+#: any other net's via stands in its way -- two via pitches of the standard
+#: tier's 0.45 mm via at 0.1 mm clearance.
+FINGER_EXIT_MM = 1.0
+
 
 def derive_finger_bands(pcb_data) -> List[dict]:
     """The strip a mating edge connector's fingers occupy, from each finger's
@@ -683,6 +689,18 @@ def derive_finger_bands(pcb_data) -> List[dict]:
     * and the finger's own strip past its outer end, which its own net may
       not enter either (`finger_band` 'tail'): a finger is entered from its
       inner end.
+    * with KICAD_FINGER_EXITS on (a routing opt-in, env_knobs FINGER_EXITS),
+      each finger's EXIT (`finger_band` 'exit'): its column carried on from
+      its inner end FINGER_EXIT_MM inward, that no OTHER net's via may enter,
+      on every layer -- a via anywhere across the column stands in the way
+      of the finger's track down its middle. The fingers of a card's two faces stand in line, and a
+      via dropped at one face's finger tip stands in front of the finger on
+      the other face, whose only way off is straight inward: a board's pairs
+      to the connector dropped their vias at their fingers and left the
+      facing fingers of six nets walled in, while the human board runs every
+      finger's track straight in on its own layer and drops a via only at a
+      finger facing one of its own net. An exit is a routing preference, no
+      rule KiCad grades: check_drc and the keep-out audit leave it out.
 
     Regions carry clearance 0: they forbid copper overlap, the way KiCad
     grades a rule area, and a finger's own net reaches its finger down the
@@ -699,6 +717,8 @@ def derive_finger_bands(pcb_data) -> List[dict]:
         return []
     names = frozenset(n.name for nid, n in pcb_data.nets.items() if nid and n.name)
     out: List[dict] = []
+    import env_knobs
+    exits = bool(env_knobs.FINGER_EXITS)
     for ref, fp in mating:
         fingers = [p for p in fp.pads if pad_has_copper(p) and p.size_x > 0
                    and p.size_y > 0 and abs(getattr(p, 'rect_rotation', 0.0) or 0.0) < 1e-6
@@ -800,6 +820,16 @@ def derive_finger_bands(pcb_data) -> List[dict]:
                                 'nets': names - {own}, 'clearance': 0.0,
                                 'finger_band': 'column', 'ref': ref,
                                 'pad': p.pad_number})
+                    if exits:
+                        out.append({'name': f"finger exit {ref}.{p.pad_number} {layer}",
+                                    'rule': None,
+                                    'polygon': rect(lefts[i], rights[i],
+                                                    inner[i] - sign * FINGER_EXIT_MM, inner[i]),
+                                    'holes': [], 'layers': set(copper),
+                                    'tracks_allowed': True, 'vias_allowed': False,
+                                    'nets': names - {own}, 'clearance': 0.0,
+                                    'finger_band': 'exit', 'ref': ref,
+                                    'pad': p.pad_number})
                     if own:
                         out.append({'name': f"finger tail {ref}.{p.pad_number} {layer}",
                                     'rule': None,
@@ -1164,8 +1194,10 @@ def audit_items(pcb_data, segments, vias, keepouts):
         return bool(name) and binds(ko, name)
 
     for ko in keepouts:
-        if ko.get('edge_band'):
-            continue    # edge_rule_grade's, and KiCad reports it under another name
+        if ko.get('edge_band') or ko.get('finger_band') == 'exit':
+            # (edge_rule_grade's, and KiCad reports it under another name; a finger's exit is a routing
+            # preference, no rule KiCad grades)
+            continue
         if ko.get('layer_ban'):
             # a track ban covers the board: every bound-net track on one of
             # its layers is an item KiCad does not allow

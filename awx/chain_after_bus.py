@@ -16,7 +16,9 @@ the shared router, off in a plain autoroute run:
     supply ball the bus step's locked lanes box in;
   - KICAD_AUTOROUTE_LATER_RIP=1, KICAD_AUTOROUTE_LATER_ITERATIONS=3000000: the route passes after a rung's first may
     rip any copper the earlier passes laid, from a search budget of 3,000,000 iterations (docs/utilities.md);
-  - KICAD_RESCUE_TRIES_BY_PARTS=1: the rescue gives a net in k parts 2(k-1) gap tries (docs/rip-up-reroute.md).
+  - KICAD_RESCUE_TRIES_BY_PARTS=1: the rescue gives a net in k parts 2(k-1) gap tries (docs/rip-up-reroute.md);
+  - KICAD_FINGER_EXITS=1: each finger of a card edge keeps its exit -- its column, inward from its inner end -- free of
+    other nets' vias (docs/configuration.md).
 One already set in the environment is kept as it is.
 
 What runs is autoroute's own run_plan -- in the frame of the arrays the bus step served (autoroute.field_frame), as

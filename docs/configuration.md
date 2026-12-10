@@ -1061,6 +1061,18 @@ See [Rip-Up and Reroute](rip-up-reroute.md) for how failed routes trigger rip-up
 
 The options above are on both `route.py` and `route_diff.py` unless marked.
 
+**Finger exits (opt-in, `KICAD_FINGER_EXITS=1`).** The fingers of a card edge's two faces stand in line, so a via
+dropped at one face's finger tip stands in front of the finger on the other face, whose only way off is straight
+inward on its own layer. With the variable set, each finger of a mating edge connector keeps an EXIT: its column
+(the band `check_drc` grades another net's track in, to the midpoints with its neighbours) carried on from its inner
+end `net_keepouts.FINGER_EXIT_MM` (1 mm) inward, on every layer, that no other net's via may enter
+(`net_keepouts.derive_finger_bands`, `finger_band` `exit`). Every routing step honours it as it honours the strip
+itself. It is a routing preference, not a rule: `check_drc` and the run's keep-out audit leave it out. Measured on a
+board whose pairs to an edge connector dropped their vias at their fingers, the route step's first pass left 9 nets
+open, 8 of them at the connector, and the chain shipped 7; with the exits 3 (one at the connector) and 2, none a
+signal at the connector, the pair step coupling 16 pairs to 14. Off by default; the bus chain sets it
+(`awx_settings.CHAIN_ENV`).
+
 **Planning the nets together (opt-in, `KICAD_PLAN_TOGETHER=1`).** Routed one after another, each net takes the way
 that is best for it alone, and on a crowded board the ways close regions on one another: each net routes alone, and
 together some stay open whatever the order. With the variable set, `route.py` first finds whole routes for the run's
