@@ -11,14 +11,24 @@ narrowing that net alone where it must. A pair's lane is not: route.py lays a ne
 1. a lay with single lanes open and no violation: those lanes, named;
 2. ...not where one open lane is a pair's (either leg open);
 3. ...not where the lay made a violation;
-4. ...not a lay with nothing open, nor no lay at all.
+4. ...not a lay with nothing open, nor no lay at all;
+5. TWO BUSES' NETS MEETING on the merged board: the net of the bus LATER in the standing order is given back -- the
+   copper the step laid it taken off, the earlier bus's net and every other net's as they were (negotiated_buses.
+   give_back); with no standing order given, neither (named, as before).
 """
+import contextlib
+import io
+import json
 import os
 import sys
+import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'awx'))
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))
+BOARD = os.path.join(ROOT, 'kicad_files', 'qfn_interior_pads.kicad_pcb')
+if not os.path.isfile(BOARD):
+    raise SystemExit(f'BROKEN TEST: no board {BOARD}')
 
 import whole_route as wr  # noqa: E402
 
@@ -42,6 +52,57 @@ check('2. ...nor with both legs open', wr.router_left(lay(['CLK_P', 'CLK_N']), L
 check('3. ...not where the lay made a violation', wr.router_left(lay(['A0'], drc=1), LEGS) is None)
 check('4. ...not a lay with nothing open, nor none at all',
       wr.router_left(lay([]), LEGS) is None and wr.router_left(None, LEGS) is None)
+
+# 5. two buses' nets meeting: the later bus's net given back
+import negotiated_buses as nb  # noqa: E402
+from copy_board import copy_board  # noqa: E402
+from kicad_parser import parse_kicad_pcb  # noqa: E402
+SEG = """	(segment
+		(start {x0} {y0})
+		(end {x1} {y1})
+		(width 0.1)
+		(layer "B.Cu")
+		(net "{net}")
+		(uuid "{u}")
+	)
+"""
+with tempfile.TemporaryDirectory() as td:
+    board = os.path.join(td, 'in.kicad_pcb')
+    with contextlib.redirect_stdout(io.StringIO()):
+        copy_board(BOARD, board)
+    txt = open(board, encoding='utf-8').read()
+    laid = (SEG.format(x0=2, y0=2, x1=4, y1=2, net='INT1', u='00000000-0000-0000-0000-00000000aa01')
+            + SEG.format(x0=3, y0=1.95, x1=3, y1=4, net='INT2', u='00000000-0000-0000-0000-00000000aa02'))
+    end = txt.rstrip().rfind(')')
+
+    def merged(name):
+        o_ = os.path.join(td, name)
+        with contextlib.redirect_stdout(io.StringIO()):
+            copy_board(board, o_)
+        open(o_, 'w', encoding='utf-8').write(txt[:end] + laid + txt[end:])
+        return o_
+    cj = os.path.join(td, 'conflicts.json')
+    json.dump([{'type': 'segment-segment', 'net1': 'INT1', 'bus1': 'A', 'net2': 'INT2', 'bus2': 'B', 'layer': 'B.Cu',
+                'at': [3, 2]}], open(cj, 'w'))
+    nets_on = lambda p_: sorted({n.name for n in (lambda q: [q.nets[s_.net_id] for s_ in q.segments])(  # noqa: E731
+        parse_kicad_pcb(p_)) if n.name in ('INT1', 'INT2')})
+    o1 = merged('o1.kicad_pcb')
+    with contextlib.redirect_stdout(io.StringIO()):
+        g1 = nb.give_back(o1, board, cj, log=lambda *a: None, order=['A', 'B'])
+        left1 = nets_on(o1)
+    check('5. two buses\' nets meeting: the later bus\'s net given back, the earlier\'s kept',
+          g1 == ['INT2'] and left1 == ['INT1'], (g1, left1))
+    o2 = merged('o2.kicad_pcb')
+    with contextlib.redirect_stdout(io.StringIO()):
+        g2 = nb.give_back(o2, board, cj, log=lambda *a: None, order=['B', 'A'])
+        left2 = nets_on(o2)
+    check('5. ...the standing order the other way, the other net', g2 == ['INT1'] and left2 == ['INT2'], (g2, left2))
+    o3 = merged('o3.kicad_pcb')
+    with contextlib.redirect_stdout(io.StringIO()):
+        g3 = nb.give_back(o3, board, cj, log=lambda *a: None)
+        left3 = nets_on(o3)
+    check('5. ...no standing order given: neither, both named as before', g3 == [] and left3 == ['INT1', 'INT2'],
+          (g3, left3))
 
 print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)

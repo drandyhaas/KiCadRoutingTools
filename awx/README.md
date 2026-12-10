@@ -1056,7 +1056,15 @@ alone on its array a group of one:
    `conflicts.json`. One between a bus's net and another net gives the other
    net back (`give_back`): the copper the step laid it is taken off the
    merged board, and the net is left to the rest of the chain -- another
-   net's copper the step may take up, a bus net's never.
+   net's copper the step may take up, a bus net's never. ONE BETWEEN TWO
+   BUSES' NETS gives back the net of the bus LATER in the standing order --
+   the bus that planned round the other and laid after it, so the one that
+   met copper it should have gone round: its copper taken off the same way,
+   it stays the step's own, open for the group's router (a pair's leg the
+   whole route's again). A lane's repair re-escaped a memory bus's net into
+   another bus's track laid since: one via met it, and the whole group was
+   laid again at the advanced tier's sizes; given back, route.py joined that
+   net on the group's board in 33 s (`tests/test_622_router_left.py` 5).
 4. **The group's rounds.** With `--rounds` above one, a round that leaves
    the board short of clean (a net open, a violation, a ball walled in)
    sends what its buses' steps found at their ends back to the model
