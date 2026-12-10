@@ -17,6 +17,8 @@ turning rip-up off or freezing any copper.
   5. A prioritised net is still ripped when it is the only way through: B
      is blocked by A's input copper (A at priority 10), the run rips A,
      routes B and A again, and the board is complete and DRC clean.
+  6. autoroute --net-priority hands the specs to every route pass, and
+     without it none carries the flag.
 
     python3 tests/test_net_priority.py
 """
@@ -161,8 +163,34 @@ def _clean(path):
     return rcs
 
 
+def _autoroute():
+    sys.path.insert(0, os.path.join(ROOT, 'tests'))
+    import autoroute as AP
+    from test_1522_autoroute_fab_floor import RecordingChain
+
+    def passes(prio):
+        a = dict(layers=['F.Cu', 'B.Cu'], clearance=0.2, track=0.2, via=0.6,
+                 drill=0.3, grid=0.1, congested=False, power_nets=[], globs={},
+                 size_rungs=[dict(name='floor', clearance=0.2, track=0.2)])
+        if prio:
+            a['net_priority'] = prio
+        ch = RecordingChain()
+        ch.grade = lambda board: {'open': 1, 'drc': 0, 'open_nets': ['X']}
+        AP.route_passes(ch, a, a['layers'], ['1.0', '1.0'])
+        return [args for kind, _t, args in ch.runs if kind == 'route']
+
+    runs = passes(['CLK*:10', 'USB_*:5'])
+    check('6. autoroute hands --net-priority to every route pass',
+          runs and all(r[r.index('--net-priority') + 1:r.index('--net-priority') + 3]
+                       == ['CLK*:10', 'USB_*:5'] for r in runs if '--net-priority' in r)
+          and all('--net-priority' in r for r in runs), str(runs))
+    check('...and none carries it without the flag',
+          all('--net-priority' not in r for r in passes(None)))
+
+
 def main():
     _units()
+    _autoroute()
     tmp = tempfile.mkdtemp(prefix='tnp_')
     try:
         src = _board(tmp, 'cross', (10, 50))

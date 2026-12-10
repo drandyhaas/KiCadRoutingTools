@@ -3094,6 +3094,11 @@ Options:
                      board), as the skill routes the user's own rules. Such
                      a net lowers its class in the output project, and the
                      grade says it is at relaxed rules.
+  --net-priority GLOB:N [GLOB:N ...]
+                     Every route step's route.py --net-priority: the nets
+                     a glob names (priority N, default 0) are routed earlier
+                     and ripped later the higher N is; rip-up stays on for
+                     every net (see net-ordering.md).
   --floor-first      Start every step at the fab floor (the deepest tier)
                      instead of the standard tier with the floor below it
                      (#1522). Not with --board-rules.
