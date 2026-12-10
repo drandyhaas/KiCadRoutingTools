@@ -372,6 +372,12 @@ def _parse_dru_full(text: str, copper_layers: List[str]):
                 # #1843: read by position (area_clearance, design_rules.AreaIndex)
                 notes.append(f"rule '{name}': clearance {clearance_mm}mm scoped by "
                              f"a rule area -- handled by position (#1843)")
+            elif _names_a_part(condition):
+                # #2071: read pair by pair (check_drc, through the resolver);
+                # the route steps say what they honour of it
+                notes.append(f"rule '{name}': clearance {clearance_mm}mm scoped by "
+                             f"a part -- not a channel of this map; check_drc grades "
+                             f"it pair by pair (#2071)")
             elif order in _coupled_orders():
                 # #1293: read, but not here -- it binds a pair's P against
                 # its own N, which the pair step and check_drc resolve
@@ -389,6 +395,18 @@ def _parse_dru_full(text: str, copper_layers: List[str]):
             result[l] = clearance_mm
             orders[l] = order
     return result, track_rules, notes, skipped, orders
+
+
+def _names_a_part(condition) -> bool:
+    """#2071: the condition parses and reads which part an item belongs to
+    (`design_rules.part_scoped_clearance_rule`'s test)."""
+    if not condition:
+        return False
+    try:
+        from design_rules import Unsupported, _reads_part, parse_condition
+        return _reads_part(parse_condition(str(condition)))
+    except Unsupported:
+        return False
 
 
 def read_board_unmodelled_clearance_rules(board_path: str, copper_layers: List[str]
@@ -1222,8 +1240,11 @@ def install_track_clearances(config, track_clearances, input_file,
 # literal a wildcard), joined by && || !. A rule with a layer clause, a layer,
 # area, diff-pair or coupled term stays out (layer and coupled rules have their
 # own channels; the rest is #865), and so does a pad-scoped term, memberOfFootprint
-# or Pad_Number: this channel prices a net and a pad type, never one pad. Such a
-# rule is NOT GRADED by check_drc, which tags the violations it may make legal
+# or Pad_Number: this channel prices a net and a pad type, never one pad. A rule
+# naming a part (Reference, memberOfFootprint, #2071) is graded pair-exact by
+# check_drc through the resolver and kept out of by the route steps
+# (`net_keepouts.derive_part_clearance_keepouts`); one naming only a pad number
+# is NOT GRADED by check_drc, which tags the violations it may make legal
 # `unverified`, reading the pad's own number (`design_rules.rule_may_match`).
 #
 # The grader reads it PAIR-EXACT (`ScopedClearanceRules.pair_value`). The
@@ -1289,6 +1310,32 @@ def strip_keep_apart(node):
     return node
 
 
+_DISTINCT_NETS = (('cmp', '!=', ('prop', 'A', 'net'), ('prop', 'B', 'net')),
+                  ('cmp', '!=', ('prop', 'B', 'net'), ('prop', 'A', 'net')))
+
+
+def strip_distinct_nets(node):
+    """A clearance condition without its `A.Net != B.Net` conjuncts.
+
+    KiCad tests clearance only between items on different nets, so the term
+    is true for every pair a clearance rule is asked about; KiCad's own
+    custom-rule examples carry it (`A.NetClass == 'HV' && A.Net != B.Net`).
+    Left in, it is a two-item comparison the scoped channel does not admit,
+    and the whole rule went NOT GRADED and unrouted. Only `&&` conjuncts are
+    dropped; a term under `||` or `!` is kept, and so is the node itself when
+    nothing else is left (an unconditioned rule is not this channel's)."""
+    if not (isinstance(node, tuple) and node and node[0] == 'and'):
+        return node
+    kept = [c for c in (strip_distinct_nets(c) for c in node[1:])
+            if c not in _DISTINCT_NETS]
+    if not kept:
+        return node
+    out = kept[0]
+    for k in kept[1:]:
+        out = ('and', out, k)
+    return out
+
+
 def _coupled_graded_orders(text: str) -> frozenset:
     """The file positions of the rules check_drc's coupled-pair channel
     grades (#1293): parsed as `design_rules.parse_dru` parses them, and kept
@@ -1317,6 +1364,7 @@ def _condition_is_scoped(src: str) -> bool:
         node = strip_keep_apart(node)
     elif terms != (False, False):
         return False
+    node = strip_distinct_nets(node)
     return (node is not None and _scoped_node_ok(node)
             and _parse_track_condition(src) is None)
 
@@ -1336,6 +1384,7 @@ def is_scoped_clearance_rule(rule) -> bool:
     # binds every pair that reads so except a pair's own partner
     cond = (strip_keep_apart(rule.condition) if rule.keep_apart is True
             else rule.condition)
+    cond = strip_distinct_nets(cond)
     return ('min' in spec and not rule.unsupported and rule.coupled is False
             and rule.keep_apart in (False, True)
             and (rule.layer_clause is None or _copper_layer_clause(rule.layer_clause))
@@ -1395,8 +1444,10 @@ class ScopedClearanceRules:
         self._layer_pair_memo: Dict[tuple, Optional[Tuple[float, str, int]]] = {}
         self._ruled_memo: Dict[tuple, tuple] = {}
         # #1897: the "keep pairs apart" rules, read without their coupled term
-        self._apart = {id(r): strip_keep_apart(r.condition)
+        self._apart = {id(r): strip_distinct_nets(strip_keep_apart(r.condition))
                        for r in self.rules if r.keep_apart}
+        # the condition each rule is read by, without `A.Net != B.Net`
+        self._cond = {id(r): strip_distinct_nets(r.condition) for r in self.rules}
         self._partner_memo: Dict[tuple, bool] = {}
 
     @classmethod
@@ -1491,7 +1542,8 @@ class ScopedClearanceRules:
         if r.keep_apart:
             return (not exempt and _rule_matches(r, a, b, layer, self.dr.copper_layers,
                                                  ctx, condition=self._apart[id(r)]))
-        return _rule_matches(r, a, b, layer, self.dr.copper_layers, ctx)
+        return _rule_matches(r, a, b, layer, self.dr.copper_layers, ctx,
+                             condition=self._cond.get(id(r)))
 
     def pair_value(self, net_a: int, type_a: str, net_b: int, type_b: str,
                    pad_type_a: Optional[str] = None, pad_type_b: Optional[str] = None,
@@ -1738,6 +1790,30 @@ class ScopedClearanceInstall:
                     self._held.add((name, (self.sc._sig(net_id), pad_type)))
         return max(rule_max, cp)
 
+    def stamps_never_hold(self, config) -> bool:
+        """Whether no `stamp` of this install can record a held-up relaxing
+        rule under `config`: every rule's value (pinned up to the fab floor)
+        is at least the widest class value a stamp compares one with. A stamp
+        then reads the install and writes only its memos, so two builds that
+        stamp different obstacle sets leave it in the same state."""
+        widest = max([config.clearance]
+                     + list((config.net_clearances or {}).values()))
+        return all(max(r.constraints['clearance']['min'], self.fab_floor) >= widest
+                   for r in self.sc.rules)
+
+    def fingerprint(self, config, keep) -> tuple:
+        """What every stamp of this install depends on, by value: the rule
+        set, the fab floor and the routed GROUPS (rule signature and class
+        value of each representative) -- a stamp is a max over the groups and
+        reads a representative through nothing else. Two installs with equal
+        fingerprints stamp every obstacle alike. `keep` holds the rule set,
+        compared by identity."""
+        keep.append(self.sc)
+        nc = config.net_clearances or {}
+        return ('scoped', id(self.sc), self.fab_floor,
+                tuple(sorted({(repr(self.sc._sig(r)), nc.get(r)) for r in self.reps},
+                             key=repr)))
+
     @property
     def max_value(self) -> float:
         """The widest value any scoped rule can price a pair at."""
@@ -1895,6 +1971,153 @@ def install_scoped_clearances(config, input_file, pcb_data, routed_net_ids=None,
                   f"{f' on {r.layer_clause}' if r.layer_clause else ''}"
                   f" -- replaces the class value; "
                   f"a relaxing one only as far as every routed net allows")
+
+
+#: The obstacle item kinds a route-group requirement row is taken against:
+#: what a routed track or via meets on the board.
+_GROUP_OBSTACLES = (('track', None), ('via', None), ('pad', 'smd'),
+                    ('pad', 'thru_hole'), (GRAPHIC_OBSTACLE, None))
+
+
+def scoped_route_groups(pcb_data, board_path: Optional[str] = None,
+                        net_ids=None) -> List[dict]:
+    """The nets of a routing call that a class/type-scoped .kicad_dru
+    clearance rule (#1491) needs routed in SEPARATE route.py steps, or []
+    when one step serves them all.
+
+    A routing call stamps each obstacle ONCE, at the widest clearance any
+    routed net needs against it (`ScopedClearanceInstall`: "maxed over the
+    routed set"). A rule that keeps two groups of nets apart -- "fast lines
+    keep 1 mm from the comparator inputs" -- then reaches every net the call
+    routes: in one `--nets '*'` call every fast pad is stamped at 1 mm because
+    the comparator inputs are routed too, and that 1 mm walls in the fast
+    nets beside it, which need only the class clearance from each other
+    (shift registers whose inputs and outputs alternate on a 0.65 mm pitch:
+    every pin boxed in). Nothing is wrong with the rule; the call mixes nets
+    that need different clearances against the same copper.
+
+    Each routed net's REQUIREMENT ROW is what the scoped rules ask of its
+    tracks and vias against every kind of item of every net on the board
+    (None where no rule binds). Nets with one row are priced exactly by one
+    call; a call whose nets have different rows over-prices some of them.
+    Returns one group per distinct row when there is more than one and a
+    rule binds at least one: ``{'nets': [net ids], 'names': [...], 'rules':
+    [rule names binding the group], 'bound': bool}``, the groups a rule binds
+    first (fewest nets first), the nets no rule binds last. ``net_ids``: the
+    call's nets (default every named net)."""
+    sc = ScopedClearanceRules.for_board(pcb_data, board_path)
+    if sc is None:
+        return []
+    names = {int(nid): n.name for nid, n in (getattr(pcb_data, 'nets', None) or {}).items()
+             if nid and getattr(n, 'name', None)}
+    routed = sorted(int(n) for n in (net_ids if net_ids is not None else names)
+                    if int(n or 0) in names)
+    if not routed:
+        return []
+    reps = {}
+    for nid in sorted(names):
+        reps.setdefault(sc.net_signature(nid), nid)
+    columns = sorted(reps.values())
+    rows, rules_of = {}, {}
+
+    def row(nid):
+        sig = sc.net_signature(nid)
+        if sig in rows:
+            return rows[sig]
+        out, bound_by = [], set()
+        for j in columns:
+            best = None
+            for rt in _ROUTED_TYPES:
+                for ot, pt in _GROUP_OBSTACLES:
+                    got = sc.pair_value(nid, rt, j, ot, None, pt, stamp=True)
+                    if got is not None:
+                        best = got[0] if best is None else max(best, got[0])
+                        bound_by.add(got[1])
+            out.append(best)
+        rows[sig] = tuple(out)
+        rules_of[rows[sig]] = rules_of.get(rows[sig], set()) | bound_by
+        return rows[sig]
+
+    groups: Dict[tuple, List[int]] = {}
+    for nid in routed:
+        groups.setdefault(row(nid), []).append(nid)
+    if len(groups) < 2:
+        return []
+    out = [{'nets': g, 'names': [names[n] for n in g],
+            'rules': sorted(rules_of.get(r, ())),
+            'bound': any(v is not None for v in r)}
+           for r, g in groups.items()]
+    if not any(g['bound'] for g in out):
+        return []
+    out.sort(key=lambda g: (not g['bound'], len(g['nets']), g['nets'][0]))
+    return out
+
+
+def route_groups_spanned(groups: List[dict], net_ids) -> List[int]:
+    """The indices of `groups` (scoped_route_groups) a call routing
+    `net_ids` takes nets from: two or more is a call the rule over-prices."""
+    ids = {int(n) for n in net_ids or ()}
+    return [i for i, g in enumerate(groups) if ids & set(g['nets'])]
+
+
+def scoped_widening_nets(config, pcb_data, routed_net_ids, candidate_ids,
+                         net_clearances=None) -> List[int]:
+    """The `candidate_ids` that would raise a scoped stamp (#1491) if a call
+    routing `routed_net_ids` routed them too.
+
+    A pre-existing net the call may rip and re-route joins its routed set, and
+    the stamps are maxed over that set. A net an EARLIER step routed in
+    another route group (scoped_route_groups) would bring back the pricing the
+    split took out: routing the fast nets after the comparator inputs, every
+    fast pad was stamped at the inputs' 1 mm again because the inputs were rip
+    candidates, and the shift registers' pins were walled in exactly as in one
+    mixed call. A candidate whose rows add nothing (a net no rule binds, or
+    one priced as the routed nets already are) is not returned.
+
+    Compared stamp by stamp -- `ScopedClearanceInstall.stamp`, and
+    `stamp_layered` on each layer a scoped rule names -- for every obstacle
+    signature on the board and every item kind a track or via meets, between
+    the install over `routed_net_ids` and the same install with the
+    candidate's group added. Where no rule binds, the value is the class value
+    the stamp itself falls back to."""
+    inst = getattr(config, 'scoped_clearance', None)
+    if inst is None or not candidate_ids:
+        return []
+    from types import SimpleNamespace
+    sc, floor = inst.sc, inst.fab_floor
+    nc = dict(net_clearances if net_clearances is not None
+              else (getattr(config, 'net_clearances', None) or {}))
+    clr = config.clearance
+    view = SimpleNamespace(clearance=clr, net_clearances=nc,
+                           layer_clearances=getattr(config, 'layer_clearances', None))
+    base = ScopedClearanceInstall(sc, routed_net_ids, nc, floor)
+    columns: Dict[tuple, int] = {}
+    for nid in [0] + sorted(int(n) for n in (getattr(pcb_data, 'nets', None) or {})):
+        columns.setdefault((sc._sig(nid), nc.get(nid)), nid)
+    kinds = (None, 'smd', 'thru_hole', GRAPHIC_OBSTACLE)
+    layers = [None] + sorted(sc.layered_layers or ())
+
+    def value(x, j, pt, layer):
+        s = x.stamp(j, pt, view)
+        v = (max([clr, nc.get(j, clr)] + [nc.get(r, clr) for r in x.reps])
+             if s is None else s)
+        if layer is not None:
+            sl = x.stamp_layered(j, pt, layer, view)
+            if sl is not None:
+                v = sl
+        return v
+
+    widens: Dict[tuple, bool] = {}
+    out = []
+    for c in candidate_ids:
+        key = (sc._sig(c), nc.get(c))
+        if key not in widens:
+            trial = ScopedClearanceInstall(sc, list(base.reps) + [int(c)], nc, floor)
+            widens[key] = any(value(trial, j, pt, L) > value(base, j, pt, L) + 1e-9
+                              for j in columns.values() for pt in kinds for L in layers)
+        if widens[key]:
+            out.append(int(c))
+    return out
 
 
 def scoped_clearance_report(config) -> List[dict]:

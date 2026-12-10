@@ -251,6 +251,9 @@ def main():
         opts.floor_first.SetValue(True)
         opts.keep_placement.SetValue(True)
         opts.write_fill.SetValue(True)
+        # the bus step's box, away from its default (routing_defaults.BUS_STEP)
+        from kicad_routing_plugin.autoroute_gui import DEFAULT_BUS_STEP
+        opts.bus_step.SetValue(not DEFAULT_BUS_STEP)
         saved = get_dialog_settings(dlg)
         dlg2 = RoutingDialog(None, parse_kicad_pcb(board), board)
         try:
@@ -259,7 +262,7 @@ def main():
             restore_dialog_settings(dlg2, saved)
             want = {'finish': True, 'effort_factor': 3.5, 'plane_layer_cost': 2.5,
                     'board_rules': True, 'floor_first': True, 'keep_placement': True,
-                    'write_fill': True}
+                    'bus_step': not DEFAULT_BUS_STEP, 'write_fill': True}
             got2 = dlg2.autoroute_tab.get_config()
             if got2 != want:
                 bad.append(f"autoroute options: restored {got2}, want {want}")
@@ -271,6 +274,99 @@ def main():
             print("  Auto tab restore: OK (legacy page index and label options, "
                   "pages by name, autoroute options by value)")
         dlg.autoroute_tab.reset_to_defaults()
+        restore_dialog_settings(dlg, settings)
+
+    # 8. The Bus tab: the page right after Fanout, restored by name, and its
+    #    options -- route_bus.py's own and the step's python -- by value; the
+    #    per-step reset puts every run option back to the CLI's default and
+    #    keeps the python (a setting of the machine, not of a step).
+    if settings is not None:
+        from kicad_routing_plugin.tab_names import MAIN_PAGES
+        import routing_defaults as rd
+        bad = []
+        pages = [dlg.notebook.GetPageText(i) for i in range(dlg.notebook.GetPageCount())]
+        if pages != list(MAIN_PAGES) or pages.index('Bus') != pages.index('Fanout') + 1:
+            bad.append(f"pages {pages}, want {list(MAIN_PAGES)} with Bus after Fanout")
+        restore_dialog_settings(dlg, dict(settings, active_tab_name='Bus', active_tab=0))
+        if dlg.notebook.GetPageText(dlg.notebook.GetSelection()) != 'Bus':
+            bad.append("the Bus page is not restored by name")
+        want = {'rounds': 1, 'feedback_rounds': 2, 'k': 12, 'inproc': True, 'pack': True,
+                'round_edits': '/x/edits.json', 'fanout_track_width_check': True,
+                'fanout_track_width': 0.0975, 'bus_python': '/x/python3'}
+        dlg.bus_tab.set_config(want)
+        saved = get_dialog_settings(dlg)
+        dlg2 = RoutingDialog(None, parse_kicad_pcb(board), board)
+        try:
+            restore_dialog_settings(dlg2, saved)
+            got = dlg2.bus_tab.get_config()
+            got['fanout_track_width'] = round(got['fanout_track_width'], 4)
+            if got != want:
+                bad.append(f"bus options: restored {got}, want {want}")
+            dlg2.reset_params_to_defaults()
+            got = dlg2.bus_tab.get_config()
+            reset_want = dict(want, rounds=rd.BUS_ROUNDS, feedback_rounds=rd.BUS_FEEDBACK_ROUNDS,
+                              k=0, inproc=False, pack=False, round_edits='',
+                              fanout_track_width_check=False)
+            got['fanout_track_width'] = round(got['fanout_track_width'], 4)
+            if got != reset_want:
+                bad.append(f"after reset_params_to_defaults: {got}, want {reset_want}")
+            # A file saved before an option existed: its bus options lack the
+            # key, and restore leaves that control as it stands (here, as the
+            # reset left it) with every other option restored.
+            older = dict(saved, bus_options={k: v for k, v in saved['bus_options'].items()
+                                             if k != 'pack'})
+            restore_dialog_settings(dlg2, older)
+            got = dlg2.bus_tab.get_config()
+            got['fanout_track_width'] = round(got['fanout_track_width'], 4)
+            if got != dict(want, pack=False):
+                bad.append(f"bus options without 'pack': restored {got}, "
+                           f"want {dict(want, pack=False)}")
+        finally:
+            dlg2.Destroy()
+        if bad:
+            failures.append("Bus tab: " + "; ".join(bad))
+        else:
+            print("  Bus tab: OK (after Fanout, restored by name, options by value, the "
+                  "per-step reset to the CLI's defaults keeping the python, a file "
+                  "without an option's key restored)")
+        dlg.bus_tab.set_config({'bus_python': ''})
+        dlg.bus_tab.reset_to_defaults()
+        restore_dialog_settings(dlg, settings)
+
+    # 9. The Fanout tab's QFN lattice option (experimental): off in a fresh
+    #    dialog, its options restored by value, the per-step reset back to
+    #    qfn_lattice.py's omitted flags (off, no partners, 'off', no cap room).
+    if settings is not None:
+        bad = []
+        qo = dlg.fanout_tab.qfn_options
+        off = {'qfn_lattice': False, 'lattice_partners': '', 'lattice_escalation': 'off',
+               'lattice_cap_room': False}
+        if settings.get('fanout_qfn_lattice') != off:
+            bad.append(f"a fresh dialog saves {settings.get('fanout_qfn_lattice')}, want {off}")
+        want = {'qfn_lattice': True, 'lattice_partners': 'J1 J2', 'lattice_escalation': 'board',
+                'lattice_cap_room': True}
+        qo.set_lattice_config(want)
+        saved = get_dialog_settings(dlg)
+        dlg2 = RoutingDialog(None, parse_kicad_pcb(board), board)
+        try:
+            restore_dialog_settings(dlg2, saved)
+            got = dlg2.fanout_tab.qfn_options.lattice_config()
+            if got != want:
+                bad.append(f"lattice options: restored {got}, want {want}")
+            if not dlg2.fanout_tab.qfn_options.lattice_partners.IsEnabled():
+                bad.append("restored on, its controls still greyed")
+            dlg2.reset_params_to_defaults()
+            got = dlg2.fanout_tab.qfn_options.lattice_config()
+            if got != off:
+                bad.append(f"after reset_params_to_defaults: {got}, want {off}")
+        finally:
+            dlg2.Destroy()
+        if bad:
+            failures.append("QFN lattice option: " + "; ".join(bad))
+        else:
+            print("  QFN lattice option: OK (off in a fresh dialog, options restored by "
+                  "value, the per-step reset to the CLI's omitted flags)")
+        qo.set_lattice_config(off)
         restore_dialog_settings(dlg, settings)
 
     dlg.Destroy()

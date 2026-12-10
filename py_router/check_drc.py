@@ -1002,6 +1002,63 @@ def _segment_to_polys_distance(x1: float, y1: float, x2: float, y2: float, polys
 _GRAPHIC_EFFECTIVE_NETS = None  # set per check run by _build_graphic_unification
 
 
+_GRID_EPS = 1e-5   # mm: a box is grown past any rounding of the distance it stands for
+
+
+class _BoxGrid:
+    """A uniform grid of axis-aligned boxes. `near(box)` yields, once each, every
+    item whose box shares a cell with `box` -- a superset of the items whose
+    boxes overlap it, which the caller then tests exactly."""
+
+    def __init__(self, cell=2.0):
+        self.cell = cell
+        self.cells = {}
+
+    def _span(self, box):
+        c = self.cell
+        return (range(int(math.floor(box[0] / c)), int(math.floor(box[2] / c)) + 1),
+                range(int(math.floor(box[1] / c)), int(math.floor(box[3] / c)) + 1))
+
+    def add(self, item, box):
+        xs, ys = self._span(box)
+        for i in xs:
+            for j in ys:
+                self.cells.setdefault((i, j), []).append(item)
+
+    def near(self, box):
+        xs, ys = self._span(box)
+        seen = set()
+        for i in xs:
+            for j in ys:
+                for item in self.cells.get((i, j), ()):
+                    if id(item) not in seen:
+                        seen.add(id(item))
+                        yield item
+
+
+def _seg_box(s, reach):
+    """A segment's bounding box grown by `reach` (plus `_GRID_EPS`): anything
+    within `reach` of the segment lies inside it."""
+    r = reach + _GRID_EPS
+    return (min(s.start_x, s.end_x) - r, min(s.start_y, s.end_y) - r,
+            max(s.start_x, s.end_x) + r, max(s.start_y, s.end_y) + r)
+
+
+def _pad_reach_box(pad):
+    """A box holding all of a pad's copper as `point_to_pad_distance` models
+    it: its custom polygons' vertices, else its (possibly tilted, possibly
+    rounded) rect, which lies within hypot(half sizes) of its centre."""
+    polys = getattr(pad, 'polygons', None)
+    if polys:
+        xs = [x for poly in polys for x, _ in poly]
+        ys = [y for poly in polys for _, y in poly]
+        if xs:
+            return (min(xs) - _GRID_EPS, min(ys) - _GRID_EPS,
+                    max(xs) + _GRID_EPS, max(ys) + _GRID_EPS)
+    r = math.hypot(pad.size_x / 2.0, pad.size_y / 2.0) + _GRID_EPS
+    return (pad.global_x - r, pad.global_y - r, pad.global_x + r, pad.global_y + r)
+
+
 def _build_graphic_unification(pcb_data):
     """Set the module-level map `check_drc` reads. See `graphic_effective_nets`."""
     global _GRAPHIC_EFFECTIVE_NETS, _GRAPHIC_OWN_PAD_NETS, _FOOTPRINT_OWN_COPPER_NETS
@@ -1098,9 +1155,15 @@ def graphic_effective_nets(pcb_data, include_mutable=True):
             i = parent[i]
         return i
 
-    for i in range(len(graphics)):
-        for j in range(i + 1, len(graphics)):
-            if seg_seg_touch(graphics[i], graphics[j]):
+    # Only pairs whose boxes, each grown by its own reach, can meet are tested
+    # (`_BoxGrid`); every test that could pass still runs, exactly as before.
+    # All pairs was 4e9 tests on a board of 89k art segments.
+    by_layer = {}
+    for i, g in enumerate(graphics):
+        by_layer.setdefault(g.layer, _BoxGrid()).add(i, _seg_box(g, g.width / 2.0 + 1e-6))
+    for i, g in enumerate(graphics):
+        for j in by_layer[g.layer].near(_seg_box(g, g.width / 2.0 + 1e-6)):
+            if j > i and seg_seg_touch(g, graphics[j]):
                 parent[find(i)] = find(j)
 
     clusters = {}
@@ -1114,6 +1177,21 @@ def graphic_effective_nets(pcb_data, include_mutable=True):
         for _fsh in filled_graphic_shapes(pcb_data):
             for _fm in _fsh.members:
                 shape_of[id(_fm)] = _fsh
+
+    # The copper a graphic can touch, indexed once: each candidate below still
+    # takes the exact test it always did, so the answer is unchanged.
+    track_grid = {}
+    for sg in pcb_data.segments:
+        if not getattr(sg, 'graphic', False):
+            track_grid.setdefault(sg.layer, _BoxGrid()).add(sg, _seg_box(sg, sg.width / 2.0))
+    via_grid = _BoxGrid()
+    for v in pcb_data.vias:
+        r = (v.size or 0.5) / 2.0
+        via_grid.add(v, (v.x - r, v.y - r, v.x + r, v.y + r))
+    pad_grid = _BoxGrid()
+    for pads in pcb_data.pads_by_net.values():
+        for pd in pads:
+            pad_grid.add(pd, _pad_reach_box(pd))
 
     for root, members in clusters.items():
         eff = {g.net_id for g in members}
@@ -1144,7 +1222,8 @@ def graphic_effective_nets(pcb_data, include_mutable=True):
                 # the clearance violation KiCad reports.
                 chw = copper_width(g) / 2.0
                 # touching routed/input segments
-                for sg in pcb_data.segments:
+                _grid = track_grid.get(g.layer)
+                for sg in (_grid.near(_seg_box(g, chw + 1e-6)) if _grid else ()):
                     if getattr(sg, 'graphic', False) or sg.layer != g.layer:
                         continue
                     if _seg_seg_distance(g, sg) <= chw + sg.width / 2.0 + 1e-6:
@@ -1156,7 +1235,7 @@ def graphic_effective_nets(pcb_data, include_mutable=True):
                             continue
                         eff.add(sg.net_id)
                 # touching vias (barrel spans all layers)
-                for v in pcb_data.vias:
+                for v in via_grid.near(_seg_box(g, chw + 1e-6)):
                     if _pt_seg_d(v.x, v.y, g) <= chw + (v.size or 0.5) / 2.0 + 1e-6:
                         if _sh is not None and _sh.contains(v.x, v.y):
                             continue
@@ -1173,17 +1252,16 @@ def graphic_effective_nets(pcb_data, include_mutable=True):
             if _owner:
                 _own_pads = ({id(p) for p in _ofp.pads} if _ofp is not None
                              else set())
-            for pads in pcb_data.pads_by_net.values():
-                for pd in pads:
-                    if _own_pads is not None and id(pd) not in _own_pads:
-                        continue
-                    lys = pd.layers or []
-                    if g.layer not in lys and '*.Cu' not in lys:
-                        continue
-                    mid_d = min(point_to_pad_distance(g.start_x, g.start_y, pd),
-                                point_to_pad_distance(g.end_x, g.end_y, pd))
-                    if mid_d <= hw + 1e-6:
-                        eff.add(pd.net_id)
+            for pd in pad_grid.near(_seg_box(g, hw + 1e-6)):
+                if _own_pads is not None and id(pd) not in _own_pads:
+                    continue
+                lys = pd.layers or []
+                if g.layer not in lys and '*.Cu' not in lys:
+                    continue
+                mid_d = min(point_to_pad_distance(g.start_x, g.start_y, pd),
+                            point_to_pad_distance(g.end_x, g.end_y, pd))
+                if mid_d <= hw + 1e-6:
+                    eff.add(pd.net_id)
         eff = frozenset(eff)
         for g in members:
             out[id(g)] = eff
@@ -1338,7 +1416,7 @@ class FilledGraphic:
 
     def contains(self, x, y) -> bool:
         """Is (x, y) inside the copper? A circle by its TRUE radius (the ring is
-        an inscribed 16-gon), anything else by even-odd on the ring."""
+        an inscribed polygon), anything else by even-odd on the ring."""
         x0, y0, x1, y1 = self._bbox
         if self.circle is not None:
             cx, cy, r = self.circle
@@ -1373,7 +1451,7 @@ class FilledGraphic:
         return best
 
 
-def filled_graphic_shapes(pcb_data) -> List[FilledGraphic]:
+def filled_graphic_shapes(pcb_data, segments=None) -> List[FilledGraphic]:
     """Every FILLED copper graphic on the board, one record each (#1181).
 
     A filled shape is parsed into its perimeter segments (`Segment.graphic_ring`
@@ -1382,9 +1460,13 @@ def filled_graphic_shapes(pcb_data) -> List[FilledGraphic]:
     shield, esp_prog U2's tab) and check_drc, measuring only to the strokes,
     graded the short clean. The obstacle map stamps these interiors and
     check_drc grades containment in them.
+
+    `segments`: read these instead of every segment on the board -- a subset in
+    board order (one net's) gives exactly the shapes of the whole-board answer
+    whose members it holds, in the same order.
     """
     out: Dict[tuple, FilledGraphic] = {}
-    for sg in pcb_data.segments:
+    for sg in (pcb_data.segments if segments is None else segments):
         ring = getattr(sg, 'graphic_ring', None)
         if not ring or len(ring) < 3:
             continue
@@ -4264,7 +4346,7 @@ def _graphic_samples(shape, step: float = 0.05):
     Uses the stroke AS DRAWN (`drawn_width`), not the obstacle width: a filled
     shape drawn at stroke 0 is modelled at TRACK_WIDTH, which would add a
     phantom 0.15 mm reach. A circle is sampled on its TRUE curve, because the
-    16-gon's chord midpoints sit 1.9%·r inside it.
+    inscribed polygon's chord midpoints sit inside it.
     """
     segs = shape['segs']
     s0 = segs[0]
@@ -5896,6 +5978,28 @@ def _keepout_area_layers(ko, routing_layers):
     return [l for l in routing_layers if l in out]
 
 
+def _keepout_region(ko):
+    """A rule area's region as `keepout_census` grades it -- the outer outline
+    minus its holes, prepared -- or None when it is empty."""
+    import shapely
+    from shapely.geometry import Polygon
+    from shapely.validation import make_valid
+    region = Polygon(ko['polygon'],
+                     [h for h in (ko.get('holes') or ()) if len(h) >= 3])
+    if not region.is_valid:
+        # a self-touching outline: keep its areal parts (make_valid can
+        # hand back a collection carrying stray lines, which has no
+        # boundary to measure against)
+        from geometry_utils import areal_parts
+        from shapely.geometry import MultiPolygon
+        parts = areal_parts(make_valid(region))
+        region = parts[0] if len(parts) == 1 else MultiPolygon(parts)
+    if region.is_empty:
+        return None
+    shapely.prepare(region)
+    return region
+
+
 def keepout_census(pcb_data, routing_layers, tol=FP_EPS_MM, net_ids=None,
                    segments=None, vias=None, areas=None):
     """Copper inside a keep-out RULE AREA (`(zone ... (keepout ...))`).
@@ -5940,8 +6044,6 @@ def keepout_census(pcb_data, routing_layers, tol=FP_EPS_MM, net_ids=None,
     if not kos:
         return []
     import shapely
-    from shapely.geometry import Polygon, Point
-    from shapely.validation import make_valid
     from shapely.ops import nearest_points
 
     def _net(nid):
@@ -5969,19 +6071,9 @@ def keepout_census(pcb_data, routing_layers, tol=FP_EPS_MM, net_ids=None,
         vr = np.array([v.size for v in vias], dtype=np.float64) / 2.0
     rows = []
     for ko in kos:
-        region = Polygon(ko['polygon'],
-                         [h for h in (ko.get('holes') or ()) if len(h) >= 3])
-        if not region.is_valid:
-            # a self-touching outline: keep its areal parts (make_valid can
-            # hand back a collection carrying stray lines, which has no
-            # boundary to measure against)
-            from geometry_utils import areal_parts
-            from shapely.geometry import MultiPolygon
-            parts = areal_parts(make_valid(region))
-            region = parts[0] if len(parts) == 1 else MultiPolygon(parts)
-        if region.is_empty:
+        region = _keepout_region(ko)
+        if region is None:
             continue
-        shapely.prepare(region)
         boundary = region.boundary
         bx0, by0, bx1, by1 = region.bounds
         layers = _keepout_area_layers(ko, routing_layers)
@@ -6098,7 +6190,8 @@ def copper_keepout_gate(pcb_data, net_keepouts=None):
       `net_keepouts.audit_items`, the geometry the end-of-run audit and
       KiCad's items_not_allowed read.
     Copper is the centreline grown by half its width (a via: its disk), as
-    KiCad grades a rule area; no clearance is added.
+    KiCad grades a rule area; no clearance is added, but for a part's
+    clearance region (#2071), whose own `clearance` is the distance kept.
 
     Returns None when nothing on the board forbids copper (the caller adds no
     test), else `refuses(segments=(), vias=())` -> the reason the first
@@ -6117,8 +6210,11 @@ def copper_keepout_gate(pcb_data, net_keepouts=None):
     if not plain and not netko:
         return None
     plain_boxes = [_ring_box(ko['polygon']) for ko in plain]
-    net_boxes = [None if ko.get('layer_ban') else _ring_box(ko['polygon'])
-                 for ko in netko]
+    # a part's clearance region (#2071) keeps copper its `clearance` off
+    # the ring, as `audit_items` reads it
+    net_boxes = [None if ko.get('layer_ban') else tuple(
+        v + (float(ko.get('clearance') or 0.0) * (1 if i > 1 else -1))
+        for i, v in enumerate(_ring_box(ko['polygon']))) for ko in netko]
 
     def refuses(segments=(), vias=()):
         segs = [s for s in segments if not getattr(s, 'graphic', False)]
@@ -6149,6 +6245,35 @@ def copper_keepout_gate(pcb_data, net_keepouts=None):
                         f"{ko.get('name') or '(unnamed)'}")
         return ''
 
+    # The board rule areas that forbid every track on a layer, built on the
+    # first question about that layer: a finger column or tail binds some
+    # nets only (#2022), so it is left to `refuses`.
+    _ban = {}
+
+    def track_banned_at(layer, xs, ys):
+        """Per point: whether it lies in or on a board rule area forbidding
+        tracks on `layer`. A track whose centreline passes through such a
+        point is one `refuses` turns down (its census distance is 0), so a
+        caller may skip every other test of that track; False says nothing."""
+        regions = _ban.get(layer)
+        if regions is None:
+            routing = list(getattr(bi, 'copper_layers', None) or ())
+            regions = _ban[layer] = [
+                r for r in (_keepout_region(ko) for ko in plain
+                            if not ko.get('tracks_allowed', True)
+                            and ko.get('finger_band') not in ('column', 'tail')
+                            and layer in _keepout_area_layers(ko, routing))
+                if r is not None]
+        xs = np.asarray(xs, dtype=np.float64)
+        ys = np.asarray(ys, dtype=np.float64)
+        hit = np.zeros(xs.shape, dtype=bool)
+        if regions:
+            import shapely
+            for r in regions:
+                hit |= shapely.intersects_xy(r, xs, ys)
+        return hit
+
+    refuses.track_banned_at = track_banned_at
     return refuses
 
 
@@ -7814,6 +7939,21 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
                       "each track, via and pad stands: "
                       + ", ".join(f"'{r.name}':{r.constraints['clearance']['min']:g}"
                                   for r in _cy_dr.rules if r.name in _area_clr))
+    # #2071: a clearance rule bound to one part (`B.Reference == 'C12'`,
+    # `B.memberOfFootprint('C12')`) is evaluable, and no channel above prices
+    # one part: each pair is resolved pair-exact instead (`_cy_pair`), so the
+    # rule's value stands wherever the resolver lands on it.
+    if _cy_dr is not None:
+        from design_rules import part_scoped_clearance_rule
+        _part_clr = frozenset(r.name for r in _cy_dr.rules if part_scoped_clearance_rule(r))
+        if _part_clr:
+            _cy_clr = _cy_clr | _part_clr
+            _unmodelled_clr = [row for row in _unmodelled_clr if row[0] not in _part_clr]
+            if not quiet:
+                print("Part-scoped clearance rules (.kicad_dru, #2071), graded pair by pair "
+                      "on the named parts' pads: "
+                      + ", ".join(f"'{r.name}':{r.constraints['clearance']['min']:g}"
+                                  for r in _cy_dr.rules if r.name in _part_clr))
     _cy_items: Dict[int, tuple] = {}
 
     def _cy_item(obj):
@@ -7975,6 +8115,8 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
         if cy_rule:
             v['required_mm'] = eff
             v['courtyard_rule'] = cy_rule
+            # the rule's name on the row's console line, as KiCad names it
+            v['required_source'] = f"rule '{cy_rule}'"
         return v
 
     # Resolve the fab-floor minimums for the track-width / via-size checks. Default

@@ -35,6 +35,13 @@ def main():
         if r.returncode != 0 or not dest.exists() or dest.stat().st_size == 0:
             print(f"  FAIL {b['repo']}  <- {b['raw_url']}")
             continue
+        # sibling .kicad_pro: never drop it (see CLAUDE.md #441 -- a board without
+        # its project file resolves its DRC floor from the STOCK netclass).
+        # Not the .kicad_dru: the recorded set was built without one, and every
+        # routing step reads it, so fetching it would change what gets routed.
+        pro_url = b["raw_url"][: -len(".kicad_pcb")] + ".kicad_pro"
+        subprocess.run(["curl", "-sL", "--fail", pro_url, "-o",
+                        str(dest.with_suffix(".kicad_pro"))], capture_output=True)
         ok += 1
         print(f"  OK  {b['repo']:42} {dest.stat().st_size // 1024}KB  [{b.get('tier','?')}]")
     print(f"\n{ok}/{len(boards)} set-9 sources -> {out_dir}")

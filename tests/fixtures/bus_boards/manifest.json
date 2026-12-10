@@ -1,0 +1,33 @@
+{
+  "about": "tests/stress/bus_boards.py: each case is a board's pre-bus input (its planes poured, no bus copper) and the route_bus.py arguments of its chain -- its sizes; the step finds the buses itself (route_bus.bus_plan) and routes them all in one call, each source's buses one group. The check: every bus net connected on the board the step hands on.",
+  "cases": {
+    "kintex": {
+      "board": "kintex.kicad_pcb.gz",
+      "args": ["--clearance-ceiling", "0.1016", "--track-width", "0.1524", "--fanout-track-width", "0.1524", "--via-size", "0.45", "--via-drill", "0.2"]
+    },
+    "h616": {
+      "board": "h616.kicad_pcb.gz",
+      "args": ["--clearance-ceiling", "0.1", "--track-width", "0.1", "--fanout-track-width", "0.0975", "--via-size", "0.35", "--via-drill", "0.15"]
+    },
+    "zynq": {
+      "board": "zynq.kicad_pcb.gz",
+      "args": ["--clearance-ceiling", "0.09", "--track-width", "0.15", "--fanout-track-width", "0.12", "--via-size", "0.45", "--via-drill", "0.3"]
+    },
+    "sdi": {
+      "board": "sdi.kicad_pcb.gz",
+      "args": ["--clearance-ceiling", "0.1", "--track-width", "0.15", "--fanout-track-width", "0.12", "--via-size", "0.45", "--via-drill", "0.2"]
+    },
+    "zynq7020": {
+      "board": "zynq7020.kicad_pcb.gz",
+      "args": ["--clearance-ceiling", "0.09", "--track-width", "0.09", "--fanout-track-width", "0.09", "--via-size", "0.3", "--via-drill", "0.15"]
+    },
+    "orangecrab": {
+      "board": "orangecrab.kicad_pcb.gz",
+      "args": ["--clearance-ceiling", "0.0889", "--track-width", "0.0762", "--fanout-track-width", "0.0762", "--via-size", "0.25", "--via-drill", "0.15", "--hole-to-hole-clearance", "0.25"]
+    },
+    "h3": {
+      "board": "h3.kicad_pcb.gz",
+      "args": ["--clearance-ceiling", "0.1", "--track-width", "0.1", "--fanout-track-width", "0.1", "--via-size", "0.25", "--via-drill", "0.15"]
+    }
+  }
+}

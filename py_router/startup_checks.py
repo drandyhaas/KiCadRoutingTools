@@ -512,14 +512,40 @@ def check_bus_dependencies():
     laid nothing (exit 2)`, and named the missing module only in a stage log
     under its work directory. route_bus.py and whole_route.py call this before
     they start. Loads the probe (`load=True`): the step imports it anyway.
+    ...and the Rust library at Cargo.toml's version (check_rust_library): the
+    step's ends estimate and its snap's searches run in it, and an older binary
+    sent them down slower paths without a word.
     Raises StartupCheckError naming what is missing or too old.
     """
-    problems = dependency_problems(BUS_PACKAGES, load=True)
+    problems = bus_dependency_problems(load=True)
     if problems:
         raise StartupCheckError(format_problems(
             problems,
             "ERROR: the bus step (awx/route_bus.py) needs Python libraries "
             "that are missing or too old:"))
+    tri = bus_triangulation_problem()
+    if tri:
+        raise StartupCheckError("ERROR: the bus step (awx/route_bus.py) cannot "
+                                f"triangulate the free space under this Python: {tri}")
+    check_rust_library()
+
+
+def bus_dependency_problems(load=True):
+    """[Problem] for the packages the bus step needs beyond routing's."""
+    return dependency_problems(BUS_PACKAGES, load=load)
+
+
+def bus_triangulation_problem():
+    """None, or why the bus step's 2-D embedding (awx/whole_embed.py) cannot
+    cut the free space into constrained Delaunay triangles here: shapely 2.1's
+    function, or GEOS's own (3.10+) under shapely 2.0 -- constrained_triangles.
+    Under a shapely with neither, every lane's embedding failed and the step
+    laid nothing, with no word of why."""
+    try:
+        import constrained_triangles
+        return constrained_triangles.unavailable()
+    except Exception as exc:                                    # noqa: BLE001
+        return f"{type(exc).__name__}: {exc}"
 
 
 def _raise_if_missing(missing, exc=StartupCheckError):

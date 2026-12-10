@@ -690,7 +690,12 @@ def analyze_static_blockers(
 
     Returns a dict with categories of blockers:
     - 'pads': list of "NetName (pad ref)" strings for blocking pads
-    - 'tracks': list of "NetName" strings for pre-existing tracks
+    - 'tracks': list of "NetName" strings for pre-existing tracks (the copper
+      the step was handed, rip_up_reroute.mark_input_copper; all tracks when
+      the run marked none)
+    - 'run_tracks': list of "NetName" strings for routes THIS run laid, each
+      with the reason its in-run ladders may not rip it when it has one
+      ("NetName (planned)")
     - 'zones': count of cells in BGA exclusion zones
     """
     coord = GridCoord(config.grid_step)
@@ -781,8 +786,12 @@ def analyze_static_blockers(
         except Exception:
             own_pad = {}
 
-    # Check pre-existing tracks from other nets
+    # Check tracks from other nets: the step's input copper is pre-existing;
+    # a route this run laid is named apart, with the reason no ladder rips it
+    _mark = getattr(pcb_data, '_input_copper', None)
+    _handed = _mark[0] if _mark else None
     track_blockers = set()
+    run_blockers = set()
     for seg in pcb_data.segments:
         if seg.net_id in nets_to_route:
             continue
@@ -793,7 +802,9 @@ def analyze_static_blockers(
             continue
         net = pcb_data.nets.get(seg.net_id)
         net_name = net.name if net else f"Net {seg.net_id}"
-        if net_name in track_blockers or not len(_cgx):
+        handed = _handed is None or id(seg) in _handed
+        if net_name in track_blockers or (not handed and net_name in run_blockers) \
+                or not len(_cgx):
             continue  # already attributed; membership is all that's reported
 
         # Get segment grid area
@@ -808,9 +819,18 @@ def analyze_static_blockers(
                & (_cgy >= min(gy1, gy2) - expansion_grid)
                & (_cgy <= max(gy1, gy2) + expansion_grid))
         if hit.any():
-            track_blockers.add(net_name)
+            (track_blockers if handed else run_blockers).add(net_name)
 
     result['tracks'] = sorted(track_blockers)
+    run_blockers -= track_blockers
+    if run_blockers:
+        from protected_nets import in_run_rip_reason
+        result['run_tracks'] = []
+        for n in sorted(run_blockers):
+            why = in_run_rip_reason(pcb_data, n)
+            result['run_tracks'].append(f"{n} ({why})" if why else n)
+    else:
+        result['run_tracks'] = []
 
     # Check BGA exclusion zones
     zone_cells = 0
@@ -853,6 +873,11 @@ def print_blocking_analysis(
                 details.append(f"pre-existing tracks: {', '.join(static['tracks'][:3])}")
                 if len(static['tracks']) > 3:
                     details[-1] += f" (+{len(static['tracks'])-3} more)"
+            if static.get('run_tracks'):
+                details.append(f"this run's routes: "
+                               f"{', '.join(static['run_tracks'][:3])}")
+                if len(static['run_tracks']) > 3:
+                    details[-1] += f" (+{len(static['run_tracks'])-3} more)"
             if static['zone_cells'] > 0:
                 details.append(f"BGA zone ({static['zone_cells']} cells)")
             if details:

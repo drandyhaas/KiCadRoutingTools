@@ -61,7 +61,7 @@ def write_board(path):
     corners = [(0, 0), (40, 0), (40, 30), (0, 30)]
     for i in range(4):
         parts.append(_edge(*corners[i], *corners[(i + 1) % 4]))
-    parts.append(_zone('ZONE_NET', [(14, 1), (26, 1), (26, 29), (14, 29)]))
+    parts.append(_zone('ZONE_NET', [(14, 0), (26, 0), (26, 30), (14, 30)]))
     parts.append('\t(segment\n\t\t(start 3 3)\n\t\t(end 8 3)\n'
                  '\t\t(width 0.25)\n\t\t(layer "F.Cu")\n\t\t(net "OTHER")\n\t)\n')
     parts.append(')\n')
@@ -90,9 +90,11 @@ def test_fronts(tmp):
 
     from kicad_parser import parse_kicad_pcb
     from route import batch_route
+    # (the board edge clearance the CLI resolved -- the project declares none,
+    # so KiCad's factory 0.5 -- which leaves SIG2 no way round the pour's ends)
     _ok, _bad, _t, res = batch_route(
         input_file=src, output_file='', net_names=['SIG', 'SIG2'],
-        layers=['F.Cu'], return_results=True,
+        layers=['F.Cu'], return_results=True, board_edge_clearance=0.5,
         pcb_data=parse_kicad_pcb(src))
     gui = res.get('improvement_gate')
     if gui is None:

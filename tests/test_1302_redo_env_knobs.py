@@ -89,7 +89,7 @@ def main():
         with env_set(**{KNOB: '0', LAYERS: long_val, 'KICAD_PYTHON': '/a/py',
                         'KICAD_CLI': '/a/kicad-cli', 'KICAD_SWEEP_DIRTY': '1',
                         'KRT_DATASHEET_DIR': '/a/ds', 'KICAD9_3DMODEL_DIR': '/m',
-                        'KICAD_CONFIG_HOME': '/c'}):
+                        'KICAD_CONFIG_HOME': '/c', 'KICAD_FORCE_COLOR': '1'}):
             k = env_knobs.replay_env_knobs()
         ok("keeps the routing knobs", k.get(KNOB) == '0' and LAYERS in k, str(k)[:120])
         ok("a long value is kept whole (the log line truncates it)",
@@ -98,6 +98,9 @@ def main():
            not ({'KICAD_PYTHON', 'KICAD_CLI', 'KICAD_SWEEP_DIRTY',
                  'KRT_DATASHEET_DIR', 'KICAD9_3DMODEL_DIR',
                  'KICAD_CONFIG_HOME'} & set(k)), str(sorted(k)))
+        # (the plugin sets the console colour in KiCad's process for its Log
+        # tab, so a CLI the GUI runs inherits it; it says nothing of copper)
+        ok("leaves out the console colour", 'KICAD_FORCE_COLOR' not in k, str(sorted(k)))
 
         print("2: record_invocation")
         man = os.path.join(tmp, 'run', 'redo_commands.sh')

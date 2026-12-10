@@ -221,8 +221,8 @@ All of these are also available inside KiCad without leaving the plugin - see [A
 **Option C: Command Line -- route a whole board with `autoroute.py`**
 
 ```bash
-# Route the whole board: planes, fanouts, decap clearance, diff pairs and route
-# passes, chosen from the board's own rules, footprints and nets
+# Route the whole board: planes, buses (experimental, with --bus-step), fanouts, decap
+# clearance, diff pairs and route passes, chosen from the board's own rules, footprints and nets
 python3 py_router/autoroute.py my_board.kicad_pcb routed.kicad_pcb
 
 # See its plan first, without running anything
@@ -238,7 +238,7 @@ plugin's **Auto › Autorouter** tab runs the same script on the open board.
 **Option D: A hand-built chain (the manual / expert path)**
 
 When a board needs steps `autoroute.py` does not take -- impedance control, length
-matching, keep-away rules, buses, a particular plane map, or a net class that is a
+matching, keep-away rules, round edits to a bus, a particular plane map, or a net class that is a
 real requirement rather than aspirational -- run the tools yourself, the kind of chain
 `/plan-pcb-routing` plans:
 
@@ -372,17 +372,22 @@ python3 package_pcm.py --binary-dir ./path/to/release/artifacts
   [`autoroute.py`](docs/utilities.md#deterministic-plan-router-autoroutepy) as a
   subprocess on a snapshot of the open board (with its `.kicad_pro` / `.kicad_dru`),
   in a temp work folder. Its **Plan** pane shows what it read off the board -- the
-  design rules and where they came from, the planes, the parts it fans out and the
-  ones it does not, with why, the diff pairs and power nets -- and its **Steps**
+  design rules and where they came from, the planes, the buses its bus step will
+  route whole (and the ones it leaves, with why, or why the step cannot run here),
+  the parts it fans out and the ones it does not, with why, the diff pairs and
+  power nets -- and its **Steps**
   checklist one row per step, pending / running (time ticking) / done / FAILED /
   skipped, with each step's result (escapes and grazes, caps moved, pairs routed,
   each route pass's open nets and DRC, which pass shipped, why a pass did not run);
   the rows the run adds (a fanout's next rung, a re-fan) appear as they start.
+  The bus step's row follows that step's own progress events while it runs: its
+  result shows the latest event and how many of its group's stages and buses have
+  finished, and selecting it lists the step's groups, buses and stages.
   Selecting a row shows its command line, decisions, summary and log tail (a failed
   one its exit code and error). Options: *Finish only* (`--finish`), *Effort factor*
   (`--effort-factor`), *Plane layer cost* (`--plane-layer-cost`), *Board's own rules*
-  (`--board-rules`), *Start at the fab floor* (`--floor-first`), *Keep placement* (`--keep-placement`), *Write filled zones*
-  (`--write-fill`). **Stop** kills the
+  (`--board-rules`), *Start at the fab floor* (`--floor-first`), *Keep placement* (`--keep-placement`), *Bus step, experimental*
+  (`--bus-step`), *Write filled zones* (`--write-fill`). **Stop** kills the
   run and its steps. **Apply Result to Board** makes the open board match the shipped
   result -- footprint poses (the decap step moves caps), tracks and vias (live copper
   the result does not have is removed), the zones with their fills (not refilled), and
@@ -420,7 +425,16 @@ python3 package_pcm.py --binary-dir ./path/to/release/artifacts
 - Escape method: auto (channel router, under-pad retry), channel, under-pad for dense fully-populated BGAs (issue #122), or dog-bone — see [BGA Fanout](py_router/bga_fanout/README.md#escape-methods)
 - "Optimize decoupling cap placement" option (off by default) — after fanout, nudges decoupling caps off foreign-net fanout vias and toward same-net balls — see [Decap Clearance Repair](docs/utilities.md#decap-clearance-repair-place_fanout_clearancepy)
 - QFN fanout with extension length, escape layer, and an under-pad (via-drop) escape
+- **Lattice fanout** (experimental, off by default): ticked on the QFN panel, Fanout runs the [QFN lattice](awx/README.md#a-row-parts-lattice-qfn_latticepy-opt-in) (`awx/qfn_lattice.py`) for the selected part instead -- every lane of the part (the net selection is not used), with its *Partner parts* (a connector or another row part its nets go to, `--component` each), its own *Lattice escalation* (`off` by default, not the shared Escalation) and *Keep each decap's via room* (`--cap-room`), its sizes from the shared panel's override boxes (an unticked one is the board's Default net class). It runs as a **child process** on a snapshot of the open board with the CLI's own command line, so a GUI run and a terminal run of the same arguments are the same run (and, with `REDO_MANIFEST` set, the same `redo_commands.sh` line). It runs under KiCad's own Python, or the Bus tab's *Python* when that is set, probed first, and says why when that one cannot load it. When it ends the open board is made to match its output, as the Bus tab applies its step's: its tracks and vias (a via in solder declared Type VII), the net class `lattice_rung` its escalation declares, the design rules and records; the zones are refilled
 - Net selection for fanout operations
+
+**Bus Tab** (the bus step, [`awx/route_bus.py`](docs/bus-routing.md#buses-between-two-arrays-the-topo-bus-step-experimental), experimental):
+- Runs the step as a **child process** on a snapshot of the open board, in a temp work folder -- its solver, OR-Tools, is never loaded into KiCad's process -- with the CLI's own command line, so a GUI run and a terminal run of the same arguments are the same run (and, with `REDO_MANIFEST` set, the same `redo_commands.sh` line)
+- **Buses**: on first showing, `route_bus.py --find` at the shared sizes lists the buses it would route (source -> destinations, nets, why), each checked, and the ones it does not take with why. Uncheck, reorder (the order is the routing order), add or edit a bus -- a source array and a SET of destinations (`U1:U4+U3`) -- and the run names each checked bus with `--bus`; left as found, it names none and the step finds the same buses itself
+- **Options**: the step's own -- rounds, feedback rounds, the fanout track width, the ladder's first K nets, stages in one process, packing each round's laid lanes (off by default), a round-edits file -- and its sizes from the shared panel's override boxes (Min Clearance as `--clearance-ceiling` with the Clearance ceiling box ticked, else `--clearance`; an unticked one omitted, which the step resolves from the board's Default class as `route.py` does)
+- **Python**: the step needs OR-Tools beyond what routing needs. It keeps KiCad's `pcbnew` out of its processes (OR-Tools cannot share one with it), so KiCad's own Python serves once OR-Tools is installed in it. **Check Python** probes the step's python in a child process and says what is missing (**Install OR-Tools** pip-installs it there, and **Use It** offers a `python3` on PATH that is ready); the *Python* field picks another interpreter for the step
+- **Progress** from the step's events file (`<OUT>.bus/events.jsonl`): one row per group, per bus and per stage (capture, the group's ends model with each solve and check, routing, merge, grade; each bus's fanout, solve, coupled solve, loop, lay), each with its state, time and result (a bus's lanes, vias, copper, open nets, DRC, walled balls); the gauges count the group's stages ended and the buses finished, and a solve shows its elapsed time. The step's console goes to the Log tab
+- **Stop**, **Apply Result to Board** (as the Autorouter tab: tracks and vias -- the lanes KiCad-locked --, poses, zones, the design rules and the records, the bus nets' protection among them), **Open Folder**, **Open Log**
 
 **Planes Tab** (pour creation only since #562 — plane repair runs inside
 every route, and the route step welds plane pads into the pour):
@@ -470,7 +484,7 @@ All `--nets` options support fnmatch-style wildcards and exclusion patterns:
 
 `autoroute.py` routes a whole board with no agent (the other way is the
 `/plan-pcb-routing` skill): it reads the board's rules, footprints and nets, plans the
-chain (planes, fanouts, decap clearance, diff pairs, route passes) and runs it, each
+chain (planes, buses with `--bus-step`, fanouts, decap clearance, diff pairs, route passes) and runs it, each
 step as its own process. The commands below are the tools it runs, for a hand-built
 chain.
 

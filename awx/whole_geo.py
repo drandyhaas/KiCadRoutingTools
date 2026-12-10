@@ -25,15 +25,24 @@ import sys, json, math, collections, functools, time
 import awx_settings
 import numpy as np
 from scipy.optimize import linprog
-from scipy.sparse import coo_matrix, csr_matrix, hstack
+from scipy.sparse import coo_matrix, csr_matrix, hstack, vstack
 from types import SimpleNamespace
+try:
+    import scipy.optimize._highspy._core as _hs      # (scipy's own HiGHS, as linprog runs it, with its basis: lp_by_dual)
+    if not all(hasattr(_hs, a) for a in ('_Highs', 'HighsLp', 'HighsBasis', 'HighsBasisStatus', 'HighsModelStatus',
+                                         'MatrixFormat')):
+        _hs = None                                    # (a scipy whose binding lacks them: linprog, as before)
+except Exception:
+    _hs = None
 import detmath
+import lp_memo
 import whole_ctx
 import whole_frame
 import route_layers
 import corridor as _cor
 import braid as bd
 import pairs as _pairs
+import board_rules
 
 # every length below is in the design rules' own units: track, clearance, via size, a via's room, the lane pitch
 P_MIN = bd.LANE_MIN
@@ -47,7 +56,7 @@ VIA_VV = bd.VIA_SIZE + CL
 VIA_ST = bd.VIA_SIZE / 2 + CL
 LANE_ST = TW / 2 + CL
 PP = _pairs.pitch(TW)
-K_MAX = 8.0                              # the steepest a lane runs to its spine
+K_MAX = whole_frame.SLOPE_MAX            # the steepest a lane runs to its spine (the frame's side_switch reads it too)
 W_LEN, W_BEND, W_COMF, W_HARD = 1.0, 3.0, 1.0, 1e4
 TANG = [0.0, 1.0, -1.0, 2.5, -2.5, 5.0, -5.0]
 LEN_T = [0.5, -0.5, 1.0, -1.0, 2.0, -2.0, 4.0, -4.0]   # the slopes a column's added length is cut at
@@ -89,15 +98,12 @@ P_MIN = max(P_MIN, TW + CL + 2 * GRID2)      # two planned lines: each lands up 
 # all the squeeze
 P_MID = (P_MIN + P_COMF) / 2
 W_COMF_TIGHT = 3 * W_COMF
-# GEO_PAIR_ROOM=1 (opt-in; off by default): an island split that leaves a side holding a PAIR with less than a lane's
-# pitch to spare is taken only when every split that fits does the same (static_sides)
-PAIR_ROOM = awx_settings.get('GEO_PAIR_ROOM', '0') not in ('', '0')
-# GEO_PAIR_TURN_ROOM=N (router grid steps; default 1 on more routing layers than two, 0 on two): a PAIR's neighbours on
-# its layer stand N grid steps further off it from its end through its turn onto the lane -- its end run, then two
-# 45-degree bends a turning run apart. The snap lays that turn as the pair router turns, on the grid, and a plan at the
-# bare bar there left the lane beside it a grid step short (synth w0P: SYN02 0.214 / 0.218 against 0.257 beside SYP0
-# turning south off its tooth -- in every order the snap tried, whichever of the two was laid second failed)
-PAIR_TURN_ROOM = float(awx_settings.get('GEO_PAIR_TURN_ROOM', '1' if NL > 2 else '0')) * ctx.cfg.grid_step
+# PAIR_TURN_ROOM (a grid step on more routing layers than two, none on two): a PAIR's neighbours on its layer stand
+# that much further off it from its end through its turn onto the lane -- its end run, then two 45-degree bends a
+# turning run apart. The snap lays that turn as the pair router turns, on the grid, and a plan at the bare bar there
+# left the lane beside it a grid step short (synth w0P: SYN02 0.214 / 0.218 against 0.257 beside SYP0 turning south
+# off its tooth -- in every order the snap tried, whichever of the two was laid second failed)
+PAIR_TURN_ROOM = (1.0 if NL > 2 else 0.0) * ctx.cfg.grid_step
 from fab_tiers import min_via_center_distance
 VIA_VV = min_via_center_distance(bd.VIA_SIZE, CL, ctx.cfg.via_drill, getattr(ctx.cfg, 'hole_to_hole_clearance', 0.0) or 0.0)
 VIA_VV += 2 * GRID2; VIA_ST += GRID2; LANE_ST += GRID2     # planned vs planned a whole step, vs static half
@@ -166,10 +172,17 @@ def layers_at(n, u):
     return {layer_of(n, u)}
 
 
-DST_REF = Fr.dst                # (the trunk's destination; DEST may name several, each other a branch's: Fr.dests)
 SRC_REF = collections.Counter(ctx.src_ref[n] for n in M).most_common(1)[0][0]
-BOX = [Fr.SB, Fr.DB]       # the arrays' pad boxes, grown by how far outside them the terminals sit (whole_frame)
-BOX += [Fr.DBs[b_] for b_ in Fr.dests[1:]]               # ...and each branch's part's, kept as the trunk's is
+# the arrays' pad boxes, grown by how far outside them the terminals sit (whole_frame): the source's, then each
+# destination part's (DEST naming several: a GROUP, one destination of several parts, each part's own box)
+BOX = [Fr.SB] + [Fr.DBs[r_] for r_ in Fr.dests]
+BOXI = {r_: i_ + 1 for i_, r_ in enumerate(Fr.dests)}      # a destination part's index in BOX
+# (a GROUP's part stands on its pads' layers alone: a lane on the layers it leaves open passes under it --
+# whole_frame.Group's ways under a part -- its box no bound there)
+OPEN_I = {r_: {F(L_) for L_ in Fr.group.open[r_]} for r_ in Fr.dests} if Fr.group is not None else {}
+# ...and a lane whose way runs under parts: the layers open along its OWN line under each (whole_frame.under_open) --
+# a cap between a connector's rows at one place shuts its layer in the part's box, not on every lane's line
+OPEN_N = {(n_, r_): {F(L_) for L_ in op_} for n_ in M for r_, op_ in whole_frame.under_open(Fr, ctx, n_).items()}
 log(f'pad boxes grown by the terminals: {[round(b[2] - b[0], 3) for b in BOX]}')
 
 
@@ -183,8 +196,7 @@ def _pads_box(ref, b):
 
 # ...and by their pads alone: what bounds a lane whose own tooth or berth stands inside its array's grown box (shorter
 # than the median the box is grown by) -- its first or last columns are its stub's room beside the longer stubs
-PADS_BOX = [_pads_box(SRC_REF, BOX[0]), _pads_box(DST_REF, BOX[1])]
-PADS_BOX += [_pads_box(b_, Fr.DBs[b_]) for b_ in Fr.dests[1:]]
+PADS_BOX = [_pads_box(SRC_REF, BOX[0])] + [_pads_box(r_, Fr.DBs[r_]) for r_ in Fr.dests]
 BX0, BY0, BX1, BY1 = ctx.pcb.board_info.board_bounds
 EDGE = (float(getattr(ctx.cfg, 'board_edge_clearance', 0.0) or 0.0) or ctx.cfg.clearance) + TW / 2
 _SPAN = max(BX1 - BX0, BY1 - BY0)
@@ -200,28 +212,52 @@ def spine_xy_vec(sp, s, O):
 _ivc = {}
 
 
-def intervals(ftag, sp, s, margin, own=(False, False)):
+def intervals(ftag, sp, s, margin, own=(False, 0), under=frozenset()):
     """the free intervals of offset on frame `ftag`'s column at s: inside the board, outside the arrays' boxes by
-    `margin` -- the source's (own[0]) or the destination's (own[1]) its pads' box, not its grown one"""
-    key = (ftag, round(s, 4), margin, own)
+    `margin` -- the source's (own[0]) or a destination part's (own[1], its index in BOX) its pads' box, not its grown
+    one; the boxes `under` (their indices in BOX: a GROUP's parts the lane passes under on layers they leave open) none"""
+    key = (ftag, round(s, 4), margin, own, under)
     if key in _ivc:
         return _ivc[key]
     X, Y = spine_xy_vec(sp, s, OS)
     ok = (X >= BX0 + EDGE) & (X <= BX1 - EDGE) & (Y >= BY0 + EDGE) & (Y <= BY1 - EDGE)
-    for b in [PADS_BOX[i] if own[i] else BOX[i] for i in (0, 1)] + BOX[2:]:
+    for b in [PADS_BOX[i] if (own[0] if i == 0 else own[1] == i) else BOX[i] for i in range(len(BOX)) if i not in under]:
         ok &= ~((X > b[0] - margin) & (X < b[2] + margin) & (Y > b[1] - margin) & (Y < b[3] + margin))
-    out, i = [], 0
-    while i < len(OS):
-        if ok[i]:
-            j = i
-            while j + 1 < len(OS) and ok[j + 1]:
-                j += 1
-            out.append((float(OS[i]), float(OS[j])))
-            i = j + 1
-        else:
-            i += 1
-    _ivc[key] = out
+    _ivc[key] = out = _runs(ok[None, :])[0]
     return out
+
+
+def _runs(ok):
+    """[[(lo, hi), ..] per row]: each row's runs of True in `ok` (rows x OS), as offsets"""
+    z_ = np.zeros((ok.shape[0], 1), np.int8)
+    d_ = np.diff(np.concatenate((z_, ok.astype(np.int8), z_), axis=1), axis=1)
+    out = [[] for _ in range(ok.shape[0])]
+    for r_, a_, b_ in zip(*np.nonzero(d_ == 1), np.nonzero(d_ == -1)[1] - 1):
+        out[r_].append((float(OS[a_]), float(OS[b_])))
+    return out
+
+
+def intervals_many(ftag, sp, ss, margin, own=(False, 0), under=frozenset()):
+    """[intervals(ftag, sp, float(s), margin, own, under) for s in ss], the columns not yet cached computed together:
+    the same cache, each new column's offsets as intervals computes them"""
+    keys = [(ftag, round(float(s_), 4), margin, own, under) for s_ in ss]
+    todo = {}
+    for s_, k_ in zip(ss, keys):
+        if k_ not in _ivc and k_ not in todo:
+            todo[k_] = float(s_)
+    if todo:
+        S_ = np.array(list(todo.values()), float)
+        kk = np.clip(np.searchsorted(sp.S, S_, side='right') - 1, 0, sp.n - 1)
+        t_ = S_ - sp.S[kk]
+        X = (sp.P[kk, 0] + t_ * sp.d[kk, 0])[:, None] + OS[None, :] * sp.nrm[kk, 0][:, None]
+        Y = (sp.P[kk, 1] + t_ * sp.d[kk, 1])[:, None] + OS[None, :] * sp.nrm[kk, 1][:, None]
+        ok = (X >= BX0 + EDGE) & (X <= BX1 - EDGE) & (Y >= BY0 + EDGE) & (Y <= BY1 - EDGE)
+        for b in [PADS_BOX[i] if (own[0] if i == 0 else own[1] == i) else BOX[i] for i in range(len(BOX))
+                  if i not in under]:
+            ok &= ~((X > b[0] - margin) & (X < b[2] + margin) & (Y > b[1] - margin) & (Y < b[3] + margin))
+        for k_, row in zip(todo, _runs(ok)):
+            _ivc[k_] = row
+    return [_ivc[k_] for k_ in keys]
 
 
 STATIC = []
@@ -239,9 +275,13 @@ for ref, fp in ctx.pcb.footprints.items():
     for i_, p in enumerate(fp.pads):
         drilled = bool(p.drill and p.drill > 0)
         if p.pad_type == 'np_thru_hole':
-            hx = hy = (p.drill or 0) / 2; Ls = ALL()
+            # (a hole with no copper grown by what the router keeps a track off its wall past the clearance --
+            # board_rules.hole_track_clear: held at the clearance alone, a lane the geometry laid there the router refused)
+            hx = hy = (p.drill or 0) / 2 + board_rules.hole_track_clear(ctx.pcb, CL) - CL; Ls = ALL()
         else:
-            hx, hy = p.size_x / 2, p.size_y / 2
+            # (a tilted pad by the box round its copper turned -- pairs.pad_extent: its own (hx x hy) on the board's
+            # axes left a 0402 turned 45 degrees up to 0.09 mm short of its copper)
+            hx, hy = _pairs.pad_extent(p.size_x / 2, p.size_y / 2, _pairs.pad_tilt(p), _pairs.pad_corner_radius(p))
             Ls = ALL() if drilled else {F(L) for L in LNAME if L in p.layers}
         if Ls and BX0 < p.global_x < BX1 and BY0 < p.global_y < BY1:
             # (a round pad or hole: the cross that covers it, not its box's square -- corridor.round_cover)
@@ -249,6 +289,24 @@ for ref, fp in ctx.pcb.footprints.items():
                 _cor.round_cover(p.global_x, p.global_y, hx, hy)
                 if (p.pad_type == 'np_thru_hole' or p.shape == 'circle') and abs(hx - hy) < 1e-9 else
                 [(p.global_x - hx, p.global_y - hy, p.global_x + hx, p.global_y + hy)])
+# ...and the board's KEEP-OUT areas -- the rule areas with tracks not allowed and the mask artwork, no copper but no
+# lane's way on their layers -- each an island on those layers, in the pieces the census cuts it into
+# (whole_passages.keepout_pieces), grown from the copper clearance to the area's own where it has one
+# (plan_audit.keepout_clearances: the bar the router and the audit hold a lane to there). Unknown here, a logo in the
+# mask a millimetre in front of an array's face was open board to this layout: four lanes of the face's layer were
+# laid up to 0.9 mm inside it, the embedding read each out to the nearest free place on its own -- the strip between
+# the array and the logo, or round the logo's far corner -- and two lanes the plan keeps apart stood across each
+# other, which no round of it mends: a pitch finding two rounds running, and the lane left open
+import plan_audit as _pa_ko
+import whole_passages as _wp_ko
+_koc = _pa_ko.keepout_clearances(ctx.pcb, LNAME)
+for i_, lab_, la_, bxs_ in _wp_ko.keepout_pieces(ctx.pcb, LNAME, P_MIN):
+    d_ = (_koc[i_] - CL) if _koc[i_] is not None else 0.0
+    bxs_ = [(min(x0_ - d_, (x0_ + x1_) / 2), min(y0_ - d_, (y0_ + y1_) / 2),
+             max(x1_ + d_, (x0_ + x1_) / 2), max(y1_ + d_, (y0_ + y1_) / 2)) for x0_, y0_, x1_, y1_ in bxs_]
+    bxs_ = [b_ for b_ in bxs_ if b_[2] > BX0 and b_[0] < BX1 and b_[3] > BY0 and b_[1] < BY1]
+    if bxs_:
+        ISL.setdefault((lab_, frozenset(F(L_) for L_ in la_)), []).extend(bxs_)
 for (ref, Ls), bxs in ISL.items():
     STATIC.append((min(b[0] for b in bxs), min(b[1] for b in bxs), max(b[2] for b in bxs), max(b[3] for b in bxs),
                    set(Ls), ref))
@@ -314,7 +372,7 @@ def stub_pieces(reach, lanes=False):
             r = s_.width / 2
             out.append((min(ax, cx) - r, min(ay, cy) - r, max(ax, cx) + r, max(ay, cy) + r,
                         ALL() if inner else {F(s_.layer)},
-                        'stub ' + (own_ or ctx.pcb.nets[s_.net_id].name.split('/')[-1]), own_))
+                        'stub ' + (own_ or whole_ctx.copper_name(ctx, s_)), own_))
     return out
 
 
@@ -328,11 +386,16 @@ LSTUB = stub_pieces(TW + CL, lanes=True)
 for v_ in ctx.base_vias:
     own_ = NET_LANE.get(v_.net_id)
     if any(b[0] - REACH <= v_.x <= b[2] + REACH and b[1] - REACH <= v_.y <= b[3] + REACH for b in BOX):
-        r = v_.size / 2
-        if (awx_settings.get('SVIA_RING') or '1') == '1':
-            # (its reach for a lane: the router's ring about the grid point it rounds to -- pairs.svia_reach)
-            r = max(r, _pairs.svia_reach(ctx.cfg, v_.x, v_.y, v_.size))
-        VSTUB.append((v_.x - r, v_.y - r, v_.x + r, v_.y + r, ALL(), 'svia ' + (own_ or ctx.pcb.nets[v_.net_id].name.split('/')[-1]), own_))
+        # (its reach for a lane: the router's ring about the grid point it rounds to -- pairs.svia_reach)
+        r = max(v_.size / 2, _pairs.svia_reach(ctx.cfg, v_.x, v_.y, v_.size))
+        VSTUB.append((v_.x - r, v_.y - r, v_.x + r, v_.y + r, ALL(), whole_ctx.joint_via_island(ctx, v_)
+                      or 'svia ' + (own_ or whole_ctx.copper_name(ctx, v_)), own_))
+    elif v_.net_id not in NET_LANE and whole_ctx.joint_via_island(ctx, v_):
+        # ...and every via of ANOTHER negotiated BUS, wherever it stands: an island of its own whose side the loop
+        # may flip (whole_ctx.joint_via_island) -- beyond the field it was no island at all, and a lane laid through
+        # it was found only by the audit, which no cut answers
+        r = max(v_.size / 2, _pairs.svia_reach(ctx.cfg, v_.x, v_.y, v_.size))
+        VSTUB.append((v_.x - r, v_.y - r, v_.x + r, v_.y + r, ALL(), whole_ctx.joint_via_island(ctx, v_), None))
     elif v_.net_id not in NET_LANE and (min(b[0] for b in BOX) - FIELD_MARGIN <= v_.x <= max(b[2] for b in BOX)
                                         + FIELD_MARGIN and min(b[1] for b in BOX) - FIELD_MARGIN <= v_.y
                                         <= max(b[3] for b in BOX) + FIELD_MARGIN):
@@ -340,13 +403,40 @@ for v_ in ctx.base_vias:
         # drops its lanes there (sdi_mipi_conv's DDR3 bus, south of U11, where the SDI lanes pass on the plane layers:
         # the audit found one lane 0.007 short of such a via round after round, a static no cut answers, and the
         # geometry had never seen it) -- a disc on every layer, the router's ring about it, as a stub's via
-        r = max(v_.size / 2, _pairs.svia_reach(ctx.cfg, v_.x, v_.y, v_.size)) \
-            if (awx_settings.get('SVIA_RING') or '1') == '1' else v_.size / 2
-        VSTUB.append((v_.x - r, v_.y - r, v_.x + r, v_.y + r, ALL(), 'svia ' + ctx.pcb.nets[v_.net_id].name.split('/')[-1]
+        r = max(v_.size / 2, _pairs.svia_reach(ctx.cfg, v_.x, v_.y, v_.size))
+        VSTUB.append((v_.x - r, v_.y - r, v_.x + r, v_.y + r, ALL(), 'svia ' + ctx.net_key(ctx.pcb.nets[v_.net_id].name)
                       if v_.net_id in ctx.pcb.nets else 'svia', None))
+# ...and every OTHER net's TRACK in the FIELD, on a routing layer: an earlier step's lane (a bus routed before this
+# one) runs there as its vias stand -- each track in pieces of FIELD_PIECE, each piece a static a lane on its layer
+# goes round, the pieces of one net's copper one wall with its vias (the row below: one side for a lane). Seen by the
+# audit alone, two lanes leaving an array's face were laid along another bus's lane where it ran on the face line, and
+# across its turn into its via -- static every round, laid open -- where a way past the far side of the via was free
+FIELD_PIECE = 0.5
+STRK = []
+fx0_, fy0_ = min(b[0] for b in BOX) - FIELD_MARGIN, min(b[1] for b in BOX) - FIELD_MARGIN
+fx1_, fy1_ = max(b[2] for b in BOX) + FIELD_MARGIN, max(b[3] for b in BOX) + FIELD_MARGIN
+for s_ in ctx.base_segments:
+    if s_.net_id in NET_LANE or s_.layer not in LNAME:
+        continue
+    L_ = math.hypot(s_.end_x - s_.start_x, s_.end_y - s_.start_y)
+    k_ = max(1, int(math.ceil(L_ / FIELD_PIECE)))
+    r_ = s_.width / 2
+    lab_ = 'strk ' + whole_ctx.copper_name(ctx, s_)
+    for i_ in range(k_):
+        ax_ = s_.start_x + (s_.end_x - s_.start_x) * i_ / k_
+        ay_ = s_.start_y + (s_.end_y - s_.start_y) * i_ / k_
+        bx_ = s_.start_x + (s_.end_x - s_.start_x) * (i_ + 1) / k_
+        by_ = s_.start_y + (s_.end_y - s_.start_y) * (i_ + 1) / k_
+        pb_ = (min(ax_, bx_) - r_, min(ay_, by_) - r_, max(ax_, bx_) + r_, max(ay_, by_) + r_)
+        if pb_[2] < fx0_ or pb_[0] > fx1_ or pb_[3] < fy0_ or pb_[1] > fy1_:
+            continue
+        if any(pb_[0] >= b[0] and pb_[2] <= b[2] and pb_[1] >= b[1] and pb_[3] <= b[3] for b in BOX):
+            continue                        # (inside an array's box: no lane goes there)
+        STRK.append(pb_ + ({F(s_.layer)}, lab_, None))
 # ... and the LANES keep off the stub copper within a clearance block of the line, and off the stub vias
-for st_ in LSTUB + [v for v in VSTUB if v[5].startswith('svia ')]:
+for st_ in LSTUB + [v for v in VSTUB if v[5].startswith('svia ')] + STRK:
     STATIC.append(st_)
+log(f'field tracks: {len(STRK)} piece(s) of other nets\' tracks in the field')
 log(f'stub copper near the box lines: {len(VSTUB)} pieces for vias, {len(LSTUB)} for lanes')
 
 
@@ -402,7 +492,7 @@ def hold_pair(tips):
 # run and the lanes outside it pass beyond its landing. Hugging the face, the innermost pair stepped out to its landing
 # and back in, and pressed the lanes outside it into each other and the part beside the face (K35 SDQS0 at DU1's south
 # face: SODT0/SODT1 0.141 apart, into C12)
-_dc = [(p_.global_x, p_.global_y) for p_ in ctx.pcb.footprints[DST_REF].pads]
+_dc = Fr.dpads
 DCEN = (sum(x for x, _y in _dc) / len(_dc), sum(y for _x, y in _dc) / len(_dc))
 
 
@@ -413,7 +503,7 @@ def _out_of(sp, o_at):
 
 _depths = []
 for n in M:
-    if n in cls and n in prs and cls[n] not in Fr.branch:
+    if n in cls and n in prs:
         sp_ = ring_sp[cls[n]]
         m_ = _pairs.mid(*ctx.pair_ends[n][1])
         _depths.append(abs(sp_.project_pt(Fr.land[n])[1] - sp_.project_pt(m_)[1]))
@@ -426,6 +516,11 @@ for n in M:
     s0, o0 = Fr.st[n]
     f0 = face_of(Fr.tooth[n], BOX[0])
     hold0 = (hold_pair(ctx.pair_ends[n][0]) if n in prs else HOLD) if f0 in ('E', 'W') else 0
+    # (a trunk lane's last column: its landing's -- never short of the column after its tooth's. A berth that stands
+    # BEHIND its tooth along the trunk -- a wide header's near pin, the trunk run aslant to the header's middle -- gave
+    # the lane no column at all and the geometry nothing to draw: it takes one step, from its tooth's offset to its
+    # berth's, the join its two ends are)
+    _k1 = lambda s0_, s1_: max(int(round(s1_ / G)), int(round(s0_ / G)) + 1)  # noqa: E731
     if Fr.start[n] != Fr.tooth[n]:
         # a pair STARTED at the end of its end run out of a side-face tooth (whole_frame) leaves it along the trunk,
         # held over its turn's run and the length the audit reads a turn on, as a ring pair arrives at its landing
@@ -440,9 +535,12 @@ for n in M:
         # source's balls (K28 SCKE0)
         hk_, oh_ = HK[cls[n]], Fr.o_h[n]
         dh_ = abs(oh_ - ref(hk_))
-        ref = (lambda s, r=ref, a=max(hk_ - dh_, s0), b=hk_, oh=oh_: r(s) if s <= a else float(np.interp(s, [a, b], [r(a), oh])))
-        PIECE[('T', n)] = dict(k0=int(round(s0 / G)), k1=int(round(HK[cls[n]] / G)), o0=o0, o1=None, hold0=hold0, hold1=0,
-                               ex0=max(hold0 + 1, EXC), ex1=0, ref=ref)
+        # (a tooth that ends AT or past its ring's handoff -- a destination against its source's exit line -- has its
+        # tooth's one column for its trunk: read to the handoff alone it had no column, and nothing to join its ring to)
+        ref = (lambda s, r=ref, a=max(hk_ - dh_, s0), b=max(hk_, s0 + 1e-9), oh=oh_:
+               r(s) if s <= a else float(np.interp(s, [a, max(b, a + 1e-9)], [r(a), oh])))
+        PIECE[('T', n)] = dict(k0=int(round(s0 / G)), k1=max(int(round(HK[cls[n]] / G)), int(round(s0 / G))),
+                               o0=o0, o1=None, hold0=hold0, hold1=0, ex0=max(hold0 + 1, EXC), ex1=0, ref=ref)
         sp = ring_sp[cls[n]]
         o_h = Fr.o_h[n]                                         # its offset on the arrival line (whole_frame: the order)
         sb0, ob0 = sp.project_pt(Fr.spine.xy(HK[cls[n]], o_h))
@@ -465,11 +563,6 @@ for n in M:
         s_out = sb0 + abs(o_run - ob0)                          # out to the standoff at 45 degrees past the handoff
         rpts = ([(sb0, ob0), (s_out, o_run), (s_run, o_run), (sb1, ob1)] if s_out < s_run else
                 [(sb0, ob0), (s_run, o_run), (sb1, ob1)] if s_run > sb0 + 1e-9 else [(sb0, ob0), (sb1, ob1)])
-        if cls[n] in Fr.branch:
-            # a BRANCH's lane lands off it as the trunk's near face's lanes land off the trunk: straight onto its berth,
-            # held a track's width into it (no ring, no standoff: its berth faces the branch, whole_frame)
-            rpts = [(sb0, ob0), (sb1, ob1)]
-            hold1 = max(hold1, HOLD)
         PIECE[(cls[n], n)] = dict(k0=int(round(sb0 / G)), k1=int(round(sb1 / G)), o0=None, o1=ob1, hold0=0, hold1=hold1,
                                   ex0=0, ex1=max(hold1 + 1, EXC),
                                   ref=(lambda s, P=rpts: float(np.interp(s, [q[0] for q in P], [q[1] for q in P]))),
@@ -479,13 +572,13 @@ for n in M:
         # turned there
         s1, o1 = Fr.spine.project_pt(Fr.land[n])
         hold1 = max(HOLD, int(math.ceil((TURN_RUN + TW + CL) / G)) + 1)
-        PIECE[('T', n)] = dict(k0=int(round(s0 / G)), k1=int(round(s1 / G)), o0=o0, o1=o1, hold0=hold0, hold1=hold1,
+        PIECE[('T', n)] = dict(k0=int(round(s0 / G)), k1=_k1(s0, s1), o0=o0, o1=o1, hold0=hold0, hold1=hold1,
                                ex0=max(hold0 + 1, EXC), ex1=max(hold1 + 1, EXC), ref=ref)
     else:
         s1, o1 = Fr.se[n]
-        f1 = face_of(bend_xy[n], BOX[1])
+        f1 = face_of(bend_xy[n], Fr.DBs[Fr.dest_of[n]])
         hold1 = (hold_pair(ctx.pair_ends[n][1]) if n in prs else HOLD) if f1 in ('E', 'W') else 0
-        PIECE[('T', n)] = dict(k0=int(round(s0 / G)), k1=int(round(s1 / G)), o0=o0, o1=o1, hold0=hold0, hold1=hold1,
+        PIECE[('T', n)] = dict(k0=int(round(s0 / G)), k1=_k1(s0, s1), o0=o0, o1=o1, hold0=hold0, hold1=hold1,
                                ex0=max(hold0 + 1, EXC), ex1=max(hold1 + 1, EXC), ref=ref)
 
 
@@ -560,13 +653,6 @@ def build_and_solve(sides, prev=None):
         extra.append(cost)
         return nv + len(extra) - 1
 
-    # (probe GEO_SHARED_SLACK: one slack per RULE -- a pitch rule is written once per tangent and slope combination, a
-    # via's room once per tangent, each copy a cut of the same rule; each its own slack, a pitch shortfall paid up to
-    # thirteen times what a lane drawn into a box paid once, and the LP put the shortfall in the arrays' fields. Shared,
-    # the rule pays its largest copy's shortfall, once. Only those two kinds: a pair's dive tags its whole straight run,
-    # a rule per column, and a lane's slope and turn their two directions, one row each)
-    SHARED_ = ('pitch', 'via') if (awx_settings.get('GEO_SHARED_SLACK') or '0') == '1' else ()
-    slack_of = {}
     lazy = []
 
     def le(terms, b, elastic=None, tangent=False):
@@ -574,12 +660,8 @@ def build_and_solve(sides, prev=None):
         for j, a_ in terms:
             rows.append(r); cols.append(j); vals.append(a_)
         if elastic is not None:
-            if elastic[0] in SHARED_ and elastic in slack_of:
-                e = slack_of[elastic]
-            else:
-                e = newvar(W_HARD)
-                slack_of[elastic] = e
-                tags.append((e, elastic))
+            e = newvar(W_HARD)
+            tags.append((e, elastic))
             rows.append(r); cols.append(e); vals.append(-1.0)
         rhs.append(b)
         lazy.append(tangent)
@@ -769,10 +851,16 @@ def build_and_solve(sides, prev=None):
     # the lane was held to a column before, which it cannot leave across the box -- and where that one stands on both
     # sides of the box, the side of the terminal ahead of it (corridor.held_interval)
     held_iv = {}
+    # (the far-face lanes, and the trunk's station past which the source's box stands behind a lane)
+    FAR_ = set(getattr(Fr, 'far', ()) or ())
+    S_SRC = max((FR['T']['sp'].project_pt(c_)[0] for c_ in ((BOX[0][0], BOX[0][1]), (BOX[0][0], BOX[0][3]),
+                                                           (BOX[0][2], BOX[0][1]), (BOX[0][2], BOX[0][3]))),
+                default=0.0) if FAR_ and 'T' in FR else 0.0
     # (a lane whose tooth -- or a trunk lane whose berth -- stands inside its array's grown box: bounded by the
     # array's pads on the trunk, where it leaves its tooth or reaches its berth)
     _in = lambda p_, b: b[0] + 1e-6 < p_[0] < b[2] - 1e-6 and b[1] + 1e-6 < p_[1] < b[3] - 1e-6
-    OWN = {n: (_in(Fr.tooth[n], BOX[0]), n not in cls and _in(bend_xy[n], BOX[1])) for n in M}
+    OWN = {n: (_in(Fr.tooth[n], BOX[0]), BOXI[Fr.dest_of[n]] if n not in cls and _in(bend_xy[n], Fr.DBs[Fr.dest_of[n]])
+               else 0) for n in M}
     for (f, n, k), j in var.items():
         v = PIECE[(f, n)]
         s_ = k * G
@@ -784,7 +872,11 @@ def build_and_solve(sides, prev=None):
         mg = 0.0 if near_end else B_M
         if (f, n, k) in via_at:
             mg = M_VIA + VX[n]
-        iv = intervals(f, FR[f]['sp'], s_, round(mg, 4), OWN[n] if f == 'T' else (False, False))
+        under_ = frozenset()
+        if OPEN_I:
+            lays_ = layers_at(n, lay_u(f, n, FR[f]['u'](s_)))
+            under_ = frozenset(BOXI[r_] for r_ in Fr.dests if lays_ <= OPEN_N.get((n, r_), OPEN_I[r_]))
+        iv = intervals(f, FR[f]['sp'], s_, round(mg, 4), OWN[n] if f == 'T' else (False, 0), under_)
         if not iv:
             continue
         # (the terminal a SPLIT reads is the one AHEAD -- a box beginning at a column stands between the lane and its
@@ -792,13 +884,22 @@ def build_and_solve(sides, prev=None):
         # as the nearer one, a trunk piece run on past the destination's corner took the tooth's side of it: zynq LVDS
         # K47, CTRL_IN0 / IN2 / IN3 held north of U5's box with their stack south of it, 12-15 mm of bound)
         end_ = v['o1'] if v['o1'] is not None else (Fr.o_h[n] if f == 'T' and n in cls else v['o0'])
+        # (...but a FAR-FACE lane over the SOURCE's box: the side its LEAD-IN rounds the source by -- the frame's, by
+        # where its tooth stands on the far face (whole_frame.lead_ins), which its reference follows and the solve's
+        # launch order reads -- not the side of its end ahead. A tooth north of the far face's cut whose berth stands
+        # south of the source was led in round the north and BOUNDED to the south: one lane paid 15.7 mm of bound, two
+        # cut across the array's corner 11.9 mm short of their pitch and 7.3 mm into a via inside it)
+        if f == 'T' and n in FAR_ and s_ <= S_SRC:
+            end_ = None
         lo_, hi_ = held_iv[(f, n)] = _cor.held_interval(iv, v['ref'](s_), held_iv.get((f, n)), end_)
         le([(j, -1.0)], -lo_, ('bound', f, k, n, 'lo'))
         le([(j, 1.0)], hi_, ('bound', f, k, n, 'hi'))
     # terminals, holds, slope cap, travel, bends
     for (f, n), v in PIECE.items():
         for k, o_ in ((v['k0'], v['o0']), (v['k1'], v['o1'])):
-            if o_ is not None:
+            # (a piece with no column of its own -- a ring lane whose tooth ends at its ring's handoff, a destination
+            # against its source's exit line: nothing of it to hold on the trunk)
+            if o_ is not None and (f, n, k) in var:
                 bounds[var[(f, n, k)]] = (o_, o_)
         for i in range(1, v['hold0'] + 1):
             if v['o0'] is not None and (f, n, v['k0'] + i) in var:
@@ -920,6 +1021,17 @@ def build_and_solve(sides, prev=None):
             d2 = newvar(W_BEND)
             le([(jR1, 1.0), (jR, -1.0), (jT, -beta), (jT0, beta), (d2, -1.0)], 0.0)
             le([(jR1, -1.0), (jR, 1.0), (jT, beta), (jT0, -beta), (d2, -1.0)], 0.0)
+    # ...and a lane that goes ON TO THE NEAR FACE stays, from the handoff line on, inside each ring's start
+    # (corridor.inside_rings): there the ring's lanes have left the trunk's columns, and no row holds the two apart
+    rings_ = {f_: (sg_, o0_, int(round(HK[f_] / G))) for f_, (sg_, o0_) in RING_OUT.items()}
+    for n in M:
+        if n in cls:
+            continue
+        vT = PIECE[('T', n)]
+        for k, sg_, o0_ in _cor.inside_rings(vT['k0'], vT['k1'], vT['o1'], rings_):
+            j = var.get(('T', n, k))
+            if j is not None:
+                le([(j, sg_)], sg_ * o0_, ('ringside', 'T', k, n))
     # static copper sides
     for (f, n, k, lo_, hi_, side, what) in (sides or []):
         j = var.get((f, n, k))
@@ -945,9 +1057,12 @@ def build_and_solve(sides, prev=None):
     tb = time.time()
     lz = np.array(lazy, bool)
     how = ''
-    if prev is not None and GEO_LAZY and lz.any():
-        # (the tangents' rows LAZY, from the pass before: its answer says which can bind -- lp_lazy)
-        xo = np.array([prev[inv[j]] if inv[j] in prev else PIECE[inv[j][:2]]['ref'](inv[j][2] * G) for j in range(nv)])
+    if lz.any():
+        # (the tangents' rows LAZY, from the pass before -- its answer says which can bind -- or, in the first pass, from
+        # the pieces' reference offsets: lp_lazy. The first pass whole, a four-bus board's widest bus: 38 s; lazy, three
+        # solves on 197 000 of its 225 000 rows, 26 s, the same geometry)
+        xo = np.array([prev[inv[j]] if prev is not None and inv[j] in prev else PIECE[inv[j][:2]]['ref'](inv[j][2] * G)
+                       for j in range(nv)])
         res, n_, na_ = lp_lazy(cost, Aub, np.array(rhs), bnd, lz, nv, xo)
         how = f' ({n_} solve(s) on {na_} of them: the tangents lazy)'
         if res.status != 0:
@@ -971,18 +1086,40 @@ def build_and_solve(sides, prev=None):
 
 
 IPM_ITERS = 500      # the interior point's iterations before the dual simplex takes over (it ends in 58-103 here)
-GEO_LAZY = (awx_settings.get('GEO_LAZY') or '1') == '1'     # the second pass's tangents lazy (lp_lazy); 0: all at once
 LAZY_NEAR = 0.1      # mm: a tangent's row taken from the start when the pass before's answer stands this near its bar
 LAZY_TOL = 1e-7      # a row broken by more than this (relative to its bar) is added
 
 
 def lp_lazy(c, A, b, bnd, lz, nv, xo):
+    """_lp_lazy (below), THE WHOLE LP ANSWERED ONCE IN THIS PROCESS (lp_memo): the same cost, rows, bars, bounds and
+    lazy rows asked again are given the answer they had, whatever the start `xo` -- the start chooses which rows are
+    taken first, never the optimum, which the tie-break makes one point. The last bus of a negotiated group asked its
+    loop's first pass, the very LP of its coupled plan's layout a minute before, from other reference offsets (the
+    other buses' lanes on its bench by then: 871 of 150 543 differed): other rows were taken first, no solve of the
+    two was the same to the solves' own memo, and 20 to 33 s were spent on an answer already held. (Solved again,
+    two coordinates of it came a rounding step, 6e-8 mm, from the first answer's: the geometry written was the same
+    file.) An answer the solver did not finish is not kept"""
+    A = A.tocsr()
+    k = lp_memo.key('lp_lazy', IPM_ITERS, LAZY_NEAR, LAZY_TOL, np.asarray(c, float), A, np.asarray(b, float),
+                    np.array([-np.inf if l_ is None else l_ for l_, _h in bnd], float),
+                    np.array([np.inf if h_ is None else h_ for _l, h_ in bnd], float), np.asarray(lz, bool), int(nv))
+    if lp_memo.held(k):
+        return lp_memo.solved(k, None)
+    out = _lp_lazy(c, A, b, bnd, lz, nv, xo)
+    return lp_memo.solved(k, lambda: out) if out[0].status == 0 else out
+
+
+def _lp_lazy(c, A, b, bnd, lz, nv, xo):
     """lp_by_dual's LP with the rows `lz` (the tangent cuts: most of the second pass's rows, few of them binding) LAZY:
     solved on the others and those of `lz` within LAZY_NEAR of binding at the start -- the pass before's offsets `xo`
-    (the first nv columns), each extra column at the least its tangents there ask -- then again with every row its
+    (the first nv columns; in the first pass the pieces' reference offsets), each extra column at the least its tangents
+    there ask -- then again with every row its
     answer breaks (and those near binding beside them), until it breaks none: then it is the whole LP's optimum, its
     tie-break making that one point. The two-end USB and Ethernet bus's second pass, 228 000 rows: two solves on
-    130 000 of them, 40 s to 16 s, the same geometry. (res, solves, rows taken)"""
+    130 000 of them, 40 s to 16 s, the same geometry. Each solve after the first starts from the one before's basis
+    (lp_by_dual's `warm`): the rows it adds are columns of the dual, so the answer before stays feasible there, and the
+    primal simplex goes on from it to the same optimum, within the solver's tolerances -- a DDR3 bus's second pass,
+    three solves on 175 000 of its 314 000 rows, 26 s. (res, solves, rows taken)"""
     A = A.tocsr()
     tol = LAZY_TOL * (1.0 + np.abs(b))
     s_ = A[:, :nv] @ xo - b
@@ -992,24 +1129,87 @@ def lp_lazy(c, A, b, bnd, lz, nv, xo):
     np.maximum.at(ex, Ae.col[m], s_[Ae.row[m]] / -Ae.data[m])
     near = lambda x_: (A @ x_ - b) > -LAZY_NEAR - tol
     active = ~lz | near(np.concatenate([xo, ex]))
-    n_ = 0
+    n_, warm = 0, None
     while True:
         n_ += 1
-        res = lp_by_dual(c, A[active], b[active], bnd)
+        took = np.flatnonzero(active)
+        res = lp_by_dual(c, A[active], b[active], bnd, warm=warm)
         if res.status != 0:
             return res, n_, int(active.sum())
         new = ((A @ res.x - b) > tol) & ~active
         if not new.any():
             return res, n_, int(active.sum())
         active |= near(res.x) & ~active
+        warm = _widened(res.basis, took, np.flatnonzero(active)) if res.basis is not None else None
 
 
-def lp_by_dual(c, A, b, bnd):
+def _widened(basis, was, now):
+    """lp_by_dual's basis of an LP on the rows `was`, for the same LP on the rows `now` (a superset): the dual's columns
+    are the rows taken, in their order, then the bounds' multipliers -- a row taken before keeps its column's status, a
+    new one's starts nonbasic at zero; the dual's rows (the LP's columns) keep theirs"""
+    cs, rs = basis
+    at = np.full(int(now[-1]) + 1, -1)
+    at[was] = np.arange(len(was))
+    q_ = at[now]
+    return np.concatenate([np.where(q_ >= 0, cs[np.maximum(q_, 0)], int(_hs.HighsBasisStatus.kLower)), cs[len(was):]]), rs
+
+
+def _highs_dual(cd, Aub, bub, Aeq, beq, warm=None):
+    """(the row duals of Aub's rows, of Aeq's, the basis (column, row statuses)) of min cd'y, Aub y <= bub, Aeq y = beq,
+    y >= 0 -- by HiGHS's interior point and crossover with linprog's own settings for 'highs-ipm' (the same answer bit
+    for bit), or, from the basis `warm` of the same model, by its primal simplex; None where it does not end optimal.
+    An LP solved before in this process on the same arrays is answered as it was (lp_memo)"""
+    A = vstack([Aub, Aeq]).tocsc()
+    return lp_memo.solved(lp_memo.key('highs_dual', IPM_ITERS, np.asarray(cd, float), A, bub, beq, Aub.shape[0],
+                                      None if warm is None else tuple(warm)),
+                          lambda: _highs_dual_run(cd, Aub, bub, Aeq, beq, A, warm))
+
+
+def _highs_dual_run(cd, Aub, bub, Aeq, beq, A, warm):
+    lp = _hs.HighsLp()
+    lp.num_col_, lp.num_row_ = A.shape[1], A.shape[0]
+    lp.col_cost_ = np.asarray(cd, float)
+    lp.col_lower_, lp.col_upper_ = np.zeros(A.shape[1]), np.full(A.shape[1], np.inf)
+    lp.row_lower_ = np.concatenate([np.full(Aub.shape[0], -np.inf), beq])
+    lp.row_upper_ = np.concatenate([bub, beq])
+    am = lp.a_matrix_
+    am.format_ = _hs.MatrixFormat.kColwise
+    am.num_col_, am.num_row_ = A.shape[1], A.shape[0]
+    am.start_, am.index_, am.value_ = A.indptr.astype(np.int32), A.indices.astype(np.int32), A.data.astype(float)
+    h = _hs._Highs()
+    h.setOptionValue('output_flag', False)
+    if warm is None:
+        h.setOptionValue('solver', 'ipm')
+        h.setOptionValue('ipm_iteration_limit', IPM_ITERS)
+        h.setOptionValue('simplex_iteration_limit', IPM_ITERS)
+    else:
+        h.setOptionValue('solver', 'simplex')
+        h.setOptionValue('simplex_strategy', 4)          # (primal: the warm basis is feasible, not yet optimal)
+    h.passModel(lp)
+    if warm is not None:
+        st_ = {int(s): s for s in (_hs.HighsBasisStatus.kLower, _hs.HighsBasisStatus.kBasic, _hs.HighsBasisStatus.kUpper,
+                                    _hs.HighsBasisStatus.kZero, _hs.HighsBasisStatus.kNonbasic)}
+        b_ = _hs.HighsBasis()
+        b_.col_status = [st_[v] for v in warm[0].tolist()]
+        b_.row_status = [st_[v] for v in warm[1].tolist()]
+        b_.valid = True
+        h.setBasis(b_)
+    h.run()
+    if h.getModelStatus() != _hs.HighsModelStatus.kOptimal:
+        return None
+    y = np.asarray(h.getSolution().row_dual)
+    b_ = h.getBasis()
+    return (y[:Aub.shape[0]], y[Aub.shape[0]:],
+            (np.array([int(s) for s in b_.col_status]), np.array([int(s) for s in b_.row_status])))
+
+
+def lp_by_dual(c, A, b, bnd, warm=None):
     """min c'x subject to A x <= b and the column bounds bnd, solved as its DUAL by the same solver (scipy's HiGHS
     interior point) and x read back from the dual's multipliers: the same optimum. This LP has more rows than columns
     and an elastic slack on most rows; its dual has a row per column, and every slack's is a plain inequality --
     HiGHS's interior point takes it six times faster (K51 pass 2: 31 s, not 188). The LP has many optima; the dual
-    lands on one of them, as the primal does."""
+    lands on one of them, as the primal does. `warm`: the basis of an earlier solve (_widened), started from by the
+    simplex; the answer carries `basis`, its own (None off scipy's HiGHS)"""
     lo = np.array([-np.inf if l_ is None else l_ for l_, _h in bnd], float)
     hi = np.array([np.inf if h_ is None else h_ for _l, h_ in bnd], float)
     A = A.tocsc()
@@ -1025,18 +1225,27 @@ def lp_by_dual(c, A, b, bnd):
     args = (np.concatenate([b, -lo[fl], hi[fh]]),)
     kw = dict(A_ub=hstack([AT[plain], csr_matrix((int(plain.sum()), len(fl) + len(fh)))]).tocsr(), b_ub=c[plain],
               A_eq=hstack([AT[bj], U, W]).tocsr(), b_eq=c[bj], bounds=(0, None))
-    res = linprog(*args, **kw, method='highs-ipm', options={'maxiter': IPM_ITERS})
-    if res.status != 0:
+    x = np.zeros(n)
+    r = None
+    if _hs is not None and warm is not None:
+        r = _highs_dual(args[0], kw['A_ub'], kw['b_ub'], kw['A_eq'], kw['b_eq'], warm)
+    if _hs is not None and r is None:
+        r = _highs_dual(args[0], kw['A_ub'], kw['b_ub'], kw['A_eq'], kw['b_eq'])
+    if r is not None:
+        x[plain], x[bj] = -r[0], -r[1]
+        x = detmath.lp_round(x)
+        return SimpleNamespace(status=0, message='', x=x, fun=math.fsum(c * x), basis=r[2])
+    res = linprog(*args, **kw, method='highs-ipm', options={'maxiter': IPM_ITERS}) if _hs is None else None
+    if res is None or res.status != 0:
         # ...an interior point that does not end -- zynq K18's pass 2 ran 2329 iterations in a minute and on for half an
         # hour, residuals at 1e-15 and never declared optimal -- by the dual simplex: the same LP, one optimum
         # (detmath.lp_tie_break), the same point after lp_round
         res = linprog(*args, **kw, method='highs-ds')
-    x = np.zeros(n)
     if res.status == 0:
         x[plain] = -res.ineqlin.marginals
         x[bj] = -res.eqlin.marginals
     x = detmath.lp_round(x)
-    return SimpleNamespace(status=res.status, message=res.message, x=x, fun=math.fsum(c * x))
+    return SimpleNamespace(status=res.status, message=res.message, x=x, fun=math.fsum(c * x), basis=None)
 
 
 ROOMLESS = {}
@@ -1046,20 +1255,43 @@ ROOMLESS = {}
 FLIP = set()
 for _f in [x for x in awx_settings.get('GEO_FLIPS_FROM', '').split(',') if x]:
     FLIP |= {tuple(x) for x in json.load(open(_f)).get('flips', [])}
+# ...a flip round ANOTHER BUS's via (whole_ctx.joint_via_island: 'svia NET X,Y') held for that net's via within a via's
+# size of where it was found: the other bus solves again each round and its vias move by hundredths of a millimetre, and
+# a flip held to the exact place was lost at once -- its lane flipped round the same via again and again (35 flips in
+# six rounds, the findings no fewer)
+FLIP_VIA = collections.defaultdict(list)
+for _n, _lab in FLIP:
+    if _lab.startswith('svia ') and len(_lab.split(' ')) == 3:
+        _xy = _lab.split(' ')[2].split(',')
+        FLIP_VIA[(_n, _lab.split(' ')[1])].append((float(_xy[0]), float(_xy[1])))
+
+
+def flipped(n, lab):
+    """lane n passes island `lab` on the other side (FLIP; another bus's via, FLIP_VIA)"""
+    if (n, lab) in FLIP:
+        return True
+    if lab.startswith('svia ') and len(lab.split(' ')) == 3:
+        x_, y_ = (float(v_) for v_ in lab.split(' ')[2].split(','))
+        return any(math.hypot(x_ - a_, y_ - b_) < bd.VIA_SIZE for a_, b_ in FLIP_VIA.get((n, lab.split(' ')[1]), ()))
+    return False
 WIN = 12 * bd.LANE_MIN                  # an island concerns the lanes within this of it (first pass)
 
 
-def island_reach(f, sa, sb, oa, ob):
+def under_on(Ly):
+    """the boxes (their indices in BOX) a lane on layer Ly passes under: a GROUP's parts that leave Ly open"""
+    return frozenset(BOXI[r_] for r_ in Fr.dests if Ly in OPEN_I[r_]) if OPEN_I else frozenset()
+
+
+def island_reach(f, sa, sb, oa, ob, under=frozenset()):
     """[(lo, hi) of the free intervals holding an island, per column] where its sides are measured: its own span -- or,
     where it lies in no free interval there (a stub ending on an array's box line, inside the box's margin), the reach
     of its rows past that span, where the lanes meet it beyond the box (K41: SDQ5's stub on the source's east face;
     judged from the one interval within WIN of it, the north, it forced SCK and SBA0 from the south over 3.7 mm).
-    None when it lies in none either way"""
+    None when it lies in none either way. `under`: the boxes the lanes on its layer pass under (under_on), no wall"""
     gx = LANE_ST + max(hw.values())
     for lo, hi in ((sa, sb), (sa - gx, sb + gx)):
         out = []
-        for s_ in np.arange(lo, hi + 1e-9, G):
-            iv = intervals(f, FR[f]['sp'], float(s_), round(B_M, 4))
+        for iv in intervals_many(f, FR[f]['sp'], np.arange(lo, hi + 1e-9, G), round(B_M, 4), under=under):
             around = [q for q in iv if q[0] <= oa + 1e-6 and q[1] >= ob - 1e-6]
             if around:
                 out.append((min(q[0] for q in around), max(q[1] for q in around)))
@@ -1095,6 +1327,11 @@ def static_sides(sol):
             carry[(ii, f)] = 1 if f == h else _cor.side_carry(spines[h], spines[f], c_, boxes[h][ii][3], LANE_ST)
     # each part's own pads (an island's: whole_ctx.part_islands joins parts no lane passes between), its box else
     RECTS = [ISL.get((st_[5], frozenset(st_[4]))) or [tuple(st_[:4])] for st_ in STATIC]
+
+    def end_pin(f, ii, kt_, ot_, g):
+        """the side of island ii that a lane's own fixed end (column kt_, offset ot_ in frame f) holds the lane to, or
+        None (corridor.end_side: an end inside the island's box, between its pads, by the pads on its own column)"""
+        return _cor.end_side(FR[f]['sp'], kt_ * G, ot_, boxes[f][ii][:4], RECTS[ii], g, WIN)
     vboxes = {}
     for f in FR:
         sp = FR[f]['sp']
@@ -1104,35 +1341,82 @@ def static_sides(sol):
             vboxes[f].append((min(q[0] for q in so), max(q[0] for q in so), min(q[1] for q in so), max(q[1] for q in so), Ls, lab, own))
     ROOMLESS.clear()
     need = 2 * LANE_ST + TW                      # one lane's centre with its clearance each side
+    # (each LAYER of an island its own: a lane on a layer a GROUP's part leaves open passes under that part, and the
+    # part's box is no wall there -- read as one, a GND via of a QFN's exposed pad stood boxed against the QFN's box
+    # edge, its side forced each way by which edge was nearer, and a lane alone on its layer was sent above, below and
+    # above three such vias in 3 mm)
     for f, bl in boxes.items():
         for ii, (sa, sb, oa, ob, Ls, lab, own) in enumerate(bl):
             if own is not None or sb < 0:
                 continue
-            below_ok = above_ok = True
-            reach = island_reach(f, sa, sb, oa, ob)
-            if reach is None:
-                # in no free interval anywhere its rows reach: the intervals within WIN of it
-                reach = []
-                for s_ in np.arange(sa, sb + 1e-9, G):
-                    iv = intervals(f, FR[f]['sp'], float(s_), round(B_M, 4))
-                    around = [q for q in iv if q[1] >= oa - WIN and q[0] <= ob + WIN]
-                    if around:
-                        reach.append((min(q[0] for q in around), max(q[1] for q in around)))
-            for lo_i, hi_i in reach:
-                below_ok &= (oa - lo_i) >= need
-                above_ok &= (hi_i - ob) >= need
-            if below_ok != above_ok:
-                ROOMLESS[(f, ii)] = 1 if not below_ok else -1
+            by_under = collections.defaultdict(list)
+            for Ly in sorted(Ls):
+                by_under[under_on(Ly)].append(Ly)
+            for und_, lys_ in by_under.items():
+                below_ok = above_ok = True
+                reach = island_reach(f, sa, sb, oa, ob, und_)
+                if reach is None:
+                    # in no free interval anywhere its rows reach: the intervals within WIN of it
+                    reach = []
+                    for iv in intervals_many(f, FR[f]['sp'], np.arange(sa, sb + 1e-9, G), round(B_M, 4), under=und_):
+                        around = [q for q in iv if q[1] >= oa - WIN and q[0] <= ob + WIN]
+                        if around:
+                            reach.append((min(q[0] for q in around), max(q[1] for q in around)))
+                for lo_i, hi_i in reach:
+                    below_ok &= (oa - lo_i) >= need
+                    above_ok &= (hi_i - ob) >= need
+                if below_ok != above_ok:
+                    for Ly in lys_:
+                        ROOMLESS[(f, ii, Ly)] = 1 if not below_ok else -1
+    # ...and the BOARD'S EDGE, measured on the board: an island whose copper stands nearer the edge than a lane's
+    # centreline can (its clearance off the copper, the edge's off the line) leaves no way between them in ANY frame, and
+    # its side facing that edge is roomless wherever a frame meets it. Read in each frame alone it was missed where a
+    # ring meets the island past the ring's own reach of it: the ring, the island's home frame, held its outer lanes on
+    # the edge's side of a row of pads lining the edge, carried that side to the trunk, and the lanes ran off the board
+    need_e = LANE_ST + EDGE
+    for ii, st_ in enumerate(STATIC):
+        rects_ = ISL.get((st_[5], frozenset(st_[4])))
+        if not rects_:
+            continue                                 # (an island only: a part's pads)
+        x0_, y0_ = min(r_[0] for r_ in rects_), min(r_[1] for r_ in rects_)
+        x1_, y1_ = max(r_[2] for r_ in rects_), max(r_[3] for r_ in rects_)
+        shut_ = [(dx_, dy_) for gap_, dx_, dy_ in ((x0_ - BX0, -1, 0), (BX1 - x1_, 1, 0), (y0_ - BY0, 0, -1),
+                                                   (BY1 - y1_, 0, 1)) if gap_ < need_e]
+        if len(shut_) != 1:
+            continue                                 # (none; or walled on two sides, where the frames' measure decides)
+        cx_, cy_ = (x0_ + x1_) / 2, (y0_ + y1_) / 2
+        for f in FR:
+            if boxes[f][ii][1] < 0:
+                continue
+            sp = FR[f]['sp']
+            o0_ = float(sp.project_pt((cx_, cy_))[1])
+            o1_ = float(sp.project_pt((cx_ + shut_[0][0], cy_ + shut_[0][1]))[1])
+            if abs(o1_ - o0_) < 0.5:
+                continue                             # (the edge runs along the frame there, not across it)
+            for Ly in st_[4]:
+                ROOMLESS[(f, ii, Ly)] = -1 if o1_ > o0_ else 1
     vcol = collections.defaultdict(set)
     for (f, n, cu, kc) in sol['vias']:
         vcol[(f, n)].add(kc)
     # ONE side per lane and island, from the lane's mean first-pass offset over the island's span: chosen per
     # column, a lane descending through the span was told north at its first columns and south at its last
     mean_o = collections.defaultdict(list)
+    # (each frame's boxes by the columns their span reaches: the lanes' offsets tested against those alone -- a field's
+    # other tracks are thousands of pieces)
+    gmax_ = LANE_ST + max(hw.values(), default=0.0)
+    by_col = {}
+    for f, bl in boxes.items():
+        bc_ = by_col[f] = collections.defaultdict(list)
+        for ii, (sa, sb, _oa, _ob, _Ls, _lab, _own) in enumerate(bl):
+            if sb < sa:
+                continue
+            for k_ in range(int(math.floor((sa - gmax_) / G)), int(math.ceil((sb + gmax_) / G)) + 1):
+                bc_[k_].append(ii)
     for (f, n, k), o_ in sol['o'].items():
         s_ = k * G
-        for ii, (sa, sb, oa, ob, Ls, lab, own) in enumerate(boxes[f]):
-            g = LANE_ST + hw[n]
+        g = LANE_ST + hw[n]
+        for ii in by_col[f].get(k, ()):
+            (sa, sb, oa, ob, Ls, lab, own) = boxes[f][ii]
             if own != n and sa - g <= s_ <= sb + g and oa - WIN <= o_ <= ob + WIN:
                 mean_o[(f, n, ii)].append(o_)
     # ONE SPLIT PER ISLAND AND LAYER: the island stands BETWEEN two lanes of the order (where a human puts a part
@@ -1158,21 +1442,30 @@ def static_sides(sol):
             kmid = ks_[0]
             od = sol['orders'][(f, kmid)]
             um = FR[f]['u'](kmid * G)
-            room = {-1: math.inf, 1: math.inf}
-            span = [-math.inf, math.inf]                    # the free interval the island stands in
-            for lo_i, hi_i in island_reach(f, sa, sb, oa, ob) or ():
-                room[-1] = min(room[-1], oa - lo_i)
-                room[1] = min(room[1], hi_i - ob)
-                span = [max(span[0], lo_i), min(span[1], hi_i)]
-            if f != 'T' and f not in Fr.branch:
-                # on a RING the lanes run the ring's standoff out from the destination's face (its pairs' landings
-                # lie that deep): the room between the island and the face is that much less (K35 C12 at DU1's south
-                # face: four F lanes and a pair kept inside it, the pair pressed onto the face and folded to its landing)
-                room[-int(_out_of(FR[f]['sp'], (oa + ob) / 2))] -= RING_STANDOFF
+            rooms_ = {}
+
+            def room_span(und_):
+                """(room each side, the free interval the island stands in) for the lanes passing under `und_`"""
+                if und_ not in rooms_:
+                    room = {-1: math.inf, 1: math.inf}
+                    span = [-math.inf, math.inf]
+                    for lo_i, hi_i in island_reach(f, sa, sb, oa, ob, und_) or ():
+                        room[-1] = min(room[-1], oa - lo_i)
+                        room[1] = min(room[1], hi_i - ob)
+                        span = [max(span[0], lo_i), min(span[1], hi_i)]
+                    if f != 'T':
+                        # on a RING the lanes run the ring's standoff out from the destination's face (its pairs'
+                        # landings lie that deep): the room between the island and the face is that much less (K35 C12
+                        # at DU1's south face: four F lanes and a pair kept inside it, the pair pressed onto the face
+                        # and folded to its landing)
+                        room[-int(_out_of(FR[f]['sp'], (oa + ob) / 2))] -= RING_STANDOFF
+                    rooms_[und_] = (room, span)
+                return rooms_[und_]
             SPLIT.add((f, ii))
             for Ly in range(NL):
                 if Ly not in Ls:
                     continue
+                room, span = room_span(under_on(Ly))
                 # only the lanes that share the island's free interval can reach it; one in another interval is
                 # kept off it by that interval's own bounds (SA12, 2.6 mm above SVREF's stub, was told to pass below)
                 lanes = [n for n in od if n != own and Ly in layers_at(n, lay_u(f, n, um)) and (f, n, ii) in mean_o
@@ -1188,8 +1481,7 @@ def static_sides(sol):
                     v = PIECE[(f, n)]
                     p_ = None
                     for kt_, ot_ in ((v['k0'], v['o0']), (v['k1'], v['o1'])):
-                        if ot_ is not None and sa - g <= kt_ * G <= sb + g:
-                            p_ = -1 if ot_ < (oa + ob) / 2 else 1
+                        p_ = end_pin(f, ii, kt_, ot_, g) or p_
                     if NL > 2 and (f, n, ii) in SIDE:
                         # (more routing layers than two: a lane near its change is on two layers' lists -- the side an
                         # earlier layer's split gave it stands in this one, one side of the island for the lane)
@@ -1203,7 +1495,7 @@ def static_sides(sol):
                         used += (LANE_ST + hw[n]) if prev_ is None else (P_MIN + hw[prev_] + hw[n])
                         prev_ = n
                     return room[side] - used
-                forced = ROOMLESS.get((f, ii))
+                forced = ROOMLESS.get((f, ii, Ly))
                 best = None
                 for j in range(len(lanes) + 1):
                     if forced == 1 and j != 0 or forced == -1 and j != len(lanes):
@@ -1214,13 +1506,6 @@ def static_sides(sol):
                     sp_b, sp_a = spare(-1, list(reversed(lanes[:j]))), spare(1, lanes[j:])
                     if sp_b < -1e-9 or sp_a < -1e-9:
                         cst += 1e6                              # over capacity: only if no split fits
-                    elif PAIR_ROOM and ((sp_b < P_MIN and any(n in prs for n in lanes[:j]))
-                                        or (sp_a < P_MIN and any(n in prs for n in lanes[j:]))):
-                        # FULL beside a PAIR: its lanes fit at their bare pitch and leave less than another lane's. A
-                        # single is laid within the half step its bar allows; a pair turns at its own radius and is laid
-                        # up to a pitch off its line, taking its neighbours' room (K51: SDQS0, SDQ7 and SDQ6 between
-                        # DU1's south face and C12, 0.056 spare). Taken only when every split that fits is as full
-                        cst += 1e3
                     if best is None or cst < best[0]:
                         best = (cst, j)
                 if best is None:
@@ -1238,6 +1523,30 @@ def static_sides(sol):
     # lower island or its highest above the upper one -- whichever moves its lane less from its first-pass offset, never
     # against a lane's own fixed end nor to a side with no room -- and never back across an island it was moved across,
     # so a lane pushed out of a gap goes on outward until a gap or a side holds it
+    def board_shape(ii):
+        """STATIC[ii]'s copper on the board, for a gap's measure: an island's pad boxes, or another net's via in the
+        field (whole_geo's 'svia' row: a disc, the router's ring about it). Two such vias were no gap at all:
+        sdi_mipi_conv's SDI_D0 and SDI_D1 were sent between the DDR3 bus's CK_P and A13 vias below U11, 1.151 mm
+        apart -- 0.647 inside their rings, where two lanes need 0.667 -- and every polish left both short there"""
+        st_ = STATIC[ii]
+        if st_[5].startswith('svia '):
+            return [((st_[0] + st_[2]) / 2, (st_[1] + st_[3]) / 2, (st_[2] - st_[0]) / 2)]
+        if st_[5].startswith('strk '):
+            return [tuple(st_[:4])]
+        return ISL.get((st_[5], frozenset(st_[4])))
+
+    def shape_gap(pa, pb):
+        """the least board distance between two board_shapes' copper: boxes (x0, y0, x1, y1) and discs (x, y, r)"""
+        def d(p, q):
+            if len(p) == 3 and len(q) == 3:
+                return math.hypot(p[0] - q[0], p[1] - q[1]) - p[2] - q[2]
+            if len(p) == 3:
+                p, q = q, p
+            if len(q) == 3:
+                return math.hypot(max(0.0, p[0] - q[0], q[0] - p[2]), max(0.0, p[1] - q[1], q[1] - p[3])) - q[2]
+            return math.hypot(max(0.0, q[0] - p[2], p[0] - q[2]), max(0.0, q[1] - p[3], p[1] - q[3]))
+        return max(0.0, min(d(p, q) for p in pa for q in pb))
+
     def gap_used(ls):
         used, prev_ = 0.0, None
         for n in ls:
@@ -1252,7 +1561,11 @@ def static_sides(sol):
                 for b in idx:
                     lo_s, hi_s = max(bl[a][0], bl[b][0]), min(bl[a][1], bl[b][1])
                     gap = bl[b][2] - bl[a][3]
-                    if a == b or hi_s <= lo_s or gap < 0 or gap >= WIN:
+                    # (b above a by their middles: two discs side by side across the lanes, slanted to the frame, have
+                    # boxes that overlap along its offset where the copper leaves a gap -- the board measures it below.
+                    # Read by the boxes alone, two vias 0.67 mm apart, no lane's room, overlapped by 0.004 and were
+                    # never measured, and a lane on each of two layers was sent between them)
+                    if a == b or hi_s <= lo_s or (bl[b][2] + bl[b][3]) <= (bl[a][2] + bl[a][3]) or gap >= WIN:
                         continue
                     if any(c not in (a, b) and bl[c][0] < hi_s and bl[c][1] > lo_s and bl[c][2] >= bl[a][3] - 1e-9
                            and bl[c][3] <= bl[b][2] + 1e-9 for c in idx):
@@ -1260,13 +1573,10 @@ def static_sides(sol):
                     # two PARTS' gap, measured on the board between their pads: the frame's boxes are the pads' boxes
                     # taken along its own slanted axes, larger than the copper (K41's C4 / R4+R5: 0.292 in the frame,
                     # 0.400 on the board -- one lane's room, refused)
-                    pa_b = ISL.get((bl[a][5], frozenset(bl[a][4])))
-                    pb_b = ISL.get((bl[b][5], frozenset(bl[b][4])))
+                    pa_b, pb_b = board_shape(a), board_shape(b)
                     if not pa_b or not pb_b:
                         continue
-                    gap = min(math.hypot(max(0.0, q[0] - p[2], p[0] - q[2]), max(0.0, q[1] - p[3], p[1] - q[3]))
-                              for p in pa_b for q in pb_b)
-                    gaps.append((a, b, gap))
+                    gaps.append((a, b, shape_gap(pa_b, pb_b)))
             pushed = set()
             for _it in range(50):                        # (each lane crosses each island once at most)
                 moved = False
@@ -1279,9 +1589,9 @@ def static_sides(sol):
                         continue
                     opts = []
                     lo_n, hi_n = mid[0], mid[-1]
-                    if pa_[ia[lo_n]] != 1 and ROOMLESS.get((f, a)) != 1 and (lo_n, a) not in pushed:
+                    if pa_[ia[lo_n]] != 1 and ROOMLESS.get((f, a, Ly)) != 1 and (lo_n, a) not in pushed:
                         opts.append((cba[ia[lo_n]] - caa[ia[lo_n]], a, lo_n, -1))
-                    if pb_[ib[hi_n]] != -1 and ROOMLESS.get((f, b)) != -1 and (hi_n, b) not in pushed:
+                    if pb_[ib[hi_n]] != -1 and ROOMLESS.get((f, b, Ly)) != -1 and (hi_n, b) not in pushed:
                         opts.append((cab[ib[hi_n]] - cbb[ib[hi_n]], b, hi_n, 1))
                     if not opts:
                         continue
@@ -1293,6 +1603,138 @@ def static_sides(sol):
                     moved = True
                 if not moved:
                     break
+            # ...and the gap between two islands ONE AFTER THE OTHER ALONG THE LANES (their offsets overlap, their spans
+            # do not, no island between): a lane passing one on one side and the next on the other crosses between
+            # them, and that gap too holds only the lanes that fit it at pitch. Past that, one of the lanes crossing
+            # there is held to the side it takes of the other island -- it crosses before the first or after the
+            # second instead -- whichever moves its lane least from its first-pass offset, of the lanes next to the
+            # island on their side in the lane order (moved over, it crosses no other lane), never against its own fixed
+            # end, to a side with no room, nor back across an island it was moved across; a lane pushed out of a gap
+            # goes on along the row until a gap holds it (corridor.push_along). A move is kept only where every gap
+            # beside that island whose crossing lanes stood next to its islands still has them so (crossing_in_order):
+            # moved past one whose lanes cross the row before it, a lane ends on the far side of a lane it has to cross,
+            # and the two lanes were laid on one another. Measured only across the lanes,
+            # a row of another bus's vias along a header's berths, two gaps of one lane's room each (0.40 and 0.375 mm
+            # between their rings), took two lanes crossing in each every round, the audit found two short of a via,
+            # the loop stopped, and the lane the snap could not lay shipped open
+            along = []
+            for a in idx:
+                for b in idx:
+                    if a == b or bl[b][0] <= bl[a][1] or bl[b][0] - bl[a][1] >= WIN:
+                        continue
+                    lo_o, hi_o = max(bl[a][2], bl[b][2]), min(bl[a][3], bl[b][3])
+                    if hi_o <= lo_o:
+                        continue
+                    if any(c not in (a, b) and bl[c][0] >= bl[a][1] - 1e-9 and bl[c][1] <= bl[b][0] + 1e-9
+                           and bl[c][2] < hi_o and bl[c][3] > lo_o for c in idx):
+                        continue
+                    pa_b, pb_b = board_shape(a), board_shape(b)
+                    if not pa_b or not pb_b:
+                        continue
+                    along.append((a, b, shape_gap(pa_b, pb_b)))
+            if not along:
+                continue
+
+            def side_at(n, ii):
+                """the side lane n takes of island ii as the columns below read it (its split's, else its first-pass
+                offset's), a flip turning it -- None where the lane does not meet it on this layer"""
+                if (f, n, ii) not in mean_o:
+                    return None
+                sa_, sb_, oa_, ob_ = bl[ii][:4]
+                um_ = FR[f]['u']((sa_ + sb_) / 2)
+                if Ly not in layers_at(n, lay_u(f, n, um_)):
+                    return None
+                sd_ = SIDE.get((f, n, ii))
+                if sd_ is None:
+                    sd_ = -1 if float(np.mean(mean_o[(f, n, ii)])) < (oa_ + ob_) / 2 else 1
+                return -sd_ if flipped(n, bl[ii][5]) else sd_
+
+            def move_cost(n, ii, sd):
+                """the first-pass movement lane n pays to pass island ii on side sd, less what its side now costs it"""
+                sa_, sb_, oa_, ob_ = bl[ii][:4]
+                g_ = LANE_ST + hw[n]
+                m_ = float(np.mean(mean_o[(f, n, ii)]))
+                c_ = lambda s_: max(0.0, m_ - (oa_ - g_)) if s_ < 0 else max(0.0, (ob_ + g_) - m_)   # noqa: E731
+                return c_(sd) - c_(-sd)
+
+            def pinned_at(n, ii):
+                sa_, sb_ = bl[ii][:2]
+                g_ = LANE_ST + hw[n]
+                v_ = PIECE.get((f, n))
+                return v_ is not None and any(end_pin(f, ii, kt_, ot_, g_) is not None
+                                              for kt_, ot_ in ((v_['k0'], v_['o0']), (v_['k1'], v_['o1'])))
+
+            def order_at(ii):
+                """the lanes in the lane order at island ii (as its split reads it: the nearest column with one)"""
+                sa_, sb_ = bl[ii][:2]
+                kmid_ = int(round((sa_ + sb_) / 2 / G))
+                ks__ = sorted((k_ for k_ in range(int(math.floor(sa_ / G)) - 1, int(math.ceil(sb_ / G)) + 2)
+                               if sol.get('orders', {}).get((f, k_))), key=lambda k_: abs(k_ - kmid_))
+                return list(sol['orders'][(f, ks__[0])]) if ks__ else []
+            for n_, isl, sd, dc, (a, b, gap, nc_) in _cor.push_along(
+                    along, sorted({n_ for (f_, n_, _ii) in mean_o if f_ == f}), side_at, order_at, move_cost,
+                    lambda n, ii, sd: pinned_at(n, ii) or ROOMLESS.get((f, ii, Ly)) == -sd, gap_used, pushed):
+                SIDE[(f, n_, isl)] = -sd if flipped(n_, bl[isl][5]) else sd
+                log(f'  gap {bl[a][5]} / {bl[b][5]} along the lanes ({gap:.3f} mm) holds fewer lanes than the '
+                    f'{nc_} crossing there: {n_} {"below" if sd < 0 else "above"} {bl[isl][5]} ({dc:+.3f} mm)')
+    # ...and a ROW of static vias closer together than a lane's room (a part's berth dog-bones along its face, a pin
+    # pitch apart): ONE side of the whole row for every lane that owns none of them. Each via an island of its own, a
+    # lane told above one and below the next crossed the row between them, through a gap no lane fits -- a group bus's
+    # IO lanes across a PHY's north-face dog-bones, 0.06 mm between their rings, static every round. The side the
+    # lane's first pass is on across the row's middle
+    for f, bl in boxes.items():
+        sv_ = [ii for ii in range(len(bl)) if STATIC[ii][5].startswith(('svia ', 'strk ')) and bl[ii][1] >= 0]
+        par_ = {ii: ii for ii in sv_}
+
+        def root_(x):
+            while par_[x] != x:
+                par_[x] = par_[par_[x]]
+                x = par_[x]
+            return x
+        # (in order along the frame, each against those within WIN after it: every pair within WIN, as all pairs
+        # tested, at a field's thousands of track pieces)
+        sv_s = sorted(sv_, key=lambda ii: bl[ii][0])
+        for i_a, a in enumerate(sv_s):
+            for b in sv_s[i_a + 1:]:
+                if bl[b][0] - bl[a][0] > WIN:
+                    break
+                if not (set(bl[a][4]) & set(bl[b][4])):
+                    continue
+                if shape_gap(board_shape(a), board_shape(b)) < 2 * LANE_ST:
+                    par_[root_(a)] = root_(b)
+        rows_ = collections.defaultdict(list)
+        for ii in sv_:
+            rows_[root_(ii)].append(ii)
+        for comp in (c_ for c_ in rows_.values() if len(c_) > 1):
+            owners_ = {bl[ii][6] for ii in comp}
+            for n in sorted({n_ for (f_, n_, ii) in SIDE if f_ == f and ii in comp and n_ not in owners_}):
+                # (the row as THIS lane meets it: the members it passes on a layer of its own. A row joins a track's
+                # pieces on two layers through its via -- an earlier bus's lane along the array's face on F.Cu, its
+                # via, its In2 run away south -- and a lane on In2, held to the side the F track left room on, was
+                # sent below the whole row, across the In2 run)
+                mine_ = [ii for ii in comp if (f, n, ii) in SIDE]
+                o_mid = float(np.mean([(bl[ii][2] + bl[ii][3]) / 2 for ii in mine_]))
+                sides_ = {SIDE[(f, n, ii)] for ii in mine_}
+                # (a member with no room on one side on a layer this lane passes it on -- a track along the array's
+                # face -- holds the lane to the row's other side)
+                forced_ = {ROOMLESS[(f, ii, Ly)] for ii in mine_ for Ly in bl[ii][4] if (f, ii, Ly) in ROOMLESS
+                           and (f, ii, Ly) in SPLITS and n in SPLITS[(f, ii, Ly)][0]}
+                if len(forced_) == 1:
+                    sd = next(iter(forced_))
+                    if sides_ == {sd}:
+                        continue
+                else:
+                    if len(sides_) < 2:
+                        continue
+                    ms_ = [o_ for ii in mine_ for o_ in mean_o.get((f, n, ii), ())]
+                    sd = -1 if (float(np.mean(ms_)) if ms_ else o_mid) < o_mid else 1
+                for ii in comp:
+                    if (f, n, ii) in SIDE:
+                        SIDE[(f, n, ii)] = sd
+                nets_ = ", ".join(sorted({bl[ii][5][5:] for ii in comp}))
+                log(f'  a row of {len(comp)} vias/tracks ({nets_[:120]}) no lane passes through: {n} '
+                    f'{"below" if sd < 0 else "above"} the whole row')
+
     def extent(f, s_, ii, g):
         """(lo, hi): where column s_'s offset line in frame f meets part ii's pads grown by g (None: it misses them)"""
         return _cor.line_extent(FR[f]['sp'], s_, RECTS[ii], g)
@@ -1350,6 +1792,7 @@ def static_sides(sol):
             g = LANE_ST + hw[n]
             if at_end and not lab.startswith(('end ', 'stub ', 'svia ')):
                 continue
+            lane_side = None              # (the side this column's lane row takes of the island, where it has one)
             # (the exact extent REFINES the frame's box and never replaces it: a column's offset line is infinite, and in
             # a ring it met a 2x12 header 23 mm off -- K44, P2, 27 mm paid -- so the box's span gates it and its offsets
             # bound it)
@@ -1372,19 +1815,19 @@ def static_sides(sol):
                     side = -1 if (float(np.mean(mo_)) if mo_ else o_) < (oa + ob) / 2 else 1
                 if side is None:
                     for kt_, ot_ in ((v['k0'], v['o0']), (v['k1'], v['o1'])):
-                        if ot_ is not None and sa - g <= kt_ * G <= sb + g:
-                            side = -1 if ot_ < (oa + ob) / 2 else 1
+                        side = end_pin(f, ii, kt_, ot_, g) or side
                 if side is None:
                     mo_ = mean_o.get((f, n, ii))
                     side = -1 if (float(np.mean(mo_)) if mo_ else o_) < (oa + ob) / 2 else 1
-                if (n, lab) in FLIP:
+                if flipped(n, lab):
                     side = -side          # the polish found no room on this side: the lane passes the island on the other
-                forced = ROOMLESS.get((f, ii))
-                pinned = any(ot_ is not None and sa - g <= kt_ * G <= sb + g
+                forced = next((ROOMLESS[(f, ii, Ly)] for Ly in sorted(lay & Ls) if (f, ii, Ly) in ROOMLESS), None)
+                pinned = any(end_pin(f, ii, kt_, ot_, g) is not None
                              for kt_, ot_ in ((v['k0'], v['o0']), (v['k1'], v['o1'])))
                 if forced and (f, ii) not in SPLIT and not pinned and not carried:
                     side = forced             # never against the lane's own fixed end, nor against its home side
                 out.append((f, n, k, ext[0], ext[1], side, lab))
+                lane_side = side
             # (a pair's via is two barrels VX either side of its centreline -- its half width hw is less: 74 um short)
             # ...its row REFINED by the part's exact extent on the via's column, as a lane's is: a part past a ring's
             # end projects clamped onto it -- its box the ring's whole length and tens of millimetres across -- and
@@ -1397,7 +1840,11 @@ def static_sides(sol):
                 if ev_ is not None:
                     ev_ = (max(ev_[0], oa - g2), min(ev_[1], ob + g2))
                 if ev_ is not None and ev_[0] <= ev_[1] and max(ev_[0] - o_, o_ - ev_[1], 0.0) <= WIN:
-                    out.append((f, n, k, ev_[0], ev_[1], -1 if o_ < (ev_[0] + ev_[1]) / 2 else 1, 'via ' + lab))
+                    # (the via on the side its LANE passes the island, where the lane row decided one -- the split,
+                    # the side carried, its fixed end, a flip: read off the first pass's offset instead, a via row
+                    # could hold the via on one side while the lane row held the lane on the other, both paid)
+                    vs_ = lane_side if lane_side is not None else (-1 if o_ < (ev_[0] + ev_[1]) / 2 else 1)
+                    out.append((f, n, k, ev_[0], ev_[1], vs_, 'via ' + lab))
         if k in vcol[(f, n)]:
             for (sa, sb, oa, ob, Ls, lab, own), vr_ in zip(vboxes[f], VSTUB):
                 g2 = VIA_ST + max(hw[n], VX[n])
@@ -1493,8 +1940,13 @@ for n in M:
         a = pieces[0]; pieces[0] = (tx, ty, a[2], a[3], a[4]); xy_all[0] = (tx, ty)
         lx, ly = Fr.land[n]
         z = pieces[-1]; pieces[-1] = (z[0], z[1], lx, ly, z[4]); xy_all[-1] = (lx, ly)
-        if math.hypot(ex - lx, ey - ly) > 1e-9:          # ...and from its landing straight into its berth
-            pieces.append((lx, ly, ex, ey, z[4])); xy_all.append((ex, ey))
+        if math.hypot(ex - lx, ey - ly) > 1e-9:
+            # ...and from its landing into its berth: straight, or by the points the frame gives its tail (a group's
+            # row lane over the stub ends it passes: whole_frame.Group.landings)
+            px, py = lx, ly
+            for qx, qy in list((getattr(Fr, 'tail', None) or {}).get(n, ())) + [(ex, ey)]:
+                pieces.append((px, py, qx, qy, z[4])); xy_all.append((qx, qy))
+                px, py = qx, qy
             if n in prs and Fr.land[n] != Fr.bend[n]:
                 # a ring pair turns off the ring into its end run as the pair router turns: two 45-degree bends a
                 # turning radius apart (TURN_RUN either side of the landing), not one 90-degree corner the polish
@@ -1644,90 +2096,10 @@ if NL > 2:
     for n in res['uxy']:
         res['uxy'][n].sort()
 res['flips'] = sorted(FLIP)
-
-
-def room_cuts(sol_):
-    """(probe GEO_ROOM_CUTS) the geometry's ROOM back to the solve. A pitch, bound or static row the LP paid is a layer
-    with no room for what the plan put on it there -- every elastic row costs alike, so the LP spreads the shortfall
-    and the snap meets it later as a lane with no path (the zynq LVDS at K47: two lanes 6-7 mm inside U1's field, a
-    third squeezed onto its box line by the polish that pushed them out). Per frame, layer and column, the paid rows
-    of the lanes on that layer summed: where that passes GEO_ROOM_TOL, a run of such columns is a CAPACITY CUT --
-    'layer L between u_lo and u_hi holds at most `cap` of these lanes', `cap` the lanes there less the shortfall in
-    lane pitches and a margin (GEO_ROOM_MARGIN), so the solve plans room to spare, not a fit to the hundredth"""
-    # (a shortfall the geometry and the polish spread is no cut: half a lane pitch at the least -- every paid row a cut,
-    # the zynq LVDS K47's 19 cuts for shortfalls of 0.04 to 0.2 mm each took a lane off its layer, and the next round
-    # had 141 via rows short where the first had 25)
-    tol_ = float(awx_settings.get('GEO_ROOM_TOL') or str(P_MIN / 2))
-    marg_ = float(awx_settings.get('GEO_ROOM_MARGIN') or str(ctx.cfg.grid_step))
-    # (one row's shortfall once: a pitch row is written for each tangent and slope combination tried, the same pair at
-    # the same column several times -- the largest of them is that pair's shortfall there)
-    row_ = {}
-    for kind_ in ('pitch', 'bound'):
-        for q_ in sol_['paid'].get(kind_, []):
-            key_ = (kind_,) + tuple(q_[1:])
-            row_[key_] = max(row_.get(key_, 0.0), q_[0])
-    # (a PITCH shortfall is lanes too many on the layer there, counted in pitches; a lane that paid a BOUND row was
-    # drawn into a box -- it has no place on that layer there whatever the others do, and leaves it: summed in
-    # millimetres, a lane 7 mm inside an array's field asked 26 lanes off a layer that held 8. A STATIC row is the
-    # layer and via cuts' (lcuts, vcuts), and near a lane's fixed end a layer change cannot meet it at all -- K47's
-    # pairs at U5's west face each paid 0.49 against its dog-bone vias, and capped off their berths' layer the solve
-    # dived them there)
-    short_ = collections.defaultdict(float)                 # (frame, layer, column) -> the shortfall paid there
-    pitch_ = collections.defaultdict(float)                 # ...of it, the pitch rows'
-    stuck_ = collections.defaultdict(set)                   # ...the lanes that paid a bound or static row there
-    for key_, v_ in row_.items():
-        kind_, f_, k_ = key_[0], key_[1], key_[2]
-        if kind_ == 'pitch':
-            Ls_ = [key_[5]]
-        else:
-            n_ = key_[3]
-            Ls_ = sorted(layers_at(n_, lay_u(f_, n_, FR[f_]['u'](k_ * G))))
-        for L_ in Ls_:
-            short_[(f_, L_, k_)] += v_ / len(Ls_)
-            if kind_ == 'pitch':
-                pitch_[(f_, L_, k_)] += v_
-            elif v_ > tol_:
-                stuck_[(f_, L_, k_)].add(key_[3])
-    out_ = []
-    for (f_, L_) in sorted({(f_, L_) for (f_, L_, _k) in short_}):
-        ks_ = sorted(k_ for (f2_, L2_, k_) in short_ if f2_ == f_ and L2_ == L_ and short_[(f_, L_, k_)] > tol_)
-        runs_, cur_ = [], []
-        for k_ in ks_:
-            if cur_ and k_ - cur_[-1] > 2:
-                runs_.append(cur_)
-                cur_ = []
-            cur_.append(k_)
-        if cur_:
-            runs_.append(cur_)
-        for run_ in runs_:
-            kmax_ = max(run_, key=lambda k_: short_[(f_, L_, k_)])
-            on_ = [n_ for n_ in sol_['orders'].get((f_, kmax_), [])
-                   if L_ in layers_at(n_, lay_u(f_, n_, FR[f_]['u'](kmax_ * G)))]
-            if len(on_) < 2:
-                continue
-            pk_ = pitch_[(f_, L_, kmax_)]
-            drop_ = len(stuck_[(f_, L_, kmax_)]) + (int(math.ceil((pk_ + marg_) / P_MIN - 1e-9)) if pk_ >= tol_ else 0)
-            if drop_ == 0:
-                continue
-            drop_ = min(len(on_) - 1, max(1, drop_))
-            lanes_ = sorted({n_ for k_ in run_ for n_ in sol_['orders'].get((f_, k_), [])
-                             if L_ in layers_at(n_, lay_u(f_, n_, FR[f_]['u'](k_ * G)))})
-            out_.append({'frame': f_, 'layer': LNAME[L_], 'u_lo': round(FR[f_]['u'](min(run_) * G), 4),
-                         'u_hi': round(FR[f_]['u'](max(run_) * G), 4), 'lanes': lanes_, 'on': len(on_),
-                         'cap': len(on_) - drop_, 'short': round(short_[(f_, L_, kmax_)], 3),
-                         'stuck': sorted(stuck_[(f_, L_, kmax_)]), 'pitch': round(pk_, 3)})
-    return out_
-
-
-if (awx_settings.get('GEO_ROOM_CUTS') or '0') == '1':
-    res['ccuts'] = room_cuts(sol)
-    if res['ccuts']:
-        log('room cuts for the solve: ' + '; '.join(f"{c_['layer']} {c_['frame']} u {c_['u_lo']:.2f}..{c_['u_hi']:.2f} "
-                                                   f"at most {c_['cap']} of {c_['on']} (short {c_['short']:.2f})"
-                                                   for c_ in res['ccuts']))
 res['changes'] = {n: list(chg.get(n, [])) for n in res['lanes']}    # each lane's changes in route u, in order
 res['rules'] = {'grid': ctx.cfg.grid_step, 'track': TW, 'clear': CL, 'lane_min': bd.LANE_MIN}
-json.dump(res, open(OUT, 'w'))
+with open(OUT, 'w') as fh_w_:
+    json.dump(res, fh_w_)
 log(f'cuts for the solve: {[(c_["lane"], c_["island"], round(c_["u_lo"], 2), round(c_["u_hi"], 2)) for c_ in cuts]}; via cuts {[(c_["lane"], round(c_["u"], 2)) for c_ in vcuts]}'
     + (f'; layer cuts {[(c_["lane"], c_["island"], [LNAME[b_] for b_ in c_["blocked"]]) for c_ in lcuts_g]}' if lcuts_g else ''))
 log(f'wrote {OUT}: {len(res["lanes"])} lanes, {len(res["vias"])} vias')

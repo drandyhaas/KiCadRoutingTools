@@ -29,7 +29,7 @@ rule and NAMED (OUT's 'folded', which the gate fails); a terminal join is never 
 Then SWEEPS: every lane lifted and laid again against the others' real copper, which leaves room for clean jogs where
 the shares made a lane staircase. A lane that cannot be laid in its band FAILS, named (exit 3). The lanes placed later
 hug the ones before, so a bundle turns together, mitred."""
-import sys, json, math, heapq, time, collections
+import sys, json, math, time, collections
 import awx_settings
 import numpy as np
 
@@ -42,14 +42,11 @@ from plane_pad_tap import make_local_window
 from obstacle_map import (build_base_obstacle_map, add_same_net_via_clearance, add_same_net_pad_drill_via_clearance,
                           same_net_pad_via_keepout_cells)
 from routing_context import _add_free_via_positions
-try:                     # a single's search in Rust (grid_router >= 0.23); an older binary searches in Python
-    from grid_router import lane_search as _lane_search
-except ImportError:
-    _lane_search = None
-try:                     # ...and a pair's (grid_router >= 0.23.1)
-    from grid_router import pair_search as _pair_search
-except ImportError:
-    _pair_search = None
+try:                     # a single's search and a pair's, in Rust
+    from grid_router import lane_search as _lane_search, pair_search as _pair_search
+except ImportError as exc:
+    raise SystemExit(f'whole_snap: grid_router has no lane_search / pair_search ({exc}) -- rebuild it: '
+                     'python3 build_router.py')
 
 plan = json.load(open(sys.argv[1]))
 OUT = sys.argv[2]
@@ -64,6 +61,17 @@ HELD = set(plan.get('held', []))
 log = lambda *a: print(*a, flush=True)
 ctx, cs = whole_ctx.plan()
 cfg = ctx.cfg
+# a SINGLE the snap finds no path for at its width is searched again with its end stretches -- the face band at each
+# end (whole_solve.FACE_ROOM along its line) -- read at the width the lay may narrow a track to: the fab escalation's
+# first rung (fab_tiers.escalation_rungs, none under --escalation off), never wider than the escape's own stub. The lay
+# narrows the same stretches, only where its own full-width search is refused (braid.route_lane_necked)
+import rules as _rules  # noqa: E402
+import board_rules  # noqa: E402
+import fab_tiers as _ft  # noqa: E402
+_rg = _ft.escalation_rungs(len(cfg.layers))
+NECK_W = min(_rules.active().fan_track, _rg[0]['track_width']) if _rg else None
+if NECK_W is not None and NECK_W >= cfg.track_width - 1e-9:
+    NECK_W = None
 g = cfg.grid_step
 TW, CL, VR = cfg.track_width, cfg.clearance, cfg.via_size / 2
 h2h = getattr(cfg, 'hole_to_hole_clearance', 0.0) or 0.0
@@ -84,7 +92,7 @@ RVIA_WIDE = 3 * RVIA                                       # ...on a lane that c
 W_BEND = 4 * g                                             # a 45-degree bend, in mm of length
 W_DEV = 0.5                                                # per mm of length, per mm from the smooth line
 W_SHARE = 1.0                                              # a pair laid first: a step in a single's share costs its length again
-W_KEEP = float(awx_settings.get('SNAP_W_KEEP', 20.0))       # a pair, per mm of length, per mm beyond its staircase (pairs.stair_spread)
+W_KEEP = 20.0                                              # a pair, per mm of length, per mm beyond its staircase (pairs.stair_spread)
 SWEEPS = 2                                                 # clean-up sweeps against the others' real copper
 W_VIA = 1.0                                                # per mm a via stands from the plan's
 POSE_TRIES = 4                                             # a pair's pose combinations tried before one search asks if any can
@@ -112,16 +120,22 @@ LIDX = {L: k for k, L in enumerate(cfg.layers)}
 STATIC = {}
 
 
-def static_masks(n, i0, j0, band):
+def static_masks(n, i0, j0, band, width=None):
     """the board's fixed copper as the router itself stamps it: its base obstacle map (obstacle_map.
     build_base_obstacle_map: pads with their corner buffers, other nets' stubs, vias and holes, the board edge) over
     lane n's window with n's own nets excluded -- a pair's with the pair's extra clearance, half its pitch, as the
     pair step builds it -- and n's own pads' via keep-outs. Read at the cells n can use: track cells per layer, and
     the cells where a via of n clears (a pair's: the centre and the two barrels the pair router checks, SPC cells
     along each heading's integer perpendicular). Cached: static copper does not move between sweeps"""
-    key = (n, i0, j0, band.shape)
+    key = (n, i0, j0, band.shape, width)
     if key in STATIC:
         return STATIC[key]
+    cfg = globals()['cfg']
+    if width is not None:
+        # (a single's end stretches: the cells read for a track `width` wide -- the neck the lay may lay there)
+        import copy as _copy
+        cfg = _copy.copy(cfg)
+        cfg.track_width = width
     NI, NJ = band.shape
     R = SPC if n in prs else 0
     x0, y0, x1, y1 = (i0 - R) * g, (j0 - R) * g, (i0 + NI + R) * g, (j0 + NJ + R) * g
@@ -141,21 +155,6 @@ def static_masks(n, i0, j0, band):
     trk = {L: np.ones((NI, NJ), bool) for L in cfg.layers}
     for L, arr in trk.items():
         arr[band] = read_cells(real, np.argwhere(band) + (i0, j0), LIDX[L])
-    if n in prs and (awx_settings.get('SNAP_PAIR_OWN_VIAS') or '0') == '1':
-        # (probe SNAP_PAIR_OWN_VIAS: the map leaves out both of the pair's nets, as the pair router's does, so a leg
-        # could run over its PARTNER's dog-bone via -- which the lay's final check (diff_pair_routing, issue #165)
-        # weighs as foreign copper and refuses: the zynq LVDS's RX_D0 body looped back to U1's box edge, its N leg
-        # 0.036 inside RX_D0_P's via. Its body's centre held a leg's clearance and half the pitch off the pair's own vias)
-        I_, J_ = np.meshgrid((np.arange(NI) + i0) * g, (np.arange(NJ) + j0) * g, indexing='ij')
-        for v_ in ctx.base_vias:
-            if v_.net_id not in OWN[n]:
-                continue
-            bar_ = v_.size / 2 + CL + TW / 2 + HALF
-            if not (x0 - bar_ < v_.x < x1 + bar_ and y0 - bar_ < v_.y < y1 + bar_):
-                continue
-            near_ = np.hypot(I_ - v_.x, J_ - v_.y) < bar_
-            for arr in trk.values():
-                arr |= near_
     # via cells: the band, grown by the barrels' reach for a pair
     reach = np.zeros((NI + 2 * R, NJ + 2 * R), bool)
     for di in range(-R, R + 1):
@@ -177,11 +176,14 @@ def static_masks(n, i0, j0, band):
 
 def read_cells(real, cells, layer):
     """blocked flags of the map at grid cells [(gx, gy)] on a layer (None: a via's)"""
+    # (the cells as plain integers at once -- each row of the array turned into two ints one at a time was most of the
+    # snap's own time: 20 million reads in a memory bus's round)
+    cl = np.asarray(cells).tolist()
     if layer is None:
         f = real.is_via_blocked
-        return np.fromiter((f(int(a), int(b)) for a, b in cells), bool, len(cells))
+        return np.array([f(a, b) for a, b in cl], bool).reshape(len(cl))
     f = real.is_blocked
-    return np.fromiter((f(int(a), int(b), layer) for a, b in cells), bool, len(cells))
+    return np.array([f(a, b, layer) for a, b in cl], bool).reshape(len(cl))
 
 
 def seg_pts_dist(P, Q, X, Y):
@@ -287,15 +289,13 @@ def static_around(m, R):
     return STATIC_NEAR[key]
 
 
-def leg_clear(pts, L, net, n, near):
-    """a leg (points, layer, its net) clear of every other net's copper at half a track and the clearance -- pads as
-    drawn, the other leg's stub among them -- and of the copper placed so far (a placed pair's legs off the grid by
-    half a step), exactly: the pair step lays it where it is"""
-    return leg_static_clear(pts, L, net, near) and leg_placed_clear(pts, L, n)
+HOLE_MORE = board_rules.hole_track_clear(ctx.pcb, CL) - CL     # (a hole with no copper: the router's floor past CL)
+VIA_HOLE = max(CL, board_rules.board_hole_clear(ctx.pcb))     # (...and a via's copper off its wall)
 
 
 def leg_static_clear(pts, L, net, near):
-    """leg_clear against the board's fixed copper `near` (static_around's) alone: what never changes"""
+    """a leg's track (`pts` on layer L, of `net`) clear of the board's fixed copper `near` (static_around's): what never changes -- a hole with no
+    copper at the router's floor off its wall (board_rules.hole_track_clear)"""
     pads, segs, vias = near
     bar = TW / 2 + CL
     step = g / 4
@@ -308,10 +308,10 @@ def leg_static_clear(pts, L, net, near):
         if pd.net_id == net or L not in Ls:
             continue
         if kind == 'hole':
-            d = np.hypot(S_[:, 0] - pd.global_x, S_[:, 1] - pd.global_y) - (pd.drill or 0) / 2
+            d = np.hypot(S_[:, 0] - pd.global_x, S_[:, 1] - pd.global_y) - (pd.drill or 0) / 2 - HOLE_MORE
         else:
-            d = _pairs.pad_distance(S_[:, 0] - pd.global_x, S_[:, 1] - pd.global_y, pd.size_x / 2, pd.size_y / 2,
-                                    _pairs.pad_corner_radius(pd))
+            d = _pairs.pad_distance(*_pairs.into_pad(S_[:, 0] - pd.global_x, S_[:, 1] - pd.global_y, _pairs.pad_tilt(pd)),
+                                    pd.size_x / 2, pd.size_y / 2, _pairs.pad_corner_radius(pd))
         if float(np.min(d)) < bar + step / 2:
             return False
     for s_ in segs:
@@ -335,7 +335,7 @@ def placed_near(c, r):
 
 
 def leg_placed_clear(pts, L, n, near=None):
-    """leg_clear against the copper placed so far alone (other lanes than n): all of it, or `near` (placed_near's)"""
+    """a leg's track clear of the copper placed so far (other lanes than n): all of it, or `near` (placed_near's)"""
     legs_, placed_, pvias_ = near if near is not None else (LEGS, PLACED, PVIAS)
     for (m_, L_, p_, q_) in legs_:
         if m_ != n and L_ == L and _pairs.poly_dist(pts, [p_, q_]) < TW + CL + g / 2 - 1e-9:
@@ -349,19 +349,24 @@ def leg_placed_clear(pts, L, n, near=None):
     return True
 
 
-def via_clear(x, y, net, n, near):
+def via_clear(x, y, net, n, near, placed=None):
     """a barrel of net at (x, y), laid as drawn, clear of every other net's copper on both layers -- pads as drawn,
-    holes by their drill -- and of what is placed (a placed pair's legs off the grid by half a step)"""
+    holes by their drill -- and of what is placed (a placed pair's legs off the grid by half a step): all of it, or
+    `placed` (placed_near's)"""
     pads, segs, vias = near
+    legs_, placed_, pvias_ = placed if placed is not None else (LEGS, PLACED, PVIAS)
     for pd, Ls, kind in pads:
         if pd.net_id == net:
             continue
         if kind == 'hole':
-            if math.hypot(x - pd.global_x, y - pd.global_y) < cfg.via_drill / 2 + (pd.drill or 0) / 2 + h2h - 1e-9:
+            # (its drill off the hole's at hole to hole, and its COPPER off the hole's wall at VIA_HOLE: the router's
+            # #1038 keep-out, the board's copper-to-hole rule over the clearance)
+            if math.hypot(x - pd.global_x, y - pd.global_y) < max(cfg.via_drill / 2 + h2h, VR + VIA_HOLE) \
+                    + (pd.drill or 0) / 2 - 1e-9:
                 return False
             continue
-        d = float(_pairs.pad_distance(x - pd.global_x, y - pd.global_y, pd.size_x / 2, pd.size_y / 2,
-                                      _pairs.pad_corner_radius(pd)))
+        d = float(_pairs.pad_distance(*_pairs.into_pad(x - pd.global_x, y - pd.global_y, _pairs.pad_tilt(pd)),
+                                      pd.size_x / 2, pd.size_y / 2, _pairs.pad_corner_radius(pd)))
         if d < VR + CL - 1e-9:
             return False
     for s_ in segs:
@@ -372,13 +377,13 @@ def via_clear(x, y, net, n, near):
         if v_.net_id != net and math.hypot(x - v_.x, y - v_.y) < max(VR + v_.size / 2 + CL,
                                                                         cfg.via_drill / 2 + v_.drill / 2 + h2h) - 1e-9:
             return False
-    for (m_, L_, p_, q_) in LEGS:
+    for (m_, L_, p_, q_) in legs_:
         if m_ != n and _pairs._pt_seg((x, y), p_, q_) < VR + TW / 2 + CL + g / 2 - 1e-9:
             return False
-    for (m_, L_, p_, q_) in PLACED:
+    for (m_, L_, p_, q_) in placed_:
         if m_ != n and m_ not in prs and _pairs._pt_seg((x, y), p_, q_) < VR + TW / 2 + CL - 1e-9:
             return False
-    for (m_, bx_, by_) in PVIAS:
+    for (m_, bx_, by_) in pvias_:
         if m_ != n and math.hypot(x - bx_, y - by_) < VVB - 1e-9:
             return False
     return True
@@ -395,24 +400,31 @@ def crossover_at(n, V, d, hand0, L1, L2):
     pn, nn = prs[n]
     ids = {'P': ctx.byname[pn][0], 'N': ctx.byname[nn][0]}
     near = static_around(V, 4 * bd.LANE_MIN)
-    # of the two that clear everything laid, the one that leaves the singles not yet laid the most room: its barrels
-    # and legs as far outside their bars from those lanes' smooth lines as they stand (a crossover's barrels are all on
-    # one side of the pair -- put them where there is room for them)
+    # of the two that clear everything laid, the one whose barrels keep off the planned line of every PAIR not yet laid
+    # (pair_conflict), and of those the one that leaves the singles not yet laid the most room: its barrels and legs as
+    # far outside their bars from those lanes' smooth lines as they stand (a crossover's barrels are all on one side of
+    # the pair -- put them where there is room for them)
     best = None
     for first in ('P', 'N'):
         c = _pairs.crossover(V, DIRS[d], hand0, HALF, cfg.via_size, VX[n], TW, CL, g, L1, L2, first=first,
-                             floor=_pairs.handover_setback(cfg))
+                             floor=_pairs.handover_setback(cfg), drill=cfg.via_drill, h2h=h2h)
         if c is None:
             continue
-        if all(leg_clear(pts, L, ids[k], n, near) for k, v in c['legs'].items() for pts, L in v) \
-                and all(via_clear(x, y, ids[k], n, near) for x, y, k in c['vias']):
+        # (measured against the copper placed so far within its reach alone, as an end connector's legs are: every
+        # point of its legs and every barrel lies within dmax of V, so copper farther than dmax and the widest bar from
+        # it meets none of them -- placed_near. Against all of it, a bus's pair search spent 1290 s of 1540 here, its
+        # crossovers each measured against every lane laid)
+        dmax = max([math.hypot(p_[0] - V[0], p_[1] - V[1]) for v in c['legs'].values() for pts, _L in v for p_ in pts]
+                   + [math.hypot(x - V[0], y - V[1]) for x, y, _k in c['vias']])
+        pn_ = placed_near(V, dmax + max(TW + CL + g / 2, TW + CL, VR + TW / 2 + CL + g / 2, VVB) + 1e-6)
+        if all(leg_static_clear(pts, L, ids[k], near) and leg_placed_clear(pts, L, n, pn_)
+               for k, v in c['legs'].items() for pts, L in v) \
+                and all(via_clear(x, y, ids[k], n, near, pn_) for x, y, k in c['vias']):
             c['first'] = first
             c['at'] = [V[0], V[1]]
             c['heading'] = list(DIRS[d])
             c['layers'] = [L1, L2]
-            mode_ = awx_settings.get('SNAP_XROOM_PAIRS') or '0'
-            room = room_margin(c, n) if mode_ == '2' else \
-                ((0 if pair_conflict(c, n) else 1), room_left(c)) if mode_ == '3' else room_left(c)
+            room = ((0 if pair_conflict(c, n) else 1), room_left(c))
             if best is None or room > best[0]:
                 best = (room, c)
     return best[1] if best else None
@@ -421,30 +433,15 @@ def crossover_at(n, V, d, hand0, L1, L2):
 XROOM = {}          # the lane being laid's window: its cells within a via's room of a single not yet laid (build)
 
 
-def room_margin(c, n):
-    """(probe SNAP_XROOM_PAIRS=2) the AUDIT's measure of a crossover's side (plan_audit's room_at): the least margin of
-    any of its barrels from every lane not yet laid -- its planned line less that lane's via ring, a pair's by its
-    centreline and the pair's ring -- the side with the more is laid. Counted in whole barrels clear of a mask, two
-    sides each with one barrel in a lane's ring tied, and the order chose: the zynq LVDS K47's RX_FRAME, its barrels
-    0.39 from TX_D2's planned line where the other side stood 0.46 from TX_D0's"""
-    out = 9.0
-    for x, y, _k in c['vias']:
-        for m in M:
-            if m == n or m in res['lanes'] or m in failed:
-                continue
-            Pm = LANE[m]['pts']
-            d = min(_pairs._pt_seg((x, y), tuple(p_), tuple(q_)) for p_, q_ in zip(Pm, Pm[1:]))
-            out = min(out, d - (RING_PAIR if m in prs else RING))
-    return out
-
-
 def pair_conflict(c, n):
-    """(probe SNAP_XROOM_PAIRS=3) a crossover's barrel within a pair's via ring of a PAIR not yet laid -- its planned
-    centreline: the pairs are snapped in turn on the lines the plan drew, so a barrel there is a pair lost (the zynq
-    LVDS's RX_D2 crossover on RX_D5's line, 0.036 from it), where a single, polished round the pairs before its snap,
-    goes round it (zKP K40 r1: RX_D0's barrels 0.095 from CTRL_OUT2's line, and CTRL_OUT2 laid). The side is changed
-    for that alone; else the side the singles' room chose, as before -- moved for room alone, the singles polished round
-    it differently and four failed"""
+    """a crossover's barrel within a pair's via ring of a PAIR not yet laid -- its
+    planned centreline: the pairs are snapped in turn on the lines the plan drew, so a barrel there is a pair lost (the
+    zynq LVDS's RX_D2 crossover on RX_D5's line, 0.036 from it), where a single, polished round the pairs before its
+    snap, goes round it (zKP K40 r1: RX_D0's barrels 0.095 from CTRL_OUT2's line, and CTRL_OUT2 laid). The side is
+    changed for that alone; else the side the singles' room chose, as before -- moved for room alone, the singles
+    polished round it differently and four failed. On a bus of pairs alone the singles' room is no measure at all: both
+    sides tie and the first was laid, a crossover's barrels 0.2 mm from the next pair's planned line, and every sweep
+    laid it there again and that pair never"""
     for x, y, _k in c['vias']:
         for m in M:
             if m == n or m not in prs or m in res['lanes'] or m in failed:
@@ -550,7 +547,7 @@ def lane_bar(n, m):
     return TW + CL + hw[n] + hw[m] + g / 2 * (OFFG[n] + OFFG[m])
 
 
-def build(n):
+def build(n, neck=False):
     """lane n's search window: band cells, their distance from the smooth line and arc position, the forbidden
     cells per layer for its centre, the cells where its via clears, the soft price of lanes not yet placed"""
     P = LANE[n]['pts']
@@ -614,6 +611,14 @@ def build(n):
     box = lambda p_, q_: (min(p_[0], q_[0]), min(p_[1], q_[1]), max(p_[0], q_[0]), max(p_[1], q_[1]))
     # the board's fixed copper: the router's own base map (static_masks)
     st_trk, st_via = static_masks(n, i0, j0, band)
+    if neck and n not in prs:
+        # (a single refused at its width) its first and last FACE_ROOM of line read at the neck's width: a berth whose
+        # exit stands within a lane's bar of another part's pad -- a pull resistor 0.16 mm past the face, on the stub's
+        # row -- left the snap no path into it at the full width, and the held plan dropped a lane the lay could lay
+        import whole_solve as _ws
+        st_fan, _sv = static_masks(n, i0, j0, band, width=NECK_W)
+        near_ = band & ((arc < _ws.FACE_ROOM) | (arc > s0 - _ws.FACE_ROOM))
+        st_trk = {L_: np.where(near_, st_fan[L_], a_) for L_, a_ in st_trk.items()}
     for L in bad:
         bad[L] |= st_trk[L]
     DBG_ = n in (awx_settings.get('SNAP_DEBUG') or '').split(',') or awx_settings.get('SNAP_DEBUG') == '*'
@@ -638,12 +643,13 @@ def build(n):
                     continue
                 gx, gy = pd.global_x, pd.global_y
                 if kind == 'hole':
-                    mark(bad[L], (gx, gy, gx, gy), leg_bar + (pd.drill or 0) / 2, pt_d(gx, gy))
+                    mark(bad[L], (gx, gy, gx, gy), leg_bar + (pd.drill or 0) / 2 + HOLE_MORE, pt_d(gx, gy))
                     continue
-                hx, hy, cr = pd.size_x / 2, pd.size_y / 2, _pairs.pad_corner_radius(pd)
-                mark(bad[L], (gx - hx, gy - hy, gx + hx, gy + hy), leg_bar,
-                     (lambda gx, gy, hx, hy, cr: lambda Xs, Ys: _pairs.pad_distance(Xs - gx, Ys - gy, hx, hy, cr))(
-                         gx, gy, hx, hy, cr))
+                hx, hy, cr, tl_ = pd.size_x / 2, pd.size_y / 2, _pairs.pad_corner_radius(pd), _pairs.pad_tilt(pd)
+                ex_, ey_ = _pairs.pad_extent(hx, hy, tl_, cr)
+                mark(bad[L], (gx - ex_, gy - ey_, gx + ex_, gy + ey_), leg_bar,
+                     (lambda gx, gy, hx, hy, cr, tl_: lambda Xs, Ys: _pairs.pad_distance(
+                         *_pairs.into_pad(Xs - gx, Ys - gy, tl_), hx, hy, cr))(gx, gy, hx, hy, cr, tl_))
             for s_ in segs_:
                 if s_.net_id in own_n or s_.layer != L:
                     continue
@@ -665,14 +671,17 @@ def build(n):
     # refused) and 0.450 where it blocks a pair to 0.456 (SDQS0 behind SDQ4's via)
     snap_('placed')
     ring_n = RING_PAIR if n in prs else RING
-    # ...and a single keeps its track off the cells the pair router TESTS a placed pair's dive at (the dive's centre and
-    # SPC cells either side across its heading), on both layers, as that test prices a line: a via's half, a track's
+    # ...and a lane keeps its track off the cells the pair router TESTS a placed pair's dive at (the dive's centre and
+    # SPC cells either side across its heading), on every layer, as that test prices a line: a via's half, a track's
     # half, the clearance and the pair's extra half pitch -- the barrels as drawn were kept clear and the router, which
-    # looks further out, refused the dive (K51 SDQS1: SDQ0's B line 0.400 from a tested cell where it asks 0.427)
-    if n not in prs:
-        for (m, tx_, ty_) in PDIVE:
-            for L in bad:
-                mark(bad[L], (tx_, ty_, tx_, ty_), VR + TW / 2 + CL + HALF + g / 2, pt_d(tx_, ty_))
+    # looks further out, refused the dive (K51 SDQS1: SDQ0's B line 0.400 from a tested cell where it asks 0.427). A
+    # pair by its legs, its own half pitch off its centreline: a pair laid after another's dive left its leg 0.485 from
+    # a tested cell where the router asks 0.535, and the dive was refused
+    for (m, tx_, ty_) in PDIVE:
+        if m == n:
+            continue
+        for L in bad:
+            mark(bad[L], (tx_, ty_, tx_, ty_), VR + TW / 2 + CL + HALF + hw[n] + g / 2 * (1 + OFFG[n]), pt_d(tx_, ty_))
     for (m, bx_, by_) in PVIAS:
         rx, ry = round(bx_ / g) * g, round(by_ / g) * g
         for L in bad:
@@ -686,6 +695,11 @@ def build(n):
     # SDQ3's line and left it a channel only its exact slanted line fits
     snap_('placed vias')
     unplaced = [m for m in M if m != n and m not in res['lanes'] and (m in prs or not PAIRS_ONLY) and m not in UNSHARED]
+    # ...and where the pairs are laid before the singles, a pair's VIA SITES keep the singles' planned lines too, while
+    # it can (SINGLES_ROOM): a dive set into a single's row leaves that single no way past it, where the pair's legs
+    # beside the row only cost it a jog
+    unplaced_v = unplaced + ([m for m in M if m != n and m not in res['lanes'] and m not in prs]
+                             if PAIRS_ONLY and SINGLES_ROOM[0] else [])
     for m in unplaced:
         Pm, Lm = LANE[m]['pts'], LANE[m]['lays']
         for (p_, q_), L in zip(zip(Pm, Pm[1:]), Lm):
@@ -716,11 +730,12 @@ def build(n):
         for (m, bx_, by_) in PVIAS:
             mark(vb, (bx_, by_, bx_, by_), VVB + g / 2 * (OFFG[n] + (0 if (m, bx_, by_) in EXACT else OFFG[m])),
                  pt_d(bx_, by_), ox, oy)
-        # ...and a single's via off the cells the pair router tests a placed pair's dive at, as it prices a via there
-        if n not in prs:
-            for (m, tx_, ty_) in PDIVE:
+        # ...and a via off the cells the pair router tests a placed pair's dive at, as it prices a via there (a pair's
+        # barrels too)
+        for (m, tx_, ty_) in PDIVE:
+            if m != n:
                 mark(vb, (tx_, ty_, tx_, ty_), 2 * VR + CL + g / 2, pt_d(tx_, ty_), ox, oy)
-        for m in unplaced:
+        for m in unplaced_v:
             Pm = LANE[m]['pts']
             for p_, q_ in zip(Pm, Pm[1:]):
                 share(vb, (RING_PAIR if m in prs else RING) + boff, seg_d(p_, q_), box(p_, q_), ox, oy)
@@ -747,7 +762,7 @@ def build(n):
             for (vx_, vy_) in v_['vias']:
                 mark(pb, (vx_, vy_, vx_, vy_), R_VIA + math.hypot(vx_ - round(vx_ / g) * g, vy_ - round(vy_ / g) * g),
                      pt_d(vx_, vy_), ox, oy)
-        for m in unplaced:
+        for m in unplaced_v:
             Pm = LANE[m]['pts']
             for p_, q_ in zip(Pm, Pm[1:]):
                 share(pb, R_LINE + hw[m] + g / 2 * OFFG[m], seg_d(p_, q_), box(p_, q_), ox, oy)
@@ -771,12 +786,14 @@ def build(n):
                     continue
                 gx, gy = pd.global_x, pd.global_y
                 if kind == 'hole':
-                    mark(sb, (gx, gy, gx, gy), cfg.via_drill / 2 + (pd.drill or 0) / 2 + h2h, pt_d(gx, gy), ox, oy)
+                    mark(sb, (gx, gy, gx, gy), max(cfg.via_drill / 2 + h2h, VR + VIA_HOLE) + (pd.drill or 0) / 2,
+                         pt_d(gx, gy), ox, oy)
                     continue
-                hx, hy, cr = pd.size_x / 2, pd.size_y / 2, _pairs.pad_corner_radius(pd)
-                mark(sb, (gx - hx, gy - hy, gx + hx, gy + hy), need_s,
-                     (lambda gx, gy, hx, hy, cr: lambda Xs, Ys: _pairs.pad_distance(Xs - gx, Ys - gy, hx, hy, cr))(
-                         gx, gy, hx, hy, cr), ox, oy)
+                hx, hy, cr, tl_ = pd.size_x / 2, pd.size_y / 2, _pairs.pad_corner_radius(pd), _pairs.pad_tilt(pd)
+                ex_, ey_ = _pairs.pad_extent(hx, hy, tl_, cr)
+                mark(sb, (gx - ex_, gy - ey_, gx + ex_, gy + ey_), need_s,
+                     (lambda gx, gy, hx, hy, cr, tl_: lambda Xs, Ys: _pairs.pad_distance(
+                         *_pairs.into_pad(Xs - gx, Ys - gy, tl_), hx, hy, cr))(gx, gy, hx, hy, cr, tl_), ox, oy)
             for s_ in segs_:
                 if s_.net_id in own_n:
                     continue
@@ -808,16 +825,6 @@ def build(n):
             Pm = LANE[m]['pts']
             for p_, q_ in zip(Pm, Pm[1:]):
                 mark(xroom, box(p_, q_), RING + g, seg_d(p_, q_))       # the router's via ring and the audit's step
-        # (probe SNAP_XROOM_PAIRS: ...and the PAIRS not yet laid, by a pair's ring about their centrelines, as the
-        # audit weighs a crossover's side (plan_audit.room_at: every other lane's ring). Singles alone, the side the
-        # audit had refused could count as clear: the zynq LVDS's RX_D2, laid before RX_D3 and RX_D5, put its crossover
-        # barrels on RX_D5's planned line and 0.28 from RX_D3's -- the audit had passed the other side -- and neither
-        # pair could then be laid)
-        if (awx_settings.get('SNAP_XROOM_PAIRS') or '0') == '1':
-            for m in [m for m in M if m in prs and m != n and m not in res['lanes']]:
-                Pm = LANE[m]['pts']
-                for p_, q_ in zip(Pm, Pm[1:]):
-                    mark(xroom, box(p_, q_), RING_PAIR + g, seg_d(p_, q_))
     # a PAIR laid before the singles goes where it needs to -- the singles are fitted round it -- but a single's SHARE
     # of a gap (as the singles' own snap keeps it) costs it its length again: it takes a single's room where its turns
     # and dives need it, not where the cost happened to be flat (K15: SDQS0 strayed most of a lane pitch into SDQ0's
@@ -841,6 +848,11 @@ def build(n):
             for (bx_, by_) in LANE[m]['barrels']:
                 for L in soft:
                     share(soft[L], ring_n, pt_d(bx_, by_), (bx_, by_, bx_, by_))
+                # ...and near a kept place hard, on every layer, as the single's line is on its own: the via's room
+                # in the smooth plan (a share alone was a price the pair paid again)
+                if KEEP and min(math.hypot(kx - bx_, ky - by_) for (kx, ky) in KEEP) < 3 * bd.LANE_MIN:
+                    for L in bad:
+                        mark(bad[L], (bx_, by_, bx_, by_), ring_n, pt_d(bx_, by_))
     snap_('shares')
     return dict(i0=i0, j0=j0, xs=xs, ys=ys, dist=dist, arc=arc, band=band, bad=bad, vbad=vbad, xroom=xroom, soft=soft,
                 tol=tol, stages=stages_)
@@ -904,16 +916,27 @@ def via_arcs(n):
 
 
 def route(n, strict=True, wide=False):
+    """_route at the lane's width, and -- a single it refuses, where the fab escalation may narrow a track (NECK_W) --
+    again with its end stretches read at that narrower width"""
+    r_ = _route(n, strict, wide)
+    if r_[0] is None and NECK_W is not None and n not in prs:
+        r2_ = _route(n, strict, wide, neck=True)
+        if r2_[0] is not None:
+            print(f'  {n} laid with its end stretches at {NECK_W:g} mm (refused at {TW:g}: {str(r_[1])[:90]})')
+            return r2_
+    return r_
+
+
+def _route(n, strict=True, wide=False, neck=False):
     """A* over (cell, direction, vias taken): the lane's octilinear grid path, or None. strict: every move within a
     track width of an end runs within 90 degrees of its stub's own way. wide: each layer change within RVIA_WIDE of the
     plan's via, not RVIA, and each layer's run as much farther along the lane -- the last try of a lane whose changes
     find no room within RVIA"""
     rvia = RVIA_WIDE if wide else RVIA
-    W = build(n)
+    W = build(n, neck=neck)
     XROOM.clear()
     XROOM.update(mask=W.get('xroom'), i0=W['i0'], j0=W['j0'])
     i0, j0, band, bad, vbad, dist, arc = W['i0'], W['j0'], W['band'], W['bad'], W['vbad'], W['dist'], W['arc']
-    softL = {L_: m_.tolist() for L_, m_ in W['soft'].items()} if W.get('soft') is not None else None
     NI, NJ = band.shape
     a_out, a_in = end_dirs(n)
     P = LANE[n]['pts']
@@ -997,7 +1020,7 @@ def route(n, strict=True, wide=False):
             dx_, dy_ = DIRS[d]
             step_ = g * math.hypot(dx_, dy_)
             c_ = _pairs.crossover((0.0, 0.0), (dx_, dy_), hand0, HALF, cfg.via_size, VX[n], TW, CL, g, 'F.Cu', 'B.Cu',
-                                  floor=_pairs.handover_setback(cfg))
+                                  floor=_pairs.handover_setback(cfg), drill=cfg.via_drill, h2h=h2h)
             return int(round(-c_['span'][0] / step_)) + PR, int(round(c_['span'][1] / step_)) + PR
         XS = {d: xo_steps(d) for d in range(8)}
         CAP = max(CAP, max(v[0] for v in XS.values()))
@@ -1010,134 +1033,7 @@ def route(n, strict=True, wide=False):
     unit = lambda d: (DIRS[d][0] / math.hypot(*DIRS[d]), DIRS[d][1] / math.hypot(*DIRS[d]))
     ROOM0 = [_pairs.dive_room(cfg, ctx.pair_ends[n][0], unit(d)) if no90 else 0.0 for d in range(8)]
     ROOM1 = [_pairs.dive_room(cfg, ctx.pair_ends[n][1], unit(d)) if no90 else 0.0 for d in range(8)]
-    # the search reads its maps as plain lists: the same values, without numpy's cost per element
-    bandL, arcL, distL = band.tolist(), arc.tolist(), dist.tolist()
-    tolL = W['tol'].tolist() if W.get('tol') is not None else None
-    badL = {L_: m_.tolist() for L_, m_ in bad.items()}
-    vbadL = [m_.tolist() for m_ in vbad]
-    BENDT = [[min(abs(nd - d), 8 - abs(nd - d)) for nd in range(8)] for d in range(8)]     # 45-degree steps of a turn
     STEPT = [g * (math.sqrt(2) if di and dj else 1.0) for di, dj in DIRS]                   # a move's length
-
-    def search(S, d0, E, dN, poses=False, multi=None):
-        """the A* from grid cell S, leaving on heading d0, to E: its states, or (None, states searched). poses: S and E
-        are a pair's POSES past its end runs, not terminal joins -- no join rules, E reached on its heading dN and
-        clear of everything. multi: ([(S, d0)], {E: {dN}}) -- from every start to any end at once (no heuristic), each
-        end's heading asked at the end alone (a cell another end passes through): no path here, none for any one; and
-        a search with no path returns (None, (how far along the lane it got, the state there)) -- a pair's poses, or a
-        single's start and end (every heading), to name where a lane that cannot be laid is stuck"""
-        h = (lambda i, j: 0.0) if multi else (lambda i, j: math.hypot(i - E[0], j - E[1]) * g)
-        EG = multi[1] if multi else None
-        # from a pose, the pair router looks pairs.pose_probe_steps straight ahead before it accepts it: that many
-        # straight steps owed at the start, and taken into the far pose
-        PR = _pairs.pose_probe_steps(cfg) if poses else 0
-        # a state -- cell (i, j), heading d, vias taken k, straight counts (a, b) -- is ONE int, its fields in that order
-        # in a mixed radix: ordered as the tuple is (the heap pops the same states in the same order), a fifth of its
-        # memory (K35 SCK, 1.8 M states: the pairs' snap stood at 843 MB); unpacked for the path
-        C1 = CAP + 1
-        C0 = max(CAP, RT, ST, PR, max((v_[1] for v_ in XS.values()), default=0) if cross else 0) + 1
-        MA, MK = C1, C0 * C1
-        MD = (K + 1) * MK
-        MJ = 8 * MD
-        MI = NJ * MJ
-
-        def unpack(s_):
-            i_, r_ = divmod(s_, MI); j_, r_ = divmod(r_, MJ); d_, r_ = divmod(r_, MD); k_, r_ = divmod(r_, MK)
-            return (i_, j_, d_, k_, divmod(r_, MA))
-        best, pq = {}, []
-        for S_, d0_ in (multi[0] if multi else [(S, d0)]):
-            start = S_[0] * MI + S_[1] * MJ + d0_ * MD + PR * MA
-            best[start] = 0.0
-            pq.append((h(*S_), 0.0, start))
-        heapq.heapify(pq)
-        prev = {}
-        goal = None
-        npop = 0
-        far = (-math.inf, None)                   # (multi) the farthest along the lane the search got
-        while pq:
-            f_, c_, st = heapq.heappop(pq)
-            if best.get(st, math.inf) < c_ - 1e-12:
-                continue
-            npop += 1
-            i, r_ = divmod(st, MI); j, r_ = divmod(r_, MJ); d, r_ = divmod(r_, MD); k, r_ = divmod(r_, MK)
-            sc = divmod(r_, MA)
-            if multi and arcL[i][j] > far[0]:
-                far = (arcL[i][j], st)
-            if (((i, j) in EG and d in EG[(i, j)]) if multi else (i, j) == E) and k == K and (not poses or sc[1] >= PR):
-                goal = st
-                break
-            L = lays[k]
-            # a via here: the next layer, near the plan's via, where a via clears
-            # an opposite-hands pair swaps its legs ONCE: its first dive is the crossover, any later one a plain dive
-            if cross and k == 0 and K >= 1:
-                if sc[0] <= 0 and sc[1] >= XS[d][0] and ROOM0[d] <= arcL[i][j] <= total - ROOM1[d] \
-                        and not badL[lays[k + 1]][i][j] and xo(i, j, d) is not None:
-                    x_, y_ = (i + i0) * g, (j + j0) * g
-                    dv = math.hypot(x_ - vpts[k][0], y_ - vpts[k][1])
-                    if dv <= rvia:
-                        nst = i * MI + j * MJ + d * MD + (k + 1) * MK + XS[d][1] * MA
-                        nc = c_ + W_VIA * dv
-                        if nc < best.get(nst, math.inf) - 1e-12:
-                            best[nst] = nc; prev[nst] = st
-                            heapq.heappush(pq, (nc + h(i, j), nc, nst))
-            elif k < K and not vbadL[d % 4][i][j] and sc[0] <= 0 and sc[1] >= ST and ROOM0[d] <= arcL[i][j] <= total - ROOM1[d]:
-                x_, y_ = (i + i0) * g, (j + j0) * g
-                dv = math.hypot(x_ - vpts[k][0], y_ - vpts[k][1])
-                if dv <= rvia and not badL[lays[k + 1]][i][j]:
-                    nst = i * MI + j * MJ + d * MD + (k + 1) * MK + ST * MA
-                    nc = c_ + W_VIA * dv
-                    if nc < best.get(nst, math.inf) - 1e-12:
-                        best[nst] = nc; prev[nst] = st
-                        heapq.heappush(pq, (nc + h(i, j), nc, nst))
-            for nd in range(8):
-                bend = BENDT[d][nd]
-                if bend >= 3 or (no90 and bend >= 2) or (bend and sc[0] > 0):
-                    continue
-                di, dj = DIRS[nd]
-                ni, nj = i + di, j + dj
-                if not (0 <= ni < NI and 0 <= nj < NJ) or not bandL[ni][nj]:
-                    continue
-                if not poses:
-                    # no fold at either end: the first move within 90 degrees of the join out of the tooth, the last
-                    # within 90 of the join into the berth (the audit folds a turn over 100)
-                    if (i, j) == S and k == 0 and DIRS[nd][0] * jS[0] + DIRS[nd][1] * jS[1] < -1e-9:
-                        continue
-                    if (ni, nj) == E and k == K and DIRS[nd][0] * jE[0] + DIRS[nd][1] * jE[1] < -1e-9:
-                        continue
-                    # ...and every move within a track width of either end runs within 90 degrees of its stub's own
-                    # way (a sum of such moves cannot fold, so neither can the lane's first or last track width:
-                    # SDQ4's stub runs 14 degrees off north, and a last move east read as 90 degrees against the
-                    # router direction)
-                    if strict and k == 0 and math.hypot(i - S[0], j - S[1]) * g <= TW and DIRS[nd][0] * a_out[0] + DIRS[nd][1] * a_out[1] < -1e-9:
-                        continue
-                    if strict and k == K and math.hypot(ni - E[0], nj - E[1]) * g <= TW and DIRS[nd][0] * a_in[0] + DIRS[nd][1] * a_in[1] < -1e-9:
-                        continue
-                if ((ni, nj) != E or poses) and badL[L][ni][nj]:
-                    continue
-                a_ = arcL[ni][nj]
-                if not (gate[k][0] <= a_ <= gate[k][1]):
-                    continue
-                step = STEPT[nd]
-                nc = c_ + step * (1 + W_DEV * distL[ni][nj]) + W_BEND * bend
-                if tolL is not None and distL[ni][nj] > tolL[ni][nj]:
-                    nc += step * W_KEEP * (distL[ni][nj] - tolL[ni][nj])
-                if softL is not None and softL[L][ni][nj]:
-                    nc += W_SHARE * step
-                if not multi and (ni, nj) == E:
-                    eb = min(abs(nd - dN), 8 - abs(nd - dN))
-                    if (no90 and eb >= 2) or (poses and eb):
-                        continue
-                    nc += W_BEND * eb
-                nst = ni * MI + nj * MJ + nd * MD + k * MK + (((max(sc[0] - 1, 0) * MA + min(sc[1] + 1, CAP)) if not bend
-                                                              else RT * MA + 1) if no90 else 0)
-                if nc < best.get(nst, math.inf) - 1e-12:
-                    best[nst] = nc; prev[nst] = st
-                    heapq.heappush(pq, (nc + h(ni, nj), nc, nst))
-        if goal is None:
-            return None, ((far[0], None if far[1] is None else unpack(far[1])) if multi else npop)
-        path = [goal]
-        while path[-1] in prev:
-            path.append(prev[path[-1]])
-        return [unpack(s_) for s_ in path[::-1]], npop
 
     TURN_UNITS = _pairs.pose_turn_units(cfg)
 
@@ -1151,30 +1047,27 @@ def route(n, strict=True, wide=False):
         q = _pairs.pose_turn_over(moves, TURN_UNITS)
         return None if q is None else ((cells[q][0] + i0) * g, (cells[q][1] + j0) * g)
 
-    def search_native():
-        """search(S, d0, E, dN) for a single, by grid_router.lane_search: the same search, the same path. What it
-        cannot form exactly itself -- a via's distance from the plan's via site, math.hypot of two non-integers -- is
-        a table filled here the way search() forms it, within reach of each site (+inf beyond: out of rvia)"""
+    def search_native(far=False):
+        """a SINGLE's path, by grid_router.lane_search: A* over (cell, heading, vias taken) in the lane's band --
+        octilinear moves, a turn of at most 90 degrees, each move its length times (1 + W_DEV x its cell's distance
+        from the smooth line) and W_BEND per 45 degrees of turn, a via where the plan's is within rvia and its arc
+        gates allow it, no fold at either end -- its states and the states it expanded. `far`: where it has no path,
+        the search again with no estimate and the end on any heading, for the farthest along the lane it gets -- its
+        third value (that arc, that state), to name where the lane is stuck"""
         LN = list(bad)
-        dv = np.full((K, NI, NJ), np.inf)
-        rc = int(math.ceil(rvia / g)) + 2
-        for k_, (vx_, vy_) in enumerate(vpts[:K]):
-            ci, cj = int(round(vx_ / g)) - i0, int(round(vy_ / g)) - j0
-            for i_ in range(max(0, ci - rc), min(NI, ci + rc + 1)):
-                for j_ in range(max(0, cj - rc), min(NJ, cj + rc + 1)):
-                    dv[k_, i_, j_] = math.hypot((i_ + i0) * g - vx_, (j_ + j0) * g - vy_)
         ok = lambda v_: [not (DIRS[nd][0] * v_[0] + DIRS[nd][1] * v_[1] < -1e-9) for nd in range(8)]
-        p_, npop_ = _lane_search(
+        p_, npop_, far_ = _lane_search(
             np.ascontiguousarray(band, bool), np.ascontiguousarray(np.stack([bad[L_] for L_ in LN]), bool),
             np.ascontiguousarray(np.stack(vbad), bool), np.ascontiguousarray(arc, np.float64),
-            np.ascontiguousarray(dist, np.float64), dv, (int(S[0]), int(S[1])), (int(E[0]), int(E[1])), int(d0),
-            int(dN), [LN.index(L_) for L_ in lays], [(float(a_), float(b_)) for a_, b_ in gate], float(room0),
-            float(total - room1), float(rvia), float(W_VIA), float(W_DEV), float(W_BEND), float(g), float(TW),
-            list(STEPT), ok(jS), ok(jE), ok(a_out), ok(a_in), bool(strict))
-        return ([(i_, j_, d_, k_, (0, 0)) for (i_, j_, d_, k_) in p_] if p_ is not None else None), npop_
+            np.ascontiguousarray(dist, np.float64), vtable(), (int(S[0]), int(S[1])), (int(E[0]), int(E[1])),
+            int(d0), int(dN), [LN.index(L_) for L_ in lays], [(float(a_), float(b_)) for a_, b_ in gate],
+            float(room0), float(total - room1), float(rvia), float(W_VIA), float(W_DEV), float(W_BEND), float(g),
+            float(TW), list(STEPT), ok(jS), ok(jE), ok(a_out), ok(a_in), bool(strict), far=far)
+        return ([(i_, j_, d_, k_, (0, 0)) for (i_, j_, d_, k_) in p_] if p_ is not None else None), npop_, far_
 
     def vtable():
-        # (a via's distance from the plan's k-th site, math.hypot's as search() forms it, within reach of each site)
+        # (a via's distance from the plan's k-th site, math.hypot's, within reach of each site: +inf beyond, out of
+        # rvia -- what the Rust search cannot form exactly itself)
         dv = np.full((K, NI, NJ), np.inf)
         rc = int(math.ceil(rvia / g)) + 2
         for k_, (vx_, vy_) in enumerate(vpts[:K]):
@@ -1185,10 +1078,11 @@ def route(n, strict=True, wide=False):
         return dv
 
     def psearch(S, d0, E, dN, multi=None):
-        """search(S, d0, E, dN, poses=True, multi=multi) for a PAIR, by grid_router.pair_search where the binary has it:
-        the same search, the same path -- search_native's tables, and the crossover's clearance called back"""
-        if _pair_search is None:
-            return search(S, d0, E, dN, poses=True, multi=multi)
+        """a PAIR's path from pose S (heading d0) to pose E (dN), by grid_router.pair_search: the single's search with
+        the pair router's moves (its straight runs after a turn and round a via, its crossover where its hands differ,
+        called back for the crossover's clearance) and no join rules at the poses. multi: ([(S, d0)], {E: {dN}}) --
+        from every start to any end at once, no estimate; with no path, (how far along the lane it got, the state
+        there) for its second value"""
         LN = list(bad)
         soft_ = W.get('soft')
         zero_ = np.zeros((NI, NJ), bool)
@@ -1269,6 +1163,10 @@ def route(n, strict=True, wide=False):
                         fi_, fj_, _fd, fk_, _fs = far_[1]
                         stuck = (f'; the farthest any start got: {far_[0]:.2f} of {total:.2f} mm along it, at '
                                  f'({(fi_ + i0) * g:.2f}, {(fj_ + j0) * g:.2f}) on {lays[fk_]}')
+                        # (...and kept, as a single's search keeps it: the pair's dive cut is its change nearest
+                        # there. Unkept, the cut was the change nearest the lane's START -- a pair stuck 2 mm short
+                        # of its berth had its first dive, mid-route, cut three rounds running, and stayed stuck)
+                        STUCK_AT['last'] = ((fi_ + i0) * g, (fj_ + j0) * g)
                         if W.get('stages'):
                             debug_map(n, W, ((fi_ + i0) * g, (fj_ + j0) * g), [lays[fk_]])
                     break
@@ -1319,13 +1217,13 @@ def route(n, strict=True, wide=False):
             return None, (f'no end connector with a body between them ({len(cands[0])} x {len(cands[1])} candidate '
                           f'poses, {tried} tried' + (', then none from any to any' if tried < len(combos) else '') + ')' + stuck)
     else:
-        path, npop = search_native() if _lane_search is not None else search(S, d0, E, dN)
+        path, npop, _f = search_native()
         if path is None:
             # where it gets stuck: the farthest along the lane any path from its start reaches (the failure's place,
             # for the solve -- its tooth said nothing of it: K35 SA4 was stuck 26 mm on, between two resistors' pads)
-            _p, far_ = search(S, d0, E, dN, multi=([(S, d0)], {E: set(range(8))}))
-            if _p is None and far_[1] is not None:
-                fi_, fj_, _fd, fk_, _fs = far_[1]
+            _p, _n, far_ = search_native(far=True)
+            if _p is None and far_ is not None:
+                fi_, fj_, _fd, fk_ = far_[1]
                 STUCK_AT['last'] = ((fi_ + i0) * g, (fj_ + j0) * g)
                 if W.get('stages'):
                     debug_map(n, W, STUCK_AT['last'], [lays[fk_]] + list(lays))
@@ -1440,20 +1338,36 @@ def place(n, out):
 
 ROUTED = {}
 UNSHARED = set()     # lanes not laid whose shares build() leaves out: in a sweep, the other failed lanes
+SINGLES_ROOM = [True]    # a pair laid before the singles keeps its via sites off their planned lines (route_memo)
 
 
 STUCK_AT = {}        # a lane that could not be laid: where its search got farthest (route; 'last' the latest search's)
 
 
 def route_memo(n, strict=True, wide=False):
+    """_route_memo(n, strict, wide); a pair laid before the singles is tried first with its via sites off the singles'
+    planned lines, and only where no dive clears them, without -- a pair that dives into a single's row has closed that
+    single before it is laid (a pair's dive set across a single's line at the source's face left it no way past)"""
+    if not (n in prs and PAIRS_ONLY):
+        return _route_memo(n, strict, wide)
+    out = _route_memo(n, strict, wide)
+    if out[0] is not None:
+        return out
+    SINGLES_ROOM[0] = False
+    try:
+        return _route_memo(n, strict, wide)
+    finally:
+        SINGLES_ROOM[0] = True
+
+
+def _route_memo(n, strict=True, wide=False):
     """route(n, strict, wide), asked again on the same board, answered as before: a lane's route reads only the lanes
     placed (res['lanes'], in the order they were laid) and what never changes -- so a sweep that finds a lane's board as
     it left it (SCK after SDQS0 and SDQS1 are laid again exactly where they were) does not search it again. A lane not
     laid leaves where its search got stuck in STUCK_AT"""
     # (a pair searches pose to pose: strict is a single's)
-    key = (n, strict or n in prs, wide, json.dumps(res['lanes']), tuple(sorted(UNSHARED)))
-    if (awx_settings.get('SNAP_XROOM_PAIRS') or '0') in ('2', '3'):
-        key += (tuple(sorted(failed)),)     # (those crossover sides leave the failed lanes out: they read them too)
+    key = (n, strict or n in prs, wide, json.dumps(res['lanes']), tuple(sorted(UNSHARED)), SINGLES_ROOM[0])
+    key += (tuple(sorted(failed)),)         # (the crossover sides leave the failed lanes out: they read them too)
     if key not in ROUTED:
         STUCK_AT.pop('last', None)
         ROUTED[key] = (route(n, strict, wide), STUCK_AT.pop('last', None))
@@ -1470,6 +1384,25 @@ def lift(m):
     PVIAS[:] = [e_ for e_ in PVIAS if e_[0] != m]
     PDIVE[:] = [e_ for e_ in PDIVE if e_[0] != m]
     res['lanes'].pop(m, None)
+
+
+def shape_count(pieces):
+    """the audit's SHAPE findings on a lane's pieces (plan_audit.check_shape, its tests on each layer's runs): a turn
+    over 100 degrees at a vertex or over the lane's own scale, and a notch"""
+    W_, NOTCH_ = TW + CL, TW + g
+    runs = []
+    for (a_, b_, L) in pieces:
+        if runs and runs[-1][0] == L and runs[-1][1][-1] == a_:
+            runs[-1][1].append(b_)
+        else:
+            runs.append((L, [a_, b_]))
+    n_ = 0
+    for _L, run in runs:
+        tr = _pa._turns(run)
+        n_ += sum(1 for _v, t, _l in tr if abs(t) > 100) + sum(1 for _v, t in _pa._scale_turns(run, W_) if abs(t) > 100)
+        n_ += sum(1 for (_v1, t1, l1), (_v2, t2, _l2) in zip(tr, tr[1:])
+                  if abs(t1) > 60 and abs(t2) > 60 and t1 * t2 < 0 and l1 < NOTCH_)
+    return n_
 
 
 failed = {}
@@ -1558,11 +1491,102 @@ for sw in range(SWEEPS):
                {'ends': keep.get('ends'), 'cross': keep.get('cross')})     # a pair's end connectors and crossover too
         lift(n)
         out, why = route_memo(n, strict=n not in folded, wide=n in WIDE)
+        # (...and kept where it was when its new path turns back on itself more than the old: zynq_ad9364's DDR3_DQ14,
+        # its via's place taken by the join of DQ13 laid after it -- 0.4191 from the via, where a via keeps 0.4198 from
+        # a piece off the grid -- dived over its own stub, folded 128 degrees, and the loop solved again twice)
+        if out is not None and shape_count(out[0]) > shape_count(old[0]):
+            out = None
         place(n, out if out is not None else old)
     nb1 = sum(len(L_['pieces']) for L_ in res['lanes'].values())
     log(f'  sweep {sw + 1}: pieces {nb0} -> {nb1}')
     if nb1 >= nb0 and not relaid:
         break
+
+
+def snapshot(m):
+    """lane m's laid copper as place() takes it back"""
+    keep = res['lanes'][m]
+    return ([(tuple(p_[0:2]), tuple(p_[2:4]), p_[4]) for p_ in keep['pieces']], [tuple(v) for v in keep['vias']],
+            {'ends': keep.get('ends'), 'cross': keep.get('cross')})
+
+
+def _seg_dist(p, a, b):
+    ax, ay = a
+    dx, dy = b[0] - ax, b[1] - ay
+    L2 = dx * dx + dy * dy
+    t_ = 0.0 if L2 <= 0 else max(0.0, min(1.0, ((p[0] - ax) * dx + (p[1] - ay) * dy) / L2))
+    return math.hypot(ax + t_ * dx - p[0], ay + t_ * dy - p[1])
+
+
+def blockers(n, at, reach=0.6, most=5):
+    """the laid lanes nearest where lane n got stuck: their copper -- tracks, and vias by their barrels, where a lane's
+    own change cannot stand -- within `reach` of it, the nearest `most`"""
+    near = []
+    for m, L_ in res['lanes'].items():
+        if m == n or m in HELD:
+            continue
+        d_ = min([_seg_dist(at, p_[0:2], p_[2:4]) for p_ in L_['pieces']]
+                 + [math.hypot(v_[0] - at[0], v_[1] - at[1]) - VR for v_ in L_.get('vias') or ()], default=math.inf)
+        if d_ <= reach:
+            near.append((d_, m))
+    return [m for _d, m in sorted(near)[:most]]
+
+
+# A lane the sweeps could not lay: the lanes laid nearest where it got stuck LIFTED, it laid first, and they laid again
+# against its copper -- kept when every one of them is laid again, else all as it was. A lane laid before it in the
+# order and off its smooth line took the room its share left the next, and the sweeps lay the failed lane again against
+# the same copper (a group bus: ETH_PHY_MDIO 0.2 mm from where USB_ULPI_DATA3 stopped, on a smooth plan the audit
+# passed)
+LIFT_ROUNDS = 3             # (a lane stuck again past the lifted lanes: the ones nearest where it stops next, too)
+for n in [n for n in lay if n in failed and n not in prs]:
+    at = STUCK_AT.get(n)
+    near = blockers(n, at) if at is not None else []
+    if not near:
+        continue
+    old = {}
+    out, why, fold_ = None, failed[n], None
+    for _r in range(LIFT_ROUNDS):
+        for m in near:
+            if m not in old:
+                old[m] = snapshot(m)
+                lift(m)
+        UNSHARED.clear()
+        UNSHARED.update((set(failed) - {n}) | set(old))
+        out, why = route_memo(n)
+        fold_ = None
+        if out is None:
+            fold_ = why
+            out, why = route_memo(n, strict=False)
+        if out is not None or STUCK_AT.get(n) is None:
+            break
+        near = [m for m in blockers(n, STUCK_AT[n]) if m not in old]
+        if not near:
+            break
+    near = list(old)
+    UNSHARED.clear()
+    UNSHARED.update(set(failed) - {n})
+    ok_ = out is not None
+    if ok_:
+        place(n, out)
+        for m in near:
+            o2, _w2 = route_memo(m, strict=m not in folded, wide=m in WIDE)
+            if o2 is None:
+                ok_ = False
+                break
+            place(m, o2)
+    UNSHARED.clear()
+    if ok_:
+        if fold_ is not None:
+            folded[n] = fold_
+        del failed[n]
+        log(f'  {n} laid with {", ".join(near)} lifted and laid again round it')
+    else:
+        lift(n)
+        for m in near:
+            lift(m)
+            place(m, old[m])
+        log(f'  {n}: not laid with {", ".join(near)} lifted either ('
+            + (why if out is None else 'they were not all laid again round it') + ')')
 for n, why in failed.items():
     at = list(map(float, STUCK_AT.get(n, LANE[n]['pts'][0])))       # where it got stuck (else its start)
     res['conflicts'].append({'frame': 'snap', 'xy': at, 'lanes': [n],
@@ -1582,7 +1606,12 @@ if PAIRS_ONLY:
             res['lanes'][n] = {'xy': plan['lanes'][n]['xy'], 'pieces': plan['lanes'][n]['pieces'],
                                'vias': [list(v) for v in LANE[n]['vias']]}
     res['held'] = sorted(n for n in res['lanes'] if n in prs)
-    for k_ in ('flips', 'cuts', 'vcuts', 'paid'):
+    # (and the geometry's islands, their boxes and the solve's changes, which the polish that fits the singles round the
+    # held pairs reads: it names a clash by its island -- a two-pad part split across the lanes as REF:1 and REF:2, the
+    # names the next geometry's flips are matched by -- answers an island not on every layer with a layer cut, pushes a
+    # lane out of the whole island, and places its via cuts by the changes. Without them it named the part, a flip
+    # that matched nothing yet counted as new; sent a flip for a layer cut; and pushed the lane out of one pad)
+    for k_ in ('flips', 'cuts', 'vcuts', 'paid', 'islands', 'island_boxes', 'changes'):
         if k_ in plan:
             res[k_] = plan[k_]
 res['opposite'] = sorted(n for n in M if n in prs and is_crossed(n))     # the lint holds each to its crossover
@@ -1591,7 +1620,8 @@ res['tdir'] = {n: [list(end_dirs(n)[0]), [-v for v in end_dirs(n)[1]], list(LANE
                for n in M}
 res['failed'] = bool(res['conflicts'])
 res['folded'] = sorted(folded)
-json.dump(res, open(OUT, 'w'))
+with open(OUT, 'w') as fh_w_:
+    json.dump(res, fh_w_)
 log(f'snap: {len([n for n in lay if n in res["lanes"]])}/{len(lay)} lanes laid' + (f' (+ {len(HELD)} held)' if HELD else '')
     + (' -- the pairs only' if PAIRS_ONLY else '') + f', {len(res["vias"])} vias, {time.time() - t_all:.0f} s -> {OUT}')
 if folded:

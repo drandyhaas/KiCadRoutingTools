@@ -23,7 +23,9 @@ yourself on ONE corpus (a control at the base commit and your branch), never
 your numbers against someone else's.
 
 A chain is installed only when its input board was produced; the boards whose
-input is missing are listed at the end and are simply absent from the corpus.
+input is missing are listed at the end, each with the stage that left it out
+(no prep row, no source fetched, or prep made nothing of the source), and are
+simply absent from the corpus.
 Prep needs KiCad's bundled python (`--kicad-python`, else $KICAD_PYTHON, else
 the platform's KiCad install, as `py_router/kicad_locate.py` finds it).
 """
@@ -94,6 +96,58 @@ def chain_input(manifest: Path, stress: Path):
     return stress / p.parent.name / p.name
 
 
+def prep_recipe(s):
+    """What `prep_<s>.sh` preps: (kind, rows, source dir under STRESS_DIR).
+
+    `kind` is the script's array: MAP (rows `name|fragment`, some with a third
+    field; the source is the `*.kicad_pcb` whose name contains the fragment)
+    or NAMES (the source is `<name>.kicad_pcb`). `rows` maps each board name
+    to its fragment (None for NAMES). None when the script is absent or holds
+    neither array.
+    """
+    prep = HERE / f"prep_{s}.sh"
+    if not prep.exists():
+        return None
+    text = prep.read_text(encoding="utf-8")
+    m = re.search(r"^(MAP|NAMES)=\(\n(.*?)^\)", text, re.S | re.M)
+    if not m:
+        return None
+    kind, body = m.groups()
+    rows = {}
+    for line in body.splitlines():
+        line = line.strip()
+        if line.startswith('"'):
+            fields = line.strip('"').split("|")  # name|fragment[|dest dir]
+            rows[fields[0]] = fields[1] if kind == "MAP" else None
+    src = re.search(r'^SRC="\$STRESS/([^"]+)"', text, re.M)
+    return kind, rows, (src.group(1) if src else None)
+
+
+def row_takes(kind, name, frag, filename):
+    """Does the prep row (`name`, `frag`) take the source file `filename`?"""
+    if not filename.endswith(".kicad_pcb"):
+        return False
+    return filename == f"{name}.kicad_pcb" if kind == "NAMES" else frag in filename
+
+
+def why_no_input(s, board, stress):
+    """Why the chain `s/board` has no input board: which stage left it out.
+
+    A board no prep row names is a gap in the recipe (#2108), not a failed
+    fetch or a vanished upstream; tell the two apart from what is on disk.
+    """
+    recipe = prep_recipe(s)
+    if recipe is None:
+        return "fetch or prep failed, or the upstream repo is gone"
+    kind, rows, src = recipe
+    if board not in rows:
+        return f"no prep row: prep_{s}.sh has no row for {board!r}"
+    if src and (stress / src).is_dir() and any(
+            row_takes(kind, board, rows[board], f.name) for f in (stress / src).iterdir()):
+        return "the source was fetched but prep produced no board"
+    return "no source board: the fetch failed or the upstream repo is gone"
+
+
 def install_chains(s, stress):
     src_set = CHAINS / s
     if not src_set.is_dir():
@@ -105,7 +159,7 @@ def install_chains(s, stress):
         board = bdir.name
         inp = chain_input(man, stress) or stress / f"boards_unrouted_{s}" / f"{board}.kicad_pcb"
         if not inp.exists():
-            missing.append(f"{s}/{board}")
+            missing.append((f"{s}/{board}", why_no_input(s, inp.stem, stress)))
             continue
         dst = stress / f"runs_{s}" / board
         dst.mkdir(parents=True, exist_ok=True)
@@ -156,10 +210,9 @@ def main():
         all_miss += miss
     print(f"\n{len(all_in)} boards ready in {stress}")
     if all_miss:
-        print(f"{len(all_miss)} recorded chain(s) have no input board (fetch or prep failed, "
-              f"or the upstream repo is gone) and are left out:")
-        for b in all_miss:
-            print(f"  {b}")
+        print(f"{len(all_miss)} recorded chain(s) have no input board and are left out:")
+        for b, why in all_miss:
+            print(f"  {b}  -- {why}")
 
 
 if __name__ == "__main__":

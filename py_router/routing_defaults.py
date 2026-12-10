@@ -23,6 +23,21 @@ VIA_DRILL = 0.3  # mm
 FAB_TIER = 'auto'        # 'standard' | 'advanced' | 'auto'
 ESCALATION = 'fab'       # 'off' | 'board' | 'fab'
 
+# The bus step (awx/route_bus.py): its --rounds and --feedback-rounds, read by
+# its argparse, by autoroute's bus step (which passes them), and by the GUI's
+# Bus tab, which runs the step as a child process and passes a flag only where
+# its control differs from these. The plan skill's bus step leaves both unset.
+BUS_ROUNDS = 2
+BUS_FEEDBACK_ROUNDS = 0
+
+# Whether the full-route ways run the bus step, EXPERIMENTAL, on every board
+# where it finds a bus: autoroute's step 2a (its --bus-step / --no-bus-step
+# default, and the Autorouter tab's box), and the plan checker's R21, which then
+# refuses a plan that leaves such a bus to the fanouts (its --bus-step /
+# --no-bus-step default). Off, autoroute fans every array out as before and R21
+# holds every plan; the skill's own Step 1a and the Bus tab run the step either way.
+BUS_STEP = False
+
 # Grid parameters
 GRID_STEP = 0.1  # mm
 
@@ -204,8 +219,10 @@ DIRECTION_PREFERENCE_COST = 250  # Cost penalty per off-axis move (0 = disabled)
 # Bus routing - auto-detection and parallel routing of grouped nets
 BUS_DETECTION_RADIUS = 5.0  # mm - max endpoint distance to form bus
 BUS_MIN_NETS = 2  # Minimum nets to form a bus
-BUS_ATTRACTION_RADIUS = 5.0  # mm - attraction reach around the planned corridor (else the routed neighbour)
-BUS_ATTRACTION_BONUS = 5000  # up to bonus/50 percent off a step along the corridor, capped at 90% (4500+ = full)
+# A net's LANE -- a bus's corridor, a plan's way for the net -- and the price of leaving it (lane_price)
+LANE_COST = 5.0  # a step off the lane costs 1 + this many steps on it
+LANE_FREE = 0.2  # mm - within this of the lane, on its layer, a cell is free (a bus: half the bus's width, where wider)
+LANE_RAMP = 1.0  # mm - the price rises over this to the full one
 
 # Guide corridor - route selected nets through a user-drawn polyline (issue #7)
 GUIDE_CORRIDOR_ENABLED = False
@@ -349,6 +366,9 @@ RESCUE_MAX_MARGIN_CELLS = 30      # a rung whose wide-net A* track margin exceed
                                   # past the run's own): the swept-capsule test
                                   # costs (2r+1)^2 cells per neighbour
 RESCUE_MAX_EDGES_PER_NET = 8      # max gap-closing attempts per rescued net
+RESCUE_EXCHANGE_WINDOW = 1.5      # mm past a failed gap's box: the other nets'
+                                  # routes of the run there may move for it
+                                  # (net_rescue._exchange_gap)
 RESCUE_MAX_ITERATIONS = 1_000_000  # per-rung A* backstop. Deliberately generous:
                                    # hopeless rungs exhaust the small fenced window
                                    # in far fewer iterations no matter the budget
@@ -445,7 +465,5 @@ PARAM_RANGES = {
     'repair_analysis_grid_step': {'min': 0.1, 'max': 2.0, 'inc': 0.1, 'digits': 1},
     # Bus routing parameters
     'bus_detection_radius': {'min': 0.5, 'max': 100.0, 'inc': 0.5, 'digits': 1},
-    'bus_attraction_radius': {'min': 0.5, 'max': 10.0, 'inc': 0.5, 'digits': 1},
-    'bus_attraction_bonus': {'min': 0, 'max': 10000},
     'bus_min_nets': {'min': 2, 'max': 20},
 }

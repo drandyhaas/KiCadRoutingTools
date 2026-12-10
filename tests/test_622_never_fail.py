@@ -13,21 +13,22 @@ those decisions rest on, without a bench to route:
    and in pieces both count;
 2. route_bus.open_nets: the same log read as the open nets' names (short, the
    bench's '/DDR3 16x1/SDQ15' read as SDQ15);
-3. add_over: the lanes an unproved plan leaves over two vias merged into the
-   fanout's feedback ('over'), the lanes it newly names returned, a lane raised
-   only by more, and the audits' own feedback (pairs, avoid) left as it was;
-4. held_plan: a loop's snapped plan when it has one; nothing when it held none; and its best round's plan snapped,
+3. held_plan: a loop's snapped plan when it has one; nothing when it held none; and its best round's plan snapped,
    and laid (plan_bench), on THAT round's bench -- not the first round's, whose via ends another solve relayed;
-5. whole_feedback --refused: the fanout audit's split pair (SDQS0 at its berth, SDQ3 between its tips) fed back
-   as the two lanes' berths not to be chosen together -- the next round, incremental, frees both -- and a tooth on
-   the source's far face (SDQ7) as an end to avoid;
-6. whole_feedback --name: a round that left nets open names their lanes (a leg read as its pair), and one that
+   loop_seeds: a stopped loop's best round's solve and flips, and every cut and history it held, for the loop run
+   again on a repaired bench;
+4. whole_feedback --refused: the fanout audit's split pair (SDQS0 at its berth, SDQ3 between its tips) named as
+   the two lanes' berths not to be chosen together, and a tooth on the source's far face (SDQ7) as an end to avoid --
+   what the last resort leaves out when no round laid anything;
+5. whole_feedback --name: a round that left nets open names their lanes (a leg read as its pair), and one that
    laid nothing names lanes from the ends model's reading -- its nets over two first, then (named again) its lanes
    loaded past LOAD_OK, then its most crossed -- both ends of each to avoid, the lanes kept in 'named' in the order
    named, and nothing new once every tier is spent;
-7. partial_drops: the last resort's sets of lanes left out, each larger -- the named, then to a quarter, then to half
-   by crossings -- and never every lane;
-8. route_bus.drc_nets: the nets check_drc's log names in its violations -- both sides of a line between two items
+6. partial_drops: the last resort's sets of lanes left out, each larger -- the named, then to a quarter, then to half
+   by crossings -- and never every lane; core_next: a refused set's next, one lane more -- the one its rules core
+   names most, a lane its crowd diagnosis named first, then by name -- and none where the core names no lane not
+   already out or the file is missing;
+7. route_bus.drc_nets: the nets check_drc's log names in its violations -- both sides of a line between two items
    (a kind prefix, a pad's ref, a [SHORT], a measurement stripped), a net's own line -- and none from before the
    violations or from the warnings after them: the nets route_bus puts back rather than refuse the whole bus.
 """
@@ -110,21 +111,6 @@ def main():
         names = rb.open_nets(cl)
         if names != {'SA4', 'SCKP', 'SCKN'}:
             fails.append(f'open_nets: {sorted(names)}, want SA4 SCKN SCKP')
-        fb = os.path.join(td, 'feedback.json')
-        json.dump({'pairs': [['a', 'b']], 'avoid': [{'lane': 'SA1', 'end': 1}]}, open(fb, 'w'))
-        new = wr.add_over(fb, {'SCK': 1})
-        if new != ['SCK']:
-            fails.append(f'add_over: first {new}, want [SCK]')
-        if wr.add_over(fb, {'SCK': 1}) != []:
-            fails.append('add_over: the same lane at the same count named again')
-        new = wr.add_over(fb, {'SCK': 2, 'SA4': 1})
-        if new != ['SA4', 'SCK']:
-            fails.append(f'add_over: {new}, want [SA4, SCK] (SA4 new, SCK raised)')
-        j = json.load(open(fb))
-        if j.get('over') != {'SCK': 2, 'SA4': 1} or j.get('pairs') != [['a', 'b']] or len(j.get('avoid', [])) != 1:
-            fails.append(f'add_over: the feedback file reads {j}')
-        if wr.add_over(fb, None) != [] or wr.add_over(fb, {}) != []:
-            fails.append('add_over: a proved plan (no over_nets) named lanes')
         loopd = os.path.join(td, 'loop')
         os.makedirs(loopd)
         if wr.held_plan(loopd, dict(os.environ)) is not None:
@@ -159,6 +145,15 @@ def main():
         pb = wr.plan_bench(loopd2, hp2, '/b/fo_layers.kicad_pcb')
         if pb != '/b/bench2.kicad_pcb':
             fails.append(f'plan_bench: the held plan laid on {pb}, want its round\'s bench2')
+        # the loop run again on a repaired bench starts at the stopped loop's best round, every cut it held
+        json.dump({'rounds': {'1': {'solve': '/r/solve.json', 'flips': ''},
+                              '2': {'solve': '/r/loop/s2.json', 'flips': '/r/loop/p1.json'}},
+                   'cuts': '/r/loop/dc1.json,/r/loop/c2.json', 'hist': '/r/loop/h1.json'},
+                  open(os.path.join(loopd2, 'state.json'), 'w'))
+        sv_, seeds_ = wr.loop_seeds(loopd2)
+        if sv_ != '/r/loop/s2.json' or seeds_ != {'SEED_CUTS': '/r/loop/dc1.json,/r/loop/c2.json',
+                                                  'SEED_FLIPS': '/r/loop/p1.json', 'SEED_HIST': '/r/loop/h1.json'}:
+            fails.append(f'loop_seeds: {sv_} {seeds_} -- want round 2\'s solve and flips, every cut and history')
         side = os.path.join(td, 'fo.plan.json')
         json.dump({'chi': 1, 'ends': {'SDQS0P': [[127.0, 66.0], [139.0, 68.2]], 'SDQS0N': [[127.0, 66.3],
                                                                                          [139.8, 68.2]],
@@ -170,7 +165,7 @@ def main():
         fb2 = os.path.join(td, 'feedback2.json')
         r = subprocess.run([sys.executable, os.path.join(ROOT, 'awx', 'whole_feedback.py'), '--refused', side, fb2, ref],
                            capture_output=True, text=True, cwd=os.path.join(ROOT, 'awx'),
-                           env=dict(os.environ, PLAN_PAIRS='1', BRAID_PAIRS='1'))
+                           env=dict(os.environ))
         got = json.load(open(fb2)) if os.path.isfile(fb2) else {}
         items = got.get('pairs', [])
         want = {('SDQ3', 1), ('SDQS0', 1)}
@@ -194,7 +189,7 @@ def main():
             r = subprocess.run([sys.executable, os.path.join(ROOT, 'awx', 'whole_feedback.py'), '--name', side, fb3]
                                + (['SDQ3', 'SDQS0N'] if k_ == 0 else []),
                                capture_output=True, text=True, cwd=os.path.join(ROOT, 'awx'),
-                               env=dict(os.environ, PLAN_PAIRS='1', BRAID_PAIRS='1'))
+                               env=dict(os.environ))
             got = json.load(open(fb3)) if os.path.isfile(fb3) else {}
             seq.append((r.returncode, r.stdout.strip(), list(got.get('named', [])),
                         sorted((e['lane'], e['end']) for e in got.get('avoid', []))))
@@ -219,11 +214,38 @@ def main():
         got = wr.partial_drops(['L0', 'L1'], xs, ['L0', 'L1'])
         if got != [['L0']]:
             fails.append(f'partial_drops (two lanes, both named): {got} -- never every lane')
+        # ...and a refused set's next, from its own rules core
+        cj = os.path.join(td, 'solve.crowded.json')
+        legs = {f'L{i}': (f'L{i}',) for i in range(10)}
+        json.dump({'crowded': [], 'rules': [['L3', 'vban'], ['L3', 'vsep'], ['L5', 'tips'], ['L5', 'vban'],
+                                            ['L5', 'vsep'], ['L7', 'vban'], ['LX', 'vban'], ['LX', 'vsep'],
+                                            ['LX', 'tips'], ['LX', 'layers']]}, open(cj, 'w'))
+        got = wr.core_next(cj, ['L7'], legs)
+        if got != ['L7', 'L5']:
+            fails.append(f'core_next (L5 named most, L7 already out, LX no lane): {got}')
+        got = wr.core_next(cj, ['L5'], legs)
+        if got != ['L5', 'L3']:
+            fails.append(f'core_next (L5 out: L3 next): {got}')
+        json.dump({'crowded': ['L7'], 'rules': [['L3', 'vban'], ['L3', 'vsep'], ['L7', 'vban']]}, open(cj, 'w'))
+        got = wr.core_next(cj, [], legs)
+        if got != ['L7']:
+            fails.append(f'core_next (the crowded lane first): {got}')
+        json.dump({'crowded': ['L2'], 'rules': [['L3', 'vban']]}, open(cj, 'w'))
+        got = wr.core_next(cj, ['L3'], legs)
+        if got != ['L3', 'L2']:
+            fails.append(f'core_next (a crowded lane the rules do not name): {got}')
+        json.dump({'crowded': [], 'rules': [['L3', 'vban'], ['LX', 'vsep']]}, open(cj, 'w'))
+        got = wr.core_next(cj, ['L3'], legs)
+        if got is not None:
+            fails.append(f'core_next (no lane named not already out): {got}, want None')
+        got = wr.core_next(os.path.join(td, 'none.crowded.json'), ['L3'], legs)
+        if got is not None:
+            fails.append(f'core_next (no file): {got}, want None')
     for f in fails:
         print(f'  FAIL: {f}')
     if fails:
         return 1
-    print('PASS: open nets counted and named, over-two lanes fed back, the held plan found, a round that laid '
+    print('PASS: open nets counted and named, the held plan found, a round that laid '
           'nothing named its lanes, the last resort\'s drop sets, the nets a violation names')
     return 0
 

@@ -221,6 +221,18 @@ COMPLIANT_VARIANTS = [
       "s3i.kicad_pcb --nets RF --impedance 50 --clearance 0.09\n"
       "# cwd=/repo\npython3 -u -X utf8 py_router/route.py s3i.kicad_pcb "
       "final.kicad_pcb --nets '*' '!RF' ")),
+    # Step 4d's route-group chain: a group a .kicad_dru clearance rule keeps
+    # apart is routed in its own step first, and the closing step routes '*'
+    # less it. A net nothing pours is handled by that EARLIER step (its copper
+    # is an obstacle to the later one, which may not rip it); the poured GND
+    # case above in BREAKS still needs a later claim.
+    ('R14', 'a route group routed first and excluded from the closing step',
+     ("# cwd=/repo\npython3 -u -X utf8 py_router/route.py s3.kicad_pcb "
+      "final.kicad_pcb --nets '*' ",
+      "# cwd=/repo\npython3 -u -X utf8 py_router/route.py s3.kicad_pcb "
+      "s3g.kicad_pcb --nets CLK_A CLK_B --power-nets GND +3V3 --clearance 0.09\n"
+      "# cwd=/repo\npython3 -u -X utf8 py_router/route.py s3g.kicad_pcb "
+      "final.kicad_pcb --nets '*' '!CLK_A' '!CLK_B' ")),
     # #1646: hand joins FOLLOW the final route.py (a route step after one may
     # rip its net), so a kept join is neither an executable check (R03) nor
     # a chain end that is not route.py (R04) -- including its --keep-staged

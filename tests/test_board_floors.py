@@ -400,16 +400,19 @@ def _q4_a_declared_value_must_not_relax_a_fab_floor():
         check('...and says the board is where it came from',
               "from the board's own" in said, said.strip())
 
-    print('...and a board declaring nothing is byte-identical')
+    print('...and a board declaring nothing keeps the packaged default')
     with tempfile.TemporaryDirectory() as tmp:
         import shutil
         src = os.path.join(ROOT, 'kicad_files', 'tigard.kicad_pcb')
         dst = os.path.join(tmp, 'silent.kicad_pcb')
         shutil.copyfile(src, dst)          # no .kicad_pro sibling at all
         got, said = _qfn_effective_h2h(dst)
-        check('the packaged default stands, unannounced',
+        # #2106: announced with its source, so a step's log says which
+        # floor its drills were spaced at even when the board declares none
+        check('the packaged default stands, said to be the fixed default',
               got == {defaults.HOLE_TO_HOLE_CLEARANCE}
-              and 'hole-to-hole' not in said.lower(), f'{sorted(got)}')
+              and '[fixed default]' in said
+              and "from the board's own" not in said, f'{sorted(got)}')
 
 
 class _Boom(dict):

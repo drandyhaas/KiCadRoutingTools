@@ -175,7 +175,7 @@ pads that `net_id`'s copper may ignore because a footprint's
 | `drill` | float | Drill diameter (0 for SMD, > 0 for through-hole). Oval/slot drills (`(drill oval w h)`) report `max(w, h)` so they keep `> 0` / through-hole semantics. Read in exponent form too: `(drill 1e-06)` is 1 nm, not 1 mm. |
 | `drill_w`, `drill_h` | float | A slot drill's size in the PAD frame (`0` = round). Use `pad_drill_capsule` / `pad_drill_circles` ([helpers](#pad-and-copper-helpers)) for the real slot geometry, not `drill` |
 | `hole_x`, `hole_y` | Optional[float] | The drill position when the pad's copper is OFFSET from it (`(drill (offset x y))`, castellated-module paddles); `None` = the hole is at `global_x`/`global_y`. `global_x`/`global_y` is always the COPPER centre |
-| `polygons` | Optional[List[List[Tuple]]] | A custom pad's real copper outline(s), or a chamfered-rect pad's outline, GLOBAL mm (see below); `None` for ordinary pads, which `size_x`/`size_y` model exactly |
+| `polygons` | Optional[List[List[Tuple]]] | A custom pad's real copper outline(s), or a chamfered-rect or trapezoid pad's outline, GLOBAL mm (see below); `None` for ordinary pads, which `size_x`/`size_y` model exactly |
 | `pinfunction` | str | Pin function from the schematic (`'TX'`, `'~RESET'`) |
 | `pintype` | str | Pin electrical type (`'passive'`, `'input'`, `'power_in'`) |
 | `pad_type` | str | Pad kind: `'smd'`, `'thru_hole'`, `'np_thru_hole'`, `'connect'`. NPTH pads carry **no copper** (their size is just the mask opening, even when `layers` lists `*.Cu`), so copper-clearance checks skip them; only their drill hole matters. |
@@ -233,6 +233,17 @@ polygon, and the two agree to within pcbnew's arc error. `shape` reads
 padstack keeps its box. A paste opening with a positive margin is the grown
 box (a superset); at zero or a negative margin it is the copper outline.
 
+A **trapezoid** pad -- `trapezoid` with `(rect_delta dx dy)` -- carries its
+outline in `polygons` the same way (#2103): each corner moves by half the
+delta, as pcbnew builds it, so `dx` shortens the pad's +x side and lengthens
+its -x side, and `dy` widens its +y side and narrows its -y side, all in the
+pad's own frame, turned by its absolute angle about the copper centre
+(`trapezoid_pad_polygon`; the live path takes pcbnew's effective polygon).
+`size_x`/`size_y` are the pad's box grown by `|dy|` across and `|dx|` along, so
+a reader of the box alone still holds all of the copper. A trapezoid with no
+delta is its rectangle and carries no outline; a per-layer padstack keeps its
+grown box. Its paste opening follows the chamfered rule above.
+
 ### `Segment`
 
 | Field | Type | Meaning |
@@ -249,7 +260,7 @@ box (a superset); at zero or a negative margin it is the copper outline.
 | `owner_ref` | str | For copper drawn **inside a footprint**, the disambiguated footprint key that owns it (`'U2'`, `'TP4~2'`); `''` for board-level graphics and every routed track (#908). It is what lets a DRC report name the object the way KiCad does — `net_0 [Polygon(U2)]` beside KiCad's *"Polygon [\<no net\>] of U2 on F.Cu"* — and what scopes the own-pad obstacle lift to the owning part. |
 | `drawn_width` | Optional[float] | Graphic copper only: the stroke AS DRAWN (#962). `width` models a filled shape drawn at stroke 0 at the fab track width, which is right for an obstacle and wrong for a measurement; check_drc measures graphic copper with this (`check_drc.copper_width`: the off-outline grade, copper and hole clearance, #1952). An UNFILLED shape whose file stroke is 0 is stroked at `UNSTROKED_SHAPE_WIDTH` (0.1 mm), as pcbnew's reader strokes it (paste graphics too). A polygon's `(arc ...)` point entries are linearized in order (`poly_points_with_arcs`; the pcbnew builder linearizes the live chain's arcs with the same function, so both paths emit the same segments). `None` for tracks |
 | `graphic_kind` | str | Graphic copper only: the primitive (`'line'`, `'arc'`, `'poly'`, `'rect'`, `'circle'`; a footprint rect at a non-cardinal angle reads `'poly'`, as pcbnew loads it). `''` for tracks |
-| `graphic_circle` | Optional[Tuple] | For a circle, its TRUE `(cx, cy, r)`: the outline is a 16-gon whose chord midpoints sit 1.9% of r inside the curve, so a reach measured on the chords under-reads |
+| `graphic_circle` | Optional[Tuple] | For a circle, its TRUE `(cx, cy, r)`: the outline is an inscribed polygon (`circle_outline_points`: sagitta at most 5 um, at least 16 vertices, a multiple of 8) whose chords sit inside the curve, so a reach measured on the chords under-reads |
 | `graphic_filled` | bool | A closed graphic (poly/rect/circle) whose interior is copper, by KiCad's loader rules (a `(fill ...)` token; without one a poly is filled and a rect or circle only at stroke 0). The segments model only the outline; the off-outline grade reads this to look inside |
 | `graphic_ring` | Optional[Tuple] | For a FILLED closed graphic, its outline vertices as one tuple shared by every segment of the shape; `None` otherwise (#1181). The obstacle map stamps the interior it encloses, check_drc grades copper inside it (`check_drc.filled_graphic_shapes`), and for board-level copper the connectivity graph joins whatever lies inside it. Both parse paths set it |
 | `sense` | str | The protected `sense:<REF>.<PAD>` group this track is a member of (#1279), `''` otherwise. Drives the routing rule: for its own net the copper is foreign except on the join pad, and never a place to attach |
@@ -711,7 +722,7 @@ actually consumes: board info (layers, bounds, and the stackup layer by layer:
 name, type, thickness, epsilon_r, loss tangent), nets, duplicate references,
 footprint locks, sheet fields and net-tie groups, footprint and per-pad
 geometry (position, size, `rect_rotation`, `roundrect_rratio`,
-`local_clearance`, `zone_connection` (pad and footprint), drill, layers, and a custom or chamfered pad's `polygons`, compared as
+`local_clearance`, `zone_connection` (pad and footprint), drill, layers, and a custom, chamfered or trapezoid pad's `polygons`, compared as
 the UNION each path describes -- pcbnew merges the primitives into one ring,
 the text parser keeps one per primitive -- by `_polygon_union_excess`, both
 ways), track and via geometry (matched as a multiset, not just counts; net 0

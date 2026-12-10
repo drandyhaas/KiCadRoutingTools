@@ -103,6 +103,10 @@ REGISTRY = {
     # into the output project, the Route tab's apply and the shared GUI record
     # writer onto the live board.
     'persist_lap_history': ['persist_lap_history'],
+    # --defer-audits: the record of the audits a route step left to the
+    # chain's last route step (batch_route notes it on both fronts); written
+    # at the same step boundaries as the gate's trade record.
+    'persist_deferred_audits': ['persist_deferred_audits'],
     # GND return vias near signal vias
     'add_gnd_vias_to_existing_board': ['add_gnd_vias_to_existing_board'],
     # run-6 fix 1.7: castellated-landing retract (route.py + both plane
@@ -159,6 +163,14 @@ REGISTRY = {
 # one predicate kicad_parser.footprint_copper_is_functional rather than each
 # counting pads its own way, and tests/test_908_writer_owner_gate.py measures
 # the two fronts against each other on real boards.
+#
+# The text twin (#2104) is the same shape: kicad_writer.
+# move_copper_text_to_silkscreen in the writers (output_writer, kicad_writer,
+# plane_io), gui_utils.move_copper_text_off_copper_board on EVERY GUI apply
+# path (swig_gui, planes_gui, differential_gui and fanout_gui, each gated on
+# the shared "Move copper text" box), one mapping
+# kicad_parser.copper_text_destination, and
+# tests/gui_parity/test_2104_copper_text_gui.py measuring the fronts.
 #
 # OPEN GAP (2026-07-28): kicad_writer.strip_zero_length_edge_cuts sits in exactly
 # that position -- wired into output_writer / plane_io / kicad_writer beside the
@@ -291,6 +303,16 @@ KNOWN_CLI_ONLY = {
     'consume_zone_replacements': 'route_planes.py: takes create_plane\'s '
                                  'replaced-pour records for JSON_SUMMARY '
                                  '(report-only, no board mutation)',
+    # --escalation off: no declared rule is lowered to the input's own
+    # objects, and this names the objects on the written board below its
+    # size floors. The GUI's floors under off follow the step's own values
+    # too (update_live_drc_floors, compute_targets); KiCad's DRC on the live
+    # board lists the same objects there.
+    'report_below_project_rules': 'route/route_diff/route_planes/'
+                                  'repair_planes --escalation off: lists the '
+                                  'written board\'s objects below the '
+                                  'declared size floors (report-only, no '
+                                  'board mutation)',
 }
 
 

@@ -11,14 +11,12 @@ For a track on copper layer L the reference layers are the copper layers
 next to L in the stack that carry a pour (`kicad_parser.pour_zones`). The
 fill under a point is read off the zone fill model (`plane_fill_model`, the
 filled copper as KiCad's filler leaves it: zone clearance around foreign
-tracks, vias and pads included), highest zone priority first. That model
-does not keep one pour clear of ANOTHER (a sibling pour on the same layer
-does not carve it, #483), so this reading adds what KiCad's filler does on
-a split plane: a zone gives way, at the larger of the two zones' clearances,
-to every zone of another net on its layer with a higher priority -- the
-usual full-board ground pour under higher-priority power islands then reads
-as a gap around each island, not as ground. The routing engine's fill model
-is unchanged.
+tracks, vias and pads included, and the kept fill of every higher-priority
+pour of another net on the layer), highest zone priority first. On top of
+that model this reading gives way to each such higher-priority zone's whole
+OUTLINE, at the larger of the two zones' clearances -- the usual full-board
+ground pour under higher-priority power islands then reads as a gap around
+each island, not as ground, even where the island pours nothing.
 
 Tracks are followed as chains: a net's segments on a layer joined end to end
 through points where exactly two of them meet, sampled every `step` mm. A

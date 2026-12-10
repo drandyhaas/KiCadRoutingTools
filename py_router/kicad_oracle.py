@@ -397,10 +397,14 @@ def kicad_unconnected(board_file: str, kicad_cli: str,
     return links
 
 
-def _net_track_components(pcb_data, net_id):
+def _net_track_components(pcb_data, net_id, net_copper=None):
     """Track+via components of a net, graded with NO zone-fill credit.
     Returns (comp_of_seg: list[root per segment], comp_of_via, segs, vias,
     comp_len: {root: total_mm}).
+
+    `net_copper` = (segs, vias): the net's tracks and vias in board order,
+    from a caller that walks every net of an unchanging board (a whole-board
+    scan per net otherwise). None reads them off the board.
 
     The two label lists are ALWAYS parallel to segs/vias -- callers index
     them by enumerate() position (`comp_of_via[j]`), so a short list is an
@@ -414,8 +418,11 @@ def _net_track_components(pcb_data, net_id):
     from check_connected import check_net_connectivity
     from geometry_utils import UnionFind
     from collections import defaultdict
-    segs = [s for s in pcb_data.segments if s.net_id == net_id]
-    vias = [v for v in pcb_data.vias if v.net_id == net_id]
+    if net_copper is not None:
+        segs, vias = list(net_copper[0]), list(net_copper[1])
+    else:
+        segs = [s for s in pcb_data.segments if s.net_id == net_id]
+        vias = [v for v in pcb_data.vias if v.net_id == net_id]
     if not segs:
         return [None] * len(segs), [None] * len(vias), segs, vias, {}
     r = check_net_connectivity(net_id, segs, vias, [], [], return_graph=True)
@@ -705,6 +712,7 @@ def _trace_real_island(start, net_id, layer, pcb_data, zone_polys, margin,
     identical BFS to the identical set. A capped trace depends on BFS order
     from its own seed, so it is never reused.
     """
+    from bisect import bisect_right
     from collections import deque
     from check_drc import point_to_pad_distance
 
@@ -760,11 +768,77 @@ def _trace_real_island(start, net_id, layer, pcb_data, zone_polys, margin,
         if cache is not None:
             cache[('buckets', _ckey)] = buckets
 
+    # Scanline memo for the outline test: _pip_indexed(x, y, ix) is the
+    # parity of the edges in y's bucket that straddle y and whose crossing
+    # abscissa (computed term for term as there) exceeds x. Per (outline, y)
+    # those crossings are fixed, so they are computed once, sorted, and each
+    # probe counts the ones above x by bisection -- the identical boolean,
+    # not an approximation. A trace probes only a few rows (y, y +- margin
+    # per grid row), so the memo turns ~4M edge scans into a few thousand.
+    _rows = [{} for _ in idxs]
+
+    def _row(i, y):
+        r = _rows[i].get(y)
+        if r is None:
+            ix = idxs[i]
+            if ix is None:
+                r = False
+            else:
+                miny, maxy, bh, ebuckets = ix
+                if y < miny or y >= maxy:
+                    r = False
+                else:
+                    k = int((y - miny) / bh)
+                    if k < 0:
+                        k = 0
+                    elif k >= len(ebuckets):
+                        k = len(ebuckets) - 1
+                    r = sorted((xj - xi) * (y - yi) / (yj - yi) + xi
+                               for xi, yi, xj, yj in ebuckets[k]
+                               if (yi > y) != (yj > y))
+            _rows[i][y] = r
+        return r
+
+    def _odd(r, x):
+        return r is not False and (len(r) - bisect_right(r, x)) & 1 == 1
+
+    def _disc_in(i, x, y):
+        # all five probes of the margin disc inside outline i
+        rows = _rows[i]
+        r = rows.get(y)
+        if r is None:
+            r = _row(i, y)
+        if r is False:
+            return False
+        n = len(r)
+        a = bisect_right(r, x - margin)
+        if (n - a) & 1 == 0:
+            return False
+        # x - margin <= x <= x + margin: equal counts at both ends pin the
+        # middle (bisect is monotone), so one compare settles all three.
+        if bisect_right(r, x + margin) != a:
+            if (n - bisect_right(r, x + margin)) & 1 == 0 \
+                    or (n - bisect_right(r, x)) & 1 == 0:
+                return False
+        yu = y + margin
+        ru = rows.get(yu)
+        if ru is None:
+            ru = _row(i, yu)
+        if not _odd(ru, x):
+            return False
+        yd = y - margin
+        rd = rows.get(yd)
+        if rd is None:
+            rd = _row(i, yd)
+        return _odd(rd, x)
+
+    _nidx = range(len(idxs))
+
     def clear(x, y):
-        probes = ((x, y), (x + margin, y), (x - margin, y),
-                  (x, y + margin), (x, y - margin))
-        if not any(all(_pip_indexed(px, py, ix) for px, py in probes)
-                   for ix in idxs):
+        for i in _nidx:
+            if _disc_in(i, x, y):
+                break
+        else:
             return False
         for obj in buckets.get((int(x), int(y)), ()):
             if obj[0] == 'c':
@@ -839,13 +913,26 @@ def _island_seed_points(cells, step, pcb_data, net_id, layer,
     filtered to the NPTH-to-track fab floor at `track_half` (#390) -- zone
     fill lawfully sits closer to a no-copper hole than track copper may.
     Existing vias/pads/track-ends are kept as-is: they are already copper."""
-    from plane_region_connector import npth_floor_ok
+    from plane_region_connector import _npth_holes
+    from obstacle_map import resolve_hole_clearance
+    import routing_defaults as defaults
 
     def inside(x, y):
         return (round(x / step), round(y / step)) in cells
 
+    # npth_floor_ok, with its board floor resolved ONCE per call: resolving
+    # it stats the project file each time, which was most of this function's
+    # cost when it ran per fill cell. Same comparison, same arithmetic.
+    _floor = max(defaults.NPTH_TO_TRACK_CLEARANCE,
+                 resolve_hole_clearance(pcb_data, None)) + track_half
+    _holes = [(hx, hy, hdia / 2.0 + _floor)
+              for hx, hy, hdia in _npth_holes(pcb_data)]
+
     def floor_ok(x, y):
-        return npth_floor_ok(x, y, pcb_data, track_half)
+        for hx, hy, lim in _holes:
+            if math.hypot(x - hx, y - hy) < lim:
+                return False
+        return True
     pts = []
     for v in pcb_data.vias:
         if v.net_id == net_id and inside(v.x, v.y):
@@ -1073,6 +1160,55 @@ def widen_link_legs(route_points, used_width, pcb_data, net_id, config,
                         want if flags[i] else used_width))
             i = j
     return out
+
+
+def off_policy_neck_refusal(legs, extra_conn, used_width, pcb_data, net_id,
+                            config) -> str:
+    """Why ``--escalation off`` forbids this link's copper, else ''.
+
+    Under ``off`` a net's copper keeps its own width (get_net_track_width on
+    each layer), with the one exception fab_tiers documents: a neck of at
+    most PAD_ENTRY_NECK_MM of path at a pad entry. A link's under-width
+    copper must therefore total no more than that and lie within it of one
+    of the net's pads. Under ``board`` / ``fab`` nothing is refused here
+    (the narrowing is disclosed by the caller). ``legs`` are
+    ``(x1, y1, x2, y2, layer, width)``; ``extra_conn`` ``(p1, p2, layer)``
+    at ``used_width``."""
+    from fab_tiers import may_narrow
+    if may_narrow():
+        return ''
+    from routing_defaults import PAD_ENTRY_NECK_MM
+    pieces = list(legs) + [(p1[0], p1[1], p2[0], p2[1], l, used_width)
+                           for p1, p2, l in extra_conn]
+    narrow = []
+    for x1, y1, x2, y2, l, w in pieces:
+        try:
+            want = float(config.get_net_track_width(net_id, l))
+        except Exception:                                   # noqa: BLE001
+            continue
+        if w < want - 1e-6:
+            narrow.append((x1, y1, x2, y2, w, want))
+    if not narrow:
+        return ''
+    total = sum(math.hypot(x2 - x1, y2 - y1) for x1, y1, x2, y2, _w, _r in narrow)
+    if total > PAD_ENTRY_NECK_MM + 1e-6:
+        return (f"--escalation off: {total:.2f} mm below the net's "
+                f"{narrow[0][5]:g} mm, over the {PAD_ENTRY_NECK_MM:g} mm "
+                f"pad-entry allowance")
+    pads = list(getattr(pcb_data, 'pads_by_net', {}).get(net_id, []) or [])
+
+    def _to_pad(x, y):
+        best = math.inf
+        for p in pads:
+            dx = max(abs(x - p.global_x) - (p.size_x or 0) / 2, 0.0)
+            dy = max(abs(y - p.global_y) - (p.size_y or 0) / 2, 0.0)
+            best = min(best, math.hypot(dx, dy))
+        return best
+    for x1, y1, x2, y2, w, want in narrow:
+        if max(_to_pad(x1, y1), _to_pad(x2, y2)) > PAD_ENTRY_NECK_MM + 1e-6:
+            return (f"--escalation off: {w:g} mm copper below the net's "
+                    f"{want:g} mm away from any pad entry")
+    return ''
 
 
 def emitted_copper_clear(route_points, extra_conn, width, pcb_data, net_id,
@@ -2168,6 +2304,8 @@ def oracle_reconnect(board_file: str, net_names, config,
     from kicad_parser import parse_kicad_pcb, board_uses_name_nets
     from kicad_writer import generate_segment_sexpr, generate_via_sexpr
     from plane_region_connector import (build_base_obstacles,
+                                        extend_base_obstacles,
+                                        IncrementalBaseMap, base_map_stamp,
                                         route_plane_connection_wide)
     from sense_branch import join_link_end
 
@@ -2196,12 +2334,13 @@ def oracle_reconnect(board_file: str, net_names, config,
     # still wins via max). In-band pads stay reachable through the #338 spoke
     # exemption in obstacle_map.add_board_edge_obstacles.
     try:
-        from fix_kicad_drc_settings import effective_board_edge_clearance
+        from fix_kicad_drc_settings import (effective_board_edge_clearance,
+                                            edge_clearance_source)
         _eff_edge = effective_board_edge_clearance(
             board_file, config.board_edge_clearance)
         if _eff_edge > (config.board_edge_clearance or 0.0):
             print(f"  KiCad-oracle recheck: board edge clearance {_eff_edge}mm "
-                  f"(project min_copper_edge_clearance)")
+                  f"({edge_clearance_source(board_file)})")
             config = replace(config, board_edge_clearance=_eff_edge)
     except Exception:
         pass
@@ -2267,7 +2406,7 @@ def oracle_reconnect(board_file: str, net_names, config,
         if _ncl_by_name:
             config.net_clearances = rekey_by_name(_ncl_by_name, pcb.nets)
         from net_keepouts import (attach, derive_area_keepouts, derive_layer_bans,
-                                  derive_mating_keepouts)
+                                  derive_mating_keepouts, derive_part_clearance_keepouts)
         if _net_keepouts is None:
             # the rules source's net-filtered keep-outs name nets and
             # polygons, so one derivation serves every parse; an edge
@@ -2277,6 +2416,7 @@ def oracle_reconnect(board_file: str, net_names, config,
                 rules = DesignRules.from_project(pcb, _track_src)
                 _net_keepouts = (derive_area_keepouts(rules, pcb)
                                  + derive_layer_bans(rules, pcb)
+                                 + derive_part_clearance_keepouts(rules, pcb)
                                  + derive_mating_keepouts(pcb))
             except Exception as _ke:                        # noqa: BLE001
                 print(f"  KiCad-oracle recheck: net-filtered keep-outs not "
@@ -2325,6 +2465,7 @@ def oracle_reconnect(board_file: str, net_names, config,
     names = set(net_names)
     routed = failed = rounds = cross_board = 0
     collapsed_dups = 0  # duplicate work entries dropped (see the round loop)
+    _dedup_welded = 0   # repeated welds of one rebound gap skipped this call
     remaining = -1
     links = None
     # True when we never obtained a trustworthy link list (source failure or
@@ -2723,6 +2864,13 @@ def oracle_reconnect(board_file: str, net_names, config,
         work = ([w for w in work if not _off_zone_end(w)]
                 + [w for w in work if _off_zone_end(w)])
         _round_keys = set()
+        # Gaps whose copper LANDED this round, keyed on the CLUSTER-REBOUND
+        # endpoints. `_round_keys` keys the ORIGINAL link, so a link rebound
+        # to its true gap never matched it, and the same gap was welded again
+        # for every duplicate entry that rebound to it (one identical sliver
+        # segment per entry): the links are not re-read until the next
+        # round's oracle pass, so the gap still read open for each of them.
+        _round_welded = set()
 
         # Obstacle-map memo (#499). The base map is a pure function of
         # (net_id, the board's copper, config) and route_plane_connection_wide
@@ -2734,7 +2882,10 @@ def oracle_reconnect(board_file: str, net_names, config,
         # identical endpoints). Keyed on the copper counts so any route that
         # DOES land invalidates it; cleared on miss so only one map is ever
         # alive (these maps are hundreds of MB).
-        _obs_memo = {}
+        # A link that lands copper grows the board by 1-6 segments (and now
+        # and then a via), so the map is EXTENDED with that copper instead of
+        # rebuilt (kintex: 47 rebuilds x 0.16 s); see IncrementalBaseMap.
+        _base_memo = IncrementalBaseMap()
 
         for _w_idx, (net_name, (ax, ay, al, akind), (bx, by, bl, bkind)) \
                 in enumerate(work):
@@ -2758,6 +2909,7 @@ def oracle_reconnect(board_file: str, net_names, config,
                 config.net_clearance_floor = max(
                     config.clearance,
                     config.net_clearances.get(net_id, 0.0))
+            _rk = None  # cluster-rebound key, set below when cluster mode resolves
             _key = (net_name, round(ax, 2), round(ay, 2),
                     round(bx, 2), round(by, 2))
             _attempt = attempted.get(_key, 0)
@@ -2798,19 +2950,21 @@ def oracle_reconnect(board_file: str, net_names, config,
             if force_raw:
                 print(f"    {net_name}: ({ax:.2f},{ay:.2f})"
                       f"<->({bx:.2f},{by:.2f})  retry with raw endpoints")
-            _obs_key = (net_id, len(pcb_data.segments), len(pcb_data.vias))
-            base_obstacles = _obs_memo.get(_obs_key)
-            if base_obstacles is None:
-                _obs_memo.clear()   # keep exactly one map alive
-                base_obstacles, _ = build_base_obstacles(
+            base_obstacles = _base_memo.get(
+                net_id, pcb_data,
+                lambda: build_base_obstacles(
                     exclude_net_ids={net_id},
                     routing_layers=routing_layers,
                     pcb_data=pcb_data,
                     config=config,
                     track_width=config.track_width,
                     track_via_clearance=track_via_clearance,
-                    hole_to_hole_clearance=hole_to_hole_clearance)
-                _obs_memo[_obs_key] = base_obstacles
+                    hole_to_hole_clearance=hole_to_hole_clearance)[0],
+                lambda obs, segs, vias: extend_base_obstacles(
+                    obs, segs, vias, {net_id}, routing_layers, config,
+                    config.track_width, hole_to_hole_clearance),
+                *base_map_stamp(pcb_data, config, tuple(routing_layers),
+                                track_via_clearance, hole_to_hole_clearance))
             net_vias = [(v.x, v.y) for v in pcb_data.vias
                         if v.net_id == net_id]
             # #479 reuse-audit gap 1: plated THT barrels are reusable layer
@@ -2963,6 +3117,16 @@ def oracle_reconnect(board_file: str, net_names, config,
                           f"(copper would violate clearance, #2004)")
                     _esc2 = None
                 if _esc2 and not _esc2.get('failed'):
+                    _off2 = off_policy_neck_refusal(
+                        [(_s.start_x, _s.start_y, _s.end_x, _s.end_y,
+                          _s.layer, _s.width)
+                         for _s in (_esc2.get('new_segments') or [])],
+                        [], 0.0, pcb_data, net_id, config)
+                    if _off2:
+                        print(f"    {net_name}: exact-fill strap REJECTED "
+                              f"({_off2})")
+                        _esc2 = None
+                if _esc2 and not _esc2.get('failed'):
                     _e2segs = _esc2.get('new_segments') or []
                     _e2vias = _esc2.get('new_vias') or []
                     from plane_pad_tap import note_clearance_used
@@ -2988,6 +3152,8 @@ def oracle_reconnect(board_file: str, net_names, config,
                         emitted_vias.append(_v)
                     print(f"    {net_name}: exact-fill strap OK (escalated: "
                           f"{len(_e2segs)} seg(s), {len(_e2vias)} via(s))")
+                    if _rk is not None:
+                        _round_welded.add(_rk)
                     routed += 1
                     progress = True
                     return 'welded', None
@@ -3127,6 +3293,14 @@ def oracle_reconnect(board_file: str, net_names, config,
                           f"({bx:.2f},{by:.2f})[{bl}]")
                     _rk = (net_name, round(ax, 2), round(ay, 2),
                            round(bx, 2), round(by, 2))
+                    # A gap whose copper already landed this round cannot need
+                    # the same weld again (see `_round_welded`).
+                    if (_rk in _round_welded
+                            or (_rk[0], *_rk[3:], *_rk[1:3]) in _round_welded):
+                        print(f"    {net_name}: that gap is a link this "
+                              f"round already welded -- skipped")
+                        _dedup_welded += 1
+                        continue
                     if _stand_in and (
                             _rk in _round_keys
                             or (_rk[0], *_rk[3:], *_rk[1:3]) in _round_keys):
@@ -3499,6 +3673,16 @@ def oracle_reconnect(board_file: str, net_names, config,
                               f"({_ws.end_x:.2f},{_ws.end_y:.2f}) on {al} "
                               f"(#648)")
                 if _esc and not _esc.get('failed'):
+                    _off3 = off_policy_neck_refusal(
+                        [(_s.start_x, _s.start_y, _s.end_x, _s.end_y,
+                          _s.layer, _s.width)
+                         for _s in (_esc.get('new_segments') or [])],
+                        [], 0.0, pcb_data, net_id, config)
+                    if _off3:
+                        print(f"    {net_name}: escalated weld REJECTED "
+                              f"({_off3})")
+                        _esc = None
+                if _esc and not _esc.get('failed'):
                     _esegs = _esc.get('new_segments') or []
                     _evias = _esc.get('new_vias') or []
                     from plane_pad_tap import note_clearance_used
@@ -3528,6 +3712,8 @@ def oracle_reconnect(board_file: str, net_names, config,
                           f"{_esc_cfg.clearance:.4g}, track "
                           f"{_esc_cfg.track_width:.4g}; {len(_esegs)} "
                           f"seg(s), {len(_evias)} via(s))")
+                    if _rk is not None:
+                        _round_welded.add(_rk)
                     routed += 1
                     progress = True
                     continue
@@ -3595,6 +3781,8 @@ def oracle_reconnect(board_file: str, net_names, config,
                           f"<->({bx:.2f},{by:.2f})  RESOLVED (deleted "
                           f"stranded pad-less fragment: {len(_dsegs)} "
                           f"seg(s), {len(_dvias)} via(s))")
+                    if _rk is not None:
+                        _round_welded.add(_rk)
                     routed += 1
                     progress = True
                     continue
@@ -3801,6 +3989,13 @@ def oracle_reconnect(board_file: str, net_names, config,
                       f"apart, #572)")
                 failed += 1
                 continue
+            _off = off_policy_neck_refusal(_legs, _extra_conn, used_width,
+                                           pcb_data, net_id, config)
+            if _off:
+                print(f"    {net_name}: ({ax:.2f},{ay:.2f})<->({bx:.2f},{by:.2f})"
+                      f"  DECLINED ({_off}; left unconnected)")
+                failed += 1
+                continue
             for x1, y1, x2, y2, l1, _lw in _legs:
                 new_sexprs.append(generate_segment_sexpr(
                     (x1, y1), (x2, y2), _lw, l1, net_id,
@@ -3873,6 +4068,8 @@ def oracle_reconnect(board_file: str, net_names, config,
                                   f"KiCad-oracle round {rnd + 1}: welded "
                                   f"{net_name} ({n_segs} seg, "
                                   f"{len(via_positions)} via)")
+            if _rk is not None:
+                _round_welded.add(_rk)
             routed += 1
             progress = True
 
@@ -4041,6 +4238,8 @@ def oracle_reconnect(board_file: str, net_names, config,
             # rather than silently swallowed, since `links_failed` used to
             # carry them (one link counted once per duplicate).
             'collapsed_duplicate_links': collapsed_dups,
+            # Repeated welds of one rebound gap skipped this call.
+            'dedup_welded_skipped': _dedup_welded,
             # #562 order swap: the FINAL flagged links with net names, so the
             # caller can scope custody to exactly the stubborn nets and keep
             # the reconcile's hands off KiCad-verified-complete plane nets

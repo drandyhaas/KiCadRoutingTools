@@ -193,6 +193,15 @@ class GridRouteConfig:
     # terminals legitimately overlap future nets' copper. Set only on the
     # global plan's replace() clone; never on a config that emits copper.
     plan_probe: bool = False
+    # A search whose answer is the path alone (a rescue window's, where the
+    # failed search's frontier and iteration counts decide nothing): when
+    # both probes run to their budget, it first searches from the side with
+    # fewer seeds and answers no route outright if that search runs out of
+    # states, which neither full search could then change
+    # (single_ended_routing._probe_route_with_frontier_once). Set by the net
+    # rescue on its rungs' route calls; never on a search whose frontier
+    # feeds rip-up.
+    island_first: bool = False
     turn_cost: int = 1000  # Penalty for direction changes (encourages straighter paths)
     # BGA exclusion zones (auto-detected from PCB) - vias blocked inside these areas
     bga_exclusion_zones: List[Tuple[float, float, float, float]] = field(default_factory=list)
@@ -293,6 +302,12 @@ class GridRouteConfig:
     # check_drc already read min_hole_clearance, so on a board declaring 0.25 the
     # router would happily route into a band its own checker then flagged.
     hole_clearance: float = 0.0
+    # mm - copper-to-hole KiCad grades a VIA's own drill at against foreign
+    # copper (`min_hole_clearance`: the project's, else KiCad's factory 0.25,
+    # when the run writes no project or runs under --escalation off). A pad
+    # whose clearance override is below it still keeps a via's hole this far
+    # off its copper. 0 = unset.
+    via_hole_clearance: float = 0.0
     max_turn_angle: float = 180.0  # Max cumulative turn angle (degrees) before reset, to prevent U-turns
     # Power-tap neck-down (issue #72): when a wide power-net tap edge fails,
     # retry it at the layer's default track width. Within neckdown_length mm
@@ -443,8 +458,12 @@ class GridRouteConfig:
     bus_enabled: bool = False  # Enable bus detection and routing
     bus_detection_radius: float = 5.0  # mm - max endpoint distance to form bus
     bus_min_nets: int = 2  # Minimum nets to form a bus
-    bus_attraction_radius: float = 5.0  # mm - attraction radius from neighbor track
-    bus_attraction_bonus: int = 5000  # Cost bonus for staying near neighbor
+    # A bus member's lane is free this far (mm) about the group's corridor, per net:
+    # half the bus's own width (lane_price.record_bus_lane_free). A FIELD, not an
+    # attribute set on the config, so every replace() clone carries it -- a net's
+    # own via geometry (#530) or layer costs route it on such a clone. Engine-
+    # computed under --bus; no CLI flag, no GUI control. Empty = the default width.
+    lane_free_mm: Dict[int, float] = field(default_factory=dict)
     # Guide corridor - route selected nets through a user-drawn polyline (issue #7)
     guide_corridor_enabled: bool = False  # Steer routed nets along a drawn guide path
     guide_corridor_layer: str = "User.1"  # User layer the guide polyline is drawn on
@@ -609,6 +628,52 @@ class GridRouteConfig:
         except Exception:                                      # noqa: BLE001
             return out
         return out
+
+    def rule_width_bounds(self, net_id: int, layer: Optional[str], w: float) -> float:
+        """``w`` clamped into the track_width [min, max] a .kicad_dru rule /
+        Board Setup declares for ``net_id`` on ``layer``. The power-width
+        channel is a scalar that outranks the per-layer map, and the
+        width-preserving re-routes (reconciliation, plane-repair reconnect,
+        rip victims) feed a net's dominant routed width through it: a net
+        whose rule is 0.18 mm outside and 0.102 mm inside came back at 0.102
+        on B.Cu. A rule is a DRC constraint, so no scalar may leave it. The
+        minimum is skipped under --escalation fab (as rule_floors does); the
+        maximum always binds. No rules: ``w`` unchanged."""
+        rules = self.rules
+        if rules is None or not (getattr(rules, 'rules', None)
+                                 or getattr(rules, 'board_min', None)):
+            return w
+        from fab_tiers import get_escalation_policy
+        policy = get_escalation_policy()[0]
+        cache = self.__dict__.get('_rule_width_bounds_cache')
+        # The bounds depend on the rules object and the escalation policy, both
+        # of which a caller may replace on a live config (install_design_rules,
+        # set_escalation_policy): a cache filled under other rules or another
+        # policy is dropped, not consulted.
+        if cache is None or cache.get('_rules') is not rules or cache.get('_policy') != policy:
+            cache = {'_rules': rules, '_policy': policy}
+            self.__dict__['_rule_width_bounds_cache'] = cache
+        key = (net_id, layer)
+        if key not in cache:
+            lo = hi = None
+            try:
+                c = rules.resolve_for_copper(
+                    'track_width', rules.item_for_net(net_id, 'track', layer),
+                    None, layer)
+                # KiCad's own minimum, not the fab tier's floor (as _neck_rule_min).
+                lo = c.kicad_min if c.fab_bound else c.min
+                hi = c.max
+                if policy == 'fab':
+                    lo = None
+            except Exception:                                  # noqa: BLE001
+                pass
+            cache[key] = (lo, hi)
+        lo, hi = cache[key]
+        if lo is not None and w < lo - 1e-9:
+            w = float(lo)
+        if hi is not None and w > hi + 1e-9:      # the maximum binds last
+            w = float(hi)
+        return w
 
     def track_floor(self, net_id: int, layer: Optional[str], fab_value: float) -> float:
         """The narrowest track a descent may deliver on ``net_id``: the fab
@@ -1171,7 +1236,9 @@ class GridRouteConfig:
         """
         if net_id in self.power_net_widths:
             # Ensure power net width is at least the base track width
-            return max(self.power_net_widths[net_id], self.track_width)
+            return self.rule_width_bounds(
+                net_id, layer,
+                max(self.power_net_widths[net_id], self.track_width))
         if self.net_layer_widths and net_id in self.net_layer_widths:
             # #521: per-net per-layer widths reapplied from a stored impedance
             # declaration (.kicad_pro net_impedance) -- a redo of an
@@ -1276,7 +1343,7 @@ class GridRouteConfig:
 
     def scaled_cell_units(self, units: float) -> int:
         """Per-cell cost knobs in raw units calibrated at REFERENCE_GRID_STEP
-        (e.g. bus_attraction_bonus). soft-knobs B5: constant per cell -- the
+        (e.g. a proximity cost). soft-knobs B5: constant per cell -- the
         old (grid_step/REFERENCE) factor broke relative strength vs the move
         cost at non-reference grids. Identical at 0.1."""
         return int(units)

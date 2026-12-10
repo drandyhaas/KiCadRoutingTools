@@ -248,6 +248,36 @@ def test_flip_hints_turns_a_full_move(results):
         for (ha, hb, hL), (a, b, L) in zip(home['legs'], hint['legs'])))
 
 
+def test_keepouts_and_artwork_turn_over(results):
+    """A rule area's hole and its layer SET, and the board's mask artwork,
+    come through the turn: the parser keeps a rule area's layers in a set,
+    which the old loop left on the real side, and the artwork (read off the
+    board file) kept the file's side and coordinates -- a logo's B.Mask
+    opening kept tracks off the turned board's B.Cu, which is the real F.Cu."""
+    from bga_fanout.flip_frame import to_front_frame
+    pcb = _fixture('B')
+    CY = 10.0
+    pcb.board_info.keepouts = [{'polygon': [(2.0, 2.0), (6.0, 2.0), (6.0, 5.0), (2.0, 5.0)],
+                                'holes': [[(3.0, 3.0), (4.0, 3.0), (4.0, 4.0)]],
+                                'layers': {'B.Cu'}}]
+    pcb.board_info.mask_artwork = [{'polygon': [(12.0, 15.0), (14.0, 15.0), (14.0, 16.0)],
+                                    'layer': 'B.Cu'}]
+    rp, m = to_front_frame(pcb, 'U1', axis=CY)
+    k = rp.board_info.keepouts[0]
+    _ok(results, 'the rule area\'s layer set changes side, still a set',
+        k['layers'] == {'F.Cu'}, f"{k['layers']!r}")
+    _ok(results, 'its hole is mirrored with it',
+        k['holes'] == [[(3.0, 2 * CY - 3.0), (4.0, 2 * CY - 3.0), (4.0, 2 * CY - 4.0)]], f"{k['holes']}")
+    art = getattr(rp.board_info, 'mask_artwork', None) or []
+    _ok(results, 'the artwork is on the turned board\'s own side',
+        len(art) == 1 and art[0]['layer'] == 'F.Cu', f'{art}')
+    _ok(results, '...at the turned coordinates',
+        art and art[0]['polygon'][0] == (12.0, 2 * CY - 15.0), f"{art and art[0]['polygon'][0]}")
+    _ok(results, 'the source board keeps its own artwork',
+        pcb.board_info.mask_artwork[0]['layer'] == 'B.Cu'
+        and pcb.board_info.mask_artwork[0]['polygon'][0] == (12.0, 15.0))
+
+
 def main():
     results = []
     print('to_front_frame on real boards')
@@ -256,6 +286,8 @@ def main():
     test_symmetry_on_synthetic_bga(results)
     print('a full hint turned over, legs included')
     test_flip_hints_turns_a_full_move(results)
+    print('keep-outs and mask artwork turned over')
+    test_keepouts_and_artwork_turn_over(results)
     n_ok = sum(1 for _, ok in results if ok)
     print('=' * 60)
     print(f'{n_ok}/{len(results)} flip-frame tests passed')

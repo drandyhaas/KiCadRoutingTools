@@ -18,12 +18,38 @@ congestion before the router starts:
                    on aspirational rules (#2021); all from
                    list_nets.read_design_rules. --floor-first starts every
                    step at the fab floor (#1522)
+  1b. align       a fine-pitch QFN/QFP whose pin rows stand off the 0.1 mm
+                   routing grid is nudged onto it (place_pose), so its
+                   escapes end on the grid; not under --keep-placement, nor
+                   for a locked part, one with copper on its pads, a BGA, or
+                   a pitch the grid cannot hold
   2. planes        on 4+ layer boards the fewest inner layers that put a
                    plane next to every signal layer (In1+In2 on 4 layers,
                    In1+In4 on 6, In1+In3+In6 on 8): GND, then the dominant
                    rail, then GND again; GND on B.Cu on 2-layer boards;
                    poured first, and signals kept off the inner planes
-                   until the route step's later passes
+                   until the route step's later passes. A pour the board
+                   already has of that net on that layer, covering half the
+                   board or more, is kept as drawn (its holes, its setback
+                   from the edge); a smaller one is redrawn to the full pour
+  2a. buses        EXPERIMENTAL, with --bus-step (routing_defaults.BUS_STEP),
+                   on a board with a ball array: the buses
+                   awx/route_bus.py finds at the chain's sizes (bus_plan, what
+                   its --find prints) routed whole in one call on the poured
+                   board, as the plan skill's bus step -- lane order, layers,
+                   vias and both ends' fanout planned together, every ball of
+                   each bus's arrays served, the lanes handed on protected
+                   and locked. Kept when it laid copper on an array it serves,
+                   nothing on the board it hands on refuses it (every bus's
+                   process ended, no violation added; its own nets left open
+                   are said: the route step joins them) and that board ranks
+                   no lower than the board before it; else
+                   the chain goes on from that board. With --board-rules it
+                   routes at the widest net class with a net on the ball
+                   arrays (one clearance for every lane), so no class is
+                   clamped. Needs ortools: without
+                   it the plan says so, with how to install it, and the chain
+                   runs without the step
   3. fanout        every grid array with interior depth or fine pitch
                    (bga_fanout) and every fine-pitch four-sided perimeter
                    package (qfn_fanout), and every dense mezzanine (a
@@ -34,23 +60,34 @@ congestion before the router starts:
                    grazes at the first size rung is retried at the fab floor,
                    then with the fine via (BGA), then with the
                    dogbone (BGA) or under-pad (QFN) method, keeping the attempt
-                   that escaped most, then grazed least
-  4. decaps        place_fanout_clearance once, after the fanouts; a part it
+                   that escaped most, then grazed least; an array the kept bus
+                   step laid copper on is not fanned out again, and every
+                   fanout leaves out the nets it handed on protected
+  4. decaps        place_fanout_clearance once, after the fanouts (after a
+                   kept bus step only by the ball arrays the chain fanned out:
+                   the parts by an array the bus step served stand where its
+                   escapes were judged); a part it
                    leaves shorted to a BGA's fanout copper is held in a re-fan
                    of that BGA (bga_fanout --immovable-refs, the BGA's whole
                    ladder, every later fanout replayed at its accepted rung),
                    then place_fanout_clearance again, keeping the board with
                    fewer shorts, then fewer dropped escapes
-  5. diff pairs    name-detected pairs routed first with route_diff; a pair
-                   net it leaves in a DRC violation is ripped and routed
-                   again single-ended
+  5. diff pairs    name-detected pairs routed first with route_diff, but for
+                   a pair the bus step handed on routed; a pair net it leaves
+                   in a DRC violation is ripped and routed again
+                   single-ended; what its single-ended fallback laid for a
+                   pair it could not couple is taken up, and the route step
+                   routes those members with every other net
   6. route         route.py over every net with the poured nets and rails as
                    power nets, a first pass that keeps signals off the planes,
-                   a finer grid around fine-pitch parts, deeper rip-up on
+                   on the 0.1 mm grid when every fine-pitch part's escapes
+                   end on it, else on 0.05 mm, deeper rip-up on
                    congested boards, and leave to rip the stubs of any pair
                    route_diff could not couple; up to two further passes on the result
                    while nets are left open, which may cross the planes at
-                   PLANE_FALLBACK_COST; then, while nets stay open, the same
+                   PLANE_FALLBACK_COST (after a kept bus step every step
+                   prices them so, the first pass too: the bus step's lanes
+                   cross the planes); then, while nets stay open, the same
                    passes from the step's start at each narrower size rung,
                    shipping the best pass
 
@@ -80,7 +117,13 @@ each, which the plugin's Autorouter tab reads (and a script may):
   AUTOROUTE_ANALYSIS: {...}  what analyze() read off the board
   AUTOROUTE_PLAN: {...}      the steps it means to run, in order, each with
                              what it does and why; a row marked optional runs
-                             only if the passes before it leave nets open
+                             only if what comes before it calls for it (a
+                             route pass while nets are open, an array's
+                             fanout when the bus step lays no copper on it);
+                             with --bus-step, on a board with a ball array,
+                             `bus`: the buses
+                             found and the pairs not taken, each with why,
+                             the arrays the step serves and its via
   AUTOROUTE_STEP: {...}      a step starting (state "running") and ending
                              (state "done" or "failed"), one of each per step
                              run, or a planned step that never ran (state
@@ -99,6 +142,7 @@ from __future__ import annotations
 KRT_TOOL = {'scope': ['routing'], 'kind': 'actor'}
 
 import argparse
+import contextlib
 import fnmatch
 import json
 import math
@@ -113,23 +157,30 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
+import env_knobs  # noqa: E402
+import routing_defaults  # noqa: E402
 
 TOOLS = {
     'planes': os.path.join(HERE, 'route_planes.py'),
+    'bus': os.path.join(REPO, 'awx', 'route_bus.py'),
     'bga': os.path.join(HERE, 'bga_fanout.py'),
     'qfn': os.path.join(HERE, 'qfn_fanout.py'),
     'decap': os.path.join(REPO, 'py_placer', 'place_fanout_clearance.py'),
+    'pose': os.path.join(REPO, 'py_placer', 'place_pose.py'),
     'diff': os.path.join(HERE, 'route_diff.py'),
     'route': os.path.join(HERE, 'route.py'),
 }
 
 GRID_FINE_PITCH = 0.5        # a part at or under this pitch routes on 0.05
+GRID_COARSE = 0.1            # the grid a board routes on
+GRID_FINE = 0.05             # ... with a fine-pitch part whose escapes cannot end on GRID_COARSE
 CONGESTED_NETS = 150         # skill: CONGESTED = fine BGA or > 150 nets
 RAIL_WIDTH = 0.3
 PLANE_LAYER_COST = -1.0      # inner planes stay solid; a positive price lets signals cross
 PLANE_FALLBACK_COST = 3.0    # a later pass's price on a solid plane, the route step's in the plan skill
 ROUTE_PASSES = 3             # the first pass plus up to two on its result
 EFFORT_FACTOR = 2.0          # --effort-factor's default
+FINE_VIA_PITCH = 0.65        # an array at or under this pitch escapes on the fine via first
 
 
 def _num(x):
@@ -413,6 +464,86 @@ def fanout_parts(pcb):
 NOT_FANNED_MIN_PADS = 16
 
 
+def _row_offset(vals, grid):
+    """The move (mm) that puts every coordinate in VALS on a GRID line, the
+    shorter way; 0.0 for none given; None when they sit at different
+    offsets from the grid, so no one move puts them all on it."""
+    if not vals:
+        return 0.0
+    rs = []
+    for v in vals:
+        r = v / grid - math.floor(v / grid)
+        rs.append(0.0 if r > 1 - 1e-6 else r)
+    if max(rs) - min(rs) > 1e-6:
+        return None
+    r = rs[0] * grid
+    return -r if r <= grid / 2 + 1e-9 else grid - r
+
+
+def _pads_carry_copper(pcb, fp):
+    """True when a track end or via of a pad's own net lies on one of FP's
+    pads: moving the part would leave that copper behind."""
+    pads = [p for p in fp.pads if p.net_id]
+    nets = {p.net_id for p in pads}
+
+    def on(x, y, nid):
+        return any(p.net_id == nid and abs(x - p.global_x) <= p.size_x / 2 + 1e-6
+                   and abs(y - p.global_y) <= p.size_y / 2 + 1e-6 for p in pads)
+    return (any(s.net_id in nets and not getattr(s, 'graphic', False)
+                and (on(s.start_x, s.start_y, s.net_id) or on(s.end_x, s.end_y, s.net_id))
+                for s in pcb.segments)
+            or any(v.net_id in nets and on(v.x, v.y, v.net_id) for v in pcb.vias))
+
+
+def lattice_plan(pcb, fine_parts, grid, may_move=True):
+    """How every fine-pitch part to fan out (FINE_PARTS, [(ref, tool)]) gets
+    its pins onto GRID, so its fanout can end every escape there:
+    ({ref: [dx, dy]} for the parts to move -- empty when all are on it
+    already -- , '') or (None, why) when one cannot: a grid array (its
+    escapes are vias between balls, not stubs), a part whose pin rows are not
+    along the grid or not one move off it, or one off it that is locked, has
+    copper on its pads, or may not move (MAY_MOVE False, --keep-placement).
+    Only the pin rows' positions ALONG each row matter: a stub runs out
+    from its pin and can stop at any grid line."""
+    from qfn_fanout.layout import analyze_qfn_layout, analyze_pad
+    moves = {}
+    for ref, tool in fine_parts:
+        fp = pcb.footprints[ref]
+        if tool != 'qfn':
+            return None, f"{ref} is fanned out by {'bga_fanout' if tool == 'bga' else 'a via-drop'}"
+        lay = analyze_qfn_layout(fp)
+        if lay is None:
+            return None, f"{ref}'s pin rows could not be read"
+        xs, ys = [], []
+        for pad in fp.pads:
+            if pad.pad_type == 'np_thru_hole':
+                continue
+            info = analyze_pad(pad, lay)
+            if info.side == 'center':
+                continue
+            ex, ey = info.escape_direction
+            if abs(ex) < 1e-6:
+                xs.append(pad.global_x)        # a row along x, escaping along y
+            elif abs(ey) < 1e-6:
+                ys.append(pad.global_y)
+            else:
+                return None, f"{ref} sits at an angle to the grid"
+        dx, dy = _row_offset(xs, grid), _row_offset(ys, grid)
+        if dx is None or dy is None:
+            return None, f"{ref}'s pin pitch is not a whole number of {grid:g} mm steps"
+        if abs(dx) < 1e-6 and abs(dy) < 1e-6:
+            continue
+        off = f"{ref}'s pins are {max(abs(dx), abs(dy)):g} mm off the {grid:g} mm grid"
+        if not may_move:
+            return None, off + ' and --keep-placement holds it'
+        if getattr(fp, 'locked', False):
+            return None, off + ' and it is locked'
+        if _pads_carry_copper(pcb, fp):
+            return None, off + ' and copper already ends on its pads'
+        moves[ref] = [round(dx, 6) + 0.0, round(dy, 6) + 0.0]   # no -0.0
+    return moves, ''
+
+
 def plane_layers(n):
     """Indices of the fewest inner layers of an N-layer stack such that
     every other layer is next to one: each signal layer then has a reference
@@ -424,6 +555,164 @@ def plane_layers(n):
             if all(i in combo or i - 1 in combo or i + 1 in combo for i in range(n)):
                 return list(combo)
     return list(range(1, n - 1))
+
+
+def bus_missing():
+    """What the bus step needs and this Python lacks (ortools; constrained triangles), in one line
+    with how to install it, or None. The bus step's own gate
+    (startup_checks.check_bus_dependencies) loads the library; this only finds
+    it, so autoroute itself never imports it."""
+    from startup_checks import bus_dependency_problems, bus_triangulation_problem, quoted_requirements
+    problems = bus_dependency_problems(load=False)
+    if problems:
+        return ('the bus step needs ' + '; '.join(p.describe().strip() for p in problems)
+                + f'; install with: "{sys.executable or "python3"}" -m pip install --upgrade '
+                + quoted_requirements(problems))
+    tri = bus_triangulation_problem()
+    return f'the bus step cannot triangulate the free space here: {tri}' if tri else None
+
+
+def _awx():
+    """route_bus, imported from the awx tree on first use."""
+    path = os.path.join(REPO, 'awx')
+    if path not in sys.path:
+        sys.path.append(path)
+    import route_bus
+    return route_bus
+
+
+def bus_chain_env():
+    """The bus chain's settings (awx_settings.CHAIN_ENV): what the steps after a
+    kept bus step run with, each an opt-in of the shared router."""
+    _awx()
+    import awx_settings
+    return dict(awx_settings.CHAIN_ENV)
+
+
+#: Why the bus step is not run under --keep-placement: route_bus moves the
+#: passives by its arrays (place_fanout_clearance) and has no way to hold them.
+BUS_KEEP_PLACEMENT = ('--keep-placement: no step moves a part, and the bus step '
+                      'moves the parts by its arrays')
+
+
+def bus_census(board, pcb, census, clearance, track, via, drill, fine_via, fine_drill,
+               keep_placement=False, board_rules=False):
+    """The buses the bus step (awx/route_bus.py) finds on PCB at the chain's
+    sizes, or None when the board has no ball array (route_bus.is_array):
+    {buses: [{src, dest, nets, why}], not_taken: [{src, dest, nets, why}],
+    arrays: the ball arrays the step serves (each bus's source and its
+    ball-array destinations: every ball of them leaves the step escaped,
+    dropped to its plane or strapped), via/drill: the via it routes at (the
+    fine via when one of those arrays is at FINE_VIA_PITCH or finer, as the
+    fanout's first rung takes it), missing: why it cannot run here (ortools
+    absent, with how to install it; KEEP_PLACEMENT, since it moves the parts
+    by its arrays), error: why the buses could not be found, clearance (with
+    BOARD_RULES) and clearance_why: the clearance it routes at (bus_clearance).
+    Read-only, in this process: route_bus.bus_plan, as `route_bus.py --find`
+    prints it."""
+    try:
+        rb = _awx()
+        arrays = [ref for ref, fp in pcb.footprints.items() if rb.is_array(fp)]
+        if not arrays:
+            return None
+        bc, bc_why = bus_clearance(board, pcb, clearance, board_rules, arrays)
+        with contextlib.redirect_stdout(sys.stderr):
+            sizes = (dict(clearance=bc) if board_rules else dict(clearance_ceiling=clearance))
+            rules = rb.resolve_rules(board, log=lambda *a, **k: None, track_width=track,
+                                     fanout_track_width=track, via_size=via, via_drill=drill,
+                                     **sizes)
+            plan = rb.bus_plan(pcb, rules)
+    except Exception as e:                                  # noqa: BLE001
+        why = f'the buses could not be found: {type(e).__name__}: {e}'
+        print(f"AUTOROUTE: {why}; the chain runs without the bus step", flush=True)
+        return {'buses': [], 'not_taken': [], 'arrays': [], 'via': via, 'drill': drill,
+                'missing': None, 'error': why}
+    served = []
+    for b in plan['buses']:
+        for ref in [b['src']] + b['dest'].split('+'):
+            if ref in pcb.footprints and ref not in served and rb.is_array(pcb.footprints[ref]):
+                served.append(ref)
+
+    def pitch(ref):
+        p = census.get(ref, (None, None))[1]
+        if p is None:
+            shape = pad_shape(pcb.footprints[ref])
+            p = shape[1] if shape and shape[0] == 'grid' else None
+        return p
+    fine = any((pitch(r) or 1e9) <= FINE_VIA_PITCH for r in served)
+    v, d = (fine_via, fine_drill) if fine else (via, drill)
+    missing = bus_missing() if plan['buses'] else None
+    if plan['buses'] and not missing and keep_placement:
+        missing = BUS_KEEP_PLACEMENT
+    if missing:
+        print("AUTOROUTE: the board has buses, but the chain runs without the bus "
+              "step: " + missing, flush=True)
+    return {'buses': [dict(b) for b in plan['buses']],
+            'not_taken': [dict(b) for b in plan['left']],
+            'arrays': served, 'via': v, 'drill': d, 'missing': missing, 'error': None,
+            'clearance': bc, 'clearance_why': bc_why}
+
+
+def bus_clearance(board, pcb, clearance, board_rules, parts):
+    """(the clearance the bus step routes at, why) -- the chain's CLEARANCE,
+    a ceiling every net class is clamped to in the project the step ships;
+    with BOARD_RULES, where every class keeps its own, the widest clearance a
+    class declares for a net with a pad on PARTS (the ball arrays: the nets
+    whose pads the step's lattice and lanes stand among), when it is above
+    CLEARANCE. The step lays every lane at ONE clearance, so only that keeps
+    KiCad's max(class A, class B) for every pair it lays there, and no class
+    is clamped. A class with no net there is not asked: a lane that comes
+    near one anyway is a violation the step's keep test (bus_shortfalls)
+    refuses, and the chain goes on without the step."""
+    if not board_rules:
+        return clearance, None
+    from list_nets import net_clearance_map_by_id
+    there = {p.net_id for r in parts if r in pcb.footprints for p in pcb.footprints[r].pads if p.net_id}
+    by_net = net_clearance_map_by_id(board, {i: n.name for i, n in pcb.nets.items() if n.name and i in there})
+    wide = max(by_net.values(), default=0.0)
+    if wide <= clearance + 1e-9:
+        return clearance, None
+    return _num(wide), (f"the widest net class with a net on the ball arrays ({wide:g} mm): the "
+                        f"bus step lays every lane at one clearance, and --board-rules keeps "
+                        f"every class at its own")
+
+
+#: A pour the board already has, of a planned net on its planned layer, that
+#: covers at least this share of the board is that plane as the designer drew
+#: it; a smaller one is a local fill.
+PLANE_POUR_SHARE = 0.5
+
+
+def _polygon_area(poly):
+    return abs(sum(x1 * y2 - x2 * y1 for (x1, y1), (x2, y2)
+                   in zip(poly, list(poly[1:]) + list(poly[:1])))) / 2.0
+
+
+def kept_pours(planes, zones, board_area):
+    """The planned (net, layer) planes the board has already poured, for the
+    planes step to keep as drawn (its outline, its holes, its setback from
+    the edge) rather than redraw to the board's bounds; [] to redraw them
+    all. A planned plane whose only same-net pour on its layer is a local
+    fill (under PLANE_POUR_SHARE of the board) needs the full pour, and the
+    step keeps all or none, so then none is kept. ZONES are the board's own
+    pours (no footprint's, no teardrop)."""
+    if not board_area:
+        return []
+    share = {}
+    for z in zones:
+        key = (z.net_name, z.layer)
+        if key in planes:
+            share[key] = max(share.get(key, 0.0), _polygon_area(z.polygon) / board_area)
+    if any(s < PLANE_POUR_SHARE for s in share.values()):
+        return []
+    return sorted(share)
+
+
+def _board_area(board_info):
+    if len(board_info.board_outline or ()) >= 3:
+        return _polygon_area(board_info.board_outline)
+    b = board_info.board_bounds
+    return (b[2] - b[0]) * (b[3] - b[1]) if b else 0.0
 
 
 def _board_rule_sizes(rules, floor):
@@ -452,11 +741,16 @@ def _board_rule_sizes(rules, floor):
 
 
 def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
-            floor_first=False):
+            floor_first=False, keep_placement=False, bus_step=None):
+    """The board read for the chain. BUS_STEP (None: routing_defaults.BUS_STEP,
+    the --bus-step default) asks the bus step for the board's buses (step 2a);
+    off, the analysis carries no bus record and the plan no bus step."""
+    if bus_step is None:
+        bus_step = routing_defaults.BUS_STEP
     from kicad_parser import parse_kicad_pcb, pour_zones
     from list_nets import (read_design_rules, effective_floors,
                            find_power_nets, find_differential_pairs,
-                           power_pin_parts, power_net_order)
+                           power_pin_parts, power_net_order, route_group_steps)
 
     pcb = parse_kicad_pcb(board)
     layers = list(pcb.board_info.copper_layers)
@@ -532,6 +826,9 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
     # route_planes takes EXACT names: a name argparse cannot carry stays a
     # power net (passed as a pattern) instead of a plane.
     planes = [(n, l) for n, l in planes if _exact_ok(n)]
+    keep = kept_pours(planes, [z for z in pour_zones(pcb.zones)
+                               if not z.in_footprint and z.net_name],
+                      _board_area(pcb.board_info))
     plane_nets = list(dict.fromkeys(n for n, _ in planes))
     power_nets = plane_nets + [n for n, _ in rails if n not in plane_nets]
     power_nets += [n for n, _ in gnd[1:] if n not in power_nets]
@@ -560,8 +857,18 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
          for n in [sum(1 for p in fp.pads if p.pad_type != 'np_thru_hole')]
          if n >= NOT_FANNED_MIN_PADS),
         key=lambda d: (-d['pads'], d['ref']))
-    fine = any(p <= GRID_FINE_PITCH for _, _, p in parts)
-    grid = 0.05 if fine else 0.1
+    # A fine-pitch part routes the board on the fine grid, unless every such
+    # part is a four-sided package whose pins are on the coarse grid or can
+    # be nudged onto it (lattice_plan): then it is fanned out on the coarse
+    # grid, and the board routes there when every escape ends on it
+    # (run_plan decides, after the fanouts).
+    fine_parts = [(ref, t) for ref, t, p in parts if p <= GRID_FINE_PITCH]
+    moves, fine_why = (lattice_plan(pcb, fine_parts, GRID_COARSE, may_move=not keep_placement)
+                       if fine_parts and not finish else ({}, ''))
+    grid = GRID_FINE if moves is None else GRID_COARSE
+    lattice_parts = [ref for ref, _t in fine_parts] if moves is not None else []
+    poses = {ref: [pcb.footprints[ref].x, pcb.footprints[ref].y, pcb.footprints[ref].rotation]
+             for ref in moves or {}}
     n_nets = sum(1 for n in pcb.nets.values() if n.name and len(n.pads) >= 2)
     congested = n_nets > CONGESTED_NETS or any(t == 'bga' and p <= 0.8 for _, t, p in parts)
 
@@ -583,15 +890,36 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
     pairs = [n for i in range(0, len(pairs) - 1, 2) for n in pairs[i:i + 2]
              if pairs[i] in globs and pairs[i + 1] in globs]
 
+    # The buses, on a board with a ball array: the bus step routes them whole
+    # on the poured board, before the fanouts (not on a board --finish takes,
+    # and only with --bus-step).
+    extra = {}
+    if not finish and bus_step:
+        bus = bus_census(board, pcb, census, clearance, track, via, drill,
+                         fine_via, fine_drill, keep_placement=keep_placement,
+                         board_rules=board_rules)
+        if bus is not None:
+            extra['bus'] = bus
+
     return dict(layers=layers, clearance=clearance, track=track, via=via,
                 drill=drill, fine_via=fine_via, fine_drill=fine_drill,
                 pair_gap=pair_gap, pair_width=pair_width, board_rules=bool(board_rules),
-                floor_first=bool(floor_first), size_rungs=rungs,
-                planes=planes,
+                floor_first=bool(floor_first), bus_step=bool(bus_step), size_rungs=rungs,
+                planes=planes, kept_pours=[] if finish else keep,
                 plane_nets=plane_nets, power_nets=power_nets,
                 layer_costs=layer_costs, parts=parts, grid=grid,
+                # the fine-pitch parts whose fanout must end every escape on
+                # the grid for the board to route there, the moves that put
+                # their pins on it ({ref: [dx, dy, x, y, rot]}), and why a
+                # board routes on the fine grid from the start
+                lattice_parts=lattice_parts,
+                moves={ref: d + poses[ref] for ref, d in (moves or {}).items()},
+                fine_why=fine_why,
                 congested=congested, n_nets=n_nets, pair_nets=pairs,
                 globs=globs,
+                # a .kicad_dru rule keeping groups of nets apart: each route
+                # pass routes them in these steps, in this order ([] = one call)
+                route_groups=route_group_steps(pcb, board),
                 # Why, for a reader (AUTOROUTE_PLAN, the plugin's tab): where
                 # the rules came from, why each part is fanned out or not,
                 # and the grounds and rails found by name and power pins.
@@ -599,7 +927,7 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
                               else None),
                 fanout_why=fanout_why, not_fanned=not_fanned,
                 grounds=[n for n, _ in gnd], rails=[n for n, _ in rails],
-                unselectable=unnamed)
+                unselectable=unnamed, **extra)
 
 
 # --------------------------------------------------------------------------
@@ -668,6 +996,33 @@ def _tail(text, n=ERROR_TAIL_LINES):
     return lines[-n:]
 
 
+def bus_summary_path(out):
+    """The summary route_bus writes for its OUT: <OUT stem>.bus/summary.json."""
+    return out[:-len('.kicad_pcb')] + '.bus/summary.json'
+
+
+def bus_events_path(out):
+    """The progress events route_bus writes for its OUT (awx/bus_events.py):
+    <OUT stem>.bus/events.jsonl, one JSON object a line from every process of
+    the step -- named in the bus step's AUTOROUTE_STEP events as `events`, so
+    the Autorouter tab follows the step while it runs."""
+    return out[:-len('.kicad_pcb')] + '.bus/events.jsonl'
+
+
+def bus_grade_fields(line):
+    """{lanes, vias, copper, connected, open, drc, walled} from a bus's BUS grade
+    line (`BUS U1->U2 ... lanes=34/34 ... open=0 | on the board: vias=..
+    copper=..mm connected=1 drc=0 ... walled=0 ...`): the lanes laid, the bus's
+    own nets left open, and the rest as graded on the board the step handed on."""
+    if not line:
+        return {}
+    head, _, board = line.partition('| on the board:')
+    got = dict(re.findall(r'(\w+)=(\S+)', head))
+    got.update(re.findall(r'(\w+)=(\S+)', board))
+    return {k: got[k] for k in ('lanes', 'vias', 'copper', 'connected', 'open', 'drc',
+                                'walled') if k in got}
+
+
 def step_summary(kind, text, summary, summary_min):
     """(summary dict, one-line result) for a finished step of tool KIND, from
     its log TEXT and the JSON_SUMMARY / JSON_SUMMARY_MIN it printed: the
@@ -682,10 +1037,32 @@ def step_summary(kind, text, summary, summary_min):
             return d, 'no fanout summary printed'
         return d, (f"escaped {d.get('escaped', 0)}/{d.get('requested', 0)}, "
                    f"{d.get('failed', 0)} dropped, {d['grazes']} graze(s)")
+    if kind == 'bus':
+        buses = [dict(bus=f"{b.get('src')}->{b.get('dest')}", exit=b.get('exit'),
+                      **bus_grade_fields(b.get('grade')))
+                 for b in s.get('buses') or ()]
+        d = {'exit': s.get('exit'), 'buses': buses}
+        if not s:
+            return d, 'no bus summary written'
+        if not buses:
+            return d, 'no bus routed: the board handed on as it came'
+        walled = sum(int(b.get('walled') or 0) for b in buses)
+        return d, (f"{sum(b['exit'] == 0 for b in buses)}/{len(buses)} bus(es) handed on "
+                   f"routed, " + ', '.join(f"{b['bus']} lanes {b.get('lanes', '?')}"
+                                           for b in buses)
+                   + (f", {walled} ball(s) walled in" if walled else ''))
     if kind == 'planes':
         zones = [f"{z.get('net')} on {z.get('layer')}" for z in s.get('plane_zones') or ()]
         d = {'zones': zones, 'status': s.get('status')}
         return d, ('poured ' + ', '.join(zones)) if zones else 'no zone poured'
+    if kind == 'pose':
+        if not s:
+            return {}, 'no pose summary printed'
+        refs = [str(m.get('ref', m)) if isinstance(m, dict) else str(m)
+                for m in s.get('moved') or ()]
+        d = {'moved': len(refs), 'moved_refs': refs, 'legal': s.get('legal')}
+        return d, (f"moved {', '.join(refs) or 'nothing'}"
+                   + (f", legal {d['legal']}" if d['legal'] is not None else ''))
     if kind == 'decap':
         m = _DECAP_MOVED.search(text or '')
         if not m:
@@ -780,6 +1157,12 @@ class Chain(ChainEvents):
         self.last_iterations = None
         self.clearance = clearance
         self.baseline = baseline
+        # the chain input's declared minimum clearance, which a relaxed
+        # class is measured against (#2060)
+        self.board_min = declared_min_clearance(baseline) if baseline else None
+        # settings of the shared router the steps from here on run with (the bus chain's, once a bus step is kept:
+        # run_plan); one the environment already sets is kept as it is (child_env)
+        self.env = {}
 
     def grade(self, board):
         """{'open': n, 'open_nets': [...], 'drc': n} for BOARD, or None when a
@@ -803,8 +1186,14 @@ class Chain(ChainEvents):
         d = self.check_drc(board)
         if d is None:
             return None
+        ungraded = ungraded_rule_names(d)
         return {'open': len(open_nets), 'open_nets': open_nets, 'drc': int(d['violations']),
-                'drc_items': _named_items(d)}
+                'drc_by_type': dict(d.get('by_type') or {}),
+                'drc_items': _named_items(d),
+                # #2060: what the count is not -- the .kicad_dru rules it
+                # left ungraded, and the classes it graded relaxed
+                'ungraded_rules': len(ungraded), 'ungraded_rule_names': ungraded,
+                'relaxed_rules': relaxed_rules(board, self.board_min)}
 
     def check_drc(self, board):
         """check_drc's JSON report for BOARD at the board's recorded floors
@@ -842,6 +1231,12 @@ class Chain(ChainEvents):
                 and any(k in it.get('type', '') for k in ('segment', 'via', 'track'))
                 for n in (it.get('net1'), it.get('net2')) if n}
 
+    def child_env(self):
+        """A step's environment: this process's, with the chain's own settings (`env`) where it sets none"""
+        env = _child_env()
+        env.update({k: v for k, v in self.env.items() if k not in os.environ})
+        return env
+
     def run(self, kind, args, tag, parent=None, hold=False):
         """Run one tool from the current board to a fresh output; returns
         (output path or None, JSON_SUMMARY dict or None, JSON_SUMMARY_MIN).
@@ -862,6 +1257,13 @@ class Chain(ChainEvents):
         ev = {'n': self.n, 'tag': tag, 'tool': kind, 'parent': parent,
               'cmd': [os.path.basename(TOOLS[kind])] + argv[5:], 'log': log,
               'board': out, 'input': self.cur}
+        env = self.child_env()
+        if kind == 'bus':
+            # (its progress events, at the step's own default -- which it
+            # starts empty -- and never in a BUS_EVENTS this process was given)
+            env.pop('BUS_EVENTS', None)
+            env.pop('BUS_EVENTS_BUS', None)
+            ev['events'] = bus_events_path(out)
         self.started.add(tag)
         emit('AUTOROUTE_STEP', dict(ev, state='running', t=round(time.time(), 3)))
         if tag in _fail_steps():
@@ -870,7 +1272,7 @@ class Chain(ChainEvents):
         t0 = time.time()
         with open(log, 'w') as fh:
             rc = subprocess.run(argv, cwd=self.work, stdout=fh,
-                                stderr=subprocess.STDOUT, env=_child_env()).returncode
+                                stderr=subprocess.STDOUT, env=env).returncode
         seconds = round(time.time() - t0, 1)
         text = open(log, errors='replace').read()
         summary = summary_min = None
@@ -888,6 +1290,13 @@ class Chain(ChainEvents):
                 summary_min = json.loads(m.group(1))
             except ValueError:
                 pass
+        if kind == 'bus':
+            # route_bus prints no JSON_SUMMARY: its summary is a file by OUT
+            try:
+                with open(bus_summary_path(out), encoding='utf-8') as fh:
+                    summary = json.load(fh)
+            except (OSError, ValueError):
+                summary = None
         ok = rc == 0 and os.path.exists(out)
         compact, result = step_summary(kind, text, summary, summary_min)
         if not ok:
@@ -955,21 +1364,46 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
         rows.append({'tag': tag, 'tool': tool, 'what': what, 'why': why,
                      'optional': optional})
     pours = ', '.join(f'{n} on {l}' for n, l in a['planes'])
+    if a.get('moves') and not finish:
+        row('align', 'pose', 'nudge ' + ', '.join(
+                f'{ref} by ({dx:g}, {dy:g}) mm' for ref, (dx, dy, *_r) in sorted(a['moves'].items())),
+            f'its pins then sit on the {GRID_COARSE:g} mm grid, so its fanout ends every '
+            f'escape on the grid the board routes on')
     if finish:
         row('input', 'grade', 'grade the input board',
             'it is itself a candidate: a route pass ships only if it beats it')
     else:
         if a['planes']:
+            kept = ''.join(f'; the board already pours {n} on {l}, kept as drawn'
+                           for n, l in a.get('kept_pours') or ())
             row('planes', 'planes', f'pour {pours}',
-                'a GND pour on the bottom of a 2-layer board' if len(a['layers']) == 2
-                else 'the fewest inner planes that put one next to every signal '
-                     'layer; GND, then the dominant rail')
+                ('a GND pour on the bottom of a 2-layer board' if len(a['layers']) == 2
+                 else 'the fewest inner planes that put one next to every signal '
+                      'layer; GND, then the dominant rail') + kept)
+        bus = a.get('bus') or {}
+        if bus.get('buses'):
+            row('bus', 'bus',
+                f"route {len(bus['buses'])} bus(es) whole with route_bus: "
+                + ', '.join(f"{b['src']} -> {b['dest']} ({b['nets']} nets)"
+                            for b in bus['buses']),
+                'EXPERIMENTAL (the awx research tree): each bus planned and laid '
+                'whole -- lane order, layers, vias and both ends\' fanout -- on the '
+                'poured board, and handed on protected; every ball of '
+                + ', '.join(bus['arrays']) + ' leaves it served, so their fanouts run '
+                'only if it hands no bus on'
+                + (f"; at {bus['clearance']:g} mm, {bus['clearance_why']}"
+                   if bus.get('clearance_why') else '')
+                + (f"; NOT RUN: {bus['missing']}" if bus.get('missing') else ''))
+        by_bus = set(bus.get('arrays') or ()) if bus.get('buses') and not bus.get('missing') \
+            else set()
         for ref, tool, pitch in a['parts']:
             row(f'fanout_{ref}', 'bga' if tool == 'bga' else 'qfn',
                 f"fan out {ref} with {'bga_fanout' if tool == 'bga' else 'qfn_fanout'}"
                 + (' under the pads' if tool == 'mezz' else ''),
                 a.get('fanout_why', {}).get(ref, '') + '; a rung that drops escapes '
-                'or grazes is retried with the next')
+                'or grazes is retried with the next'
+                + ('; only if the bus step, which serves it, lays no copper on it'
+                   if ref in by_bus else ''), optional=ref in by_bus)
         if a['parts'] and keep_placement:
             row('decap', 'decap', 'not run: --keep-placement',
                 'no step moves a part, so the decoupling caps stay where they are',
@@ -984,15 +1418,23 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
             row('diffpairs', 'diff',
                 f"route {len(a['pair_nets']) // 2} differential pair(s) with route_diff",
                 'pairs found by name, routed before the single nets; a pair net '
-                'left in a DRC violation is routed again single-ended')
+                'left in a DRC violation is routed again single-ended'
+                + ('; a pair the bus step hands on routed is left as it is'
+                   if by_bus else ''))
     row('route', 'route', 'route every net' + (' still open' if finish else ''),
         f"grid {a['grid']:g} mm"
+        + (f" ({GRID_FINE:g} if an escape of {', '.join(a['lattice_parts'])} ends off it)"
+           if a.get('lattice_parts') and not finish else '')
+        + (f" ({a['fine_why']})" if a.get('fine_why') and not finish else '')
         + (', power nets ' + ', '.join(a['power_nets'][:6])
            + (' ...' if len(a['power_nets']) > 6 else '') + f' at {RAIL_WIDTH:g} mm'
            if a['power_nets'] else '')
         + (', deeper rip-up (congested)' if a['congested'] else '')
         + ('; signals kept off the inner planes' if any(
-            float(c) < 0 for c in a['layer_costs']) else ''))
+            float(c) < 0 for c in a['layer_costs']) else '')
+        + (f"; {len(a['route_groups'])} route.py calls per pass, each group a "
+           f".kicad_dru clearance rule keeps apart first, then the other nets"
+           if a.get('route_groups') else ''))
     rungs = a.get('size_rungs') or [{'name': 'floor', 'clearance': a['clearance'],
                                      'track': a['track']}]
     for k, (r, tags) in enumerate(zip(rungs, route_tags(a))):
@@ -1013,7 +1455,8 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
                                'fine_drill', 'grid', 'pair_gap', 'pair_width')}
     rules['size_rungs'] = rungs
     src = a.get('rules_source') or "the fab defaults (the board has no .kicad_pro)"
-    return {'mode': 'finish' if finish else 'full', 'rules': rules,
+    extra = {'bus': a['bus']} if 'bus' in a else {}
+    return {'mode': 'finish' if finish else 'full', 'rules': rules, **extra,
             'rules_source': a.get('rules_source'),
             'board_rules': bool(a.get('board_rules')),
             'floor_first': bool(a.get('floor_first')),
@@ -1045,6 +1488,290 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
             'steps': rows}
 
 
+def bus_handoff(before, after, arrays):
+    """What the bus step handed on, read off the boards BEFORE and AFTER it:
+    {'served': the ARRAYS with copper the step laid (a track end or a via, on
+    the pad's own net) on a pad of them -- an array it fanned out, which no
+    later fanout may fan again --, 'nets': the nets AFTER's records hold
+    protected and BEFORE's do not (the lanes handed on, and the poured nets
+    the step laid copper of), 'names': every net name of AFTER}."""
+    from kicad_parser import parse_kicad_pcb
+    from protected_nets import read_protected_nets, pro_path_for_board
+    with contextlib.redirect_stdout(sys.stderr):
+        pa, pb = parse_kicad_pcb(before), parse_kicad_pcb(after)
+
+    def name(p, i):
+        return p.nets[i].name if i in p.nets else ''
+
+    def seg(p, s):
+        return (name(p, s.net_id), s.layer, round(s.start_x, 3), round(s.start_y, 3),
+                round(s.end_x, 3), round(s.end_y, 3))
+
+    def via(p, v):
+        return (name(p, v.net_id), round(v.x, 3), round(v.y, 3))
+    copper = lambda p: [s for s in p.segments if not getattr(s, 'graphic', False)]  # noqa: E731
+    had = {seg(pa, s) for s in copper(pa)} | {via(pa, v) for v in pa.vias}
+    laid = {}                           # net name -> [(x, y)] of new track ends and vias
+    for s in copper(pb):
+        if seg(pb, s) not in had:
+            laid.setdefault(name(pb, s.net_id), []).extend(
+                [(s.start_x, s.start_y), (s.end_x, s.end_y)])
+    for v in pb.vias:
+        if via(pb, v) not in had:
+            laid.setdefault(name(pb, v.net_id), []).append((v.x, v.y))
+
+    def on(p):
+        return any(abs(x - p.global_x) <= p.size_x / 2 + 1e-3
+                   and abs(y - p.global_y) <= p.size_y / 2 + 1e-3
+                   for x, y in laid.get(p.net_name, ()) if p.net_name)
+    served = [ref for ref in arrays if ref in pb.footprints
+              and any(on(p) for p in pb.footprints[ref].pads)]
+    nets = sorted(set(read_protected_nets(pro_path_for_board(after)))
+                  - set(read_protected_nets(pro_path_for_board(before))))
+    return {'served': served, 'nets': nets,
+            'names': sorted({n.name for n in pb.nets.values() if n.name})}
+
+
+def bus_step(ch, a):
+    """2a. The buses (analyze's `bus`), routed whole by route_bus on the poured
+    board at the chain's sizes, as the plan skill's bus step: one call, every
+    bus it finds, at the step's default rounds (routing_defaults.BUS_ROUNDS,
+    passed so the recorded command carries it), at the chain's clearance as a
+    ceiling, or with --board-rules at bus_clearance's with the board's own
+    escalation (no class clamped). Kept when it laid copper on an array it
+    serves, nothing on the board it hands on refuses it (bus_shortfalls: every
+    bus's process ended and named its nets, no violation added; its own nets
+    left open are said, the route step joins them) and that board ranks no lower than the board
+    before it (fewer open nets, then fewer violations); else, like a failed
+    step, the chain continues from the board before it and the arrays are
+    fanned out as usual -- the chain the step's switch would run off. Returns
+    bus_handoff's record for a kept step, else None."""
+    bus = a.get('bus') or {}
+    if not bus.get('buses'):
+        return None
+    if bus.get('missing'):
+        ch.skip('bus', bus['missing'])
+        ch.decide('bus', False, f"not run: {bus['missing']}; the arrays are fanned out "
+                                f"as usual")
+        return None
+    before = ch.cur
+    rules_ = (['--clearance', str(bus.get('clearance') or a['clearance']), '--escalation', 'board']
+              if a.get('board_rules') else ['--clearance-ceiling', str(a['clearance'])])
+    out, summary, _ = ch.run('bus', [
+        '{IN}', '{OUT}', '--rounds', str(routing_defaults.BUS_ROUNDS), '--inproc', *rules_,
+        '--track-width', str(a['track']), '--fanout-track-width', str(a['track']),
+        '--via-size', str(bus['via']), '--via-drill', str(bus['drill'])], 'bus', hold=True)
+    after_it = '; the chain continues from the board before it and fans the arrays out as usual'
+    if not out:
+        ch.decide('bus', False, 'the bus step failed' + after_it)
+        return None
+    base = (ch.held or {}).get('result') or ''
+    h = bus_handoff(before, out, bus['arrays'])
+    if not h['served']:
+        ch.end_step(result=base + '; laid no copper on its arrays: not kept', kept=False)
+        ch.decide('bus', False, f"it laid no copper on {', '.join(bus['arrays'])}: "
+                                f"every bus came through as it came" + after_it)
+        return None
+    g0, g1 = ch.grade(before), ch.grade(out)
+    short, open_own, failed = bus_shortfalls(summary, g0, g1, out) if g1 is not None else ([], [], [])
+    if short:
+        said = 'refused on the board it hands on: ' + '; '.join(short)
+        ch.end_step(result=f"{base}; {said}: not kept", grade=g1, kept=False)
+        ch.decide('bus', False, said + after_it)
+        return None
+    if g1 is None or (g0 is not None and _improves(g0, g1)):
+        said = 'a checker could not grade it' if g1 is None else (
+            f"{g1['open']} open, {g1['drc']} DRC ranks below the board before it "
+            f"({g0['open']} open, {g0['drc']} DRC)")
+        ch.end_step(result=f"{base}; {said}: not kept", grade=g1, kept=False)
+        ch.decide('bus', False, said + after_it)
+        return None
+    ch.accept(out)
+    still = (f"; {len(open_own)} of its own nets left open for the route step: " + ', '.join(open_own[:6])
+             + (' ...' if len(open_own) > 6 else '')) if open_own else ''
+    if failed:
+        still += '; ' + '; '.join(failed) + ": its nets are the chain's, the other buses kept"
+    ch.end_step(result=f"{base}; {g1['open']} open, {g1['drc']} DRC{still}: kept", grade=g1,
+                kept=True)
+    left = [r for r in bus['arrays'] if r not in h['served']]
+    ch.decide('bus', True,
+              f"kept: it served {', '.join(h['served'])}, whose fanouts are skipped"
+              + (f"; {', '.join(left)}, with no copper of it, fanned out as usual"
+                 if left else '')
+              + f"; {len(h['nets'])} net(s) handed on protected, left out of the "
+                f"fanouts and the pair step" + still, served=h['served'], protected=h['nets'],
+              left_open=open_own, failed=failed, board=out)
+    return h
+
+
+def bus_shortfalls(summary, g0, g1, out):
+    """(why the bus step's result is refused, the step's own nets left open, the buses that failed) on OUT, the board
+    it hands on -- judged there, after the group's buses are merged and the step's repairs and ties are done, never on a
+    bus's own grade line, which is written before them. Refused, one line per reason ([] when nothing is): a summary
+    that names no bus, or a violation OUT has that the board before it (G0) had not (G1, the chain's grade of OUT) -- a
+    net's length rules left out (_routing_violations: the path the chain takes without the step tunes no length
+    either). FAILED, one line a bus: a bus whose process failed or wrote no summary of its nets (route_bus's summary).
+    It is said, not refused: route_bus merges only the buses that ended, so OUT carries none of a failed bus's copper
+    and its nets are the chain's as on a board with no bus step -- the other buses are kept, as the bus step's own
+    chain keeps them (one bus with no end for two of its nets threw away the three the step had laid clean). LEFT OPEN: every net a bus of the step routed or put back (its own summary)
+    that G1 reads open on OUT, by its board name. They are said, not refused: the chain's route step joins such nets
+    (on the test boards it joins every one the step leaves, which a fanout of the arrays would not), so a step that
+    leaves a few does better kept than thrown away. A walled ball is said in the step's result, not counted here."""
+    buses = (summary or {}).get('buses') or []
+    if not buses:
+        return ['its summary names no bus'], [], []
+    refused, failed = [], []
+    names = set()
+    for b in buses:
+        if b.get('exit') != 0:
+            failed.append(f"{b.get('src')}->{b.get('dest')} exited {b.get('exit')}")
+            continue
+        try:
+            with open(b['summary'], encoding='utf-8') as fh:
+                s_ = json.load(fh)
+        except (OSError, ValueError, TypeError, KeyError):
+            failed.append(f"{b.get('src')}->{b.get('dest')} wrote no summary of its nets")
+            continue
+        names |= set(s_.get('routed') or []) | set(s_.get('refused') or {})
+    added = _routing_violations(g1) - _routing_violations(g0 or {})
+    if added > 0:
+        refused.append(f"{added} violation(s) more than the board before it")
+    key = _bus_net_key(out) if names else (lambda n: n)
+    left = sorted(n for n in (g1.get('open_nets') or ()) if n in names or key(n) in names)
+    return refused, left, failed
+
+
+#: check_drc's violations of a net's LENGTH rules (.kicad_dru length / skew constraints): no step of the chain tunes a
+#: length, the bus step's lanes no more than the fanouts and route passes that run in its place, so the bus step's keep
+#: test does not count them as a violation the step made (#2155)
+LENGTH_RULE_TYPES = frozenset({'length-out-of-range', 'skew-out-of-range'})
+
+
+def _routing_violations(g):
+    """A chain grade's violations, less those of a net's length rules (LENGTH_RULE_TYPES); the plain count where the
+    grade carries no per-type count"""
+    by = g.get('drc_by_type')
+    if by is None:
+        return g.get('drc', 0) or 0
+    return sum(n for k, n in by.items() if k not in LENGTH_RULE_TYPES)
+
+
+def _bus_net_key(board):
+    """A board net name -> the bus step's own name for it (coherent_nets.namer: the whole route's names, a sheet's
+    path dropped), read off BOARD"""
+    _awx()
+    import coherent_nets
+    from kicad_parser import parse_kicad_pcb
+    with contextlib.redirect_stdout(sys.stderr):
+        return coherent_nets.namer(parse_kicad_pcb(board))
+
+
+def costs_after_bus(ch, h, costs):
+    """The layer costs of the steps after the bus step (handoff H, None when
+    it was not kept): COSTS, with every forbidden plane priced at
+    PLANE_FALLBACK_COST once a bus step was kept.
+
+    The bus step prices a plane, it does not keep off it: its lanes run on
+    every layer, and its own check that it walled no ball in counts every
+    layer. So it hands on balls whose only way out crosses a plane. With the
+    planes forbidden, such a net has no way at all in the first route pass,
+    the pass routes everything else across its ground, and a later pass has to
+    rip that to reach it."""
+    if not h or not any(float(c) < 0 for c in costs):
+        return costs
+    priced = [str(PLANE_FALLBACK_COST) if float(c) < 0 else c for c in costs]
+    ch.decide('planes', True,
+              f"priced at {PLANE_FALLBACK_COST:g} from the first step after the buses, "
+              f"not forbidden: the bus step's lanes cross the planes, and it hands on "
+              f"balls whose only way out does", layer_costs=priced)
+    return priced
+
+
+def take_up_laid(ch, before, after, names, tag, parent):
+    """The board AFTER with the tracks and vias of the nets NAMES that BEFORE
+    did not have (by uuid) taken out -- the copper one step laid for them --
+    written as the chain's next board (siblings carried, named for TAG), its
+    path returned; AFTER itself when the step laid them nothing. Said as a
+    decision about PARENT, the step whose copper it takes up, so the
+    Autorouter tab shows it on that step's row (a decision is matched to a
+    row by its tag)."""
+    import contextlib
+    import io as _io
+    from copy_board import copy_board
+    from kicad_parser import parse_kicad_pcb, board_uses_name_nets
+    from kicad_writer import remove_segments_from_content, remove_vias_from_content
+    with contextlib.redirect_stdout(_io.StringIO()), contextlib.redirect_stderr(_io.StringIO()):
+        pb, pa = parse_kicad_pcb(before), parse_kicad_pcb(after)
+    had = {x.uuid for x in list(pb.segments) + list(pb.vias) if x.uuid}
+    ids = {i for i, n in pa.nets.items() if n.name in set(names)}
+    segs = [s for s in pa.segments if s.net_id in ids and s.uuid and s.uuid not in had]
+    vias = [v for v in pa.vias if v.net_id in ids and v.uuid and v.uuid not in had]
+    if not segs and not vias:
+        return after
+    with open(after, encoding='utf-8') as fh:
+        content = fh.read()
+    names_by_id = ({i: n.name for i, n in pa.nets.items()}
+                   if board_uses_name_nets(content) else None)
+    content, n_s = remove_segments_from_content(content, segs, names_by_id)
+    content, n_v = remove_vias_from_content(content, vias, names_by_id)
+    ch.end_step()
+    ch.n += 1
+    out = os.path.join(ch.work, f'step{ch.n:02d}_{tag}.kicad_pcb')
+    with contextlib.redirect_stdout(_io.StringIO()):
+        copy_board(after, out)
+    with open(out, 'w', encoding='utf-8') as fh:
+        fh.write(content)
+    nets = sorted({pa.nets[x.net_id].name for x in segs + vias})
+    ch.decide(parent, True, f"took up the copper the pair step laid single-ended for {len(nets)} pair net(s) it "
+                         f"could not couple ({n_s} track(s), {n_v} via(s)): the route step routes them with every "
+                         f"other net", board=out, nets=nets, step=tag)
+    return out
+
+
+def pair_step_followups(ch, a, pair_in, out, s, before, pairs=None):
+    """What the chain does after the pair step OUT (from PAIR_IN; S its
+    summary, BEFORE the DRC nets of its input): returns (rip, reroute), the
+    route step's rip globs and the pair nets laid again single-ended first.
+
+    A pair it could not couple is left to the route step, with whatever stubs
+    it laid; those stubs block the partner unless they may be ripped (rip).
+    What its single-ended fallback laid for such a pair is taken up: the route
+    step routes those members with every other net, from the copper they came
+    with (an earlier step's escapes stay). Laid first, one at a time, a
+    fallback member ran along an edge connector's finger row just past the
+    fingers' inner ends and sealed five fingers' only exit; the route step
+    routed round it and could not take it up (two such tracks, ripped one at a
+    time, freed nothing), and four pair members and a ground finger shipped
+    open. A pair net the step left in a DRC violation is laid again,
+    single-ended (reroute) -- graded on the board AFTER the take-up, so a
+    member whose violating copper was taken up is not laid alone first after
+    all, and a coupled pair whose only violation was against that copper keeps
+    its route. PAIRS: the pair nets the step was given (all of a['pair_nets']
+    when None); a pair the bus step handed on routed is none of them, and is
+    never laid again single-ended."""
+    pairs = list(a['pair_nets']) if pairs is None else list(pairs)
+    left = list((s or {}).get('single_ended_followup_nets') or [])
+    rip = [a['globs'][n] for n in left if n in a['globs']]
+    if left:
+        ch.accept(take_up_laid(ch, pair_in, out, left, 'diffpairs_uncoupled', 'diffpairs'))
+    after = ch.drc_nets(ch.cur)
+    reroute = []
+    if None not in (before, after):
+        reroute = sorted((after - before) & set(pairs))
+    taken = (len(a['pair_nets']) - len(pairs)) // 2
+    ch.decide('diffpairs', True,
+              '; '.join(x for x in (
+                  f"{taken} pair(s) the bus step handed on routed left as "
+                  f"they are" if taken else '',
+                  f"{len(rip)} uncoupled pair net(s) the route step may rip"
+                  if rip else '',
+                  f"{len(reroute)} pair net(s) left in a DRC violation, "
+                  f"routed again single-ended: {', '.join(reroute)}"
+                  if reroute else '') if x) or 'every pair kept as routed',
+              rip=rip, reroute=reroute)
+    return rip, reroute
+
+
 def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_placement=False):
     ch = Chain(board, work, clearance=a['clearance'], baseline=os.path.abspath(board))
     L = a['layers']
@@ -1052,23 +1779,78 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
     if finish:
         return route_passes(ch, a, L, costs, effort_factor, finish=True)
 
+    # 1b. the fine-pitch parts' pins onto the coarse grid, so their fanouts
+    # end every escape there; refused, the board fans out and routes fine
+    if a.get('moves'):
+        ops = []
+        for ref, (dx, dy, x, y, _rot) in sorted(a['moves'].items()):
+            ops += ['set', ref, f'{x + dx:.6f}', f'{y + dy:.6f}']
+        what = ', '.join(f'{ref} by ({dx:g}, {dy:g}) mm'
+                         for ref, (dx, dy, *_r) in sorted(a['moves'].items()))
+        out, _, _ = ch.run('pose', ['{IN}', '{OUT}', *ops, '--allow-routed'], 'align')
+        if out:
+            ch.accept(out)
+            ch.decide('align', True, f'moved {what}: its pins sit on the '
+                                     f'{GRID_COARSE:g} mm grid', board=out)
+        else:
+            a['grid'], a['lattice_parts'] = GRID_FINE, []
+            ch.decide('align', False, f'place_pose refused moving {what}; the board '
+                                      f'fans out and routes on {GRID_FINE:g} mm')
+
     # 2. planes, first
     if a['planes']:
         out, _, _ = ch.run('planes', [
             '{IN}', '{OUT}', '--nets', *[n for n, _ in a['planes']],
             '--plane-layers', *[l for _, l in a['planes']],
+            *(['--skip-existing-zones'] if a.get('kept_pours') else []),
             '--clearance', str(a['clearance']),
             *(['--escalation', 'board'] if a.get('board_rules') else [])], 'planes')
         ch.accept(out)
 
-    # 3. fanout, each part, with a retry ladder keeping the best escape
+    # 2a. the buses, whole, before any other fanout
+    h = bus_step(ch, a)
+    if h:
+        # (...and the steps after a kept bus step run with the bus chain's settings -- the ones the bus step's own
+        # chain is developed and judged under (awx_settings.CHAIN_ENV); the bus step itself ran without them)
+        ch.env = bus_chain_env()
+        said = {k: v for k, v in ch.env.items() if k not in os.environ}
+        ch.decide('bus_chain', True, "the steps after the bus step run with the bus chain's settings: "
+                  + (' '.join(f'{k}={v}' for k, v in said.items()) or 'every one already set in the environment'),
+                  env=said)
+    served = h['served'] if h else []
+    costs = costs_after_bus(ch, h, costs)
+
+    # 3. fanout, each part the bus step did not serve, with a retry ladder
+    # keeping the best escape; the nets it handed on protected left out
     excl = [f"!{a['globs'][n]}" for n in a['plane_nets'] if n in a['globs']]
+    for n in (h['nets'] if h else ()):
+        g = _glob(n)
+        # a net no pattern isolates is excluded with the nets it also selects
+        excl.append(f'!{g}' if _selects_exactly(g, n, h['names']) else f'!{n}')
+    excl = list(dict.fromkeys(excl))
     fanned = False
     fans = []
     rungs = a.get('size_rungs') or [dict(name='floor', clearance=a['clearance'],
                                          track=a['track'])]
+    # (a differential pair's pins on a part the bus step served: the pair
+    # step's, which leaves them side by side -- the four-sided fanout splays
+    # each pin's stub its own way, and a pair escaped so did not couple)
+    names_ = h['names'] if h else []
+    pair_excl = [f'!{g}' if _selects_exactly(g, n, names_) else f'!{n}'
+                 for n in a['pair_nets'] for g in (_glob(n),)]
     for ref, tool, pitch in a['parts']:
-        fine = pitch <= 0.65
+        # (a ball array the bus step served is its field's: every ball fanned
+        # out, the bus's on their lanes and the others' beside them. A
+        # four-sided package it served carries only its bus's lanes, to the
+        # bus's pins: its other pins are fanned out here, the nets the step
+        # handed on and the pairs' left out. Left bare, a supply pin whose
+        # cap sits just beyond it had a pair's run laid across its end by the
+        # pair step, and shipped open)
+        if ref in served and tool != 'qfn':
+            ch.skip(f'fanout_{ref}', 'the bus step served every ball of it')
+            continue
+        excl_ = list(dict.fromkeys(excl + pair_excl)) if ref in served else excl
+        fine = pitch <= FINE_VIA_PITCH
         v, d = (a['fine_via'], a['fine_drill']) if fine else (a['via'], a['drill'])
 
         def variants(r):
@@ -1090,7 +1872,7 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
                             out[-1][1] + ', dogbone'))
                 return out
             base = ['{IN}', '--output', '{OUT}', '--component', ref,
-                    '--nets', '*', *excl, '--width', tw,
+                    '--nets', '*', *excl_, '--width', tw,
                     '--grid-step', str(a['grid']),
                     # the ceiling too, as on the route steps: qfn_fanout
                     # honours and keeps the net classes without one (#1529)
@@ -1133,50 +1915,78 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
                       'no rung produced a board; the route step routes the part '
                       'from its pads')
 
+    # 3b. the grid the board routes on: the coarse one when every fine-pitch
+    # part's escapes end on it, else the fine one
+    if a.get('lattice_parts'):
+        off, unsaid = [], []
+        for f in fans:
+            if f['ref'] in a['lattice_parts']:
+                og = (f['best'] or {}).get('off_grid')
+                if og is None:
+                    unsaid.append(f['ref'])
+                else:
+                    off += og
+        parts_ = ', '.join(a['lattice_parts'])
+        if off or unsaid:
+            a['grid'] = GRID_FINE
+            ch.decide('route', False, (f"{len(off)} escape(s) end off the {GRID_COARSE:g} mm "
+                                      f"grid ({', '.join(off[:6])})" if off else
+                                      f"no fanout of {', '.join(unsaid)} says where its "
+                                      f"escapes end") + f": the board routes on {GRID_FINE:g} mm")
+        else:
+            ch.decide('route', True, f"every escape of {parts_} ends on the "
+                                    f"{GRID_COARSE:g} mm grid: the board routes on it")
+
     # 4. decaps, once, after the fanouts -- and again after a re-fan that
-    # holds the parts it left shorted
+    # holds the parts it left shorted. After a kept bus step, the parts by the
+    # ball arrays it served are not this step's: it fanned those arrays out and
+    # cleared the caps beneath them itself, and its escapes run out into the
+    # channel beside them, every ball's way out judged with the parts there
+    # (route_bus.walled_grade). Moved, such a part stood in an escape's mouth: a
+    # resistor beside an array pulled 0.7 mm toward its own net's ball, its pad
+    # 0.4 mm ahead of the end of another net's escape between two more at the
+    # ball pitch -- no via site at the end, no track's room past the pad -- and
+    # that net shipped open. So the step moves the parts near the arrays the
+    # chain fanned out (--near), and none where the bus step served them all.
+    near = [r for r, tool, _p in a['parts'] if tool == 'bga' and r not in served] if served else None
     if fanned and keep_placement:
         ch.skip('decap', '--keep-placement: no step moves a part')
+    elif fanned and near == []:
+        ch.skip('decap', 'the bus step served every ball array and cleared the caps beneath them '
+                         'itself; the chain fanned out no array of balls')
     elif fanned:
-        decap = ['{IN}', '{OUT}', '--clearance', str(a['clearance'])]
+        decap = ['{IN}', '{OUT}', '--clearance', str(a['clearance'])] + (['--near', *near] if near else [])
         out, _, _ = ch.run('decap', decap, 'decap')
         ch.accept(out)
         if out:
             refan(ch, fans, decap)
     elif a['parts']:
-        ch.skip('decap', 'no fanout escaped a ball, so there is no fanout copper '
-                         'to clear the caps off')
+        ch.skip('decap', 'no fanout after the bus step escaped a ball, and the bus '
+                         'step cleared the caps beneath the arrays it fanned out itself'
+                if served else 'no fanout escaped a ball, so there is no fanout '
+                               'copper to clear the caps off')
 
-    # 5. diff pairs first
+    # 5. diff pairs first, but for a pair the bus step handed on routed
     rip, reroute = [], []
-    if a['pair_nets']:
+    bus_nets = set(h['nets']) if h else set()
+    pairs = [n for i in range(0, len(a['pair_nets']) - 1, 2) for n in a['pair_nets'][i:i + 2]
+             if not {a['pair_nets'][i], a['pair_nets'][i + 1]} & bus_nets]
+    if a['pair_nets'] and not pairs:
+        ch.skip('diffpairs', 'the bus step handed on every pair routed')
+    if pairs:
         before = ch.drc_nets(ch.cur)
         out, s, _ = ch.run('diff', [
-            '{IN}', '{OUT}', '--nets', *[a['globs'][n] for n in a['pair_nets']],
+            '{IN}', '{OUT}', '--nets', *[a['globs'][n] for n in pairs],
             '--track-width', str(a.get('pair_width', _num(max(0.1, a['track'])))),
             '--diff-pair-gap', str(a.get('pair_gap', _num(max(0.1, a['clearance'])))),
             *_rules_args(a),
             '--via-size', str(a['via']), '--via-drill', str(a['drill']),
             '--layers', *L, '--layer-costs', *costs,
             '--grid-step', str(a['grid'])], 'diffpairs')
+        pair_in = ch.cur
         ch.accept(out)
-        # A pair it could not couple is left to the route step, with whatever
-        # stubs it laid; those stubs block the partner unless they may be ripped.
         if out:
-            rip = [a['globs'][n] for n in (s or {}).get('single_ended_followup_nets') or []
-                   if n in a['globs']]
-            # A pair net the step left in a DRC violation is laid again, single-ended.
-            after = ch.drc_nets(out)
-            if None not in (before, after):
-                reroute = sorted((after - before) & set(a['pair_nets']))
-            ch.decide('diffpairs', True,
-                      '; '.join(x for x in (
-                          f"{len(rip)} uncoupled pair net(s) the route step may rip"
-                          if rip else '',
-                          f"{len(reroute)} pair net(s) left in a DRC violation, "
-                          f"routed again single-ended: {', '.join(reroute)}"
-                          if reroute else '') if x) or 'every pair kept as routed',
-                      rip=rip, reroute=reroute)
+            rip, reroute = pair_step_followups(ch, a, pair_in, out, s, before, pairs=pairs)
 
     return route_passes(ch, a, L, costs, effort_factor, rip=rip, reroute=reroute)
 
@@ -1209,7 +2019,10 @@ def fan_ladder(ch, fan, rungs=None, hold=(), tag=''):
         grazes = rung_grazes(s)
         if best is None or (escaped, -grazes) > (best['escaped'], -best['grazes']):
             best = {'escaped': escaped, 'failed': failed, 'grazes': grazes,
-                    'out': out, 'rung': i}
+                    'out': out, 'rung': i,
+                    # the escapes off --grid-step, or None when the run did
+                    # not say (a via-drop, a grid array)
+                    'off_grid': (s or {}).get('off_grid_ends')}
         if s is not None and failed == 0 and grazes == 0:
             break
     return best
@@ -1231,6 +2044,94 @@ def _named_items(d, cap=20):
     if len(names) > cap:
         return names[:cap] + [f'+{len(names) - cap} more']
     return names
+
+
+def ungraded_rule_names(d):
+    """The `.kicad_dru` rules check_drc report D names NOT GRADED (#2060),
+    from its --json `not_graded` rows (#1831), each name once. While any is
+    listed, `violations` is a partial grade: KiCad still grades those rules."""
+    return sorted({r['rule'] for r in d.get('not_graded') or () if r.get('rule')})
+
+
+def _project(board):
+    try:
+        with open(board[:-len('.kicad_pcb')] + '.kicad_pro', encoding='utf-8') as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return {}
+
+
+def declared_min_clearance(board):
+    """BOARD's Board Setup minimum clearance as the board declares it (where
+    the writeback capped the rule at a pad override, the board's own value,
+    #1369), or None when the project leaves it unset."""
+    from fab_tiers import board_declared_min_clearance
+    import tool_records
+    mc = (((_project(board).get('board') or {}).get('design_settings') or {})
+          .get('rules') or {}).get('min_clearance')
+    try:
+        mc = board_declared_min_clearance(mc, tool_records.effective_namespace(board))
+    except Exception:                                        # noqa: BLE001
+        pass
+    return float(mc) if isinstance(mc, (int, float)) and mc > 0 else None
+
+
+def relaxed_rules(board, board_min=None):
+    """The net classes BOARD's project carries below the clearance a step
+    asked for, because an automatic descent lowered them (#1160's Default
+    record, #1492's per class): [{class, from, to, nets}], the Default class
+    first. check_drc grades the board at the classes it carries, so its count
+    is a count at these relaxed rules (#2060). A class raised back to its
+    `from` since is not listed. With BOARD_MIN (the chain input's declared
+    minimum clearance), a row below it carries `below_board_min`."""
+    from fix_kicad_drc_settings import (CLASS_CLEARANCE_RELAXED_KEY,
+                                        CLASS_CLEARANCE_RELAXED_CLASSES_KEY)
+    import tool_records
+    try:
+        ns = tool_records.effective_namespace(board)
+    except Exception:                                        # noqa: BLE001
+        return []
+    now = {c.get('name'): c.get('clearance')
+           for c in (_project(board).get('net_settings') or {}).get('classes') or ()}
+    recs = [('Default', ns.get(CLASS_CLEARANCE_RELAXED_KEY))]
+    recs += sorted((ns.get(CLASS_CLEARANCE_RELAXED_CLASSES_KEY) or {}).items())
+    out = []
+    for cls, rec in recs:
+        if not isinstance(rec, dict):
+            continue
+        try:
+            frm, to = float(rec['from']), float(rec['to'])
+        except (KeyError, TypeError, ValueError):
+            continue
+        cur = now.get(cls)
+        if isinstance(cur, (int, float)) and cur >= frm - 1e-9:
+            continue                # raised back since: graded at `from` again
+        row = {'class': cls, 'from': frm, 'to': to, 'nets': list(rec.get('nets') or [])}
+        if board_min is not None and to < board_min - 1e-9:
+            row['below_board_min'] = board_min
+        out.append(row)
+    return out
+
+
+def drc_phrase(g):
+    """GRADE's DRC count as a reader must take it (#2060): `N DRC`, `at
+    relaxed rules (...)` when the board ships a class an automatic descent
+    lowered (the count is at the lowered class), and the `.kicad_dru` rules
+    check_drc did not grade. Shared by the run's console lines and the
+    plugin's Autorouter tab, which reads the same AUTOROUTE_SUMMARY keys."""
+    s = f"{g.get('drc')} DRC"
+    rel = g.get('relaxed_rules') or []
+    if rel:
+        s += ' at relaxed rules (' + ', '.join(
+            f"{r['class']} {r['from']:g} -> {r['to']:g}"
+            + (f", below the board's {r['below_board_min']:g} minimum"
+               if r.get('below_board_min') is not None else '')
+            for r in rel) + ')'
+    names = g.get('ungraded_rule_names') or []
+    if g.get('ungraded_rules'):
+        s += (f"; {g['ungraded_rules']} .kicad_dru rule(s) NOT GRADED"
+              + (f" ({', '.join(names)})" if names else ''))
+    return s
 
 
 def _shorts(d):
@@ -1361,6 +2262,32 @@ def route_tags(a):
     return out
 
 
+def _later_args(args, given=None):
+    """A route pass after a rung's first, as the environment has it, else as
+    the chain's own settings (GIVEN: Chain.env, read only for a name the
+    environment does not set, and as env_knobs reads it):
+    KICAD_AUTOROUTE_LATER_RIP=1 lets it rip any copper the earlier passes
+    laid (--rip-existing-nets '*': the glob never selects a protected net nor
+    locked copper, and a ripped net's copper comes back if its reroute
+    fails); KICAD_AUTOROUTE_LATER_ITERATIONS=N has it search from a budget of
+    N iterations (--max-iterations N). Neither set: ARGS as given."""
+    args = list(args)
+    given = {k: v for k, v in (given or {}).items() if k not in os.environ}
+    rip = env_knobs.AUTOROUTE_LATER_RIP or given.get('KICAD_AUTOROUTE_LATER_RIP', '') in env_knobs._ON
+    try:
+        its = env_knobs.AUTOROUTE_LATER_ITERATIONS or int(given.get('KICAD_AUTOROUTE_LATER_ITERATIONS') or 0)
+    except ValueError:
+        its = 0
+    if rip:
+        if '--rip-existing-nets' in args:
+            args.insert(args.index('--rip-existing-nets') + 1, '*')
+        else:
+            args += ['--rip-existing-nets', '*']
+    if its:
+        args += ['--max-iterations', str(its)]
+    return args
+
+
 def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), reroute=()):
     """6. route every net at the chain's first size rung; up to two more
     passes while nets are open, each pass improves on the best board so far,
@@ -1395,6 +2322,37 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
             b += ['--rip-existing-nets', *rip]
         return b
 
+    groups = a.get('route_groups') or []
+
+    def route_pass(args, tag):
+        """One route pass from the current board: one call, or -- when a
+        .kicad_dru clearance rule keeps groups of nets apart -- one call per
+        route group, each from the board the one before laid (one call would
+        price every net at the widest clearance any of them needs, walling in
+        nets the rule does not bind). The first call keeps the planned TAG, the
+        others are added under it. Every call but the pass's last passes
+        --defer-audits: the last runs the end-of-run audits once, over what
+        all of them laid. Returns the pass's board or None, with
+        ch.last_iterations summed over its calls and the current board back
+        where the pass started, as for one call."""
+        if not groups:
+            out, _, _ = ch.run('route', args, tag, hold=True)
+            return out
+        start, out, its = ch.cur, None, None
+        for j, nets in enumerate(groups):
+            last = j == len(groups) - 1
+            o, _, _ = ch.run('route', args[:2] + ['--nets', *nets] + args[4:]
+                             + ([] if last else ['--defer-audits']),
+                             tag if j == 0 else f'{tag}_g{j + 1}',
+                             parent=None if j == 0 else tag,
+                             hold=j == len(groups) - 1)
+            if ch.last_iterations is not None:
+                its = (its or 0) + ch.last_iterations
+            if o:
+                out = ch.cur = o
+        ch.cur, ch.last_iterations = start, its
+        return out
+
     def skip_from(k, i, why):
         """Skip rung K's passes from I on, and every later rung's."""
         for j in range(k, len(tags)):
@@ -1421,7 +2379,7 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
                                     result=f"{g['open']} open, {g['drc']} DRC"))
         ch.steps.append({'tool': 'grade', 'tag': 'input', 'grade': g})
         best = (g, ch.cur)
-        print(f"  input: {g['open']} open, {g['drc']} DRC", flush=True)
+        print(f"  input: {g['open']} open, {drc_phrase(g)}", flush=True)
         if g['open'] == 0:
             skip_from(0, 0, 'the input has no open net')
             return ch, ch.cur, g
@@ -1465,9 +2423,10 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
                                      f"--effort-factor {effort_factor:g} x the rung's "
                                      f"first pass's {first}")
                     break
-            out, _, _ = ch.run('route', base + ['--layers', *L, '--layer-costs',
-                                                *(crossing if i else costs)],
-                               passes[i], hold=True)
+            args = base + ['--layers', *L, '--layer-costs', *(crossing if i else costs)]
+            if i:
+                args = _later_args(args, getattr(ch, 'env', None))
+            out = route_pass(args, passes[i])
             if ch.last_iterations is not None:
                 spent = (spent or 0) + ch.last_iterations
                 if first is None:
@@ -1487,7 +2446,8 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
                 for tag in passes[i + 1:]:
                     ch.skip(tag, f'{passes[i]} could not be graded')
                 break
-            print(f"  {os.path.basename(out)}: {g['open']} open, {g['drc']} DRC", flush=True)
+            print(f"  {os.path.basename(out)}: {g['open']} open, {drc_phrase(g)}",
+                  flush=True)
             # A narrower rung is judged on its own passes: its first pass starts
             # from the step's start again, so it is compared with the best of
             # THESE sizes, and the board ships only if it ranks above the best
@@ -1604,20 +2564,34 @@ def main():
                          'reference, and only the later route passes may cross them '
                          'at 3.0; a positive price lets every step cross them '
                          '(the skill\'s route step uses 3.0), trading reference '
-                         'integrity for routability')
+                         'integrity for routability. After a kept bus step, whose '
+                         'lanes cross the planes, a negative price is 3.0 in every '
+                         'step that follows')
     ap.add_argument('--board-rules', action='store_true',
                     help='route to the board\'s own declared rules: its Default net '
                          'class\'s clearance, track width, via and diff-pair gap/width, '
                          'held at its Board Setup minimums, every other class at its '
                          'own, and a net that cannot complete there narrowed only down '
-                         'to those minimums (--escalation board)')
+                         'to those minimums (--escalation board); such a net lowers '
+                         'its class in the output project, and the grade says it is '
+                         'at relaxed rules')
     ap.add_argument('--floor-first', action='store_true',
                     help='start every step at the fab floor (the deepest tier: 0.09 mm '
                          'clearance on 4+ layers, 0.10 on 2) instead of the standard '
                          'tier with the floor below it as a size rung (#1522, #2021)')
     ap.add_argument('--keep-placement', action='store_true',
                     help='no step moves a part: the decap step, which moves '
-                         'decoupling caps off the fanout copper, is not run')
+                         'decoupling caps off the fanout copper, is not run, nor '
+                         'the bus step (--bus-step), which moves the parts by its arrays')
+    ap.add_argument('--bus-step', action=argparse.BooleanOptionalAction,
+                    default=routing_defaults.BUS_STEP,
+                    help='EXPERIMENTAL: on a board with a ball array, route the buses '
+                         'the bus step (awx/route_bus.py) finds whole, after the planes '
+                         'and before every fanout (step 2a), the steps after a kept bus step '
+                         'running with the bus chain\'s settings (awx_settings.CHAIN_ENV); '
+                         '--no-bus-step leaves every array to the fanouts (default: '
+                         + ('on' if routing_defaults.BUS_STEP else 'off')
+                         + ', routing_defaults.BUS_STEP)')
     ap.add_argument('--write-fill', action='store_true',
                     help='write the shipped board with its zones FILLED (KiCad\'s own '
                          'ZONE_FILLER, needs KiCad\'s python), so it reads no phantom '
@@ -1629,7 +2603,8 @@ def main():
         ap.error('--board-rules and --floor-first pick different starting sizes; '
                  'pass one')
     a = analyze(args.input_file, finish=args.finish, plane_cost=args.plane_layer_cost,
-                board_rules=args.board_rules, floor_first=args.floor_first)
+                board_rules=args.board_rules, floor_first=args.floor_first,
+                keep_placement=args.keep_placement, bus_step=args.bus_step)
     print("AUTOROUTE_ANALYSIS: " + json.dumps(a, sort_keys=True), flush=True)
     plan = plan_steps(a, finish=args.finish, effort_factor=args.effort_factor,
                       keep_placement=args.keep_placement)
@@ -1687,6 +2662,13 @@ def main():
                'open_nets': grade['open_nets'] if grade else None,
                'drc': grade['drc'] if grade else None,
                'drc_items': grade['drc_items'] if grade else None,
+               # #2060: `drc` is check_drc's count at the classes the board
+               # ships (relaxed_rules: those an automatic descent lowered),
+               # over the .kicad_dru rules it graded (ungraded_rules: the
+               # ones it named NOT GRADED, which KiCad still grades)
+               'relaxed_rules': grade.get('relaxed_rules', []) if grade else None,
+               'ungraded_rules': grade.get('ungraded_rules', 0) if grade else None,
+               'ungraded_rule_names': grade.get('ungraded_rule_names', []) if grade else None,
                'steps': len(ch.steps),
                'seconds': round(time.time() - t_start, 1),
                'skipped': [s['tag'] for s in ch.steps if not s.get('ok', True)]}
@@ -1698,6 +2680,9 @@ def main():
     _ship(final, out)
     if args.write_fill:
         summary['filled'] = _write_fill(out, os.path.abspath(args.input_file))
+    if grade:
+        print(f"AUTOROUTE: shipped {summary['final_step']}: {grade['open']} open, "
+              f"{drc_phrase(grade)}", flush=True)
     print("AUTOROUTE_SUMMARY: " + json.dumps(summary), flush=True)
     return 0
 

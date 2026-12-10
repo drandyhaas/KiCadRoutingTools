@@ -1,25 +1,21 @@
-"""route_lanes.py -- route chosen lanes of a plan ONE AT A TIME, each in its band.
+"""route_lanes.py -- route the lanes of a whole-route plan ONE AT A TIME, each in its band.
 
-The bench is planned exactly as braid.run plans it (plan_audit.plan, the
-caller's environment), then ONLY the named lanes are routed, in the braid's
-own attempt-0 order (pairs first, the pages in target order, the
-swimmers), each through its corridor's own route_lane (a
-pair through the braid's pair step) against every other lane's reservation --
-no rescue, no last call, no econ re-lay. What the router does with ONE lane
-in its band is then visible apart from what the rest of the run does to it.
+The bench is read as braid.setup reads it and the plan's lanes are installed
+in the whole route's own frame (whole_ctx.lanes): its reservations, via
+sites, bands and search windows are what the lanes route against. ONLY the
+named lanes are routed -- pairs first (the braid's pair step), then the
+singles (route_lane), each set in the berths' order round the destination --
+each against every other lane's reservation. What the router does with ONE
+lane in its band is then visible apart from what the rest of the run does to
+it.
 
-usage: route_lanes.py NETS|all --board B --nets N1,..|@FILE [--dest REF]
-                  [--plan PLAN.json] [--mode alone|seq] [--write OUT.kicad_pcb]
+usage: route_lanes.py NETS|all --board B --nets N1,..|@FILE --dest REF --plan PLAN.json
+                  [--mode alone|seq] [--write OUT.kicad_pcb]
                   [--png DIR] [--probe X,Y;..|stops] [--box X0,Y0,X1,Y1] [--viacheck]
 
-  --plan PLAN   a WHOLE-ROUTE plan (whole_snap's), routed in place of the braid's
-                plan: the bench read as braid.setup reads it and the plan's
-                lanes installed in the whole route's own frame (whole_ctx.lanes,
-                no braid corridor) -- its reservations, via sites, bands and
-                search windows are what the lanes route against; pairs first,
-                then the singles, in the berths' order round the destination
+  --plan PLAN   the WHOLE-ROUTE plan (whole_snap's) to route
   --mode alone  the copper is reset before each lane (each alone against the plan)
-         seq    the lanes accumulate in order (the kept attempt, these lanes only)
+         seq    the lanes accumulate in order (these lanes only)
   --write OUT   the board the run leaves -- the bench plus every segment and via
                 it added (seq: all the lanes together), its project stamped at
                 the routed floor -- for check_connected / check_drc: a lane the
@@ -57,7 +53,283 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, '..', 'py_router'))
 import braid as bd  # noqa: E402
 import connect as cn  # noqa: E402
-from plan_audit import plan, read_nets, dseg  # noqa: E402
+from plan_audit import read_nets, dseg  # noqa: E402
+# after a plan's seq lay, a ball of the bus's parts on no bus net that the lay WALLED IN (the step's own cage test,
+# route_bus.walls_made) -- or another part's pad beside them that a later route must reach -- has the lanes walling
+# it lifted and routed again round its way kept -- the via site it escapes
+# by with them gone, reserved as a lane's line is (lift_walls); a ball that leaves walled in all the same has its
+# whole way out kept BETWEEN the lanes (route_bus.ball_channel), the lanes it is short of room to parted round it
+WALL_SITES = 6      # (lift_walls) the via sites a walled ball's lanes are routed again round, the nearest first
+
+
+def lift_walls(ctx, laid, routed, board, names, dest, base_s, base_v):
+    """The balls of the source and `dest`'s parts on no bus net the lay walled in, against the bench as it came
+    (`base_s`, `base_v`): each one's walling lanes (`laid`'s singles) lifted, the ball's way -- the via site its layer
+    reaches with their lanes gone and their fanout standing, route_bus.ball_way -- reserved as a line from the ball and
+    a via, and they routed again,
+    in their order, round it. Kept when every one of them routes, the ball is reached and the lanes routed again wall
+    no other ball or pad in (walls_elsewhere: the grade's question), else all as it was. A two-row
+    connector's ball between a neighbour's lane run along the row's outer ends and an along-strip lane between the
+    rows was reached from nowhere, and its net shipped open.
+    A ball that leaves walled in all the same -- no lane lifted frees it, or its via site kept nothing open: the wall
+    stood past the site, and the lanes routed again took the copper they had -- has its WHOLE WAY OUT kept, BETWEEN the
+    lanes (`parted`: route_bus.ball_channel, the cage test's own way from the ball to the rest of its net or its
+    view's edge, never across a lane): the laid singles a track along it is short of its clearance to are lifted, the
+    way reserved, and they are routed again, in the lay's order, round it -- each within a lane's slice of its band.
+    A REMEDY ONLY FOR A WALL THE LANES MAKE: a ball whose way out between them asks none of them to move
+    (route_bus.lanes_to_move) is left as laid before any lane is lifted, named, and handed on"""
+    import copy
+    import route_bus as rb
+    from coherent_nets import by_key
+    byk = by_key(ctx.pcb)
+    full = {n: byk[n][1].name for n in names if n in byk}
+    short = {v: k for k, v in full.items()}
+    # THE BUS, for what is a wall, is every lane of the fanout's -- the bench's plan sidecar names them -- and not this
+    # lay's share of them: a mini re-route lays the one lane a round's lay left open on the board that lay made, and
+    # the other lanes of its own bus, laid there, are copper no later step moves. Read as this lay's lanes alone they
+    # were copper the route step takes up, and the lane laid last closed a pad's last way out with no guard asking
+    whole = set(full.values())
+    side_ = os.path.splitext(board)[0] + '.plan.json'
+    if os.path.isfile(side_):
+        with open(side_, encoding='utf-8') as f_:
+            whole |= {byk[n][1].name for n in (json.load(f_).get('ends') or {}) if n in byk}
+    refs = sorted(set(getattr(ctx, 'src_ref', {}).values()) | set(dest.split('+')))
+    before = copy.copy(ctx.pcb)
+    before.segments, before.vias = list(base_s), list(base_v)
+    # (the walls by the copper a lift takes away -- each lane's own, its fanout standing)
+    # (SELECTED on the raster, as its lifts and via sites are measured -- the route grid's question is the check's:
+    # walls_elsewhere, `freed`; rb._caged_on's `grid`)
+    walls = rb.walls_made(before, ctx.pcb, refs, sorted(whole), [full[m] for m in laid if m in full],
+                          project=board, only={full[m]: {id(o) for o in laid[m][1] + laid[m][2]}
+                                               for m in laid if m in full}, pads=True, grid=False)
+    rung = rb._cage_rung(ctx.pcb)
+
+    def pocketed(r, n, fixed):
+        """another part's pad `r`.`n` left in a pocket on ctx.pcb (route_bus._pocketed: walls_made asks it of the pads
+        beside the arrays, not of their balls)"""
+        return r not in refs and bool(rb._pocketed(ctx.pcb, {r: [n]}, fixed, rung))
+
+    held = {'lines': [], 'vias': []}
+
+    def again(lanes, vline, sites, tries=((False, 0.0), (True, 0.0))):
+        """`lanes` (lifted) routed again in turn round the reserved lines `vline` and via sites `sites`, each by the
+        first of `tries` that routes it ((in no band, its band's slack): in its band, else in none):
+        ({lane: its copper}, every one routed, how each). THE WAYS AND SITES A REMEDY KEPT BEFORE ARE RESERVED TOO
+        (`held`): a lane routed again for a capacitor's ground pad took the site the same lane had just been routed
+        round for the rail pad beside it, and walled that pad in once more"""
+        vline, sites = list(vline) + held['lines'], list(sites) + held['vias']
+        got, how = {}, []
+        for m in lanes:
+            cm = laid[m][0]
+            later = [om for om in cm.members if om != m and om not in routed]
+            # (in its band, else in none: a band that hugs a row's ends has no room round a via site off them)
+            r_ = None
+            for free_, slack_ in tries:
+                said_ = 'free' if free_ else f'in band +{slack_:g}' if slack_ else 'in band'
+                try:
+                    r_ = cm.route_lane(m, list(cm.virtual_of(later)) + vline,
+                                       list(cm.virtual_vias_of(later) or []) + list(sites), free=free_, slack=slack_)
+                except Exception as e_:
+                    # (a crash said as one, not read as "not routed again" -- main() books such crashes as errors)
+                    print(f'  lift_walls: {m} {said_}: route_lane raised {type(e_).__name__}: {e_}', file=sys.stderr)
+                    r_ = None
+                if r_ is not None:
+                    how.append(f'{m} {said_}')
+                    break
+            if r_ is None:
+                return got, False, how
+            got[m] = r_
+            routed.add(m)
+        return got, True, how
+
+    def walls_elsewhere(keep_s, keep_v, lanes):
+        """A REMEDY MAKES NO WALL ELSEWHERE: the balls -- and the pads beside the arrays -- that `lanes`, routed again
+        on ctx.pcb, wall in and the board before them (`keep_s`, `keep_v`) left free: route_bus.walls_made, the
+        grade's own question, of the lanes' copper. A remedy is kept only when there are none, else the next site.
+        Its own ball reached was all it was asked: a lane routed again out of its band round a supply pad's via site
+        ran on the far layer beneath a pair of termination resistors and, with seven lanes beside it, closed a ring
+        round both resistors' pads and their two balls -- two nets shipped open past the lanes, and the grade named
+        four walled pads no remedy had been asked about"""
+        was = copy.copy(ctx.pcb)
+        was.segments, was.vias = list(keep_s), list(keep_v)
+        return sorted(rb.walls_made(was, ctx.pcb, refs, sorted(whole), [full[m] for m in lanes if m in full],
+                                    project=board, pads=True))
+
+    def parted(k, pad):
+        """ball `k`'s whole way out kept between the lanes (route_bus.ball_channel): the laid singles it is short of
+        room to lifted and routed again round it -- each in its band, else in its band a lane's slice wider: it PARTS
+        from the way and keeps its place in the bundle (in no band, a lane with room to part took two vias to another
+        place in it). A lane that cannot part -- the next lane's via a track's room past the way's end -- STANDS, and
+        the way is asked for again with its copper a wall: the way keeps its whole room off it, and the lane on its
+        other side makes all of it. None when the ball is reached so (said); else why not, all as it was"""
+        r, n = k.split('.', 1)
+        fixed = rb._fixed_nets(ctx.pcb, board, whole)
+        stand, why = [], 'no way out between the lanes'
+        while True:
+            soft = {id(o): m for m in laid if m not in stand for o in laid[m][1] + laid[m][2]}
+            ch = rb.ball_channel(ctx.pcb, pad, fixed, rung, soft)
+            if ch is None:
+                return why
+            lanes = [m for m in laid if m in set(ch['lanes'])]         # (the lay's order)
+            if not lanes:
+                return 'a way out between the lanes that asks none to move'
+            drop_ = {id(o) for m in lanes for o in laid[m][1] + laid[m][2]}
+            keep_s, keep_v = list(ctx.pcb.segments), list(ctx.pcb.vias)
+            ctx.pcb.segments = [s for s in keep_s if id(s) not in drop_]
+            ctx.pcb.vias = [v for v in keep_v if id(v) not in drop_]
+            routed.difference_update(lanes)
+            got, ok_, how = again(lanes, list(ch['lines']), ch['vias'],
+                                  tries=((False, 0.0), (False, bd.TRACK + bd.CLEAR)))
+            freed = ok_ and not rb._caged_on(ctx.pcb, {r: [n]}, fixed, rung, reach=rb._cage_reach(ctx.pcb, whole)) \
+                and not rb._sites_closed(ctx.pcb, {r: [n]}, fixed, rung) and not pocketed(r, n, fixed)
+            made = walls_elsewhere(keep_s, keep_v, lanes) if freed else []
+            if freed and not made:
+                for m in lanes:
+                    laid[m] = (laid[m][0], list(got[m][0]), list(got[m][1]))
+                held['lines'] += list(ch['lines'])
+                held['vias'] += list(ch['vias'])
+                print(f'{k} WALLED IN: its way out kept between the lanes, {ch["short"]:g} mm of it with no room as '
+                      f'laid (to {"the rest of its net" if ch["end"] == "net" else "the edge of its view"}) -- '
+                      f'{", ".join(lanes)} lifted and routed again round it, reached ({", ".join(how)})'
+                      + (f'; {", ".join(stand)} with no room to part, left standing' if stand else ''))
+                return None
+            ctx.pcb.segments, ctx.pcb.vias = keep_s, keep_v
+            routed.update(lanes)
+            if made:
+                return (f'its way out between {", ".join(lanes)} reached with them routed again round it, which '
+                        f'walled {", ".join(made)} in -- not kept')
+            if ok_:
+                return f'its way out between {", ".join(lanes)} still walled with them routed again round it'
+            stand.append(lanes[len(got)])
+            why = f'its way out between the lanes not routed round ({", ".join(stand)} with no room to part)'
+
+    def left(k, pad, said):
+        """the ball `k` no lift freed: parted from between the lanes, else `said`"""
+        why = parted(k, pad)
+        if why is not None:
+            print(f'{said}; {why} -- left as laid')
+
+    def on_way(way):
+        """the laid singles standing on the via site and the way of `way` (ball_way's): copper of theirs within a
+        via's clearance of the site on any layer, or within a track's of the way on its layer -- those the site asks
+        to move, in the lay's order; None where none does"""
+        (sx, sy), home, wpts = way
+        segs_ = [(a_, b_) for a_, b_ in zip(wpts, wpts[1:])]
+        vr, tr = rung[1] / 2.0 + rung[2], rung[0] / 2.0 + rung[2]
+
+        def gap(o, a_, b_):
+            ends = ((o.start_x, o.start_y), (o.end_x, o.end_y))
+            return min([dseg(e[0], e[1], a_, b_) for e in ends] + [dseg(q[0], q[1], *ends) for q in (a_, b_)])
+
+        def hits(m):
+            for o in laid[m][1]:
+                if dseg(sx, sy, (o.start_x, o.start_y), (o.end_x, o.end_y)) - o.width / 2.0 < vr - 1e-9:
+                    return True
+                if o.layer == home and any(gap(o, a_, b_) - o.width / 2.0 < tr - 1e-9 for a_, b_ in segs_):
+                    return True
+            for v in laid[m][2]:
+                if math.hypot(v.x - sx, v.y - sy) - v.size / 2.0 < vr - 1e-9 or \
+                        any(dseg(v.x, v.y, a_, b_) - v.size / 2.0 < tr - 1e-9 for a_, b_ in segs_):
+                    return True
+            return False
+        return [m for m in laid if hits(m)] or None
+
+    for k, who in walls.items():
+        lanes = [short[x] for x in who if short.get(x) in laid]
+        r, n = k.split('.', 1)
+        pad = next(p for p in ctx.pcb.footprints[r].pads if p.pad_number == n)
+        fixed = rb._fixed_nets(ctx.pcb, board, whole)
+        pocket_ = pocketed(r, n, fixed)
+        tries, why_ = [], None
+        if not who:
+            why_ = f'{k} WALLED IN: no lane lifted frees it (its walls stand with every lane gone)'
+        elif not lanes or len(lanes) < len(who):
+            why_ = f'{k} WALLED IN by {", ".join(who)}: not lifted (not every one is a laid single)'
+        else:
+            # (A REMEDY ONLY FOR A WALL THE LANES MAKE: its way out between them, every laid lane soft, asks one to
+            # move -- rb.lanes_to_move; a ball with no such way at all is tried as before. A ball whose wall is its VIA
+            # SITE -- its first join one via, no site of its own within reach, rb._sites_closed -- is the lanes' by
+            # walls_made's own test, its site free with them gone: its way out asks no lane to move, the site does)
+            ch_ = rb.ball_channel(ctx.pcb, pad, fixed, rung, {id(o): m for m in laid for o in laid[m][1] + laid[m][2]})
+            if ch_ is not None and not rb.lanes_to_move(ch_, laid) and not pocket_ \
+                    and not rb._sites_closed(ctx.pcb, {r: [n]}, fixed, rung):
+                print(f'{k} WALLED IN by {", ".join(lanes)}: its way out between the lanes asks none of them to move '
+                      f'-- no lift answers it, left as laid')
+                continue
+            # (the way on the board as the lanes are routed again on it: their lane copper gone, their fanout's --
+            # which stays -- still a wall; with the whole net gone, a ball took a site under the walling lane's own
+            # escape on an inner layer, which no lane routed again could clear)
+            drop0 = {id(o) for m in lanes for o in laid[m][1] + laid[m][2]}
+            gone = copy.copy(ctx.pcb)
+            gone.segments = [s for s in ctx.pcb.segments if id(s) not in drop0]
+            gone.vias = [v for v in ctx.pcb.vias if id(v) not in drop0]
+            # (the nearest site first, then the next ones along the ball's ways: the nearest lay a clearance off the
+            # lifted lane's own tooth, which stands, and the lane routed again had no room to leave it past the via
+            # -- a supply ball's pocket between two memory lanes, a third lane's tooth beneath its mouth)
+            ways = rb.ball_way(gone, pad, fixed, rung, with_path=True, sites=WALL_SITES)
+            if ways:
+                tries += [(lanes, w_) for w_ in ways]
+            else:
+                why_ = f'{k} WALLED IN by {", ".join(lanes)}: no via site reached with them gone either'
+        if pocket_:
+            # (...AND ANOTHER PART'S PAD LEFT IN A POCKET, the via places it had before the lanes, nearest first and
+            # BEFORE those ways: each with the laid singles that stand on it or on the way to it lifted -- what its
+            # via place asks to move. Two capacitors between a memory bus's arrays, every layer's lanes across the
+            # spot: the lanes whose copper taken away freed the ground pad left its nearest via site six millimetres
+            # off, its way there past four more lanes, and none was routed again round it; the site it had stood a
+            # fifth of a millimetre from its pad, under one lane on each of two layers. Asked after those ways, the
+            # rail pad beside it was freed by a lane routed round a site five millimetres off, and the lane ran on
+            # past a resistor pair's pads, whose net the chain then shipped open)
+            near_ = []
+            for w_ in rb.ball_way(before, pad, fixed, rung, with_path=True, sites=WALL_SITES) or ():
+                ls_ = on_way(w_)
+                if ls_:
+                    near_.append((ls_, w_))
+            tries = near_ + tries
+        if not tries:
+            left(k, pad, why_ or f'{k} WALLED IN: no via site reached')
+            continue
+        keep_s, keep_v = list(ctx.pcb.segments), list(ctx.pcb.vias)
+        done_, said_, by_ = False, None, lanes
+        for n_way, (lanes_, ((sx, sy), home, wpts)) in enumerate(tries):
+            # (the WAY reserved, as the ball reaches the site: a straight line from the ball crossed the walling
+            # lane's own fanout run where the way went round its end, and the lane routed again took that end and
+            # walled the ball once more -- a source ball beside an Ethernet lane's tooth run)
+            vline = [(a_, b_, home) for a_, b_ in zip(wpts, wpts[1:])
+                     if math.hypot(b_[0] - a_[0], b_[1] - a_[1]) > 1e-6]
+            drop_ = {id(o) for m in lanes_ for o in laid[m][1] + laid[m][2]}
+            ctx.pcb.segments = [s for s in keep_s if id(s) not in drop_]
+            ctx.pcb.vias = [v for v in keep_v if id(v) not in drop_]
+            routed.difference_update(lanes_)
+            got, ok_, how = again(lanes_, vline, [(sx, sy)])
+            fixed_ = rb._fixed_nets(ctx.pcb, board, whole)
+            # (reached, and left a via site of its own where its first join is one via: _sites_closed; out of its
+            # pocket where it is another part's pad: _pocketed)
+            freed = ok_ and not rb._caged_on(ctx.pcb, {r: [n]}, fixed_, rung, reach=rb._cage_reach(ctx.pcb, whole)) \
+                and not rb._sites_closed(ctx.pcb, {r: [n]}, fixed_, rung) and not pocketed(r, n, fixed_)
+            made = walls_elsewhere(keep_s, keep_v, lanes_) if freed else []
+            if freed and not made:
+                for m in lanes_:
+                    laid[m] = (laid[m][0], list(got[m][0]), list(got[m][1]))
+                held['lines'] += vline
+                held['vias'].append((sx, sy))
+                print(f'{k} WALLED IN by {", ".join(by_ or lanes_)}: '
+                      + (f'{", ".join(lanes_)} on a via place it had before the lanes ' if lanes_ != by_ else '')
+                      + f'lifted and routed again round its via site ({sx:.3f},{sy:.3f}) -- reached ({", ".join(how)})'
+                      + (f', the {n_way + 1}. site tried' if n_way else ''))
+                done_ = True
+                break
+            ctx.pcb.segments, ctx.pcb.vias = keep_s, keep_v
+            routed.update(lanes_)
+            if made:
+                print(f'{k}: {", ".join(lanes_)} routed again round its via site ({sx:.3f},{sy:.3f}) reached it and '
+                      f'walled {", ".join(made)} in -- not kept')
+            said_ = said_ or ((f'routed again round its via site, walling {", ".join(made)} in' if made
+                               else 'routed again round its via site, still walled' if ok_
+                               else 'not routed again round its via site') + f' ({sx:.3f},{sy:.3f} on {home})')
+        if not done_:
+            left(k, pad, f'{k} WALLED IN by {", ".join(by_ or who)}: {said_}'
+                 + (f', nor round the {len(tries) - 1} next' if len(tries) > 1 else ''))
 
 
 def along(w, P):
@@ -105,20 +377,6 @@ class Recorder:
         return res
 
 
-def attempt0_order(ctx, corridors):
-    """[(corridor, lane)] in the braid's attempt-0 order."""
-    out = []
-    for c in corridors:
-        sched = c.sched_cur
-        sw_ = [nm for nm in c.members if sched.page.get(nm) is None]
-        ti = {nm: i for i, nm in enumerate(c.target)}
-        order = (sorted((nm for nm in c.target if nm not in sw_), key=lambda nm: ti[nm])
-                 + sorted(sw_, key=lambda nm: -abs(c.launch_o[nm] - c.target_o[nm])))
-        prs = [nm for nm in order if nm in getattr(ctx, 'pairs', {})]
-        out += [(c, nm) for nm in prs + [nm for nm in order if nm not in prs]]
-    return out
-
-
 def probe_at(ctx, cl, x, y, R=0.35):
     """Around (x, y), in the refused call's own obstacle map: where a via or a
     track on each layer is legal, and the obstacles nearest the point."""
@@ -138,7 +396,7 @@ def probe_at(ctx, cl, x, y, R=0.35):
             f, b = not obs.is_blocked(gx, gy, 0), not obs.is_blocked(gx, gy, 1)
             row += 'V' if v and f and b else 'b' if f and b else 'F' if f else 'B' if b else '.'
         print('      ' + row)
-    name = lambda i: (ctx.pcb.nets[i].name.split('/')[-1] if i in ctx.pcb.nets else str(i))
+    name = lambda i: (ctx.net_key(ctx.pcb.nets[i].name) if i in ctx.pcb.nets else str(i))
     win, kw, nid = cl.get('win'), cl['kw'], cl.get('nid')
     near = [(dseg(x, y, p, q) - cfg.track_width / 2, 'reserved', L[0]) for (p, q, L) in (kw.get('virtual') or [])]
     near += [(math.hypot(x - vx, y - vy) - cfg.via_size / 2, 'reserved via', '*')
@@ -232,7 +490,7 @@ def main(argv=None):
     ap.add_argument('--probe', default='', help="X,Y;X,Y;.. or 'stops'")
     ap.add_argument('--box', default='', help='X0,Y0,X1,Y1: the render view')
     ap.add_argument('--viacheck', action='store_true')
-    ap.add_argument('--plan', default='', help='a whole-route plan (JSON) to route instead of the braid\'s')
+    ap.add_argument('--plan', required=True, help='the whole-route plan (JSON) to route')
     ap.add_argument('--write', default='', help='the board the run leaves (.kicad_pcb)')
     a = ap.parse_args(argv)
     for k in ('board', 'plan', 'write', 'png'):          # whole_ctx works from awx/: every path absolute first
@@ -241,23 +499,18 @@ def main(argv=None):
     if a.nets.startswith('@'):
         a.nets = '@' + os.path.abspath(a.nets[1:])
     box = tuple(map(float, a.box.split(','))) if a.box else None
-    if a.plan:
-        # a whole-route plan: the bench as the braid's setup reads it, the plan's lanes in the whole route's own frame
-        # (whole_ctx.lanes) -- none of the braid's corridors -- routed pairs first, then the singles, each set in the
-        # berths' order round the destination
-        import whole_ctx
-        geo = json.load(open(a.plan))
-        ctx, _groups = whole_ctx.bench_with(a.board, read_nets(a.nets), a.dest)
-        logs = []
-        lanes_ = whole_ctx.lanes(ctx, a.dest, geo, logs.append)
-        corridors = [lanes_]
-        prs_ = getattr(ctx, 'pairs', {}) or {}
-        order = ([(lanes_, nm) for nm in lanes_.order if nm in prs_ and nm in geo['lanes']]
-                 + [(lanes_, nm) for nm in lanes_.order if nm not in prs_ and nm in geo['lanes']])
-        print(f'installed {os.path.basename(a.plan)}: {len(geo["lanes"])} lanes, {len(geo["vias"])} vias')
-    else:
-        ctx, corridors, logs = plan(a.board, read_nets(a.nets), a.dest)
-        order = attempt0_order(ctx, corridors)
+    # the bench as the braid's setup reads it, the plan's lanes in the whole route's own frame (whole_ctx.lanes),
+    # routed pairs first, then the singles, each set in the berths' order round the destination
+    import whole_ctx
+    geo = json.load(open(a.plan))
+    ctx, _groups = whole_ctx.bench_with(a.board, read_nets(a.nets), a.dest)
+    logs = []
+    lanes_ = whole_ctx.lanes(ctx, a.dest, geo, logs.append)
+    corridors = [lanes_]
+    prs_ = getattr(ctx, 'pairs', {}) or {}
+    order = ([(lanes_, nm) for nm in lanes_.order if nm in prs_ and nm in geo['lanes']]
+             + [(lanes_, nm) for nm in lanes_.order if nm not in prs_ and nm in geo['lanes']])
+    print(f'installed {os.path.basename(a.plan)}: {len(geo["lanes"])} lanes, {len(geo["vias"])} vias')
     base_s, base_v = list(ctx.base_segments), list(ctx.base_vias)
     ctx.pcb.segments, ctx.pcb.vias = list(base_s), list(base_v)
     chosen = [p for p in order if a.only == 'all' or p[1] in a.only.split(',')]
@@ -270,12 +523,13 @@ def main(argv=None):
     routed = set()
     n_ok = n_free = v_tot = v_plan = 0
     errors = []                 # lanes whose routing RAISED: a crash, not a routing result
-    print(f'{a.mode}: {len(chosen)} lane(s), branch={bd.BRANCH}')
+    laid = {}                   # (a plan's singles, seq: each laid lane's corridor and copper -- lift_walls')
+    print(f'{a.mode}: {len(chosen)} lane(s)')
     # (a whole-route PLAN: every lane in its own band first -- a pair by its band rungs alone -- and a pair refused there
     # tried in a WIDER band, then FREE of the plan, only after them, round what they laid. Free in its turn, ahead of the
     # singles, a pair took the room the plan gave them: zynq LVDS round 3 with RX_D4's dive laid, RX_D1 routed free
     # 2.8 mm off its line, DATA_CLK and RX_D5 free after it, and 9 singles refused -- 13/24 in band where 22/23 were)
-    work = [(c, nm, not a.plan) for (c, nm) in chosen]
+    work = [(c, nm, False) for (c, nm) in chosen]
     wi = 0
     while wi < len(work):
         c, nm, free_ok = work[wi]
@@ -289,7 +543,7 @@ def main(argv=None):
         try:
             if nm in getattr(ctx, 'pairs', {}):
                 # a pair routes FIRST by the braid's own pair step: its ends own
-                # the fan-in, only the others' stubs are reserved there
+                # the fan-in
                 n_log = len(logs)
                 quiet = (contextlib.nullcontext() if awx_settings.get('BRAID_PAIR_DEBUG')
                          else contextlib.redirect_stdout(io.StringIO()))
@@ -298,7 +552,7 @@ def main(argv=None):
                     # laid, as the free rungs are)
                     done_ = bd._route_pairs_planned_in_order(
                         ctx, corridors, logs.append, [nm], free=free_ok,
-                        slacks=(sorted(set(bd.pair_slacks()) | {bd.PP, 2 * bd.PP}) if free_ok and a.plan else None))
+                        slacks=(sorted(set(bd.pair_slacks()) | {bd.PP, 2 * bd.PP}) if free_ok else None))
                 how_ = 'IN BAND ok  '
                 for l_ in logs[n_log:]:
                     if ('pair ' + nm) in l_:
@@ -388,6 +642,10 @@ def main(argv=None):
                     probe_at(ctx, cl, *pt)
         if a.png and calls:
             render(ctx, c, nm, calls[-1], segs_nm, vias_nm, os.path.join(a.png, f'{nm}.png'), box)
+        if a.mode == 'seq' and kind != 'pair' and res is not None:
+            laid[nm] = (c, list(segs_nm), list(vias_nm))
+    if a.mode == 'seq' and laid:
+        lift_walls(ctx, laid, routed, a.board, read_nets(a.nets), a.dest, base_s, base_v)
     print(f'SUMMARY {a.mode}: {n_ok}/{len(chosen)} in band' + (f' (+{n_free} free)' if n_free else '')
           + f', {v_tot} vias (plan {v_plan} for those)' + (f'; {len(errors)} ERROR(S): {errors}' if errors else ''))
     if a.write:
@@ -397,8 +655,7 @@ def main(argv=None):
 
 
 def write(ctx, board, out, base_s, base_v):
-    """the bench plus every segment and via the run added, its project stamped at the routed floor (as braid.run
-    stamps its own)"""
+    """the bench plus every segment and via the run added, its project stamped at the routed floor"""
     from kicad_writer import add_tracks_and_vias_to_pcb
     from fix_kicad_drc_settings import fix_project_for_output
     from bga_fanout.flip_frame import other_layer
@@ -406,7 +663,7 @@ def write(ctx, board, out, base_s, base_v):
     old_s, old_v = set(map(id, base_s)), set(map(id, base_v))
     segs = [s_ for s_ in ctx.pcb.segments if id(s_) not in old_s]
     vias = [v_ for v_ in ctx.pcb.vias if id(v_) not in old_v]
-    # the copper back in the board's own frame, as braid.run writes it: the braid's setup turns a board of the other
+    # the copper back in the board's own frame: the braid's setup turns a board of the other
     # chirality over (ctx.M maps a point of the turned board back, and the layers swap), and every lane here was laid
     # on the turned board -- written as laid, it lands mirrored (K15's own fanout: four nets open, a lane over a pad)
     M, OL = (ctx.M, other_layer) if getattr(ctx, 'M', None) is not None else ((lambda x, y: (x, y)), (lambda L: L))
@@ -423,7 +680,7 @@ def write(ctx, board, out, base_s, base_v):
     copy_siblings(board, out)           # (the project and the .kicad_dru's per-layer rules with it)
     fix_project_for_output(out, board, clearance=cfg.clearance, track_width=cfg.track_width,
                            via_diameter=cfg.via_size, via_drill=cfg.via_drill, verbose=False)
-    # (a via laid in a pad or a paste opening declares Type VII, as braid.run's and the fanout's do (#962): a lane's
+    # (a via laid in a pad or a paste opening declares Type VII, as the fanout's do (#962): a lane's
     # change right at its tooth stood 0.15 mm into its own ball's paste opening on the zynq LVDS bus, and check_drc
     # graded the board's only violation, via-in-paste)
     import ship_vias

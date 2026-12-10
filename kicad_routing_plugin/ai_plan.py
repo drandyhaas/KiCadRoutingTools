@@ -13,7 +13,7 @@ import json
 
 import wx
 
-KNOWN_ACTIONS = ("fanout", "optimize_caps", "route_diff", "route",
+KNOWN_ACTIONS = ("fanout", "optimize_caps", "bus", "route_diff", "route",
                  "route_planes", "repair_planes")
 
 # Appended to the /plan-pcb-routing prompt so the plan lands as parseable JSON.
@@ -45,6 +45,12 @@ PLAN_RESULT_SCHEMA = (
     '"stitch_max_freq": <MHz, derives pitch as lambda/20 from the stackup>, '
     '"stitch_edge_fence": true|false, "stitch_fence_pitch": <mm>, '
     '"stitch_inset": <mm>}} | '
+    '{"action": "bus", "buses": ["<SRC:DEST, the --bus spec; DEST may be several '
+    'parts joined by + (U4+U3); omit buses for the ones the step finds itself>", ...], '
+    '"params": {"rounds": <int>, "feedback_rounds": <int>, "fanout_track_width": <mm>, '
+    '"track_width": <mm>, "clearance_ceiling": <mm>, "via_size": <mm>, "via_drill": <mm>, '
+    '"hole_to_hole_clearance": <mm>, "round_edits": "<EDITS.json path>", '
+    '"pack": true|false}} | '
     ']} '
     'In any step, params MAY additionally include ANY option shown on that '
     'tab or the shared options panel, keyed by its snake_case field name '
@@ -113,12 +119,30 @@ def parse_plan_result(value):
         if action == "route_planes" and not step.get("assignments"):
             errors.append(f"step {i + 1}: route_planes without assignments, dropped")
             continue
+        if action == "bus" and step.get("buses") is not None:
+            # (omitted: the buses the step finds itself, route_bus --find's)
+            bad = _bad_bus_specs(step.get("buses"))
+            if bad:
+                errors.append(f"step {i + 1}: bus {bad}, dropped")
+                continue
         steps.append(step)
     if not steps:
         return None, errors + ["no usable steps in plan"]
     _insert_cap_optimization(steps)
     _append_final_plane_verify(steps)
     return steps, errors
+
+
+def _bad_bus_specs(buses):
+    """Why a bus step's `buses` cannot be route_bus --bus arguments, or None:
+    a list of 'SRC:DEST' strings, DEST one part or several joined by '+'."""
+    if not isinstance(buses, list) or not buses:
+        return "buses must be a non-empty list of 'SRC:DEST' (omit it for the buses the step finds)"
+    for b in buses:
+        parts = str(b).split(':') if isinstance(b, str) else []
+        if len(parts) != 2 or not parts[0] or not parts[1] or not all(parts[1].split('+')):
+            return f"{b!r} is no 'SRC:DEST' (DEST may be U4+U3)"
+    return None
 
 
 def _insert_cap_optimization(steps):
@@ -229,9 +253,15 @@ def step_label(index, step):
     action = step["action"]
     if action == "fanout":
         kind = step.get("kind", "bga").upper()
+        if kind != "BGA" and (step.get("params") or {}).get("qfn_lattice"):
+            kind += " lattice"      # the QFN panel's lattice option (experimental)
         return f"{index}. Fanout {step.get('component')} ({kind})"
     if action == "optimize_caps":
         return f"{index}. Optimize decoupling cap placement"
+    if action == "bus":
+        buses = step.get("buses")
+        return (f"{index}. Bus step: " + (", ".join(buses) if buses
+                                          else "the buses it finds (--find)"))
     if action == "route_diff":
         pairs = step.get("pairs", [])
         shown = ", ".join(pairs[:3]) + (", ..." if len(pairs) > 3 else "")
@@ -429,6 +459,9 @@ _ACTION_OWNERS = {
     'optimize_caps': ('fanout_tab', ('bga_options',)),
     'route_planes': ('planes_tab', ('create_options',)),
     'repair_planes': ('planes_tab', ('create_options',)),
+    # The bus step's own options live on the Bus tab's options panel; its
+    # sizes are the shared panel's, on the dialog.
+    'bus': ('bus_tab', ('options',)),
     # `route` is deliberately absent: its controls are all on the dialog.
 }
 
@@ -503,6 +536,9 @@ def apply_step_params(step, dialog):
         # now it reaches nothing, so it would be a pure leak. Same fix as
         # --board-edge-clearance got, on the same reasoning.
         "optimize_caps": {"board_edge_clearance", "via_size"},
+        # The escapes' track is a value AND its override box (unticked: the
+        # lanes' track, the CLI's omitted flag): the bus block sets both.
+        "bus": {"fanout_track_width"},
     }
 
     def _owners():
@@ -678,9 +714,16 @@ def apply_step_params(step, dialog):
                               'underpad_escape', None)
                 if chk is None:
                     return False
-                # Only 'underpad' turns the checkbox ON; 'stub' (and anything
-                # else this panel cannot express) turns it off, which is what
-                # the panel's own config->token mapping means in reverse.
+                # 'underpad' turns the checkbox ON and 'stub' turns it off,
+                # which is the panel's own config->token mapping in reverse.
+                # #2100: any other value (a BGA method such as 'channel' on a
+                # QFN step) is one this panel cannot express: leave the control
+                # alone and report the param as not applied, as the BGA branch
+                # below does for a value outside ESCAPE_METHODS. Clearing the
+                # box and answering True replayed a STUB fanout while the
+                # notes said the requested method had been set.
+                if v not in ('underpad', 'stub'):
+                    return False
                 chk.SetValue(v == 'underpad')
                 return True
             opts = getattr(tab, 'bga_options', None)
@@ -941,6 +984,12 @@ def apply_step_params(step, dialog):
                     notes.append(f"ignored non-numeric diff_pair_gap={params['diff_pair_gap']!r}")
         else:
             opts = dialog.fanout_tab.qfn_options
+            # The lattice option is a feature toggle: absent means OFF, so a
+            # stub QFN step (qfn_fanout.py's) never runs as the lattice
+            # whatever an earlier step left ticked.
+            if hasattr(opts, "qfn_lattice"):
+                opts.qfn_lattice.SetValue(bool(params.get("qfn_lattice")))
+                opts.sync_lattice_enables()
             if "extension" in params:
                 try:
                     opts.extension.SetValue(float(params["extension"]))
@@ -965,6 +1014,17 @@ def apply_step_params(step, dialog):
                         # restores between steps).
                         opts.qfn_clearance_check.SetValue(True)
                         opts.qfn_clearance.Enable(True)
+    elif action == "bus":
+        opts = getattr(getattr(dialog, "bus_tab", None), "options", None)
+        if "fanout_track_width" in params and opts is not None:
+            try:
+                opts.fanout_track_width.SetValue(float(params["fanout_track_width"]))
+                opts.fanout_track_width_check.SetValue(True)
+                opts.fanout_track_width.Enable(True)
+                notes.append(f"set fanout_track_width={params['fanout_track_width']}")
+            except (TypeError, ValueError):
+                notes.append("ignored non-numeric fanout_track_width="
+                             f"{params['fanout_track_width']!r}")
     elif action == "optimize_caps":
         # Every cap_* param resolves through the generic loop now that
         # bga_options is one of this action's owners (#772). Only the
@@ -1023,7 +1083,7 @@ def _precedes_first_plane_step(step, all_steps):
     return idx is None or idx < first
 
 
-def _drop_plane_nets(names, globs, plane_nets, notes, label):
+def _drop_plane_nets(names, globs, plane_nets, notes, label, net_names=None):
     """Drop the plan's declared plane nets from a WILDCARD-matched selection;
     a glob naming one verbatim keeps it (explicit override).
 
@@ -1037,11 +1097,13 @@ def _drop_plane_nets(names, globs, plane_nets, notes, label):
         return names
     from net_queries import net_pattern_matches
     # "Names it verbatim" is sheet-path aware too (#493): a plan that says 'GND'
-    # is explicitly asking for the board's '/GND'. Wildcards never count as
-    # explicit -- dropping wildcard-selected plane nets is the whole point.
+    # is explicitly asking for the board's '/GND' -- and, with the board's net
+    # names, for the net called GND alone where there is one (named_net).
+    # Wildcards never count as explicit -- dropping wildcard-selected plane nets
+    # is the whole point.
     literal = {n for n in plane_nets
                for g in (globs or [])
-               if '*' not in g and '?' not in g and net_pattern_matches(n, g)}
+               if '*' not in g and '?' not in g and net_pattern_matches(n, g, net_names)}
     excluded = sorted(n for n in names if n in plane_nets and n not in literal)
     if excluded:
         notes.append(f"{label}: plan plane nets excluded {', '.join(excluded)}")
@@ -1053,6 +1115,7 @@ def apply_step_selection(step, dialog, all_steps=None):
     """Apply the step's net/pair/component/assignment selection (also re-run
     right before executing the step, since consecutive steps of the same
     action share one tab's selection state). Returns notes."""
+    from net_queries import board_net_names
     notes = []
     action = step["action"]
     plane_nets = _plan_plane_nets(all_steps, dialog)
@@ -1088,7 +1151,8 @@ def apply_step_selection(step, dialog, all_steps=None):
         # the plane steps left disconnected (#479).
         if _precedes_first_plane_step(step, all_steps):
             _matched = names
-            names = _drop_plane_nets(names, globs, plane_nets, notes, "route")
+            names = _drop_plane_nets(names, globs, plane_nets, notes, "route",
+                                     board_net_names(dialog.pcb_data))
             if _matched and not names:
                 dialog._plan_step_noop = ("every net it selects is a plan "
                                           "plane net, excluded before the "
@@ -1113,17 +1177,16 @@ def apply_step_selection(step, dialog, all_steps=None):
         # when the base name OR either half's full net name matches -- otherwise
         # a name-per-half plan selected NO pairs and the signal step later
         # routed the pair single-ended/uncoupled (set11 USB D+/D-).
-        nets_by_id = {i: n.name for i, n in dialog.pcb_data.nets.items()}
-        # The CLI's matcher (#1641): with the board's names a pattern that
-        # spells a net ('D[3]+') selects only that net, never a glob of it.
-        from net_queries import net_pattern_matches
-        known_names = {n for n in nets_by_id.values() if n}
-        matched_display = set()
-        for display_name, base_name, p_id, n_id in tab.pair_panel.all_pairs:
-            cands = [base_name, nets_by_id.get(p_id, ""), nets_by_id.get(n_id, "")]
-            if any(net_pattern_matches(c, w, known_names)
-                   for w in wanted for c in cands if c):
-                matched_display.add(display_name)
+        # The CLI's own selection (net_queries.diff_pairs_selected, route_diff's
+        # steps): a base name, a half's name and a glob all select what they
+        # select there -- a literal that is one net's or one pair's own name
+        # that net's or pair's alone (named_net), never a namesake on another
+        # sheet.
+        from net_queries import diff_pairs_selected
+        _chosen = {(p.p_net_id, p.n_net_id) for p in
+                   diff_pairs_selected(dialog.pcb_data, [str(w) for w in wanted]).values()}
+        matched_display = {display_name for display_name, _b, p_id, n_id
+                           in tab.pair_panel.all_pairs if (p_id, n_id) in _chosen}
         if not matched_display:
             notes.append(f"route_diff: no pairs match {wanted}")
         tab.pair_panel._checked_pairs = matched_display
@@ -1139,7 +1202,8 @@ def apply_step_selection(step, dialog, all_steps=None):
         globs = step.get("nets") or ["*"]
         names = _component_net_names(dialog.pcb_data, ref, globs)
         _matched = names
-        names = _drop_plane_nets(names, globs, plane_nets, notes, "fanout")
+        names = _drop_plane_nets(names, globs, plane_nets, notes, "fanout",
+                                 board_net_names(dialog.pcb_data))
         if _matched and not names:
             dialog._plan_step_noop = ("every net it selects is a plan plane "
                                       "net, excluded from the fanout")
@@ -1154,6 +1218,14 @@ def apply_step_selection(step, dialog, all_steps=None):
         tab.assignment_panel.set_assignments(assignments)
     elif action == "repair_planes":
         pass  # obsolete step (#562), skipped at run time -- nothing to set up
+    elif action == "bus":
+        # The buses it names, in order (route_bus --bus each); none named: the
+        # buses the step finds itself at the step's sizes (no --bus).
+        tab = getattr(dialog, "bus_tab", None)
+        if tab is None:
+            notes.append("bus: the dialog has no Bus tab")
+        else:
+            tab.set_plan_buses(step.get("buses"))
     return notes
 
 
@@ -1189,8 +1261,8 @@ def _match_net_names(pcb_data, globs):
     Uses the shared split_net_patterns helper so a literal active-low net name
     like "!RESET" stays selectable rather than being read as an exclusion
     (issue #177)."""
-    from net_queries import split_net_patterns, net_pattern_matches
-    known_names = {net.name for net in pcb_data.nets.values() if net.name}
+    from net_queries import split_net_patterns, net_pattern_matches, board_net_names
+    known_names = board_net_names(pcb_data)     # (pcb.nets and pad-only names, as expand_net_patterns reads)
     includes, excludes = split_net_patterns(globs, known_names)
     if not includes:
         includes = ["*"]
@@ -1209,7 +1281,8 @@ def _match_net_names(pcb_data, globs):
         # Sheet-path aware, like the CLI's expand_net_patterns (#493): an
         # unqualified '!GND' must exclude the board's '/GND'.
         # #1641: with the board's names, a pattern that spells a net
-        # ('D[3]') selects only that net, as expand_net_patterns does.
+        # ('D[3]') selects only that net, as expand_net_patterns does; a
+        # literal that is one net's whole name selects that net alone.
         if any(net_pattern_matches(net.name, g, known_names) for g in includes) and \
                 not any(net_pattern_matches(net.name, g, known_names) for g in excludes):
             names.append(net.name)
@@ -1299,12 +1372,13 @@ def _component_net_names(pcb_data, ref, globs):
     include/exclude semantics (matches_net_filter) so a replayed plan selects the
     same nets the recorded CLI command did.
     """
-    from net_queries import matches_net_filter, nets_for_components
+    from net_queries import matches_net_filter, nets_for_components, board_net_names
     # #537: resolve the reference through the shared helper so a replayed plan
     # selects the same nets the recorded CLI command did. 'glob' keeps this
     # path's exact-reference matching (a plan names one real footprint).
     sel = nets_for_components(pcb_data, [ref], match='glob')
-    return sorted(n for n in sel.net_names if matches_net_filter(n, globs))
+    return sorted(n for n in sel.net_names
+                  if matches_net_filter(n, globs, board_net_names(pcb_data)))
 
 
 def _select_component(net_panel, ref):
@@ -1444,6 +1518,7 @@ class PlanExecutor:
             "optimize_caps": getattr(d, "fanout_tab", None),
             "route_planes": getattr(d, "planes_tab", None),
             "repair_planes": getattr(d, "planes_tab", None),
+            "bus": getattr(d, "bus_tab", None),
         }.get(action)
 
     def _status_source(self, action):
@@ -1474,6 +1549,11 @@ class PlanExecutor:
                               lambda: False),
             "route_planes": (lambda: d.planes_tab._on_action(None),
                              lambda: not d.planes_tab.action_btn.IsEnabled()),
+            # The bus step runs as a CHILD PROCESS (the Bus tab), minutes to
+            # over an hour: busy until it ends AND its output is applied to
+            # the live board, which marks the step produced.
+            "bus": (lambda: d.bus_tab.run_for_plan(),
+                    lambda: d.bus_tab.is_busy()),
             # Obsolete (#562): plane repair runs inside every route step's
             # finalize. Legacy plans' repair steps complete instantly as
             # no-ops (synchronous like optimize_caps; the start-grace period
@@ -1611,6 +1691,12 @@ class PlanExecutor:
             for index in self.indices[:self._completed]:
                 step = self.steps[index]
                 p = step.get('params') or {}
+                if step.get('action') == 'fanout' and p.get('qfn_lattice'):
+                    # The QFN lattice (awx/qfn_lattice.py) writes no floor of
+                    # its sizes: its output's project is its input's, but for
+                    # the net class an escalation declares, which the tab's
+                    # apply carries onto the board itself.
+                    continue
                 _keys = _FLOOR_KEYS
                 if step.get('action') == 'optimize_caps':
                     # #772: place_fanout_clearance's --board-edge-clearance
@@ -1828,6 +1914,11 @@ class PlanExecutor:
                 from improvement_gate import consume_lap_history
                 from protected_nets import persist_lap_history
                 persist_lap_history(_pro, consume_lap_history(), board=_live)
+                # --defer-audits: the record a route step left, if not yet
+                # written.
+                from deferred_audits import consume as _consume_deferred
+                from protected_nets import persist_deferred_audits
+                persist_deferred_audits(_pro, _consume_deferred(), board=_live)
             except Exception as _pe:
                 self.log(f"AI plan: protected-nets record skipped: {_pe}")
             if board_file and os.path.isfile(board_file):
