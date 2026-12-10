@@ -1814,18 +1814,26 @@ its cap. A pin's fan site is kept for it while its lane is unlaid.
   beside the first's on its own side, crossing the first nowhere. At the boundary
   the two stand side by side on one layer, no lane between them, with the hand they
   arrive at their destination with: the side of its way the P leg stands on, which
-  two tracks laid side by side keep from end to end. A pair whose pins stand the
-  other way round crosses inside: each leg takes one via, the second passing the
-  first where it dives, both out on one layer beneath the pads'. Every lane's exit
-  is priced so, and the state's worth counts a pair not so as what must not be,
-  after a lane with no way. A pair not so is laid again together on each layer,
-  either leg first; a lane left with no way may move a pair laid together, as a
-  last repair. Between two lattices the first part keeps, round after round,
-  whether its legs cross there, as the round before made the two agree. Each pair
-  is reported (`QFN_LATTICE ... pairs`, and per pair in `--json-out`: its layer,
-  its vias side by side or crossed, how far its legs run apart inside), with why
-  where it is not a pair: its pins not side by side, a leg with no way out, legs
-  that must cross and found no way to.
+  two tracks laid side by side keep from end to end. A pair bound for two pads on
+  one copper layer, of a part with no lattice of its own, leaves on that layer
+  where it can be laid there (`pair_dest_layer`): arriving on another, the route
+  after puts a via in each pad to reach them, and a pair that arrives so may not
+  couple. A pair whose pins stand the other way round crosses inside: each leg
+  takes one via, the second passing the first where it dives, both out on one
+  layer beneath the pads'. A pair that keeps its order has its first leg kept off
+  its mate's front, the way straight out of the mate's pin to the boundary
+  (`front`): run across it, the first boxes its mate in behind it, out of reach
+  of the pair's tube. Every lane's exit is priced so, and the state's worth counts
+  a pair not so as what must not be, after a lane with no way, and a pair with a
+  leg not out as the worst a pair can stand. A pair not so is laid again together
+  on each layer, either leg first; a lane left with no way may move a pair laid
+  together, as a last repair. Between two lattices the first part keeps, round
+  after round, whether its legs cross there, as the round before made the two
+  agree. Each pair is reported (`QFN_LATTICE ... pairs`, and per pair in
+  `--json-out`: its layer, its vias side by side or crossed, how far its legs run
+  apart inside), with why where it is not a pair: its pins not side by side, a leg
+  with no way out, legs that must cross and found no way to, out on another layer
+  than its pads'.
 - **`--escalation board|fab`** (off by default). A lattice that leaves a lane
   with no way is laid again at each rung the policy allows, and the first rung
   that leaves none is kept. That rung's sizes are then declared as a net class
@@ -1849,8 +1857,9 @@ pads or to two pads of one connector row, in an order of its own; there
 `route.py`, and grades each pair at the lattice (`pair_exits`: out side by side
 on one layer, in its destination's order) and after the route.
 `tests/test_qfn_lattice.py` covers two lattices, a keep-out, the vias in
-solder and a pair leaving side by side on one layer in its order, crossed or
-not.
+solder, a pair leaving side by side on one layer in its order, crossed or
+not, a pair leaving on its pads' layer, a pair with a leg not out weighed the
+worst, and a pair's first leg kept off its mate's front.
 
 Measured on those 54 benches, `qfn_bench.py` at `--escalation fab` over three
 draws of each board against the grid (`--shift` none, `0.3,0` and `0,0.7`):
