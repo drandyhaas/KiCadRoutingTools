@@ -313,11 +313,21 @@ def try_crossover(pcb_data, diff_pair, config, obstacles, base_obstacles, unrout
                     continue
                 yield L2i, first, geo, segs, vias
 
+    def in_turn():
+        """Main's order, which every pair a crossover routed before this change
+        keeps: site after site, each site's options in turn, the sites as
+        `_sites` offers them with no straight approach kept before an entry."""
+        for site in _sites(centerline, span_in, span_out, margin, margin, config.grid_step):
+            for opt in options(site):
+                yield site, opt
+
     def rounds():
-        """The routed attempts' order: the budget is spread over the SITES
-        before their layers -- each round takes every site's next option
-        that clears the checks -- so the attempts reach sites along the
-        whole path rather than one site's layer choices."""
+        """The second search, for a pair the first left unrouted: the budget is
+        spread over the SITES before their layers -- each round takes every
+        site's next option that clears the checks -- so the attempts reach
+        sites along the whole path rather than one site's layer choices; and a
+        run site keeps the router's setback plus a grid step of its run's
+        straight line before its entry and after its exit."""
         queues = [(site, options(site)) for site in _sites(centerline, span_in, span_out, margin, margin,
                                                            config.grid_step,
                                                            approach=router_setback + config.grid_step)]
@@ -331,12 +341,10 @@ def try_crossover(pcb_data, diff_pair, config, obstacles, base_obstacles, unrout
                 yield site, opt
             queues = live
 
-    attempts = 0
-    for (kind, V, u, L1i, _L2i_fixed, at), (L2i, first, geo, segs, vias) in rounds():
-        if attempts >= MAX_SITE_ATTEMPTS:
-            break
+    def attempt(site, opt, n):
+        kind, V, u, L1i, _L2i_fixed, at = site
+        L2i, first, geo, segs, vias = opt
         L1, L2 = names[L1i], names[L2i]
-        attempts += 1
         if verbose:
             print(f"  Crossover: trying a {kind} site at ({V[0]:.2f},{V[1]:.2f}) {L1}->{L2}, "
                   f"{first} dives first ({at:.1f} mm along the path)")
@@ -344,13 +352,13 @@ def try_crossover(pcb_data, diff_pair, config, obstacles, base_obstacles, unrout
                            geo, segs, vias, L1i, L2i, u, src_ep, tgt_ep, src_dir, tgt_dir, coord, xclr,
                            add_segments_list_as_obstacles, add_vias_list_as_obstacles)
         if res is None:
-            continue
+            return None
         all_segs = res['new_segments']
         all_vias = res['new_vias']
         if _pn_tracks_cross_full(all_segs, pcb_data, p_id, n_id):
             if verbose:
                 print("    crossover result: P/N tracks cross on one layer -- rejected")
-            continue
+            return None
         p_segs = [s for s in all_segs if s.net_id == p_id]
         n_segs = [s for s in all_segs if s.net_id == n_id]
         _necked, hard = _neck_pair_partner_grazes(
@@ -360,7 +368,7 @@ def try_crossover(pcb_data, diff_pair, config, obstacles, base_obstacles, unrout
         if hard:
             if verbose:
                 print("    crossover result: intra-pair clearance short -- rejected")
-            continue
+            return None
         # the whole result (both spans, their connectors and return
         # vias, and the crossover) against the board's other copper:
         # the spans' own gates allow a tolerance and a connector the
@@ -369,13 +377,33 @@ def try_crossover(pcb_data, diff_pair, config, obstacles, base_obstacles, unrout
         if why:
             if verbose:
                 print(f"    crossover result: {why} -- rejected")
-            continue
+            return None
         if verbose:
             print(f"  Crossover: routed at ({V[0]:.2f},{V[1]:.2f}) {L1}->{L2} "
-                  f"after {attempts} attempt(s)")
+                  f"after {n} attempt(s)")
         res['crossover'] = {'at': (round(V[0], 4), round(V[1], 4)), 'layers': (L1, L2),
                             'first': first, 'kind': kind}
         return res
+
+    # Main's search first, unchanged, so a pair it routes keeps its crossover;
+    # only a pair it leaves unrouted gets the second, with a budget of its own,
+    # never retrying an option the first already routed.
+    done = set()
+    attempts = 0
+    for search in (in_turn, rounds):
+        spent = 0
+        for site, opt in search():
+            if spent >= MAX_SITE_ATTEMPTS:
+                break
+            key = (round(site[1][0], 6), round(site[1][1], 6), site[3], opt[0], opt[1])
+            if key in done:
+                continue
+            done.add(key)
+            spent += 1
+            attempts += 1
+            res = attempt(site, opt, attempts)
+            if res is not None:
+                return res
     if verbose:
         print(f"  Crossover: no site routed ({tried} geometry option(s), {attempts} routed attempt(s))")
     return None

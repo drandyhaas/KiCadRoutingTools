@@ -16,9 +16,10 @@ hands. Two things kept it from pairs that need it:
 
 This drives try_crossover in process (a synthetic six-layer board, a
 centreline with a corner before its long run, and a span router that records
-where it was sent and fails): the attempts must reach several sites, and
-every run site's entry must keep the router's setback plus a grid step of
-straight run before it.
+where it was sent and fails). Main's search runs first, unchanged, so a pair
+it routes keeps its crossover; only a pair it leaves unrouted gets the second
+search, whose attempts must reach several sites, every run site's entry
+keeping the router's setback plus a grid step of straight run before it.
 
     python3 -X utf8 tests/test_1055_crossover_reach.py
 """
@@ -89,16 +90,21 @@ def part_a(td):
     with contextlib.redirect_stdout(io.StringIO()):
         res = dpc.try_crossover(pcb, pair, cfg, obs, obs, [], natural, route_fn)
     check('no attempt is shipped (the span router fails every one)', res is None)
-    check(f'the budget is spent: {dpc.MAX_SITE_ATTEMPTS} attempts', len(entries) == dpc.MAX_SITE_ATTEMPTS,
-          f'{len(entries)}')
-    sites = sorted({(round(x, 3), round(y, 3)) for x, y in entries})
+    M = dpc.MAX_SITE_ATTEMPTS
+    check(f'both searches spend their budget: {2 * M} attempts', len(entries) == 2 * M, f'{len(entries)}')
+    first, second = entries[:M], entries[M:]
+    # The first search is main's, unchanged, so a pair it routes keeps its
+    # crossover: one site's layer choices before the next site.
+    check("the first search is main's: its attempts stand at one site",
+          len({(round(x, 3), round(y, 3)) for x, y in first}) == 1, f'{sorted(set(first))}')
+    sites = sorted({(round(x, 3), round(y, 3)) for x, y in second})
     # Mutation: one site's layers before the next site (the old loop) -- all
     # eight attempts stand at the run's first site.
-    check('the attempts reach at least three sites along the path', len(sites) >= 3, f'{sites}')
+    check('the second search reaches at least three sites along the path', len(sites) >= 3, f'{sites}')
     setback = cfg.diff_pair_centerline_setback or (cfg.track_width + cfg.diff_pair_gap) / 2 * 4
-    room = min(x - corner[0] for x, _y in entries)
+    room = min(x - corner[0] for x, _y in second)
     # Mutation: the entry on the run's first point (no approach room) -- 0.0.
-    check('every entry keeps the router setback plus a grid step of run before it',
+    check("every entry of the second search keeps the router setback plus a grid step of run before it",
           room >= setback + cfg.grid_step - 1e-6, f'{room:.3f} < {setback + cfg.grid_step:.3f}')
     pts = natural['centerline']
     total = sum(math.hypot(q[0] - p[0], q[1] - p[1]) for p, q in zip(pts, pts[1:]))
@@ -107,8 +113,8 @@ def part_a(td):
     def to_an_end(e):
         a = to_corner + (e[0] - corner[0])
         return min(a, total - a)
-    check('the first attempt is at the site nearest an end of the path',
-          to_an_end(entries[0]) <= min(to_an_end(e) for e in entries) + 1e-6, f'{entries[0]}')
+    check('the second search starts at the site nearest an end of the path',
+          to_an_end(second[0]) <= min(to_an_end(e) for e in second) + 1e-6, f'{second[0]}')
 
 
 def main():
