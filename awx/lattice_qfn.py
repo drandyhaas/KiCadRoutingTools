@@ -94,10 +94,12 @@ PLAN_TARGETS = 0
 # pair's pitch of it (its TUBE: lay_pair), its via beside the first's where the two keep their order -- out on one
 # layer, side by side at the boundary, no other lane's exit between them, with the hand its legs arrive at their
 # destination with (hand(): two tracks side by side keep it end to end, so a pair whose pins stand the other way
-# round crosses inside the lattice). Every lane's exit is priced so (make_exit: PAIR_X); the state's worth counts a
-# pair not so as what must not be, after a lane with no way (est); a pair laid together is moved by no other lane. A
-# pair whose pins do not stand side by side, or that cannot be laid so, is reported with why. Its width and gap: its
-# net class's or a rule's (pair_geometry). 0 off)
+# round crosses inside the lattice), and on its destination's layer where its destination is two bare pads on one
+# (pair_dest_layer). A pair that keeps its order has its first leg kept off its mate's front (front), so the second
+# is never boxed in behind the first. Every lane's exit is priced so (make_exit: PAIR_X); the state's worth counts a
+# pair not so as what must not be, after a lane with no way, a pair with a leg not out the worst (est); a pair laid
+# together is moved by no other lane. A pair whose pins do not stand side by side, or that cannot be laid so, is
+# reported with why. Its width and gap: its net class's or a rule's (pair_geometry). 0 off)
 PAIRS = 1
 PAIR_X = 50.0           # (a pair out on two layers, apart, another lane between, in the other order: in a lane's exit's
 #                         price, as lattice_ends prices a pair's tips apart; in the state's worth, what must not be)
@@ -255,10 +257,22 @@ class QfnLanes:
             if ends and k in ends:
                 self.dest[k] = End(*ends[k])
         self.lanes = sorted(self.pad)
+        # (each lane's DESTINATION LAYER: its destination's one copper layer, where its destination is a bare pad of a part
+        # with no lattice of its own -- the layer the route after reaches the pad on with no via in it; a partner's
+        # pads and the ends its lattice left are the partner's to decide)
+        self.pad_dest = {}
+        for k in self.lanes:
+            q = self.dest[k]
+            if isinstance(q, End) or q.drill or q.component_ref in (partners or ()):
+                continue
+            ls = [l_ for l_ in q.layers if l_ in self.layers]
+            if len(ls) == 1:
+                self.pad_dest[k] = ls[0]
         # ---- PAIRS: the board's diff pairs whose two pins stand side by side here, each one unit -- of the plan too
         self.pairs, self.mate, self.pair_why, self.pair_geo, self.pair_sg, self.pair_swap = [], {}, {}, {}, {}, {}
         self.together, self.tube_for, self.only, self.pair_first, self.pair_note, self._geo = set(), {}, {}, {}, {}, {}
         self.pin_hand, self.unpin = {}, False
+        self.front_for, self._front = {}, {}         # (lay_pair: a first leg -> its mate, kept off the mate's front)
         if PAIRS:
             self.read_pairs(pcb, rules)
         self.hplan = LP.plan(pcb, ref, self.layers, rules, pairs=[(pn, nn, self.pair_sg[(pn, nn)]) for pn, nn in self.pairs]) \
@@ -588,7 +602,21 @@ class QfnLanes:
             return f'{abs(d):.2f} mm apart'
         if self.pair_sg[key] and d * self.pair_sg[key] < 0:
             return 'in the other order than its destination'
+        dl = self.pair_dest_layer(key)
+        if dl is not None and ep[0] != dl:
+            return f'on another layer ({ep[0]}) than its destination ({dl})'
         return None
+
+    def pair_dest_layer(self, key):
+        """THE DESTINATION'S LAYER: the layer pair `key` leaves on where it can -- its two destination pads' one copper
+        layer (pad_dest), which the route after reaches with no via in a pad. A pair arriving on another has its pads
+        swapped onto that layer by the route after, a via in each pad, and a pair so swapped may not couple. None where
+        the pads are a partner's, drilled, on two layers or on two different ones, or where the pair must cross inside
+        and they are on the pads' layer (a crossed pair's legs each take a via, out beneath it)"""
+        dl = self.pad_dest.get(key[0])
+        if dl is None or dl != self.pad_dest.get(key[1]) or (self.pair_swap[key] and dl == self.R.pad_layer):
+            return None
+        return dl
 
     def room_beside(self, L, side, lo, hi):
         """for each edge point (R.s_row's order): a free edge point of layer L -- open to a track, no lane on it -- `lo`
@@ -739,11 +767,11 @@ class QfnLanes:
 
     def lay_pair(self, k, first=None, deep=0, apart_ok=True):
         """lane k's PAIR laid again together: both legs off, the first (`first`, else the one laid first last time, else
-        the pair's P) laid as a lane is (do) -- its exit priced for room beside it for its mate --, then the second within
-        the pair's tube round it (tube_mask), its via beside the first's (beside_via). Where the second finds no way so,
-        the other leg first; and where neither, `apart_ok`: the second laid as a lane is, beside its mate's exit as its
-        price asks, and the pair said laid apart (pair_note). True where both are out; laid together, no other lane
-        moves them (together)"""
+        the pair's P) laid as a lane is (do) -- its exit priced for room beside it for its mate, and, where the pair keeps
+        its order, off its mate's front (front) --, then the second within the pair's tube round it (tube_mask), its via
+        beside the first's (beside_via). Where the second finds no way so, the other leg first; and where neither,
+        `apart_ok`: the second laid as a lane is, beside its mate's exit as its price asks, and the pair said laid apart
+        (pair_note). True where both are out; laid together, no other lane moves them (together)"""
         R = self.R
         key = self.pair_key(k)
         firsts = [first] if first else [self.pair_first.get(key, key[0])]
@@ -759,8 +787,19 @@ class QfnLanes:
             if b in alone_no:
                 self.do(a, deep)
                 break
-            if not self.do(a, deep):
-                alone_no.add(a)
+            # (A PAIR THAT KEEPS ITS ORDER: its first leg kept off its mate's front -- the way straight out of the mate's pin
+            # to the boundary -- so it never runs across in front of the mate and boxes it in behind it, out of reach of
+            # its tube; a first leg with no way so is no leg with no way alone)
+            fr_ = not self.pair_swap[key]
+            if fr_:
+                self.front_for = {a: b}
+            try:
+                ok_a = self.do(a, deep)
+            finally:
+                self.front_for = {}
+            if not ok_a:
+                if not fr_:
+                    alone_no.add(a)
                 continue
             self.tube_for[b] = a
             try:
@@ -1322,8 +1361,10 @@ class QfnLanes:
             # it, PAIR_APART in vias)
             # (two adjacent on one layer in the other order -- legs that must cross and found no way to, inside -- are
             # less than two apart: the route after crosses them where it can)
-            bad = sum(0 if st_ is None else 1 if st_.startswith('in the other order') else 2
-                      for st_ in (self.pair_state(key, E) for key in self.pairs if key[0] in E and key[1] in E))
+            # (a pair with a leg not out is the worst a pair can stand: worse than its two legs out but not as a pair, so
+            # a lane's no way is never moved onto a pair's leg to spare the pair being read)
+            bad = sum(0 if st_ is None else 1 if st_.startswith(('in the other order', 'on another layer')) else 3 if st_ == 'a leg not out'
+                      else 2 for st_ in (self.pair_state(key, E) for key in self.pairs))
             v += PAIR_APART * sum(1 for key in self.pairs if key[0] in E and key[1] in E and self.name[key[0]] not in self.together)
             return (miss + lost, bad, round(v, 6), x, round(fine, 6))
         return (miss + lost, round(v, 6), x, round(fine, 6))
@@ -1444,8 +1485,28 @@ class QfnLanes:
         return {'cost': cost, 'pts': [(lay[li], (i, j)) for li, i, j in pts], 'via': via, 'exit': (lay[xl], (xi, xj))}
 
     def forbid_of(self, k):
-        """the points lane k may not stand on: the other lanes' corridors and held starts and ways (forbid0)"""
-        return set(self.forbid0[k])
+        """the points lane k may not stand on: the other lanes' corridors and held starts and ways (forbid0), and its mate's
+        front while it is laid as its pair's first leg (lay_pair)"""
+        f = set(self.forbid0[k])
+        m_ = self.front_for.get(k)
+        if m_ is not None:
+            f |= self.front(m_)
+        return f
+
+    def front(self, k):
+        """lane k's FRONT: the lattice's points within a track and a clearance (less a step) of the way straight out of its
+        pin to the boundary"""
+        R, memo = self.R, self._front
+        if k not in memo:
+            b = R.ball[self.pad[k].pad_number]
+            d = RE._NRM[R.pin_face[self.pad[k].pad_number]]
+            pts, p = [], b
+            while 0 <= p[0] < R.ni and 0 <= p[1] < R.nj:
+                pts.append(p)
+                p = (p[0] + d[0], p[1] + d[1])
+            tt = max(self.rules['fan_track'], self.rules['track']) + self.rules['clearance']
+            memo[k] = self.near_pts(pts, tt - max(R.sx, R.sy)) - self.corr[k]
+        return memo[k]
 
     def do(self, k, deep=0, inn=None):
         """lane k laid again -- lattice_group.solve_array's do(): its cheapest way, the lanes it stands on moved and laid

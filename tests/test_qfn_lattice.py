@@ -18,6 +18,13 @@
    the bench's own reading of the exits (qfn_bench.pair_exits). A crossed pair is among them, and its legs cross. The
    legs are drawn at the pair's class width, and the board is DRC-clean. The witness: with pairs off
    (lattice_qfn.PAIRS 0) the bench's reading finds pairs that do not.
+5. A PAIR BOUND FOR BARE PADS on one layer leaves on that layer (lattice_qfn.pair_dest_layer), on a 0.5 mm QFN-32
+   two-layer pair bench, DRC-clean; the witness: with the rule off a pair leaves on the other layer.
+6. A PAIR WITH A LEG NOT OUT is worth less than its legs out on two layers with another lane left in (the state's worth).
+7. A PAIR'S FIRST LEG OFF ITS MATE'S FRONT (lattice_qfn.QfnLanes.front): a pair that keeps its order never has its first
+   leg run across in front of its mate's pin. On a 0.4 mm QFN-48 bench (built with its pours) whose nets go to two
+   two-row connectors, every pair of every part is laid together, DRC-clean; the witness: with the front not kept, a
+   pair's first leg boxes its mate in and the pair is laid apart.
 """
 import contextlib
 import io
@@ -110,6 +117,137 @@ def in_band(board, poly, layer, before):
         if area.distance(shapely.Point(v.x, v.y)) < v.size / 2 + 1e-6:
             hits.append(('via', round(v.x, 3), round(v.y, 3)))
     return hits
+
+
+def pair_bench(td, family, order):
+    """a generated pair bench: (board path, spec, parsed board)"""
+    raw = os.path.join(td, f'{family}.kicad_pcb')
+    subprocess.run([sys.executable, os.path.join(ROOT, 'tests', 'stress', 'qfn_synth', 'synth_qfn.py'), raw,
+                    '--family', family, '--order', order, '--seed', '0', '--fill', '0.5'], check=True, capture_output=True)
+    run_utils.evidence(raw, f'the generated {family} bench')
+    with open(raw[:-len('.kicad_pcb')] + '.json') as fh:
+        spec = json.load(fh)
+    return raw, spec, parse(raw)
+
+
+def lanes_of(pcb, spec):
+    """the QFN's lanes (lattice_qfn.QfnLanes) as the CLI builds the first part's, prepared, not laid"""
+    import lattice_qfn
+    import qfn_lattice
+    sz = dict(clearance=spec['clearance'], track_width=spec['track'], via_diameter=spec['via'], via_drill=spec['drill'])
+    was = lattice_qfn.PLAN_TARGETS
+    try:
+        lattice_qfn.PLAN_TARGETS = 1
+        return lattice_qfn.QfnLanes(pcb, spec['ref'], list(pcb.board_info.copper_layers),
+                                    qfn_lattice.lattice_rules(sz, qfn_lattice.grid_for(pcb, spec['ref']), {}), log=lambda *a, **k: None)
+    finally:
+        lattice_qfn.PLAN_TARGETS = was
+
+
+def pair_on_its_pads_layer():
+    """5. A PAIR BOUND FOR BARE PADS LEAVES ON THEIR LAYER: a pair whose two destination pads stand on one copper layer, on
+    a part with no lattice of its own, leaves the lattice on that layer where it can be laid there (lattice_qfn.
+    pair_dest_layer, a pair out on another layer is not as a pair should be) -- the route after then reaches its pads
+    with no via in them. On a two-layer bench a pair bound for pads on the pads' layer leaves on the far layer otherwise,
+    its vias side by side (the witness: the rule off).
+    6. A PAIR WITH A LEG NOT OUT IS THE WORST A PAIR CAN STAND: with as many lanes out, the state that leaves a pair's
+    leg in is worth less than the one that leaves another lane in and the pair out but not as a pair"""
+    import lattice_qfn
+    print('5. a pair bound for bare pads leaves on their layer')
+    with tempfile.TemporaryDirectory() as td:
+        raw, spec, pcb = pair_bench(td, 'q32p5dp', 'random')
+        names = {n.name: n for n in pcb.nets.values()}
+
+        def dest_layer(net):
+            n_ = names[net]
+            me = [p for p in n_.pads if p.component_ref == spec['ref']]
+            q = min((p for p in n_.pads if p.component_ref != spec['ref']),
+                    key=lambda q_: ((q_.global_x - me[0].global_x) ** 2 + (q_.global_y - me[0].global_y) ** 2, q_.component_ref))
+            ls = [l_ for l_ in q.layers if l_ in pcb.board_info.copper_layers]
+            return ls[0] if len(ls) == 1 and not q.drill else None
+
+        def bound(g):
+            """{pair: (its destination's layer, the layer it leaves on)} of the pairs bound for bare pads it can reach"""
+            pad_layer = pcb.footprints[spec['ref']].pads[0].layers[0]
+            out = {}
+            for k, v in (g['parts'][spec['ref']].get('pairs') or {}).items():
+                dl = {dest_layer(n_) for n_ in v['nets']}
+                if len(dl) == 1 and None not in dl and not (v.get('crossed') and dl == {pad_layer}):
+                    out[k] = (dl.pop(), v.get('layer'))
+            return out
+        g = lattice(raw, os.path.join(td, 'pads.kicad_pcb'), [spec['ref']], spec)
+        b = bound(g)
+        ok('the bench has pairs bound for bare pads on one layer', len(b) >= 1, b)
+        ok('each leaves on its destination\'s layer', b and all(d == L for d, L in b.values()), b)
+        bad = drc(os.path.join(td, 'pads.kicad_pcb'), spec)
+        ok('DRC-clean at the bench\'s sizes', not bad, [(r_.get('type'), r_.get('message', '')[:80]) for r_ in bad[:5]])
+        was = lattice_qfn.QfnLanes.pair_dest_layer
+        try:
+            lattice_qfn.QfnLanes.pair_dest_layer = lambda self, key: None
+            g0 = lattice(raw, os.path.join(td, 'pads_off.kicad_pcb'), [spec['ref']], spec)
+        finally:
+            lattice_qfn.QfnLanes.pair_dest_layer = was
+        b0 = bound(g0)
+        ok('witness: the rule off, a pair leaves on another layer', any(d != L for d, L in b0.values()), b0)
+        print('6. a pair with a leg not out is the worst a pair can stand')
+        Q = lanes_of(pcb, spec)
+        Q.solve()
+        E = Q.exits()
+        key = next((k for k in Q.pairs if k[0] in E and k[1] in E), None)
+        lone = next((j for j in Q.lanes if j in E and j not in Q.mate), None)
+        ok('a pair out and a lane out to trade', key is not None and lone is not None, (key, lone))
+        if key is not None and lone is not None:
+            other = next(L for L in Q.lays if L != E[key[1]][0])
+            leg_in = {k: e for k, e in E.items() if k != key[1]}
+            lane_in = {k: e for k, e in E.items() if k != lone}
+            lane_in[key[1]] = (other,) + tuple(E[key[1]][1:])
+            ex0 = Q.exits
+            try:
+                Q.exits = lambda: leg_in
+                w_leg = Q.est()
+                Q.exits = lambda: lane_in
+                w_lane = Q.est()
+            finally:
+                Q.exits = ex0
+            ok('as many lanes out either way', w_leg[0] == w_lane[0], (w_leg, w_lane))
+            ok(f'a pair\'s leg left in is worth less than its legs out on two layers and a lane in ({w_leg[:2]} > {w_lane[:2]})',
+               w_leg > w_lane, (w_leg, w_lane))
+
+
+def first_leg_off_mates_front():
+    """7. A PAIR'S FIRST LEG OFF ITS MATE'S FRONT: while a pair that keeps its order is laid together, its first leg keeps
+    off the way straight out of its mate's pin to the boundary (lattice_qfn.QfnLanes.front) -- run across in front of
+    it, the first boxes its mate in behind it, out of reach of the pair's tube, and the pair is laid apart. On a bench
+    built as qfn_bench builds it (its pours laid), every pair of every part is laid together; with the front not kept
+    (the witness) one is laid apart"""
+    import lattice_qfn
+    sys.path.insert(0, os.path.join(ROOT, 'tests', 'stress', 'qfn_synth'))
+    import qfn_bench
+    print('7. a pair\'s first leg keeps off its mate\'s front')
+    with tempfile.TemporaryDirectory() as td:
+        with contextlib.redirect_stdout(io.StringIO()):
+            raw, spec = qfn_bench.build('q48p4dp/conn:2/0', td)
+        run_utils.evidence(raw, 'the built q48p4dp bench')
+        pcb = parse(raw)
+        import lattice_array as RE
+        rows = sorted(r for r, fp in pcb.footprints.items() if r != spec['ref'] and len(fp.pads) > 4 and RE.qfn_geometry(fp) is not None)
+        ok('the bench\'s nets go to row parts with lattices of their own', len(rows) >= 2, rows)
+
+        def apart(g):
+            return sorted(f'{ref}:{k}' for ref, r_ in g['parts'].items() for k, v in (r_.get('pairs') or {}).items()
+                          if 'together' in v and not v['together'])
+        g = lattice(raw, os.path.join(td, 'front.kicad_pcb'), [spec['ref']] + rows, spec)
+        n_pairs = sum(1 for r_ in g['parts'].values() for v in (r_.get('pairs') or {}).values() if 'together' in v)
+        ok(f'every pair of every part laid together ({n_pairs})', n_pairs >= len(spec['pairs']) and not apart(g), apart(g))
+        bad = drc(os.path.join(td, 'front.kicad_pcb'), spec)
+        ok('DRC-clean at the bench\'s sizes', not bad, [(r_.get('type'), r_.get('message', '')[:80]) for r_ in bad[:5]])
+        was = lattice_qfn.QfnLanes.front
+        try:
+            lattice_qfn.QfnLanes.front = lambda self, k: set()
+            g0 = lattice(raw, os.path.join(td, 'nofront.kicad_pcb'), [spec['ref']] + rows, spec)
+        finally:
+            lattice_qfn.QfnLanes.front = was
+        ok('witness: the front not kept, a pair is laid apart', apart(g0), apart(g0))
 
 
 def main():
@@ -220,6 +358,8 @@ def main():
             lattice_qfn.PAIRS = was
         ex0 = qfn_bench.pair_exits(g0, pcb, spec)
         ok('witness: pairs off, the exits read otherwise', any(x not in ('ok', 'undecided') for v in ex0.values() for x in v.values()), ex0)
+    pair_on_its_pads_layer()
+    first_leg_off_mates_front()
     print('PASS' if not FAILS else f'FAILED: {FAILS}')
     return 1 if FAILS else 0
 
