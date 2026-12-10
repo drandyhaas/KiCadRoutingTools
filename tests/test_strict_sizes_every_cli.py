@@ -9,10 +9,13 @@ They now end through the shared `fab_tiers.finish_design_rules`.
 
 Per CLI, a WITNESS run that narrows and a CONTROL run that does not:
 
-  * bga_fanout / qfn_fanout: real escalations -- glasgow U30's and U1's
-    under-pad via-in-pad clamp steps the via down to the advanced floor.
+  * bga_fanout / qfn_fanout: real escalations -- glasgow U30's under-pad
+    via-in-pad clamp, and qfn_csi_underpad_diff U1's (a QFN-48 at 0.5 mm
+    pitch, four sub-0.45 mm pads), step the via down to the advanced floor.
     Controls: the same U30 command under --escalation off (test_1217's), and
-    U1's default stub escape, which narrows nothing.
+    U1's default stub escape, which narrows nothing. (The QFN rows ran on
+    glasgow U1 until its under-pad search took minutes -- past 900 s on a
+    slow host; the small board's run is the same clamp in under a second.)
   * route_planes / repair_planes: neither narrows anything on a board small
     enough for this suite, so the witness is INJECTED: a sitecustomize
     records one ledger row right after the CLI sets its policy
@@ -32,6 +35,8 @@ Per CLI, a WITNESS run that narrows and a CONTROL run that does not:
 Witness, with --strict-sizes: exit 3, saying why (FAILS on bb5943a0: exit 0).
 Witness, without it: exit 0, and the line is printed.
 Control, with --strict-sizes: exit 0, and neither line appears.
+
+    python3 tests/test_strict_sizes_every_cli.py [row ...]
 """
 import os
 import shutil
@@ -109,7 +114,7 @@ def _control(argv, env, what):
     print(f"  ok  {what}: control exits 0 and prints no Design rules line")
 
 
-def t_fanouts(td):
+def t_bga(td):
     g = _copy('glasgow_revC.kicad_pcb', td)
     bga = PY + [tool('bga_fanout.py'), g, '-o', os.path.join(td, 'bga.kicad_pcb'),
                 '--component', 'U30', '--layers', 'F.Cu', 'In1.Cu', 'In2.Cu',
@@ -121,15 +126,18 @@ def t_fanouts(td):
              unflagged=False)
     _control(bga + ['--escalation', 'off'], tool_env(),
              'bga_fanout --escalation off')
-    qfn = PY + [tool('qfn_fanout.py'), g, '--output',
+
+
+def t_qfn(td):
+    q = _copy('qfn_csi_underpad_diff.kicad_pcb', td)
+    qfn = PY + [tool('qfn_fanout.py'), q, '--output',
                 os.path.join(td, 'qfn.kicad_pcb'), '-c', 'U1']
     _witness(qfn + ['--escape-method', 'underpad', '--allow-via-in-pad'],
-             tool_env(), 'qfn_fanout (via-in-pad clamp to advanced)',
-             unflagged=False)
+             tool_env(), 'qfn_fanout (via-in-pad clamp to advanced)')
     _control(qfn, tool_env(), 'qfn_fanout stub escape')
 
 
-def t_planes_and_diff(td):
+def t_planes(td):
     sf = _copy('splitflap_driver.kicad_pcb', td)
     poured = os.path.join(td, 'poured.kicad_pcb')
     rp = PY + [tool('route_planes.py'), sf, poured, '--nets', 'GND',
@@ -144,6 +152,9 @@ def t_planes_and_diff(td):
                 os.path.join(td, 'repaired.kicad_pcb')]
     _control(rep, tool_env(), 'repair_planes')
     _witness(rep, _env(td, True), 'repair_planes (injected ledger row)')
+
+
+def t_diff(td):
     lv = _copy('lvds_converter_dualclk.kicad_pcb', td)
     _witness(PY + [tool('route_diff.py'), lv, '--output',
                    os.path.join(td, 'diff_lv.kicad_pcb'), '--nets', '/DATA*',
@@ -156,10 +167,12 @@ def t_planes_and_diff(td):
     _witness(diff, _env(td, True), 'route_diff (injected ledger row)')
 
 
+ROWS = [t_bga, t_qfn, t_planes, t_diff]
+
+
 def main():
-    cases = [t_fanouts, t_planes_and_diff]
     want = set(sys.argv[1:])
-    for fn in cases:
+    for fn in ROWS:
         if want and fn.__name__ not in want:
             continue
         td = tempfile.mkdtemp(prefix='tstrict_')
