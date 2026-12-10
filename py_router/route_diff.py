@@ -2546,9 +2546,13 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     # #1742: a pair the fallback routed single-ended because no coupled
     # route fit at its layer widths is tried coupled once more, narrowed to
     # fit, in place of its own fallback copper (put back if none is found)
-    from diff_pair_loop import couple_fallback_pairs_narrowed
+    from diff_pair_loop import couple_fallback_pairs_narrowed, couple_uncoupled_hybrids
     successful += couple_fallback_pairs_narrowed(state, diff_pair_ids_to_route,
                                                  se_fallback_summary)
+    # #1055: a pair the hybrid escape left uncoupled is tried coupled once
+    # more, under the polarity crossover's second search, in place of its
+    # hybrid copper (put back exactly when no coupled, complete route is found)
+    couple_uncoupled_hybrids(state, diff_pair_ids_to_route)
 
     # Report the nets left single-ended (state.diff_pair_single_ended_nets),
     # grouped by WHY (#1764): a pair's far terminals peeled off its coupled
