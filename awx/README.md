@@ -1808,8 +1808,8 @@ vias a draw, the pairs' own counted (748). Of the 9 ends left, 7 are a pair
 whose leg finds no way out of a 0.4 mm QFN at standard sizes, as it found none
 before, and its other end; one pair on two layers with a pour beneath cannot
 cross (a leg has no via place); one leaves on two layers. The lattice takes
-1.3 times as long on the pair benches (512 s against 393 for the 14), 1.75
-times on the slowest, the QFN with those legs.
+1.1 times as long on the pair benches (408 s against 367 for the 14, six at a
+time on one machine), and as long on the slowest within 6%.
 
 ### Building the zynq article
 

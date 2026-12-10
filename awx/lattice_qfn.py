@@ -818,8 +818,10 @@ class QfnLanes:
                     if not ok:
                         tries.setdefault(Lp, 'a leg no way')
                         continue
+                    # (the lanes the try put out laid again -- not those out of none before it: a pair's leg with no
+                    # way laid again rips and lays its mate, try after try, and no try is kept for it)
                     for j in self.lanes:
-                        if self.name[j] not in R.routes:
+                        if self.name[j] not in R.routes and self.name[j] in sn[0][0]:
                             self.relay(j)
                     w_ = self.pair_state(key, self.exits())
                     if tries.get(Lp) in (None, 'a leg no way') or w_ is None:
