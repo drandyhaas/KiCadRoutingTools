@@ -2926,7 +2926,17 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    refuses); otherwise at the chain's clearance as a ceiling, every class
    clamped to it as on the route steps. It needs `ortools`: without it the plan's
    bus row says so, with the `pip install` line, and the chain runs without
-   the step. A board where it finds no bus plans no bus step.
+   the step. A board where it finds no bus plans no bus step. Once the step is
+   kept, every step after it runs with the bus chain's settings
+   (`awx_settings.CHAIN_ENV`, said as the `bus_chain` decision): the route
+   step plans a run's signal nets together with the vias of the supply pads
+   its routes would strand, the route passes after a rung's first may rip any
+   copper the earlier passes laid from a 3,000,000-iteration budget, and the
+   rescue gives a net in k parts 2(k-1) gap tries -- each an opt-in of the
+   shared router, the settings the bus step's chain is developed and judged
+   under (`awx/chain_after_bus.py` runs that same chain on a board a bus step
+   already routed). The bus step itself runs without them, and a setting the
+   environment already gives is kept as it is.
 3. **Fanout**: the part's shape is read from its copper pads, in its own
    frame, one land per pin, with each exposed pad set aside together with the
    pads under it, and each marker (a net-less pad unlike the part's commonest
@@ -3084,7 +3094,9 @@ Options:
   --bus-step, --no-bus-step
                      EXPERIMENTAL: on a board with a ball array, route the
                      buses the bus step (awx/route_bus.py) finds whole, after
-                     the planes and before every fanout (step 2a). Default:
+                     the planes and before every fanout (step 2a), the steps
+                     after a kept bus step running with the bus chain's
+                     settings (awx_settings.CHAIN_ENV). Default:
                      routing_defaults.BUS_STEP, which main ships off.
   --write-fill       Write the shipped board with its zones filled by KiCad's
                      own ZONE_FILLER (needs KiCad's python), so it reads no

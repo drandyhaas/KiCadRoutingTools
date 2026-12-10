@@ -57,14 +57,9 @@ PY = os.path.join(HERE, '..', 'py_router')
 sys.path.insert(0, PY)
 import awx_settings  # noqa: E402  (beside this file; it reads nothing as it is imported)
 
-#: The bus chain's settings (the module's text), each an opt-in of the shared router.
-CHAIN_ENV = {
-    'KICAD_PLAN_TOGETHER': '1',
-    **awx_settings.CHAIN_PLAN_PADS,     # (KICAD_PLAN_TAPS, KICAD_PLAN_TAPS_CUT: the bus step's ask reads the same)
-    'KICAD_AUTOROUTE_LATER_RIP': '1',
-    'KICAD_AUTOROUTE_LATER_ITERATIONS': '3000000',
-    'KICAD_RESCUE_TRIES_BY_PARTS': '1',
-}
+#: The bus chain's settings (the module's text), each an opt-in of the shared router: awx_settings.CHAIN_ENV, the one
+#: definition autoroute's own bus-step chain reads too.
+CHAIN_ENV = awx_settings.CHAIN_ENV
 
 #: KiCad DRC types counted as copper violations in the grade.
 COPPER = {'clearance', 'shorting_items', 'tracks_crossing', 'track_width', 'via_diameter', 'hole_clearance',

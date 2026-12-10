@@ -20,6 +20,21 @@ import os
 #: bus step asks, by one definition
 CHAIN_PLAN_PADS = {'KICAD_PLAN_TAPS': '1', 'KICAD_PLAN_TAPS_CUT': '3'}
 
+#: THE BUS CHAIN'S SETTINGS: what the steps after a kept bus step run with -- each an opt-in of the shared router, off
+#: in a chain with no bus step. The route step plans a run's signal nets together, with the vias of the supply pads its
+#: routes would strand (KICAD_PLAN_TOGETHER, CHAIN_PLAN_PADS); the route passes after a rung's first may rip any copper
+#: the earlier passes laid, from a budget of 3,000,000 iterations (KICAD_AUTOROUTE_LATER_RIP / _ITERATIONS); the rescue
+#: gives a net in k parts 2(k-1) gap tries (KICAD_RESCUE_TRIES_BY_PARTS). autoroute sets them for the steps after its
+#: bus step when it keeps it (Chain.env); chain_after_bus, which runs that chain on a board a bus step already routed,
+#: sets them for its run. One already set in the environment is kept as it is
+CHAIN_ENV = {
+    'KICAD_PLAN_TOGETHER': '1',
+    **CHAIN_PLAN_PADS,
+    'KICAD_AUTOROUTE_LATER_RIP': '1',
+    'KICAD_AUTOROUTE_LATER_ITERATIONS': '3000000',
+    'KICAD_RESCUE_TRIES_BY_PARTS': '1',
+}
+
 _GIVEN = []                 # a stack of the values given: the innermost answers
 # the names read while a stage runs in this process and its run is recorded (stage_memo): each set gets every name
 # asked for, and '*' for a copy of them all

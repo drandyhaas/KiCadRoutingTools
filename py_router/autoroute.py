@@ -581,6 +581,14 @@ def _awx():
     return route_bus
 
 
+def bus_chain_env():
+    """The bus chain's settings (awx_settings.CHAIN_ENV): what the steps after a
+    kept bus step run with, each an opt-in of the shared router."""
+    _awx()
+    import awx_settings
+    return dict(awx_settings.CHAIN_ENV)
+
+
 #: Why the bus step is not run under --keep-placement: route_bus moves the
 #: passives by its arrays (place_fanout_clearance) and has no way to hold them.
 BUS_KEEP_PLACEMENT = ('--keep-placement: no step moves a part, and the bus step '
@@ -1152,6 +1160,9 @@ class Chain(ChainEvents):
         # the chain input's declared minimum clearance, which a relaxed
         # class is measured against (#2060)
         self.board_min = declared_min_clearance(baseline) if baseline else None
+        # settings of the shared router the steps from here on run with (the bus chain's, once a bus step is kept:
+        # run_plan); one the environment already sets is kept as it is (child_env)
+        self.env = {}
 
     def grade(self, board):
         """{'open': n, 'open_nets': [...], 'drc': n} for BOARD, or None when a
@@ -1219,6 +1230,12 @@ class Chain(ChainEvents):
                 and any(k in it.get('type', '') for k in ('segment', 'via', 'track'))
                 for n in (it.get('net1'), it.get('net2')) if n}
 
+    def child_env(self):
+        """A step's environment: this process's, with the chain's own settings (`env`) where it sets none"""
+        env = _child_env()
+        env.update({k: v for k, v in self.env.items() if k not in os.environ})
+        return env
+
     def run(self, kind, args, tag, parent=None, hold=False):
         """Run one tool from the current board to a fresh output; returns
         (output path or None, JSON_SUMMARY dict or None, JSON_SUMMARY_MIN).
@@ -1239,7 +1256,7 @@ class Chain(ChainEvents):
         ev = {'n': self.n, 'tag': tag, 'tool': kind, 'parent': parent,
               'cmd': [os.path.basename(TOOLS[kind])] + argv[5:], 'log': log,
               'board': out, 'input': self.cur}
-        env = _child_env()
+        env = self.child_env()
         if kind == 'bus':
             # (its progress events, at the step's own default -- which it
             # starts empty -- and never in a BUS_EVENTS this process was given)
@@ -1767,6 +1784,14 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
 
     # 2a. the buses, whole, before any other fanout
     h = bus_step(ch, a)
+    if h:
+        # (...and the steps after a kept bus step run with the bus chain's settings -- the ones the bus step's own
+        # chain is developed and judged under (awx_settings.CHAIN_ENV); the bus step itself ran without them)
+        ch.env = bus_chain_env()
+        said = {k: v for k, v in ch.env.items() if k not in os.environ}
+        ch.decide('bus_chain', True, "the steps after the bus step run with the bus chain's settings: "
+                  + (' '.join(f'{k}={v}' for k, v in said.items()) or 'every one already set in the environment'),
+                  env=said)
     served = h['served'] if h else []
     costs = costs_after_bus(ch, h, costs)
 
@@ -2212,21 +2237,29 @@ def route_tags(a):
     return out
 
 
-def _later_args(args):
-    """A route pass after a rung's first, as the environment has it:
+def _later_args(args, given=None):
+    """A route pass after a rung's first, as the environment has it, else as
+    the chain's own settings (GIVEN: Chain.env, read only for a name the
+    environment does not set, and as env_knobs reads it):
     KICAD_AUTOROUTE_LATER_RIP=1 lets it rip any copper the earlier passes
     laid (--rip-existing-nets '*': the glob never selects a protected net nor
     locked copper, and a ripped net's copper comes back if its reroute
     fails); KICAD_AUTOROUTE_LATER_ITERATIONS=N has it search from a budget of
     N iterations (--max-iterations N). Neither set: ARGS as given."""
     args = list(args)
-    if env_knobs.AUTOROUTE_LATER_RIP:
+    given = {k: v for k, v in (given or {}).items() if k not in os.environ}
+    rip = env_knobs.AUTOROUTE_LATER_RIP or given.get('KICAD_AUTOROUTE_LATER_RIP', '') in env_knobs._ON
+    try:
+        its = env_knobs.AUTOROUTE_LATER_ITERATIONS or int(given.get('KICAD_AUTOROUTE_LATER_ITERATIONS') or 0)
+    except ValueError:
+        its = 0
+    if rip:
         if '--rip-existing-nets' in args:
             args.insert(args.index('--rip-existing-nets') + 1, '*')
         else:
             args += ['--rip-existing-nets', '*']
-    if env_knobs.AUTOROUTE_LATER_ITERATIONS:
-        args += ['--max-iterations', str(env_knobs.AUTOROUTE_LATER_ITERATIONS)]
+    if its:
+        args += ['--max-iterations', str(its)]
     return args
 
 
@@ -2367,7 +2400,7 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
                     break
             args = base + ['--layers', *L, '--layer-costs', *(crossing if i else costs)]
             if i:
-                args = _later_args(args)
+                args = _later_args(args, getattr(ch, 'env', None))
             out = route_pass(args, passes[i])
             if ch.last_iterations is not None:
                 spent = (spent or 0) + ch.last_iterations
@@ -2529,8 +2562,9 @@ def main():
                     default=routing_defaults.BUS_STEP,
                     help='EXPERIMENTAL: on a board with a ball array, route the buses '
                          'the bus step (awx/route_bus.py) finds whole, after the planes '
-                         'and before every fanout (step 2a); --no-bus-step leaves every '
-                         'array to the fanouts (default: '
+                         'and before every fanout (step 2a), the steps after a kept bus step '
+                         'running with the bus chain\'s settings (awx_settings.CHAIN_ENV); '
+                         '--no-bus-step leaves every array to the fanouts (default: '
                          + ('on' if routing_defaults.BUS_STEP else 'off')
                          + ', routing_defaults.BUS_STEP)')
     ap.add_argument('--write-fill', action='store_true',

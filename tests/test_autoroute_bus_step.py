@@ -34,8 +34,12 @@
    moves only the parts by the ball arrays the chain fanned out (--near; none
    when the bus step served them all, the step skipped), and every step
    after it prices the planes the plan forbids (the bus step's lanes cross
-   them); after a failed bus step every array is fanned out as usual, the
-   decap step moves the parts by every array and the planes stay forbidden.
+   them) and runs with the bus chain's settings (awx_settings.CHAIN_ENV,
+   Chain.env: the bus step itself without them; a later route pass reads them
+   through _later_args; a name the environment sets is kept), said as a
+   decision; after a failed bus step every array is fanned out as usual, the
+   decap step moves the parts by every array, the planes stay forbidden and no
+   step runs with those settings.
 5. `bus_handoff` on real board files: an array with a new track end on one of
    its pads is served, one without is not, and the nets protected after and
    not before are the ones handed on.
@@ -210,10 +214,12 @@ class Scripted(AP.ChainEvents):
         self.fail = set(fail)
         self.grades = grades or {}
         self.last_iterations = 100
+        self.envs = []
 
     def run(self, kind, args, tag, parent=None, hold=False):
         self.end_step()
         self.calls.append((kind, tag, list(args)))
+        self.envs.append((tag, dict(getattr(self, 'env', None) or {})))
         out = None if tag in self.fail else f'{tag}.kicad_pcb'
         s = ({'escaped': 10, 'failed': 0} if kind in ('bga', 'qfn')
              else self.bus_summary if kind == 'bus' else {})
@@ -380,6 +386,31 @@ def test_run_plan():
                and len(sel) == len(a['pair_nets']) - 2,
                f"route_diff is not given the pair the bus handed on ({len(sel)} nets)")
 
+        # the bus chain's settings: every step after a kept bus step runs with them, the bus step itself without
+        want = AP.bus_chain_env()
+        env_of = dict(ch.envs)
+        expect(want and env_of.get('bus') == {} and env_of.get('fanout_U1') == want and env_of.get('diffpairs') == want,
+               f"the steps after a kept bus step run with the bus chain's settings, the bus step without ({sorted(want)})")
+        expect([d for d in ch.decisions if d['tag'] == 'bus_chain' and d['kept'] is True
+                and d.get('env') == {k: v for k, v in want.items() if k not in os.environ}],
+               "...said as a decision of the chain's, naming them")
+        # the route passes after a rung's first read them as the environment's (_later_args), a set name kept
+        later = AP._later_args(['--x'], want)
+        expect('--rip-existing-nets' in later and later[later.index('--rip-existing-nets') + 1] == '*'
+               and later[later.index('--max-iterations') + 1] == want['KICAD_AUTOROUTE_LATER_ITERATIONS'],
+               f"a later route pass rips and searches as the bus chain's settings say ({later})")
+        expect(AP._later_args(['--x'], {}) == ['--x'], "...and as given with none")
+        real = saved[0].__new__(saved[0])          # (the real Chain: AP.Chain is the script here)
+        real.env = dict(want)
+        os.environ['KICAD_RESCUE_TRIES_BY_PARTS'] = '0'
+        try:
+            got = real.child_env()
+        finally:
+            del os.environ['KICAD_RESCUE_TRIES_BY_PARTS']
+        expect(got.get('KICAD_PLAN_TOGETHER') == want['KICAD_PLAN_TOGETHER']
+               and got.get('KICAD_RESCUE_TRIES_BY_PARTS') == '0',
+               "a step's environment carries the chain's settings, one the environment sets kept as it is")
+
         # the planes: forbidden in the plan, priced in every step after a kept bus step
         def plane_costs(args):
             i = args.index('--layer-costs') + 1
@@ -437,6 +468,8 @@ def test_run_plan():
                f"after a failed bus step every array is fanned out ({tags})")
         decap = next((args for kind, t, args in made[-1].calls if t == 'decap'), [])
         expect(decap and '--near' not in decap, "...and the decap step moves the parts by every array, as without one")
+        expect(not any(e for _t, e in made[-1].envs) and not [d for d in made[-1].decisions if d['tag'] == 'bus_chain'],
+               "...and no step runs with the bus chain's settings")
         fan = next(args for kind, t, args in made[-1].calls if t == 'fanout_U1')
         expect(plane_costs(fan) == plan and handed[-1] == plan
                and not [d for d in made[-1].decisions if d['tag'] == 'planes'],
