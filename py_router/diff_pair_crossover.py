@@ -169,10 +169,16 @@ def _board_clear(segs: Sequence[Segment], vias: Sequence[Via], pcb_data, config)
 
 
 def _sites(centerline: Sequence[Tuple[float, float, int]], span_in: float, span_out: float,
-           margin_start: float, margin_end: float, grid: float):
+           margin_start: float, margin_end: float, grid: float, approach: float = 0.0):
     """Crossover sites along a centreline [(x, y, layer_idx)] in route order:
     (kind, V, u, L1 idx, L2 idx or None, arc position). Dives first, then
-    straight-run sites nearest either end, then the rest of each run."""
+    straight-run sites nearest either end, then the rest of each run.
+
+    A run site keeps `approach` of its run's straight line before its entry
+    pose and after its exit pose: a span arrives at the entry, and leaves the
+    exit, along the run through the router's setback there. An entry on the
+    run's first point leaves the span no straight approach, and it loops round
+    to arrive along the run and lays its legs across each other."""
     pts = [(float(x), float(y), int(L)) for x, y, L in centerline]
     if len(pts) < 2:
         return []
@@ -190,8 +196,8 @@ def _sites(centerline: Sequence[Tuple[float, float, int]], span_in: float, span_
             continue
         u = ((b[0] - a[0]) / seg_len, (b[1] - a[1]) / seg_len)
         step = grid / max(abs(u[0]), abs(u[1]))
-        lo = max(arc[i] + span_in, margin_start + span_in)
-        hi = min(arc[i + 1] - span_out, total - margin_end - span_out)
+        lo = max(arc[i] + span_in + approach, margin_start + span_in)
+        hi = min(arc[i + 1] - span_out - approach, total - margin_end - span_out)
         if hi < lo - 1e-9:
             continue
         # grid-aligned positions along this run (the run starts on a grid point)
@@ -274,16 +280,16 @@ def try_crossover(pcb_data, diff_pair, config, obstacles, base_obstacles, unrout
     src_dir, tgt_dir = natural.get('src_forced'), natural.get('tgt_forced')
     xclr = centreline_extra_clearance(config)
 
-    attempts = 0
     tried = 0
-    for kind, V, u, L1i, L2i_fixed, at in _sites(centerline, span_in, span_out, margin, margin,
-                                                 config.grid_step):
-        if attempts >= MAX_SITE_ATTEMPTS:
-            break
+
+    def options(site):
+        """A site's geometry options that clear the pre-routing checks, in
+        order: each other layer for the crossover's far side (a dive's own
+        layer only), each leg diving first."""
+        nonlocal tried
+        kind, V, u, L1i, L2i_fixed, at = site
         L2s = [L2i_fixed] if L2i_fixed is not None else [i for i in range(len(names)) if i != L1i]
         for L2i in L2s:
-            if attempts >= MAX_SITE_ATTEMPTS:
-                break
             for first in ('P', 'N'):
                 geo = crossover_geometry(V, u, s_in, half, via_half, config.via_size, config.via_drill,
                                          config.track_width, clr, h2h, config.grid_step, first=first)
@@ -305,46 +311,71 @@ def try_crossover(pcb_data, diff_pair, config, obstacles, base_obstacles, unrout
                     continue
                 if _board_clear(segs, vias, pcb_data, config):
                     continue
-                attempts += 1
-                if verbose:
-                    print(f"  Crossover: trying a {kind} site at ({V[0]:.2f},{V[1]:.2f}) {L1}->{L2}, "
-                          f"{first} dives first ({at:.1f} mm along the path)")
-                res = _route_spans(pcb_data, diff_pair, config, obstacles, base_obstacles, unrouted_stubs, route_fn,
-                                   geo, segs, vias, L1i, L2i, u, src_ep, tgt_ep, src_dir, tgt_dir, coord, xclr,
-                                   add_segments_list_as_obstacles, add_vias_list_as_obstacles)
-                if res is None:
+                yield L2i, first, geo, segs, vias
+
+    def rounds():
+        """The routed attempts' order: the budget is spread over the SITES
+        before their layers -- each round takes every site's next option
+        that clears the checks -- so the attempts reach sites along the
+        whole path rather than one site's layer choices."""
+        queues = [(site, options(site)) for site in _sites(centerline, span_in, span_out, margin, margin,
+                                                           config.grid_step,
+                                                           approach=router_setback + config.grid_step)]
+        while queues:
+            live = []
+            for site, opts in queues:
+                opt = next(opts, None)
+                if opt is None:
                     continue
-                all_segs = res['new_segments']
-                all_vias = res['new_vias']
-                if _pn_tracks_cross_full(all_segs, pcb_data, p_id, n_id):
-                    if verbose:
-                        print("    crossover result: P/N tracks cross on one layer -- rejected")
-                    continue
-                p_segs = [s for s in all_segs if s.net_id == p_id]
-                n_segs = [s for s in all_segs if s.net_id == n_id]
-                _necked, hard = _neck_pair_partner_grazes(
-                    p_segs, n_segs, config, pcb_data,
-                    p_vias=[v for v in all_vias if v.net_id == p_id],
-                    n_vias=[v for v in all_vias if v.net_id == n_id])
-                if hard:
-                    if verbose:
-                        print("    crossover result: intra-pair clearance short -- rejected")
-                    continue
-                # the whole result (both spans, their connectors and return
-                # vias, and the crossover) against the board's other copper:
-                # the spans' own gates allow a tolerance and a connector the
-                # router necked can still graze where the crossover joins it
-                why = _board_clear(all_segs, all_vias, pcb_data, config)
-                if why:
-                    if verbose:
-                        print(f"    crossover result: {why} -- rejected")
-                    continue
-                if verbose:
-                    print(f"  Crossover: routed at ({V[0]:.2f},{V[1]:.2f}) {L1}->{L2} "
-                          f"after {attempts} site(s)")
-                res['crossover'] = {'at': (round(V[0], 4), round(V[1], 4)), 'layers': (L1, L2),
-                                    'first': first, 'kind': kind}
-                return res
+                live.append((site, opts))
+                yield site, opt
+            queues = live
+
+    attempts = 0
+    for (kind, V, u, L1i, _L2i_fixed, at), (L2i, first, geo, segs, vias) in rounds():
+        if attempts >= MAX_SITE_ATTEMPTS:
+            break
+        L1, L2 = names[L1i], names[L2i]
+        attempts += 1
+        if verbose:
+            print(f"  Crossover: trying a {kind} site at ({V[0]:.2f},{V[1]:.2f}) {L1}->{L2}, "
+                  f"{first} dives first ({at:.1f} mm along the path)")
+        res = _route_spans(pcb_data, diff_pair, config, obstacles, base_obstacles, unrouted_stubs, route_fn,
+                           geo, segs, vias, L1i, L2i, u, src_ep, tgt_ep, src_dir, tgt_dir, coord, xclr,
+                           add_segments_list_as_obstacles, add_vias_list_as_obstacles)
+        if res is None:
+            continue
+        all_segs = res['new_segments']
+        all_vias = res['new_vias']
+        if _pn_tracks_cross_full(all_segs, pcb_data, p_id, n_id):
+            if verbose:
+                print("    crossover result: P/N tracks cross on one layer -- rejected")
+            continue
+        p_segs = [s for s in all_segs if s.net_id == p_id]
+        n_segs = [s for s in all_segs if s.net_id == n_id]
+        _necked, hard = _neck_pair_partner_grazes(
+            p_segs, n_segs, config, pcb_data,
+            p_vias=[v for v in all_vias if v.net_id == p_id],
+            n_vias=[v for v in all_vias if v.net_id == n_id])
+        if hard:
+            if verbose:
+                print("    crossover result: intra-pair clearance short -- rejected")
+            continue
+        # the whole result (both spans, their connectors and return
+        # vias, and the crossover) against the board's other copper:
+        # the spans' own gates allow a tolerance and a connector the
+        # router necked can still graze where the crossover joins it
+        why = _board_clear(all_segs, all_vias, pcb_data, config)
+        if why:
+            if verbose:
+                print(f"    crossover result: {why} -- rejected")
+            continue
+        if verbose:
+            print(f"  Crossover: routed at ({V[0]:.2f},{V[1]:.2f}) {L1}->{L2} "
+                  f"after {attempts} attempt(s)")
+        res['crossover'] = {'at': (round(V[0], 4), round(V[1], 4)), 'layers': (L1, L2),
+                            'first': first, 'kind': kind}
+        return res
     if verbose:
         print(f"  Crossover: no site routed ({tried} geometry option(s), {attempts} routed attempt(s))")
     return None
