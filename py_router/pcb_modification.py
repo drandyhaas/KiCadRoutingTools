@@ -2381,8 +2381,12 @@ def trim_net_stub_debris(pcb_data: PCBData, net_id: int, result, config,
             result['new_segments'] = [s for s in segs
                                       if id(s) not in rm_seg_ids]
         if swap_segments:
+            _n0 = len(swap_segments)
             swap_segments[:] = [s for s in swap_segments
                                 if id(s) not in rm_seg_ids]
+            if len(swap_segments) < _n0:
+                print(f"    stub-debris trim: {_n0 - len(swap_segments)} "
+                      f"swap segment(s) stripped (no ghost)")
     if rm_via_ids:
         pcb_data.vias = [v for v in pcb_data.vias if id(v) not in rm_via_ids]
         vias = result.get('new_vias')
