@@ -568,11 +568,13 @@ def plane_layers(n):
 RAIL_PLANE_PADS = 10
 
 #: A rail with balls on two ball arrays or more is poured as a region of the
-#: rail layer from this many balls on them in all (shared_rails). A reference
-#: has one or two balls on a chip (a memory's command and data references, a
-#: bank's), four at most on two arrays; a rail of twice that is a supply whose
-#: balls tracks would have to join through both arrays.
-SHARED_RAIL_BALLS = 8
+#: rail layer from this many balls on them in all (shared_rails): one more
+#: than a reference can have. A reference has one or two balls on a chip (a
+#: memory's command and data references, a bank's), four at most on two
+#: arrays, and is joined by a track or two; a net with more balls on the
+#: arrays than that is a supply, whose balls tracks would have to join
+#: through both arrays.
+SHARED_RAIL_BALLS = 5
 
 
 def shared_rails(pcb, rails, census):

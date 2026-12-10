@@ -63,8 +63,8 @@ def test_shared_rails():
         'REF': [('U1', 2), ('U2', 2), ('C1', 7)],        # a reference: two balls each
         'CORE': [('U1', 30), ('C1', 30)],                # one array's own rail
         'IO': [('U3', 12), ('J1', 12)],                  # no ball array at all
-        'BAR': [('U1', 3), ('U2', 5), ('C1', 4)],        # on both, at the bar
-        'FEW': [('U1', 3), ('U2', 4), ('C1', 4)],        # on both, one ball short of it
+        'BAR': [('U1', 2), ('U2', 3), ('C1', 4)],        # on both, at the bar: one more than a reference
+        'FEW': [('U1', 1), ('U2', 3), ('C1', 4)],        # on both, one ball short of it
     })
     rails = [(n.name, len(n.pads)) for n in pcb.nets.values()]
     if not hasattr(AP, 'shared_rails'):
@@ -72,7 +72,7 @@ def test_shared_rails():
         return
     got = AP.shared_rails(pcb, rails, census)
     bar = getattr(AP, 'SHARED_RAIL_BALLS', None)
-    expect(bar == 8, f"the bar: 8 balls on the arrays in all ({bar})")
+    expect(bar == 5, f"the bar: 5 balls on the arrays in all, one more than a reference's four ({bar})")
     expect(got == ['MEM', 'BAR'], f"only the rails with {bar}+ balls on two ball arrays ({got})")
     expect(AP.shared_rails(pcb, [r for r in rails if r[0] not in ('MEM', 'BAR')], census) == [],
            "none when no rail stands on two ball arrays")

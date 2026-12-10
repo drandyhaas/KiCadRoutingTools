@@ -2886,8 +2886,8 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    In1+In2 on 4 layers, In1+In4 on 6, In1+In3+In6 on 8
    (`autoroute.plane_layers`). The first is GND, the second the dominant rail
    (when one reaches 10 pads), any others GND again. A rail with balls on two
-   ball arrays, 8 of them or more (`SHARED_RAIL_BALLS`, twice the four a
-   reference has at most there) -- the supply of what runs between the
+   ball arrays, 5 of them or more (`SHARED_RAIL_BALLS`, one more than the
+   four a reference has at most there) -- the supply of what runs between the
    arrays, a memory's and its controller's I/O bank -- is poured as a REGION
    of the dominant rail's layer (`autoroute.shared_rails`; route_planes'
    split, the dominant rail the layer's sheet): a via under each ball joins
