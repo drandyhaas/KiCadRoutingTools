@@ -19,7 +19,8 @@ the shared router, off in a plain autoroute run:
   - KICAD_RESCUE_TRIES_BY_PARTS=1: the rescue gives a net in k parts 2(k-1) gap tries (docs/rip-up-reroute.md).
 One already set in the environment is kept as it is.
 
-What runs is autoroute's own run_plan, with two of its steps read off the boards instead of run:
+What runs is autoroute's own run_plan -- in the frame of the arrays the bus step served (autoroute.field_frame), as
+autoroute --bus-step runs it -- with two of its steps read off the boards instead of run:
   - the planes step: the pours are read off BUS, as autoroute's --finish reads them (their nets power nets, an inner
     layer with one a plane the first passes keep off);
   - the bus step: what it handed on is read off PRE_BUS and BUS by autoroute.bus_handoff (the arrays it served, not
@@ -212,6 +213,15 @@ def main(argv=None):
             print(f"CHAIN_AFTER_BUS: sizes given: clearance {sizes[0]:g}, track {sizes[1]:g}, via {sizes[2]:g}/"
                   f"{sizes[3]:g} (autoroute's own fine via {a['fine_via']:g}/{a['fine_drill']:g} for fine-pitch "
                   f"escapes)", flush=True)
+        # (the frame of the arrays the bus step served, which the chain after it routes in: autoroute.field_frame,
+        # at the chain's sizes and the field's own via)
+        from kicad_parser import parse_kicad_pcb
+        with contextlib.redirect_stdout(sys.stderr):
+            fr = ar.field_frame(parse_kicad_pcb(board),
+                                ar.field_vias(h['served'], a['via'], a['parts'], a['via'], a['fine_via']),
+                                a['track'], a['clearance'])
+        if fr:
+            a['frame'] = fr
         return a
 
     def bus_step(ch, a):
