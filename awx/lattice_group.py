@@ -1932,7 +1932,9 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
         # each of its tracks -- by their centres, all at once -- are so of every point asked: left out before any is)
         st_x, st_y = np.array([p_.global_x for p_, *_r in stat_]), np.array([p_.global_y for p_, *_r in stat_])
         st_r = np.array([rch_ for _p, rch_, *_r in stat_])
-        st_far = max(1.0, via_s / 2 + clr, trk / 2 + clr) + 1e-6
+        # (a pad's own clearance above the board's -- RE.pad_more -- kept off every other net's end as check_drc grades it)
+        st_more = [RE.pad_more(p_, clr) for p_, *_r in stat_]
+        st_far = max(1.0, via_s / 2 + clr + max(st_more, default=0.0), trk / 2 + clr + max(st_more, default=0.0)) + 1e-6
 
         def static_clash(tr, via, net):
             if not stat_:
@@ -1949,7 +1951,8 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
             for p_, rch_, dr_, ls_, pn_ in (stat_[n_] for n_ in np.nonzero(near)[0].tolist()):
                 if pn_ == net:
                     continue
-                if via is not None and RE.pad_gap(p_, via, rch_) < via_s / 2 + clr - 1e-6:
+                e_ = RE.pad_more(p_, clr)
+                if via is not None and RE.pad_gap(p_, via, rch_, st_far) < via_s / 2 + clr + e_ - 1e-6:
                     return True
                 for a_, b_, L_ in tr:
                     if not (dr_ or L_ in ls_):
@@ -1957,7 +1960,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                     n_ = max(1, int(math.hypot(b_[0] - a_[0], b_[1] - a_[1]) / 0.02))
                     for i_ in range(n_ + 1):
                         q_ = (a_[0] + (b_[0] - a_[0]) * i_ / n_, a_[1] + (b_[1] - a_[1]) * i_ / n_)
-                        if RE.pad_gap(p_, q_, rch_) < trk / 2 + clr - 1e-6:
+                        if RE.pad_gap(p_, q_, rch_, st_far) < trk / 2 + clr + e_ - 1e-6:
                             return True
             return False
         # (A PAD OF ANOTHER PART WITHIN A ROW PART'S OWN BOX, ON ANOTHER FACE, THAT THE FIELD WALLED IN (`far`) -- a
@@ -1980,7 +1983,8 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                             or not (x0_ <= p_.global_x <= x1_ and y0_ <= p_.global_y <= y1_):
                         continue
                     q_ = (p_.global_x, p_.global_y)
-                    if all(o_n == pn_ or RE.pad_gap(o_p, q_, o_r) >= via_s / 2 + clr - 1e-6 for o_p, o_r, _d, _l, o_n in stat_):
+                    if all(o_n == pn_ or RE.pad_gap(o_p, q_, o_r, st_far) >= via_s / 2 + clr + RE.pad_more(o_p, clr) - 1e-6
+                           for o_p, o_r, _d, _l, o_n in stat_):
                         kept_.append((q_, pn_))
         # (...AND A ROW PART'S OWN SUPPLY PIN whose net pours on none of the pin's layers -- a ground pin of a fine-pitch
         # connector between its signal pins, the plane on an inner layer: its way to its net is a via of its own IN the
@@ -2000,7 +2004,8 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                         or p_.pad_type == 'np_thru_hole' or poured_[pn_] & set(p_.layers):
                     continue
                 q_ = (p_.global_x, p_.global_y)
-                if all(o_n == pn_ or RE.pad_gap(o_p, q_, o_r) >= via_s / 2 + clr - 1e-6 for o_p, o_r, _d, _l, o_n in stat_):
+                if all(o_n == pn_ or RE.pad_gap(o_p, q_, o_r, st_far) >= via_s / 2 + clr + RE.pad_more(o_p, clr) - 1e-6
+                           for o_p, o_r, _d, _l, o_n in stat_):
                     kept_.append((q_, pn_))
 
         def place_clash(tr, via, net):

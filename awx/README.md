@@ -1462,7 +1462,12 @@ python3 tests/stress/bus_boards.py --cases kintex,h616 --set GROUP_ENDS_LATTICE=
   (`tests/test_622_lattice_step_cut.py`). A via may stand on a point that
   clears the pads of every layer, other vias by the via's size and the
   clearance, and no filled copper drawing of another net
-  (`check_drc.FilledCopperGate`).
+  (`check_drc.FilledCopperGate`). A pad that declares a clearance of its own
+  above the run's (`pad.local_clearance`: a test point's, a part whose every
+  pad asks more) keeps another net's tracks and vias that much farther off,
+  as check_drc grades it (`lattice_array.pad_more`) -- on the arrays, at a row
+  part's ends and on the layers off the lattice
+  (`tests/test_622_lattice_pad_clearance.py`).
 - **A gap that holds two tracks** (`lattice_array.Array.gaps`). Where the
   board's rules leave room for two or three tracks side by side between two
   balls on the pads' layer, or between two vias beside balls on another

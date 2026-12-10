@@ -32,6 +32,13 @@ def pad_reach(p):
     return p.size_x / 2 if p.shape == 'circle' else math.hypot(p.size_x / 2, p.size_y / 2)
 
 
+def pad_more(p, clr):
+    """how much more than the clearance `clr` pad p keeps another net's copper off: its own clearance
+    (pad.local_clearance -- the pad's override, else its footprint's), of which KiCad holds the larger with the
+    copper's own, as check_drc grades it. 0 for a pad that declares none, or none above `clr`"""
+    return max(0.0, (getattr(p, 'local_clearance', 0.0) or 0.0) - clr)
+
+
 def pad_gap(p, q, reach=None, far=1.0):
     """the distance from point q to pad p's copper AS THE BOARD IS GRADED -- check_drc.point_to_pad_distance: a pad
     turned off the axes, a rounded one, a drawn one -- asked only where the pad is within `far` (else a lower bound,
@@ -209,10 +216,15 @@ class Array:
 
         rch = {id(p): pad_reach(p) for p in near}
         far_ = via / 2 + clr + 0.01
+        # (a pad's own clearance above the board's -- a test point's, a part's override -- is kept off another net's
+        # copper as check_drc grades it: the pad stands that much nearer every point measured against it)
+        more = {id(p): pad_more(p, clr) for p in near}
 
         def gap(p, q):
-            """the distance from point q to pad p's copper, as the board is graded (pad_gap)"""
-            return pad_gap(p, q, rch[id(p)], far_)
+            """the distance from point q to pad p's copper, as the board is graded (pad_gap), less what the pad's own
+            clearance asks above the board's (pad_more)"""
+            e_ = more[id(p)]
+            return pad_gap(p, q, rch[id(p)], far_ + e_) - e_
 
         on = collections.defaultdict(list)
         for p in near:
@@ -226,7 +238,8 @@ class Array:
         # only the rest are measured, each as before)
         t_trk, t_via = trk / 2 + clr - 1e-6, via / 2 + clr - 1e-6
         lim_p, lim_v = max(far_, t_trk, t_via) + 1e-9, max(t_trk, t_via) + 1e-9
-        on_a = {l_: [np.array([getattr(p, a_) for p in on[l_]]) for a_ in ('global_x', 'global_y')] + [np.array([rch[id(p)] for p in on[l_]])]
+        on_a = {l_: [np.array([getattr(p, a_) for p in on[l_]]) for a_ in ('global_x', 'global_y')]
+                + [np.array([rch[id(p)] + more[id(p)] for p in on[l_]])]
                 for l_ in layers}
         v_a = [np.array([v_[k_] for v_ in vias]) for k_ in range(3)]
         h_a = [np.array([h_[k_] for h_ in holes]) for k_ in range(3)]
@@ -294,7 +307,8 @@ class Array:
             past_ = {b_: tuple((m * a_, m * c_) for a_, c_ in ((1, 0), (-1, 0), (0, 1), (0, -1))
                                if (b_[0] + a_, b_[1] + c_) not in self.free[l_]) for b_ in balls_} if m > 1 else {}
             for p in on[l_]:
-                rc = rch[id(p)] + thr
+                thr_ = thr + more[id(p)]
+                rc = rch[id(p)] + thr_
                 i0, i1 = self.span(0, p.global_x - rc, p.global_x + rc, m)
                 j0, j1 = self.span(1, p.global_y - rc, p.global_y + rc, m)
                 for i in range(i0, i1 + 1):
@@ -317,7 +331,7 @@ class Array:
                             if point_to_pad_distance(qa[0], qa[1], p) <= 1e-9 or point_to_pad_distance(qb[0], qb[1], p) <= 1e-9:
                                 continue
                             n_ = max(2, int(ln / 0.01))
-                            if any(point_to_pad_distance(qa[0] + ux * t / n_, qa[1] + uy * t / n_, p) < thr for t in range(1, n_)):
+                            if any(point_to_pad_distance(qa[0] + ux * t / n_, qa[1] + uy * t / n_, p) < thr_ for t in range(1, n_)):
                                 self.cut[l_].add((a, b))
                                 self.cut[l_].add((b, a))
         self.used = {l_: {} for l_ in layers}       # layer -> {point: lane}
@@ -326,6 +340,7 @@ class Array:
         self.share, self.shared = set(), {}         # the nets whose balls may share a via; site -> the balls sharing it
         self.own = self.own_points(own_by)
         self._on, self._t_trk, self._rch = on, t_trk, rch     # (pushed_into_pad: the pads a layer's points are read against)
+        self._more = more                                   # (...and what each pad's own clearance asks above the board's)
 
     def _keep_out(self, pcb, rules):
         """THE BOARD'S KEEP-OUT AREAS kept off the lattice, as the router stamps them (mask_artwork.routing_keepouts: the
@@ -485,6 +500,7 @@ class Array:
         orth = ((1, 0), (-1, 0), (0, 1), (0, -1))
         sites = self.site_ok | set(self.site_nets)
         reach = max(self.hx, self.hy) + self._t_trk + 1e-9
+        more = getattr(self, '_more', {})
         out = {}
         for l_, (ox, oy) in offs.items():
             if ox <= 0 and oy <= 0:
@@ -494,7 +510,7 @@ class Array:
                 continue
             cx = np.array([p.global_x for p in pads])
             cy = np.array([p.global_y for p in pads])
-            rr = np.array([self._rch[id(p)] for p in pads])
+            rr = np.array([self._rch[id(p)] + more.get(id(p), 0.0) for p in pads])
             fr = self.free[l_]
             got = {}
             for pt in fr:
@@ -509,8 +525,8 @@ class Array:
                         continue
                     ends = [self.xy(n_) for n_ in ((pt[0] + 1, pt[1]), (pt[0] - 1, pt[1]), (pt[0], pt[1] + 1), (pt[0], pt[1] - 1))
                             if n_ in fr] or [q2]
-                    if any(segment_to_pad_copper_distance(q2[0], q2[1], e[0], e[1], pads[k]) < self._t_trk
-                           for k in near.tolist() for e in ends):
+                    if any(segment_to_pad_copper_distance(q2[0], q2[1], e[0], e[1], pads[k])
+                           < self._t_trk + more.get(id(pads[k]), 0.0) for k in near.tolist() for e in ends):
                         got[pt] = got.get(pt, 0) | (1 << b)
             if got:
                 out[l_] = got
@@ -989,7 +1005,8 @@ class QfnArray(Array):
                 ends = qs | {self._balls[pn]}
                 for st in [st for st in cut_ if st[0] in ends or st[1] in ends]:
                     (xa, ya), (xb, yb) = self.xy(st[0]), self.xy(st[1])
-                    if all(segment_to_pad_copper_distance(xa, ya, xb, yb, o) >= self._t_trk for o in self._on.get(pl, ())
+                    if all(segment_to_pad_copper_distance(xa, ya, xb, yb, o) >= self._t_trk + self._more.get(id(o), 0.0)
+                           for o in self._on.get(pl, ())
                            if o is not own and abs(o.global_x - xa) < 2 and abs(o.global_y - ya) < 2):
                         cut_.discard(st)
             self.vv = max(via + clr, rules.get('via_drill', 0.0) + rules.get('hole_to_hole', 0.0))
@@ -1132,7 +1149,8 @@ class QfnArray(Array):
                     for q in walk(sign):
                         if self._pad_gap(p, q) <= 1e-9 or abs(q[0] - b0[0]) + abs(q[1] - b0[1]) < (skip or {}).get(p.pad_number, 0):
                             continue
-                        if any(self._pad_gap(o, q) < bar for o in self._near_pads(q) if o.net_id != net):
+                        if any(self._pad_gap(o, q) < bar + self._more.get(id(o), 0.0) for o in self._near_pads(q)
+                               if o.net_id != net):
                             break
                         if any(self._valid(st_, net) and all(_seg_dist(self.xy(st_), *sg_) >= vneed - 1e-9 for sg_, n_ in segs if n_ != net)
                                for st_ in ((q[0] + m * x_, q[1] + m * y_) for x_, y_ in _DIAG if sign * (x_ * a + y_ * c) > 0)):
@@ -1308,7 +1326,7 @@ class QfnArray(Array):
         if key not in memo:
             from check_drc import segment_to_pad_copper_distance
             (xa, ya), (xb, yb) = self.xy(b), self.xy(s)
-            memo[key] = all(segment_to_pad_copper_distance(xa, ya, xb, yb, p) >= self._t_trk
+            memo[key] = all(segment_to_pad_copper_distance(xa, ya, xb, yb, p) >= self._t_trk + self._more.get(id(p), 0.0)
                             for p in self._on.get(self.pad_layer, ()) if p.net_id != net or not net
                             if abs(p.global_x - xa) < 2 and abs(p.global_y - ya) < 2)
         return memo[key]
