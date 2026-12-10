@@ -119,6 +119,58 @@ LAST_HOLE_RULES: List[Dict] = []
 #: placed a via (fanout_fix_kwargs), on both fronts.
 LAST_HOLE_TO_HOLE: List[Tuple[float, float, str]] = []
 
+#: The slack, mm, an exact distance prefilter adds to the reach it keeps
+#: (`_near_indices`): far above float residue, so the copper it drops lies at
+#: least this far outside what any test after it could refuse.
+NEAR_SLACK = 1e-3
+
+
+def _near_indices(cx, cy, reach, x1, y1, x2, y2, need):
+    """The indices, ascending, of the discs (centres `cx`, `cy` and radii
+    `reach`, numpy arrays) that come within `need` (a scalar or an array, one
+    per disc) of the segment (x1, y1)-(x2, y2) -- a point when its ends meet.
+
+    An EXACT prefilter for a loop of clearance tests: a disc it leaves out
+    holds all its object's copper (a pad's `pad_reach`, 0 for a point), and
+    its centre stands farther than reach + need + NEAR_SLACK from the segment,
+    so no test needing `need` or less can refuse it. The caller runs its own
+    test, in its own order, on what this returns, so the first refusal -- and
+    what it names -- is the one the whole loop finds."""
+    import numpy as np
+    dx, dy = x2 - x1, y2 - y1
+    L2 = dx * dx + dy * dy
+    if L2 > 0.0:
+        t = np.clip(((cx - x1) * dx + (cy - y1) * dy) / L2, 0.0, 1.0)
+        ex, ey = cx - (x1 + t * dx), cy - (y1 + t * dy)
+    else:
+        ex, ey = cx - x1, cy - y1
+    return np.nonzero(np.sqrt(ex * ex + ey * ey) - reach < need + NEAR_SLACK)[0]
+
+
+def _boxes_near_segment(bx0, by0, bx1, by1, x1, y1, x2, y2, need):
+    """The indices, ascending, of the boxes (numpy arrays of their corners)
+    within `need` (scalar or per box) of the segment (x1, y1)-(x2, y2), by the
+    gap between the box and the segment's own box -- never more than the
+    distance from anything in the one to anything in the other, so it is an
+    exact prefilter as `_near_indices` is."""
+    import numpy as np
+    gx = np.maximum(0.0, np.maximum(bx0 - max(x1, x2), min(x1, x2) - bx1))
+    gy = np.maximum(0.0, np.maximum(by0 - max(y1, y2), min(y1, y2) - by1))
+    return np.nonzero(np.sqrt(gx * gx + gy * gy) < need + NEAR_SLACK)[0]
+
+
+def _segment_point_distances(ax0, ay0, ax1, ay1, x, y):
+    """Distance from the point (x, y) to each segment (numpy arrays of their
+    ends), for `_near_indices`-style prefilters over tracks."""
+    import numpy as np
+    dx, dy = ax1 - ax0, ay1 - ay0
+    L2 = dx * dx + dy * dy
+    with np.errstate(invalid='ignore', divide='ignore'):
+        t = np.where(L2 > 0.0, ((x - ax0) * dx + (y - ay0) * dy) / np.where(L2 > 0.0, L2, 1.0), 0.0)
+    t = np.clip(t, 0.0, 1.0)
+    ex, ey = x - (ax0 + t * dx), y - (ay0 + t * dy)
+    return np.sqrt(ex * ex + ey * ey)
+
 
 def pad_has_via_escape(pad, segments, vias, escape_layer, copper_layers) -> bool:
     """Does this pad already have the escape a via-drop would give it (#1804)?
@@ -1380,6 +1432,80 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
     # window or an opening larger than its pad is not seen by the pad test.
     _paste_aps = {}
 
+    # The per-object loops below (`via_clears`, `stub_clears_erased`) run per
+    # CANDIDATE, and the board's every pad, track and via is in them: the
+    # exact pad test alone ran 27M times on a 56-pin escape down its ladder.
+    # Each loop now runs its own test, in its own order, only on the objects
+    # `_near_indices` keeps -- those whose copper can come within the widest
+    # requirement the loop prices any of them at (`_pc_max`); the rest cannot
+    # refuse, so every verdict, and what a refusal names, is unchanged.
+    import numpy as _np
+
+    def _arr(vals):
+        return _np.asarray(list(vals), dtype=float)
+    _fv = (_arr(v[0] for v in foreign_vias), _arr(v[1] for v in foreign_vias),
+           _arr(v[2] for v in foreign_vias), _arr(v[4] for v in foreign_vias))
+    _fh = (_arr(h[0] for h in _drilled_pad_holes), _arr(h[1] for h in _drilled_pad_holes),
+           _arr(h[2] for h in _drilled_pad_holes))
+    _ft = tuple(_arr(t[k] for t in foreign_tracks) for k in range(5))
+    _pd_x, _pd_y, _pd_r = (_arr(d[1] for d in _pad_discs), _arr(d[2] for d in _pad_discs),
+                           _arr(d[3] for d in _pad_discs))
+    _pd_lc = _arr(getattr(d[0], 'local_clearance', 0.0) or 0.0 for d in _pad_discs)
+    _pd_net = _np.asarray([d[0].net_id for d in _pad_discs], dtype=_np.int64)
+    _pd_nocu = _np.asarray([_pad_has_no_copper(d[0]) for d in _pad_discs], dtype=bool)
+    _pd_hole = _np.asarray([d[4] is not None for d in _pad_discs], dtype=bool)
+    _pd_drilled = _np.asarray([bool(d[0].drill and d[0].drill > 0) for d in _pad_discs],
+                              dtype=bool)
+    _ev = (_arr(v.x for v in _erased_vias), _arr(v.y for v in _erased_vias),
+           _arr(v.size for v in _erased_vias))
+    _erased_mount_segs = [s for s in _erased_segs if s.layer == footprint.layer]
+    _es = (_arr(min(s.start_x, s.end_x) for s in _erased_mount_segs),
+           _arr(min(s.start_y, s.end_y) for s in _erased_mount_segs),
+           _arr(max(s.start_x, s.end_x) for s in _erased_mount_segs),
+           _arr(max(s.start_y, s.end_y) for s in _erased_mount_segs),
+           _arr(s.width for s in _erased_mount_segs))
+    _ep = (_arr(p.global_x for p in _erased_pads), _arr(p.global_y for p in _erased_pads),
+           _arr(pad_reach(p) for p in _erased_pads),
+           _arr(getattr(p, 'local_clearance', 0.0) or 0.0 for p in _erased_pads))
+    # (what each list is priced at, per other net: the pair clearance's
+    # arguments as the loop passes them)
+    _priced_against = {
+        'via': {(v[3], None) for v in foreign_vias},
+        'track': {(t[5], None) for t in foreign_tracks},
+        'pad': {(d[0].net_id, d[0].pad_type or 'smd') for d in _pad_discs
+                if not _pad_has_no_copper(d[0])},
+        'erased_via': {(v.net_id, None) for v in _erased_vias},
+        'erased_seg': {(s.net_id, None) for s in _erased_mount_segs},
+        'erased_pad': {(p.net_id, p.pad_type or 'smd') for p in _erased_pads},
+    }
+    _pc_max_memo = {}
+
+    def _pc_max(net_id, what):
+        """The widest pair clearance a loop prices `net_id`'s candidate at
+        against any object of another net in its list `what` (0 when there is
+        none): the reach its prefilter keeps."""
+        key = (net_id, what)
+        v = _pc_max_memo.get(key)
+        if v is None:
+            vals = []
+            for n, ptype in _priced_against[what]:
+                if n == net_id:
+                    continue
+                if what == 'via':
+                    vals.append(_pc(net_id, n, (('via',), ('via',))))
+                elif what == 'track':
+                    vals.append(_pc(net_id, n, (('via',), ('track',))))
+                elif what == 'pad':
+                    vals.append(_pc(net_id, n, (('via',), (('pad', ptype),))))
+                elif what == 'erased_via':
+                    vals.append(_spc(net_id, n, types=_TV))
+                elif what == 'erased_seg':
+                    vals.append(_spc(net_id, n, 'track'))
+                else:
+                    vals.append(_spc(net_id, n, types=(('track',), (('pad', ptype),))))
+            v = _pc_max_memo[key] = max(vals, default=0.0)
+        return v
+
     def _paste_hit(vx, vy, net_id):
         if same_net_pad_clearance <= 0:
             return False
@@ -1447,7 +1573,11 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
                                 for qx, qy, qn, qpx, qpy in placed
                                 if qpx is not None and (qpx, qpy) != (qx, qy)]):
             return _refused(why, 'a .kicad_dru hole rule')
-        for fx, fy, fs, fn, fd in foreign_vias:
+        _near = (_near_indices(_fv[0], _fv[1], 0.0, vx, vy, vx, vy, _np.maximum(
+            (via_drill + _fv[3]) / 2 + _h2h,
+            via_size / 2 + _fv[2] / 2 + _pc_max(net_id, 'via'))) if foreign_vias else ())
+        for _i in _near:
+            fx, fy, fs, fn, fd = foreign_vias[_i]
             # The DRILLS are an obstacle whatever the net: hole-to-hole is
             # net-independent (#282/#479 audit gap 2), and on a board whose
             # min_hole_to_hole outgrows via_size + clearance - via_drill it is
@@ -1459,7 +1589,10 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
             if math.hypot(vx - fx, vy - fy) < via_size / 2 + fs / 2 + _pc(
                     net_id, fn, (('via',), ('via',))) - 1e-6:
                 return _refused(why, f"via {_net_label(fn)}")
-        for hx, hy, hd in _drilled_pad_holes:
+        _near = (_near_indices(_fh[0], _fh[1], 0.0, vx, vy, vx, vy,
+                               (via_drill + _fh[2]) / 2 + _h2h) if _drilled_pad_holes else ())
+        for _i in _near:
+            hx, hy, hd = _drilled_pad_holes[_i]
             # Net-independent drill floor vs every drilled pad (slot-exact).
             if math.hypot(vx - hx, vy - hy) < (via_drill + hd) / 2 + _h2h - 1e-6:
                 return _refused(why, 'a drilled pad hole')
@@ -1467,7 +1600,17 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
                      layers=list(_via_cu), net_id=net_id)
         if _paste_hit(vx, vy, net_id):
             return _refused(why, 'a same-net paste opening')
-        for pad, gx, gy, reach, hole in _pad_discs:
+        # (what each pad's test below can refuse within: its own net's only
+        # under a same-net pad via clearance and with no drill, a copperless
+        # pad's at its hole -- kept always -- and any other's at its pair)
+        _need = _np.where(_pd_nocu, _np.where(_pd_hole, _np.inf, -_np.inf),
+                          via_size / 2 + _np.maximum(_pc_max(net_id, 'pad'), _pd_lc))
+        _need = _np.where(_pd_net == net_id,
+                          _np.where(_pd_drilled, -_np.inf, via_size / 2 + same_net_pad_clearance)
+                          if same_net_pad_clearance > 0 else -_np.inf, _need)
+        _near = _near_indices(_pd_x, _pd_y, _pd_r, vx, vy, vx, vy, _need) if _pad_discs else ()
+        for _i in _near:
+            pad, gx, gy, reach, hole = _pad_discs[_i]
             if pad.net_id == net_id:            # own net (incl. via-in-pad) is fine
                 # #581: an active same-net pad via clearance keeps the via that far off every
                 # same-net SMD pad (an open via beside a pad wicks solder), not only out of it.
@@ -1506,7 +1649,11 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
                 continue        # the pad's copper lies inside `reach` of its centre
             if check_pad_via_overlap(pad, _cand, _eff, _via_cu, 0.0)[0]:
                 return _refused(why, f"pad {_pad_label(pad)}")
-        for sx0, sy0, sx1, sy1, sw, sn in foreign_tracks:
+        _near = (_np.nonzero(_segment_point_distances(_ft[0], _ft[1], _ft[2], _ft[3], vx, vy)
+                             < via_size / 2 + _ft[4] / 2 + _pc_max(net_id, 'track')
+                             + NEAR_SLACK)[0] if foreign_tracks else ())
+        for _i in _near:
+            sx0, sy0, sx1, sy1, sw, sn = foreign_tracks[_i]
             if sn == net_id:
                 continue
             if point_to_segment_distance(vx, vy, sx0, sy0, sx1, sy1) \
@@ -1556,8 +1703,11 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
             # centre, the canonical re-run case -- is judged as a degenerate
             # segment and can be rejected for copper it will never emit.
             return True
-        if _gate_via:
-            for v in _erased_vias:
+        if _gate_via and _erased_vias:
+            for _i in _near_indices(_ev[0], _ev[1], 0.0, px, py, vx, vy,
+                                    _ev[2] / 2 + track_width / 2
+                                    + _pc_max(net_id, 'erased_via')):
+                v = _erased_vias[_i]
                 if v.net_id == net_id:
                     continue                # own-net copper is no obstacle
                 if point_to_segment_distance(v.x, v.y, px, py, vx, vy) \
@@ -1570,7 +1720,12 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
             # (:999) only because ITS stubs land there. Measured on U2: the two
             # spellings disagree completely -- `footprint.layer` (F.Cu) finds 25
             # pairs, `layer` (B.Cu) finds 17 DIFFERENT ones.
-            for s in _erased_segs:
+            _near = (_boxes_near_segment(_es[0], _es[1], _es[2], _es[3], px, py, vx, vy,
+                                         _es[4] / 2 + track_width / 2
+                                         + _pc_max(net_id, 'erased_seg'))
+                     if _erased_mount_segs else ())
+            for _i in _near:
+                s = _erased_mount_segs[_i]
                 if s.net_id == net_id or s.layer != footprint.layer:
                     continue
                 if segment_to_segment_distance(px, py, vx, vy,
@@ -1604,7 +1759,10 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
                            width=track_width, layer=footprint.layer,
                            net_id=net_id)
             _tie = _tie_exempt(net_id)
-            for p in _erased_pads:
+            for _i in _near_indices(_ep[0], _ep[1], _ep[2], px, py, vx, vy,
+                                    track_width / 2 + _np.maximum(
+                                        _pc_max(net_id, 'erased_pad'), _ep[3])):
+                p = _erased_pads[_i]
                 if p.net_id == net_id:
                     continue
                 # The net-tie waiver is check_drc's BOTH-condition form. The
