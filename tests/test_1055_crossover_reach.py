@@ -27,8 +27,9 @@ place of its hybrid copper (diff_pair_loop.couple_uncoupled_hybrids).
           ships as it was;
        2. the hybrid is judged uncoupled: the second search replaces it with a
           coupled crossover, DRC clean and connected;
-       3. judged uncoupled, and the second search finds nothing: the hybrid
-          copper is put back exactly as it was.
+       3. judged uncoupled, and neither the second search nor the legs in the
+          other order find anything: the hybrid copper is put back exactly as
+          it was.
 
     python3 -X utf8 tests/test_1055_crossover_reach.py
 """
@@ -142,7 +143,8 @@ def part_a(td):
 #: hybrid escape. Modes after the repo path:
 #:   --uncoupled   the hybrid's copper is judged uncoupled (route_diff's own
 #:                 measure, told so for a hybrid result only)
-#:   --no-second   and the crossover finds nothing under the second search
+#:   --no-second   and the crossover finds nothing under the second search,
+#:                 nor are the legs offered in the other order
 BLIND_DRIVER = r'''
 import os, runpy, sys
 repo = sys.argv[1]
@@ -173,6 +175,9 @@ if '--no-second' in args:
     def _none(*a, **k):
         return None if x.second_search_on() else _try(*a, **k)
     x.try_crossover = _none
+    # ...nor the legs in the other order (test_1055_pair_other_hand's)
+    import diff_pair_hand as h
+    h.other_hand_legs = lambda *a, **k: []
 if os.environ.get('XO_BOARD_DUMP'):
     # the board in memory as the second search leaves it: every segment and
     # via in list order (the end-of-run sync rebuilds it from the results,
@@ -180,8 +185,8 @@ if os.environ.get('XO_BOARD_DUMP'):
     import json
     import diff_pair_loop as dl
     _couple = dl.couple_uncoupled_hybrids
-    def _dumped(state, pairs):
-        n = _couple(state, pairs)
+    def _dumped(state, pairs, *a, **k):
+        n = _couple(state, pairs, *a, **k)
         pcb = state.pcb_data
         with open(os.environ['XO_BOARD_DUMP'], 'w') as fh:
             json.dump({'segs': [[round(s.start_x, 4), round(s.start_y, 4), round(s.end_x, 4),
