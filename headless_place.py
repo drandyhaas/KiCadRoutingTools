@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Run KiCad Routing Tools placement without opening KiCad."""
 
+KRT_TOOL = {'scope': [], 'kind': 'actor'}
+
 import argparse
-import json
+import contextlib
 import os
 import subprocess
 import sys
@@ -17,17 +19,22 @@ for path in (ROOT_DIR, os.path.join(ROOT_DIR, "py_router"),
         sys.path.insert(0, path)
 
 from kicad_routing_plugin.ai_backend import (  # noqa: E402
-    DATASHEET_DIR_ENV, BACKENDS, datasheet_scratch, extract_result_line)
+    DATASHEET_DIR_ENV, BACKENDS, BACKEND_IDS, consume_jsonl,
+    datasheet_scratch, extract_result_line)
 from kicad_routing_plugin.placement_run import (  # noqa: E402
-    PLACEMENT_ALLOWED_TOOLS, build_placement_prompt, create_workdir,
-    parse_placement_result, scan_workdir_outputs, stage_inputs)
+    KEEP_RUNS, PLACEMENT_ALLOWED_TOOLS, PLACEMENT_SUPPORTED_BACKENDS,
+    build_placement_prompt, create_workdir, parse_placement_result, prune_runs,
+    scan_workdir_outputs, stage_inputs)
 
 
-BACKEND_IDS = ("codex", "agy")
+HEADLESS_BACKEND_IDS = tuple(
+    backend_id for backend_id in BACKEND_IDS
+    if backend_id in PLACEMENT_SUPPORTED_BACKENDS)
 MODE_IDS = {"place": "place", "full": "place_route"}
 
 
-def prepare_run(board, backend_id, mode, model=None, effort=None, extra=""):
+def prepare_run(board, backend_id, mode, model=None, effort=None, extra="",
+                datasheet_dir=None):
     """Stage an immutable input copy and return the prepared agent command."""
     board = os.path.abspath(board)
     if not os.path.isfile(board):
@@ -47,21 +54,25 @@ def prepare_run(board, backend_id, mode, model=None, effort=None, extra=""):
         backend, workdir, staged, run_mode, extra=extra)
     cmd = backend.build_cmd(
         cli, prompt, model=model, effort=effort,
-        allowed_tools=PLACEMENT_ALLOWED_TOOLS, add_dirs=(workdir,))
+        allowed_tools=PLACEMENT_ALLOWED_TOOLS, add_dirs=(workdir,),
+        datasheet_dir=datasheet_dir or workdir, working_dir=workdir)
     stdin_payload = None
     if os.name == "nt" and cmd[0].lower().endswith((".cmd", ".bat")):
         cmd, stdin_payload = backend.stdin_prompt(cmd, prompt)
     return backend, workdir, cmd, stdin_payload
 
 
-def run_agent(backend, cmd, stdin_payload):
+def run_agent(backend, cmd, stdin_payload, datasheets=None):
     """Stream one backend run and return its final response text."""
     state = backend.stream_state()
-    with datasheet_scratch() as datasheets:
+    scratch = (contextlib.nullcontext(datasheets) if datasheets
+               else datasheet_scratch())
+    with scratch as datasheets:
         process = subprocess.Popen(
             cmd, cwd=ROOT_DIR,
             env=dict(os.environ, **{DATASHEET_DIR_ENV: datasheets}),
-            stdin=subprocess.PIPE if stdin_payload is not None else None,
+            stdin=(subprocess.PIPE if stdin_payload is not None
+                   else subprocess.DEVNULL),
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, encoding="utf-8", errors="replace", bufsize=1)
         if stdin_payload is not None:
@@ -74,14 +85,9 @@ def run_agent(backend, cmd, stdin_payload):
             daemon=True)
         stderr_thread.start()
         try:
-            for line in process.stdout:
-                try:
-                    event = json.loads(line)
-                except (json.JSONDecodeError, ValueError):
-                    continue
-                text = state.feed(event)
-                if text:
-                    print(text, end="", flush=True)
+            consume_jsonl(
+                process.stdout, state,
+                on_text=lambda text: print(text, end="", flush=True))
         except KeyboardInterrupt:
             process.terminate()
             process.wait()
@@ -97,9 +103,9 @@ def run_agent(backend, cmd, stdin_payload):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description="Auto-place a .kicad_pcb file headlessly using Codex or Agy.")
+        description="Auto-place a .kicad_pcb file with a headless AI backend.")
     parser.add_argument("--board", required=True, help="Input .kicad_pcb file")
-    parser.add_argument("--backend", choices=BACKEND_IDS, default="codex")
+    parser.add_argument("--backend", choices=HEADLESS_BACKEND_IDS, default="codex")
     parser.add_argument("--mode", choices=tuple(MODE_IDS), default="place",
                         help="place = placement only; full = placement + routing")
     parser.add_argument("--model", help="Backend model; omit for its default")
@@ -108,12 +114,15 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     try:
-        backend, workdir, cmd, stdin_payload = prepare_run(
-            args.board, args.backend, args.mode, args.model, args.effort, args.extra)
-        print(f"backend: {backend.label}")
-        print(f"workdir: {workdir}")
-        print("input: input.kicad_pcb (staged copy; original is not modified)\n")
-        result_text = run_agent(backend, cmd, stdin_payload)
+        with datasheet_scratch() as datasheets:
+            backend, workdir, cmd, stdin_payload = prepare_run(
+                args.board, args.backend, args.mode, args.model, args.effort,
+                args.extra, datasheet_dir=datasheets)
+            print(f"backend: {backend.label}")
+            print(f"workdir: {workdir}")
+            print("input: input.kicad_pcb (staged copy; original is not modified)\n")
+            result_text = run_agent(
+                backend, cmd, stdin_payload, datasheets=datasheets)
     except KeyboardInterrupt:
         print("\nCancelled. Partial artifacts remain in the workdir.", file=sys.stderr)
         return 130
@@ -134,6 +143,7 @@ def main(argv=None):
         print(f"blocking: {outputs['blocking']}")
     if outputs.get("summary"):
         print(f"summary: {outputs['summary']}")
+    prune_runs(workdir, args.board, KEEP_RUNS)
     return 0 if outputs.get("board") else 2
 
 

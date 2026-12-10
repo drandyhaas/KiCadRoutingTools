@@ -610,7 +610,7 @@ class PlacementTab(wx.Panel):
         try:
             self._runner.run(prompt, model=model, effort=effort,
                              allowed_tools=PLACEMENT_ALLOWED_TOOLS,
-                             add_dirs=(workdir,))
+                             add_dirs=(workdir,), working_dir=workdir)
         except ValueError as e:
             # #552: a backend can now REFUSE an allowlist it cannot serve
             # (opencode's pinned agent denies edits, and placement writes).

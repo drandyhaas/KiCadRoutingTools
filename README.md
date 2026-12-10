@@ -284,7 +284,7 @@ The plugin provides a full graphical interface for all routing features, running
   <img src="docs/claude_tab.png" alt="AI tab: planned steps, controls, and live transcript" width="700">
 </p>
 
-With Claude Code, [opencode](https://opencode.ai), Codex, or Agy installed, the routing dialog gains AI assistance throughout (the plugin spawns the selected agent CLI headless, streams a live transcript, and fills GUI controls from the results). The **Backend** dropdown on the Auto tab picks the CLI: Claude Code runs Anthropic models; opencode takes `provider/model` strings for many providers; Codex uses `codex exec`; and Agy uses its non-interactive print mode. Claude Code and opencode discover `.claude/skills/`; Codex and Agy are given the selected skill's path explicitly. Codex runs analysis read-only and placement in `workspace-write`; Agy uses `plan` and `accept-edits` respectively. opencode remains read-only through the `pcb-analysis` agent defined in `opencode.json`, so a write-capable request is refused rather than silently downgraded.
+With Claude Code, [opencode](https://opencode.ai), Codex, or Agy installed, the routing dialog gains AI assistance throughout (the plugin spawns the selected agent CLI headless, streams a live transcript, and fills GUI controls from the results). The **Backend** dropdown on the Auto tab picks the CLI: Claude Code runs Anthropic models; opencode takes `provider/model` strings for many providers; Codex uses `codex exec`; and Agy uses its non-interactive print mode. Claude Code and opencode discover `.claude/skills/`; Codex and Agy are given the selected skill's path explicitly. Codex runs in `workspace-write` rooted at the placement workdir (or a disposable datasheet directory for analysis), with network enabled for datasheet lookup. Agy runs in `auto` mode with permissions pre-approved so headless skill commands can execute. opencode remains read-only through the `pcb-analysis` agent defined in `opencode.json`, so a write-capable request is refused rather than silently downgraded.
 
 The tab has two sub-tabs:
 
@@ -297,11 +297,12 @@ The full button-to-skill map is in [Claude Skills - Plugin GUI Integration](docs
 
 #### Headless placement (no KiCad GUI)
 
-Run placement directly against a board file with Codex or Agy. The command
+Run placement directly against a board file with Claude Code, Codex, or Agy. The command
 stages `input.kicad_pcb` under a new `krt_placement/` work directory and writes
 the selected result as `final.kicad_pcb`; it never edits the input board.
 
 ```bash
+python3 headless_place.py --board /path/to/board.kicad_pcb --backend claude --mode place
 python3 headless_place.py --board /path/to/board.kicad_pcb --backend codex --mode place
 python3 headless_place.py --board /path/to/board.kicad_pcb --backend agy --mode full
 ```

@@ -75,32 +75,50 @@ check("opencode argv omits default model/variant",
       "--model" not in cmd and "--variant" not in cmd, str(cmd))
 
 cmd = codex.build_cmd("/usr/bin/codex", "PROMPT", model="gpt-test",
-                      effort="high")
+                      effort="high", datasheet_dir="/tmp/datasheets")
 check("codex analysis argv shape",
       cmd[:2] == ["/usr/bin/codex", "exec"]
-      and cmd[cmd.index("--sandbox") + 1] == "read-only"
+      and cmd[cmd.index("--sandbox") + 1] == "workspace-write"
+      and cmd[cmd.index("--cd") + 1] == "/tmp/datasheets"
+      and "sandbox_workspace_write.network_access=true" in cmd
       and cmd[cmd.index("--model") + 1] == "gpt-test"
       and 'model_reasoning_effort="high"' in cmd
       and cmd[-1] == "PROMPT", str(cmd))
 cmd = codex.build_cmd("codex", "P", allowed_tools="Read,Write",
-                      add_dirs=("/tmp/run",))
-check("codex placement is workspace-write without conflicting approval flag",
+                      add_dirs=("/tmp/run",), working_dir="/tmp/run",
+                      datasheet_dir="/tmp/datasheets")
+check("codex placement confines writes and has no conflicting approval flag",
       cmd[cmd.index("--sandbox") + 1] == "workspace-write"
+      and cmd[cmd.index("--cd") + 1] == "/tmp/run"
       and cmd[cmd.index("--add-dir") + 1] == "/tmp/run"
+      and "/tmp/datasheets" in cmd
       and "--approve-for-me" not in cmd, str(cmd))
 
 cmd = agy.build_cmd("/usr/bin/agy", "PROMPT", model="gemini-test",
                     effort="high")
 check("agy analysis argv shape",
       cmd[:3] == ["/usr/bin/agy", "--print", "PROMPT"]
-      and cmd[cmd.index("--mode") + 1] == "plan"
+      and cmd[cmd.index("--mode") + 1] == "auto"
+      and "--dangerously-skip-permissions" in cmd
       and cmd[cmd.index("--model") + 1] == "gemini-test"
       and cmd[cmd.index("--effort") + 1] == "high", str(cmd))
 cmd = agy.build_cmd("agy", "P", allowed_tools="Write,Edit",
                     add_dirs=("/tmp/run",))
 check("agy placement argv shape",
-      cmd[cmd.index("--mode") + 1] == "accept-edits"
+      cmd[cmd.index("--mode") + 1] == "auto"
+      and "--dangerously-skip-permissions" in cmd
       and cmd[cmd.index("--add-dir") + 1] == "/tmp/run", str(cmd))
+
+cmd = codex.build_cmd("codex.cmd", 'quote " and |', datasheet_dir="C:/tmp")
+stdin_cmd, payload = codex.stdin_prompt(cmd, 'quote " and |')
+check("codex Windows shim prompt moves to stdin",
+      stdin_cmd[-1] == "-" and payload == 'quote " and |'
+      and payload not in stdin_cmd, str(stdin_cmd))
+cmd = agy.build_cmd("agy.cmd", 'quote " and |')
+stdin_cmd, payload = agy.stdin_prompt(cmd, 'quote " and |')
+check("agy Windows shim prompt moves to stdin",
+      payload == 'quote " and |' and payload not in stdin_cmd
+      and "--print" in stdin_cmd, str(stdin_cmd))
 
 # The analysis agent the GUI selects must actually exist in the repo config.
 oc_cfg = json.load(open(os.path.join(os.path.dirname(__file__), "..",
@@ -247,6 +265,23 @@ state = codex.stream_state()
 state.feed({"type": "turn.failed", "error": {"message": "auth failed"}})
 result, error = state.finish(1, "")
 check("codex failure event wins", result is None and error == "auth failed")
+
+state = codex.stream_state()
+t = state.feed({"type": "error", "message": "Reconnecting... 1/5"})
+state.feed({"type": "item.completed", "item": {
+    "type": "agent_message", "text": "RESULT=recovered"}})
+state.feed({"type": "turn.completed"})
+result, error = state.finish(0, "")
+check("codex retry notice does not override completed turn",
+      t and "Reconnecting" in t and error is None
+      and extract_result_line(result) == "recovered")
+
+state = codex.stream_state()
+t = state.feed({"type": "error", "message": "top-level message"})
+result, error = state.finish(0, "")
+check("codex top-level error message is preserved",
+      t and "top-level message" in t and result is None
+      and error == "top-level message")
 
 # ----------------------------------------------------------- agy stream state
 

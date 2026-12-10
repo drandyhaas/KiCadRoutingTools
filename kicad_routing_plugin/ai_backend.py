@@ -285,14 +285,15 @@ class AIBackend:
         raise NotImplementedError
 
     def build_cmd(self, cli_path, prompt, model=None, effort=None,
-                  allowed_tools=None, add_dirs=()):
+                  allowed_tools=None, add_dirs=(), datasheet_dir=None,
+                  working_dir=None):
         """The headless argv streaming one JSON event per stdout line.
 
-        allowed_tools/add_dirs are honored by Claude Code (per-run tool
-        allowlist and extra directories). opencode has no per-run allowlist
-        flag -- its agent config in opencode.json is the equivalent -- so it
-        ignores add_dirs and REFUSES an allowed_tools its pinned agent cannot
-        serve rather than dropping it silently (#552).
+        Backends translate allowed_tools/add_dirs/datasheet_dir/working_dir to
+        their own permission and workspace flags. opencode has no per-run
+        allowlist flag -- its agent config in opencode.json is the equivalent
+        -- so it ignores directories and REFUSES an allowed_tools its pinned
+        agent cannot serve rather than dropping it silently (#552).
         """
         raise NotImplementedError
 
@@ -313,6 +314,22 @@ class _StreamState:
 
     def finish(self, returncode, stderr):
         raise NotImplementedError
+
+
+def consume_jsonl(stream, state, on_event=None, on_text=None):
+    """Feed JSON-object lines to a backend state, ignoring malformed values."""
+    for line in stream:
+        try:
+            event = json.loads(line)
+        except (json.JSONDecodeError, ValueError, TypeError):
+            continue
+        if not isinstance(event, dict):
+            continue
+        if on_event is not None:
+            on_event(event)
+        text = state.feed(event)
+        if text and on_text is not None:
+            on_text(text)
 
 
 # --------------------------------------------------------------------- Claude
@@ -452,7 +469,8 @@ class ClaudeBackend(AIBackend):
         return f"/{skill} {args} — {instructions}"
 
     def build_cmd(self, cli_path, prompt, model=None, effort=None,
-                  allowed_tools=None, add_dirs=()):
+                  allowed_tools=None, add_dirs=(), datasheet_dir=None,
+                  working_dir=None):
         cmd = [
             cli_path, "-p", prompt,
             # stream-json (requires --verbose in -p mode) emits one JSON
@@ -596,7 +614,8 @@ class OpencodeBackend(AIBackend):
                 f"it for: {args} — {instructions}")
 
     def build_cmd(self, cli_path, prompt, model=None, effort=None,
-                  allowed_tools=None, add_dirs=()):
+                  allowed_tools=None, add_dirs=(), datasheet_dir=None,
+                  working_dir=None):
         # opencode has no per-run allowlist flag: the agent pinned below IS the
         # allowlist. So a request this agent cannot grant is REFUSED, not
         # dropped (#552 item 4). Before this, the two kwargs were bound and
@@ -665,7 +684,8 @@ class _CodexStreamState(_StreamState):
 
     def __init__(self):
         self._texts = []
-        self._errors = []
+        self._failure = None
+        self._notices = []
 
     def feed(self, event):
         etype = event.get("type")
@@ -678,19 +698,32 @@ class _CodexStreamState(_StreamState):
         if etype == "item.completed" and item.get("type") == "command_execution":
             command = str(item.get("command") or "").strip()
             return f"  -> Bash: {command}\n" if command else None
-        if etype in ("turn.failed", "error"):
+        if etype == "turn.completed":
+            return None
+        if etype == "turn.failed":
             error = event.get("error") or {}
             message = error.get("message") if isinstance(error, dict) else error
-            self._errors.append(str(message or "unknown error from Codex"))
+            self._failure = str(message or "unknown error from Codex")
+        if etype == "error":
+            # Codex uses these for retry notices too (for example a temporary
+            # reconnect). Keep them visible, but a later completed turn wins.
+            message = event.get("message")
+            if message:
+                self._notices.append(str(message))
+                return f"Codex: {message}\n"
         return None
 
     def finish(self, returncode, stderr):
-        if self._errors:
-            return None, "; ".join(self._errors)
+        if self._failure:
+            return None, self._failure
         if returncode != 0:
-            return None, (stderr or "").strip() or f"codex exited with code {returncode}"
+            return None, ((stderr or "").strip()
+                          or "; ".join(self._notices)
+                          or f"codex exited with code {returncode}")
         if not self._texts:
-            return None, (stderr or "").strip() or "Codex returned no final message"
+            return None, ((stderr or "").strip()
+                          or "; ".join(self._notices)
+                          or "Codex returned no final message")
         return "\n".join(self._texts), None
 
 
@@ -721,18 +754,29 @@ class CodexBackend(AIBackend):
                      "api key", "401")
 
     def skill_prompt(self, skill, args, instructions):
-        return (f"Read and follow .claude/skills/{skill}/SKILL.md for: "
+        skill_file = os.path.join(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__))), ".claude", "skills", skill, "SKILL.md")
+        return (f"Read and follow {skill_file} for: "
                 f"{args} — {instructions}")
 
     def build_cmd(self, cli_path, prompt, model=None, effort=None,
-                  allowed_tools=None, add_dirs=()):
-        writes = bool(_denied_opencode_tools(allowed_tools))
+                  allowed_tools=None, add_dirs=(), datasheet_dir=None,
+                  working_dir=None):
+        # Even analysis needs a writable datasheet scratch directory. Make it
+        # the workspace root so workspace-write does not expose the repo.
+        workspace = working_dir or datasheet_dir
         cmd = [
             cli_path, "exec", "--ephemeral", "--skip-git-repo-check",
             "--json", "--color", "never", "--sandbox",
-            "workspace-write" if writes else "read-only",
+            "workspace-write",
+            "--config", "sandbox_workspace_write.network_access=true",
         ]
-        for directory in add_dirs:
+        if workspace:
+            cmd += ["--cd", workspace]
+        writable_dirs = list(add_dirs)
+        if datasheet_dir and datasheet_dir != workspace:
+            writable_dirs.append(datasheet_dir)
+        for directory in dict.fromkeys(writable_dirs):
             cmd += ["--add-dir", directory]
         if model:
             cmd += ["--model", model]
@@ -740,6 +784,14 @@ class CodexBackend(AIBackend):
             cmd += ["--config", f'model_reasoning_effort="{effort}"']
         cmd.append(prompt)
         return cmd
+
+    def stdin_prompt(self, cmd, prompt):
+        """Codex reads its prompt from stdin when the positional value is `-`."""
+        if cmd and cmd[-1] == prompt:
+            cmd = list(cmd)
+            cmd[-1] = "-"
+            return cmd, prompt
+        return cmd, None
 
     def stream_state(self):
         return _CodexStreamState()
@@ -787,11 +839,14 @@ class _AgyStreamState(_StreamState):
     def finish(self, returncode, stderr):
         if self._errors:
             return None, "; ".join(self._errors)
-        if self._final is None:
-            return None, (stderr or "").strip() or f"agy exited with code {returncode}"
-        if str(self._final.get("status", "")).upper() != "SUCCESS":
+        if (self._final is not None
+                and str(self._final.get("status", "")).upper() != "SUCCESS"):
             return None, str(self._final.get("error") or self._final.get("response")
                              or "Agy run failed")
+        if returncode != 0:
+            return None, (stderr or "").strip() or f"agy exited with code {returncode}"
+        if self._final is None:
+            return None, (stderr or "").strip() or f"agy exited with code {returncode}"
         return str(self._final.get("response") or ""), None
 
 
@@ -820,11 +875,11 @@ class AgyBackend(AIBackend):
                 f"{args} — {instructions}")
 
     def build_cmd(self, cli_path, prompt, model=None, effort=None,
-                  allowed_tools=None, add_dirs=()):
-        writes = bool(_denied_opencode_tools(allowed_tools))
+                  allowed_tools=None, add_dirs=(), datasheet_dir=None,
+                  working_dir=None):
         cmd = [
             cli_path, "--print", prompt, "--output-format", "stream-json",
-            "--mode", "accept-edits" if writes else "plan",
+            "--mode", "auto", "--dangerously-skip-permissions",
         ]
         for directory in add_dirs:
             cmd += ["--add-dir", directory]
@@ -833,6 +888,17 @@ class AgyBackend(AIBackend):
         if effort:
             cmd += ["--effort", effort]
         return cmd
+
+    def stdin_prompt(self, cmd, prompt):
+        """Agy print mode reads text input from stdin when no value follows it."""
+        try:
+            i = cmd.index("--print")
+        except ValueError:
+            return cmd, None
+        if i + 1 < len(cmd) and cmd[i + 1] == prompt:
+            cmd = list(cmd)
+            return cmd[:i + 1] + cmd[i + 2:], prompt
+        return cmd, None
 
     def stream_state(self):
         return _AgyStreamState()

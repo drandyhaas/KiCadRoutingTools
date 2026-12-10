@@ -1,7 +1,8 @@
 """
 KiCad Routing Tools - headless placement-run contracts (Placement tab).
 
-The Placement tab drives Claude Code headless with the /plan-pcb-placement skill,
+The Placement tab drives a supported AI backend headless with the
+plan-pcb-placement skill,
 in its `place` or `full` mode. Unlike the "Ask AI" analysis skills,
 those runs WRITE (the groups file, the intent, one placed board per seed,
 fast-routed boards, a converge ledger, REPORT.md), take minutes to hours, and
