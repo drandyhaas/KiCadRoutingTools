@@ -572,12 +572,13 @@ def grade(pcb, clearance, baseline=None):
 
 
 # Extra "OLD:NEW" prefix rewrites appended to every board's replay (--remap on
-# redo_stress_test is append-able). The reason this exists: manifests bake the
-# TOOL paths absolutely, so a replay always runs whatever lives at the recorded
-# repo path -- which means a wave cannot exercise a git WORKTREE without
-# rewriting that prefix. Pass
+# redo_stress_test is append-able). Manifests bake the TOOL paths absolutely;
+# redo_stress_test rewrites a recorded repo root onto the checkout it runs
+# from (engine_remaps), so a wave launched from a git worktree replays that
+# worktree's engine. Pass
 #   --extra-remap /path/to/repo/:/path/to/repo/.claude/worktrees/<wt>/
-# to A/B a branch without disturbing the main checkout.
+# to replay ANOTHER checkout's engine from this one (an explicit remap of the
+# recorded root wins over that default).
 EXTRA_REMAPS = []
 
 
@@ -935,9 +936,10 @@ def main():
     ap.add_argument("--regrade", metavar="WAVE_DIR",
                     help="Re-grade an existing wave's finals (no re-routing) and rewrite its summary.json")
     ap.add_argument("--extra-remap", action="append", default=[], metavar="OLD:NEW",
-                    help="Extra path-prefix rewrite for every replayed command. Manifests "
-                         "bake TOOL paths absolutely, so use this to point a wave at a git "
-                         "worktree: --extra-remap /repo/:/repo/.claude/worktrees/wt/")
+                    help="Extra path-prefix rewrite for every replayed command. A replay "
+                         "runs the tools of the checkout it is launched from; use this to "
+                         "point a wave at another checkout's engine: "
+                         "--extra-remap /repo/:/repo/.claude/worktrees/wt/")
     args = ap.parse_args()
     for _r in args.extra_remap:
         if ":" not in _r:
