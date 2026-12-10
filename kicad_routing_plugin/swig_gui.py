@@ -2206,8 +2206,29 @@ class RoutingDialog(wx.Dialog):
             on_fanout_complete=self._on_tab_operation_complete,
             get_connectivity_check=self._get_connectivity_check_fn,
             sync_pcb_data_callback=self._sync_pcb_data_from_board,
-            append_log=self._append_log
+            append_log=self._append_log,
+            get_lattice_sizes=self._lattice_sizes,
+            # The QFN lattice (an awx tool, like the bus step) runs under the
+            # Bus tab's Python when it is set, else KiCad's own.
+            get_awx_python=lambda: (self.bus_tab.options.bus_python.GetValue()
+                                    if getattr(self, 'bus_tab', None) is not None else ''),
         )
+
+    def _lattice_sizes(self):
+        """The QFN lattice option's sizes (awx/qfn_lattice.py's flags), from
+        the shared panel's override boxes as the Bus tab takes its own: each
+        ticked one, the rest omitted -- the CLI then reads the board's Default
+        net class. The lattice takes one clearance, the Default class's: Min
+        Clearance is --clearance, capped at the board's Default class when
+        the Clearance ceiling box is ticked, as that box caps the class."""
+        sizes = {}
+        if self.clearance_check.GetValue():
+            v = self.clearance.GetValue()
+            sizes['clearance'] = min(v, self._board_clearance()) if self._ceiling_on() else v
+        for name in ('track_width', 'via_size', 'via_drill'):
+            if getattr(self, name + '_check').GetValue():
+                sizes[name] = getattr(self, name).GetValue()
+        return sizes
 
     def _bus_sizes(self):
         """The bus step's sizes, as route_bus.py's flags: each one the shared
@@ -3118,6 +3139,21 @@ class RoutingDialog(wx.Dialog):
                             pass
                 if getattr(_qo, 'qfn_clearance', None) is not None:
                     _qo.qfn_clearance.Enable(False)
+                # The QFN lattice option (experimental): off, no partners,
+                # its own escalation default (item 0, 'off'), no cap room --
+                # qfn_lattice.py's omitted flags.
+                for _n, _v in (('qfn_lattice', False), ('lattice_partners', ''),
+                               ('lattice_cap_room', False)):
+                    _ctl = getattr(_qo, _n, None)
+                    if _ctl is not None:
+                        try:
+                            _ctl.SetValue(_v)
+                        except Exception:
+                            pass
+                if getattr(_qo, 'lattice_escalation', None) is not None:
+                    _qo.lattice_escalation.SetSelection(0)
+                if hasattr(_qo, 'sync_lattice_enables'):
+                    _qo.sync_lattice_enables()
         except Exception:
             pass
         try:

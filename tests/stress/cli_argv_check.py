@@ -58,6 +58,7 @@ TOOL_PATHS = {
     'qfn_fanout.py': 'py_router/qfn_fanout.py',
     'place_fanout_clearance.py': 'py_placer/place_fanout_clearance.py',
     'route_bus.py': 'awx/route_bus.py',
+    'qfn_lattice.py': 'awx/qfn_lattice.py',
 }
 
 _CHILD = r'''
@@ -341,6 +342,12 @@ def _bus_round_edits_missing(ns, cwd):
         return f"no round edits file {ns.round_edits}"
 
 
+def _lattice_files(ns, cwd):
+    """qfn_lattice.py's own check after parsing: both boards .kicad_pcb."""
+    if not (str(ns.input).endswith('.kicad_pcb') and str(ns.output).endswith('.kicad_pcb')):
+        return 'the input and the output are .kicad_pcb files'
+
+
 #: tool -> its argument-judged post-parse checks, in its main's order.
 POST_PARSE = {
     'route.py': (_fab_overrides_missing, _output_twice, _route_group_empty,
@@ -360,6 +367,7 @@ POST_PARSE = {
                                   _cap_intent_unreadable,
                                   _fab_overrides_missing),
     'route_bus.py': (_bus_usage, _bus_round_edits_missing),
+    'qfn_lattice.py': (_lattice_files,),
 }
 
 #: Every post-parse refusal site in each tool's main, by fingerprint -- a
@@ -498,6 +506,12 @@ REFUSAL_SITES = {
         'except ValueError from parse_bus': ('argv', '_bus_usage'),
         'if not os.path.isfile(a.round_edits)': ('file', '_bus_round_edits_missing'),
         'if bad': ('board', "the board's parts and arrays (bus_usage_errors)"),
+    },
+    'qfn_lattice.py': {
+        'the input and the output are .kicad_pcb ': ('argv', '_lattice_files'),
+        ' is not a row part on four faces on this': (
+            'board', "the board's parts: each --component a row part on four "
+                     "faces (lattice_array.qfn_geometry)"),
     },
 }
 

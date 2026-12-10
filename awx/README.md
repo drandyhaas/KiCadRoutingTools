@@ -1763,7 +1763,7 @@ its cap. A pin's fan site is kept for it while its lane is unlaid.
 python3 awx/qfn_lattice.py board.kicad_pcb out.kicad_pcb --component U1 [--component J1] [--json-out out.json]
 ```
 
-No chain step runs it. Its benches are `tests/stress/qfn_synth/` (see
+No chain step runs it; the GUI's Fanout tab runs it as an experimental option, off by default (the QFN panel's *Lattice fanout*, a child process with this command line). Its benches are `tests/stress/qfn_synth/` (see
 `tests/stress/README.md`): 54 generated boards, a QFN of 15 families (0.4 to
 0.65 mm pitch, square and oblong, with and without an exposed pad, 2 to 8
 layers) whose nets go out round it in every order, or to one to three

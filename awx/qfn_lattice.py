@@ -179,10 +179,17 @@ def rungs_for(policy, pro, n_cu):
 
 def declare_rung(pro_path, used, reports, sizes):
     """the output's .kicad_pro: a net class `lattice_rung` of the smallest sizes any escalated part was laid at, on the
-    nets of those parts' lanes, and Board Setup minimums no higher. Returns the declaration"""
-    with open(pro_path) as fh:
-        pro = json.load(fh)
-    d0 = pro['net_settings']['classes'][0]
+    nets of those parts' lanes, and Board Setup minimums no higher. Returns the declaration. A board with no project
+    gets the minimal one fix_kicad_drc_settings.fix_project_for_output seeds, so the class is declared all the same"""
+    if os.path.isfile(pro_path):
+        with open(pro_path) as fh:
+            pro = json.load(fh)
+    else:
+        pro = {"board": {"design_settings": {"rules": {}, "rule_severities": {}}},
+               "meta": {"filename": os.path.basename(pro_path), "version": 1},
+               "net_settings": {"classes": [], "meta": {"version": 0}}}
+    classes = pro.setdefault('net_settings', {}).setdefault('classes', [])
+    d0 = next((c for c in classes if c.get('name') == 'Default'), classes[0] if classes else {})
     per_net, decl = {}, {}
     for ref, sz in used.items():
         decl[ref] = dict(sizes=sz)
@@ -294,4 +301,6 @@ def main(argv=None):
 
 
 if __name__ == '__main__':
+    from redo_record import record_invocation
+    record_invocation()     # the redo manifest (#132), a terminal run's or the Fanout tab's child's; no-op without REDO_MANIFEST
     sys.exit(main())

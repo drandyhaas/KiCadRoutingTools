@@ -333,6 +333,42 @@ def main():
         dlg.bus_tab.reset_to_defaults()
         restore_dialog_settings(dlg, settings)
 
+    # 9. The Fanout tab's QFN lattice option (experimental): off in a fresh
+    #    dialog, its options restored by value, the per-step reset back to
+    #    qfn_lattice.py's omitted flags (off, no partners, 'off', no cap room).
+    if settings is not None:
+        bad = []
+        qo = dlg.fanout_tab.qfn_options
+        off = {'qfn_lattice': False, 'lattice_partners': '', 'lattice_escalation': 'off',
+               'lattice_cap_room': False}
+        if settings.get('fanout_qfn_lattice') != off:
+            bad.append(f"a fresh dialog saves {settings.get('fanout_qfn_lattice')}, want {off}")
+        want = {'qfn_lattice': True, 'lattice_partners': 'J1 J2', 'lattice_escalation': 'board',
+                'lattice_cap_room': True}
+        qo.set_lattice_config(want)
+        saved = get_dialog_settings(dlg)
+        dlg2 = RoutingDialog(None, parse_kicad_pcb(board), board)
+        try:
+            restore_dialog_settings(dlg2, saved)
+            got = dlg2.fanout_tab.qfn_options.lattice_config()
+            if got != want:
+                bad.append(f"lattice options: restored {got}, want {want}")
+            if not dlg2.fanout_tab.qfn_options.lattice_partners.IsEnabled():
+                bad.append("restored on, its controls still greyed")
+            dlg2.reset_params_to_defaults()
+            got = dlg2.fanout_tab.qfn_options.lattice_config()
+            if got != off:
+                bad.append(f"after reset_params_to_defaults: {got}, want {off}")
+        finally:
+            dlg2.Destroy()
+        if bad:
+            failures.append("QFN lattice option: " + "; ".join(bad))
+        else:
+            print("  QFN lattice option: OK (off in a fresh dialog, options restored by "
+                  "value, the per-step reset to the CLI's omitted flags)")
+        qo.set_lattice_config(off)
+        restore_dialog_settings(dlg, settings)
+
     dlg.Destroy()
 
     print()

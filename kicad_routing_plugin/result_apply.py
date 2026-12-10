@@ -24,6 +24,11 @@ and the result does not, goes. Item by item:
                     lower, as every GUI step's writeback), and the result's
                     `kicad_routing_tools` records, so KiCad's own save writes
                     the project the result was graded against
+  net classes       (only when the caller asks: `declare_classes`) a class
+                    the result project puts nets in through its own
+                    netclass_patterns -- the QFN lattice's escalation declares
+                    `lattice_rung` so -- created on the live board with the
+                    result's sizes, or set to them, and its patterns added
 
 Every function takes the live BOARD and pcbnew; nothing here builds UI. The
 caller lists the plan (`plan_apply`) in its confirmation box, then calls
@@ -493,6 +498,128 @@ def apply_rules(board, result_path, fix_drc=True):
     return changes
 
 
+# ------------------------------------------------------------ net classes
+
+#: A declared class's sizes as the result project spells them -> the live
+#: NETCLASS setter that takes them.
+_CLASS_SETTERS = (('clearance', 'SetClearance'), ('track_width', 'SetTrackWidth'),
+                  ('via_diameter', 'SetViaDiameter'), ('via_drill', 'SetViaDrill'),
+                  ('diff_pair_width', 'SetDiffPairWidth'),
+                  ('diff_pair_gap', 'SetDiffPairGap'),
+                  ('diff_pair_via_gap', 'SetDiffPairViaGap'),
+                  ('microvia_diameter', 'SetuViaDiameter'),
+                  ('microvia_drill', 'SetuViaDrill'))
+
+
+#: Every NETCLASS this module created, kept referenced for the session.
+_CREATED = []
+
+
+def result_classes(result_path):
+    """[{'name', 'sizes': {key: mm}, 'patterns': [...]}] for every net class
+    but Default that the result's .kicad_pro puts nets in through its own
+    netclass_patterns entries; [] when it has no project or none."""
+    pro = os.path.splitext(result_path)[0] + '.kicad_pro'
+    try:
+        with open(pro, encoding='utf-8') as fh:
+            ns = (json.load(fh) or {}).get('net_settings') or {}
+    except (OSError, ValueError, AttributeError):
+        return []
+    pats = {}
+    for p in ns.get('netclass_patterns') or []:
+        if isinstance(p, dict) and p.get('netclass') and p.get('pattern'):
+            pats.setdefault(str(p['netclass']), []).append(str(p['pattern']))
+    out = []
+    for nc in ns.get('classes') or []:
+        name = nc.get('name') if isinstance(nc, dict) else None
+        if not name or name == 'Default' or name not in pats:
+            continue
+        out.append({'name': name, 'patterns': pats[name],
+                    'sizes': {k: float(nc[k]) for k, _s in _CLASS_SETTERS
+                              if isinstance(nc.get(k), (int, float))}})
+    return out
+
+
+def _net_settings(board):
+    try:
+        return board.GetDesignSettings().m_NetSettings
+    except Exception:                                           # noqa: BLE001
+        return None
+
+
+def class_plan(board, result_path):
+    """[(class row, what changes)] for each result_classes row the live board
+    does not hold yet: the class missing, a size differing, or a pattern whose
+    net the class does not take live. `what` is a short text for the
+    confirmation list. [] when the live board's net settings cannot be read."""
+    from kicad_parser import mm_to_iu
+    ns = _net_settings(board)
+    if ns is None or not hasattr(ns, 'HasNetclass'):
+        return []
+    out = []
+    for row in result_classes(result_path):
+        name = row['name']
+        if not ns.HasNetclass(name):
+            out.append((row, f"{name} declared on {len(row['patterns'])} net(s)"))
+            continue
+        live = ns.GetNetClassByName(name)
+        resized = [k for k, setter in _CLASS_SETTERS if k in row['sizes']
+                   and hasattr(live, 'G' + setter[1:])
+                   and getattr(live, 'G' + setter[1:])() != mm_to_iu(row['sizes'][k])]
+        missing = []
+        for pat in row['patterns']:
+            try:
+                eff = ns.GetEffectiveNetClass(pat).GetName()
+            except Exception:                                   # noqa: BLE001
+                eff = ''
+            if name not in [s.strip() for s in str(eff).split(',')]:
+                missing.append(pat)
+        if resized or missing:
+            out.append((row, f"{name}" + (f" set to the result's {', '.join(resized)}"
+                                          if resized else '')
+                        + (f"{' and' if resized else ''} put on {len(missing)} more net(s)"
+                           if missing else '')))
+    return out
+
+
+def apply_classes(board, rows, pcbnew):
+    """Make each class_plan row hold on the live board: the class created when
+    missing, its sizes set to the result's, each of its patterns assigned
+    (an assignment already there is replaced, not doubled). Returns change
+    strings; a KiCad whose net settings cannot do it says so and changes
+    nothing more."""
+    from kicad_parser import mm_to_iu
+    ns = _net_settings(board)
+    changes = []
+    if ns is None or not rows:
+        return changes
+    try:
+        for row, what in rows:
+            name = row['name']
+            if ns.HasNetclass(name):
+                nc = ns.GetNetClassByName(name)
+            else:
+                nc = pcbnew.NETCLASS(name)
+            for key, setter in _CLASS_SETTERS:
+                if key in row['sizes'] and hasattr(nc, setter):
+                    getattr(nc, setter)(mm_to_iu(row['sizes'][key]))
+            if not ns.HasNetclass(name):
+                ns.SetNetclass(name, nc)
+                _CREATED.append(nc)     # (the board's settings hold it from here)
+            for pat in row['patterns']:
+                ns.SetNetclassPatternAssignment(pat, name)
+            changes.append(f"net class {what}")
+        ns.ClearAllCaches()
+        try:
+            board.SynchronizeNetsAndNetClasses(False)
+        except Exception:                                       # noqa: BLE001
+            pass
+    except Exception as e:                                      # noqa: BLE001
+        print(f"(net class not declared on the live board: {e} -- declare it in "
+              f"Board Setup as the result's .kicad_pro has it)")
+    return changes
+
+
 # -------------------------------------------------------------- the whole
 
 NOTHING_TO_CHANGE = ("Nothing to change: the open board already matches the "
@@ -503,7 +630,7 @@ class ApplyPlan:
     """What Apply will change, computed against the live board as it is now."""
 
     def __init__(self, result_path, result_pcb, result_board, moves, outline_skipped,
-                 unreachable, locks, copper, zones, rules, fix_drc=True):
+                 unreachable, locks, copper, zones, rules, fix_drc=True, classes=None):
         self.result_path = result_path
         self.result_pcb = result_pcb
         self.result_board = result_board
@@ -515,6 +642,7 @@ class ApplyPlan:
         self.zones = zones
         self.rules = rules          # the result's project declares floors
         self.fix_drc = fix_drc      # ... and the dialog may lower the live ones
+        self.classes = classes or []    # class_plan rows (declare_classes only)
 
     @property
     def has_changes(self):
@@ -525,7 +653,8 @@ class ApplyPlan:
         c, z = self.copper or {}, self.zones or {}
         return bool(self.moves or self.locks
                     or c.get('removed') or c.get('tracks_added') or c.get('vias_added')
-                    or z.get('remove') or z.get('add'))
+                    or z.get('remove') or z.get('add')
+                    or (self.classes and self.fix_drc))
 
     def lines(self):
         """The confirmation box's text, one paragraph per kind of change.
@@ -578,6 +707,8 @@ class ApplyPlan:
                 out.append(f"Zones: {what}"
                            + (", with the result's fills (not refilled; press B "
                               "in KiCad to refill)" if z['add'] else "") + ".")
+        if self.classes and self.fix_drc:
+            out.append("Net classes: " + "; ".join(what for _r, what in self.classes) + ".")
         if self.rules and self.fix_drc:
             out.append("Design rules: the live board's floors and net classes are "
                        "lowered to the result project's, as a routing step does.")
@@ -589,9 +720,11 @@ class ApplyPlan:
 
 
 def plan_apply(board, result_path, pcbnew, *, copper=True, zones=True, rules=True,
-               fix_drc=True):
+               fix_drc=True, declare_classes=False):
     """An ApplyPlan for making BOARD match the result at RESULT_PATH. FIX_DRC
-    is the dialog's "Fix DRC settings after routing" box (apply_rules)."""
+    is the dialog's "Fix DRC settings after routing" box (apply_rules), which
+    also gates DECLARE_CLASSES: the result project's own classes with their
+    patterns (class_plan), off unless a caller asks for it."""
     from kicad_parser import parse_kicad_pcb
     result_pcb = parse_kicad_pcb(result_path)
     moves, outline_skipped, unreachable = pose_moves(board, result_pcb, pcbnew)
@@ -600,8 +733,10 @@ def plan_apply(board, result_path, pcbnew, *, copper=True, zones=True, rules=Tru
     result_board = pcbnew.LoadBoard(result_path) if zones else None
     zp = zone_plan(board, result_board) if zones else None
     has_rules = rules and any(result_rules(result_path))
+    classes = class_plan(board, result_path) if declare_classes else []
     return ApplyPlan(result_path, result_pcb, result_board, moves, outline_skipped,
-                     unreachable, locks, cop, zp, has_rules, fix_drc=fix_drc)
+                     unreachable, locks, cop, zp, has_rules, fix_drc=fix_drc,
+                     classes=classes)
 
 
 def run_apply(board, plan, pcbnew):
@@ -619,6 +754,8 @@ def run_apply(board, plan, pcbnew):
     if plan.zones is not None:
         stats['zones'] = apply_zones(board, plan.zones, pcbnew)
     stats['rules'] = apply_rules(board, plan.result_path, fix_drc=plan.fix_drc)
+    if plan.classes and plan.fix_drc:
+        stats['rules'] += apply_classes(board, plan.classes, pcbnew)
     board.BuildConnectivity()
     stats['repinned'] = repin_nets(pinned)
     if stats['repinned']:

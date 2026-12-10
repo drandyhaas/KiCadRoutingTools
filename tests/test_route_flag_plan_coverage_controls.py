@@ -14,8 +14,8 @@ traceback or an import failure as a broken test rather than a held guard:
   * only the row removed -> the fixture's --bus expectation fails;
   * a made-up flag added to route.py's parser and to nothing else, and one
     each in route_diff.py's, route_planes.py's, bga_fanout.py's,
-    qfn_fanout.py's and awx/route_bus.py's parsers, each named on its own
-    tool's owners;
+    qfn_fanout.py's, awx/route_bus.py's and awx/qfn_lattice.py's parsers, each
+    named on its own tool's owners;
   * a --no-X flag "fixed" with a plain alias onto its POSITIVE checkbox;
   * a stale CLI-only entry for a flag that reaches the GUI;
   * the route selection no longer reading --component's refs;
@@ -41,7 +41,7 @@ import run_utils                                              # noqa: E402
 
 # The tools the gate enumerates; the precondition checks each one.
 TOOLS = ('route.py', 'route_diff.py', 'route_planes.py', 'bga_fanout.py',
-         'qfn_fanout.py', 'route_bus.py')
+         'qfn_fanout.py', 'route_bus.py', 'qfn_lattice.py')
 
 
 def _src(path):
@@ -78,6 +78,7 @@ ROUTE_PLANES = 'py_router/route_planes.py'
 BGA_FANOUT = 'py_router/bga_fanout/__init__.py'
 QFN_FANOUT = 'py_router/qfn_fanout/__init__.py'
 ROUTE_BUS = 'awx/route_bus.py'
+QFN_LATTICE = 'awx/qfn_lattice.py'
 GATE_REL = 'tests/gui_parity/test_manifest_plan_parity.py'
 
 
@@ -199,7 +200,10 @@ class NegativeControls(unittest.TestCase):
                  '--zz-qfn-probe', "fanout owners ['bga_options'"),
                 (ROUTE_BUS,
                  "ap.add_argument('--inproc', action='store_true',",
-                 '--zz-bus-probe', "bus owners ['options'")):
+                 '--zz-bus-probe', "bus owners ['options'"),
+                (QFN_LATTICE,
+                 "ap.add_argument('--cap-room', action='store_true',",
+                 '--zz-lattice-probe', "fanout owners ['bga_options'")):
             with self.subTest(tool=path):
                 restore = self._mutate(
                     path, anchor,

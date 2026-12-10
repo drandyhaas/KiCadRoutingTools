@@ -933,6 +933,17 @@ BUS_CLI_ONLY = {
                   "nothing from it, and the converter ignores it",
 }
 
+LATTICE_CLI_ONLY = {
+    '--json-out': ROUTE_CLI_ONLY['--json-out'],
+    # The converter REFUSES the whole command for each of these: the Fanout
+    # tab's lattice option has no control for them.
+    '--rounds': "how many times the lattices are laid; the Fanout tab's lattice "
+                "option has no control for it, so the converter refuses the "
+                "command",
+    '--grid': "the lattice's grid; the Fanout tab's lattice option has no "
+              "control for it, so the converter refuses the command",
+}
+
 QFN_CLI_ONLY = {f: ROUTE_CLI_ONLY[f] for f in ('--enable-used-layers',
                                                '--keep-thermal', '--output',
                                                '--strict-sizes')}
@@ -976,6 +987,12 @@ FLAG_COVERAGE = {
         probe=['python3', 'awx/route_bus.py', 'in.kicad_pcb', 'out.kicad_pcb',
                '--bus', 'U1:U2'],
         cli_only=BUS_CLI_ONLY, known_gaps={}, reset_gaps={}),
+    # The QFN panel's lattice option (experimental) runs it as a child.
+    'qfn_lattice.py': dict(
+        action='fanout',
+        probe=['python3', 'awx/qfn_lattice.py', 'in.kicad_pcb', 'out.kicad_pcb',
+               '--component', 'U1'],
+        cli_only=LATTICE_CLI_ONLY, known_gaps={}, reset_gaps={}),
 }
 
 _GUI_FILES = ("swig_gui.py", "differential_gui.py", "fanout_gui.py",
@@ -1837,6 +1854,7 @@ _MAINS = {
     'qfn_fanout.py': ('py_router/qfn_fanout/__init__.py', 'main'),
     'place_fanout_clearance.py': ('py_placer/place_fanout_clearance.py', 'main'),
     'route_bus.py': ('awx/route_bus.py', 'main'),
+    'qfn_lattice.py': ('awx/qfn_lattice.py', 'main'),
 }
 #: Helpers a main calls that END the run on a bad argument or named file
 #: (raise SystemExit / return an exit code) -- the AST below cannot see into
@@ -2013,6 +2031,10 @@ _POST_PARSE_WITNESSES = (
      '--round-edits {tmp}/missing.json', 'no round edits file'),
     ('_bus_round_edits_missing', 'route_bus.py a.kicad_pcb b.kicad_pcb '
      '--round-edits {tmp}/fab.txt', None),
+    ('_lattice_files', 'qfn_lattice.py a.kicad_pcb b.json --component U1',
+     'the input and the output are .kicad_pcb files'),
+    ('_lattice_files', 'qfn_lattice.py a.kicad_pcb b.kicad_pcb --component U1 '
+     '--component J1', None),
 )
 
 
