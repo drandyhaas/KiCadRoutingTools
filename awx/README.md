@@ -1870,15 +1870,17 @@ narrowings (1,010 against 2,850).
 
 With the pairs laid as pairs, the 54 benches carry the same copper as before
 and route the same. On the 14 pair benches, over the same three draws, a pair
-leaves a lattice side by side on one layer in its destination's order at 66 of
-its 75 ends (22 before), and 42 or 43 of the 47 pairs route coupled (38 or 39);
-2.7 nets are left open a draw (2.3, on other benches each draw), with 750
-vias a draw, the pairs' own counted (748). Of the 9 ends left, 7 are a pair
-whose leg finds no way out of a 0.4 mm QFN at standard sizes, as it found none
-before, and its other end; one pair on two layers with a pour beneath cannot
-cross (a leg has no via place); one leaves on two layers. The lattice takes
-1.1 times as long on the pair benches (408 s against 367 for the 14, six at a
-time on one machine), and as long on the slowest within 6%.
+leaves a lattice side by side on one layer in its destination's order at 67 of
+its 75 ends (22 before), and 46 of the 47 pairs route coupled in every draw (38
+or 39 before); no pair that routed coupled before routes otherwise, draw for
+draw. The one left is a crossed pair between a 0.4 mm QFN and a connector, which
+did not couple before either. 2.0 nets are left open a draw (2.3), with 743 vias
+a draw, the pairs' own counted (747). Of the 8 ends left, one is a pair whose leg
+finds no way out of a 0.4 mm QFN at standard sizes, as it found none before,
+and its other end; four leave on two layers; two must cross and found no way
+to. The lattice takes 1.16 times as long on the pair benches (472 s against 407
+for the 14, six at a time on one machine), and 1.26 times as long on the
+slowest (113 s against 90).
 
 ### Building the zynq article
 
