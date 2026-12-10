@@ -12,10 +12,12 @@
    to install the library, and the arrays' fanouts are ordinary rows again.
 3. `bus_step` with a scripted chain: not run without ortools; a failed step,
    a step that laid no copper on its arrays, one refused on the board it hands
-   on (bus_shortfalls: a violation more than the board before it, a bus's
-   process failed or wrote no summary of its nets) and one whose board ranks
+   on (bus_shortfalls: a violation more than the board before it, a summary
+   naming no bus) and one whose board ranks
    below the board before it are not kept and the chain stays on that board;
-   any other step that ranks no lower is kept -- a net of its own (routed or
+   any other step that ranks no lower is kept -- a bus of it that failed (its process exited non-zero, or it wrote no
+   summary) is named and its nets left to the chain, the other buses kept, as the bus step's own chain keeps them;
+   a net of its own (routed or
    put back, its bus's own summary) left open on that board, under its board
    name, is named in the decision (left_open), not refused; a bus's own grade
    line, written before the group's buses are merged, is not read; a ball it
@@ -289,15 +291,27 @@ def test_bus_step():
         before = {'open': 40, 'drc': 0, 'open_nets': ['D0', 'D1', 'D2', 'GND']}
         for after, summ, what in (
                 ({'open': 20, 'drc': 1, 'open_nets': []}, None, '1 violation(s) more'),
-                ({'open': 20, 'drc': 0, 'open_nets': []}, _bus_summary(g, 3), 'exited 3'),
-                ({'open': 20, 'drc': 0, 'open_nets': []}, _bus_summary(g, 0, '/no/such.json'),
-                 'wrote no summary')):
+                ({'open': 20, 'drc': 0, 'open_nets': []}, {'buses': []}, 'names no bus')):
             ch = Scripted(grades={'in': before, 'bus.kicad_pcb': after}, bus_summary=summ)
             h = _quiet(AP.bus_step, ch, _bus_a())
             why = ch.decisions[-1]['why']
             expect(h is None and ch.cur == 'in' and ch.decisions[-1]['kept'] is False
                    and 'refused on the board it hands on' in why and what in why,
                    f"ranks higher but refused on the board it hands on ({what}): not kept, said ({why[:110]})")
+        # A BUS THAT FAILED -- its process exited non-zero, or it wrote no summary of its nets -- is said, not refused:
+        # route_bus merges only the buses that ended, its nets are the chain's, and the other buses are kept
+        for bad, what in ((dict(_bus_summary(g)['buses'][0], src='J3', dest='U7', exit=1), 'J3->U7 exited 1'),
+                          (dict(_bus_summary(g)['buses'][0], src='J3', dest='U7', summary='/no/such.json'),
+                           'J3->U7 wrote no summary of its nets')):
+            two = {'buses': _bus_summary(g)['buses'] + [bad]}
+            ch = Scripted(grades={'in': before, 'bus.kicad_pcb': {'open': 20, 'drc': 0, 'open_nets': []}},
+                          bus_summary=two)
+            h = _quiet(AP.bus_step, ch, _bus_a())
+            d = ch.decisions[-1]
+            expect(h is not None and ch.cur == 'bus.kicad_pcb' and d['kept'] is True and d.get('failed') == [what]
+                   and what in d['why'] and "the other buses kept" in d['why'],
+                   f"one bus of two failed ({what}): the step kept, the failed bus named and its nets the chain's "
+                   f"({d.get('failed')})")
         # a net's LENGTH rules flagged on the board it hands on are no violation of the step's: the chain without it
         # tunes no length either (#2155) -- a copper violation beside them still refuses it
         ch = Scripted(grades={'in': before, 'bus.kicad_pcb': {'open': 20, 'drc': 7, 'open_nets': [],

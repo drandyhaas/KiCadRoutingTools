@@ -1573,7 +1573,7 @@ def bus_step(ch, a):
                                 f"every bus came through as it came" + after_it)
         return None
     g0, g1 = ch.grade(before), ch.grade(out)
-    short, open_own = bus_shortfalls(summary, g0, g1, out) if g1 is not None else ([], [])
+    short, open_own, failed = bus_shortfalls(summary, g0, g1, out) if g1 is not None else ([], [], [])
     if short:
         said = 'refused on the board it hands on: ' + '; '.join(short)
         ch.end_step(result=f"{base}; {said}: not kept", grade=g1, kept=False)
@@ -1589,6 +1589,8 @@ def bus_step(ch, a):
     ch.accept(out)
     still = (f"; {len(open_own)} of its own nets left open for the route step: " + ', '.join(open_own[:6])
              + (' ...' if len(open_own) > 6 else '')) if open_own else ''
+    if failed:
+        still += '; ' + '; '.join(failed) + ": its nets are the chain's, the other buses kept"
     ch.end_step(result=f"{base}; {g1['open']} open, {g1['drc']} DRC{still}: kept", grade=g1,
                 kept=True)
     left = [r for r in bus['arrays'] if r not in h['served']]
@@ -1598,31 +1600,37 @@ def bus_step(ch, a):
                  if left else '')
               + f"; {len(h['nets'])} net(s) handed on protected, left out of the "
                 f"fanouts and the pair step" + still, served=h['served'], protected=h['nets'],
-              left_open=open_own, board=out)
+              left_open=open_own, failed=failed, board=out)
     return h
 
 
 def bus_shortfalls(summary, g0, g1, out):
-    """(why the bus step's result is refused, the step's own nets left open) on OUT, the board it hands on -- judged
-    there, after the group's buses are merged and the step's repairs and ties are done, never on a bus's own grade
-    line, which is written before them. Refused, one line per reason ([] when nothing is): a bus whose process failed
-    or wrote no summary of its nets (route_bus's summary), or a violation OUT has that the board before it (G0) had
-    not (G1, the chain's grade of OUT) -- a net's length rules left out (_routing_violations: the path the chain takes
-    without the step tunes no length either). LEFT OPEN: every net a bus of the step routed or put back (its own summary)
+    """(why the bus step's result is refused, the step's own nets left open, the buses that failed) on OUT, the board
+    it hands on -- judged there, after the group's buses are merged and the step's repairs and ties are done, never on a
+    bus's own grade line, which is written before them. Refused, one line per reason ([] when nothing is): a summary
+    that names no bus, or a violation OUT has that the board before it (G0) had not (G1, the chain's grade of OUT) -- a
+    net's length rules left out (_routing_violations: the path the chain takes without the step tunes no length
+    either). FAILED, one line a bus: a bus whose process failed or wrote no summary of its nets (route_bus's summary).
+    It is said, not refused: route_bus merges only the buses that ended, so OUT carries none of a failed bus's copper
+    and its nets are the chain's as on a board with no bus step -- the other buses are kept, as the bus step's own
+    chain keeps them (one bus with no end for two of its nets threw away the three the step had laid clean). LEFT OPEN: every net a bus of the step routed or put back (its own summary)
     that G1 reads open on OUT, by its board name. They are said, not refused: the chain's route step joins such nets
     (on the test boards it joins every one the step leaves, which a fanout of the arrays would not), so a step that
     leaves a few does better kept than thrown away. A walled ball is said in the step's result, not counted here."""
     buses = (summary or {}).get('buses') or []
     if not buses:
-        return ['its summary names no bus'], []
-    refused = [f"{b.get('src')}->{b.get('dest')} exited {b.get('exit')}" for b in buses if b.get('exit') != 0]
+        return ['its summary names no bus'], [], []
+    refused, failed = [], []
     names = set()
     for b in buses:
+        if b.get('exit') != 0:
+            failed.append(f"{b.get('src')}->{b.get('dest')} exited {b.get('exit')}")
+            continue
         try:
             with open(b['summary'], encoding='utf-8') as fh:
                 s_ = json.load(fh)
         except (OSError, ValueError, TypeError, KeyError):
-            refused.append(f"{b.get('src')}->{b.get('dest')} wrote no summary of its nets")
+            failed.append(f"{b.get('src')}->{b.get('dest')} wrote no summary of its nets")
             continue
         names |= set(s_.get('routed') or []) | set(s_.get('refused') or {})
     added = _routing_violations(g1) - _routing_violations(g0 or {})
@@ -1630,7 +1638,7 @@ def bus_shortfalls(summary, g0, g1, out):
         refused.append(f"{added} violation(s) more than the board before it")
     key = _bus_net_key(out) if names else (lambda n: n)
     left = sorted(n for n in (g1.get('open_nets') or ()) if n in names or key(n) in names)
-    return refused, left
+    return refused, left, failed
 
 
 #: check_drc's violations of a net's LENGTH rules (.kicad_dru length / skew constraints): no step of the chain tunes a

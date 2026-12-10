@@ -2909,9 +2909,11 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    ball of its arrays, and hands the lanes on protected (#521) and locked. It
    is kept when it laid copper on an array it serves, nothing on the board it
    hands on refuses it -- graded by the chain after the group's buses are
-   merged and the step's repairs and ties are done: every bus's process exited
-   0 and named its nets, and the board has no violation the board before it
-   had not. The step's own nets (each bus's, routed or put back) that board
+   merged and the step's repairs and ties are done: its summary names its
+   buses, and the board has no violation the board before it had not (a net's
+   length or skew rule aside: no step of the chain tunes a length). A bus whose
+   process failed or named no nets is said, and its nets are the chain's: the
+   other buses are kept, since only the buses that ended are merged. The step's own nets (each bus's, routed or put back) that board
    still has open are named in the step's result and decision, not refused:
    the route step joins them, as it joins every one the step leaves on the
    test boards, which a fanout of the arrays would not; a ball its own far
