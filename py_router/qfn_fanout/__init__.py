@@ -672,6 +672,41 @@ def _snap_tip_on_grid(corner, tip, net_id, grid_step, grazes):
     return tip  # nothing on-grid is safe: keep the clear (off-grid) tip
 
 
+def _grid_end(base, end, grid_step, clears, inside_pad):
+    """A stub's END MOVED ONTO THE ROUTING GRID where it lies off it: to the
+    grid point nearest it, at most one grid step away, whose leg from `base`
+    -- the bend, or the pad where the fan is cut back to the bend -- clears
+    (`clears(base, point)`, the caller's own gate at the stub's clearance)
+    and that is not inside the pad's own copper (`inside_pad(point)`: an end
+    there escapes nothing). None where no such point clears.
+
+    #446's snap walks the fan inward only, and a fan cut back to its bend
+    ends at the bend -- the pad's half length plus the extension out -- which
+    no grid line need pass through, nor need a pin row off the grid: the end
+    stays off it. The route step reaches such an end only by a connector from
+    the grid point beside it, and autoroute, which cannot know the connector
+    is clear, routes the whole board on the finer grid for that one end --
+    four times the cells. The stub ends on that grid point instead, its leg
+    checked here at the fanout's own clearance."""
+    if not grid_step or grid_step <= 0:
+        return None
+    ex, ey = end
+    gx0, gy0 = math.floor(ex / grid_step), math.floor(ey / grid_step)
+    cands = []
+    for gx in range(gx0 - 1, gx0 + 3):
+        for gy in range(gy0 - 1, gy0 + 3):
+            q = (round(gx * grid_step, 9), round(gy * grid_step, 9))
+            d = math.hypot(q[0] - ex, q[1] - ey)
+            if d <= grid_step + 1e-9:
+                cands.append((d, q))
+    for _d, q in sorted(cands):
+        if math.hypot(q[0] - base[0], q[1] - base[1]) < 1e-9 or inside_pad(q):
+            continue
+        if clears(base, q):
+            return q
+    return None
+
+
 # Public API
 __all__ = [
     'generate_qfn_fanout',
@@ -3090,6 +3125,7 @@ def _generate_qfn_fanout_all(footprint: Footprint,
     qfn_dropped: List[str] = []
     n_short = 0
     n_ext_short = 0
+    n_grid_end = 0
     kept_stubs: List[FanoutStub] = []
     _escalated: List[Tuple[FanoutStub, float]] = []      # #1328
     # The per-stub graze test scans every foreign pad; on a crowded board this
@@ -3184,11 +3220,33 @@ def _generate_qfn_fanout_all(footprint: Footprint,
                 lambda _p1, _p2, _n, _c=stub_cl: _fan_grazes(_p1, _p2, _n, _c))
             stub.stub_end = new_end
             n_short += 1
+        if grid_step and grid_step > 0 and not all(
+                abs(round(v / grid_step) - v / grid_step) < 1e-6 for v in stub.stub_end):
+            # ...and where no grid point on its fan clears, the end moves onto the nearest
+            # one that does: the fan's leg from the bend, or -- a fan cut back to its bend --
+            # the straight escape's from the pad
+            _flat = math.hypot(stub.stub_end[0] - stub.corner_pos[0],
+                               stub.stub_end[1] - stub.corner_pos[1]) < 1e-9
+            _base = stub.pad_pos if _flat else stub.corner_pos
+            _pd = stub.pad
+            q = _grid_end(
+                _base, stub.stub_end, grid_step,
+                lambda _a, _b, _n=nid, _c=stub_cl: not _fan_grazes(_a, _b, _n, _c),
+                lambda _q, _p=_pd: (abs(_q[0] - _p.global_x) <= _p.size_x / 2.0 + 1e-9
+                                    and abs(_q[1] - _p.global_y) <= _p.size_y / 2.0 + 1e-9))
+            if q is not None:
+                if _flat:
+                    stub.corner_pos = q
+                stub.stub_end = q
+                n_grid_end += 1
         kept_stubs.append(stub)
     if n_nb_short:
         print(f"  Neighbour escape room: {n_nb_short} fan(s) stopped at the "
               f"midline of a gap shared with another chip "
               f"({len(_neighbour_reserve)} reserved stub segment(s))")
+    if n_grid_end:
+        print(f"  Grid ends: {n_grid_end} stub(s) with no grid point on their fan end on the "
+              f"nearest {grid_step:g} mm grid point that clears")
     if n_short or n_ext_short or qfn_dropped:
         print(f"  Pad-clearance: shortened {n_short} fan(s), "
               f"{n_ext_short} straight escape(s) near the board edge (#513); "
