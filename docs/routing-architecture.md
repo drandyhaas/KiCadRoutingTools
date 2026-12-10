@@ -193,7 +193,9 @@ happens on both fronts.
 `--quick` skips the rescue and escalation of step 7, the plane finalize and
 the reconciliation; `--quick 2` also skips the passes that only polish copper
 for shipping (among them the late passes of step 12). Such a board judges a
-placement; it is never shipped.
+placement; it is never shipped. `--defer-audits` leaves the reporting passes
+of step 12 to the chain's last route step
+([deferred-audits.md](deferred-audits.md)).
 
 `route_diff.py`'s `batch_route_diff_pairs()` follows the same shape for
 pairs: the diff-pair loop, the reroute loop, casualty reconcile, length

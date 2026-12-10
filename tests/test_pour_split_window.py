@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""pour_guard.PourSplitCheck reads a change in a window round it, and takes
+the rest of the fill piece outside the window as one node. That node is the
+piece AS FILLED; copper laid since the fill may have split it out there. A
+change that cuts a part of the window off from the edge must then be read in
+a wider window, or the check answers from a piece that no longer exists.
+
+The board: net A pours F.Cu over (0,0)-(40,10), filled as ONE piece. A's
+pads PM (3,5), PX (18,5) and PE (25,5) are plated through; an A track on
+B.Cu joins PX to PE. Net W's track, laid after the fill, crosses the whole
+pour at x = 20 on F.Cu: in the board as it stands, PE's side of the pour is
+cut off, and PE reaches the rest of A only through PX. The change is net
+J's track on F.Cu, a bracket (19.6,3) -> (16,3) -> (16,7) -> (19.6,7): with
+W's track it walls PX in, so PX and PE fall off the pour. Read in the first
+window, the walled part holds PX and reaches no edge, but PE's side reaches
+the window's east edge and counts as joined to the rest -- the check used
+to answer "no split". The fill is handed in as KiCad's own (the exact-fill
+provider), so the test needs no KiCad.
+
+What must hold:
+  1. the bracket splits A's pour, read on the fill as filled (before W);
+  2. the same, read on the fill as it stands (two pieces, W between) --
+     the two readings agree;
+  3. control: the bracket with no W track -- PE's side is the pour's own,
+     nothing splits;
+  4. control: only the bracket's lower leg, W standing -- PX still reaches
+     the pour round it, nothing splits.
+Check 1 fails on a check without the wider read (it answers no split).
+
+    python3 tests/test_pour_split_window.py
+"""
+import os
+import sys
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, REPO)
+sys.path.insert(0, os.path.join(REPO, 'py_router'))
+
+from kicad_parser import Pad, Net, PCBData, BoardInfo, Segment, Zone
+from pour_guard import PourSplitCheck
+
+CLR = 0.1
+POUR = [(0.0, 0.0), (40.0, 0.0), (40.0, 10.0), (0.0, 10.0)]
+PM, PX, PE = (3.0, 5.0), (18.0, 5.0), (25.0, 5.0)
+WALL_X, WALL_W = 20.0, 0.25
+BRACKET = [(19.6, 3.0), (16.0, 3.0), (16.0, 7.0), (19.6, 7.0)]
+J_W = 0.2
+fails = []
+
+
+def check(name, cond, detail=""):
+    print(("ok   " if cond else "FAIL ") + name + (f" -- {detail}" if detail else ""))
+    if not cond:
+        fails.append(name)
+
+
+def _pad(ref, xy):
+    return Pad(component_ref=ref, pad_number='1', global_x=xy[0], global_y=xy[1],
+               local_x=0.0, local_y=0.0, size_x=0.6, size_y=0.6, shape='circle',
+               layers=['F.Cu', 'B.Cu'], net_id=2, net_name='A', drill=0.3,
+               pad_type='thru_hole')
+
+
+def board(wall=True, fill_as_it_stands=False):
+    segs = [Segment(start_x=PX[0], start_y=PX[1], end_x=PE[0], end_y=PE[1],
+                    width=0.2, layer='B.Cu', net_id=2)]
+    if wall:
+        segs.append(Segment(start_x=WALL_X, start_y=-0.5, end_x=WALL_X, end_y=10.5,
+                            width=WALL_W, layer='F.Cu', net_id=3))
+    fill = [list(POUR)]
+    if fill_as_it_stands:
+        gap = WALL_W / 2 + CLR
+        fill = [[(0.0, 0.0), (WALL_X - gap, 0.0), (WALL_X - gap, 10.0), (0.0, 10.0)],
+                [(WALL_X + gap, 0.0), (40.0, 0.0), (40.0, 10.0), (WALL_X + gap, 10.0)]]
+    pcb = PCBData(footprints={}, nets={1: Net(1, 'J'), 2: Net(2, 'A'), 3: Net(3, 'W')},
+                  segments=segs, vias=[],
+                  board_info=BoardInfo(layers={}, copper_layers=['F.Cu', 'B.Cu'],
+                                       board_bounds=(-1.0, -1.0, 41.0, 11.0)),
+                  pads_by_net={2: [_pad('PM', PM), _pad('PX', PX), _pad('PE', PE)]},
+                  zones=[Zone(net_id=2, net_name='A', layer='F.Cu', polygon=list(POUR),
+                              clearance=CLR, min_thickness=0.25)])
+    pcb.exact_fill_provider = lambda: {('A', 'F.Cu'): fill}
+    return pcb
+
+
+def cut(pcb, path):
+    chk = PourSplitCheck(pcb, lambda _n, _L: CLR)
+    segs = [Segment(start_x=a[0], start_y=a[1], end_x=b[0], end_y=b[1], width=J_W,
+                    layer='F.Cu', net_id=1) for a, b in zip(path, path[1:])]
+    return chk.cut(1, 'F.Cu', J_W, [], segs)
+
+
+def main():
+    hit = cut(board(), BRACKET)
+    check("1. the bracket walls PX in with W's track: it splits A's pour (fill as filled)",
+          hit is not None and 'PX.1' in hit, f"{hit}")
+    hit2 = cut(board(fill_as_it_stands=True), BRACKET)
+    check("2. read on the fill as it stands, the same answer", hit2 is not None
+          and 'PX.1' in hit2 and (hit is None) == (hit2 is None), f"{hit2}")
+    hit3 = cut(board(wall=False), BRACKET)
+    check("3. control, no W track: nothing splits", hit3 is None, f"{hit3}")
+    hit4 = cut(board(), BRACKET[:2])
+    check("4. control, the lower leg alone: nothing splits", hit4 is None, f"{hit4}")
+    print(f"{4 - len(fails)}/4 checks passed")
+    return 1 if fails else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

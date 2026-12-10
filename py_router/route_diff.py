@@ -61,7 +61,8 @@ from net_queries import (
     find_differential_pairs, get_all_unrouted_net_ids, get_chip_pad_positions,
     compute_mps_net_ordering, find_pad_nearest_to_position,
     expand_net_patterns, matches_diff_pair_patterns,
-    resolve_gnd_net_id, gnd_candidate_names, filter_routable_nets
+    resolve_gnd_net_id, gnd_candidate_names, filter_routable_nets,
+    literal_net_patterns, board_net_names
 )
 from impedance import calculate_layer_widths_for_impedance, print_impedance_routing_plan
 from pcb_modification import add_route_to_pcb_data, remove_route_from_pcb_data
@@ -633,6 +634,15 @@ def resolve_intra_pair_tolerances(diff_pair_ids, config, pcb_data, input_file,
     return (tols or None), src
 
 
+def _pair_patterns(pcb_data, net_names):
+    """The patterns a pair search reads NET_NAMES as: a name that IS a board
+    net handed on as a literal (net_queries.literal_net_patterns), so it
+    selects that net alone (named_net, #1641's brackets); a glob an engine
+    caller passes ('DPA_*') stays a glob. The CLI expands its globs before
+    the call, so every name it passes is a literal already."""
+    return literal_net_patterns(list(net_names), board_net_names(pcb_data))
+
+
 def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[str],
                 layers: List[str] = None,
                 # #1676: no explicit via was asked for (the CLI's omitted
@@ -670,8 +680,6 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
                 direction_preference_cost: int = defaults.DIRECTION_PREFERENCE_COST,
                 bus_enabled: bool = False,
                 bus_detection_radius: float = defaults.BUS_DETECTION_RADIUS,
-                bus_attraction_radius: float = defaults.BUS_ATTRACTION_RADIUS,
-                bus_attraction_bonus: int = defaults.BUS_ATTRACTION_BONUS,
                 bus_min_nets: int = defaults.BUS_MIN_NETS,
                 keepout_enabled: bool = False,
                 keepout_layer: str = defaults.KEEPOUT_LAYER,
@@ -897,11 +905,12 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     # replays inherit it; see batch_route).
     if input_file:
         try:
-            from fix_kicad_drc_settings import effective_board_edge_clearance
+            from fix_kicad_drc_settings import (effective_board_edge_clearance,
+                                                edge_clearance_source)
             _eff_edge = effective_board_edge_clearance(input_file, board_edge_clearance)
             if _eff_edge > (board_edge_clearance or 0.0):
                 print(f"Board edge clearance {_eff_edge}mm "
-                      f"(project min_copper_edge_clearance)")
+                      f"({edge_clearance_source(input_file)})")
                 board_edge_clearance = _eff_edge
         except Exception:
             pass
@@ -1081,7 +1090,7 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     # rule #1293, the class "(diff pair)" rule #1542, a class-scoped rule
     # #1526) is floored at that rule alone (per pair, below), never at #441 /
     # #530 / #1145.
-    _target_pairs = list(find_differential_pairs(pcb_data, net_names).values())
+    _target_pairs = list(find_differential_pairs(pcb_data, _pair_patterns(pcb_data, net_names)).values())
     _coupled_floor, _coupled_map = coupled_pair_floors(
         pcb_data, input_file, _target_pairs, _routable_layers,
         net_clearances=net_clearances, run_clearance=clearance)
@@ -1434,7 +1443,7 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
                                    copper_layers=_cu_all)
             _by_layer = {l: set() for l in layers}
             _scoped = False     # a layer-scoped rule sizes some member somewhere
-            for _pn, _pr in find_differential_pairs(pcb_data, net_names).items():
+            for _pn, _pr in find_differential_pairs(pcb_data, _pair_patterns(pcb_data, net_names)).items():
                 for nid in (_pr.p_net_id, _pr.n_net_id):
                     _base = _dr.draw_size('track_width', nid, default=track_width,
                                           diff_pair=_pn)
@@ -1495,7 +1504,6 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         max_probe_iterations=max_probe_iterations, heuristic_weight=heuristic_weight,
         turn_cost=turn_cost, direction_preference_cost=direction_preference_cost,
         bus_enabled=bus_enabled, bus_detection_radius=bus_detection_radius,
-        bus_attraction_radius=bus_attraction_radius, bus_attraction_bonus=bus_attraction_bonus,
         bus_min_nets=bus_min_nets, proximity_heuristic_factor=proximity_heuristic_factor,
         keepout_enabled=keepout_enabled, keepout_layer=keepout_layer,
         bga_exclusion_zones=bga_exclusion_zones,
@@ -1577,12 +1585,19 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         config_kwargs['via_span_type'] = _span_type1842
     config = GridRouteConfig(**config_kwargs)
     config.quick = int(quick or 0)
+    # the copper-to-hole floor KiCad grades a via's drill at when the run
+    # writes no project (--escalation off), as batch_route installs it
+    try:
+        from obstacle_map import graded_via_hole_clearance
+        config.via_hole_clearance = graded_via_hole_clearance(pcb_data, input_file)
+    except Exception:                                          # noqa: BLE001
+        pass
     # #1293: every P<->N pricing site (the #318 neck, via spacing, the
     # self-checks) reads the coupled-pair rule through pair_clearance.
     config.coupled_pair_clearances = _coupled_map
 
     # Find differential pairs from all provided nets
-    diff_pairs: Dict[str, DiffPairNet] = find_differential_pairs(pcb_data, net_names)
+    diff_pairs: Dict[str, DiffPairNet] = find_differential_pairs(pcb_data, _pair_patterns(pcb_data, net_names))
     diff_pair_net_ids = set()  # Net IDs that are part of differential pairs
 
     # Detect AC-coupled XNets (#196): differential pairs split into two base-named
@@ -1643,10 +1658,13 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         from protected_nets import locked_net_names
         _locked_names = locked_net_names(pcb_data)
         _locked_pairs = []
+        # (a literal naming a net or a pair's base names that one: named_net)
+        _ps_names = board_net_names(pcb_data)
+        _ps_bases = {p.base_name for p in diff_pairs.values()}
         for pair in diff_pairs.values():
             pair.polarity_swap_allowed = any(
                 matches_diff_pair_patterns(nname, pair.base_name,
-                                           polarity_swap_nets)
+                                           polarity_swap_nets, _ps_names, _ps_bases)
                 for nname in (pair.p_net_name, pair.n_net_name) if nname)
             if pair.polarity_swap_allowed and (
                     pair.p_net_name in _locked_names
@@ -3648,14 +3666,6 @@ Examples:
                              "groups, so pairs are not bus-routed (nor do the --bus-* tuning flags below act)")
     parser.add_argument("--bus-detection-radius", type=float, default=defaults.BUS_DETECTION_RADIUS,
                         help=f"Max endpoint distance to form bus in mm (default: {defaults.BUS_DETECTION_RADIUS})")
-    parser.add_argument("--bus-attraction-radius", type=float, default=defaults.BUS_ATTRACTION_RADIUS,
-                        help=f"Reach of the bus attraction around the group's planned corridor (else an "
-                             f"already-routed neighbour's track) in mm; the pull falls off quadratically "
-                             f"to 0 here (default: {defaults.BUS_ATTRACTION_RADIUS})")
-    parser.add_argument("--bus-attraction-bonus", type=int, default=defaults.BUS_ATTRACTION_BONUS,
-                        help=f"Strength of the bus attraction: a step near the planned corridor (else the "
-                             f"routed neighbour) and moving along it costs up to bonus/50 percent less, capped "
-                             f"at 90%% -- 4500 and above is full strength (default: {defaults.BUS_ATTRACTION_BONUS})")
     parser.add_argument("--bus-min-nets", type=int, default=defaults.BUS_MIN_NETS,
                         help=f"Minimum nets to form a bus group (default: {defaults.BUS_MIN_NETS})")
     parser.add_argument("--keepout", action="store_true",
@@ -3686,13 +3696,16 @@ Examples:
                         help="Soft keep-away between two net groups, repeatable: while a pair "
                              "with a net on one side routes, cells where it would sit closer "
                              "than GAP mm (edge to edge, same layer) to copper of the other "
-                             "side cost --keep-away-cost. Each side is comma-separated net "
+                             "side (pads, tracks, vias and pours; a pour's band from its zone "
+                             "outline) cost --keep-away-cost. AGG:VICTIM:GAP:adjacent also "
+                             "prices the other side's copper on the copper layers next to the "
+                             "routed one, in plan view. Each side is comma-separated net "
                              "patterns as in --nets and/or net classes as class=NAME, e.g. "
                              "'class=Clocks:/AUDIO_*:0.5'. Nets of one side route against "
                              "each other at the normal clearance. GAP is at most 10 mm; rules "
                              "are split on spaces, so write a space inside a name as '?'. The "
-                             "run reports per net the length left inside a band "
-                             "(JSON_SUMMARY keep_away).")
+                             "run reports per net the length left inside a band, and what "
+                             "it did not measure (JSON_SUMMARY keep_away).")
     parser.add_argument("--keep-away-free", type=float, default=defaults.KEEP_AWAY_FREE,
                         help=f"Within this many mm of the routed pair's own pads the keep-away "
                              f"band is not priced (default: {defaults.KEEP_AWAY_FREE})")
@@ -3934,6 +3947,9 @@ Examples:
     # via_size / via_drill: when omitted, default to the board's OWN Default
     # net-class value (else the routing_defaults constant).
     _vs_explicit = args.via_size is not None or args.via_drill is not None
+    # #2113: an EXPLICIT pair (both given) -- its own ring caps the board
+    # ring held when the fab floor pins it (fab_tiers.resolve_via_pair)
+    _vp_explicit = args.via_size is not None and args.via_drill is not None
     # #1842: --via-span is checked against the board's own stack, and a micro
     # via span draws the Default class's MICRO via where no size is given.
     # The fab floor's via sizes are a mechanical drill's and do not pin it.
@@ -4029,6 +4045,7 @@ Examples:
     __import__('fab_tiers').set_policy_from_args(args, args.input_file)  # #857
     _pinned_floors = enforce_fab_floors(
         count_copper_layers_in_file(args.input_file),
+        via_explicit=_vp_explicit,
         track_width=getattr(args, 'track_width', None),
         clearance=getattr(args, 'clearance', None),
         clearance_ceiling=getattr(args, 'clearance_ceiling', None),
@@ -4166,8 +4183,6 @@ Examples:
                 direction_preference_cost=args.direction_preference_cost,
                 bus_enabled=args.bus,
                 bus_detection_radius=args.bus_detection_radius,
-                bus_attraction_radius=args.bus_attraction_radius,
-                bus_attraction_bonus=args.bus_attraction_bonus,
                 bus_min_nets=args.bus_min_nets,
                 keepout_enabled=args.keepout,
                 keepout_layer=args.keepout_layer,
@@ -4264,6 +4279,15 @@ Examples:
                 **drc_fix_kwargs(args))
         except Exception as e:
             print(f"  (skipped DRC-settings fix: {e})")
+    elif _wrote_output and getattr(args, 'escalation', None) == 'off':
+        # --escalation off with the writeback off: name what on the board
+        # sits below its declared rules (input copper -- the router's never
+        # does; with the writeback on, fix_project_for_output names them).
+        try:
+            from fix_kicad_drc_settings import report_below_project_rules
+            report_below_project_rules(args.output_file)
+        except Exception as e:                               # noqa: BLE001
+            print(f"  (skipped the below-rule report: {e})")
     if _wrote_output:
         # #521: record this step's protection-worthy nets (routed diff pairs,
         # matched groups) and impedance declarations in the output project so

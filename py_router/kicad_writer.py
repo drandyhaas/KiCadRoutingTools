@@ -31,12 +31,48 @@ def _escape_net_name(name: Optional[str]) -> Optional[str]:
     return name.replace('\\', '\\\\').replace('"', '\\"')
 
 
+_TEXT_LAYER_TOKEN_RE = re.compile(
+    r'\(layer\s+(")?([^"\s()]+)(?(1)")(\s+knockout)?\s*\)')
+
+
+def _text_layer_token(block: str):
+    """The item's OWN `(layer ...)` child of a `gr_text`/`gr_text_box`
+    block -- the one at depth 1, outside every string -- as a regex match
+    (groups: quote, layer name, knockout), else None. String-aware so a text
+    whose content spells `(layer "F.Cu")` is not taken for its layer."""
+    depth = 0
+    in_str = esc = False
+    for k, ch in enumerate(block):
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == '\\':
+                esc = True
+            elif ch == '"':
+                in_str = False
+        elif ch == '"':
+            in_str = True
+        elif ch == '(':
+            depth += 1
+            if depth == 2:
+                m = _TEXT_LAYER_TOKEN_RE.match(block, k)
+                if m:
+                    return m
+        elif ch == ')':
+            depth -= 1
+    return None
+
+
 def move_copper_text_to_silkscreen(content: str) -> str:
     """
-    Move gr_text elements from copper layers to silkscreen layers.
+    Move board-level text (`gr_text`, `gr_text_box`) off copper layers.
 
-    Text on F.Cu is moved to F.SilkS, text on B.Cu is moved to B.SilkS.
-    This prevents text from interfering with routing while preserving it visually.
+    Text on F.Cu is moved to F.SilkS, text on B.Cu to B.SilkS, and text on
+    an inner copper layer to Cmts.User (#2104; the mapping is
+    `kicad_parser.copper_text_destination`, which the GUI mover shares).
+    Board text is not modelled as copper, so text left on copper is a short
+    the router never saw; moving it keeps it visible while taking it out of
+    copper. A knockout text keeps its `knockout` token on the new layer.
 
     Args:
         content: Raw PCB file content
@@ -44,7 +80,9 @@ def move_copper_text_to_silkscreen(content: str) -> str:
     Returns:
         Modified content with text layers changed
     """
+    from kicad_parser import copper_text_destination
     count = 0
+    inner = 0
 
     # Find all gr_text blocks by finding "(gr_text" and matching to closing paren
     i = 0
@@ -65,18 +103,25 @@ def move_copper_text_to_silkscreen(content: str) -> str:
         # Extract the gr_text block
         block = content[start:end]
 
-        # Check if it's on F.Cu or B.Cu
-        layer_match = re.search(r'\(layer\s+"(F\.Cu|B\.Cu)"\)', block)
-        if layer_match:
-            layer = layer_match.group(1)
-            new_layer = 'F.SilkS' if layer == 'F.Cu' else 'B.SilkS'
-            new_block = block.replace(f'(layer "{layer}")', f'(layer "{new_layer}")')
+        # The text's own layer token; only a copper layer has a destination.
+        layer_match = _text_layer_token(block)
+        new_layer = (copper_text_destination(layer_match.group(2))
+                     if layer_match else None)
+        if new_layer:
+            q = layer_match.group(1) or ''
+            new_block = (block[:layer_match.start()]
+                         + f'(layer {q}{new_layer}{q}'
+                         + (' knockout' if layer_match.group(3) else '') + ')'
+                         + block[layer_match.end():])
 
             # Add content before this block, then the modified block
             result_parts.append(content[last_end:start])
             result_parts.append(new_block)
             last_end = end
-            count += 1
+            if new_layer == 'Cmts.User':
+                inner += 1
+            else:
+                count += 1
 
         i = end
 
@@ -85,6 +130,9 @@ def move_copper_text_to_silkscreen(content: str) -> str:
 
     if count > 0:
         print(f"  Moved {count} text element(s) from copper layers to silkscreen")
+    if inner > 0:
+        print(f"  Moved {inner} text element(s) from inner copper layers "
+              f"to Cmts.User")
 
     return ''.join(result_parts)
 
@@ -143,10 +191,21 @@ def strip_zero_length_edge_cuts(content: str) -> str:
     removed = 0
     out = []
     i = 0
+    # (where the outline's layer is named: a line's block is read within 4000
+    # characters of its start, so one with no "Edge.Cuts" there holds none and
+    # is left as the walk below would leave it -- unwalked. A board's
+    # footprints may carry tens of thousands of lines on other layers)
+    from bisect import bisect_left
+    edge_at = [e.start() for e in re.finditer(r'"Edge\.Cuts"', content)]
+    if not edge_at:
+        return content
     for m in re.finditer(r'\((gr_line|fp_line)\b', content):
         if m.start() < i:
             continue
         s0 = m.start()
+        k_ = bisect_left(edge_at, s0)
+        if k_ == len(edge_at) or edge_at[k_] >= s0 + 4000:
+            continue
         depth = 0
         end = None
         for j in range(s0, min(s0 + 4000, len(content))):
@@ -207,6 +266,30 @@ def _in_any_span(pos: int, spans) -> bool:
     return False
 
 
+_BARE_PAREN = re.compile(r'[()]')
+
+
+def _bare_paren_end(content: str, start: int) -> int:
+    """Index past the `)` closing the `(` at `start`, counting EVERY paren
+    (quoted ones too), or `start` when it never closes.
+
+    Exactly the per-character depth walk `move_copper_graphics_to_silkscreen`
+    always used, jumping between parens with a C-level regex scan instead of
+    stepping each character in Python. Deliberately NOT `find_matching_paren`:
+    that one skips quoted parens, and changing which block a shape spans is a
+    behaviour change, not a speedup.
+    """
+    depth = 0
+    for m in _BARE_PAREN.finditer(content, start):
+        if m.group() == '(':
+            depth += 1
+        else:
+            depth -= 1
+            if depth == 0:
+                return m.end()
+    return start
+
+
 def move_copper_graphics_to_silkscreen(content: str) -> str:
     """Move graphic primitives (logos / artwork drawn as polys, lines, arcs, ...)
     from copper layers to silkscreen, mirroring move_copper_text_to_silkscreen:
@@ -235,6 +318,11 @@ def move_copper_graphics_to_silkscreen(content: str) -> str:
     """
     kept = 0
     count = 0
+    # Spans of `content` as it stands, or None when not yet taken for this
+    # text. Taken lazily -- only a net-less copper fp_* shape asks -- and
+    # dropped only when a pass actually rewrote the text; a pass that
+    # relocated nothing leaves every offset where it was.
+    _keep_spans = None
     for tag in _COPPER_GRAPHIC_TAGS:
         # RECOMPUTED per tag pass, not hoisted: this loop rewrites `content`
         # at the end of every iteration and each relocation grows the text by
@@ -244,7 +332,7 @@ def move_copper_graphics_to_silkscreen(content: str) -> str:
         # land-pattern copper was relocated anyway -- the exact deletion this
         # gate exists to stop, and silently, because the "Kept ..." line
         # drifts away with it.
-        _keep_spans = _functional_footprint_spans(content)
+        moved_before = count
         token = '(' + tag
         tlen = len(token)
         result_parts = []
@@ -259,16 +347,7 @@ def move_copper_graphics_to_silkscreen(content: str) -> str:
             if nxt and (nxt.isalnum() or nxt == '_'):
                 i = start + tlen
                 continue
-            depth = 0
-            end = start
-            for j in range(start, len(content)):
-                if content[j] == '(':
-                    depth += 1
-                elif content[j] == ')':
-                    depth -= 1
-                    if depth == 0:
-                        end = j + 1
-                        break
+            end = _bare_paren_end(content, start)
             block = content[start:end]
             layer_match = re.search(r'\(layer\s+"(F\.Cu|B\.Cu)"\)', block)
             # #337: a NET-TIED copper graphic is FUNCTIONAL copper (the router
@@ -287,6 +366,9 @@ def move_copper_graphics_to_silkscreen(content: str) -> str:
                 name_match = re.search(r'\(net\s+"((?:[^"\\]|\\.)*)"\)', block)
                 net_tied = bool(name_match and name_match.group(1) != '')
             if (layer_match and not net_tied and tag in _FP_MODELLED_TAGS
+                    and _keep_spans is None):
+                _keep_spans = _functional_footprint_spans(content)
+            if (layer_match and not net_tied and tag in _FP_MODELLED_TAGS
                     and _in_any_span(start, _keep_spans)):
                 # #908: this footprint has pads, so its copper is the part's
                 # own land pattern, not decoration. Leave it on copper -- the
@@ -304,6 +386,8 @@ def move_copper_graphics_to_silkscreen(content: str) -> str:
             i = end
         result_parts.append(content[last_end:])
         content = ''.join(result_parts)
+        if count != moved_before:
+            _keep_spans = None
 
     if count > 0:
         print(f"  Moved {count} copper graphic(s)/logo(s) to silkscreen")
@@ -360,6 +444,32 @@ def generate_gr_line_sexpr(start: Tuple[float, float], end: Tuple[float, float],
 
 
 DEFAULT_VIA_TENTING = {'tenting': '(front yes) (back yes)'}
+
+#: The first board file format whose booleans are `yes`/`no` (KiCad 8's "V8
+#: file format normalization"). KiCad 6/7 write a free via as a bare `(free)`
+#: and their parser refuses `(free yes)` (it expects `)` right after the
+#: token); KiCad 8 and later read both spellings.
+FREE_VIA_BOOL_MIN_VERSION = 20231014
+
+
+def via_free_sexpr(free: bool, file_version: int = None) -> str:
+    """The `(free ...)` token of a via block, or '' for a via that is not free.
+
+    A FREE via keeps the net the file gives it: KiCad's connectivity pass
+    never re-nets it from the copper it touches. A via with no track or pad of
+    its own net -- a stitching via whose only connection is its pour -- needs
+    it, because otherwise `pcbnew.LoadBoard` and kicad-cli give it the net of
+    whatever stored zone fill it sits in (#2067). KiCad's own via tool sets it
+    on exactly that via: one placed on a zone, with no track or pad under it.
+
+    `file_version` is the `(version N)` of the board the via is written into;
+    before `FREE_VIA_BOOL_MIN_VERSION` the token is the bare `(free)` that
+    format's reader takes. None writes `(free yes)`."""
+    if not free:
+        return ""
+    if file_version and file_version < FREE_VIA_BOOL_MIN_VERSION:
+        return "\n\t\t(free)"
+    return "\n\t\t(free yes)"
 
 VIA_PROTECTION_TOKEN_ORDER = ('tenting', 'covering', 'plugging', 'capping', 'filling')
 
@@ -587,11 +697,15 @@ def generate_via_sexpr(x: float, y: float, size: float, drill: float,
                        layers: List[str], net_id: int, free: bool = False,
                        net_name: str = None, tenting_attrs: dict = None,
                        inherit_when_unspecified: bool = False,
-                       via_type: str = None) -> str:
+                       via_type: str = None, file_version: int = None) -> str:
     """Generate KiCad S-expression for a via.
 
     Args:
-        free: If True, adds (free yes) to prevent KiCad from auto-assigning net based on overlapping tracks.
+        free: If True, marks the via free so KiCad keeps its net instead of
+            re-assigning it from the copper it touches (see via_free_sexpr).
+        file_version: The `(version N)` of the board this via is written
+            into. Pass it with `free`: a KiCad 6/7 file takes `(free)`, not
+            `(free yes)`.
         net_name: If provided, output KiCad 10 format (net "name") instead of (net id).
         tenting_attrs: The via's own protection spec as parsed from the board
             (Via.tenting_attrs). Pass it for any via that already existed so a
@@ -614,7 +728,7 @@ def generate_via_sexpr(x: float, y: float, size: float, drill: float,
     """
     layers_str = '" "'.join(layers)
     type_word = f' {via_type}' if via_type in PARTIAL_VIA_TYPES else ''
-    free_str = "\n\t\t(free yes)" if free else ""
+    free_str = via_free_sexpr(free, file_version)
     net_str = f'(net "{_escape_net_name(net_name)}")' if net_name is not None else f'(net {net_id})'
     # KiCad 10 adds structured tenting/covering/plugging fields after layers
     tenting_str = via_protection_sexpr(tenting_attrs, net_name,
@@ -1290,6 +1404,7 @@ def add_tracks_and_vias_to_pcb(input_path: str, output_path: str,
 
     # Generate via S-expressions
     if vias:
+        _file_version = detect_kicad_version(content)   # the `(free ...)` spelling
         for via in vias:
             # #749 A: this writer had NO tenting_attrs parameter at all, and it
             # also takes remove_vias -- so a via removed and re-added round-trips
@@ -1333,6 +1448,7 @@ def add_tracks_and_vias_to_pcb(input_path: str, output_path: str,
                 inherit_when_unspecified=existing,
                 # A re-emitted blind/micro via keeps its type word.
                 via_type=via.get('via_type'),
+                file_version=_file_version,
             )
             elements.append(v)
 
@@ -1392,6 +1508,7 @@ def modify_segment_layers(content: str, segment_mods: List[Dict],
             - net_id: int
             - old_layer: str (optional, for verification)
             - new_layer: str
+            - new_width: float (optional; the destination layer's width)
 
     Returns:
         (modified_content, count_of_modified_segments)
@@ -1508,6 +1625,12 @@ def modify_segment_layers(content: str, segment_mods: List[Dict],
             if chain:
                 mod = dict(chain[-1])
                 mod['new_layer'] = cur
+                # The width of the LAST re-width in the chain is the one the
+                # copper ends at; a chain without one keeps the file width.
+                _ws = [m['new_width'] for m in chain if 'new_width' in m]
+                mod.pop('new_width', None)
+                if _ws:
+                    mod['new_width'] = _ws[-1]
         elif mods:
             # No old_layer recorded anywhere -> legacy "last mod wins".
             mod = mods[-1]
@@ -1527,10 +1650,19 @@ def modify_segment_layers(content: str, segment_mods: List[Dict],
             # that already reads correctly needs no edit.
             for _m in (chain or [mod]):
                 satisfied.add(id(_m))
+            out = full_match
+            if 'new_width' in mod:
+                # A layer move under per-layer width rules re-widths the copper
+                # (stub_layer_switching.relayer_width); the file must agree.
+                _wm = re.search(r'[(]width\s+([0-9.]+)[)]', full_match)
+                w_new = f"{mod['new_width']:.6f}".rstrip('0').rstrip('.')
+                if _wm and _wm.group(1) != w_new:
+                    out = out[:_wm.start(1)] + w_new + out[_wm.end(1):]
             if layer != new_layer:
                 count += 1
                 # Replace the layer in the match
-                return full_match.replace(f'(layer "{layer}")', f'(layer "{new_layer}")')
+                out = out.replace(f'(layer "{layer}")', f'(layer "{new_layer}")')
+            return out
         return full_match
 
     satisfied = set()

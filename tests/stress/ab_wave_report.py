@@ -49,7 +49,12 @@ grader drift to the engine change.
 """
 import argparse
 import json
+import os
+import sys
 from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from ab_replay_grade import web_delta  # noqa: E402  (one web rule for both graders, #2118)
 
 
 def load(wave, sets):
@@ -70,10 +75,6 @@ def drc(r):
 def incompl(r):
     v = r.get("nets_incomplete")
     return v if v is not None else r.get("conn")
-
-
-def cw(r):
-    return r.get("kicad_connection_width")
 
 
 def dpc(r):
@@ -114,7 +115,7 @@ def arm_report(name, base, new, sets, top):
                 continue
             n_cmp += 1
             dd, di = delta(o, nn, drc), delta(o, nn, incompl)
-            dc, dp = delta(o, nn, cw), delta(o, nn, dpc)
+            dc, dp = web_delta(o, nn)[0], delta(o, nn, dpc)
             for k, v in (("drc", dd), ("inc", di), ("cw", dc), ("dp", dp)):
                 d[k] += v
                 tot[k] += v

@@ -59,7 +59,7 @@ def _sample_path(path: List[Tuple[int, int, int]], step: int = 1) -> List[Tuple[
     return sampled
 
 from routing_state import RoutingState, record_net_event, record_rip_ancestry, rip_exclude_set
-from bus_detection import detect_bus_groups, get_bus_routing_order, get_attraction_neighbor, bus_attraction_context, BusGroup
+from bus_detection import detect_bus_groups, get_bus_routing_order, get_lane_neighbor, bus_lane_context, BusGroup
 from memory_debug import get_process_memory_mb, estimate_track_proximity_cache_mb
 from obstacle_map import (
     add_net_stubs_as_obstacles, add_net_vias_as_obstacles, add_net_pads_as_obstacles,
@@ -632,6 +632,9 @@ def route_single_ended_nets(
                 # so it fills only under --bus; the 'bus' ORDERING strategy
                 # alone must not switch attraction on.
                 if config.bus_enabled:
+                    # (the members share one lane, the group's corridor: free about it half the bus's own width)
+                    from lane_price import record_bus_lane_free
+                    record_bus_lane_free(config, bus)
                     for nid in bus.net_ids:
                         bus_net_to_group[nid] = bus
 
@@ -710,6 +713,21 @@ def route_single_ended_nets(
         for _i, (_nm, _nid) in enumerate(single_ended_nets):
             if _nid in _members:
                 _stop_after_idx = _i
+    # The nets routed by a plan made of them together (plan_together, KICAD_PLAN_TOGETHER) go first, each by its plan
+    # and no search; the plan is one consistent set, so none of them is ripped for a net searched after.
+    # ...and a net whose route the plan kept as far as it reaches (its copper laid already: route.py) is finished by
+    # the search first among the nets searched, and held as the planned ones are.
+    _planned = getattr(config, '_planned_routes', None) or {}
+    _parts = getattr(config, '_planned_parts', None) or {}
+    if _planned or _parts:
+        single_ended_nets = sorted(single_ended_nets, key=lambda t: (t[1] not in _planned, t[1] not in _parts))
+        state.restore_protected_net_ids |= set(_planned) | set(_parts)
+        import plan_together as _pt
+        from protected_nets import protect_planned
+        for _n in list(_planned) + list(_parts):
+            if _n in pcb_data.nets:
+                _pt.KEPT.add(pcb_data.nets[_n].name)
+                protect_planned(pcb_data, pcb_data.nets[_n].name)
     _pos = -1
     for net_name, net_id in single_ended_nets:
         _pos += 1
@@ -801,24 +819,21 @@ def route_single_ended_nets(
         # planned corridor first (#296 R9), routed-neighbor fallback,
         # clustered-endpoint direction. Multipoint members use it for
         # main-edge selection + attraction too (they used to route blind).
-        attraction_path, reverse_direction = bus_attraction_context(
+        lane_path, reverse_direction = bus_lane_context(
             net_id, bus_net_to_group, bus_corridors, bus_routed_paths)
-        # #589 v2 owner attraction (KICAD_GLOBAL_PLAN_ATTRACT=1): a net
-        # with a planned rough corridor and NO bus corridor is attracted
-        # to its own plan -- the global->detailed handoff the repulsion-
-        # only reservations lack. Densified like a bus corridor; the
-        # attraction bonus/radius knobs are shared with bus routing.
-        if attraction_path is None:
+        # A net with its own way in the plan and no bus corridor keeps to that way, at a price
+        # (KICAD_GLOBAL_PLAN_LANE_COST > 0: global_plan.plan_lane_path, lane_price).
+        if lane_path is None:
             _gp = getattr(config, '_global_plan', None)
             if (_gp is not None and net_id in _gp.rough_paths
-                    and env_knobs.GLOBAL_PLAN.get('attract')):
+                    and env_knobs.GLOBAL_PLAN.get('lane_cost', 0) > 0):
                 # #658 river: predecessor's realized copper outranks the
                 # net's own probe corridor (follow-the-leader packing).
                 _riv = None
                 if env_knobs.GLOBAL_PLAN.get('river'):
-                    from global_plan import river_attraction_path
-                    _riv = river_attraction_path(config, net_id, pcb_data)
-                attraction_path = (_sample_path(_riv) if _riv is not None
+                    from global_plan import river_lane_path
+                    _riv = river_lane_path(config, net_id, pcb_data)
+                lane_path = (_sample_path(_riv) if _riv is not None
                                    else _sample_path(_gp.rough_paths[net_id]))
                 reverse_direction = False
         # #589 option 2 (KICAD_GLOBAL_PLAN_LAYER=pref): soft discount on the
@@ -845,24 +860,52 @@ def route_single_ended_nets(
         # Hold the A* search diagnostics until we know whether this net failed;
         # a stall that the router recovers from needs no explanation (--verbose
         # streams them live).
+        _plan_res = _planned.pop(net_id, None)
+        if _plan_res is not None:
+            # (the plan was made before the run began: taken only while its copper still clears the board)
+            from rip_restore import _copper_conflicts
+            _why = None
+            if _copper_conflicts(pcb_data, config, {net_id}, _plan_res['new_segments'], _plan_res['new_vias'],
+                                 tol=1e-6):
+                _why = 'its copper no longer clears the board'
+            else:
+                from check_connected import check_net_connectivity as _cnc
+                _joined = _cnc(net_id,
+                               [s for s in pcb_data.segments if s.net_id == net_id] + _plan_res['new_segments'],
+                               [v for v in pcb_data.vias if v.net_id == net_id] + _plan_res['new_vias'],
+                               pcb_data.pads_by_net.get(net_id, []),
+                               [z for z in (getattr(pcb_data, 'zones', None) or []) if z.net_id == net_id],
+                               pcb_data=pcb_data)
+                if not _joined.get('connected'):
+                    _why = 'it no longer joins the net'
+            if _why:
+                print(f"  Plan not taken: {_why} -- searching")
+                state.restore_protected_net_ids.discard(net_id)
+                _pt.KEPT.discard(net_name)
+                protect_planned(pcb_data, net_name, on=False)
+                _plan_res = None
         with deferred_diagnostics(config) as diag_buf:
-            if _olinks:
+            if _plan_res is not None:
+                print(f"  Routed by the plan ({len(_plan_res['new_segments'])} segment(s), "
+                      f"{len(_plan_res['new_vias'])} via(s))")
+                result = _plan_res
+            elif _olinks:
                 print(f"  Routing {len(_olinks)} exact-fill oracle link(s) "
                       f"(#572 forced edges)")
                 result = route_oracle_links(pcb_data, net_id, cfg_route, obstacles,
                                             _olinks,
-                                            attraction_path=attraction_path)
+                                            lane_path=lane_path)
             elif multipoint_pads:
                 print(f"  Detected multi-point net with {len(multipoint_pads)} pads (Phase 1: main route only)")
                 result = route_multipoint_main(pcb_data, net_id, cfg_route, obstacles, multipoint_pads,
-                                               attraction_path=attraction_path, state=state)
+                                               lane_path=lane_path, state=state)
                 # Track for Phase 3 completion after length matching
                 if result and not result.get('failed') and result.get('is_multipoint'):
                     state.pending_multipoint_nets[net_id] = result
                     state.multipoint_taps_done.discard(net_id)
             else:
                 result = route_net_with_obstacles(pcb_data, net_id, cfg_route, obstacles,
-                                                  attraction_path=attraction_path,
+                                                  lane_path=lane_path,
                                                   reverse_direction=reverse_direction)
 
         elapsed = time.time() - start_time
@@ -1363,12 +1406,12 @@ def route_single_ended_nets(
                             )
 
                         # Bus attraction for the retry, multipoint included
-                        retry_attraction_path, retry_reverse_direction = bus_attraction_context(
+                        retry_lane_path, retry_reverse_direction = bus_lane_context(
                             net_id, bus_net_to_group, bus_corridors, bus_routed_paths)
-                        if retry_attraction_path is None:
+                        if retry_lane_path is None:
                             # #656: keep the plan lane through rip retries
-                            from global_plan import plan_attraction_path
-                            retry_attraction_path = plan_attraction_path(
+                            from global_plan import plan_lane_path
+                            retry_lane_path = plan_lane_path(
                                 config, net_id, pcb_data)
                             retry_reverse_direction = False
                         # #572: a forced-link net retries its EXACT links
@@ -1384,16 +1427,16 @@ def route_single_ended_nets(
                             retry_result = route_oracle_links(
                                 pcb_data, net_id, config, retry_obstacles,
                                 _olinks_r,
-                                attraction_path=retry_attraction_path)
+                                lane_path=retry_lane_path)
                         elif retry_multipoint_pads:
                             retry_result = route_multipoint_main(pcb_data, net_id, config, retry_obstacles, retry_multipoint_pads,
-                                                                 attraction_path=retry_attraction_path, state=state)
+                                                                 lane_path=retry_lane_path, state=state)
                             # Track for Phase 3 completion after length matching
                             if retry_result and not retry_result.get('failed') and retry_result.get('is_multipoint'):
                                 state.pending_multipoint_nets[net_id] = retry_result
                         else:
                             retry_result = route_net_with_obstacles(pcb_data, net_id, config, retry_obstacles,
-                                                                     attraction_path=retry_attraction_path,
+                                                                     lane_path=retry_lane_path,
                                                                      reverse_direction=retry_reverse_direction)
 
                         if retry_result and not retry_result.get('failed'):

@@ -120,6 +120,21 @@ def _dedup_max(out: np.ndarray) -> np.ndarray:
     return out[keep]
 
 
+#: One fragility row (layer, gx, gy, cost: four int32) as a single item.
+_ROW16 = np.dtype((np.void, 16))
+
+
+def _rows_kept(rows: np.ndarray, keep: np.ndarray) -> np.ndarray:
+    """`rows[keep]`: the same array, taken through a one-item-per-row view
+    where the rows are the C-contiguous int32 quads the field publishes.
+    numpy's boolean take of a 2-D int32 array goes value by value; of 16-byte
+    items it copies each row whole, ~10x faster at a refresh's million rows."""
+    if (rows.dtype == np.int32 and rows.ndim == 2 and rows.shape[1] == 4
+            and rows.flags.c_contiguous):
+        return rows.view(_ROW16).reshape(-1)[keep].view(np.int32).reshape(-1, 4)
+    return rows[keep]
+
+
 def _nets_with_shared_cells(states) -> set:
     """Pour nets two of whose islands on one layer can emit the same cell --
     overlapping zones of one net. Only their rows need `_dedup_max`: a state
@@ -217,7 +232,8 @@ def _rasterize_polygon(poly, coord, gx0, gy0, W, H) -> np.ndarray:
 
 def _erode_depth(mask: np.ndarray, depth: int) -> np.ndarray:
     """Capped 4-neighbour erosion distance (int16): 0 outside fill, d = steps
-    to the boundary, capped at `depth`. Pure numpy slicing, no scipy."""
+    to the boundary, capped at `depth`. Pure numpy slicing, no scipy.
+    (`_erode_depth_dt` makes the same numbers another way.)"""
     dist = np.zeros(mask.shape, dtype=np.int16)
     cur = mask.copy()
     for d in range(1, depth + 1):
@@ -242,6 +258,39 @@ def _erode_depth(mask: np.ndarray, depth: int) -> np.ndarray:
     # static path shares this helper (measured: identical to the pre-#466
     # static implementation, which had no such branch).
     return dist
+
+
+def _erode_depth_dt(mask: np.ndarray, depth: int) -> np.ndarray:
+    """`_erode_depth`, cell for cell, from a distance transform: the d-th
+    erosion by the 4-neighbour cross (cells past the array's edge count as
+    fill) keeps exactly the cells whose city-block distance to the nearest
+    unfilled cell of the array exceeds d, so the band it peels off is the
+    cells at distance d; that distance is separable -- the nearest unfilled
+    cell down each column, then a min-plus pass along each row, each a
+    running min. A dozen whole-array passes whatever the depth, where the
+    rounds make ~9 a round until nothing is left: the #466 refresh's windows
+    (a route's box plus the 20-cell ramp, mostly deep fill) take this one,
+    and windows that erode away in a few rounds keep the rounds."""
+    H, W = mask.shape
+    if depth <= 0 or H == 0 or W == 0:
+        return np.zeros(mask.shape, dtype=np.int16)
+    m = mask.astype(bool, copy=False)
+    # "no unfilled cell": past any distance inside the array, and past depth
+    big = max(H + W, depth) + 2
+    ys = np.arange(H, dtype=np.int32)[:, None]
+    # the nearest unfilled cell at or above, and at or below, in each column
+    above = np.maximum.accumulate(np.where(m, np.int32(-big), ys), axis=0)
+    below = np.minimum.accumulate(
+        np.where(m, np.int32(2 * big), ys)[::-1], axis=0)[::-1]
+    col = np.minimum(ys - above, below - ys)
+    np.minimum(col, big, out=col)
+    xs = np.arange(W, dtype=np.int32)[None, :]
+    # min over x' of |x - x'| + col[x'], from the left and from the right
+    left = np.minimum.accumulate(col - xs, axis=1) + xs
+    right = np.minimum.accumulate((col + xs)[:, ::-1], axis=1)[:, ::-1] - xs
+    dist = np.minimum(left, right)
+    dist[dist > depth] = 0              # (deeper than the ramp: see above)
+    return dist.astype(np.int16)
 
 
 class _PourState:
@@ -299,24 +348,64 @@ class FragilityField:
         d = self._disc(r)
         m[j0:j1, i0:i1] &= ~d[j0 - (j - r):j1 - (j - r), i0 - (i - r):i1 - (i - r)]
 
-    def _carve_window(self, st, pcb_data, wj0, wj1, wi0, wi1):
-        """Rebuild st.mask in the window from orig minus ALL foreign copper
-        (segments on the pour's layer + via barrels) intersecting it.
-        Idempotent: pre-existing copper is already a hole in orig."""
-        step = self.coord.grid_step
-        win = st.orig[wj0:wj1, wi0:wi1].copy()
-        # window bounds in board mm (+ margin for the largest carve radius)
+    def _carve_reach(self, st, wj0, wj1, wi0, wi1):
+        """The board-mm box (lo_x, hi_x, lo_y, hi_y) a segment or via must
+        reach to be carved into the window: its bounds plus a margin for the
+        largest carve radius."""
         wx0, wy0 = self.coord.to_float(st.gx0 + wi0, st.gy0 + wj0)
         wx1, wy1 = self.coord.to_float(st.gx0 + wi1, st.gy0 + wj1)
         marg = self.carve_r_mm + 1.0
+        return wx0 - marg, wx1 + marg, wy0 - marg, wy1 + marg
+
+    @staticmethod
+    def _carve_candidates(pcb_data, reaches):
+        """For each (state, reach box) of `reaches`, the foreign segments on
+        the state's layer and the foreign vias that reach the box, in board
+        order -- what `_carve_window` stamps -- read in ONE pass over the
+        board's copper for all of them. A refresh carves every pour a changed
+        via's box overlaps, and each used to walk the whole board on its
+        own. The box tests are the ones `_carve_window` made, with each
+        `max(a, b)` written as `b if b > a else a` (`min` likewise), the
+        value the builtin returns."""
+        by_layer: Dict[str, list] = {}
+        for k, (st, box) in enumerate(reaches):
+            by_layer.setdefault(st.layer, []).append((k, st.net_id) + box)
+        segs = [[] for _ in reaches]
         for s in pcb_data.segments:
-            if s.net_id == st.net_id or s.layer != st.layer:
+            tests = by_layer.get(s.layer)
+            if tests is None:
                 continue
-            if max(s.start_x, s.end_x) < wx0 - marg or \
-               min(s.start_x, s.end_x) > wx1 + marg or \
-               max(s.start_y, s.end_y) < wy0 - marg or \
-               min(s.start_y, s.end_y) > wy1 + marg:
-                continue
+            sx, ex, sy, ey = s.start_x, s.end_x, s.start_y, s.end_y
+            mxx = ex if ex > sx else sx
+            mnx = ex if ex < sx else sx
+            mxy = ey if ey > sy else sy
+            mny = ey if ey < sy else sy
+            nid = s.net_id
+            for k, net, lo_x, hi_x, lo_y, hi_y in tests:
+                if (nid == net or mxx < lo_x or mnx > hi_x
+                        or mxy < lo_y or mny > hi_y):
+                    continue
+                segs[k].append(s)
+        tests = [(k, st.net_id) + box for k, (st, box) in enumerate(reaches)]
+        vias = [[] for _ in reaches]
+        for v in pcb_data.vias:
+            vx, vy, nid = v.x, v.y, v.net_id
+            for k, net, lo_x, hi_x, lo_y, hi_y in tests:
+                if nid == net:
+                    continue
+                if not (lo_x <= vx <= hi_x and lo_y <= vy <= hi_y):
+                    continue
+                vias[k].append(v)
+        return segs, vias
+
+    def _carve_window(self, st, wj0, wj1, wi0, wi1, cand_s, cand_v):
+        """Rebuild st.mask in the window from orig minus ALL foreign copper
+        (segments on the pour's layer + via barrels) intersecting it: the
+        segments `cand_s` and vias `cand_v` `_carve_candidates` found for it.
+        Idempotent: pre-existing copper is already a hole in orig."""
+        step = self.coord.grid_step
+        win = st.orig[wj0:wj1, wi0:wi1].copy()
+        for s in cand_s:
             r = max(1, int(round((s.width / 2.0 + self.carve_r_mm) / step)))
             n = max(1, int(math.hypot(s.end_x - s.start_x,
                                       s.end_y - s.start_y) / step))
@@ -325,12 +414,7 @@ class FragilityField:
                 y = s.start_y + (s.end_y - s.start_y) * t / n
                 gi, gj = self.coord.to_grid(x, y)
                 self._stamp_disc(win, gj - st.gy0 - wj0, gi - st.gx0 - wi0, r)
-        for v in pcb_data.vias:
-            if v.net_id == st.net_id:
-                continue
-            if not (wx0 - marg <= v.x <= wx1 + marg and
-                    wy0 - marg <= v.y <= wy1 + marg):
-                continue
+        for v in cand_v:
             r = max(1, int(round((v.size / 2.0 + self.carve_r_mm) / step)))
             gi, gj = self.coord.to_grid(v.x, v.y)
             self._stamp_disc(win, gj - st.gy0 - wj0, gi - st.gx0 - wi0, r)
@@ -352,6 +436,49 @@ class FragilityField:
             (jj + st.gy0).astype(np.int32),
             costs,
         ])
+
+    def _regen_rows_window(self, st, wj0, wj1, wi0, wi1):
+        """`_regen_rows` over one window of the state, for `refresh`.
+
+        Reproduces the whole-state rebuild cell for cell: every grid cell in
+        [wj0,wj1) x [wi0,wi1) is re-evaluated from the CURRENT mask/dist, and
+        rows outside it are kept -- `_carve_window` writes st.mask only inside
+        its window and refresh writes st.dist only inside the write window, so
+        nothing outside moved. `_regen_rows` reads st.dist, so the caller
+        passes the COMPUTE window (mask window plus the erosion depth margin).
+        """
+        sub_mask = st.mask[wj0:wj1, wi0:wi1]
+        sub_dist = st.dist[wj0:wj1, wi0:wi1]
+        emitted = sub_mask & (sub_dist > 0)
+        jj, ii = np.nonzero(emitted)
+        if len(jj):
+            frag = 1.0 - (sub_dist[jj, ii].astype(np.float64) - 1) / self.depth
+            costs = np.maximum(1, (frag * self.cell_cost
+                                    * fragility_layer_scale(
+                                        st.layer, st.net_name)).astype(np.int32))
+            new = np.column_stack([
+                np.full(len(jj), st.li, dtype=np.int32),
+                (ii + wi0 + st.gx0).astype(np.int32),
+                (jj + wj0 + st.gy0).astype(np.int32),
+                costs,
+            ])
+        else:
+            new = None
+        old = st.rows
+        if old is None or len(old) == 0:
+            st.rows = new
+            return
+        gx_lo, gx_hi = st.gx0 + wi0, st.gx0 + wi1
+        gy_lo, gy_hi = st.gy0 + wj0, st.gy0 + wj1
+        keep = ~((old[:, 2] >= gy_lo) & (old[:, 2] < gy_hi)
+                 & (old[:, 1] >= gx_lo) & (old[:, 1] < gx_hi))
+        kept = _rows_kept(old, keep)
+        if new is None:
+            st.rows = kept
+        elif len(kept):
+            st.rows = np.concatenate([kept, new])
+        else:
+            st.rows = new
 
     def refresh(self, pcb_data, segments, vias):
         """Copper changed (commit, rip, or restore): re-carve + re-erode the
@@ -378,6 +505,7 @@ class FragilityField:
             return
         pad_mm = self.carve_r_mm + self.depth * self.coord.grid_step
         changed = set()
+        work = []
         for st in self.states:
             bb = [np.inf, np.inf, -np.inf, -np.inf]
             if st.li in boxes:
@@ -399,11 +527,22 @@ class FragilityField:
                 continue
             ci0 = max(0, wi0 - self.depth); ci1 = min(st.W, wi1 + self.depth)
             cj0 = max(0, wj0 - self.depth); cj1 = min(st.H, wj1 + self.depth)
-            self._carve_window(st, pcb_data, cj0, cj1, ci0, ci1)
-            dist = _erode_depth(st.mask[cj0:cj1, ci0:ci1], self.depth)
+            work.append((st, wi0, wi1, wj0, wj1, ci0, ci1, cj0, cj1))
+        # Nothing below changes the board, so every window's carve copper is
+        # read in one pass before any is carved.
+        cand_s, cand_v = (self._carve_candidates(
+            pcb_data, [(w[0], self._carve_reach(w[0], w[7], w[8], w[5], w[6]))
+                       for w in work]) if work else ([], []))
+        for k, (st, wi0, wi1, wj0, wj1, ci0, ci1, cj0, cj1) in enumerate(work):
+            self._carve_window(st, cj0, cj1, ci0, ci1, cand_s[k], cand_v[k])
+            dist = _erode_depth_dt(st.mask[cj0:cj1, ci0:ci1], self.depth)
             st.dist[wj0:wj1, wi0:wi1] = dist[wj0 - cj0:wj1 - cj0,
                                              wi0 - ci0:wi1 - ci0]
-            self._regen_rows(st)
+            # The COMPUTE window: _carve_window rebuilt st.mask out to cj0/cj1
+            # and dist moved only inside it, so the rows outside are exact.
+            # A whole-state rebuild here (mask & dist over W*H) cost ~58 ms
+            # per copper change on a 165-part board.
+            self._regen_rows_window(st, cj0, cj1, ci0, ci1)
             changed.add(st.net_id)
         if changed:
             self.publish(changed)

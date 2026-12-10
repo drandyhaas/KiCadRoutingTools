@@ -872,7 +872,47 @@ def close_same_net_via_pairs(vias_by_net, is_new, hole_to_hole, net_name):
     return out
 
 
-def via_support_parts(v, net_segs, net_pads, net_zones, copper_layers):
+_RING_BBOX: Dict[int, tuple] = {}
+
+
+def _ring_bbox(ring):
+    """(min_x, min_y, max_x, max_y) of a filled graphic's ring, memoised by
+    identity (the entry holds the ring, so its id is never reused under it)."""
+    hit = _RING_BBOX.get(id(ring))
+    if hit is not None and hit[0] is ring:
+        return hit[1]
+    if len(_RING_BBOX) > 200000:
+        _RING_BBOX.clear()
+    xs = [p[0] for p in ring]
+    ys = [p[1] for p in ring]
+    bb = (min(xs), min(ys), max(xs), max(ys))
+    _RING_BBOX[id(ring)] = (ring, bb)
+    return bb
+
+
+def net_seg_reach(net_segs):
+    """One net's segments as arrays for `via_support_parts`' prefilter: each
+    segment's layer, its box grown by half its width, and a filled shape's
+    ring box (NaN for any other segment)."""
+    import numpy as np
+    n = len(net_segs)
+    lay = np.array([s.layer for s in net_segs], dtype=object)
+    ax = np.array([s.start_x for s in net_segs], dtype=float)
+    ay = np.array([s.start_y for s in net_segs], dtype=float)
+    bx = np.array([s.end_x for s in net_segs], dtype=float)
+    by = np.array([s.end_y for s in net_segs], dtype=float)
+    hw = np.array([s.width / 2 for s in net_segs], dtype=float)
+    ring = np.full((n, 4), np.nan)
+    for i, s in enumerate(net_segs):
+        if getattr(s, 'graphic_filled', False) and getattr(s, 'graphic_ring', None):
+            ring[i] = _ring_bbox(s.graphic_ring)
+    return {'layer': lay,
+            'box': (np.minimum(ax, bx) - hw, np.minimum(ay, by) - hw,
+                    np.maximum(ax, bx) + hw, np.maximum(ay, by) + hw),
+            'ring': ring}
+
+
+def via_support_parts(v, net_segs, net_pads, net_zones, copper_layers, reach=None):
     """WHICH copper reaches via ``v``'s barrel, split so a caller can re-derive
     the support after removing segments (#1063: collapse_strict_redundant must
     never leave a via this checker calls dangling, and it grades that without
@@ -883,7 +923,11 @@ def via_support_parts(v, net_segs, net_pads, net_zones, copper_layers):
     every segment whose copper reaches the barrel. The support
     ``_check_unsupported_vias`` grades is ``fixed | set(by_seg.values())``.
     Pad credit is barrel-overlap, not centre-containment (#695) -- see the note
-    at the pad loop below."""
+    at the pad loop below.
+
+    `reach` (`net_seg_reach(net_segs)`): test only the segments that can
+    reach the barrel -- box within the barrel's radius, or a filled shape's
+    box around it -- in index order, with the same tests."""
     span = _via_span(v, copper_layers)
     r = (getattr(v, 'size', 0.6) or 0.6) / 2.0
     # Collect WHICH layers support the barrel, not merely whether any does.
@@ -894,18 +938,40 @@ def via_support_parts(v, net_segs, net_pads, net_zones, copper_layers):
     # vias while this check reported none, because every one of them had
     # copper on exactly one end.
     by_seg = {}
-    for i, s in enumerate(net_segs):
+    # A filled shape's edges share one ring: the barrel is inside it or not
+    # once per ring, and only within its bounding box (a strip-array board's
+    # nets carry ~2000 art edges, each tested against every via).
+    ring_in: Dict[int, bool] = {}
+    if reach is not None:
+        import numpy as np
+        lo_x, lo_y, hi_x, hi_y = reach['box']
+        rg = reach['ring']
+        m = r + 1e-6
+        with np.errstate(invalid='ignore'):
+            near = (((lo_x - m <= v.x) & (v.x <= hi_x + m) & (lo_y - m <= v.y) & (v.y <= hi_y + m))
+                    | ((rg[:, 0] <= v.x) & (v.x <= rg[:, 2]) & (rg[:, 1] <= v.y) & (v.y <= rg[:, 3])))
+        cand = ((int(i), net_segs[int(i)]) for i in np.nonzero(near)[0])
+    else:
+        cand = enumerate(net_segs)
+    for i, s in cand:
         if s.layer not in span:
             continue
         if _pt_seg_dist(v.x, v.y, s.start_x, s.start_y,
                         s.end_x, s.end_y) < r + s.width / 2 - 1e-6:
             by_seg[i] = s.layer
-        elif (getattr(s, 'graphic_filled', False) and getattr(s, 'graphic_ring', None)
-              and point_in_polygon(v.x, v.y, list(s.graphic_ring))):
-            # a FILLED graphic conducts through its whole interior (#337,
-            # #1181), as check_connected grades it: a barrel inside it is
-            # joined on that layer though no stroke reaches it
-            by_seg[i] = s.layer
+        elif getattr(s, 'graphic_filled', False) and getattr(s, 'graphic_ring', None):
+            ring = s.graphic_ring
+            inside = ring_in.get(id(ring))
+            if inside is None:
+                bb = _ring_bbox(ring)
+                inside = ring_in[id(ring)] = (
+                    bb[0] <= v.x <= bb[2] and bb[1] <= v.y <= bb[3]
+                    and point_in_polygon(v.x, v.y, list(ring)))
+            if inside:
+                # a FILLED graphic conducts through its whole interior (#337,
+                # #1181), as check_connected grades it: a barrel inside it is
+                # joined on that layer though no stroke reaches it
+                by_seg[i] = s.layer
     fixed = set()
     for p in net_pads:
         if getattr(p, 'pad_type', '') == 'np_thru_hole':
@@ -951,9 +1017,10 @@ def _check_unsupported_vias(net_id, name, net_segs, net_vias, net_pads,
     same-net pad whose copper the barrel OVERLAPS, no same-net zone polygon
     around it. The support model is ``via_support_parts``, which the removal
     pass shares (#1063)."""
+    reach = net_seg_reach(net_segs) if net_vias and net_segs else None
     for v in net_vias:
         span, fixed, by_seg = via_support_parts(v, net_segs, net_pads,
-                                                net_zones, copper_layers)
+                                                net_zones, copper_layers, reach)
         sup = set(fixed) | set(by_seg.values())
         layer_str = ','.join(v.layers) if v.layers else '*.Cu'
         if not sup:

@@ -66,7 +66,8 @@ def main(argv=None) -> int:
     pcb = parse_kicad_pcb(a.board)
     net_ids, no_net = None, []
     if a.nets:
-        want = {n for n in board_net_names(pcb) if matches_net_filter(n, a.nets)}
+        _names = board_net_names(pcb)
+        want = {n for n in _names if matches_net_filter(n, a.nets, _names)}
         net_ids = {nid for nid, n in pcb.nets.items() if n.name in want}
         no_net = account_net_patterns(a.nets, pcb)[0]
     rep = reference_plane_report(pcb, net_ids=net_ids, step=a.step)

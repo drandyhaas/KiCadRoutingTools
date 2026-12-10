@@ -1500,7 +1500,102 @@ class QFNOptionsPanel(wx.ScrolledWindow):
             "VII. The via still must clear other-net pads, vias and tracks.")
         main_sizer.Add(self.allow_via_in_pad, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
 
+        # The QFN lattice fanout (awx/qfn_lattice.py), experimental and OFF by
+        # default. Ticked, Fanout runs the lattice for the selected part in
+        # place of the stub fanout above: as a child process on a snapshot of
+        # the board, with the CLI's own command line (qfn_lattice_run), its
+        # sizes from the shared panel's override boxes as the Bus tab takes
+        # them. Each control is named after its plan param.
+        lat_box = wx.StaticBox(self, label="QFN lattice (experimental)")
+        lat_sizer = wx.StaticBoxSizer(lat_box, wx.VERTICAL)
+        self.qfn_lattice = wx.CheckBox(self, label="Lattice fanout (experimental)")
+        self.qfn_lattice.SetValue(False)
+        self.qfn_lattice.SetToolTip(
+            "Run the QFN lattice fanout (awx/qfn_lattice.py) for the selected "
+            "part instead of the stub fanout: every signal pin's lane is laid on "
+            "the part's lattice out to a boundary past its pads, in the order and "
+            "on the layer its destination asks, and the supply pins are served. "
+            "It lays every lane of the part (the net selection is not used) and "
+            "runs as a child process on a snapshot of the board; its sizes are "
+            "the shared panel's ticked overrides (Min Clearance, Track Width, Via "
+            "Size, Via Drill), else the board's Default net class. The stub "
+            "options above are not used. Experimental, off by default.")
+        lat_sizer.Add(self.qfn_lattice, 0, wx.ALL, 5)
+        lgrid = wx.FlexGridSizer(cols=2, hgap=10, vgap=5)
+        lgrid.AddGrowableCol(1)
+        lgrid.Add(wx.StaticText(self, label="Partner parts:"), 0, wx.ALIGN_CENTER_VERTICAL)
+        self.lattice_partners = wx.TextCtrl(self)
+        self.lattice_partners.SetHint("e.g. J1 J2")
+        self.lattice_partners.SetToolTip(
+            "qfn_lattice.py --component, after the selected part: the row parts "
+            "(a connector, another QFN) its lanes head for, space-separated. Each "
+            "is laid as a lattice of its own beside the part, each keeping to its "
+            "half of the room between them. Empty: the part alone.")
+        lgrid.Add(self.lattice_partners, 0, wx.EXPAND)
+        from .qfn_lattice_run import ESCALATIONS as _LAT_ESC
+        lgrid.Add(wx.StaticText(self, label="Lattice escalation:"), 0, wx.ALIGN_CENTER_VERTICAL)
+        self.lattice_escalation = wx.Choice(self, choices=list(_LAT_ESC))
+        self.lattice_escalation.SetSelection(0)
+        self.lattice_escalation.SetToolTip(
+            "qfn_lattice.py --escalation: off (the lattice's own default -- not the "
+            "routing Escalation above), board or fab. A lattice that leaves a lane "
+            "with no way is laid again at each smaller rung the policy allows; the "
+            "rung kept is declared as a net class (lattice_rung) on the part's "
+            "lanes' nets, which Apply declares on the board too.")
+        lgrid.Add(self.lattice_escalation, 0, wx.EXPAND)
+        lat_sizer.Add(lgrid, 0, wx.EXPAND | wx.ALL, 5)
+        self.lattice_cap_room = wx.CheckBox(self, label="Keep each decap's via room")
+        self.lattice_cap_room.SetToolTip(
+            "qfn_lattice.py --cap-room: each decoupling cap's pad keeps its nearest "
+            "via site, and the way to it, from every lane. Off by default.")
+        lat_sizer.Add(self.lattice_cap_room, 0, wx.ALL, 5)
+        main_sizer.Add(lat_sizer, 0, wx.EXPAND | wx.ALL, 5)
+        self.qfn_lattice.Bind(wx.EVT_CHECKBOX, lambda e: self.sync_lattice_enables())
+        self.sync_lattice_enables()
+
         self.SetSizer(main_sizer)
+
+    #: The stub fanout's controls, which the lattice does not read.
+    _STUB_ONLY = ('qfn_layer', 'qfn_track_width', 'qfn_clearance_check', 'extension',
+                  'underpad_escape', 'allow_via_in_pad')
+
+    def lattice_on(self):
+        return bool(self.qfn_lattice.GetValue())
+
+    def sync_lattice_enables(self):
+        """The lattice's controls enabled with its box; the stub fanout's
+        greyed while it is ticked (the run does not read them)."""
+        on = self.lattice_on()
+        for ctl in (self.lattice_partners, self.lattice_escalation, self.lattice_cap_room):
+            ctl.Enable(on)
+        for name in self._STUB_ONLY:
+            getattr(self, name).Enable(not on)
+        self.qfn_clearance.Enable(not on and self.qfn_clearance_check.GetValue())
+
+    def lattice_config(self):
+        """The lattice's options, as the tab builds its command and as the
+        settings file keeps them."""
+        return {'qfn_lattice': self.lattice_on(),
+                'lattice_partners': self.lattice_partners.GetValue().strip(),
+                'lattice_escalation': self.lattice_escalation.GetStringSelection(),
+                'lattice_cap_room': bool(self.lattice_cap_room.GetValue())}
+
+    def set_lattice_config(self, cfg):
+        """Restore lattice_config's dict (a saved session's)."""
+        try:
+            if 'lattice_partners' in cfg:
+                self.lattice_partners.SetValue(str(cfg['lattice_partners'] or ''))
+            if 'lattice_escalation' in cfg:
+                i = self.lattice_escalation.FindString(str(cfg['lattice_escalation']))
+                if i != wx.NOT_FOUND:
+                    self.lattice_escalation.SetSelection(i)
+            if 'lattice_cap_room' in cfg:
+                self.lattice_cap_room.SetValue(bool(cfg['lattice_cap_room']))
+            if 'qfn_lattice' in cfg:
+                self.qfn_lattice.SetValue(bool(cfg['qfn_lattice']))
+        except (TypeError, ValueError, AttributeError):
+            pass        # a malformed saved dict must not break dialog restore
+        self.sync_lattice_enables()
 
     def get_config(self):
         """Get the configuration values (QFN-specific only, shared params come from Basic tab)."""
@@ -1517,6 +1612,9 @@ class QFNOptionsPanel(wx.ScrolledWindow):
             # None = the part's mounted layer, qfn_fanout.py's omitted --layer.
             'layer': (self.qfn_layer.GetStringSelection()
                       if self.qfn_layer.GetSelection() > 0 else None),
+            # The lattice option's (off by default): qfn_lattice, its partners,
+            # escalation and cap room.
+            **self.lattice_config(),
         }
 
 
@@ -1526,7 +1624,7 @@ class FanoutTab(wx.Panel):
     def __init__(self, parent, pcb_data, board_filename,
                  get_shared_params=None, on_fanout_complete=None,
                  get_connectivity_check=None, sync_pcb_data_callback=None,
-                 append_log=None):
+                 append_log=None, get_lattice_sizes=None, get_awx_python=None):
         """
         Create the fanout tab.
 
@@ -1538,6 +1636,13 @@ class FanoutTab(wx.Panel):
                                Returns dict with track_width, clearance, via_size, via_drill
             on_fanout_complete: Callback after fanout completes
             get_connectivity_check: Callback that returns a connectivity check function
+            get_lattice_sizes: Callback giving the QFN lattice's sizes as
+                qfn_lattice_run.SIZE_FLAGS names -> mm, one per ticked
+                override box of the shared panel (an unticked one omitted:
+                the CLI then reads the board's Default net class)
+            get_awx_python: Callback giving the Python the awx steps run
+                under -- the Bus tab's Python field, '' when it is empty
+                (the lattice then runs under KiCad's own)
         """
         super().__init__(parent)
         self.pcb_data = pcb_data
@@ -1552,6 +1657,17 @@ class FanoutTab(wx.Panel):
         # without this tee that narration reached the terminal but never the
         # log tab (the route/diff/planes workers already redirected).
         self.append_log = append_log
+        self.get_lattice_sizes = get_lattice_sizes or (lambda: {})
+        self.get_awx_python = get_awx_python or (lambda: '')
+        # The QFN lattice option's run (a child process): its command, work
+        # folder, output and exit, for the log and a gate; the pythons probed.
+        self._lattice_probed = {}
+        self._lattice_child = None
+        self.lattice_argv = None
+        self.lattice_workdir = None
+        self.lattice_output = None
+        self.lattice_returncode = None
+        self.last_lattice_apply = None
 
         # #621 cancel state. `_cancel_requested` is the flag the plan executor
         # sets through PlanExecutor.stop() (ai_plan._action_owner already maps
@@ -1569,6 +1685,13 @@ class FanoutTab(wx.Panel):
         # Set up connectivity check after UI creation
         if self.get_connectivity_check:
             self.net_panel.set_check_function(self.get_connectivity_check())
+        # A QFN lattice child still running when the dialog goes is killed.
+        self.Bind(wx.EVT_WINDOW_DESTROY, self._on_destroy)
+
+    def _on_destroy(self, event):
+        if event.GetEventObject() is self:
+            self.shutdown_lattice()
+        event.Skip()
 
     def _create_ui(self):
         """Create the tab UI."""
@@ -1732,6 +1855,7 @@ class FanoutTab(wx.Panel):
                     power_stubs = []
                     setup_vias = list(bga_fanout.LAST_BOARD_SETUP_VIAS)
                     hole_rules = list(bga_fanout.LAST_HOLE_RULES)       # #1853
+                    h2h_said = list(bga_fanout.LAST_HOLE_TO_HOLE)       # #2106
                     underpad_pads = {}
                     stub_pads = {}
                 else:
@@ -1745,11 +1869,15 @@ class FanoutTab(wx.Panel):
                     power_stubs = list(qfn_fanout.LAST_POWER_STUBS_AT_WIDTH)
                     setup_vias = list(qfn_fanout.LAST_BOARD_SETUP_VIAS)
                     hole_rules = list(qfn_fanout.LAST_HOLE_RULES)       # #1853
+                    h2h_said = list(qfn_fanout.LAST_HOLE_TO_HOLE)       # #2106
                     # #1804: the via-drop's pads, as the CLI's JSON_SUMMARY
                     underpad_pads = qfn_fanout.underpad_pad_counts(
                         footprint.reference)
                     # #1834: the surface fan's pads, the same ledger
                     stub_pads = qfn_fanout.stub_pad_counts(footprint.reference)
+                # #2106: the drill floor the vias were spaced at, as the
+                # engine resolved it, for the writeback (fanout_fix_kwargs)
+                from list_nets import hole_floor_used
                 # #857: the Design rules line bga_fanout.py / qfn_fanout.py
                 # print (the exit code is the CLI's alone).
                 from fab_tiers import finish_design_rules
@@ -1760,7 +1888,8 @@ class FanoutTab(wx.Panel):
                     'filter_misses': misses, 'skipped_interior': interior,
                     'power_stubs_at_width': power_stubs,
                     'board_setup_vias': setup_vias, 'hole_rules': hole_rules,
-                    'underpad_pads': underpad_pads, 'stub_pads': stub_pads}
+                    'underpad_pads': underpad_pads, 'stub_pads': stub_pads,
+                    'hole_to_hole_used': hole_floor_used(h2h_said)}
         except Exception as exc:                                # noqa: BLE001
             import traceback
             traceback.print_exc()
@@ -1806,6 +1935,7 @@ class FanoutTab(wx.Panel):
                     power_stubs_at_width=res.get('power_stubs_at_width'),
                     board_setup_vias=res.get('board_setup_vias'),
                     hole_rules=res.get('hole_rules'),
+                    hole_to_hole_used=res.get('hole_to_hole_used'),
                     underpad_pads=res.get('underpad_pads'),
                     stub_pads=res.get('stub_pads'),
                     **apply_kw)
@@ -1899,6 +2029,19 @@ class FanoutTab(wx.Panel):
             return
 
         is_bga = self.fanout_type.GetSelection() == 0
+
+        if not is_bga and self.qfn_options.lattice_on():
+            # The QFN lattice (experimental, off by default): it lays every
+            # lane of the part, so no net selection is asked for. (A plan sets
+            # the box without its event: the panel's greying follows here.)
+            self.qfn_options.sync_lattice_enables()
+            footprint = self.pcb_data.footprints.get(component_ref)
+            if not footprint:
+                wx.MessageBox(f"Component {component_ref} not found.", "Error",
+                              wx.OK | wx.ICON_ERROR)
+                return
+            self._run_qfn_lattice(footprint, self.qfn_options.get_config())
+            return
 
         # In differential mode, get the actual net names for selected pairs
         if is_bga and self.net_panel._differential_mode:
@@ -2039,6 +2182,9 @@ class FanoutTab(wx.Panel):
             # default (on/'auto') as the CLI's --plane-drop.
             plane_drop=('auto' if config.get('plane_drop', True) else 'off'),
             immovable_refs=config.get('immovable_refs'),        # #1521
+            # #2106: the Basic tab's hole-to-hole floor, as the Route tab
+            # passes it (bga_fanout.py --hole-to-hole-clearance)
+            hole_to_hole_clearance=shared.get('hole_to_hole_clearance'),
             # Same NET:LAYER[,...] spec parse as bga_fanout's main()
             # (review parity finding 5: this kwarg was CLI-only).
             plane_net_layers=(
@@ -2216,6 +2362,9 @@ class FanoutTab(wx.Panel):
             # #1795: the via override unticked -- the class via may step
             # down the underpad ladder (qfn_fanout.py with no --via-size).
             via_from_class=bool(shared.get('via_from_class')),
+            # #2106: the Basic tab's hole-to-hole floor, as the BGA path
+            # (qfn_fanout.py --hole-to-hole-clearance)
+            hole_to_hole_clearance=shared.get('hole_to_hole_clearance'),
             # See the BGA path: safe from the worker via ui_thread_status.
             # Only the counted x/N lines reach the status feed -- the
             # uncounted phase chatter (gridding, staging, ...) is log-only.
@@ -2262,6 +2411,242 @@ class FanoutTab(wx.Panel):
         self._fanout_thread.start()
         self._poll_operation(apply_kw, 'qfn')
 
+    # ------------------------------------------------- the QFN lattice option
+
+    #: Each lattice run's work folder is a temp folder with this prefix; a new
+    #: run keeps the newest LATTICE_KEEP_RUNS - 1 earlier ones.
+    LATTICE_WORKDIR_PREFIX = 'krt_qfn_lattice_'
+    LATTICE_KEEP_RUNS = 5
+    LATTICE_POLL_MS = 200
+
+    def lattice_command(self, python, board, out, footprint, config, json_out=None):
+        """qfn_lattice.py's command for FOOTPRINT on BOARD -> OUT, as the CLI
+        types it (qfn_lattice_run.build_argv): the part, its partners, the
+        lattice's escalation and cap room from CONFIG (the QFN panel's), its
+        sizes from the shared panel's ticked overrides."""
+        from .qfn_lattice_run import build_argv, parse_partners
+        cfg = config or {}
+        return build_argv(python, board, out, footprint.reference,
+                          partners=parse_partners(cfg.get('lattice_partners')),
+                          escalation=cfg.get('lattice_escalation'),
+                          cap_room=bool(cfg.get('lattice_cap_room')),
+                          sizes=self.get_lattice_sizes(), json_out=json_out)
+
+    def _lattice_log(self, text):
+        if self.append_log:
+            self.append_log(text.rstrip('\n') + "\n")
+
+    def _probe_lattice_python(self, python, force=False):
+        """(ok, what) of PYTHON for the lattice (qfn_lattice_run.PROBE, in a
+        child, with the Bus tab's probe verdict), once a session unless FORCE."""
+        if force or python not in self._lattice_probed:
+            import subprocess
+            from . import bus_progress as bp
+            from .autoroute_gui import python_for_subprocess
+            from .child_run import child_env
+            from .qfn_lattice_run import probe_argv
+            try:
+                with wx.BusyCursor():
+                    r = subprocess.run(probe_argv(python), capture_output=True, text=True, timeout=180,
+                                       env=child_env(python, python_for_subprocess()))
+                v = bp.probe_verdict(r.returncode, (r.stdout or '') + (r.stderr or ''))
+                what = f"{python} ({v['version'] or 'no version printed'}): " + (
+                    'ready' if v['ok'] else '; '.join(v['problems']))
+                self._lattice_probed[python] = (v['ok'], what)
+            except (OSError, subprocess.TimeoutExpired) as e:
+                self._lattice_probed[python] = (False, f"{python}: could not run it ({e})")
+        return self._lattice_probed[python]
+
+    def lattice_python(self, force=False):
+        """(python, ok, what): the python the lattice runs under -- the Bus
+        tab's Python when it is set (the awx steps' interpreter, a setting of
+        this machine), else KiCad's own -- probed in a child. Not ready with
+        the field empty, WHAT names a python3 on PATH that is."""
+        import shutil
+        from .autoroute_gui import python_for_subprocess
+        chosen = (self.get_awx_python() or '').strip()
+        python = chosen or python_for_subprocess()
+        ok, what = self._probe_lattice_python(python, force)
+        if not ok and not chosen:
+            alt = shutil.which('python3') or shutil.which('python')
+            if (alt and os.path.normcase(os.path.realpath(alt))
+                    != os.path.normcase(os.path.realpath(python))
+                    and self._probe_lattice_python(alt, force)[0]):
+                what += (f" -- {alt} runs it: set it as the Python on the Bus tab "
+                         f"(Check Python there offers it)")
+        return python, ok, what
+
+    def _run_qfn_lattice(self, footprint, config):
+        """The QFN lattice for FOOTPRINT: awx/qfn_lattice.py run as a CHILD
+        PROCESS on a snapshot of the open board, in a work folder of its own
+        (child_run, as the Bus and Autorouter tabs run theirs) -- its awx
+        modules never load into KiCad's process -- then its output applied
+        (_apply_lattice_result). The tab is busy until the apply ends, which
+        is what the plan executor waits on."""
+        import shlex
+        import tempfile
+        from .autoroute_gui import _prune_workdirs, python_for_subprocess
+        from .child_run import ChildProcess, child_env, snapshot_board
+        from .qfn_lattice_run import QFN_LATTICE_SCRIPT
+        python, ok, what = self.lattice_python()
+        if not ok:
+            # (no run: the plan executor reads the step as not produced)
+            msg = f"The QFN lattice cannot run under this Python: {what}"
+            self._lattice_log("QFN lattice: " + msg)
+            self.status_text.SetLabel("The QFN lattice's Python is not ready")
+            self._completion_popup(msg, "Fanout Error", wx.OK | wx.ICON_ERROR)
+            return
+        self._begin_run(f"Running the QFN lattice on {footprint.reference}...")
+        self.lattice_returncode = None
+        self.lattice_output = None
+        self.last_lattice_apply = None
+        self._lattice_lines = []
+        try:
+            if not os.path.isfile(QFN_LATTICE_SCRIPT):
+                raise RuntimeError(f"the lattice is not here: {QFN_LATTICE_SCRIPT}")
+            _prune_workdirs(self.LATTICE_KEEP_RUNS - 1, prefix=self.LATTICE_WORKDIR_PREFIX)
+            self.lattice_workdir = tempfile.mkdtemp(prefix=self.LATTICE_WORKDIR_PREFIX)
+            staged = snapshot_board(self.lattice_workdir, self.board_filename)
+            out = os.path.join(self.lattice_workdir, 'lattice.kicad_pcb')
+            self._lattice_json = os.path.join(self.lattice_workdir, 'lattice.json')
+            self.lattice_argv = self.lattice_command(python, staged, out, footprint, config,
+                                                     json_out=self._lattice_json)
+            self.lattice_output = out
+            self._lattice_log("QFN lattice: " + " ".join(shlex.quote(a) for a in self.lattice_argv))
+            self._lattice_child = ChildProcess(
+                self.lattice_argv, self.lattice_workdir,
+                env=child_env(python, python_for_subprocess()),
+                log_path=os.path.join(self.lattice_workdir, 'lattice.log')).start()
+        except Exception as e:                                  # noqa: BLE001
+            self._lattice_child = None
+            self._lattice_log(f"QFN lattice: could not start: {e}")
+            wx.MessageBox(f"The QFN lattice could not start:\n\n{e}", "Fanout Error",
+                          wx.OK | wx.ICON_ERROR)
+            self.status_text.SetLabel("The QFN lattice could not start")
+            self._end_run()
+            return
+        wx.CallLater(self.LATTICE_POLL_MS, self._poll_lattice)
+
+    def _poll_lattice(self):
+        """Drain the child's console into the Log tab; on its end, apply."""
+        if not self:
+            return
+        child = self._lattice_child
+        if child is None:
+            return
+        if self._cancel_requested and not child.stopped:
+            child.stop()
+            self.status_text.SetLabel("Cancelling...")
+        child.tick()
+        lines, done = child.drain()
+        for ln in lines:
+            self._lattice_log(ln)
+            if ln.lstrip().startswith(('round ', 'QFN_LATTICE ')):
+                self._fanout_status(ln.strip())
+        self._lattice_lines.extend(lines)
+        if not done:
+            wx.CallLater(self.LATTICE_POLL_MS, self._poll_lattice)
+            return
+        self._lattice_child = None
+        self.lattice_returncode = child.returncode
+        try:
+            self._finish_lattice(child)
+        finally:
+            self._end_run()
+
+    def _completion_popup(self, msg, title, style=wx.OK | wx.ICON_INFORMATION):
+        if getattr(getattr(self, 'GetTopLevelParent', lambda: self)(),
+                   '_suppress_completion_popups', False):
+            print(msg)      # unattended plan run: no per-step OK dialog
+        else:
+            wx.MessageBox(msg, title, style)
+
+    def _finish_lattice(self, child):
+        """The run ended: cancelled (nothing applied), failed (said so, with
+        the console's last lines), or its output applied to the board."""
+        self._lattice_log(f"QFN lattice finished (exit code {child.returncode})")
+        if child.stopped or self._cancel_requested:
+            self.status_text.SetLabel("Cancelled")
+            self._completion_popup("QFN lattice cancelled. Nothing was applied to the board.",
+                                   "Fanout Cancelled")
+            return
+        if child.returncode != 0 or not os.path.isfile(self.lattice_output or ''):
+            tail = [ln for ln in self._lattice_lines if ln.strip()][-6:]
+            self.status_text.SetLabel(f"The QFN lattice FAILED (exit {child.returncode})")
+            self._completion_popup(
+                f"The QFN lattice failed (exit {child.returncode}); nothing was applied.\n\n"
+                + "\n".join(tail) + f"\n\nIts work folder: {self.lattice_workdir}",
+                "Fanout Error", wx.OK | wx.ICON_ERROR)
+            return
+        from .gui_utils import mark_plan_step_produced, redirect_prints_to_log
+        with redirect_prints_to_log(self.append_log):
+            applied = self._apply_lattice_result()
+        if applied:
+            mark_plan_step_produced(self)
+
+    def _apply_lattice_result(self):
+        """Make the open board match the lattice's output (result_apply, as
+        the Bus tab applies its step's): its tracks and vias -- the vias in
+        solder carrying the Type VII stamps the CLI declared --, the design
+        rules and records of its project, and the net class an escalation
+        declared (`lattice_rung`, with its nets). Zones are not taken from
+        the output (the lattice lays none); they are refilled, as every
+        fanout refills them. Returns whether it applied."""
+        import pcbnew
+        from .gui_utils import move_copper_off_copper_board, refill_all_zones
+        from .qfn_lattice_run import read_summary, summary_lines
+        from .result_apply import plan_apply, run_apply
+        board = pcbnew.GetBoard()
+        if board is None:
+            wx.MessageBox("Board is no longer open", "Error", wx.OK | wx.ICON_ERROR)
+            return False
+        shared = self.get_shared_params() if self.get_shared_params else {}
+        self._fanout_status("Applying the lattice's copper to the board...")
+        try:
+            plan = plan_apply(board, self.lattice_output, pcbnew, zones=False,
+                              fix_drc=bool(shared.get('fix_drc_settings', True)),
+                              declare_classes=True)
+        except Exception as e:                                  # noqa: BLE001
+            self.status_text.SetLabel(f"Could not read the lattice's output: {e}")
+            self._completion_popup(f"Could not read the lattice's output:\n\n{e}",
+                                   "Fanout Error", wx.OK | wx.ICON_ERROR)
+            return False
+        # Board text and copper graphics off copper, as the CLI's writer moved
+        # them in the output (kicad_writer.add_tracks_and_vias_to_pcb).
+        move_copper_off_copper_board(board, move_text=shared.get('move_copper_text', True))
+        stats = run_apply(board, plan, pcbnew)
+        self._fanout_status("Refilling zones and rebuilding connectivity...")
+        refill_all_zones(board)
+        self.last_lattice_apply = stats
+        self._fanout_status("Syncing board data...")
+        if self.sync_pcb_data_callback:
+            self.sync_pcb_data_callback()
+        pcbnew.Refresh()
+        c = stats.get('copper') or {}
+        added_t, added_v = c.get('tracks_added', 0), c.get('vias_added', 0)
+        self.status_text.SetLabel(f"Complete: {added_t} tracks, {added_v} vias added")
+        self.progress_bar.SetValue(100)
+        msg = (f"QFN lattice fanout complete!\n\nAdded to board:\n  {added_t} tracks\n"
+               f"  {added_v} vias\n")
+        if c.get('removed'):
+            msg += f"  ({c['removed']} live item(s) the output does not have removed)\n"
+        lines = summary_lines(read_summary(self._lattice_json))
+        if lines:
+            msg += "\n" + "\n".join(lines) + "\n"
+        if stats.get('rules'):
+            msg += "\nDesign rules: " + "; ".join(stats['rules']) + "\n"
+        msg += "\nUse Edit -> Undo to revert changes."
+        self._completion_popup(msg, "Fanout Complete")
+        if self.on_fanout_complete:
+            self.on_fanout_complete()
+        return True
+
+    def shutdown_lattice(self):
+        """Kill a lattice child still running (the dialog is going away)."""
+        child, self._lattice_child = self._lattice_child, None
+        if child is not None:
+            child.kill()
+
     def _held_hole_clearance(self, board, tracks, vias, clearance):
         """#1568: :func:`gui_utils.held_hole_clearance_live` for this tab's
         fanout copper (track and via dicts)."""
@@ -2274,7 +2659,8 @@ class FanoutTab(wx.Panel):
                               optimize_caps=False, vias_to_remove=None,
                               filter_misses=None, skipped_interior=None,
                               power_stubs_at_width=None, board_setup_vias=None,
-                              underpad_pads=None, stub_pads=None, hole_rules=None):
+                              underpad_pads=None, stub_pads=None, hole_rules=None,
+                              hole_to_hole_used=None):
         """Apply fanout results to the pcbnew board.
 
         Args:
@@ -2319,6 +2705,10 @@ class FanoutTab(wx.Panel):
             stub_pads: the QFN engine's per-pad surface-fan ledger
                 (`qfn_fanout.stub_pad_counts`, #1834) -- the pads skipped
                 because each already had its surface escape.
+            hole_to_hole_used: the drill hole-to-hole floor the engine
+                spaced its vias at (`list_nets.hole_floor_used` of its
+                LAST_HOLE_TO_HOLE, #2106), written back when the step placed
+                a via, as the CLI writes it.
         """
         import pcbnew
         from .swig_gui import _build_layer_mappings
@@ -2329,6 +2719,13 @@ class FanoutTab(wx.Panel):
             return
 
         self._fanout_status("Applying fanout copper to the board...")
+
+        # Board text and copper graphics off copper, as the fanout writers
+        # (kicad_writer.add_tracks_and_vias_to_pcb) do.
+        from .gui_utils import move_copper_off_copper_board
+        _shared = self.get_shared_params() if self.get_shared_params else {}
+        move_copper_off_copper_board(
+            board, move_text=_shared.get('move_copper_text', True))
 
         # Get layer mappings
         name_to_id, _ = _build_layer_mappings()
@@ -2448,10 +2845,11 @@ class FanoutTab(wx.Panel):
         # #1195 -- a QFN run with no copper writes none, one with no via leaves
         # the via and hole floors alone -- and the routed clearance (which also
         # sets the copper-to-hole floor), the classes (kept, or capped at the
-        # routing Clearance ceiling, #1529), no
-        # hole-to-hole and no edge setting beyond the fab pin. This tab used to
-        # write its own set: hole-to-hole and edge from the config, never the
-        # copper-to-hole floor, classes only under the ceiling.
+        # routing Clearance ceiling, #1529), the hole-to-hole floor the
+        # engine spaced its vias at when it placed one (#2106), and no edge
+        # setting beyond the fab pin. This tab used to write its own set:
+        # hole-to-hole and edge from the config, never the copper-to-hole
+        # floor, classes only under the ceiling.
         import clearance_ledger as _cl
         from fix_kicad_drc_settings import fanout_fix_kwargs
         _fclr = _fcfg.get('clearance')
@@ -2466,7 +2864,9 @@ class FanoutTab(wx.Panel):
             via_size=None if _fcfg.get('micro_span') else _fcfg.get('via_size'),
             via_drill=None if _fcfg.get('micro_span') else _fcfg.get('via_drill'),
             # #1529: the classes kept, or capped at the routing ceiling
-            clearance_ceiling=_fcfg.get('class_ceiling'))
+            clearance_ceiling=_fcfg.get('class_ceiling'),
+            # #2106: the drill floor the engine spaced its vias at
+            hole_to_hole=None if _fcfg.get('micro_span') else hole_to_hole_used)
         if _fix_kw is not None:
             # #1568: the copper-to-hole floor this step HELD, lowered only to
             # what its own copper needs -- the CLI fanouts' step_hole_clearance

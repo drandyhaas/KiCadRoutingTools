@@ -130,6 +130,27 @@ def copper_layers(board):
         return [], f'{type(exc).__name__}: {exc}'
 
 
+def _orphan_stub_batch_result(output, code, layers):
+    """Map one `--layer all` run to the old per-layer (hits, ran, exits).
+
+    Fails closed: a code outside {0, 1} -- or a layer the tool did not report
+    -- marks EVERY layer as failed, so `bad` below still catches an instrument
+    that did not answer instead of reading its silence as a clean board.
+    """
+    counts = {}
+    for line in (output or '').splitlines():
+        m = re.match(r'^LAYER (.+): (\d+)$', line.strip())
+        if m:
+            counts[m.group(1)] = int(m.group(2))
+    if code not in (0, 1) or any(ly not in counts for ly in layers):
+        failed = code if code not in (0, 1) else 2
+        return 0, list(layers), {ly: failed for ly in layers}
+    stub_ran = list(layers)
+    stub_exits = {ly: (1 if counts.get(ly, 0) else 0) for ly in layers}
+    stub_hits = sum(1 for ly in layers if stub_exits[ly] == 1)
+    return stub_hits, stub_ran, stub_exits
+
+
 #: The objects a measurable fab floor is a statement about (#1198).
 _FLOOR_OBJECT = {
     'min_track_width': 'track',
@@ -971,18 +992,14 @@ def _grade(a, doc):
     # ---- 2. the instruments board_score has no component for ---------------
     extra = {}
     if not a.skip_slow:
-        # Ask check_orphan_stubs per layer (it scans every copper layer by
-        # default, but one exit per layer is what names which layers carry
-        # orphans and which runs failed), over the layers read above.
-        stub_hits, stub_ran, stub_exits = 0, [], {}
-        for ly in layers:
-            c, o = _run([os.path.join('py_tools', 'check_orphan_stubs.py'),
-                         a.board, '--layer', ly],
-                        timeout=a.timeout)
-            stub_ran.append(ly)
-            stub_exits[ly] = c
-            if c == 1:
-                stub_hits += 1
+        # One parse for the whole copper stack: --layer all scans every
+        # declared copper layer in a single subprocess and prints a LAYER line
+        # per layer. The helper rebuilds the same per-layer exit map (and the
+        # same fail-closed handling) the old one-subprocess-per-layer loop gave.
+        c, o = _run([os.path.join('py_tools', 'check_orphan_stubs.py'),
+                     a.board, '--layer', 'all'],
+                    timeout=a.timeout)
+        stub_hits, stub_ran, stub_exits = _orphan_stub_batch_result(o, c, layers)
         extra['orphan_stubs'] = {'ran': not lyr_err, 'layers': stub_ran,
                                  'exits': stub_exits,
                                  'layers_with_orphans': stub_hits}

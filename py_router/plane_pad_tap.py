@@ -19,8 +19,12 @@ on large boards.
 from __future__ import annotations
 
 import copy
+import heapq
 import math
 import os
+import dataclasses
+import hashlib
+import marshal
 from collections import OrderedDict
 from dataclasses import dataclass, replace, field
 from typing import List, Dict, Optional, Tuple, Set
@@ -45,6 +49,7 @@ from routing_defaults import (
     FINE_TAP_SEARCH_RADIUS,
 )
 from list_nets import fab_floors
+from design_rules import DesignRules
 
 _DIST_TOL = 1e-3                  # mm - tolerance so exactly-0.65mm pitch qualifies
 
@@ -311,26 +316,100 @@ def _cells_for_bbox(min_x, min_y, max_x, max_y):
             yield (cx, cy)
 
 
+def _seg_index_cells(s):
+    """The index cells segment `s` is filed under."""
+    r = s.width / 2
+    bb = (min(s.start_x, s.end_x) - r, min(s.start_y, s.end_y) - r,
+          max(s.start_x, s.end_x) + r, max(s.start_y, s.end_y) + r)
+    ring_bb = _filled_ring_bbox(s)
+    if ring_bb is not None:
+        # #1545: a filled shape's edge is found by every window its
+        # interior reaches (see make_local_window).
+        bb = (min(bb[0], ring_bb[0]), min(bb[1], ring_bb[1]),
+              max(bb[2], ring_bb[2]), max(bb[3], ring_bb[3]))
+    return _cells_for_bbox(*bb)
+
+
+def _tap_art_buckets(pcb_data: PCBData, art):
+    """The cell -> segments map of the board's copper ART (`art`, its graphic
+    segments in board order): input graphics no pass moves or edits (#337),
+    so it is built once and kept while the same objects stand in the same
+    order. A board with tens of thousands of art segments (a strip-array
+    detector board: 89k, 7,564 filled shapes) rebuilt them all at every copper
+    change: 236 rebuilds, 616 s of one route step."""
+    key = tuple(map(id, art))
+    memo = getattr(pcb_data, '_tap_art_index', None)
+    if memo is not None and memo[0] == key:
+        return memo[1]
+    art_b: Dict[Tuple[int, int], list] = {}
+    for s in art:
+        for k in _seg_index_cells(s):
+            art_b.setdefault(k, []).append(s)
+    # the memo holds the segments, so their ids cannot be reused while it lives
+    pcb_data._tap_art_index = (key, art_b, art)
+    return art_b
+
+
+class _SplitSegBuckets:
+    """A cell -> segments map kept as two -- the art's (`_tap_art_buckets`)
+    and every other segment's -- and read as one: a cell's list is both maps'
+    rows merged in board list order, which is exactly the list one map built
+    over every segment held."""
+    __slots__ = ('art', 'rest', 'segs', '_pos', '_merged')
+
+    def __init__(self, art, rest, segs):
+        self.art, self.rest, self.segs = art, rest, segs
+        self._pos = None
+        self._merged = {}
+
+    def get(self, k, default=()):
+        m = self._merged.get(k)
+        if m is not None:
+            return m
+        a, b = self.art.get(k), self.rest.get(k)
+        if not a and not b:
+            return default
+        if not b:
+            m = a
+        elif not a:
+            m = b
+        else:
+            if self._pos is None:
+                self._pos = {id(s): i for i, s in enumerate(self.segs)}
+            pos = self._pos
+            m = list(heapq.merge(a, b, key=lambda s: pos[id(s)]))
+        self._merged[k] = m
+        return m
+
+
 def _build_tap_spatial_index(pcb_data: PCBData):
-    seg_b: Dict[Tuple[int, int], list] = {}
-    via_b: Dict[Tuple[int, int], list] = {}
+    return _tap_index_build(pcb_data)[0]
+
+
+def _seg_index_key(s):
+    """What a segment is filed under the index by: itself (its id) and the
+    values `_seg_index_cells` reads."""
+    return (id(s), s.start_x, s.start_y, s.end_x, s.end_y, s.width,
+            getattr(s, 'graphic_ring', None))
+
+
+def _via_index_key(v):
+    return (id(v), v.x, v.y, v.size)
+
+
+def _via_index_cells(v):
+    r = v.size
+    return _cells_for_bbox(v.x - r, v.y - r, v.x + r, v.y + r)
+
+
+def _pads_index_key(pcb_data):
+    return tuple((nid, tuple((id(p), p.global_x, p.global_y, p.size_x, p.size_y)
+                             for p in pads))
+                 for nid, pads in pcb_data.pads_by_net.items())
+
+
+def _pad_buckets(pcb_data):
     pad_b: Dict[Tuple[int, int], list] = {}
-    for s in pcb_data.segments:
-        r = s.width / 2
-        bb = (min(s.start_x, s.end_x) - r, min(s.start_y, s.end_y) - r,
-              max(s.start_x, s.end_x) + r, max(s.start_y, s.end_y) + r)
-        ring_bb = _filled_ring_bbox(s)
-        if ring_bb is not None:
-            # #1545: a filled shape's edge is found by every window its
-            # interior reaches (see make_local_window).
-            bb = (min(bb[0], ring_bb[0]), min(bb[1], ring_bb[1]),
-                  max(bb[2], ring_bb[2]), max(bb[3], ring_bb[3]))
-        for k in _cells_for_bbox(*bb):
-            seg_b.setdefault(k, []).append(s)
-    for v in pcb_data.vias:
-        r = v.size
-        for k in _cells_for_bbox(v.x - r, v.y - r, v.x + r, v.y + r):
-            via_b.setdefault(k, []).append(v)
     for nid, pads in pcb_data.pads_by_net.items():
         for p in pads:
             entry = (nid, p)  # ONE tuple per pad, shared across its cells, so
@@ -338,7 +417,110 @@ def _build_tap_spatial_index(pcb_data: PCBData):
             for k in _cells_for_bbox(p.global_x - hw, p.global_y - hw,
                                      p.global_x + hw, p.global_y + hw):
                 pad_b.setdefault(k, []).append(entry)
-    return seg_b, via_b, pad_b
+    return pad_b
+
+
+class _TapIndexState:
+    """What one tap index was built from, for `_tap_index_update`: the board's
+    segment list (by id), the art buckets, the other segments' and the vias'
+    buckets with the rows filed (objects, held so their ids stay unique, and
+    their index keys), and the pads' key."""
+    __slots__ = ('seg_ids', 'art_b', 'rest_b', 'rest', 'rest_keys', 'via_b',
+                 'vias', 'via_keys', 'pad_b', 'pad_key')
+
+
+def _tap_index_build(pcb_data: PCBData):
+    """(index, state): the index from nothing."""
+    segs = pcb_data.segments
+    art = [s for s in segs if getattr(s, 'graphic', False)]
+    rest = [s for s in segs if not getattr(s, 'graphic', False)]
+    rest_b: Dict[Tuple[int, int], list] = {}
+    for s in rest:
+        for k in _seg_index_cells(s):
+            rest_b.setdefault(k, []).append(s)
+    art_b = _tap_art_buckets(pcb_data, art) if art else None
+    seg_b = _SplitSegBuckets(art_b, rest_b, segs) if art else rest_b
+    vias = list(pcb_data.vias)
+    via_b: Dict[Tuple[int, int], list] = {}
+    for v in vias:
+        for k in _via_index_cells(v):
+            via_b.setdefault(k, []).append(v)
+    pad_b = _pad_buckets(pcb_data)
+    st = _TapIndexState()
+    st.seg_ids = list(map(id, segs))
+    st.art_b, st.rest_b, st.rest = art_b, rest_b, rest
+    st.rest_keys = [_seg_index_key(s) for s in rest]
+    st.via_b, st.vias = via_b, vias
+    st.via_keys = [_via_index_key(v) for v in vias]
+    st.pad_b, st.pad_key = pad_b, _pads_index_key(pcb_data)
+    return (seg_b, via_b, pad_b), st
+
+
+def _appended(old_ids, objs):
+    """The objects of ``objs`` after the ones ``old_ids`` lists, when ``objs``
+    starts with those very objects in that order; None when it does not."""
+    n = len(old_ids)
+    if len(objs) < n or list(map(id, objs[:n])) != old_ids:
+        return None
+    return objs[n:]
+
+
+def _buckets_appended(old_b, came, cells_of):
+    """``old_b`` with the rows ``came`` put at the end of their cells, in
+    order: the buckets a build over the old rows and then these makes.
+    ``old_b`` and its lists are not changed."""
+    b = dict(old_b)
+    copied = set()
+    for o in came:
+        for k in cells_of(o):
+            lst = b.get(k)
+            if lst is None:
+                b[k] = [o]
+                copied.add(k)
+            else:
+                if k not in copied:
+                    lst = b[k] = list(lst)
+                    copied.add(k)
+                lst.append(o)
+    return b
+
+
+def _tap_index_update(pcb_data: PCBData, st: _TapIndexState):
+    """(index, state) for the board's copper now, from the state of an index
+    built earlier, or None when it cannot be had that way: when the board's
+    segments and vias are not the ones indexed, in order, with new ones after
+    them (a tap laid), when a new segment is art, or when an indexed track or
+    via no longer has the values it was filed by (an edit in place). The art
+    is then the art indexed (input graphics no pass moves, #337, held by
+    `_tap_art_buckets` on the same terms), every other row is filed where a
+    build files it, and the new rows come last in each cell as they come last
+    in the lists: the index a build makes."""
+    segs, vias = pcb_data.segments, pcb_data.vias
+    tail = _appended(st.seg_ids, segs)
+    if tail is None or any(getattr(s, 'graphic', False) for s in tail):
+        return None
+    vtail = _appended([id(v) for v in st.vias], vias)
+    if vtail is None:
+        return None
+    rest = st.rest + tail
+    rest_keys = [_seg_index_key(s) for s in rest]
+    if rest_keys[:len(st.rest_keys)] != st.rest_keys:
+        return None
+    via_keys = [_via_index_key(v) for v in vias]
+    if via_keys[:len(st.via_keys)] != st.via_keys:
+        return None
+    rest_b = _buckets_appended(st.rest_b, tail, _seg_index_cells)
+    via_b = _buckets_appended(st.via_b, vtail, _via_index_cells)
+    pad_key = _pads_index_key(pcb_data)
+    pad_b = st.pad_b if pad_key == st.pad_key else _pad_buckets(pcb_data)
+    seg_b = (_SplitSegBuckets(st.art_b, rest_b, segs) if st.art_b is not None
+             else rest_b)
+    nst = _TapIndexState()
+    nst.seg_ids = st.seg_ids + [id(s) for s in tail]
+    nst.art_b, nst.rest_b, nst.rest, nst.rest_keys = st.art_b, rest_b, rest, rest_keys
+    nst.via_b, nst.vias, nst.via_keys = via_b, list(vias), via_keys
+    nst.pad_b, nst.pad_key = pad_b, pad_key
+    return (seg_b, via_b, pad_b), nst
 
 
 def _tap_spatial_index(pcb_data: PCBData):
@@ -370,8 +552,13 @@ def _tap_spatial_index(pcb_data: PCBData):
     cached = getattr(pcb_data, '_tap_spatial_index_cache', None)
     if cached is not None and cached[0] == sig:
         return cached[1]
-    idx = _build_tap_spatial_index(pcb_data)
-    pcb_data._tap_spatial_index_cache = (sig, idx)
+    # The copper changed: bring the last index up to it where the change is
+    # rows taken out and rows put after (a tap laid, a net ripped), the
+    # index a build makes, else build it.
+    got = (_tap_index_update(pcb_data, cached[2])
+           if cached is not None and len(cached) > 2 else None)
+    idx, st = got if got is not None else _tap_index_build(pcb_data)
+    pcb_data._tap_spatial_index_cache = (sig, idx, st)
     return idx
 
 
@@ -388,18 +575,20 @@ def _query_bucket(bucket, min_x, min_y, max_x, max_y):
 
 
 def make_local_window(pcb_data: PCBData, cx: float, cy: float,
-                      half_size: float) -> PCBData:
+                      half_size: float, half_y: Optional[float] = None) -> PCBData:
     """Build a shallow PCBData copy restricted to a square window around (cx, cy).
 
     Used so per-pad obstacle maps (especially at fine grid steps) only pay for
     geometry near the pad instead of the whole board. The window's bounds are
     installed as board_bounds, so the obstacle builders treat the window edge
     as a board edge - callers must keep the via search radius comfortably
-    inside half_size.
+    inside half_size. `half_y` makes it a rectangle: `half_size` across x,
+    `half_y` across y.
     """
     bb = pcb_data.board_info.board_bounds
-    min_x, min_y = cx - half_size, cy - half_size
-    max_x, max_y = cx + half_size, cy + half_size
+    hy = half_size if half_y is None else half_y
+    min_x, min_y = cx - half_size, cy - hy
+    max_x, max_y = cx + half_size, cy + hy
     if bb:
         min_x = max(min_x, bb[0])
         min_y = max(min_y, bb[1])
@@ -456,7 +645,7 @@ def make_local_window(pcb_data: PCBData, cx: float, cy: float,
     # rebound segments, so it inherits no such promise and must re-earn the
     # #803 digest.
     for _cattr in ('_foreign_pad_arr_cache', '_foreign_seg_arr_cache',
-                   '_foreign_seg_arr_trust',
+                   '_foreign_seg_arr_trust', '_foreign_seg_arr_fixed', '_foreign_seg_arr_pin',
                    '_foreign_via_arr_cache', '_foreign_hole_cap_cache',
                    '_edge_grid_cache', '_edge_mask_cache',
                    '_cutout_mask_cache', '_tap_spatial_index_cache',
@@ -516,8 +705,62 @@ def make_local_window(pcb_data: PCBData, cx: float, cy: float,
 # window attributes -- plus config, net and arguments, and hands back a clone
 # of the stored map, so callers may mutate the result (corridor ghosts do).
 # KRT_TAP_MAP_CACHE sets the number of maps kept (0 disables the memo).
-_TAP_MAP_CACHE_SIZE = int(os.environ.get('KRT_TAP_MAP_CACHE', '96'))
+# Default 16, not 96: every kept entry is a full cloned obstacle map held for
+# the rest of the run, and the repeats are temporally local (ladder retries
+# rebuild the same window back-to-back), so a small LRU keeps ~96% of the
+# hits (watchy: 3348 builds at 16 vs 3204 at 96 over 6844 memo calls) while
+# holding ~1/6 of the clones. Measured peak RSS (wait4, interleaved):
+# esp_prog 220MB@96 -> 200MB@16, watchy 439MB@96 -> 398MB@16.
+_TAP_MAP_CACHE_SIZE = int(os.environ.get('KRT_TAP_MAP_CACHE', '16'))
 _SCALARS = (int, float, str, bool, type(None))
+
+
+# The config part of a memo key. repr(config) costs ~2.5 MB of text per call on
+# a board with many rule-area keep-outs, nearly all of it rules.net_keepouts.
+# The key is the same per-field reprs (so equal keys still mean equal reprs),
+# except that the keep-out list's repr is kept against a content fingerprint:
+# marshal walks the list ~10x faster than repr and yields different bytes for
+# any edit, a nested in-place one included (a polygon point, an appended
+# keep-out). Equal content can fingerprint differently (set order); that only
+# costs one more repr.
+_KEEPOUTS_REPR: tuple = (b'', '[]')
+
+
+def _keepouts_repr(ko) -> str:
+    global _KEEPOUTS_REPR
+    if not ko:
+        return repr(ko)
+    try:
+        fp = marshal.dumps(ko, 2)
+    except ValueError:              # a value marshal cannot take: no memo
+        return repr(ko)
+    held, r = _KEEPOUTS_REPR
+    if held != fp:
+        r = repr(ko)
+        _KEEPOUTS_REPR = (fp, r)
+    return r
+
+
+def _fields_key(obj, special) -> tuple:
+    out = [type(obj).__qualname__]
+    for f in dataclasses.fields(obj):
+        if not f.repr:
+            continue
+        v = getattr(obj, f.name)
+        fn = special.get(f.name)
+        out.append((f.name, fn(v) if fn is not None else repr(v)))
+    return tuple(out)
+
+
+def _config_key(config):
+    rules = getattr(config, 'rules', None)
+    if type(config) is not GridRouteConfig or type(rules) is not DesignRules:
+        return repr(config)
+    return _fields_key(config, {'rules': _rules_key})
+
+
+def _rules_key(rules):
+    return _fields_key(rules, {'net_keepouts': _keepouts_repr})
 
 
 def _attr_key(v, parent_v, refs):
@@ -566,7 +809,26 @@ def _tap_window_key(local: PCBData, parent: PCBData):
                  for k, v in sorted(vars(local).items())
                  if not k.startswith('_')
                  and k not in ('segments', 'vias', 'pads_by_net', 'board_info'))
-    return (segs, vias, tuple(pads), bkey, rest), refs
+    # In-place edits the identities above cannot see: a keep-out rule area
+    # changed where it stands in the list.
+    # ... a board cutout's vertices moved, or a sense branch's fields changed.
+    from net_rescue import _branches_digest, _value_digest
+    kov = (_keepouts_value(bi),
+           _value_digest(getattr(bi, 'board_cutouts', None) or None, refs),
+           _branches_digest(getattr(local, 'sense_branches', None), refs))
+    return (segs, vias, tuple(pads), bkey, rest, kov), refs
+
+
+def _keepouts_value(board_info):
+    """board_info.keepouts by content (a digest), or the list itself where it
+    cannot be digested (it then compares by value in the key)."""
+    ko = getattr(board_info, 'keepouts', None)
+    if not ko:
+        return None
+    try:
+        return hashlib.blake2b(marshal.dumps(ko, 2), digest_size=20).digest()
+    except ValueError:
+        return repr(ko)
 
 
 def _memo_window_build(parent: PCBData, builder, wkey, local: PCBData, config,
@@ -578,8 +840,15 @@ def _memo_window_build(parent: PCBData, builder, wkey, local: PCBData, config,
     cache = parent.__dict__.get('_tap_map_cache')
     if cache is None:
         cache = parent.__dict__['_tap_map_cache'] = OrderedDict()
-    key = (builder.__name__, wkey[0], repr(config), net_id, args,
-           tuple(sorted(kwargs.items())))
+    # The copper-to-hole floor is read off the project file (or the live
+    # design settings), not held in the window or the config: a writeback
+    # changes it under an unchanged board.
+    # Likewise the mask default a board with mask_keepouts unset falls back to.
+    from obstacle_map import resolve_hole_clearance
+    import routing_defaults
+    key = (builder.__name__, wkey[0], _config_key(config), net_id, args,
+           tuple(sorted(kwargs.items())), resolve_hole_clearance(local, config),
+           routing_defaults.MASK_KEEPOUTS)
     hit = cache.get(key)
     if hit is not None:
         cache.move_to_end(key)
@@ -669,13 +938,25 @@ class SharedViaMaps:
     Correctness invariants:
     - Maps are refcounted (issue #208): every incremental add/remove must stamp
       the exact cell multiset build_via_obstacle_map stamps for that copper.
-      Both notify paths delegate to obstacle_cache.precompute_via_placement_
+      Every update delegates to obstacle_cache.precompute_via_placement_
       obstacles, the builder's verified mirror (tests/test_plane_via_map_sync.py).
-    - Callers must notify every pcb_data copper change while an instance is
-      live: note_pass_copper after appending a tap's via/segments, and
-      note_net_ripped BEFORE a net's copper is removed (it reads the copper)
-      followed by resync() after. get() drops all cached maps if the copper
-      counts changed without a notify (correct, just slower).
+    - Every cached map holds the stamps of exactly the copper in ``_held``
+      (the board's track and via objects as they stood at the last update;
+      plus ``_kept``, below). An update is a DIFF of the board against
+      ``_held`` by object: the stamps of the copper that left come off,
+      computed from the very objects that were stamped, and the copper that
+      came on is stamped. So a stamp is only ever taken off copper the maps
+      hold, and copper laid without a notice is taken in at the next update
+      or get() (#2131). The old count-only bookkeeping took a ripped net's
+      stamps off from the copper it had on the board NOW: a net routed again
+      without a notice and then ripped a second time had cells taken off the
+      maps that they never held, which opened via sites on the locked tracks
+      and other nets' pads round it; and the stamps of the net's graphic
+      copper, which a rip leaves on the board, came off with the rest.
+    - The notices (note_pass_copper, note_net_ripped + resync, note_net_
+      restored) say WHEN to update; what changed is read off the board.
+      Copper EDITED IN PLACE is not seen by an object diff: whoever does that
+      (a transaction undone in place) calls drop_maps().
 
     A key's whole-board map (~0.7s build) is only built once the key has been
     requested _REUSE_THRESHOLD times -- rarely-used fine-escalation configs
@@ -694,8 +975,12 @@ class SharedViaMaps:
         self._maps: Dict[Tuple, list] = {}
         self._use_counts: Dict[Tuple, int] = {}
         self._tick = 0
-        self._seg_count = len(pcb_data.segments)
-        self._via_count = len(pcb_data.vias)
+        # (segments, vias): the copper every cached map holds the stamps of;
+        # None while no map is cached
+        self._held: Optional[Tuple[list, list]] = None
+        # id -> object: copper off the board whose stamps the maps keep
+        # (note_net_ripped(keep_stamps=True), #517 arm 2 hard mode)
+        self._kept: Dict[int, object] = {}
 
     @staticmethod
     def _key(config: GridRouteConfig, same_net_pad_clearance: float) -> Tuple:
@@ -707,12 +992,7 @@ class SharedViaMaps:
     def get(self, config: GridRouteConfig, same_net_pad_clearance: float = -1.0):
         """Whole-board via map for this config, or None when the caller should
         build its own per-pad window map (key below the reuse threshold)."""
-        if (len(self.pcb_data.segments) != self._seg_count or
-                len(self.pcb_data.vias) != self._via_count):
-            # Copper changed without a notify -- cached maps are stale. Drop
-            # them all rather than risk querying a wrong map.
-            self._maps.clear()
-            self.resync()
+        self._sync()        # (copper laid or taken up without a notice)
         self._tick += 1
         key = self._key(config, same_net_pad_clearance)
         entry = self._maps.get(key)
@@ -726,16 +1006,84 @@ class SharedViaMaps:
         if len(self._maps) >= self._MAX_MAPS:
             lru = min(self._maps, key=lambda k: self._maps[k][3])
             del self._maps[lru]
+        # Read for via sites only (find_via_position, the verify passes, the
+        # via-cell updates below): the keep-outs' track bands are left out.
         m = build_via_obstacle_map(self.pcb_data, config, self.exclude_net_id,
                                    verbose=False,
-                                   same_net_pad_clearance=same_net_pad_clearance)
+                                   same_net_pad_clearance=same_net_pad_clearance,
+                                   keepout_track_cells=False)
+        if self._held is None:
+            self._held = (list(self.pcb_data.segments), list(self.pcb_data.vias))
+        if self._kept:
+            # the other maps keep these stamps; so does this one
+            kept = list(self._kept.values())
+            cells = self._stamp_cells([o for o in kept if isinstance(o, Segment)],
+                                      [o for o in kept if isinstance(o, Via)], config)
+            if len(cells):
+                m.add_blocked_vias_batch(cells)
         self._maps[key] = [config, same_net_pad_clearance, m, self._tick]
         return m
 
     def resync(self):
-        """Record the current pcb_data copper counts as the notified state."""
-        self._seg_count = len(self.pcb_data.segments)
-        self._via_count = len(self.pcb_data.vias)
+        """Bring every cached map to the board's copper as it stands (after a
+        rip: the stamps of the copper it took up come off)."""
+        self._sync()
+
+    def drop_maps(self):
+        """The board's copper was put back wholesale (a tap's transaction
+        undone): every cached map is stale. They are built again on demand."""
+        self._maps.clear()
+        self._held = None
+        self._kept.clear()
+
+    def _sync(self):
+        """Diff the board's copper against what the maps hold (``_held``) and
+        stamp the difference into every cached map: what left comes off, from
+        the objects that were stamped; what came on goes in. Nothing to do
+        when the board still holds the same copper."""
+        if not self._maps:
+            self._held = None
+            self._kept.clear()
+            return
+        segs, vias = self.pcb_data.segments, self.pcb_data.vias
+        hs, hv = self._held
+        if segs == hs and vias == hv:
+            return
+        if (len(segs) >= len(hs) and len(vias) >= len(hv)
+                and segs[:len(hs)] == hs and vias[:len(hv)] == hv):
+            gone_s, gone_v = [], []                     # (copper appended)
+            new_s, new_v = list(segs[len(hs):]), list(vias[len(hv):])
+        else:
+            on_s, on_v = set(map(id, segs)), set(map(id, vias))
+            had_s, had_v = set(map(id, hs)), set(map(id, hv))
+            gone_s = [o for o in hs if id(o) not in on_s]
+            gone_v = [o for o in hv if id(o) not in on_v]
+            new_s = [o for o in segs if id(o) not in had_s]
+            new_v = [o for o in vias if id(o) not in had_v]
+        if any(getattr(o, 'graphic', False) for o in gone_s + new_s):
+            # copper art is input that no pass moves (#337); its filled
+            # interiors are stamped apart from its strokes. Built again.
+            self.drop_maps()
+            return
+        if self._kept:
+            # kept copper keeps its stamps off the board, and back on it
+            back = [o for o in new_s + new_v if id(o) in self._kept]
+            gone_s = [o for o in gone_s if id(o) not in self._kept]
+            gone_v = [o for o in gone_v if id(o) not in self._kept]
+            new_s = [o for o in new_s if id(o) not in self._kept]
+            new_v = [o for o in new_v if id(o) not in self._kept]
+            for o in back:
+                del self._kept[id(o)]
+        for entry in self._maps.values():
+            if gone_s or gone_v:
+                cells = self._stamp_cells(gone_s, gone_v, entry[0])
+                if len(cells):
+                    entry[2].remove_blocked_vias_batch(cells)
+            if new_s or new_v:
+                cells = self._stamp_cells(new_s, new_v, entry[0])
+                if len(cells):
+                    entry[2].add_blocked_vias_batch(cells)
+        self._held = (list(segs), list(vias))
 
     # TAP_MAP_VERIFY: number of note_pass_copper (add-side) updates that get the
     # expensive full-map divergence check. The add path stamps the same
@@ -779,7 +1127,9 @@ class SharedViaMaps:
             pass
 
         shim = _Shim()
-        shim.segments = [s for s in segments if s.net_id != self.exclude_net_id]
+        # (the builder stamps no track of the plane net, and no non-copper one)
+        shim.segments = [s for s in segments if s.net_id != self.exclude_net_id
+                         and s.layer.endswith('.Cu')]
         shim.vias = list(vias)
         chunks = []
         for nid in ({s.net_id for s in shim.segments} | {v.net_id for v in shim.vias}):
@@ -794,44 +1144,34 @@ class SharedViaMaps:
         return np.concatenate(chunks)
 
     def note_pass_copper(self, new_vias, new_segments=()):
-        """Stamp copper just appended to pcb_data into every cached map.
-
-        New vias block via placement regardless of net; segments only when on a
-        foreign net (the excluded plane net's own segments never enter the via
-        map, and in this pass new segments are always the plane net's)."""
-        for entry in self._maps.values():
-            cells = self._stamp_cells(new_segments, new_vias, entry[0])
-            if len(cells):
-                entry[2].add_blocked_vias_batch(cells)
-        self.resync()
+        """Copper was just appended to pcb_data: stamp it into every cached
+        map (with anything else the board gained or lost since the last
+        update). New vias block via placement regardless of net; the plane
+        net's own segments never enter the via map."""
+        self._sync()
         if _TAP_MAP_VERIFY and self._VERIFY_ADD_BUDGET > 0:
             self._VERIFY_ADD_BUDGET -= 1  # instance attr shadows the class default
             self.verify_maps_full()
 
-    def note_net_ripped(self, rip_net_id: int):
-        """Remove a ripped net's stamps from every cached map. Must run BEFORE
-        the net's copper is removed from pcb_data (the stamps are computed from
-        it); call resync() after the removal."""
-        from obstacle_cache import precompute_via_placement_obstacles
-        for entry in self._maps.values():
-            d = precompute_via_placement_obstacles(
-                self.pcb_data, rip_net_id, entry[0], [],
-                exclude_net_id=self.exclude_net_id)  # #543
-            if len(d.blocked_vias):
-                entry[2].remove_blocked_vias_batch(d.blocked_vias)
+    def note_net_ripped(self, rip_net_id: int, keep_stamps: bool = False):
+        """A net's copper is about to be taken up: call this BEFORE, and
+        resync() after the removal, which takes the stamps of what actually
+        left off every cached map (copper the rip leaves, the net's graphic
+        art, keeps its stamps). ``keep_stamps`` (#517 arm 2 hard mode): the
+        net's copper keeps its stamps while it is off the board."""
+        self._sync()        # (anything the maps were not told of, first)
+        if keep_stamps and self._maps:
+            for o in self.pcb_data.segments:
+                if o.net_id == rip_net_id and not getattr(o, 'graphic', False):
+                    self._kept[id(o)] = o
+            for o in self.pcb_data.vias:
+                if o.net_id == rip_net_id:
+                    self._kept[id(o)] = o
 
     def note_net_restored(self, net_id: int):
-        """Inverse of note_net_ripped for a failed rip-up that put the net's
-        copper back (#329). Must run AFTER the copper is restored to pcb_data
-        (the stamps are computed from it); calls resync() itself."""
-        from obstacle_cache import precompute_via_placement_obstacles
-        for entry in self._maps.values():
-            d = precompute_via_placement_obstacles(
-                self.pcb_data, net_id, entry[0], [],
-                exclude_net_id=self.exclude_net_id)  # #543
-            if len(d.blocked_vias):
-                entry[2].add_blocked_vias_batch(d.blocked_vias)
-        self.resync()
+        """Inverse of note_net_ripped for a rip-up that put the net's copper
+        back (#329). Must run AFTER the copper is restored to pcb_data."""
+        self._sync()
         if _TAP_MAP_VERIFY:
             self.verify_maps_full()
 
@@ -1278,6 +1618,19 @@ def try_tap_pad(
     # Imported lazily: route_planes imports this module at top level.
     from route_planes import (find_via_position, route_via_to_pad,
                               route_multi_source_to_pad)
+
+    # The tap trace runs on ``pad_layer`` at config.track_width, a scalar the
+    # caller (or a fine rung) chose layer-blind. A .kicad_dru width rule is
+    # per layer (0.18 outside, 0.102 inside): clamp the scalar into the pad
+    # layer's window BEFORE the search, so the A* clearance matches the drawn
+    # width. No rules: unchanged.
+    if pad_layer:
+        try:
+            _tw = config.rule_width_bounds(net_id, pad_layer, config.track_width)
+        except Exception:                                      # noqa: BLE001
+            _tw = config.track_width
+        if abs(_tw - config.track_width) > 1e-9:
+            config = replace(config, track_width=_tw)
 
     def _gate(res: TapResult) -> TapResult:
         """T6 oracle-strict terminal rung: a success the oracle cannot tie to

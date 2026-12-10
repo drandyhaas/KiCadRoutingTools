@@ -37,6 +37,7 @@ import argparse
 import concurrent.futures
 import json
 import os
+import platform
 import re
 import subprocess
 import sys
@@ -197,12 +198,91 @@ def _tool_of(argv):
     return argv[-1] if argv else "?"
 
 
+def host_info():
+    """The machine a replay ran on: its CPU model and how many CPUs this process
+    may use. CPU seconds are the cost metric that a busy shared host does not
+    inflate the way it does wall time, but they still scale with the processor:
+    two rows' CPU seconds compare only on the same model, and a cloud arm's
+    containers land on mixed hosts. A model nothing reports is None."""
+    model = None
+    try:
+        with open("/proc/cpuinfo") as fh:
+            for ln in fh:
+                if ln.lower().startswith("model name"):
+                    model = ln.split(":", 1)[1].strip() or None
+                    break
+    except OSError:
+        pass
+    if model is None and sys.platform == "darwin":
+        try:
+            model = subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True,
+                                   text=True, timeout=10).stdout.strip() or None
+        except (OSError, subprocess.SubprocessError):
+            pass
+    if model is None:
+        model = platform.processor() or platform.machine() or None
+    try:
+        cpus = len(os.sched_getaffinity(0))
+    except AttributeError:
+        cpus = os.cpu_count()
+    return {"cpu_model": model, "cpus": cpus}
+
+
+def timing_fields(timings_path):
+    """The replay's per-command timings (redo_stress_test --timings-out) as the
+    row's fields: `steps` (each command's tool, wall seconds, CPU seconds where
+    the platform measures them, peak RSS, rc), wall / CPU / peak RSS per tool
+    (`time_by_tool`, `cpu_by_tool`, `peak_by_tool` -- a peak is the max, not a
+    sum) and for the board, and on darwin the footprint peaks. A timings file
+    with no CPU figure (Windows has no getrusage) gives no `cpu_by_tool` and
+    a 0.0 `cpu_seconds`, as before."""
+    steps, time_by_tool, cpu_by_tool, peak_by_tool = [], {}, {}, {}
+    total_s = total_cpu = peak_board = peak_fp_board = 0.0
+    peak_fp_by_tool = {}
+    if os.path.exists(timings_path):
+        for c in json.loads(Path(timings_path).read_text()).get("commands", []):
+            tool = _tool_of(c.get("argv", []))
+            sec = c.get("seconds", 0.0)
+            cpu = c.get("cpu_seconds")
+            pk = c.get("peak_rss_mb", 0.0)
+            # peak_footprint_mb (darwin only): the authoritative memory number
+            # RSS under-reports -- mimalloc-retained + IOAccelerator-tagged pages
+            # (issue #419). Absent on non-darwin timings; treated as 0 then.
+            fp = c.get("peak_footprint_mb", 0.0) or 0.0
+            step = {"tool": tool, "seconds": sec, "peak_rss_mb": pk, "rc": c.get("returncode")}
+            if cpu is not None:
+                step["cpu_seconds"] = cpu
+                cpu_by_tool[tool] = round(cpu_by_tool.get(tool, 0.0) + cpu, 3)
+                total_cpu += cpu
+            if fp:
+                step["peak_footprint_mb"] = fp
+            steps.append(step)
+            time_by_tool[tool] = round(time_by_tool.get(tool, 0.0) + sec, 3)
+            peak_by_tool[tool] = round(max(peak_by_tool.get(tool, 0.0), pk), 1)  # max, not sum
+            if fp:
+                peak_fp_by_tool[tool] = round(max(peak_fp_by_tool.get(tool, 0.0), fp), 1)
+            total_s += sec
+            peak_board = max(peak_board, pk)
+            peak_fp_board = max(peak_fp_board, fp)
+    out = {"total_seconds": round(total_s, 3), "cpu_seconds": round(total_cpu, 3),
+           "peak_rss_mb": round(peak_board, 1),
+           "time_by_tool": time_by_tool, "peak_by_tool": peak_by_tool, "steps": steps}
+    if cpu_by_tool:
+        out["cpu_by_tool"] = cpu_by_tool
+    # Footprint (darwin) is the memory number that actually caught issue #419;
+    # keep it additive so non-darwin records are unchanged.
+    if peak_fp_board:
+        out["peak_footprint_mb"] = round(peak_fp_board, 1)
+        out["peak_footprint_by_tool"] = peak_fp_by_tool
+    return out
+
+
 #: What the replay itself measured (ab_replay_grade's run row, plus the fields
 #: modal_app stamps on a cloud row). A regrade re-runs no command, so it keeps
 #: these from the row it replaces rather than dropping them.
 RUN_FIELDS = ("replay_rc", "total_seconds", "cpu_seconds", "total_iterations",
-              "peak_rss_mb", "time_by_tool", "peak_by_tool", "steps",
-              "rescue_steps", "peak_footprint_mb", "peak_footprint_by_tool",
+              "peak_rss_mb", "time_by_tool", "cpu_by_tool", "peak_by_tool", "steps",
+              "host", "rescue_steps", "peak_footprint_mb", "peak_footprint_by_tool",
               "arm", "set", "git", "deps", "rc", "sweep_wall_s",
               "patched_defaults", "env_overrides", "artifacts")
 
@@ -492,12 +572,13 @@ def grade(pcb, clearance, baseline=None):
 
 
 # Extra "OLD:NEW" prefix rewrites appended to every board's replay (--remap on
-# redo_stress_test is append-able). The reason this exists: manifests bake the
-# TOOL paths absolutely, so a replay always runs whatever lives at the recorded
-# repo path -- which means a wave cannot exercise a git WORKTREE without
-# rewriting that prefix. Pass
+# redo_stress_test is append-able). Manifests bake the TOOL paths absolutely;
+# redo_stress_test rewrites a recorded repo root onto the checkout it runs
+# from (engine_remaps), so a wave launched from a git worktree replays that
+# worktree's engine. Pass
 #   --extra-remap /path/to/repo/:/path/to/repo/.claude/worktrees/<wt>/
-# to A/B a branch without disturbing the main checkout.
+# to replay ANOTHER checkout's engine from this one (an explicit remap of the
+# recorded root wins over that default).
 EXTRA_REMAPS = []
 
 
@@ -523,34 +604,10 @@ def do_board(set_dir, out_dir, label, board):
                                "--skip-checks", "--continue-on-error",
                                "--timings-out", timings_path],
                             stdout=log, stderr=subprocess.STDOUT).returncode
-    # Per-step wall-clock (for A/B timing comparison): keep the raw per-command
-    # list and a per-tool sum (route.py / route_planes.py / ... -- where the
-    # vectorization speedups land), plus the total.
-    steps, time_by_tool, peak_by_tool, total_s, peak_board = [], {}, {}, 0.0, 0.0
-    total_cpu = 0.0
-    peak_fp_by_tool, peak_fp_board = {}, 0.0
-    if os.path.exists(timings_path):
-        for c in json.loads(Path(timings_path).read_text()).get("commands", []):
-            tool = _tool_of(c.get("argv", []))
-            sec = c.get("seconds", 0.0)
-            cpu = c.get("cpu_seconds", 0.0)
-            pk = c.get("peak_rss_mb", 0.0)
-            # peak_footprint_mb (darwin only): the authoritative memory number
-            # RSS under-reports -- mimalloc-retained + IOAccelerator-tagged pages
-            # (issue #419). Absent on non-darwin timings; treated as 0 then.
-            fp = c.get("peak_footprint_mb", 0.0) or 0.0
-            step = {"tool": tool, "seconds": sec, "peak_rss_mb": pk, "rc": c.get("returncode")}
-            if fp:
-                step["peak_footprint_mb"] = fp
-            steps.append(step)
-            time_by_tool[tool] = round(time_by_tool.get(tool, 0.0) + sec, 3)
-            peak_by_tool[tool] = round(max(peak_by_tool.get(tool, 0.0), pk), 1)  # max, not sum
-            if fp:
-                peak_fp_by_tool[tool] = round(max(peak_fp_by_tool.get(tool, 0.0), fp), 1)
-            total_s += sec
-            total_cpu += cpu
-            peak_board = max(peak_board, pk)
-            peak_fp_board = max(peak_fp_board, fp)
+    # Per-step wall, CPU and peak RSS (for A/B cost comparison): the raw
+    # per-command list and per-tool sums (route.py / route_planes.py / ... --
+    # where a speedup lands), plus the board's totals and the host they ran on.
+    timing = timing_fields(timings_path)
     # Coupled diff-pair completion is parsed from route_diff's JSON_SUMMARY in the
     # replay log (captured above), so it reflects what actually coupled-routed.
     log_path = f"{dst}/_replay.log"
@@ -573,19 +630,11 @@ def do_board(set_dir, out_dir, label, board):
            "final": fname if done else None, "chain_complete": done,
            "drc": None, "conn": None, "nets_total": None, "nets_incomplete": None,
            "completion_pct": None,
-           "total_seconds": round(total_s, 3), "cpu_seconds": round(total_cpu, 3),
-           "total_iterations": total_iters,
-           "peak_rss_mb": round(peak_board, 1),
-           "time_by_tool": time_by_tool, "peak_by_tool": peak_by_tool, "steps": steps,
+           **timing, "total_iterations": total_iters, "host": host_info(),
            # Chain shape, so a consumer can tell a routing result from a replay
            # artifact without re-reading the manifest (see rescue_steps).
            "rescue_steps": rescue_steps(txt),
            **dp}
-    # Footprint (darwin) is the memory number that actually caught issue #419;
-    # keep it additive so non-darwin records are unchanged.
-    if peak_fp_board:
-        res["peak_footprint_mb"] = round(peak_fp_board, 1)
-        res["peak_footprint_by_tool"] = peak_fp_by_tool
     if done:
         # Unrouted-input baseline (#326/#338): the manifest's first command's
         # first .kicad_pcb argument is the pristine input board; its kicad
@@ -720,6 +769,24 @@ def _fmt(v):
     return "-" if v is None else str(v)
 
 
+def web_delta(o, n):
+    """(web delta, the two floors when they differ else None) for one board's
+    pair of rows (#406, #2118). Each arm's kicad_connection_width is graded at
+    that arm's OWN floor -- its .kicad_pro's min_track_width, which the
+    post-route ledger lowers to the thinnest track that run laid -- so an arm
+    that avoided one thin escalated track grades its copper on a stricter
+    ruler. Two floors are two rulers (as graded_clearance): the delta is 0
+    then, and the caller says why. A count or floor missing on either side
+    contributes nothing / compares as before. ab_wave_report calls this too,
+    so the two graders cannot diverge."""
+    ocw, ncw = o.get("kicad_connection_width"), n.get("kicad_connection_width")
+    ocwm, ncwm = o.get("connection_width_min"), n.get("connection_width_min")
+    if (ocwm is not None and ncwm is not None
+            and abs(float(ocwm) - float(ncwm)) > 1e-9):
+        return 0, (ocwm, ncwm)
+    return ((ncw - ocw) if (ocw is not None and ncw is not None) else 0), None
+
+
 def compare(old_json, new_json):
     old = {r["board"]: r for r in json.loads(Path(old_json).read_text())}
     new = {r["board"]: r for r in json.loads(Path(new_json).read_text())}
@@ -765,7 +832,7 @@ def compare(old_json, new_json):
         dd = (nd - od) if (od is not None and nd is not None) else 0
         cd = (ni - oi) if (oi is not None and ni is not None) else 0  # incomplete-net delta
         ocw, ncw = _cw(o), _cw(n)
-        cwd = (ncw - ocw) if (ocw is not None and ncw is not None) else 0  # web delta (#406)
+        cwd, web_floors = web_delta(o, n)   # (#406; 0 at two floors, #2118)
         drc_delta += dd; incompl_delta += cd; cw_delta += cwd
         # coupled diff-pair count (fewer coupled = quality regression)
         ocp, ncp = o.get("diff_pairs_coupled"), n.get("diff_pairs_coupled")
@@ -806,6 +873,9 @@ def compare(old_json, new_json):
         # 0.254 its route step asked for, reports 49. Name it rather than
         # quietly re-grading: which arm is right is a question about the
         # WRITEBACK, and the answer is not always the higher floor.
+        if web_floors:
+            flag += (f"  (web floors differ {web_floors[0]} vs {web_floors[1]}: "
+                     f"connw {_fmt(ocw)} -> {_fmt(ncw)} not counted)")
         ogc, ngc = o.get("graded_clearance"), n.get("graded_clearance")
         if (ogc is not None and ngc is not None
                 and abs(float(ogc) - float(ngc)) > 1e-9):
@@ -866,9 +936,10 @@ def main():
     ap.add_argument("--regrade", metavar="WAVE_DIR",
                     help="Re-grade an existing wave's finals (no re-routing) and rewrite its summary.json")
     ap.add_argument("--extra-remap", action="append", default=[], metavar="OLD:NEW",
-                    help="Extra path-prefix rewrite for every replayed command. Manifests "
-                         "bake TOOL paths absolutely, so use this to point a wave at a git "
-                         "worktree: --extra-remap /repo/:/repo/.claude/worktrees/wt/")
+                    help="Extra path-prefix rewrite for every replayed command. A replay "
+                         "runs the tools of the checkout it is launched from; use this to "
+                         "point a wave at another checkout's engine: "
+                         "--extra-remap /repo/:/repo/.claude/worktrees/wt/")
     args = ap.parse_args()
     for _r in args.extra_remap:
         if ":" not in _r:

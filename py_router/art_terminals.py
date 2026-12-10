@@ -100,11 +100,14 @@ def add_art_terminals(pcb_data, net_filter=None):
     # and crowds the nets around it.
     poured = {z.net_id for z in (getattr(pcb_data, 'zones', None) or []) if z.net_id}
     added = []
+    if net_filter:
+        from net_queries import board_net_names
+        _names = board_net_names(pcb_data)   # (a literal names the net it is: named_net)
     for nid in sorted(art_nets - poured):
         net = pcb_data.nets.get(nid)
         if net is None or not net.name:
             continue
-        if net_filter and not matches_net_filter(net.name, list(net_filter)):
+        if net_filter and not matches_net_filter(net.name, list(net_filter), _names):
             continue
         pads = pcb_data.pads_by_net.get(nid, [])
         if not any(off is None or not off(p.global_x, p.global_y) for p in pads):

@@ -273,7 +273,7 @@ def one(tag, K, args, outdir, timeout, copper=2, fanout_layers=None):
         st = re.search(r'PAID static (\d+)', paid)
         row.update(gap=round(gap, 3), turn=round(turn, 1), hold=int(m.group(1)) if m else 0,
                    static=int(st.group(1)) if st else 0)
-    ok = (w.get('connected') == '1' and w.get('drc') == '1' and w.get('open') == '0' and ("'S'" in row['rings']
+    ok = (w.get('connected') == '1' and w.get('drc') == '0' and w.get('open') == '0' and ("'S'" in row['rings']
           or "'N'" in row['rings']) and row.get('gap', 1) < 1e-6 and row.get('turn', 180) < 135 and row.get('hold', 1) == 0)
     return dict(row, verdict='PASS' if ok else 'FAIL')
 
@@ -294,7 +294,8 @@ def modal_rows(a, cases):
     if a.modal:
         fn = modal.Function.from_name(a.modal, 'run_synth')
         calls = {tag: fn.spawn(tag).object_id for tag, _K, _args in cases}
-        json.dump({'app': a.modal, 'calls': calls}, open(cf, 'w'), indent=1)
+        with open(cf, 'w') as fh_w_:
+            json.dump({'app': a.modal, 'calls': calls}, fh_w_, indent=1)
         print(f'{len(calls)} cases spawned on {a.modal}; calls in {cf}', flush=True)
     kept = json.load(open(cf))
     calls, app = (kept['calls'], kept.get('app')) if 'calls' in kept else (kept, None)
@@ -309,7 +310,8 @@ def modal_rows(a, cases):
                 continue
             with tarfile.open(fileobj=io.BytesIO(res['tgz']), mode='r:gz') as t:
                 t.extractall(a.outdir, filter='data')
-            open(os.path.join(a.outdir, f'{tag}.modal.log'), 'w').write(res['log'])
+            with open(os.path.join(a.outdir, f'{tag}.modal.log'), 'w') as fh_w_:
+                fh_w_.write(res['log'])
             r = res['row'] or {'tag': tag, 'verdict': f'NO ROW (rc {res["rc"]})'}
             rows[tag] = r
             print('  '.join(f'{c}={r.get(c)}' for c in COLS if c != 'args'), flush=True)

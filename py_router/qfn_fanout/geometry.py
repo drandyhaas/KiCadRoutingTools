@@ -15,6 +15,7 @@ def calculate_fanout_stub(pad_info: PadInfo, layout: QFNLayout,
                           straight_length: float, max_diagonal_length: float,
                           grid_step: float = 0.0,
                           angle_ref_off: float = 0.0,
+                          max_angle_tan: float = 1.0,
                           ) -> Tuple[Tuple[float, float], Tuple[float, float]]:
     """
     Calculate fanout stub with two segments: straight then an angled fan.
@@ -46,6 +47,12 @@ def calculate_fanout_stub(pad_info: PadInfo, layout: QFNLayout,
     When 0 (caller didn't supply it) the ramp falls back to edge_position. The
     fan *length* still scales with edge_position (bbox-relative) so corner stubs
     don't over-extend toward the adjacent edge.
+
+    `max_angle_tan` (`fan_angle_tan`) scales the whole ramp down where the pitch
+    cannot take a 45 deg fan: a fan leaning past it passes its neighbour's
+    straight escape within clearance. Below 1.0 the tip also lands on the grid
+    point nearest the ideal end that the fan reaches without leaning past it
+    (`_lattice_tip`), as plain rounding can turn a short fan into a steep jog.
     """
     pad = pad_info.pad
     pad_x, pad_y = pad.global_x, pad.global_y
@@ -85,7 +92,7 @@ def calculate_fanout_stub(pad_info: PadInfo, layout: QFNLayout,
         else:
             angle_pos = edge_position
         diag_component = diagonal_length / math.sqrt(2)
-        tan_component = diag_component * angle_pos
+        tan_component = diag_component * angle_pos * min(1.0, max_angle_tan)
         end_x = corner_x + esc_x * diag_component + fan_dir * tan_x * tan_component
         end_y = corner_y + esc_y * diag_component + fan_dir * tan_y * tan_component
 
@@ -93,7 +100,13 @@ def calculate_fanout_stub(pad_info: PadInfo, layout: QFNLayout,
     # on-grid terminal and a foreign track on the nearest cell can't graze this
     # end by a sub-cell amount. Grid anchored at the origin. (Center pads return
     # early above with no stub, so there is nothing off-grid to snap there.)
-    if grid_step > 0:
+    if grid_step > 0 and max_angle_tan < 1.0:
+        fan_dir = 1.0 if off >= 0 else -1.0
+        q = _lattice_tip((corner_x, corner_y), (end_x, end_y), (esc_x, esc_y),
+                         (fan_dir * tan_x, fan_dir * tan_y), grid_step, max_angle_tan)
+        if q is not None:
+            end_x, end_y = q
+    elif grid_step > 0:
         ideal_x, ideal_y = end_x, end_y
         end_x = round(ideal_x / grid_step) * grid_step
         end_y = round(ideal_y / grid_step) * grid_step
@@ -127,3 +140,35 @@ def calculate_fanout_stub(pad_info: PadInfo, layout: QFNLayout,
                     end_x, end_y = best
 
     return ((corner_x, corner_y), (end_x, end_y))
+
+
+def fan_angle_tan(pitch: float, need: float) -> float:
+    """tan of the steepest fan a pad may take beside a neighbour PITCH away
+    whose straight escape needs NEED (track width + clearance) between
+    centrelines: a fan leaning at angle a passes the neighbour's bend at
+    pitch * cos(a), so cos(a) >= need / pitch. 1.0 (45 deg) when the pitch
+    allows that, 0.0 when only straight escapes fit."""
+    if pitch <= need:
+        return 0.0
+    return min(1.0, math.sqrt(pitch * pitch - need * need) / need)
+
+
+def _lattice_tip(corner, ideal, esc, fan_tan, grid, max_tan, reach=3):
+    """The grid point nearest IDEAL that a fan from CORNER reaches leaning no
+    further than MAX_TAN: past the corner along ESC, on the fan's side of the
+    escape line (FAN_TAN, the unit along-edge direction the fan leans) or on
+    it. None when no grid point within REACH cells of IDEAL qualifies."""
+    cx, cy = corner
+    best = None
+    gx0, gy0 = round(ideal[0] / grid), round(ideal[1] / grid)
+    for gx in range(gx0 - reach, gx0 + reach + 1):
+        for gy in range(gy0 - reach, gy0 + reach + 1):
+            qx, qy = gx * grid, gy * grid
+            d = (qx - cx) * esc[0] + (qy - cy) * esc[1]
+            lat = (qx - cx) * fan_tan[0] + (qy - cy) * fan_tan[1]
+            if d < -1e-9 or lat < -1e-9 or lat > max(d, 0.0) * max_tan + 1e-9:
+                continue
+            key = ((qx - ideal[0]) ** 2 + (qy - ideal[1]) ** 2, d, lat)
+            if best is None or key < best[0]:
+                best = (key, (qx, qy))
+    return best[1] if best else None
