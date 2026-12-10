@@ -170,6 +170,11 @@ REFUSED_TOOLS = {
     'run_plan.py': (
         'runs a whole GUI plan on the CLI (#507); a plan step cannot hold a '
         'plan. Load that plan in the AI tab instead'),
+    'board_frame.py': (
+        'shifts the whole board rigidly so a chain routes in the frame of its '
+        'ball arrays, and the chain\'s board is shifted back after its last '
+        'step (autoroute\'s frame step); the plan format has no step that moves '
+        'the board and moves it back. Run it on the CLI'),
     # The awx bus router's stages and benches. route_bus.py, the one that sits
     # in a board's chain (the bus step), converts to a `bus` step; these build
     # or replay research benches, or are a stage of it.
