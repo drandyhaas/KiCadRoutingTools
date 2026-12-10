@@ -1500,6 +1500,21 @@ python3 tests/stress/bus_boards.py --cases kintex,h616 --set GROUP_ENDS_LATTICE=
   as check_drc grades it (`lattice_array.pad_more`) -- on the arrays, at a row
   part's ends and on the layers off the lattice
   (`tests/test_622_lattice_pad_clearance.py`).
+- **The grid the pins stand on** (`lattice_array.grid_span`). A through-hole
+  connector read as a ball array carries mounting pins off its signal pins'
+  grid and locating holes with no copper. The lattice's pitch is read off the
+  pads with copper and its origin off the grid most of them share. Read off
+  the first pad -- a mounting pin -- every signal pin stood a quarter pitch
+  off its point, the lines between two columns ran through the pins, and a
+  pin standing behind a pin of the next column had no way out on any layer:
+  the group's ends dropped the whole bus for two nets. A through-hole pin is
+  its own via: the plan of the array's other balls gives it no copper, and
+  its drill keeps every via's hole off by the hole-to-hole rule, its own
+  net's too (a pin took its own net's via in its drill). A bus's frame is
+  placed by two of the source's pads that a number names alone
+  (`lattice_group.frame_pads`): the locating holes share the number '', and
+  the bus's own step found the other one
+  (`tests/test_622_lattice_off_grid_pins.py`).
 - **A gap that holds two tracks** (`lattice_array.Array.gaps`). Where the
   board's rules leave room for two or three tracks side by side between two
   balls on the pads' layer, or between two vias beside balls on another

@@ -70,6 +70,30 @@ def lattice(vals, tol=0.02):
     return out
 
 
+def grid_span(vals, pitch, h, tol=0.02):
+    """(the first point, the count of half pitches `h` to the last) of the grid MOST of `vals` stand on -- each value a
+    pad's, so a pad counts once -- at or before the least of them and at or past the greatest; the grid's points
+    `pitch` apart. Where every value stands on one grid this is (the least, the half pitches across them), as it was"""
+    vs = sorted(vals)
+    lo, hi = vs[0], vs[-1]
+    ph = lambda v: ((v - lo) / pitch) % 1.0       # noqa: E731
+    by = []                 # [(the phase, how many values stand on it, the least of them)]
+    for v in vs:
+        f_ = ph(v)
+        for i_, (g_, n_, a_) in enumerate(by):
+            d_ = abs(f_ - g_)
+            if min(d_, 1.0 - d_) * pitch <= tol:
+                by[i_] = (g_, n_ + 1, a_)
+                break
+        else:
+            by.append((f_, 1, v))
+    # (the most values; a tie the least value's grid, as it was)
+    _g, _n, a = max(by, key=lambda t_: (t_[1], -t_[2]))
+    base = a - math.ceil((a - lo) / pitch - tol / pitch) * pitch
+    c = (hi - base) / h
+    return base, (int(round(c)) if abs(c - round(c)) * h <= tol else int(math.ceil(c)))
+
+
 # ---- TRACK LINES: a gap that holds more than one track. Where the board's rules leave room for two or three tracks
 # side by side between two balls (on the pads' layer) or between two vias beside balls (on another layer) -- with one
 # step of the run's grid to spare -- the lattice is FINE along that axis: a line each side of the gap's middle, the
@@ -121,8 +145,14 @@ class Array:
         self.ref, self.layers = ref, layers
         fp = pcb.footprints[ref]
         self.pads = list(fp.pads)
-        xs = lattice(p.global_x for p in self.pads)
-        ys = lattice(p.global_y for p in self.pads)
+        # (THE GRID ITS PINS STAND ON: the pitch read off the pads with copper -- a locating hole is no ball, and one
+        # stood nearer a pin than any two pins -- and the origin on the grid most of them share, grid_span. A
+        # connector's mounting pins stand off its signal pins' grid: read from the first pad, every signal pin stood a
+        # quarter pitch off its point, the lines between two columns ran through the pins, and a pin behind a pin of
+        # the next column had no way out on any layer)
+        cu_ = [p for p in self.pads if p.pad_type != 'np_thru_hole'] or self.pads
+        xs = lattice(p.global_x for p in cu_)
+        ys = lattice(p.global_y for p in cu_)
         dx = [b - a for a, b in zip(xs, xs[1:])]
         dy = [b - a for a, b in zip(ys, ys[1:])]
         # (an array's pitch along x and along y, each its own: a memory's are often not one)
@@ -131,9 +161,10 @@ class Array:
         self.hx, self.hy = self.ptx / 2, self.pty / 2
         h = self.pt / 2
         self.h = h
-        self.x0, self.y0 = xs[0] - 2 * self.hx, ys[0] - 2 * self.hy
-        ni_c = int(round((xs[-1] - xs[0]) / self.hx)) + 5
-        nj_c = int(round((ys[-1] - ys[0]) / self.hy)) + 5
+        bx_, ni_c = grid_span([p.global_x for p in cu_], self.ptx, self.hx)
+        by_, nj_c = grid_span([p.global_y for p in cu_], self.pty, self.hy)
+        self.x0, self.y0 = bx_ - 2 * self.hx, by_ - 2 * self.hy
+        ni_c, nj_c = ni_c + 5, nj_c + 5
         # ---- the gaps' room, each axis: how far either side of a gap's middle a track's centre may stand, between two
         # balls (the pads' extent along the axis) and between two vias beside the balls (the bar a lane beside a via
         # is held to on another layer, lattice_ends.via_off's), and so the gap's lines
@@ -212,7 +243,15 @@ class Array:
         # copper of one net may overlap, drills may not. A via of its net laid one site from a via the board already
         # carried was a hole-to-hole violation the same-net test let by)
         hh_ = rules.get('hole_to_hole', 0.0) + rules.get('via_drill', 0.0) / 2
-        holes = [(v.x, v.y, v.drill / 2 + hh_) for v in pcb.vias if bx[0] <= v.x <= bx[2] and bx[1] <= v.y <= bx[3]] if hh_ > 0 else []
+        holes = [(v.x, v.y, v.drill / 2 + hh_, True) for v in pcb.vias if bx[0] <= v.x <= bx[2] and bx[1] <= v.y <= bx[3]] if hh_ > 0 else []
+        # (...and a THROUGH-HOLE PIN's: no via's hole within that rule of its drill, its own net's least of all -- a pin's
+        # copper overlaps its net's via, its drill does not. A connector's pin took its own net's via in its pad, laid
+        # in the pin's drill: a violation on a board the step was to leave clean, and a whole rung of the fab ladder)
+        if hh_ > 0:
+            from kicad_parser import pad_is_plated_through
+            holes += [((p.global_x if getattr(p, 'hole_x', None) is None else p.hole_x),
+                       (p.global_y if getattr(p, 'hole_y', None) is None else p.hole_y), p.drill / 2 + hh_, False)
+                      for p in near if pad_is_plated_through(p)]
 
         rch = {id(p): pad_reach(p) for p in near}
         far_ = via / 2 + clr + 0.01
@@ -275,8 +314,9 @@ class Array:
                             own_by[(i, j)] = bk_
                     blk |= {p.net_id for p in ps_ if gap(p, q) < t_via}
                     blk |= {n_ for vx, vy, vr, n_ in vs_ if math.hypot(q[0] - vx, q[1] - vy) - vr < t_via}
-                # (a hole too near another's: no net's site -- but the via's own place, which its net may take as its own)
-                if any(1e-3 <= math.hypot(q[0] - vx, q[1] - vy) < rr_ - 1e-6 for vx, vy, rr_ in near_h.get(j, ())):
+                # (a hole too near another's: no net's site -- but a via's own place, which its net may take as its own)
+                if any((not own_ or math.hypot(q[0] - vx, q[1] - vy) >= 1e-3) and math.hypot(q[0] - vx, q[1] - vy) < rr_ - 1e-6
+                       for vx, vy, rr_, own_ in near_h.get(j, ())):
                     blk.add(0)
                 # (FINE: a via stands on a point of the half-pitch lattice alone, as it did; the lines between are the
                 # tracks')

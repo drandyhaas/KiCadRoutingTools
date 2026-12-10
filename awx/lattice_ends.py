@@ -659,9 +659,13 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
         return onp_[key]
     R.on_plane, R.plane_need = on_plane, set()
     by = collections.defaultdict(list)
+    from kicad_parser import pad_is_plated_through
     for p in R.pads:
-        # (a net of one pad on the whole board joins nothing: a ball left unconnected wants no way out)
-        if p.net_id and (R.ref, p.pad_number) not in bus_pads and npads[p.net_id] > 1 and p.pad_number not in R.served:
+        # (a net of one pad on the whole board joins nothing: a ball left unconnected wants no way out. A THROUGH-HOLE
+        # PIN is its own via -- its barrel on every layer, its plane's and the router's alike: no copper of the plan's.
+        # Given one, a connector's every pin took a via beside it or in its drill)
+        if p.net_id and (R.ref, p.pad_number) not in bus_pads and npads[p.net_id] > 1 and p.pad_number not in R.served \
+                and not pad_is_plated_through(p):
             by[p.net_id].append(p)
     for net, pads in by.items():
         if net in plane_nets:

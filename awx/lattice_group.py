@@ -216,6 +216,16 @@ def answer_in_place(c_, fld, walls):
     return left
 
 
+def frame_pads(fp):
+    """the two pads of footprint `fp` that place a bus's own frame (group.json's 'frame'): the first and the last by
+    number of the pads a number names alone. The step's reader (group_ends.bus_stage) finds each again by its number,
+    and a connector's locating holes have none -- all of them '': the first by number was one hole, the reader found
+    the other, and the bus stopped there, its whole field laid for nothing"""
+    n_of = collections.Counter(p.pad_number for p in fp.pads)
+    sp_ = sorted((p for p in fp.pads if p.pad_number and n_of[p.pad_number] == 1), key=lambda p: p.pad_number)
+    return sp_[0], sp_[-1]
+
+
 def solve(cap_dir, board, out, passes=4):
     """the group's ends on the lattice: CAP_DIR's captures (DEST.ends.pkl, each bus's ends model's inputs as its own run
     built them), BOARD the board the group's step prepared; written to OUT as the group's model writes its result --
@@ -2584,8 +2594,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                     G_ = wf.Group(fpcb, dests_, ((sb_[0] + sb_[2]) / 2, (sb_[1] + sb_[3]) / 2))
                     plan['dest_entry'] = {nm: list(G_.pt(G_.s(tuple(plan['ends'][nm][1])))) for nm in plan['nets']}
             # (the bus's own frame, which two of the source's pads place)
-            sp_ = sorted(Bp.footprints[sref].pads, key=lambda p: p.pad_number)
-            fr = {p.pad_number: list(to_frame(bus, (p.global_x, p.global_y))) for p in (sp_[0], sp_[-1])}
+            fr = {p.pad_number: list(to_frame(bus, (p.global_x, p.global_y))) for p in frame_pads(Bp.footprints[sref])}
             out_g['buses'][bus] = {'plan': plan, 'src': sref, 'frame': fr, 'state': {}}
             nl = [nm for nm in st['launch'] if nm not in plan['ends']]
             print(f'  {bus}: {len(plan["nets"])} of {len(st["launch"])} nets with both ends' + (f'; WITHOUT: {nl[:10]}' if nl else '')
