@@ -101,6 +101,12 @@ ALLOWLIST = {
     # original invariant-E gap survived in the first place.
     'py_router/diff_pair_multipoint.py:_route_chain_attempt':
         'MEASURED CLEAR: hybrid leg + per-leg commits fired on cparti route_diff, audit 0/0/0',
+    'py_router/diff_pair_loop.py:couple_uncoupled_hybrids':
+        'MEASURED CLEAR: the commit is a trial -- a kept route refreshes its nets\n'
+        '         right after its bookkeeping, a refused one in the block that puts the\n'
+        '         lists back; on a full 8-layer route_diff step where it kept one\n'
+        '         crossover and put four hybrids back, the end-of-run content audit\n'
+        '         read 0 NOT blocked / 0 stale over 1064611 cells',
     'py_router/diff_pair_routing.py:seam_reask_chain_leg':
         'MEASURED CLEAR: #444 seam re-ask fired 2x on cparti route_diff, audit 0/0/0',
     'py_router/routing_context.py:record_single_ended_success':
