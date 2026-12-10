@@ -123,6 +123,67 @@ def order_nets_mps(
     return ordered_net_ids, total_layer_swaps
 
 
+def parse_net_priorities(specs) -> List[Tuple[str, int]]:
+    """`--net-priority` specs as [(net glob, integer priority)].
+
+    Each spec is GLOB:N (several may share one string, separated by
+    whitespace or ';'); the priority is the text after the LAST colon, so a
+    net name with a colon in it still parses. Raises ValueError naming the
+    spec for anything else."""
+    import re
+    if not specs:
+        return []
+    if isinstance(specs, str):
+        specs = [specs]
+    out = []
+    for s in specs:
+        for tok in re.split(r'[;\s]+', s or ''):
+            if not tok:
+                continue
+            pat, sep, n = tok.rpartition(':')
+            try:
+                level = int(n)
+            except ValueError:
+                level = None
+            if not sep or not pat or level is None:
+                raise ValueError(f"{tok!r}: expected NET_GLOB:N, "
+                                 f"N an integer (higher routes earlier and is "
+                                 f"ripped later)")
+            out.append((pat, level))
+    return out
+
+
+def resolve_net_priorities(pcb_data: PCBData, specs) -> Dict[int, int]:
+    """{net id: priority} for the nets `specs` (parse_net_priorities) name;
+    a net several globs match takes the highest. Nets no glob names are
+    absent (priority 0)."""
+    import fnmatch
+    rows = parse_net_priorities(specs)
+    out: Dict[int, int] = {}
+    for nid, net in pcb_data.nets.items():
+        if not nid or not net.name:
+            continue
+        hits = [lvl for pat, lvl in rows if fnmatch.fnmatchcase(net.name, pat)]
+        if hits:
+            out[nid] = max(hits)
+    return out
+
+
+def order_by_priority(net_ids: List[Tuple[str, int]],
+                      priorities: Optional[Dict[int, int]]) -> List[Tuple[str, int]]:
+    """Stable-sort `net_ids` by priority, highest first (--net-priority);
+    nets of one priority keep the order the strategy gave them. Unchanged
+    without priorities."""
+    if not priorities or not net_ids:
+        return net_ids
+    out = sorted(net_ids, key=lambda t: -priorities.get(t[1], 0))
+    if out != list(net_ids):
+        print(f"Net priority: {sum(1 for t in out if priorities.get(t[1], 0))} "
+              f"prioritised net(s) reordered (highest first): "
+              + ', '.join(nm for nm, nid in out if priorities.get(nid, 0) > 0)[:200])
+    return out
+
+
 def order_pin_joins_last(net_ids: List[Tuple[str, int]]) -> List[Tuple[str, int]]:
     """Move the 'unconnected-*' nets to the end, keeping both partitions' order (#1405).
 

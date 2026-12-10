@@ -230,6 +230,15 @@ def _keep_away(ns, cwd):
     return keep_away_knob_error(ns.keep_away_free, ns.keep_away_cost)
 
 
+def _net_priority(ns, cwd):
+    if getattr(ns, 'net_priority', None):
+        from net_ordering import parse_net_priorities
+        try:
+            parse_net_priorities(ns.net_priority)
+        except ValueError as e:
+            return f"--net-priority: {e}"
+
+
 def _route_group_empty(ns, cwd):
     if ns.group is not None and not ns.group.strip():
         return "--group was given an empty name"
@@ -351,7 +360,8 @@ def _lattice_files(ns, cwd):
 #: tool -> its argument-judged post-parse checks, in its main's order.
 POST_PARSE = {
     'route.py': (_fab_overrides_missing, _output_twice, _route_group_empty,
-                 _keep_away, _route_force_reroute_unscoped, _route_group_sources,
+                 _keep_away, _net_priority, _route_force_reroute_unscoped,
+                 _route_group_sources,
                  _route_power_nets_count_mismatch, _net_clearances_unreadable),
     'route_diff.py': (_keep_away, _fab_overrides_missing, _output_twice,
                       _diff_force_reroute_unscoped, _net_clearances_unreadable),
@@ -394,6 +404,7 @@ REFUSAL_SITES = {
         'except ValueError from read_brief_keep_away': (
             'board', "the design brief's keep_away (as above)"),
         'if _kae': ('argv', '_keep_away'),
+        '--net-priority: ': ('argv', '_net_priority'),
         '--force-reroute requires an explicit net':
             ('argv', '_route_force_reroute_unscoped'),
         '--power-nets (': ('argv', '_route_power_nets_count_mismatch'),

@@ -888,6 +888,7 @@ assert config.pair_clearance(1, 3, kind='stack') == 0.4        # via-via: max ov
 | `max_rip_up_count` | `3` | Max blocking routes ripped up at once (progressive 1..N) |
 | `ripup_abandon_metric` | `'stranded'` | Keep-retry vs abandon rule for multipoint tap rip-ups (see [rip-up-reroute.md](rip-up-reroute.md#abandon-metrics)) |
 | `ripup_blocker_select` | `'count'` | Blocker-ordering algorithm for the rip-up ladder: `'count'`, `'near-target'`, `'bidir'`, `'mincut'`, `'cost'` (`'cost'` ranks by weighted count / (sqrt(pads) x sqrt(span)), so the cheapest net is ripped first; see [rip-up-reroute.md](rip-up-reroute.md#blocker-selection-algorithms)) |
+| `net_priorities` | `{}` | `{net_id: priority}` from `--net-priority` (`net_ordering.resolve_net_priorities`): a higher priority routes earlier (`net_ordering.order_by_priority`) and is ripped later (`blocking_analysis.rank_blockers` stable-sorts the candidates lowest priority first). Absent nets are 0 |
 | `stub_layer_swap` | `True` | Allow moving stubs to other layers to resolve conflicts (never moves an SMD pad's stub off the one layer that pad lives on — that would orphan the pad) |
 | `target_swap_crossing_penalty` | `1000.0` | Penalty for crossing assignments during target swap |
 | `crossing_layer_check` | `True` | Only count crossings between routes sharing a layer |

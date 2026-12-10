@@ -1990,6 +1990,10 @@ _POST_PARSE_WITNESSES = (
      '--force-reroute --nets X_P X_N', None),
     ('_keep_away', 'route.py a.kicad_pcb b.kicad_pcb --nets X --keep-away A:B:x',
      '--keep-away'),
+    ('_net_priority', 'route.py a.kicad_pcb b.kicad_pcb --nets X --net-priority CLK',
+     '--net-priority'),
+    ('_net_priority', 'route.py a.kicad_pcb b.kicad_pcb --nets X --net-priority CLK*:3',
+     None),
     ('_route_force_reroute_unscoped', 'route.py a.kicad_pcb b.kicad_pcb '
      '--force-reroute', 'explicit net scope'),
     ('_route_force_reroute_unscoped', 'route.py a.kicad_pcb b.kicad_pcb '

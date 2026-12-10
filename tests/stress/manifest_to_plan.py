@@ -423,6 +423,9 @@ LIST_FLAGS = {
     # executor space-joins the list into the Advanced tab's one-line
     # `keep_away` text control, whose parser splits on whitespace again.
     '--keep-away': 'keep_away',
+    # route.py --net-priority (GLOB:N specs): space-joined into the Advanced
+    # tab's `net_priority` text control, which the engine splits again.
+    '--net-priority': 'net_priority',
     '--nets': None,  # handled per action
     '--pairs': None,
     '--plane-layers': None,
@@ -970,7 +973,7 @@ def parse_command(argv, cwd=None):
     for k in ('--power-nets', '--power-nets-widths', '--layer-costs',
               '--layers', '--via-span', '--polarity-swap-nets', '--coplanar-nets',
               '--rip-existing-nets', '--plane-net-layers', '--keep-away',
-              '--diff-pair-intra-lane'):
+              '--net-priority', '--diff-pair-intra-lane'):
         if k in lists:
             step['params'][LIST_FLAGS[k]] = lists[k]
     return step

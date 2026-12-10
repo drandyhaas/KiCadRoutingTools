@@ -1278,6 +1278,17 @@ class RoutingDialog(wx.Dialog):
                     "one side route against each other at the normal clearance. The "
                     "log reports per net the length left inside a band. Empty = off.")
                 grid.Add(self.keep_away, 0, wx.EXPAND)
+                # route.py --net-priority, named after the engine param.
+                grid.Add(wx.StaticText(parent, label="Net Priority:"), 0,
+                         wx.ALIGN_CENTER_VERTICAL)
+                self.net_priority = wx.TextCtrl(parent)
+                self.net_priority.SetToolTip(
+                    "Per-net routing priority, NET_GLOB:N specs separated by "
+                    "spaces, e.g. 'CLK*:10 USB_*:5' (default 0; a net several "
+                    "globs match takes the highest). A higher N routes earlier "
+                    "and is ripped later; rip-up stays on for every net. "
+                    "Empty = off. (--net-priority)")
+                grid.Add(self.net_priority, 0, wx.EXPAND)
                 # route.py / route_diff.py / route_planes.py --net-clearances
                 # FILE, named after the plan param: an explicit per-net
                 # clearance map that replaces the one the Route, Differential
@@ -3240,6 +3251,7 @@ class RoutingDialog(wx.Dialog):
         self.track_proximity_distance.SetValue(defaults.TRACK_PROXIMITY_DISTANCE)
         self.track_proximity_cost.SetValue(defaults.TRACK_PROXIMITY_COST)
         self.keep_away.SetValue("")
+        self.net_priority.SetValue("")
         # Empty = route.py with no --net-clearances: the net classes' map.
         self.net_clearances_path.SetValue("")
         self.keep_away_free.SetValue(defaults.KEEP_AWAY_FREE)
@@ -3552,6 +3564,13 @@ class RoutingDialog(wx.Dialog):
             wx.MessageBox(str(e), "Invalid Keep-away Rule",
                           wx.OK | wx.ICON_WARNING)
             return None, None
+        try:
+            from net_ordering import parse_net_priorities
+            parse_net_priorities(self.net_priority.GetValue())
+        except ValueError as e:
+            wx.MessageBox(str(e), "Invalid Net Priority",
+                          wx.OK | wx.ICON_WARNING)
+            return None, None
 
         # A Net Clearances File route.py would fail to read is refused before
         # routing starts, not routed at the net classes instead.
@@ -3640,6 +3659,7 @@ class RoutingDialog(wx.Dialog):
             'track_proximity_distance': self.track_proximity_distance.GetValue(),
             'track_proximity_cost': self.track_proximity_cost.GetValue(),
             'keep_away': self.keep_away.GetValue().strip(),
+            'net_priority': self.net_priority.GetValue().strip(),
             'keep_away_free': self.keep_away_free.GetValue(),
             'keep_away_cost': self.keep_away_cost.GetValue(),
             'bga_proximity_radius': self.bga_proximity_radius.GetValue(),
@@ -4218,6 +4238,7 @@ class RoutingDialog(wx.Dialog):
                     track_proximity_distance=config['track_proximity_distance'],
                     track_proximity_cost=config['track_proximity_cost'],
                     keep_away=split_keep_away_specs(config.get('keep_away')) or None,
+                    net_priority=config.get('net_priority') or None,
                     keep_away_free=config.get('keep_away_free', defaults.KEEP_AWAY_FREE),
                     keep_away_cost=config.get('keep_away_cost', defaults.KEEP_AWAY_COST),
                     bga_proximity_radius=config.get('bga_proximity_radius', 7.0),
