@@ -97,7 +97,7 @@ ROWS = [
 
     # ---- the halves are separable ----------------------------------------
     ('via-half-disabled', 'q',
-     "        if _gate_via:", "        if False:", (T_619,), 'KILLED'),
+     "        if _gate_via and _erased_vias:", "        if False:", (T_619,), 'KILLED'),
     ('seg-half-disabled', 'q',
      "        if _gate_seg:", "        if False:", (T_619,), 'KILLED'),
     ('pad-half-disabled', 'q',
