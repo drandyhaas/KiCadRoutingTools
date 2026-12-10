@@ -491,6 +491,34 @@ and it is listed in `JSON_SUMMARY.polarity_swap_denied_pairs`); in the second
 it is a `polarity-mismatch`, which allowing the swap would not fix.
 `no opposite-side option` is printed only when neither end can flip.
 
+The ladder's last rung, before it gives up, is the **polarity crossover**
+(#1055): the legs cross at a layer change, the way a designer does it, on a
+site along the centreline the rejected no-swap route found. Each leg keeps one
+via; the two spans either side of the crossover are routed by the pair router
+itself. The rung tries the sites one at a time, all of a site's layer choices
+before the next site.
+
+A pair the hybrid escape left **uncoupled** -- its copper reads `uncoupled`,
+every pad of both members connected; its two ends usually need opposite hands
+-- gets one more coupled try at the end of the run, once every other net is on
+the board (`couple_uncoupled_hybrids`). Its hybrid copper is lifted and the
+pair is routed again under the crossover's **second search**. After the
+rung's own attempts, the second search spreads its attempts over the sites
+along the whole path. Each entry keeps the router's setback of straight run
+before it, so the span arriving there does not loop round and cross its own
+legs. The spans are laid with the crossover's hand. A lay refused because its
+legs cross reaches the crossover even when no mismatch was suspected. The new
+route replaces the hybrid only if it is coupled, connects every pad of both
+members and clears every other net's copper. Otherwise the hybrid copper is
+put back exactly as it was. A coupled hybrid, and every pair that did not ship
+through the hybrid escape, is never touched by it:
+
+```
+[DA] the hybrid escape left it uncoupled (coupled share 0.0197): its copper lifted for a coupled try, the crossover's second search
+  ...
+  COUPLED: DA in place of its uncoupled hybrid, crossing over at (76.30,68.20) In6.Cu->In2.Cu (coupled share 0.8282)
+```
+
 A pair whose ladder failed and whose hybrid escape was rejected as well
 (it is deferred to the single-ended follow-up) prints a
 `Retry hint:` line and carries it as `retry_hint` in its `pair_reports` row:

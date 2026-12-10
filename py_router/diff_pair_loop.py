@@ -406,6 +406,128 @@ def couple_fallback_pairs_narrowed(state, diff_pair_ids_to_route, se_summary) ->
     return coupled
 
 
+def couple_uncoupled_hybrids(state, diff_pair_ids_to_route) -> int:
+    """#1055: a 2-terminal pair the hybrid escape left UNCOUPLED -- its
+    shipped copper reads 'uncoupled' (`measure_pair_copper`), every pad of
+    both members connected -- is routed coupled once more, with every other
+    net of the run on the board, under the polarity crossover's second search
+    (`diff_pair_crossover.second_search`: the attempts spread over the sites
+    along the whole path, each entry off a corner, the spans laid with the
+    crossover's hand, and a lay refused because its legs cross sent to the
+    crossover though no mismatch was seen). Such a pair's two ends usually
+    need opposite hands, and the hybrid ships it as two single-ended members.
+
+    Its hybrid copper is lifted for the attempt and put back, exactly as it
+    was, unless the new route is COUPLED and COMPLETE on the board -- every
+    pad of both members connected (`audit_pair_members`), its copper coupled
+    at the routed gap (`measure_pair_copper`), no swap pending, and clear of
+    every other net's copper (`check_drc.new_copper_refusal`). It runs after
+    every other pass has laid its copper, so it can change nothing but this
+    pair. Returns the number of pairs coupled."""
+    from pcb_modification import remove_route_from_pcb_data
+    from diff_pair_custody import audit_pair_members, measure_pair_copper
+    from diff_pair_crossover import second_search
+    from diff_pair_routing import centreline_extra_clearance
+    from check_drc import new_copper_refusal
+    pcb_data = state.pcb_data
+    routed_results = state.routed_results
+    coupled = 0
+    for pair_name, pair in diff_pair_ids_to_route:
+        own = (pair.p_net_id, pair.n_net_id)
+        hyb = routed_results.get(pair.p_net_id)
+        if (hyb is None or routed_results.get(pair.n_net_id) is not hyb
+                or not hyb.get('hybrid_escape')
+                or any(n in state.diff_pair_single_ended_nets for n in own)):
+            continue
+        if len(get_diff_pair_terminals(pcb_data, pair.p_net_id, pair.n_net_id)) != 2:
+            continue
+        config = state.config
+        _pgeom = getattr(state, 'pair_diff_geom', None)
+        geom = (config.track_width, config.diff_pair_gap)
+        if _pgeom:
+            geom = _pgeom.get(pair.p_net_id, geom)
+            config = replace(config, track_width=geom[0], diff_pair_gap=geom[1])
+
+        def measured(results):
+            """(complete, copper record) of the pair as the board stands"""
+            aud = audit_pair_members(pcb_data, [(pair_name, pair)]).get(pair_name, {})
+            rec = measure_pair_copper(pcb_data, [(pair_name, pair)], results,
+                                      lambda _pr: geom).get(pair_name)
+            return all(aud.get(t, True) for t in ('p', 'n')), rec
+        complete, rec = measured(routed_results)
+        # route_diff's own outcome: an incomplete pair reads 'incomplete', and
+        # only a complete one whose copper is not coupled reads 'uncoupled'
+        if not complete or rec is None or rec.get('coupled', True):
+            continue
+        print(f"\n[{pair_name}] the hybrid escape left it uncoupled (coupled share "
+              f"{rec.get('coupled_share')}): its copper lifted for a coupled try, "
+              f"the crossover's second search")
+        # the board as it stands, to put back exactly -- the same lists
+        # holding the same objects in the same order -- when no coupled route
+        # replaces the hybrid
+        board = [(pcb_data.segments, list(pcb_data.segments)),
+                 (pcb_data.vias, list(pcb_data.vias))]
+        remove_route_from_pcb_data(pcb_data, hyb)
+        refresh_net_obstacles(state.working_obstacles, state.net_obstacles_cache,
+                              pcb_data, config, committed_net_ids(hyb, own))
+        dp_base = ((getattr(state, 'diff_pair_base_obstacles_by_geom', None) or {}).get(geom)
+                   or state.diff_pair_base_obstacles)
+        obstacles, unrouted_stubs = build_diff_pair_obstacles(
+            dp_base, pcb_data, config, [n for n in state.routed_net_ids if n not in own],
+            state.remaining_net_ids, state.all_unrouted_net_ids, pair.p_net_id, pair.n_net_id,
+            state.gnd_net_id, state.track_proximity_cache, state.layer_map,
+            centreline_extra_clearance(config),
+            add_own_stubs_func=add_own_stubs_as_obstacles_for_diff_pair,
+            ripped_route_layer_costs=state.ripped_route_layer_costs,
+            ripped_route_via_positions=state.ripped_route_via_positions)
+        with second_search():
+            res = route_diff_pair_with_obstacles(pcb_data, pair, config, obstacles,
+                                                 state.base_obstacles, unrouted_stubs)
+        why = None
+        if not res or res.get('failed') or res.get('probe_blocked'):
+            why = 'no coupled route'
+        elif res.get('polarity_fixed'):
+            why = 'it would swap the pads'
+        else:
+            why = new_copper_refusal(res.get('new_segments', []), res.get('new_vias', []),
+                                     pcb_data, config) or None
+            if why is None:
+                add_route_to_pcb_data(pcb_data, res, debug_lines=config.debug_lines)
+                complete, rec = measured({**routed_results, pair.p_net_id: res,
+                                          pair.n_net_id: res})
+                if not complete:
+                    why = 'a member left with a disconnected pad'
+                elif rec is None or not rec.get('coupled'):
+                    why = 'its copper is not coupled'
+        if why:
+            for lst, items in board:
+                lst[:] = items
+            pcb_data.segments, pcb_data.vias = board[0][0], board[1][0]
+            pcb_data._copper_epoch = getattr(pcb_data, '_copper_epoch', 0) + 1
+            refresh_net_obstacles(state.working_obstacles, state.net_obstacles_cache,
+                                  pcb_data, config, list(dict.fromkeys(
+                                      committed_net_ids(hyb, own)
+                                      + committed_net_ids(res or {}, own))))
+            print(f"  {pair_name} keeps its hybrid route ({why})")
+            continue
+        _annotate_pair_lengths(res, pair, pcb_data, config)
+        refresh_net_obstacles(state.working_obstacles, state.net_obstacles_cache,
+                              pcb_data, config, committed_net_ids(res, own))
+        state.results[:] = [res if r is hyb else r for r in state.results]
+        for nid in own:
+            routed_results[nid] = res
+            state.track_proximity_cache[nid] = compute_track_proximity_for_net(
+                pcb_data, nid, config, state.layer_map)
+        record_pair_paths(state.routed_net_paths, pair, res)
+        coupled += 1
+        xo = res.get('crossover')
+        print(f"  {GREEN}COUPLED: {pair_name} in place of its uncoupled hybrid"
+              + (f", crossing over at ({xo['at'][0]:.2f},{xo['at'][1]:.2f}) "
+                 f"{xo['layers'][0]}->{xo['layers'][1]}" if xo else '')
+              + f" (coupled share {rec.get('coupled_share')}){RESET}")
+    return coupled
+
+
 def route_diff_pairs(
     state: RoutingState,
     diff_pair_ids_to_route: List[Tuple[str, DiffPairNet]],

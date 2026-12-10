@@ -25,6 +25,8 @@ clearance, every leg turning at most 45 degrees.
 """
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import math
 from typing import List, Optional, Sequence, Tuple
 
@@ -34,6 +36,31 @@ Pt = Tuple[float, float]
 
 # Router calls (each a two-span attempt) the crossover may spend on one pair.
 MAX_SITE_ATTEMPTS = 8
+
+# The second search (`second_search`): set only while a pair the hybrid escape
+# left uncoupled is routed again at the end of the run (diff_pair_loop.
+# couple_uncoupled_hybrids). Unset, the crossover is the ladder's rung as it
+# has always been.
+_SECOND_SEARCH = contextvars.ContextVar('crossover_second_search', default=False)
+
+
+@contextlib.contextmanager
+def second_search():
+    """Route under the crossover's SECOND search: after the first search
+    (unchanged) the attempts are spread over the sites along the whole path,
+    each entry kept off a corner; the spans carry the crossover's hand; the
+    path is taken from the end whose hand read true; and a lay refused
+    because its legs cross reaches the crossover though the detector saw no
+    mismatch (diff_pair_routing._crossover_for_crossing_lay)."""
+    tok = _SECOND_SEARCH.set(True)
+    try:
+        yield
+    finally:
+        _SECOND_SEARCH.reset(tok)
+
+
+def second_search_on() -> bool:
+    return _SECOND_SEARCH.get()
 
 
 # --------------------------------------------------------------- geometry
@@ -278,6 +305,16 @@ def try_crossover(pcb_data, diff_pair, config, obstacles, base_obstacles, unrout
     s_in = int(natural['p_sign'])
     src_ep, tgt_ep = natural['src_ep'], natural['tgt_ep']
     src_dir, tgt_dir = natural.get('src_forced'), natural.get('tgt_forced')
+    second = second_search_on()
+    if second and natural.get('crossed_end') == 'src':
+        # The lay's legs crossed at its own START: that end's hand was misread
+        # (two pads stacked in line with the route read noise) and the far
+        # end's is the one to keep, so the path is taken the other way round:
+        # the first span starts at the end that read true, the second arrives
+        # at the misread one.
+        centerline = list(reversed(centerline))
+        s_in = -s_in
+        src_ep, tgt_ep, src_dir, tgt_dir = tgt_ep, src_ep, tgt_dir, src_dir
     xclr = centreline_extra_clearance(config)
 
     tried = 0
@@ -350,7 +387,8 @@ def try_crossover(pcb_data, diff_pair, config, obstacles, base_obstacles, unrout
                   f"{first} dives first ({at:.1f} mm along the path)")
         res = _route_spans(pcb_data, diff_pair, config, obstacles, base_obstacles, unrouted_stubs, route_fn,
                            geo, segs, vias, L1i, L2i, u, src_ep, tgt_ep, src_dir, tgt_dir, coord, xclr,
-                           add_segments_list_as_obstacles, add_vias_list_as_obstacles)
+                           add_segments_list_as_obstacles, add_vias_list_as_obstacles,
+                           s_in if second else None)
         if res is None:
             return None
         all_segs = res['new_segments']
@@ -385,18 +423,19 @@ def try_crossover(pcb_data, diff_pair, config, obstacles, base_obstacles, unrout
                             'first': first, 'kind': kind}
         return res
 
-    # Main's search first, unchanged, so a pair it routes keeps its crossover;
-    # only a pair it leaves unrouted gets the second, with a budget of its own,
-    # never retrying an option the first already routed.
+    # Main's search, unchanged, is the ladder's rung. The second search runs
+    # only under `second_search` (a pair the hybrid escape left uncoupled),
+    # after the first, with a budget of its own, never retrying an option the
+    # first already routed.
     done = set()
     attempts = 0
-    for search in (in_turn, rounds):
+    for search in ((in_turn, rounds) if second else (in_turn,)):
         spent = 0
         for site, opt in search():
             if spent >= MAX_SITE_ATTEMPTS:
                 break
             key = (round(site[1][0], 6), round(site[1][1], 6), site[3], opt[0], opt[1])
-            if key in done:
+            if search is rounds and key in done:
                 continue
             done.add(key)
             spent += 1
@@ -412,9 +451,15 @@ def try_crossover(pcb_data, diff_pair, config, obstacles, base_obstacles, unrout
 def _route_spans(pcb_data, diff_pair, config, obstacles, base_obstacles, unrouted_stubs, route_fn, geo,
                  xsegs, xvias,
                  L1i, L2i, u, src_ep, tgt_ep, src_dir, tgt_dir, coord, xclr,
-                 add_segments_list_as_obstacles, add_vias_list_as_obstacles) -> Optional[dict]:
+                 add_segments_list_as_obstacles, add_vias_list_as_obstacles,
+                 s_in=None) -> Optional[dict]:
     """Route the two same-hand spans around a laid crossover; the combined
     result, or None.
+
+    With `s_in` (the second search) each span is laid with the crossover's
+    hand -- P on side `s_in` going into it, the other side coming out --
+    rather than a hand read off the span's far end, which is where a stacked
+    end misreads one. Without it each span reads its own, as it always has.
 
     Obstacle maps: the ladder's own maps are never touched. Each span routes on
     a CLONE of the pair map (the router mutates the map it is given: endpoint
@@ -439,9 +484,12 @@ def _route_spans(pcb_data, diff_pair, config, obstacles, base_obstacles, unroute
     obs1 = obstacles.clone()
     add_vias_list_as_obstacles(obs1, xvias, config, extra_clearance=xclr)
     add_segments_list_as_obstacles(obs1, inner, config, extra_clearance=xclr)
+    hand1 = {} if s_in is None else {'force_hand': s_in}
+    hand2 = {} if s_in is None else {'force_hand': -s_in}
     first = route_fn(pcb_data, diff_pair, config, obs1, base_obstacles, unrouted_stubs,
                      endpoints=(src_ep, entry_ep), forced_source_dir=src_dir,
-                     forced_target_dir=(-u[0], -u[1]), swap_allowed_ends=(), force_no_swap=True)
+                     forced_target_dir=(-u[0], -u[1]), swap_allowed_ends=(), force_no_swap=True,
+                     **hand1)
     if not first or first.get('failed') or first.get('probe_blocked'):
         print("    span 1 (start -> crossover) did not route")
         return None
@@ -450,7 +498,8 @@ def _route_spans(pcb_data, diff_pair, config, obstacles, base_obstacles, unroute
     add_segments_list_as_obstacles(obs2, inner + list(first.get('new_segments', [])), config, extra_clearance=xclr)
     second = route_fn(pcb_data, diff_pair, config, obs2, base_obstacles, unrouted_stubs,
                       endpoints=(exit_ep, tgt_ep), forced_source_dir=(u[0], u[1]),
-                      forced_target_dir=tgt_dir, swap_allowed_ends=(), force_no_swap=True)
+                      forced_target_dir=tgt_dir, swap_allowed_ends=(), force_no_swap=True,
+                      **hand2)
     if not second or second.get('failed') or second.get('probe_blocked'):
         print("    span 2 (crossover -> end) did not route")
         return None
