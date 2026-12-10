@@ -28,6 +28,8 @@ import sys
 from collections import defaultdict
 from decimal import Decimal
 
+KRT_TOOL = {'scope': ['routing'], 'kind': 'actor'}
+
 _POINTS = ('start', 'end', 'center', 'mid', 'xy', 'at')
 _NM = 1_000_000                 # nanometres in a millimetre: the board file's resolution
 
