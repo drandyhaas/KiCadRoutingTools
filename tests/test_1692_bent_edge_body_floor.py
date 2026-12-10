@@ -18,8 +18,13 @@ bent east edge, with a synthetic body at board depth (none of this asks KiCad):
      the part, what it reads and what stopped it; a pad floor likewise;
   5. a board with no model read is not asked.
 
-    python3 tests/test_1692_bent_edge_body_floor.py
+The groups of rows (1-2 once per bent outline) draw their own boards, so
+`run_all` runs them as RUN_ALL_PARTS units: `--part I/N` runs every N-th group
+of SECTIONS from the I-th.
+
+    python3 tests/test_1692_bent_edge_body_floor.py [--part I/N]
 """
+import argparse
 import contextlib
 import io
 import os
@@ -39,6 +44,8 @@ from placement import heights  # noqa: E402
 from test_1603_body_in_board import FIXTURE, T, box, low, quiet  # noqa: E402
 
 RUN_ALL_TIMEOUT = 900
+#: the groups of SECTIONS below, each drawing the boards it reads
+RUN_ALL_PARTS = 3
 #: where the synthetic body at board depth starts along J3's own +x: its pads end
 #: at 2.54, so this keeps them a millimetre inside it
 BODY_X0 = 3.54
@@ -164,86 +171,140 @@ def poses_of(s):
     return out
 
 
+def bent_edge(name):
+    """Rows 1-2 on one bent outline."""
+    def rows(board):
+        print(f'on a bent edge ({name}), the seat clears the gate:')
+        s, notes, why, pcb, h, band, probe = seat(board(name))
+        check(f'{name}: it seats', s is not None, str(why))
+        if s is None:
+            return
+        read = [heights.body_in_board(h, pcb, {'J3': p}) for p in poses_of(s)]
+        bad = [(p, next(r for r in c['rows'] if r['ref'] == 'J3'))
+               for p, c in zip(poses_of(s), read) if c['gating_refs']]
+        check(f'...every position of its line passes the gate', not bad, str(bad[:2]))
+        over = [probe.band('J3', 'east', p) for p in poses_of(s)]
+        check(f'...and its band still grades (max {band["max"]})',
+              max(over) <= band['max'] + 1e-6, str(over))
+        check('...and its note carries no warning',
+              not any('WARNING' in n for n in notes), str(notes))
+    rows.__name__ = f'bent_edge({name!r})'
+    return rows
+
+
+def body_drawn(board):
+    print('the emit\'s band leaves room for the courtyard the seat reads there:')
+    tmp = board.tmp
+    arced = drawn(tmp, 'arc, body drawn', OUTLINES['a deeper arc'], body_drawn=True)
+    square = drawn(tmp, 'rectangle, body drawn', OUTLINES['a rectangle'], body_drawn=True)
+    s, notes, why, pcb, h, band, probe = seat(arced)
+    _s, _n, _w, _p, _h, plain, _pr = seat(square)
+    check('a courtyard 0.5 mm past the drawn body: the same floor as on a rectangle, and '
+          '`max` that much wider only off one',
+          band['min'] == plain['min'] and abs(plain['max'] - plain['min'] - 0.6) < 0.002
+          and abs(band['max'] - plain['max'] - 0.5) < 0.002, f'{band} vs {plain}')
+    check('...and it seats clear of the gate, in its band',
+          s is not None and not any(heights.body_in_board(h, pcb, {'J3': p})['gating_refs']
+                                    for p in poses_of(s))
+          and not any('WARNING' in n for n in notes)
+          and max(probe.band('J3', 'east', p) for p in poses_of(s)) <= band['max'] + 1e-6,
+          str(notes) + str(why))
+
+
+def straight(board):
+    print('where the band is the right number already:')
+    rect, *_r = seat(board('a rectangle'))
+    check('a rectangle seats', rect is not None)
+    rect_coord = next(iter(rect.lines.values())).coord
+    far, *_r = seat(board('a small chamfer far off'))
+    check('a straight stretch of another outline seats at the same depth',
+          far is not None and abs(next(iter(far.lines.values())).coord - rect_coord) < 0.01,
+          str(far and far.lines))
+    s, _n, _w, pcb, h, _b, probe = seat(board('a rectangle'))
+    check('on a rectangle the seat never reads the gate',
+          probe.body_inside('J3', (10.0, 15.0, 0.0)) is None
+          and heights.body_in_board(h, pcb, {'J3': (10.0, 15.0, 0.0)})['gating_refs'] == ['J3'])
+
+
+def cannot_clear(board):
+    print('what it cannot clear, it says:')
+    s, notes, why, pcb, h, band, _p = seat(board('a deeper arc'), band={'min': 10.83, 'max': 10.9})
+    text = ' '.join(n for n in notes if 'J3' in n)
+    check("a tight `max`: it keeps a seat, as the band alone reads it", s is not None, str(why))
+    check('...the note names the part, what the gate reads, and that max',
+          'edge connector J3' in text and 'WARNING' in text and 'check_assembly gates' in text
+          and 'its overhang_mm.max 10.90mm' in text, text)
+    check('...the warning is the truth: it does gate there',
+          s is not None and any(heights.body_in_board(h, pcb, {'J3': p})['gating_refs']
+                                for p in poses_of(s)))
+    ruled = drawn(board.tmp, 'pads', OUTLINES['a deeper arc'], dru=RULE)
+    s, notes, why, _pcb, _h, _b, _p = seat(ruled, x0=2.54, band={'min': 11.83, 'max': 20.0})
+    text = ' '.join(n for n in notes if 'J3' in n) + str(why)
+    check('a pad floor no line can reach names itself in its reason',
+          s is None and "its pad copper's edge clearance stops it" in text, text)
+    s, notes, why, _pcb, _h, _b, _p = seat(board('an arc'), x0=2.54,
+                                           band={'min': 9.0, 'max': 20.0})
+    text = ' '.join(n for n in notes if 'J3' in n)
+    # #1773: the pad that stops it, read where the body would clear: there
+    # it leaves the board, which no edge_clearance rule can free
+    check('a pad floor that stops a cleared line: a seat, and the warning names it',
+          s is not None and 'WARNING' in text and "its pad copper's edge clearance stops it: "
+          "pad 2, 0.20mm from the fab edge floor" in text
+          and 'where it clears, pad 2 would leave the board by' in text
+          and 'No edge_clearance rule frees a pad on or past the outline' in text, text)
+
+
+def no_model(board):
+    print('no model read:')
+    s, notes, *_r = seat(board('an arc'), read=False, band={'min': 10.83, 'max': 11.43})
+    check('the seat stands where the band puts it, with nothing to say',
+          s is not None and not any('WARNING' in n for n in notes), str(notes))
+
+
+BENT = [bent_edge(n) for n in ('an arc', 'a deeper arc', 'a chamfer', 'a round corner')]
+#: dealt every RUN_ALL_PARTS-th from the I-th, so this order balances three parts
+#: (measured: a bent outline's seat ~7 s, cannot_clear ~22 s, the rest a few)
+SECTIONS = [cannot_clear, BENT[0], BENT[3], no_model, BENT[1], body_drawn, straight, BENT[2]]
+
+
+class Boards:
+    """The fixture piled under each of OUTLINES, drawn once when first read."""
+
+    def __init__(self, tmp):
+        self.tmp, self._got = tmp, {}
+
+    def __call__(self, name):
+        if name not in self._got:
+            self._got[name] = drawn(self.tmp, name, OUTLINES[name])
+        return self._got[name]
+
+
+def _part(text):
+    i, _, n = text.partition('/')
+    try:
+        i, n = int(i), int(n)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f'--part wants I/N, got {text!r}')
+    if not 0 <= i < n:
+        raise argparse.ArgumentTypeError(f'--part {text}: need 0 <= I < N')
+    return i, n
+
+
 def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--part', type=_part, default=None, metavar='I/N',
+                    help='run every N-th group of SECTIONS from the I-th (0-based)')
+    i, n = ap.parse_args().part or (0, 1)
+    sections = SECTIONS[i::n]
+    if not sections:
+        print('part is EMPTY -- nothing to run, asserting nothing')
+        return 0
     run_utils.evidence(FIXTURE, 'the #1603 fixture')
     tmp = tempfile.mkdtemp(prefix='t1692_')
     try:
-        boards = {name: drawn(tmp, name, items) for name, items in OUTLINES.items()}
-        print('on a bent edge, the seat clears the gate:')
-        for name in ('an arc', 'a deeper arc', 'a chamfer', 'a round corner'):
-            s, notes, why, pcb, h, band, probe = seat(boards[name])
-            check(f'{name}: it seats', s is not None, str(why))
-            if s is None:
-                continue
-            read = [heights.body_in_board(h, pcb, {'J3': p}) for p in poses_of(s)]
-            bad = [(p, next(r for r in c['rows'] if r['ref'] == 'J3'))
-                   for p, c in zip(poses_of(s), read) if c['gating_refs']]
-            check(f'...every position of its line passes the gate', not bad, str(bad[:2]))
-            over = [probe.band('J3', 'east', p) for p in poses_of(s)]
-            check(f'...and its band still grades (max {band["max"]})',
-                  max(over) <= band['max'] + 1e-6, str(over))
-            check('...and its note carries no warning',
-                  not any('WARNING' in n for n in notes), str(notes))
-
-        print('the emit\'s band leaves room for the courtyard the seat reads there:')
-        arced = drawn(tmp, 'arc, body drawn', OUTLINES['a deeper arc'], body_drawn=True)
-        square = drawn(tmp, 'rectangle, body drawn', OUTLINES['a rectangle'], body_drawn=True)
-        s, notes, why, pcb, h, band, probe = seat(arced)
-        _s, _n, _w, _p, _h, plain, _pr = seat(square)
-        check('a courtyard 0.5 mm past the drawn body: the same floor as on a rectangle, and '
-              '`max` that much wider only off one',
-              band['min'] == plain['min'] and abs(plain['max'] - plain['min'] - 0.6) < 0.002
-              and abs(band['max'] - plain['max'] - 0.5) < 0.002, f'{band} vs {plain}')
-        check('...and it seats clear of the gate, in its band',
-              s is not None and not any(heights.body_in_board(h, pcb, {'J3': p})['gating_refs']
-                                        for p in poses_of(s))
-              and not any('WARNING' in n for n in notes)
-              and max(probe.band('J3', 'east', p) for p in poses_of(s)) <= band['max'] + 1e-6,
-              str(notes) + str(why))
-
-        print('where the band is the right number already:')
-        rect, *_r = seat(boards['a rectangle'])
-        check('a rectangle seats', rect is not None)
-        rect_coord = next(iter(rect.lines.values())).coord
-        far, *_r = seat(boards['a small chamfer far off'])
-        check('a straight stretch of another outline seats at the same depth',
-              far is not None and abs(next(iter(far.lines.values())).coord - rect_coord) < 0.01,
-              str(far and far.lines))
-        s, _n, _w, pcb, h, _b, probe = seat(boards['a rectangle'])
-        check('on a rectangle the seat never reads the gate',
-              probe.body_inside('J3', (10.0, 15.0, 0.0)) is None
-              and heights.body_in_board(h, pcb, {'J3': (10.0, 15.0, 0.0)})['gating_refs'] == ['J3'])
-
-        print('what it cannot clear, it says:')
-        s, notes, why, pcb, h, band, _p = seat(boards['a deeper arc'], band={'min': 10.83, 'max': 10.9})
-        text = ' '.join(n for n in notes if 'J3' in n)
-        check("a tight `max`: it keeps a seat, as the band alone reads it", s is not None, str(why))
-        check('...the note names the part, what the gate reads, and that max',
-              'edge connector J3' in text and 'WARNING' in text and 'check_assembly gates' in text
-              and 'its overhang_mm.max 10.90mm' in text, text)
-        check('...the warning is the truth: it does gate there',
-              s is not None and any(heights.body_in_board(h, pcb, {'J3': p})['gating_refs']
-                                    for p in poses_of(s)))
-        ruled = drawn(tmp, 'pads', OUTLINES['a deeper arc'], dru=RULE)
-        s, notes, why, _pcb, _h, _b, _p = seat(ruled, x0=2.54, band={'min': 11.83, 'max': 20.0})
-        text = ' '.join(n for n in notes if 'J3' in n) + str(why)
-        check('a pad floor no line can reach names itself in its reason',
-              s is None and "its pad copper's edge clearance stops it" in text, text)
-        s, notes, why, _pcb, _h, _b, _p = seat(boards['an arc'], x0=2.54,
-                                               band={'min': 9.0, 'max': 20.0})
-        text = ' '.join(n for n in notes if 'J3' in n)
-        # #1773: the pad that stops it, read where the body would clear: there
-        # it leaves the board, which no edge_clearance rule can free
-        check('a pad floor that stops a cleared line: a seat, and the warning names it',
-              s is not None and 'WARNING' in text and "its pad copper's edge clearance stops it: "
-              "pad 2, 0.20mm from the fab edge floor" in text
-              and 'where it clears, pad 2 would leave the board by' in text
-              and 'No edge_clearance rule frees a pad on or past the outline' in text, text)
-
-        print('no model read:')
-        s, notes, *_r = seat(boards['an arc'], read=False, band={'min': 10.83, 'max': 11.43})
-        check('the seat stands where the band puts it, with nothing to say',
-              s is not None and not any('WARNING' in n for n in notes), str(notes))
+        board = Boards(tmp)
+        for section in sections:
+            section(board)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print('FAILED: ' + ', '.join(failures) if failures else 'PASS')
