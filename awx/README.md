@@ -1609,7 +1609,13 @@ python3 tests/stress/bus_boards.py --cases kintex,h616 --set GROUP_ENDS_LATTICE=
   the step's fan-out track passes, so such a ball left bare shipped walled
   in: a memory card ball beneath a capacitor's pads was one board's last
   open net, and with its way drawn that board routes to 0 open
-  (`tests/test_622_lattice_cut_out.py`).
+  (`tests/test_622_lattice_cut_out.py`). A POURED net's balls the bare
+  array gives no via place get the same lane -- no drop to the pour stands
+  beside them and no strap reaches them, so their lane leads to where a via
+  can drop them to the pour beyond the array: left out, a memory's inner ground ball
+  shipped walled in and a four-bus group was laid again whole a rung down
+  for it (with the rail poured as a region under the arrays, a rail ball
+  beside it too).
 - **A pad the field walls in** (the step's own cage test of the field as
   laid: a decoupling capacitor's pad beneath an array, a test point's) has
   its lesson read and the field laid again, three times at most. Where other

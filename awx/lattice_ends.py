@@ -784,15 +784,25 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
     # on the bare array, the bus's lanes give way round it, and it is drawn as its copper with theirs. The step's
     # fan-out track passes between two balls where the chain's own track may not, and the chain fans out no array the
     # step has served: a ball left bare there was left walled in, for all the grade could tell)
+    # (...AND A POURED NET'S BALL THE SAME: a group of tied balls the bare array gives no via place has no drop to its
+    # pour there, and no strap of the field reaches it -- out on a lane of its own, to where a via can drop it to its
+    # pour beyond the array. Left out, such a ball had neither: a memory array's inner ground ball shipped walled in
+    # and the whole group of four buses was laid again a rung down for it -- and with the rail poured as a region
+    # under the arrays, a rail ball beside it as well)
     R.cutout = {}
     if OTHERS_VIA and CUT_OUT:
         pad_of = {R.ball[p.pad_number]: p for p in R.pads}
         for net_, b_ in R.unserved0:
-            if net_ in plane_nets or b_ not in pad_of:
+            if b_ not in pad_of:
                 continue
             key_ = '#%d.%s' % (net_, pad_of[b_].pad_number)
             R.others[key_] = (net_, [pad_of[b_]])
             R.cutout[key_] = b_
+        poured_ = sorted(f'{R.ref}.{pad_of[b_].pad_number}' for net_, b_ in R.unserved0
+                         if net_ in plane_nets and b_ in pad_of)
+        if poured_:
+            print(f'  {R.ref}: poured nets\' balls the bare array gives no via place, each out on a lane of its own: '
+                  f'{", ".join(poured_)}', flush=True)
     R.valid = valid
     R.plane_nets = set(plane_nets)
     R.sup = {R.ball[p.pad_number]: net for net, pads in by.items() if OTHERS_VIA or net in plane_nets or len(pads) > 1 for p in pads}

@@ -11,7 +11,8 @@ such a ball left bare ships walled in. prepare names it a lane of its own (R.oth
 the array is found on the bare array before the bus's lanes and drawn with them:
 
 1. a ball with no via place on the bare array is named, under its net and pad ('#net.pad'), with its pad;
-2. a ball of the same kind with a via place is not, nor a ball of a poured net with its sites covered;
+2. a ball of the same kind with a via place is not; a POURED net's ball with its sites covered is named as well --
+   no drop to its pour stands beside it, and its way out leads to a via beyond the array;
 3. with CUT_OUT off nothing is named;
 4. its way out on the bare array: from its ball to the array's ring, on the pads' layer, with no via;
 5. that way stands on no via place another ball's item needs alone.
@@ -132,8 +133,14 @@ with tempfile.TemporaryDirectory() as td:
     check('1. a ball with no via place is named a lane of its own, under its net and pad, with its pad',
           R.cutout.get(key_of(CUT)) == cut and R.others.get(key_of(CUT)) == (pad[str(CUT)].net_id, [pad[str(CUT)]]),
           (R.cutout, R.others.get(key_of(CUT))))
-    check('2. a ball with a via place is not named, nor a poured net\'s ball with its sites covered: only ball CUT',
-          sorted(R.cutout) == [key_of(CUT)] and key_of(PLANE) not in R.others, sorted(R.cutout))
+    # (a poured net's balls a strap ties are ONE item, at its first ball: ball PLANE's group is named there)
+    gnd = pad[str(PLANE)].net_id
+    grp = [b_ for n_, b_ in R.unserved0 if n_ == gnd]
+    num_of = {R.ball[p_.pad_number]: p_.pad_number for p_ in pcb.footprints['U1'].pads}
+    key_p = '#%d.%s' % (gnd, num_of[grp[0]]) if len(grp) == 1 else None
+    check('2. a ball with a via place is not named; a poured net\'s ball with its sites covered is: balls CUT and PLANE\'s '
+          'group', key_p is not None and sorted(R.cutout) == sorted([key_of(CUT), key_p]) and R.cutout[key_p] == grp[0]
+          and R.others.get(key_p) == (gnd, [pad[num_of[grp[0]]]]), (sorted(R.cutout), grp))
 
     FL.CUT_OUT = False
     try:
