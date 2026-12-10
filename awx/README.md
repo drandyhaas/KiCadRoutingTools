@@ -1030,6 +1030,18 @@ alone on its array a group of one:
    on that bus's laid copper, its second round's solve passed in its first
    round, in under two minutes. The loop it ran again stands in place of the
    first where it passes or its best round has no more findings.
+   NOT FOR SINGLE LANES (`whole_route.router_left`): where the lay on the
+   other buses' copper -- of the plan that passed, or of the plan the loop
+   held, and its mini re-route -- leaves open only single nets and made no
+   violation, that lay is the round's and there is no loop again: those
+   lanes are the group's router's once every bus has laid (the step's own
+   leftovers, below). A memory bus's loop again on that copper ran six
+   rounds and five lays of its held rounds, 1100 s, and left three lanes of
+   four open; route.py joined the three in 27 s. A pair's lane open is the
+   loop's, as before, and so is a held round's lay whose every open lane is
+   one that round names itself: the loop, every lane free, could not lay it,
+   and the loop again is what laid such a lane
+   (`tests/test_622_router_left.py` 1-4).
 3. **Merged.** OUT is the first bus's board with each other bus's nets'
    copper taken from its own board: those it routed, and those it put back
    as they came, whose escapes keep only the pieces its lanes still clear; a
