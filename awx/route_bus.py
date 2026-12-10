@@ -1514,11 +1514,12 @@ def _on_pad(pcb):
         and (layer_ is None or pad_on_layer(q, layer_)) for q in on_.get(nid_, ()))
 
 
-def _cage_ties(pcb, path, keys, pieces, names, no_site=()):
+def _cage_ties(pcb, path, keys, pieces, names, no_site=(), pocket=()):
     """THE TIE PIECES THAT WALL A BALL OR A PAD IN: for each of `keys` ('REF.PAD', walled on the board `pcb` at `path`
     and not without the ties), of `pieces` (field_ties.pieces_of) the one nearest it whose copper taken away alone
     frees it, else the fewest nearest first -- asked by the cage's own question as a remedy selects by it (_caged_on,
-    `grid` False; for one of `no_site`, a via site of its own: _site_free). The pieces asked are those with copper in
+    `grid` False; for one of `no_site`, a via site of its own: _site_free; for one of `pocket`, out of its pocket:
+    _pocketed). The pieces asked are those with copper in
     the cage's own view of the pad (CAGE_VIEW): copper past it is in no raster the question reads. `names`: the bus
     nets, full. Returns the pieces' copper (the tracks and vias as given), [] for a key nothing frees"""
     import field_ties
@@ -1551,6 +1552,8 @@ def _cage_ties(pcb, path, keys, pieces, names, no_site=()):
                 c_.segments = [s_ for s_ in c_.segments if id(s_) not in gone]
                 c_.vias = [v_ for v_ in c_.vias if id(v_) not in gone]
                 return _site_free(c_, pad, fixed, rung)
+            if k in pocket:
+                return not _pocketed(pcb, {r: [n]}, fixed, rung, drop=gone)
             return not _caged_on(pcb, {r: [n]}, fixed, rung, {r: crop}, reach=reach, drop=gone, grid=False)
         who = next(([pc] for pc in cand if frees([pc])), None)
         if who is None:
@@ -1640,7 +1643,8 @@ def _tie_gate(board, base_b, tied_b, tracks, vs, g, g0, names, boxed=(), ways0=N
         pcb = parse_kicad_pcb_quiet(tied_b)
         pieces = field_ties.pieces_of(tracks, vs, _on_pad(pcb))
     if rest:
-        hit = _cage_ties(pcb, tied_b, rest, pieces, names, no_site=set(g['walled'].get('no_site') or ()))
+        hit = _cage_ties(pcb, tied_b, rest, pieces, names, no_site=set(g['walled'].get('no_site') or ()),
+                         pocket=set(g['walled'].get('pocket') or ()))
         if hit:
             drop += hit
             told.append(f'the ties that walled {", ".join(rest)} in taken out')
@@ -3139,27 +3143,47 @@ def walled_grade(board, routed, refs, names, log=print, field=None, pads=True):
             was_s = set(_sites_closed(b_in, dict(by_ref), _fixed_nets(b_in, board, bus), rung))
             sited = [k for k in now_s if k not in was_s]
             walled += sited
+    # (AND A PAD LEFT IN A POCKET, of the pads: the cage test with the other bare pads of its net lifted -- _pocketed;
+    # two capacitors side by side between a memory bus's arrays, the lanes closing round the spot on every layer,
+    # each pad reached its neighbour of its net and read free, and the rail and the ground shipped open at both)
+    pocket = []
+    if pads_:
+        asked_ = set(now) | set(now_p) | set(now_s if pads else ())
+        now_k = _pocketed(b_out, {r: [n for n in ns if f'{r}.{n}' not in asked_] for r, ns in pads_.items()},
+                          fixed_out, rung)
+        if now_k:
+            b_in = on(board)
+            was_k = set(_pocketed(b_in, _by_ref(now_k), _fixed_nets(b_in, board, bus), rung))
+            pocket = [k for k in now_k if k not in was_k]
+            walled += pocket
     if field and walled:
         balls_ = {f'{r}.{n}' for r, ns in asked.items() for n in ns}
         on_field = caged_of(field, [k for k in walled if k in balls_ and k not in sited], balls=True) | \
-            caged_of(field, [k for k in walled if k not in balls_ and k not in sited])
+            caged_of(field, [k for k in walled if k not in balls_ and k not in sited and k not in pocket])
         if sited:
             by_ref = collections.defaultdict(list)
             for k in sited:
                 by_ref[k.split('.', 1)[0]].append(k.split('.', 1)[1])
             f_in = on(field)
             on_field |= set(_sites_closed(f_in, dict(by_ref), _fixed_nets(f_in, field, bus), rung))
+        if pocket:
+            f_in = on(field)
+            on_field |= set(_pocketed(f_in, _by_ref(pocket), _fixed_nets(f_in, field, bus), rung))
         by_field = sorted(k for k in walled if k in on_field)
     out = dict(balls=sum(len(v) for v in asked.values()), pads=sum(len(v) for v in pads_.values()), rung=list(rung),
-               walled=walled, by_field=by_field, no_site=sited, secs=round(time.time() - t0, 1))
+               walled=walled, by_field=by_field, no_site=sited, pocket=pocket, secs=round(time.time() - t0, 1))
     nets_ = {f'{r}.{p.pad_number}': p.net_name for r in list(asked) + list(pads_) for p in b_out.footprints[r].pads}
-    caged_k = [k for k in walled if k not in sited]
+    caged_k = [k for k in walled if k not in sited and k not in pocket]
     if caged_k:
         log(f'  WALLED IN by the step, reached from nowhere at {rung[0]}/{rung[1]}/{rung[2]} (the fab ladder\'s finest): '
             + ', '.join(f'{k} ({nets_.get(k)})' for k in caged_k) + ' -- each net ships open past the locked lanes')
     if sited:
         log(f'  WALLED IN by the step, no via site of its own within {_site_reach(rung):g} mm of its copper at '
             f'{rung[1]}/{rung[2]} (its first join one via): ' + ', '.join(f'{k} ({nets_.get(k)})' for k in sited))
+    if pocket:
+        log(f'  WALLED IN by the step, in a pocket of its layer at {rung[0]}/{rung[1]}/{rung[2]} with no via site and no '
+            f'copper of its net that reaches on (its net\'s other pads there lifted): '
+            + ', '.join(f'{k} ({nets_.get(k)})' for k in pocket))
     if by_field:
         log('  of those, walled in by the field before any lane (the fanout\'s copper): '
             + ', '.join(f'{k} ({nets_.get(k)})' for k in by_field))
@@ -4511,8 +4535,10 @@ def walls_made(before, after, refs, bus, moved, project=None, only=None, pads=Fa
         return {k: x for k, x in d.items() if k != p.net_id}
     fixed = _fixed_nets(b_out, after, bus)
     asked_ = dict(_cage_balls(b_out, refs, bus))
+    pads_ = {}
     if pads:
-        asked_.update(_cage_pads(b_out, refs, bus, segs, vias))
+        pads_ = _cage_pads(b_out, refs, bus, segs, vias)
+        asked_.update(pads_)
     cand = {r: {p.pad_number: near_nets(p) for p in ps} for r, ps in asked_.items()}
     cand = {r: {n: d for n, d in v.items() if d} for r, v in cand.items()}
     crops = {r: _cropped(b_out, b_out.footprints[r]) for r in cand if cand[r]}
@@ -4520,17 +4546,31 @@ def walls_made(before, after, refs, bus, moved, project=None, only=None, pads=Fa
     now = _caged_on(b_out, {r: list(v) for r, v in cand.items() if v}, fixed, rung, crops, reach=reach, grid=grid)
     # (a pad left no via site of its own -- walled_grade's question too, with `pads`: _sites_closed)
     sited = set()
+    # (...and a pad left in a pocket, the other bare pads of its net lifted -- walled_grade's question too: _pocketed)
+    pocket = set()
     if pads:
         sited = set(_sites_closed(b_out, {r: [n for n in v if f'{r}.{n}' not in now] for r, v in cand.items() if v},
                                   fixed, rung))
-    if not now and not sited:
+        pocket = set(_pocketed(b_out, {r: [n for n in v if f'{r}.{n}' not in now and f'{r}.{n}' not in sited]
+                                       for r, v in cand.items() if v and r in pads_}, fixed, rung))
+    if not now and not sited and not pocket:
         return {}
     by_r = lambda ks: {r: [k.split('.', 1)[1] for k in ks if k.split('.', 1)[0] == r] for r in crops}  # noqa: E731
     was = set(_caged_on(b_in, by_r(now), _fixed_nets(b_in, before, bus), rung, reach=reach, grid=grid)) if now else set()
     if sited:
         was |= set(_sites_closed(b_in, by_r(sited), _fixed_nets(b_in, before, bus), rung))
+    if pads_:
+        # (A PAD WALLED BEFORE BY EITHER QUESTION is none the step walled: a lane routed again between two pads of one
+        # net in a pocket parts them, and the one it leaves reads caged where it read in a pocket before -- named a
+        # wall the lane made, its remedy was not kept)
+        fixed_in = _fixed_nets(b_in, before, bus)
+        padk = [k for k in list(now) + sorted(sited) + sorted(pocket) if k.split('.', 1)[0] in pads_]
+        if padk:
+            was |= set(_pocketed(b_in, by_r(padk), fixed_in, rung))
+        if pocket:
+            was |= set(_caged_on(b_in, by_r(pocket), fixed_in, rung, reach=reach, grid=grid))
     out = {}
-    for k in list(now) + sorted(sited):
+    for k in list(now) + sorted(sited) + sorted(pocket):
         if k in was:
             continue
         r, n = k.split('.', 1)
@@ -4538,6 +4578,12 @@ def walls_made(before, after, refs, bus, moved, project=None, only=None, pads=Fa
         order = sorted(cand[r][n], key=cand[r][n].get)
 
         def frees(drop):
+            if k in pocket:
+                # (out of its pocket, the walling copper taken away)
+                if only is None:
+                    return not _pocketed(b_out, {r: [n]}, fixed - set(drop), rung)
+                ids_ = set().union(*(only.get(b_out.nets[i].name, ()) for i in drop))
+                return not _pocketed(b_out, {r: [n]}, fixed, rung, drop=ids_)
             if k in sited:
                 # (a via site of its own within reach, the walling copper taken away)
                 if only is None:
@@ -4946,6 +4992,70 @@ def _sites_closed(pcb, keys, fixed, rung):
         for n in nums:
             pad = by_num.get(str(n))
             if pad is not None and _layer_change(pcb, pad, poured, reach) and not _site_free(pcb, pad, fixed, rung):
+                out.append(f'{r}.{n}')
+    return out
+
+
+def _by_ref(keys):
+    """{ref: [pad number]} of ['REF.PAD']"""
+    out = collections.defaultdict(list)
+    for k in keys:
+        out[k.split('.', 1)[0]].append(k.split('.', 1)[1])
+    return dict(out)
+
+
+def _bare_pad(pcb, q):
+    """whether pad `q` is BARE: a surface pad no copper of its net joins (field_ties.joined) -- a pad later routes
+    must reach, which joins nothing on"""
+    import field_ties
+    return not (q.drill or 0) and '*.Cu' not in q.layers and q.pad_type != 'np_thru_hole' and not field_ties.joined(pcb, q)
+
+
+def _pocketed(pcb, keys, fixed, rung, drop=None):
+    """['REF.PAD'] of `keys` ({ref: [pad number]}) LEFT IN A POCKET on `pcb`, `fixed`'s copper the walls (`drop`: ids
+    of copper of `pcb` no wall, as _caged_on's): the cage test of its view (_caged) asked with the OTHER BARE PADS OF
+    ITS NET lifted (_bare_pad) -- a pad later routes must reach, as this one is, and no copper that reaches on. The
+    cage test takes any copper of the pad's net it reaches for the rest of the net: two decoupling capacitors side
+    by side between a memory bus's arrays, a rail's pads of the two side by side and the ground's beside them, the
+    bus's lanes closing round the spot on every layer with no via site left in it, each pad reached its neighbour of
+    its net and read free -- a poured net's pad asks that test alone, its pour's to join -- and the rail and the
+    ground shipped open at all four. Asked only of a pad with such a pad of its net in its view, and not of one whose
+    every other pad of its net is such a pad there: that net may close in the view, the cage test's own question"""
+    from kicad_parser import is_immutable_copper
+    gone = (lambda o: id(o) in drop) if drop else (lambda o: False)
+    keep = lambda o: not gone(o) and (o.net_id in fixed or is_immutable_copper(o) or _peer(o))      # noqa: E731
+    bare = {}
+    out = []
+    for r, nums in keys.items():
+        foot = pcb.footprints.get(r)
+        if foot is None:
+            continue
+        crop = None
+        by_num = {str(p.pad_number): p for p in foot.pads}
+        for n in nums:
+            p = by_num.get(str(n))
+            if p is None or not p.net_id or p.net_id not in pcb.nets or (p.drill or 0) or '*.Cu' in p.layers:
+                continue
+            others = [q for q in pcb.nets[p.net_id].pads if q is not p and q.pad_type != 'np_thru_hole']
+            near = [q for q in others if abs(q.global_x - p.global_x) <= CAGE_VIEW
+                    and abs(q.global_y - p.global_y) <= CAGE_VIEW]
+            for q in near:
+                if id(q) not in bare:
+                    bare[id(q)] = _bare_pad(pcb, q)
+            lift = [q for q in near if bare[id(q)]]
+            if not lift or len(lift) == len(others):
+                continue
+            if crop is None:
+                crop = _cropped(pcb, foot)
+            ids_ = {id(q) for q in lift}
+            c_ = copy.copy(crop)
+            c_.footprints = {k: f for k, f in crop.footprints.items()}
+            for k, f in crop.footprints.items():
+                if any(id(q) in ids_ for q in f.pads):
+                    f_ = copy.copy(f)
+                    f_.pads = [q for q in f.pads if id(q) not in ids_]
+                    c_.footprints[k] = f_
+            if _caged(c_, p, *rung, arrays=_CageCrop(c_, keep)):
                 out.append(f'{r}.{n}')
     return out
 

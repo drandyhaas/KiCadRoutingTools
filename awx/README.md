@@ -573,6 +573,19 @@ step found no way for that ball's net, and it shipped open
 (`tests/test_622_site_vias_wall_balls.py`; a poured net's ball is its
 pour's). They are named in the log and in the summary's `walled`.
 
+A pad beside the arrays LEFT IN A POCKET is walled in too, named apart
+(`pocket`; `route_bus._pocketed`). The cage test asks whether a pad reaches
+the rest of its net, and any copper of its net it reaches counts: two
+decoupling capacitors side by side in the field between a memory bus's
+arrays, the lanes closing round the spot on every layer with no via site
+left in it, each pad reached its neighbour of its net and read free -- a
+poured net's pad asks that test alone, its pour's to join -- and the rail and
+the ground shipped open at both. The pocket question is the cage test asked
+with the net's other BARE pads in the view lifted: a pad no copper of its
+net joins is a pad later routes must reach, not copper that reaches on. A
+net whose other pads all stand bare in the view may close there, and is left
+to the cage test (`tests/test_622_pocket_pads.py`).
+
 The lay asks the same of its own lanes first (`route_lanes.lift_walls`): a
 ball of the bus's parts the lay walled in has the laid lanes walling it
 lifted and routed again, in their order, round its way out -- the via site
@@ -587,6 +600,20 @@ own escape on an inner layer, which no lane routed again could clear;
 reserved as a straight line from the ball, the way round the end of the
 walling lane's own fanout run was left open, and the lane routed again took
 that end and walled the ball once more.
+
+A pad left in a pocket (walls_made asks the pads beside the arrays the
+grade's pocket question) has THE VIA PLACES IT HAD BEFORE THE LANES tried
+first, nearest first: each with the laid singles standing on it or on the
+way to it lifted and routed again round it; then the ways above. The lane
+whose copper taken away freed a capacitor's ground pad left it a via site
+six millimetres off, past four more lanes, round which none was routed
+again; the site it had stood a fifth of a millimetre from the pad, under one
+lane on each of two layers. And the rail pad beside it, freed by a lane
+routed again round a site five millimetres off, had that lane run on past a
+resistor pair's pads, whose net the chain then shipped open. A remedy kept
+holds its way and site reserved while the next is routed: a lane routed
+again for the ground pad took the site it had just been routed round for the
+rail pad beside it, and walled that pad in once more.
 
 A ball that leaves walled in all the same has its WHOLE way out kept,
 BETWEEN the lanes (`route_bus.ball_channel`): the cage test's own way from
