@@ -333,9 +333,25 @@ class CreatePlanesOptionsPanel(wx.Panel):
         self.thermal_vias = wx.CheckBox(self, label="Thermal via arrays under exposed pads")
         self.thermal_vias.SetValue(defaults.THERMAL_VIAS)
         self.thermal_vias.SetToolTip(
-            "Give exposed/thermal pads (>= 2mm both axes) a lattice of vias into "
-            "the plane instead of a single shared via (#487)")
+            "Give exposed/thermal pads (at least the size below, both axes) a "
+            "lattice of vias into the plane instead of a single shared via (#487)")
         zone_sizer.Add(self.thermal_vias, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 5)
+
+        # #1975: route_planes.py --thermal-pad-min, named after the
+        # create_plane param so a plan step replaying the flag sets it.
+        _trow = wx.BoxSizer(wx.HORIZONTAL)
+        _trow.Add(wx.StaticText(self, label="Smallest exposed pad for an array (mm):"),
+                  0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 5)
+        r = defaults.PARAM_RANGES['thermal_pad_min']
+        self.thermal_pad_min = wx.SpinCtrlDouble(
+            self, min=r['min'], max=r['max'],
+            initial=defaults.THERMAL_PAD_MIN_MM, inc=r['inc'])
+        self.thermal_pad_min.SetDigits(r['digits'])
+        self.thermal_pad_min.SetToolTip(
+            "An exposed pad smaller than this on either axis gets no thermal "
+            "via array; the step names it (route_planes.py --thermal-pad-min)")
+        _trow.Add(self.thermal_pad_min, 1, wx.EXPAND)
+        zone_sizer.Add(_trow, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 5)
 
         # route_planes.py --skip-existing-zones, named after the create_plane
         # param. Unchecked is the CLI default: a net's pour already on the
@@ -543,6 +559,7 @@ class CreatePlanesOptionsPanel(wx.Panel):
             'gnd_via_net': self.gnd_via_net.GetValue(),
             'thermal_relief': self.thermal_relief.GetValue(),
             'thermal_vias': self.thermal_vias.GetValue(),
+            'thermal_pad_min': self.thermal_pad_min.GetValue(),
             'skip_existing_zones': self.skip_existing_zones.GetValue(),
             'stitch_vias': self.stitch_vias.GetValue(),
             'stitch_pitch': self.stitch_pitch.GetValue(),
@@ -1109,6 +1126,7 @@ class PlanesTab(wx.Panel):
                 voronoi_seed_interval=config.get('voronoi_seed_interval',
                                                  defaults.VORONOI_SEED_INTERVAL),
                 plane_max_iterations=config.get('plane_max_iterations', defaults.MAX_ITERATIONS),
+                thermal_pad_min=config.get('thermal_pad_min', defaults.THERMAL_PAD_MIN_MM),
                 debug_lines=config.get('debug_lines', False),
                 add_teardrops=config.get('add_teardrops', False),
                 verbose=config.get('verbose', False),
