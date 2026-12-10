@@ -2685,7 +2685,16 @@ starts from its layout where that stage is run.
   by 0.004 and were never measured -- a lane on each of two layers was sent
   between them, the loop did not converge, and both stayed open.
 - **Islands:** one split per island and layer, in the lane order, pinned by
-  the lanes' own ends. An island is a part, or parts no lane can surely pass
+  the lanes' own ends -- an end beside the island's box to that side; an end
+  INSIDE its box, between its pads, only by the island's copper on the end's
+  own column: to the side of it the end stands on, to none where none of it
+  stands across that column within reach (`corridor.end_side`). Read off the
+  box's middle, a shield footprint whose two header rows stand either side of
+  the source array pinned every tooth on the array's far half to the far end
+  of a 36 mm header, and six lanes to a PHY went round it and back: 74 to
+  101 mm each where the hand-routed board's run 53. Held by their own column
+  they pass the header's near end, and that bus's fifteen lanes went from
+  1177 mm to 984 (the hand-routed board's: 1021). An island is a part, or parts no lane can surely pass
   between (`whole_ctx.part_islands`). A two-pad part whose pads stand a lane
   apart, one beside the other ACROSS the lanes of its home frame, is two
   islands, and a lane may run between them (`corridor.pads_across`); a part
