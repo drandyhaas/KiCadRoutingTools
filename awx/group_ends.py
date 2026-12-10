@@ -2278,6 +2278,34 @@ def ties_boxed(out, tied, ties, genv, log):
     return gone_s, gone_v
 
 
+def take_out_ties(field, untied, ties, out_s, out_v, net_id_to_name, log=print):
+    """THE FIELD'S TIES TAKEN OUT AGAIN: `ties` (field_ties.lay's, its 'tracks' and 'vs') less the tracks and vias at
+    the indices `out_s`, `out_v` (tie_walls', ties_boxed'), laid again on the untied field `untied` into `field` -- and
+    WHAT THAT LEFT OF A PIECE JOINED TO NOTHING taken out with it, as the ties laid after the lanes are
+    (route_bus._tie_gate; field_ties.left_joining_nothing, the field read as lay's pass reads it: the outer layers'
+    pours of a net poured inner too left out). A take-out goes by the span between pads, and what stood beyond the span
+    joined no pad of its net to another. Returns `ties` with the copper kept"""
+    import field_ties
+    from kicad_writer import add_tracks_and_vias_to_pcb
+
+    def relay(tr_, vs_):
+        shutil.copy(untied, field)
+        with contextlib.redirect_stdout(io.StringIO()):
+            add_tracks_and_vias_to_pcb(field, field, [dict(t_) for t_ in tr_], [dict(v_) for v_ in vs_], [],
+                                       net_id_to_name=net_id_to_name)
+    t0, v0 = ties['tracks'], ties['vs']
+    gone = {id(t_) for i_, t_ in enumerate(t0) if i_ in out_s} | {id(v_) for j_, v_ in enumerate(v0) if j_ in out_v}
+    tr, vs = [t_ for t_ in t0 if id(t_) not in gone], [v_ for v_ in v0 if id(v_) not in gone]
+    relay(tr, vs)
+    dead = {id(o_) for o_ in field_ties.left_joining_nothing(field, t0, v0, gone, [])}
+    if dead:
+        n_t, n_v = sum(1 for t_ in tr if id(t_) in dead), sum(1 for v_ in vs if id(v_) in dead)
+        tr, vs = [t_ for t_ in tr if id(t_) not in dead], [v_ for v_ in vs if id(v_) not in dead]
+        relay(tr, vs)
+        log(f'  field ties: what the take-out left joined to nothing taken out too ({n_t} track(s), {n_v} via(s))')
+    return dict(ties, tracks=tr, vs=vs)
+
+
 def tie_walls(untied, tied, ties, refs, bus, prot):
     """THE FIELD'S TIES THAT WALL A PAD IN: (the indices of `ties`' tracks, of its vias, [(the pad 'REF.PAD', why)])
     -- the pieces (field_ties.pieces) of the ties laid on the field at `tied` (`ties`: field_ties.lay's, its 'tracks'
@@ -8499,14 +8527,8 @@ def main():
             out_s, out_v = set(out_s) | more_s, set(out_v) | more_v
             if out_s or out_v:
                 import ship_vias
-                from kicad_writer import add_tracks_and_vias_to_pcb
-                T_ = dict(T_, tracks=[t_ for i_, t_ in enumerate(T_['tracks']) if i_ not in out_s],
-                          vs=[v_ for j_, v_ in enumerate(T_['vs']) if j_ not in out_v])
-                shutil.copy(fpath_ + '.untied', fpath_)
-                with contextlib.redirect_stdout(io.StringIO()):
-                    add_tracks_and_vias_to_pcb(fpath_, fpath_, [dict(t_) for t_ in T_['tracks']],
-                                               [dict(v_) for v_ in T_['vs']], [],
-                                               net_id_to_name={i_: n_.name for i_, n_ in bpcb.nets.items()})
+                T_ = take_out_ties(fpath_, fpath_ + '.untied', T_, out_s, out_v,
+                                   {i_: n_.name for i_, n_ in bpcb.nets.items()}, log)
                 ship_vias.stamp(fpath_, 'group ends')
                 T_['segments'], T_['vias'] = len(T_['tracks']), len(T_['vs'])
                 # (the pads the copper kept still reaches: field_ties' own test of a piece on a pad)
