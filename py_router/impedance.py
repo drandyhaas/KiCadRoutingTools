@@ -30,9 +30,64 @@ class LayerImpedanceParams:
     height_below: Optional[float] = None  # mm
     er_above: Optional[float] = None
     er_below: Optional[float] = None
+    # Solder mask over an OUTER layer (BoardInfo.solder_masks): thickness mm
+    # and epsilon_r. 0 = no mask, which is also every inner layer.
+    mask_thickness: float = 0.0
+    mask_er: float = 0.0
 
 
-def microstrip_z0(w: float, h: float, t: float, er: float) -> float:
+#: Coefficients of `solder_mask_epsilon_eff`, fitted to 2-D field solves.
+_MASK_A, _MASK_PC, _MASK_BT, _MASK_TP, _MASK_QU = 1.2471, 0.7543, 0.5294, 0.2, 0.3644
+_MASK_SINGLE = 1.0993
+_MASK_D, _MASK_RO, _MASK_ST, _MASK_SU = 4.081, 2.1862, 5.1719, 0.5587
+_MASK_EP = -0.109
+
+
+def solder_mask_epsilon_eff(ee: float, er: float, mask_t: float, mask_er: float,
+                            w: float, h: float, t: float,
+                            s: Optional[float] = None) -> float:
+    """The effective permittivity of a microstrip (or, with the gap `s`, of
+    a coupled pair's odd mode) once a CONFORMAL solder mask covers it: the
+    mask, `mask_t` thick, coats the trace's top and side walls and the bare
+    dielectric beside it, and fills part of the air the fringing field ran
+    through. `ee` is the bare line's effective permittivity as this module's
+    model has it (the er_eff `microstrip_z0` divides into the air impedance,
+    or `_kj_odd_even`'s odd-mode one); the mask only changes the dielectric,
+    so Z0 scales by sqrt(ee / returned).
+
+        ee_m = ee + k * (mask_er - 1) * (mask_er / 3.5)^ep * (er - ee) / (er - 1)
+
+    `(er - ee) / (er - 1)` is the share of the bare line's field in air, and
+    k = 1 - exp(-x) the part of that share the mask takes, x a function of
+    mask_t/h, t/h, w/h and (for a pair) mask_t/s. Published closed forms
+    (Svacina's conformal mapping, IPC-2141's embedded microstrip) model a
+    FLAT cover over a zero-thickness strip; a 10-25 um mask over 18-70 um
+    copper is mostly the part they leave out. So the coefficients are fitted
+    to a 2-D finite-volume field solve (the one behind the coupled and single
+    microstrip reference tables), over 706 random and gridded geometries:
+    h 0.075-1.6 mm, w/h 0.4-5, gap/h 0.5-3 (gap >= 0.05 mm), t 12-70 um,
+    er 3.4-4.7, mask 8-30 um of er 3.0-4.2. On 270 held-out solves the
+    mask's Z ratio is within 0.25% rms, 1.2% worst; the fit is poorest
+    (to 6%) where the mask fills the whole gap of a pair (gap <= 2 x mask).
+    The mask lowers Z0 by 1-10% on that range and a pair's Zdiff by up to
+    17%; KiCad's default 10 um mask on 0.1 mm prepreg is 2-5%.
+    """
+    if mask_t <= 0 or mask_er <= 1 or h <= 0 or w <= 0 or er <= 1 or ee <= 0:
+        return ee
+    u = w / h
+    x = _MASK_A * (mask_t / h) ** _MASK_PC * (1 + _MASK_BT * (t / h) ** _MASK_TP) \
+        * u ** -_MASK_QU
+    if s is None:
+        x *= _MASK_SINGLE
+    elif s > 0:
+        x += (_MASK_D * min(mask_t / s, 0.5) ** _MASK_RO * (1 + _MASK_ST * t / h)
+              * u ** -_MASK_SU)
+    k = 1.0 - math.exp(-x)
+    return ee + k * (mask_er - 1) * (mask_er / 3.5) ** _MASK_EP * (er - ee) / (er - 1)
+
+
+def microstrip_z0(w: float, h: float, t: float, er: float,
+                  mask_t: float = 0.0, mask_er: float = 0.0) -> float:
     """
     Calculate single-ended microstrip characteristic impedance.
 
@@ -44,9 +99,14 @@ def microstrip_z0(w: float, h: float, t: float, er: float) -> float:
         h: Dielectric height (distance to reference plane) in mm
         t: Trace thickness (copper) in mm
         er: Dielectric constant (epsilon_r)
+        mask_t: Solder mask thickness over the trace in mm (0 = bare)
+        mask_er: Solder mask epsilon_r
 
     Returns:
         Characteristic impedance Z0 in ohms
+
+    A solder mask scales the result by sqrt(er_eff / er_eff_masked), see
+    solder_mask_epsilon_eff. With mask_t == 0 the function is unchanged.
 
     Note on the thickness correction (#486): copper thickness widens the trace
     ELECTRICALLY, and the widening is not the same in air as in the dielectric.
@@ -93,6 +153,9 @@ def microstrip_z0(w: float, h: float, t: float, er: float) -> float:
     else:
         z0 = (120 * math.pi / math.sqrt(er_eff)) / (ur + 1.393 + 0.667 * math.log(ur + 1.444))
 
+    if mask_t > 0:
+        z0 *= math.sqrt(er_eff / solder_mask_epsilon_eff(er_eff, er, mask_t, mask_er,
+                                                         w, h, t))
     return max(z0, 0.0)
 
 
@@ -174,10 +237,11 @@ def _hj_single(u: float, er: float) -> Tuple[float, float]:
     return z_air / math.sqrt(ee), ee
 
 
-def _kj_odd_even(u: float, g: float, er: float) -> Tuple[float, float]:
+def _kj_odd_even(u: float, g: float, er: float) -> Tuple[float, float, float]:
     """Kirschning-Jansen (1984) zero-thickness edge-coupled microstrip.
 
-    Returns (Zodd, Zeven) for normalised width u = w/h and gap g = s/h.
+    Returns (Zodd, Zeven, odd-mode er_eff) for normalised width u = w/h and
+    gap g = s/h.
     Published accuracy ~1% for 0.1 <= u <= 10, 0.1 <= g <= 10, er <= 18.
     """
     z0, ee = _hj_single(u, er)
@@ -209,10 +273,11 @@ def _kj_odd_even(u: float, g: float, er: float) -> Tuple[float, float]:
     k = z0 / _ETA0 * math.sqrt(ee)
     z_even = z0 * math.sqrt(ee / ee_even) / (1 - k * q4)
     z_odd = z0 * math.sqrt(ee / ee_odd) / (1 - k * q10)
-    return z_odd, z_even
+    return z_odd, z_even, ee_odd
 
 
-def differential_microstrip_z0(w: float, s: float, h: float, t: float, er: float) -> Tuple[float, float]:
+def differential_microstrip_z0(w: float, s: float, h: float, t: float, er: float,
+                               mask_t: float = 0.0, mask_er: float = 0.0) -> Tuple[float, float]:
     """
     Calculate differential microstrip impedance.
 
@@ -225,8 +290,10 @@ def differential_microstrip_z0(w: float, s: float, h: float, t: float, er: float
     Against a 2-D finite-difference field solve over 11 geometries (h 0.1 to
     1.51 mm, gap/h 0.1 to 2.5, t 35 um): worst error 3.3%, rms 1.8%, exact at
     t = 0. The IPC-2141 form it replaces, Z0 * (1 - 0.48 * exp(-0.96 * s/h)),
-    was off by up to 25% (tight gaps on thick cores). Solder mask is not
-    modelled: 10-25 um of mask lowers Zdiff a further 4-9% on 0.1 mm prepreg.
+    was off by up to 25% (tight gaps on thick cores). A solder mask (mask_t,
+    mask_er) scales Zodd by sqrt(ee_odd / ee_odd_masked), see
+    solder_mask_epsilon_eff: 10-25 um of mask lowers Zdiff 4-9% on 0.1 mm
+    prepreg. With mask_t == 0 the function is unchanged.
 
     Args:
         w: Trace width in mm
@@ -234,6 +301,8 @@ def differential_microstrip_z0(w: float, s: float, h: float, t: float, er: float
         h: Dielectric height in mm
         t: Trace thickness in mm
         er: Dielectric constant
+        mask_t: Solder mask thickness in mm (0 = bare)
+        mask_er: Solder mask epsilon_r
 
     Returns:
         Tuple of (Zdiff, Zodd) where:
@@ -254,9 +323,12 @@ def differential_microstrip_z0(w: float, s: float, h: float, t: float, er: float
     else:
         u_odd = u
 
-    z_odd, _ = _kj_odd_even(u_odd, g, er)
+    z_odd, _, ee_odd = _kj_odd_even(u_odd, g, er)
     if z_odd <= 0:
         return (0.0, 0.0)
+    if mask_t > 0:
+        z_odd *= math.sqrt(ee_odd / solder_mask_epsilon_eff(ee_odd, er, mask_t, mask_er,
+                                                            w, h, t, s))
     return (2 * z_odd, z_odd)
 
 
@@ -642,7 +714,8 @@ def differential_cpwg_width_for_z0(zdiff_target: float, s_pair: float,
 
 
 def microstrip_width_for_z0(z0_target: float, h: float, t: float, er: float,
-                            tolerance: float = 0.1, max_iterations: int = 50) -> float:
+                            tolerance: float = 0.1, max_iterations: int = 50,
+                            mask_t: float = 0.0, mask_er: float = 0.0) -> float:
     """
     Calculate trace width needed for target microstrip impedance.
 
@@ -667,8 +740,8 @@ def microstrip_width_for_z0(z0_target: float, h: float, t: float, er: float,
     w_max = 5.0   # 5mm
 
     # Check if target is achievable
-    z_at_min = microstrip_z0(w_min, h, t, er)
-    z_at_max = microstrip_z0(w_max, h, t, er)
+    z_at_min = microstrip_z0(w_min, h, t, er, mask_t, mask_er)
+    z_at_max = microstrip_z0(w_max, h, t, er, mask_t, mask_er)
 
     if z0_target > z_at_min or z0_target < z_at_max:
         # Target outside achievable range
@@ -677,7 +750,7 @@ def microstrip_width_for_z0(z0_target: float, h: float, t: float, er: float,
     # Bisection search (impedance decreases as width increases)
     for _ in range(max_iterations):
         w_mid = (w_min + w_max) / 2
-        z_mid = microstrip_z0(w_mid, h, t, er)
+        z_mid = microstrip_z0(w_mid, h, t, er, mask_t, mask_er)
 
         if abs(z_mid - z0_target) < tolerance:
             return w_mid
@@ -788,7 +861,8 @@ def stripline_asymmetric_width_for_z0(z0_target: float, h1: float, h2: float,
 
 
 def differential_microstrip_width_for_z0(zdiff_target: float, s: float, h: float, t: float, er: float,
-                                         tolerance: float = 0.5, max_iterations: int = 50) -> float:
+                                         tolerance: float = 0.5, max_iterations: int = 50,
+                                         mask_t: float = 0.0, mask_er: float = 0.0) -> float:
     """
     Calculate trace width needed for target differential microstrip impedance.
 
@@ -810,7 +884,7 @@ def differential_microstrip_width_for_z0(zdiff_target: float, s: float, h: float
 
     for _ in range(max_iterations):
         w_mid = (w_min + w_max) / 2
-        zdiff, _ = differential_microstrip_z0(w_mid, s, h, t, er)
+        zdiff, _ = differential_microstrip_z0(w_mid, s, h, t, er, mask_t, mask_er)
 
         if abs(zdiff - zdiff_target) < tolerance:
             return w_mid
@@ -893,6 +967,23 @@ def differential_stripline_asymmetric_width_for_z0(zdiff_target: float, s: float
                                                max_iterations=max_iterations)
 
 
+def _outer_layer_mask(pcb: PCBData, stackup, layer_idx: int, top: bool) -> Tuple[float, float]:
+    """(thickness mm, epsilon_r) of the solder mask over an outer copper layer,
+    (0, 0) for none: the board's `solder_masks` (the parser keeps masks out of
+    the stackup), else a 'solder_mask' entry next to the layer on its outer
+    side, as `nominal_stackup` writes one."""
+    from kicad_parser import DEFAULT_SOLDER_MASK_EPSILON_R
+    side = 'F.Mask' if top else 'B.Mask'
+    found = (getattr(pcb.board_info, 'solder_masks', None) or {}).get(side)
+    if found is None:
+        j = layer_idx - 1 if top else layer_idx + 1
+        if 0 <= j < len(stackup) and stackup[j].layer_type == 'solder_mask':
+            found = (stackup[j].thickness, stackup[j].epsilon_r)
+    if not found or found[0] <= 0:
+        return 0.0, 0.0
+    return found[0], found[1] if found[1] > 0 else DEFAULT_SOLDER_MASK_EPSILON_R
+
+
 def get_layer_impedance_params(pcb: PCBData, layer_name: str) -> Optional[LayerImpedanceParams]:
     """
     Get impedance calculation parameters for a specific copper layer.
@@ -950,6 +1041,8 @@ def get_layer_impedance_params(pcb: PCBData, layer_name: str) -> Optional[LayerI
             break
 
     if is_outer:
+        mask_t, mask_er = _outer_layer_mask(pcb, stackup, layer_idx,
+                                            top=(layer_idx == copper_indices[0]))
         # Microstrip - use the dielectric below for top layer, above for bottom
         if layer_idx == copper_indices[0]:
             # Top layer - reference plane is below
@@ -962,7 +1055,9 @@ def get_layer_impedance_params(pcb: PCBData, layer_name: str) -> Optional[LayerI
                 height_above=h_above,
                 height_below=h_below,
                 er_above=er_above,
-                er_below=er_below
+                er_below=er_below,
+                mask_thickness=mask_t,
+                mask_er=mask_er
             )
         else:
             # Bottom layer - reference plane is above
@@ -975,7 +1070,9 @@ def get_layer_impedance_params(pcb: PCBData, layer_name: str) -> Optional[LayerI
                 height_above=h_above,
                 height_below=h_below,
                 er_above=er_above,
-                er_below=er_below
+                er_below=er_below,
+                mask_thickness=mask_t,
+                mask_er=mask_er
             )
     else:
         # Stripline - between two reference planes
@@ -1080,14 +1177,18 @@ def calculate_impedance_for_layer(pcb: PCBData, layer_name: str, trace_width: fl
             trace_width,
             params.dielectric_height,
             params.copper_thickness,
-            params.dielectric_constant
+            params.dielectric_constant,
+            params.mask_thickness,
+            params.mask_er
         )
         if spacing > 0:
             zdiff, zodd = differential_microstrip_z0(
                 trace_width, spacing,
                 params.dielectric_height,
                 params.copper_thickness,
-                params.dielectric_constant
+                params.dielectric_constant,
+                params.mask_thickness,
+                params.mask_er
             )
             result['zdiff'] = zdiff
             result['zodd'] = zodd
@@ -1191,7 +1292,9 @@ def calculate_width_for_impedance(pcb: PCBData, layer_name: str, target_z0: floa
                 target_z0, spacing,
                 params.dielectric_height,
                 params.copper_thickness,
-                params.dielectric_constant
+                params.dielectric_constant,
+                mask_t=params.mask_thickness,
+                mask_er=params.mask_er
             )
         elif is_asymmetric_stripline(params):
             # Must match calculate_impedance_for_layer's model choice on the
@@ -1223,7 +1326,9 @@ def calculate_width_for_impedance(pcb: PCBData, layer_name: str, target_z0: floa
                 target_z0,
                 params.dielectric_height,
                 params.copper_thickness,
-                params.dielectric_constant
+                params.dielectric_constant,
+                mask_t=params.mask_thickness,
+                mask_er=params.mask_er
             )
         elif is_asymmetric_stripline(params):
             # Must match calculate_impedance_for_layer's model choice, or the

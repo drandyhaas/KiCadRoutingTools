@@ -1081,6 +1081,12 @@ class BoardInfo:
     copper_layers: List[str]
     board_bounds: Optional[Tuple[float, float, float, float]] = None  # min_x, min_y, max_x, max_y
     stackup: List[StackupLayer] = field(default_factory=list)  # ordered top to bottom
+    # The board's solder masks, {'F.Mask': (thickness mm, epsilon_r), ...}: the
+    # stackup above leaves them out (the via barrel and the drilled thickness
+    # sum it), but a mask over an outer layer lowers that layer's impedance
+    # (impedance.solder_mask_epsilon_eff). A side with no mask, or a mask of
+    # no thickness, is absent.
+    solder_masks: Dict[str, Tuple[float, float]] = field(default_factory=dict)
     # #502: the drilled board thickness in mm (board_thickness_mm): the stackup
     # entries summed, else the declared (general (thickness ...)), else None
     # (unknown -- the drill aspect-ratio floor is then inert).
@@ -2796,7 +2802,8 @@ def extract_layers(content: str) -> BoardInfo:
     return BoardInfo(layers=layers, copper_layers=copper_layers, board_bounds=bounds,
                      stackup=stackup, board_outline=(outers[0] if outers else []),
                      board_outlines=outers, board_cutouts=cutouts,
-                     board_thickness=board_thickness_mm(stackup, general_thickness(content)))
+                     board_thickness=board_thickness_mm(stackup, general_thickness(content)),
+                     solder_masks=extract_solder_masks(content))
 
 
 def _layer_table(content: str) -> Tuple[Dict[int, str], List[str]]:
@@ -2979,6 +2986,32 @@ def extract_stackup(content: str) -> List[StackupLayer]:
 
     return stackup
 
+
+
+#: KiCad's own solder-mask epsilon_r, for a mask whose stackup entry declares
+#: none (BOARD_STACKUP's DEFAULT_EPSILON_R_SOLDERMASK).
+DEFAULT_SOLDER_MASK_EPSILON_R = 3.3
+
+
+def extract_solder_masks(content: str) -> Dict[str, Tuple[float, float]]:
+    """The stackup's solder masks: ``{'F.Mask': (thickness, epsilon_r), ...}``.
+
+    Read from the same ``(stackup ...)`` block as `extract_stackup`, which
+    leaves them out. A mask without ``(epsilon_r ...)`` takes KiCad's default
+    `DEFAULT_SOLDER_MASK_EPSILON_R`; one without a thickness is left out.
+    """
+    masks: Dict[str, Tuple[float, float]] = {}
+    span = _stackup_block_span(content)
+    if span is None:
+        return masks
+    text = content[span[0]:span[1]]
+    for m in re.finditer(r'\(layer\s+"([FB]\.Mask)"', text):
+        body = text[m.end():find_matching_paren(text, m.start())]
+        t = _stackup_number(body, 'thickness')
+        if t > 0:
+            er = _stackup_number(body, 'epsilon_r')
+            masks[m.group(1)] = (t, er if er > 0 else DEFAULT_SOLDER_MASK_EPSILON_R)
+    return masks
 
 #: Chord sag at which `board_bounds` reads an Edge.Cuts arc, on both parse paths
 #: (#1700). Coarser than the rings (`EDGE_CHORD_EPS`), so a ring may stand this
@@ -9749,6 +9782,7 @@ def build_pcb_data_from_board(board, guide_layer: str = "User.1",
         board_bounds=board_bounds,
         stackup=stackup,
         board_thickness=board_thickness_mm(stackup, _general_thickness_from_pcbnew(board)),
+        solder_masks=_extract_solder_masks_from_pcbnew(board, to_mm),
         board_outline=board_outline,
         board_outlines=board_outlines,
         board_cutouts=board_cutouts
@@ -11187,6 +11221,36 @@ def _extract_stackup_from_pcbnew(board, to_mm):
     return stackup
 
 
+
+def _extract_solder_masks_from_pcbnew(board, to_mm) -> Dict[str, Tuple[float, float]]:
+    """`extract_solder_masks` for a live board: the stackup descriptor's
+    F.Mask/B.Mask items, else the board file's text."""
+    masks: Dict[str, Tuple[float, float]] = {}
+    try:
+        for item in board.GetDesignSettings().GetStackupDescriptor().GetList():
+            try:
+                name = item.GetLayerName()
+                if name not in ('F.Mask', 'B.Mask'):
+                    continue
+                t = to_mm(item.GetThickness(0))
+                if t > 0:
+                    er = getattr(item, 'GetEpsilonR', lambda k: 0.0)(0)
+                    masks[name] = (t, er if er > 0 else DEFAULT_SOLDER_MASK_EPSILON_R)
+            except Exception:
+                continue
+        if masks:
+            return masks
+    except Exception:
+        pass
+    try:
+        board_filename = board.GetFileName()
+        if board_filename:
+            with open(board_filename, 'r', encoding='utf-8') as f:
+                return extract_solder_masks(f.read())
+    except Exception:
+        pass
+    return masks
+
 def _general_thickness_from_pcbnew(board) -> Optional[float]:
     """The board file's ``(general (thickness ...))``, as the text parser reads
     it (#502). Not ``GetBoardThickness()``: that answers KiCad's 1.6 mm default
@@ -11501,6 +11565,11 @@ def compare_pcb_data(from_board: 'PCBData', from_file: 'PCBData', tolerance: flo
             if abs(vb - vf) > _tol:
                 diffs.append(f"Stackup layer {i} {sb.name!r} {_attr}: "
                              f"board={vb!r} file={vf!r}")
+
+    for _mk in sorted(set(bi_b.solder_masks) | set(bi_f.solder_masks)):
+        mb, mf = bi_b.solder_masks.get(_mk), bi_f.solder_masks.get(_mk)
+        if mb is None or mf is None or any(abs(a - b) > 1e-6 for a, b in zip(mb, mf)):
+            diffs.append(f"Solder mask {_mk}: board={mb} file={mf}")
 
     # --- Compare nets (net 0 = unconnected pseudo-net; one path may list it) ---
     board_net_ids = set(from_board.nets.keys()) - {0}
