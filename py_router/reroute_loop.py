@@ -179,7 +179,12 @@ def run_reroute_loop(
             # Never trade a bigger net for a smaller one: a squatter that
             # can lose more connections (coming back partial) than the
             # restore gains across all the victim's legs is not ripped.
-            if outweighing_squatters(pcb_data, _own0, _owners0):
+            _big0 = outweighing_squatters(pcb_data, _own0, _owners0)
+            if _big0:
+                print(f"  victim-priority restore (#622): squatter(s) "
+                      f"{len(_big0)} outweigh victim "
+                      f"{pcb_data.nets[_vid].name if _vid in pcb_data.nets else _vid}"
+                      f" -- not ripped")
                 continue
             state.victim_authority_used.add(_vid)
             _vname = (pcb_data.nets[_vid].name
