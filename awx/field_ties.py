@@ -512,8 +512,9 @@ def floors_to_drawn(board, tracks, vias):
 
 def pieces_of(tracks, vs, cut=None):
     """the copper a pass kept (`tracks`, `vs` as _pass returns them) in PIECES: [[its tracks and vias]]. A piece:
-    tracks and vias of one net that share an end -- but not an end `cut(net id, x, y)` names (one on a pad of the
-    net: a rail run pad to pad is a piece a span, and where a span is in the way the span goes, not the rail)"""
+    tracks and vias of one net that share an end -- but not an end `cut(net id, x, y, layer)` names (one on a pad of
+    the net: a rail run pad to pad is a piece a span, and where a span is in the way the span goes, not the rail).
+    `layer`: a track end's layer; None for a via's, whose barrel stands on every layer"""
     items = [('s', t) for t in tracks] + [('v', v) for v in vs]
     par = list(range(len(items)))
 
@@ -525,9 +526,10 @@ def pieces_of(tracks, vs, cut=None):
     node = {}
     for i, (k, o) in enumerate(items):
         ends = [o['start'], o['end']] if k == 's' else [(o['x'], o['y'])]
+        lay = o.get('layer') if k == 's' else None
         for x, y in ends:
             key = (o['net_id'], round(x, 3), round(y, 3))
-            if cut is not None and cut(o['net_id'], x, y):
+            if cut is not None and cut(o['net_id'], x, y, lay):
                 continue
             if key in node:
                 par[find(i)] = find(node[key])

@@ -1500,13 +1500,18 @@ def _packs(path, sj, parts):
 
 
 def _on_pad(pcb):
-    """field_ties.pieces_of's `cut` on `pcb`: whether a point is on a pad of the net named"""
+    """field_ties.pieces_of's `cut` on `pcb`: whether a point is on a pad of the net named, ON THE LAYER named (a
+    track's end; None for a via's, whose barrel meets a pad on any layer). A joint of two inner-layer tracks beneath a
+    pad on an outer layer is no contact with it: read as one, a tie's piece split there, and its take-out left the
+    other half standing"""
+    from net_queries import pad_on_layer
     on_ = collections.defaultdict(list)
     for fp_ in pcb.footprints.values():
         for q in fp_.pads:
             on_[q.net_id].append(q)
-    return lambda nid_, x_, y_: any(abs(x_ - q.global_x) <= q.size_x / 2 + 1e-6
-                                    and abs(y_ - q.global_y) <= q.size_y / 2 + 1e-6 for q in on_.get(nid_, ()))
+    return lambda nid_, x_, y_, layer_=None: any(
+        abs(x_ - q.global_x) <= q.size_x / 2 + 1e-6 and abs(y_ - q.global_y) <= q.size_y / 2 + 1e-6
+        and (layer_ is None or pad_on_layer(q, layer_)) for q in on_.get(nid_, ()))
 
 
 def _cage_ties(pcb, path, keys, pieces, names, no_site=()):
