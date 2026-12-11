@@ -1077,8 +1077,16 @@ took the one place the finger beside it had for its own, and that net shipped op
 1 net open against 2. And a finger of a net poured on no layer the finger stands on (a ground finger, joined to its
 planes by a via alone) keeps its WAY TO THAT VIA: its column on its own layer, from its inner end to the end of its via
 place, closed to other nets' tracks (`finger_band` `place`): a pair from the fingers beside it ran across that column
-just past its tip and the finger shipped open; with the ways the chain shipped none. Off by default; the bus chain
-sets it (`awx_settings.CHAIN_ENV`).
+just past its tip and the finger shipped open; with the ways the chain shipped none. So does every finger another net
+faces, whose net leads anywhere, where its column is at least `net_keepouts.FINGER_WAY_MIN_COLUMN_MM` (0.85 mm)
+wide -- room for its track to run on past a via of the facing finger's net in its via place: the facing finger's exit
+keeps its via off the first millimetre too, so its one way off is the same. Measured on a 4-layer board with a 1 mm
+pitch whose ground and supply fingers' tracks turned across the columns beside them just past their tips, the plain
+autoroute shipped 4 nets open with the exits (three signals and a pair's leg at the connector) and none without; with
+these ways it ships none. In a narrower column that via closes the column, and a finger facing a pair has to step into
+a neighbour's column past the pair's vias, the fingers beside it stepping aside with it, so there no signal finger
+keeps a way. A finger alone on its net leads nowhere and keeps none. Off by default; the bus chain sets it
+(`awx_settings.CHAIN_ENV`).
 
 **Planning the nets together (opt-in, `KICAD_PLAN_TOGETHER=1`).** Routed one after another, each net takes the way
 that is best for it alone, and on a crowded board the ways close regions on one another: each net routes alone, and
