@@ -536,8 +536,14 @@ replace the legs as laid only where they clear every other net's copper, filled
 copper graphics, the board edge and every keep-out. The pair is then routed
 again under the second search, first with its bare-pad target swap (laid for
 the legs as they were) in place, then without it, to the bare pads as the
-#142 retry routes a pair. It is kept on the same terms as the second search's
-route: coupled, complete, no swap, clean. Kept, the mirrored legs ship as this
+#142 retry routes a pair. Where none of those tries finds a coupled route
+(the legs' ends walled in by the escape row's other legs, on every layer), the
+same tries are made once more with the pair's last resort in its own turn, the
+hybrid escape, laid from the legs in the other order: its coupled middle now
+leaves with the hand the far end needs. It comes after every coupled try, so a
+pair one of them couples is routed exactly as without it. Either way the pair
+is kept on the same terms as the second search's route: coupled, complete, no
+swap, clean. Kept, the mirrored legs ship as this
 run's copper and the legs as laid leave the output. Otherwise the board is put
 back exactly as it was, hybrid and legs:
 
