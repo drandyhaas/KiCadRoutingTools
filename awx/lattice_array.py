@@ -935,6 +935,130 @@ def fan_depth(n, pitch, rules):
     return best
 
 
+# (A STACKED TWIN: another part on the other outer copper side whose pads lie over this part's in projection -- an
+# alternate footprint of the same part at the same place, a connector stacked under another. Its pins need their way
+# out, and their fan's vias, in the very room in front of this part's faces: no pad of its is a destination of this
+# part's lanes (lane_dest_pads), and QfnArray keeps the SHARED AREA -- its pads and their starts (twin_area) -- from
+# every via of this part and every track of this part off its pads' layer, so the two leave on their own layers, each
+# laid in turn, in either order, neither in the other's way. A part of fewer than TWIN_MIN_PADS surface pads is no
+# twin (a decoupling cap under the part), nor one whose pads lie over fewer than TWIN_MIN_OVER of this part's, or
+# fewer than a TWIN_SHARE of the smaller part's)
+TWIN_MIN_PADS = 6
+TWIN_MIN_OVER = 4
+TWIN_SHARE = 0.25
+
+
+def _surface_copper(fp):
+    """a part's surface pads with copper -- no hole: a plated pin's copper stands on every layer, no one side's"""
+    return [p for p in fp.pads if p.pad_type != 'np_thru_hole' and not p.drill and p.size_x > 0 and p.size_y > 0]
+
+
+def _box(ps):
+    return (min(p.global_x - p.size_x / 2 for p in ps), min(p.global_y - p.size_y / 2 for p in ps),
+            max(p.global_x + p.size_x / 2 for p in ps), max(p.global_y + p.size_y / 2 for p in ps))
+
+
+def stacked_twins(pcb, ref):
+    """the parts STACKED on part `ref` from the other outer copper side (this module's note above), a sorted tuple of
+    references; memoised on the board"""
+    memo = pcb.__dict__.setdefault('_stacked_twins', {})
+    if ref in memo:
+        return memo[ref]
+    cu = list(pcb.board_info.copper_layers)
+    fp = pcb.footprints.get(ref)
+    out = []
+    mine = _surface_copper(fp) if fp is not None else []
+    if mine and len(cu) > 1 and fp.layer in (cu[0], cu[-1]):
+        a = _box(mine)
+        for r_, o in sorted(pcb.footprints.items()):
+            if r_ == ref or o.layer not in (cu[0], cu[-1]) or o.layer == fp.layer:
+                continue
+            theirs = _surface_copper(o)
+            if len(theirs) < TWIN_MIN_PADS:
+                continue
+            b = _box(theirs)
+            if b[0] >= a[2] or a[0] >= b[2] or b[1] >= a[3] or a[1] >= b[3]:
+                continue
+            over = sum(1 for p in mine if any(abs(p.global_x - q.global_x) < (p.size_x + q.size_x) / 2 - 1e-6
+                                              and abs(p.global_y - q.global_y) < (p.size_y + q.size_y) / 2 - 1e-6 for q in theirs))
+            if over >= max(TWIN_MIN_OVER, TWIN_SHARE * min(len(mine), len(theirs))):
+                out.append(r_)
+    memo[ref] = tuple(out)
+    return memo[ref]
+
+
+def lane_dest_pads(pcb, ref, net_id):
+    """the pads a lane of part `ref` on net `net_id` may be headed for: its net's pads on another part -- a stacked
+    twin's (stacked_twins) left out: the twin's pin of a net it shares is the same end of that net, where this part's
+    pin stands, and the route after joins the two"""
+    if not net_id or net_id not in pcb.nets:
+        return []
+    tw = stacked_twins(pcb, ref)
+    return [q for q in pcb.nets[net_id].pads if q.component_ref != ref and q.component_ref not in tw]
+
+
+def _pad_shape(p):
+    import shapely
+    from shapely import affinity
+    b = shapely.box(p.global_x - p.size_x / 2, p.global_y - p.size_y / 2, p.global_x + p.size_x / 2, p.global_y + p.size_y / 2)
+    return affinity.rotate(b, p.rect_rotation, origin=(p.global_x, p.global_y)) if abs(p.rect_rotation or 0.0) > 1e-6 else b
+
+
+def _start_shape(p, d, depth):
+    """the band a pin's lane leaves its pad along: from the pad's outer end on way d, `depth` out, the pad's width
+    across"""
+    import shapely
+    hx, hy = p.size_x / 2, p.size_y / 2
+    x0, y0 = p.global_x + d[0] * hx, p.global_y + d[1] * hy
+    x1, y1 = x0 + d[0] * depth, y0 + d[1] * depth
+    if d[0]:
+        return shapely.box(min(x0, x1), p.global_y - hy, max(x0, x1), p.global_y + hy)
+    return shapely.box(p.global_x - hx, min(y0, y1), p.global_x + hx, max(y0, y1))
+
+
+def twin_area(pcb, ref, rules):
+    """THE SHARED AREA of part `ref` and its stacked twins (stacked_twins), a shapely geometry or None: each twin's
+    surface pads, every net's, and each pin's START -- its lane's way out of its row, away from the twin's middle, to
+    its face's fan depth (fan_depth, by the run's rules), and a supply pin's (a poured net's, the exposed pad's, a net of
+    more than one of its pins: QfnArray's supply nets) inward as far too, where its stub, strap and via go in -- where
+    lattice_array models the twin as a row part; else along the pad's longer axis, away from the twin's middle, a via's
+    bar out"""
+    tw = stacked_twins(pcb, ref)
+    if not tw:
+        return None
+    import shapely
+    w = max(rules['fan_track'], rules['track'])
+    vneed = rules['via_size'] / 2 + rules['clearance'] + w / 2
+    zone_nets = {z.net_id for z in (pcb.zones or []) if z.net_id}
+    parts = []
+    for r_ in tw:
+        o = pcb.footprints[r_]
+        ps = _surface_copper(o)
+        g = qfn_geometry(o)
+        face_of = {id(p): f for f, fps in (g['faces'].items() if g else ()) for p in fps}
+        depth = {f: fan_depth(len(fps), g['pitch'][1] if f in 'WE' else g['pitch'][0], rules)[0]
+                 for f, fps in (g['faces'].items() if g else ())}
+        cx, cy = (g['c'] if g else ((_box(ps)[0] + _box(ps)[2]) / 2, (_box(ps)[1] + _box(ps)[3]) / 2))
+        supply = set()
+        if g:
+            cnt = collections.Counter(p.net_id for fps in g['faces'].values() for p in fps if p.net_id)
+            supply = zone_nets | ({g['ep'].net_id} if g['ep'] is not None and g['ep'].net_id else set()) | {n for n, c_ in cnt.items() if c_ > 1}
+        for p in ps:
+            parts.append(_pad_shape(p))
+            f = face_of.get(id(p))
+            if f is not None:
+                parts.append(_start_shape(p, _NRM[f], depth[f]))
+                if p.net_id and p.net_id in supply:
+                    parts.append(_start_shape(p, (-_NRM[f][0], -_NRM[f][1]), depth[f]))
+            elif g is None:
+                if p.size_x >= p.size_y:
+                    d = (1 if p.global_x >= cx else -1, 0)
+                else:
+                    d = (0, 1 if p.global_y >= cy else -1)
+                parts.append(_start_shape(p, d, vneed))
+    return shapely.union_all(parts)
+
+
 class QfnArray(Array):
     """A ROW PART'S LATTICE: the rectangle from its middle out to a BOUNDARY some way past its pads, a uniform lattice
     -- FINE, m points between two via sites, m an even split of the pin pitch near the run's grid (2 m points a pitch:
@@ -992,10 +1116,11 @@ class QfnArray(Array):
         self.pin_face = {p.pad_number: f for f, ps in faces.items() for p in ps}
         if lanes is None:
             # (a lane is a signal pin's whose net has a pad on another part -- the lanes QfnLanes lays: a pin whose net
-            # has no pad elsewhere -- a no-connect pin with a net of its own -- has no lane, and so no corridor: its
-            # pad keeps every lane off as every other pad does)
+            # has no pad elsewhere -- a no-connect pin with a net of its own, or one whose only other pad is a stacked
+            # twin's (lane_dest_pads) -- has no lane, and so no corridor: its pad keeps every lane off as every other
+            # pad does)
             lanes = {p.pad_number for ps in faces.values() for p in ps if p.net_id and p.net_id not in self.supply_nets
-                     and any(q.component_ref != ref for q in (pcb.nets[p.net_id].pads if p.net_id in pcb.nets else ()))}
+                     and lane_dest_pads(pcb, ref, p.net_id)}
         self.lane_pins = set(lanes)
         # ---- THE BOUNDARY, a side at a time: past the rows' outer ends by the fan's depth at least; out to the room the
         # board leaves clear in front of the side, as far as twice the fan's depth -- and, where `dests` are given (each
@@ -1005,6 +1130,15 @@ class QfnArray(Array):
         R0x = max([r0[f] for f in 'WE' if f in r0] or [max(abs(p.global_x - cx) + p.size_x / 2 for p in self.pads)])
         R0y = max([r0[f] for f in 'NS' if f in r0] or [max(abs(p.global_y - cy) + p.size_y / 2 for p in self.pads)])
         self.fans = {f: fan_depth(len(ps), self.pty if f in 'WE' else self.ptx, rules) for f, ps in faces.items()}
+        # ---- A STACKED TWIN'S ROOM (twin_area): kept from every via of this part and every track off its pads' layer
+        # (_keep_out); the pins whose pad or start stands in it -- their lanes leave it on the pads' layer
+        # (lattice_qfn's pairs: their legs in their pins' order, a swap left to the route)
+        self.twins = stacked_twins(pcb, ref)
+        self.twin_area = twin_area(pcb, ref, rules) if self.twins else None
+        self.twin_pins = frozenset()
+        if self.twin_area is not None:
+            self.twin_pins = frozenset(p.pad_number for f, ps in faces.items() for p in ps
+                                       if self.twin_area.intersects(_start_shape(p, _NRM[f], self.fans[f][0]).union(_pad_shape(p))))
         Dx = max([self.fans[f][0] for f in 'WE' if f in self.fans] or [0.0])
         Dy = max([self.fans[f][0] for f in 'NS' if f in self.fans] or [0.0])
         D_ = {f: (self.fans[f][0] if f in self.fans else (Dx if f in 'WE' else Dy)) for f in 'NESW'}
@@ -1162,8 +1296,28 @@ class QfnArray(Array):
         (check_drc.board_edge_geometry: its outline, cut-outs, milled contours): no point a track's centre stands on
         off the board or nearer an edge than the track's half and the edge clearance (rules 'edge'), and no via site
         nearer one than the via's half and it -- a part whose face stands at the edge keeps its lattice on the board
-        where the room in front of it is less than its fan's depth"""
+        where the room in front of it is less than its fan's depth; and A STACKED TWIN'S ROOM (twin_area)"""
         Array._keep_out(self, pcb, rules)
+        if getattr(self, 'twin_area', None) is not None:
+            # (A STACKED TWIN'S ROOM: no via of this part nearer it than the via's half and the clearance -- its own net's
+            # neither, a via in the twin's pad being one in a pad of a part this lattice does not lay --, and no track
+            # of this part's on another layer than its pads' nearer it than the track's half and the clearance)
+            import shapely
+            r_t = max(rules['fan_track'], rules['track']) / 2 + rules['clearance'] - 1e-6
+            r_v = rules['via_size'] / 2 + rules['clearance'] - 1e-6
+            X, Y = np.asarray(self.X, float), np.asarray(self.Y, float)
+            gi, gj = np.meshgrid(np.arange(len(X)), np.arange(len(Y)), indexing='ij')
+            gi, gj = gi.ravel(), gj.ravel()
+            d_ = shapely.distance(self.twin_area, shapely.points(X[gi], Y[gj]))
+            hit = {(int(i_), int(j_)) for i_, j_ in zip(gi[d_ < r_t], gj[d_ < r_t])}
+            for l_ in self.free:
+                if l_ != self.pad_layer:
+                    self.free[l_].difference_update(hit)
+            ko = {(int(i_), int(j_)) for i_, j_ in zip(gi[d_ < r_v], gj[d_ < r_v])}
+            self.site_ok -= ko
+            for q in ko:
+                self.site_nets.pop(q, None)
+            self.ko_sites = frozenset(self.ko_sites | ko)
         from check_drc import board_edge_geometry
         rings, outer, cutouts = board_edge_geometry(pcb.board_info, rect_ring=True)
         if not rings or not outer:

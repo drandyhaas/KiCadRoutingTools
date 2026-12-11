@@ -25,7 +25,11 @@ layer's family is headed for its place in that layer's order round the boundary,
 where their exits stand in the other order than their places.
 PARTNERS: a part whose nets go to another row part with a lattice of its own keeps to its half of the room between the
 two (QfnArray's partners), and takes where the other's lattice left a net for that lane's destination (`ends`). The
-route after the lattices joins the two ends: awx/qfn_lattice.py lays the lattices in turn and writes the board."""
+route after the lattices joins the two ends: awx/qfn_lattice.py lays the lattices in turn and writes the board.
+STACKED TWINS: a part stacked on this one from the other side (lattice_array.stacked_twins) is no destination of its
+lanes, and its room -- its pads and their starts -- takes no via of this part and no track off the pads' layer
+(lattice_array.twin_area, QfnArray._keep_out): the lanes leave it on the pads' layer, a pair's legs in their pins'
+order, the swap and the change of layer its destination asks left to the route (left_to_route)."""
 import collections
 import math
 import os
@@ -234,7 +238,7 @@ class QfnLanes:
         # (each pin's destination, the nearest pad of its net on another part: the boundary grows toward them)
         dests = {}
         for p in pcb.footprints[ref].pads:
-            oth = [q for q in (pcb.nets[p.net_id].pads if p.net_id in pcb.nets else ()) if q.component_ref != ref]
+            oth = RE.lane_dest_pads(pcb, ref, p.net_id)
             if p.net_id and oth:
                 q = min(oth, key=lambda q: (math.hypot(q.global_x - p.global_x, q.global_y - p.global_y), q.component_ref))
                 dests[p.pad_number] = (q.global_x, q.global_y)
@@ -248,7 +252,7 @@ class QfnLanes:
         for p in R.pads:
             if p.pad_number not in R.lane_pins or not p.net_id:
                 continue
-            oth = [q for q in pcb.nets[p.net_id].pads if q.component_ref != ref]
+            oth = RE.lane_dest_pads(pcb, ref, p.net_id)
             if not oth:
                 continue
             k = p.net_name or str(p.net_id)
@@ -272,6 +276,8 @@ class QfnLanes:
         self.pairs, self.mate, self.pair_why, self.pair_geo, self.pair_sg, self.pair_swap = [], {}, {}, {}, {}, {}
         self.together, self.tube_for, self.only, self.pair_first, self.pair_note, self._geo = set(), {}, {}, {}, {}, {}
         self.pin_hand, self.unpin = {}, False
+        self.left_to_route = {}                     # (a pair in a stacked twin's room: what its legs leave to the route)
+        self.hold = {}                              # (...and the layer its legs leave on, the pads')
         self.front_for, self._front = {}, {}         # (lay_pair: a first leg -> its mate, kept off the mate's front)
         if PAIRS:
             self.read_pairs(pcb, rules)
@@ -541,6 +547,16 @@ class QfnLanes:
             self.pin_hand[key] = hp
             # (`cross`: whether its legs cross here, asked -- else read off its destinations)
             h = (-hp if self.cross_asked[key] else hp) if key in self.cross_asked else self.arrival_hand(pn, nn)
+            if self.pad[pn].pad_number in R.twin_pins and self.pad[nn].pad_number in R.twin_pins:
+                # (A PAIR IN A STACKED TWIN'S ROOM -- lattice_array.twin_area: no via of this part there, so its legs
+                # leave it on the pads' layer in their pins' order; the swap its destination asks, and the change to
+                # its destination's layer, are the route's, past the twin's room -- reported, not a fault)
+                left = (['the polarity swap'] if h * hp < 0 else []) + (
+                    ['the change of layer'] if {self.pad_dest.get(pn), self.pad_dest.get(nn)} - {None, R.pad_layer} else [])
+                if left:
+                    self.left_to_route[key] = left
+                h = hp
+                self.hold[pn] = self.hold[nn] = R.pad_layer
             self.pair_sg[key] = -h
             self.pair_swap[key] = h * hp < 0
 
@@ -616,6 +632,8 @@ class QfnLanes:
         dl = self.pad_dest.get(key[0])
         if dl is None or dl != self.pad_dest.get(key[1]) or (self.pair_swap[key] and dl == self.R.pad_layer):
             return None
+        if self.pad[key[0]].pad_number in self.R.twin_pins and self.pad[key[1]].pad_number in self.R.twin_pins:
+            return None             # (in a stacked twin's room: on the pads' layer, the change the route's -- read_pairs)
         return dl
 
     def room_beside(self, L, side, lo, hi):
@@ -841,6 +859,8 @@ class QfnLanes:
             was, sn = self.est(), self.snap()
             best, tries = None, {}
             lays = list(dict.fromkeys([E[x][0] for x in key if x in E] + list(self.lays))) if quick else self.lays
+            if key[0] in self.hold:
+                lays = [self.hold[key[0]]]
             for Lp in lays:
                 if quick and best is not None and best[0] < was and best[3] is None:
                     break
@@ -1294,7 +1314,8 @@ class QfnLanes:
                     c += (FL.FRONT2 - FL.TIGHT) * (nr & rig[None, :]).sum(axis=1)
             if self.pairs:
                 c += self.pair_price(k, L, dict(oth))
-            if self.only.get(k) is not None and L != self.only[k]:
+            lim = self.only.get(k) if self.only.get(k) is not None else self.hold.get(k)
+            if lim is not None and L != lim:
                 c += 200.0
             tables[L] = c
             return c
@@ -1419,7 +1440,7 @@ class QfnLanes:
             if cur:
                 runs_.append(cur)
             for run in runs_:
-                oth = [q for q in pcb.nets[run[0].net_id].pads if q.component_ref != self.ref]
+                oth = RE.lane_dest_pads(pcb, self.ref, run[0].net_id)
                 if not oth:
                     continue
                 p, q = min(((p_, q_) for p_ in run for q_ in oth),
@@ -1886,6 +1907,8 @@ class QfnLanes:
                     # (whether its legs cross inside, as laid: the hand they leave with against their pins')
                     xy_ = [R.xy(R.routes[self.name[x]]['exit'][1]) for x in key]
                     rec['legs_cross'] = hand(RE._NRM[R.face_of[R.routes[self.name[pn]]['exit'][1]]], *xy_) * self.pin_hand[key] < 0
+            if key in self.left_to_route:
+                rec['left_to_route'] = list(self.left_to_route[key])
             rec['ok'] = st_ is None
             if st_ or not rec['together']:
                 note = self.pair_note.get(key)
