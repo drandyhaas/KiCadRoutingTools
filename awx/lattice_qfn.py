@@ -428,6 +428,7 @@ class QfnLanes:
         self.name = {k: 'L:' + k for k in self.lanes}
         self.key_of = {v: k for k, v in self.name.items()}
         self.EXIT_MEMO = {}
+        self._routed, self._canon = {}, {}           # (route_k's answers, by the state and the asking)
 
     def cap_rooms(self, pcb, plane_nets, rules, vneed, tt):
         """CAP_ROOM: (points kept from every lane, {(ref, pad): site}) -- each surface pad of a poured net on another part
@@ -1431,7 +1432,39 @@ class QfnLanes:
     def route_k(self, name, pad, net, inn, exit_cost, forbid, push=False, keep=(), k=None, open_idx=None):
         """lattice_ends.route for lane k (None: another net's way), with the fan sites of the lanes not laid yet kept
         from it beneath the pads' layer (HOLD_UNLAID_SITES), and `open_idx` -- points only the way's own pin keeps a
-        track off -- open to it"""
+        track off -- open to it.
+        ASKED ONCE: the route is a function of the state -- every way laid (its points and via), the sites kept, the pairs
+        laid together -- and of the asking (the way, its lane, the layers, the points forbidden, push, the ways kept, the
+        points opened; its exit's price is the lane's, read off the state and its layer asked: make_exit): an asking
+        that repeats one on the same state is answered as it was (more than half of a part's do in the passes after the
+        first). Counted as asked all the same (N_ROUTE)."""
+        key = self._route_key(name, pad, inn, forbid, push, keep, k, open_idx)
+        got = self._routed.get(key, self)
+        if got is not self:
+            FL.N_ROUTE[0] += 1
+            return None if got is None else {'cost': got[0], 'pts': list(got[1]), 'via': got[2], 'exit': got[3]}
+        r = self._route_k(name, pad, net, inn, exit_cost, forbid, push=push, keep=keep, k=k, open_idx=open_idx)
+        self._routed[key] = None if r is None else (r['cost'], tuple(r['pts']), r['via'], r['exit'])
+        return r
+
+    def _route_key(self, name, pad, inn, forbid, push, keep, k, open_idx):
+        """the state and the asking route_k's answer is a function of, as one hashable key (its parts interned: one copy
+        of each way and each forbidden set however often they recur)"""
+        R, canon = self.R, self._canon
+        ways = []
+        for n_, r in R.routes.items():
+            w_ = (n_, tuple(r['pts']), r['via'])
+            ways.append(canon.setdefault(w_, w_))
+        ways.sort()
+        fb = frozenset(forbid)
+        fb = canon.setdefault(fb, fb)
+        return (tuple(ways), tuple(sorted(R.resv.match.items())), tuple(sorted(R.coupled.items())) if R.coupled else (),
+                tuple(sorted(self.together)), self.unpin, tuple(sorted(self.tube_for.items())),
+                name, pad.pad_number, tuple(inn), fb, bool(push), tuple(keep), k,
+                None if open_idx is None else tuple(open_idx.tolist()), self.only.get(k) if k is not None else None)
+
+    def _route_k(self, name, pad, net, inn, exit_cost, forbid, push=False, keep=(), k=None, open_idx=None):
+        """route_k's asking, answered"""
         R = self.R
         held_idx = None
         # (a pair laid together is moved by no other lane; a pair's second leg moves not its first, and keeps to its tube)
