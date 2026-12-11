@@ -26,6 +26,8 @@ it in a shuffled order.
 9. A LONG PAD (a 6 mm finger of no net on the pads' layer, its inner end 0.7 mm in front of the west pads, its centre
    past the lattice's box): the lattice reads it (QfnArray._pads_near: a pad whose copper reaches the box) -- laid by
    the lattice, DRC-clean; before, the lattice did not see it, its copper crossed the finger and the step fell back.
+10. THE ESCALATION HOLDS THE CLASS: a part whose nets carry a net class above the step's clearance is laid at that
+   class, and the rungs it is laid again at step down the track and the via, never the clearance below it.
 6. A SECOND STEP ON A PART THE LATTICE LAID lays nothing (path `already-laid`, the board passed through), whatever its
    --nets -- the step before recorded the part in the output's project (`qfn_lattice_parts`). The witness: with that
    record taken out of the project the same step lays the lattice again.
@@ -378,6 +380,17 @@ def long_pad(td, raw, spec):
        [(x.get('type'), x.get('message', '')[:80]) for x in rows[:4]])
 
 
+def rungs_hold_the_class():
+    print('10. the lattice\'s escalation never takes a lane below its net class')
+    from qfn_fanout.lattice_method import _rungs
+    sizes = dict(clearance=0.2, track_width=0.2, via_diameter=0.6, via_drill=0.3)
+    free = _rungs(4, sizes)
+    ok('the policy gives rungs below the step\'s clearance', any(r['clearance'] < 0.2 for r in free), free)
+    held = _rungs(4, sizes, clearance_floor=0.2)
+    ok('...and none below the class with the floor', held and all(r['clearance'] >= 0.2 - 1e-9 for r in held), held)
+    ok('...while the track and via still step down', any(r['track_width'] < 0.2 or r['via_diameter'] < 0.6 for r in held), held)
+
+
 def main():
     with tempfile.TemporaryDirectory() as td:
         raw, spec = bench(td)
@@ -391,6 +404,7 @@ def main():
         pad_override(raw, spec)
         notched(td, raw, spec)
         long_pad(td, raw, spec)
+    rungs_hold_the_class()
     print(f'\n{len(FAILS)} failure(s)' + (': ' + '; '.join(FAILS) if FAILS else ''))
     return 1 if FAILS else 0
 

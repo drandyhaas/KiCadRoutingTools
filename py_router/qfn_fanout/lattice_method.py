@@ -309,13 +309,15 @@ def _with_copper(pcb_data, tracks, vias):
     return board
 
 
-def _rungs(n_cu, sizes):
+def _rungs(n_cu, sizes, clearance_floor=0.0):
     """the step policy's rungs (fab_tiers.escalation_rungs; none under ``off``), each the step's sizes no larger than
-    the rung, distinct, the step's own sizes left out"""
+    the rung -- its clearance never below `clearance_floor`, the part's nets' net class (no lane escalates below its
+    class, as no stub does) --, distinct, the step's own sizes left out"""
     import fab_tiers
     out = []
     for r_ in fab_tiers.escalation_rungs(n_cu):
         sz = {q: min(sizes[q], float(r_[q])) for q in SIZE_KEYS}
+        sz['clearance'] = max(sz['clearance'], clearance_floor)
         if all(abs(sz[q] - sizes[q]) < 1e-9 for q in SIZE_KEYS):
             continue
         if all(any(abs(sz[q] - o[q]) > 1e-9 for q in SIZE_KEYS) for o in out):
@@ -352,9 +354,12 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
     LAST_IGNORED[:] = ignored_settings(footprint, a)
     LAST_SIZES_USED.clear()
 
+    lat_secs = [None]
+
     def stubs(fallback, why, **over):
         LAST_IGNORED.clear()            # (the stub fanout reads them all)
-        note_path(ref, 'stubs', why, fallback=fallback, secs=round(time.time() - t0, 2))
+        note_path(ref, 'stubs', why, fallback=fallback, secs=round(time.time() - t0, 2),
+                  **({'lattice_secs': lat_secs[0]} if lat_secs[0] is not None else {}))
         _say(ref)
         out = QF.stub_fanout(footprint, pcb_data, via_span=via_span, via_span_type=via_span_type, **dict(a, **over))
         LAST_PARTS[ref]['secs'] = round(time.time() - t0, 2)
@@ -405,7 +410,7 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
             rep, cop = QL.lay_part(pcb_data, ref, QL.lattice_rules(sizes, grid, board_rules), plan=True, log=quiet)
             used = None
             if rep['no_way']:
-                for sz in _rungs(n_cu, sizes):
+                for sz in _rungs(n_cu, sizes, cls_own):
                     g2 = QL.lay_part(pcb_data, ref, QL.lattice_rules(sz, grid, board_rules,
                                                                      handoff=sizes['clearance'] + sizes['track_width']),
                                      plan=True, log=quiet)
@@ -414,8 +419,9 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
                     if not rep['no_way']:
                         break
     except Exception as e:                                          # noqa: BLE001
+        lat_secs[0] = round(time.time() - lat_t0, 2)
         return stubs('error', f'the lattice raised {type(e).__name__}: {e}'[:300])
-    lat_secs = round(time.time() - lat_t0, 2)
+    lat_secs[0] = round(time.time() - lat_t0, 2)
     at = used or sizes
     if rep.get('audit'):
         return stubs('audit', f"the lattice's own audit found {rep['audit']} fault(s) in its state; its copper dropped")
@@ -475,7 +481,7 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
     pairs = rep.get('pairs') or {}
     note_path(ref, 'lattice+stubs' if stubbed else 'lattice',
               'the lattice laid the part' + (', the stub fanout the lanes it left with no way' if stubbed else ''),
-              secs=round(time.time() - t0, 2), lattice_secs=lat_secs, lanes=rep['lanes'],
+              secs=round(time.time() - t0, 2), lattice_secs=lat_secs[0], lanes=rep['lanes'],
               out=rep['lanes'] - len(no_way), no_way=no_way, stubbed=stubbed, open=still, vias=rep['vias'],
               supply_vias=rep['supply']['vias'], cross=rep['cross'],
               pairs=len(pairs), pairs_together=sum(1 for v in pairs.values() if v.get('ok') and v.get('together')),
