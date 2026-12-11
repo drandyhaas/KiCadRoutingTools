@@ -20,7 +20,9 @@ balls of one ball array the step served, neither leg a net the step handed on (i
 not electrically short (the pair step's own test, diff_pair_multipoint.diff_pair_is_short): the pairs the chain would
 fan out again -- but a pair whose far end is a part with surface pads on both outer faces (card-edge fingers, read off
 its pads, `two_faced`): the chain's finger rules lay that end and its way, and a tooth at the array gave the pair
-nothing there while its legs, laid single-ended, took the fingers' room from the other nets to them. Its direction: a face of the array on the pair's own half of it (a corner's pairs leave by the near edge
+nothing there while its legs, laid single-ended, took the fingers' room from the other nets to them; and a pair a
+skew rule of the board's matches in length against nets outside the pair (`skew_tied`: a clock among the address
+lines it is matched to): its route belongs to the length matching, which a tooth would start for it. Its direction: a face of the array on the pair's own half of it (a corner's pairs leave by the near edge
 and turn, as a human lays them, even when the far end is the other way); of two that fit, the one that leaves the
 shorter way to the far pads.
 
@@ -352,9 +354,34 @@ def pad_copper_layers(pad, layers):
     return [l for l in layers if l in pad.layers or '*.Cu' in pad.layers]
 
 
-def tooth_pairs(pcb, arrays, handed, width, gap):
+def skew_tied(board, pcb):
+    """{net id: rule name} of the nets a skew rule of the board's (its .kicad_dru's, as check_drc grades them:
+    check_drc.skew_rule_groups) matches in length against nets OUTSIDE their own differential pair -- a clock among
+    the address lines it is matched to. A rule that matches each pair's P against its own N only (within_diff_pairs)
+    ties no pair to anything"""
+    from check_drc import skew_rule_groups
+    from list_nets import find_differential_pairs
+    partner = {}
+    by = {n.name: i for i, n in pcb.nets.items() if n.name}
+    for pr in find_differential_pairs(pcb) or []:
+        p, n = (pr[0], pr[1]) if isinstance(pr, (tuple, list)) else (pr.p, pr.n)
+        p, n = by.get(getattr(p, 'name', p)), by.get(getattr(n, 'name', n))
+        if p is not None and n is not None:
+            partner[p], partner[n] = n, p
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        groups, _undecided = skew_rule_groups(board, pcb)
+    out = {}
+    for rule, members in groups:
+        ms = set(members)
+        for nid in ms:
+            if ms - {nid, partner.get(nid)}:
+                out.setdefault(nid, getattr(rule, 'name', None) or str(rule))
+    return out
+
+
+def tooth_pairs(pcb, arrays, handed, width, gap, tied=None):
     """[(ref, P name, N name)]: the pairs that get teeth (the module's WHICH PAIRS); and {(P, N): why} the pairs on an
-    array left out by the rule, for the record"""
+    array left out by the rule, for the record. TIED: skew_tied's {net id: rule}"""
     from list_nets import find_differential_pairs
     from diff_pair_multipoint import diff_pair_is_short
     by = {n.name: n for n in pcb.nets.values() if n.name}
@@ -371,6 +398,11 @@ def tooth_pairs(pcb, arrays, handed, width, gap):
                 continue
             if {p, n} & set(handed):
                 out_why[(ref, p, n)] = 'handed on by the bus step'
+                continue
+            rule = (tied or {}).get(by[p].net_id) or (tied or {}).get(by[n].net_id)
+            if rule:
+                out_why[(ref, p, n)] = (f"its length is matched to other nets (skew rule {rule}): its route is the "
+                                        f"length matching's, and a tooth fixes where it starts")
                 continue
             if diff_pair_is_short(pcb, by[p].net_id, by[n].net_id, width, gap):
                 out_why[(ref, p, n)] = 'electrically short: the pair step lays it single-ended'
@@ -649,7 +681,7 @@ def lay_teeth(board, out, before=None, arrays=(), sizes=None, board_rules=False,
         handed -= set(read_protected_nets(pro_path_for_board(before)))
     arrays = [r for r in dict.fromkeys(arrays) if r in pcb.footprints and is_array(pcb.footprints[r])]
     width, gap = ar.pair_step_sizes(board, board_rules)
-    units, out_why = tooth_pairs(pcb, arrays, handed, width, gap)
+    units, out_why = tooth_pairs(pcb, arrays, handed, width, gap, skew_tied(board, pcb))
     rec = {'teeth': [], 'left': [], 'board': None, 'width': width, 'gap': gap}
     if not units:
         rec['left'] = [dict(ref=ref, legs=[pn, nn], why=w_, rule=True) for (ref, pn, nn), w_ in sorted(out_why.items())]

@@ -10,13 +10,14 @@ half a pitch off on each axis, a track from the ball to it -- and three pairs no
   * B, stacked two rows further in, under a column whose own vias leave no pair's room, so its only way out is the
     column A's escape stands in (the ball between them has no via, as a field leaves some);
   * C, in a corner, with another net's track across both its faces' ways out on every layer;
-  * D, on the array's other edge, ending on a part with pads on both outer faces (card-edge fingers).
+  * D, on the array's other edge, ending on a part with pads on both outer faces (card-edge fingers);
+  * E, in the last rows like A, its length matched by a skew rule to another net's.
 Each far end is a pair of pads off the array.
 
 T1 THE TEETH: A gets a tooth from its balls (its escape taken up), B a tooth from the field's vias (kept), its back
    leg passing the front via, its legs at the pair step's spacing past the array with the setback clear -- B's tooth
    needs A's escape gone, and the choice holds that; C gets none, and the record names the track; D gets none, for
-   its fingers; the board grades as clean as before.
+   its fingers; E gets none, for its skew rule; the board grades as clean as before.
 T2 THE HAND-OFF: bus_handoff reads the record (`teeth`), served_pair_legs leaves A and B out of the re-fan and keeps C,
    and A and B are not handed on, so the pair step still routes them.
 T3 THE PAIR STEP GOES ON: route_diff on the teeth board routes B coupled from its tooth; on the field as the bus step
@@ -38,8 +39,13 @@ sys.path.insert(0, os.path.join(ROOT, 'py_router'))
 BAD = []
 PITCH, X0, Y0, N = 0.8, 60.0, 60.0, 8
 VIA, DRILL, TRACK, CLEAR = 0.45, 0.2, 0.1, 0.1
-NETS = {1: 'SA_P', 2: 'SA_N', 3: 'SB_P', 4: 'SB_N', 5: 'SC_P', 6: 'SC_N', 7: 'GND', 8: 'LANE', 9: 'SD_P', 10: 'SD_N'}
-PAIRS = {(3, 6): 1, (3, 7): 2, (4, 4): 3, (4, 5): 4, (0, 0): 5, (0, 1): 6, (7, 3): 9, (7, 4): 10}
+NETS = {1: 'SA_P', 2: 'SA_N', 3: 'SB_P', 4: 'SB_N', 5: 'SC_P', 6: 'SC_N', 7: 'GND', 8: 'LANE', 9: 'SD_P', 10: 'SD_N',
+        11: 'SE_P', 12: 'SE_N', 13: 'SX'}
+PAIRS = {(3, 6): 1, (3, 7): 2, (4, 4): 3, (4, 5): 4, (0, 0): 5, (0, 1): 6, (7, 3): 9, (7, 4): 10,
+         (6, 6): 11, (6, 7): 12, (7, 0): 13}
+# (E's length matched to another net's by a skew rule of the board's, beside the board as KiCad keeps it)
+DRU = ('(version 1)\n(rule MATCHED\n  (condition "A.NetName == \'SE_P\' || A.NetName == \'SE_N\' || '
+       'A.NetName == \'SX\'")\n  (constraint skew (max 1mm)))\n')
 NO_NET = {(3, 5)}
 LAYERS = ['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu']
 
@@ -79,10 +85,15 @@ def board_text(copper=True):
     # the far ends: A's and B's south of the array, C's west of it, each P then N
     xa = ball(3, 0)[0] - 0.4
     for ref, (x, y), (p, n), dx, dy in (('J1', (xa, 76.0), (1, 2), 0.5, 0.0), ('J2', (xa + 3.0, 76.0), (3, 4), 0.5, 0.0),
-                                       ('J3', (47.0, 60.2), (5, 6), 0.0, 0.5), ('J4', (80.0, 62.4), (9, 10), 0.0, 0.5)):
+                                       ('J3', (47.0, 60.2), (5, 6), 0.0, 0.5), ('J4', (80.0, 62.4), (9, 10), 0.0, 0.5),
+                                       ('J5', (68.0, 76.0), (11, 12), 0.5, 0.0)):
         # (J4 is plated on both faces, as card-edge fingers are: a third pad on the other face)
         back = ('\t\t(pad "3" smd rect\n\t\t\t(at 0 2)\n\t\t\t(size 0.3 0.6)\n\t\t\t(layers "B.Cu")\n'
                 '\t\t\t(net 0 "")\n\t\t\t(uuid "j4-b")\n\t\t)\n') if ref == 'J4' else ''
+        if ref == 'J5':
+            # (the net E is matched to ends here too)
+            back = ('\t\t(pad "3" smd rect\n\t\t\t(at 1 0)\n\t\t\t(size 0.3 0.6)\n\t\t\t(layers "F.Cu")\n'
+                    '\t\t\t(net 13 "SX")\n\t\t\t(uuid "j5-3")\n\t\t)\n')
         out.append('\t(footprint "test:PAIR"\n\t\t(layer "F.Cu")\n\t\t(uuid "%s")\n\t\t(at %s %s)\n'
                    '\t\t(property "Reference" "%s"\n\t\t\t(at 0 0)\n\t\t)\n' % (ref.lower(), x, y, ref)
                    + ''.join('\t\t(pad "%d" smd rect\n\t\t\t(at %s %s)\n\t\t\t(size 0.3 0.6)\n\t\t\t(layers "F.Cu")\n'
@@ -129,6 +140,8 @@ def main():
     teeth_b = os.path.join(work, 'teeth.kicad_pcb')
     with open(field, 'w') as f:
         f.write(board_text())
+    with open(field[:-len('.kicad_pcb')] + '.kicad_dru', 'w') as f:
+        f.write(DRU)
     with open(pre, 'w') as f:
         f.write(board_text(copper=False))
     pf = parse(field)
@@ -158,6 +171,9 @@ def main():
         left = {tuple(x['legs']): x['why'] for x in rec['left']}
         check(('SC_P', 'SC_N') in left and 'LANE' in left[('SC_P', 'SC_N')],
               f"T1: the walled pair has no tooth, and the record names what refused it (got {left})")
+        check(('SE_P', 'SE_N') in left and 'skew rule' in left[('SE_P', 'SE_N')],
+              f"T1: the pair a skew rule matches to another net has no tooth, and the record says why "
+              f"(got {left.get(('SE_P', 'SE_N'))})")
         check(('SD_P', 'SD_N') in left and 'both outer faces' in left[('SD_P', 'SD_N')],
               f"T1: the pair ending on pads plated on both faces has no tooth, and the record says why "
               f"(got {left.get(('SD_P', 'SD_N'))})")
