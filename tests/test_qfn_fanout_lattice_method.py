@@ -23,6 +23,9 @@ it in a shuffled order.
    copper on the board and the edge clearance off the notch (QfnArray: the room in front of a face read off the
    outline, and the edges kept off its points and via sites) -- laid by the lattice, DRC-clean at the floor the step
    wrote; before, its copper reached the notch and the step fell back to the stub fanout.
+9. A LONG PAD (a 6 mm finger of no net on the pads' layer, its inner end 0.7 mm in front of the west pads, its centre
+   past the lattice's box): the lattice reads it (QfnArray._pads_near: a pad whose copper reaches the box) -- laid by
+   the lattice, DRC-clean; before, the lattice did not see it, its copper crossed the finger and the step fell back.
 6. A SECOND STEP ON A PART THE LATTICE LAID lays nothing (path `already-laid`, the board passed through), whatever its
    --nets -- the step before recorded the part in the output's project (`qfn_lattice_parts`). The witness: with that
    record taken out of the project the same step lays the lattice again.
@@ -338,6 +341,43 @@ def notched(td, raw, spec):
        [(x.get('type'), x.get('message', '')[:80]) for x in rows[:4]])
 
 
+def long_pad(td, raw, spec):
+    print('9. a long pad whose copper reaches the lattice from afar: the lattice reads it')
+    ref = spec['ref']
+    pcb = parse(raw)
+    fp = pcb.footprints[ref]
+    cy = sum(q.global_y for q in fp.pads) / len(fp.pads)
+    x_w = min(q.global_x - q.size_x / 2 for q in fp.pads)
+    layer = next(l_ for q in fp.pads for l_ in q.layers if l_ in pcb.board_info.copper_layers)
+    # (a 6 mm finger on the pads' layer, of no net, its inner end 0.7 mm in front of the west pads: its centre stands
+    # 3.7 mm out, past the lattice's box and its margin)
+    ln, gap = 6.0, 0.7
+    x = x_w - gap - ln / 2
+    blk = (f'  (footprint "Test:Finger" (layer "{layer}") (uuid "00000000-0000-4000-8000-00000000f190") (at {x:.4f} {cy:.4f})\n'
+           f'    (property "Reference" "J90" (at 0 -1 0) (layer "F.SilkS") (uuid "00000000-0000-4000-8000-00000000f191")\n'
+           f'      (effects (font (size 0.5 0.5) (thickness 0.1))))\n'
+           f'    (pad "1" smd rect (at 0 0) (size {ln} 0.5) (layers "{layer}") (uuid "00000000-0000-4000-8000-00000000f192")))\n')
+    with open(raw) as fh:
+        t = fh.read()
+    fin = os.path.join(td, 'finger.kicad_pcb')
+    with open(fin, 'w') as fh:
+        fh.write(t[:t.rstrip().rfind(')')] + blk + ')\n')
+    from copy_board import copy_siblings
+    copy_siblings(raw, fin)
+    run_utils.evidence(fin, 'the finger bench')
+    out = os.path.join(td, 'finger_lat.kicad_pcb')
+    js = fanout(fin, out, spec, '--method', 'lattice')
+    r = path_of(js, ref)
+    ok('the part took the lattice', r.get('path', '').startswith('lattice'), r)
+    from check_drc import run_drc
+    with contextlib.redirect_stdout(io.StringIO()):
+        rows = [x for x in run_drc(out, clearance=js.get('min_clearance_used') or spec['clearance'], quiet=True,
+                                   max_print=0, print_summary=False)
+                if not x.get('accepted') and x.get('type') != 'pad-pad']     # (the finger's own place: the fixture's)
+    ok('DRC-clean at the floor it wrote, the finger too', not rows,
+       [(x.get('type'), x.get('message', '')[:80]) for x in rows[:4]])
+
+
 def main():
     with tempfile.TemporaryDirectory() as td:
         raw, spec = bench(td)
@@ -350,6 +390,7 @@ def main():
         second_step(td, spec, laid)
         pad_override(raw, spec)
         notched(td, raw, spec)
+        long_pad(td, raw, spec)
     print(f'\n{len(FAILS)} failure(s)' + (': ' + '; '.join(FAILS) if FAILS else ''))
     return 1 if FAILS else 0
 
