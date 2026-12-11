@@ -42,9 +42,10 @@ it in a shuffled order.
    a clearance off it, DRC-clean. Before, the pin's corridor was opened to every lane and a lane laid through it, the
    copper refused and the part left to the stubs.
 15. A NEIGHBOUR'S PAD IN A WIDER CLASS (a two-pad part on a net of its own, its class 0.05 mm above the step's, 1 mm in
-   front of the north pads): the lattice at the step's clearance is refused, the class rung takes the class of the
-   nets whose pads reach the lattice -- not only the part's own -- and the part is laid at it, DRC-clean at the
-   classes. Before, the class rung read the part's own nets alone, none of them classed: the stubs.
+   front of the north pads): the lattice keeps every lane off the pad at its class from the first (QfnArray._pad_more,
+   the step's net classes) -- laid at the step's clearance, DRC-clean at the classes. The witness: with the lattice
+   pricing the pad at its own clearance alone (Array's _pad_more), the lattice at the step's clearance is refused and
+   the part is laid at the class.
 16. LOCAL ESCALATION (the notched part of 8): the part is laid once at the step's sizes, and only the lanes it leaves
    with no way are laid again at the rungs -- those lanes alone (the later lattices are given exactly their pins), every
    other lane's copper as the first lattice laid it, at the step's track; the lanes out at a rung at its track. Before,
@@ -585,7 +586,7 @@ def lone_pin(td, raw, spec):
 
 
 def neighbour_class(td, raw, spec):
-    print('15. a neighbour\'s pad in a wider class in front of a face: refused at the step, laid at that class')
+    print('15. a neighbour\'s pad in a wider class in front of a face: kept off at its class from the first lattice')
     ref = spec['ref']
     pcb = parse(raw)
     fp = pcb.footprints[ref]
@@ -617,12 +618,22 @@ def neighbour_class(td, raw, spec):
     out = os.path.join(td, 'near_lat.kicad_pcb')
     js = fanout(b, out, spec, '--method', 'lattice')
     r = path_of(js, ref)
-    ok('refused at the step\'s clearance, laid by the lattice at the neighbour\'s class',
-       r.get('path', '').startswith('lattice') and r.get('clearance') == 'class', r)
+    ok('laid by the lattice at the step\'s clearance, the neighbour\'s pad kept off at its class from the first',
+       r.get('path', '').startswith('lattice') and r.get('clearance') == 'step', r)
     with contextlib.redirect_stdout(io.StringIO()):
         from check_drc import run_drc
         rows = [x for x in run_drc(out, quiet=True, max_print=0, print_summary=False) if not x.get('accepted')]
     ok('DRC-clean at the classes', not rows, [(x.get('type'), x.get('message', '')[:80]) for x in rows[:4]])
+    from qfn_fanout.lattice_method import _lattice_modules
+    _QL, RE = _lattice_modules()
+    was = RE.QfnArray._pad_more
+    RE.QfnArray._pad_more = RE.Array._pad_more
+    try:
+        _pcb, _got, r0 = in_process(b, spec, lambda lay: lay)
+    finally:
+        RE.QfnArray._pad_more = was
+    ok('witness: the pad priced at its own clearance alone, the step\'s lattice is refused and the part laid at the class',
+       r0.get('path', '').startswith('lattice') and r0.get('clearance') == 'class', r0)
 
 
 def recorded(board, spec):

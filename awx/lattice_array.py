@@ -257,7 +257,7 @@ class Array:
         far_ = via / 2 + clr + 0.01
         # (a pad's own clearance above the board's -- a test point's, a part's override -- is kept off another net's
         # copper as check_drc grades it: the pad stands that much nearer every point measured against it)
-        more = {id(p): pad_more(p, clr) for p in near}
+        more = {id(p): self._pad_more(p, clr) for p in near}
 
         def gap(p, q):
             """the distance from point q to pad p's copper, as the board is graded (pad_gap), less what the pad's own
@@ -381,6 +381,11 @@ class Array:
         self.own = self.own_points(own_by)
         self._on, self._t_trk, self._rch = on, t_trk, rch     # (pushed_into_pad: the pads a layer's points are read against)
         self._more = more                                   # (...and what each pad's own clearance asks above the board's)
+
+    def _pad_more(self, p, clr):
+        """how much more than the clearance `clr` the lattice keeps another net's copper off pad p: its own clearance
+        above the board's (pad_more) -- an array that knows more of the board's rules says more (QfnArray)"""
+        return pad_more(p, clr)
 
     def _pads_near(self, pcb, bx):
         """the board's pads read onto the lattice: each whose centre stands in the box `bx` (x0, y0, x1, y1)"""
@@ -963,6 +968,9 @@ class QfnArray(Array):
         self.ref, self.layers = ref, layers
         fp = pcb.footprints[ref]
         self.pads = list(fp.pads)
+        # (rules 'net_class' {net: its class's clearance}: a pad of a net in a class above the lattice's clearance kept
+        # off by that class -- _pad_more)
+        self._net_class = dict(rules.get('net_class') or {})
         geo = geo or qfn_geometry(fp)
         if geo is None:
             raise ValueError(f'QfnArray: {ref} is not a row part on four faces')
@@ -1448,6 +1456,13 @@ class QfnArray(Array):
     def _near_pads(self, q, reach=1.5):
         xq, yq = self.xy(q)
         return [p for ps in self._on.values() for p in ps if abs(p.global_x - xq) < reach + p.size_x and abs(p.global_y - yq) < reach + p.size_y]
+
+    def _pad_more(self, p, clr):
+        """Array's (the pad's own clearance above `clr`), and the class of the pad's net above it (rules 'net_class'):
+        KiCad grades a lane at `clr` against the pad at the larger of the two nets' clearances -- the lattice's copper
+        clears a pad of a wider class from the first, as it clears the pad's own clearance"""
+        c = self._net_class.get(p.net_id, 0.0) if p.net_id else 0.0
+        return max(pad_more(p, clr), c - clr)
 
     def _pad_gap(self, p, q):
         from check_drc import point_to_pad_distance

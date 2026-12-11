@@ -15,8 +15,9 @@ together -- the step's ``--nets`` is not read, because lanes laid apart block ea
     copper laid, each net's stubs kept only where they clear the board and the lattice's copper;
   * a via span (``--via-span``) -- the stub fanout: the lattice lays through vias only.
 
-THE CLEARANCE LADDER: the part is laid at the step's sizes and kept where its copper clears the board at the classes
-the step leaves (KiCad's pairwise max of the two nets' clearances); else the lanes whose copper breaks a class clearance
+THE CLEARANCE LADDER: the part is laid at the step's sizes -- every pad of a net in a wider class kept off at that class
+from the first (QfnArray._pad_more, rules 'net_class') -- and kept where its copper clears the board at the classes the
+step leaves (KiCad's pairwise max of the two nets' clearances); else the lanes whose copper breaks a class clearance
 are laid again at it, LOCALLY -- those lanes alone, everything else held (the lane whose own net asks the clearance,
 else every lane of the two); else, where the copper that breaks it is no lane's (the supply's), the whole part at the
 largest net class of the nets whose pad copper reaches the lattice -- the part's own and its neighbours' -- over every
@@ -576,6 +577,9 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
     def rules_at(sz, **kw):
         r_ = QL.lattice_rules(sz, grid, board_rules, **kw)
         r_['extension'] = ext
+        # (the net classes: a pad of a net in a wider class kept off at it from the first lattice on -- QfnArray's
+        # _pad_more -- as the guard grades it)
+        r_['net_class'] = nc
         return r_
 
     # (the lane a net is: a lane is its net's name; its pin, the first lattice's report's -- and where it stands, against
