@@ -1,0 +1,891 @@
+#!/usr/bin/env python3
+"""served_pairs.py BOARD OUT [--before PRE] [--arrays REF ..] [--summary SUMMARY.json] [sizes] -- THE TEETH of the
+differential pairs at the ball arrays a bus step served, laid on its finished board.
+
+The bus step serves every ball of an array it fans out: a ball of a net no bus routes gets a via beside it (the field's
+dog-bone) and the chain goes on from there. A differential pair cannot: the pair step starts a coupled pair at its two
+legs' ends, and two dog-bones a pitch apart among the other balls' vias leave it no room to launch -- one track between
+two rows of vias, no pair. So the chain took such a pair's escapes up and fanned its balls out again as a pair, where
+the array's corner often had no room left for it either.
+
+A TOOTH is a pair's way out of the array, laid as a pair: both legs on one copper layer, from the field's dog-bones (a
+VIA tooth: the vias kept) or from the balls themselves on their own layer (a PAD tooth: the pair's own escape copper
+taken up), each leg a straight run, a 45-degree jog onto its line and a straight run out (the leg behind the other,
+in the way out, steps aside round the front leg's via or ball), the two legs side by side at the pair step's own
+spacing past the array's last row, pointing out, with the pair step's own setback clear in front of them -- where the
+pair step launches.
+
+WHICH PAIRS: every differential pair (list_nets.find_differential_pairs, as the chain reads them) both of whose legs are
+balls of one ball array the step served, neither leg a net the step handed on (its records' protected nets), that is
+not electrically short (the pair step's own test, diff_pair_multipoint.diff_pair_is_short): the pairs the chain would
+fan out again -- but a pair whose far end is a part with surface pads on both outer faces (card-edge fingers, read off
+its pads, `two_faced`): the chain's finger rules lay that end and its way, and a tooth at the array gave the pair
+nothing there while its legs, laid single-ended, took the fingers' room from the other nets to them. Its direction: a face of the array on the pair's own half of it (a corner's pairs leave by the near edge
+and turn, as a human lays them, even when the far end is the other way); of two that fit, the one that leaves the
+shorter way to the far pads.
+
+THE OPTIONS of a pair, over those faces, both kinds, every copper layer both its starts reach, both
+hands (which leg stands on which side) and the lines the pair may run on: each one legal against the board's copper at
+check_drc's own pairwise clearance (the config's class map and .kicad_dru layer rules). An option that comes within
+clearance of ANOTHER tooth pair's escape copper needs that pair to take a pad tooth (its escape taken up): an inner
+pair's way out on a layer below is often the column its outer neighbour leaves free by not using vias. Any other copper
+in the way refuses the option, and is named.
+
+THE CHOICE, per board: one small exact model (CP-SAT): at most one option a pair, no two options' copper or launch room
+in each other's way, every dependency held; the most pairs with a tooth, then the fewest vias (the tooth's own and the
+far end's, when the tooth's layer is not the far pads'), then the hand that meets the far pads' order, then a layer no
+pour covers, then the shortest (the tooth and the way left from its tips to the far pads).
+
+NO FIT: a pair with no option, or none the model can choose, keeps the field's escapes, and the chain's re-fan takes it
+as before. It is named with what refused it first, so each miss says which kind of option would have fitted.
+
+Every number is the board's or the pair step's own: its rules (clearance, the class map, the layer rules), the pair
+step's width and gap (autoroute.pair_step_sizes, floored at the pair's own clearance as route_diff floors it), its
+setback (4 half-spacings, diff_pair_multipoint's), the array's pitch.
+
+    python3 awx/served_pairs.py bus.kicad_pcb teeth.kicad_pcb --before input.kicad_pcb \\
+        --summary bus.bus/summary.json --clearance-ceiling 0.1 --track-width 0.1 --via-size 0.45 --via-drill 0.2
+"""
+KRT_TOOL = {'scope': [], 'kind': 'actor'}   # a research tool (awx), catalogued, shown at no door
+
+import argparse
+import collections
+import contextlib
+import io
+import json
+import math
+import os
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(HERE, '..', 'py_router'))
+
+EPS = 1e-6
+TINY = 1e-3         # mm: a jog or a run shorter is none (no sliver of track)
+# the model's ranks, one above the next: a tooth, then vias, then the far pads' order, then a pour's layer, then the mm
+# of the tooth and of the way left from its tips to the far pads (in hundredths)
+_TOOTH, _VIA, _HAND, _POUR, _MM = 10 ** 10, 10 ** 8, 10 ** 7, 10 ** 6, 100
+KEEP = 4            # options kept a pair, face, kind, layer and hand: the fewest dependencies, then the shortest
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the geometry
+
+class Face:
+    """An array's face, by its outward unit D (an axis): a point's A (along D) and C (across, along N = D turned a
+    quarter) and back"""
+
+    def __init__(self, d):
+        self.d = d
+        self.n = (-d[1], d[0])
+
+    def ac(self, x, y):
+        return (x * self.d[0] + y * self.d[1], x * self.n[0] + y * self.n[1])
+
+    def xy(self, a, c):
+        return (a * self.d[0] + c * self.n[0], a * self.d[1] + c * self.n[1])
+
+
+def leg_points(face, start, t, h, a_tip):
+    """A leg's points in board mm: from START (x, y), straight out H, a 45-degree jog onto the line T (across), then
+    straight out to A_TIP (along); None when the jog ends past A_TIP"""
+    a, c = face.ac(*start)
+    pts = [(a, c)]
+    if h > TINY:
+        pts.append((a + h, c))
+    dl = abs(t - c)
+    if dl > TINY:
+        pts.append((pts[-1][0] + dl, t))
+    if pts[-1][0] > a_tip + TINY:
+        return None
+    if a_tip > pts[-1][0] + TINY:
+        pts.append((a_tip, pts[-1][1]))
+    return [face.xy(*p) for p in pts]
+
+
+def _segs(pts, width, layer, net):
+    from kicad_parser import Segment
+    return [Segment(start_x=p[0], start_y=p[1], end_x=q[0], end_y=q[1], width=width, layer=layer, net_id=net)
+            for p, q in zip(pts, pts[1:]) if math.hypot(q[0] - p[0], q[1] - p[1]) > TINY]
+
+
+def _length(segs):
+    return sum(math.hypot(s.end_x - s.start_x, s.end_y - s.start_y) for s in segs)
+
+
+def _box(segs, grow=0.0):
+    xs = [v for s in segs for v in (s.start_x, s.end_x)]
+    ys = [v for s in segs for v in (s.start_y, s.end_y)]
+    return (min(xs) - grow, min(ys) - grow, max(xs) + grow, max(ys) + grow)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the board's copper, indexed
+
+class Item:
+    __slots__ = ('kind', 'obj', 'net', 'box', 'owner')
+
+    def __init__(self, kind, obj, net, box, owner=None):
+        self.kind, self.obj, self.net, self.box, self.owner = kind, obj, net, box, owner
+
+
+class Copper:
+    """The board's tracks, vias and pads in BOX, in an index; each with the tooth pair (owner) whose escape it is"""
+
+    def __init__(self, pcb, box, owners):
+        import shapely
+        from shapely.strtree import STRtree
+        x0, y0, x1, y1 = box
+
+        def inside(b):
+            return not (b[2] < x0 or b[0] > x1 or b[3] < y0 or b[1] > y1)
+        items = []
+        for s in pcb.segments:
+            r = getattr(s, 'drawn_width', None) or s.width
+            b = (min(s.start_x, s.end_x) - r / 2, min(s.start_y, s.end_y) - r / 2,
+                 max(s.start_x, s.end_x) + r / 2, max(s.start_y, s.end_y) + r / 2)
+            if inside(b):
+                items.append(Item('seg', s, s.net_id, b, owners.get(id(s))))
+        for v in pcb.vias:
+            b = (v.x - v.size / 2, v.y - v.size / 2, v.x + v.size / 2, v.y + v.size / 2)
+            if inside(b):
+                items.append(Item('via', v, v.net_id, b, owners.get(id(v))))
+        for fp in pcb.footprints.values():
+            for p in fp.pads:
+                r = math.hypot(p.size_x, p.size_y) / 2 + (getattr(p, 'drill', 0) or 0)
+                b = (p.global_x - r, p.global_y - r, p.global_x + r, p.global_y + r)
+                if inside(b):
+                    items.append(Item('pad', p, p.net_id, b))
+        self.items = items
+        self.tree = STRtree([shapely.box(*it.box) for it in items]) if items else None
+        self._shapely = shapely
+
+    def near(self, b):
+        if self.tree is None:
+            return []
+        return [self.items[i] for i in self.tree.query(self._shapely.box(*b))]
+
+
+class Checker:
+    """A tooth's copper against the board's: check_drc's own primitives at the config's pairwise clearance, exactly
+    as check_drc.new_copper_refusal grades not-yet-laid copper -- tracks against tracks on their layer, vias and pads;
+    an NPTH hole at its drill -- the board edge (BoardEdgeGate) and keep-out areas besides"""
+
+    def __init__(self, pcb, cfg, copper, names, edge_clearance):
+        from check_drc import BoardEdgeGate
+        self.pcb, self.cfg, self.copper, self.names = pcb, cfg, copper, names
+        self.layers = list(cfg.layers)
+        self.hc = getattr(cfg, 'hole_clearance', 0.0) or 0.0
+        cl = [cfg.clearance] + list((cfg.net_clearances or {}).values())
+        for v in (getattr(cfg, 'layer_clearances', None) or {}).values():
+            cl += list(v.values()) if isinstance(v, dict) else [v]
+        self.reach = max(float(x) for x in cl if x is not None) + max(self.hc, 0.0)
+        self.edge = BoardEdgeGate(pcb, edge_clearance)
+        self.keepouts = bool(getattr(pcb.board_info, 'keepouts', None))
+        self.cache = {}
+
+    def clr(self, a, b, layer):
+        return self.cfg.pair_clearance(a, b, layer)
+
+    def label(self, it, layer=None):
+        n = self.names.get(it.net, '') or 'no net'
+        if it.kind == 'pad':
+            return f'pad {it.obj.component_ref}.{it.obj.pad_number} ({n})'
+        if it.kind == 'via':
+            return f'{n} via at ({it.obj.x:.2f}, {it.obj.y:.2f})'
+        return f'{it.obj.layer}: {n} ' + ('copper art' if getattr(it.obj, 'graphic', False) else 'track')
+
+    def hits(self, segs, own, kind):
+        """(fixed, owners) for SEGS (one net's, one layer's): the first copper in their way no tooth takes away -- its
+        label -- or None, and the tooth pairs whose escape copper is in their way. OWN: the pair they are a tooth of:
+        its own escape is no obstacle to a PAD tooth (taken up), and one to a VIA tooth (kept)"""
+        from check_drc import check_via_segment_overlap, check_pad_segment_overlap
+        owners = set()
+        for s in segs:
+            if self.edge and self.edge.segment_refused(s.start_x, s.start_y, s.end_x, s.end_y, s.width):
+                return 'the board edge', owners
+            for it in self.copper.near(_box([s], s.width / 2 + self.reach)):
+                if it.net == s.net_id and it.kind != 'pad':
+                    continue
+                if it.owner is not None and it.owner == own and kind == 'pad':
+                    continue
+                o = it.obj
+                if it.kind == 'seg':
+                    if o.layer != s.layer or o.net_id == s.net_id:
+                        continue
+                    hit = tracks_meet(s, o, self.clr(s.net_id, o.net_id, s.layer))
+                elif it.kind == 'via':
+                    hit = check_via_segment_overlap(o, s, self.clr(s.net_id, o.net_id, s.layer), 0.0)[0]
+                else:
+                    if o.pad_type == 'np_thru_hole':
+                        hit = bool(o.drill) and self._npth(o, s)
+                    elif o.net_id == s.net_id:
+                        continue
+                    else:
+                        hit = check_pad_segment_overlap(o, s, self.clr(s.net_id, o.net_id, s.layer),
+                                                        self.layers, 0.0)[0]
+                if not hit:
+                    continue
+                if it.owner is not None and it.owner != own:
+                    owners.add(it.owner)
+                    continue
+                return self.label(it), owners
+        if self.keepouts:
+            from check_drc import keepout_refusal
+            why = keepout_refusal(self.pcb, segs)
+            if why:
+                return why, owners
+        return None, owners
+
+    def _npth(self, p, s):
+        from kicad_parser import pad_drill_capsule
+        from geometry_utils import segment_to_segment_distance
+        (c1x, c1y), (c2x, c2y), prad = pad_drill_capsule(p)
+        d = segment_to_segment_distance(s.start_x, s.start_y, s.end_x, s.end_y, c1x, c1y, c2x, c2y) - prad
+        return d < s.width / 2.0 + max(self.hc, self.clr(s.net_id, 0, s.layer)) - 1e-6
+
+    def cached(self, key, segs, own, kind):
+        if key not in self.cache:
+            self.cache[key] = self.hits(segs, own, kind)
+        return self.cache[key]
+
+
+def tracks_meet(a, b, clr):
+    """True when the tracks A and B (two nets', one layer) come within CLR -- check_drc's two grades of it: the
+    clearance (its closest points) and a crossing (an end on the other counted, as KiCad counts it)"""
+    from check_drc import check_segment_overlap, segments_cross
+    return (a.layer == b.layer and (check_segment_overlap(a, b, clr, 0.0)[0]
+                                    or segments_cross(a, b, touching=True)[0]))
+
+
+def apart(sa, sb, clr):
+    """True when no segment of SA comes within CLR of one of SB (two nets' copper, one layer)"""
+    return not any(tracks_meet(a, b, clr) for a in sa for b in sb)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the pairs
+
+def escape_of(pcb, pad):
+    """The copper (tracks, vias) of PAD's net joined to PAD: the field's escape of a ball of a net no bus routes"""
+    from geometry_utils import via_on_layer
+    nid = pad.net_id
+    segs = [s for s in pcb.segments if s.net_id == nid and not getattr(s, 'graphic', False)]
+    vias = [v for v in pcb.vias if v.net_id == nid]
+    hx, hy = pad.size_x / 2 + 1e-3, pad.size_y / 2 + 1e-3
+
+    def on_pad(x, y):
+        return abs(x - pad.global_x) <= hx and abs(y - pad.global_y) <= hy
+    got_s, got_v, todo = set(), set(), []
+    for s in segs:
+        if s.layer in pad.layers or any(l.startswith('*') for l in pad.layers):
+            for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y)):
+                if on_pad(x, y):
+                    got_s.add(id(s))
+                    todo.append(('s', s))
+                    break
+    for v in vias:
+        if on_pad(v.x, v.y):
+            got_v.add(id(v))
+            todo.append(('v', v))
+    while todo:
+        k, o = todo.pop()
+        if k == 's':
+            ends = [(o.start_x, o.start_y), (o.end_x, o.end_y)]
+            for s in segs:
+                if id(s) not in got_s and s.layer == o.layer and any(
+                        math.hypot(x - ex, y - ey) <= 1e-3 for ex, ey in ends
+                        for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y))):
+                    got_s.add(id(s))
+                    todo.append(('s', s))
+            for v in vias:
+                if id(v) not in got_v and via_on_layer(v, o.layer) and any(
+                        math.hypot(v.x - ex, v.y - ey) <= v.size / 2 for ex, ey in ends):
+                    got_v.add(id(v))
+                    todo.append(('v', v))
+        else:
+            for s in segs:
+                if id(s) not in got_s and via_on_layer(o, s.layer) and any(
+                        math.hypot(x - o.x, y - o.y) <= o.size / 2
+                        for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y))):
+                    got_s.add(id(s))
+                    todo.append(('s', s))
+    return [s for s in segs if id(s) in got_s], [v for v in vias if id(v) in got_v]
+
+
+def far_pads(pcb, p_net, n_net, ref):
+    """The pads a pair ends on off REF, one a leg, or None: where both legs land on one part, its two pads nearest each
+    other (of two parts alike, the one nearer the pair's balls on REF) -- a pair with a part on the way, a pull or a
+    termination, still ends on that part's pads two by two; else the two pads nearest each other"""
+    fp_ = [q for q in p_net.pads if q.component_ref != ref]
+    fn_ = [q for q in n_net.pads if q.component_ref != ref]
+    if not fp_ or not fn_:
+        return None
+    balls = [q for q in list(p_net.pads) + list(n_net.pads) if q.component_ref == ref]
+    bx = sum(q.global_x for q in balls) / max(len(balls), 1)
+    by = sum(q.global_y for q in balls) / max(len(balls), 1)
+
+    def key(ab):
+        a, b = ab
+        return (round(math.hypot(a.global_x - b.global_x, a.global_y - b.global_y), 3),
+                math.hypot((a.global_x + b.global_x) / 2 - bx, (a.global_y + b.global_y) / 2 - by))
+    same = [(a, b) for a in fp_ for b in fn_ if a.component_ref == b.component_ref]
+    return min(same or [(a, b) for a in fp_ for b in fn_], key=key)
+
+
+def two_faced(fp, layers):
+    """True when the part FP has surface pads on both outer copper faces of the board (LAYERS, top to bottom) --
+    card-edge fingers, plated on both sides of the board's edge. Read off its pads, never its name"""
+    if len(layers) < 2:
+        return False
+    on = {l for q in fp.pads if q.pad_type in ('smd', 'connect') for l in pad_copper_layers(q, layers)}
+    return layers[0] in on and layers[-1] in on
+
+
+def pad_copper_layers(pad, layers):
+    if pad.pad_type == 'np_thru_hole':
+        return []
+    if (getattr(pad, 'drill', 0) or 0) > 0:
+        return list(layers)
+    return [l for l in layers if l in pad.layers or '*.Cu' in pad.layers]
+
+
+def tooth_pairs(pcb, arrays, handed, width, gap):
+    """[(ref, P name, N name)]: the pairs that get teeth (the module's WHICH PAIRS); and {(P, N): why} the pairs on an
+    array left out by the rule, for the record"""
+    from list_nets import find_differential_pairs
+    from diff_pair_multipoint import diff_pair_is_short
+    by = {n.name: n for n in pcb.nets.values() if n.name}
+    out, out_why = [], {}
+    for pr in find_differential_pairs(pcb) or []:
+        p, n = (pr[0], pr[1]) if isinstance(pr, (tuple, list)) else (pr.p, pr.n)
+        p, n = getattr(p, 'name', p), getattr(n, 'name', n)
+        if p not in by or n not in by:
+            continue
+        for ref in arrays:
+            bp = [q for q in by[p].pads if q.component_ref == ref]
+            bn = [q for q in by[n].pads if q.component_ref == ref]
+            if len(bp) != 1 or len(bn) != 1:
+                continue
+            if {p, n} & set(handed):
+                out_why[(ref, p, n)] = 'handed on by the bus step'
+                continue
+            if diff_pair_is_short(pcb, by[p].net_id, by[n].net_id, width, gap):
+                out_why[(ref, p, n)] = 'electrically short: the pair step lays it single-ended'
+                continue
+            out.append((ref, p, n))
+    return out, out_why
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the options
+
+class Option:
+    __slots__ = ('unit', 'face', 'kind', 'layer', 'hand', 'legs', 'zones', 'owners', 'vias', 'far_vias', 'mismatch',
+                 'pour', 'length', 'detour', 'tips', 'cost', 'idx')
+
+    def __init__(self, **kw):
+        for k in self.__slots__:
+            setattr(self, k, kw.get(k))
+
+    def segs(self):
+        return [s for leg in self.legs for s in leg]
+
+    def all_segs(self):
+        return self.segs() + [s for z in self.zones for s in z]
+
+
+def solid_layers(pcb):
+    """The inner layers a pour stands on: a plane the chain's steps keep off (autoroute's reading of the board's own
+    pours)"""
+    from kicad_parser import pour_zones
+    layers = list(pcb.board_info.copper_layers)
+    inner = set(layers[1:-1])
+    return {z.layer for z in pour_zones(pcb.zones) if not getattr(z, 'in_footprint', False) and z.net_name
+            and z.layer in inner}
+
+
+def unit_options(pcb, unit, grid, starts, checker, width, gap_of, setback, far, layers, solid, blockers):
+    """Every option of UNIT (ref, P, N) -- see the module's OPTIONS. GRID: the array's bga grid; STARTS: {'pad':
+    ((x, y), (x, y), layers), 'via': ...} the two legs' starts of each kind; FAR: the far pads (P, N); GAP_OF(layer):
+    the P/N gap there; BLOCKERS: a Counter each tried line's first refusal is told into, once.
+
+    Every face on the pair's own half of the array is tried (the row it stands in counted with both halves): the way
+    out a human takes is often not the face toward the far end (a corner's pairs leave by the near edge and turn), and
+    a tooth across the middle of the field would take a channel the length of the array. A tooth's length is ranked
+    with the way still left from its tips to the far pads, so the face toward the far end wins where both fit."""
+    ref, pn, nn = unit
+    nets = {pn: pcb_net_id(pcb, pn), nn: pcb_net_id(pcb, nn)}
+    fmid = ((far[0].global_x + far[1].global_x) / 2, (far[0].global_y + far[1].global_y) / 2)
+    balls = [(p.global_x, p.global_y) for p in pcb.footprints[ref].pads if p.pad_type != 'np_thru_hole']
+    far_layers = set(pad_copper_layers(far[0], layers)) & set(pad_copper_layers(far[1], layers))
+    bp_, bn_ = starts['balls']
+    out = []
+    for face in (Face(d) for d in ((1, 0), (-1, 0), (0, 1), (0, -1))):
+        pd_ = grid.pitch_x if face.d[0] else grid.pitch_y
+        pc_ = grid.pitch_y if face.d[0] else grid.pitch_x
+        a_edge = max(face.ac(*b)[0] for b in balls)
+        a_back = min(face.ac(*b)[0] for b in balls)
+        a_pair = min(face.ac(*bp_)[0], face.ac(*bn_)[0])
+        if a_edge - a_pair > (a_edge - a_back) / 2 + pd_ / 2 + EPS:
+            continue
+        a0 = a_edge + pd_
+        fa_p, fa_n = face.ac(far[0].global_x, far[0].global_y)[1], face.ac(far[1].global_x, far[1].global_y)[1]
+        for kind in ('pad', 'via'):
+            st = starts.get(kind)
+            if not st:
+                continue
+            (xp, yp), (xn, yn), kl = st
+            (ap, cp), (an, cn) = face.ac(xp, yp), face.ac(xn, yn)
+            for layer in kl:
+                w = width
+                s = w + gap_of(layer, nets[pn], nets[nn])
+                half = s / 2
+                cm = (cp + cn) / 2
+                K = int(math.ceil((pc_ + abs(cp - cn) / 2) / half))
+                H = [k * half for k in range(int(round(pd_ / half)) + 1)]
+                for hand in (1, -1):
+                    kept = []
+                    for k in sorted(range(-K, K + 1), key=abs):
+                        c0 = cm + k * half
+                        tp, tn = c0 + hand * half, c0 - hand * half
+                        first = None
+                        # the lines out: past the array's last row by its pitch, the pair step's setback clear on both
+                        for nm, t in ((pn, tp), (nn, tn)):
+                            z = _segs([face.xy(a0, t), face.xy(a0 + setback, t)], w, layer, nets[nm])
+                            fixed, own_ = checker.cached(('z', kind, layer, nm, face.d, round(t, 4), round(a0, 4)),
+                                                         z, unit, kind)
+                            if fixed:
+                                first = f'its way out past the array: {fixed}'
+                                break
+                        if first:
+                            blockers[f'{kind} tooth, {first}'] += 1
+                            continue
+                        best = None
+                        legal = {}
+                        for nm, (a_, c_), xy_, t in ((pn, (ap, cp), (xp, yp), tp), (nn, (an, cn), (xn, yn), tn)):
+                            legal[nm] = []
+                            for h in H:
+                                e = a_ + h + abs(t - c_)
+                                pts = leg_points(face, xy_, t, h, e)
+                                if pts is None:
+                                    continue
+                                sg = _segs(pts, w, layer, nets[nm])
+                                if not sg:
+                                    legal[nm].append((h, e, set()))
+                                    continue
+                                fixed, own_ = checker.cached(('j', kind, layer, nm, round(t, 4), round(h, 4),
+                                                              face.d), sg, unit, kind)
+                                if fixed:
+                                    first = first or f'a leg\'s start: {fixed}'
+                                    continue
+                                legal[nm].append((h, e, own_))
+                                if len(legal[nm]) >= 3:
+                                    break
+                        if not legal[pn] or not legal[nn]:
+                            blockers[f'{kind} tooth, {first}'] += 1
+                            continue
+                        first = None
+                        for hp, ep, op in legal[pn]:
+                            for hn, en, on_ in legal[nn]:
+                                a_t = max(a0, ep, en)
+                                lp = leg_points(face, (xp, yp), tp, hp, a_t)
+                                ln = leg_points(face, (xn, yn), tn, hn, a_t)
+                                if lp is None or ln is None:
+                                    continue
+                                sp_ = _segs(lp, w, layer, nets[pn])
+                                sn_ = _segs(ln, w, layer, nets[nn])
+                                zp = _segs([face.xy(a_t, tp), face.xy(a_t + setback, tp)], w, layer, nets[pn])
+                                zn = _segs([face.xy(a_t, tn), face.xy(a_t + setback, tn)], w, layer, nets[nn])
+                                own = set(op) | set(on_)
+                                bad = None
+                                for nm, t, e_, z in ((pn, tp, ep, zp), (nn, tn, en, zn)):
+                                    ray = _segs([face.xy(e_, t), face.xy(a_t + setback, t)], w, layer, nets[nm])
+                                    fixed, o_ = checker.cached(('r', kind, layer, nm, face.d, round(t, 4),
+                                                                round(e_, 4), round(a_t, 4)), ray, unit, kind)
+                                    if fixed:
+                                        bad = f'a leg\'s run out: {fixed}'
+                                        break
+                                    own |= o_
+                                if bad:
+                                    first = first or bad
+                                    continue
+                                # (the legs stand at the floored gap exactly: graded a hair under it, so a float's
+                                # last bit is no graze)
+                                if not apart(sp_ + zp, sn_ + zn, checker.clr(nets[pn], nets[nn], layer) - EPS):
+                                    first = first or 'its legs too close'
+                                    continue
+                                L = _length(sp_) + _length(sn_)
+                                if best is None or (len(own), L) < (len(best[0]), best[1]):
+                                    best = (own, L, sp_, sn_, zp, zn, a_t)
+                        if best is None:
+                            blockers[f'{kind} tooth, {first}'] += 1
+                            continue
+                        own, L, sp_, sn_, zp, zn, a_t = best
+                        match = (abs(fa_p - fa_n) < EPS) or ((tp - tn) * (fa_p - fa_n) > 0)
+                        tmid = face.xy(a_t, (tp + tn) / 2)
+                        kept.append(Option(
+                            unit=unit, face=face.d, kind=kind, layer=layer, hand=hand, legs=(sp_, sn_),
+                            zones=(zp, zn), owners=frozenset(own), vias=2 if kind == 'via' else 0,
+                            far_vias=0 if layer in far_layers else 2, mismatch=0 if match else 1,
+                            pour=1 if layer in solid else 0, length=L,
+                            detour=math.hypot(fmid[0] - tmid[0], fmid[1] - tmid[1]),
+                            tips=[list(face.xy(a_t, tp)), list(face.xy(a_t, tn))]))
+                    kept.sort(key=lambda o: (len(o.owners), o.length + o.detour))
+                    out += kept[:KEEP]
+    for o in out:
+        o.cost = ((o.vias + o.far_vias) * _VIA + o.mismatch * _HAND + o.pour * _POUR
+                  + min(int(round((o.length + o.detour) * _MM)), _POUR - 1))
+    return out
+
+
+def pcb_net_id(pcb, name):
+    for i, n in pcb.nets.items():
+        if n.name == name:
+            return i
+    return None
+
+
+def conflicts(options, clr):
+    """[(i, j)]: two options of different pairs, on one layer, whose copper or launch room is in the other's way"""
+    import shapely
+    from shapely.strtree import STRtree
+    out = []
+    by_layer = collections.defaultdict(list)
+    for o in options:
+        by_layer[o.layer].append(o)
+    for layer, os_ in by_layer.items():
+        boxes = [shapely.box(*_box(o.all_segs(), 0.5)) for o in os_]
+        tree = STRtree(boxes)
+        for i, o in enumerate(os_):
+            for j in tree.query(boxes[i]):
+                q = os_[j]
+                if q.idx <= o.idx or q.unit == o.unit:
+                    continue
+                c = max(clr(a, b, layer) for a in {x.net_id for x in o.segs()} for b in {x.net_id for x in q.segs()})
+                if not apart(o.all_segs(), q.all_segs(), c):
+                    out.append((o.idx, q.idx))
+    return out
+
+
+def choose(options, units, clashes, banned=()):
+    """The options the model chooses: {unit: option}"""
+    from ortools.sat.python import cp_model
+    m = cp_model.CpModel()
+    x = {o.idx: m.NewBoolVar(f'o{o.idx}') for o in options if o.idx not in banned}
+    by_unit = collections.defaultdict(list)
+    for o in options:
+        if o.idx in x:
+            by_unit[o.unit].append(o)
+    for u, os_ in by_unit.items():
+        m.Add(sum(x[o.idx] for o in os_) <= 1)
+    for i, j in clashes:
+        if i in x and j in x:
+            m.Add(x[i] + x[j] <= 1)
+    for o in options:
+        if o.idx not in x:
+            continue
+        for q in o.owners:
+            pads = [x[p.idx] for p in by_unit.get(q, ()) if p.kind == 'pad']
+            if pads:
+                m.Add(x[o.idx] <= sum(pads))
+            else:
+                m.Add(x[o.idx] == 0)
+    m.Maximize(sum(x[o.idx] * (_TOOTH - o.cost) for o in options if o.idx in x))
+    s = cp_model.CpSolver()
+    s.parameters.num_workers = 1
+    s.parameters.max_time_in_seconds = 60.0
+    r = s.Solve(m)
+    if r not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+        return {}
+    return {o.unit: o for o in options if o.idx in x and s.Value(x[o.idx])}
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the step
+
+def make_config(board, pcb, sizes, width):
+    """The config the teeth are graded with: the step's clearance (its ceiling capping every class, as route_diff
+    caps them under --clearance-ceiling), the class map and the board's .kicad_dru layer rules"""
+    from routing_config import GridRouteConfig
+    from list_nets import net_clearance_map_by_id
+    from kicad_dru import install_layer_clearances
+    import route_bus as rb
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        rules = rb.resolve_rules(board, log=lambda *a, **k: None, **{k: v for k, v in sizes.items()
+                                                                     if k in rb.SIZE_ARGS})
+        ncl = net_clearance_map_by_id(board, {i: n.name for i, n in pcb.nets.items() if n.name}) or {}
+        if sizes.get('clearance_ceiling') is not None and ncl:
+            from fab_tiers import cap_net_clearances
+            ncl = cap_net_clearances(ncl, rules.clearance, net_names={i: n.name for i, n in pcb.nets.items()},
+                                     board_path=board)
+        cfg = GridRouteConfig(track_width=width, clearance=rules.clearance, via_size=rules.via_size,
+                              via_drill=rules.via_drill, layers=list(pcb.board_info.copper_layers),
+                              net_clearances=ncl,
+                              hole_to_hole_clearance=rules.hole_to_hole or 0.0)
+        install_layer_clearances(cfg, None, None, pcb)
+    return cfg, rules
+
+
+def lay_teeth(board, out, before=None, arrays=(), sizes=None, board_rules=False, log=print):
+    """THE TEETH on BOARD (the bus step's finished board), written to OUT: {'teeth': [{ref, legs, kind, layer, dir,
+    tips, vias, far_vias, hand_match, length}], 'left': [{ref, legs, why}], 'board': OUT, or None when it laid
+    nothing, 'secs'}. BEFORE: the board the step was given (the nets the step handed on are the protected nets BOARD's
+    records hold and BEFORE's do not); ARRAYS: the parts of the step's buses (its ball arrays are taken)"""
+    import autoroute as ar
+    from kicad_parser import parse_kicad_pcb
+    from protected_nets import read_protected_nets, pro_path_for_board
+    from bga_fanout.grid import analyze_bga_grid
+    from route_bus import is_array
+    t0 = time.time()
+    sizes = dict(sizes or {})
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        pcb = parse_kicad_pcb(board)
+    names = {i: n.name for i, n in pcb.nets.items()}
+    handed = set(read_protected_nets(pro_path_for_board(board)))
+    if before:
+        handed -= set(read_protected_nets(pro_path_for_board(before)))
+    arrays = [r for r in dict.fromkeys(arrays) if r in pcb.footprints and is_array(pcb.footprints[r])]
+    width, gap = ar.pair_step_sizes(board, board_rules)
+    units, out_why = tooth_pairs(pcb, arrays, handed, width, gap)
+    rec = {'teeth': [], 'left': [], 'board': None, 'width': width, 'gap': gap}
+    if not units:
+        rec['left'] = [dict(ref=ref, legs=[pn, nn], why=w_, rule=True) for (ref, pn, nn), w_ in sorted(out_why.items())]
+        rec['secs'] = round(time.time() - t0, 1)
+        log(f'served_pairs: no pair to lay a tooth for at {", ".join(arrays) or "no array"}'
+            + (': ' + '; '.join(f"{x['legs'][0]}/{x['legs'][1]} {x['why']}" for x in rec['left']
+                               if not x['why'].startswith('handed')) if rec['left'] else ''))
+        return rec
+    cfg, rules = make_config(board, pcb, sizes, width)
+    layers = list(pcb.board_info.copper_layers)
+    solid = solid_layers(pcb)
+    edge_cl = rules.edge_clearance or 0.0
+
+    def gap_of(layer, a, b):
+        # route_diff floors the gap at the pair's own clearance (#441, #1145): the teeth stand at the floored gap
+        return max(gap, cfg.pair_clearance(a, b, layer))
+    s0 = width + gap
+    setback = 4 * s0 / 2                    # diff_pair_multipoint: 4 half-spacings when no setback is set
+    grids = {r: analyze_bga_grid(pcb.footprints[r]) for r in arrays}
+    by = {n.name: n for n in pcb.nets.values() if n.name}
+    # each unit's escape copper, its starts, its far end
+    owners, starts, escapes, fars, skip = {}, {}, {}, {}, {}
+    for u in units:
+        ref, pn, nn = u
+        bp = next(q for q in by[pn].pads if q.component_ref == ref)
+        bn = next(q for q in by[nn].pads if q.component_ref == ref)
+        far = far_pads(pcb, by[pn], by[nn], ref)
+        if far is None:
+            skip[u] = 'no far end off the array'
+            continue
+        two = [r for r in dict.fromkeys(q.component_ref for q in far) if two_faced(pcb.footprints[r], layers)]
+        if two:
+            skip[u] = (f"its far end {two[0]} has pads on both outer faces (card-edge fingers): the chain's finger "
+                       f"rules lay that end, and the pair keeps the field's escapes")
+            continue
+        fars[u] = far
+        es, ev = escape_of(pcb, bp)
+        es2, ev2 = escape_of(pcb, bn)
+        escapes[u] = (es + es2, ev + ev2)
+        for o in es + es2 + ev + ev2:
+            owners[id(o)] = u
+        st = {'balls': ((bp.global_x, bp.global_y), (bn.global_x, bn.global_y))}
+        kl = [l for l in pad_copper_layers(bp, layers) if l in pad_copper_layers(bn, layers)]
+        if kl:
+            st['pad'] = ((bp.global_x, bp.global_y), (bn.global_x, bn.global_y), kl)
+        from geometry_utils import via_copper_layers
+
+        def own_via(ball, vs):
+            # the leg's dog-bone: the via of its escape nearest its ball
+            return min(vs, key=lambda v: math.hypot(v.x - ball.global_x, v.y - ball.global_y)) if vs else None
+        vp, vn = own_via(bp, ev), own_via(bn, ev2)
+        if vp is not None and vn is not None:
+            vl = [l for l in via_copper_layers(vp, layers) if l in via_copper_layers(vn, layers)]
+            if vl:
+                st['via'] = ((vp.x, vp.y), (vn.x, vn.y), vl)
+        starts[u] = st
+    options, blockers = [], {}
+    for ref in arrays:
+        us = [u for u in units if u[0] == ref and u in starts]
+        if not us:
+            continue
+        g = grids[ref]
+        p = max(g.pitch_x, g.pitch_y)
+        box = (g.min_x - 6 * p, g.min_y - 6 * p, g.max_x + 6 * p, g.max_y + 6 * p)
+        copper = Copper(pcb, box, owners)
+        checker = Checker(pcb, cfg, copper, names, edge_cl)
+        for u in us:
+            blockers[u] = collections.Counter()
+            os_ = unit_options(pcb, u, g, starts[u], checker, width, gap_of, setback, fars[u], layers, solid,
+                               blockers[u])
+            options += os_
+    for i, o in enumerate(options):
+        o.idx = i
+    clashes = conflicts(options, cfg.pair_clearance)
+    banned, chosen, tries = set(), {}, 0
+    while True:
+        tries += 1
+        chosen = choose(options, units, clashes, banned)
+        why = _laid(board, out, pcb, chosen, escapes, names, cfg, edge_cl)
+        if not why or tries > 5:
+            break
+        for u, w_ in why.items():
+            banned.add(chosen[u].idx)
+            log(f'served_pairs: {u[0]} {u[1]}/{u[2]}: the laid check refused its {chosen[u].kind} tooth on '
+                f'{chosen[u].layer} ({w_}); chosen again without it')
+    while why:
+        for u in why:
+            log(f'served_pairs: {u[0]} {u[1]}/{u[2]}: the laid check refused its tooth again ({why[u]}): left')
+            banned.add(chosen.pop(u).idx)
+        why = _laid(board, out, pcb, chosen, escapes, names, cfg, edge_cl)
+    for u in units:
+        o = chosen.get(u)
+        if o is not None:
+            rec['teeth'].append(dict(
+                ref=u[0], legs=[u[1], u[2]], kind=o.kind, layer=o.layer, dir=list(o.face), tips=o.tips,
+                vias=o.vias, far_vias=o.far_vias, hand_match=not o.mismatch, length=round(o.length, 3)))
+            continue
+        if u in skip:
+            w_ = skip[u]
+        elif not any(o.unit == u for o in options):
+            top = blockers.get(u, collections.Counter()).most_common(2)
+            w_ = ('no option fits: ' + '; '.join(f'{k} ({v}x)' for k, v in top)) if top else 'no start to lay from'
+        else:
+            w_ = _why_not(u, options, chosen, clashes, banned)
+        rec['left'].append(dict(ref=u[0], legs=[u[1], u[2]], why=w_))
+    for (ref, pn, nn), w_ in sorted(out_why.items()):
+        rec['left'].append(dict(ref=ref, legs=[pn, nn], why=w_, rule=True))
+    rec['board'] = out if chosen else None
+    rec['secs'] = round(time.time() - t0, 1)
+    for ref in arrays:
+        t_ = [t for t in rec['teeth'] if t['ref'] == ref]
+        l_ = [x for x in rec['left'] if x['ref'] == ref and not x.get('rule')]
+        if t_ or l_:
+            log(f'served_pairs: {ref}: {len(t_)} of {len(t_) + len(l_)} pair(s) with a tooth '
+                f'({sum(1 for t in t_ if t["kind"] == "pad")} from the balls, '
+                f'{sum(1 for t in t_ if t["kind"] == "via")} from the field\'s vias)'
+                + (f'; left: ' + '; '.join(f"{x['legs'][0]}/{x['legs'][1]}: {x['why']}" for x in l_) if l_ else ''))
+    log(f'served_pairs: {len(rec["teeth"])} tooth/teeth, {len(rec["left"])} pair(s) left, {rec["secs"]} s')
+    return rec
+
+
+def _why_not(u, options, chosen, clashes, banned):
+    mine = [o for o in options if o.unit == u and o.idx not in banned]
+    if not mine:
+        return 'its options failed the laid check'
+    taken = {o.idx: o for o in chosen.values()}
+    cl = collections.Counter()
+    for i, j in clashes:
+        for a, b in ((i, j), (j, i)):
+            if any(o.idx == a for o in mine) and b in taken:
+                o = taken[b]
+                cl[f"{o.unit[1]}/{o.unit[2]}'s tooth"] += 1
+    need = collections.Counter()
+    for o in mine:
+        for q in o.owners:
+            if q not in chosen or chosen[q].kind != 'pad':
+                need[f"{q[1]}/{q[2]}'s escape (taken up only by a pad tooth there)"] += 1
+    parts = [f'clashes with {k}' for k, _ in cl.most_common(2)] + [f'needs {k}' for k, _ in need.most_common(2)]
+    return '; '.join(parts) or 'not chosen'
+
+
+def _laid(board, out, pcb, chosen, escapes, names, cfg, edge_cl):
+    """Write BOARD with CHOSEN's teeth (a pad tooth's pair's escape taken up) to OUT, then grade each tooth on it as
+    check_drc.new_copper_refusal grades not-yet-laid copper: {unit: why} for the ones it refuses"""
+    from copy_board import copy_board
+    from kicad_parser import parse_kicad_pcb, board_uses_name_nets
+    from kicad_writer import remove_segments_from_content, remove_vias_from_content, generate_segment_sexpr
+    from check_drc import new_copper_refusal, keepout_refusal, BoardEdgeGate
+    with open(board, encoding='utf-8') as fh:
+        content = fh.read()
+    by_name = board_uses_name_nets(content)
+    nbi = {i: n.name for i, n in pcb.nets.items()} if by_name else None
+    rm_s = [s for u, o in chosen.items() if o.kind == 'pad' for s in escapes[u][0]]
+    rm_v = [v for u, o in chosen.items() if o.kind == 'pad' for v in escapes[u][1]]
+    if rm_s:
+        content, _n = remove_segments_from_content(content, rm_s, nbi)
+    if rm_v:
+        content, _n = remove_vias_from_content(content, rm_v, nbi)
+    new = []
+    for u, o in chosen.items():
+        for s in o.segs():
+            new.append(generate_segment_sexpr((s.start_x, s.start_y), (s.end_x, s.end_y), s.width, s.layer,
+                                              s.net_id, names.get(s.net_id) if by_name else None))
+    if new:
+        end = content.rstrip().rfind(')')
+        content = content[:end] + '\n'.join(new) + '\n' + content[end:]
+    with contextlib.redirect_stdout(io.StringIO()):
+        copy_board(board, out)
+    with open(out, 'w', encoding='utf-8') as fh:
+        fh.write(content)
+    if not chosen:
+        return {}
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        laid = parse_kicad_pcb(out)
+    gate = BoardEdgeGate(laid, edge_cl)
+    bad = {}
+    for u, o in chosen.items():
+        segs = o.segs()
+        why = new_copper_refusal(segs, [], laid, cfg) or keepout_refusal(laid, segs)
+        if not why:
+            # (a crossing too: new_copper_refusal grades the clearance between closest points)
+            b_ = _box(segs, 1.0)
+            for t in laid.segments:
+                if t.net_id in {x.net_id for x in segs} or not (
+                        b_[0] <= max(t.start_x, t.end_x) and min(t.start_x, t.end_x) <= b_[2]
+                        and b_[1] <= max(t.start_y, t.end_y) and min(t.start_y, t.end_y) <= b_[3]):
+                    continue
+                if any(tracks_meet(x, t, cfg.pair_clearance(x.net_id, t.net_id, x.layer)) for x in segs):
+                    why = f'track {t.layer} meets net {t.net_id} track'
+                    break
+        if not why and gate and any(gate.segment_refused(s.start_x, s.start_y, s.end_x, s.end_y, s.width)
+                                    for s in segs):
+            why = 'the board edge'
+        if why:
+            bad[u] = why
+    return bad
+
+
+def arrays_of_summary(path):
+    with open(path) as f:
+        s = json.load(f)
+    return sorted({r for b in s.get('buses') or [] for r in [b['src']] + str(b['dest']).split('+')})
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0], formatter_class=argparse.RawTextHelpFormatter)
+    ap.add_argument('board', help="the bus step's finished board")
+    ap.add_argument('out', help='the board with the teeth')
+    ap.add_argument('--before', help='the board the bus step was given (the nets it handed on)')
+    ap.add_argument('--arrays', nargs='*', default=[], help="the step's parts (its ball arrays are taken)")
+    ap.add_argument('--summary', help="the bus step's summary.json: its buses' parts as --arrays")
+    ap.add_argument('--json-out', help='the record, as JSON')
+    ap.add_argument('--board-rules', action='store_true', help='the pair step at the board\'s own rules')
+    for a in ('clearance', 'clearance-ceiling', 'track-width', 'fanout-track-width', 'via-size', 'via-drill',
+              'hole-to-hole-clearance', 'board-edge-clearance'):
+        ap.add_argument(f'--{a}', type=float)
+    ap.add_argument('--inproc', action='store_true', help=argparse.SUPPRESS)
+    ap.add_argument('--rounds', help=argparse.SUPPRESS)
+    args = ap.parse_args(argv)
+    arrays = list(args.arrays) + (arrays_of_summary(args.summary) if args.summary else [])
+    sizes = {k: getattr(args, k) for k in ('clearance', 'clearance_ceiling', 'track_width', 'fanout_track_width',
+                                           'via_size', 'via_drill', 'hole_to_hole_clearance', 'board_edge_clearance')
+             if getattr(args, k) is not None}
+    rec = lay_teeth(args.board, args.out, args.before, arrays, sizes, args.board_rules)
+    if rec.get('board'):
+        # (the floor the step ships, as route_bus ships it after the teeth: shipped_rules)
+        import route_bus as rb
+        rules = rb.resolve_rules(args.board, log=lambda *a, **k: None, **{k: v for k, v in sizes.items()
+                                                                          if k in rb.SIZE_ARGS})
+        rb.shipped_rules(args.out, args.before or args.board, sorted({n for t in rec['teeth'] for n in t['legs']}),
+                         rules)
+    if args.json_out:
+        with open(args.json_out, 'w') as f:
+            json.dump(rec, f, indent=1)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -810,6 +810,19 @@ def _route_buses(board, out, work, buses, k, rounds, inproc, log, json_out, feed
                                  grade=r_['grade'], summary=r_['summary'], group=step_json))
             if os.path.isfile(step_out):
                 cur = step_out
+    # THE TEETH of the served arrays' differential pairs (served_pairs), laid last, on the board every group, router
+    # round and supply tie has finished: a pair no bus routes leaves its array as a pair, where it fits, and the chain's
+    # pair step goes on from it -- the chain's re-fan leaves such a pair alone (autoroute.bus_handoff reads the record)
+    teeth = None
+    if runs:
+        import served_pairs
+        t_out = os.path.join(work, 'teeth.kicad_pcb')
+        _fresh(t_out)
+        teeth = served_pairs.lay_teeth(
+            cur, t_out, before=board, arrays=[r_ for s_, d_ in buses for r_ in [s_] + d_.split('+')], sizes=sizes,
+            board_rules=awx_settings.get(ESCALATION_SETTING) == 'board', log=log)
+        if teeth.get('board'):
+            cur = teeth['board']
     with contextlib.redirect_stdout(sys.stderr):
         copy_board(cur, out)
     HANDED_ON.add(out)
@@ -825,6 +838,8 @@ def _route_buses(board, out, work, buses, k, rounds, inproc, log, json_out, feed
             s_ = {}
         nets_ |= set(s_.get('routed') or []) | set(s_.get('refused') or {})
         routed_ = routed_ or bool(s_.get('routed'))
+    # (...and the teeth' nets: their tracks stand at the pair step's width)
+    nets_ |= {n_ for t_ in (teeth or {}).get('teeth') or () for n_ in t_['legs']}
     # (...and the router buses' nets route.py connected: copper the step ships as well)
     for rec_ in routers:
         got_ = {n_ for b_ in rec_.get('buses') or () for n_ in b_['nets']} - set(rec_.get('open') or ())
@@ -843,8 +858,9 @@ def _route_buses(board, out, work, buses, k, rounds, inproc, log, json_out, feed
         except Exception as e:      # noqa: BLE001
             log(f'route_bus: OUT\'s project floor NOT written ({type(e).__name__}: {e})')
     with open(json_out or os.path.join(work, 'summary.json'), 'w', encoding='utf-8') as f:
-        json.dump(dict(board=board, out=out, buses=runs, plan=plan, exit=code, design_rules=design, router=routers), f,
-                  indent=1)
+        json.dump(dict(board=board, out=out, buses=runs, plan=plan, exit=code, design_rules=design, router=routers,
+                       pair_teeth=(teeth or {}).get('teeth') or [], pair_teeth_left=(teeth or {}).get('left') or []),
+                  f, indent=1)
     if not runs:
         log('route_bus: no bus found -- OUT is the board as it came')
     bus_events.emit('step', 'end', status=code, out=out, summary=json_out or os.path.join(work, 'summary.json'))

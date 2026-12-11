@@ -197,10 +197,11 @@ def main(argv=None):
     import autoroute as ar          # (after the settings: env_knobs reads them as it is imported)
 
     with open(summ) as f:
-        arrays = sorted({r for b in json.load(f).get('buses') or [] for r in [b['src']] + str(b['dest']).split('+')})
-    h = ar.bus_handoff(pre, bus, arrays)
+        summ_ = json.load(f)
+    arrays = sorted({r for b in summ_.get('buses') or [] for r in [b['src']] + str(b['dest']).split('+')})
+    h = ar.bus_handoff(pre, bus, arrays, summ_)
     print('CHAIN_AFTER_BUS: ' + json.dumps({'pre_bus': pre, 'bus': bus, 'arrays': arrays, 'served': h['served'],
-                                            'protected': len(h['nets'])}), flush=True)
+                                            'protected': len(h['nets']), 'teeth': h['teeth']}), flush=True)
     _analyze = ar.analyze
 
     def analyze(board, finish=False, plane_cost=ar.PLANE_LAYER_COST, **kw):
@@ -228,7 +229,8 @@ def main(argv=None):
 
     def bus_step(ch, a):
         ch.decide('bus', True, f"the bus step's own board, read off it: it served {', '.join(h['served']) or 'none'}, "
-                               f"whose fanouts are skipped; {len(h['nets'])} net(s) handed on protected",
+                               f"whose fanouts are skipped; {len(h['nets'])} net(s) handed on protected"
+                               + ar.teeth_said(h),
                   served=h['served'], protected=h['nets'], board=bus)
         return h
 
