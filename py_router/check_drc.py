@@ -6380,9 +6380,9 @@ def finger_band_areas(pcb_data):
     reads an area: the regions the router keeps copper out of
     (`net_keepouts.derive_finger_bands`). [] when the board has none."""
     from net_keepouts import derive_finger_bands
-    # (a finger's EXIT is a routing preference, no rule KiCad grades: not graded here)
+    # (a finger's EXIT and its VIA PLACE are routing preferences, no rule KiCad grades: not graded here)
     return [dict(ko, in_footprint=True) for ko in derive_finger_bands(pcb_data)
-            if ko.get('finger_band') != 'exit']
+            if ko.get('finger_band') not in ('exit', 'place')]
 
 
 def _finger_band_pass(pcb_data, routing_layers, matching_net_ids, baseline_pd,

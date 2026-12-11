@@ -1070,8 +1070,11 @@ end `net_keepouts.FINGER_EXIT_MM` (1 mm) inward, on every layer, that no other n
 itself. It is a routing preference, not a rule: `check_drc` and the run's keep-out audit leave it out. Measured on a
 board whose pairs to an edge connector dropped their vias at their fingers, the route step's first pass left 9 nets
 open, 8 of them at the connector, and the chain shipped 7; with the exits 3 (one at the connector) and 2, none a
-signal at the connector, the pair step coupling 16 pairs to 14. Off by default; the bus chain sets it
-(`awx_settings.CHAIN_ENV`).
+signal at the connector, the pair step coupling 16 pairs to 14. Each finger also keeps a VIA PLACE: its column
+carried on `net_keepouts.FINGER_VIA_PLACE_MM` (0.6 mm) past its exit, on every layer, that no via may enter but one
+of the finger's own net or of the finger facing it (`finger_band` `place`): a finger's via dropped off its own column
+took the one place the finger beside it had for its own, and that net shipped open; with the places the chain shipped
+1 net open against 2. Off by default; the bus chain sets it (`awx_settings.CHAIN_ENV`).
 
 **Planning the nets together (opt-in, `KICAD_PLAN_TOGETHER=1`).** Routed one after another, each net takes the way
 that is best for it alone, and on a crowded board the ways close regions on one another: each net routes alone, and

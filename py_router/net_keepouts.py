@@ -671,6 +671,11 @@ FINGER_RUN_BREAK = 2.0
 #: tier's 0.45 mm via at 0.1 mm clearance.
 FINGER_EXIT_MM = 1.0
 
+#: ...and how far past its exit a finger's VIA PLACE runs (KICAD_FINGER_EXITS): room for one via of that tier and
+#: its clearance at the pitch the fingers stand at -- a place in the finger's own column for the via of the finger,
+#: or of the finger facing it, which the two exits keep out of their first millimetre.
+FINGER_VIA_PLACE_MM = 0.6
+
 
 def derive_finger_bands(pcb_data) -> List[dict]:
     """The strip a mating edge connector's fingers occupy, from each finger's
@@ -701,6 +706,14 @@ def derive_finger_bands(pcb_data) -> List[dict]:
       finger's track straight in on its own layer and drops a via only at a
       finger facing one of its own net. An exit is a routing preference, no
       rule KiCad grades: check_drc and the keep-out audit leave it out.
+    * ...and each finger's VIA PLACE (`finger_band` 'place'): its column
+      carried on FINGER_VIA_PLACE_MM past its exit, that no via may enter
+      but one of the finger's own net or of the finger facing it. Past the
+      exits a via of a neighbour's net stood across two columns: on an
+      8-layer board one finger's via, placed off its own column, took the
+      one place the finger beside it had for its own, and that net shipped
+      open, where the human board runs every finger in its own column. A
+      preference too, not graded.
 
     Regions carry clearance 0: they forbid copper overlap, the way KiCad
     grades a rule area, and a finger's own net reaches its finger down the
@@ -775,6 +788,12 @@ def derive_finger_bands(pcb_data) -> List[dict]:
         reach = max(edge_gap(p) for p in fingers) + 1.0
         layers = sorted({l for p in fingers for l in p.layers if l in copper},
                         key=copper.index)
+
+        def facing(p):
+            """the nets of the fingers of the other faces in line with `p` (their extents along the edge overlap)"""
+            u0, u1 = uv(p)[0], uv(p)[1]
+            return {q.net_name for q in fingers if q is not p and q.net_id and q.net_name
+                    and not (set(q.layers) & set(p.layers)) and uv(q)[0] < u1 and uv(q)[1] > u0}
         for layer in layers:
             row = sorted((p for p in fingers if layer in p.layers),
                          key=lambda p: uv(p)[0])
@@ -829,6 +848,16 @@ def derive_finger_bands(pcb_data) -> List[dict]:
                                     'tracks_allowed': True, 'vias_allowed': False,
                                     'nets': names - {own}, 'clearance': 0.0,
                                     'finger_band': 'exit', 'ref': ref,
+                                    'pad': p.pad_number})
+                        out.append({'name': f"finger via place {ref}.{p.pad_number} {layer}",
+                                    'rule': None,
+                                    'polygon': rect(lefts[i], rights[i],
+                                                    inner[i] - sign * (FINGER_EXIT_MM + FINGER_VIA_PLACE_MM),
+                                                    inner[i] - sign * FINGER_EXIT_MM),
+                                    'holes': [], 'layers': set(copper),
+                                    'tracks_allowed': True, 'vias_allowed': False,
+                                    'nets': names - {own} - facing(p), 'clearance': 0.0,
+                                    'finger_band': 'place', 'ref': ref,
                                     'pad': p.pad_number})
                     if own:
                         out.append({'name': f"finger tail {ref}.{p.pad_number} {layer}",
@@ -1194,7 +1223,7 @@ def audit_items(pcb_data, segments, vias, keepouts):
         return bool(name) and binds(ko, name)
 
     for ko in keepouts:
-        if ko.get('edge_band') or ko.get('finger_band') == 'exit':
+        if ko.get('edge_band') or ko.get('finger_band') in ('exit', 'place'):
             # (edge_rule_grade's, and KiCad reports it under another name; a finger's exit is a routing
             # preference, no rule KiCad grades)
             continue

@@ -13,7 +13,10 @@ finger on each face at each place (F.Cu A, B.Cu B), the fingers' outer ends 1.4 
   2. on: one exit per finger, its column, from its inner end FINGER_EXIT_MM inward, vias of every net but its own
      forbidden on every layer, tracks allowed;
   3. a via of another net at a finger's tip lies in that finger's exit, and one of the finger's own net does not;
-  4. not graded: check_drc's finger-band areas leave the exits out, and the keep-out audit names no via in one.
+  4. not graded: check_drc's finger-band areas leave the exits out, and the keep-out audit names no via in one;
+  5. on: one VIA PLACE per finger, its column carried on FINGER_VIA_PLACE_MM past its exit, on every layer, vias of
+     every net but its own and the facing finger's forbidden -- a neighbour's via refused, the column's own two not;
+     not graded either.
 
     python3 tests/test_finger_exits.py
 """
@@ -147,6 +150,35 @@ def main():
         got = list(nk.audit_items(pv, pv.segments, pv.vias, kos2))
         ok('the keep-out audit names no via in an exit', not any(k.get('finger_band') == 'exit' for k, _t, _i in got),
            str([(k['name'], t) for k, t, _i in got]))
+
+        print('5. on: one via place per finger, past its exit')
+        nk, kos = bands(pcb, True)
+        pl = [k for k in kos if k['finger_band'] == 'place']
+        ok('six via places, one per finger', len(pl) == 6, str(len(pl)))
+        good = True
+        for k in pl:
+            x0, y0, x1, y1 = bounds(k['polygon'])
+            lay = k['name'].rsplit(' ', 1)[-1]
+            own = nets_of.get((round((x0 + x1) / 2, 3), lay))
+            other = 'B.Cu' if lay == 'F.Cu' else 'F.Cu'
+            face = nets_of.get((round((x0 + x1) / 2, 3), other))
+            good &= (abs(y1 - (INNER - nk.FINGER_EXIT_MM)) < 1e-6
+                     and abs(y0 - (INNER - nk.FINGER_EXIT_MM - nk.FINGER_VIA_PLACE_MM)) < 1e-6
+                     and not k['vias_allowed'] and k['tracks_allowed'] and {'F.Cu', 'B.Cu'} <= set(k['layers'])
+                     and own not in k['nets'] and face not in k['nets']
+                     and all(n in k['nets'] for n in set(FRONT + BACK) - {own, face}))
+        ok("each: the finger's column, FINGER_VIA_PLACE_MM past its exit, every layer, vias of every net but its own "
+           "and the facing finger's", good)
+        at = (PLUG_AT[0] + FINGER_X[0], INNER - nk.FINGER_EXIT_MM - nk.FINGER_VIA_PLACE_MM / 2)
+        here = [k for k in pl if bounds(k['polygon'])[0] <= at[0] <= bounds(k['polygon'])[2]
+                and bounds(k['polygon'])[1] <= at[1] <= bounds(k['polygon'])[3]]
+        ok("a via of the column's two nets is refused by neither place, a neighbour's by both",
+           len(here) == 2 and not any(nk.binds(k, n) for k in here for n in ('A1', 'B1'))
+           and all(nk.binds(k, 'A2') for k in here), str([k['name'] for k in here]))
+        import check_drc
+        importlib.reload(check_drc)
+        ok("check_drc's finger-band areas leave the via places out",
+           not any(k.get('finger_band') == 'place' for k in check_drc.finger_band_areas(pcb)))
         bands(pcb, False)
     if failures:
         print(f"FAIL: {len(failures)} check(s)")
