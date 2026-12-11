@@ -1211,16 +1211,15 @@ class QfnLanes:
         bad = (cov_sorted + 1 > cap_sorted + 1e-9).astype(np.int64)
         pre = np.concatenate([[0], np.cumsum(bad)])
         n = len(bad)
-        out = np.zeros(len(s_all), bool)
-        for i_, (s, d) in enumerate(zip(s_all, d_all)):
-            if abs(d) <= TIE:
-                continue
-            a, b = (s, s + d) if d > 0 else (s + d, s)
-            a, b = a % R.P, b % R.P
-            ia, ib = np.searchsorted(self.s_sorted, a), np.searchsorted(self.s_sorted, b, side='right')
-            cnt = pre[ib] - pre[ia] if a <= b else (pre[n] - pre[ia]) + pre[ib]
-            out[i_] = cnt > 0
-        return out
+        # (every run at once: its stretch [a, b] round the boundary, the places along it the room does not hold counted
+        # off the prefix sums -- a stretch past the start of the ring read in its two pieces)
+        s = np.asarray(s_all, dtype=float)
+        d = np.asarray(d_all, dtype=float)
+        fwd = d > 0
+        a, b = np.where(fwd, s, s + d) % R.P, np.where(fwd, s + d, s) % R.P
+        ia, ib = np.searchsorted(self.s_sorted, a), np.searchsorted(self.s_sorted, b, side='right')
+        cnt = np.where(a <= b, pre[ib] - pre[ia], (pre[n] - pre[ia]) + pre[ib])
+        return (np.abs(d) > TIE) & (cnt > 0)
 
     def run_price(self, L):
         """a mm of a run beyond the boundary the room cannot hold, on L: what a mm inside the lattice costs there"""
@@ -1353,8 +1352,9 @@ class QfnLanes:
                 on = [i_ for i_, k in enumerate(ks) if E[k][0] == L]
                 # (each run against the others: within its own stretch the coverage less itself)
                 cov = self.coverage([(s_[i_], d_[i_]) for i_ in on])
-                for i_ in on:
-                    if self.over_runs(L, [s_[i_]], [d_[i_]], cov - 1)[0]:
+                ov = self.over_runs(L, s_[on], d_[on], cov - 1)
+                for i_, o_ in zip(on, ov):
+                    if o_:
                         v += ROOM_RIGID + (self.run_price(L) - LG.ALIGN_MM) * abs(d_[i_])
         if self.pairs:
             # (A PAIR NOT AS A PAIR SHOULD BE at the boundary: what must not be, after a lane with no way; laid apart inside
