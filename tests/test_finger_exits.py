@@ -9,7 +9,7 @@ layer, that no OTHER net's via may enter. It is a routing preference, no rule Ki
 The board is written here from s-expressions: a 2-layer 30 x 20 mm board and a three-finger card edge J1 with a
 finger on each face at each place (F.Cu A, B.Cu B), the fingers' outer ends 1.4 mm short of the bottom edge.
 
-  1. off (the default): no exit band;
+  1. off (KICAD_FINGER_EXITS=0): no exit band; unset (the default): the same bands as on;
   2. on: one exit per finger, its column, from its inner end FINGER_EXIT_MM inward, vias of every net but its own
      forbidden on every layer, tracks allowed;
   3. a via of another net at a finger's tip lies in that finger's exit, and one of the finger's own net does not;
@@ -97,12 +97,12 @@ def parse(path):
 
 
 def bands(pcb, on):
-    """derive_finger_bands with KICAD_FINGER_EXITS on or off (env_knobs re-read)"""
+    """derive_finger_bands with KICAD_FINGER_EXITS on, off ('0') or unset (on=None: the default) (env_knobs re-read)"""
     import env_knobs
-    if on:
-        os.environ['KICAD_FINGER_EXITS'] = '1'
-    else:
+    if on is None:
         os.environ.pop('KICAD_FINGER_EXITS', None)
+    else:
+        os.environ['KICAD_FINGER_EXITS'] = '1' if on else '0'
     env_knobs.refresh()
     import net_keepouts
     importlib.reload(net_keepouts)
@@ -117,10 +117,14 @@ def bounds(poly):
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         pcb = parse(write_board(os.path.join(tmp, 'card.kicad_pcb')))
-        print('1. off: the default')
+        print('1. off (KICAD_FINGER_EXITS=0); unset is on, the default')
         _nk, kos = bands(pcb, False)
         ok('the strip has its bands', any(k['finger_band'] == 'via' for k in kos))
         ok('no exit band', not any(k['finger_band'] == 'exit' for k in kos))
+        _nk, kd = bands(pcb, None)
+        _nk, kon = bands(pcb, True)
+        ok('unset: the exits, as with it on', any(k['finger_band'] == 'exit' for k in kd)
+           and sorted(k['name'] for k in kd) == sorted(k['name'] for k in kon), str(len(kd)))
 
         print('2. on: one exit per finger')
         nk, kos = bands(pcb, True)
@@ -250,7 +254,7 @@ def main():
         way = [k['name'] for k in kg if k['name'].startswith('finger way to its via')]
         ok("with GND poured on B.Cu, one way, the F.Cu GND finger's", way == ['finger way to its via J1.3 F.Cu'],
            str(way))
-        bands(pcb, False)
+        bands(pcb, None)
     if failures:
         print(f"FAIL: {len(failures)} check(s)")
         sys.exit(1)
