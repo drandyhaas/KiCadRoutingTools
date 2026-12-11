@@ -1968,41 +1968,45 @@ def route(R, leg, pad, net, layers, pl, inner, exit_cost, forbid, push=False, ke
 
 def moved_by(R, leg, r, layers):
     """the other nets' escapes a bus lane's route stands on, or beside where the rules forbid it"""
+    # (every owner read is collected as it is read, None and `leg` itself taken out once at the end: the set the reads
+    # name, as each was once added alone)
     out = set()
-    add = lambda v: out.add(v) if v is not None and v != leg else None
-    for L, p in r['pts'][1:]:
-        add(R.occ[L].get(p))
-        add(R.vias.get(p))
+    put_ = out.add
+    occ, vget = R.occ, R.vias.get
+    pts1 = r['pts'][1:]
+    for L, p in pts1:
+        put_(occ[L].get(p))
+        put_(vget(p))
         if R.tight:
             for d1, d2 in (((1, 0), (-1, 0)), ((0, 1), (0, -1))):
                 n1, n2 = (p[0] + d1[0], p[1] + d1[1]), (p[0] + d2[0], p[1] + d2[1])
                 if (n1 in R.resv.match or R.vias.get(n1) not in (None, leg)) and (n2 in R.resv.match or R.vias.get(n2) not in (None, leg)):
-                    add(R.vias.get(n1))
-                    add(R.vias.get(n2))
+                    put_(R.vias.get(n1))
+                    put_(R.vias.get(n2))
     # (FINE: another lane's track beside a diagonal step of this route, nearer its track than its points stand)
     for L, p in diag_shadow(R, r['pts']):
-        add(R.occ[L].get(p))
+        put_(occ[L].get(p))
     if R.pb:
         # (HALF-PITCH: a via not this lane's a step behind a track of it, that would draw the track into a pad; another
         # lane's track a step beside its via, that the via would so draw -- R.pb)
-        for L, p in r['pts'][1:]:
+        for L, p in pts1:
             bits = pb_bits(R, L, p)
             for b_, (a_, c_) in enumerate(ORTH):
                 if bits >> b_ & 1:
-                    add(R.vias.get((p[0] - a_, p[1] - c_)))
+                    put_(vget((p[0] - a_, p[1] - c_)))
         if r['via'] is not None:
             s = r['via']
             for L in layers:
                 for b_, (a_, c_) in enumerate(ORTH):
                     q = (s[0] + a_, s[1] + c_)
                     if pb_bits(R, L, q) >> b_ & 1:
-                        add(R.occ[L].get(q))
+                        put_(occ[L].get(q))
     if r['via'] is not None:
         p = r['via']
         for L in layers:
-            add(R.occ[L].get(p))
+            put_(occ[L].get(p))
         for a_, c_ in R.vnear:
-            add(R.vias.get((p[0] + a_, p[1] + c_)))
+            put_(vget((p[0] + a_, p[1] + c_)))
         for a_, c_ in ORTH:
             nb = (p[0] + a_, p[1] + c_)
             if R.tight:
@@ -2010,29 +2014,44 @@ def moved_by(R, leg, r, layers):
                 far = (p[0] + 2 * a_, p[1] + 2 * c_)
                 if not VIA_BESIDE or far in R.vias or far in R.resv.match:
                     for L in layers:
-                        add(R.occ[L].get(nb))
+                        put_(occ[L].get(nb))
     if R.near is not None:
         # (FINE: another lane's track too near a track of this route, a via too near one; a track too near its via)
-        for L, p in r['pts'][1:]:
-            for a_, c_ in near_tt(R, p):
-                add(R.occ[L].get((p[0] + a_, p[1] + c_)))
-            for a_, c_ in near_tv(R, L, p):
-                add(R.vias.get((p[0] + a_, p[1] + c_)))
+        for L, p in pts1:
+            og = occ[L].get
+            x, y = p
+            out.update([og((x + a_, y + c_)) for a_, c_ in near_tt(R, p)])
+        # (...a via too near a track of the route: each via asked whether it stands at one of the steps near_tv gives
+        # off a point of the route -- the vias are few, the steps many)
+        if R.vias and pts1:
+            tv_, rad = _tv_sets(R)
+            P_, pl_ = R.near['P'], R.pad_layer
+            xs, ys = [p[0] for _L, p in pts1], [p[1] for _L, p in pts1]
+            x0, x1, y0, y1 = min(xs) - rad, max(xs) + rad, min(ys) - rad, max(ys) + rad
+            for q, own in R.vias.items():
+                if own in out or not (x0 <= q[0] <= x1 and y0 <= q[1] <= y1):
+                    continue
+                for L, p in pts1:
+                    d = (q[0] - p[0], q[1] - p[1])
+                    if -rad <= d[0] <= rad and -rad <= d[1] <= rad and d in tv_[0 if L == pl_ else 1][(p[0] % P_, p[1] % P_)]:
+                        put_(own)
+                        break
         if r['via'] is not None:
             p = r['via']
+            x, y = p
             for L in layers:
-                for a_, c_ in near_tv(R, L, p):
-                    add(R.occ[L].get((p[0] + a_, p[1] + c_)))
+                og = occ[L].get
+                out.update([og((x + a_, y + c_)) for a_, c_ in near_tv(R, L, p)])
     if R.nb:
         # (two tracks a step apart nearer than the rules once drawn off their vias: the other lane's moves -- beside
         # a track of this route, or beside its via and drawn off it into a track past)
-        for L, p in r['pts'][1:]:
+        for L, p in pts1:
             if L not in R.nb:
                 continue
             for d in ORTH:
-                o2 = R.occ[L].get((p[0] + d[0], p[1] + d[1]))
+                o2 = occ[L].get((p[0] + d[0], p[1] + d[1]))
                 if o2 is not None and o2 != leg and too_near(R, L, p, d, leg, o2):
-                    add(o2)
+                    put_(o2)
         if r['via'] is not None:
             p = r['via']
             for a_, c_ in ORTH:
@@ -2040,17 +2059,31 @@ def moved_by(R, leg, r, layers):
                 for L in layers:
                     if L not in R.nb:
                         continue
-                    o = R.occ[L].get(nb)
+                    o = occ[L].get(nb)
                     if o is None or o == leg:
                         continue
                     q = (nb[0] + a_, nb[1] + c_)
-                    o2 = R.occ[L].get(q)
+                    o2 = occ[L].get(q)
                     if o2 is None or o2 == o or o2 == leg:
                         continue
                     h, p_ = (R.hx, R.nb[L][1]) if a_ else (R.hy, R.nb[L][2])
                     if h - p_ - drawn_off(R, L, q, (-a_, -c_), o2) < R.nb[L][0] - 1e-9:
-                        add(o)
+                        put_(o)
+    out.discard(None)
+    out.discard(leg)
     return out
+
+
+def _tv_sets(R):
+    """near_tv's steps as sets, by the same index (0 the pads' layer, 1 another; the point's phase), and the farthest
+    step either way: built once for the array's R.near (kept with it, so a near table built anew is read anew)"""
+    tv = R.near['tv']
+    c = getattr(R, '_tv_cache', None)
+    if c is None or c[0] is not tv:
+        sets = [{k: frozenset(v) for k, v in tv[i].items()} for i in (0, 1)]
+        rad = max([max(abs(a_), abs(c_)) for i in (0, 1) for v in tv[i].values() for a_, c_ in v] or [0])
+        c = R._tv_cache = (tv, sets, rad)
+    return c[1], c[2]
 
 
 def put(R, leg, r):
