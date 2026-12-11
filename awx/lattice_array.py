@@ -867,6 +867,42 @@ def qfn_geometry(fp, tol=0.02):
     return {'c': (cx, cy), 'faces': faces, 'inside': inside, 'pitch': (px, py), 'r0': r0, 'r_in': r_in, 'ep': ep}
 
 
+def qfn_outline_room(pcb, c, R0, half, step):
+    """THE ROOM THE OUTLINE LEAVES IN FRONT OF EACH FACE of a row part centred on `c`: {face: the distance from the
+    face's line (R0[face] out from the middle) straight out to the first edge of the board -- its outline, a cut-out, a
+    milled contour (check_drc.board_edge_geometry, the edges the grade reads) -- the least over lines leaving every
+    `step` along the face and `half[face]` either side of the middle}. A line leaving from off the board is not read;
+    a face with none on the board, or no edge in front, is left out"""
+    from check_drc import board_edge_geometry, _point_on_board
+    rings, outer, cutouts = board_edge_geometry(pcb.board_info, rect_ring=True)
+    segs = [(r_[k], r_[(k + 1) % len(r_)]) for r_ in rings for k in range(len(r_))]
+    if not segs:
+        return {}
+    a = np.array([s_[0] for s_ in segs], float)
+    e = np.array([s_[1] for s_ in segs], float) - a
+    out = {}
+    for f, (nx, ny) in _NRM.items():
+        n_ = max(1, int(math.ceil(2 * half[f] / step)))
+        best = None
+        for k in range(n_ + 1):
+            s_ = -half[f] + 2 * half[f] * k / n_
+            px, py = c[0] + nx * R0[f] + (s_ if ny else 0.0), c[1] + ny * R0[f] + (s_ if nx else 0.0)
+            if not _point_on_board(px, py, outer, cutouts):
+                continue
+            den = nx * e[:, 1] - ny * e[:, 0]
+            ok_ = np.abs(den) > 1e-12
+            with np.errstate(divide='ignore', invalid='ignore'):
+                t = ((a[:, 0] - px) * e[:, 1] - (a[:, 1] - py) * e[:, 0]) / den
+                u = ((a[:, 0] - px) * ny - (a[:, 1] - py) * nx) / den
+            hit = ok_ & (t > 1e-9) & (u >= -1e-12) & (u <= 1 + 1e-12)
+            if hit.any():
+                t_ = float(t[hit].min())
+                best = t_ if best is None else min(best, t_)
+        if best is not None:
+            out[f] = best
+    return out
+
+
 def fan_depth(n, pitch, rules):
     """THE FAN'S DEPTH: how far past its pads' outer ends a face of `n` pins at `pitch` needs room for every lane of
     it to take a via, by the run's rules -- the lanes spread at 45 degrees from the pin pitch to a pitch their vias
@@ -988,6 +1024,12 @@ class QfnArray(Array):
             edge = rules.get('edge', 0.3) + w / 2
             for f, v_ in (('W', cx - bb[0]), ('E', bb[2] - cx), ('N', cy - bb[1]), ('S', bb[3] - cy)):
                 clear_[f] = min(clear_[f], v_ - edge - R0_[f])
+            # (...and the OUTLINE ITSELF where it is no rectangle -- a notch, a tongue, a cut-out in front of a face: the
+            # room in front of a face ends where a line straight out of it first meets an edge of the board)
+            for f, room in qfn_outline_room(pcb, (cx, cy), R0_, {f: (R0y + Dy if f in 'WE' else R0x + Dx) for f in 'NESW'},
+                                            min(sx, sy)).items():
+                if room - edge < clear_[f] - 1e-6:
+                    clear_[f] = room - edge
         clear_ = {f: max(v_, 0.0) for f, v_ in clear_.items()}
         self.clear = clear_
         self.t_clear = min(clear_.values())
@@ -1094,6 +1136,44 @@ class QfnArray(Array):
             for v in pcb.vias))
 
     # ---- the lattice's points
+    def _keep_out(self, pcb, rules):
+        """the board's keep-out areas (Array._keep_out), and THE BOARD'S EDGES as the grade reads them
+        (check_drc.board_edge_geometry: its outline, cut-outs, milled contours): no point a track's centre stands on
+        off the board or nearer an edge than the track's half and the edge clearance (rules 'edge'), and no via site
+        nearer one than the via's half and it -- a part whose face stands at the edge keeps its lattice on the board
+        where the room in front of it is less than its fan's depth"""
+        Array._keep_out(self, pcb, rules)
+        from check_drc import board_edge_geometry
+        rings, outer, cutouts = board_edge_geometry(pcb.board_info, rect_ring=True)
+        if not rings or not outer:
+            return
+        import shapely
+        edge = rules.get('edge', 0.3)
+        r_t = max(rules['fan_track'], rules['track']) / 2 + edge - 1e-6
+        r_v = rules['via_size'] / 2 + edge - 1e-6
+        outers = [outer] if isinstance(outer[0], tuple) else outer
+        board = shapely.union_all([shapely.Polygon(o_) for o_ in outers])
+        if cutouts:
+            board = board.difference(shapely.union_all([shapely.Polygon(c_) for c_ in cutouts]))
+        edges = shapely.MultiLineString([list(r_) + [r_[0]] for r_ in rings])
+        X, Y = np.asarray(self.X, float), np.asarray(self.Y, float)
+        gi, gj = np.meshgrid(np.arange(len(X)), np.arange(len(Y)), indexing='ij')
+        gi, gj = gi.ravel(), gj.ravel()
+        pts = shapely.points(X[gi], Y[gj])
+        d_ = shapely.distance(edges, pts)
+        off = ~shapely.covers(board, pts)
+        hit_t = off | (d_ < r_t)
+        if not hit_t.any():
+            return
+        hit = {(int(i_), int(j_)) for i_, j_ in zip(gi[hit_t], gj[hit_t])}
+        for l_ in self.free:
+            self.free[l_].difference_update(hit)
+        ko = {(int(i_), int(j_)) for i_, j_ in zip(gi[off | (d_ < r_v)], gj[off | (d_ < r_v)])}
+        self.site_ok -= ko
+        for q in ko:
+            self.site_nets.pop(q, None)
+        self.ko_sites = frozenset(self.ko_sites | ko)
+
     def xy(self, n):
         return (self.c[0] + (n[0] - self.Nc[0]) * self.sx, self.c[1] + (n[1] - self.Nc[1]) * self.sy)
 

@@ -19,6 +19,10 @@ it in a shuffled order.
 5. THE LATTICE RAISES: its copper is never laid; the stub fanout runs (path `stubs`, fallback `error`).
 7. A PAD'S OWN CLEARANCE: the check of the lattice's copper holds another net's track off a pad by the pad's own
    clearance where it asks more than the board's (KiCad's max of the two items'), as check_drc grades it.
+8. AN OUTLINE NOTCHED IN FRONT OF A FACE (0.6 mm past the north pads, as wide as the part): the lattice keeps its
+   copper on the board and the edge clearance off the notch (QfnArray: the room in front of a face read off the
+   outline, and the edges kept off its points and via sites) -- laid by the lattice, DRC-clean at the floor the step
+   wrote; before, its copper reached the notch and the step fell back to the stub fanout.
 6. A SECOND STEP ON A PART THE LATTICE LAID lays nothing (path `already-laid`, the board passed through), whatever its
    --nets -- the step before recorded the part in the output's project (`qfn_lattice_parts`). The witness: with that
    record taken out of the project the same step lays the lattice again.
@@ -298,6 +302,42 @@ def pad_override(raw, spec):
     ok('refused where the pad asks twice the clearance', why and f'pad {spec["ref"]}.{p.pad_number}' in why[0], why)
 
 
+def notched(td, raw, spec):
+    print('8. an outline notched in front of a face: the lattice keeps to the board')
+    import re
+    ref = spec['ref']
+    pcb = parse(raw)
+    fp = pcb.footprints[ref]
+    ys = [q.global_y - q.size_y / 2 for q in fp.pads]
+    xs = [q.global_x for q in fp.pads]
+    # (a notch cut into the board from its top edge to 0.6 mm short of the part's north pads, as wide as the part)
+    y_n, x0, x1 = min(ys) - 0.6, min(xs), max(xs)
+    with open(raw) as fh:
+        t = fh.read()
+    m = re.search(r'\(gr_rect \(start ([-\d.]+) ([-\d.]+)\) \(end ([-\d.]+) ([-\d.]+)\) \(layer "Edge.Cuts"\)[^\n]*\n', t)
+    ok('the bench is drawn as one rectangle', m is not None)
+    bx0, by0, bx1, by1 = map(float, m.groups())
+    pts = [(bx0, by0), (x0, by0), (x0, y_n), (x1, y_n), (x1, by0), (bx1, by0), (bx1, by1), (bx0, by1)]
+    lines = ''.join(f'  (gr_line (start {a[0]:.4f} {a[1]:.4f}) (end {b[0]:.4f} {b[1]:.4f}) (layer "Edge.Cuts") '
+                    f'(stroke (width 0.1) (type solid)) (uuid "00000000-0000-4000-8000-0000000ed{i:03d}"))\n'
+                    for i, (a, b) in enumerate(zip(pts, pts[1:] + pts[:1])))
+    notch = os.path.join(td, 'notch.kicad_pcb')
+    with open(notch, 'w') as fh:
+        fh.write(t[:m.start()] + lines + t[m.end():])
+    from copy_board import copy_siblings
+    copy_siblings(raw, notch)
+    out = os.path.join(td, 'notch_lat.kicad_pcb')
+    js = fanout(notch, out, spec, '--method', 'lattice')
+    r = path_of(js, ref)
+    ok('the part took the lattice, every lane out', r.get('path') == 'lattice' and r.get('out') == r.get('lanes'), r)
+    from check_drc import run_drc
+    with contextlib.redirect_stdout(io.StringIO()):
+        rows = [x for x in run_drc(out, clearance=js.get('min_clearance_used') or spec['clearance'], quiet=True,
+                                   max_print=0, print_summary=False) if not x.get('accepted')]
+    ok('DRC-clean at the floor it wrote, the board edge too', not rows,
+       [(x.get('type'), x.get('message', '')[:80]) for x in rows[:4]])
+
+
 def main():
     with tempfile.TemporaryDirectory() as td:
         raw, spec = bench(td)
@@ -309,6 +349,7 @@ def main():
         lattice_raises(raw, spec)
         second_step(td, spec, laid)
         pad_override(raw, spec)
+        notched(td, raw, spec)
     print(f'\n{len(FAILS)} failure(s)' + (': ' + '; '.join(FAILS) if FAILS else ''))
     return 1 if FAILS else 0
 
