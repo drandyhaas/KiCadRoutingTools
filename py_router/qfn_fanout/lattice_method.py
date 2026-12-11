@@ -17,8 +17,8 @@ together -- the step's ``--nets`` is not read, because lanes laid apart block ea
 
 THE CLEARANCE LADDER: the part is laid at the step's sizes (its rungs as the step's policy gives them) and kept where its
 copper clears the board at the classes the step leaves (KiCad's pairwise max of the two nets' clearances); else at the
-largest net class of the part's own nets over every lane, its rungs never below it; else the stub fanout
-(``fanout_paths``' ``clearance``: step or class).
+largest net class of the nets whose pad copper reaches the lattice -- the part's own and its neighbours' -- over every
+lane, its rungs never below it; else the stub fanout (``fanout_paths``' ``clearance``: step or class).
 
 A part the lattice has laid is RECORDED (the ``qfn_lattice_parts`` record, protected_nets), so a later qfn_fanout step
 on it -- a chain fans a part more than once, with other nets -- lays nothing. Its sizes are the step's: clearance
@@ -569,10 +569,25 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
         return clearance_refusals(pcb_data, cop_['tracks'], cop_['vias'], lambda na, nb: max(c_after(na), c_after(nb)), h2h, edge)
 
     # ---- THE CLEARANCE LADDER: the step's sizes first (its rungs as the policy gives them), kept where its copper
-    # clears the classes; else the part's largest net class over every lane (no rung below it); else the stubs
+    # clears the classes; else the largest class of the nets whose pads reach the lattice -- its own and its
+    # neighbours' -- over every lane (no rung below it); else the stubs
     ladder = [('step', step, 0.0)]
-    if cls_own > step['clearance'] + 1e-9:
-        ladder.append(('class', dict(step, clearance=cls_own), cls_own))
+
+    def reach_class(box):
+        """the largest class clearance of a net with pad copper reaching the lattice's box (x0, y0, x1, y1) -- within
+        that class's clearance and a track of it: the part's own nets' and every neighbour's the lattice prices at its
+        one clearance"""
+        from lattice_array import pad_reach
+        x0, x1 = sorted((box[0], box[2]))
+        y0, y1 = sorted((box[1], box[3]))
+        near = []
+        for f_ in pcb_data.footprints.values():
+            for p_ in f_.pads:
+                if p_.net_id in nc:
+                    r_ = pad_reach(p_) + nc[p_.net_id] + step['track_width']
+                    if x0 - r_ <= p_.global_x <= x1 + r_ and y0 - r_ <= p_.global_y <= y1 + r_:
+                        near.append(nc[p_.net_id])
+        return max([cls_own] + near)
     lat_t0 = time.time()
     took = None
     why_refused = []
@@ -589,14 +604,20 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
         if not bad:
             took = rung_name
             break
+        if rung_name == 'step':
+            c_ = reach_class(rep['box'])
+            if c_ > step['clearance'] + 1e-9:
+                ladder.append(('class', dict(step, clearance=c_), c_))
         why_refused.append(f"at the {rung_name}'s clearance {sizes['clearance']:g}: " + '; '.join(bad)[:240])
         print(f"QFN lattice method: {ref} laid at the {rung_name}'s clearance {sizes['clearance']:g} does not clear "
-              f"({bad[0]})" + ('; the part\'s net class next' if rung_name == 'step' and len(ladder) > 1 else ''), flush=True)
+              f"({bad[0]})" + ('; the class of the nets in its reach next' if rung_name == 'step' and len(ladder) > 1 else ''),
+              flush=True)
     lat_secs[0] = round(time.time() - lat_t0, 2)
     if took is None:
         return stubs('clearance', "the lattice's copper does not clear " + ' | '.join(why_refused)[:400] + '; its copper dropped')
     if took == 'class':
-        print(f"QFN lattice method: {ref} laid at its nets' largest class clearance {cls_own:g}", flush=True)
+        print(f"QFN lattice method: {ref} laid at the largest class clearance of the nets in its reach "
+              f"{sizes['clearance']:g}", flush=True)
     at = used or sizes
     tracks, vias = list(cop['tracks']), list(cop['vias'])
     # ---- the lanes with no way: the stub fanout for those nets alone, kept where each net's stubs clear

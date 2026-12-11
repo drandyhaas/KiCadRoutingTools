@@ -1919,8 +1919,8 @@ step's `--escalation` policy allows; a rung it keeps declares a net class of
 its own on the part's lanes' nets (`lattice_rung_<part>`, above every class in
 priority) rather than lowering the Default class. The clearance is a ladder: the step's,
 kept where the copper clears the board at the classes the step leaves; else
-the largest net class of the part's nets over every lane, no rung below it;
-else the stub fanout.
+the largest net class of the nets whose pads reach the lattice (the part's own
+and its neighbours') over every lane, no rung below it; else the stub fanout.
 The stub fanout is its backup, part by part: a part the lattice cannot model
 (`qfn_geometry` None), a lattice that raises, fails its own audit or does not
 clear the board (its copper dropped), and a via span all take the stub fanout

@@ -161,8 +161,9 @@ together -- so `--nets` is not read. Its sizes are the step's: `--clearance`,
 `--board-edge-clearance`. The clearance is a ladder: the part is laid at the
 step's clearance and kept where its copper clears the board at the classes the
 step leaves (KiCad's pairwise max of the two nets' clearances); else at the
-largest net class of the part's own nets over every lane; else it goes to the
-stub fanout (`fanout_paths`' `clearance`: `step` or `class`). Where
+largest net class of the nets whose pad copper reaches the lattice -- the
+part's own and its neighbours', which the lattice otherwise prices at its one
+clearance -- over every lane; else it goes to the stub fanout (`fanout_paths`' `clearance`: `step` or `class`). Where
 it leaves lanes with no way it is laid again at each smaller rung the step's
 `--escalation` policy allows (none under `off`), the clearance never below the
 part's net class; the narrowing is disclosed in `design_rules`. A kept rung

@@ -40,6 +40,10 @@ it in a shuffled order.
    track may stand on within a track and a clearance of its pad; the part laid by the lattice with a lane past the pin
    a clearance off it, DRC-clean. Before, the pin's corridor was opened to every lane and a lane laid through it, the
    copper refused and the part left to the stubs.
+15. A NEIGHBOUR'S PAD IN A WIDER CLASS (a two-pad part on a net of its own, its class 0.05 mm above the step's, 1 mm in
+   front of the north pads): the lattice at the step's clearance is refused, the class rung takes the class of the
+   nets whose pads reach the lattice -- not only the part's own -- and the part is laid at it, DRC-clean at the
+   classes. Before, the class rung read the part's own nets alone, none of them classed: the stubs.
 6. A SECOND STEP ON A PART THE LATTICE LAID lays nothing (path `already-laid`, the board passed through), whatever its
    --nets -- the step before recorded the part in the output's project (`qfn_lattice_parts`). The witness: with that
    record taken out of the project the same step tries the lattice again.
@@ -566,6 +570,47 @@ def lone_pin(td, raw, spec):
     ok('DRC-clean', not rows, [(x.get('type'), x.get('message', '')[:80]) for x in rows[:4]])
 
 
+def neighbour_class(td, raw, spec):
+    print('15. a neighbour\'s pad in a wider class in front of a face: refused at the step, laid at that class')
+    ref = spec['ref']
+    pcb = parse(raw)
+    fp = pcb.footprints[ref]
+    xs = [q.global_x for q in fp.pads]
+    y_n = min(q.global_y - q.size_y / 2 for q in fp.pads)
+    # (a two-pad part on a net of its own, in a class 0.05 mm wider than the step's, 1 mm in front of the north pads)
+    x, y = (min(xs) + max(xs)) / 2, y_n - 1.0
+    with open(raw) as fh:
+        t = fh.read()
+    nid = max(pcb.nets) + 1
+    t = t.replace('  (net 0 "")', f'  (net 0 "")\n  (net {nid} "NEAR")', 1)
+    pads = ''.join(f'    (pad "{n}" smd rect (at {dx} 0) (size 0.5 0.5) (layers "F.Cu" "F.Mask") (net {nid} "NEAR") '
+                   f'(uuid "00000000-0000-4000-8000-00000000e10{n}"))\n' for n, dx in (('1', -0.5), ('2', 0.5)))
+    blk = (f'  (footprint "Test:R" (layer "F.Cu") (uuid "00000000-0000-4000-8000-00000000e100") (at {x:.4f} {y:.4f})\n'
+           f'    (property "Reference" "R90" (at 0 -1 0) (layer "F.SilkS") (uuid "00000000-0000-4000-8000-00000000e109")\n'
+           f'      (effects (font (size 0.5 0.5) (thickness 0.1))))\n' + pads + '  )\n')
+    b = os.path.join(td, 'near.kicad_pcb')
+    with open(b, 'w') as fh:
+        fh.write(t[:t.rstrip().rfind(')')] + blk + ')\n')
+    with open(raw[:-len('.kicad_pcb')] + '.kicad_pro') as fh:
+        pj = json.load(fh)
+    ns = pj.setdefault('net_settings', {})
+    d0 = next(c for c in ns['classes'] if c['name'] == 'Default')
+    ns['classes'].append(dict(d0, name='WIDE', clearance=spec['clearance'] + 0.05, priority=0))
+    ns['netclass_patterns'] = (ns.get('netclass_patterns') or []) + [{'netclass': 'WIDE', 'pattern': 'NEAR'}]
+    with open(b[:-len('.kicad_pcb')] + '.kicad_pro', 'w') as fh:
+        json.dump(pj, fh, indent=2)
+    run_utils.evidence(b, 'the neighbour bench')
+    out = os.path.join(td, 'near_lat.kicad_pcb')
+    js = fanout(b, out, spec, '--method', 'lattice')
+    r = path_of(js, ref)
+    ok('refused at the step\'s clearance, laid by the lattice at the neighbour\'s class',
+       r.get('path', '').startswith('lattice') and r.get('clearance') == 'class', r)
+    with contextlib.redirect_stdout(io.StringIO()):
+        from check_drc import run_drc
+        rows = [x for x in run_drc(out, quiet=True, max_print=0, print_summary=False) if not x.get('accepted')]
+    ok('DRC-clean at the classes', not rows, [(x.get('type'), x.get('message', '')[:80]) for x in rows[:4]])
+
+
 def main():
     with tempfile.TemporaryDirectory() as td:
         raw, spec = bench(td)
@@ -582,6 +627,7 @@ def main():
         long_pad(td, raw, spec)
         clearance_ladder(td, raw, spec)
         lone_pin(td, raw, spec)
+        neighbour_class(td, raw, spec)
     rungs_hold_the_class()
     with tempfile.TemporaryDirectory() as td:
         raw, spec = bench(td)
