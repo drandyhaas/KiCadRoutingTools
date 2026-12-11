@@ -14,11 +14,16 @@ together -- the step's ``--nets`` is not read, because lanes laid apart block ea
     copper laid, each net's stubs kept only where they clear the board and the lattice's copper;
   * a via span (``--via-span``) -- the stub fanout: the lattice lays through vias only.
 
+THE CLEARANCE LADDER: the part is laid at the step's sizes (its rungs as the step's policy gives them) and kept where its
+copper clears the board at the classes the step leaves (KiCad's pairwise max of the two nets' clearances); else at the
+largest net class of the part's own nets over every lane, its rungs never below it; else the stub fanout
+(``fanout_paths``' ``clearance``: step or class).
+
 A part the lattice has laid is RECORDED (the ``qfn_lattice_parts`` record, protected_nets), so a later qfn_fanout step
 on it -- a chain fans a part more than once, with other nets -- lays nothing. Its sizes are the step's: clearance
-(raised to the largest net class of the part's own nets), track width, via size and drill, the hole-to-hole and
-board-edge clearances; where lanes are left with no way it is laid again at each smaller rung the step's escalation
-policy allows (``fab_tiers.escalation_rungs``: none under ``off``), the first that leaves none kept, else the fewest.
+(or the part's net class, the ladder below), track width, via size and drill, the hole-to-hole and board-edge
+clearances; where lanes are left with no way it is laid again at each smaller rung the step's escalation policy allows
+(``fab_tiers.escalation_rungs``: none under ``off``), the first that leaves none kept, else the fewest.
 The stub fanout's own settings -- its ``--nets``, ``--grid-step``, ``--escape-method``, ``--allow-via-in-pad``,
 ``--power-nets``, ``--extension``, ``--layer`` -- are not read, and the step says which it was given.
 
@@ -77,7 +82,8 @@ def _say(ref):
                     + (f", stubbed {len(r['stubbed'])}" if r.get('stubbed') else '')
                     + (f", still open {len(r['open'])}" if r.get('open') else '')
                     + (f", pairs {r['pairs_together']}/{r['pairs']} as pairs" if r.get('pairs') else '')
-                    + (f", escalated to {r['escalated']}" if r.get('escalated') else ''))
+                    + (f", escalated to {r['escalated']}" if r.get('escalated') else '')
+                    + (f", clearance {r['clearance']}" if r.get('clearance') else ''))
     print(f"QFN_FANOUT_PATH {ref}: {r.get('path')}" + (f" ({r['fallback']})" if r.get('fallback') else '')
           + ' -- ' + '; '.join(b for b in bits if b) + f" [{r.get('secs', 0.0):.1f} s]", flush=True)
 
@@ -384,54 +390,84 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
     if LAST_IGNORED:
         print(f"QFN lattice method: {ref}'s lanes are laid together; the stub fanout's settings are not read: "
               f"{', '.join(LAST_IGNORED)}", flush=True)
-    # ---- the sizes: the step's, the clearance raised to the largest net class of the part's own nets
+    # ---- the sizes: the step's; the net classes, read as the stub fanout reads them
     n_cu = len(pcb_data.board_info.copper_layers)
-    sizes = dict(clearance=float(a['clearance']), track_width=float(a['track_width']),
-                 via_diameter=float(a['via_size']), via_drill=float(a['via_drill']))
+    step = dict(clearance=float(a['clearance']), track_width=float(a['track_width']),
+                via_diameter=float(a['via_size']), via_drill=float(a['via_drill']))
     nc, _lines = QF.resolve_class_clearances(pcb_data, a.get('net_clearances'), a.get('clearance_ceiling'))
     own = {p.net_id for p in footprint.pads if p.net_id}
     cls_own = max([nc[n] for n in own if n in nc] or [0.0])
-    if cls_own > sizes['clearance'] + 1e-9:
-        print(f"QFN lattice method: clearance {sizes['clearance']:g} raised to {cls_own:g}, the largest net class of "
-              f"{ref}'s nets", flush=True)
-        sizes['clearance'] = cls_own
     from list_nets import resolve_fanout_hole_to_hole
     h2h = resolve_fanout_hole_to_hole(pcb_data, a.get('hole_to_hole_clearance'), n_cu, said=QF.LAST_HOLE_TO_HOLE)[0]
     edge = a.get('board_edge_clearance') or 0.0
     if edge <= 0:
         from check_drc import laid_copper_edge_clearance
-        edge = laid_copper_edge_clearance(pcb_data, sizes['clearance'])
+        edge = laid_copper_edge_clearance(pcb_data, step['clearance'])
     board_rules = {'min_hole_to_hole': h2h, 'min_copper_edge_clearance': edge}
     grid = QL.grid_for(pcb_data, ref)
+    names = {n.name: nid for nid, n in pcb_data.nets.items()}
     quiet = lambda *_a, **_k: None                                  # noqa: E731
-    lat_t0 = time.time()
-    try:
+
+    def lay(sizes, floor):
+        """the lattice at `sizes`, and where it leaves lanes with no way at each rung the step's policy gives (the
+        clearance never below `floor`), the first that leaves none kept, else the fewest: (report, copper, rung)"""
         with contextlib.redirect_stdout(io.StringIO()), _ledger_kept():
-            rep, cop = QL.lay_part(pcb_data, ref, QL.lattice_rules(sizes, grid, board_rules), plan=True, log=quiet)
-            used = None
-            if rep['no_way']:
-                for sz in _rungs(n_cu, sizes, cls_own):
+            rep_, cop_ = QL.lay_part(pcb_data, ref, QL.lattice_rules(sizes, grid, board_rules), plan=True, log=quiet)
+            used_ = None
+            if rep_['no_way']:
+                for sz in _rungs(n_cu, sizes, floor):
                     g2 = QL.lay_part(pcb_data, ref, QL.lattice_rules(sz, grid, board_rules,
                                                                      handoff=sizes['clearance'] + sizes['track_width']),
                                      plan=True, log=quiet)
-                    if len(g2[0]['no_way']) < len(rep['no_way']):
-                        (rep, cop), used = g2, sz
-                    if not rep['no_way']:
+                    if len(g2[0]['no_way']) < len(rep_['no_way']):
+                        (rep_, cop_), used_ = g2, sz
+                    if not rep_['no_way']:
                         break
-    except Exception as e:                                          # noqa: BLE001
-        lat_secs[0] = round(time.time() - lat_t0, 2)
-        return stubs('error', f'the lattice raised {type(e).__name__}: {e}'[:300])
-    lat_secs[0] = round(time.time() - lat_t0, 2)
-    at = used or sizes
-    if rep.get('audit'):
-        return stubs('audit', f"the lattice's own audit found {rep['audit']} fault(s) in its state; its copper dropped")
+        return rep_, cop_, used_
 
-    def clr_at(c0):
-        return lambda na, nb: max(c0, nc.get(na, 0.0), nc.get(nb, 0.0))
+    def guard(rep_, cop_, used_):
+        """what the copper does not clear, graded at the classes the step leaves: KiCad's pairwise max of the two
+        nets' clearances, a net at the step's clearance or its own class's above it -- and, where a rung is kept,
+        its lanes of no class of their own at the rung's (rung_classes: the class the step declares on them)"""
+        lane_ids = {names.get(k) for k in list(rep_['exits']) + list(rep_['no_way'])} if used_ else set()
+
+        def c_after(n):
+            if n in lane_ids and n not in nc:
+                return used_['clearance']
+            return max(step['clearance'], nc.get(n, 0.0))
+        return clearance_refusals(pcb_data, cop_['tracks'], cop_['vias'], lambda na, nb: max(c_after(na), c_after(nb)), h2h, edge)
+
+    # ---- THE CLEARANCE LADDER: the step's sizes first (its rungs as the policy gives them), kept where its copper
+    # clears the classes; else the part's largest net class over every lane (no rung below it); else the stubs
+    ladder = [('step', step, 0.0)]
+    if cls_own > step['clearance'] + 1e-9:
+        ladder.append(('class', dict(step, clearance=cls_own), cls_own))
+    lat_t0 = time.time()
+    took = None
+    why_refused = []
+    for rung_name, sizes, floor in ladder:
+        try:
+            rep, cop, used = lay(sizes, floor)
+        except Exception as e:                                      # noqa: BLE001
+            lat_secs[0] = round(time.time() - lat_t0, 2)
+            return stubs('error', f'the lattice raised {type(e).__name__}: {e}'[:300])
+        if rep.get('audit'):
+            lat_secs[0] = round(time.time() - lat_t0, 2)
+            return stubs('audit', f"the lattice's own audit found {rep['audit']} fault(s) in its state; its copper dropped")
+        bad = guard(rep, cop, used)
+        if not bad:
+            took = rung_name
+            break
+        why_refused.append(f"at the {rung_name}'s clearance {sizes['clearance']:g}: " + '; '.join(bad)[:240])
+        print(f"QFN lattice method: {ref} laid at the {rung_name}'s clearance {sizes['clearance']:g} does not clear "
+              f"({bad[0]})" + ('; the part\'s net class next' if rung_name == 'step' and len(ladder) > 1 else ''), flush=True)
+    lat_secs[0] = round(time.time() - lat_t0, 2)
+    if took is None:
+        return stubs('clearance', "the lattice's copper does not clear " + ' | '.join(why_refused)[:400] + '; its copper dropped')
+    if took == 'class':
+        print(f"QFN lattice method: {ref} laid at its nets' largest class clearance {cls_own:g}", flush=True)
+    at = used or sizes
     tracks, vias = list(cop['tracks']), list(cop['vias'])
-    bad = clearance_refusals(pcb_data, tracks, vias, clr_at(at['clearance']), h2h, edge)
-    if bad:
-        return stubs('clearance', "the lattice's copper does not clear: " + '; '.join(bad)[:300] + '; its copper dropped')
     # ---- the lanes with no way: the stub fanout for those nets alone, kept where each net's stubs clear
     no_way = list(rep['no_way'])
     stubbed, still = [], list(no_way)
@@ -453,7 +489,8 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
             if not (t_ or v_):
                 still.append(k)
                 continue
-            why = clearance_refusals(board, t_, v_, clr_at(sizes['clearance']), h2h, edge, limit=1)
+            why = clearance_refusals(board, t_, v_, lambda na, nb: max(step['clearance'], nc.get(na, 0.0), nc.get(nb, 0.0)),
+                                     h2h, edge, limit=1)
             if why:
                 print(f"  {ref} {k}: its stub dropped ({why[0]})", flush=True)
                 still.append(k)
@@ -485,7 +522,7 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
               out=rep['lanes'] - len(no_way), no_way=no_way, stubbed=stubbed, open=still, vias=rep['vias'],
               supply_vias=rep['supply']['vias'], cross=rep['cross'],
               pairs=len(pairs), pairs_together=sum(1 for v in pairs.values() if v.get('ok') and v.get('together')),
-              escalated=used, grid=grid, sizes=dict(sizes))
+              escalated=used, grid=grid, sizes=dict(sizes), clearance=took)
     from protected_nets import note_qfn_lattice_parts
     note_qfn_lattice_parts({ref: {'lanes': rep['lanes'], 'out': rep['lanes'] - len(no_way), 'stubbed': stubbed,
                                   'open': still, 'sizes': dict(at)}})

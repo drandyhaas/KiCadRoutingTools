@@ -28,9 +28,12 @@ it in a shuffled order.
    the lattice, DRC-clean; before, the lattice did not see it, its copper crossed the finger and the step fell back.
 10. THE ESCALATION HOLDS THE CLASS: a part whose nets carry a net class above the step's clearance is laid at that
    class, and the rungs it is laid again at step down the track and the via, never the clearance below it.
+11. THE CLEARANCE LADDER: a class a little wider than the step's on the part's exposed pad's net leaves the part laid at the
+   step's clearance (its copper clears the class); on a lane, at the part's class (the step's does not clear it); a
+   class too wide to clear either way leaves the part to the stubs. DRC-clean at the classes where laid.
 6. A SECOND STEP ON A PART THE LATTICE LAID lays nothing (path `already-laid`, the board passed through), whatever its
    --nets -- the step before recorded the part in the output's project (`qfn_lattice_parts`). The witness: with that
-   record taken out of the project the same step lays the lattice again.
+   record taken out of the project the same step tries the lattice again.
 """
 import contextlib
 import io
@@ -275,8 +278,9 @@ def second_step(td, spec, laid):
     with open(pro, 'w') as fh:
         json.dump(pj, fh, indent=2)
     js2 = fanout(bare, os.path.join(td, 'norecord_out.kicad_pcb'), spec, '--method', 'lattice')
-    ok('witness: without the record the step lays the lattice again', path_of(js2, ref).get('path', '').startswith('lattice'),
-       js2.get('fanout_paths'))
+    r2 = path_of(js2, ref)
+    ok('witness: without the record the step tries the lattice again', r2.get('path') != 'already-laid'
+       and r2.get('lattice_secs') is not None, js2.get('fanout_paths'))
 
 
 def pad_override(raw, spec):
@@ -391,6 +395,50 @@ def rungs_hold_the_class():
     ok('...while the track and via still step down', any(r['track_width'] < 0.2 or r['via_diameter'] < 0.6 for r in held), held)
 
 
+def with_class(td, raw, tag, net, clearance):
+    """`raw` with a net class WIDE of `clearance` (the Default's otherwise) on net `net`"""
+    out = os.path.join(td, f'{tag}.kicad_pcb')
+    shutil.copyfile(raw, out)
+    from copy_board import copy_siblings
+    copy_siblings(raw, out)
+    pro = out[:-len('.kicad_pcb')] + '.kicad_pro'
+    with open(pro) as fh:
+        pj = json.load(fh)
+    ns = pj.setdefault('net_settings', {})
+    d0 = next(c for c in ns['classes'] if c['name'] == 'Default')
+    ns['classes'].append(dict(d0, name='WIDE', clearance=clearance, priority=0))
+    ns['netclass_patterns'] = (ns.get('netclass_patterns') or []) + [{'netclass': 'WIDE', 'pattern': net}]
+    with open(pro, 'w') as fh:
+        json.dump(pj, fh, indent=2)
+    return out
+
+
+def clearance_ladder(td, raw, spec):
+    print('11. the clearance ladder: the step\'s clearance, else the part\'s net class, else the stubs')
+    ref = spec['ref']
+    # (the exposed pad's net: the part's largest pad's)
+    supply = max(parse(raw).footprints[ref].pads, key=lambda q: q.size_x * q.size_y).net_name
+    lane = sorted(n for n in {q.net_name for q in parse(raw).footprints[ref].pads} if n and n.startswith('S'))[0]
+    cases = (('cls_supply', supply, spec['clearance'] + 0.05, 'step'),
+             ('cls_lane', lane, spec['clearance'] + 0.05, 'class'),
+             ('cls_lane_wide', lane, spec['clearance'] + 0.2, None))
+    for tag, net, c, want in cases:
+        b = with_class(td, raw, tag, net, c)
+        out = os.path.join(td, f'{tag}_lat.kicad_pcb')
+        js = fanout(b, out, spec, '--method', 'lattice')
+        r = path_of(js, ref)
+        if want is None:
+            ok(f'{tag}: a {c:g} class on a lane the lattice cannot clear at either rung: the stubs',
+               r.get('path') == 'stubs' and r.get('fallback') == 'clearance', r)
+            continue
+        ok(f'{tag}: a {c:g} class on {net}: laid by the lattice at the {want}\'s clearance',
+           r.get('path', '').startswith('lattice') and r.get('clearance') == want, r)
+        with contextlib.redirect_stdout(io.StringIO()):
+            from check_drc import run_drc
+            rows = [x for x in run_drc(out, quiet=True, max_print=0, print_summary=False) if not x.get('accepted')]
+        ok(f'{tag}: DRC-clean at the classes', not rows, [(x.get('type'), x.get('message', '')[:80]) for x in rows[:4]])
+
+
 def main():
     with tempfile.TemporaryDirectory() as td:
         raw, spec = bench(td)
@@ -404,6 +452,7 @@ def main():
         pad_override(raw, spec)
         notched(td, raw, spec)
         long_pad(td, raw, spec)
+        clearance_ladder(td, raw, spec)
     rungs_hold_the_class()
     print(f'\n{len(FAILS)} failure(s)' + (': ' + '; '.join(FAILS) if FAILS else ''))
     return 1 if FAILS else 0
