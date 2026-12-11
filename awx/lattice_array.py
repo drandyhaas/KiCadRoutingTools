@@ -231,10 +231,7 @@ class Array:
         # ---- the points a track's centre may stand on, a layer; and the sites a via may stand on
         near = list(extra)
         bx = (self.x0 - 1.0, self.y0 - 1.0, self.x0 + (self.ni - 1) * self.hx + 1.0, self.y0 + (self.nj - 1) * self.hy + 1.0)
-        for f in pcb.footprints.values():
-            for p in f.pads:
-                if bx[0] <= p.global_x <= bx[2] and bx[1] <= p.global_y <= bx[3]:
-                    near.append(p)
+        near += self._pads_near(pcb, bx)
         self.free = {l_: set() for l_ in layers}
         self.site_ok = set()
         self.site_nets = {}                         # a site a via fits on but for pads / vias of these nets alone
@@ -381,6 +378,11 @@ class Array:
         self.own = self.own_points(own_by)
         self._on, self._t_trk, self._rch = on, t_trk, rch     # (pushed_into_pad: the pads a layer's points are read against)
         self._more = more                                   # (...and what each pad's own clearance asks above the board's)
+
+    def _pads_near(self, pcb, bx):
+        """the board's pads read onto the lattice: each whose centre stands in the box `bx` (x0, y0, x1, y1)"""
+        return [p for f in pcb.footprints.values() for p in f.pads
+                if bx[0] <= p.global_x <= bx[2] and bx[1] <= p.global_y <= bx[3]]
 
     def _keep_out(self, pcb, rules):
         """THE BOARD'S KEEP-OUT AREAS kept off the lattice, as the router stamps them (mask_artwork.routing_keepouts: the
@@ -1136,6 +1138,15 @@ class QfnArray(Array):
             for v in pcb.vias))
 
     # ---- the lattice's points
+    def _pads_near(self, pcb, bx):
+        """the pads whose centre stands in the box (Array._pads_near), and after them each whose COPPER reaches the box
+        though its centre stands outside it -- a long pad, a plug's or a card edge's finger"""
+        near = Array._pads_near(self, pcb, bx)
+        seen = {id(p) for p in near}
+        return near + [p for f in pcb.footprints.values() for p in f.pads if id(p) not in seen
+                       and bx[0] - pad_reach(p) <= p.global_x <= bx[2] + pad_reach(p)
+                       and bx[1] - pad_reach(p) <= p.global_y <= bx[3] + pad_reach(p)]
+
     def _keep_out(self, pcb, rules):
         """the board's keep-out areas (Array._keep_out), and THE BOARD'S EDGES as the grade reads them
         (check_drc.board_edge_geometry: its outline, cut-outs, milled contours): no point a track's centre stands on
