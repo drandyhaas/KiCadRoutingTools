@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
-"""A track 1-2 um inside a custom pad's clearance at one of the pad's corners is seen and never laid
-(py_router/check_drc.py: _segment_to_polys_distance; obstacle_map.polygon_pad_track_mask).
+"""A track 1-2 um inside a custom pad's clearance at one of the pad's corners is seen, never laid, and shifted clear
+(py_router/check_drc.py: _segment_to_polys_distance; obstacle_map.polygon_pad_track_mask; pcb_modification's
+micro-shift).
 
   python3 tests/test_custom_pad_corner_graze.py
 
 Measured in a chain: a route step laid a 0.1 mm track on a 45-degree diagonal between grid cells past the corner of
 a custom (polygon) pad drawn off its anchor. KiCad graded it 0.0882 mm off the pad against a 0.0900 mm clearance;
-check_drc read 0.0890, and at the chain's grading margin passed it. Two things let it through:
+check_drc read 0.0890, and at the chain's grading margin passed it. Three things let it through:
 
 - check_drc measured a track against a polygon at samples along the track (every 0.05 mm, ten at the least), which
   read the track's closest approach to the corner only where a sample fell -- 0.8 um too far there;
 - the router's map closed a cell where its centre is nearer the polygon than the reach and no further, while every
   other pad shape carries a corner buffer: the router's search takes a step on its end cells alone, and a diagonal
-  step between two such open centres passed 1.8 um inside the reach at the corner.
+  step between two such open centres passed 1.8 um inside the reach at the corner;
+- the cleanup's micro-shift, which exists to move such a graze clear, took its direction from the pad's BOX -- centred
+  on the anchor, so for a pad drawn off it the box held the track itself: no direction, read as an overlap, no shift.
 
 The pad here: a 1.2 x 1.0 mm polygon whose corner nearest the track IS the pad's anchor, the polygon off to one side;
 its anchor a circle of a nanometre (as the measured pad's was), so the polygon alone is the copper to a nanometre.
@@ -22,7 +25,8 @@ its anchor a circle of a nanometre (as the measured pad's was), so the polygon a
 2. the router's map (its base map, and the per-net cache a routed net's pads go through): no step between two open
    cells -- along an axis or a diagonal, the search taking it on its end cells alone -- passes inside the reach of the
    polygon, and the cells beyond the exact reach that it closes stand round the polygon's convex corners;
-3. the maps close no cell of the one row a track runs along between two pads drawn as polygons a channel apart, whose
+3. the cleanup's micro-shift moves a track grazing the pad's corner clear of it;
+4. the maps close no cell of the one row a track runs along between two pads drawn as polygons a channel apart, whose
    every step clears both -- as a fine-pitch part's inner pads escape between its outer ones.
 """
 import contextlib
@@ -234,8 +238,20 @@ with tempfile.TemporaryDirectory() as td:
     ok, why = verdict(lambda i, j: (i, j) in cache)
     check('   ...nor on the per-net cache a routed net\'s pads are stamped from', ok, why)
 
+    # ---- 3. the cleanup's micro-shift
+    pcb3 = quiet(parse_kicad_pcb, b1)
+    sid = {n.name: i for i, n in pcb3.nets.items()}['SIG']
+    from pcb_modification import nudge_grazing_microshift
+    res = quiet(nudge_grazing_microshift, [], pcb3, {sid}, clearance=CLR, max_shift=STEP / 2)
+    after = [s for s in pcb3.segments if s.net_id == sid]
+    worst = min(poly_gap(s.start_x, s.start_y, s.end_x, s.end_y, poly_abs) for s in after) - TRACK / 2
+    check('3. the cleanup\'s micro-shift moves a track grazing a custom pad\'s corner clear of it',
+          res[0] > 0 and worst >= CLR - 1e-9,
+          f'{res[0]} segment(s) changed; the track now stands {worst:.6f} mm off the pad '
+          f'({1000 * (CLR - worst):.2f} um inside the {CLR} mm clearance)' if worst < CLR - 1e-9 or res[0] == 0
+          else '')
 
-    # ---- 3. a channel between two pads stays open
+    # ---- 4. a channel between two pads stays open
     b4 = os.path.join(td, 'channel.kicad_pcb')
     rel = [[(x - ANCHOR[0], y - ANCHOR[1]) for x, y in p] for p in CHANNEL_PADS]
     board(b4, None, polys=rel)
@@ -253,7 +269,7 @@ with tempfile.TemporaryDirectory() as td:
     for what, closed in (('base map', lambda i, j: base4.is_blocked(i, j, 0)),
                          ('per-net cache', lambda i, j: (i, j) in cache4)):
         shut = [c for c in row if closed(*c)]
-        check(f'3. the {what}: the row of cells between two pads, whose every step clears both, stays open',
+        check(f'4. the {what}: the row of cells between two pads, whose every step clears both, stays open',
               not shut and min(gaps) >= REACH,
               f'BROKEN TEST: a step along the row passes {min(gaps):.4f} mm from a pad' if min(gaps) < REACH else
               f'{len(shut)} of its {len(row)} cells closed, e.g. ({shut[0][0] * STEP:.1f}, {shut[0][1] * STEP:.1f})'

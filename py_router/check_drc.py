@@ -899,6 +899,24 @@ def _point_to_polys_distance(x: float, y: float, polys) -> float:
     return best
 
 
+def _nearest_point_on_polys(x: float, y: float, polys) -> Tuple[float, float]:
+    """The point of the polygons' copper nearest (x, y): (x, y) itself where
+    it is inside one (an overlap has no outward direction)."""
+    best, bp = float('inf'), (x, y)
+    for poly in polys:
+        n = len(poly)
+        if n >= 3 and _point_in_poly(x, y, poly):
+            return (x, y)
+        for i in range(n):
+            ax, ay = poly[i]
+            bx, by = poly[(i + 1) % n]
+            qx, qy = closest_point_on_segment(x, y, ax, ay, bx, by)
+            d = math.hypot(x - qx, y - qy)
+            if d < best:
+                best, bp = d, (qx, qy)
+    return bp
+
+
 # Sweep item 6 (#625 follow-up): per-poly edge arrays, memoized like the
 # ring arrays above (a pad's polygons list lives as long as the pad).
 _POLYS_EDGE_CACHE: Dict[int, tuple] = {}
