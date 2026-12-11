@@ -13,6 +13,9 @@ frontier only) named /PC-RST, ripped it and routed VCC.
 The chain: signal routing of everything but VCC/GND, the /PC-RST wall staged
 over VCC's finger (check_join --keep-staged), VCC/GND routed once at 0.2 to
 leave VCC's finger tap open, then again at 0.7 with the rescue ladder off.
+Every step runs with the card edge's finger exits off (KICAD_FINGER_EXITS=0):
+with them, VCC's finger keeps its way in clear of other nets' tracks, so the
+staged wall never closes it and the rip-up this test is about never runs.
 
 Rows:
   1. `_union_frontier_cells` keeps the first list's order and adds only the
@@ -50,6 +53,7 @@ def check(name, cond, detail=''):
 
 def run(*argv, env=None):
     e = dict(os.environ)
+    e['KICAD_FINGER_EXITS'] = '0'           # (the staged wall is a finger's way in: see the docstring)
     e.update(env or {})
     r = subprocess.run([sys.executable, '-X', 'utf8'] + list(argv), cwd=ROOT,
                        capture_output=True, text=True, encoding='utf-8',

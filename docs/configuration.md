@@ -1061,9 +1061,9 @@ See [Rip-Up and Reroute](rip-up-reroute.md) for how failed routes trigger rip-up
 
 The options above are on both `route.py` and `route_diff.py` unless marked.
 
-**Finger exits (opt-in, `KICAD_FINGER_EXITS=1`).** The fingers of a card edge's two faces stand in line, so a via
+**Finger exits (on by default; `KICAD_FINGER_EXITS=0` turns them off).** The fingers of a card edge's two faces stand in line, so a via
 dropped at one face's finger tip stands in front of the finger on the other face, whose only way off is straight
-inward on its own layer. With the variable set, each finger of a mating edge connector keeps an EXIT: its column
+inward on its own layer. So each finger of a mating edge connector keeps an EXIT: its column
 (the band `check_drc` grades another net's track in, to the midpoints with its neighbours) carried on from its inner
 end `net_keepouts.FINGER_EXIT_MM` (1 mm) inward, on every layer, that no other net's via may enter
 (`net_keepouts.derive_finger_bands`, `finger_band` `exit`). Every routing step honours it as it honours the strip
@@ -1085,8 +1085,9 @@ pitch whose ground and supply fingers' tracks turned across the columns beside t
 autoroute shipped 4 nets open with the exits (three signals and a pair's leg at the connector) and none without; with
 these ways it ships none. In a narrower column that via closes the column, and a finger facing a pair has to step into
 a neighbour's column past the pair's vias, the fingers beside it stepping aside with it, so there no signal finger
-keeps a way. A finger alone on its net leads nowhere and keeps none. Off by default; the bus chain sets it
-(`awx_settings.CHAIN_ENV`).
+keeps a way. A finger alone on its net leads nowhere and keeps none. On by default since the plain autoroute of
+every corpus board with a card edge (9 boards) shipped 2 nets fewer open with all of these than without (each of two
+boards 1 -> 0, the same in three A/Bs) and none more, in 15% less time over the 9.
 
 **Planning the nets together (opt-in, `KICAD_PLAN_TOGETHER=1`).** Routed one after another, each net takes the way
 that is best for it alone, and on a crowded board the ways close regions on one another: each net routes alone, and
