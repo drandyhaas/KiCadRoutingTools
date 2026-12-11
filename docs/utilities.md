@@ -3450,7 +3450,9 @@ Read-only scan for **weird copper** a routed board should not have. One
 category each:
 
 - `dangling-end` -- trace ends and tails anchored on no same-net pad, via,
-  T-junction or zone outline. A track that runs on past a tee or a via on its
+  T-junction or zone outline, nor inside a filled copper shape of the net
+  that the track enters (a track lying wholly inside one is named, as KiCad
+  names it). A track that runs on past a tee or a via on its
   body is named once no anchor's copper touches its end (half the track's
   width plus half the anchor's), where KiCad's DRC reports `track_dangling`
   (#1870; it used to be allowed 3 track widths). `--tolerance` still drops
