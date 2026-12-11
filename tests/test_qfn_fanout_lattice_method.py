@@ -8,8 +8,9 @@ it in a shuffled order.
    and it is DRC-clean at the step's clearance. The step's --nets is not read (said in `lattice_ignored`). The same with
    the knob (KICAD_QFN_METHOD=lattice) and no --method. The witness: `--method stubs` takes path `stubs` and lays no
    via.
-2. ON THE BACK: the same part mounted on the far side is laid by its lattice too, every lane out, each lane leaving its
-   pad on the pad's own layer, DRC-clean.
+2. ON THE BACK: the same part mounted on the far side is laid by its lattice too, every lane out, each lane meeting
+   its pad on the pad's own layer, DRC-clean -- also where the part's first pad is a paste aperture with no copper
+   (the lattice read the pads' layer off the first pad, and so laid a far-side part on the near side).
 3. A PART THE LATTICE CANNOT MODEL (its pads at 45 degrees) falls back to the stub fanout: path `stubs`, fallback
    `unmodelled`, and the very copper `--method stubs` lays.
 4. A LANE LEFT WITH NO WAY gets the stub fanout for its net alone: with the lattice made to leave one lane in (its
@@ -76,8 +77,12 @@ def edited(src, dst, ref, how):
         t = fh.read()
     s, e = _block(t, ref)
     b = t[s:e]
-    if how == 'back':
+    if how in ('back', 'back_paste'):
         b = b.replace('(layer "F.Cu")', '(layer "B.Cu")', 1).replace('"F.Cu" "F.Mask" "F.Paste"', '"B.Cu" "B.Mask"')
+        if how == 'back_paste':
+            # (its first pad a paste aperture with no copper, as many a library footprint's exposed pad is cut)
+            i = b.find('    (pad ')
+            b = b[:i] + '    (pad "" smd rect (at 0 0) (size 1 1) (layers "B.Paste"))\n' + b[i:]
     else:
         b = re.sub(r'^(\(footprint [^\n]*\(at [-\d.]+ [-\d.]+)\)', r'\1 45)', b, count=1)
         b = re.sub(r'(\(pad "[^"]*" \w+ \w+ \(at [-\d.]+ [-\d.]+)\)', r'\1 45)', b)
@@ -142,17 +147,17 @@ def lays_the_part(td, raw, spec):
     return out, js
 
 
-def on_the_back(td, raw, spec):
-    print('2. on the back')
+def on_the_back(td, raw, spec, how='back'):
+    print('2. on the back' + (', its first pad a paste aperture' if how == 'back_paste' else ''))
     ref = spec['ref']
-    back = edited(raw, os.path.join(td, 'back.kicad_pcb'), ref, 'back')
-    out = os.path.join(td, 'back_lat.kicad_pcb')
+    back = edited(raw, os.path.join(td, f'{how}.kicad_pcb'), ref, how)
+    out = os.path.join(td, f'{how}_lat.kicad_pcb')
     js = fanout(back, out, spec, '--method', 'lattice')
     r = path_of(js, ref)
     ok('the far-side part took the lattice, every lane out', r.get('path') == 'lattice' and r.get('out') == r.get('lanes'), r)
     p = parse(out)
     fp = p.footprints[ref]
-    pad_layer = next(l_ for l_ in fp.pads[0].layers if l_ in p.board_info.copper_layers)
+    pad_layer = next(l_ for q in fp.pads for l_ in q.layers if l_ in p.board_info.copper_layers)
     ok('the part is on the far side', fp.layer == pad_layer and pad_layer != p.board_info.copper_layers[0], (fp.layer, pad_layer))
     from check_drc import point_to_pad_distance, segment_to_pad_copper_distance
     lanes = [q for q in fp.pads if q.net_id and q.net_name.startswith('S')]
@@ -268,6 +273,7 @@ def main():
         raw, spec = bench(td)
         laid, _js = lays_the_part(td, raw, spec)
         on_the_back(td, raw, spec)
+        on_the_back(td, raw, spec, 'back_paste')
         unmodelled(td, raw, spec)
         no_way_gets_a_stub(raw, spec)
         lattice_raises(raw, spec)

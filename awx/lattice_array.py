@@ -924,7 +924,9 @@ class QfnArray(Array):
         d = (other_c[0] - cx, other_c[1] - cy)
         L = math.hypot(*d) or 1.0
         self.d = (d[0] / L, d[1] / L)
-        self.pad_layer = next((l_ for l_ in self.pads[0].layers if l_ in layers), layers[0])
+        # (the pads' copper layer: the first pad's that names one of the board's -- a part's first pad may be a paste
+        # aperture with no copper, and the part may stand on the far side)
+        self.pad_layer = next((l_ for p in self.pads for l_ in p.layers if l_ in layers), layers[0])
         self.ptx, self.pty = geo['pitch']
         self.pt = min(self.ptx, self.pty)
         self.hx, self.hy = self.ptx / 2, self.pty / 2

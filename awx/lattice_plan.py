@@ -140,7 +140,8 @@ def plan(pcb, ref, layers, rules, pairs=None):
     faces, (cx, cy), r0 = geo['faces'], geo['c'], geo['r0']
     w, clr, via = max(rules['fan_track'], rules['track']), rules['clearance'], rules['via_size']
     lane_w, via_p = w + clr, via + clr
-    pad_layer = next((l_ for l_ in fp.pads[0].layers if l_ in layers), layers[0])
+    # (the pads' copper layer: the first pad's that names one of the board's -- a first pad may be a paste aperture)
+    pad_layer = next((l_ for p in fp.pads for l_ in p.layers if l_ in layers), layers[0])
     zone_nets = {z.net_id for z in (pcb.zones or []) if z.net_id}
     pour = {z.layer for z in (pcb.zones or [])}
     others = [l_ for l_ in layers if l_ != pad_layer]
