@@ -701,7 +701,7 @@ def derive_finger_bands(pcb_data) -> List[dict]:
     * and the finger's own strip past its outer end, which its own net may
       not enter either (`finger_band` 'tail'): a finger is entered from its
       inner end.
-    * with KICAD_FINGER_EXITS on (a routing opt-in, env_knobs FINGER_EXITS),
+    * with KICAD_FINGER_EXITS on (the default; env_knobs FINGER_EXITS),
       each finger's EXIT (`finger_band` 'exit'): its column carried on from
       its inner end FINGER_EXIT_MM inward, that no OTHER net's via may enter,
       on every layer -- a via anywhere across the column stands in the way

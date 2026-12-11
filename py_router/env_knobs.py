@@ -115,10 +115,11 @@ def refresh() -> None:
     # routing_defaults.RESCUE_MAX_EDGES_PER_NET, which stops a net in more than 9 parts short even when every try
     # joins one. Opt-in.
     g['RESCUE_TRIES_BY_PARTS'] = _opt_in('KICAD_RESCUE_TRIES_BY_PARTS')
-    # KICAD_FINGER_EXITS=1: each finger of a mating edge connector keeps its EXIT -- its column, a millimetre
+    # KICAD_FINGER_EXITS: each finger of a mating edge connector keeps its EXIT -- its column, a millimetre
     # inward from its inner end -- free of other nets' vias (net_keepouts.derive_finger_bands 'exit'): a via at one
-    # face's finger tip walls the facing finger on the other face, whose only way off is straight in. Opt-in.
-    g['FINGER_EXITS'] = _opt_in('KICAD_FINGER_EXITS')
+    # face's finger tip walls the facing finger on the other face, whose only way off is straight in. With it its
+    # via place and its way in (docs/configuration.md). On by default; KICAD_FINGER_EXITS=0 turns it off.
+    g['FINGER_EXITS'] = _on_default('KICAD_FINGER_EXITS')
     # #658 in-run river packing: pack each routed bus member's runs against
     # already-committed sibling runs at the copper choke point, BEFORE the
     # route becomes an obstacle -- the vacated lane is then free for every
