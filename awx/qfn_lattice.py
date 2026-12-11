@@ -134,10 +134,10 @@ def draw(Q, rules, cu):
 
 
 def lay_part(board, ref, rules, partners=None, ends=None, plan=False, cap_room=False, log=print, cross=None):
-    """part `ref`'s lattice laid on `board` (a file): (its report, its copper). `cross` {(P net, N net): whether the
-    pair's legs cross here} (lattice_qfn.QfnLanes')"""
+    """part `ref`'s lattice laid on `board` (a file, or the board parsed -- read, never changed): (its report, its
+    copper). `cross` {(P net, N net): whether the pair's legs cross here} (lattice_qfn.QfnLanes')"""
     import lattice_qfn as LQ
-    pcb = _quiet_parse(board)
+    pcb = _quiet_parse(board) if isinstance(board, str) else board
     cu = list(pcb.board_info.copper_layers)
     t0 = time.time()
     was = (LQ.PLAN_TARGETS, LQ.CAP_ROOM)

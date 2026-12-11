@@ -1,0 +1,280 @@
+#!/usr/bin/env python3
+"""qfn_fanout's LATTICE METHOD (`--method lattice`, the KICAD_QFN_METHOD knob; qfn_fanout/lattice_method.py), on
+generated benches (tests/stress/qfn_synth/synth_qfn.py): a 0.5 mm QFN-32 on two layers whose signals go to rings round
+it in a shuffled order.
+
+1. THE LATTICE LAYS THE PART: `qfn_fanout.py --method lattice` lays every lane of the part -- its JSON_SUMMARY says
+   path `lattice` for the part with every lane out, the board carries the lattice's vias (the stub fanout lays none),
+   and it is DRC-clean at the step's clearance. The step's --nets is not read (said in `lattice_ignored`). The same with
+   the knob (KICAD_QFN_METHOD=lattice) and no --method. The witness: `--method stubs` takes path `stubs` and lays no
+   via.
+2. ON THE BACK: the same part mounted on the far side is laid by its lattice too, every lane out, each lane leaving its
+   pad on the pad's own layer, DRC-clean.
+3. A PART THE LATTICE CANNOT MODEL (its pads at 45 degrees) falls back to the stub fanout: path `stubs`, fallback
+   `unmodelled`, and the very copper `--method stubs` lays.
+4. A LANE LEFT WITH NO WAY gets the stub fanout for its net alone: with the lattice made to leave one lane in (its
+   route taken out of what it lays), that net is `stubbed`, has copper at its pad, and the whole clears the board;
+   every other lane is the lattice's.
+5. THE LATTICE RAISES: its copper is never laid; the stub fanout runs (path `stubs`, fallback `error`).
+6. A SECOND STEP ON A PART THE LATTICE LAID lays nothing (path `already-laid`, the board passed through), whatever its
+   --nets -- the step before recorded the part in the output's project (`qfn_lattice_parts`). The witness: with that
+   record taken out of the project the same step lays the lattice again.
+"""
+import contextlib
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [os.path.join(ROOT, 'py_router'), os.path.join(ROOT, 'tests')]
+import run_utils  # noqa: E402
+
+FAILS = []
+QFN = os.path.join(ROOT, 'py_router', 'qfn_fanout.py')
+
+
+def ok(what, cond, detail=''):
+    print(('  ok   ' if cond else '  FAIL ') + what + ('' if cond else f' -- {detail}'))
+    if not cond:
+        FAILS.append(what)
+
+
+def parse(path):
+    from kicad_parser import parse_kicad_pcb
+    with contextlib.redirect_stdout(io.StringIO()):
+        return parse_kicad_pcb(path)
+
+
+def bench(td, family='q32p5', order='shuffle'):
+    raw = os.path.join(td, f'{family}.kicad_pcb')
+    subprocess.run([sys.executable, os.path.join(ROOT, 'tests', 'stress', 'qfn_synth', 'synth_qfn.py'), raw,
+                    '--family', family, '--order', order, '--seed', '0', '--fill', '0.5'], check=True, capture_output=True)
+    run_utils.evidence(raw, f'the generated {family} bench')
+    with open(raw[:-len('.kicad_pcb')] + '.json') as fh:
+        return raw, json.load(fh)
+
+
+def _block(text, ref):
+    i = text.find(f'(property "Reference" "{ref}"')
+    s = text.rfind('(footprint ', 0, i)
+    d = 0
+    for j in range(s, len(text)):
+        d += {'(': 1, ')': -1}.get(text[j], 0)
+        if d == 0:
+            return s, j + 1
+    raise AssertionError(f'no footprint block for {ref}')
+
+
+def edited(src, dst, ref, how):
+    """`src` with part `ref` mounted on the far side ('back') or turned 45 degrees ('rot45'), and its siblings"""
+    import re
+    with open(src) as fh:
+        t = fh.read()
+    s, e = _block(t, ref)
+    b = t[s:e]
+    if how == 'back':
+        b = b.replace('(layer "F.Cu")', '(layer "B.Cu")', 1).replace('"F.Cu" "F.Mask" "F.Paste"', '"B.Cu" "B.Mask"')
+    else:
+        b = re.sub(r'^(\(footprint [^\n]*\(at [-\d.]+ [-\d.]+)\)', r'\1 45)', b, count=1)
+        b = re.sub(r'(\(pad "[^"]*" \w+ \w+ \(at [-\d.]+ [-\d.]+)\)', r'\1 45)', b)
+    with open(dst, 'w') as fh:
+        fh.write(t[:s] + b + t[e:])
+    from copy_board import copy_siblings
+    copy_siblings(src, dst)
+    run_utils.evidence(dst, f'the {how} bench')
+    return dst
+
+
+def fanout(board, out, spec, *extra, env=None):
+    """qfn_fanout.py on `board` -> `out`: its JSON_SUMMARY"""
+    argv = [sys.executable, '-X', 'utf8', QFN, board, '--output', out, '--component', spec['ref'],
+            '--clearance', str(spec['clearance']), '--width', str(spec['track']), '--via-size', str(spec['via']),
+            '--via-drill', str(spec['drill'])] + list(extra)
+    r = run_utils.check(argv, accept=True, env=env)
+    run_utils.evidence(out, 'the fanout\'s board')
+    line = next((ln for ln in r.stdout.splitlines() if ln.startswith('JSON_SUMMARY: ')), None)
+    ok(f'{os.path.basename(out)}: a JSON_SUMMARY', line is not None, r.stdout[-300:])
+    return json.loads(line[len('JSON_SUMMARY: '):]) if line else {}
+
+
+def drc(board, clearance):
+    from check_drc import run_drc
+    with contextlib.redirect_stdout(io.StringIO()):
+        rows = run_drc(board, clearance=clearance, quiet=True, max_print=0, print_summary=False)
+    return [r for r in rows if not r.get('accepted')]
+
+
+def path_of(js, ref):
+    return (js.get('fanout_paths') or {}).get(ref) or {}
+
+
+def copper(path):
+    p = parse(path)
+    return p, sorted((round(s.start_x, 4), round(s.start_y, 4), round(s.end_x, 4), round(s.end_y, 4), s.layer)
+                     for s in p.segments), sorted((round(v.x, 4), round(v.y, 4)) for v in p.vias)
+
+
+def lays_the_part(td, raw, spec):
+    print('1. the lattice lays the part')
+    ref = spec['ref']
+    out = os.path.join(td, 'lat.kicad_pcb')
+    js = fanout(raw, out, spec, '--method', 'lattice', '--nets', 'S0*')
+    r = path_of(js, ref)
+    ok('the part took the lattice', r.get('path') == 'lattice', r or js.get('fanout_paths'))
+    ok('every lane out', r.get('lanes') and r.get('out') == r.get('lanes') and not r.get('no_way'), r)
+    ok('the step\'s --nets is not read, and it says so', any(s.startswith('--nets') for s in js.get('lattice_ignored') or ()),
+       js.get('lattice_ignored'))
+    p, segs, vias = copper(out)
+    ok('the board carries the lattice\'s vias', len(vias) >= r.get('vias', 1) > 0, (len(vias), r.get('vias')))
+    bad = drc(out, spec['clearance'])
+    ok('DRC-clean at the step\'s clearance', not bad, [(b.get('type'), b.get('message', '')[:80]) for b in bad[:4]])
+    env = dict(os.environ, KICAD_QFN_METHOD='lattice')
+    js_k = fanout(raw, os.path.join(td, 'knob.kicad_pcb'), spec, env=env)
+    ok('the knob alone takes the lattice', path_of(js_k, ref).get('path') == 'lattice', js_k.get('fanout_paths'))
+    ok('...and lays the same copper', copper(os.path.join(td, 'knob.kicad_pcb'))[1:] == (segs, vias))
+    js_s = fanout(raw, os.path.join(td, 'stubs.kicad_pcb'), spec, '--method', 'stubs')
+    ok('witness: --method stubs takes the stub fanout', path_of(js_s, ref).get('path') == 'stubs', js_s.get('fanout_paths'))
+    ok('witness: ...which lays no via', not copper(os.path.join(td, 'stubs.kicad_pcb'))[2])
+    return out, js
+
+
+def on_the_back(td, raw, spec):
+    print('2. on the back')
+    ref = spec['ref']
+    back = edited(raw, os.path.join(td, 'back.kicad_pcb'), ref, 'back')
+    out = os.path.join(td, 'back_lat.kicad_pcb')
+    js = fanout(back, out, spec, '--method', 'lattice')
+    r = path_of(js, ref)
+    ok('the far-side part took the lattice, every lane out', r.get('path') == 'lattice' and r.get('out') == r.get('lanes'), r)
+    p = parse(out)
+    fp = p.footprints[ref]
+    pad_layer = next(l_ for l_ in fp.pads[0].layers if l_ in p.board_info.copper_layers)
+    ok('the part is on the far side', fp.layer == pad_layer and pad_layer != p.board_info.copper_layers[0], (fp.layer, pad_layer))
+    from check_drc import point_to_pad_distance, segment_to_pad_copper_distance
+    lanes = [q for q in fp.pads if q.net_id and q.net_name.startswith('S')]
+    leaving = 0
+    for q in lanes:
+        on_layer = any(s.net_id == q.net_id and s.layer == pad_layer
+                       and segment_to_pad_copper_distance(s.start_x, s.start_y, s.end_x, s.end_y, q) <= s.width / 2 + 1e-6
+                       for s in p.segments)
+        in_pad = any(v.net_id == q.net_id and point_to_pad_distance(v.x, v.y, q) <= 1e-6 for v in p.vias)
+        leaving += on_layer or in_pad
+    ok('each lane meets its pad on the pad\'s layer (a track there, or a via in it)', leaving == len(lanes),
+       (leaving, len(lanes)))
+    bad = drc(out, spec['clearance'])
+    ok('DRC-clean', not bad, [(b.get('type'), b.get('message', '')[:80]) for b in bad[:4]])
+
+
+def unmodelled(td, raw, spec):
+    print('3. a part the lattice cannot model: the stub fanout')
+    ref = spec['ref']
+    r45 = edited(raw, os.path.join(td, 'r45.kicad_pcb'), ref, 'rot45')
+    js = fanout(r45, os.path.join(td, 'r45_lat.kicad_pcb'), spec, '--method', 'lattice')
+    r = path_of(js, ref)
+    ok('path stubs, fallback unmodelled', r.get('path') == 'stubs' and r.get('fallback') == 'unmodelled', r)
+    fanout(r45, os.path.join(td, 'r45_stubs.kicad_pcb'), spec, '--method', 'stubs')
+    a, b = copper(os.path.join(td, 'r45_lat.kicad_pcb')), copper(os.path.join(td, 'r45_stubs.kicad_pcb'))
+    ok('...laying what --method stubs lays', a[1:] == b[1:] and a[1], (len(a[1]), len(b[1])))
+
+
+def in_process(raw, spec, patch):
+    """qfn_fanout's engine in this process, --method lattice, with qfn_lattice.lay_part patched by `patch`"""
+    import qfn_fanout
+    from qfn_fanout import lattice_method as LM
+    QL, _RE = LM._lattice_modules()
+    pcb = parse(raw)
+    was = QL.lay_part
+    QL.lay_part = patch(was)
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            got = qfn_fanout.generate_qfn_fanout(
+                pcb.footprints[spec['ref']], pcb, method='lattice', clearance=spec['clearance'],
+                track_width=spec['track'], via_size=spec['via'], via_drill=spec['drill'], grid_step=0.1)
+    finally:
+        QL.lay_part = was
+    return pcb, got, dict(LM.LAST_PARTS.get(spec['ref']) or {})
+
+
+def no_way_gets_a_stub(raw, spec):
+    print('4. a lane left with no way gets the stub fanout')
+    from qfn_fanout.lattice_method import clearance_refusals
+    held = {}
+
+    def patch(lay):
+        def lay_one_left_in(board, ref, rules, **kw):
+            rep, cop = lay(board, ref, rules, **kw)
+            k = sorted(rep['exits'])[len(rep['exits']) // 2]
+            nid = next(n.net_id for n in board.nets.values() if n.name == k)
+            held['net'], held['nid'] = k, nid
+            rep['exits'].pop(k)
+            rep['no_way'] = sorted(rep['no_way'] + [k])
+            cop = {'tracks': [t for t in cop['tracks'] if t['net_id'] != nid], 'vias': [v for v in cop['vias'] if v['net_id'] != nid]}
+            return rep, cop
+        return lay_one_left_in
+    pcb, (tracks, vias, failed), r = in_process(raw, spec, patch)
+    k = held.get('net')
+    ok('the lane left in is stubbed', k and r.get('path') == 'lattice+stubs' and k in (r.get('stubbed') or ()), r)
+    ok('...not failed', k not in failed, failed)
+    mine = [t for t in tracks if t['net_id'] == held.get('nid')]
+    ok('...its net has copper', bool(mine), len(mine))
+    ok('the other lanes are the lattice\'s (its vias laid)', any(v['net_id'] != held.get('nid') for v in vias), len(vias))
+    bad = clearance_refusals(pcb, tracks, vias, lambda a, b: spec['clearance'], 0.25, 0.3)
+    ok('the whole clears the board', not bad, bad)
+
+
+def lattice_raises(raw, spec):
+    print('5. the lattice raises: the stub fanout')
+
+    def patch(lay):
+        def boom(*a, **k):
+            raise RuntimeError('the lattice could not lay this part')
+        return boom
+    pcb, (tracks, vias, failed), r = in_process(raw, spec, patch)
+    ok('path stubs, fallback error, said why', r.get('path') == 'stubs' and r.get('fallback') == 'error'
+       and 'could not lay this part' in r.get('why', ''), r)
+    ok('...the stub fanout\'s copper (tracks, no via)', tracks and not vias, (len(tracks), len(vias)))
+
+
+def second_step(td, spec, laid):
+    print('6. a second step on a part the lattice laid lays nothing')
+    ref = spec['ref']
+    out = os.path.join(td, 'again.kicad_pcb')
+    js = fanout(laid, out, spec, '--method', 'lattice', '--nets', 'S1*')
+    ok('path already-laid', path_of(js, ref).get('path') == 'already-laid', js.get('fanout_paths'))
+    ok('...the board passed through', copper(out)[1:] == copper(laid)[1:])
+    bare = os.path.join(td, 'norecord.kicad_pcb')
+    shutil.copyfile(laid, bare)
+    from copy_board import copy_siblings
+    copy_siblings(laid, bare)
+    pro = bare[:-len('.kicad_pcb')] + '.kicad_pro'
+    with open(pro) as fh:
+        pj = json.load(fh)
+    ok('the step before recorded the part', ref in ((pj.get('kicad_routing_tools') or {}).get('qfn_lattice_parts') or {}),
+       (pj.get('kicad_routing_tools') or {}).keys())
+    (pj.get('kicad_routing_tools') or {}).pop('qfn_lattice_parts', None)
+    with open(pro, 'w') as fh:
+        json.dump(pj, fh, indent=2)
+    js2 = fanout(bare, os.path.join(td, 'norecord_out.kicad_pcb'), spec, '--method', 'lattice')
+    ok('witness: without the record the step lays the lattice again', path_of(js2, ref).get('path', '').startswith('lattice'),
+       js2.get('fanout_paths'))
+
+
+def main():
+    with tempfile.TemporaryDirectory() as td:
+        raw, spec = bench(td)
+        laid, _js = lays_the_part(td, raw, spec)
+        on_the_back(td, raw, spec)
+        unmodelled(td, raw, spec)
+        no_way_gets_a_stub(raw, spec)
+        lattice_raises(raw, spec)
+        second_step(td, spec, laid)
+    print(f'\n{len(FAILS)} failure(s)' + (': ' + '; '.join(FAILS) if FAILS else ''))
+    return 1 if FAILS else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

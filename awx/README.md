@@ -1895,7 +1895,29 @@ its cap. A pin's fan site is kept for it while its lane is unlaid.
 python3 awx/qfn_lattice.py board.kicad_pcb out.kicad_pcb --component U1 [--component J1] [--json-out out.json]
 ```
 
-No chain step runs it; the GUI's Fanout tab runs it as an experimental option, off by default (the QFN panel's *Lattice fanout*, a child process with this command line). Its benches are `tests/stress/qfn_synth/` (see
+**In the chain: `qfn_fanout.py --method lattice`** (off by default; the
+`KICAD_QFN_METHOD=lattice` knob turns it on for every `qfn_fanout` step, so a
+recorded chain, autoroute and the GUI's in-process fanout take it from one
+place, `py_router/qfn_fanout/lattice_method.py`). The step lays the part's
+lattice alone, every lane at once, at the step's sizes: its clearance (raised
+to the largest net class of the part's nets), `--width`, via size and drill,
+hole-to-hole and board-edge clearance. Where lanes are left with no way it lays
+the lattice again at each smaller rung the step's `--escalation` policy allows.
+The stub fanout is its backup, part by part: a part the lattice cannot model
+(`qfn_geometry` None), a lattice that raises, fails its own audit or does not
+clear the board (its copper dropped), and a via span all take the stub fanout
+as `--method stubs` would; the lanes the lattice leaves with no way get the stub
+fanout for their nets alone, kept where each net's stubs clear the lattice's
+copper. The step's `--nets`, `--grid-step`, `--escape-method`,
+`--allow-via-in-pad`, `--power-nets`, `--extension` and `--layer` are the stub
+fanout's and are not read; the step names the ones it was given. A part the
+lattice laid is recorded (`qfn_lattice_parts` in the board's records), and a
+later `qfn_fanout` step on it lays nothing. Each part's path is a
+`QFN_FANOUT_PATH` line and a JSON_SUMMARY `fanout_paths` entry: `lattice`,
+`lattice+stubs`, `stubs` (with its `fallback`: unmodelled, error, audit,
+clearance, via-span) or `already-laid`.
+
+The GUI's Fanout tab also runs `qfn_lattice.py` itself as an experimental option, off by default (the QFN panel's *Lattice fanout*, a child process with this command line). Its benches are `tests/stress/qfn_synth/` (see
 `tests/stress/README.md`): 54 generated boards, a QFN of 15 families (0.4 to
 0.65 mm pitch, square and oblong, with and without an exposed pad, 2 to 8
 layers) whose nets go out round it in every order, or to one to three

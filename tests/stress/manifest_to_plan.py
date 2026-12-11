@@ -619,8 +619,13 @@ TOOL_FLAG_PARAMS = {
     # resolves the board's Default class exactly as the CLI does; a
     # --clearance-ceiling maps to the global clearance_ceiling row, which the
     # panel's resolver caps at.
+    # --method (stubs | lattice): qfn_fanout's own method, carried as
+    # qfn_method. The Fanout tab has no control for it (its "Lattice fanout"
+    # option runs awx/qfn_lattice.py, which has no stub backup), so the
+    # parity gate lists it as a known gap; the engine also reads the
+    # KICAD_QFN_METHOD knob on both fronts.
     'qfn_fanout.py': {'--width': 'qfn_track_width', '--clearance': 'qfn_clearance',
-                      '--layer': 'qfn_layer'},
+                      '--layer': 'qfn_layer', '--method': 'qfn_method'},
     # bga_fanout's coupled-pair gap is the BGA panel's OWN control, never the
     # diff tab's diff_pair_gap that the global row targets (#493: that one
     # resolves to the net-class gap).

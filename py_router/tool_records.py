@@ -6,8 +6,10 @@ sits in one namespace: ``fab_floor_origin`` (ad7f24de), ``protected_nets`` and
 ``same_net_pad_clearance`` (#581), ``class_clearance_relaxed`` (#1160),
 ``pad_override_min_clearance`` (#1369), ``via_ring_hole_clearance`` (#1914,
 the hole clearance the via descent ladder preferred a ring for, under the
-rule a writeback left), ``saved_severities`` (#856) and
-``route_laps`` (#1807, the improvement gate's record of recent net trades). The CLI keeps it in the sibling ``.kicad_pro``
+rule a writeback left), ``saved_severities`` (#856),
+``route_laps`` (#1807, the improvement gate's record of recent net trades) and
+``qfn_lattice_parts`` (the parts qfn_fanout's lattice method laid, which a later
+fanout step lays no more). The CLI keeps it in the sibling ``.kicad_pro``
 under ``"kicad_routing_tools"``, and every chain step carries the project.
 
 WHY A SECOND HOME. KiCad's own project save rewrites the ``.kicad_pro`` from

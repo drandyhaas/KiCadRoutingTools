@@ -539,6 +539,51 @@ def read_pour_served_for_pcb_data(pcb_data, input_file: Optional[str] = None
                           POUR_SERVED_KEY)
 
 
+# --- the parts qfn_fanout's lattice method laid, carried down the chain --------
+#
+# A chain fans one part out more than once (a second qfn_fanout step with other
+# --nets). The lattice lays every lane of a part at once, so a later step on a
+# part it laid must lay nothing: the record is the part's reference, with what
+# its lattice laid:
+#
+#     {"kicad_routing_tools": {"qfn_lattice_parts":
+#         {"U1": {"lanes": 28, "out": 28, "stubbed": [], "open": [], "sizes": {...}}}}}
+#
+# Noted by the engine (qfn_fanout.lattice_method), persisted by each front at
+# its step boundary (qfn_fanout's main into the output project; the GUI's
+# floor writeback onto the live board), read back through the board's records.
+QFN_LATTICE_KEY = "qfn_lattice_parts"
+
+
+def note_qfn_lattice_parts(mapping: Dict[str, dict]) -> None:
+    """Record parts this step's lattice laid ({ref: {...}})."""
+    _note(QFN_LATTICE_KEY, mapping)
+
+
+def consume_qfn_lattice_parts() -> Dict[str, dict]:
+    return _consume(QFN_LATTICE_KEY)
+
+
+def persist_qfn_lattice_parts(pro_path: str, mapping: Dict[str, dict],
+                              verbose: bool = True, board=None) -> bool:
+    return _persist_map(pro_path, QFN_LATTICE_KEY, mapping,
+                        "QFN lattice parts (a later fanout step lays them no more)",
+                        verbose, board=board)
+
+
+def read_qfn_lattice_parts(pro_path: str) -> Dict[str, dict]:
+    """The parts the lattice laid, for the board beside a .kicad_pro ({} when none)."""
+    return _dict_map_from(_namespace(pro_path), QFN_LATTICE_KEY)
+
+
+def read_qfn_lattice_parts_for_pcb_data(pcb_data, input_file: Optional[str] = None
+                                        ) -> Dict[str, dict]:
+    """The parts the lattice laid, for the board an engine is working on (the
+    live board's records in the GUI, else input_file / PCBData.source_path)."""
+    return _dict_map_from(_pcb_data_namespace(pcb_data, input_file),
+                          QFN_LATTICE_KEY)
+
+
 def locked_net_names(pcb_data) -> Set[str]:
     """Nets with any KiCad-locked segment or via. The user pinned that copper;
     rip machinery must never strip the net (a partial rip would strand the

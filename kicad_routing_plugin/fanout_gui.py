@@ -2337,6 +2337,11 @@ class FanoutTab(wx.Panel):
 
         engine_kw = dict(
             cancel_check=self._make_cancel_check(),
+            # qfn_fanout.py --method: the panel has no control for it (its
+            # "Lattice fanout" option runs awx/qfn_lattice.py as a child
+            # instead), so None -- the engine then reads the KICAD_QFN_METHOD
+            # knob, else the stub fanout (qfn_fanout.lattice_method)
+            method=config.get('qfn_method'),
             net_filter=net_patterns,
             layer=escape_layer,
             track_width=track_width,
@@ -2853,16 +2858,22 @@ class FanoutTab(wx.Panel):
         import clearance_ledger as _cl
         from fix_kicad_drc_settings import fanout_fix_kwargs
         _fclr = _fcfg.get('clearance')
+        # qfn_fanout's lattice method: the smallest track and via its copper
+        # was laid at, as qfn_fanout's main writes them (lattice_method)
+        _w_tw, _w_vs, _w_vd = _fcfg.get('track_width'), _fcfg.get('via_size'), _fcfg.get('via_drill')
+        if fanout_kind == 'qfn':
+            from qfn_fanout.lattice_method import written_sizes
+            _w_tw, _w_vs, _w_vd = written_sizes(tracks, vias, _w_tw, _w_vs, _w_vd)
         _fix_kw = fanout_fix_kwargs(
             fanout_kind, tracks, vias,
             clearance=_cl.effective(_fclr) if _fclr is not None else None,
-            track_width=_fcfg.get('track_width'),
+            track_width=_w_tw,
             # #1842: under a micro span the via floors are left alone, as
             # bga_fanout's / qfn_fanout's mains pass None there: the step's
             # via is the class's MICRO via, held by the micro via rule
             # (live_micro_via_rule_dicts below), not the through-via floors.
-            via_size=None if _fcfg.get('micro_span') else _fcfg.get('via_size'),
-            via_drill=None if _fcfg.get('micro_span') else _fcfg.get('via_drill'),
+            via_size=None if _fcfg.get('micro_span') else _w_vs,
+            via_drill=None if _fcfg.get('micro_span') else _w_vd,
             # #1529: the classes kept, or capped at the routing ceiling
             clearance_ceiling=_fcfg.get('class_ceiling'),
             # #2106: the drill floor the engine spaced its vias at

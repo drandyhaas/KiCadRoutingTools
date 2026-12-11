@@ -98,6 +98,10 @@ REGISTRY = {
     # (ai_plan._write_drc_floors) and each manual step
     # (gui_utils.update_live_drc_floors) persist in the GUI.
     'persist_pour_served_pads': ['_write_drc_floors', 'update_live_drc_floors'],
+    # The parts qfn_fanout's lattice method laid (the engine notes them), so a
+    # later fanout step lays them no more: qfn_fanout's main persists them into
+    # the output project, the GUI at the same two step boundaries as #678's.
+    'persist_qfn_lattice_parts': ['_write_drc_floors', 'update_live_drc_floors'],
     # #1807: the improvement gate's record of a step's net trade (the gate
     # notes it inside batch_route on both fronts); route.py's main persists it
     # into the output project, the Route tab's apply and the shared GUI record

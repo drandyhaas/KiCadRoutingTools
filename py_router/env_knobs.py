@@ -411,6 +411,12 @@ def refresh() -> None:
     # restrictions and are named separately for that reason. An unrecognised
     # value is 'full', so a typo cannot silently shorten the ladder.
     g['QFN_ONPAD_REACH'] = _s('KICAD_QFN_ONPAD_REACH', 'full').strip().lower()
+    # qfn_fanout's METHOD when the step names none (--method): 'stubs' (the
+    # default, the stub fanout) or 'lattice' (the part's lattice, the stub
+    # fanout its backup part by part -- qfn_fanout.lattice_method). Read by the
+    # engine, so a recorded chain, autoroute and the GUI all take it; a corpus
+    # arm turns it on with --env KICAD_QFN_METHOD=lattice.
+    g['QFN_METHOD'] = _s('KICAD_QFN_METHOD', '').strip().lower()
     # #619 which halves of the nets_to_route erasure the under-pad escape tests
     # its pad->via stub against: 'all' (default) | 'via' | 'seg' | 'off'.
     # An A/B isolation knob like KICAD_NO_SOFT_JOINT_BRIDGE, not a behaviour

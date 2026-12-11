@@ -122,6 +122,7 @@ the GUI's ticked via override) is drawn as asked. Nothing steps under `--escalat
 | Option | Description | Default |
 |--------|-------------|---------|
 | `--component`, `-c` | Component reference | Auto-detect QFN/QFP |
+| `--method` | `stubs` (the stub fanout below) or `lattice` (the part's lattice, the stub fanout its backup part by part; see [The lattice method](#the-lattice-method---method-lattice)) | the `KICAD_QFN_METHOD` knob, else `stubs` |
 | `--output`, `-o` | Output PCB file | kicad_files/qfn_fanout_test.kicad_pcb |
 | `--layer`, `-l` | Routing layer for the stubs; any layer but the part's own warns, since the stubs then miss its SMD pads (#96). GUI: the QFN panel's **Escape layer** | the layer the part is mounted on |
 | `--width`, `--track-width`, `-w` | Track width (mm) | 0.1 |
@@ -143,6 +144,45 @@ The fab floor and escalation flags every routing step shares (`--fab-tier`,
 the post-run DRC-settings flags (`--no-fix-drc-settings`,
 `--relax-drc-severities`, `--keep-thermal`, `--enable-used-layers`) are
 described in [Configuration](../../docs/configuration.md#fab-tier-options).
+
+### The lattice method (`--method lattice`)
+
+Off by default; `--method lattice`, or the `KICAD_QFN_METHOD=lattice` knob for
+every step that names no method. The engine decides (`generate_qfn_fanout`'s
+`method`, `lattice_method.py`), so the CLI, a recorded chain, autoroute and the
+GUI's in-process fanout all take it from one place. The part is laid by the
+QFN lattice (`awx/qfn_lattice.py`, see
+[awx/README.md](../../awx/README.md#a-row-parts-lattice-qfn_latticepy-opt-in)):
+every signal pin's lane out to a boundary past its pads, in the order and on the
+layer its destination asks, the supply pins served, all of the part's lanes
+together -- so `--nets` is not read. Its sizes are the step's: `--clearance`
+(raised to the largest net class of the part's own nets), `--width`, the via
+size and drill, `--hole-to-hole-clearance` and `--board-edge-clearance`. Where
+it leaves lanes with no way it is laid again at each smaller rung the step's
+`--escalation` policy allows (none under `off`); the narrowing is disclosed in
+`design_rules` and written back as the floors are.
+
+The stub fanout is the backup, part by part:
+
+- a part the lattice cannot model (pads at a non-orthogonal angle, pads inside
+  the rows on more than one net, no rows), or a step with a `--via-span` -- the
+  stub fanout, with the step's `--nets`, as `--method stubs`;
+- the lattice raises, its own audit fails, or its copper does not clear the
+  board and itself (graded at KiCad's epsilon and the net classes) -- its copper
+  is dropped and the stub fanout runs;
+- lanes left with no way out -- the stub fanout for those nets alone, on the
+  board with the lattice's copper, each net's stubs kept only where they clear.
+
+A part the lattice laid is recorded (`kicad_routing_tools.qfn_lattice_parts`,
+carried down the chain with the project and the board), and a later
+`qfn_fanout` step on that part lays nothing. The stub fanout's own settings
+(`--nets`, `--grid-step`, `--escape-method`, `--allow-via-in-pad`,
+`--power-nets`, `--extension`, `--layer`) are not read; the step says which it
+was given (`lattice_ignored`). Each part's path is printed
+(`QFN_FANOUT_PATH U1: lattice -- ...`) and published in JSON_SUMMARY
+`fanout_paths`: `lattice`, `lattice+stubs`, `stubs` with its `fallback`
+(`unmodelled`, `error`, `audit`, `clearance`, `via-span`), or `already-laid`;
+`fanout_method` is the method the step ran.
 
 ### Clearance: the board's own, escalating only where a pad needs it (#1328)
 
@@ -316,6 +356,7 @@ python3 py_router/qfn_fanout.py board.kicad_pcb --component U1 --nets 'INT*' \
 ```
 qfn_fanout/
 ├── __init__.py    # Main fanout logic and public API
+├── lattice_method.py  # --method lattice: the QFN lattice, the stub fanout its backup
 ├── layout.py      # Layout analysis functions
 ├── geometry.py    # Stub position calculations
 └── types.py       # Data types: QFNLayout, PadInfo, FanoutStub
@@ -323,7 +364,8 @@ qfn_fanout/
 
 ### Key Components
 
-- **`generate_qfn_fanout()`** - Main function that generates fanout tracks
+- **`generate_qfn_fanout()`** - Main function: the part's fanout by its `method` (stubs or lattice)
+- **`stub_fanout()`** - The stub fanout (`--method stubs`)
 - **`analyze_qfn_layout()`** - Extracts package parameters from pad geometry
 - **`analyze_pad()`** - Determines pad side and escape direction
 - **`calculate_fanout_stub()`** - Calculates two-segment stub positions
@@ -344,7 +386,9 @@ output at `--clearance`: `pad_via`, `via_segment`, `pad_segment`,
 `max_stub_mm` for a run that via-dropped), the per-pad `pads_requested` =
 `pads_escaped` + `pads_already_served` + the pads named in `dropped_pads`,
 with `pads_reused` and `vias_placed` (the surface fan's pads and the
-via-drop's together), `env_knobs`, and `design_rules` when a
+via-drop's together), `fanout_method` and `fanout_paths` (each part's path,
+see the lattice method above; `lattice_ignored` in lattice mode), `env_knobs`,
+and `design_rules` when a
 feature was delivered below its requested size. Unless `--no-fix-drc-settings`,
 the output's `.kicad_pro` DRC floors are lowered to what the fanout drew (#160);
 a run that drew no copper writes no floors, and the via floors are written only

@@ -947,6 +947,14 @@ LATTICE_CLI_ONLY = {
 QFN_CLI_ONLY = {f: ROUTE_CLI_ONLY[f] for f in ('--enable-used-layers',
                                                '--keep-thermal', '--output',
                                                '--strict-sizes')}
+QFN_KNOWN_GAPS = {
+    '--method': "qfn_fanout's method (stubs | lattice: the part's lattice with "
+                "the stub fanout as its backup part by part) converts to "
+                "qfn_method, which no Fanout-tab control reads: the QFN panel's "
+                "'Lattice fanout' option runs awx/qfn_lattice.py instead, with "
+                "no stub backup. A GUI run takes the lattice method from the "
+                "KICAD_QFN_METHOD knob, which the engine reads on both fronts",
+}
 # (--layer left this list when the QFN panel got its escape-layer choice: item
 # 0 is the part's mounted layer, the CLI's omitted flag, which is all the
 # panel could route on before.)
@@ -981,7 +989,7 @@ FLAG_COVERAGE = {
         action='fanout',
         probe=['python3', 'py_router/qfn_fanout.py', 'in.kicad_pcb',
                'out.kicad_pcb', '--component', 'U1', '--nets', 'PROBE_NET'],
-        cli_only=QFN_CLI_ONLY, known_gaps={}, reset_gaps={}),
+        cli_only=QFN_CLI_ONLY, known_gaps=QFN_KNOWN_GAPS, reset_gaps={}),
     'route_bus.py': dict(
         action='bus',
         probe=['python3', 'awx/route_bus.py', 'in.kicad_pcb', 'out.kicad_pcb',
