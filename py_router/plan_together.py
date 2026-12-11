@@ -1308,7 +1308,15 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             stamp(s, -1)
         routes = {}
         pitch, v_t = track + clearance, via / 2.0 + clearance + track / 2.0
-        kept = []                                     # (runs, vias) of the routes kept, as drawn
+        kept = []                                     # (runs, vias, their box) of the routes kept, as drawn
+        # (A ROUTE KEPT IS ASKED ONLY WHERE ITS BOX COMES WITHIN THE WIDEST REACH OF THE NEW ROUTE'S: copper further
+        # apart than that on either axis is further apart than every reach the judge reads, so the routes it skips are
+        # the ones it would find clear. Every pair of runs of every pair of routes was asked)
+        reach_ = max(pitch, v_t, r_vv) + 1e-3
+
+        def near_(b1, b2):
+            return b1 is not None and b2 is not None and b2[0] - b1[2] < reach_ and b1[0] - b2[2] < reach_ \
+                and b2[1] - b1[3] < reach_ and b1[1] - b2[3] < reach_
         for s, path in sorted(held, key=lambda t: (id(t[0]) in rank, rank.get(id(t[0]), 0), len(t[1]), t[0]['nid'])):
             s['path'] = path
             stamp(s, +1)
@@ -1335,10 +1343,14 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                 stamp(s, -1)
                 (rep['taps']['left'] if s.get('tap') else rep['close']).append(s['name'])
                 continue
+            pts_ = [p for a, b, _l in runs for p in (a, b)] + list(vs)
+            box = (min(p[0] for p in pts_), min(p[1] for p in pts_), max(p[0] for p in pts_),
+                   max(p[1] for p in pts_)) if pts_ else None
             if any(any(l1 == l2 and _seg_dist(a, b, c, d) < pitch - 1e-6 for a, b, l1 in runs for c, d, l2 in oruns)
                    or any(_seg_dist(v, v, c, d) < v_t - 1e-6 for v in vs for c, d, _l in oruns)
                    or any(_seg_dist(v, v, a, b) < v_t - 1e-6 for v in ovs for a, b, _l in runs)
-                   or any(math.dist(v, w) < r_vv - 1e-6 for v in vs for w in ovs) for oruns, ovs in kept):
+                   or any(math.dist(v, w) < r_vv - 1e-6 for v in vs for w in ovs)
+                   for oruns, ovs, obox in kept if near_(box, obox)):
                 stamp(s, -1)
                 (rep['taps']['left'] if s.get('tap') else rep['close']).append(s['name'])
                 continue
@@ -1351,7 +1363,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                     stamp(s, -1)
                     (rep['taps']['left'] if s.get('tap') else rep['keepout']).append(s['name'])
                     continue
-            kept.append((runs, vs))
+            kept.append((runs, vs, box))
             if s.get('tap'):
                 rep['tap_routes'].append((s['nid'], s['name'], legs))
                 rep['taps']['kept'] += 1
