@@ -54,6 +54,9 @@ it in a shuffled order.
    whose copper breaks the class clearance are laid again at it -- the classed lane among them, not every lane --, every
    other lane's copper as the step's lattice laid it; DRC-clean at the classes. Before, the whole part was laid again at
    the class clearance.
+18. A PAIR A LOCAL LATTICE LEFT NOT AS A PAIR (a 0.5 mm QFN-32 with differential pairs; the first lattice made to leave
+   one pair's leg with no way, the next -- given that pair's two pins -- made to report it out but not as a pair): it is
+   laid again as one (a lattice given exactly its two pins), and the part ships it as a pair.
 6. A SECOND STEP ON A PART THE LATTICE LAID lays nothing (path `already-laid`, the board passed through), whatever its
    --nets -- the step before recorded the part in the output's project (`qfn_lattice_parts`). The witness: with that
    record taken out of the project the same step tries the lattice again.
@@ -715,6 +718,47 @@ def local_class(td, spec):
     ok('...and the classed lane\'s laid again', cu_of(tracks, vias, {ids[wide]}, True) != cu_of(cop0['tracks'], cop0['vias'], {ids[wide]}, True))
 
 
+def pair_round(td):
+    print('18. a pair a local lattice left not as a pair is laid again as one')
+    raw, spec = bench(td, family='q32p5dp')
+    pn, nn = spec['pairs'][0]
+    calls = []
+
+    def patch(lay):
+        def rec(b, ref, rules, **kw):
+            rep, cop = lay(b, ref, rules, **kw)
+            only = kw.get('only')
+            if only is None:
+                # (the first lattice: the pair's N leg taken out -- no way)
+                nid = next(n.net_id for n in b.nets.values() if n.name == nn)
+                rep['exits'].pop(nn, None)
+                rep['no_way'] = sorted(set(rep['no_way']) | {nn})
+                for v in (rep.get('pairs') or {}).values():
+                    if nn in (v.get('nets') or ()):
+                        v.update(ok=False, together=False, why='a leg not out (the test took it out)')
+                cop = {'tracks': [t_ for t_ in cop['tracks'] if t_['net_id'] != nid],
+                       'vias': [v_ for v_ in cop['vias'] if v_['net_id'] != nid]}
+            elif len([c_ for c_ in calls if c_]) == 0:
+                # (the next: the pair out, but said not as a pair)
+                for v in (rep.get('pairs') or {}).values():
+                    if nn in (v.get('nets') or ()):
+                        v.update(ok=False, why='out on two layers (the test says so)')
+            calls.append(set(only) if only else None)
+            return rep, cop
+        return rec
+    pcb, (tracks, vias, failed), r = in_process(raw, spec, patch)
+    pins = {q.net_name: q.pad_number for q in pcb.footprints[spec['ref']].pads if q.net_id}
+    pair_pins = {pins[pn], pins[nn]}
+    later = [c_ for c_ in calls[1:] if c_]
+    ok('the next lattice was given the pair\'s two pins (a leg is laid again with its mate)', later and later[0] == pair_pins,
+       later[:2])
+    ok('...and the pair it left not as a pair laid again as one (another lattice given exactly its two pins)',
+       len(later) >= 2 and later[1] == pair_pins, later)
+    ok('the part ships it as a pair', f'{pn}/{nn}' not in (r.get('pairs_apart') or ()) and r.get('pairs'),
+       (r.get('pairs_apart'), r.get('pairs')))
+    ok('every lane out', r.get('out') == r.get('lanes') and not failed, (r.get('out'), r.get('lanes'), failed))
+
+
 def main():
     with tempfile.TemporaryDirectory() as td:
         raw, spec = bench(td)
@@ -738,6 +782,8 @@ def main():
     with tempfile.TemporaryDirectory() as td:
         raw, spec = bench(td)
         extension_floor(raw, spec)
+    with tempfile.TemporaryDirectory() as td:
+        pair_round(td)
     print(f'\n{len(FAILS)} failure(s)' + (': ' + '; '.join(FAILS) if FAILS else ''))
     return 1 if FAILS else 0
 

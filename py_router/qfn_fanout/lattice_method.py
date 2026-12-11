@@ -28,7 +28,10 @@ step's escalation policy allows (``fab_tiers.escalation_rungs``: none under ``of
 supply copper held on the board (grown to its net's clearance where the rung's is less), the clearance the lattice's
 still (a lane among copper graded at it keeps it from every piece); a lane out at a rung keeps it. A lane left with no
 way at every rung is laid again with the lanes round it (AREA_PITCHES), at the smallest rung, then the mildest that does
-as well. Only the lanes that took a rung get its net class (``fanout_paths``' ``rungs``), one class a rung.
+as well. Only the lanes that took a rung get its net class (``fanout_paths``' ``rungs``), one class a rung. A PAIR the
+local lattices left not as a pair -- its legs laid again, and the first lattice had it as a pair or left a leg of it with
+no way -- is laid again as one, alone, then with every lane round it (pair_round), kept where it comes out as a pair;
+``fanout_paths``' ``pairs_apart`` names the pairs shipped not as pairs.
 
 A part the lattice has laid is RECORDED (the ``qfn_lattice_parts`` record, protected_nets), so a later qfn_fanout step
 on it -- a chain fans a part more than once, with other nets -- lays nothing. Its sizes are the step's: clearance
@@ -523,6 +526,7 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
         LAST_RUNGS.pop(k_)
 
     lat_secs = [None]
+    first_pairs = [{}]          # (the pairs of the first lattice of the kept rung of the ladder: pair_round reads them)
 
     def stubs(fallback, why, **over):
         LAST_IGNORED.clear()            # (the stub fanout reads them all)
@@ -682,11 +686,72 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
             base = got
         return base
 
+    def near_lanes(ks, mult, rep_):
+        """the lanes whose pins stand within `mult` of the part's pin pitches of a pin of lanes `ks`, and `ks`"""
+        pins = rep_['pins']
+        at_xy = {k: (pads_by[pins[k]].global_x, pads_by[pins[k]].global_y) for k in pins if pins[k] in pads_by}
+        return {k for k, q in at_xy.items() if any(math.hypot(q[0] - at_xy[j][0], q[1] - at_xy[j][1]) <= mult * pitch + 1e-9
+                                                    for j in ks if j in at_xy)} | set(ks)
+
+    def pair_ok(rep_, nm_):
+        """pair `nm_` out as a pair should be (its record's ok and together) -- and no lane's exit between its two exits
+        round the boundary: a lattice laid again among held lanes reads its own lanes' exits alone"""
+        v = (rep_.get('pairs') or {}).get(nm_) or {}
+        if not (v.get('ok') and v.get('together')):
+            return False
+        ex = rep_['exits']
+        a, b = (ex.get(k) for k in v['nets'])
+        if a is None or b is None:
+            return False
+        x0, y0, x1, y1 = rep_['box']
+        W, H = x1 - x0, y1 - y0
+        Pr = 2 * (W + H)
+
+        def s_of(e_):
+            x, y = e_[1], e_[2]
+            d = {'N': abs(y - y0), 'E': abs(x - x1), 'S': abs(y - y1), 'W': abs(x - x0)}
+            f = min(d, key=d.get)
+            return {'N': x - x0, 'E': W + (y - y0), 'S': W + H + (x1 - x), 'W': 2 * W + H + (y1 - y)}[f]
+        sa = s_of(a)
+        d0 = ((s_of(b) - sa + Pr / 2) % Pr) - Pr / 2
+        for k, e_ in ex.items():
+            if k in v['nets'] or e_[0] != a[0]:
+                continue
+            u = ((s_of(e_) - sa + Pr / 2) % Pr) - Pr / 2
+            if u * d0 > 0 and abs(u) < abs(d0) - 0.005:
+                return False
+        return True
+
+    def pair_round(base, first):
+        """A PAIR THE LOCAL LATTICES LEFT NOT AS A PAIR -- its legs laid again (a rung, a class), and as a pair in the
+        first lattice or a leg of it left with no way there (`first`: that lattice's pairs) -- laid again as one: alone,
+        then with every lane whose pin stands within the widest area's pitches of its pins (AREA_PITCHES), at the
+        sizes its legs stand at, every other lane held; kept where it comes out as a pair, no lane left with no way and
+        more pairs as pairs than before. A pair the first lattice itself left not as a pair stands as it was laid"""
+        for nm_ in sorted(base[0].get('pairs') or {}):
+            ns_ = (base[0]['pairs'][nm_].get('nets') or ())
+            if len(ns_) != 2 or pair_ok(base[0], nm_) or any(k not in base[0]['pins'] for k in ns_) \
+                    or not any(k in base[2] for k in ns_):
+                continue
+            f_ = (first.get(nm_) or {})
+            if not ((f_.get('ok') and f_.get('together')) or f_.get('why', '').startswith('a leg not out')):
+                continue
+            n0, p0 = len(base[0]['no_way']), sum(pair_ok(base[0], n_) for n_ in base[0].get('pairs') or {})
+            sz = dict(base[2].get(ns_[0]) or base[2].get(ns_[1]))
+            for mult in (0, AREA_PITCHES[-1]):
+                trial = sub_lay(base, mates(near_lanes(ns_, mult, base[0]), base[0]), sz)
+                if pair_ok(trial[0], nm_) and len(trial[0]['no_way']) <= n0 \
+                        and sum(pair_ok(trial[0], n_) for n_ in trial[0].get('pairs') or {}) > p0:
+                    base = trial
+                    break
+        return base
+
     def lay(sizes):
         """the lattice at `sizes`, every lane, and the lanes it leaves with no way down the rungs (descend): (report,
         copper, {lane: the sizes it was laid at, where not `sizes`})"""
         with contextlib.redirect_stdout(io.StringIO()), _ledger_kept():
             rep_, cop_ = QL.lay_part(pcb_data, ref, rules_at(sizes), plan=True, log=quiet)
+            first_pairs[0] = dict(rep_.get('pairs') or {})
             if rep_.get('audit'):
                 return rep_, cop_, {}
             return descend((rep_, cop_, {}), sizes)
@@ -816,6 +881,18 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
     if took == 'class' and not relaid:
         print(f"QFN lattice method: {ref} laid at the largest class clearance of the nets in its reach "
               f"{sizes['clearance']:g}", flush=True)
+    if at:
+        # (THE PAIRS the local lattices laid again: each left not as a pair laid again as one, with its area -- kept
+        # where the whole still clears the classes)
+        with contextlib.redirect_stdout(io.StringIO()), _ledger_kept():
+            got_ = pair_round((rep, cop, at), first_pairs[0])
+        if got_[0] is not rep and not guard(got_):
+            rep, cop, at = got_
+        # (a pair laid again among held lanes reads its own lattice's exits alone: one with another lane's exit between
+        # its two is no pair as it should be)
+        for nm_, v in (rep.get('pairs') or {}).items():
+            if v.get('ok') and v.get('together') and v.get('nets') and not pair_ok(rep, nm_):
+                rep['pairs'][nm_] = dict(v, ok=False, why='a lane laid apart from it between its two exits')
     tracks, vias = list(cop['tracks']), list(cop['vias'])
     # ---- the lanes with no way: the stub fanout for those nets alone, kept where each net's stubs clear
     no_way = list(rep['no_way'])
@@ -882,6 +959,7 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
               out=rep['lanes'] - len(no_way), no_way=no_way, stubbed=stubbed, open=still, vias=rep['vias'],
               supply_vias=rep['supply']['vias'], cross=rep['cross'],
               pairs=len(pairs), pairs_together=sum(1 for v in pairs.values() if v.get('ok') and v.get('together')),
+              pairs_apart=sorted(n_ for n_, v in pairs.items() if not (v.get('ok') and v.get('together'))),
               escalated=used, rungs=rungs_kept, grid=grid, sizes=dict(sizes), clearance=took,
               **({'class_lanes': dict(sorted(relaid.items()))} if relaid else {}))
     from protected_nets import note_qfn_lattice_parts
