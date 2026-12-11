@@ -16,7 +16,10 @@ finger on each face at each place (F.Cu A, B.Cu B), the fingers' outer ends 1.4 
   4. not graded: check_drc's finger-band areas leave the exits out, and the keep-out audit names no via in one;
   5. on: one VIA PLACE per finger, its column carried on FINGER_VIA_PLACE_MM past its exit, on every layer, vias of
      every net but its own and the facing finger's forbidden -- a neighbour's via refused, the column's own two not;
-     not graded either.
+     not graded either;
+  6. on, with GND poured on B.Cu alone: the F.Cu GND finger (its net reached by a via alone) keeps its WAY TO ITS VIA
+     -- its column on its own layer from its inner end to the end of its via place, other nets' tracks forbidden --;
+     the B.Cu GND finger, on its pour's layer, and the signal fingers do not.
 
     python3 tests/test_finger_exits.py
 """
@@ -179,6 +182,24 @@ def main():
         importlib.reload(check_drc)
         ok("check_drc's finger-band areas leave the via places out",
            not any(k.get('finger_band') == 'place' for k in check_drc.finger_band_areas(pcb)))
+
+        print("6. on, GND poured on B.Cu: the F.Cu GND finger's way to its via")
+        zone = ('\t(zone\n\t\t(net "GND")\n\t\t(layer "B.Cu")\n\t\t(uuid "00000000-0000-0000-0000-00000000aa01")\n'
+                '\t\t(hatch edge 0.5)\n\t\t(connect_pads\n\t\t\t(clearance 0.2)\n\t\t)\n'
+                '\t\t(min_thickness 0.25)\n\t\t(fill yes\n\t\t\t(thermal_gap 0.5)\n\t\t\t(thermal_bridge_width 0.5)\n'
+                '\t\t)\n\t\t(polygon\n\t\t\t(pts\n\t\t\t\t(xy 1 1) (xy 29 1) (xy 29 19) (xy 1 19)\n\t\t\t)\n\t\t)\n\t)\n')
+        pz = parse(write_board(os.path.join(tmp, 'pour.kicad_pcb'), extra=zone))
+        nk, kz = bands(pz, True)
+        way = [k for k in kz if k['name'].startswith('finger way to its via')]
+        gx = PLUG_AT[0] + FINGER_X[2]
+        good = len(way) == 1 and way[0]['layers'] == {'F.Cu'} and not way[0]['tracks_allowed'] \
+            and way[0]['vias_allowed'] and 'GND' not in way[0]['nets'] and 'A1' in way[0]['nets']
+        if good:
+            x0, y0, x1, y1 = bounds(way[0]['polygon'])
+            good = (x0 < gx < x1 and abs(y1 - INNER) < 1e-6
+                    and abs(y0 - (INNER - nk.FINGER_EXIT_MM - nk.FINGER_VIA_PLACE_MM)) < 1e-6)
+        ok("one way, the F.Cu GND finger's: its column on F.Cu from its inner end to the end of its via place, other "
+           "nets' tracks forbidden", good, str([k['name'] for k in way]))
         bands(pcb, False)
     if failures:
         print(f"FAIL: {len(failures)} check(s)")

@@ -714,6 +714,14 @@ def derive_finger_bands(pcb_data) -> List[dict]:
       one place the finger beside it had for its own, and that net shipped
       open, where the human board runs every finger in its own column. A
       preference too, not graded.
+    * ...and a finger of a net poured on no layer the finger stands on --
+      a ground finger, whose net it joins by a via alone -- keeps its WAY TO
+      THAT VIA (`finger_band` 'place' too): its column on its own layer,
+      from its inner end to the end of its via place, closed to other nets'
+      tracks. A pair from the fingers beside it ran across the ground
+      finger's column just past its tip, the other face's exit kept its via
+      off the first millimetre, and the finger shipped open; the human board
+      drops a blind via at such a finger's tip, which a through via cannot.
 
     Regions carry clearance 0: they forbid copper overlap, the way KiCad
     grades a rule area, and a finger's own net reaches its finger down the
@@ -729,6 +737,12 @@ def derive_finger_bands(pcb_data) -> List[dict]:
     if not rings:
         return []
     names = frozenset(n.name for nid, n in pcb_data.nets.items() if nid and n.name)
+    # (the poured nets and the layers they pour on: a finger of a net poured on no layer the finger is on reaches its
+    # pour by a via alone)
+    pour_layers = {}
+    for z in getattr(pcb_data, 'zones', None) or ():
+        if getattr(z, 'net_name', None) and not getattr(z, 'in_footprint', False):
+            pour_layers.setdefault(z.net_name, set()).add(z.layer)
     out: List[dict] = []
     import env_knobs
     exits = bool(env_knobs.FINGER_EXITS)
@@ -859,6 +873,17 @@ def derive_finger_bands(pcb_data) -> List[dict]:
                                     'nets': names - {own} - facing(p), 'clearance': 0.0,
                                     'finger_band': 'place', 'ref': ref,
                                     'pad': p.pad_number})
+                        if own in pour_layers and not (pour_layers[own] & set(p.layers)):
+                            out.append({'name': f"finger way to its via {ref}.{p.pad_number} {layer}",
+                                        'rule': None,
+                                        'polygon': rect(lefts[i], rights[i],
+                                                        inner[i] - sign * (FINGER_EXIT_MM + FINGER_VIA_PLACE_MM),
+                                                        inner[i]),
+                                        'holes': [], 'layers': {layer},
+                                        'tracks_allowed': False, 'vias_allowed': True,
+                                        'nets': names - {own}, 'clearance': 0.0,
+                                        'finger_band': 'place', 'ref': ref,
+                                        'pad': p.pad_number})
                     if own:
                         out.append({'name': f"finger tail {ref}.{p.pad_number} {layer}",
                                     'rule': None,

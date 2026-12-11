@@ -1074,7 +1074,11 @@ signal at the connector, the pair step coupling 16 pairs to 14. Each finger also
 carried on `net_keepouts.FINGER_VIA_PLACE_MM` (0.6 mm) past its exit, on every layer, that no via may enter but one
 of the finger's own net or of the finger facing it (`finger_band` `place`): a finger's via dropped off its own column
 took the one place the finger beside it had for its own, and that net shipped open; with the places the chain shipped
-1 net open against 2. Off by default; the bus chain sets it (`awx_settings.CHAIN_ENV`).
+1 net open against 2. And a finger of a net poured on no layer the finger stands on (a ground finger, joined to its
+planes by a via alone) keeps its WAY TO THAT VIA: its column on its own layer, from its inner end to the end of its via
+place, closed to other nets' tracks (`finger_band` `place`): a pair from the fingers beside it ran across that column
+just past its tip and the finger shipped open; with the ways the chain shipped none. Off by default; the bus chain
+sets it (`awx_settings.CHAIN_ENV`).
 
 **Planning the nets together (opt-in, `KICAD_PLAN_TOGETHER=1`).** Routed one after another, each net takes the way
 that is best for it alone, and on a crowded board the ways close regions on one another: each net routes alone, and
