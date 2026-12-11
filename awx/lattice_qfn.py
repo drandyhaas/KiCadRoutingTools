@@ -434,6 +434,7 @@ class QfnLanes:
         self.key_of = {v: k for k, v in self.name.items()}
         self.EXIT_MEMO = {}
         self._routed, self._canon = {}, {}           # (route_k's answers, by the state and the asking)
+        self._held = {}                               # (held_by's, by the sites kept and the way)
 
     def cap_rooms(self, pcb, plane_nets, rules, vneed, tt):
         """CAP_ROOM: (points kept from every lane, {(ref, pad): site}) -- each surface pad of a poured net on another part
@@ -1394,7 +1395,7 @@ class QfnLanes:
                     best = r
             if best is None:
                 return False
-            hold = FL.held_by(R, best)
+            hold = self.held_by(best)
             FL.put(R, key, best)
             ok_, cut = FL.settle(R, hold)
             if ok_:
@@ -1451,6 +1452,20 @@ class QfnLanes:
         r = self._route_k(name, pad, net, inn, exit_cost, forbid, push=push, keep=keep, k=k, open_idx=open_idx)
         self._routed[key] = None if r is None else (r['cost'], tuple(r['pts']), r['via'], r['exit'])
         return r
+
+    def held_by(self, r):
+        """lattice_ends.held_by for way `r`: the kept sites it stands on or beside -- on a row part's lattice (no via
+        drawn beside a track: R.tight off) a function of the way and of which sites are kept alone, kept by the two:
+        a do that asks a route again asks this again too"""
+        R = self.R
+        if R.tight:
+            return FL.held_by(R, r)
+        ks = frozenset(R.resv.match)
+        key = (self._canon.setdefault(ks, ks), tuple(r['pts']), r['via'])
+        got = self._held.get(key)
+        if got is None:
+            got = self._held[key] = frozenset(FL.held_by(R, r))
+        return set(got)
 
     def _route_key(self, name, pad, inn, forbid, push, keep, k, open_idx):
         """the state and the asking route_k's answer is a function of, as one hashable key (its parts interned: one copy
@@ -1579,7 +1594,7 @@ class QfnLanes:
             sn_ = FL.state(R)
             olds = {m_: FL.rip(R, m_) for m_ in mv}
             used = {p for _L, p in r['pts']} | ({r['via']} if r['via'] is not None else set())
-            hold = FL.held_by(R, r)
+            hold = self.held_by(r)
             FL.put(R, name, r)
             ok, cut = FL.settle(R, hold)
             if cut:
@@ -1666,7 +1681,7 @@ class QfnLanes:
                 for m_ in mv:
                     self.together.discard(m_)
                     FL.rip(R, m_)
-                hold = FL.held_by(R, r)
+                hold = self.held_by(r)
                 FL.put(R, name, r)
                 if not FL.settle(R, hold)[0]:
                     FL.rip(R, name)
