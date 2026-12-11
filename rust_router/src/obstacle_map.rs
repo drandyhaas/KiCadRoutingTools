@@ -1989,6 +1989,74 @@ mod rect_tests {
         }
     }
 
+    /// The word-level segment_blocked stays equal to the per-cell scan while
+    /// the window grows between queries (row strides off word multiples,
+    /// negative origins), for boxes that leave the window on any side, on a
+    /// layer past the map's layers, and with static and dynamic windows of
+    /// different extents.
+    #[test]
+    fn segment_blocked_word_scan_matches_while_window_grows() {
+        let mut seed: u64 = 0xD1B5_4A32_D192_ED03;
+        let mut next = move || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed };
+        let (mut trues, mut falses) = (0, 0);
+        let mut m = GridObstacleMap::new(2);
+        let mut span = 40i64;
+        for round in 0..40 {
+            // Each round may push the window out by an odd amount in a random direction.
+            span += (next() % 37) as i64;
+            for _ in 0..60 {
+                let x = (next() % (2 * span as u64 + 1)) as i64 - span;
+                let y = (next() % (2 * span as u64 + 1)) as i64 - span - 17;
+                let layer = (next() % 2) as usize;
+                if next() % 3 == 0 {
+                    m.add_static_blocked_cell(x as i32 + 23, y as i32, layer);
+                } else {
+                    m.add_blocked_cell(x as i32, y as i32, layer);
+                }
+                if next() % 5 == 0 {
+                    m.add_source_target_cell(x as i32, y as i32, layer);
+                }
+            }
+            // Cells on the windows' own edges (inside, so they do not grow them):
+            // a scan that strays past a row's end or the window's side meets them.
+            for _ in 0..12 {
+                let layer = (next() % 2) as usize;
+                let stat = next() % 2 == 0;
+                let b = if stat { &m.static_blocked_bitmap } else { &m.blocked_bitmap };
+                let (x0, y0) = (b.min_x, b.min_y);
+                let (x1, y1) = (x0 + b.width - 1, y0 + b.height - 1);
+                let (x, y) = match next() % 4 {
+                    0 => (x0, y0 + (next() % b.height as u64) as i32),
+                    1 => (x1, y0 + (next() % b.height as u64) as i32),
+                    2 => (x0 + (next() % b.width as u64) as i32, y0),
+                    _ => (x0 + (next() % b.width as u64) as i32, y1),
+                };
+                if stat {
+                    m.add_static_blocked_cell(x, y, layer);
+                } else {
+                    m.add_blocked_cell(x, y, layer);
+                }
+            }
+            for case in 0..1500 {
+                let layer = (next() % 3) as usize;   // 2 = past the map's layers
+                let reach = span + 300;
+                let x1 = (next() % (2 * reach as u64 + 1)) as i64 - reach;
+                let y1 = (next() % (2 * reach as u64 + 1)) as i64 - reach;
+                let (x1, y1) = (x1 as i32, y1 as i32);
+                let (x2, y2) = (x1 + (next() % 7) as i32 - 3, y1 + (next() % 7) as i32 - 3);
+                let r = match next() % 3 {
+                    0 => (next() % 9) as f64,
+                    _ => (next() % 2000) as f64 / 100.0,
+                };
+                let want = segment_blocked_ref(&m, x1, y1, x2, y2, layer, r);
+                let got = m.segment_blocked(x1, y1, x2, y2, layer, r);
+                assert_eq!(got, want, "round {round} case {case}: ({x1},{y1})->({x2},{y2}) layer {layer} r {r}");
+                if want { trues += 1 } else { falses += 1 }
+            }
+        }
+        assert!(trues > 5000 && falses > 5000, "both answers exercised: {trues} {falses}");
+    }
+
     /// any_in_rect answers exactly what OR-ing test() over the rectangle does,
     /// across word boundaries, a grown window, and overflow cells.
     #[test]
