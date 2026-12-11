@@ -1787,10 +1787,22 @@ def held_by(R, r):
     used = {p for _L, p in r['pts']} | ({r['via']} if r['via'] is not None else set())
     hold = {s for s in used if s in R.resv.match}
     near = set()
-    if R.near is not None:
-        # (FINE: a kept site too near a track of the route, its ball's own first point aside)
-        for L, p in r['pts'][1:]:
-            near |= {(p[0] + a_, p[1] + c_) for a_, c_ in near_tv(R, L, p)}
+    pts1 = r['pts'][1:]
+    if R.near is not None and pts1 and R.resv.match:
+        # (FINE: a kept site too near a track of the route, its ball's own first point aside -- each kept site asked
+        # whether it stands at one of the steps near_tv gives off a point of the route: the sites are few, the steps many)
+        tv_, rad = _tv_sets(R)
+        P_, pl_ = R.near['P'], R.pad_layer
+        xs, ys = [p[0] for _L, p in pts1], [p[1] for _L, p in pts1]
+        x0, x1, y0, y1 = min(xs) - rad, max(xs) + rad, min(ys) - rad, max(ys) + rad
+        for s in R.resv.match:
+            if not (x0 <= s[0] <= x1 and y0 <= s[1] <= y1):
+                continue
+            for L, p in pts1:
+                d = (s[0] - p[0], s[1] - p[1])
+                if -rad <= d[0] <= rad and -rad <= d[1] <= rad and d in tv_[0 if L == pl_ else 1][(p[0] % P_, p[1] % P_)]:
+                    near.add(s)
+                    break
     if R.tight:
         for p in used:
             for d1, d2 in (((1, 0), (-1, 0)), ((0, 1), (0, -1))):
