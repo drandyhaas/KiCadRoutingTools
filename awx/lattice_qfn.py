@@ -103,7 +103,7 @@ PLAN_TARGETS = 0
 # is never boxed in behind the first. Every lane's exit is priced so (make_exit: PAIR_X); the state's worth counts a
 # pair not so as what must not be, after a lane with no way, a pair with a leg not out the worst (est); a pair laid
 # together is moved by no other lane. A pair whose pins do not stand side by side, or that cannot be laid so, is
-# reported with why. Its width and gap: its net class's or a rule's (pair_geometry). 0 off)
+# reported with why. Its width and gap: the step's track and clearance, or a rule's (pair_geometry). 0 off)
 PAIRS = 1
 PAIR_X = 50.0           # (a pair out on two layers, apart, another lane between, in the other order: in a lane's exit's
 #                         price, as lattice_ends prices a pair's tips apart; in the state's worth, what must not be)
@@ -495,9 +495,11 @@ class QfnLanes:
         wider than the lattice's), 'gap': its gap, 'pitch': the two legs' centres apart inside the lattice -- its drawn
         width and gap, no nearer than the lattice lays two tracks (a track and the clearance) --, 'near': the farthest its
         two exits stand apart and are side by side (two pitches and a step), 'source': where the width and gap were
-        read}. The width and gap are the pair's net class's diff pair width and gap, or a .kicad_dru rule's that binds
-        the pair (design_rules: a class value is the constraint's opt, a custom rule's replaces it); the run's track
-        and clearance where the board declares none"""
+        read}. THE STEP'S OWN PITCH: the width and gap are the step's track and clearance -- the pitch the route after
+        couples the pair at, by its own sizes; at a rung finer than the step (rules 'handoff_pitch') the legs are drawn
+        at the rung's track and stand at the step's pitch. A net class's diff pair width and gap are not read: no step
+        of the route after is asked for them. A .kicad_dru rule that binds the pair's width or gap is the board's own
+        constraint, and stands (design_rules: a custom rule's opt, else its min)"""
         from design_rules import DesignRules
         if getattr(self, '_dr', None) is None:
             self._dr = DesignRules.from_project(pcb)
@@ -505,13 +507,18 @@ class QfnLanes:
         w_lat = max(rules['fan_track'], rules['track'])
         ip, in_ = (dr.item_for_net(self.nid[x], 'track', diff_pair=True) for x in (pn, nn))
         cw, cg = dr.resolve('track_width', ip), dr.resolve('diff_pair_gap', ip, in_)
-        w = cw.opt if cw.opt else None
-        g = cg.opt if cg.opt else cg.min
-        src = f'width {cw.source}, gap ' + (cg.source if cg.source.startswith('rule') or not cg.opt else f'netclass {dr.effective_class(self.nid[pn])}')
-        if w is None or g is None:
-            w, g, src = w or rules['track'], g or rules['clearance'], src + ' (the run\'s sizes where none is declared)'
-        wd = min(w, w_lat)
-        pitch = max(wd + g, w_lat + rules['clearance'])
+        w_rule = cw.opt if cw.source.startswith('rule') and cw.opt else None
+        g_rule = (cg.opt or cg.min) if cg.source.startswith('rule') and (cg.opt or cg.min) else None
+        if w_rule is None and g_rule is None:
+            w = wd = w_lat
+            pitch = max(rules.get('handoff_pitch') or (rules['track'] + rules['clearance']), w_lat + rules['clearance'])
+            g, src = pitch - wd, 'the step\'s track and clearance'
+        else:
+            w, g = w_rule or rules['track'], g_rule if g_rule is not None else rules['clearance']
+            src = ('width ' + (cw.source if w_rule else 'the step\'s track') + ', gap '
+                   + (cg.source if g_rule is not None else 'the step\'s clearance'))
+            wd = min(w, w_lat)
+            pitch = max(wd + g, w_lat + rules['clearance'])
         st = max(self.R.sx, self.R.sy)
         return dict(width=round(w, 4), drawn=round(wd, 4), gap=round(g, 4), pitch=round(pitch, 4), near=round(2 * pitch + st, 4), source=src)
 
