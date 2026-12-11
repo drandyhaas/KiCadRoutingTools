@@ -676,6 +676,13 @@ FINGER_EXIT_MM = 1.0
 #: or of the finger facing it, which the two exits keep out of their first millimetre.
 FINGER_VIA_PLACE_MM = 0.6
 
+#: ...and the narrowest column in which a finger another net faces keeps its WAY IN (KICAD_FINGER_EXITS): a via of
+#: that tier (0.45 mm) of the facing finger's net standing in the finger's via place, and the finger's own track of
+#: that tier (0.1 mm) running on past it, with the 0.1 mm clearance between them and on each side. In a narrower
+#: column that via closes the column: the finger has to step into a neighbour's column on its way in, so no finger of
+#: its run may close its column to it.
+FINGER_WAY_MIN_COLUMN_MM = 0.45 + 0.1 + 3 * 0.1
+
 
 def derive_finger_bands(pcb_data) -> List[dict]:
     """The strip a mating edge connector's fingers occupy, from each finger's
@@ -722,6 +729,19 @@ def derive_finger_bands(pcb_data) -> List[dict]:
       finger's column just past its tip, the other face's exit kept its via
       off the first millimetre, and the finger shipped open; the human board
       drops a blind via at such a finger's tip, which a through via cannot.
+      So does a finger another net faces, whose net leads anywhere, where
+      its column is at least FINGER_WAY_MIN_COLUMN_MM wide: the facing
+      finger's exit keeps its via off the first millimetre too, so its one
+      way off is the same, straight in on its own layer, past a via of the
+      facing finger's net in its via place. On a 1 mm pitch a ground
+      finger's track and a supply finger's turned across the columns beside
+      them just past their tips, and three signals and a pair's leg there
+      shipped open, where the human board runs every finger straight in its
+      own column. In a narrower column that via closes the column and the
+      finger has to step into a neighbour's: on a 0.6 mm pitch the fingers
+      facing a pair's step aside past the pair's vias, one column over, and
+      the fingers beside them with them. A finger alone on its net leads
+      nowhere and keeps none.
 
     Regions carry clearance 0: they forbid copper overlap, the way KiCad
     grades a rule area, and a finger's own net reaches its finger down the
@@ -743,6 +763,8 @@ def derive_finger_bands(pcb_data) -> List[dict]:
     for z in getattr(pcb_data, 'zones', None) or ():
         if getattr(z, 'net_name', None) and not getattr(z, 'in_footprint', False):
             pour_layers.setdefault(z.net_name, set()).add(z.layer)
+    # (how many pads each net joins: a finger alone on a net with no pour goes nowhere)
+    pad_count = {nid: len(getattr(n, 'pads', None) or ()) for nid, n in pcb_data.nets.items()}
     out: List[dict] = []
     import env_knobs
     exits = bool(env_knobs.FINGER_EXITS)
@@ -827,6 +849,8 @@ def derive_finger_bands(pcb_data) -> List[dict]:
                 lefts = [ext[0][0] - med / 2.0] + [
                     (ext[i - 1][1] + ext[i][0]) / 2.0 for i in range(1, len(run))]
                 rights = lefts[1:] + [ext[-1][1] + med / 2.0]
+                # (whether the run's columns leave a finger room to pass a via of the facing finger's net)
+                wide = min(r - l for l, r in zip(lefts, rights)) >= FINGER_WAY_MIN_COLUMN_MM - 1e-9
                 # inner = the end away from the edge; edge = past the edge
                 inner = [(e[2] if sign > 0 else e[3]) for e in ext]
                 outer = [(e[3] if sign > 0 else e[2]) for e in ext]
@@ -873,7 +897,12 @@ def derive_finger_bands(pcb_data) -> List[dict]:
                                     'nets': names - {own} - facing(p), 'clearance': 0.0,
                                     'finger_band': 'place', 'ref': ref,
                                     'pad': p.pad_number})
-                        if own in pour_layers and not (pour_layers[own] & set(p.layers)):
+                        # (a finger another net faces may drop no via in its exit, and a ground finger reaches its
+                        # net by a via alone: each has one way off, straight in on its own layer to its via place --
+                        # the first where its column leaves it room past the facing finger's via)
+                        leaves = bool(own) and (pad_count.get(p.net_id, 0) > 1 or own in pour_layers)
+                        if leaves and ((wide and (facing(p) - {own}))
+                                       or (own in pour_layers and not (pour_layers[own] & set(p.layers)))):
                             out.append({'name': f"finger way to its via {ref}.{p.pad_number} {layer}",
                                         'rule': None,
                                         'polygon': rect(lefts[i], rights[i],

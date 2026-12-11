@@ -210,7 +210,10 @@ class Array:
         d = (other_c[0] - self.c[0], other_c[1] - self.c[1])
         L = math.hypot(*d) or 1.0
         self.d = (d[0] / L, d[1] / L)
-        self.pad_layer = next((l_ for l_ in self.pads[0].layers if l_ in layers), layers[0])
+        # (the layer its pads stand on: the first pad that names one of the board's copper layers -- read off the
+        # first pad alone, a paste-only aperture or a through-hole peg, which name none, read a part on the back as
+        # standing on the front)
+        self.pad_layer = next((l_ for p in self.pads for l_ in p.layers if l_ in layers), layers[0])
         trk, clr, via = rules['fan_track'], rules['clearance'], rules['via_size']
         self.tight = via / 2 + clr + trk / 2 > h + 1e-6     # (a track half a pitch from a via's centre does not clear it)
         if self.m > 1:
