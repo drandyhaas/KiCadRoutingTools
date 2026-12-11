@@ -107,6 +107,13 @@ ALLOWLIST = {
         '         lists back; on a full 8-layer route_diff step where it kept one\n'
         '         crossover and put four hybrids back, the end-of-run content audit\n'
         '         read 0 NOT blocked / 0 stale over 1064611 cells',
+    'py_router/diff_pair_loop.py:_couple_by_other_hand':
+        'MEASURED CLEAR: the same trial with one end\'s legs in the other order --\n'
+        '         a kept route refreshes its nets after its bookkeeping, a refused\n'
+        '         one in the block that puts the lists back; on a full 8-layer\n'
+        '         route_diff step where it refused two pairs\' legs, refused one\n'
+        '         try and kept the next, the end-of-run content audit read 0 NOT\n'
+        '         blocked / 0 stale over 1064687 cells',
     'py_router/diff_pair_routing.py:seam_reask_chain_leg':
         'MEASURED CLEAR: #444 seam re-ask fired 2x on cparti route_diff, audit 0/0/0',
     'py_router/routing_context.py:record_single_ended_success':

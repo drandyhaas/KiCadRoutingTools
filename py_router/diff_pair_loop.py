@@ -406,7 +406,8 @@ def couple_fallback_pairs_narrowed(state, diff_pair_ids_to_route, se_summary) ->
     return coupled
 
 
-def couple_uncoupled_hybrids(state, diff_pair_ids_to_route) -> int:
+def couple_uncoupled_hybrids(state, diff_pair_ids_to_route, input_keys=None,
+                             bare_pad_swaps=None) -> int:
     """#1055: a 2-terminal pair the hybrid escape left UNCOUPLED -- its
     shipped copper reads 'uncoupled' (`measure_pair_copper`), every pad of
     both members connected -- is routed coupled once more, with every other
@@ -423,7 +424,14 @@ def couple_uncoupled_hybrids(state, diff_pair_ids_to_route) -> int:
     at the routed gap (`measure_pair_copper`), no swap pending, and clear of
     every other net's copper (`check_drc.new_copper_refusal`). It runs after
     every other pass has laid its copper, so it can change nothing but this
-    pair. Returns the number of pairs coupled."""
+    pair. Returns the number of pairs coupled.
+
+    A pair the second search does not couple either, one of whose ends has
+    two pads in line with legs an earlier step laid, is tried once more with
+    those legs in the other order (`_couple_by_other_hand`). `input_keys` is
+    (segment keys, via keys) of the copper the run was given
+    (`routing_common.segment_identity` / `via_identity`); without it that try
+    is not made."""
     from pcb_modification import remove_route_from_pcb_data
     from diff_pair_custody import audit_pair_members, measure_pair_copper
     from diff_pair_crossover import second_search
@@ -509,6 +517,10 @@ def couple_uncoupled_hybrids(state, diff_pair_ids_to_route) -> int:
                                       committed_net_ids(hyb, own)
                                       + committed_net_ids(res or {}, own))))
             print(f"  {pair_name} keeps its hybrid route ({why})")
+            if input_keys is not None and _couple_by_other_hand(
+                    state, pair_name, pair, hyb, config, geom, measured, input_keys,
+                    bare_pad_swaps):
+                coupled += 1
             continue
         _annotate_pair_lengths(res, pair, pcb_data, config)
         refresh_net_obstacles(state.working_obstacles, state.net_obstacles_cache,
@@ -526,6 +538,146 @@ def couple_uncoupled_hybrids(state, diff_pair_ids_to_route) -> int:
                  f"{xo['layers'][0]}->{xo['layers'][1]}" if xo else '')
               + f" (coupled share {rec.get('coupled_share')}){RESET}")
     return coupled
+
+
+def _couple_by_other_hand(state, pair_name, pair, hyb, config, geom, measured,
+                          input_keys, bare_pad_swaps=None) -> bool:
+    """The hybrid `hyb` of a pair the second search left uncoupled, tried once
+    more with one end's legs in the OTHER order (`diff_pair_hand`): two pads
+    of one end standing in line along the way legs an earlier step laid leave
+    them can leave in either order, and the two orders are the pair's two
+    hands at that end. Each such end in turn, the hybrid lifted: the mirrored
+    legs replace the legs as laid where they clear the board
+    (`diff_pair_hand.legs_refusal`), and the pair is routed again as
+    `couple_uncoupled_hybrids` routes it, kept on the same terms -- coupled,
+    complete, no swap, clear of every other net's copper. Each end is tried
+    with the pair's bare-pad target swap (`bare_pad_swaps`, route_diff's, laid
+    for the legs as they were) in place, and then, after every end, without
+    it, the pair routed to the bare pads as the #142 retry routes it. Kept,
+    the swap is recorded in `state.hand_swaps` (the legs it strips, the legs
+    it lays and the bare-pad swap it lifted, for route_diff to ship);
+    otherwise the board's lists are put back as they were, hybrid, legs and
+    swap, and the obstacle map with them. Returns True when the pair is
+    coupled."""
+    from pcb_modification import remove_route_from_pcb_data, bump_copper_epoch
+    from diff_pair_crossover import second_search
+    from diff_pair_routing import centreline_extra_clearance
+    from check_drc import new_copper_refusal
+    from routing_common import segment_identity, via_identity
+    from diff_pair_hand import other_hand_legs, swap_legs, legs_refusal
+    pcb_data = state.pcb_data
+    routed_results = state.routed_results
+    own = (pair.p_net_id, pair.n_net_id)
+    seg_keys, via_keys = input_keys
+
+    def name(nid):
+        net = pcb_data.nets.get(nid)
+        return net.name if net is not None else None
+
+    def is_input(item):
+        if hasattr(item, 'start_x'):
+            return segment_identity(item, name(item.net_id)) in seg_keys
+        return via_identity(item, name(item.net_id)) in via_keys
+    # read off the board without the hybrid's copper, which joins the legs'
+    # free ends and is lifted before any try
+    options = other_hand_legs(pcb_data, pair, list(config.layers), is_input,
+                              skip={id(x) for x in list(hyb.get('new_segments') or [])
+                                    + list(hyb.get('new_vias') or [])})
+    if not options:
+        return False
+    board = [(pcb_data.segments, list(pcb_data.segments)),
+             (pcb_data.vias, list(pcb_data.vias))]
+    remove_route_from_pcb_data(pcb_data, hyb)
+    touched = committed_net_ids(hyb, own)
+    lifted = (list(pcb_data.segments), list(pcb_data.vias))
+    refresh_net_obstacles(state.working_obstacles, state.net_obstacles_cache,
+                          pcb_data, config, touched)
+    # the pair's own bare-pad target swap (route_diff, #142): its stubs were
+    # laid for the legs as they were, and a pair whose swap pins its legs is
+    # routed to the bare pads instead -- here after a try with it in place
+    bare = (bare_pad_swaps or {}).get(pair_name)
+    tries = [(legs, None) for legs in options] + [(legs, bare) for legs in options if bare]
+    res = why = legs = lift = None
+    for legs, lift in tries:
+        pp, nn = legs['pads']
+        print(f"  {pair_name}: its legs at {pp.component_ref}.{pp.pad_number}/"
+              f"{nn.component_ref}.{nn.pad_number} in the other order (the two pads "
+              f"stand in line), for a coupled try"
+              + (", without its bare-pad target swap" if lift else ''))
+        res = None
+        swap_legs(pcb_data, legs)
+        if lift:
+            gone = {id(x) for x in list(lift['stubs']) + list(lift['vias'])}
+            pcb_data.segments[:] = [s for s in pcb_data.segments if id(s) not in gone]
+            pcb_data.vias[:] = [v for v in pcb_data.vias if id(v) not in gone]
+            bump_copper_epoch(pcb_data)
+        why = legs_refusal(legs, pcb_data, config)
+        if why:
+            why = f'the legs in the other order: {why}'
+        else:
+            refresh_net_obstacles(state.working_obstacles, state.net_obstacles_cache,
+                                  pcb_data, config, own)
+            dp_base = ((getattr(state, 'diff_pair_base_obstacles_by_geom', None) or {})
+                       .get(geom) or state.diff_pair_base_obstacles)
+            obstacles, unrouted_stubs = build_diff_pair_obstacles(
+                dp_base, pcb_data, config, [n for n in state.routed_net_ids if n not in own],
+                state.remaining_net_ids, state.all_unrouted_net_ids, pair.p_net_id,
+                pair.n_net_id, state.gnd_net_id, state.track_proximity_cache,
+                state.layer_map, centreline_extra_clearance(config),
+                add_own_stubs_func=add_own_stubs_as_obstacles_for_diff_pair,
+                ripped_route_layer_costs=state.ripped_route_layer_costs,
+                ripped_route_via_positions=state.ripped_route_via_positions)
+            with second_search():
+                res = route_diff_pair_with_obstacles(pcb_data, pair, config, obstacles,
+                                                     state.base_obstacles, unrouted_stubs)
+            if not res or res.get('failed') or res.get('probe_blocked'):
+                why = 'no coupled route'
+            elif res.get('polarity_fixed'):
+                why = 'it would swap the pads'
+            else:
+                why = new_copper_refusal(res.get('new_segments', []), res.get('new_vias', []),
+                                         pcb_data, config) or None
+                if why is None:
+                    add_route_to_pcb_data(pcb_data, res, debug_lines=config.debug_lines)
+                    complete, rec = measured({**routed_results, pair.p_net_id: res,
+                                              pair.n_net_id: res})
+                    if not complete:
+                        why = 'a member left with a disconnected pad'
+                    elif rec is None or not rec.get('coupled'):
+                        why = 'its copper is not coupled'
+        if not why:
+            break
+        touched = list(dict.fromkeys(touched + committed_net_ids(res or {}, own)))
+        print(f"  {pair_name}: not in the other order ({why})")
+        pcb_data.segments, pcb_data.vias = list(lifted[0]), list(lifted[1])
+        bump_copper_epoch(pcb_data)
+    if why:
+        for lst, items in board:
+            lst[:] = items
+        pcb_data.segments, pcb_data.vias = board[0][0], board[1][0]
+        bump_copper_epoch(pcb_data)
+        refresh_net_obstacles(state.working_obstacles, state.net_obstacles_cache,
+                              pcb_data, config, touched)
+        return False
+    _annotate_pair_lengths(res, pair, pcb_data, config)
+    refresh_net_obstacles(state.working_obstacles, state.net_obstacles_cache,
+                          pcb_data, config, committed_net_ids(res, own))
+    state.results[:] = [res if r is hyb else r for r in state.results]
+    for nid in own:
+        routed_results[nid] = res
+        state.track_proximity_cache[nid] = compute_track_proximity_for_net(
+            pcb_data, nid, config, state.layer_map)
+    record_pair_paths(state.routed_net_paths, pair, res)
+    state.__dict__.setdefault('hand_swaps', []).append(dict(legs, pair=pair_name,
+                                                            bare_pad=lift))
+    pp, nn = legs['pads']
+    print(f"  {GREEN}COUPLED: {pair_name} in place of its uncoupled hybrid, its legs at "
+          f"{pp.component_ref}.{pp.pad_number}/{nn.component_ref}.{nn.pad_number} in the "
+          f"other order ({len(legs['strip_segs'])} track(s), {len(legs['strip_vias'])} "
+          f"via(s) mirrored in the line through the two pads"
+          + ("; its bare-pad target swap lifted" if lift else '')
+          + f"; coupled share {rec.get('coupled_share')}){RESET}")
+    return True
 
 
 def route_diff_pairs(

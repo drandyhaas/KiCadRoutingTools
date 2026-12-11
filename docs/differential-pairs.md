@@ -519,6 +519,36 @@ through the hybrid escape, is never touched by it:
   COUPLED: DA in place of its uncoupled hybrid, crossing over at (76.30,68.20) In6.Cu->In2.Cu (coupled share 0.8282)
 ```
 
+A pair the second search does not couple either gets one more try with one
+end's legs in the **other order** (`diff_pair_hand`). Two pads that stand in
+line along the way their legs leave them, such as two BGA balls one behind
+the other in an escape row, can leave in either leg order. The two orders are
+the pair's two hands, and the fanout lays one of them by its own rule, which
+knows nothing of the far end. The other order is the mirror of the legs in the
+line through the two pads. It keeps both pads, every leg's length and the
+legs' spacing, and it puts each leg on the other side. It is read off the
+copper as it stands, so no earlier step records anything for it.
+
+An end qualifies only when both legs are copper the run was given, unlocked,
+reaching no other pad of their net, and leaving along the pads' line (two
+pads side by side, whose legs leave across it, do not). The mirrored legs
+replace the legs as laid only where they clear every other net's copper, filled
+copper graphics, the board edge and every keep-out. The pair is then routed
+again under the second search, first with its bare-pad target swap (laid for
+the legs as they were) in place, then without it, to the bare pads as the
+#142 retry routes a pair. It is kept on the same terms as the second search's
+route: coupled, complete, no swap, clean. Kept, the mirrored legs ship as this
+run's copper and the legs as laid leave the output. Otherwise the board is put
+back exactly as it was, hybrid and legs:
+
+```
+  DB keeps its hybrid route (no coupled route)
+  DB: its legs at U1.B2/U1.B1 in the other order (the two pads stand in line), for a coupled try
+  DB: not in the other order (no coupled route)
+  DB: its legs at U1.B2/U1.B1 in the other order (the two pads stand in line), for a coupled try, without its bare-pad target swap
+  COUPLED: DB in place of its uncoupled hybrid, its legs at U1.B2/U1.B1 in the other order (7 track(s), 0 via(s) mirrored in the line through the two pads; its bare-pad target swap lifted; coupled share 0.8061)
+```
+
 A pair whose ladder failed and whose hybrid escape was rejected as well
 (it is deferred to the single-ended follow-up) prints a
 `Retry hint:` line and carries it as `retry_hint` in its `pair_reports` row:

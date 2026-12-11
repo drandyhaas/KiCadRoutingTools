@@ -944,6 +944,11 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     _input_seg_keys1679 = {_sid1679(_s, pcb_data.nets[_s.net_id].name)
                            for _s in pcb_data.segments
                            if _s.net_id in pcb_data.nets}
+    # ...and its vias, for the legs a pair may take in the other order
+    # (couple_uncoupled_hybrids): only copper the run was given is mirrored
+    from routing_common import via_identity as _vid1055
+    _input_via_keys1055 = {_vid1055(_v, pcb_data.nets[_v.net_id].name)
+                           for _v in pcb_data.vias if _v.net_id in pcb_data.nets}
     # KICAD_ROUTE_TRACE=1: the pairs' copper as laid, ripped and restored, for
     # route_movie.py (written beside the output at the end)
     from route_trace import attach as _attach_route_trace
@@ -2552,7 +2557,30 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     # #1055: a pair the hybrid escape left uncoupled is tried coupled once
     # more, under the polarity crossover's second search, in place of its
     # hybrid copper (put back exactly when no coupled, complete route is found)
-    couple_uncoupled_hybrids(state, diff_pair_ids_to_route)
+    # -- and then with one end's legs in the other order
+    couple_uncoupled_hybrids(state, diff_pair_ids_to_route,
+                             input_keys=(_input_seg_keys1679, _input_via_keys1055),
+                             bare_pad_swaps=bare_pad_swaps)
+    # A pair coupled with its legs in the other order ships the mirrored legs
+    # as a result of their own: written, and cleaned, as this run's copper,
+    # while the sync and the length measures keep reading them as the pair's
+    # stubs, as they read the input's legs they replace. The legs as laid
+    # leave the output with the cleanup's input strip below. A bare-pad target
+    # swap it lifted ships no more (as the #142 retry above drops one).
+    _hand_strip_segs, _hand_strip_vias = [], []
+    for _sw in getattr(state, 'hand_swaps', None) or ():
+        results.append({'new_segments': list(_sw['add_segs']),
+                        'new_vias': list(_sw['add_vias']), 'hand_legs': _sw['pair']})
+        original_segment_ids.update(id(_s) for _s in _sw['add_segs'])
+        original_via_ids.update(id(_v) for _v in _sw['add_vias'])
+        _hand_strip_segs.extend(_sw['strip_segs'])
+        _hand_strip_vias.extend(_sw['strip_vias'])
+        if _sw.get('bare_pad'):
+            _gone = {id(_x) for _x in list(_sw['bare_pad']['stubs'])
+                     + list(_sw['bare_pad']['vias'])}
+            all_swap_segments[:] = [_s for _s in all_swap_segments if id(_s) not in _gone]
+            all_swap_vias[:] = [_v for _v in all_swap_vias if id(_v) not in _gone]
+            bare_pad_swaps.pop(_sw['pair'], None)
 
     # Report the nets left single-ended (state.diff_pair_single_ended_nets),
     # grouped by WHY (#1764): a pair's far terminals peeled off its coupled
@@ -2655,8 +2683,10 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     # built it (the map each was placed on was the span's)
     if config.via_span:
         from via_span import apply_span as _apply_span1842
+        # (legs taken in the other order keep their vias' own kind)
         _retyped1842 = (sum(_apply_span1842(_r.get('new_vias'), config)
-                            for _r in results if isinstance(_r, dict))
+                            for _r in results
+                            if isinstance(_r, dict) and not _r.get('hand_legs'))
                         + _apply_span1842(all_swap_vias, config))
         if _retyped1842:
             print(f"  Via span: {_retyped1842} via(s) laid by a through-via site "
@@ -2755,12 +2785,15 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     cleanup_input_strip = _dp_cleanup.input_strip_segments
     if force_stale_segs:
         cleanup_input_strip = list(cleanup_input_strip or []) + force_stale_segs
+    if _hand_strip_segs:
+        cleanup_input_strip = list(cleanup_input_strip or []) + _hand_strip_segs
     # #508 finding 11: the pipeline's removed input VIAS were dropped on the
     # floor here -- the orphan-island sweep deletes them from pcb_data, but
     # neither the writer nor the GUI ever heard, so the output kept via
     # barrels the router had withdrawn (firing: cm4_underwater step4_diff).
     cleanup_input_strip_vias = list(
-        getattr(_dp_cleanup, 'input_strip_vias', None) or []) + force_stale_vias
+        getattr(_dp_cleanup, 'input_strip_vias', None) or []) + force_stale_vias \
+        + _hand_strip_vias
 
     # #1622: the cleanup changes lengths with no regard to the match (a
     # graze re-bend took 1.378 mm out of a member matched to 0.089 mm), so a
