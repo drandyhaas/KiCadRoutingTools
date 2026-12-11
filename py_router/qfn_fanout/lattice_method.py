@@ -196,7 +196,8 @@ def as_items(tracks, vias):
 def clearance_refusals(pcb_data, tracks, vias, clr, hole_to_hole, edge, limit=4):
     """Why the new copper (track and via dicts) may not be laid, [] where it may: each piece against the board's
     copper of other nets -- tracks, vias, pads, drills --, against every other new piece of another net, the board's
-    edge and its keep-out areas; a clearance at ``clr(net a, net b)``, a drill at ``hole_to_hole``, the edge at
+    edge and its keep-out areas; a clearance at ``clr(net a, net b)`` (a pad's own clearance where it is larger), a
+    drill at ``hole_to_hole``, the edge at
     ``edge``, each with KiCad's own epsilon and no more (check_drc's measures). At most ``limit`` reasons."""
     import check_drc as CD
     from net_queries import KICAD_DRC_EPSILON_MM as EPS
@@ -218,7 +219,7 @@ def clearance_refusals(pcb_data, tracks, vias, clr, hole_to_hole, edge, limit=4)
     table = [('s', t, _seg_box(t), False) for t in b_segs] + [('v', w, _via_box(w), False) for w in b_vias] \
         + [('p', p, _pad_box(p), False) for p in b_pads] \
         + [('s', s, _seg_box(s), True) for s in segs] + [('v', v, _via_box(v), True) for v in vs]
-    reach = max([clr(0, 0), hole_to_hole] + [v.size for v in vs]) + 0.5
+    reach = max([clr(0, 0), hole_to_hole] + [v.size for v in vs] + [getattr(p, 'local_clearance', 0.0) or 0.0 for p in b_pads]) + 0.5
     grid = _boxes([r[2] for r in table], reach / 2)
 
     def margin(c):
@@ -239,7 +240,8 @@ def clearance_refusals(pcb_data, tracks, vias, clr, hole_to_hole, edge, limit=4)
                 return f'via of net {net_a} within the hole-to-hole of {ob.component_ref}.{ob.pad_number}'
             if net_b and net_b == net_a:
                 return ''
-            c = clr(net_a, net_b)
+            # (a pad's own clearance above the pair's -- its override, KiCad's max of the two items' -- as check_drc)
+            c = max(clr(net_a, net_b), getattr(ob, 'local_clearance', 0.0) or 0.0)
             if ka == 's':
                 bad = CD.check_pad_segment_overlap(ob, oa, c, layers, margin(c))[0]
             else:

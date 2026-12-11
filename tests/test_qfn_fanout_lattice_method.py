@@ -17,6 +17,8 @@ it in a shuffled order.
    route taken out of what it lays), that net is `stubbed`, has copper at its pad, and the whole clears the board;
    every other lane is the lattice's.
 5. THE LATTICE RAISES: its copper is never laid; the stub fanout runs (path `stubs`, fallback `error`).
+7. A PAD'S OWN CLEARANCE: the check of the lattice's copper holds another net's track off a pad by the pad's own
+   clearance where it asks more than the board's (KiCad's max of the two items'), as check_drc grades it.
 6. A SECOND STEP ON A PART THE LATTICE LAID lays nothing (path `already-laid`, the board passed through), whatever its
    --nets -- the step before recorded the part in the output's project (`qfn_lattice_parts`). The witness: with that
    record taken out of the project the same step lays the lattice again.
@@ -268,6 +270,34 @@ def second_step(td, spec, laid):
        js2.get('fanout_paths'))
 
 
+def pad_override(raw, spec):
+    print('7. a pad\'s own clearance holds the lattice\'s copper off')
+    from qfn_fanout.lattice_method import clearance_refusals
+    pcb = parse(raw)
+    fp = pcb.footprints[spec['ref']]
+    p = next(q for q in fp.pads if q.net_id and q.net_name.startswith('S'))
+    other = next(n for n in pcb.nets.values() if n.name.startswith('S') and n.net_id != p.net_id)
+    layer = next(l_ for l_ in p.layers if l_ in pcb.board_info.copper_layers)
+    w, c = spec['track'], spec['clearance']
+    # (a track of another net across the pad's OUTER end, a clearance and a half off it: clear at the board's clearance)
+    gap = 1.5 * c
+    cx = sum(q.global_x for q in fp.pads) / len(fp.pads)
+    cy = sum(q.global_y for q in fp.pads) / len(fp.pads)
+    if p.size_x > p.size_y:
+        sx = 1 if p.global_x > cx else -1
+        x = p.global_x + sx * (p.size_x / 2 + gap + w / 2)
+        t = [{'start': (x, p.global_y - 0.1), 'end': (x, p.global_y + 0.1), 'width': w, 'layer': layer, 'net_id': other.net_id}]
+    else:
+        sy = 1 if p.global_y > cy else -1
+        y = p.global_y + sy * (p.size_y / 2 + gap + w / 2)
+        t = [{'start': (p.global_x - 0.1, y), 'end': (p.global_x + 0.1, y), 'width': w, 'layer': layer, 'net_id': other.net_id}]
+    clr = lambda a, b: c                                            # noqa: E731
+    ok('clear at the board\'s clearance', not clearance_refusals(pcb, t, [], clr, 0.25, 0.3))
+    p.local_clearance = 2 * c
+    why = clearance_refusals(pcb, t, [], clr, 0.25, 0.3)
+    ok('refused where the pad asks twice the clearance', why and f'pad {spec["ref"]}.{p.pad_number}' in why[0], why)
+
+
 def main():
     with tempfile.TemporaryDirectory() as td:
         raw, spec = bench(td)
@@ -278,6 +308,7 @@ def main():
         no_way_gets_a_stub(raw, spec)
         lattice_raises(raw, spec)
         second_step(td, spec, laid)
+        pad_override(raw, spec)
     print(f'\n{len(FAILS)} failure(s)' + (': ' + '; '.join(FAILS) if FAILS else ''))
     return 1 if FAILS else 0
 
