@@ -1849,9 +1849,19 @@ its cap. A pin's fan site is kept for it while its lane is unlaid.
   keeps to its half of the room between the two. Each takes where the other
   left a net for that lane's destination, place and layer. They are laid in
   turn, twice, and the route after joins the two ends.
-- **Keep-outs.** The board's keep-out areas are kept off the lattice's points
-  and via sites, the rule areas and the mask artwork alike, as the router
-  stamps them (`QfnArray._keep_out`).
+- **Keep-outs and the board's edges.** The board's keep-out areas are kept off
+  the lattice's points and via sites, the rule areas and the mask artwork
+  alike, as the router stamps them (`QfnArray._keep_out`), and so are the
+  board's edges as the grade reads them (outline, cut-outs, milled contours):
+  no track within the edge clearance, no via site either. The room in front of
+  a face is read off the real outline too (`qfn_outline_room`), so a notch or a
+  plug's tongue in front of a face bounds the lattice as a rectangle's side
+  does.
+- **The pads it reads.** Every pad whose copper reaches the lattice's box is
+  read, a long finger whose centre stands outside it included
+  (`QfnArray._pads_near`), and the pads' layer is the first pad's that names a
+  copper layer (a part's first pad may be a paste aperture), so a part on the
+  far side is laid on its own layer.
 - **Vias in solder.** A via the lattice lays in a pad or a paste opening of its
   net ships declared filled and capped (`fab_notes.via_protection_stamps`).
 - **Diff pairs** (`lattice_qfn.PAIRS`). A differential pair of the board's
@@ -1902,7 +1912,8 @@ place, `py_router/qfn_fanout/lattice_method.py`). The step lays the part's
 lattice alone, every lane at once, at the step's sizes: its clearance (raised
 to the largest net class of the part's nets), `--width`, via size and drill,
 hole-to-hole and board-edge clearance. Where lanes are left with no way it lays
-the lattice again at each smaller rung the step's `--escalation` policy allows.
+the lattice again at each smaller rung the step's `--escalation` policy allows,
+the clearance never below that class.
 The stub fanout is its backup, part by part: a part the lattice cannot model
 (`qfn_geometry` None), a lattice that raises, fails its own audit or does not
 clear the board (its copper dropped), and a via span all take the stub fanout

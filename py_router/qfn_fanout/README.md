@@ -159,8 +159,9 @@ together -- so `--nets` is not read. Its sizes are the step's: `--clearance`
 (raised to the largest net class of the part's own nets), `--width`, the via
 size and drill, `--hole-to-hole-clearance` and `--board-edge-clearance`. Where
 it leaves lanes with no way it is laid again at each smaller rung the step's
-`--escalation` policy allows (none under `off`); the narrowing is disclosed in
-`design_rules` and written back as the floors are.
+`--escalation` policy allows (none under `off`), the clearance never below the
+part's net class; the narrowing is disclosed in `design_rules` and written back
+as the floors are.
 
 The stub fanout is the backup, part by part:
 
