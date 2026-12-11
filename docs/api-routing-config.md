@@ -1148,6 +1148,19 @@ capsule). The span form `(gx, gy_lo, gy_hi)` covers exactly the same cells in
 less memory and is what stamps into the obstacle map.
 
 ```python
+axis_gap_cells(points, margin, grid_step, is_open) -> np.ndarray              # (N, 2)
+capsule_axis_gap_cells(x1, y1, x2, y2, margin, grid_step) -> np.ndarray       # (N, 2)
+```
+The cells at both ends of every axis step between two neighbouring cell
+centres that passes nearer one of `points` (the centres of an outline's round
+parts) than `margin` while `is_open(gx, gy)` holds for both ends. A stamp that
+reads cell centres alone is exact only at them: round copper off the grid (a
+via, a track's end, a pad's corner) can pass between two open centres. A map
+read by a search that takes an axis step on its two ends alone closes these
+too (the route step's plan does). `capsule_axis_gap_cells` is the capsule's,
+with the capsule's own predicate for "open"; on-grid copper has none.
+
+```python
 point_in_pad_rect(x, y, pad, margin=0.0) -> bool
 point_to_pad_rect_dist(x, y, pad, margin=0.0) -> float
 pad_rect_halfspan(pad, margin=0.0) -> Tuple[float, float]

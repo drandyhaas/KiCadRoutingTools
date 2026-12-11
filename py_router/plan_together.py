@@ -25,6 +25,12 @@ Here every net's whole route is found with all the others' before any is laid:
   earlier step had finished closed it, and the same board read with and without that step's copper named a net
   with no way that no copper of the step stood near. And the painted reach, compared `<=` on cell centres counted
   from the board's origin, closed the cell at exactly the reach on one side of a via and left it open on the other.
+  AN AXIS STEP is taken on its two end cells alone, and round copper off the grid -- a via, a track's end, a pad's
+  corner -- can pass between two open centres: the reach's chord along the grid line falls between them. So on every
+  table a track's steps are taken on, the reach also closes both ends of such a step (routing_utils.axis_gap_cells;
+  on-grid copper has none). Measured: a via at (108.26, 120.674), its reach 0.375 mm on a 0.1 mm grid, left the
+  cells (108.2, 120.3) and (108.3, 120.3) open at 0.3788 and 0.3761 mm; a route of the plan ran between them 0.374
+  mm off the via, another route a pitch below it, and KiCad graded the via 1 um inside the clearance.
 - A ROUTE runs from the largest piece of its net's copper to the net's other pieces, one leg after another: a leg
   from any point of the copper and of the legs before it to any point of the nearest piece left. A via of a leg before
   it is the net's copper on every layer, and no via of a later leg stands within the drill hole-to-hole floor of it:
@@ -156,13 +162,16 @@ def _on(layers_of, name):
     return name in layers_of or '*.Cu' in layers_of
 
 
-def _paint(pcb, nets, layers, track, clearance, h, I0, J0, W, H, pads_only=False):
+def _paint(pcb, nets, layers, track, clearance, h, I0, J0, W, H, pads_only=False, axis_steps=False):
     """The copper of the nets `nets` on a grid (cell (i, j) of the window at ((I0 + i) h, (J0 + j) h)), each piece at
     the reach a track's centre keeps from it, per layer of `layers`: 0 free, a net's id (its own copper's reach
     alone), -1 two nets' reaches. A cell at EXACTLY the reach is free (the module's text: one reading): every reach
     is compared a nanometre short, as the base map's capsules are (routing_utils.GRID_TIE_EPS), so the cell is free
-    wherever on the board it stands, not by how its centre's coordinate happens to round."""
-    from routing_utils import GRID_TIE_EPS
+    wherever on the board it stands, not by how its centre's coordinate happens to round.
+    `axis_steps` (a table a track's steps are taken on): a piece's reach also takes both ends of an axis step that
+    passes inside it between two centres it leaves free -- round a via, a track's end or a pad's corner off the grid
+    (routing_utils.axis_gap_cells), as the base map's are (plan_base)."""
+    from routing_utils import GRID_TIE_EPS, axis_gap_cells
     nL = len(layers)
     G = lambda v: int(round(v / h))  # noqa: E731
     own = np.zeros((nL, H, W), dtype=np.int32)
@@ -181,9 +190,25 @@ def _paint(pcb, nets, layers, track, clearance, h, I0, J0, W, H, pads_only=False
     def win(x0, y0, x1, y1, r):
         return G(x0 - r) - I0 - 1, G(y0 - r) - J0 - 1, G(x1 + r) - I0 + 1, G(y1 + r) - J0 + 1
 
+    def gaps(li, points, r, fn, nid):
+        # both ends of an axis step the reach `fn` (its round parts' centres `points`) leaves free at its ends and
+        # takes between them, marked as the reach is
+        if not axis_steps:
+            return
+        cells = axis_gap_cells(points, r, h, lambda gx, gy: ~fn(gx * h, gy * h))
+        if not len(cells):
+            return
+        i, j = cells[:, 0] - I0, cells[:, 1] - J0
+        ok = (i >= 0) & (i < W) & (j >= 0) & (j < H)
+        i, j = i[ok], j[ok]
+        cur = own[li, j, i]
+        own[li, j, i] = np.where(cur == 0, nid, np.where(cur == nid, nid, -1))
+
     def disc(li, x, y, r, nid):
         r2 = (r - GRID_TIE_EPS) ** 2
-        mark(li, *win(x, y, x, y, r), lambda X, Y: (X - x) ** 2 + (Y - y) ** 2 < r2, nid)
+        fn = lambda X, Y: (X - x) ** 2 + (Y - y) ** 2 < r2  # noqa: E731
+        mark(li, *win(x, y, x, y, r), fn, nid)
+        gaps(li, [(x, y)], r, fn, nid)
 
     def capsule(li, x1, y1, x2, y2, r, nid):
         vx, vy = x2 - x1, y2 - y1
@@ -194,6 +219,7 @@ def _paint(pcb, nets, layers, track, clearance, h, I0, J0, W, H, pads_only=False
             u = np.clip(((X - x1) * vx + (Y - y1) * vy) / L2, 0.0, 1.0) if L2 > 0 else 0.0
             return (X - x1 - u * vx) ** 2 + (Y - y1 - u * vy) ** 2 < r2
         mark(li, *win(min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2), r), fn, nid)
+        gaps(li, [(x1, y1), (x2, y2)], r, fn, nid)
 
     def rect(li, x, y, sx, sy, rot, r, nid):
         c, s = math.cos(math.radians(rot)), math.sin(math.radians(rot))
@@ -204,6 +230,8 @@ def _paint(pcb, nets, layers, track, clearance, h, I0, J0, W, H, pads_only=False
             u, v = (X - x) * c + (Y - y) * s, -(X - x) * s + (Y - y) * c
             return np.maximum(np.abs(u) - sx / 2, 0.0) ** 2 + np.maximum(np.abs(v) - sy / 2, 0.0) ** 2 < r2
         mark(li, *win(x - R, y - R, x + R, y + R, r), fn, nid)
+        gaps(li, [(x + a * c - b * s, y + a * s + b * c) for a in (-sx / 2, sx / 2) for b in (-sy / 2, sy / 2)],
+             r, fn, nid)
 
     wx0, wy0, wx1, wy1 = I0 * h, J0 * h, (I0 + W) * h, (J0 + H) * h
     near = lambda x, y, r: wx0 - r <= x <= wx1 + r and wy0 - r <= y <= wy1 + r  # noqa: E731
@@ -549,9 +577,9 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     # the board: the base map's cells, and the planned nets' own copper open to its net alone
     blk, vblk = _base_blocked(base, routable, nL, I0, J0, W, H)
     # (a LANE net's tracks and vias are no wall: ground a route may take at a price, `soft`; its pads are walls)
-    own = _paint(pcb, (want | tapn) - soft, layers, track, clearance, h, I0, J0, W, H)
+    own = _paint(pcb, (want | tapn) - soft, layers, track, clearance, h, I0, J0, W, H, axis_steps=True)
     if soft:
-        own_p = _paint(pcb, soft, layers, track, clearance, h, I0, J0, W, H, pads_only=True)
+        own_p = _paint(pcb, soft, layers, track, clearance, h, I0, J0, W, H, pads_only=True, axis_steps=True)
         own = np.where(own == 0, own_p, np.where(own_p == 0, own, np.where(own == own_p, own, -1)))
     # where a via may stand: its barrel clear of the planned nets' copper on every layer (drawn as the walls are: a
     # place is closed where a via's centre there is nearer the copper than the spacing)
@@ -609,7 +637,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                     width=sg.width, layer=sg.layer, net_id=-7))
         if ghosts:
             fake = _types.SimpleNamespace(nets={}, segments=ghosts, vias=[])
-            g_t = _paint(fake, {-7}, layers, track, clearance, h, I0, J0, W, H) != 0
+            g_t = _paint(fake, {-7}, layers, track, clearance, h, I0, J0, W, H, axis_steps=True) != 0
             own[g_t] = -1
             g_v = (_paint(fake, {-7}, layers, via, clearance, h, I0, J0, W, H) != 0).any(axis=0)
             vown[g_v] = -1
@@ -846,7 +874,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             # (as the walls are drawn: a cell is in the lane's reach where a track's centre -- a via's -- there is
             # nearer the lane's copper than the spacing)
             one = {s['nid']}
-            p_t = _paint(pcb, one, layers, track, clearance, h, I0, J0, W, H)
+            p_t = _paint(pcb, one, layers, track, clearance, h, I0, J0, W, H, axis_steps=True)
             p_v = (_paint(pcb, one, layers, via, clearance, h, I0, J0, W, H) != 0).any(axis=0)
             p_t[[li for li in range(nL) if LC[li] <= 0]] = 0
             core, vst = set(), set()
