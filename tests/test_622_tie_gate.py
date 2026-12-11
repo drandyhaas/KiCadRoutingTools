@@ -22,7 +22,9 @@ pass away.
    tie of the pad's own rail on that way stays; a pad the plan asked no via before the ties (its pour joined it) has
    no such way, and the tie piece of another rail nearest it goes, that one alone;
 6. the supply ties' ask of the route step's plan (plan_boxed_start's `pads`) runs it with the chain's own supply-pad
-   settings and hands the pads on beside the nets; asked without `pads`, as every other reader asks, neither.
+   settings and hands the pads on beside the nets; asked without `pads`, as every other reader asks, neither;
+7. a supply pad the plan names no place for a via, which the ties join to its net by copper (field_ties.
+   tied_by_copper, the graders' test), needs none: the pass is kept.
 """
 import contextlib
 import json
@@ -271,6 +273,32 @@ else:
               f'-- nets {sorted(nets0)}; settings {sorted(k_ for k_ in want if k_ in seen[1])}')
     finally:
         subprocess.run, rb.parse_kicad_pcb_quiet, rb._route_grid, rules6.active = saved
+
+# ---- 7. a supply pad the plan names no place for a via that THE TIES JOIN TO ITS NET needs none: the pass is kept
+# (the plan asks a via of a pad joined to nothing, and read a tie ending off its via's centre as joining nothing)
+calls, said = [], []
+with scripted({}, [grade(), grade()], calls, said, pass_tracks=[T(20, 20, 21, 20)]), \
+        tempfile.TemporaryDirectory() as td:
+    def plan7(path, pads=False):
+        tied_ = path.endswith('.ties.kicad_pcb')
+        ask = lambda: set()        # noqa: E731
+        ask.ways = lambda: {}
+        ask.pads = (lambda: {'V at C1.2'}) if tied_ else (lambda: set())
+        return ask
+    rb.plan_boxed_start = plan7
+    saved7 = ft.tied_by_copper
+    ft.tied_by_copper = lambda board, pads, bare_nets=(): {(p_.component_ref, p_.pad_number) for p_ in pads}
+    try:
+        step_out = os.path.join(td, 'g.kicad_pcb')
+        open(step_out, 'w').write('(kicad_pcb)\n')
+        out7, _js7, sj7 = rb._supply_ties(os.path.join(td, 'in.kicad_pcb'), step_out, os.path.join(td, 'g.summary.json'),
+                                          {'grade': grade(), 'buses': [], 'field': None}, [('U1', 'U2')],
+                                          lambda *a: said.append(' '.join(str(x) for x in a)))
+    finally:
+        ft.tied_by_copper = saved7
+check(out7 != step_out and not any('no place for the via' in s_ for s_ in said),
+      '7. a supply pad the plan names no place for a via on the tied board, which the ties join to its net by copper, '
+      f'needs none: the pass is kept -- {[s_[-160:] for s_ in said][-1:]}')
 
 print(f'{"FAILED: " + str(len(fails)) if fails else "ALL PASS"}')
 sys.exit(1 if fails else 0)

@@ -935,7 +935,10 @@ A ball or a pad walled in loses the nearest tie piece whose copper taken
 away frees it, by the cage's own question (`_cage_ties`); a net left no way
 in the plan, or a supply pad left no place for its via, the ties on the way
 the plan found for it on the board untied (`plan_boxed_start`'s `ways`; a
-pad's own rail's ties stand); an escape the chain's fanout of a part lost,
+pad's own rail's ties stand), and a pad the ties join to its net by copper
+(`field_ties.tied_by_copper`) no loss at all -- the plan asks a via of a pad
+joined to nothing, and read a tie ending 19 um off its via's centre as
+joining nothing, which threw an 8-layer board's whole pass away; an escape the chain's fanout of a part lost,
 the ties on the ground that escape takes on the board untied
 (`_escape_ways`). A tie goes by the piece (`pieces_of`: a rail
 run pad to pad a piece a span), and no distance round a pad decides which.

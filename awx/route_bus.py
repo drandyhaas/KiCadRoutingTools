@@ -1816,6 +1816,15 @@ def _supply_ties(board, step_out, step_json, sj, grp, log, chain=None):
             boxed = None        # (no verdict on the board as it stood: the tied board's is read against nothing)
         new_b = sorted((boxed or set()) - (boxed0 or set()))
         new_p = sorted(ask.pads() - pads0) if boxed is not None else []
+        if new_p:
+            # (A SUPPLY PAD THE TIES JOIN TO ITS NET NEEDS NO VIA OF ITS OWN: the plan asks a via of a pad its net's
+            # copper joins to nothing, and it read a capacitor's tie whose end stood 19 um off its via's centre as
+            # joining nothing -- the graders' test (field_ties.tied_by_copper) has that pad tied. The gate could not
+            # answer the pad, and the whole pass, 132 pads tied, was thrown away for it on every run of the board)
+            by_key = {f'{p_.component_ref}.{p_.pad_number}': p_ for p_ in got['pads']}
+            asked = [by_key[n_.rsplit(' at ', 1)[-1]] for n_ in new_p if n_.rsplit(' at ', 1)[-1] in by_key]
+            tied_ = field_ties.tied_by_copper(tied_b, asked, got.get('bare_nets') or ()) if asked else set()
+            new_p = [n_ for n_ in new_p if tuple(n_.rsplit(' at ', 1)[-1].rsplit('.', 1)) not in tied_]
         new_w = sorted(set(g['walled']['walled']) - set(g0['walled']['walled'])) if g0 is not None else []
         if why_ and not fan_why:
             # (an ask that did not run is said, never read as a fanout that lost nothing)
