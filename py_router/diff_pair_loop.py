@@ -553,8 +553,12 @@ def _couple_by_other_hand(state, pair_name, pair, hyb, config, geom, measured,
     complete, no swap, clear of every other net's copper. Each end is tried
     with the pair's bare-pad target swap (`bare_pad_swaps`, route_diff's, laid
     for the legs as they were) in place, and then, after every end, without
-    it, the pair routed to the bare pads as the #142 retry routes it. Kept,
-    the swap is recorded in `state.hand_swaps` (the legs it strips, the legs
+    it, the pair routed to the bare pads as the #142 retry routes it. Where
+    none of those finds a coupled route (the legs' ends walled in), the same
+    tries are made once more with the pair's last resort in its own turn, the
+    hybrid escape (`_route_direct_coupled_middle`), laid from the legs in the
+    other order -- after every coupled try, so a pair one of them couples is
+    routed exactly as without it. Kept, the swap is recorded in `state.hand_swaps` (the legs it strips, the legs
     it lays and the bare-pad swap it lifted, for route_diff to ship);
     otherwise the board's lists are put back as they were, hybrid, legs and
     swap, and the obstacle map with them. Returns True when the pair is
@@ -597,12 +601,14 @@ def _couple_by_other_hand(state, pair_name, pair, hyb, config, geom, measured,
     # routed to the bare pads instead -- here after a try with it in place
     bare = (bare_pad_swaps or {}).get(pair_name)
     tries = [(legs, None) for legs in options] + [(legs, bare) for legs in options if bare]
-    res = why = legs = lift = None
-    for legs, lift in tries:
+    tries = [(legs, lift, False) for legs, lift in tries] + (
+        [(legs, lift, True) for legs, lift in tries] if config.diff_pair_hybrid_escape else [])
+    res = why = legs = lift = hybrid = None
+    for legs, lift, hybrid in tries:
         pp, nn = legs['pads']
         print(f"  {pair_name}: its legs at {pp.component_ref}.{pp.pad_number}/"
               f"{nn.component_ref}.{nn.pad_number} in the other order (the two pads "
-              f"stand in line), for a coupled try"
+              f"stand in line), for a " + ("hybrid escape" if hybrid else "coupled try")
               + (", without its bare-pad target swap" if lift else ''))
         res = None
         swap_legs(pcb_data, legs)
@@ -627,11 +633,22 @@ def _couple_by_other_hand(state, pair_name, pair, hyb, config, geom, measured,
                 add_own_stubs_func=add_own_stubs_as_obstacles_for_diff_pair,
                 ripped_route_layer_costs=state.ripped_route_layer_costs,
                 ripped_route_via_positions=state.ripped_route_via_positions)
-            with second_search():
-                res = route_diff_pair_with_obstacles(pcb_data, pair, config, obstacles,
-                                                     state.base_obstacles, unrouted_stubs)
+            if hybrid:
+                leg_obstacles, leg_fallback = hybrid_leg_maps(
+                    state.base_obstacles, pcb_data, config,
+                    [n for n in state.routed_net_ids if n not in own],
+                    state.remaining_net_ids, state.all_unrouted_net_ids,
+                    pair.p_net_id, pair.n_net_id, state.gnd_net_id,
+                    state.track_proximity_cache, state.layer_map)
+                res = _route_direct_coupled_middle(pcb_data, pair, config, obstacles,
+                                                   config.layers, leg_obstacles=leg_obstacles,
+                                                   leg_fallback=leg_fallback)
+            else:
+                with second_search():
+                    res = route_diff_pair_with_obstacles(pcb_data, pair, config, obstacles,
+                                                         state.base_obstacles, unrouted_stubs)
             if not res or res.get('failed') or res.get('probe_blocked'):
-                why = 'no coupled route'
+                why = 'no hybrid escape' if hybrid else 'no coupled route'
             elif res.get('polarity_fixed'):
                 why = 'it would swap the pads'
             else:
@@ -676,6 +693,7 @@ def _couple_by_other_hand(state, pair_name, pair, hyb, config, geom, measured,
           f"other order ({len(legs['strip_segs'])} track(s), {len(legs['strip_vias'])} "
           f"via(s) mirrored in the line through the two pads"
           + ("; its bare-pad target swap lifted" if lift else '')
+          + ("; a hybrid escape" if hybrid else '')
           + f"; coupled share {rec.get('coupled_share')}){RESET}")
     return True
 

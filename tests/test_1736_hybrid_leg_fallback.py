@@ -157,12 +157,14 @@ def wiring_rows():
           m is not None and 'leg_fallback()' in m.group(1), "")
     check("the retry carries no fallback of its own",
           m is not None and 'leg_fallback=' not in m.group(1))
-    sites = 0
+    calls = sites = 0
     for f in ('diff_pair_loop.py', 'diff_pair_multipoint.py', 'reroute_loop.py'):
         s = open(os.path.join(ROOT, 'py_router', f), encoding='utf-8').read()
+        calls += len(re.findall(r"=\s*_route_direct_coupled_middle\(", s))
         sites += len(re.findall(r"_route_direct_coupled_middle\((?:[^()]|\([^()]*\))*"
                                 r"leg_fallback=leg_fallback", s))
-    check("all four hybrid call sites pass their fallback", sites == 4, f"{sites}")
+    check("every hybrid call site passes its fallback", calls >= 5 and sites == calls,
+          f"{sites} of {calls}")
 
 
 def main():
