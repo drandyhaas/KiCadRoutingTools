@@ -15,16 +15,24 @@ together -- the step's ``--nets`` is not read, because lanes laid apart block ea
     copper laid, each net's stubs kept only where they clear the board and the lattice's copper;
   * a via span (``--via-span``) -- the stub fanout: the lattice lays through vias only.
 
-THE CLEARANCE LADDER: the part is laid at the step's sizes (its rungs as the step's policy gives them) and kept where its
-copper clears the board at the classes the step leaves (KiCad's pairwise max of the two nets' clearances); else at the
+THE CLEARANCE LADDER: the part is laid at the step's sizes and kept where its copper clears the board at the classes
+the step leaves (KiCad's pairwise max of the two nets' clearances); else the lanes whose copper breaks a class clearance
+are laid again at it, LOCALLY -- those lanes alone, everything else held (the lane whose own net asks the clearance,
+else every lane of the two); else, where the copper that breaks it is no lane's (the supply's), the whole part at the
 largest net class of the nets whose pad copper reaches the lattice -- the part's own and its neighbours' -- over every
-lane, its rungs never below it; else the stub fanout (``fanout_paths``' ``clearance``: step or class).
+lane; else the stub fanout (``fanout_paths``' ``clearance``: step or class, ``class_lanes`` the lanes laid again).
+
+LOCAL ESCALATION: the lanes a lattice leaves with no way -- those alone -- are laid again at each smaller rung the
+step's escalation policy allows (``fab_tiers.escalation_rungs``: none under ``off``), in turn, every other lane and the
+supply copper held on the board (grown to its net's clearance where the rung's is less), the clearance the lattice's
+still (a lane among copper graded at it keeps it from every piece); a lane out at a rung keeps it. A lane left with no
+way at every rung is laid again with the lanes round it (AREA_PITCHES), at the smallest rung, then the mildest that does
+as well. Only the lanes that took a rung get its net class (``fanout_paths``' ``rungs``), one class a rung.
 
 A part the lattice has laid is RECORDED (the ``qfn_lattice_parts`` record, protected_nets), so a later qfn_fanout step
 on it -- a chain fans a part more than once, with other nets -- lays nothing. Its sizes are the step's: clearance
-(or the part's net class, the ladder below), track width, via size and drill, the hole-to-hole and board-edge
-clearances; where lanes are left with no way it is laid again at each smaller rung the step's escalation policy allows
-(``fab_tiers.escalation_rungs``: none under ``off``), the first that leaves none kept, else the fewest.
+(or the part's net class, the ladder above), track width, via size and drill, the hole-to-hole and board-edge
+clearances, but for the lanes that took a rung (LOCAL ESCALATION).
 The step's ``--extension`` is a floor on how far past the pads the lattice's boundary stands (QfnArray's ``extension``
 rule). The stub fanout's own settings -- its ``--nets``, ``--grid-step``, ``--escape-method``, ``--allow-via-in-pad``,
 ``--power-nets``, ``--layer`` -- are not read, and the step says which it was given.
@@ -53,10 +61,14 @@ LAST_PARTS = {}
 LAST_IGNORED = []
 #: The rungs the last run kept: {ref: {'sizes': SIZE_KEYS, 'nets': [lane net names], 'net_ids': [...]}} -- the net
 #: class each front declares on those nets at its writeback (declare_rung_classes, and the GUI's
-#: result_apply.declare_lattice_rungs_live), instead of lowering the board-wide floors.
+#: result_apply.declare_lattice_rungs_live), instead of lowering the board-wide floors. A part whose lanes took more
+#: than one rung has one entry a rung: `ref` the mildest, then `ref`_2, `ref`_3, ...
 LAST_RUNGS = {}
 #: The prefix of a rung's net class.
 RUNG_CLASS = 'lattice_rung'
+#: A lane left with no way at every rung is laid again with the lanes whose pins stand within this many of the part's
+#: pin pitches of its pin, a round each (the area doubling), at the smallest rung (lattice_fanout's descend).
+AREA_PITCHES = (3, 6, 12)
 
 _AWX = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), 'awx')
 
@@ -88,7 +100,9 @@ def _say(ref):
                     + (f", stubbed {len(r['stubbed'])}" if r.get('stubbed') else '')
                     + (f", still open {len(r['open'])}" if r.get('open') else '')
                     + (f", pairs {r['pairs_together']}/{r['pairs']} as pairs" if r.get('pairs') else '')
-                    + (f", escalated to {r['escalated']}" if r.get('escalated') else '')
+                    + ((', rungs kept ' + '; '.join(f"{g['sizes']} on {g['nets']} lane(s)" for g in r['rungs']))
+                       if r.get('rungs') else '')
+                    + (f", {len(r['class_lanes'])} lane(s) laid again at a class clearance" if r.get('class_lanes') else '')
                     + (f", clearance {r['clearance']}" if r.get('clearance') else ''))
     print(f"QFN_FANOUT_PATH {ref}: {r.get('path')}" + (f" ({r['fallback']})" if r.get('fallback') else '')
           + ' -- ' + '; '.join(b for b in bits if b) + f" [{r.get('secs', 0.0):.1f} s]", flush=True)
@@ -322,12 +336,15 @@ def as_items(tracks, vias):
     return segs, vs
 
 
-def clearance_refusals(pcb_data, tracks, vias, clr, hole_to_hole, edge, limit=4):
+def clearance_refusals(pcb_data, tracks, vias, clr, hole_to_hole, edge, limit=4, named=False):
     """Why the new copper (track and via dicts) may not be laid, [] where it may: each piece against the board's
     copper of other nets -- tracks, vias, pads, drills --, against every other new piece of another net, the board's
     edge and its keep-out areas; a clearance at ``clr(net a, net b)`` (a pad's own clearance where it is larger), a
     drill at ``hole_to_hole``, the edge at
-    ``edge``, each with KiCad's own epsilon and no more (check_drc's measures). At most ``limit`` reasons."""
+    ``edge``, each with KiCad's own epsilon and no more (check_drc's measures). At most ``limit`` reasons (None: every
+    one). ``named``: each reason a dict -- 'why', 'a' (the new piece's net), 'b' (the other's; None for the edge or a
+    keep-out), 'b_new' (the other is new copper too), 'c' (the clearance it breaks; None for a hole, the edge or a
+    keep-out)."""
     import check_drc as CD
     from net_queries import KICAD_DRC_EPSILON_MM as EPS
     layers = list(pcb_data.board_info.copper_layers)
@@ -355,7 +372,8 @@ def clearance_refusals(pcb_data, tracks, vias, clr, hole_to_hole, edge, limit=4)
         return EPS / c if c > 0 else 0.0
 
     def check(a, b):
-        """why a (new) and b may not stand together, '' where they may"""
+        """why a (new) and b may not stand together, '' where they may -- and the clearance it breaks (None for a
+        hole)"""
         ka, oa, _ba, _na = a
         kb, ob, _bb, nb = b
         net_a = oa.net_id
@@ -363,24 +381,24 @@ def clearance_refusals(pcb_data, tracks, vias, clr, hole_to_hole, edge, limit=4)
         if kb == 'p':
             if ob.pad_type == 'np_thru_hole':
                 if ka == 'v' and ob.drill and hole_to_hole > 0 and CD.check_pad_drill_via_overlap(ob, oa, hole_to_hole, margin(hole_to_hole))[0]:
-                    return f'via of net {net_a} within the hole-to-hole of {ob.component_ref}.{ob.pad_number}'
-                return ''
+                    return f'via of net {net_a} within the hole-to-hole of {ob.component_ref}.{ob.pad_number}', None
+                return '', None
             if ka == 'v' and ob.drill and hole_to_hole > 0 and CD.check_pad_drill_via_overlap(ob, oa, hole_to_hole, margin(hole_to_hole))[0]:
-                return f'via of net {net_a} within the hole-to-hole of {ob.component_ref}.{ob.pad_number}'
+                return f'via of net {net_a} within the hole-to-hole of {ob.component_ref}.{ob.pad_number}', None
             if net_b and net_b == net_a:
-                return ''
+                return '', None
             # (a pad's own clearance above the pair's -- its override, KiCad's max of the two items' -- as check_drc)
             c = max(clr(net_a, net_b), getattr(ob, 'local_clearance', 0.0) or 0.0)
             if ka == 's':
                 bad = CD.check_pad_segment_overlap(ob, oa, c, layers, margin(c))[0]
             else:
                 bad = CD.check_pad_via_overlap(ob, oa, c, layers, margin(c))[0]
-            return f'{"track" if ka == "s" else "via"} of net {net_a} {"on " + oa.layer + " " if ka == "s" else ""}' \
-                f'within {c:g} mm of pad {ob.component_ref}.{ob.pad_number}' if bad else ''
+            return (f'{"track" if ka == "s" else "via"} of net {net_a} {"on " + oa.layer + " " if ka == "s" else ""}'
+                    f'within {c:g} mm of pad {ob.component_ref}.{ob.pad_number}' if bad else ''), c
         if ka == 'v' and kb == 'v' and hole_to_hole > 0 and CD.check_via_drill_overlap(oa, ob, hole_to_hole, margin(hole_to_hole))[0]:
-            return f'via of net {net_a} within the hole-to-hole of a via of net {net_b}'
+            return f'via of net {net_a} within the hole-to-hole of a via of net {net_b}', None
         if net_b == net_a:
-            return ''
+            return '', None
         c = clr(net_a, net_b)
         if ka == 's' and kb == 's':
             bad = CD.check_segment_overlap(oa, ob, c, margin(c))[0]
@@ -391,10 +409,10 @@ def clearance_refusals(pcb_data, tracks, vias, clr, hole_to_hole, edge, limit=4)
         else:
             bad = CD.check_via_via_overlap(oa, ob, c, margin(c))[0]
         if not bad:
-            return ''
+            return '', None
         what = {'s': 'track', 'v': 'via'}
         return (f'{what[ka]} of net {net_a} within {c:g} mm of '
-                f'{"a new" if nb else "the board"} {what[kb]} of net {net_b}' + (f' on {oa.layer}' if ka == 's' else ''))
+                f'{"a new" if nb else "the board"} {what[kb]} of net {net_b}' + (f' on {oa.layer}' if ka == 's' else '')), c
 
     n_board = len(b_segs) + len(b_vias) + len(b_pads)
     seen = set()
@@ -407,25 +425,29 @@ def clearance_refusals(pcb_data, tracks, vias, clr, hole_to_hole, edge, limit=4)
                     if j == i or (j >= n_board and j < i) or (i, j) in seen:
                         continue
                     seen.add((i, j))
-                    why = check(a, table[j])
+                    why, c_ = check(a, table[j])
                     if why:
-                        out.append(why)
-                        if len(out) >= limit:
+                        out.append({'why': why, 'a': a[1].net_id, 'b': table[j][1].net_id, 'b_new': table[j][3], 'c': c_}
+                                   if named else why)
+                        if limit is not None and len(out) >= limit:
                             return out
     gate = CD.BoardEdgeGate(pcb_data, edge)
+
+    def say(why, net):
+        out.append({'why': why, 'a': net, 'b': None, 'b_new': False, 'c': None} if named else why)
     if gate:
         for s in segs:
             if gate.segment_refused(s.start_x, s.start_y, s.end_x, s.end_y, s.width):
-                out.append(f'track of net {s.net_id} on {s.layer} within {edge:g} mm of the board edge')
+                say(f'track of net {s.net_id} on {s.layer} within {edge:g} mm of the board edge', s.net_id)
                 break
         for v in vs:
             if gate.via_refused(v.x, v.y, v.size):
-                out.append(f'via of net {v.net_id} within {edge:g} mm of the board edge')
+                say(f'via of net {v.net_id} within {edge:g} mm of the board edge', v.net_id)
                 break
     why = CD.keepout_refusal(pcb_data, segs, vs)
     if why:
-        out.append(why)
-    return out[:limit]
+        say(why, None)
+    return out if limit is None else out[:limit]
 
 
 # --------------------------------------------------------------------------- the method
@@ -436,6 +458,21 @@ def _with_copper(pcb_data, tracks, vias):
     board.segments = list(pcb_data.segments) + segs
     board.vias = list(pcb_data.vias) + vs
     return board
+
+
+def _held_board(pcb_data, tracks, vias, grow):
+    """(a shallow copy of the board with these vias (dicts) laid on it, these tracks as Segments beside it), each piece
+    of net n grown by grow(n) a side where that is more than nothing: copper a lattice at a clearance below its net's
+    keeps that net's off. The tracks go to the held lattice itself (QfnArray's held_tracks), which reads each against
+    the points near it alone"""
+    segs, vs = as_items(tracks, vias)
+    for s in segs:
+        s.width += 2 * max(0.0, grow(s.net_id))
+    for v in vs:
+        v.size += 2 * max(0.0, grow(v.net_id))
+    board = copy.copy(pcb_data)
+    board.vias = list(pcb_data.vias) + vs
+    return board, segs
 
 
 def _rungs(n_cu, sizes, clearance_floor=0.0):
@@ -481,7 +518,8 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
     a = {k: v for k, v in bound.arguments.items() if k not in ('footprint', 'pcb_data')}
     QF.reset_run_records()
     LAST_IGNORED[:] = ignored_settings(footprint, a)
-    LAST_RUNGS.pop(ref, None)
+    for k_ in [k_ for k_ in LAST_RUNGS if k_ == ref or k_.startswith(ref + '_')]:
+        LAST_RUNGS.pop(k_)
 
     lat_secs = [None]
 
@@ -540,38 +578,180 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
         r_['extension'] = ext
         return r_
 
-    def lay(sizes, floor):
-        """the lattice at `sizes`, and where it leaves lanes with no way at each rung the step's policy gives (the
-        clearance never below `floor`), the first that leaves none kept, else the fewest: (report, copper, rung)"""
+    # (the lane a net is: a lane is its net's name; its pin, the first lattice's report's -- and where it stands, against
+    # the part's pin pitch)
+    lane_of = {nid: k for k, nid in names.items()}
+    pads_by = {p.pad_number: p for p in footprint.pads}
+    pitch = min(p_ for p_ in RE.qfn_geometry(footprint)['pitch'] if p_)
+
+    def graded(at_):
+        """the clearance net n is graded at once the step is done (KiCad's, a pair at the larger of its two nets'): the
+        step's, or its own class's above it -- a lane that took a rung, of no class of its own, the rung's (the class
+        the step declares on it, plan_rung_classes)"""
+        def c_of(n):
+            k = lane_of.get(n)
+            if k in at_ and n not in nc:
+                return min(step['clearance'], at_[k]['clearance'])
+            return max(step['clearance'], nc.get(n, 0.0))
+        return c_of
+
+    def sub_lay(base, ks, sz, handoff=None):
+        """LOCAL: lanes `ks` of the laid part (`base`: report, copper, {lane: the sizes it was laid at, where not the
+        step's}) laid again at sizes `sz`, every other piece of the part's copper standing on the board -- grown, where
+        `sz`'s clearance is below its net's, by the difference (KiCad grades a pair at the larger of the two). Where a
+        lane of them is out, every one of them takes its new copper -- a lane out with `sz`, one not out none (its old
+        copper was not in the new lattice's way); where none is, `base` as it was"""
+        rep_, cop_, at_ = base
+        ks = sorted(set(ks))
+        ids = {names[k] for k in ks if k in names}
+        c_of = graded(at_)
+        held_t = [t_ for t_ in cop_['tracks'] if t_['net_id'] not in ids]
+        held_v = [v_ for v_ in cop_['vias'] if v_['net_id'] not in ids]
+        board, segs = _held_board(pcb_data, held_t, held_v, lambda n: c_of(n) - sz['clearance'])
+        kw = {} if handoff is None else {'handoff': handoff}
+        srep, scop = QL.lay_part(board, ref, rules_at(sz, **kw), plan=True, log=quiet,
+                                 only={rep_['pins'][k] for k in ks}, box=rep_['box'], held_tracks=segs)
+        got = [k for k in ks if k in srep['exits']] if not srep.get('audit') else []
+        if not got:
+            return base
+        gid = {names[k] for k in got if k in names}
+        tracks_ = [t_ for t_ in cop_['tracks'] if t_['net_id'] not in ids] + [t_ for t_ in scop['tracks'] if t_['net_id'] in gid]
+        vias_ = [v_ for v_ in cop_['vias'] if v_['net_id'] not in ids] + [v_ for v_ in scop['vias'] if v_['net_id'] in gid]
+        gone = set(ks)
+        rep2 = dict(rep_)
+        rep2['exits'] = dict({k: v for k, v in rep_['exits'].items() if k not in gone}, **{k: srep['exits'][k] for k in got})
+        rep2['no_way'] = sorted((set(rep_['no_way']) | gone) - set(got))
+        rep2['vias'] = sum(1 for e_ in rep2['exits'].values() if e_[3])
+        rep2['cross'] = rep_['cross'] + (srep['cross'] if got else 0)
+        if got and (srep.get('pairs') or rep_.get('pairs')):
+            rep2['pairs'] = dict(rep_.get('pairs') or {}, **(srep.get('pairs') or {}))
+        at2 = {k: v for k, v in at_.items() if k not in gone}
+        at2.update({k: dict(sz) for k in got})
+        return rep2, {'tracks': tracks_, 'vias': vias_}, at2
+
+    def drop(base, ks):
+        """`base` with lanes `ks`' copper taken off: no way"""
+        rep_, cop_, at_ = base
+        ids = {names[k] for k in ks if k in names}
+        rep2 = dict(rep_)
+        rep2['exits'] = {k: v for k, v in rep_['exits'].items() if k not in ks}
+        rep2['no_way'] = sorted(set(rep_['no_way']) | set(ks))
+        rep2['vias'] = sum(1 for e_ in rep2['exits'].values() if e_[3])
+        return rep2, {'tracks': [t_ for t_ in cop_['tracks'] if t_['net_id'] not in ids],
+                      'vias': [v_ for v_ in cop_['vias'] if v_['net_id'] not in ids]}, {k: v for k, v in at_.items() if k not in ks}
+
+    def descend(base, sizes, among=None):
+        """LOCAL ESCALATION: the lanes `base` leaves with no way (of `among`, where given) laid again at each rung the
+        step's policy gives below `sizes` -- its track and via, the clearance `sizes`' still: a lane laid among copper
+        graded at that clearance keeps it from every piece of it, as from every pad (KiCad grades a pair at the larger
+        of its two nets'), so a smaller one would only break it -- in turn, every other lane and the supply copper held:
+        a lane out at a rung keeps it, the rest go on to the next"""
+        rungs = _rungs(n_cu, sizes, sizes['clearance'])
+        hand = sizes['clearance'] + sizes['track_width']
+        for sz in rungs:
+            ks = [k for k in base[0]['no_way'] if among is None or k in among]
+            if not ks:
+                break
+            # (a pair's leg with its mate: the two laid again as one)
+            base = sub_lay(base, mates(ks, base[0]), sz, handoff=hand)
+        # (THE AREA: a lane left with no way at every rung laid again with the lanes round it -- those whose pins stand
+        # within AREA_PITCHES pitches of its pin, a round each, the area doubling -- at the smallest rung; where that lets
+        # more out than it takes in, at the mildest rung that does as well. A few smaller vias and tracks in a small area,
+        # never the whole part's)
+        for mult in AREA_PITCHES:
+            stuck = [k for k in base[0]['no_way'] if among is None or k in among]
+            if not stuck or not rungs:
+                break
+            pins = base[0]['pins']
+            at_xy = {k: (pads_by[pins[k]].global_x, pads_by[pins[k]].global_y) for k in pins if pins[k] in pads_by}
+            ks = mates({k for k, q in at_xy.items() if any(math.hypot(q[0] - at_xy[j][0], q[1] - at_xy[j][1]) <= mult * pitch + 1e-9
+                                                            for j in stuck if j in at_xy)} | set(stuck), base[0])
+            n0 = len(base[0]['no_way'])
+            got = sub_lay(base, ks, rungs[-1], handoff=hand)
+            if len(got[0]['no_way']) >= n0:
+                continue
+            for sz in rungs[:-1]:
+                g2 = sub_lay(base, ks, sz, handoff=hand)
+                if len(g2[0]['no_way']) <= len(got[0]['no_way']):
+                    got = g2
+                    break
+            base = got
+        return base
+
+    def lay(sizes):
+        """the lattice at `sizes`, every lane, and the lanes it leaves with no way down the rungs (descend): (report,
+        copper, {lane: the sizes it was laid at, where not `sizes`})"""
         with contextlib.redirect_stdout(io.StringIO()), _ledger_kept():
             rep_, cop_ = QL.lay_part(pcb_data, ref, rules_at(sizes), plan=True, log=quiet)
-            used_ = None
-            if rep_['no_way']:
-                for sz in _rungs(n_cu, sizes, floor):
-                    g2 = QL.lay_part(pcb_data, ref, rules_at(sz, handoff=sizes['clearance'] + sizes['track_width']),
-                                     plan=True, log=quiet)
-                    if len(g2[0]['no_way']) < len(rep_['no_way']):
-                        (rep_, cop_), used_ = g2, sz
-                    if not rep_['no_way']:
-                        break
-        return rep_, cop_, used_
+            if rep_.get('audit'):
+                return rep_, cop_, {}
+            return descend((rep_, cop_, {}), sizes)
 
-    def guard(rep_, cop_, used_):
+    def guard(base, named=False):
         """what the copper does not clear, graded at the classes the step leaves: KiCad's pairwise max of the two
-        nets' clearances, a net at the step's clearance or its own class's above it -- and, where a rung is kept,
-        its lanes of no class of their own at the rung's (rung_classes: the class the step declares on them)"""
-        lane_ids = {names.get(k) for k in list(rep_['exits']) + list(rep_['no_way'])} if used_ else set()
+        nets' clearances (graded) -- a net at the step's clearance or its own class's above it, a lane that took a rung
+        of no class of its own at the rung's"""
+        c_of = graded(base[2])
+        return clearance_refusals(pcb_data, base[1]['tracks'], base[1]['vias'], lambda na, nb: max(c_of(na), c_of(nb)),
+                                  h2h, edge, limit=None if named else 4, named=named)
 
-        def c_after(n):
-            if n in lane_ids and n not in nc:
-                return used_['clearance']
-            return max(step['clearance'], nc.get(n, 0.0))
-        return clearance_refusals(pcb_data, cop_['tracks'], cop_['vias'], lambda na, nb: max(c_after(na), c_after(nb)), h2h, edge)
+    def mates(ks, rep_):
+        """`ks` and each one's pair's other leg (a pair laid again is laid as one)"""
+        out = set(ks)
+        for v in (rep_.get('pairs') or {}).values():
+            ns_ = v.get('nets') or ()
+            if len(ns_) == 2 and (ns_[0] in out or ns_[1] in out):
+                out |= set(ns_)
+        return out
 
-    # ---- THE CLEARANCE LADDER: the step's sizes first (its rungs as the policy gives them), kept where its copper
-    # clears the classes; else the largest class of the nets whose pads reach the lattice -- its own and its
-    # neighbours' -- over every lane (no rung below it); else the stubs
-    ladder = [('step', step, 0.0)]
+    def class_relay(base):
+        """THE CLASS RUNG, LOCAL: where the copper breaks a pairwise class clearance, the lanes it names laid again at
+        that clearance -- the lane whose own net asks it, else every lane of the two -- and only they, everything else
+        held (sub_lay); those left with no way down the rungs, never below it (descend). Again while it names a lane,
+        each time at a wider clearance than the lane was laid at. None where it names copper no lane carries (the
+        supply's), a hole, the edge or a keep-out, or a lane at a clearance it was laid at already: the part laid again
+        whole. Returns (the base, {lane: the clearance it was laid again at}), or (None, why)."""
+        tried = {}
+        with contextlib.redirect_stdout(io.StringIO()), _ledger_kept():
+            while True:
+                bad = guard(base, named=True)
+                if not bad:
+                    return base, tried
+                c_of = graded(base[2])
+                lanes = set(base[0]['exits']) | set(base[0]['no_way'])
+                need = {}
+                for b in bad:
+                    if b['c'] is None:
+                        return None, b['why']
+                    side = [lane_of.get(n) for n in (b['a'], b['b'] if b['b_new'] else None) if lane_of.get(n) in lanes]
+                    if not side:
+                        return None, b['why'] + ' -- no lane\'s copper'
+                    ask = [k for k in side if c_of(names[k]) >= b['c'] - 1e-9]
+                    for k in ask or side:
+                        need[k] = max(need.get(k, 0.0), b['c'])
+                for k in sorted(mates(need, base[0]) - set(need)):
+                    need[k] = max(need[j] for j in need if j in mates([k], base[0]))
+                again = sorted(k for k, c_ in need.items() if tried.get(k, 0.0) >= c_ - 1e-9)
+                if again:
+                    return None, f'{again[0]} laid again at {need[again[0]]:g} already does not clear it'
+                # (at the step's sizes and the clearance it breaks -- a lane that took a rung at the step's clearance
+                # too: a rung is no lane's but where the step's sizes leave it no way -- and down the rungs from there)
+                for c_ in sorted(set(need.values())):
+                    ks = sorted(k for k, v in need.items() if v == c_)
+                    sz = dict(step, clearance=c_)
+                    was = base
+                    base = sub_lay(base, ks, sz)
+                    if base is was:
+                        # (none of them out: their copper dropped, no way -- the copper that broke the clearance goes)
+                        base = drop(base, ks)
+                    base = descend(base, sz, among=set(ks))
+                    tried.update({k: c_ for k in ks})
+
+    # ---- THE CLEARANCE LADDER: the step's sizes first (the lanes left with no way down its rungs, LOCALLY: those lanes
+    # alone, the rest held), kept where its copper clears the classes; else the lanes it names laid again LOCALLY at the
+    # class clearance they break (class_relay); else the whole part at the largest class of the nets whose pads reach
+    # the lattice -- its own and its neighbours' -- over every lane (no rung below it); else the stubs
+    ladder = [('step', step)]
 
     def reach_class(box):
         """the largest class clearance of a net with pad copper reaching the lattice's box (x0, y0, x1, y1) -- within
@@ -591,34 +771,47 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
     lat_t0 = time.time()
     took = None
     why_refused = []
-    for rung_name, sizes, floor in ladder:
+    relaid = {}
+    for rung_name, sizes in ladder:
         try:
-            rep, cop, used = lay(sizes, floor)
+            rep, cop, at = lay(sizes)
         except Exception as e:                                      # noqa: BLE001
             lat_secs[0] = round(time.time() - lat_t0, 2)
             return stubs('error', f'the lattice raised {type(e).__name__}: {e}'[:300])
         if rep.get('audit'):
             lat_secs[0] = round(time.time() - lat_t0, 2)
             return stubs('audit', f"the lattice's own audit found {rep['audit']} fault(s) in its state; its copper dropped")
-        bad = guard(rep, cop, used)
+        bad = guard((rep, cop, at))
         if not bad:
             took = rung_name
             break
+        why_refused.append(f"at the {rung_name}'s clearance {sizes['clearance']:g}: " + '; '.join(bad)[:240])
         if rung_name == 'step':
+            try:
+                got = class_relay((rep, cop, at))
+            except Exception as e:                                  # noqa: BLE001
+                lat_secs[0] = round(time.time() - lat_t0, 2)
+                return stubs('error', f'the lattice raised {type(e).__name__}: {e}'[:300])
+            if got[0] is not None:
+                (rep, cop, at), relaid = got
+                took = 'class'
+                print(f"QFN lattice method: {ref} laid at the step's clearance {sizes['clearance']:g} does not clear "
+                      f"({bad[0]}); {len(relaid)} lane(s) it names laid again at the class clearance they break, the rest "
+                      f"held: " + ', '.join(f'{k} {c_:g}' for k, c_ in sorted(relaid.items()))[:300], flush=True)
+                break
+            print(f"QFN lattice method: {ref}: the lanes it names cannot be laid again alone ({got[1][:200]})", flush=True)
             c_ = reach_class(rep['box'])
             if c_ > step['clearance'] + 1e-9:
-                ladder.append(('class', dict(step, clearance=c_), c_))
-        why_refused.append(f"at the {rung_name}'s clearance {sizes['clearance']:g}: " + '; '.join(bad)[:240])
+                ladder.append(('class', dict(step, clearance=c_)))
         print(f"QFN lattice method: {ref} laid at the {rung_name}'s clearance {sizes['clearance']:g} does not clear "
-              f"({bad[0]})" + ('; the class of the nets in its reach next' if rung_name == 'step' and len(ladder) > 1 else ''),
+              f"({bad[0]})" + ('; the whole part at the class of the nets in its reach next' if rung_name == 'step' and len(ladder) > 1 else ''),
               flush=True)
     lat_secs[0] = round(time.time() - lat_t0, 2)
     if took is None:
         return stubs('clearance', "the lattice's copper does not clear " + ' | '.join(why_refused)[:400] + '; its copper dropped')
-    if took == 'class':
+    if took == 'class' and not relaid:
         print(f"QFN lattice method: {ref} laid at the largest class clearance of the nets in its reach "
               f"{sizes['clearance']:g}", flush=True)
-    at = used or sizes
     tracks, vias = list(cop['tracks']), list(cop['vias'])
     # ---- the lanes with no way: the stub fanout for those nets alone, kept where each net's stubs clear
     no_way = list(rep['no_way'])
@@ -632,8 +825,8 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
         for e_ in h2h_said:
             if e_ not in QF.LAST_HOLE_TO_HOLE:
                 QF.LAST_HOLE_TO_HOLE.append(e_)
-        names = {n.name: nid for nid, n in pcb_data.nets.items()}
         still = []
+        c_of = graded(at)
         for k in no_way:
             nid = names.get(k)
             t_ = [t for t in st if t.get('net_id') == nid]
@@ -641,8 +834,7 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
             if not (t_ or v_):
                 still.append(k)
                 continue
-            why = clearance_refusals(board, t_, v_, lambda na, nb: max(step['clearance'], nc.get(na, 0.0), nc.get(nb, 0.0)),
-                                     h2h, edge, limit=1)
+            why = clearance_refusals(board, t_, v_, lambda na, nb: max(c_of(na), c_of(nb)), h2h, edge, limit=1)
             if why:
                 print(f"  {ref} {k}: its stub dropped ({why[0]})", flush=True)
                 still.append(k)
@@ -652,17 +844,29 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
             vias += v_
             board = _with_copper(board, t_, v_)
     # ---- what the lattice laid, disclosed and recorded
-    if used:
-        # (A KEPT RUNG: a net class of its own on the part's lanes' nets, declared by each front at its writeback --
-        # the board's Default class and floors are not lowered for it; the narrowing disclosed per net)
-        from fab_tiers import note_narrowing
-        lane_nets = sorted(set(rep['exits']) | set(rep['no_way']))
-        LAST_RUNGS[ref] = {'sizes': dict(used), 'nets': lane_nets, 'net_ids': [names[k] for k in lane_nets if k in names]}
-        for k in rep['exits']:
-            nid = names.get(k)
+    # (THE RUNGS KEPT, LANE BY LANE: each lane out below the step's sizes, a net class of its own rung's on its net,
+    # declared by each front at its writeback -- the board's Default class and floors are not lowered for it; the
+    # narrowing disclosed per net. A lane laid again at a class clearance above the step's, at the step's track and
+    # via, narrows nothing; nor does its clearance in a rung it took -- the class declares no more than the step's)
+    from fab_tiers import note_narrowing
+    groups = {}
+    for k in sorted(rep['exits']):
+        sz = at.get(k)
+        if sz is not None and any(sz[q] < step[q] - 1e-9 for q in SIZE_KEYS):
+            sz = dict(sz, clearance=min(sz['clearance'], step['clearance']))
+            groups.setdefault(tuple(sz[q] for q in SIZE_KEYS), []).append(k)
+    rungs_kept = []
+    for i_, key_ in enumerate(sorted(groups, key=lambda s_: tuple(-x for x in s_))):
+        sz = dict(zip(SIZE_KEYS, key_))
+        ks = groups[key_]
+        rk = ref if i_ == 0 else f'{ref}_{i_ + 1}'
+        LAST_RUNGS[rk] = {'sizes': sz, 'nets': ks, 'net_ids': [names[k] for k in ks if k in names]}
+        rungs_kept.append({'key': rk, 'sizes': sz, 'nets': len(ks)})
+        for k in ks:
             for kind, q in (('clearance', 'clearance'), ('track_width', 'track_width'), ('via_diameter', 'via_diameter'),
                             ('hole_size', 'via_drill')):
-                note_narrowing(nid, kind, sizes[q], used[q], 'qfn lattice', net_name=k)
+                note_narrowing(names.get(k), kind, step[q], sz[q], 'qfn lattice', net_name=k)
+    used = rungs_kept[0]['sizes'] if rungs_kept else None
     from fab_notes import apply_stamps_in_memory, print_via_protection_record, via_protection_stamps
     stamps, record = via_protection_stamps(vias, [], pcb_data)
     apply_stamps_in_memory(stamps)
@@ -674,10 +878,12 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
               out=rep['lanes'] - len(no_way), no_way=no_way, stubbed=stubbed, open=still, vias=rep['vias'],
               supply_vias=rep['supply']['vias'], cross=rep['cross'],
               pairs=len(pairs), pairs_together=sum(1 for v in pairs.values() if v.get('ok') and v.get('together')),
-              escalated=used, grid=grid, sizes=dict(sizes), clearance=took)
+              escalated=used, rungs=rungs_kept, grid=grid, sizes=dict(sizes), clearance=took,
+              **({'class_lanes': dict(sorted(relaid.items()))} if relaid else {}))
     from protected_nets import note_qfn_lattice_parts
     note_qfn_lattice_parts({ref: {'lanes': rep['lanes'], 'out': rep['lanes'] - len(no_way), 'stubbed': stubbed,
-                                  'open': still, 'sizes': dict(at)}})
+                                  'open': still, 'sizes': dict(sizes),
+                                  **({'rungs': [dict(r_['sizes'], nets=r_['nets']) for r_ in rungs_kept]} if rungs_kept else {})}})
     _say(ref)
     failed = list(still)
     return QF._hole_rule_pass(footprint, pcb_data, (tracks, vias, failed), a.get('via_size'))

@@ -222,9 +222,13 @@ class QfnLanes:
     signal pin's lane to its destination (the nearest pad of its net on another part), the buses, the prices.
     `partners`: the other parts with a lattice of their own -- this one's boundary keeps to its half of the room
     between the two. `ends` {net name: (part, x, y, layer)}: where a partner's lattice left a net, that lane's
-    destination here: its place round the boundary and its layer are read off the partner's exit, not off the pad"""
+    destination here: its place round the boundary and its layer are read off the partner's exit, not off the pad.
+    `only` (pad numbers): those pins' lanes alone, on a board that carries the part's other copper already -- an earlier
+    lattice of the part laid it (QfnArray's HELD, inside that lattice's `box`, its tracks `held_tracks`): no rail's way,
+    no supply pin served"""
 
-    def __init__(self, pcb, ref, layers, rules, nbus=NBUS, log=print, partners=None, ends=None, cross=None):
+    def __init__(self, pcb, ref, layers, rules, nbus=NBUS, log=print, partners=None, ends=None, cross=None, only=None,
+                 box=None, held_tracks=()):
         self.pcb, self.ref, self.layers, self.rules, self.log = pcb, ref, list(layers), rules, log
         self.cross_asked = dict(cross or {})
         t0 = time.time()
@@ -241,7 +245,8 @@ class QfnLanes:
                 e_ = (ends or {}).get(p.net_name or str(p.net_id))
                 if e_ is not None:
                     dests[p.pad_number] = (e_[1], e_[2])
-        R = RE.QfnArray(pcb, ref, self.layers, rules, (0.0, 0.0), geo=geo, dests=dests if GROW_TOWARD else None, partners=partners)
+        R = RE.QfnArray(pcb, ref, self.layers, rules, (0.0, 0.0), geo=geo, dests=dests if GROW_TOWARD else None, partners=partners,
+                        lanes=None if only is None else set(only), held=only is not None, box=box, held_tracks=held_tracks)
         self.R = R
         # ---- the lanes: each signal pin with a pad of its net on another part
         self.pad, self.dest, self.nid = {}, {}, {}
@@ -294,7 +299,7 @@ class QfnLanes:
         # (RAIL_WAYS: a rail's pins -- a supply net with no pour -- are no supply balls of the plan: no via site kept for
         # them, no via to no plane; each run of them side by side gets a way of its own out, from the pin of the run
         # nearest the net's pad elsewhere, the way another net's ball gets out of a ball array)
-        self.rail_runs = self.read_rail_runs(pcb, plane_nets) if RAIL_WAYS else {}
+        self.rail_runs = self.read_rail_runs(pcb, plane_nets) if RAIL_WAYS and only is None else {}
         rail_pads = {(ref, pn_) for _n, p_, _q in self.rail_runs.values() for pn_ in self._run_pins[p_.pad_number]}
         FL.prepare(R, pcb, self.layers, rules, bus_pads | rail_pads, plane_nets, 1.0)
         R.s_of, R.toward, R.P = LG.ring(R)

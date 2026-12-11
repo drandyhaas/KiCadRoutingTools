@@ -948,11 +948,18 @@ class QfnArray(Array):
     rail's (more than one pin of the part, no pour) -- where the part leaves a via beside it: inward, the first point
     on its axis past the pins' inner ends whose sites (the diagonals, m on) a via of its net fits on; else outward the
     same way; its stub from the pad to that point is the part's copper (read as a pad's). The exposed pad's ball is its
-    middle; a pad the board already joins to its net by a via in it is served (no plan of the array's)."""
+    middle; a pad the board already joins to its net by a via in it is served (no plan of the array's).
+    HELD (`held`, with `lanes` some of the part's lanes): the part's other copper -- every other lane's, the supply
+    copper -- already stands on the board, laid by an earlier lattice of the part: every pin but `lanes`' is a pad and
+    nothing more (no stub, no service of the array's: served), the fan's pattern still read off every lane the part
+    has, and the lattice inside `box` (x0, y0, x1, y1), that earlier lattice's: no lane laid past the boundary the part's
+    other lanes leave by. Its tracks (`held_tracks`, the parser's Segments) are read here, each against the points near
+    it (_hold_tracks), not by lattice_ends.prepare against every point of the lattice."""
     kind = 'qfn'
     shares_sites = True
 
-    def __init__(self, pcb, ref, layers, rules, other_c, pairs=False, geo=None, lanes=None, dests=None, partners=None):
+    def __init__(self, pcb, ref, layers, rules, other_c, pairs=False, geo=None, lanes=None, dests=None, partners=None,
+                 held=False, box=None, held_tracks=()):
         self.ref, self.layers = ref, layers
         fp = pcb.footprints[ref]
         self.pads = list(fp.pads)
@@ -990,13 +997,16 @@ class QfnArray(Array):
         self.supply_nets = zone_nets | ({ep.net_id} if ep is not None and ep.net_id else set()) \
             | {n for n, c_ in cnt.items() if c_ > 1}
         self.pin_face = {p.pad_number: f for f, ps in faces.items() for p in ps}
-        if lanes is None:
-            # (a lane is a signal pin's whose net has a pad on another part -- the lanes QfnLanes lays: a pin whose net
-            # has no pad elsewhere -- a no-connect pin with a net of its own -- has no lane, and so no corridor: its
-            # pad keeps every lane off as every other pad does)
-            lanes = {p.pad_number for ps in faces.values() for p in ps if p.net_id and p.net_id not in self.supply_nets
-                     and any(q.component_ref != ref for q in (pcb.nets[p.net_id].pads if p.net_id in pcb.nets else ()))}
-        self.lane_pins = set(lanes)
+        # (a lane is a signal pin's whose net has a pad on another part -- the lanes QfnLanes lays: a pin whose net
+        # has no pad elsewhere -- a no-connect pin with a net of its own -- has no lane, and so no corridor: its
+        # pad keeps every lane off as every other pad does)
+        every = {p.pad_number for ps in faces.values() for p in ps if p.net_id and p.net_id not in self.supply_nets
+                 and any(q.component_ref != ref for q in (pcb.nets[p.net_id].pads if p.net_id in pcb.nets else ()))}
+        self.lane_pins = set(every if lanes is None else lanes)
+        self.held = bool(held)
+        # (the pins the fan's pattern is read off: every lane's, a held lattice's too -- its lanes' vias stand where the
+        # part's whole fan puts them)
+        self.pattern_pins = every if self.held else self.lane_pins
         # ---- THE BOUNDARY, a side at a time: past the rows' outer ends by the fan's depth at least; out to the room the
         # board leaves clear in front of the side, as far as twice the fan's depth -- and, where `dests` are given (each
         # signal pin's destination), a lane's pitch more for every lane bound for that side from another: the room to
@@ -1065,6 +1075,13 @@ class QfnArray(Array):
             return m * (int(math.floor(k_ + 1e-9)) if b_ > D2 + 1e-9 and math.floor(k_ + 1e-9) * m * s_ >= D2 - 1e-9
                         else int(math.ceil(k_)))
         N_ = {f: snap(self.bounds[f], R0_[f] + D_[f], sx if f in 'WE' else sy) for f in 'NESW'}
+        if box is not None:
+            # (HELD: inside the earlier lattice's box -- the boundary its lanes leave by -- each face on the last via
+            # site's line that stands within it)
+            lim = {'W': cx - box[0], 'E': box[2] - cx, 'N': cy - box[1], 'S': box[3] - cy}
+            N_ = {f: m * int(math.floor((lim[f] + 1e-6) / (m * (sx if f in 'WE' else sy)))) for f in 'NESW'}
+            self.bounds = {f: N_[f] * (sx if f in 'WE' else sy) for f in 'NESW'}
+            self.bound = (max(self.bounds['W'], self.bounds['E']), max(self.bounds['N'], self.bounds['S']))
         self.X = [cx + k * sx for k in range(-N_['W'], N_['E'] + 1)]
         self.Y = [cy + k * sy for k in range(-N_['N'], N_['S'] + 1)]
         self.ni, self.nj = len(self.X), len(self.Y)
@@ -1105,6 +1122,7 @@ class QfnArray(Array):
                            for o in self._on.get(pl, ())
                            if o is not own and abs(o.global_x - xa) < 2 and abs(o.global_y - ya) < 2):
                         cut_.discard(st)
+            self._hold_tracks(held_tracks, rules)
             self.vv = max(via + clr, rules.get('via_drill', 0.0) + rules.get('hole_to_hole', 0.0))
             # ---- each signal pin's START: the segment from its ball straight out to the fan's first row; no other net's
             # via a via's bar off it
@@ -1142,10 +1160,59 @@ class QfnArray(Array):
             for a_ in ('_bnet', '_pinof', '_bdir', '_offs', '_stub_memo', '_sup_pat'):
                 self.__dict__.pop(a_, None)
         self._pat = self._fan_pattern(rules)
-        # (the pads the board already joins to their net: a via of their net in their copper)
-        self.served = frozenset(p.pad_number for p in self.pads if p.net_id and any(
-            v.net_id == p.net_id and abs(v.x - p.global_x) <= p.size_x / 2 and abs(v.y - p.global_y) <= p.size_y / 2
-            for v in pcb.vias))
+        # (the pads the board already joins to their net: a via of their net in their copper -- HELD, every pad but the
+        # lanes': the earlier lattice served them)
+        self.served = frozenset(p.pad_number for p in self.pads if p.net_id and (
+            (self.held and p.pad_number not in self.lane_pins) or any(
+                v.net_id == p.net_id and abs(v.x - p.global_x) <= p.size_x / 2 and abs(v.y - p.global_y) <= p.size_y / 2
+                for v in pcb.vias)))
+
+    def _hold_tracks(self, tracks, rules):
+        """HELD: the tracks the part's earlier lattice laid, read as lattice_ends.prepare reads the board's own -- no
+        point a track's centre stands on within a track and the clearance of one on its layer, no via site within a via
+        and the clearance, no step that passes one nearer than that -- each against the points within that reach of it
+        alone, a window at a time"""
+        if not tracks:
+            return
+        from lattice_ends import seg_dist, seg_gap
+        trk, clr, via = rules['fan_track'], rules['clearance'], rules['via_size']
+        X, Y = np.asarray(self.X, float), np.asarray(self.Y, float)
+        m = self.m
+        for s in tracks:
+            if s.layer not in self.free:
+                continue
+            a, b = (s.start_x, s.start_y), (s.end_x, s.end_y)
+            r_ = s.width / 2 + max(trk, via) / 2 + clr + 1e-3
+            i0, i1 = int(np.searchsorted(X, min(a[0], b[0]) - r_)), int(np.searchsorted(X, max(a[0], b[0]) + r_, side='right'))
+            j0, j1 = int(np.searchsorted(Y, min(a[1], b[1]) - r_)), int(np.searchsorted(Y, max(a[1], b[1]) + r_, side='right'))
+            if i0 < i1 and j0 < j1:
+                gx, gy = np.meshgrid(X[i0:i1], Y[j0:j1], indexing='ij')
+                vx, vy = b[0] - a[0], b[1] - a[1]
+                L2 = vx * vx + vy * vy
+                tt = np.zeros_like(gx) if L2 < 1e-12 else np.clip(((gx - a[0]) * vx + (gy - a[1]) * vy) / L2, 0.0, 1.0)
+                dq = np.hypot(gx - a[0] - tt * vx, gy - a[1] - tt * vy) - s.width / 2
+                ii, jj = np.nonzero(dq < trk / 2 + clr - 1e-6)
+                self.free[s.layer].difference_update(zip((ii + i0).tolist(), (jj + j0).tolist()))
+                ii, jj = np.nonzero(dq < via / 2 + clr - 1e-6)
+                for q in zip((ii + i0).tolist(), (jj + j0).tolist()):
+                    self.site_ok.discard(q)
+                    self.site_nets.pop(q, None)
+            # (...and the step between two points that both clear it, where the step does not: lattice_ends.prepare's)
+            thr_ = s.width / 2 + trk / 2 + clr - 1e-6
+            ia, ib = self.span(0, min(a[0], b[0]) - thr_, max(a[0], b[0]) + thr_, m)
+            ja, jb = self.span(1, min(a[1], b[1]) - thr_, max(a[1], b[1]) + thr_, m)
+            cut = self.cut[s.layer]
+            for i in range(ia, ib + 1):
+                for j in range(ja, jb + 1):
+                    for di, dj in ((1, 0), (0, 1), (m, m), (m, -m)):
+                        p_, q_ = (i, j), (i + di, j + dj)
+                        if not (0 <= q_[0] < self.ni and 0 <= q_[1] < self.nj) or (p_, q_) in cut:
+                            continue
+                        if min(seg_dist(self.xy(p_), a, b), seg_dist(self.xy(q_), a, b)) <= s.width / 2 + 1e-9:
+                            continue
+                        if seg_gap(self.xy(p_), self.xy(q_), a, b) < thr_:
+                            cut.add((p_, q_))
+                            cut.add((q_, p_))
 
     # ---- the lattice's points
     def _pads_near(self, pcb, bx):
@@ -1262,6 +1329,10 @@ class QfnArray(Array):
         for f, ps in [(f_, [p_]) for f_, p_ in order_]:
             for p in ps:
                 _f, (a, c), b0 = self._axis(p)
+                if self.held and p.pad_number not in self.lane_pins:
+                    # (HELD: its copper is the board's already -- a pad, its ball its middle)
+                    way[p.pad_number], dirs[p.pad_number] = 'held', (a, c)
+                    continue
 
                 def walk(sign, b0=b0, a=a, c=c):
                     k = 1
@@ -1392,7 +1463,7 @@ class QfnArray(Array):
         m = self.m
         gv = (m * self.sx, m * self.sy)
         for f, ps in self.geo['faces'].items():
-            ls = [p for p in ps if p.pad_number in self.lane_pins and p.pad_number in self._balls]
+            ls = [p for p in ps if p.pad_number in self.pattern_pins and p.pad_number in self._balls]
             n = len(ls)
             if n == 0:
                 continue
@@ -1414,6 +1485,8 @@ class QfnArray(Array):
                     break
                 step += 1
             for i_, p in enumerate(ls):
+                if p.pad_number not in self.lane_pins:
+                    continue                # (HELD: a lane the board carries already -- its place in the fan alone)
                 u, v = lat[i_] * g_lat, dep[i_] * g_dep
                 q = (self.c[0] + u, self.c[1] + c * v) if ax == 1 else (self.c[0] + a * v, self.c[1] + u)
                 s_ = self.at(q)
@@ -1497,6 +1570,8 @@ class QfnArray(Array):
         p = self._pat.get(b) if hasattr(self, '_pat') else None
         if p is not None:
             return p
+        if self.held and self.way.get(self._pin_of().get(b)) == 'held':
+            return None                     # (HELD: a pin the board serves already wants no site)
         if not hasattr(self, '_sup_pat'):
             self._sup_pat = {}
             net_of = {self._balls[p_.pad_number]: p_.net_id for p_ in self.pads

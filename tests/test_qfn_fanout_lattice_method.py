@@ -32,8 +32,9 @@ it in a shuffled order.
    step's clearance (its copper clears the class); on a lane, at the part's class (the step's does not clear it); a
    class too wide to clear either way leaves the part to the stubs. DRC-clean at the classes where laid.
 12. A KEPT RUNG DECLARES A NET CLASS (the notched part of 8 keeps one): lattice_rung_<part> at the rung's sizes, above
-   every other class in priority, its lanes' nets in it -- this repo's reader gives them its clearance --, the Default
-   class left at the step's clearance (the old writeback lowered it to the rung's), DRC-clean at the declared classes.
+   every other class in priority, the nets of the lanes that took the rung in it -- this repo's reader gives them its
+   clearance -- and no other lane's, the Default class left at the step's clearance (the old writeback lowered it to
+   the rung's), DRC-clean at the declared classes.
 13. --EXTENSION is a floor on how far past the pads the lattice's boundary stands (QfnArray's 'extension' rule): the
    default leaves the boundary where the fan puts it; 4 mm stands it 4 mm out on every face.
 14. A PIN WHOSE NET NO OTHER PART HAS (a no-connect pin with a net of its own): no lane pin, no corridor, no point a
@@ -44,6 +45,14 @@ it in a shuffled order.
    front of the north pads): the lattice at the step's clearance is refused, the class rung takes the class of the
    nets whose pads reach the lattice -- not only the part's own -- and the part is laid at it, DRC-clean at the
    classes. Before, the class rung read the part's own nets alone, none of them classed: the stubs.
+16. LOCAL ESCALATION (the notched part of 8): the part is laid once at the step's sizes, and only the lanes it leaves
+   with no way are laid again at the rungs -- those lanes alone (the later lattices are given exactly their pins), every
+   other lane's copper as the first lattice laid it, at the step's track; the lanes out at a rung at its track. Before,
+   the whole part was laid again at each rung and every lane took the rung.
+17. THE CLASS RUNG, LOCAL (11's 0.2 class on a lane): the lattice at the step's clearance is refused, and only the lanes
+   whose copper breaks the class clearance are laid again at it -- the classed lane among them, not every lane --, every
+   other lane's copper as the step's lattice laid it; DRC-clean at the classes. Before, the whole part was laid again at
+   the class clearance.
 6. A SECOND STEP ON A PART THE LATTICE LAID lays nothing (path `already-laid`, the board passed through), whatever its
    --nets -- the step before recorded the part in the output's project (`qfn_lattice_parts`). The witness: with that
    record taken out of the project the same step tries the lattice again.
@@ -392,8 +401,13 @@ def rung_declared(out, js, spec):
     nc, _ = QF.resolve_class_clearances(pcb)
     lanes = [n for n in {q.net_name for q in pcb.footprints[ref].pads} if n and n.startswith('S')]
     ids = {n.name: i for i, n in pcb.nets.items()}
-    ok('every lane net reads the rung\'s clearance (this repo\'s reader)',
-       all(abs(nc.get(ids[n], -1) - sz['clearance']) < 1e-9 for n in lanes), {n: nc.get(ids[n]) for n in lanes[:4]})
+    pats = {p_['pattern'] for p_ in ns.get('netclass_patterns') or () if p_.get('netclass') == name}
+    took = {n for n in lanes if n in pats}
+    ok('the lanes that took the rung are in its class, and no other lane',
+       took and len(took) == r['rungs'][0]['nets'] and len(took) < len(lanes), (sorted(took), r.get('rungs'), len(lanes)))
+    ok('...which read the rung\'s clearance (this repo\'s reader); every other lane none of its own (the step\'s)',
+       all(abs(nc.get(ids[n], -1) - sz['clearance']) < 1e-9 for n in took) and all(ids[n] not in nc for n in lanes if n not in took),
+       {n: nc.get(ids[n]) for n in lanes[:6]})
     from check_drc import run_drc
     with contextlib.redirect_stdout(io.StringIO()):
         rows = [x for x in run_drc(out, quiet=True, max_print=0, print_summary=False) if not x.get('accepted')]
@@ -611,6 +625,85 @@ def neighbour_class(td, raw, spec):
     ok('DRC-clean at the classes', not rows, [(x.get('type'), x.get('message', '')[:80]) for x in rows[:4]])
 
 
+def recorded(board, spec):
+    """the engine in this process on `board` with every lattice it lays recorded: (board parsed, the engine's copper,
+    the part's path, [(rules, the pins it was given or None, (report, copper))])"""
+    calls = []
+
+    def patch(lay):
+        def rec(b, ref, rules, **kw):
+            got = lay(b, ref, rules, **kw)
+            calls.append((dict(rules), kw.get('only'), got))
+            return got
+        return rec
+    pcb, got, r = in_process(board, spec, patch)
+    return pcb, got, r, calls
+
+
+def cu_of(tracks, vias, nets, keep):
+    """the copper (track and via dicts) of the nets in `nets` (keep) or of every other net (not keep), rounded"""
+    return (sorted((round(t_['start'][0], 5), round(t_['start'][1], 5), round(t_['end'][0], 5), round(t_['end'][1], 5),
+                    round(t_['width'], 5), t_['layer'], t_['net_id']) for t_ in tracks if (t_['net_id'] in nets) == keep),
+            sorted((round(v['x'], 5), round(v['y'], 5), round(v['size'], 5), v['net_id']) for v in vias if (v['net_id'] in nets) == keep))
+
+
+def local_escalation(notch, spec):
+    print('16. local escalation: only the lanes left with no way are laid again at the rungs')
+    from qfn_fanout import lattice_method as LM
+    ref = spec['ref']
+    pcb, (tracks, vias, _failed), r, calls = recorded(notch, spec)
+    ok('the part took the lattice and kept a rung', r.get('path', '').startswith('lattice') and r.get('rungs'), r)
+    if not calls or not r.get('rungs'):
+        return
+    rules0, only0, (rep0, cop0) = calls[0]
+    ok('the first lattice lays every lane, at the step\'s track', only0 is None and abs(rules0['track'] - spec['track']) < 1e-9,
+       (only0, rules0.get('track')))
+    left = set(rep0['no_way'])
+    pins = {q.net_name: q.pad_number for q in pcb.footprints[ref].pads if q.net_id}
+    ok('...and leaves some lanes with no way (the notch), not every one', left and len(left) < rep0['lanes'], (sorted(left), rep0['lanes']))
+    ok('the next lattice is given exactly their pins', len(calls) > 1 and calls[1][1] == {pins[k] for k in left},
+       [c_[1] for c_ in calls[1:3]])
+    ok('...and every later one some of them alone', all(c_[1] and set(c_[1]) <= {pins[k] for k in left} for c_ in calls[1:]),
+       [c_[1] for c_ in calls[1:]])
+    took = {k for g in LM.LAST_RUNGS.values() for k in g['nets']}
+    ok('the lanes that took a rung are among them', took and took <= left, (sorted(took), sorted(left)))
+    ids = {n.name: i for i, n in pcb.nets.items()}
+    lid = {ids[k] for k in left}
+    ok('every other lane\'s copper, and the supply copper, as the first lattice laid it',
+       cu_of(tracks, vias, lid, False) == cu_of(cop0['tracks'], cop0['vias'], lid, False),
+       [len(x) for x in cu_of(tracks, vias, lid, False) + cu_of(cop0['tracks'], cop0['vias'], lid, False)])
+    sz = r['rungs'][0]['sizes']
+    tid = {ids[k] for k in took}
+    ws = {round(t_['width'], 5) for t_ in tracks if t_['net_id'] in tid}
+    ok('...and the lanes out at a rung at its track', ws == {round(sz['track_width'], 5)}, (ws, sz))
+    ok('...the rest at the step\'s', {round(t_['width'], 5) for t_ in cop0['tracks'] if t_['net_id'] not in lid}
+       == {round(spec['track'], 5)}, {round(t_['width'], 5) for t_ in tracks if t_['net_id'] not in lid})
+
+
+def local_class(td, spec):
+    print('17. the class rung, local: the lanes that break the class clearance laid again at it, the rest held')
+    ref = spec['ref']
+    b = os.path.join(td, 'cls_lane.kicad_pcb')
+    run_utils.evidence(b, 'the bench with a 0.05 mm wider class on a lane (11)')
+    pcb, (tracks, vias, _failed), r, calls = recorded(b, spec)
+    cl = r.get('class_lanes') or {}
+    lanes = [n for n in {q.net_name for q in pcb.footprints[ref].pads} if n and n.startswith('S')]
+    with open(b[:-len('.kicad_pcb')] + '.kicad_pro') as fh:
+        wide = next(p_['pattern'] for p_ in json.load(fh)['net_settings']['netclass_patterns'] if p_['netclass'] == 'WIDE')
+    ok('refused at the step\'s clearance, laid at the class -- the lanes it names alone', r.get('clearance') == 'class'
+       and wide in cl and len(cl) < len(lanes), (r.get('clearance'), cl, len(lanes)))
+    ok('...each at the class clearance', cl and all(abs(c_ - spec['clearance'] - 0.05) < 1e-9 for c_ in cl.values()), cl)
+    if not calls:
+        return
+    _rules0, only0, (rep0, cop0) = calls[0]
+    ok('the first lattice laid every lane at the step\'s clearance', only0 is None and abs(_rules0['clearance'] - spec['clearance']) < 1e-9)
+    ids = {n.name: i for i, n in pcb.nets.items()}
+    cid = {ids[k] for k in cl}
+    ok('every other lane\'s copper, and the supply copper, as the step\'s lattice laid it',
+       cu_of(tracks, vias, cid, False) == cu_of(cop0['tracks'], cop0['vias'], cid, False))
+    ok('...and the classed lane\'s laid again', cu_of(tracks, vias, {ids[wide]}, True) != cu_of(cop0['tracks'], cop0['vias'], {ids[wide]}, True))
+
+
 def main():
     with tempfile.TemporaryDirectory() as td:
         raw, spec = bench(td)
@@ -624,8 +717,10 @@ def main():
         pad_override(raw, spec)
         notch_out, notch_js = notched(td, raw, spec)
         rung_declared(notch_out, notch_js, spec)
+        local_escalation(os.path.join(td, 'notch.kicad_pcb'), spec)
         long_pad(td, raw, spec)
         clearance_ladder(td, raw, spec)
+        local_class(td, spec)
         lone_pin(td, raw, spec)
         neighbour_class(td, raw, spec)
     rungs_hold_the_class()

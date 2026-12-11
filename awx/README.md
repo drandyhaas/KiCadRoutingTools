@@ -1914,13 +1914,18 @@ recorded chain, autoroute and the GUI's in-process fanout take it from one
 place, `py_router/qfn_fanout/lattice_method.py`). The step lays the part's
 lattice alone, every lane at once, at the step's sizes: its clearance,
 `--width`, via size and drill, hole-to-hole and board-edge clearance. Where
-lanes are left with no way it lays the lattice again at each smaller rung the
-step's `--escalation` policy allows; a rung it keeps declares a net class of
-its own on the part's lanes' nets (`lattice_rung_<part>`, above every class in
-priority) rather than lowering the Default class. The clearance is a ladder: the step's,
-kept where the copper clears the board at the classes the step leaves; else
-the largest net class of the nets whose pads reach the lattice (the part's own
-and its neighbours') over every lane, no rung below it; else the stub fanout.
+lanes are left with no way it escalates LOCALLY: those lanes alone are laid
+again at each smaller rung the step's `--escalation` policy allows, in turn,
+every other lane and the supply copper held on the board, the clearance kept;
+a lane left with no way at every rung is laid again with the lanes round it
+(`AREA_PITCHES`). Only the lanes that took a rung get its net class
+(`lattice_rung_<part>`, `_2`, ... one a rung, above every class in priority)
+rather than lowering the Default class. The clearance is a ladder: the step's,
+kept where the copper clears the board at the classes the step leaves; else the
+lanes whose copper breaks a class clearance laid again at it, locally, the rest
+held; else (copper no lane carries, the supply's, breaks it) the largest net
+class of the nets whose pads reach the lattice (the part's own and its
+neighbours') over every lane; else the stub fanout.
 The stub fanout is its backup, part by part: a part the lattice cannot model
 (`qfn_geometry` None), a lattice that raises, fails its own audit or does not
 clear the board (its copper dropped), and a via span all take the stub fanout

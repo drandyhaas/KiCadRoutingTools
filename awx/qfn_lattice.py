@@ -133,9 +133,12 @@ def draw(Q, rules, cu):
     return {'tracks': tracks + st_, 'vias': vias + sv_}
 
 
-def lay_part(board, ref, rules, partners=None, ends=None, plan=False, cap_room=False, log=print, cross=None):
+def lay_part(board, ref, rules, partners=None, ends=None, plan=False, cap_room=False, log=print, cross=None, only=None, box=None,
+             held_tracks=()):
     """part `ref`'s lattice laid on `board` (a file, or the board parsed -- read, never changed): (its report, its
-    copper). `cross` {(P net, N net): whether the pair's legs cross here} (lattice_qfn.QfnLanes')"""
+    copper). `cross` {(P net, N net): whether the pair's legs cross here} (lattice_qfn.QfnLanes'). `only` (pad numbers)
+    and `box`: those pins' lanes alone, the board carrying the part's other copper laid by an earlier lattice inside
+    `box` (its report's) -- QfnLanes' HELD; that copper's tracks `held_tracks` (Segments, not on the board)"""
     import lattice_qfn as LQ
     pcb = _quiet_parse(board) if isinstance(board, str) else board
     cu = list(pcb.board_info.copper_layers)
@@ -144,7 +147,8 @@ def lay_part(board, ref, rules, partners=None, ends=None, plan=False, cap_room=F
     LQ.PLAN_TARGETS, LQ.CAP_ROOM = (1 if plan else 0), (1 if cap_room else 0)
     try:
         Q = LQ.QfnLanes(pcb, ref, cu, rules, partners=set(partners) if partners else None,
-                        ends={k: tuple(v) for k, v in ends.items()} if ends else None, log=log, cross=cross)
+                        ends={k: tuple(v) for k, v in ends.items()} if ends else None, log=log, cross=cross, only=only, box=box,
+                        held_tracks=held_tracks)
         worth = Q.solve()
         g = Q.grade()
     finally:
@@ -156,7 +160,7 @@ def lay_part(board, ref, rules, partners=None, ends=None, plan=False, cap_room=F
                rails=dict(ways=len(R.others), laid=sum(1 for k_ in R.others if k_ in R.routes)), audit=len(g['audit']),
                exits={k: [R.routes[Q.name[k]]['exit'][0], *R.xy(R.routes[Q.name[k]]['exit'][1]), R.routes[Q.name[k]]['via'] is not None,
                           R.face_of[R.routes[Q.name[k]]['exit'][1]]] for k in Q.lanes if Q.name[k] in R.routes},
-               box=[*R.xy((0, 0)), *R.xy((R.ni - 1, R.nj - 1))])
+               box=[*R.xy((0, 0)), *R.xy((R.ni - 1, R.nj - 1))], pins={k: Q.pad[k].pad_number for k in Q.lanes})
     if g.get('pairs'):
         rep['pairs'] = g['pairs']
     return rep, draw(Q, rules, cu)
