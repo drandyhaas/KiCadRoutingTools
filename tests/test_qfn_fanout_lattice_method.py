@@ -34,6 +34,8 @@ it in a shuffled order.
 12. A KEPT RUNG DECLARES A NET CLASS (the notched part of 8 keeps one): lattice_rung_<part> at the rung's sizes, above
    every other class in priority, its lanes' nets in it -- this repo's reader gives them its clearance --, the Default
    class left at the step's clearance (the old writeback lowered it to the rung's), DRC-clean at the declared classes.
+13. --EXTENSION is a floor on how far past the pads the lattice's boundary stands (QfnArray's 'extension' rule): the
+   default leaves the boundary where the fan puts it; 4 mm stands it 4 mm out on every face.
 6. A SECOND STEP ON A PART THE LATTICE LAID lays nothing (path `already-laid`, the board passed through), whatever its
    --nets -- the step before recorded the part in the output's project (`qfn_lattice_parts`). The witness: with that
    record taken out of the project the same step tries the lattice again.
@@ -482,6 +484,29 @@ def clearance_ladder(td, raw, spec):
         ok(f'{tag}: DRC-clean at the classes', not rows, [(x.get('type'), x.get('message', '')[:80]) for x in rows[:4]])
 
 
+def extension_floor(raw, spec):
+    print('13. --extension: a floor on how far past the pads the lattice\'s boundary stands')
+    import lattice_array as RE
+    from qfn_fanout.lattice_method import _lattice_modules
+    QL, _ = _lattice_modules()
+    pcb = parse(raw)
+    ref = spec['ref']
+    sz = dict(clearance=spec['clearance'], track_width=spec['track'], via_diameter=spec['via'], via_drill=spec['drill'])
+
+    def bounds(ext):
+        r = QL.lattice_rules(sz, QL.grid_for(pcb, ref), {})
+        if ext is not None:
+            r['extension'] = ext
+        with contextlib.redirect_stdout(io.StringIO()):
+            Q = RE.QfnArray(pcb, ref, list(pcb.board_info.copper_layers), r, (0.0, 0.0))
+        r0 = Q.geo['r0']
+        return {f: Q.bounds[f] - r0.get(f, max(r0.values())) for f in 'NESW'}
+    b0, b_small, b_far = bounds(None), bounds(0.05), bounds(4.0)
+    ok('the default extension leaves the boundary where it was', b_small == b0, (b0, b_small))
+    ok('a 4 mm extension stands the boundary 4 mm past the pads on every face', all(v >= 4.0 - 1e-9 for v in b_far.values()), b_far)
+    ok('...which the fan alone did not', any(v < 4.0 - 1e-9 for v in b0.values()), b0)
+
+
 def main():
     with tempfile.TemporaryDirectory() as td:
         raw, spec = bench(td)
@@ -498,6 +523,9 @@ def main():
         long_pad(td, raw, spec)
         clearance_ladder(td, raw, spec)
     rungs_hold_the_class()
+    with tempfile.TemporaryDirectory() as td:
+        raw, spec = bench(td)
+        extension_floor(raw, spec)
     print(f'\n{len(FAILS)} failure(s)' + (': ' + '; '.join(FAILS) if FAILS else ''))
     return 1 if FAILS else 0
 

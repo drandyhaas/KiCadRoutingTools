@@ -3633,9 +3633,11 @@ def main():
                              "not clear the board, the lanes it leaves with no way out "
                              "(qfn_fanout/lattice_method.py). A part the lattice laid in an "
                              "earlier step is not laid again. Default: the KICAD_QFN_METHOD "
-                             "knob, else stubs. In lattice mode --nets, --grid-step, "
-                             "--escape-method, --allow-via-in-pad, --power-nets, --extension "
-                             "and --layer are not read (the run says which it was given).")
+                             "knob, else stubs. In lattice mode --extension is a floor on "
+                             "how far past the pads the lattice's boundary stands, and "
+                             "--nets, --grid-step, --escape-method, --allow-via-in-pad, "
+                             "--power-nets and --layer are not read (the run says which it "
+                             "was given).")
     __import__('via_span').add_cli_flags(parser, "Drop the escape vias")
     parser.add_argument('--via-size', type=float, default=None,
                         help="Underpad escape via outer diameter (mm, default the board's "

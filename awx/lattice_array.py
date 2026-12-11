@@ -1044,7 +1044,10 @@ class QfnArray(Array):
             tf = ('E' if dx > 0 else 'W') if abs(dx) >= abs(dy) else ('S' if dy > 0 else 'N')
             if tf != self.pin_face_of(faces)[pn]:
                 self.bring[tf] += 1
-        g_ = {f: max(D_[f], min(clear_[f], 2 * D_[f] + self.bring[f] * lane_w)) for f in 'NESW'}
+        # (rules 'extension': a floor on how far past the pads the boundary stands -- qfn_fanout's --extension, the
+        # lanes' reach out of the part before the route beyond takes them)
+        ext_ = float(rules.get('extension') or 0.0)
+        g_ = {f: max(D_[f], ext_, min(clear_[f], 2 * D_[f] + self.bring[f] * lane_w)) for f in 'NESW'}
         self.bounds = {f: R0_[f] + g_[f] for f in 'NESW'}
         self.bound = (max(self.bounds['W'], self.bounds['E']), max(self.bounds['N'], self.bounds['S']))
         # (on the lattice: out to the fan's depth at least, so up; where the clear room sets it, down -- the border's

@@ -1924,8 +1924,9 @@ clear the board (its copper dropped), and a via span all take the stub fanout
 as `--method stubs` would; the lanes the lattice leaves with no way get the stub
 fanout for their nets alone, kept where each net's stubs clear the lattice's
 copper. The step's `--nets`, `--grid-step`, `--escape-method`,
-`--allow-via-in-pad`, `--power-nets`, `--extension` and `--layer` are the stub
-fanout's and are not read; the step names the ones it was given. A part the
+`--allow-via-in-pad`, `--power-nets` and `--layer` are the stub fanout's and
+are not read; the step names the ones it was given. `--extension` is a floor on
+how far past the pads the boundary stands (QfnArray's `extension` rule). A part the
 lattice laid is recorded (`qfn_lattice_parts` in the board's records), and a
 later `qfn_fanout` step on it lays nothing. Each part's path is a
 `QFN_FANOUT_PATH` line and a JSON_SUMMARY `fanout_paths` entry: `lattice`,

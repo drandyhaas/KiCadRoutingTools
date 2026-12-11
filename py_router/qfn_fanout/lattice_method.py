@@ -24,8 +24,9 @@ on it -- a chain fans a part more than once, with other nets -- lays nothing. It
 (or the part's net class, the ladder below), track width, via size and drill, the hole-to-hole and board-edge
 clearances; where lanes are left with no way it is laid again at each smaller rung the step's escalation policy allows
 (``fab_tiers.escalation_rungs``: none under ``off``), the first that leaves none kept, else the fewest.
-The stub fanout's own settings -- its ``--nets``, ``--grid-step``, ``--escape-method``, ``--allow-via-in-pad``,
-``--power-nets``, ``--extension``, ``--layer`` -- are not read, and the step says which it was given.
+The step's ``--extension`` is a floor on how far past the pads the lattice's boundary stands (QfnArray's ``extension``
+rule). The stub fanout's own settings -- its ``--nets``, ``--grid-step``, ``--escape-method``, ``--allow-via-in-pad``,
+``--power-nets``, ``--layer`` -- are not read, and the step says which it was given.
 
 Each part's path is said on a ``QFN_FANOUT_PATH`` line and published in ``LAST_PARTS`` (JSON_SUMMARY
 ``fanout_paths``): ``lattice``, ``lattice+stubs``, ``stubs`` (with its ``fallback``: unmodelled / error / audit /
@@ -148,8 +149,6 @@ def ignored_settings(footprint, a):
         out.append('--allow-via-in-pad')
     if a.get('power_nets'):
         out.append('--power-nets ' + ' '.join(a['power_nets'])[:80])
-    if a.get('extension') is not None and abs(a['extension'] - RD.QFN_EXTENSION) > 1e-9:
-        out.append(f"--extension {a['extension']:g}")
     if a.get('layer') and a['layer'] != footprint.layer:
         out.append(f"--layer {a['layer']}")
     return out
@@ -531,16 +530,24 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
     names = {n.name: nid for nid, n in pcb_data.nets.items()}
     quiet = lambda *_a, **_k: None                                  # noqa: E731
 
+    # (the step's --extension: a floor on how far past the pads the lattice's boundary stands -- QfnArray's
+    # 'extension' rule)
+    ext = float(a.get('extension') or 0.0)
+
+    def rules_at(sz, **kw):
+        r_ = QL.lattice_rules(sz, grid, board_rules, **kw)
+        r_['extension'] = ext
+        return r_
+
     def lay(sizes, floor):
         """the lattice at `sizes`, and where it leaves lanes with no way at each rung the step's policy gives (the
         clearance never below `floor`), the first that leaves none kept, else the fewest: (report, copper, rung)"""
         with contextlib.redirect_stdout(io.StringIO()), _ledger_kept():
-            rep_, cop_ = QL.lay_part(pcb_data, ref, QL.lattice_rules(sizes, grid, board_rules), plan=True, log=quiet)
+            rep_, cop_ = QL.lay_part(pcb_data, ref, rules_at(sizes), plan=True, log=quiet)
             used_ = None
             if rep_['no_way']:
                 for sz in _rungs(n_cu, sizes, floor):
-                    g2 = QL.lay_part(pcb_data, ref, QL.lattice_rules(sz, grid, board_rules,
-                                                                     handoff=sizes['clearance'] + sizes['track_width']),
+                    g2 = QL.lay_part(pcb_data, ref, rules_at(sz, handoff=sizes['clearance'] + sizes['track_width']),
                                      plan=True, log=quiet)
                     if len(g2[0]['no_way']) < len(rep_['no_way']):
                         (rep_, cop_), used_ = g2, sz

@@ -191,8 +191,9 @@ A part the lattice laid is recorded (`kicad_routing_tools.qfn_lattice_parts`,
 carried down the chain with the project and the board), and a later
 `qfn_fanout` step on that part lays nothing. The stub fanout's own settings
 (`--nets`, `--grid-step`, `--escape-method`, `--allow-via-in-pad`,
-`--power-nets`, `--extension`, `--layer`) are not read; the step says which it
-was given (`lattice_ignored`). Each part's path is printed
+`--power-nets`, `--layer`) are not read; the step says which it was given
+(`lattice_ignored`). `--extension` is read as a floor on how far past the pads
+the lattice's boundary stands. Each part's path is printed
 (`QFN_FANOUT_PATH U1: lattice -- ...`) and published in JSON_SUMMARY
 `fanout_paths`: `lattice`, `lattice+stubs`, `stubs` with its `fallback`
 (`unmodelled`, `error`, `audit`, `clearance`, `via-span`), or `already-laid`;
