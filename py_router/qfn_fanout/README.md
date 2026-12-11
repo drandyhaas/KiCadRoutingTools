@@ -164,8 +164,17 @@ largest net class of the part's own nets over every lane; else it goes to the
 stub fanout (`fanout_paths`' `clearance`: `step` or `class`). Where
 it leaves lanes with no way it is laid again at each smaller rung the step's
 `--escalation` policy allows (none under `off`), the clearance never below the
-part's net class; the narrowing is disclosed in `design_rules` and written back
-as the floors are.
+part's net class; the narrowing is disclosed in `design_rules`. A kept rung
+declares a net class of its own on the part's lanes' nets (`lattice_rung_<part>`,
+one per source class: the net's own class copied with the laid track, via and
+drill, and with the rung's clearance where the net has no class of its own),
+above every class in priority, so KiCad and this repo's readers both resolve
+the lanes to it; the Default class is not lowered for it. KiCad has no class
+of its own for the minimum clearance, hole clearance, track width, via and
+drill, so those Board Setup minimums are lowered to the rung class's. Both
+fronts declare it at their floor writeback (`declare_rung_classes`,
+`result_apply.declare_lattice_rungs_live`); JSON_SUMMARY
+`lattice_rung_classes` names them.
 
 The stub fanout is the backup, part by part:
 

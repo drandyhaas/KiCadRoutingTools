@@ -620,6 +620,82 @@ def apply_classes(board, rows, pcbnew):
     return changes
 
 
+def _live_class_dict(nc):
+    """A live NETCLASS as a .kicad_pro spells a class: each size it sets (mm) and its priority."""
+    out = {}
+    for key, setter in _CLASS_SETTERS:
+        getter = 'G' + setter[1:]
+        has = 'Has' + setter[3:]
+        try:
+            if hasattr(nc, has) and not getattr(nc, has)():
+                continue
+            if hasattr(nc, getter):
+                out[key] = getattr(nc, getter)() / 1e6
+        except Exception:                                       # noqa: BLE001
+            pass
+    try:
+        out['priority'] = int(nc.GetPriority())
+    except Exception:                                           # noqa: BLE001
+        pass
+    return out
+
+
+def declare_lattice_rungs_live(board, rungs, pcbnew):
+    """The GUI's half of a kept QFN lattice rung (qfn_fanout.lattice_method.LAST_RUNGS), at the fanout tab's floor
+    writeback: the same plan the CLI declares in its project (lattice_method.plan_rung_classes), made on the live
+    board -- each rung class created with its sizes and priority, each lane net put in it by a pattern of its own,
+    and the design settings' minimums no higher. Returns change strings."""
+    from qfn_fanout.lattice_method import plan_rung_classes
+    from kicad_parser import mm_to_iu
+    ns = _net_settings(board)
+    if ns is None or not rungs:
+        return []
+    changes = []
+    try:
+        classes = {'Default': _live_class_dict(ns.GetDefaultNetclass())}
+        for name, nc in ns.GetNetclasses().items():
+            classes[str(name)] = _live_class_dict(nc)
+        members = {}
+        for r in rungs.values():
+            for net in r['nets']:
+                eff = str(ns.GetEffectiveNetClass(net).GetName())
+                members[net] = [c.strip() for c in eff.split(',') if c.strip() and c.strip() != 'Default']
+        plan = plan_rung_classes(classes, members, rungs)
+        for c in plan['classes']:
+            name = c['name']
+            nc = ns.GetNetClassByName(name) if ns.HasNetclass(name) else pcbnew.NETCLASS(name)
+            for key, setter in _CLASS_SETTERS:
+                if isinstance(c.get(key), (int, float)) and hasattr(nc, setter):
+                    getattr(nc, setter)(mm_to_iu(c[key]))
+            nc.SetPriority(int(c['priority']))
+            if not ns.HasNetclass(name):
+                ns.SetNetclass(name, nc)
+                _CREATED.append(nc)
+        for pat, name in plan['patterns']:
+            ns.SetNetclassPatternAssignment(pat, name)
+        from fix_kicad_drc_settings import LIVE_RULE_ATTR
+        bds = board.GetDesignSettings()
+        for key, val in plan['floors'].items():
+            attr = LIVE_RULE_ATTR.get(key) or {'min_via_annular_width': 'm_ViasMinAnnularWidth',
+                                               'min_hole_clearance': 'm_HoleClearance'}.get(key)
+            if attr and hasattr(bds, attr) and getattr(bds, attr) > mm_to_iu(val):
+                setattr(bds, attr, mm_to_iu(val))
+        ns.ClearAllCaches()
+        try:
+            board.SynchronizeNetsAndNetClasses(False)
+        except Exception:                                       # noqa: BLE001
+            pass
+        for c in plan['classes']:
+            n_ = sum(1 for _p, cn in plan['patterns'] if cn == c['name'])
+            msg = (f"QFN lattice rung: net class {c['name']} on {n_} net(s) -- clearance {c['clearance']:g}, track "
+                   f"{c['track_width']:g}, via {c['via_diameter']:g}/{c['via_drill']:g} (priority {c['priority']})")
+            print(msg)
+            changes.append(msg)
+    except Exception as e:                                      # noqa: BLE001
+        print(f"(the lattice rung's net class was not declared on the live board: {e} -- declare it in Board Setup)")
+    return changes
+
+
 # -------------------------------------------------------------- the whole
 
 NOTHING_TO_CHANGE = ("Nothing to change: the open board already matches the "

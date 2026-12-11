@@ -31,6 +31,9 @@ it in a shuffled order.
 11. THE CLEARANCE LADDER: a class a little wider than the step's on the part's exposed pad's net leaves the part laid at the
    step's clearance (its copper clears the class); on a lane, at the part's class (the step's does not clear it); a
    class too wide to clear either way leaves the part to the stubs. DRC-clean at the classes where laid.
+12. A KEPT RUNG DECLARES A NET CLASS (the notched part of 8 keeps one): lattice_rung_<part> at the rung's sizes, above
+   every other class in priority, its lanes' nets in it -- this repo's reader gives them its clearance --, the Default
+   class left at the step's clearance (the old writeback lowered it to the rung's), DRC-clean at the declared classes.
 6. A SECOND STEP ON A PART THE LATTICE LAID lays nothing (path `already-laid`, the board passed through), whatever its
    --nets -- the step before recorded the part in the output's project (`qfn_lattice_parts`). The witness: with that
    record taken out of the project the same step tries the lattice again.
@@ -345,6 +348,46 @@ def notched(td, raw, spec):
                                    max_print=0, print_summary=False) if not x.get('accepted')]
     ok('DRC-clean at the floor it wrote, the board edge too', not rows,
        [(x.get('type'), x.get('message', '')[:80]) for x in rows[:4]])
+    return out, js
+
+
+def rung_declared(out, js, spec):
+    print('12. a kept rung declares a net class of its own on the part\'s lanes')
+    ref = spec['ref']
+    r = path_of(js, ref)
+    ok('the notched part kept a rung', bool(r.get('escalated')), r)
+    if not r.get('escalated'):
+        return
+    with open(out[:-len('.kicad_pcb')] + '.kicad_pro') as fh:
+        pj = json.load(fh)
+    ns = pj['net_settings']
+    cls = {c['name']: c for c in ns['classes']}
+    name = f'lattice_rung_{ref}'
+    rung = cls.get(name) or {}
+    ok('the rung\'s class is declared, named in the summary', rung and name in (js.get('lattice_rung_classes') or {}).get(ref, []),
+       (sorted(cls), js.get('lattice_rung_classes')))
+    sz = r['escalated']
+    ok('...at the rung\'s sizes', rung and all(abs(rung[q] - sz[k]) < 1e-9 for q, k in (
+        ('clearance', 'clearance'), ('track_width', 'track_width'), ('via_diameter', 'via_diameter'), ('via_drill', 'via_drill'))),
+       (rung, sz))
+    others = [c.get('priority') for n, c in cls.items() if n != name and isinstance(c.get('priority'), (int, float))
+              and n != 'Default']
+    ok('...above every other class in priority', isinstance(rung.get('priority'), int) and all(rung['priority'] < o for o in others),
+       (rung.get('priority'), others))
+    d0 = cls.get('Default') or {}
+    ok('the Default class is left at the step\'s clearance (not lowered to the rung)',
+       abs(float(d0.get('clearance', 0)) - spec['clearance']) < 1e-9, d0.get('clearance'))
+    pcb = parse(out)
+    import qfn_fanout as QF
+    nc, _ = QF.resolve_class_clearances(pcb)
+    lanes = [n for n in {q.net_name for q in pcb.footprints[ref].pads} if n and n.startswith('S')]
+    ids = {n.name: i for i, n in pcb.nets.items()}
+    ok('every lane net reads the rung\'s clearance (this repo\'s reader)',
+       all(abs(nc.get(ids[n], -1) - sz['clearance']) < 1e-9 for n in lanes), {n: nc.get(ids[n]) for n in lanes[:4]})
+    from check_drc import run_drc
+    with contextlib.redirect_stdout(io.StringIO()):
+        rows = [x for x in run_drc(out, quiet=True, max_print=0, print_summary=False) if not x.get('accepted')]
+    ok('DRC-clean at the declared classes', not rows, [(x.get('type'), x.get('message', '')[:80]) for x in rows[:4]])
 
 
 def long_pad(td, raw, spec):
@@ -450,7 +493,8 @@ def main():
         lattice_raises(raw, spec)
         second_step(td, spec, laid)
         pad_override(raw, spec)
-        notched(td, raw, spec)
+        notch_out, notch_js = notched(td, raw, spec)
+        rung_declared(notch_out, notch_js, spec)
         long_pad(td, raw, spec)
         clearance_ladder(td, raw, spec)
     rungs_hold_the_class()

@@ -102,6 +102,10 @@ REGISTRY = {
     # later fanout step lays them no more: qfn_fanout's main persists them into
     # the output project, the GUI at the same two step boundaries as #678's.
     'persist_qfn_lattice_parts': ['_write_drc_floors', 'update_live_drc_floors'],
+    # A rung the QFN lattice method kept: qfn_fanout's main declares its net
+    # class in the output project after the floor writeback; the fanout tab's
+    # apply declares the same plan on the live board at its writeback.
+    'declare_rung_classes': ['declare_lattice_rungs_live'],
     # #1807: the improvement gate's record of a step's net trade (the gate
     # notes it inside batch_route on both fronts); route.py's main persists it
     # into the output project, the Route tab's apply and the shared GUI record

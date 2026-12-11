@@ -1912,7 +1912,9 @@ place, `py_router/qfn_fanout/lattice_method.py`). The step lays the part's
 lattice alone, every lane at once, at the step's sizes: its clearance,
 `--width`, via size and drill, hole-to-hole and board-edge clearance. Where
 lanes are left with no way it lays the lattice again at each smaller rung the
-step's `--escalation` policy allows. The clearance is a ladder: the step's,
+step's `--escalation` policy allows; a rung it keeps declares a net class of
+its own on the part's lanes' nets (`lattice_rung_<part>`, above every class in
+priority) rather than lowering the Default class. The clearance is a ladder: the step's,
 kept where the copper clears the board at the classes the step leaves; else
 the largest net class of the part's nets over every lane, no rung below it;
 else the stub fanout.

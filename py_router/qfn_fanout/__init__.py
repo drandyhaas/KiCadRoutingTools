@@ -4032,6 +4032,22 @@ def main():
                                       consume_qfn_lattice_parts())
         except Exception as _e:
             print(f"  (skipped the QFN lattice parts record: {_e})")
+    # a rung the lattice method kept: the net class it declares on the part's
+    # lanes' nets (qfn_fanout.lattice_method), the Board Setup minimums no
+    # higher -- after the floor writeback, which leaves those lanes out
+    from qfn_fanout import lattice_method as _lm_r
+    _rung_plan = {}
+    if out_path and os.path.isfile(out_path) and _lm_r.LAST_RUNGS:
+        if getattr(args, 'no_fix_drc_settings', False):
+            print("  (--no-fix-drc-settings: the lattice rung's net class is not "
+                  "declared; declare it in Board Setup)")
+        else:
+            try:
+                from protected_nets import pro_path_for_board as _ppb_r
+                _rung_plan = _lm_r.declare_rung_classes(_ppb_r(out_path),
+                                                        _lm_r.LAST_RUNGS)
+            except Exception as _e:
+                print(f"  (the lattice rung's net class was not declared: {_e})")
     # After the writeback, so the grade reads the project as written: its
     # Default floor and (#1529) its net classes, as check_drc does.
     drc_grazes = {}
@@ -4100,6 +4116,9 @@ def main():
     summary['fanout_paths'] = {k: dict(v) for k, v in _lm.LAST_PARTS.items()}
     if summary['fanout_method'] == 'lattice':
         summary['lattice_ignored'] = list(_lm.LAST_IGNORED)
+    if _rung_plan:
+        # the net classes a kept rung declared: {part: [class names]}
+        summary['lattice_rung_classes'] = _rung_plan.get('names', {})
     if LAST_UNDERPAD_REPORT:
         summary['via_in_pad'] = LAST_UNDERPAD_REPORT.get('via_in_pad', 0)
         summary['via_in_pad_clamped'] = LAST_UNDERPAD_REPORT.get('clamped', 0)

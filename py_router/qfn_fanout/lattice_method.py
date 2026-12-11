@@ -49,8 +49,12 @@ SIZE_KEYS = ('clearance', 'track_width', 'via_diameter', 'via_drill')
 LAST_PARTS = {}
 #: The stub fanout's settings the last lattice run was given and did not read, as '--flag value' strings.
 LAST_IGNORED = []
-#: The sizes the last lattice run's copper was laid at, where an escalation kept a smaller rung (else {}): SIZE_KEYS.
-LAST_SIZES_USED = {}
+#: The rungs the last run kept: {ref: {'sizes': SIZE_KEYS, 'nets': [lane net names], 'net_ids': [...]}} -- the net
+#: class each front declares on those nets at its writeback (declare_rung_classes, and the GUI's
+#: result_apply.declare_lattice_rungs_live), instead of lowering the board-wide floors.
+LAST_RUNGS = {}
+#: The prefix of a rung's net class.
+RUNG_CLASS = 'lattice_rung'
 
 _AWX = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), 'awx')
 
@@ -157,10 +161,129 @@ def written_sizes(tracks, vias, track_width, via_size, via_drill):
     class width, a rung an escalation kept). Both fronts call it."""
     if not any(r.get('path', '').startswith('lattice') for r in LAST_PARTS.values()):
         return track_width, via_size, via_drill
+    # (a kept rung's lanes are no statement about the board's floors: their net class says what they were laid at)
+    rung = {n for r in LAST_RUNGS.values() for n in r.get('net_ids') or ()}
+    tracks = [t for t in tracks if t.get('net_id') not in rung]
+    vias = [v for v in vias if v.get('net_id') not in rung]
     tw = min([track_width] + [t['width'] for t in tracks if t.get('width')]) if track_width is not None else None
     vs = min([via_size] + [v['size'] for v in vias if v.get('size')]) if via_size is not None else None
     vd = min([via_drill] + [v['drill'] for v in vias if v.get('drill')]) if via_drill is not None else None
     return tw, vs, vd
+
+
+# --------------------------------------------------------------------------- a kept rung's net class
+_REGEX_SPECIAL = set('\\^$.|?*+()[]{}')
+
+
+def exact_net_pattern(name):
+    """a netclass pattern that puts the net `name` alone in its class: its regular-expression reading, every special
+    character escaped -- KiCad reads a pattern as a wildcard and as an anchored regular expression
+    (design_rules.netclass_pattern_matches reads it the same way)"""
+    return ''.join('\\' + ch if ch in _REGEX_SPECIAL else ch for ch in name)
+
+
+def _prio(c):
+    v = (c or {}).get('priority')
+    return v if isinstance(v, (int, float)) else 2 ** 31
+
+
+def plan_rung_classes(classes, members, rungs):
+    """THE NET CLASS A KEPT RUNG DECLARES, one per part and source class. `classes` {name: the class's settings as a
+    .kicad_pro spells them (clearance, track_width, via_diameter, via_drill, priority, diff_pair_width, ...)} with
+    Default; `members` {net: its classes but Default}; `rungs` LAST_RUNGS. Each lane net's class is its own (the
+    highest-priority one it is in, else Default) copied with the laid track, via and drill where they are smaller,
+    under a priority above every class of the board, so KiCad resolves the net to it. The clearance is lowered to the
+    rung's only for a net of no class of its own: a net in a class keeps that class (any membership it has) in every
+    reader -- this repo's take the largest of a net's classes, KiCad the highest priority -- so its rung class keeps
+    the class's clearance, and the two agree. Returns {'classes': [class dicts], 'patterns': [(pattern, class)],
+    'floors': {rule: mm}, 'names': {ref: [class names]}}"""
+    nxt = int(min([_prio(c) for n, c in classes.items() if n != 'Default'] + [0])) - 1
+    made, pats, names = {}, [], {}
+    d0 = classes.get('Default') or {}
+    for ref in sorted(rungs):
+        sz = rungs[ref]['sizes']
+        for net in rungs[ref]['nets']:
+            mem = sorted((c for c in members.get(net) or () if c in classes and c != 'Default'),
+                         key=lambda c: (_prio(classes[c]), c))
+            src = mem[0] if mem else 'Default'
+            name = f'{RUNG_CLASS}_{ref}' + ('' if src == 'Default' else f'_{src}')
+            if name not in made:
+                base = dict(classes.get(src) or d0)
+                c = dict(base, name=name, priority=nxt)
+                nxt -= 1
+                for q in ('track_width', 'via_diameter', 'via_drill'):
+                    c[q] = round(min(float(base.get(q, sz[q])), sz[q]), 6)
+                c['clearance'] = round(min(float(base.get('clearance', sz['clearance'])), sz['clearance']), 6) \
+                    if src == 'Default' else float(base.get('clearance', d0.get('clearance', sz['clearance'])))
+                made[name] = c
+                names.setdefault(ref, []).append(name)
+            pats.append((exact_net_pattern(net), name))
+    floors = {}
+    if made:
+        cs = list(made.values())
+        # (KiCad grades a class's clearance only between two nets; the minimums below are the board's own -- it has no
+        # class of them -- and its minimum clearance and hole clearance are floors under every class: no higher than
+        # the rung classes, or KiCad grades their copper at the board's)
+        floors = {'min_clearance': min(c['clearance'] for c in cs), 'min_hole_clearance': min(c['clearance'] for c in cs),
+                  'min_track_width': min(c['track_width'] for c in cs),
+                  'min_via_diameter': min(c['via_diameter'] for c in cs),
+                  'min_through_hole_diameter': min(c['via_drill'] for c in cs),
+                  'min_via_annular_width': round(min((c['via_diameter'] - c['via_drill']) / 2 for c in cs), 6)}
+    return {'classes': list(made.values()), 'patterns': pats, 'floors': floors, 'names': names}
+
+
+def declare_rung_classes(pro_path, rungs, verbose=True):
+    """The CLI's half of a kept rung (qfn_fanout's main, after the floor writeback): plan_rung_classes on the project
+    at `pro_path`, its classes added (one of the same name replaced), each lane net put in its class by a pattern of
+    its own, and the Board Setup minimums no higher than the classes. Returns the plan ({} when nothing to declare)."""
+    if not rungs or not pro_path or not os.path.isfile(pro_path):
+        return {}
+    import json
+    from design_rules import netclass_pattern_matches
+    with open(pro_path, encoding='utf-8') as fh:
+        proj = json.load(fh)
+    ns = proj.setdefault('net_settings', {})
+    meta = ns.setdefault('meta', {})
+    if not isinstance(meta.get('version'), int) or meta['version'] < 3:
+        # (KiCad reads netclass_patterns from the net settings' version 3 on -- before it, a class lists its nets
+        # itself, and a pattern is not read at all (measured, KiCad 10): those lists become patterns of their own nets)
+        pl = ns.setdefault('netclass_patterns', [])
+        for c in ns.get('classes') or []:
+            if isinstance(c, dict):
+                for net in c.pop('nets', None) or []:
+                    pl.append({'netclass': c.get('name'), 'pattern': exact_net_pattern(net)})
+        meta['version'] = 3
+    cls_list = [c for c in ns.get('classes') or [] if isinstance(c, dict) and c.get('name')]
+    classes = {c['name']: c for c in cls_list}
+    pats = [(p.get('pattern'), p.get('netclass')) for p in ns.get('netclass_patterns') or []
+            if isinstance(p, dict) and p.get('pattern') and p.get('netclass')]
+    assigns = ns.get('netclass_assignments') or {}
+    members = {}
+    for r in rungs.values():
+        for net in r['nets']:
+            a = assigns.get(net) or []
+            m = list(a) if isinstance(a, list) else [a]
+            m += [cn for pat, cn in pats if netclass_pattern_matches(pat, net)]
+            members[net] = [c for c in m if c]
+    plan = plan_rung_classes(classes, members, rungs)
+    if not plan['classes']:
+        return {}
+    new = {c['name'] for c in plan['classes']}
+    ns['classes'] = [c for c in cls_list if c['name'] not in new] + plan['classes']
+    ns['netclass_patterns'] = [p for p in ns.get('netclass_patterns') or [] if not (isinstance(p, dict) and p.get('netclass') in new)] \
+        + [{'netclass': cn, 'pattern': pat} for pat, cn in plan['patterns']]
+    rr = proj.setdefault('board', {}).setdefault('design_settings', {}).setdefault('rules', {})
+    for key, val in plan['floors'].items():
+        if isinstance(rr.get(key), (int, float)) and rr[key] > val + 1e-9:
+            rr[key] = val
+    with open(pro_path, 'w', encoding='utf-8') as fh:
+        json.dump(proj, fh, indent=2)
+    if verbose:
+        for c in plan['classes']:
+            n_ = sum(1 for _p, cn in plan['patterns'] if cn == c['name'])
+            print(f"QFN lattice rung: net class {c['name']} on {n_} net(s) -- clearance {c['clearance']:g}, track "
+                  f"{c['track_width']:g}, via {c['via_diameter']:g}/{c['via_drill']:g} (priority {c['priority']})", flush=True)
+    return plan
 
 
 # --------------------------------------------------------------------------- the clearance check
@@ -358,7 +481,7 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
     a = {k: v for k, v in bound.arguments.items() if k not in ('footprint', 'pcb_data')}
     QF.reset_run_records()
     LAST_IGNORED[:] = ignored_settings(footprint, a)
-    LAST_SIZES_USED.clear()
+    LAST_RUNGS.pop(ref, None)
 
     lat_secs = [None]
 
@@ -501,16 +624,16 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
             board = _with_copper(board, t_, v_)
     # ---- what the lattice laid, disclosed and recorded
     if used:
-        import clearance_ledger
+        # (A KEPT RUNG: a net class of its own on the part's lanes' nets, declared by each front at its writeback --
+        # the board's Default class and floors are not lowered for it; the narrowing disclosed per net)
         from fab_tiers import note_narrowing
-        LAST_SIZES_USED.update(used)
-        names = {n.name: nid for nid, n in pcb_data.nets.items()}
+        lane_nets = sorted(set(rep['exits']) | set(rep['no_way']))
+        LAST_RUNGS[ref] = {'sizes': dict(used), 'nets': lane_nets, 'net_ids': [names[k] for k in lane_nets if k in names]}
         for k in rep['exits']:
             nid = names.get(k)
             for kind, q in (('clearance', 'clearance'), ('track_width', 'track_width'), ('via_diameter', 'via_diameter'),
                             ('hole_size', 'via_drill')):
                 note_narrowing(nid, kind, sizes[q], used[q], 'qfn lattice', net_name=k)
-        clearance_ledger.record(used['clearance'])
     from fab_notes import apply_stamps_in_memory, print_via_protection_record, via_protection_stamps
     stamps, record = via_protection_stamps(vias, [], pcb_data)
     apply_stamps_in_memory(stamps)
