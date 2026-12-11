@@ -59,6 +59,7 @@ the rule stays the authority.
 from __future__ import annotations
 
 import contextlib
+from collections import OrderedDict
 import os
 from itertools import combinations
 from types import SimpleNamespace
@@ -949,9 +950,11 @@ def attach(pcb_data, keepouts: Optional[List[dict]]) -> None:
     if not keepouts:
         pcb_data.__dict__.pop('_net_keepouts', None)
         pcb_data.__dict__.pop('_net_keepout_cells', None)
+        pcb_data.__dict__.pop('_net_keepout_unions', None)
         return
     pcb_data._net_keepouts = list(keepouts)
     pcb_data._net_keepout_cells = {}
+    pcb_data._net_keepout_unions = OrderedDict()
 
 
 class _EdgeBandSink:
@@ -1090,15 +1093,24 @@ def _unique_rows(parts, width):
     return (out + lo).astype(arr.dtype)
 
 
+#: How many binding sets' unions `_cells_for` keeps, the most recently used: a
+#: finger strip gives each finger net its own set (every column but its own),
+#: and kept for every set, at every geometry, the unions held each a near copy
+#: of the whole strip -- on a 1 mm card edge 0.7 GB of a route step's 1.8 GB of
+#: cells. A union is rebuilt from its regions' cells, which stay cached.
+UNIONS_KEPT = 16
+
+
 def _cells_for(pcb_data, idx: Tuple[int, ...], config) -> Tuple[np.ndarray, np.ndarray]:
     """(track cells (N, 3), via cells (M, 2)) keep-outs `idx` stamp at the
-    run's geometry. Cached per (binding set, geometry, clip) on pcb_data.
+    run's geometry. Cached per (binding set, geometry, clip) on pcb_data: the
+    regions' cells for good, the binding sets' unions UNIONS_KEPT at a time.
 
     The clip (board_bounds) is part of the key because the rasteriser clips
-    to it and a rescue window (plane_pad_tap.make_local_window) is a SHALLOW
-    copy that shares this cache dict with the whole board: keyed on geometry
-    alone, a window's clipped cells would be handed to a whole-board route
-    at the same geometry, which would then see only part of the region.
+    to it: keyed on geometry alone, a window's clipped cells would be handed
+    to a whole-board route at the same geometry, which would then see only
+    part of the region. A rescue window (plane_pad_tap.make_local_window)
+    keeps its own cache, so its clipped cells go with it.
 
     Each REGION is rasterised once per geometry and a binding set is the
     union of its regions' cells: the native pass stamps every keep-out on its
@@ -1111,21 +1123,27 @@ def _cells_for(pcb_data, idx: Tuple[int, ...], config) -> Tuple[np.ndarray, np.n
            getattr(pcb_data.board_info, 'board_bounds', None))
     key = (idx,) + geo
     cache: Dict = pcb_data.__dict__.setdefault('_net_keepout_cells', {})
-    if key not in cache:
-        cells, vias = [], []
-        for i in idx:
-            one = ('region', i) + geo
-            if one not in cache:
-                rec = _Recorder()
-                _stamper(pcb_data, (i,))(rec, config)
-                cache[one] = (_unique_rows(rec.cells, 3), _unique_rows(rec.vias, 2))
-            c, v = cache[one]
-            if len(c):
-                cells.append(c)
-            if len(v):
-                vias.append(v)
-        cache[key] = (_unique_rows(cells, 3), _unique_rows(vias, 2))
-    return cache[key]
+    unions: OrderedDict = pcb_data.__dict__.setdefault('_net_keepout_unions', OrderedDict())
+    got = unions.get(key)
+    if got is not None:
+        unions.move_to_end(key)
+        return got
+    cells, vias = [], []
+    for i in idx:
+        one = ('region', i) + geo
+        if one not in cache:
+            rec = _Recorder()
+            _stamper(pcb_data, (i,))(rec, config)
+            cache[one] = (_unique_rows(rec.cells, 3), _unique_rows(rec.vias, 2))
+        c, v = cache[one]
+        if len(c):
+            cells.append(c)
+        if len(v):
+            vias.append(v)
+    got = unions[key] = (_unique_rows(cells, 3), _unique_rows(vias, 2))
+    while len(unions) > UNIONS_KEPT:
+        unions.popitem(last=False)
+    return got
 
 
 def block(obstacles, pcb_data, net_ids: Iterable[int], config):
