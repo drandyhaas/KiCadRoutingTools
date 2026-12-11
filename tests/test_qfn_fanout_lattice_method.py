@@ -36,6 +36,10 @@ it in a shuffled order.
    class left at the step's clearance (the old writeback lowered it to the rung's), DRC-clean at the declared classes.
 13. --EXTENSION is a floor on how far past the pads the lattice's boundary stands (QfnArray's 'extension' rule): the
    default leaves the boundary where the fan puts it; 4 mm stands it 4 mm out on every face.
+14. A PIN WHOSE NET NO OTHER PART HAS (a no-connect pin with a net of its own): no lane pin, no corridor, no point a
+   track may stand on within a track and a clearance of its pad; the part laid by the lattice with a lane past the pin
+   a clearance off it, DRC-clean. Before, the pin's corridor was opened to every lane and a lane laid through it, the
+   copper refused and the part left to the stubs.
 6. A SECOND STEP ON A PART THE LATTICE LAID lays nothing (path `already-laid`, the board passed through), whatever its
    --nets -- the step before recorded the part in the output's project (`qfn_lattice_parts`). The witness: with that
    record taken out of the project the same step tries the lattice again.
@@ -507,6 +511,61 @@ def extension_floor(raw, spec):
     ok('...which the fan alone did not', any(v < 4.0 - 1e-9 for v in b0.values()), b0)
 
 
+#: the generated bench's pin put on a net of its own: one a lane is laid in front of (its corridor once opened to it)
+LONE_PIN = '20'
+
+
+def lone_net(td, raw, ref, pn):
+    """`raw` with part `ref`'s pin `pn` on a net no other part has (a no-connect pin with a net of its own)"""
+    import re
+    with open(raw) as fh:
+        t = fh.read()
+    s0, _e = _block(t, ref)
+    m = re.compile(r'\(pad "%s" [^\n]*?\(net (\d+) "([^"]*)"\)' % re.escape(pn)).search(t, s0)
+    nid = max(int(x) for x in re.findall(r'^  \(net (\d+) "', t, re.M)) + 1
+    t = t[:m.start(1)] + str(nid) + t[m.end(1):m.start(2)] + 'LONE' + t[m.end(2):]
+    k = t.find('  (net 0 "")')
+    t = t[:k] + f'  (net {nid} "LONE")\n' + t[k:]
+    out = os.path.join(td, 'lone.kicad_pcb')
+    with open(out, 'w') as fh:
+        fh.write(t)
+    from copy_board import copy_siblings
+    copy_siblings(raw, out)
+    return out
+
+
+def lone_pin(td, raw, spec):
+    print('14. a pin whose net no other part has: no lane, no corridor, and every lane kept off its pad')
+    ref, pn = spec['ref'], LONE_PIN
+    b = lone_net(td, raw, ref, pn)
+    pcb = parse(b)
+    import lattice_array as RE
+    from qfn_fanout.lattice_method import _lattice_modules
+    from check_drc import point_to_pad_distance, segment_to_pad_copper_distance
+    QL, _ = _lattice_modules()
+    sz = dict(clearance=spec['clearance'], track_width=spec['track'], via_diameter=spec['via'], via_drill=spec['drill'])
+    with contextlib.redirect_stdout(io.StringIO()):
+        R = RE.QfnArray(pcb, ref, list(pcb.board_info.copper_layers), QL.lattice_rules(sz, QL.grid_for(pcb, ref), {}), (0.0, 0.0))
+    pad = next(q for q in pcb.footprints[ref].pads if q.pad_number == pn)
+    ok('the pin on a net no other part has is no lane pin', pn not in R.lane_pins)
+    ok('...and has no corridor', not R.corridor.get(pn), sorted(R.corridor.get(pn, ()))[:4])
+    bar = spec['track'] / 2 + spec['clearance'] - 1e-6
+    near = [n for n in R.free[R.pad_layer] if point_to_pad_distance(*R.xy(n), pad) < bar]
+    ok('no point a track may stand on within a track and a clearance of its pad', not near, near[:4])
+    out = os.path.join(td, 'lone_lat.kicad_pcb')
+    js = fanout(b, out, spec, '--method', 'lattice')
+    r = path_of(js, ref)
+    ok('the part is laid by the lattice (its copper clears the pin)', r.get('path', '').startswith('lattice'), r)
+    p2 = parse(out)
+    d = min((segment_to_pad_copper_distance(t.start_x, t.start_y, t.end_x, t.end_y, pad) - t.width / 2
+             for t in p2.segments if t.net_id != pad.net_id and t.layer in pad.layers), default=9.0)
+    ok('a lane is laid past the pin, a clearance off it', spec['clearance'] - 1e-6 <= d < 2 * (spec['track'] + spec['clearance']), d)
+    with contextlib.redirect_stdout(io.StringIO()):
+        from check_drc import run_drc
+        rows = [x for x in run_drc(out, quiet=True, max_print=0, print_summary=False) if not x.get('accepted')]
+    ok('DRC-clean', not rows, [(x.get('type'), x.get('message', '')[:80]) for x in rows[:4]])
+
+
 def main():
     with tempfile.TemporaryDirectory() as td:
         raw, spec = bench(td)
@@ -522,6 +581,7 @@ def main():
         rung_declared(notch_out, notch_js, spec)
         long_pad(td, raw, spec)
         clearance_ladder(td, raw, spec)
+        lone_pin(td, raw, spec)
     rungs_hold_the_class()
     with tempfile.TemporaryDirectory() as td:
         raw, spec = bench(td)

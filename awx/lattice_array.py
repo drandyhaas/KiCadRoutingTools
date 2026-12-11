@@ -988,7 +988,11 @@ class QfnArray(Array):
             | {n for n, c_ in cnt.items() if c_ > 1}
         self.pin_face = {p.pad_number: f for f, ps in faces.items() for p in ps}
         if lanes is None:
-            lanes = {p.pad_number for ps in faces.values() for p in ps if p.net_id and p.net_id not in self.supply_nets}
+            # (a lane is a signal pin's whose net has a pad on another part -- the lanes QfnLanes lays: a pin whose net
+            # has no pad elsewhere -- a no-connect pin with a net of its own -- has no lane, and so no corridor: its
+            # pad keeps every lane off as every other pad does)
+            lanes = {p.pad_number for ps in faces.values() for p in ps if p.net_id and p.net_id not in self.supply_nets
+                     and any(q.component_ref != ref for q in (pcb.nets[p.net_id].pads if p.net_id in pcb.nets else ()))}
         self.lane_pins = set(lanes)
         # ---- THE BOUNDARY, a side at a time: past the rows' outer ends by the fan's depth at least; out to the room the
         # board leaves clear in front of the side, as far as twice the fan's depth -- and, where `dests` are given (each

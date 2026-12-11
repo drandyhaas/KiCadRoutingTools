@@ -153,8 +153,9 @@ every step that names no method. The engine decides (`generate_qfn_fanout`'s
 GUI's in-process fanout all take it from one place. The part is laid by the
 QFN lattice (`awx/qfn_lattice.py`, see
 [awx/README.md](../../awx/README.md#a-row-parts-lattice-qfn_latticepy-opt-in)):
-every signal pin's lane out to a boundary past its pads, in the order and on the
-layer its destination asks, the supply pins served, all of the part's lanes
+every signal pin's lane (a pin whose net has a pad on another part) out to a
+boundary past its pads, in the order and on the layer its destination asks, the
+supply pins served, all of the part's lanes
 together -- so `--nets` is not read. Its sizes are the step's: `--clearance`,
 `--width`, the via size and drill, `--hole-to-hole-clearance` and
 `--board-edge-clearance`. The clearance is a ladder: the part is laid at the

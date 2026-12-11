@@ -1,7 +1,8 @@
 """qfn_fanout's LATTICE METHOD (``--method lattice``, or the KICAD_QFN_METHOD=lattice knob; off by default).
 
-The part's lanes are laid on its lattice (awx/qfn_lattice.py's ``lay_part``: every signal pin's lane out to a boundary
-past its pads, in the order and on the layer its destination asks, the supply pins served), every lane of the part
+The part's lanes are laid on its lattice (awx/qfn_lattice.py's ``lay_part``: every signal pin's lane -- a pin whose net
+has a pad on another part; a pin whose net no other part has gets none, and its pad keeps every lane off -- out to a
+boundary past its pads, in the order and on the layer its destination asks, the supply pins served), every lane of the part
 together -- the step's ``--nets`` is not read, because lanes laid apart block each other. The stub fanout
 (``qfn_fanout.stub_fanout``) is the BACKUP, part by part:
 

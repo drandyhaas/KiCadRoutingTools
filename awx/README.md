@@ -1828,7 +1828,10 @@ lattice runs from the part's middle out to a BOUNDARY past its pads, as far as
 its faces' fans need and the room round the part allows, further on a side the
 lanes are headed for. Every signal pin's LANE is laid from its pad to that
 boundary (`lattice_qfn.QfnLanes`), there in the order and on a layer from which
-it goes on to its destination without crossing another. A lane's exit is priced
+it goes on to its destination without crossing another. A signal pin is one
+whose net has a pad on another part: a pin whose net no other part has (a
+no-connect pin with a net of its own) has no lane, and its pad keeps every lane
+off as any other pad does. A lane's exit is priced
 by how far it stands from where its destination lies round the boundary, by the
 runs beyond the boundary it would cross, and by the room in front of the face to
 run along it. The five starts are each laid, then laid again in passes while a
