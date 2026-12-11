@@ -24,7 +24,7 @@ lattice) keeps its nearest via site and the way to it from every lane (lattice_q
 
 A differential pair whose two pins stand side by side on a face is laid as one unit (lattice_qfn.PAIRS): its legs
 together, out side by side on one layer in the order its destination asks -- the layer of its two destination pads
-where they stand on one, of a part with no lattice of its own --, at its net class's width and gap; between
+where they stand on one, of a part with no lattice of its own --, at the step's track and clearance; between
 two parts, the first keeps round after round whether the pair's legs cross there, as the round before made the two
 agree. Each part's pairs are reported (`pairs`), with why where one is not laid as a pair.
 

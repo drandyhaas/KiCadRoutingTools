@@ -186,7 +186,7 @@ def plan(pcb, ref, layers, rules, pairs=None):
         for p in ps:
             if not p.net_id or p.net_id in supply or p.net_id not in pcb.nets:
                 continue
-            oth = [q for q in pcb.nets[p.net_id].pads if q.component_ref != ref]
+            oth = RE.lane_dest_pads(pcb, ref, p.net_id)
             if not oth:
                 continue
             q = min(oth, key=lambda q: (math.hypot(q.global_x - p.global_x, q.global_y - p.global_y), q.component_ref))

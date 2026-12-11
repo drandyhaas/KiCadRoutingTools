@@ -16,7 +16,7 @@
    legs must cross inside. Every pair leaves side by side on one layer, no other lane between them, in the order its
    destination asks: by the lattice's own report (laid together, its legs within the pair's pitch of each other) and by
    the bench's own reading of the exits (qfn_bench.pair_exits). A crossed pair is among them, and its legs cross. The
-   legs are drawn at the pair's class width, and the board is DRC-clean. The witness: with pairs off
+   legs are drawn at the step's track width, and the board is DRC-clean. The witness: with pairs off
    (lattice_qfn.PAIRS 0) the bench's reading finds pairs that do not.
 5. A PAIR BOUND FOR BARE PADS on one layer leaves on that layer (lattice_qfn.pair_dest_layer), on a 0.5 mm QFN-32
    two-layer pair bench, DRC-clean; the witness: with the rule off a pair leaves on the other layer.
@@ -347,7 +347,7 @@ def main():
            {k: (v.get('crossed'), v.get('legs_cross')) for k, v in rep.items()})
         ids = {n.name: i for i, n in pcb.nets.items()}
         w = {round(s_.width, 4) for s_ in parse(out).segments if s_.net_id in {ids[n] for pr in spec['pairs'] for n in pr}}
-        ok(f'the legs drawn at the pair\'s class width ({spec["pair_width"]})', w == {spec['pair_width']}, w)
+        ok(f'the legs drawn at the step\'s track width ({spec["track"]}), not the class\'s ({spec["pair_width"]})', w == {spec['track']}, w)
         bad = drc(out, spec)
         ok('DRC-clean at the bench\'s sizes', not bad, [(r_.get('type'), r_.get('message', '')[:80]) for r_ in bad[:5]])
         was = lattice_qfn.PAIRS
