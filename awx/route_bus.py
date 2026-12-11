@@ -1297,7 +1297,7 @@ def plan_net(name, ids):
     return ids[name] if name in ids else ids.get(name.rsplit(' at ', 1)[0])
 
 
-def plan_boxed_start(path, pads=False):
+def plan_boxed_start(path, pads=False, verdict=False):
     """plan_boxed's check of the board `path` STARTED, its route.py running beside the caller (beside); returns the
     call that waits for it and gives plan_boxed's answer. The board is read and the run's rules and settings taken
     here, by the caller; the process and its report are all that runs beside it. What reading the board prints (the
@@ -1309,7 +1309,11 @@ def plan_boxed_start(path, pads=False):
     plan (awx_settings.CHAIN_PLAN_PADS, which chain_after_bus.CHAIN_ENV holds: one definition), and the plan asked
     without them read a board as fine on which a rail's tie ran through the one gap two capacitor pads of another
     rail had for a via -- the route step's plan then had no via for either, the plane step no strap, and the net
-    shipped open. What the route step will ask of the board, the step that lays the rails' ties asks"""
+    shipped open. What the route step will ask of the board, the step that lays the rails' ties asks.
+
+    `verdict`: THE NETS WITH NO WAY ALONE (KICAD_PLAN_BOXED_ONLY) -- the same answer, the plan's other findings (its
+    ways, its supply pads) not asked: a net has no way where its first leg has none, which no other net's route
+    decides, so each leg is searched once and no route is priced or kept. For a caller that reads nothing else"""
     import shutil
     import subprocess
     import autoroute as ar
@@ -1334,6 +1338,8 @@ def plan_boxed_start(path, pads=False):
     env = dict(awx_settings.environ(), KICAD_PLAN_TOGETHER='1', KICAD_PLAN_ROUNDS='1', KICAD_PLAN_ONLY=rep)
     if pads:
         env.update(awx_settings.CHAIN_PLAN_PADS)
+    if verdict:
+        env['KICAD_PLAN_BOXED_ONLY'] = '1'
 
     found, no_via = {}, set()
 
@@ -2272,8 +2278,9 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
         bus = [(r_['src'], r_['dest'].split('+'), sorted(_bus_nets(r_) or ())) for r_ in lay['sj'].get('buses') or ()]
         # (the route step's plan asked of the lay and of the round's board while that board is graded: the three wait
         # on none of each other -- plan_boxed_start, as the supply ties ask theirs)
-        ask_lay = plan_boxed_start(lay['out']) if lay['out'] not in lay_boxed else None
-        ask_out = plan_boxed_start(out) if ask_lay or lay_boxed[lay['out']] is not None else None
+        # (...the nets with no way alone, plan_boxed_start's `verdict`: the grade reads nothing else of the plan)
+        ask_lay = plan_boxed_start(lay['out'], verdict=True) if lay['out'] not in lay_boxed else None
+        ask_out = plan_boxed_start(out, verdict=True) if ask_lay or lay_boxed[lay['out']] is not None else None
         g = board_grade(board, out, bus, work, log=log, tag=f'r{r}', router=parts)
         if ask_lay:
             lay_boxed[lay['out']] = ask_lay()

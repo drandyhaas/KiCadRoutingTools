@@ -256,7 +256,7 @@ def _base_blocked(base, layers_on, nL, I0, J0, W, H):
 
 def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None, dbg=None, soft=None,
                 start_reach=None, whole=None, exits=0.0, taps=None, cut=None, cut_every=False, tap_pads=(),
-                cut_sure=False, joins=(), late=(), late_base=None, late_joins=()):
+                cut_sure=False, joins=(), late=(), late_base=None, late_joins=(), verdict=False):
     """Whole routes for the nets `net_ids` of `pcb`, found together (the module's text), on the base obstacle map
     `base` (built without those nets), at the run's sizes, layers, layer costs and via cost (`config`).
 
@@ -958,11 +958,12 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
 
     boxed_in = set()      # (nets a leg of which found no way while their own SMD pads were closed to their vias)
 
-    def search(s, pf):
+    def search(s, pf, first=False):
         """the net's route (search_net) -- and where a leg of it found no way, its own SMD pads opened to its via for
         good and the net searched again: opened here, with no keep-out or own via's floor holding a place closed, so
-        that each stays closed while it binds and nothing closes a pad again when it lets go"""
-        out = search_net(s, pf)
+        that each stays closed while it binds and nothing closes a pad again when it lets go. `first`: its first leg
+        alone (search_net)"""
+        out = search_net(s, pf, first)
         nid = s['nid']
         if nid in boxed_in:
             boxed_in.discard(nid)
@@ -971,10 +972,10 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                 if fast is not None:
                     VOWN_A[u] = nid
             no_way.difference_update([k for k in no_way if k[0] == nid])
-            out = search_net(s, pf)
+            out = search_net(s, pf, first)
         return out
 
-    def search_net(s, pf):
+    def search_net(s, pf, first=False):
         """the net's route: its legs' cells one leg after another, None between two -- found with the keep-outs that
         bind the net closed to it (keep_off), as the router's own search of the net is. A leg after the first rides
         the vias of the legs before it (a barrel joins every layer: its cells are the net's copper) and lays none
@@ -999,6 +1000,9 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                     if path is None or len(path) < 2:
                         break
                     out += ([None] if out else []) + path
+                    if first:
+                        # (the first leg alone: whether the net has a way at all -- plan_routes' `verdict`)
+                        break
                     done = [t for t, _x in left if path[-1] in t]
                     left = [(t, x) for t, x in left if path[-1] not in t]
                     src = src + path + [u for t in done for u in t]
@@ -1429,6 +1433,23 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         price_joins(late_joins, -1)
 
 
+    if verdict:
+        # THE NETS WITH NO WAY ALONE (`verdict`): a net has no way where its first leg -- from its own copper to the
+        # nearest of its other pieces, the leg every route begins with -- has none, its own pads opened to its via as
+        # the rounds open them. A leg's cells are open or closed by the board and the keep-outs that bind its net
+        # alone: another route on a cell prices it and closes nothing, so no other net's route, and no order, decides
+        # whether a leg has a way. Asked so, each leg once, unpriced and none kept: a check that asked which nets have
+        # no way and nothing else planned the whole board for it, two such asks 164 s of a 188 s router round of the
+        # bus step. A supply pad's via is not asked (the passes over the pads the routes cut off need the routes)
+        for s in starts:
+            if s.get('tap'):
+                continue
+            s['path'] = search(s, 0.0, first=True)
+            if not s['path']:
+                rep['boxed'].append(s['name'])
+        rep['rounds'] = 1
+        rep['seconds'] = round(time.time() - t0, 1)
+        return {}, rep
     negotiate(starts)
     # THE SIGNALS OF MANY PADS (`late`, the module's text): each asked once, the routes that stand walls to it.
     rep['late'] = dict(asked=[s['name'] for s in late_starts], whole=[], part=[], none=[])
@@ -1997,7 +2018,8 @@ def plan_run(pcb_data, config, net_ids, net_clearances=None, tap_ids=()):
                               cut_every=env_knobs.PLAN_TAPS_CUT >= 2, cut_sure=env_knobs.PLAN_TAPS_CUT >= 3,
                               tap_pads=_named_pads() if taps else (),
                               joins=short_joins(pcb_data, config, {nid for _n, nid in net_ids} - set(ids) - poured),
-                              late=late, late_base=late_base, late_joins=short_joins(pcb_data, config, set(late)))
+                              late=late, late_base=late_base, late_joins=short_joins(pcb_data, config, set(late)),
+                              verdict=bool(env_knobs.PLAN_ONLY and env_knobs.PLAN_BOXED_ONLY))
     config._planned_taps = tap_results(config, rep.pop('tap_routes', []))
     if env_knobs.PLAN_ONLY:
         # (the plan's verdict alone, for a caller that asks which nets have no way on this board: written, and the

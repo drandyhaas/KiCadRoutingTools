@@ -1108,7 +1108,10 @@ that runs the plan for its own ends, as the bus step does: `KICAD_PLAN_MAX_PADS`
 have), `KICAD_PLAN_ROUNDS` (the plan's rounds), and `KICAD_PLAN_ONLY=<file>` (the plan's report -- the nets planned,
 those with no way, those left on another's ground, under `ways` the way found for each net, its legs' corners
 `[x, y, layer]`, and under `taps_boxed` the supply pads it found no place for a via, `NET at REF.PAD`, with
-`KICAD_PLAN_TAPS` -- written there as JSON, and the run ended before it routes anything). `KICAD_PLAN_TAPS` (opt-in, default 0) plans the supply pads' vias with the routes: a piece of a poured
+`KICAD_PLAN_TAPS` -- written there as JSON, and the run ended before it routes anything). With it,
+`KICAD_PLAN_BOXED_ONLY=1` asks for the nets with no way alone: each net's first leg searched once, no route priced
+against another and none kept -- the same `boxed` as the whole plan's (a leg's cells are open or closed by the board
+and its net's own keep-outs, never by another net's route), the report's other keys empty. `KICAD_PLAN_TAPS` (opt-in, default 0) plans the supply pads' vias with the routes: a piece of a poured
 net's copper among the run's nets that no via or plated hole joins to its pours is a route of the plan too, from the
 piece to a layer its net pours on within 1 mm of its pad (or to a via of the net there), so a pad's via and a signal
 give way to one another before either is laid. `1` asks it of the pads on no layer their net pours on; `2` too of a

@@ -522,6 +522,11 @@ def refresh() -> None:
     g['PLAN_MAX_PADS'] = _i('KICAD_PLAN_MAX_PADS', 0)
     g['PLAN_ROUNDS'] = _i('KICAD_PLAN_ROUNDS', 0)
     g['PLAN_ONLY'] = _s('KICAD_PLAN_ONLY')
+    # ...and, with it, THE NETS WITH NO WAY ALONE (plan_together.plan_routes' `verdict`): each net's first leg
+    # searched once, no route priced against another and none kept -- a net has no way where that leg has none,
+    # which no other net's route decides. The report's `boxed` is the whole plan's; its other keys are empty (no
+    # supply pad's via is asked).
+    g['PLAN_BOXED_ONLY'] = _opt_in('KICAD_PLAN_BOXED_ONLY')
     # ...and THE SUPPLY PADS' VIAS planned with them (plan_together.plan_run, `taps`): 1 the pads on no layer their
     # net pours on, 2 those of a net poured on an inner layer too whose own layer's pour is an outer one. Opt-in.
     g['PLAN_TAPS'] = _i('KICAD_PLAN_TAPS', 0)

@@ -866,7 +866,13 @@ field and kept there while the group is laid again. The round that stands
 is the least by `router_round_key`: the nets it leaves open and, counted
 with them, the nets its routes left no way in the route step's own plan
 (`plan_boxed` of the round's board, less what the group's lay left none),
-then its violations, then its walled balls. route.py may take up the
+then its violations, then its walled balls. Those nets are asked of the
+plan alone (`plan_boxed_start`'s `verdict`, KICAD_PLAN_BOXED_ONLY): a net
+has no way where its first leg has none, which no other net's route
+decides, so each leg is searched once and nothing is priced or kept: the
+same nets on every board compared, an eight-layer board's ask 60 s where the
+whole plan took 160 to 200, two of which were 164 s of a 188 s router round
+(`tests/test_plan_boxed_verdict.py`). route.py may take up the
 escape of a signal outside those nets and route that whole net to its far
 pad, among signals that have only their escapes; a round that connected
 its reserved net so, across the exits of the signals beside it, left two
