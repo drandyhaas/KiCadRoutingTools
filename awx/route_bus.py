@@ -1734,8 +1734,22 @@ def _supply_ties(board, step_out, step_json, sj, grp, log, chain=None):
         copy_board(step_out, tied_b)
     parts = sorted({grp[0][0]} | {d_ for _s, dest_ in grp for d_ in str(dest_).split('+')})
     packs_, lanes_ = _packs(tied_b, sj, parts)
-    got = field_ties.lay_after(tied_b, parts, log, packs=packs_, lanes=lanes_)
+    # THE ASKS OF THE BOARD AS IT STOOD (the route step's plan and the chain's own fanouts, below) STARTED BESIDE THE
+    # PASS THAT LAYS THE TIES, once it has pads to tie: they read the group's board, which the pass does not touch
+    # (it lays on a copy), and started after it they waited for it -- the plan of an 8-layer board 200 s after a pass
+    # of 120. A pass that has pads to tie ties some on every board run
+    early = {}
+    facts = _fan_facts(chain.get('sizes')) if chain else None
+
+    def on_pads(_pads):
+        early['plan'] = plan_boxed_start(step_out, pads=True)
+        if chain:
+            early['fan'] = beside(lambda: fanout_ask(chain['pre'], step_out, chain['buses'], facts))
+    got = field_ties.lay_after(tied_b, parts, log, packs=packs_, lanes=lanes_, on_pads=on_pads)
     if got is None or not (got['segments'] or got['vias']):
+        with contextlib.redirect_stdout(io.StringIO()):
+            for w_ in early.values():
+                w_()
         log('route_bus: supply ties: ' + ('no pad beneath the group\'s parts that a pour alone joins' if got is None
                                           else f'none of {len(got["pads"])} pad(s) tied'))
         return step_out, step_json, sj
@@ -1749,26 +1763,24 @@ def _supply_ties(board, step_out, step_json, sj, grp, log, chain=None):
     # walled in, six of them by the ties.
     # (...ASKED OF BOTH BOARDS WHILE THE TIED ONE IS GRADED, plan_boxed_start: the three wait on none of each other,
     # and one after another they were most of the ties' time -- 228 s of a three-bus group's 367, 42 of a small
-    # board's 55. None is started before the ties are laid: a pass that ties nothing asks neither)
+    # board's 55. A pass that ties nothing asks neither: they start once it has pads to tie, above)
     # (...AND THE SUPPLY PADS THAT PLAN FINDS NO PLACE FOR A VIA, asked with the nets (plan_boxed_start's `pads`): the
     # route step gives those vias in the same plan, and a tie through the one gap another rail's pads had for theirs
     # left that rail open at the end of the chain on a board every measure here passed)
-    ask0, boxed0, ways0, pads0 = plan_boxed_start(step_out, pads=True), None, None, set()
+    ask0, boxed0, ways0, pads0 = early['plan'], None, None, set()
     # (...AND THE CHAIN'S OWN FANOUTS, asked of the board as it stood beside the plan's ask: a tie across the ground
     # a small part's stub escapes take cost that part its rung, the board its routing grid and a rail its way)
-    fan0, fans0, fan_ways, fan_secs, fan_seen, facts, fan_why = None, None, {}, 0.0, set(), None, None
+    fan0, fans0, fan_ways, fan_secs, fan_seen, fan_why = None, None, {}, 0.0, set(), None
     if chain:
-        facts = _fan_facts(chain.get('sizes'))
         ids_f = {n_.name: i_ for i_, n_ in parse_kicad_pcb_quiet(step_out).nets.items() if n_.name}
         tr0, vs0 = list(got['tracks']), list(got['vs'])
 
-        def fan_job():
-            # (the two asks one after the other, beside the grade: the second only where a tie touches an escape)
-            f0, s0, why0 = fanout_ask(chain['pre'], step_out, chain['buses'], facts)
+        def fan0():
+            # (the ask of the board as it stood, then -- only where a tie touches an escape -- of the tied board)
+            f0, s0, why0 = early['fan']()
             w0 = _escape_ways(f0 or {}, ids_f, facts[2], facts[3])
             lost, s1, why1 = _fanouts_lost(chain, tied_b, f0 or {}, w0, tr0, vs0, facts, fan_seen)
             return f0 or {}, w0, lost, s0 + s1, why0 or why1
-        fan0 = beside(fan_job)
     names_ = sorted({n_ for _s, _d, ns_ in bus for n_ in ns_})
     told, lap, new_w, new_b, new_p, new_f = [], 0, [], [], [], []
     while True:
@@ -1788,12 +1800,8 @@ def _supply_ties(board, step_out, step_json, sj, grp, log, chain=None):
                 log(f"route_bus: the route step's plan finds no place for the via of {len(pads0)} supply pad(s) on "
                     f"the group's board as it stands: {', '.join(sorted(pads0))}")
             sys.stderr.write(held.getvalue())
-        boxed = ask() if ask else None
-        if boxed0 is None:
-            boxed = None        # (no verdict on the board as it stood: the tied board's is read against nothing)
-        new_b = sorted((boxed or set()) - (boxed0 or set()))
-        new_p = sorted(ask.pads() - pads0) if boxed is not None else []
-        new_w = sorted(set(g['walled']['walled']) - set(g0['walled']['walled'])) if g0 is not None else []
+        # (THE CHAIN'S FANOUTS ASKED OF THE TIED BOARD WHILE ITS PLAN RUNS: the two read nothing of each other, and
+        # asked after it they added their time to every lap's -- 75 s of a 250 s lap on an 8-layer board)
         new_f = []
         why_ = None
         if fan0:
@@ -1803,6 +1811,12 @@ def _supply_ties(board, step_out, step_json, sj, grp, log, chain=None):
             new_f, secs_, why_ = _fanouts_lost(chain, tied_b, fans0, fan_ways, got['tracks'], got['vs'], facts,
                                                fan_seen)
             fan_secs += secs_
+        boxed = ask() if ask else None
+        if boxed0 is None:
+            boxed = None        # (no verdict on the board as it stood: the tied board's is read against nothing)
+        new_b = sorted((boxed or set()) - (boxed0 or set()))
+        new_p = sorted(ask.pads() - pads0) if boxed is not None else []
+        new_w = sorted(set(g['walled']['walled']) - set(g0['walled']['walled'])) if g0 is not None else []
         if why_ and not fan_why:
             # (an ask that did not run is said, never read as a fanout that lost nothing)
             fan_why = why_

@@ -946,7 +946,7 @@ def ways(board, loads):
             'none': none}
 
 
-def lay_after(board, arrays, log=None, packs=(), lanes=()):
+def lay_after(board, arrays, log=None, packs=(), lanes=(), on_pads=None):
     """THE SUPPLY PADS BENEATH THE ARRAYS TIED BY COPPER ONCE THE LANES ARE LAID, on `board` in place: every pad of
     another part on a poured net inside the pad box of one of `arrays` that no copper of its net joins (joined) --
     a pour of its own layer alone does. Beneath an array that pour is no tie: every via and lane cuts it, and what
@@ -958,7 +958,9 @@ def lay_after(board, arrays, log=None, packs=(), lanes=()):
     outer layers (those of a net poured on an inner layer too), every other net with copper protected, so it rips
     nothing and the lanes stand as laid; of what it lays, the pieces that reach one of those pads are kept. Returns
     {'pads': those pads, 'tied': the ones the kept copper reaches, 'segments', 'vias', 'tracks', 'vs', 'bare_nets': the
-    nets whose outer pours the pass did not read for being a pack's rail, 'secs'} -- None with no such pad"""
+    nets whose outer pours the pass did not read for being a pack's rail, 'secs'} -- None with no such pad.
+    `on_pads`: called with the pads before the pass is run, where there are any (a caller starts there the work that
+    reads the board as it stands, beside the pass)"""
     import time
     t0 = time.time()
     a = _load(board)
@@ -983,6 +985,8 @@ def lay_after(board, arrays, log=None, packs=(), lanes=()):
     pads = pads + rail + stub
     if not pads:
         return None
+    if on_pads is not None:
+        on_pads(pads)
     bare = {a.nets[p.net_id].name for p in rail}
     got = _pass(board, {a.nets[p.net_id].name for p in pads}, pads, (), bare_outer=True, bare_nets=bare,
                 together=bool(stub))

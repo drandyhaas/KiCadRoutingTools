@@ -920,7 +920,10 @@ grid for it, and a rail shipped open). The plan is asked of the
 board as it stood and of the tied board while the tied board is graded --
 each check a process of its own beside the step's (`plan_boxed_start`,
 `beside`: `SIDE_PROCS` of them at most, a grade's three `check_drc` runs
-among them), since none of the three reads another's answer. What the ties
+among them), since none of the three reads another's answer; the plan and
+the fanouts of the board as it stood start once the pass has pads to tie,
+beside the pass itself, and the fanouts of the tied board while its plan
+runs (an eight-layer board's ties 518 s for 625). What the ties
 cut off, wall in or leave no way is answered by the measure that named it,
 and the rest graded again, `TIE_LAPS` times at most (`_tie_gate`, the gate
 of the supply cuts' ties as well). A supply load of another rail that a tie

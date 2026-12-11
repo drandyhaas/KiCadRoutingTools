@@ -120,9 +120,12 @@ def scripted(way_of, grades, calls, said, pass_tracks=()):
     ft._pass = fake_pass
     ft.ways = fake_ways
     ft.floors_to_drawn = lambda b, tr, vs: None
-    ft.lay_after = lambda board, parts, log, packs=(), lanes=(): dict(
-        pads=[PADS['C1']], tied=[('C1', '2')], tracks=list(pass_tracks), vs=[], segments=len(pass_tracks), vias=0,
-        secs=0.0, exit=0)
+    def fake_lay(board, parts, log, packs=(), lanes=(), on_pads=None):
+        if on_pads is not None:
+            on_pads([PADS['C1']])       # (as field_ties.lay_after calls it: the pads, before its pass)
+        return dict(pads=[PADS['C1']], tied=[('C1', '2')], tracks=list(pass_tracks), vs=[], segments=len(pass_tracks),
+                    vias=0, secs=0.0, exit=0)
+    ft.lay_after = fake_lay
     ft.relay = lambda board, tracks, vs: None
     cb.copy_board = lambda s, d: open(d, 'w').write('(kicad_pcb)\n')
     try:
