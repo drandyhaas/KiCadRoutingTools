@@ -1,0 +1,274 @@
+#!/usr/bin/env python3
+"""The TEETH the bus step lays for a served array's differential pairs (awx/served_pairs.py), and the chain's hand-off
+of them (py_router/autoroute.py).
+
+  python3 tests/test_622_served_pair_teeth.py
+
+A synthetic board: an 8 x 8 ball array at 0.8 mm, every ball of a net served as a bus step serves it -- a dog-bone via
+half a pitch off on each axis, a track from the ball to it -- and three pairs no bus routes:
+  * A, stacked in the array's two last rows (its way out the face next to it);
+  * B, stacked two rows further in, under a column whose own vias leave no pair's room, so its only way out is the
+    column A's escape stands in (the ball between them has no via, as a field leaves some);
+  * C, in a corner, with another net's track across both its faces' ways out on every layer;
+  * D, on the array's other edge, ending on a part with pads on both outer faces (card-edge fingers);
+  * E, in the last rows like A, its length matched by a skew rule to another net's.
+Each far end is a pair of pads off the array.
+
+T1 THE TEETH: A gets a tooth from its balls (its escape taken up), B a tooth from the field's vias (kept), its back
+   leg passing the front via, its legs at the pair step's spacing past the array with the setback clear -- B's tooth
+   needs A's escape gone, and the choice holds that; C gets none, and the record names the track; D gets none, for
+   its fingers; E gets none, for its skew rule; the board grades as clean as before.
+T2 THE HAND-OFF: bus_handoff reads the record (`teeth`), served_pair_legs leaves A and B out of the re-fan and keeps C,
+   and A and B are not handed on, so the pair step still routes them.
+T3 THE PAIR STEP GOES ON: route_diff on the teeth board routes B coupled from its tooth; on the field as the bus step
+   left it (B's dog-bones stacked a pitch apart) it does not.
+"""
+import contextlib
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, 'awx'))
+sys.path.insert(0, os.path.join(ROOT, 'py_router'))
+
+BAD = []
+PITCH, X0, Y0, N = 0.8, 60.0, 60.0, 8
+VIA, DRILL, TRACK, CLEAR = 0.45, 0.2, 0.1, 0.1
+NETS = {1: 'SA_P', 2: 'SA_N', 3: 'SB_P', 4: 'SB_N', 5: 'SC_P', 6: 'SC_N', 7: 'GND', 8: 'LANE', 9: 'SD_P', 10: 'SD_N',
+        11: 'SE_P', 12: 'SE_N', 13: 'SX'}
+PAIRS = {(3, 6): 1, (3, 7): 2, (4, 4): 3, (4, 5): 4, (0, 0): 5, (0, 1): 6, (7, 3): 9, (7, 4): 10,
+         (6, 6): 11, (6, 7): 12, (7, 0): 13}
+# (E's length matched to another net's by a skew rule of the board's, beside the board as KiCad keeps it)
+DRU = ('(version 1)\n(rule MATCHED\n  (condition "A.NetName == \'SE_P\' || A.NetName == \'SE_N\' || '
+       'A.NetName == \'SX\'")\n  (constraint skew (max 1mm)))\n')
+NO_NET = {(3, 5)}
+LAYERS = ['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu']
+
+
+def check(ok, what):
+    print(('ok    ' if ok else 'FAIL  ') + what)
+    if not ok:
+        BAD.append(what)
+
+
+def ball(i, j):
+    return X0 + i * PITCH, Y0 + j * PITCH
+
+
+def net_of(i, j):
+    if (i, j) in NO_NET:
+        return 0
+    return PAIRS.get((i, j), 7)
+
+
+def board_text(copper=True):
+    """The synthetic board; COPPER False: its parts alone (the board the bus step was given)"""
+    out = ['(kicad_pcb\n\t(version 20241229)\n\t(generator "synth")\n\t(general\n\t\t(thickness 1.6)\n\t)\n',
+           '\t(layers\n\t\t(0 "F.Cu" signal)\n\t\t(4 "In1.Cu" signal)\n\t\t(6 "In2.Cu" signal)\n'
+           '\t\t(2 "B.Cu" signal)\n\t\t(25 "Edge.Cuts" user)\n\t)\n', '\t(net 0 "")\n']
+    out += ['\t(net %d "%s")\n' % (k, v) for k, v in NETS.items()]
+    out.append('\t(gr_rect\n\t\t(start 40 40)\n\t\t(end 90 90)\n\t\t(layer "Edge.Cuts")\n\t\t(uuid "edge")\n\t)\n')
+    pads = []
+    for i in range(N):
+        for j in range(N):
+            n = net_of(i, j)
+            pads.append('\t\t(pad "%s%d" smd circle\n\t\t\t(at %.3f %.3f)\n\t\t\t(size 0.4 0.4)\n\t\t\t(layers "F.Cu")\n'
+                        '\t\t\t(net %d "%s")\n\t\t\t(uuid "u1-%d-%d")\n\t\t)\n'
+                        % (chr(65 + j), i + 1, i * PITCH, j * PITCH, n, NETS.get(n, ''), i, j))
+    out.append('\t(footprint "test:BGA64"\n\t\t(layer "F.Cu")\n\t\t(uuid "u1")\n\t\t(at %s %s)\n'
+               '\t\t(property "Reference" "U1"\n\t\t\t(at 0 0)\n\t\t)\n%s\t)\n' % (X0, Y0, ''.join(pads)))
+    # the far ends: A's and B's south of the array, C's west of it, each P then N
+    xa = ball(3, 0)[0] - 0.4
+    for ref, (x, y), (p, n), dx, dy in (('J1', (xa, 76.0), (1, 2), 0.5, 0.0), ('J2', (xa + 3.0, 76.0), (3, 4), 0.5, 0.0),
+                                       ('J3', (47.0, 60.2), (5, 6), 0.0, 0.5), ('J4', (80.0, 62.4), (9, 10), 0.0, 0.5),
+                                       ('J5', (68.0, 76.0), (11, 12), 0.5, 0.0)):
+        # (J4 is plated on both faces, as card-edge fingers are: a third pad on the other face)
+        back = ('\t\t(pad "3" smd rect\n\t\t\t(at 0 2)\n\t\t\t(size 0.3 0.6)\n\t\t\t(layers "B.Cu")\n'
+                '\t\t\t(net 0 "")\n\t\t\t(uuid "j4-b")\n\t\t)\n') if ref == 'J4' else ''
+        if ref == 'J5':
+            # (the net E is matched to ends here too)
+            back = ('\t\t(pad "3" smd rect\n\t\t\t(at 1 0)\n\t\t\t(size 0.3 0.6)\n\t\t\t(layers "F.Cu")\n'
+                    '\t\t\t(net 13 "SX")\n\t\t\t(uuid "j5-3")\n\t\t)\n')
+        out.append('\t(footprint "test:PAIR"\n\t\t(layer "F.Cu")\n\t\t(uuid "%s")\n\t\t(at %s %s)\n'
+                   '\t\t(property "Reference" "%s"\n\t\t\t(at 0 0)\n\t\t)\n' % (ref.lower(), x, y, ref)
+                   + ''.join('\t\t(pad "%d" smd rect\n\t\t\t(at %s %s)\n\t\t\t(size 0.3 0.6)\n\t\t\t(layers "F.Cu")\n'
+                             '\t\t\t(net %d "%s")\n\t\t\t(uuid "%s-%d")\n\t\t)\n'
+                             % (k + 1, k * dx, k * dy, nid, NETS[nid], ref.lower(), k) for k, nid in enumerate((p, n)))
+                   + back + '\t)\n')
+    if copper:
+        for i in range(N):
+            for j in range(N):
+                n = net_of(i, j)
+                if not n:
+                    continue
+                x, y = ball(i, j)
+                out.append('\t(via\n\t\t(at %.3f %.3f)\n\t\t(size %s)\n\t\t(drill %s)\n\t\t(layers "F.Cu" "B.Cu")\n'
+                           '\t\t(net %d)\n\t\t(uuid "v-%d-%d")\n\t)\n' % (x - 0.4, y + 0.4, VIA, DRILL, n, i, j))
+                out.append('\t(segment\n\t\t(start %.3f %.3f)\n\t\t(end %.3f %.3f)\n\t\t(width %s)\n\t\t(layer "F.Cu")\n'
+                           '\t\t(net %d)\n\t\t(uuid "s-%d-%d")\n\t)\n' % (x, y, x - 0.4, y + 0.4, TRACK, n, i, j))
+        # another net's track across both of C's ways out (west and north of the array's corner), on every layer
+        for k, L in enumerate(LAYERS):
+            for (a, b) in (((59.0, 58.6), (59.0, 63.5)), ((58.6, 59.0), (63.5, 59.0))):
+                out.append('\t(segment\n\t\t(start %s %s)\n\t\t(end %s %s)\n\t\t(width %s)\n\t\t(layer "%s")\n'
+                           '\t\t(net 8)\n\t\t(uuid "lane-%d-%s")\n\t)\n' % (a[0], a[1], b[0], b[1], TRACK, L, k, a[0]))
+    out.append(')\n')
+    return ''.join(out)
+
+
+def parse(path):
+    from kicad_parser import parse_kicad_pcb
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        return parse_kicad_pcb(path)
+
+
+def drc_count(path):
+    r = subprocess.run([sys.executable, os.path.join(ROOT, 'py_router', 'check_drc.py'), path, '--clearance', str(CLEAR),
+                        '--clearance-margin', '0.1'], capture_output=True, text=True, timeout=600)
+    m = re.search(r'FOUND (\d+) DRC', r.stdout + r.stderr)
+    return int(m.group(1)) if m else (0 if 'EXIT=0' in r.stdout + r.stderr else None)
+
+
+def main():
+    work = tempfile.mkdtemp(prefix='teeth622_')
+    field = os.path.join(work, 'field.kicad_pcb')
+    pre = os.path.join(work, 'pre.kicad_pcb')
+    teeth_b = os.path.join(work, 'teeth.kicad_pcb')
+    with open(field, 'w') as f:
+        f.write(board_text())
+    with open(field[:-len('.kicad_pcb')] + '.kicad_dru', 'w') as f:
+        f.write(DRU)
+    with open(pre, 'w') as f:
+        f.write(board_text(copper=False))
+    pf = parse(field)
+    check(len(pf.vias) == N * N - len(NO_NET) and 'U1' in pf.footprints,
+          f'LIVENESS: the synthetic field parses with its {N * N - len(NO_NET)} dog-bones')
+
+    # ---- T1
+    try:
+        import served_pairs as sp
+    except ImportError as e:
+        check(False, f'T1: the bus step lays no teeth (awx/served_pairs.py: {e})')
+        sp = None
+    rec = None
+    if sp is not None:
+        import autoroute as ar
+        width, gap = ar.pair_step_sizes(field)
+        with contextlib.redirect_stdout(io.StringIO()):
+            rec = sp.lay_teeth(field, teeth_b, before=pre, arrays=['U1'],
+                               sizes=dict(clearance=CLEAR, track_width=TRACK, via_size=VIA, via_drill=DRILL),
+                               log=lambda *a, **k: None)
+        by = {tuple(t['legs']): t for t in rec['teeth']}
+        a_, b_ = by.get(('SA_P', 'SA_N')), by.get(('SB_P', 'SB_N'))
+        check(a_ is not None and a_['kind'] == 'pad' and a_['layer'] == 'F.Cu',
+              f"T1: the pair in the last rows leaves from its balls on their own layer (got {a_})")
+        check(b_ is not None and b_['kind'] == 'via' and b_['layer'] != 'F.Cu',
+              f"T1: the pair further in leaves from the field's vias on a layer below (got {b_})")
+        left = {tuple(x['legs']): x['why'] for x in rec['left']}
+        check(('SC_P', 'SC_N') in left and 'LANE' in left[('SC_P', 'SC_N')],
+              f"T1: the walled pair has no tooth, and the record names what refused it (got {left})")
+        check(('SE_P', 'SE_N') in left and 'skew rule' in left[('SE_P', 'SE_N')],
+              f"T1: the pair a skew rule matches to another net has no tooth, and the record says why "
+              f"(got {left.get(('SE_P', 'SE_N'))})")
+        check(('SD_P', 'SD_N') in left and 'both outer faces' in left[('SD_P', 'SD_N')],
+              f"T1: the pair ending on pads plated on both faces has no tooth, and the record says why "
+              f"(got {left.get(('SD_P', 'SD_N'))})")
+        if rec.get('board'):
+            pt = parse(teeth_b)
+            names = {i: n.name for i, n in pt.nets.items()}
+            vias = {names.get(v.net_id) for v in pt.vias}
+            check(not vias & {'SA_P', 'SA_N'} and {'SB_P', 'SB_N'} <= vias,
+                  "T1: a tooth from the balls takes its pair's escape up; one from the vias keeps them")
+            if b_:
+                (x1, y1), (x2, y2) = b_['tips']
+                sep = ((x1 - x2) ** 2 + (y1 - y2) ** 2) ** 0.5
+                check(abs(sep - (width + max(gap, CLEAR))) < 2e-3,
+                      f"T1: B's legs stand at the pair step's spacing at its tips ({sep:.4f} mm, want "
+                      f"{width + max(gap, CLEAR):.4f})")
+                last_row = Y0 + (N - 1) * PITCH
+                check(min(y1, y2) >= last_row + PITCH - 1e-6 and b_['dir'] == [0, 1],
+                      f"T1: B's tips stand past the array's last row, pointing out ({b_['tips']}, {b_['dir']})")
+                # the back leg passes the front leg's via at the clearance
+                from geometry_utils import point_to_segment_distance
+                nid = {v: k for k, v in names.items()}
+                fv = next(v for v in pt.vias if names.get(v.net_id) == 'SB_N')
+                back = [s for s in pt.segments if names.get(s.net_id) == 'SB_P' and s.layer == b_['layer']]
+                d = min(point_to_segment_distance(fv.x, fv.y, s.start_x, s.start_y, s.end_x, s.end_y)
+                        for s in back) if back else 0.0
+                check(back and d >= fv.size / 2 + width / 2 + CLEAR - 1e-6,
+                      f"T1: B's back leg steps round the front via ({d:.3f} mm from its centre)")
+                check(nid.get('SB_P') is not None, 'T1: (net names read)')
+            n0, n1 = drc_count(field), drc_count(teeth_b)
+            check(n0 is not None and n1 is not None and n1 <= n0,
+                  f'T1: the board with the teeth grades as clean as the field ({n1} vs {n0} violations)')
+        else:
+            check(False, 'T1: no tooth was laid at all')
+
+    # ---- T2
+    import autoroute as ar
+    summary = {'pair_teeth': (rec or {}).get('teeth') or []}
+    after = teeth_b if rec and rec.get('board') else field
+    try:
+        h = ar.bus_handoff(pre, after, ['U1'], summary=summary)
+    except TypeError as e:
+        check(False, f'T2: the hand-off reads no record of the teeth ({e})')
+        h = ar.bus_handoff(pre, after, ['U1'])
+    t = set((h.get('teeth') or {}).get('U1') or ())
+    check({'SA_P', 'SA_N', 'SB_P', 'SB_N'} <= t and 'U1' in h['served'],
+          f"T2: the hand-off reads the teeth off the bus step's record (got {sorted(t)})")
+    a = {'pair_nets': ['SA_P', 'SA_N', 'SB_P', 'SB_N', 'SC_P', 'SC_N']}
+    legs = ar.served_pair_legs(a, dict(h, teeth={'U1': ['SA_P', 'SA_N', 'SB_P', 'SB_N']}), 'U1')
+    check(legs == ['SC_P', 'SC_N'],
+          f'T2: the re-fan takes up only the pair with no tooth (got {legs})')
+    check(not set(h['nets']) & {'SA_P', 'SA_N', 'SB_P', 'SB_N'},
+          'T2: the pairs with teeth are not handed on, so the pair step still routes them')
+
+    # ---- T3
+    def route(board, tag):
+        out = os.path.join(work, f'{tag}_out.kicad_pcb')
+        # (the pair step's sizes the teeth were laid at, which the record carries; the test's own without one)
+        w_, g_ = ((rec or {}).get('width') or TRACK), ((rec or {}).get('gap') or CLEAR)
+        r = subprocess.run([sys.executable, os.path.join(ROOT, 'py_router', 'route_diff.py'), board, out,
+                            '--nets', 'SB_*', '--track-width', str(w_), '--diff-pair-gap', str(g_),
+                            '--clearance', str(CLEAR), '--via-size', str(VIA), '--via-drill', str(DRILL),
+                            '--layers', *LAYERS], capture_output=True, text=True, timeout=900, cwd=work)
+        text = r.stdout + r.stderr
+        m = re.search(r'^JSON_SUMMARY: (\{.*\})$', text, re.M)
+        rep = None
+        if m:
+            s = json.loads(m.group(1))
+            rep = next((x for x in s.get('pair_reports') or [] if x.get('p_net') == 'SB_P'), None)
+        return rep, text
+    if rec and rec.get('board'):
+        rep, text = route(teeth_b, 'teeth')
+        cp = (rep or {}).get('copper') or {}
+        share = cp.get('coupled_mm', 0.0) / max(min(cp.get('length_p_mm', 0) or 1e-9, cp.get('length_n_mm', 0) or 1e-9),
+                                                1e-9)
+        check(rep is not None and rep.get('outcome') == 'coupled' and share >= 0.5,
+              f"T3: from its tooth the pair step routes B coupled (outcome {(rep or {}).get('outcome')}, "
+              f"{share * 100:.0f}% coupled)")
+    else:
+        check(False, 'T3: no tooth to route from')
+    rep0, text0 = route(field, 'field')
+    cp0 = (rep0 or {}).get('copper') or {}
+    share0 = cp0.get('coupled_mm', 0.0) / max(min(cp0.get('length_p_mm', 0) or 1e-9,
+                                                  cp0.get('length_n_mm', 0) or 1e-9), 1e-9)
+    check(rep0 is None or rep0.get('outcome') != 'coupled' or share0 < 0.5,
+          f"T3: on the field's stacked dog-bones it does not (outcome {(rep0 or {}).get('outcome')}, "
+          f"{share0 * 100:.0f}% coupled"
+          + ('; "no valid position"' if 'no valid position' in text0 else '') + ')')
+
+    print()
+    if BAD:
+        print(f'FAILED: {len(BAD)} check(s)')
+        return 1
+    print('PASSED')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -329,6 +329,32 @@ a reason to throw the bus away: sdi_mipi_conv's SDI bus on four layers, 14
 nets laid clean, had been refused whole for one cap pad on a via the arrays'
 fanout had laid under it.
 
+Last, the served arrays' differential pairs get their **teeth**
+(`served_pairs.py`), on the board every group, router round and supply tie
+has finished, so the buses' copper is the same with them or without. A pair
+no bus routes, both of whose legs are balls of an array the step served and
+that the pair step would not lay single-ended as short, leaves its array as a
+pair: from the field's two dog-bones (a via tooth, the vias kept) or from its
+two balls on their own layer (a ball tooth, its escape taken up), each leg a
+run, a 45-degree jog and a run, the leg behind stepping round the front one's
+via or ball, the two at the pair step's spacing past the array's last row with
+the pair step's own setback clear ahead. Every face on the pair's half of the
+array, both kinds, every layer and both hands are options, each graded at
+check_drc's pairwise clearance; one that needs another tooth pair's escape
+gone holds that pair to a ball tooth (an inner pair's way out below is often
+the column its outer neighbour leaves free by not using vias, as a human lays
+a SerDes corner), and one small CP-SAT model chooses: the most teeth, then the
+fewest vias, the far pads' order, a layer no pour covers, the shortest. A pair
+whose far end has surface pads on both outer faces (card-edge fingers) is left
+to the chain's finger rules. A pair with no tooth keeps the field's escapes and
+is named in the step's summary (`pair_teeth_left`) with what refused it first,
+so each miss says which kind of option would have fitted; the chain's re-fan
+(`autoroute.refan_served_pairs`) takes up only those, and the pair step goes on
+from every tooth (`autoroute.bus_handoff` reads `pair_teeth`). Over the eleven
+bus boards' chains the coupled pairs rose on three boards (20 to 23, 7 to 8,
+17 to 27 -- that board's eight SerDes pairs 3 to 7) and fell on none, with no
+net left open that the step without teeth joined, every board inside the hour.
+
 A board with inner copper layers is taken as it is. The lanes run on every
 copper layer, the planes' included (`route_bus.all_layers`: F.Cu and B.Cu
 first, as `ROUTE_LAYERS`, which names them instead where it is set), and

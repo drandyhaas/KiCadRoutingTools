@@ -876,6 +876,35 @@ def _board_rule_sizes(rules, floor):
                 pair_width=_num(d.get('diff_pair_width') or floor['pair_width']))
 
 
+def _floor_pair_sizes(eff):
+    """(pair_gap, pair_width) at the fab floor EFF (effective_floors): the
+    floor's clearance and track, each at least 0.1 mm."""
+    return (_num(max(0.1, _num(eff['drc_clearance']))),
+            _num(max(0.1, _num(max(eff['fab_track_width'], 0.1)))))
+
+
+def pair_step_sizes(board, board_rules=False):
+    """(width, gap): the track and P/N gap the chain's pair step routes a
+    differential pair at on BOARD -- analyze's pair_width and pair_gap, read
+    the same way: the fab floor's (_floor_pair_sizes), or with BOARD_RULES the
+    board's Default class's diff-pair width and gap (_board_rule_sizes). The
+    bus step lays the teeth of a served array's pairs at them, so the pair
+    step goes on from a tooth as a pair."""
+    from list_nets import read_design_rules, effective_floors
+    from kicad_parser import parse_kicad_pcb
+    with contextlib.redirect_stdout(sys.stderr):
+        n_layers = len(parse_kicad_pcb(board).board_info.copper_layers)
+    rules = read_design_rules(board)
+    eff = rules.get('effective') or effective_floors(rules.get('constraints') or {}, n_layers)
+    gap, width = _floor_pair_sizes(eff)
+    if board_rules:
+        br = _board_rule_sizes(rules, dict(clearance=_num(eff['drc_clearance']),
+                                           track=_num(max(eff['fab_track_width'], 0.1)),
+                                           via=0.0, drill=0.0, pair_gap=gap, pair_width=width))
+        gap, width = br['pair_gap'], br['pair_width']
+    return width, gap
+
+
 def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
             floor_first=False, keep_placement=False, bus_step=None):
     """The board read for the chain. BUS_STEP (None: routing_defaults.BUS_STEP,
@@ -900,7 +929,7 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
     track = _num(max(eff['fab_track_width'], 0.1))
     via, drill = _num(eff['working_via_diameter']), _num(eff['working_via_drill'])
     fine_via, fine_drill = _num(eff['fine_via_diameter']), _num(eff['fine_via_drill'])
-    pair_gap, pair_width = _num(max(0.1, clearance)), _num(max(0.1, track))
+    pair_gap, pair_width = _floor_pair_sizes(eff)
     floor = dict(name='floor', clearance=clearance, track=track)
     rungs = [floor]
     if not (board_rules or floor_first):
@@ -1685,7 +1714,7 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
             'steps': rows}
 
 
-def bus_handoff(before, after, arrays):
+def bus_handoff(before, after, arrays, summary=None):
     """What the bus step handed on, read off the boards BEFORE and AFTER it:
     {'served': the ARRAYS with copper the step laid (a track end or a via, on
     the pad's own net) on a pad of them -- an array it fanned out, which no
@@ -1693,7 +1722,11 @@ def bus_handoff(before, after, arrays):
     (refan_served_pairs) --, 'nets': the nets AFTER's records hold
     protected and BEFORE's do not (the lanes handed on, and the poured nets
     the step laid copper of), 'names': every net name of AFTER, 'balls':
-    {served array: the net names of its pads}, 'before': BEFORE}."""
+    {served array: the net names of its pads}, 'teeth': {served array: the
+    legs of the differential pairs the step laid a TOOTH for there} -- read
+    off its SUMMARY's `pair_teeth` (awx/served_pairs.py): a pair the pair step
+    goes on from as it stands, which no fanout fans again --, 'before':
+    BEFORE}."""
     from kicad_parser import parse_kicad_pcb
     from protected_nets import read_protected_nets, pro_path_for_board
     with contextlib.redirect_stdout(sys.stderr):
@@ -1727,11 +1760,25 @@ def bus_handoff(before, after, arrays):
               and any(on(p) for p in pb.footprints[ref].pads)]
     nets = sorted(set(read_protected_nets(pro_path_for_board(after)))
                   - set(read_protected_nets(pro_path_for_board(before))))
+    teeth = {}
+    for t in (summary or {}).get('pair_teeth') or ():
+        if t.get('ref') in served:
+            teeth.setdefault(t['ref'], []).extend(t.get('legs') or ())
     return {'served': served, 'nets': nets,
             'names': sorted({n.name for n in pb.nets.values() if n.name}),
             'balls': {ref: sorted({p.net_name for p in pb.footprints[ref].pads if p.net_name})
                       for ref in served},
+            'teeth': {ref: sorted(set(v)) for ref, v in teeth.items()},
             'before': before}
+
+
+def teeth_said(h):
+    """The decision's words for the pairs the bus step H laid teeth for:
+    '' when none."""
+    t = (h or {}).get('teeth') or {}
+    n = sum(len(v) // 2 for v in t.values())
+    return (f"; {n} differential pair(s) leave {', '.join(sorted(t))} by the step's teeth, "
+            f"left out of the fanouts: the pair step goes on from them" if n else '')
 
 
 def bus_step(ch, a):
@@ -1768,7 +1815,7 @@ def bus_step(ch, a):
         ch.decide('bus', False, 'the bus step failed' + after_it)
         return None
     base = (ch.held or {}).get('result') or ''
-    h = bus_handoff(before, out, bus['arrays'])
+    h = bus_handoff(before, out, bus['arrays'], summary)
     if not h['served']:
         ch.end_step(result=base + '; laid no copper on its arrays: not kept', kept=False)
         ch.decide('bus', False, f"it laid no copper on {', '.join(bus['arrays'])}: "
@@ -1801,7 +1848,7 @@ def bus_step(ch, a):
               + (f"; {', '.join(left)}, with no copper of it, fanned out as usual"
                  if left else '')
               + f"; {len(h['nets'])} net(s) handed on protected, left out of the "
-                f"fanouts and the pair step" + still, served=h['served'], protected=h['nets'],
+                f"fanouts and the pair step" + teeth_said(h) + still, served=h['served'], protected=h['nets'],
               left_open=open_own, failed=failed, board=out)
     return h
 
@@ -2026,12 +2073,15 @@ def _rung_ladder(variants, rungs):
 def served_pair_legs(a, h, ref):
     """The legs (P, N in turn) of the differential pairs of a['pair_nets'] the
     bus step H did not hand on and both of whose legs have a ball on REF, an
-    array it served."""
+    array it served -- but a pair the step laid a tooth for at REF (H's
+    'teeth'): it leaves the array as a pair already."""
     on = set(((h or {}).get('balls') or {}).get(ref) or ())
     bus = set((h or {}).get('nets') or ())
+    teeth = set(((h or {}).get('teeth') or {}).get(ref) or ())
     pn = a['pair_nets']
     return [n for i in range(0, len(pn) - 1, 2) for n in pn[i:i + 2]
-            if not {pn[i], pn[i + 1]} & bus and {pn[i], pn[i + 1]} <= on]
+            if not {pn[i], pn[i + 1]} & bus and {pn[i], pn[i + 1]} <= on
+            and not {pn[i], pn[i + 1]} <= teeth]
 
 
 def refan_served_pairs(ch, a, h, ref, pitch, L, costs, rungs):
