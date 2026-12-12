@@ -1896,7 +1896,14 @@ its cap. A pin's fan site is kept for it while its lane is unlaid.
   `--json-out`: its layer, its vias side by side or crossed, how far its legs run
   apart inside), with why where it is not a pair: its pins not side by side, a leg
   with no way out, legs that must cross and found no way to, out on another layer
-  than its pads'.
+  than its pads'. **That lay is the pair's plan, and the pair is left to the
+  route** (`leave_pairs_to_route`): every other lane is laid round the plan, but
+  the copper shipped is each leg's stub alone -- out of its pad on the pads' layer
+  as far as its face's first row of fan vias, no via, the legs in their pins'
+  order -- and `route_diff.py` couples the pair from there, with the hand and the
+  layer its destination asks. The one pair kept as laid is one dived with its
+  vias side by side, its legs not crossing. Its record says `drawn: stubs`, and
+  `QFN_LATTICE` counts the pairs left to the route.
 - **`--escalation board|fab`** (off by default). A lattice that leaves a lane
   with no way is laid again at each rung the policy allows, and the first rung
   that leaves none is kept. That rung's sizes are then declared as a net class
@@ -1982,6 +1989,16 @@ and its other end; four leave on two layers; two must cross and found no way
 to. The lattice takes 1.16 times as long on the pair benches (472 s against 407
 for the 14, six at a time on one machine), and 1.26 times as long on the
 slowest (113 s against 90).
+
+With the pairs left to the route (`leave_pairs_to_route`: each leg's stub
+alone), the 54 benches carry the same copper as before. On the 14 pair benches,
+over the same three draws, 43.7 of the 47 pairs route coupled a draw (45.0 with
+the legs laid out to the boundary), 1.3 nets are left open a draw (3.0), with
+698 vias a draw (685). Two pairs couple that did not (q32p65dp/mixed DP2,
+q48p4dp/conn:2 DP1); three do not that did, in every draw (q32p5dp/random DP0
+and DP2, q68p4dp/conn:3 DP2), and q56p4L6dp/conn:2 DP1 in two -- pairs the
+lattice dives off the pads' layer, whose stubs then leave route_diff no launch
+inside the lattice's field.
 
 ### Building the zynq article
 

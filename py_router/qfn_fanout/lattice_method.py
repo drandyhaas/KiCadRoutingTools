@@ -42,6 +42,12 @@ local lattices left not as a pair -- its legs laid again, and the first lattice 
 no way -- is laid again as one, alone, then with every lane round it (pair_round), kept where it comes out as a pair;
 ``fanout_paths``' ``pairs_apart`` names the pairs shipped not as pairs.
 
+PAIRS LEFT TO THE ROUTE: the pairs so laid are the part's plan, and its copper keeps of each pair only its legs'
+stubs, out of the pads on the pads' layer as far as the legs' straight starts, no via, in the pins' order
+(qfn_lattice.leave_pairs_to_route) -- the route after couples the pair from there, the hand and the layer its
+destination asks included; a pair dived with its vias side by side, its legs not crossing, is kept as laid.
+``fanout_paths``' ``pairs_left_to_route`` names them.
+
 PARTNERS: a part and its SATELLITE -- another surface-mount row part the lattice models, on the same side and apart
 from it (their pads' boxes do not meet) by no more than PARTNER_GAP, the room between the two no more than PARTNER_ROOM
 covered by other parts' pads, PARTNER_LANES of whose lanes at least, and PARTNER_SHARE of them, go to the part and
@@ -133,6 +139,7 @@ def _say(ref):
                     + (f", stubbed {len(r['stubbed'])}" if r.get('stubbed') else '')
                     + (f", still open {len(r['open'])}" if r.get('open') else '')
                     + (f", pairs {r['pairs_together']}/{r['pairs']} as pairs" if r.get('pairs') else '')
+                    + (f", {len(r['pairs_left_to_route'])} left to the route as stubs" if r.get('pairs_left_to_route') else '')
                     + ((', rungs kept ' + '; '.join(f"{g['sizes']} on {g['nets']} lane(s)" for g in r['rungs']))
                        if r.get('rungs') else '')
                     + (f", {len(r['class_lanes'])} lane(s) laid again at a class clearance" if r.get('class_lanes') else '')
@@ -1261,7 +1268,8 @@ def _rungs_kept(ctx, ref, res):
         ks = groups[key_]
         rk = ref if i_ == 0 else f'{ref}_{i_ + 1}'
         LAST_RUNGS[rk] = {'sizes': sz, 'nets': ks, 'net_ids': [names[k] for k in ks if k in names]}
-        rungs_kept.append({'key': rk, 'sizes': sz, 'nets': len(ks)})
+        # ('members': its lanes of no net class of their own -- the nets only the rung's class puts in a class)
+        rungs_kept.append({'key': rk, 'sizes': sz, 'nets': len(ks), 'members': [k for k in ks if names.get(k) not in ctx.nc]})
         for k in ks:
             for kind, q in (('clearance', 'clearance'), ('track_width', 'track_width'), ('via_diameter', 'via_diameter'),
                             ('hole_size', 'via_drill')):
@@ -1280,6 +1288,7 @@ def _note_laid(ref, res, stubbed, still, rungs_kept, why, secs, lat_secs, **more
               supply_vias=rep['supply']['vias'], cross=rep['cross'],
               pairs=len(pairs), pairs_together=sum(1 for v in pairs.values() if v.get('ok') and v.get('together')),
               pairs_apart=sorted(n_ for n_, v in pairs.items() if not (v.get('ok') and v.get('together'))),
+              pairs_left_to_route=sorted(n_ for n_, v in pairs.items() if v.get('drawn') == 'stubs'),
               escalated=rungs_kept[0]['sizes'] if rungs_kept else None, rungs=rungs_kept, grid=res['grid'],
               sizes=dict(res['sizes']), clearance=res['took'],
               supply_left=list(rep['supply'].get('left') or ()),
@@ -1289,11 +1298,14 @@ def _note_laid(ref, res, stubbed, still, rungs_kept, why, secs, lat_secs, **more
 
 
 def _record(ref, res, stubbed, still, rungs_kept, **more):
-    """part `ref` in the qfn_lattice_parts record's entry: a later qfn_fanout step on it lays nothing"""
+    """part `ref` in the qfn_lattice_parts record's entry: a later qfn_fanout step on it lays nothing. Each rung kept
+    names its 'members', its lanes of no net class of their own -- route_diff reads them (protected_nets.
+    qfn_lattice_rung_nets): a class of the lattice's alone switches per-pair geometry on for those nets' pairs only"""
     rep = res['rep']
     return {ref: {'lanes': rep['lanes'], 'out': rep['lanes'] - len(rep['no_way']), 'stubbed': stubbed, 'open': still,
                   'sizes': dict(res['sizes']),
-                  **({'rungs': [dict(r_['sizes'], nets=r_['nets']) for r_ in rungs_kept]} if rungs_kept else {}), **more}}
+                  **({'rungs': [dict(r_['sizes'], nets=r_['nets'], members=r_['members']) for r_ in rungs_kept]}
+                     if rungs_kept else {}), **more}}
 
 
 def _group_fanout(ctx, footprint, pcb_data, group, t0):
@@ -1337,6 +1349,9 @@ def _group_fanout(ctx, footprint, pcb_data, group, t0):
             if 'legs_cross' in v and oth and all(o_.get('ok') and 'legs_cross' in o_ for o_ in oth):
                 held[tuple(v['nets'])] = v['legs_cross']
     lat_secs = round(time.time() - lat_t0, 2)
+    # ---- the pairs left to the route: each part's pair copper its legs' stubs (qfn_lattice.leave_pairs_to_route)
+    for r in group:
+        res[r]['cop'] = ctx.QL.leave_pairs_to_route(res[r]['rep'], res[r]['cop'])[0]
     # ---- the group's copper as one, graded at the classes the step leaves: a lane that took a rung, of no class of
     # its own, at the rung's (a net two parts lay is one net: the class its rung declares is the net's)
     step, nc = ctx.step, ctx.nc
@@ -1465,6 +1480,8 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
     lat_secs[0] = res['lat_secs']
     if not res['ok']:
         return stubs(res['fallback'], res['why'])
+    # ---- the pairs left to the route: their copper the legs' stubs (qfn_lattice.leave_pairs_to_route)
+    res['cop'] = QL.leave_pairs_to_route(res['rep'], res['cop'])[0]
     tracks, vias = list(res['cop']['tracks']), list(res['cop']['vias'])
     # ---- the lanes with no way: the stub fanout for those nets alone, kept where each net's stubs clear
     st, sv, stubbed, still, _board = _stub_no_way(ctx, footprint, _with_copper(pcb_data, tracks, vias), res,

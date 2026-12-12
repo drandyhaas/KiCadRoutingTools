@@ -584,6 +584,20 @@ def read_qfn_lattice_parts_for_pcb_data(pcb_data, input_file: Optional[str] = No
                           QFN_LATTICE_KEY)
 
 
+def qfn_lattice_rung_nets(parts: Dict[str, dict]) -> Set[str]:
+    """The nets a QFN lattice's kept rungs put in a net class where they had
+    none of their own (each part's qfn_lattice_parts entry: its 'rungs', each
+    with its 'members'). A lane already in a class of the board's is not one:
+    that class is the board's own. A record written before the members were
+    kept names none."""
+    out = set()
+    for ent in (parts or {}).values():
+        for r in (ent or {}).get('rungs') or [] if isinstance(ent, dict) else []:
+            if isinstance(r, dict):
+                out.update(n for n in r.get('members') or [] if isinstance(n, str))
+    return out
+
+
 def locked_net_names(pcb_data) -> Set[str]:
     """Nets with any KiCad-locked segment or via. The user pinned that copper;
     rip machinery must never strip the net (a partial rip would strand the
