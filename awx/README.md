@@ -1936,7 +1936,12 @@ copper. The step's `--nets`, `--grid-step`, `--escape-method`,
 are not read; the step names the ones it was given. `--extension` is a floor on
 how far past the pads the boundary stands (QfnArray's `extension` rule). A part the
 lattice laid is recorded (`qfn_lattice_parts` in the board's records), and a
-later `qfn_fanout` step on it lays nothing. Each part's path is a
+later `qfn_fanout` step on it lays nothing. A part and its satellite (another
+surface-mount row part on its side, at most 8 mm off with clear room between,
+90% of whose 12 or more lanes go to the part alone) are laid together as
+partners, in the first step that lays either (`lattice_method.partner_census`):
+two rounds, each lattice in its half of the room, the two parts' own lanes
+headed for each other's exits. Each part's path is a
 `QFN_FANOUT_PATH` line and a JSON_SUMMARY `fanout_paths` entry: `lattice`,
 `lattice+stubs`, `stubs` (with its `fallback`: unmodelled, error, audit,
 clearance, via-span) or `already-laid`.

@@ -189,6 +189,23 @@ The stub fanout is the backup, part by part:
 - lanes left with no way out -- the stub fanout for those nets alone, on the
   board with the lattice's copper, each net's stubs kept only where they clear.
 
+**Partners.** A part and its *satellite* are laid together, in the first
+`qfn_fanout` step that lays either: another surface-mount row part the lattice
+models, on the same side, no more than 8 mm off (`PARTNER_GAP`, their pads'
+boxes not meeting), the room between them no more than 10% covered by other
+parts' pads, at least 12 of whose lanes -- and 90% of them -- go to the part and
+nowhere else (an SDRAM beside its controller). There is no flag: the board
+decides (`partner_census`). The two lattices are laid in turn, two rounds, each
+on the board with the other's copper, each keeping to its half of the room
+between them, each such lane headed for the other part's exit (its place and
+layer) -- the part with the most lanes planned first -- so the lanes cross the
+gap straight rather than leaving the route to make the vias between the two.
+Each part's lanes take the ladder and the backups below; every part of the group
+is recorded laid, naming its `partners`. A partner already laid or fanned is
+left out, and a group that cannot be laid leaves the part laid alone. A
+through-hole part is never a partner (its pins stand on every layer), nor are
+parts sharing a bus with a third.
+
 A part the lattice laid is recorded (`kicad_routing_tools.qfn_lattice_parts`,
 carried down the chain with the project and the board), and a later
 `qfn_fanout` step on that part lays nothing. The stub fanout's own settings
