@@ -3300,6 +3300,7 @@ def create_plane(
     board_edge_clearance: float = defaults.PLANE_EDGE_CLEARANCE,
     voronoi_seed_interval: float = defaults.VORONOI_SEED_INTERVAL,
     plane_max_iterations: int = defaults.MAX_ITERATIONS,
+    thermal_pad_min: float = defaults.THERMAL_PAD_MIN_MM,
     debug_lines: bool = False,
     layer_costs: Optional[List[float]] = None,
     power_nets: Optional[List[str]] = None,
@@ -3340,6 +3341,9 @@ def create_plane(
         voronoi_seed_interval: Longest gap between a spine's Voronoi seeds on a shared
             layer (mm); see _spine_samples.
         plane_max_iterations: Max A* iterations for routing a shared layer's spines.
+        thermal_pad_min: Smallest exposed pad (mm, both axes) that gets a thermal
+            via array (#487, #1975). An exposed pad below it is named in the
+            output and deferred to the route step like any other plane pad.
         same_net_pad_clearance: Edge-to-edge clearance (mm) between stitching vias and
             same-net pads. -1 (default) allows via-in-pad placement. Any value >= 0
             forces vias to be placed outside same-net pads with that much clearance.
@@ -3804,9 +3808,25 @@ def create_plane(
         # without drawing traces and nothing else in the chain places one.
         _therm = [pd for pd in target_pads
                   if pd['type'] == 'via_needed' and thermal_vias
-                  and is_thermal_pad(pd['pad'], pcb_data)]
+                  and is_thermal_pad(pd['pad'], pcb_data, thermal_pad_min)]
         _skip = [pd for pd in target_pads
                  if pd['type'] == 'via_needed' and pd not in _therm]
+        if thermal_vias:
+            # #1975: name each exposed pad refused for its size alone, so a
+            # small QFN/DFN pad does not vanish into the deferred count. The
+            # footprint's largest pad only: at size 0 a footprint NAMED for
+            # its exposed pad (-1EP, ...) passes is_thermal_pad on every pin.
+            for pd in _skip:
+                _p = pd['pad']
+                _fp = pcb_data.footprints.get(_p.component_ref or '')
+                _big = max((q.size_x * q.size_y for q in getattr(_fp, 'pads', ())
+                            if q.pad_type != 'np_thru_hole'), default=0.0)
+                if (_p.size_x * _p.size_y >= _big - 1e-9
+                        and is_thermal_pad(_p, pcb_data, 0.0)):
+                    print(f"  {_p.component_ref}.{_p.pad_number} "
+                          f"({_p.size_x:.2f}x{_p.size_y:.2f}mm) is an exposed "
+                          f"pad under --thermal-pad-min {thermal_pad_min:g}mm: "
+                          f"no via array, deferred to the route step")
         target_pads = [pd for pd in target_pads
                        if pd['type'] != 'via_needed'] + _therm
         if _therm:
@@ -4548,9 +4568,13 @@ Examples:
     parser.add_argument("--min-thickness", type=float, default=defaults.PLANE_MIN_THICKNESS, help="Minimum zone copper thickness in mm (default: 0.1)")
     parser.add_argument("--thermal-vias", action=argparse.BooleanOptionalAction,
                         default=defaults.THERMAL_VIAS,
-                        help="Via ARRAY over exposed/thermal pads (SMD plane-net pads wider than "
-                             f"{defaults.THERMAL_PAD_MIN_MM}mm both axes) instead of one shared "
+                        help="Via ARRAY over exposed/thermal pads (SMD plane-net pads at least "
+                             "--thermal-pad-min wide in both axes) instead of one shared "
                              "via (#487). ON by default; --no-thermal-vias disables")
+    parser.add_argument("--thermal-pad-min", type=float, default=defaults.THERMAL_PAD_MIN_MM,
+                        help="Smallest exposed pad, in mm on both axes, that gets a thermal via "
+                             f"array (default: {defaults.THERMAL_PAD_MIN_MM}). An exposed pad "
+                             "below it is named in the output (#1975)")
     parser.add_argument("--thermal-relief", action="store_true",
                         help="Connect pads to the pour with thermal-relief spokes instead of "
                              "solid copper (#487: the writer always supported it; nothing could ask)")
@@ -4863,6 +4887,7 @@ Examples:
         board_edge_clearance=args.board_edge_clearance,
         voronoi_seed_interval=args.voronoi_seed_interval,
         plane_max_iterations=args.plane_max_iterations,
+        thermal_pad_min=args.thermal_pad_min,
         debug_lines=args.debug_lines,
         layer_costs=args.layer_costs,
         power_nets=args.power_nets,

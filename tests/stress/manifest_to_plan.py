@@ -329,6 +329,7 @@ FLAG_PARAMS = {
     '--min-thickness': 'min_thickness',
     '--plane-max-iterations': 'plane_max_iterations',
     '--voronoi-seed-interval': 'voronoi_seed_interval',
+    '--thermal-pad-min': 'thermal_pad_min',
     '--exit-margin': 'exit_margin',
     '--extension': 'extension',
     # #860 follow-up: bga_fanout/qfn_fanout's escape selector. It was in
