@@ -2183,9 +2183,9 @@ def _try_route_between_regions(
         lo_src, hi_tgt = anchors_j, anchors_i
 
     def _try_route_clear(src, tgt, iters, label):
-        """_try_route at min_track_width, kept only where its emitted copper
-        is clear (wide_route_clear) -- the gate the widening step below has
-        always had.
+        """_try_route at min_track_width, kept only where the legs that
+        stand on its seeds are clear (wide_route_clear, the predicate the
+        widening step below gates on).
 
         Why: the search's source/target seed cells are exemption-cleared
         (clone_fresh / add_source_target_cell), so its last step may enter a
@@ -2198,23 +2198,27 @@ def _try_route_between_regions(
         board: a 0.2 mm join strap ended on a fill seed 0.054 mm, copper to
         copper, from a signal track the same plane pass had just re-laid.
 
-        A refused route is tried again without the seed its failing end leg
-        stands on -- the region is one conductor, another of its anchors
-        serves -- at most once per seed. A route refused elsewhere than at an
-        end, or with no other seed left, is no route: the join is reported
-        unjoined, as any join that finds no way is."""
+        ONLY THE END LEGS are measured: the first and the last same-layer
+        step of the route, the two that stand on a seed. Every other cell is
+        one the map let the search onto, and a whole-route measurement could
+        refuse there only by its own finer tolerance against the grid --
+        copper that ships graded clean, and a join the plane would lose. A
+        route whose end legs are clear is kept as it always was.
+
+        A refused end leg drops the seed it stands on and the route is tried
+        again -- the region is one conductor, another of its anchors serves
+        -- at most once per seed. With no other seed left there is no route:
+        the join is reported unjoined, as any join that finds no way is."""
         if pcb_data is None or net_id is None:
             return _try_route(src, tgt, 0, iters, label)
         src, tgt = list(src), list(tgt)
         used = 0
         for _ in range(len(src) + len(tgt)):
             res, used = _try_route(src, tgt, 0, iters, label)
-            if res is None or wide_route_clear(res[0], min_track_width,
-                                               pcb_data, net_id, config):
+            if res is None:
                 return res, used
             pts = res[0]
             bad = None
-            # (the end legs: the first and last same-layer steps of the route)
             for end, nxt in ((0, 1), (len(pts) - 1, len(pts) - 2)):
                 if not 0 <= nxt < len(pts) or pts[end][2] != pts[nxt][2]:
                     continue
@@ -2223,7 +2227,7 @@ def _try_route_between_regions(
                     bad = pts[end]
                     break
             if bad is None:
-                break
+                return res, used
             cell = coord.to_grid(bad[0], bad[1])
             keep_s = [a for a in src if coord.to_grid(a[0], a[1]) != cell]
             keep_t = [a for a in tgt if coord.to_grid(a[0], a[1]) != cell]
@@ -3447,10 +3451,10 @@ def wide_route_clear(route_points, width, pcb_data, net_id, config,
     bulges further (orangecrab: 0.8mm oracle straps overlapping RAM vias by
     0.29mm; crkbd: 22 repair straps 0.05mm inside the board edge band); the
     upgrade is OPTIONAL copper -- callers reject it on any conflict and keep
-    the narrow route. The MINIMUM-width strap is measured the same way
-    (_try_route_between_regions' _try_route_clear): its leg into a seed is
-    no more validated by the map than the wide one's, and a refused one is
-    routed again from the region's other anchors.
+    the narrow route. The MINIMUM-width strap's legs into its seeds are
+    measured the same way (_try_route_between_regions' _try_route_clear):
+    they are no more validated by the map than the wide one's, and a strap
+    refused there is routed again from the region's other anchors.
     Checks (same geometry as check_drc): foreign vias (all layers), foreign
     same-layer segments, pads (exact rotated-rect distance + local
     override), Edge.Cuts rings incl. cutouts, NPTH drill floors, and (#1782)

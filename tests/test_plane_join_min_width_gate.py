@@ -29,6 +29,12 @@ report it.
    always did.
 4. NO BOARD, NO VETO: a caller that gives no board cannot be measured, and is
    routed as before.
+5. ONLY THE END LEGS ARE MEASURED: a route whose two end legs are clear is kept
+   exactly as it was, though a measurement of the whole route would refuse it
+   mid-span. (The map holds every cell but a seed out of a keep-out; here the
+   board given for the measurement carries a track across the route's middle
+   that the map was built without -- the only way to make the whole-route
+   predicate say no where the gate must not ask.)
 """
 import math
 import os
@@ -72,7 +78,7 @@ def board(with_track=True):
                    footprints={}, vias=[], segments=segs, pads_by_net={})
 
 
-def join(pcb, seeds, with_board=True):
+def join(pcb, seeds, with_board=True, measure_on=None):
     """the join routed from FAR to the region of `seeds`, on the map the plane pass builds: (route points or None,
     width)"""
     import plane_region_connector as prc
@@ -84,7 +90,8 @@ def join(pcb, seeds, with_board=True):
     res, w, _open, _ex = prc._try_route_between_regions(
         [FAR], list(seeds), base_obstacles=obstacles, plane_layer_idx=0, routing_layers=layers, config=c, net_vias=[],
         max_track_width=JOIN_W, min_track_width=JOIN_W, max_iterations=200000, coord=GridCoord(c.grid_step),
-        bounds=(60.0, 85.0, 80.0, 105.0), pcb_data=pcb if with_board else None, net_id=GND if with_board else None,
+        bounds=(60.0, 85.0, 80.0, 105.0), pcb_data=(measure_on or pcb) if with_board else None,
+        net_id=GND if with_board else None,
         # (each region's material is its seeds: the open-space fallback may seed no bare board)
         open_ok_i=lambda x, y: math.dist((x, y), FAR) < 0.05,
         open_ok_j=lambda x, y: any(math.dist((x, y), s_) < 0.05 for s_ in seeds))
@@ -147,6 +154,19 @@ def main():
     print('4. no board, no veto')
     pts, w = join(pcb, [SEED_BAD], with_board=False)
     ok('a caller that gives no board is routed as before', pts is not None and ends_on(pts, SEED_BAD))
+    print('5. only the end legs are measured')
+    clear_pcb = board(with_track=False)
+    ref, w_ref = join(clear_pcb, [SEED_BAD, SEED_OK])
+    mid = ref[len(ref) // 2]
+    across = board(with_track=False)
+    across.segments.append(Segment(start_x=mid[0] - 0.5, start_y=mid[1] - 0.5, end_x=mid[0] + 0.5, end_y=mid[1] + 0.5,
+                                   width=SIG_W, layer=LAYER, net_id=SIG))
+    ok('the fixture: the whole route fails the predicate mid-span, and its two end legs pass it',
+       not prc.wide_route_clear(ref, w_ref, across, GND, c) and prc.wide_route_clear(ref[:2], w_ref, across, GND, c)
+       and prc.wide_route_clear(ref[-2:], w_ref, across, GND, c))
+    pts, w = join(clear_pcb, [SEED_BAD, SEED_OK], measure_on=across)
+    ok('the route is kept, point for point the one routed with nothing to measure against', pts == ref and w == w_ref,
+       None if pts is None else (len(pts), len(ref)))
     print('FAILED: ' + '; '.join(FAILS) if FAILS else 'ALL PASS')
     return 1 if FAILS else 0
 
