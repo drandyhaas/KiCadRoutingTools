@@ -653,7 +653,8 @@ def _nominal_z0(pcb, layer: str, width: float, coplanar_gap: float = 0.0) -> flo
             return cpwg_z0(width, coplanar_gap, params.dielectric_height,
                            params.copper_thickness, params.dielectric_constant)
         return microstrip_z0(width, params.dielectric_height,
-                             params.copper_thickness, params.dielectric_constant)
+                             params.copper_thickness, params.dielectric_constant,
+                             params.mask_thickness, params.mask_er)
     if is_asymmetric_stripline(params):
         return stripline_z0_asymmetric(width, params.height_above,
                                        params.height_below,

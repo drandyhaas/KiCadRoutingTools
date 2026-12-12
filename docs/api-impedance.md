@@ -25,10 +25,10 @@ import path: `PYTHONPATH=py_router python3 <your script>` (see the
 Pure functions of geometry and dielectric — usable standalone:
 
 ```python
-microstrip_z0(w, h, t, er) -> float            # outer layer, IPC-2141
+microstrip_z0(w, h, t, er, mask_t=0.0, mask_er=0.0) -> float   # outer layer, IPC-2141
 stripline_z0(w, h, t, er) -> float             # symmetric inner layer
 stripline_z0_asymmetric(w, h1, h2, t, er) -> float
-differential_microstrip_z0(w, s, h, t, er) -> (zdiff, zodd)
+differential_microstrip_z0(w, s, h, t, er, mask_t=0.0, mask_er=0.0) -> (zdiff, zodd)
 differential_stripline_z0(w, s, h, t, er) -> (zdiff, zodd)
 differential_stripline_z0_asymmetric(w, s, h1, h2, t, er) -> (zdiff, zodd)
 ```
@@ -39,6 +39,13 @@ differential_stripline_z0_asymmetric(w, s, h1, h2, t, er) -> (zdiff, zodd)
   and lower planes for asymmetric stripline)
 - `t` — copper thickness
 - `er` — relative permittivity (FR4 ≈ 4.3)
+- `mask_t`, `mask_er` — solder mask over a microstrip: thickness and
+  permittivity (0 = bare). The mask coats the trace and the dielectric beside
+  it and lowers Z0: KiCad's default 10 µm / Er 3.3 mask takes 2–5% off a trace
+  on 0.1 mm prepreg, 25 µm up to 8% off a pair. `solder_mask_epsilon_eff`
+  holds the correction, a fit to a 2-D field solve (within 0.5% of the mask's
+  effect on the reference rows in `tests/test_solder_mask_impedance.py`; it is
+  poorest where the mask fills a pair's whole gap, gap ≤ 2 × mask).
 
 ```python
 from impedance import microstrip_z0, differential_microstrip_z0
@@ -54,7 +61,7 @@ print(f"Zdiff = {zdiff:.1f} ohms (Zodd = {zodd:.1f})")
 
 A trace running *through a ground pour on its own layer* is not a microstrip.
 The side copper adds capacitance and pulls Z0 down — hard. On a 0.2 mm
-dielectric a 0.36 mm trace is ~51 Ω as a microstrip but only ~34 Ω with ground
+dielectric a 0.36 mm trace is ~50 Ω as a microstrip but only ~34 Ω with ground
 0.1 mm away on each side. Routing a microstrip-derived width through a pour is
 the error #486 describes.
 
@@ -140,11 +147,13 @@ Bisection solvers over the formulas above (search range 0.05–5.0 mm; return
 
 ```python
 microstrip_width_for_z0(z0_target, h, t, er,
-                        tolerance=0.1, max_iterations=50) -> float
+                        tolerance=0.1, max_iterations=50,
+                        mask_t=0.0, mask_er=0.0) -> float
 stripline_width_for_z0(z0_target, h, t, er,
                        tolerance=0.1, max_iterations=50) -> float
 differential_microstrip_width_for_z0(zdiff_target, s, h, t, er,
-                                     tolerance=0.5, max_iterations=50) -> float
+                                     tolerance=0.5, max_iterations=50,
+                                     mask_t=0.0, mask_er=0.0) -> float
 differential_stripline_width_for_z0(zdiff_target, s, h, t, er,
                                     tolerance=0.5, max_iterations=50) -> float
 stripline_asymmetric_width_for_z0(z0_target, h1, h2, t, er,
@@ -191,8 +200,13 @@ Resolves a copper layer to its impedance context: copper thickness,
 dielectric height(s), Er, and whether it's microstrip (outer) or stripline
 (inner). `LayerImpedanceParams` fields: `layer_name`, `copper_thickness`,
 `dielectric_height`, `dielectric_constant`, `is_outer_layer`,
-`height_above`, `height_below`, `er_above`, `er_below`. `None` when the board
-has no stackup or the layer is not a copper layer in it.
+`height_above`, `height_below`, `er_above`, `er_below`, `mask_thickness`,
+`mask_er`. An outer layer carries its side's solder mask from
+`pcb.board_info.solder_masks` (`{'F.Mask': (thickness, er), ...}`, read from
+the stackup; Er 3.3, KiCad's default, when the mask declares none); inner
+layers carry 0. Set the mask's thickness to 0 in Board Setup → Board Stackup
+to size an outer layer without it. `None` when the board has no stackup or
+the layer is not a copper layer in it.
 
 ```python
 calculate_impedance_for_layer(pcb, layer_name, trace_width,
@@ -391,6 +405,11 @@ because two of them were silently wrong on real boards.
   gap is a declaration you then verify.
 - **Er comes from the stackup, at one frequency.** No dispersion, no
   copper-roughness loss, no resin-content variation across the panel.
+- **The solder mask counts for impedance, not for delay.** Microstrip and
+  coupled microstrip read the stackup's mask; CPWG and the propagation-delay
+  Er (`get_layer_epsilon_eff`) do not yet, and the mask is taken as one
+  conformal coat of the stackup's thickness everywhere (a real mask is
+  thinner over the trace's corners and thicker in a tight gap).
 - **Asymmetric stripline uses the harmonic mean** of the two plane distances,
   and the solver and the verifier now agree on that choice
   (`is_asymmetric_stripline` is the single source of truth) on the
