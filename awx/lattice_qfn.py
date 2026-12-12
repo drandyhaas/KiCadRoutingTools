@@ -107,7 +107,10 @@ PLAN_TARGETS = 0
 # is never boxed in behind the first. Every lane's exit is priced so (make_exit: PAIR_X); the state's worth counts a
 # pair not so as what must not be, after a lane with no way, a pair with a leg not out the worst (est); a pair laid
 # together is moved by no other lane. A pair whose pins do not stand side by side, or that cannot be laid so, is
-# reported with why. Its width and gap: the step's track and clearance, or a rule's (pair_geometry). 0 off)
+# reported with why. Its width and gap: the step's track and clearance, or a rule's (pair_geometry). The pair so laid
+# is the PLAN; its copper is drawn by qfn_lattice.leave_pairs_to_route: each leg's stub alone, the route after
+# coupling the pair from there -- but for a pair dived with its vias side by side, its legs not crossing, kept as laid.
+# 0 off)
 PAIRS = 1
 PAIR_X = 50.0           # (a pair out on two layers, apart, another lane between, in the other order: in a lane's exit's
 #                         price, as lattice_ends prices a pair's tips apart; in the state's worth, what must not be)
@@ -285,6 +288,7 @@ class QfnLanes:
         self.pairs, self.mate, self.pair_why, self.pair_geo, self.pair_sg, self.pair_swap = [], {}, {}, {}, {}, {}
         self.together, self.tube_for, self.only, self.pair_first, self.pair_note, self._geo = set(), {}, {}, {}, {}, {}
         self.pin_hand, self.unpin = {}, False
+        self.pair_apart = {}                        # (a pair of two lanes here whose pins do not stand side by side)
         self.left_to_route = {}                     # (a pair in a stacked twin's room: what its legs leave to the route)
         self.hold = {}                              # (...and the layer its legs leave on, the pads')
         self.front_for, self._front = {}, {}         # (lay_pair: a first leg -> its mate, kept off the mate's front)
@@ -553,6 +557,7 @@ class QfnLanes:
             if a_ is None or b_ is None or a_[0] != b_[0] or abs(a_[1] - b_[1]) != 1:
                 self.pair_why[nm_] = (f'its pins {self.pad[pn].pad_number} and {self.pad[nn].pad_number} do not stand side by '
                                       f'side on one face of {self.ref}: laid as two lanes')
+                self.pair_apart[nm_] = (pn, nn)
                 continue
             key = (pn, nn)
             self.pairs.append(key)
@@ -1979,5 +1984,24 @@ class QfnLanes:
                 rec['why'] = (st_ + (f' -- {note}' if note else '')) if st_ else (note or 'laid apart')
             out[f'{pn}/{nn}'] = rec
         for nm_, why in sorted(self.pair_why.items()):
-            out[nm_] = dict(ok=False, why=why)
+            out[nm_] = dict(ok=False, why=why, **({'nets': list(self.pair_apart[nm_])} if nm_ in self.pair_apart else {}))
+        return out
+
+    def legs(self):
+        """{lane: {'net_id', 'pin', 'pad' [x, y], 'layer', 'reach'}} for every leg of a pair both of whose nets are lanes
+        here (laid as one, or as two lanes): its pad, the pads' layer, and how far along its copper from the pad's middle
+        its STUB reaches -- to its ball, then on out to the depth its face's fan puts the first row of vias (its straight
+        start's end, QfnArray._start_seg, read whether or not a face's plan released it) -- the copper it keeps where its
+        pair is left to the route (qfn_lattice.leave_pairs_to_route)"""
+        R, out = self.R, {}
+        for pn, nn in list(self.pairs) + list(self.pair_apart.values()):
+            for k in (pn, nn):
+                p = self.pad[k]
+                b = R.xy(R.ball[p.pad_number])
+                f = R.pin_face[p.pad_number]
+                d = RE._NRM[f]
+                reach = math.hypot(b[0] - p.global_x, b[1] - p.global_y) + max(
+                    0.0, R.geo['r0'][f] + R.fans[f][3] - abs((b[0] - R.c[0]) * d[0] + (b[1] - R.c[1]) * d[1]))
+                out[k] = dict(net_id=self.nid[k], pin=p.pad_number, pad=[p.global_x, p.global_y], layer=R.pad_layer,
+                              reach=round(reach, 6))
         return out
