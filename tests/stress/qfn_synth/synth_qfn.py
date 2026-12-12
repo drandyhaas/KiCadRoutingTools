@@ -27,7 +27,8 @@ ORDER modes (where each signal's destination stands):
              construction; then round(X * lanes / 2) pairs of one part's lane pins 1-3 apart swap nets (crossings).
              A 76 mm board; far destinations by the corpus's distances (6-12 / 12-25 / 25-33 mm): a two-row
              single-layer connector (front row in order, back row reached round its ends), a SOIC (back row through
-             the front row's gaps), single 0603s; --fill: unconnected 0402/0603s where every lane keeps its room.
+             the front row's gaps), single 0603s; --fill: 0402/0603s where every lane keeps its room, some of them
+             in pairs on a net of their own across the lanes' way out (TRANSIT traffic, spec `transit`).
 
 REAL-BOARD DIALS (planned orders only; every one off by default, and no other order reads them, so the old lists'
 boards are byte-identical). Their distributions are read off 48 real QFN parts on human-routed boards (1,789 lanes):
@@ -594,6 +595,9 @@ GROUP_N = {'conn2': (4, 12), 'soic': (3, 8), 'bus': (2, 8), 'header': (4, 12), '
 # ray, each net passing the gaps of the rows before; a far single part as often a chain of like singles (the corpus: 28%
 # of lanes have three other pads or more, 15% six or more)
 P_BUS, BUS_CHAIN = 0.9, ((1, .35), (2, .25), (3, .2), (4, .1), (5, .1))
+P_CONN_BUS = 0.4             # (multipad) a near-band connector group as often a bus instead
+FILL_TRIES = 4               # (--fill) filler tries a lane, times fill
+P_TRANSIT = 0.6              # (--fill) of them a transit pair: two fillers on a net across the lanes' way
 CLASS_VIA = {'fine': (0.6, 0.3), 'std': (0.8, 0.4), 'coarse': (0.9, 0.45)}    # the RULES dial's Default-class via
 U2_FAMILIES = ('q20p65', 'q20noep', 'q28p4', 'q32p5')
 # the floor the route may descend to (fab_tiers' advanced tier, which --escalation fab reaches): a gap narrower than its
@@ -944,8 +948,8 @@ def build_planned(family, order, seed=0, near=False, row2=False, multipad=False,
             band = FAR_D.index(_pick(rnd, FAR_D))
             kind = _pick(rnd, (FAR_KINDS if kinds else FAR_KINDS_PLAIN)[band])[0]
             chain = 0
-            if multipad and kind in ('soic', 'single') and rnd.random() < P_BUS:
-                kind, chain = 'bus' if kind == 'soic' else kind, _pick(rnd, BUS_CHAIN)[0]
+            if multipad and (kind in ('soic', 'single') and rnd.random() < P_BUS or kind == 'conn2' and band < 2 and rnd.random() < P_CONN_BUS):
+                kind, chain = 'bus' if kind in ('soic', 'conn2') else kind, _pick(rnd, BUS_CHAIN)[0]
                 band = min(band, 1)                  # (a chain needs room out past it)
             n_ = rnd.randint(*GROUP_N[kind])
             g = [seq[i]]
@@ -1268,23 +1272,43 @@ def build_planned(family, order, seed=0, near=False, row2=False, multipad=False,
         pl = plan.get(p['net'], {})
         if p['net'] in dropped and not pl.get('near'):
             p['net'] = ''
-    # --- FILLERS (--fill): unconnected 0402s and 0603s where they leave every lane its room, 2-15 mm out, as many as
-    # fill x 2 tries a lane -- the other parts a real board has round a part
+    # --- FILLERS (--fill): 0402s and 0603s where they leave every lane its room, 2-15 mm out, as many as fill x
+    # FILL_TRIES tries a lane -- the other parts a real board has round a part; a P_TRANSIT share of the tries a PAIR of
+    # them 15-50 degrees apart round the part on a net of their own (Z..), TRANSIT traffic across the lanes' way out:
+    # the lanes keep their flat way (the transit net can go round or dive), but someone pays for the crossing
     fillers = []
+    transit = []
     angs = [p['ang'] for p in outer]
     import bisect
-    for _i in range(int(fill * 2 * len(lanes))):
-        a = rnd.uniform(-math.pi, math.pi)
-        rr = rnd.uniform(2.0, 15.0)
+
+    def filler(a, rr, net):
         om = foot(cg[0] + 1000 * math.cos(a), cg[1] + 1000 * math.sin(a))
         dv = (math.cos(a), math.sin(a))
         c0 = (om[0] + dv[0] * (ray_exit(om, dv) + rr), om[1] + dv[1] * (ray_exit(om, dv) + rr))
         big = rnd.random() < 0.5
         o = dict(lo=bisect.bisect_left(angs, a) % NR, ln=0, ref='R' if big else 'C',
-                 pads=radial2(c0[0], c0[1], (dv[1], -dv[0]) if rnd.random() < 0.5 else dv, '', '', half=0.8 if big else 0.5,
+                 pads=radial2(c0[0], c0[1], (dv[1], -dv[0]) if rnd.random() < 0.5 else dv, net, '', half=0.8 if big else 0.5,
                               along=0.8 if big else 0.55, across=0.9 if big else 0.6),
                  name='Resistor_SMD:R_0603_1608Metric' if big else 'Capacitor_SMD:C_0402_1005Metric')
-        if place(o):
+        return o if place(o) else None
+    for _i in range(int(fill * FILL_TRIES * len(lanes))):
+        a = rnd.uniform(-math.pi, math.pi)
+        if rnd.random() < P_TRANSIT:
+            zn = 'Z%02d' % (len(transit) + 1)
+            o1 = filler(a, rnd.uniform(2.0, 15.0), zn)
+            if o1 is None:
+                continue
+            a2 = a + math.radians(rnd.uniform(15, 50)) * rnd.choice((1, -1))
+            o2 = filler((a2 + math.pi) % (2 * math.pi) - math.pi, rnd.uniform(2.0, 15.0), zn)
+            if o2 is None:
+                o1['pads'] = [pd[:4] + ('',) for pd in o1['pads']]
+                fillers.append(o1)
+                continue
+            fillers += [o1, o2]
+            transit.append(zn)
+            continue
+        o = filler(a, rnd.uniform(2.0, 15.0), '')
+        if o is not None:
             fillers.append(o)
     # --- SWAPS (planned:X): round(X * lanes / 2) pairs of lane pins of one part, 1-3 places apart in its pin order,
     # exchange their nets -- each now crosses the other on the way to its destination
@@ -1413,7 +1437,7 @@ def build_planned(family, order, seed=0, near=False, row2=False, multipad=False,
                 min_vias=len(other_side) + edge_bound,
                 min_vias_rule=dict(other_side=other_side, edge_lanes=sorted(g_[2] for g_ in G), edge_bound=edge_bound, u1_hole=hole,
                                    ring=None if ring is None else round(ring, 4), floor_pass=round(ft + 2 * fc_, 4)),
-                bundle=sorted(bundle), dropped=sorted(dropped), blocked=sorted(n_ for n_ in blocked if n_ in lane_nets), class_via=list(CLASS_VIA[f['rules']]) if class_via else None,
+                bundle=sorted(bundle), dropped=sorted(dropped), transit=transit, blocked=sorted(n_ for n_ in blocked if n_ in lane_nets), class_via=list(CLASS_VIA[f['rules']]) if class_via else None,
                 fan_via=not class_via)
     return b, spec
 
