@@ -136,6 +136,20 @@ def main():
     _n, nets, _strip, _added, st = smooth(pcb)
     check("the shortcut is taken", nets == 1 and len(sig_path(pcb)) == 1, f"{sig_path(pcb)}")
 
+    print("5. --smooth-large-nets: the same two boards, the net above max_net_segs")
+    pcb = board()
+    before = sig_path(pcb)
+    _n, nets, _strip, _added, st = smooth_octolinear_chains(
+        [], pcb, clearance=CLR, max_net_segs=1, smooth_large_nets=True)
+    check("the net took the large-net path", st.get('nets_large') == 1, f"{st.get('nets_large')}")
+    check("the L is kept as routed", sig_path(pcb) == before and nets == 0, f"{sig_path(pcb)}")
+    check("the refusal is counted", st.get('chains_pour_kept') == 1, f"{st.get('chains_pour_kept')}")
+    pcb = board(pocket_pad=False)
+    _n, nets, _strip, _added, st = smooth_octolinear_chains(
+        [], pcb, clearance=CLR, max_net_segs=1, smooth_large_nets=True)
+    check("with no pad in the pocket the shortcut is taken",
+          nets == 1 and len(sig_path(pcb)) == 1, f"{sig_path(pcb)}")
+
     print(f"\n{'FAILED: ' + ', '.join(fails) if fails else 'ALL PASSED'}")
     return 1 if fails else 0
 

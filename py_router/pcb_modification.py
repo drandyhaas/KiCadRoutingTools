@@ -6158,7 +6158,8 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                              dry_run: bool = False,
                              min_gain: float = 0.01,
                              max_net_segs: int = 400,
-                             max_chain_segs: int = 100):
+                             max_chain_segs: int = 100,
+                             smooth_large_nets: bool = False):
     """Collapse grid-A* staircase micro-jogs into octolinear shortcuts (#536).
 
     Walks each net's simple track chains (split at junctions, same-net vias,
@@ -6190,7 +6191,12 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
         would hand that space back.
 
     Per net, the result is committed only if check_net_connectivity does not
-    grade it worse than the original. The guard runs WITHOUT pour credit:
+    grade it worse than the original: after every chain on a net of up to
+    max_net_segs segments. A net above that is skipped (nets_skipped_large),
+    unless smooth_large_nets: then it is checked once for the whole net (the
+    per-chain check is a full-net connectivity pass, so per chain it grows
+    with the square of the net; a net whose whole result grades worse keeps
+    its copper as it came). The guard runs WITHOUT pour credit:
     endpoints are preserved by construction, so the track/via/pad graph
     alone must not degrade -- raw zone-outline credit would mask a real
     track loss behind fill the refill may not produce.
@@ -6506,7 +6512,56 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
     nets_changed = 0
     stats = {'nets': 0, 'nets_skipped_large': 0, 'chains': 0, 'spans': 0,
              'segs_removed': 0, 'segs_added': 0, 'saved_mm': 0.0,
-             'chains_reverted': 0, 'chains_pour_kept': 0, 'pour_kept': []}
+             'chains_reverted': 0, 'chains_pour_kept': 0, 'pour_kept': [],
+             'nets_large': 0, 'nets_reverted_large': 0}
+
+    def _commit(removed_chain, new_chain_segs, n_spans, gain):
+        """Count one smoothed chain and, unless dry_run, hand its copper to
+        the results. Returns the ids it removes (the caller splices)."""
+        stats['spans'] += n_spans
+        stats['segs_removed'] += len(removed_chain)
+        stats['segs_added'] += len(new_chain_segs)
+        stats['saved_mm'] += gain
+        if dry_run:
+            return None
+        res = None
+        for s in removed_chain:
+            if id(s) in routed_seg_result:
+                removed_ids.add(id(s))
+                res = res or routed_seg_result[id(s)]
+            else:
+                original_to_remove.append(s)
+        if res is None:
+            res = {'new_segments': [], 'new_vias': [],
+                   'cleanup': 'smooth_octolinear'}
+            results.append(res)
+        res['new_segments'] = list(res.get('new_segments') or []) + new_chain_segs
+        added_segments.extend(new_chain_segs)
+        return {id(s) for s in removed_chain}
+
+    def _splice(rm, added, net_id):
+        pcb_data.segments = [s for s in pcb_data.segments if id(s) not in rm] + added
+        # Only this net's copper moved, and every clearance query of its
+        # chains masks this net's own rows: the foreign-segment cache stays
+        # exact for it, so it is pinned to the net rather than dropped (a
+        # rebuild of every segment after each splice was 55 ms x 1023 on a
+        # 104k-segment board). A query about another net, or the next net,
+        # checks and rebuilds as usual.
+        pcb_data._foreign_seg_arr_pin = net_id
+
+    def _pour_kept(net_id, layer, w, removed_chain, new_chain_segs):
+        """True when straightening the chain would split another net's
+        pour off a pad: the chain is then kept as routed and counted."""
+        if _pour_split is None:
+            return False
+        _cut = _pour_split.cut(net_id, layer, w, removed_chain, new_chain_segs)
+        if not _cut:
+            return False
+        stats['chains_pour_kept'] += 1
+        stats['pour_kept'].append(
+            f"{getattr(pcb_data.nets.get(net_id), 'name', net_id)} "
+            f"on {layer} would cut {_cut}")
+        return True
 
     # This pass edits copper only by SPLICING pcb_data.segments, and drops
     # the foreign-segment cache at every splice below, so between its own
@@ -6525,9 +6580,17 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
             net_segs = segs_by_net[net_id]
             if len(net_segs) < 2:
                 continue
-            if len(net_segs) > max_net_segs:
+            # Above max_net_segs a net is skipped, unless smooth_large_nets
+            # (--smooth-large-nets): then it is smoothed with ONE connectivity
+            # check for the whole net instead of one per chain (see _commit's
+            # callers below), so a power net tapping many pads does not ship
+            # its staircases.
+            large = len(net_segs) > max_net_segs
+            if large and not smooth_large_nets:
                 stats['nets_skipped_large'] += 1
                 continue
+            if large:
+                stats['nets_large'] += 1
             stats['nets'] += 1
             net_pads = pcb_data.pads_by_net.get(net_id, [])
             net_vias = vias_by_net.get(net_id, [])
@@ -6563,6 +6626,7 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
 
             before = None
             net_changed = False
+            pending = []      # a large net's chains, committed together at its end
             for (layer, w), gsegs in sorted(groups.items()):
                 if len(gsegs) < 2:
                     continue
@@ -6979,57 +7043,55 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                                                             pcb_data=pcb_data)
                         _rm = {id(s) for s in removed_chain}
                         trial = [s for s in net_segs if id(s) not in _rm] + new_chain_segs
+                        if large:
+                            # checked once, for the whole net, below; the clearance
+                            # tests read foreign copper only, so this net's later
+                            # chains do not need the splice yet. The pour check is
+                            # per chain, and its index follows each pending chain,
+                            # so a later chain is judged with the earlier ones
+                            # moved (undone below if the net is reverted)
+                            if _pour_kept(net_id, layer, w, removed_chain, new_chain_segs):
+                                continue
+                            if _pour_split is not None and not dry_run:
+                                _pour_split.commit(net_id, removed_chain, new_chain_segs)
+                            pending.append((removed_chain, new_chain_segs, len(spans), gain))
+                            net_segs = trial
+                            continue
                         if worse(before, check_net_connectivity(net_id, trial, net_vias,
                                                                 net_pads, [],
                                                                 pcb_data=pcb_data)):
                             stats['chains_reverted'] += 1
                             continue
-                        if _pour_split is not None:
-                            _cut = _pour_split.cut(net_id, layer, w,
-                                                   removed_chain, new_chain_segs)
-                            if _cut:
-                                stats['chains_pour_kept'] += 1
-                                stats['pour_kept'].append(
-                                    f"{getattr(pcb_data.nets.get(net_id), 'name', net_id)} "
-                                    f"on {layer} would cut {_cut}")
-                                continue
-
-                        stats['spans'] += len(spans)
-                        stats['segs_removed'] += len(removed_chain)
-                        stats['segs_added'] += len(new_chain_segs)
-                        stats['saved_mm'] += gain
-                        if dry_run:
+                        if _pour_kept(net_id, layer, w, removed_chain, new_chain_segs):
                             continue
-
-                        res = None
-                        for s in removed_chain:
-                            if id(s) in routed_seg_result:
-                                removed_ids.add(id(s))
-                                res = res or routed_seg_result[id(s)]
-                            else:
-                                original_to_remove.append(s)
-                        if res is None:
-                            res = {'new_segments': [], 'new_vias': [],
-                                   'cleanup': 'smooth_octolinear'}
-                            results.append(res)
-                        res['new_segments'] = list(res.get('new_segments') or []) + new_chain_segs
-                        added_segments.extend(new_chain_segs)
+                        rm = _commit(removed_chain, new_chain_segs, len(spans), gain)
+                        if rm is None:
+                            continue
                         # Splice pcb_data NOW, per commit (#508 finding 5): later
                         # chains/nets must see this one's copper at its new place.
-                        pcb_data.segments = [s for s in pcb_data.segments
-                                             if id(s) not in _rm] + new_chain_segs
-                        # Only this net's copper moved, and every clearance
-                        # query of its chains masks this net's own rows: the
-                        # foreign-segment cache stays exact for it, so it is
-                        # pinned to the net rather than dropped (a rebuild of
-                        # every segment after each splice was 55 ms x 1023 on
-                        # a 104k-segment board). A query about another net,
-                        # or the next net, checks and rebuilds as usual.
-                        pcb_data._foreign_seg_arr_pin = net_id
+                        _splice(rm, new_chain_segs, net_id)
                         if _pour_split is not None:
                             _pour_split.commit(net_id, removed_chain,
                                                new_chain_segs)
                         net_segs = trial
+                        net_changed = True
+            if pending:
+                if worse(before, check_net_connectivity(net_id, net_segs, net_vias,
+                                                        net_pads, [], pcb_data=pcb_data)):
+                    stats['nets_reverted_large'] += 1
+                    stats['chains_reverted'] += len(pending)
+                    if _pour_split is not None and not dry_run:
+                        for removed_chain, new_chain_segs, _n, _g in reversed(pending):
+                            _pour_split.commit(net_id, new_chain_segs, removed_chain)
+                else:
+                    rm_all, added_all = set(), []
+                    for removed_chain, new_chain_segs, n_spans, gain in pending:
+                        rm = _commit(removed_chain, new_chain_segs, n_spans, gain)
+                        if rm is not None:
+                            rm_all |= rm
+                            added_all += new_chain_segs
+                    if rm_all:
+                        _splice(rm_all, added_all, net_id)
                         net_changed = True
             if net_changed:
                 nets_changed += 1
