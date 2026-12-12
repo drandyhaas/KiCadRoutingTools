@@ -467,6 +467,88 @@ def _component_points(segs, vias, comp_of_seg, comp_of_via, root,
     return pts
 
 
+def _extent_prims(pcb_data, net_id, x, y, lyr, comps):
+    """#2153: the copper extent of one link end as exact primitives
+    [(x1, y1, x2, y2, layer|None), ...] (a point is a zero-length primitive,
+    a via has layer None), plus (root, on_copper). Unlike _cluster_points'
+    point list there is no max_pts stride: the canonical anchor must be the
+    true nearest approach, not the nearest sampled endpoint."""
+    pts, root = _cluster_points(pcb_data, net_id, x, y, lyr, comps)
+    if root is not None:
+        comp_of_seg, comp_of_via, segs, vias, _ = comps
+        prims = [(s.start_x, s.start_y, s.end_x, s.end_y, s.layer)
+                 for i, s in enumerate(segs)
+                 if comp_of_seg[i] == root and not getattr(s, 'sense', '')]
+        prims += [(v.x, v.y, v.x, v.y, None) for j, v in enumerate(vias)
+                  if comp_of_via[j] == root and not getattr(v, 'sense', '')]
+        if prims:
+            return prims, root, True
+    on_copper = root is not None or not (
+        len(pts) == 1 and abs(pts[0][0] - x) < 1e-9
+        and abs(pts[0][1] - y) < 1e-9)
+    return ([(q[0], q[1], q[0], q[1], q[2] if len(q) > 2 else None)
+             for q in pts], root, on_copper)
+
+
+def _nearest_approach(pa, pb, same_layer_within: float = 3.0):
+    """#2153: exact closest points between two primitive sets (see
+    _extent_prims). Two segments that do not cross reach their minimum
+    distance at an endpoint of one of them, so the minimum over every
+    endpoint projected onto every primitive of the other set is exact.
+    Same selection as kicad_exact_fill.nearest_pair: a same-layer pair
+    (layer None matches any) within `same_layer_within` wins over a closer
+    cross-layer one. Returns ((x, y, layer|None), (x, y, layer|None)) or
+    (None, None); ties break by primitive order (board order)."""
+    import numpy as _np
+    if not pa or not pb:
+        return None, None
+    best = [None, None]  # [global, same-layer] as (d, a, b)
+
+    def _scan(src, dst, swap):
+        E = []
+        for (x1, y1, x2, y2, L) in src:
+            E.append((x1, y1, L))
+            if (x2, y2) != (x1, y1):
+                E.append((x2, y2, L))
+        S = _np.asarray([(q[0], q[1], q[2], q[3]) for q in dst], float)
+        dx, dy = S[:, 2] - S[:, 0], S[:, 3] - S[:, 1]
+        L2 = dx * dx + dy * dy
+        safe = _np.where(L2 > 0, L2, 1.0)
+        lay_d = [q[4] for q in dst]
+        step = max(1, 2_000_000 // max(1, len(dst)))
+        for c0 in range(0, len(E), step):
+            chunk = E[c0:c0 + step]
+            P = _np.asarray([(e[0], e[1]) for e in chunk], float)
+            t = ((P[:, :1] - S[:, 0]) * dx + (P[:, 1:] - S[:, 1]) * dy) / safe
+            t = _np.where(L2 > 0, _np.clip(t, 0.0, 1.0), 0.0)
+            qx = S[:, 0] + t * dx
+            qy = S[:, 1] + t * dy
+            D = _np.hypot(P[:, :1] - qx, P[:, 1:] - qy)
+            same = _np.asarray([[e[2] is None or ld is None or e[2] == ld
+                                 for ld in lay_d] for e in chunk], bool)
+            for k, M in ((0, None), (1, same)):
+                DD = D if M is None else _np.where(M, D, _np.inf)
+                f = int(_np.argmin(DD))
+                i, j = divmod(f, len(dst))
+                d = float(DD[i, j])
+                if not _np.isfinite(d):
+                    continue
+                e = chunk[i]
+                pe = (e[0], e[1], e[2]) if e[2] else (e[0], e[1])
+                lq = lay_d[j]
+                q = (float(qx[i, j]), float(qy[i, j]))
+                pq = (q[0], q[1], lq) if lq else q
+                pair = (pq, pe) if swap else (pe, pq)
+                if best[k] is None or d < best[k][0]:
+                    best[k] = (d, pair[0], pair[1])
+
+    _scan(pa, pb, False)
+    _scan(pb, pa, True)
+    if best[1] is not None and best[1][0] <= same_layer_within:
+        return best[1][1], best[1][2]
+    return (best[0][1], best[0][2]) if best[0] else (None, None)
+
+
 def _canon_cli_ends(pcb_data, net_id, A, B, comps):
     """#2153: run-independent anchors for one kicad-cli-origin link.
 
@@ -478,32 +560,29 @@ def _canon_cli_ends(pcb_data, net_id, A, B, comps):
     only canonicalizes 'zone' ends. Here every end that lies on copper is
     resolved to its copper extent (_cluster_points: the track+via component,
     or the pad group), and the link is re-anchored at the nearest approach
-    between the two extents (nearest_pair, the exact source's rule) -- a
-    function of the board alone. An end on no copper (bare fill) keeps its
+    between the two extents' exact geometry (_nearest_approach: segment
+    to segment, no sampling stride; nearest_pair's same-layer preference) --
+    a function of the board alone. An end on no copper (bare fill) keeps its
     point; both ends on ONE component (nothing to bridge in the track graph)
     leave the link as reported."""
-    from kicad_exact_fill import nearest_pair
     ext = []
     for (x, y, lyr, kind) in (A, B):
         if kind == 'zone':
-            ext.append(([(x, y, lyr)] if lyr else [(x, y)], None, False,
-                        'zone'))
+            ext.append(([(x, y, x, y, lyr)], None, False, 'zone'))
             continue
-        pts, root = _cluster_points(pcb_data, net_id, x, y, lyr, comps)
-        on_copper = root is not None or not (
-            len(pts) == 1 and abs(pts[0][0] - x) < 1e-9
-            and abs(pts[0][1] - y) < 1e-9)
+        prims, root, on_copper = _extent_prims(pcb_data, net_id, x, y, lyr,
+                                               comps)
         # The kind follows the resolved copper, not kicad-cli's report
         # (which names a via in one run, a track in the next): track+via
         # component -> 'track', pad group -> 'pad'. Downstream only tells
         # 'zone' from the rest.
-        ext.append((pts, root, on_copper,
+        ext.append((prims, root, on_copper,
                     kind if not on_copper else
                     'track' if root is not None else 'pad'))
     (pa, ra, ca, ka), (pb, rb, cb, kb) = ext
     if not (ca or cb) or (ra is not None and ra == rb):
         return A, B
-    a, b = nearest_pair(pa, pb)
+    a, b = _nearest_approach(pa, pb)
     if a is None:
         return A, B
 

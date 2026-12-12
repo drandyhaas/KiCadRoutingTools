@@ -173,6 +173,50 @@ def test_cli_track_end_on_one_component():
           "anchors (track end jittered along its component)")
 
 
+def test_cli_track_ends_anchor_at_the_true_gap():
+    # two GND track components, the gap between them mid-span of a
+    # many-segment run: the re-anchored ends must be the true closest
+    # points of the copper (not the nearest sampled segment endpoint, and
+    # not thinned by any sample cap)
+    import kicad_oracle
+    from kicad_parser import parse_kicad_pcb
+    run = [(x + 0.7, 20.0, x + 1.7, 20.0) for x in range(0, 50)]
+    stub = [(25.0, 21.5, 25.0, 30.0)]
+    segs = ''.join(
+        f'\n  (segment (start {a} {b}) (end {c} {d}) (width 0.2) '
+        f'(layer "B.Cu") (net 1))' for a, b, c, d in run + stub)
+    with tempfile.TemporaryDirectory() as td:
+        path = os.path.join(td, 'gap.kicad_pcb')
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(f'''(kicad_pcb (version 20250114) (generator "pcbnew") (generator_version "10.0")
+  (general (thickness 1.6))
+  (paper "A4")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+  (setup (pad_to_mask_clearance 0))
+  (net 0 "")
+  (net 1 "GND")
+  (gr_rect (start 0 0) (end 60 40) (stroke (width 0.1) (type default)) (fill none) (layer "Edge.Cuts")){segs}
+)
+''')
+        with contextlib.redirect_stdout(io.StringIO()):
+            pcb = parse_kicad_pcb(path)
+        net_id = next(n for n, v in pcb.nets.items()
+                      if getattr(v, 'name', v) == 'GND')
+        comps = kicad_oracle._net_track_components(pcb, net_id)
+        got = set()
+        for ax, bx in ((3.0, 28.0), (41.0, 26.0)):
+            A = (ax, 20.0, 'B.Cu', 'track')
+            B = (25.0, bx, 'B.Cu', 'track')
+            a, b = kicad_oracle._canon_cli_ends(pcb, net_id, A, B, comps)
+            got.add((a, b))
+    assert len(got) == 1, f"anchors follow the reported points: {got}"
+    (a, b), = got
+    assert abs(a[0] - 25.0) < 1e-6 and abs(a[1] - 20.0) < 1e-6, a
+    assert abs(b[0] - 25.0) < 1e-6 and abs(b[1] - 21.5) < 1e-6, b
+    print("  PASS: track ends anchor at the true 1.5 mm gap from any "
+          "reported point")
+
+
 if __name__ == '__main__':
     sel = sys.argv[1:]
     for _n, _f in list(globals().items()):
