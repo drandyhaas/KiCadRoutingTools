@@ -178,6 +178,23 @@ fronts declare it at their floor writeback (`declare_rung_classes`,
 `result_apply.declare_lattice_rungs_live`); JSON_SUMMARY
 `lattice_rung_classes` names them.
 
+**The boundary stands at the room in front.** Each face's boundary stands past
+the pads by the depth its fan of vias needs at the step's via. Where another
+part's pad on the pads' layer stands straight out of the face's lanes nearer
+than that, the face
+stands at that room instead, no nearer than the fan of the finest rung the
+`--escalation` policy allows needs (none under `off`): every lane runs out to
+the boundary and ends there, and a boundary past the parts in front of a face
+left the lanes' ends among them, side by side, in the room the route after
+needs to take them on. A lane the nearer boundary leaves no via room goes down
+the rungs as above (`fanout_paths`' `room_faces`: each such face, its fan's
+depth and its boundary's).
+
+**A poured pin with no via place is left to the route.** A supply pin of a
+poured net that the lattice gives no via site (inward and outward) gets no lane
+of its own out to the boundary -- such a lane ended there with no via, among the
+parts in front -- and is named in `fanout_paths`' `supply_left`.
+
 The stub fanout is the backup, part by part:
 
 - a part the lattice cannot model (pads at a non-orthogonal angle, pads inside
@@ -192,8 +209,8 @@ The stub fanout is the backup, part by part:
 **Differential pairs are left to the route.** The lattice plans a pair whose
 pins stand side by side as one unit, and every other lane is laid round that
 plan, but the pair's copper is only its legs' stubs: out of the pads on the
-pads' layer as far as each leg's straight start, no via, the legs in their pins'
-order. `route_diff.py` then couples the pair from its pins, with the hand and the
+pads' layer as far as each leg's straight start, cut at its first bend, no via,
+the legs in their pins' order. `route_diff.py` then couples the pair from its pins, with the hand and the
 layer its destination asks. A lattice that carried the legs on to its boundary
 left the route no room in front of a near destination (a series resistor, an
 ESD part), committed a hand the route could not cross back, or crossed the legs

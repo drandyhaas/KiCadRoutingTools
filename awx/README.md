@@ -1925,7 +1925,18 @@ lanes are left with no way it escalates LOCALLY: those lanes alone are laid
 again at each smaller rung the step's `--escalation` policy allows, in turn,
 every other lane and the supply copper held on the board, the clearance kept;
 a lane left with no way at every rung is laid again with the lanes round it
-(`AREA_PITCHES`). Only the lanes that took a rung get its net class
+(`AREA_PITCHES`). A face whose fan at the step's via is deeper than the room
+the board leaves straight out of its lanes' pins (another part's pad there, on
+the pads' layer; a pad off the face's corner is in no lane's way) stands at that
+room, no nearer than the finest rung's fan needs (QfnArray's `fan_rung` rule):
+every lane ends at the boundary, and one past the room ended among the parts in
+front of the face, in the room the route needs to take it on (`fanout_paths`'
+`room_faces`).
+A poured supply pin the lattice gives no via site is left to the route,
+unserved (its supply `left`), rather than drawn a lane of its own out to the
+boundary with no via (QfnArray's `cut_out_poured`; a ball array keeps its
+cut-out lanes).
+Only the lanes that took a rung get its net class
 (`lattice_rung_<part>`, `_2`, ... one a rung, above every class in priority)
 rather than lowering the Default class. The clearance is a ladder: the step's,
 kept where the copper clears the board at the classes the step leaves; else the
@@ -1999,6 +2010,16 @@ q48p4dp/conn:2 DP1); three do not that did, in every draw (q32p5dp/random DP0
 and DP2, q68p4dp/conn:3 DP2), and q56p4L6dp/conn:2 DP1 in two -- pairs the
 lattice dives off the pads' layer, whose stubs then leave route_diff no launch
 inside the lattice's field.
+
+Each leg's stub is cut at the leg's first bend (`_stub_of`): a pair the
+lattice lays as two lanes, or crosses to change its hand, bends inside its
+stub's reach, and the stub cut by reach alone ended mid-turn -- one leg heading
+across its mate's line -- so route_diff read the pair's hand from those ends
+and could not attach its legs to them. Cut at the bend, the 54 benches carry
+the same copper; on the 14 pair benches, over the same three draws, 43.7 of the
+47 pairs route coupled a draw (the same), 1.7 nets are left open a draw (1.3:
+one bench, q48p4dp/conn:2, leaves 0 to 3 open from draw to draw either way),
+with 689 vias a draw (698).
 
 ### Building the zynq article
 

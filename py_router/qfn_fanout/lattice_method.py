@@ -25,7 +25,9 @@ step leaves (KiCad's pairwise max of the two nets' clearances). SUPPLY COPPER TH
 of a net no lane carries -- a supply pin's stub, via or strap, a rail's way -- across another net's copper, in a
 keep-out area, or too near either at the clearance it was laid at, where no lane's copper is named with it, is taken
 off with the copper of its net joined to it, its pin left to the route
-after (``fanout_paths``' ``ties_dropped``; ``supply_left``, every supply pin the lattice leaves unserved). Else the
+after (``fanout_paths``' ``ties_dropped``; ``supply_left``, every supply pin the lattice leaves unserved -- a poured
+pin the lattice gives no via place among them: it gets no lane of its own out to the boundary, which would end there
+with no via among the parts in front, and is left to the route). Else the
 lanes whose copper breaks a class clearance
 are laid again at it, LOCALLY -- those lanes alone, everything else held (the lane whose own net asks the clearance,
 else every lane of the two); else, where the copper that breaks it is no lane's (the supply's), the whole part at the
@@ -36,16 +38,22 @@ LOCAL ESCALATION: the lanes a lattice leaves with no way -- those alone -- are l
 step's escalation policy allows (``fab_tiers.escalation_rungs``: none under ``off``), in turn, every other lane and the
 supply copper held on the board (grown to its net's clearance where the rung's is less), the clearance the lattice's
 still (a lane among copper graded at it keeps it from every piece); a lane out at a rung keeps it. A lane left with no
-way at every rung is laid again with the lanes round it (AREA_PITCHES), at the smallest rung, then the mildest that does
-as well. Only the lanes that took a rung get its net class (``fanout_paths``' ``rungs``), one class a rung. A PAIR the
-local lattices left not as a pair -- its legs laid again, and the first lattice had it as a pair or left a leg of it with
-no way -- is laid again as one, alone, then with every lane round it (pair_round), kept where it comes out as a pair;
-``fanout_paths``' ``pairs_apart`` names the pairs shipped not as pairs.
+way at every rung is laid again with the lanes round it (AREA_PITCHES), at the smallest rung, then the mildest that
+does as well. Only the lanes that took a rung get its net class (``fanout_paths``' ``rungs``), one class a rung. THE
+ROOM BEFORE THE FAN: a face whose fan at the step's via is deeper than the room the board leaves straight out of its
+lanes' pins (another part's pad there, on the pads' layer; a pad off the face's corner is in no lane's way) has its
+boundary at that room, no nearer than the fan of the finest rung needs (QfnArray's 'fan_rung' rule; none under ``off``)
+-- each lane ends at the boundary, and one past the room ends among the parts in front of the face, side by side with
+its neighbours, in the very room the route after needs to take them on (``fanout_paths``' ``room_faces``: each such
+face, its fan's depth and its boundary's); a lane the nearer boundary leaves no via room goes down the rungs as above.
+A PAIR the local lattices left not as a pair -- its legs laid again, and the first lattice had it as a pair or left a
+leg of it with no way -- is laid again as one, alone, then with every lane round it (pair_round), kept where it comes
+out as a pair; ``fanout_paths``' ``pairs_apart`` names the pairs shipped not as pairs.
 
-PAIRS LEFT TO THE ROUTE: the pairs so laid are the part's plan, and its copper keeps of each pair only its legs'
-stubs, out of the pads on the pads' layer as far as the legs' straight starts, no via, in the pins' order
-(qfn_lattice.leave_pairs_to_route) -- the route after couples the pair from there, the hand and the layer its
-destination asks included; a pair dived with its vias side by side, its legs not crossing, is kept as laid.
+PAIRS LEFT TO THE ROUTE: the pairs so laid are the part's plan, and its copper keeps of each pair only its legs' stubs,
+out of the pads on the pads' layer as far as the legs' straight starts, each cut at its first bend, no via, in the
+pins' order (qfn_lattice.leave_pairs_to_route) -- the route after couples the pair from there, the hand and the layer
+its destination asks included; a pair dived with its vias side by side, its legs not crossing, is kept as laid.
 ``fanout_paths``' ``pairs_left_to_route`` names them.
 
 PARTNERS: a part and its SATELLITE -- another surface-mount row part the lattice models, on the same side and apart
@@ -145,6 +153,9 @@ def _say(ref):
                     + (f", {len(r['class_lanes'])} lane(s) laid again at a class clearance" if r.get('class_lanes') else '')
                     + (f", {len(r['ties_dropped'])} supply tie(s) not laid" if r.get('ties_dropped') else '')
                     + (f", {len(r['facing'])} facing pin(s) of other parts kept their exits" if r.get('facing') else '')
+                    + ((', boundary at the room in front on '
+                        + ', '.join(f"{f} ({a:g} -> {b:g} mm)" for f, (a, b) in sorted(r['room_faces'].items())))
+                       if r.get('room_faces') else '')
                     + (f", clearance {r['clearance']}" if r.get('clearance') else ''))
     print(f"QFN_FANOUT_PATH {ref}: {r.get('path')}" + (f" ({r['fallback']})" if r.get('fallback') else '')
           + ' -- ' + '; '.join(b for b in bits if b) + f" [{r.get('secs', 0.0):.1f} s]", flush=True)
@@ -772,6 +783,12 @@ def _rules_for(ctx, grid):
     def rules_at(sz, **kw):
         r_ = ctx.QL.lattice_rules(sz, grid, ctx.board_rules, **kw)
         r_['extension'] = ctx.ext
+        # (THE ROOM BEFORE THE FAN: the finest track and via a lane may take -- the smallest rung the policy gives below
+        # `sz` -- the depth a face's boundary may come in to where its fan at `sz` is deeper than the room in front)
+        fine = _rungs(ctx.n_cu, sz, sz['clearance'])
+        if fine:
+            r_['fan_rung'] = dict(track=fine[-1]['track_width'], fan_track=fine[-1]['track_width'],
+                                  via_size=fine[-1]['via_diameter'], via_drill=fine[-1]['via_drill'])
         # (the net classes: a pad of a net in a wider class kept off at it from the first lattice on -- QfnArray's
         # _pad_more -- as the guard grades it)
         r_['net_class'] = ctx.nc
@@ -1294,7 +1311,8 @@ def _note_laid(ref, res, stubbed, still, rungs_kept, why, secs, lat_secs, **more
               supply_left=list(rep['supply'].get('left') or ()),
               **({'class_lanes': dict(sorted(res['relaid'].items()))} if res['relaid'] else {}),
               **({'ties_dropped': list(res['ties_dropped'])} if res['ties_dropped'] else {}),
-              **({'facing': rep['facing']} if rep.get('facing') else {}), **more)
+              **({'facing': rep['facing']} if rep.get('facing') else {}),
+              **({'room_faces': rep['room_faces']} if rep.get('room_faces') else {}), **more)
 
 
 def _record(ref, res, stubbed, still, rungs_kept, **more):
