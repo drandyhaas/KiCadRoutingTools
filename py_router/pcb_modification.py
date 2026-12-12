@@ -7494,12 +7494,13 @@ def _seg_worst_offender(pcb_data, net_id, s, clearance, net_clearances=None,
         _foreign_pad_arrays(pcb_data, s.layer)
     # CUSTOM (polygon) pads are kept out of the rounded-rect arrays and get the
     # exact check_drc outline distance instead (the bbox model both manufactured
-    # phantom grazes and mis-sized real ones). The away direction uses the
-    # closest point on the pad's bbox as a proxy; the shifted result is
-    # re-validated with the exact kernels, so an imperfect direction can only
-    # make the shift fail, never ship a graze.
+    # phantom grazes and mis-sized real ones). The away direction is from the
+    # nearest point of the polygons' copper. It was from the pad's BOX, which is
+    # centred on the pad's anchor: for a pad drawn off its anchor the box held
+    # the grazing track itself, the direction came out of no length, the graze
+    # read as an overlap and no shift was ever tried -- a 1.8 um graze shipped.
     if _custom:
-        from check_drc import point_to_pad_distance as _p2pd
+        from check_drc import point_to_pad_distance as _p2pd, _nearest_point_on_polys
         for _cnid, _cpad in _custom:
             if _cnid == net_id:
                 continue
@@ -7514,8 +7515,8 @@ def _seg_worst_offender(pcb_data, net_id, s, clearance, net_clearances=None,
             for _i in range(len(sx)):
                 _d = _p2pd(float(sx[_i]), float(sy[_i]), _cpad) - _exc
                 if best is None or (required - _d) > best[0]:
-                    _qx = min(max(float(sx[_i]), _cpad.global_x - _ex), _cpad.global_x + _ex)
-                    _qy = min(max(float(sy[_i]), _cpad.global_y - _ey), _cpad.global_y + _ey)
+                    _qx, _qy = _nearest_point_on_polys(float(sx[_i]), float(sy[_i]),
+                                                       _cpad.polygons)
                     consider(_d, _i, _qx, _qy)
     if cx.size:
         # Per-pad local/footprint clearance overrides (#326): widen the window
