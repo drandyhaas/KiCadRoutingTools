@@ -2723,6 +2723,10 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
             b += ['--power-nets', *[a['globs'][n] for n in a['power_nets']],
                   '--power-nets-widths',
                   *[str(RAIL_WIDTH)] * len(a['power_nets'])]
+        if a.get('net_priority'):
+            # --net-priority: the nets it names route earlier and are ripped
+            # later, in every route pass, rip-up on for all
+            b += ['--net-priority', *a['net_priority']]
         if a['congested']:
             b += ['--max-ripup', '5']
         if rip:
@@ -2982,6 +2986,10 @@ def main():
                          'to those minimums (--escalation board); such a net lowers '
                          'its class in the output project, and the grade says it is '
                          'at relaxed rules')
+    ap.add_argument('--net-priority', nargs='+', default=None, metavar='GLOB:N',
+                    help="every route step's route.py --net-priority: NET_GLOB:N "
+                         "specs, a higher N routed earlier and ripped later "
+                         "(default 0); rip-up stays on for every net")
     ap.add_argument('--floor-first', action='store_true',
                     help='start every step at the fab floor (the deepest tier: 0.09 mm '
                          'clearance on 4+ layers, 0.10 on 2) instead of the standard '
@@ -3009,9 +3017,17 @@ def main():
     if args.board_rules and args.floor_first:
         ap.error('--board-rules and --floor-first pick different starting sizes; '
                  'pass one')
+    if args.net_priority:
+        from net_ordering import parse_net_priorities
+        try:
+            parse_net_priorities(args.net_priority)
+        except ValueError as e:
+            ap.error(f"--net-priority: {e}")
     a = analyze(args.input_file, finish=args.finish, plane_cost=args.plane_layer_cost,
                 board_rules=args.board_rules, floor_first=args.floor_first,
                 keep_placement=args.keep_placement, bus_step=args.bus_step)
+    if args.net_priority:
+        a['net_priority'] = list(args.net_priority)
     print("AUTOROUTE_ANALYSIS: " + json.dumps(a, sort_keys=True), flush=True)
     plan = plan_steps(a, finish=args.finish, effort_factor=args.effort_factor,
                       keep_placement=args.keep_placement)

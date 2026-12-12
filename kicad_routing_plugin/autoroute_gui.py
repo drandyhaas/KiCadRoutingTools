@@ -212,6 +212,14 @@ class AutorouteOptionsPanel(wx.Panel):
             "it reads no phantom plane opens when opened or graded before a refill.")
         grid.Add(self.write_fill, 0, wx.ALIGN_CENTER_VERTICAL)
         grid.AddSpacer(0)
+        grid.Add(wx.StaticText(self, label="Net priority:"), 0, wx.ALIGN_CENTER_VERTICAL)
+        self.net_priority = wx.TextCtrl(self, size=(160, -1))
+        self.net_priority.SetToolTip(
+            "--net-priority: NET_GLOB:N specs separated by spaces, e.g. "
+            "'CLK*:10 USB_*:5' (default 0). A higher N is routed earlier and "
+            "ripped later in every route step; rip-up stays on for every net. "
+            "Empty = off.")
+        grid.Add(self.net_priority, 0)
         self.SetSizer(grid)
 
     def get_config(self):
@@ -222,7 +230,8 @@ class AutorouteOptionsPanel(wx.Panel):
                 'floor_first': self.floor_first.GetValue(),
                 'keep_placement': self.keep_placement.GetValue(),
                 'bus_step': self.bus_step.GetValue(),
-                'write_fill': self.write_fill.GetValue()}
+                'write_fill': self.write_fill.GetValue(),
+                'net_priority': self.net_priority.GetValue().strip()}
 
     def set_config(self, cfg):
         try:
@@ -236,6 +245,8 @@ class AutorouteOptionsPanel(wx.Panel):
                         'write_fill'):
                 if key in cfg:
                     getattr(self, key).SetValue(bool(cfg[key]))
+            if 'net_priority' in cfg:
+                self.net_priority.SetValue(str(cfg['net_priority'] or ''))
         except (TypeError, ValueError):
             pass  # a malformed saved dict must not break dialog restore
 
@@ -245,7 +256,7 @@ class AutorouteOptionsPanel(wx.Panel):
                          'board_rules': False, 'floor_first': False,
                          'keep_placement': False,
                          'bus_step': DEFAULT_BUS_STEP,
-                         'write_fill': False})
+                         'write_fill': False, 'net_priority': ''})
 
     def cli_args(self):
         """The options as autoroute.py arguments; raises ValueError for one the
@@ -267,6 +278,11 @@ class AutorouteOptionsPanel(wx.Panel):
         # routing_defaults.BUS_STEP)
         if bool(cfg.get('bus_step', DEFAULT_BUS_STEP)) != DEFAULT_BUS_STEP:
             args.append('--bus-step' if cfg.get('bus_step') else '--no-bus-step')
+        if cfg.get('net_priority'):
+            from net_ordering import parse_net_priorities
+            specs = cfg['net_priority'].split()
+            parse_net_priorities(specs)      # ValueError: the CLI would refuse it
+            args += ['--net-priority', *specs]
         return args
 
 

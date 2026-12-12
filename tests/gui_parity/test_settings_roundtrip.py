@@ -254,6 +254,7 @@ def main():
         # the bus step's box, away from its default (routing_defaults.BUS_STEP)
         from kicad_routing_plugin.autoroute_gui import DEFAULT_BUS_STEP
         opts.bus_step.SetValue(not DEFAULT_BUS_STEP)
+        opts.net_priority.SetValue('CLK*:5')
         saved = get_dialog_settings(dlg)
         dlg2 = RoutingDialog(None, parse_kicad_pcb(board), board)
         try:
@@ -262,7 +263,8 @@ def main():
             restore_dialog_settings(dlg2, saved)
             want = {'finish': True, 'effort_factor': 3.5, 'plane_layer_cost': 2.5,
                     'board_rules': True, 'floor_first': True, 'keep_placement': True,
-                    'bus_step': not DEFAULT_BUS_STEP, 'write_fill': True}
+                    'bus_step': not DEFAULT_BUS_STEP, 'write_fill': True,
+                    'net_priority': 'CLK*:5'}
             got2 = dlg2.autoroute_tab.get_config()
             if got2 != want:
                 bad.append(f"autoroute options: restored {got2}, want {want}")
