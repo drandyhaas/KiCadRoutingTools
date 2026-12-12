@@ -1076,7 +1076,9 @@ class QfnArray(Array):
     alone (the caller keeps every other lane off them). A SUPPLY pin's -- a poured net's, the exposed pad's net's, a
     rail's (more than one pin of the part, no pour) -- where the part leaves a via beside it: inward, the first point
     on its axis past the pins' inner ends whose sites (the diagonals, m on) a via of its net fits on; else outward the
-    same way; its stub from the pad to that point is the part's copper (read as a pad's). The exposed pad's ball is its
+    same way; its stub from the pad to that point is the part's copper (read as a pad's). The stub, the ball and the via
+    clear every other net's copper: its pads, the board's tracks and the copper a footprint draws (_read_copper), and
+    the stubs of the pins chosen before it -- two corner pins' stubs inward meet. The exposed pad's ball is its
     middle; a pad the board already joins to its net by a via in it is served (no plan of the array's).
     HELD (`held`, with `lanes` some of the part's lanes): the part's other copper -- every other lane's, the supply
     copper -- already stands on the board, laid by an earlier lattice of the part: every pin but `lanes`' is a pad and
@@ -1229,6 +1231,9 @@ class QfnArray(Array):
         self.ni, self.nj = len(self.X), len(self.Y)
         self.x0, self.y0 = self.X[0], self.Y[0]
         self.Nc = (N_['W'], N_['N'])                # (the middle's point)
+        # (THE BOARD'S OWN COPPER a supply pin's stub, its ball and its via must clear: its tracks, and the copper a
+        # footprint draws -- _read_copper)
+        self._read_copper(pcb, rules)
         # (A SUPPLY PIN LEFT WITH NO SITE ONCE THE BOARD IS READ AGAIN -- the stubs of its neighbours and the starts of the
         # lanes beside it in place -- chooses again past its ball, at most QFN_RECHOOSE times)
         skip = {}
@@ -1355,6 +1360,136 @@ class QfnArray(Array):
                         if seg_gap(self.xy(p_), self.xy(q_), a, b) < thr_:
                             cut.add((p_, q_))
                             cut.add((q_, p_))
+
+    def _read_copper(self, pcb, rules):
+        """THE BOARD'S OWN COPPER NEAR THE LATTICE, read for the supply pins' copper, chosen before lattice_ends.prepare
+        reads that copper for the lanes: every track, and every stroke of copper a footprint draws -- net-0 copper,
+        foreign to every net but those of its own footprint's pads it touches (check_drc.graphic_own_pad_nets, the
+        lift the router's map and check_drc's crossing test make) --, each on its layer; the filled shapes a footprint
+        draws (check_drc.FilledCopperGate); and the keep-out areas that keep tracks off the pads' layer. A part's own
+        drawn copper round its pads -- a frame round its exposed pad -- is copper all the same, and its own rule area
+        under its body as forbidding: a supply pin's stub laid inward across either was a short, or a keep-out
+        violation, the step shipped"""
+        from check_drc import FilledCopperGate, copper_width, graphic_own_pad_nets
+        x0, y0, x1, y1 = self.X[0] - 1.0, self.Y[0] - 1.0, self.X[-1] + 1.0, self.Y[-1] + 1.0
+        cu = set(pcb.board_info.copper_layers or ())
+        lift, segs = None, []
+        for s in pcb.segments:
+            if s.layer not in cu or max(s.start_x, s.end_x) < x0 or min(s.start_x, s.end_x) > x1 \
+                    or max(s.start_y, s.end_y) < y0 or min(s.start_y, s.end_y) > y1:
+                continue
+            nets = frozenset()
+            if getattr(s, 'graphic', False):
+                if lift is None:
+                    lift = graphic_own_pad_nets(pcb)
+                nets = frozenset(lift.get(id(s), ()))
+            # (a, b, its copper's half width, its modelled half width -- what prepare reads a via site against --, its
+            # net, the nets it is lifted for, its layer)
+            segs.append(((s.start_x, s.start_y), (s.end_x, s.end_y), copper_width(s) / 2, (s.width or 0.0) / 2, s.net_id,
+                         nets, s.layer))
+        self._cu_segs = segs
+        # (...by the 1 mm cells each one's box touches)
+        idx = collections.defaultdict(list)
+        for k_, (a, b, h, hm, _n, _l, _L) in enumerate(segs):
+            r_ = max(h, hm)
+            for i_ in range(int(math.floor(min(a[0], b[0]) - r_)), int(math.floor(max(a[0], b[0]) + r_)) + 1):
+                for j_ in range(int(math.floor(min(a[1], b[1]) - r_)), int(math.floor(max(a[1], b[1]) + r_)) + 1):
+                    idx[(i_, j_)].append(k_)
+        self._cu_idx = idx
+        gate = FilledCopperGate(pcb)
+        self._cu_fill = gate if gate else None
+        self._cu_clr, self._cu_w = rules['clearance'], rules['fan_track'] / 2
+        self._cu_via = rules['via_size'] / 2
+        # (...and the board's KEEP-OUT AREAS that keep tracks off the pads' layer -- a part's own rule area under its body
+        # among them --, each with the clearance a track keeps from it, as Array._keep_out reads them for the lanes'
+        # points: [(area, its box, clearance)])
+        self._cu_ko = []
+        if self.reads_keepouts:
+            import shapely
+            from mask_artwork import routing_keepouts
+            cu_l = list(pcb.board_info.copper_layers or ())
+            for ko in routing_keepouts(pcb):
+                poly = ko.get('polygon') or []
+                if len(poly) < 3 or ko.get('tracks_allowed', True):
+                    continue
+                kl = ko.get('layers') or set()
+                on_ = not kl or self.pad_layer in kl or '*.Cu' in kl \
+                    or (bool({'F&B.Cu', 'F&B'} & set(kl)) and self.pad_layer in (cu_l[:1] + cu_l[-1:]))
+                if not on_:
+                    continue
+                area = shapely.Polygon(poly, [h_ for h_ in (ko.get('holes') or []) if len(h_) >= 3])
+                c_ = rules['clearance'] if ko.get('clearance') is None else float(ko['clearance'])
+                self._cu_ko.append((area, area.bounds, c_))
+
+    def _cu_near(self, lo, hi, reach):
+        """the board's copper (_read_copper) whose 1 mm cells meet the box lo-hi grown by `reach`"""
+        seen = set()
+        for i_ in range(int(math.floor(lo[0] - reach)), int(math.floor(hi[0] + reach)) + 1):
+            for j_ in range(int(math.floor(lo[1] - reach)), int(math.floor(hi[1] + reach)) + 1):
+                for k_ in self._cu_idx.get((i_, j_), ()):
+                    if k_ not in seen:
+                        seen.add(k_)
+                        yield self._cu_segs[k_]
+
+    def _track_clear(self, a, b, net, half=None):
+        """a track of `net` from a to b on the pads' layer (`half` its half width; the supply copper's track's) clears the
+        board's own copper there (_read_copper): no track of another net and no stroke foreign to it nearer than the
+        clearance -- KiCad's pair of the two nets', where a net class asks more --, none across it, no filled shape
+        foreign to it in its way, and no keep-out area that keeps tracks off the layer nearer than the area's
+        clearance"""
+        from lattice_ends import seg_gap
+        half = self._cu_w if half is None else half
+        pl = self.pad_layer
+        c0 = max(self._cu_clr, self._net_class.get(net, 0.0))
+        lo, hi = (min(a[0], b[0]), min(a[1], b[1])), (max(a[0], b[0]), max(a[1], b[1]))
+        for p, q, h, _hm, n, lifted, L in self._cu_near(lo, hi, half + c0 + 0.5):
+            if L != pl or (n and n == net) or (net and net in lifted):
+                continue
+            c = max(c0, self._net_class.get(n, 0.0)) if n else c0
+            if seg_gap(a, b, p, q) < h + half + c - 1e-6:
+                return False
+        if self._cu_fill is not None and self._cu_fill.segment_hit(a[0], a[1], b[0], b[1], 2 * half, pl, net, c0) is not None:
+            return False
+        if self._cu_ko:
+            import shapely
+            line = None
+            for area, (x0, y0, x1, y1), c_ in self._cu_ko:
+                r_ = half + c_
+                if hi[0] < x0 - r_ or lo[0] > x1 + r_ or hi[1] < y0 - r_ or lo[1] > y1 + r_:
+                    continue
+                line = line or (shapely.LineString([a, b]) if (abs(a[0] - b[0]) + abs(a[1] - b[1])) > 1e-12 else shapely.Point(a))
+                if area.distance(line) < r_ - 1e-6:
+                    return False
+        return True
+
+    def _via_clear(self, s, net):
+        """a via of `net` on site s clears the board's own copper as lattice_ends.prepare reads it there -- no track and no
+        drawn stroke, on any copper layer, nearer than the via's half and the clearance -- and stands in no filled
+        shape foreign to its net"""
+        from lattice_ends import seg_dist
+        q = self.xy(s)
+        need = self._cu_via + self._cu_clr
+        for p, p2, _h, hm, _n, _lifted, _L in self._cu_near(q, q, need + 0.5):
+            if seg_dist(q, p, p2) - hm < need - 1e-6:
+                return False
+        return self._cu_fill is None or self._cu_fill.via_hit(q[0], q[1], 2 * self._cu_via, net, self._cu_clr) is None
+
+    def _pair_clr(self, n1, n2):
+        """the clearance two nets' copper keeps: the lattice's, or the larger net class of the two (KiCad's pair)"""
+        return max(self._cu_clr, self._net_class.get(n1, 0.0) if n1 else 0.0, self._net_class.get(n2, 0.0) if n2 else 0.0)
+
+    def _stub_clear_of(self, a, b, net, sup):
+        """a supply pin's stub of `net` from its pad's middle a to its ball b clears the board's own copper (_track_clear)
+        and every stub of another net in `sup` [(a, b, net)] -- two tracks of the supply copper's width, a clearance apart"""
+        from lattice_ends import seg_gap
+        return self._track_clear(a, b, net) and all(seg_gap(a, b, s0, s1) >= 2 * self._cu_w + self._pair_clr(net, n_) - 1e-6
+                                                    for s0, s1, n_ in sup if n_ != net)
+
+    def _site_clear_of(self, s, net, sup):
+        """a via of `net` on site s clears the board's own copper (_via_clear) and every stub of another net in `sup`"""
+        q = self.xy(s)
+        return self._via_clear(s, net) and all(_seg_dist(q, s0, s1) >= self._cu_via + self._cu_w + self._pair_clr(net, n_) - 1e-9
+                                               for s0, s1, n_ in sup if n_ != net)
 
     # ---- the lattice's points
     def _pads_near(self, pcb, bx):
@@ -1486,6 +1621,7 @@ class QfnArray(Array):
             way[p.pad_number] = 'pad'
         vneed = rules['via_size'] / 2 + rules['clearance'] + max(w, rules['track']) / 2
         segs = []           # (the signal pins' starts, kept clear of every other net's via: see keep_seg)
+        sup = []            # (the supply pins' stubs chosen so far, pad to ball: (a, b, net))
         order_ = [(f, p) for f, ps in self.geo['faces'].items() for p in ps]
         order_.sort(key=lambda fp_: not (fp_[1].pad_number in self.lane_pins or not fp_[1].net_id or fp_[1].net_id not in self.supply_nets))
         for f, ps in [(f_, [p_]) for f_, p_ in order_]:
@@ -1519,16 +1655,23 @@ class QfnArray(Array):
                     continue
                 net = p.net_id
                 got = None
+                pc = (p.global_x, p.global_y)
                 for sign, kind in ((-1, 'in'), (1, 'out')):
                     # (the first point of its axis past its pad that way, clear of every other net's copper, with a via
-                    # site of its net beside it on the diagonal that way)
+                    # site of its net beside it on the diagonal that way. Its stub -- the track from the pad to it --
+                    # clears every other net's copper too: the board's own (_track_clear: its tracks, a part's drawn
+                    # copper) and the stubs chosen before it -- two pins' stubs inward at a corner of the part meet
+                    # there. A stub that does not clear goes no further that way: further on it is only longer)
                     for q in walk(sign):
                         if self._pad_gap(p, q) <= 1e-9 or abs(q[0] - b0[0]) + abs(q[1] - b0[1]) < (skip or {}).get(p.pad_number, 0):
                             continue
                         if any(self._pad_gap(o, q) < bar + self._more.get(id(o), 0.0) for o in self._near_pads(q)
                                if o.net_id != net):
                             break
+                        if not self._stub_clear_of(pc, self.xy(q), net, sup):
+                            break
                         if any(self._valid(st_, net) and all(_seg_dist(self.xy(st_), *sg_) >= vneed - 1e-9 for sg_, n_ in segs if n_ != net)
+                               and self._site_clear_of(st_, net, sup)
                                for st_ in ((q[0] + m * x_, q[1] + m * y_) for x_, y_ in _DIAG if sign * (x_ * a + y_ * c) > 0)):
                             got = (q, kind, (sign * a, sign * c))
                             break
@@ -1541,6 +1684,7 @@ class QfnArray(Array):
                     continue
                 # (its stub: from the pad's edge that way to the ball, a rectangle of the track's width)
                 q = self.xy(got[0])
+                sup.append((pc, q, net))
                 sg = -1 if got[1] == 'in' else 1
                 st = copy.copy(p)
                 st.polygons = None
@@ -1713,7 +1857,8 @@ class QfnArray(Array):
             (xa, ya), (xb, yb) = self.xy(b), self.xy(s)
             memo[key] = all(segment_to_pad_copper_distance(xa, ya, xb, yb, p) >= self._t_trk + self._more.get(id(p), 0.0)
                             for p in self._on.get(self.pad_layer, ()) if p.net_id != net or not net
-                            if abs(p.global_x - xa) < 2 and abs(p.global_y - ya) < 2)
+                            if abs(p.global_x - xa) < 2 and abs(p.global_y - ya) < 2) \
+                and self._track_clear((xa, ya), (xb, yb), net)       # (...nor the board's own tracks and drawn copper)
         return memo[key]
 
     def _dir_of(self, b):

@@ -9,8 +9,9 @@ together -- the step's ``--nets`` is not read, because lanes laid apart block ea
   * a part the lattice cannot model (``lattice_array.qfn_geometry`` None: pads at a non-orthogonal angle, pads inside
     the rows on more than one net, no rows) -- the stub fanout, with the step's ``--nets``, as ``--method stubs``;
   * the lattice raises, its own audit of its state fails, or the copper it laid does not clear the board and itself
-    (``clearance_refusals``, at KiCad's own epsilon and the net classes) -- that copper is dropped and the stub fanout
-    runs, as ``--method stubs``;
+    (``clearance_refusals``, at KiCad's own epsilon and the net classes: too near, across, or in a filled shape a
+    footprint draws) and the ladder below leaves it so -- that copper is dropped and the stub fanout runs, as
+    ``--method stubs``;
   * a lane the lattice leaves with no way out -- the stub fanout for those nets alone, on the board with the lattice's
     copper laid, each net's stubs kept only where they clear the board and the lattice's copper;
   * a via span (``--via-span``) -- the stub fanout: the lattice lays through vias only;
@@ -19,7 +20,12 @@ together -- the step's ``--nets`` is not read, because lanes laid apart block ea
 
 THE CLEARANCE LADDER: the part is laid at the step's sizes -- every pad of a net in a wider class kept off at that class
 from the first (QfnArray._pad_more, rules 'net_class') -- and kept where its copper clears the board at the classes the
-step leaves (KiCad's pairwise max of the two nets' clearances); else the lanes whose copper breaks a class clearance
+step leaves (KiCad's pairwise max of the two nets' clearances). SUPPLY COPPER THAT DOES NOT CLEAR IS NOT LAID: a piece
+of a net no lane carries -- a supply pin's stub, via or strap, a rail's way -- across another net's copper, in a
+keep-out area, or too near either at the clearance it was laid at, where no lane's copper is named with it, is taken
+off with the copper of its net joined to it, its pin left to the route
+after (``fanout_paths``' ``ties_dropped``; ``supply_left``, every supply pin the lattice leaves unserved). Else the
+lanes whose copper breaks a class clearance
 are laid again at it, LOCALLY -- those lanes alone, everything else held (the lane whose own net asks the clearance,
 else every lane of the two); else, where the copper that breaks it is no lane's (the supply's), the whole part at the
 largest net class of the nets whose pad copper reaches the lattice -- the part's own and its neighbours' -- over every
@@ -110,6 +116,7 @@ def _say(ref):
                     + ((', rungs kept ' + '; '.join(f"{g['sizes']} on {g['nets']} lane(s)" for g in r['rungs']))
                        if r.get('rungs') else '')
                     + (f", {len(r['class_lanes'])} lane(s) laid again at a class clearance" if r.get('class_lanes') else '')
+                    + (f", {len(r['ties_dropped'])} supply tie(s) not laid" if r.get('ties_dropped') else '')
                     + (f", clearance {r['clearance']}" if r.get('clearance') else ''))
     print(f"QFN_FANOUT_PATH {ref}: {r.get('path')}" + (f" ({r['fallback']})" if r.get('fallback') else '')
           + ' -- ' + '; '.join(b for b in bits if b) + f" [{r.get('secs', 0.0):.1f} s]", flush=True)
@@ -341,13 +348,19 @@ def as_items(tracks, vias):
 
 def clearance_refusals(pcb_data, tracks, vias, clr, hole_to_hole, edge, limit=4, named=False):
     """Why the new copper (track and via dicts) may not be laid, [] where it may: each piece against the board's
-    copper of other nets -- tracks, vias, pads, drills --, against every other new piece of another net, the board's
-    edge and its keep-out areas; a clearance at ``clr(net a, net b)`` (a pad's own clearance where it is larger), a
-    drill at ``hole_to_hole``, the edge at
-    ``edge``, each with KiCad's own epsilon and no more (check_drc's measures). At most ``limit`` reasons (None: every
+    copper of other nets -- tracks, vias, pads, drills, the copper a footprint draws --, against every other new piece
+    of another net, the board's edge and its keep-out areas; a clearance at ``clr(net a, net b)`` (a pad's own
+    clearance where it is larger), a drill at ``hole_to_hole``, the edge at
+    ``edge``, each with KiCad's own epsilon and no more (check_drc's measures). Two tracks ACROSS each other are
+    refused as check_drc's segment-crossing finds them (a crossing has no end near the other track, and the clearance
+    test measures from the ends) -- a footprint's drawn stroke across a track of a net of that footprint's own pads it
+    touches excepted, as check_drc excepts it --, and a track or a via in a FILLED shape a footprint draws, foreign to
+    its net (check_drc.FilledCopperGate). At most ``limit`` reasons (None: every
     one). ``named``: each reason a dict -- 'why', 'a' (the new piece's net), 'b' (the other's; None for the edge or a
     keep-out), 'b_new' (the other is new copper too), 'c' (the clearance it breaks; None for a hole, the edge or a
-    keep-out)."""
+    keep-out; a crossing's, the pair's clearance), 'cross' (across the other, or in a filled shape: no clearance
+    clears it), 'ia' (the new piece: its index in ``tracks``, a via len(tracks) on), 'ib' (the other's, where it is
+    new copper too)."""
     import check_drc as CD
     from net_queries import KICAD_DRC_EPSILON_MM as EPS
     layers = list(pcb_data.board_info.copper_layers)
@@ -364,6 +377,8 @@ def clearance_refusals(pcb_data, tracks, vias, clr, hole_to_hole, edge, limit=4,
     b_segs = [t for t in pcb_data.segments if near(_seg_box(t))]
     b_vias = [w for w in pcb_data.vias if near(_via_box(w))]
     b_pads = [p for fp in pcb_data.footprints.values() for p in fp.pads if near(_pad_box(p))]
+    # (a footprint's drawn stroke is lifted, against a crossing, for the nets of that footprint's own pads it touches)
+    own_lift = CD.graphic_own_pad_nets(pcb_data) if any(getattr(t, 'graphic', False) for t in b_segs) else {}
     # (the board's items and the new ones, one table: kind, object, box, new?)
     table = [('s', t, _seg_box(t), False) for t in b_segs] + [('v', w, _via_box(w), False) for w in b_vias] \
         + [('p', p, _pad_box(p), False) for p in b_pads] \
@@ -375,8 +390,8 @@ def clearance_refusals(pcb_data, tracks, vias, clr, hole_to_hole, edge, limit=4,
         return EPS / c if c > 0 else 0.0
 
     def check(a, b):
-        """why a (new) and b may not stand together, '' where they may -- and the clearance it breaks (None for a
-        hole)"""
+        """why a (new) and b may not stand together, '' where they may -- the clearance it breaks (None for a hole),
+        and whether the two stand across each other"""
         ka, oa, _ba, _na = a
         kb, ob, _bb, nb = b
         net_a = oa.net_id
@@ -384,12 +399,12 @@ def clearance_refusals(pcb_data, tracks, vias, clr, hole_to_hole, edge, limit=4,
         if kb == 'p':
             if ob.pad_type == 'np_thru_hole':
                 if ka == 'v' and ob.drill and hole_to_hole > 0 and CD.check_pad_drill_via_overlap(ob, oa, hole_to_hole, margin(hole_to_hole))[0]:
-                    return f'via of net {net_a} within the hole-to-hole of {ob.component_ref}.{ob.pad_number}', None
-                return '', None
+                    return f'via of net {net_a} within the hole-to-hole of {ob.component_ref}.{ob.pad_number}', None, False
+                return '', None, False
             if ka == 'v' and ob.drill and hole_to_hole > 0 and CD.check_pad_drill_via_overlap(ob, oa, hole_to_hole, margin(hole_to_hole))[0]:
-                return f'via of net {net_a} within the hole-to-hole of {ob.component_ref}.{ob.pad_number}', None
+                return f'via of net {net_a} within the hole-to-hole of {ob.component_ref}.{ob.pad_number}', None, False
             if net_b and net_b == net_a:
-                return '', None
+                return '', None, False
             # (a pad's own clearance above the pair's -- its override, KiCad's max of the two items' -- as check_drc)
             c = max(clr(net_a, net_b), getattr(ob, 'local_clearance', 0.0) or 0.0)
             if ka == 's':
@@ -397,14 +412,21 @@ def clearance_refusals(pcb_data, tracks, vias, clr, hole_to_hole, edge, limit=4,
             else:
                 bad = CD.check_pad_via_overlap(ob, oa, c, layers, margin(c))[0]
             return (f'{"track" if ka == "s" else "via"} of net {net_a} {"on " + oa.layer + " " if ka == "s" else ""}'
-                    f'within {c:g} mm of pad {ob.component_ref}.{ob.pad_number}' if bad else ''), c
+                    f'within {c:g} mm of pad {ob.component_ref}.{ob.pad_number}' if bad else ''), c, False
         if ka == 'v' and kb == 'v' and hole_to_hole > 0 and CD.check_via_drill_overlap(oa, ob, hole_to_hole, margin(hole_to_hole))[0]:
-            return f'via of net {net_a} within the hole-to-hole of a via of net {net_b}', None
+            return f'via of net {net_a} within the hole-to-hole of a via of net {net_b}', None, False
         if net_b == net_a:
-            return '', None
+            return '', None, False
         c = clr(net_a, net_b)
         if ka == 's' and kb == 's':
             bad = CD.check_segment_overlap(oa, ob, c, margin(c))[0]
+            if not bad and not (getattr(ob, 'graphic', False) and net_a in own_lift.get(id(ob), ())):
+                # (ACROSS it: two tracks touch as well as cross -- a drawn stroke is no track; check_drc's measure)
+                bad = CD.segments_cross(oa, ob, touching=not getattr(ob, 'graphic', False))[0]
+                if bad:
+                    return (f'track of net {net_a} on {oa.layer} across {"a new" if nb else "the board"} '
+                            f'{"drawn stroke of " + str(ob.owner_ref) if getattr(ob, "graphic", False) else "track"} '
+                            f'of net {net_b}'), c, True
         elif ka == 's':
             bad = CD.check_via_segment_overlap(ob, oa, c, margin(c))[0]
         elif kb == 's':
@@ -412,10 +434,10 @@ def clearance_refusals(pcb_data, tracks, vias, clr, hole_to_hole, edge, limit=4,
         else:
             bad = CD.check_via_via_overlap(oa, ob, c, margin(c))[0]
         if not bad:
-            return '', None
+            return '', None, False
         what = {'s': 'track', 'v': 'via'}
         return (f'{what[ka]} of net {net_a} within {c:g} mm of '
-                f'{"a new" if nb else "the board"} {what[kb]} of net {net_b}' + (f' on {oa.layer}' if ka == 's' else '')), c
+                f'{"a new" if nb else "the board"} {what[kb]} of net {net_b}' + (f' on {oa.layer}' if ka == 's' else '')), c, False
 
     n_board = len(b_segs) + len(b_vias) + len(b_pads)
     seen = set()
@@ -428,28 +450,53 @@ def clearance_refusals(pcb_data, tracks, vias, clr, hole_to_hole, edge, limit=4,
                     if j == i or (j >= n_board and j < i) or (i, j) in seen:
                         continue
                     seen.add((i, j))
-                    why, c_ = check(a, table[j])
+                    why, c_, x_ = check(a, table[j])
                     if why:
-                        out.append({'why': why, 'a': a[1].net_id, 'b': table[j][1].net_id, 'b_new': table[j][3], 'c': c_}
+                        out.append({'why': why, 'a': a[1].net_id, 'b': table[j][1].net_id, 'b_new': table[j][3], 'c': c_,
+                                    'cross': x_, 'ia': i - n_board, 'ib': j - n_board if table[j][3] else None}
                                    if named else why)
                         if limit is not None and len(out) >= limit:
                             return out
     gate = CD.BoardEdgeGate(pcb_data, edge)
 
-    def say(why, net):
-        out.append({'why': why, 'a': net, 'b': None, 'b_new': False, 'c': None} if named else why)
+    def say(why, net, ia=None):
+        out.append({'why': why, 'a': net, 'b': None, 'b_new': False, 'c': None, 'cross': False, 'ia': ia, 'ib': None}
+                   if named else why)
     if gate:
-        for s in segs:
+        for k_, s in enumerate(segs):
             if gate.segment_refused(s.start_x, s.start_y, s.end_x, s.end_y, s.width):
-                say(f'track of net {s.net_id} on {s.layer} within {edge:g} mm of the board edge', s.net_id)
+                say(f'track of net {s.net_id} on {s.layer} within {edge:g} mm of the board edge', s.net_id, k_)
                 break
-        for v in vs:
+        for k_, v in enumerate(vs):
             if gate.via_refused(v.x, v.y, v.size):
-                say(f'via of net {v.net_id} within {edge:g} mm of the board edge', v.net_id)
+                say(f'via of net {v.net_id} within {edge:g} mm of the board edge', v.net_id, len(segs) + k_)
                 break
+    # (...and the FILLED shapes a footprint draws: a track or a via inside one foreign to its net, which no stroke test
+    # sees -- check_drc.FilledCopperGate, as the fan-out engines ask it)
+    fill = CD.FilledCopperGate(pcb_data)
+    if fill:
+        def in_fill(why, net, sh, ia):
+            c_ = clr(net, sh.net_id)
+            out.append({'why': why, 'a': net, 'b': sh.net_id, 'b_new': False, 'c': c_, 'cross': True, 'ia': ia, 'ib': None}
+                       if named else why)
+        for k_, s in enumerate(segs):
+            sh = fill.segment_hit(s.start_x, s.start_y, s.end_x, s.end_y, s.width, s.layer, s.net_id, clr(s.net_id, 0))
+            if sh is not None:
+                in_fill(f'track of net {s.net_id} on {s.layer} in a filled shape of {sh.owner_ref or "the board"}', s.net_id, sh, k_)
+        for k_, v in enumerate(vs):
+            sh = fill.via_hit(v.x, v.y, v.size, v.net_id, clr(v.net_id, 0))
+            if sh is not None:
+                in_fill(f'via of net {v.net_id} in a filled shape of {sh.owner_ref or "the board"}', v.net_id, sh, len(segs) + k_)
     why = CD.keepout_refusal(pcb_data, segs, vs)
     if why:
-        say(why, None)
+        # (named: each piece in a keep-out area graded alone, so the piece is named)
+        each = [(CD.keepout_refusal(pcb_data, [s], []), s.net_id, k_) for k_, s in enumerate(segs)] \
+            + [(CD.keepout_refusal(pcb_data, [], [v]), v.net_id, len(segs) + k_) for k_, v in enumerate(vs)] if named else []
+        each = [e_ for e_ in each if e_[0]]
+        for w_, net_, k_ in each:
+            say(w_, net_, k_)
+        if not each:
+            say(why, None)
     return out if limit is None else out[:limit]
 
 
@@ -776,6 +823,69 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
                 out |= set(ns_)
         return out
 
+    def drop_ties(base):
+        """THE SUPPLY COPPER THAT DOES NOT CLEAR, NOT LAID: where the guard names no lane's copper -- a piece of a net no
+        lane of the part carries (a supply pin's stub, its via, a strap, a rail's way) across another net's copper that
+        is no lane's either (the board's, or the part's supply copper), in a filled shape foreign to it, in a keep-out
+        area, too near the board's edge or a hole, or too near another net's copper at the clearance it was laid at (not
+        a net class's above that, which the ladder lays the whole part again at)
+        -- that piece is taken off with every piece of its net joined to it, its pin left to the route after; of two
+        such pieces, the first named. Where a lane's copper is named, class_relay lays the lane again, as before.
+        Returns (base, [{'net', 'at', 'pieces', 'why'}]): what was taken off, where the piece the guard named stood"""
+        rep_, cop_, at_ = base
+        lane_ids = {names[k] for k in set(rep_['exits']) | set(rep_['no_way']) if k in names}
+        tracks_, vias_ = list(cop_['tracks']), list(cop_['vias'])
+        gone = []
+        while True:
+            hit = None
+            for b in guard((rep_, {'tracks': tracks_, 'vias': vias_}, at_), named=True):
+                if not (b.get('cross') or b['c'] is None or b['c'] <= step['clearance'] + 1e-9):
+                    continue
+                sides = [(b['a'], b.get('ia'))] + ([(b['b'], b.get('ib'))] if b['b_new'] else [])
+                if any(net in lane_ids for net, _ix in sides):
+                    continue
+                hit = next(((ix, net, b['why']) for net, ix in sides if ix is not None and net), None)
+                if hit is not None:
+                    break
+            if hit is None:
+                break
+            ix, net, why = hit
+            nt = len(tracks_)
+            # (every piece of that net joined to it: two tracks that share an end, a track whose end stands in a via)
+            pieces = [(k, t_) for k, t_ in enumerate(tracks_) if t_['net_id'] == net] \
+                + [(nt + k, v_) for k, v_ in enumerate(vias_) if v_['net_id'] == net]
+
+            def ends(it):
+                k, o = it
+                return [tuple(o['start']), tuple(o['end'])] if k < nt else [(o['x'], o['y'])]
+
+            def joined(p1, p2):
+                v1, v2 = p1[0] >= nt, p2[0] >= nt
+                for e1 in ends(p1):
+                    for e2 in ends(p2):
+                        r_ = max(p1[1]['size'] / 2 if v1 else 0.0, p2[1]['size'] / 2 if v2 else 0.0, 1e-4)
+                        if math.hypot(e1[0] - e2[0], e1[1] - e2[1]) <= r_ + 1e-9:
+                            return True
+                return False
+            comp, todo = {ix}, [p_ for p_ in pieces if p_[0] == ix]
+            while todo:
+                cur = todo.pop()
+                for p_ in pieces:
+                    if p_[0] not in comp and joined(cur, p_):
+                        comp.add(p_[0])
+                        todo.append(p_)
+            o_ = tracks_[ix] if ix < nt else vias_[ix - nt]
+            at_xy = tuple(o_['start']) if ix < nt else (o_['x'], o_['y'])
+            gone.append({'net': (pcb_data.nets.get(net).name if pcb_data.nets.get(net) else str(net)),
+                         'at': [round(at_xy[0], 4), round(at_xy[1], 4)], 'pieces': len(comp), 'why': why})
+            tracks_ = [t_ for k, t_ in enumerate(tracks_) if k not in comp]
+            vias_ = [v_ for k, v_ in enumerate(vias_) if nt + k not in comp]
+        if not gone:
+            return base, gone
+        rep2 = dict(rep_)
+        rep2['supply'] = dict(rep_['supply'], vias=max(0, rep_['supply']['vias'] - (len(cop_['vias']) - len(vias_))), dropped=gone)
+        return (rep2, {'tracks': tracks_, 'vias': vias_}, at_), gone
+
     def class_relay(base):
         """THE CLASS RUNG, LOCAL: where the copper breaks a pairwise class clearance, the lanes it names laid again at
         that clearance -- the lane whose own net asks it, else every lane of the two -- and only they, everything else
@@ -844,6 +954,7 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
     took = None
     why_refused = []
     relaid = {}
+    ties_dropped = []
     for rung_name, sizes in ladder:
         try:
             rep, cop, at = lay(sizes)
@@ -854,6 +965,13 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
             lat_secs[0] = round(time.time() - lat_t0, 2)
             return stubs('audit', f"the lattice's own audit found {rep['audit']} fault(s) in its state; its copper dropped")
         bad = guard((rep, cop, at))
+        ties_dropped[:] = []
+        if bad:
+            # (the supply copper that does not clear taken off first, its pins left to the route: drop_ties)
+            (rep, cop, at), gone = drop_ties((rep, cop, at))
+            if gone:
+                ties_dropped[:] = gone
+                bad = guard((rep, cop, at))
         if not bad:
             took = rung_name
             break
@@ -881,6 +999,10 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
     lat_secs[0] = round(time.time() - lat_t0, 2)
     if took is None:
         return stubs('clearance', "the lattice's copper does not clear " + ' | '.join(why_refused)[:400] + '; its copper dropped')
+    if ties_dropped:
+        print(f"QFN lattice method: {ref}: {len(ties_dropped)} piece(s) of supply copper did not clear and are not laid, "
+              f"their pins left to the route: " + '; '.join(f"{g['net']} at ({g['at'][0]:g}, {g['at'][1]:g}): {g['why']}"
+                                                            for g in ties_dropped)[:400], flush=True)
     if took == 'class' and not relaid:
         print(f"QFN lattice method: {ref} laid at the largest class clearance of the nets in its reach "
               f"{sizes['clearance']:g}", flush=True)
@@ -964,7 +1086,9 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
               pairs=len(pairs), pairs_together=sum(1 for v in pairs.values() if v.get('ok') and v.get('together')),
               pairs_apart=sorted(n_ for n_, v in pairs.items() if not (v.get('ok') and v.get('together'))),
               escalated=used, rungs=rungs_kept, grid=grid, sizes=dict(sizes), clearance=took,
-              **({'class_lanes': dict(sorted(relaid.items()))} if relaid else {}))
+              supply_left=list(rep['supply'].get('left') or ()),
+              **({'class_lanes': dict(sorted(relaid.items()))} if relaid else {}),
+              **({'ties_dropped': list(ties_dropped)} if ties_dropped else {}))
     from protected_nets import note_qfn_lattice_parts
     note_qfn_lattice_parts({ref: {'lanes': rep['lanes'], 'out': rep['lanes'] - len(no_way), 'stubbed': stubbed,
                                   'open': still, 'sizes': dict(sizes),
