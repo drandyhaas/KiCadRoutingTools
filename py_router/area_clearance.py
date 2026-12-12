@@ -41,6 +41,11 @@ way -- an item whose copper overlaps the courtyard, whatever its layer
 region here too (`courtyard_eligible`), on the layers the rule's own clause
 leaves.
 
+Every keep-out row goes through the filter once per side, so it reads its
+answer off a table (`_KeptTable`: `_classify` for every grid cell the masks
+cover, built once per grid step, side and layer list) and keeps a span of
+cells whole wherever the whole span is on one side.
+
 A region's `track_width` rule is a window. Where its width is below the
 run's, a track may neck to it (`narrow_tracks`); where its MINIMUM is above
 a width the run draws, the region's keep-outs reserve the wider track, out
@@ -137,6 +142,79 @@ class Region:
         return f"the {self.area}" if self.courtyard else f"rule area '{self.area}'"
 
 
+#: `_KeptTable` is built up to this many entries (grid cells of the masks'
+#: bounding box x (layers + 1): three bytes each with the running sums, so
+#: 48 MB); a board past it is classified row by row
+KEPT_TABLE_MAX = 16_000_000
+#: ... and this many tables are held per board (grid step, side, layer
+#: list), the least recently read dropped first
+KEPT_TABLES = 8
+
+
+class _KeptTable:
+    """`AreaClearance._classify` for every grid cell of the masks' bounding
+    box: ``cells[layer, gx - x0, gy - y0]`` and ``vias[gx - x0, gy - y0]``,
+    with their running sums along y, so a row is one read and a span of
+    cells one subtraction. A cell outside the box is outside every mask:
+    kept on the outside of the composition, dropped for a region."""
+
+    def __init__(self, x0, y0, cells, vias):
+        self.x0, self.y0 = x0, y0
+        self.cells, self.vias = cells, vias
+        ny = vias.shape[1]
+        dt = np.uint16 if ny < 65535 else np.int32
+        self.cells_sum = np.zeros(cells.shape[:2] + (ny + 1,), dtype=dt)
+        np.cumsum(cells, axis=2, dtype=dt, out=self.cells_sum[:, :, 1:])
+        self.vias_sum = np.zeros((vias.shape[0], ny + 1), dtype=dt)
+        np.cumsum(vias, axis=1, dtype=dt, out=self.vias_sum[:, 1:])
+
+    def read(self, gx, gy, layer_idx, outside: bool) -> np.ndarray:
+        """Per row: is it kept? ``outside``: the answer off the table."""
+        ix = np.asarray(gx, dtype=np.int64) - self.x0
+        iy = np.asarray(gy, dtype=np.int64) - self.y0
+        nx, ny = self.vias.shape
+        ok = (ix >= 0) & (ix < nx) & (iy >= 0) & (iy < ny)
+        if layer_idx is None:
+            if ok.all():
+                return self.vias[ix, iy]
+            out = np.full(len(ix), outside, dtype=bool)
+            out[ok] = self.vias[ix[ok], iy[ok]]
+            return out
+        lay = np.asarray(layer_idx)
+        if ok.all():
+            return self.cells[lay, ix, iy]
+        out = np.full(len(ix), outside, dtype=bool)
+        out[ok] = self.cells[lay[ok], ix[ok], iy[ok]]
+        return out
+
+    def spans(self, spans, layer_idx, outside: bool):
+        """(kept whole, cut) per span (gx, gy0, gy1): every cell of it is
+        kept, or only some are. A span with no cell is neither."""
+        ix = spans[:, 0].astype(np.int64) - self.x0
+        y0 = spans[:, 1].astype(np.int64)
+        y1 = spans[:, 2].astype(np.int64)
+        length = y1 - y0 + 1
+        nx, ny = self.vias.shape
+        lo = np.maximum(y0 - self.y0, 0)
+        hi = np.minimum(y1 - self.y0, ny - 1)
+        on = (length > 0) & (ix >= 0) & (ix < nx) & (lo <= hi)
+        kept = np.zeros(len(spans), dtype=np.int64)
+        inside = np.zeros(len(spans), dtype=np.int64)
+        if on.any():
+            x, a, b = ix[on], lo[on], hi[on] + 1
+            if layer_idx is None:
+                kept[on] = (self.vias_sum[x, b].astype(np.int64) - self.vias_sum[x, a])
+            else:
+                lay = np.asarray(layer_idx)[on]
+                kept[on] = (self.cells_sum[lay, x, b].astype(np.int64)
+                            - self.cells_sum[lay, x, a])
+            inside[on] = b - a
+        if outside:
+            kept += length - inside
+        whole = (length > 0) & (kept == length)
+        return whole, (length > 0) & (kept > 0) & ~whole
+
+
 class AreaClearance:
     """The board's area-scoped clearance rules, as the obstacle map reads
     them. ``regions`` are in the file order of their clearance rule (a
@@ -168,6 +246,7 @@ class AreaClearance:
             if r.ring > 0:
                 r.zone = r.polygon.buffer(self.split_reach)
         self._masks = {}
+        self._kept_memo = {}
         self._later = {}
         self._rows = {}
         self._zones = None
@@ -269,7 +348,9 @@ class AreaClearance:
     # ----------------------------------------------------------- filters
     def keep(self, kind: str, rows, config, want: Optional[int]):
         """``rows`` of ``kind`` ('cells', 'cell_spans', 'vias', 'via_spans')
-        cut down to one side of the composition."""
+        cut down to one side of the composition. A span that lies on one
+        side whole is kept or dropped whole; one a region's edge crosses is
+        cut into the runs of cells on this side."""
         a = np.asarray(rows, dtype=np.int32)
         if a.size == 0:
             return a
@@ -277,16 +358,21 @@ class AreaClearance:
         if kind == 'cells':
             a = a.reshape(-1, 3)
             return np.ascontiguousarray(
-                a[self._classify(step, a[:, 0], a[:, 1], a[:, 2], layers, want)])
+                a[self._kept(step, a[:, 0], a[:, 1], a[:, 2], layers, want)])
         if kind == 'vias':
             a = a.reshape(-1, 2)
             return np.ascontiguousarray(
-                a[self._classify(step, a[:, 0], a[:, 1], None, layers, want)])
+                a[self._kept(step, a[:, 0], a[:, 1], None, layers, want)])
         width = 4 if kind == 'cell_spans' else 3
         a = a.reshape(-1, width)
-        near = self._spans_near(step, a, want)
-        far = a[~near] if want is None else a[:0]
-        cut = a[near]
+        table = self._kept_table(step, layers, want)
+        if table is not None:
+            whole, mixed = table.spans(a, a[:, 3] if width == 4 else None, want is None)
+            far, cut = a[whole], a[mixed]
+        else:
+            near = self._spans_near(step, a, want)
+            far = a[~near] if want is None else a[:0]
+            cut = a[near]
         if len(cut) == 0:
             return np.ascontiguousarray(far)
         lo = cut[:, 1].astype(np.int64)
@@ -296,18 +382,76 @@ class AreaClearance:
             return np.ascontiguousarray(far)
         starts = np.zeros(len(counts), dtype=np.int64)
         np.cumsum(counts[:-1], out=starts[1:])
+        span = np.repeat(np.arange(len(counts), dtype=np.int64), counts)
         gx = np.repeat(cut[:, 0], counts)
         gy = (np.repeat(lo, counts)
               + (np.arange(total, dtype=np.int64) - np.repeat(starts, counts))).astype(np.int32)
         lay = np.repeat(cut[:, 3], counts) if width == 4 else None
-        k = self._classify(step, gx, gy, lay, layers, want)
-        out = np.empty((int(k.sum()), width), dtype=np.int32)
-        out[:, 0] = gx[k]
-        out[:, 1] = gy[k]
-        out[:, 2] = gy[k]
+        k = self._kept(step, gx, gy, lay, layers, want)
+        # the runs of kept cells along each span: a cell opens one when the
+        # cell before it (of the same span) is not kept, and closes one when
+        # the cell after it is not
+        same = span[1:] == span[:-1]
+        opens, closes = k.copy(), k.copy()
+        opens[1:] &= ~(k[:-1] & same)
+        closes[:-1] &= ~(k[1:] & same)
+        out = np.empty((int(opens.sum()), width), dtype=np.int32)
+        out[:, 0] = gx[opens]
+        out[:, 1] = gy[opens]
+        out[:, 2] = gy[closes]
         if width == 4:
-            out[:, 3] = lay[k]
+            out[:, 3] = lay[opens]
         return np.ascontiguousarray(np.concatenate([far, out]) if len(far) else out)
+
+    def _kept(self, step, gx, gy, layer_idx, layers, want: Optional[int]):
+        """`_classify`, read off the answer table where there is one."""
+        table = self._kept_table(step, layers, want)
+        if table is None:
+            return self._classify(step, gx, gy, layer_idx, layers, want)
+        return table.read(gx, gy, layer_idx, want is None)
+
+    def _kept_table(self, step, layers, want: Optional[int]) -> Optional['_KeptTable']:
+        """`_classify` for every grid cell the masks cover, per layer of
+        ``layers`` and for via cells, built once per grid step, side and
+        layer list (`_KeptTable`); None past `KEPT_TABLE_MAX` entries, where
+        every batch is classified row by row. A build stamps thousands of
+        batches of rows and each walked the regions and their masks: on a
+        board whose rescue rebuilds a window map per attempt, that walk was
+        two fifths of the route step."""
+        key = (round(float(step), 9), want, tuple(layers))
+        if key in self._kept_memo:
+            table = self._kept_memo.pop(key)        # read last: kept longest
+            self._kept_memo[key] = table
+            return table
+        boxes = []
+        for core, ring, ring_layers, ring_via in self._region_masks(step):
+            for m in [core, ring, ring_via] + list(ring_layers.values()):
+                if m is not None:
+                    boxes.append((m[0], m[1], m[0] + m[2].shape[0], m[1] + m[2].shape[1]))
+        table = None
+        if boxes:
+            x0, y0 = min(b[0] for b in boxes), min(b[1] for b in boxes)
+            nx, ny = max(b[2] for b in boxes) - x0, max(b[3] for b in boxes) - y0
+            if nx * ny * (len(layers) + 1) <= KEPT_TABLE_MAX:
+                cells = np.empty((len(layers), nx, ny), dtype=bool)
+                vias = np.empty((nx, ny), dtype=bool)
+                cols = max(1, 1_000_000 // max(1, ny))        # a million cells at a time
+                ys = np.arange(y0, y0 + ny, dtype=np.int32)
+                for c in range(0, nx, cols):
+                    w = min(cols, nx - c)
+                    gx = np.repeat(np.arange(x0 + c, x0 + c + w, dtype=np.int32), ny)
+                    gy = np.tile(ys, w)
+                    for k in range(len(layers)):
+                        cells[k, c:c + w] = self._classify(
+                            step, gx, gy, np.full(len(gx), k, dtype=np.int32), layers,
+                            want).reshape(w, ny)
+                    vias[c:c + w] = self._classify(step, gx, gy, None, layers,
+                                                   want).reshape(w, ny)
+                table = _KeptTable(x0, y0, cells, vias)
+        while len(self._kept_memo) >= KEPT_TABLES:
+            self._kept_memo.pop(next(iter(self._kept_memo)))
+        self._kept_memo[key] = table
+        return table
 
     def _spans_near(self, step, spans, want):
         """Spans that reach the bounding box of a region's mask."""
