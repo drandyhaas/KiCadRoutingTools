@@ -57,6 +57,9 @@ it in a shuffled order.
 18. A PAIR A LOCAL LATTICE LEFT NOT AS A PAIR (a 0.5 mm QFN-32 with differential pairs; the first lattice made to leave
    one pair's leg with no way, the next -- given that pair's two pins -- made to report it out but not as a pair): it is
    laid again as one (a lattice given exactly its two pins), and the part ships it as a pair.
+19. A STEP THAT ASKS FOR VIAS AT OR IN THE PADS (`--escape-method underpad`, `--allow-via-in-pad`, either alone or
+   both): the stub fanout, path `stubs`, fallback `via-in-pad`, and the very copper `--method stubs` lays with the same
+   flags -- the lattice lays no via in a pad. The witness: the same step without them is laid by the lattice.
 6. A SECOND STEP ON A PART THE LATTICE LAID lays nothing (path `already-laid`, the board passed through), whatever its
    --nets -- the step before recorded the part in the output's project (`qfn_lattice_parts`). The witness: with that
    record taken out of the project the same step tries the lattice again.
@@ -537,6 +540,26 @@ def extension_floor(raw, spec):
 LONE_PIN = '20'
 
 
+def via_in_pad(td, raw, spec):
+    print('19. a step that asks for vias at or in the pads: the stub fanout')
+    ref = spec['ref']
+    for tag, flags in (('both', ('--escape-method', 'underpad', '--allow-via-in-pad')),
+                       ('underpad', ('--escape-method', 'underpad')), ('vip', ('--allow-via-in-pad',))):
+        js = fanout(raw, os.path.join(td, f'vip_{tag}_lat.kicad_pcb'), spec, '--method', 'lattice', *flags)
+        r = path_of(js, ref)
+        ok(f'{tag}: path stubs, fallback via-in-pad', r.get('path') == 'stubs' and r.get('fallback') == 'via-in-pad', r)
+        ok(f'{tag}: the step says which flag sent it there', all(f in r.get('why', '') for f in flags if f != 'underpad'),
+           r.get('why'))
+        fanout(raw, os.path.join(td, f'vip_{tag}_stubs.kicad_pcb'), spec, '--method', 'stubs', *flags)
+        a = copper(os.path.join(td, f'vip_{tag}_lat.kicad_pcb'))
+        b = copper(os.path.join(td, f'vip_{tag}_stubs.kicad_pcb'))
+        ok(f'{tag}: ...laying what --method stubs lays with the same flags', a[1:] == b[1:] and a[1],
+           (len(a[1]), len(b[1])))
+    js = fanout(raw, os.path.join(td, 'vip_none_lat.kicad_pcb'), spec, '--method', 'lattice', '--escape-method', 'stub')
+    ok('witness: --escape-method stub alone, the lattice lays the part', path_of(js, ref).get('path') == 'lattice',
+       path_of(js, ref))
+
+
 def lone_net(td, raw, ref, pn):
     """`raw` with part `ref`'s pin `pn` on a net no other part has (a no-connect pin with a net of its own)"""
     import re
@@ -766,6 +789,7 @@ def main():
         on_the_back(td, raw, spec)
         on_the_back(td, raw, spec, 'back_paste')
         unmodelled(td, raw, spec)
+        via_in_pad(td, raw, spec)
         no_way_gets_a_stub(raw, spec)
         lattice_raises(raw, spec)
         second_step(td, spec, laid)

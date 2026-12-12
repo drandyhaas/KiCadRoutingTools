@@ -13,7 +13,9 @@ together -- the step's ``--nets`` is not read, because lanes laid apart block ea
     runs, as ``--method stubs``;
   * a lane the lattice leaves with no way out -- the stub fanout for those nets alone, on the board with the lattice's
     copper laid, each net's stubs kept only where they clear the board and the lattice's copper;
-  * a via span (``--via-span``) -- the stub fanout: the lattice lays through vias only.
+  * a via span (``--via-span``) -- the stub fanout: the lattice lays through vias only;
+  * a step that asks for vias at or in the pads (``--escape-method underpad``, ``--allow-via-in-pad``) -- the stub
+    fanout, as ``--method stubs``: the lattice lays no via at or in a pad (``fallback`` via-in-pad).
 
 THE CLEARANCE LADDER: the part is laid at the step's sizes -- every pad of a net in a wider class kept off at that class
 from the first (QfnArray._pad_more, rules 'net_class') -- and kept where its copper clears the board at the classes the
@@ -38,12 +40,13 @@ on it -- a chain fans a part more than once, with other nets -- lays nothing. It
 (or the part's net class, the ladder above), track width, via size and drill, the hole-to-hole and board-edge
 clearances, but for the lanes that took a rung (LOCAL ESCALATION).
 The step's ``--extension`` is a floor on how far past the pads the lattice's boundary stands (QfnArray's ``extension``
-rule). The stub fanout's own settings -- its ``--nets``, ``--grid-step``, ``--escape-method``, ``--allow-via-in-pad``,
-``--power-nets``, ``--layer`` -- are not read, and the step says which it was given.
+rule). The stub fanout's own settings -- its ``--nets``, ``--grid-step``, ``--power-nets``, ``--layer`` -- are not
+read, and the step says which it was given (``--escape-method underpad`` and ``--allow-via-in-pad`` send the part to the
+stub fanout: above).
 
 Each part's path is said on a ``QFN_FANOUT_PATH`` line and published in ``LAST_PARTS`` (JSON_SUMMARY
 ``fanout_paths``): ``lattice``, ``lattice+stubs``, ``stubs`` (with its ``fallback``: unmodelled / error / audit /
-clearance / via-span), or ``already-laid``. No step of it is timed out: it ends when the lattice and the stubs end.
+clearance / via-span / via-in-pad), or ``already-laid``. No step of it is timed out: it ends when the lattice and the stubs end.
 """
 import collections
 import contextlib
@@ -162,10 +165,6 @@ def ignored_settings(footprint, a):
         out.append('--nets ' + ' '.join(a['net_filter'])[:120])
     if (a.get('grid_step') or 0) and abs(a['grid_step'] - RD.GRID_STEP) > 1e-9:
         out.append(f"--grid-step {a['grid_step']:g}")
-    if a.get('escape_method', 'stub') != 'stub':
-        out.append(f"--escape-method {a['escape_method']}")
-    if a.get('allow_via_in_pad'):
-        out.append('--allow-via-in-pad')
     if a.get('power_nets'):
         out.append('--power-nets ' + ' '.join(a['power_nets'])[:80])
     if a.get('layer') and a['layer'] != footprint.layer:
@@ -547,6 +546,10 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
         return [], [], []
     if via_span:
         return stubs('via-span', 'a via span was asked for; the lattice lays through vias only')
+    if a.get('escape_method', 'stub') == 'underpad' or a.get('allow_via_in_pad'):
+        return stubs('via-in-pad', 'the step asks for vias at or in the pads (' + ', '.join(
+            f for f, on in (('--escape-method underpad', a.get('escape_method') == 'underpad'),
+                            ('--allow-via-in-pad', a.get('allow_via_in_pad'))) if on) + '); the lattice lays none')
     try:
         QL, RE = _lattice_modules()
     except Exception as e:                                          # noqa: BLE001

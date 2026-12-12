@@ -3631,13 +3631,14 @@ def main():
                              "with the stub fanout as its backup part by part: a part the "
                              "lattice cannot model, a lattice that fails its audit or does "
                              "not clear the board, the lanes it leaves with no way out "
-                             "(qfn_fanout/lattice_method.py). A part the lattice laid in an "
+                             "(qfn_fanout/lattice_method.py), and a step that asks for "
+                             "vias at or in the pads (--escape-method underpad, "
+                             "--allow-via-in-pad). A part the lattice laid in an "
                              "earlier step is not laid again. Default: the KICAD_QFN_METHOD "
                              "knob, else stubs. In lattice mode --extension is a floor on "
                              "how far past the pads the lattice's boundary stands, and "
-                             "--nets, --grid-step, --escape-method, --allow-via-in-pad, "
-                             "--power-nets and --layer are not read (the run says which it "
-                             "was given).")
+                             "--nets, --grid-step, --power-nets and --layer are not read "
+                             "(the run says which it was given).")
     __import__('via_span').add_cli_flags(parser, "Drop the escape vias")
     parser.add_argument('--via-size', type=float, default=None,
                         help="Underpad escape via outer diameter (mm, default the board's "
