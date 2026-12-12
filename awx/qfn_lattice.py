@@ -163,6 +163,9 @@ def lay_part(board, ref, rules, partners=None, ends=None, plan=False, cap_room=F
                box=[*R.xy((0, 0)), *R.xy((R.ni - 1, R.nj - 1))], pins={k: Q.pad[k].pad_number for k in Q.lanes})
     if g.get('pairs'):
         rep['pairs'] = g['pairs']
+    if R.exits:
+        # (the pins of other parts whose exits the lattice kept clear: lattice_array.facing_exits)
+        rep['facing'] = sorted(f'{e_[2]}.{e_[3]}' for e_ in R.exits)
     return rep, draw(Q, rules, cu)
 
 

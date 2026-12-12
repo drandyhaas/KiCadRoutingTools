@@ -29,7 +29,11 @@ route after the lattices joins the two ends: awx/qfn_lattice.py lays the lattice
 STACKED TWINS: a part stacked on this one from the other side (lattice_array.stacked_twins) is no destination of its
 lanes, and its room -- its pads and their starts -- takes no via of this part and no track off the pads' layer
 (lattice_array.twin_area, QfnArray._keep_out): the lanes leave it on the pads' layer, a pair's legs in their pins'
-order, the swap and the change of layer its destination asks left to the route (left_to_route)."""
+order, the swap and the change of layer its destination asks left to the route (left_to_route).
+FACING PINS: a pin of another row part close by, its pad's outer end toward this lattice, not fanned yet (no copper of
+its net on it) and of a net with another pad, keeps its EXIT -- a band straight out of its pad, kept from every via of
+this lattice and its tracks on the pin's layer, in its half of the room in front (lattice_array.facing_exits) -- so its
+lanes, laid later, leave on its layer and turn or drop a via there."""
 import collections
 import math
 import os
