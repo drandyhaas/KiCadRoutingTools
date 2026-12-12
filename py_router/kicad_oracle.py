@@ -2533,6 +2533,12 @@ def oracle_reconnect(board_file: str, net_names, config,
         # clusters its fill truth reproducibly and anchors each link at the
         # true nearest approach.
         _links_from_exact = False
+        # #2153: ids of the links the SOURCE UNION below takes from kicad-cli.
+        # They carry kicad-cli's threaded anchor jitter however the round's
+        # source is labelled, so the canonicalizing snap treats them as
+        # kicad-cli links (the list keeps each object alive, so ids are
+        # stable for the round).
+        _cli_origin = set()
         try:
             from kicad_exact_fill import exact_unconnected
             links = exact_unconnected(board_file, names,
@@ -2596,6 +2602,7 @@ def oracle_reconnect(board_file: str, net_names, config,
                         continue
                     if not _exn:
                         _out648.extend(_cln)
+                        _cli_origin.update(id(_c) for _c in _cln)
                         _added648 += len(_cln)
                         continue
                     _out648.extend(_exn)
@@ -2620,6 +2627,7 @@ def oracle_reconnect(board_file: str, net_names, config,
                                 break
                         if not _cov:
                             _out648.append(_c648)
+                            _cli_origin.add(id(_c648))
                             _added648 += 1
                 if _dropped648 or _added648:
                     print(f"  KiCad-oracle recheck: source union -- "
@@ -2769,7 +2777,8 @@ def oracle_reconnect(board_file: str, net_names, config,
                                     f"canonicalizing {len(ours)} anchor(s)...")
         _snap_cache = {}
         _snapped = []
-        for net_name, A, B in ours:
+        for _link in ours:
+            net_name, A, B = _link
             nid = name_to_id.get(net_name)
             # #648: snap ONLY kicad-cli anchors. The snap canonicalizes that
             # source's threaded-ratsnest jitter; EXACT-source anchors are
@@ -2777,7 +2786,12 @@ def oracle_reconnect(board_file: str, net_names, config,
             # snapping one to its raster island's lex-min cell moved a
             # 0.036mm gap anchor 1.26mm away (the weld then fought the
             # wrong corridor for three rounds).
-            if nid is not None and not _links_from_exact:
+            # #2153: "kicad-cli anchors" means every link of kicad-cli
+            # ORIGIN, including those the source union adds to an exact
+            # round; left raw, their jitter picked different weld anchors on
+            # identical inputs.
+            if nid is not None and (not _links_from_exact
+                                    or id(_link) in _cli_origin):
                 ax_, ay_, al_, ak_ = A
                 bx_, by_, bl_, bk_ = B
                 if ak_ == 'zone':
