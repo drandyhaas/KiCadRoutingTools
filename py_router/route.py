@@ -2970,7 +2970,12 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                 # step of a chain leaves its disclosure-only end-of-run passes
                 # to the next route step that runs without it. Outermost run
                 # only; both fronts (the Route tab's "Defer audits" box).
-                defer_audits: bool = False) -> Tuple[int, int, float]:
+                defer_audits: bool = False,
+                # --class-track-widths: with an explicit --track-width (the
+                # Default class's width this run), a net of another class
+                # still routes at its OWN class width, as it does when
+                # --track-width is omitted. Both fronts (the Route tab's box).
+                class_track_widths: bool = False) -> Tuple[int, int, float]:
     """
     Route single-ended nets using the Rust router.
 
@@ -3406,7 +3411,9 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
             # (#610: this guard lives HERE now, so track_width_from_class
             # itself purely means "--track-width omitted" and can drive the
             # impedance width floor below).
-            if track_width_from_class and impedance is None:
+            # --class-track-widths: the same per-net class widths with an
+            # explicit --track-width, which then sizes the Default class only.
+            if (track_width_from_class or class_track_widths) and impedance is None:
                 net_track_widths = dict(netclass_width_floors)
             if net_track_widths:
                 print(f"Auto-read netclass track widths for {len(net_track_widths)} "
@@ -3849,7 +3856,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     # outer and 0.11 on inner layers) ride the same per-net per-layer channel,
     # only when the operator gave no --track-width and no --impedance (both
     # outrank a draw default) and #521 did not already pin the net.
-    if track_width_from_class and impedance is None:
+    if (track_width_from_class or class_track_widths) and impedance is None:
         for _nid, _bl in (_per_layer or {}).items():
             if _nid not in net_layer_widths_map:
                 net_layer_widths_map[_nid] = dict(_bl)
@@ -3985,6 +3992,17 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         if len(power_nets) != len(power_nets_widths):
             raise ValueError(f"--power-nets ({len(power_nets)}) and --power-nets-widths ({len(power_nets_widths)}) must have same length")
         power_net_widths = identify_power_nets(pcb_data, power_nets, power_nets_widths)
+        if class_track_widths and power_net_widths and net_track_widths:
+            # --class-track-widths: a power net that has a class width of
+            # its own routes at it; --power-nets-widths sizes the rest.
+            _cls = sorted(n for n in power_net_widths if n in net_track_widths)
+            if _cls:
+                for _n in _cls:
+                    del power_net_widths[_n]
+                print(f"--class-track-widths: {len(_cls)} power net(s) route at their "
+                      f"own net-class width, not --power-nets-widths: "
+                      + ', '.join(pcb_data.nets[_n].name for _n in _cls
+                                  if _n in pcb_data.nets))
         if power_net_widths:
             config.power_net_widths = power_net_widths
             # #1379: the widths asked of this step are recorded so board_score
@@ -11515,6 +11533,14 @@ For differential pair routing, use route_diff.py:
                         help="Track width in mm. Default: the board's Default net-class "
                              f"track_width (sibling .kicad_pro), else {defaults.TRACK_WIDTH}. "
                              "Ignored if --impedance is specified.")
+    parser.add_argument("--class-track-widths", action="store_true",
+                        help="With --track-width: route each net of a non-Default net "
+                             "class (.kicad_pro, .kicad_dru track_width rules) at its "
+                             "OWN class width, as when --track-width is omitted; "
+                             "--track-width then sizes the Default class only, and a "
+                             "power net with a class width of its own routes at it "
+                             "rather than at --power-nets-widths. Kept through rip-up "
+                             "and reroute. No effect with --impedance.")
     parser.add_argument("--impedance", type=float, default=None,
                         help="Target single-ended impedance in ohms (e.g., 50). Calculates track width per layer from board stackup.")
     parser.add_argument("--impedance-declare-only", action="store_true",
@@ -12473,7 +12499,8 @@ For differential pair routing, use route_diff.py:
                 add_teardrops=args.add_teardrops,
                 collect_stats=args.stats,
                 fix_drc_settings=not args.no_fix_drc_settings,
-                defer_audits=args.defer_audits)
+                defer_audits=args.defer_audits,
+                class_track_widths=args.class_track_widths)
 
     if args.preview:
         _ok, _fail, _t, _data = _preview_out
