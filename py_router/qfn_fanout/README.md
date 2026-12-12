@@ -190,6 +190,11 @@ needs to take them on. A lane the nearer boundary leaves no via room goes down
 the rungs as above (`fanout_paths`' `room_faces`: each such face, its fan's
 depth and its boundary's).
 
+**A poured pin with no via place is left to the route.** A supply pin of a
+poured net that the lattice gives no via site (inward and outward) gets no lane
+of its own out to the boundary -- such a lane ended there with no via, among the
+parts in front -- and is named in `fanout_paths`' `supply_left`.
+
 The stub fanout is the backup, part by part:
 
 - a part the lattice cannot model (pads at a non-orthogonal angle, pads inside

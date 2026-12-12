@@ -1932,6 +1932,10 @@ room, no nearer than the finest rung's fan needs (QfnArray's `fan_rung` rule):
 every lane ends at the boundary, and one past the room ended among the parts in
 front of the face, in the room the route needs to take it on (`fanout_paths`'
 `room_faces`).
+A poured supply pin the lattice gives no via site is left to the route,
+unserved (its supply `left`), rather than drawn a lane of its own out to the
+boundary with no via (QfnArray's `cut_out_poured`; a ball array keeps its
+cut-out lanes).
 Only the lanes that took a rung get its net class
 (`lattice_rung_<part>`, `_2`, ... one a rung, above every class in priority)
 rather than lowering the Default class. The clearance is a ladder: the step's,

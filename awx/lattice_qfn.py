@@ -316,6 +316,14 @@ class QfnLanes:
         self.rail_runs = self.read_rail_runs(pcb, plane_nets) if RAIL_WAYS and only is None else {}
         rail_pads = {(ref, pn_) for _n, p_, _q in self.rail_runs.values() for pn_ in self._run_pins[p_.pad_number]}
         FL.prepare(R, pcb, self.layers, rules, bus_pads | rail_pads, plane_nets, 1.0)
+        # (A POURED PIN THE BARE LATTICE GIVES NO VIA PLACE gets no lane of its own out to the boundary
+        # (QfnArray.cut_out_poured): the cut-out lattice_ends.prepare gave it is taken back, the pin left to the route,
+        # unserved -- as a pin on the part's edge its pad is open to the route from outside the part, and the lane
+        # ended dead at the boundary with no via, among the parts in front)
+        if not getattr(R, 'cut_out_poured', True):
+            for key_ in [k_ for k_ in (getattr(R, 'cutout', None) or {}) if R.others.get(k_, (None,))[0] in plane_nets]:
+                R.others.pop(key_, None)
+                R.cutout.pop(key_, None)
         R.s_of, R.toward, R.P = LG.ring(R)
         R.s = {n: R.s_of(R.xy(n)) for i in range(R.ni) for j in range(R.nj) for n in [(i, j)] if R.edge(n)}
         R.face_of = {n: R.face(n) for n in R.s}

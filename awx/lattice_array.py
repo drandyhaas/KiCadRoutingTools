@@ -1223,6 +1223,11 @@ class QfnArray(Array):
     it (_hold_tracks), not by lattice_ends.prepare against every point of the lattice."""
     kind = 'qfn'
     shares_sites = True
+    # (A POURED PIN THE BARE LATTICE GIVES NO VIA PLACE gets no lane of its own out to the boundary: the cut-out
+    # lattice_ends.prepare gives it is taken back by QfnLanes. A pin on the part's edge has its pad open to the route
+    # after from outside the part, and a lane drawn out with no via ends dead in the room in front, among the parts
+    # there. It is left to the route, unserved (lay_part's supply 'left'))
+    cut_out_poured = False
 
     def __init__(self, pcb, ref, layers, rules, other_c, pairs=False, geo=None, lanes=None, dests=None, partners=None,
                  held=False, box=None, held_tracks=()):

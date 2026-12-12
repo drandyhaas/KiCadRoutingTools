@@ -25,7 +25,9 @@ step leaves (KiCad's pairwise max of the two nets' clearances). SUPPLY COPPER TH
 of a net no lane carries -- a supply pin's stub, via or strap, a rail's way -- across another net's copper, in a
 keep-out area, or too near either at the clearance it was laid at, where no lane's copper is named with it, is taken
 off with the copper of its net joined to it, its pin left to the route
-after (``fanout_paths``' ``ties_dropped``; ``supply_left``, every supply pin the lattice leaves unserved). Else the
+after (``fanout_paths``' ``ties_dropped``; ``supply_left``, every supply pin the lattice leaves unserved -- a poured
+pin the lattice gives no via place among them: it gets no lane of its own out to the boundary, which would end there
+with no via among the parts in front, and is left to the route). Else the
 lanes whose copper breaks a class clearance
 are laid again at it, LOCALLY -- those lanes alone, everything else held (the lane whose own net asks the clearance,
 else every lane of the two); else, where the copper that breaks it is no lane's (the supply's), the whole part at the
