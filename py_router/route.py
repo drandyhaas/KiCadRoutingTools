@@ -4507,6 +4507,19 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
 
     # All nets are single-ended in this tool
     single_ended_nets = net_ids
+    # Mirror pads: a front pad and a back pad of one net close to each other
+    # get one shared via and a stub each; mirrored part pairs are the group
+    # case, with a straight inner trunk per net (mirror_pads.py). Laid as the
+    # nets' own copper before the base map.
+    _mirror_pad_nets = []
+    if env_knobs.MIRROR_PADS and single_ended_nets:
+        from mirror_pads import mirror_pads_prepass
+        _mirror_pad_nets = [nid for _, nid in single_ended_nets]
+        mirror_pads_prepass(pcb_data, config, _mirror_pad_nets,
+                            all_swap_vias, all_swap_segments, verbose=verbose)
+        if env_knobs.MIRROR_PADS == 'plan':
+            print("  KICAD_MIRROR_PADS=plan: the shared vias are laid and nothing is routed")
+            del net_ids[:]
     total_routes = len(single_ended_nets)
 
     # Generate stub position labels for single-ended nets (when debug_lines enabled)
@@ -5374,6 +5387,15 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     total_time += rq_time
     total_iterations += rq_iterations
 
+    # Mirror pads: shared vias in the way of a net that is still open leave
+    # the board; their nets and the open nets are routed once more.
+    if env_knobs.MIRROR_PADS and not _ckpt_stop and getattr(pcb_data, '_mirror_pads', None):
+        import mirror_pads as _mp_back
+        _mp_back.back_down(pcb_data, config, state, _mirror_pad_nets,
+                           all_swap_vias, all_swap_segments, route_index=route_index,
+                           cancel_check=cancel_check, progress_callback=progress_callback)
+        _mp_back.join_centres(pcb_data, all_swap_segments)
+
     # Apply length matching if configured
     _length_match_report = {}
     if length_match_groups and not _ckpt_stop:
@@ -5631,6 +5653,13 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
             state, _esc_scope, net_clearances=net_clearances,
             progress_callback=progress_callback, cancel_check=cancel_check)
     _lm_mark1801('the terminal escalation')
+    # Mirror pads: the rescue and the escalation also land on shared vias a
+    # grid step off their centre; their ends join the centre too, before the
+    # cleanup sweeps the final copper.
+    if env_knobs.MIRROR_PADS and not _ckpt_stop and getattr(pcb_data, '_mirror_pads', None) \
+            and (rescue_summary or terminal_escalation_summary):
+        import mirror_pads as _mp_late
+        _mp_late.join_centres(pcb_data)
     if length_match_groups and not _ckpt_stop and _lm_phase1801:
         from routing_common import regrade_late_group_members
         _lm_late = regrade_late_group_members(
