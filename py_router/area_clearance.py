@@ -33,6 +33,20 @@ reading, own copper and foreign copper alike.
 Every add and every remove of a keep-out goes through the same filter
 (`outside` / `inside`), so the map's reference counts balance exactly as they
 do without a rule.
+
+A rule conditioned on a part's COURTYARD (`A.insideCourtyard('U1')`, the
+usual way a board states its fan-out sizes under one part) binds the same
+way -- an item whose copper overlaps the courtyard, whatever its layer
+(`design_rules.CourtyardIndex`) -- so each courtyard such a rule names is a
+region here too (`courtyard_eligible`), on the layers the rule's own clause
+leaves.
+
+A region's `track_width` rule is a window. Where its width is below the
+run's, a track may neck to it (`narrow_tracks`); where its MINIMUM is above
+a width the run draws, the region's keep-outs reserve the wider track, out
+to the ring a tight region keeps, and a track of the run is drawn at the
+minimum inside the region's split zone (`raise_tracks`, and
+`raised_run_copper` for the copper laid without the per-route pass).
 """
 
 from dataclasses import replace
@@ -87,15 +101,27 @@ _ANNOUNCED = set()
 class Region:
     """One rule area the router honours: ``value`` the clearance its rule
     sets (None: the class values stay), ``width`` the track width (None: the
-    run's). ``ring`` > 0 marks a TIGHT region (its clearance is above the
-    run's base clearance)."""
+    run's), ``min_width`` the least track width its rule allows where that
+    is above a width the run draws (None: no track is widened there).
+    ``ring`` > 0 marks a TIGHT region (its clearance is above the run's base
+    clearance) -- or, with ``width_ring``, one held only for its
+    ``min_width``: its keep-outs reserve the wider track out to the ring and
+    the run's tracks are split at its zone, but its clearance is read as a
+    relaxing region's is. ``courtyard``: the region is a part's courtyard (a
+    rule conditioned on `A.insideCourtyard('REF')`), not a drawn rule area."""
     __slots__ = ('rule', 'area', 'value', 'polygon', 'layers', 'ring', 'width', 'order',
-                 'width_order', 'zone', 'bounds')
+                 'width_order', 'zone', 'bounds', 'min_width', 'courtyard', 'width_ring',
+                 'names')
 
-    def __init__(self, rule, area, value, polygon, layers, ring, width=None, order=0):
+    def __init__(self, rule, area, value, polygon, layers, ring, width=None, order=0,
+                 courtyard=False):
         self.rule, self.area, self.value = rule, area, value
         self.polygon, self.layers, self.ring = polygon, layers, ring
         self.width = width
+        self.min_width = None
+        self.width_ring = False
+        self.courtyard = courtyard
+        self.names = (area,)      # the areas / courtyards it is made of
         self.order = order        # the clearance rule's position in the file
         self.width_order = order  # the track_width rule's position in the file
         self.zone = None          # the split zone (tight regions)
@@ -103,7 +129,12 @@ class Region:
 
     @property
     def tight(self) -> bool:
-        return self.ring > 0
+        return self.ring > 0 and not self.width_ring
+
+    @property
+    def where(self) -> str:
+        """The region as a message names it."""
+        return f"the {self.area}" if self.courtyard else f"rule area '{self.area}'"
 
 
 class AreaClearance:
@@ -134,7 +165,7 @@ class AreaClearance:
         self.via_reach = float(via_reach or split_reach)
         self.extensions = dict(extensions or {})
         for r in self.regions:
-            if r.tight:
+            if r.ring > 0:
                 r.zone = r.polygon.buffer(self.split_reach)
         self._masks = {}
         self._later = {}
@@ -229,7 +260,11 @@ class AreaClearance:
             return None
         if len(idx) == len(layers):
             return True
-        return np.isin(layer_idx, idx)
+        # (a table read, not np.isin: this runs for every batch of rows a
+        # build stamps, and was a seventh of a composed build)
+        table = np.zeros(len(layers), dtype=bool)
+        table[idx] = True
+        return table[np.asarray(layer_idx)]
 
     # ----------------------------------------------------------- filters
     def keep(self, kind: str, rows, config, want: Optional[int]):
@@ -320,6 +355,15 @@ class AreaClearance:
                           scoped_clearance=self._scoped_after(config, r.order))
         if r.width is not None and r.width < cfg.track_width:
             cfg = replace(cfg, track_width=r.width)
+        if r.min_width is not None:
+            # a track of the run is drawn at the rule's minimum there
+            # (`raise_tracks`), so the keep-outs reserve that width
+            if r.min_width > cfg.track_width:
+                cfg = replace(cfg, track_width=r.min_width)
+            lw = {l: (r.min_width if l in r.layers and w < r.min_width else w)
+                  for l, w in (cfg.layer_widths or {}).items()}
+            if lw != (cfg.layer_widths or {}):
+                cfg = replace(cfg, layer_widths=lw)
         return cfg
 
     def _scoped_after(self, config, order: int):
@@ -776,12 +820,38 @@ def split_run_copper(area, segments, skip=None):
     return split_segments_at_zones(segments, zones, skip=skip, margin_of=_margin)
 
 
+def raised_run_copper(area, config, segments, pairs, net_id_of=None):
+    """``pairs`` (`split_run_copper` of ``segments``: [(host, pieces)]) with
+    every piece a region's track_width minimum binds drawn at it
+    (`raise_pieces`), and a pair added for each whole track it widens. The
+    copper a pass laid without the per-route width pass -- a coupled pair, a
+    tap, a rescue -- is drawn inside the rule's window here. ``net_id_of``
+    (segment -> the net id ``config`` knows it by) when the segments come
+    from another parse of the board."""
+    if not any(r.min_width is not None for r in area.regions):
+        return pairs
+    split = {id(h): ps for h, ps in pairs}
+    out = []
+    for s in segments:
+        nid = s.net_id if net_id_of is None else net_id_of(s)
+        base = run_base_width(config, nid, s.layer) if nid is not None else float(s.width)
+        got, changed = [], False
+        for p in split.get(id(s), [s]):
+            ps = raise_pieces(area, p, base)
+            changed = changed or ps is not None
+            got.extend(ps if ps is not None else [p])
+        if changed or id(s) in split:
+            out.append((s, got))
+    return out
+
+
 def split_results(results, pcb_data, config, scope_net_ids=None) -> int:
     """Split the routed copper of ``results`` (their `new_segments`, which
     are the same objects as in ``pcb_data.segments``) at the tight areas'
-    split zones, in both lists. Locked and sense-held copper stays whole.
-    Returns the number of tracks split; 0 (and nothing touched) without a
-    tight area."""
+    split zones, in both lists, and draw each piece a region's track_width
+    minimum binds at it. Locked and sense-held copper stays whole.
+    Returns the number of tracks split or widened; 0 (and nothing touched)
+    without a tight area."""
     area = getattr(config, 'area_clearance', None)
     if area is None or not area.split_zones():
         return 0
@@ -794,6 +864,7 @@ def split_results(results, pcb_data, config, scope_net_ids=None) -> int:
     segs = [s for r in results for s in (r.get('new_segments') or [])
             if (scope is None or s.net_id in scope)]
     pairs = split_run_copper(area, segs, skip=is_immutable_copper)
+    pairs = raised_run_copper(area, config, segs, pairs)
     if not pairs:
         return 0
     pieces = {id(h): ps for h, ps in pairs}
@@ -960,7 +1031,7 @@ def compose_via_placement(area, config, layers, outer, inner):
     return outer
 
 
-def pair_gap_plan(area, pcb_data, pairs, gap_of) -> List[dict]:
+def pair_gap_plan(area, pcb_data, pairs, gap_of, width_of=None) -> List[dict]:
     """#1843: how each coupled pair keeps a tightened rule area it would
     otherwise break. KiCad's custom rule outranks the pair's implicit gap
     rule inside the area, so a pair built at a gap below the area's value
@@ -976,18 +1047,28 @@ def pair_gap_plan(area, pcb_data, pairs, gap_of) -> List[dict]:
         through it away, so the gap the designer set -- its impedance --
         holds wherever the pair runs.
 
+    A pair is laid at one WIDTH too: with ``width_of(pair)`` (the track
+    width it is built at), an area whose track_width rule sets a minimum
+    above that width (`Region.min_width`) is planned the same way, and its
+    row carries ``width``, the minimum a 'widened' pair is built at.
+
     ``pairs`` is `[(name, pair)]`, ``gap_of(pair)`` the gap it is built at.
-    Rows {pair, p_net_id, n_net_id, region, rule, area, value, gap, how}."""
-    if area is None or not any(r.tight for r in area.regions):
+    Rows {pair, p_net_id, n_net_id, region, rule, area, where, value, gap,
+    width, how}; ``value`` is None where only the width binds."""
+    if area is None or not any(r.ring > 0 for r in area.regions):
         return []
     from shapely.geometry import box
     from shapely.ops import unary_union
     out = []
     for name, pair in pairs:
         g = float(gap_of(pair))
+        w = float(width_of(pair)) if width_of is not None else None
         hull = None
         for i, r in enumerate(area.regions):
-            if not r.tight or g >= r.value - 1e-9:
+            gap_short = r.tight and r.value is not None and g < r.value - 1e-9
+            thin = (w is not None and r.min_width is not None and r.zone is not None
+                    and w < r.min_width - 1e-9)
+            if not gap_short and not thin:
                 continue
             if hull is None:
                 shapes = []
@@ -1001,8 +1082,10 @@ def pair_gap_plan(area, pcb_data, pairs, gap_of) -> List[dict]:
                 hull = unary_union(shapes).convex_hull if shapes else None
             crosses = hull is not None and r.polygon.intersects(hull)
             out.append({'pair': name, 'p_net_id': pair.p_net_id, 'n_net_id': pair.n_net_id,
-                        'region': i, 'rule': r.rule, 'area': r.area, 'value': r.value,
-                        'gap': round(g, 4), 'how': 'widened' if crosses else 'around'})
+                        'region': i, 'rule': r.rule, 'area': r.area, 'where': r.where,
+                        'value': r.value if gap_short else None,
+                        'gap': round(g, 4), 'width': r.min_width if thin else None,
+                        'how': 'widened' if crosses else 'around'})
     return out
 
 
@@ -1018,7 +1101,10 @@ def keepouts_for(area, pcb_data, plan) -> List[dict]:
                 (row['p_net_id'], row['n_net_id'])}
         polys = getattr(r.polygon, 'geoms', [r.polygon])
         for g in polys:
-            out.append({'name': r.area, 'rule': f"{r.rule} (pair gap {row['gap']:g} mm)",
+            out.append({'name': r.area,
+                        'rule': (f"{r.rule} (pair gap {row['gap']:g} mm)"
+                                 if row.get('value') is not None
+                                 else f"{r.rule} (pair track width)"),
                         'polygon': [tuple(c) for c in g.exterior.coords][:-1],
                         'holes': [[tuple(c) for c in h.coords][:-1] for h in g.interiors],
                         'layers': set(r.layers), 'tracks_allowed': False,
@@ -1042,7 +1128,7 @@ def pair_gaps_below(area, pcb_data, pairs) -> List[dict]:
         p = [x for x in pcb_data.segments if x.net_id == pair.p_net_id]
         n = [x for x in pcb_data.segments if x.net_id == pair.n_net_id]
         for i, r in enumerate(area.regions):
-            if not r.tight:
+            if not r.tight or r.value is None:
                 continue
             worst = None
             for a in p:
@@ -1060,7 +1146,7 @@ def pair_gaps_below(area, pcb_data, pairs) -> List[dict]:
                     if worst is None or g < worst:
                         worst = g
             if worst is not None and worst < r.value - 1e-4:
-                out.append({'pair': name, 'rule': r.rule, 'area': r.area,
+                out.append({'pair': name, 'rule': r.rule, 'area': r.area, 'where': r.where,
                             'value': r.value, 'gap': round(worst, 4)})
     return out
 
@@ -1189,6 +1275,76 @@ def eligible(rules, pcb_data):
     return index, out
 
 
+def _later_width_rule(rules, rule, value, field) -> Optional[str]:
+    """The name of a track_width rule after ``rule`` in the file that a
+    track drawn at ``value`` for ``rule`` would break: one whose ``field``
+    ('min': it asks for a wider track; 'max': for a narrower one) excludes
+    ``value``. None without one."""
+    for o in rules.rules:
+        if o.order <= rule.order or o.unsupported is not None:
+            continue
+        lim = (o.constraints.get('track_width') or {}).get(field)
+        if lim is not None and (lim > value + 1e-9 if field == 'min' else lim < value - 1e-9):
+            return o.name
+    return None
+
+
+def courtyard_eligible(rules, pcb_data, board_path=None):
+    """`eligible` for the clearance and track_width rules scoped by a part's
+    COURTYARD (`A.insideCourtyard('U1')`, `intersectsCourtyard`, and the
+    Front / Back forms): ([(name, layers, outline)], rows). KiCad binds such
+    a rule to an item whose copper overlaps the courtyard, whatever layer
+    the item is on (`design_rules.CourtyardIndex`), so each courtyard a rule
+    names is a region on every copper layer, which the rule's own `(layer
+    ...)` clause then cuts down. ``name`` is what a message calls the region
+    ("courtyard of U1"); a row's names are the regions its rule reads. ([],
+    []) when no rule binds that way or the outlines cannot be read."""
+    from design_rules import courtyard_scope
+    cands = [(r, k) for r in rules.rules for k in KINDS
+             if getattr(r, 'courtyard_condition', None) is not None
+             and _rule_value(r, k) is not None
+             and set(r.constraints) <= set(KINDS)]
+    if not cands:
+        return [], []
+    path = (board_path or getattr(rules, 'source', '') or getattr(pcb_data, 'source_path', '')
+            or '')
+    index = rules.courtyard_index(pcb_data, path or None, kinds=KINDS)
+    if index is None:
+        return [], [(r, kind, None, "the board's courtyards could not be read")
+                    for r, kind in cands]
+    copper = frozenset(getattr(getattr(pcb_data, 'board_info', None), 'copper_layers', None)
+                       or rules.copper_layers or ())
+    entries, names_of, out = [], {}, []
+    for r, kind in cands:
+        scope = courtyard_scope(r.courtyard_condition)
+        if scope is None:
+            out.append((r, kind, None,
+                        'its condition is more than courtyard predicates on A'))
+            continue
+        names = []
+        for pattern, side in scope:
+            key = (pattern, side)
+            if key not in names_of:
+                found = []
+                for ref, s, g in index.outlines(pattern, side):
+                    name = f"courtyard of {ref}" + (' (the other side)' if s == 'back' else '')
+                    if not any(e[0] == name for e in entries):
+                        entries.append((name, copper, g))
+                    found.append(name)
+                names_of[key] = found
+            names += [n for n in names_of[key] if n not in names]
+        if not names:
+            continue                   # names no part of this board: it binds nothing
+        if kind == 'track_width':
+            later = _later_width_rule(rules, r, _rule_value(r, kind), 'min')
+            if later:
+                out.append((r, kind, None,
+                            f"track_width rule '{later}' after it asks for a wider track"))
+                continue
+        out.append((r, kind, names, None))
+    return entries, out
+
+
 def mark_honoured(rules, pcb_data, config=None) -> None:
     """Name, for the rules report, the area rules a routing step routes to
     (`Rule.honoured`). A rule is named only when its region was actually
@@ -1203,6 +1359,7 @@ def mark_honoured(rules, pcb_data, config=None) -> None:
                                            'copper_layers', None) or []))
     try:
         _index, picked = eligible(rules, pcb_data)
+        _entries, cy_picked = courtyard_eligible(rules, pcb_data)
         built = derive(rules, pcb_data, probe)
     except Exception as e:                                      # noqa: BLE001
         print(f"  ERROR: the board's area rules could not be set up "
@@ -1211,27 +1368,37 @@ def mark_honoured(rules, pcb_data, config=None) -> None:
     regions = built.regions if built is not None else []
     copper = list(getattr(getattr(pcb_data, 'board_info', None), 'copper_layers', None) or [])
     said = {}
-    for r, kind, names, _why in picked:
-        if names is None:
-            continue
-        # the region of one of the rule's areas carries this kind's value
-        if not any(reg.area in names
-                   and (reg.value if kind == 'clearance' else reg.width) is not None
-                   for reg in regions):
-            continue
-        v = float(_rule_value(r, kind))
-        floor = _fab_floor(copper, kind)
-        pinned = (f" (below the fab floor: {floor:g} mm is used; --fab-tier / "
-                  f"--fab-overrides set the floor)" if v < floor - 1e-9 else '')
-        said.setdefault(id(r), (r, names, []))[2].append(
-            f"clearance min {v:g} mm: tracks and vias are routed to it there{pinned}"
-            if kind == 'clearance' else
-            f"track_width {v:g} mm: a track no wider than the run's may neck to it "
-            f"there{pinned}")
-    for r, names, parts in said.values():
+    for rows, is_courtyard in ((picked, False), (cy_picked, True)):
+        for r, kind, names, _why in rows:
+            if names is None:
+                continue
+            # the region of one of the rule's areas carries this kind's value
+            mine = [reg for reg in regions
+                    if reg.courtyard == is_courtyard and set(names) & set(reg.names)
+                    and (reg.value if kind == 'clearance' else reg.width) is not None]
+            if not mine:
+                continue
+            v = float(_rule_value(r, kind))
+            floor = _fab_floor(copper, kind)
+            pinned = (f" (below the fab floor: {floor:g} mm is used; --fab-tier / "
+                      f"--fab-overrides set the floor)" if v < floor - 1e-9 else '')
+            if kind == 'clearance':
+                part = f"clearance min {v:g} mm: tracks and vias are routed to it there{pinned}"
+            else:
+                part = (f"track_width {v:g} mm: a track no wider than the run's may neck "
+                        f"to it there{pinned}")
+                lo = max([reg.min_width for reg in mine if reg.min_width is not None],
+                         default=None)
+                if lo is not None:
+                    part = (f"track_width min {lo:g} mm: a narrower track of the run is "
+                            f"drawn at it there")
+            where = (', '.join(f"the {n}" for n in names
+                               if any(n in reg.names for reg in mine)) if is_courtyard
+                     else "rule area " + ', '.join(f"'{n}'" for n in names))
+            said.setdefault(id(r), (r, where, []))[2].append(part)
+    for r, where, parts in said.values():
         if not r.honoured:
-            where = ', '.join(f"'{n}'" for n in names)
-            r.honoured = f"in rule area {where}, " + '; '.join(parts)
+            r.honoured = f"in {where}, " + '; '.join(parts)
 
 
 def _layer_orders(rules, copper) -> dict:
@@ -1325,18 +1492,80 @@ def _laid_copper_extensions(regions, pcb_data, copper, hold, inner):
     return out
 
 
+def _run_min_width(config) -> float:
+    """The narrowest width the run draws a track at when nothing necks it:
+    the call's and every per-layer / per-net width it carries."""
+    tw = [float(getattr(config, 'track_width', 0.0) or 0.0)]
+    for name in ('net_track_widths', 'layer_widths', 'coplanar_layer_widths'):
+        tw += [float(v) for v in (getattr(config, name, None) or {}).values() if v]
+    for d in (getattr(config, 'net_layer_widths', None) or {}).values():
+        tw += [float(v) for v in (d or {}).values() if v]
+    return min(tw)
+
+
+def _merge_courtyards(regions, rules):
+    """``regions`` with the courtyard regions that read alike made ONE
+    region each: the same layers, clearance, widths and ring, and no other
+    clearance or track_width rule between their rules in the file -- so
+    KiCad's last-match order and every stamp are the same for each of them
+    (the usual three "BGA fan-out" rules, one per part, with one set of
+    values). Its outline is their union; every keep-out is then composed
+    once for them, not once per part. Rule areas are left as they are (the
+    fan-out's room view names one)."""
+    from shapely.ops import unary_union
+
+    def own_orders(r):
+        return {o for o, v in ((r.order, r.value), (r.width_order, r.width)) if v is not None}
+    others = sorted(x.order for x in rules.rules
+                    if {'clearance', 'track_width'} & set(x.constraints))
+    groups, out = {}, []
+    for r in regions:
+        if not r.courtyard:
+            out.append([r])
+            continue
+        key = (r.layers, r.value, r.width, r.min_width, round(r.ring, 9), r.width_ring)
+        run = groups.get(key)
+        if run is not None:
+            mine = set().union(*(own_orders(m) for m in run + [r]))
+            lo, hi = min(mine), max(mine)
+            if not any(lo < o < hi and o not in mine for o in others):
+                run.append(r)
+                continue
+        run = groups[key] = [r]
+        out.append(run)
+    merged = []
+    for run in out:
+        if len(run) == 1:
+            merged.append(run[0])
+            continue
+        first = run[0]
+        m = Region("', '".join(dict.fromkeys(r.rule for r in run)),
+                   ', '.join(r.area for r in run), first.value,
+                   unary_union([r.polygon for r in run]), first.layers, first.ring,
+                   width=first.width, order=max(r.order for r in run), courtyard=True)
+        m.width_order = max(r.width_order for r in run)
+        m.min_width, m.width_ring = first.min_width, first.width_ring
+        m.names = tuple(n for r in run for n in r.names)
+        merged.append(m)
+    return merged
+
+
 def derive(rules, pcb_data, config) -> Optional[AreaClearance]:
     """The area rules the board declares, or None when none is routed to.
     ``rules`` is the board's `DesignRules`. Rules on one area make one
-    region; the later rule's value wins per kind."""
+    region; the later rule's value wins per kind. A part's courtyard a rule
+    is conditioned on is a region like a drawn rule area
+    (`courtyard_eligible`)."""
     if rules is None or pcb_data is None:
         return None
     index, picked = eligible(rules, pcb_data)
-    if not picked:
+    cy_entries, cy_picked = courtyard_eligible(rules, pcb_data)
+    if not picked and not cy_picked:
         return None
     copper = list(getattr(pcb_data.board_info, 'copper_layers', None) or config.layers)
     base = min([config.clearance] + list((config.layer_clearances or {}).values()))
     tw_max, vs_max = _run_sizes(config)
+    tw_min = _run_min_width(config)
     reach = max(tw_max, vs_max) / 2.0
     # a run's track piece within split_reach of a tight area is in it; the
     # rest is split off (SPLIT_MARGIN past the round cap)
@@ -1347,42 +1576,67 @@ def derive(rules, pcb_data, config) -> Optional[AreaClearance]:
     # width (no via of the run straddles the edge: `via_band_cells`)
     inner = split_reach + tw_max / 2.0
     found, skipped = {}, []
-    for r, kind, names, why in picked:
-        if names is None:
-            skipped.append((r.name, f"{kind}: {why}"))
-            continue
-        on = r.layers_for(copper)
-        value = max(float(_rule_value(r, kind)), _fab_floor(copper, kind))
-        for k, entry in enumerate(index.areas):
-            # (name, layers, polygon, ...): the index may carry more per area
-            aname, alayers, poly = entry[0], entry[1], entry[2]
-            if aname not in names:
+    # (rows, [(name, layers, polygon)], the regions are courtyards)
+    sources = ((picked, list(index.areas) if index is not None else [], False),
+               (cy_picked, cy_entries, True))
+    for rows, entries, is_courtyard in sources:
+        what = 'courtyard ' if is_courtyard else ''      # as `install` says it
+        for r, kind, names, why in rows:
+            if names is None:
+                skipped.append((r.name, f"{what}{kind}: {why}"))
                 continue
-            layers = frozenset(alayers if on is None else set(alayers) & set(on))
-            if not layers:
-                continue
-            reg = found.get((k, layers))
-            if reg is None:
-                reg = found[(k, layers)] = Region(r.name, aname, None, poly, layers, 0.0)
-            if kind == 'clearance':
-                reg.value, reg.order = value, r.order
-                # the ring holds, at the rule's value, the stamp of anything
-                # the run lays touching the area: reach past the copper
-                # itself, then the value and the half size of what is routed
-                # past it
-                reg.ring = ((inner + value + reach + config.grid_step)
-                            if value > base + 1e-9 else 0.0)
-            else:
-                reg.width, reg.width_order = value, r.order
+            on = r.layers_for(copper)
+            value = max(float(_rule_value(r, kind)), _fab_floor(copper, kind))
+            for k, entry in enumerate(entries):
+                # (name, layers, polygon, ...): the index may carry more per area
+                aname, alayers, poly = entry[0], entry[1], entry[2]
+                if aname not in names:
+                    continue
+                layers = frozenset(alayers if on is None else set(alayers) & set(on))
+                if not layers:
+                    continue
+                reg = found.get((is_courtyard, k, layers))
+                if reg is None:
+                    reg = found[(is_courtyard, k, layers)] = Region(
+                        r.name, aname, None, poly, layers, 0.0, courtyard=is_courtyard)
+                if kind == 'clearance':
+                    reg.value, reg.order = value, r.order
+                else:
+                    reg.width, reg.width_order = value, r.order
+                    # the rule's MINIMUM, where a width the run draws is below
+                    # it and no track_width rule after it caps a track under it
+                    lo = (r.constraints.get('track_width') or {}).get('min')
+                    if lo is not None:
+                        lo = max(float(lo), _fab_floor(copper, kind))
+                        if lo > tw_min + 1e-9:
+                            later = _later_width_rule(rules, r, lo, 'max')
+                            if later:
+                                skipped.append((
+                                    r.name, f"{what}track_width minimum: track_width rule "
+                                            f"'{later}' after it asks for a narrower track"))
+                            else:
+                                reg.min_width = lo
     if not found and not skipped:
         return None
+    for reg in found.values():
+        # the ring holds, at the rule's value, the stamp of anything the run
+        # lays touching the area: reach past the copper itself, then the
+        # value and the half size of what is routed past it. A region that
+        # widens the run's track is held the same way: its stamps reserve
+        # the wider track as far as a piece of it reaches.
+        if reg.value is not None and reg.value > base + 1e-9:
+            reg.ring = inner + reg.value + reach + config.grid_step
+        elif reg.min_width is not None:
+            reg.ring = inner + (reg.value if reg.value is not None else base) \
+                + reach + config.grid_step
+            reg.width_ring = True
     # the list index is the clearance precedence every reader compares
     # (`_classify`, `pair_excess`, `pair_value`): KiCad's last matching rule
     # in file order. A region is made by the first rule naming its area, so
     # a width rule ahead of the clearance rules would put it out of place;
     # order by the clearance rule (stable: one rule's areas keep theirs), a
     # width-only region below every clearance region
-    regions = sorted(found.values(),
+    regions = sorted(_merge_courtyards(list(found.values()), rules),
                      key=lambda g: g.order if g.value is not None else -1)
     hold = [((r.value + reach + config.grid_step) if r.value is not None else 0.0)
             for r in regions]
@@ -1400,7 +1654,8 @@ def _derive_key(rules, pcb_data, config):
     tw, vs = _run_sizes(config)
     return (id(rules), id(pcb_data), round(float(config.clearance), 9),
             tuple(sorted((config.layer_clearances or {}).items())),
-            round(tw, 9), round(vs, 9), round(float(config.grid_step), 9),
+            round(tw, 9), round(vs, 9), round(_run_min_width(config), 9),
+            round(float(config.grid_step), 9),
             tuple(getattr(config, 'layers', None) or ()))
 
 
@@ -1498,7 +1753,7 @@ def is_room_neck(area, seg) -> bool:
     return w is not None and abs(float(seg.width) - w) <= 1e-6
 
 
-def neck_census(segments, area, name_of, input_keys=None) -> List[dict]:
+def neck_census(segments, area, name_of, input_keys=None, full_width_of=None) -> List[dict]:
     """#1843: every neck the run ships, one row per (net, room): ``{net,
     rule, area, layer, width_mm, length_mm}``, from the shipped copper
     (``segments``; a segment whose `routing_common.segment_identity` is in
@@ -1506,8 +1761,11 @@ def neck_census(segments, area, name_of, input_keys=None) -> List[dict]:
     track drawn at the width of the room whose track_width rule binds it
     (`is_room_neck`): the board's own rule, so the shipped-width censuses
     (power, impedance / class width, pair widths) do not count it as narrowed
-    below a request, and this row is where it is disclosed. [] without a
-    room width."""
+    below a request, and this row is where it is disclosed. A track the
+    room's MINIMUM widened (`raise_tracks`) is no neck: with
+    ``full_width_of`` (net name, layer -> the width the run draws the net
+    at, or None) a track at least that wide is left out. [] without a room
+    width."""
     if area is None or not any(r.width is not None for r in area.regions):
         return []
     import math
@@ -1519,6 +1777,10 @@ def neck_census(segments, area, name_of, input_keys=None) -> List[dict]:
         name = name_of(s.net_id)
         if input_keys and segment_identity(s, name) in input_keys:
             continue
+        if full_width_of is not None:
+            full = full_width_of(name, s.layer)
+            if full is not None and float(s.width) >= full - 1e-9:
+                continue
         i = area.region_of_segment(s.start_x, s.start_y, s.end_x, s.end_y, s.layer,
                                    float(s.width), kind='width')
         r = area.regions[i]
@@ -1555,6 +1817,105 @@ def _neck_zone(area, layer, width, reach):
     return memo[key]
 
 
+def _raise_region(area, seg) -> Optional[Region]:
+    """The region whose track_width minimum a piece of the run is drawn at:
+    the last one in the file (by its width rule) that sets one on the
+    piece's layer and holds the piece's middle within the area's split reach
+    -- the router's reading of "in the area", which takes in every piece
+    KiCad binds (its copper overlaps the area) and whose keep-outs reserve
+    that width (`AreaClearance.region_config`). None without one."""
+    from shapely.geometry import Point
+    mid = None
+    found = None
+    for r in area.regions:
+        if r.min_width is None or r.zone is None or seg.layer not in r.layers:
+            continue
+        x0, y0, x1, y1 = r.bounds
+        d = area.split_reach
+        mx, my = (seg.start_x + seg.end_x) / 2.0, (seg.start_y + seg.end_y) / 2.0
+        if mx < x0 - d or mx > x1 + d or my < y0 - d or my > y1 + d:
+            continue
+        if mid is None:
+            mid = Point(mx, my)
+        if r.zone.covers(mid) and (found is None or r.width_order >= found.width_order):
+            found = r
+    return found
+
+
+def _raise_zone(area, layer, width):
+    """{the split zones of the regions on ``layer`` whose track_width
+    minimum is above ``width``} as one shape (cached), or None."""
+    key = ('raise', layer, round(float(width), 9))
+    memo = area.__dict__.setdefault('_raise_zones', {})
+    if key not in memo:
+        from shapely.ops import unary_union
+        gs = [r.zone for r in area.regions
+              if r.min_width is not None and r.zone is not None and layer in r.layers
+              and r.min_width > width + 1e-9]
+        memo[key] = unary_union(gs) if gs else None
+    return memo[key]
+
+
+def raise_pieces(area, seg, base_width: float):
+    """``seg`` as the pieces it ships as where a region's track_width
+    MINIMUM is above its width: split where it enters and leaves the area's
+    split zone, each piece inside drawn at the minimum of the last region
+    binding it, the rest as it was. None when nothing changes. A track
+    narrower than ``base_width`` (the width the run draws its net at) was
+    necked by the pass that laid it, to keep a clearance, and stays as it
+    is; so does locked and sense-held copper."""
+    from kicad_parser import is_immutable_copper
+    if (getattr(seg, 'graphic', False) or is_immutable_copper(seg)
+            or float(seg.width) < base_width - 1e-9):
+        return None
+    zone = _raise_zone(area, seg.layer, seg.width)
+    if zone is None:
+        return None
+    ts = split_points(seg.start_x, seg.start_y, seg.end_x, seg.end_y, zone)
+    pieces = split_segment(seg, ts) if ts else [seg]
+    changed = bool(ts)
+    for p in pieces:
+        r = _raise_region(area, p)
+        if r is not None and r.min_width > p.width + 1e-9:
+            if p is seg:
+                p = pieces[0] = _copy.copy(seg)
+                if hasattr(p, 'uuid'):
+                    p.uuid = ''
+            p.width = r.min_width
+            changed = True
+    return pieces if changed else None
+
+
+def run_base_width(config, net_id, layer) -> float:
+    """The width the run draws ``net_id`` at on ``layer`` when nothing necks
+    it: the net's own, or the layer's reserve width where that is narrower
+    (a power trunk necked to the layer's width)."""
+    return min(config.get_net_track_width(net_id, layer), config.route_reserve_width(layer))
+
+
+def raise_tracks(segments, config, net_id) -> int:
+    """Draw each of ``segments`` at a region's track_width minimum where the
+    region binds it and the track is narrower (in place: ``segments`` is
+    rewritten with the pieces, so pass the list that holds the route). The
+    mirror of `narrow_tracks`: a `.kicad_dru` track_width rule is a window,
+    and a track of the run is drawn inside it wherever the rule binds.
+    Returns the pieces widened. Safe to call again on its own output."""
+    area = getattr(config, 'area_clearance', None)
+    if area is None or not segments or not any(
+            r.min_width is not None for r in area.regions):
+        return 0
+    out, n = [], 0
+    for seg in segments:
+        pieces = raise_pieces(area, seg, run_base_width(config, net_id, seg.layer))
+        if pieces is None:
+            out.append(seg)
+            continue
+        n += sum(1 for p in pieces if p.width > seg.width + 1e-9)
+        out.extend(pieces)
+    segments[:] = out
+    return n
+
+
 def narrow_tracks(segments, config, net_id, pcb_data=None) -> int:
     """Neck each of ``segments`` to a room's track width where it needs it
     (in place: ``segments`` is rewritten with the pieces, so pass the list
@@ -1569,10 +1930,15 @@ def narrow_tracks(segments, config, net_id, pcb_data=None) -> int:
     squeezes past and full width elsewhere. A net routed wider than the
     run's reserve width keeps its width throughout: its search margin covers
     it in the room too. Locked and sense-held copper stays as drawn. Returns
-    the pieces left narrow. Safe to call again on its own output."""
+    the pieces left narrow. Safe to call again on its own output.
+
+    First, a track below a room's track_width MINIMUM is drawn at it there
+    (`raise_tracks`): this is the one width pass of a route, and a rule's
+    window binds on both sides."""
     area = getattr(config, 'area_clearance', None)
     if area is None or not segments:
         return 0
+    raise_tracks(segments, config, net_id)
     if not any(r.width is not None for r in area.regions):
         return 0
     from kicad_parser import is_immutable_copper
@@ -1693,6 +2059,78 @@ def _widen_where_fits(segments, config, net_id, pcb_data, area) -> int:
     return narrow
 
 
+_PART_FLOORS = {}
+
+
+def part_region_floors(pcb_data, footprint, layers, clearance: float,
+                       track_width: float):
+    """(clearance, track width, lines) a generator that lays copper from one
+    part's pads -- a fan-out -- holds its escape to, floored at the rule
+    regions its pad field stands in on ``layers``: the largest clearance a
+    region sets above ``clearance`` and the largest track_width minimum
+    above ``track_width``. Such an engine spaces its copper at one clearance
+    and draws it at one width, so it composes as it does over a layer rule:
+    tighten only (a region that RELAXES leaves the values as they are, the
+    wider side). ``lines`` say what was raised and by which rule. The values
+    come back unchanged without a region there. Never raises."""
+    key = (id(pcb_data), getattr(footprint, 'reference', None), tuple(layers or ()),
+           round(float(clearance), 9), round(float(track_width), 9))
+    got = _PART_FLOORS.get(key)
+    if got is not None and got[0] is pcb_data:
+        return got[1]
+    out = (clearance, track_width, [])
+    try:
+        out = _part_region_floors(pcb_data, footprint, layers, clearance, track_width)
+    except Exception as e:                                      # noqa: BLE001
+        out = (clearance, track_width,
+               [f"Rule regions over {getattr(footprint, 'reference', '?')}'s pads could "
+                f"not be read ({type(e).__name__}: {e}); the escape keeps its values"])
+    if len(_PART_FLOORS) > 16:
+        _PART_FLOORS.clear()
+    _PART_FLOORS[key] = (pcb_data, out)
+    return out
+
+
+def _part_region_floors(pcb_data, footprint, layers, clearance, track_width):
+    import contextlib
+    import io
+    from shapely.geometry import box
+    import os
+    copper = list(getattr(pcb_data.board_info, 'copper_layers', None) or [])
+    pads = [p for p in footprint.pads if getattr(p, 'pad_type', '') != 'np_thru_hole']
+    path = getattr(pcb_data, 'source_path', '') or ''
+    if (not copper or not pads or not path
+            or not os.path.isfile(os.path.splitext(path)[0] + '.kicad_dru')):
+        return clearance, track_width, []
+    from routing_config import GridRouteConfig
+    from kicad_dru import install_layer_clearances
+    cfg = GridRouteConfig(layers=copper, clearance=clearance, track_width=track_width)
+    with contextlib.redirect_stdout(io.StringIO()):
+        install_layer_clearances(cfg, None, None, pcb_data)
+    area = getattr(cfg, 'area_clearance', None)
+    if area is None:
+        return clearance, track_width, []
+    field = box(min(p.global_x - p.size_x / 2.0 for p in pads),
+                min(p.global_y - p.size_y / 2.0 for p in pads),
+                max(p.global_x + p.size_x / 2.0 for p in pads),
+                max(p.global_y + p.size_y / 2.0 for p in pads))
+    on = set(layers or copper)
+    c, w, lines = clearance, track_width, []
+    ref = getattr(footprint, 'reference', '?')
+    for r in area.regions:
+        if not (set(r.layers) & on) or not r.polygon.intersects(field):
+            continue
+        if r.value is not None and r.value > c + 1e-9:
+            lines.append(f".kicad_dru rule '{r.rule}': {ref}'s escape is spaced at its "
+                         f"clearance in {r.where}, {c:g} -> {r.value:g} mm")
+            c = r.value
+        if r.min_width is not None and r.min_width > w + 1e-9:
+            lines.append(f".kicad_dru rule '{r.rule}': {ref}'s escape is drawn at its "
+                         f"track_width minimum in {r.where}, {w:g} -> {r.min_width:g} mm")
+            w = r.min_width
+    return c, w, lines
+
+
 def install(config, pcb_data) -> None:
     """Read the board's area clearance rules onto ``config`` (both fronts,
     from `kicad_dru.install_layer_clearances`). Never raises into an engine."""
@@ -1730,7 +2168,9 @@ def install(config, pcb_data) -> None:
             _ANNOUNCED.add(key)
             for name, why in area.skipped:
                 kind, _, why = why.partition(': ')
-                print(f"  .kicad_dru rule '{name}': its area {kind} is NOT routed "
+                if not kind.startswith('courtyard '):
+                    kind = f"area {kind}"
+                print(f"  .kicad_dru rule '{name}': its {kind} is NOT routed "
                       f"to ({why}); check_drc grades it")
         if not area.regions:
             area = None

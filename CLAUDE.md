@@ -399,6 +399,20 @@ Validate routed boards against the *real* spec, with the right checker — most
   `B.memberOfFootprint('C12')` -- becomes keep-outs round that part's pads at the
   same chokepoint (`net_keepouts.derive_part_clearance_keepouts`, the resolver
   deciding nets and layers) and check_drc grades it pair by pair.
+  **A clearance or `track_width` rule conditioned on a part's courtyard**
+  (`A.insideCourtyard('U1')`, `intersects...`, the Front / Back forms, or an
+  OR of them) is a REGION of the rule-area reader (#1843,
+  `area_clearance.courtyard_eligible`): the courtyard outline on the rule's
+  layers, the rule's clearance replacing the class values inside it, as
+  check_drc and KiCad grade it by position. A region's `track_width` rule is a
+  window on both sides: a track may neck to its width where that is narrower
+  than the run's, and where its `min` is above a width the run draws the
+  region's keep-outs reserve the wider track and the run's tracks are drawn at
+  the minimum inside (`raise_tracks` per route, `raised_run_copper` in the
+  cleanup pipeline and the end-of-run pass). The fan-out engines floor their
+  one clearance and one width at the regions the part's pads stand in
+  (`area_clearance.part_region_floors`), tighten-only. A condition with any
+  other term is not routed to and is reported.
   **Via rules (#1676) are read at the same place.** `DesignRules.via_floors` is
   what binds a via (condition, and the project's `rule_severities`); a step given
   no explicit via starts there (`via_from_class`), and `fab_tiers.escalation_rungs`

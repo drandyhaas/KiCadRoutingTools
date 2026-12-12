@@ -2638,6 +2638,15 @@ def _generate_qfn_fanout_all(footprint: Footprint,
               f"floor {fab_min_track:.4f}mm - clamping escape stubs up (issue #223)")
         track_width = fab_min_track
 
+    # A rule region the pad ring stands in on the escape layer -- the part's
+    # own courtyard a rule is conditioned on, a rule area -- floors the stub
+    # clearance at the region's and the stub width at its track_width minimum.
+    from area_clearance import part_region_floors
+    clearance, track_width, _rlines = part_region_floors(
+        pcb_data, footprint, [layer], clearance, track_width)
+    for _l in _rlines:
+        print(f"  {_l}")
+
     # Sanity-check pad geometry before escaping: overlapping same-footprint pads
     # mean the pad rotation/size is modelled wrong, so the stubs would be placed
     # across neighbouring pads (issue: rotated-package fanout). Warn loudly.

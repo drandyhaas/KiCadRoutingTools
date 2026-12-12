@@ -372,6 +372,11 @@ def _parse_dru_full(text: str, copper_layers: List[str]):
                 # #1843: read by position (area_clearance, design_rules.AreaIndex)
                 notes.append(f"rule '{name}': clearance {clearance_mm}mm scoped by "
                              f"a rule area -- handled by position (#1843)")
+            elif 'Courtyard(' in str(condition):
+                # read by position (area_clearance.courtyard_eligible,
+                # design_rules.CourtyardIndex)
+                notes.append(f"rule '{name}': clearance {clearance_mm}mm scoped by "
+                             f"a part's courtyard -- handled by position")
             elif _names_a_part(condition):
                 # #2071: read pair by pair (check_drc, through the resolver);
                 # the route steps say what they honour of it
@@ -2377,6 +2382,11 @@ def min_rule_clearance(board_path: str) -> Optional[float]:
             # the area is routed to
             vals += [r.constraints["clearance"]["min"] for r in rules
                      if r.area_scoped_condition is not None
+                     and "min" in r.constraints.get("clearance", {})]
+            # and a rule scoped by a part's courtyard, routed to the same way
+            from design_rules import courtyard_scope
+            vals += [r.constraints["clearance"]["min"] for r in rules
+                     if courtyard_scope(r.courtyard_condition) is not None
                      and "min" in r.constraints.get("clearance", {})]
         except Exception:                                       # noqa: BLE001
             pass
