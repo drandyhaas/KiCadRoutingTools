@@ -27,7 +27,11 @@ keeps it only where the pair comes out coupled, complete and clean.
           exactly as when the other order is never tried;
        3. where the far end's bare-pad target swap (laid by route_diff for the
           legs as they were) pins the pair, the legs in the other order couple
-          it to the bare pads, the swap's copper gone from the file.
+          it to the bare pads, the swap's copper gone from the file;
+       4. where no coupled route starts from the legs' ends in the other order
+          either (a setback the escape row walls in), the pair's last resort in
+          its turn -- the hybrid escape -- is laid from them, and the pair
+          ships coupled, DRC clean and connected.
 
     python3 -X utf8 tests/test_1055_pair_other_hand.py
 """
@@ -196,11 +200,13 @@ def part_a(td):
 
 
 #: route_diff with the hand detector blind to a mismatch (its reading at two
-#: pads stacked in line with the route), every hybrid judged uncoupled, and the
-#: crossover finding nothing under the second search -- a pair on a board with
-#: no room for one, as the hybrid escape leaves it. --no-hand: the other order
-#: is never offered (what the run does with no in-line legs). --swap-pins: no
-#: end-of-run route while the far end's bare-pad swap vias stand.
+#: pads stacked in line with the route), every hybrid laid before the end-of-run
+#: pass judged uncoupled, and the crossover finding nothing under the second
+#: search -- a pair on a board with no room for one, as the hybrid escape leaves
+#: it. --no-hand: the other order is never offered (what the run does with no
+#: in-line legs). --swap-pins: no end-of-run route, coupled or hybrid, while the
+#: far end's bare-pad swap vias stand. --no-plain: no coupled route at all under
+#: the second search (the legs' ends walled in), so only a hybrid can couple.
 DRIVER = r'''
 import os, runpy, sys
 FAR_X = @FAR_X@
@@ -214,11 +220,13 @@ def _blind(*a, **k):
 d._detect_polarity = _blind
 import diff_pair_custody as c
 _measure = c.measure_pair_copper
+FORCED, END = set(), []
 def _judged(pcb_data, pairs, routed_results, geometry_of):
     out = _measure(pcb_data, pairs, routed_results, geometry_of)
     for name, pair in pairs:
         r = routed_results.get(pair.p_net_id)
-        if r is not None and r.get('hybrid_escape') and name in out:
+        if (r is not None and r.get('hybrid_escape') and name in out
+                and (not END or id(r) in FORCED)):
             out[name] = dict(out[name], coupled=False)
     return out
 c.measure_pair_copper = _judged
@@ -233,14 +241,26 @@ if '--swap-pins' in args:
     # no route is found while its pad vias (at the far pads, x = FAR_X) stand
     args.remove('--swap-pins')
     import diff_pair_loop as dl0
-    _route = dl0.route_diff_pair_with_obstacles
-    def _pinned(pcb_data, pair, *a, **k):
-        if x.second_search_on() and any(
-                v.net_id in (pair.p_net_id, pair.n_net_id) and abs(v.x - FAR_X) < 1e-6
-                for v in pcb_data.vias):
+    def _pin(route):
+        def _pinned(pcb_data, pair, *a, **k):
+            if END and any(
+                    v.net_id in (pair.p_net_id, pair.n_net_id) and abs(v.x - FAR_X) < 1e-6
+                    for v in pcb_data.vias):
+                return {'failed': True, 'iterations': 0}
+            return route(pcb_data, pair, *a, **k)
+        return _pinned
+    dl0.route_diff_pair_with_obstacles = _pin(dl0.route_diff_pair_with_obstacles)
+    dl0._route_direct_coupled_middle = _pin(dl0._route_direct_coupled_middle)
+if '--no-plain' in args:
+    # no coupled route from the legs' ends at the end of the run
+    args.remove('--no-plain')
+    import diff_pair_loop as dl1
+    _plain = dl1.route_diff_pair_with_obstacles
+    def _walled(pcb_data, pair, *a, **k):
+        if x.second_search_on():
             return {'failed': True, 'iterations': 0}
-        return _route(pcb_data, pair, *a, **k)
-    dl0.route_diff_pair_with_obstacles = _pinned
+        return _plain(pcb_data, pair, *a, **k)
+    dl1.route_diff_pair_with_obstacles = _walled
 if '--no-hand' in args:
     args.remove('--no-hand')
     try:
@@ -252,6 +272,9 @@ import json
 import diff_pair_loop as dl
 _couple = dl.couple_uncoupled_hybrids
 def _dumped(state, pairs, *a, **k):
+    FORCED.update(id(r) for r in state.routed_results.values()
+                  if r is not None and r.get('hybrid_escape'))
+    END.append(True)
     n = _couple(state, pairs, *a, **k)
     pcb = state.pcb_data
     with open(os.environ['HAND_BOARD_DUMP'], 'w') as fh:
@@ -384,6 +407,26 @@ def part_b(td):
     check('3. ...DRC clean', 'NO DRC VIOLATIONS FOUND' in d, d[-600:])
     c = _grade('check_connected.py', brd4, '--nets', 'DH_*')
     check('3. ...both nets connected', 'ALL NETS FULLY CONNECTED' in c, c[-600:])
+
+    out5, rep5, brd5, _mem5 = _route(td, drv, board, 'b5', '--no-plain')
+    if 'DH keeps its hybrid route (no coupled route)' not in out5:
+        raise AssertionError('BROKEN TEST: the second search found a coupled route, so case 4 '
+                             'tests nothing\n' + out5[-3000:])
+    # Mutation: no hybrid in the other order -- the pair keeps its uncoupled
+    # hybrid, the legs as laid (main before this change).
+    check('4. no coupled route from the legs\' ends in the other order: the hybrid escape from '
+          'them couples the pair', 'COUPLED: DH in place of its uncoupled hybrid' in out5
+          and rep5.get('outcome') == 'coupled', f"{rep5.get('outcome')}\n{out5[-2500:]}")
+    leave5, arrive5 = _hands(brd5)
+    check('4. ...leaving its in-line end with the hand its far end needs', leave5 == arrive5,
+          f'{leave5} vs {arrive5}')
+    d = _grade('check_drc.py', brd5, '--clearance', '0.1', '--clearance-margin', '0.1')
+    check('4. ...DRC clean', 'NO DRC VIOLATIONS FOUND' in d, d[-600:])
+    c = _grade('check_connected.py', brd5, '--nets', 'DH_*')
+    check('4. ...both nets connected', 'ALL NETS FULLY CONNECTED' in c, c[-600:])
+    segs5, _vias5 = _copper(brd5)
+    left = [s for s in laid if s in segs5 and s[4] == 'In2.Cu']
+    check('4. ...the legs as laid are gone from the file', not left, f'{len(left)} left')
 
 
 def main():

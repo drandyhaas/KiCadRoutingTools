@@ -30,18 +30,76 @@ def _locked(item) -> bool:
     return is_immutable_copper(item)
 
 
+def own_fill_shapes(net_segs) -> list:
+    """The FILLED copper art among one net's segments that conducts: each a
+    `check_drc.FilledGraphic` (`contains(x, y)`, a circle on its true radius).
+
+    A board-level net-tagged filled shape joins everything of its net across
+    its whole interior, in KiCad and in `check_net_connectivity`; a
+    footprint's own copper is no connectivity item at all
+    (`check_connected.conducting_stroke`), so it is left out. Empty when the
+    net has none, which is nearly every net. One record per shape, keyed by
+    its ring OBJECT and layer as `check_net_connectivity` keys it (every
+    stroke of a shape shares the ring), and a circle on its true radius
+    (`graphic_circle`) as that grade reads it."""
+    if not any(getattr(s, 'graphic_ring', None) for s in net_segs):
+        return []
+    from check_drc import FilledGraphic
+    out = {}
+    for s in net_segs:
+        ring = getattr(s, 'graphic_ring', None)
+        if (not ring or len(ring) < 3 or not getattr(s, 'graphic', False)
+                or getattr(s, 'owner_ref', '')):
+            continue
+        key = (id(ring), s.layer)
+        if key not in out:
+            out[key] = FilledGraphic(ring, s.layer, s.net_id, '',
+                                     getattr(s, 'graphic_circle', None))
+    return list(out.values())
+
+
+def _fill_anchors_end(x: float, y: float, layer: str, seg, fills) -> bool:
+    """Does one of the net's filled shapes (`own_fill_shapes`) anchor the end
+    (x, y) of `seg`? It does when the end lies inside the shape and `seg`'s
+    OTHER end does not: the track enters the shape there, and its end is
+    joined to copper.
+
+    KiCad's own rule (`TestTrackEndpointDangling`, measured on kicad-cli
+    10.0.6): one connected item credits at most one end of a track. A track
+    crossing into a filled shape and stopping inside is not dangling; a track
+    lying wholly inside one is `track_dangling` unless something else anchors
+    its other end. Without `seg` (no other end known) an end inside counts."""
+    other = None
+    if seg is not None:
+        da = math.hypot(seg.start_x - x, seg.start_y - y)
+        db = math.hypot(seg.end_x - x, seg.end_y - y)
+        other = (seg.end_x, seg.end_y) if da <= db else (seg.start_x, seg.start_y)
+    for sh in fills:
+        if sh.layer != layer or not sh.contains(x, y):
+            continue
+        if other is not None and sh.contains(other[0], other[1]):
+            continue
+        return True
+    return False
+
+
 def _point_anchored(x: float, y: float, layer: str, via_pts, pad_pts,
-                    seg_index, cell: float, ignore_seg, tol: float) -> bool:
+                    seg_index, cell: float, ignore_seg, tol: float,
+                    fills=()) -> bool:
     """A segment endpoint is anchored if it lands on a same-net via (vias span
-    layers), on a same-net pad (on a shared layer), or in the middle of another
-    same-net segment on the same layer (a T-junction). Anchored endpoints are
-    real connections, never dead ends.
+    layers), on a same-net pad (on a shared layer), in the middle of another
+    same-net segment on the same layer (a T-junction), or inside one of the
+    net's filled copper shapes that the segment enters (``fills``,
+    `own_fill_shapes`; see `_fill_anchors_end`). Anchored endpoints are real
+    connections, never dead ends.
 
     ``seg_index`` is a grid {(layer, cell_x, cell_y): [segments]} (each segment
     bucketed into the cells its bbox covers); the T-junction test scans only the
     3x3 cells around (x, y) instead of every same-net segment -- the interaction
     radius (a trace half-width + tol) is well under one cell, so no landing is
-    missed. Without it this was O(endpoints x segments), the plane sweep's cost."""
+    missed. Without it this was O(endpoints x segments), the plane sweep's cost.
+    A filled shape's interior is not in that grid (only its strokes are), so it
+    is asked of ``fills``, which the caller builds once per net."""
     # A pad/via anchors a segment endpoint only when the segment's copper actually
     # reaches the pad/via copper: dist < (pad|via)_half + seg_half. The old fixed
     # +0.05 slop anchored a near-miss -- a fine-track (0.0889mm) plane-repair stub
@@ -95,7 +153,7 @@ def _point_anchored(x: float, y: float, layer: str, via_pts, pad_pts,
                 # landing inside a wide power trace is not mistaken for a dead end.
                 if math.hypot(x - cx, y - cy) < max(tol, getattr(s, 'width', 0.0) / 2 + 0.025):
                     return True
-    return False
+    return bool(fills) and _fill_anchors_end(x, y, layer, ignore_seg, fills)
 
 
 def prune_dead_end_segments(prunable: List[Segment], anchor_segments: List[Segment] = None,
@@ -125,11 +183,17 @@ def prune_dead_end_segments(prunable: List[Segment], anchor_segments: List[Segme
             output writer cannot delete). Endpoints shared with these are kept.
         vias, pads: same-net vias / pads that anchor an endpoint.
         tol: proximity tolerance (mm) for the on-segment / coincidence tests.
+        fill_anchor: ``(x, y, layer) -> bool``, an extra anchor (a same-net
+            zone fill). The net's own filled copper art among the segments
+            anchors without it (`own_fill_shapes`).
 
     Returns ``(kept, removed)`` from ``prunable``; ``anchor_segments`` are never
     returned (they were never candidates).
     """
     anchor_segments = anchor_segments or []
+    # The art is immutable, so the shapes the segments give stand however the
+    # loop below unwinds the tracks.
+    fills = own_fill_shapes(list(prunable) + list(anchor_segments))
     via_pts = [(v.x, v.y, getattr(v, 'size', 0.6)) for v in (vias or [])]
     pad_pts = []
     for p in (pads or []):
@@ -168,12 +232,14 @@ def prune_dead_end_segments(prunable: List[Segment], anchor_segments: List[Segme
             ek = key(s.end_x, s.end_y, s.layer)
             start_free = (degree[sk] == 1 and
                           not _point_anchored(s.start_x, s.start_y, s.layer,
-                                              via_pts, pad_pts, seg_index, _CELL, s, tol)
+                                              via_pts, pad_pts, seg_index, _CELL, s, tol,
+                                              fills=fills)
                           and not (fill_anchor is not None
                                    and fill_anchor(s.start_x, s.start_y, s.layer)))
             end_free = (degree[ek] == 1 and
                         not _point_anchored(s.end_x, s.end_y, s.layer,
-                                            via_pts, pad_pts, seg_index, _CELL, s, tol)
+                                            via_pts, pad_pts, seg_index, _CELL, s, tol,
+                                            fills=fills)
                         and not (fill_anchor is not None
                                  and fill_anchor(s.end_x, s.end_y, s.layer)))
             remove = False
@@ -3154,37 +3220,8 @@ def sweep_dangling_via_branches(board, net_ids, protected_ids=frozenset(),
     def keep_out(item):
         return _locked(item) or id(item) in protected_ids
 
-    def in_own_fill(segs):
-        """``inside(x, y, layer)``: the point lies in one of the net's FILLED
-        copper shapes on that layer (``graphic_ring``, a circle on its true
-        radius) -- None where the net has none. A track end there joins the
-        shape, as KiCad's connectivity and check_net_connectivity have it; the
-        shape's strokes alone are its outline, and an end past them, in the
-        interior, touches none."""
-        fills = {}
-        for g in segs:
-            ring = getattr(g, 'graphic_ring', None)
-            if ring and getattr(g, 'graphic', False):
-                fills.setdefault((id(ring), g.layer),
-                                 (g.layer, getattr(g, 'graphic_circle', None),
-                                  list(ring)))
-        if not fills:
-            return None
-        shapes = list(fills.values())
-
-        def inside(x, y, layer):
-            for L, circle, ring in shapes:
-                if L != layer:
-                    continue
-                if circle:
-                    if math.hypot(x - circle[0], y - circle[1]) <= circle[2]:
-                        return True
-                elif len(ring) >= 3 and point_in_polygon(x, y, ring):
-                    return True
-            return False
-        return inside
-
-    def _end_is_free(s, at_start, orig, segs, vias, pads, degree, seg_index):
+    def _end_is_free(s, at_start, orig, segs, vias, pads, degree, seg_index,
+                     fills=()):
         """Does ``s``'s end join nothing (check_weird's dangling-end test)?
         ``orig`` is the net's segment ``s`` stands in for in the models."""
         px, py = (s.start_x, s.start_y) if at_start else (s.end_x, s.end_y)
@@ -3197,7 +3234,7 @@ def sweep_dangling_via_branches(board, net_ids, protected_ids=frozenset(),
                for v in vias):
             return False
         return not _point_anchored(px, py, s.layer, (), (), seg_index, 1.0,
-                                   orig, COINCIDENCE_TOL)
+                                   orig, COINCIDENCE_TOL, fills=fills)
 
     def chain_from(v, s0, layer, segs, vias, pads, zones):
         """The segments a dangling via's one layer carries away, or None."""
@@ -3320,15 +3357,15 @@ def sweep_dangling_via_branches(board, net_ids, protected_ids=frozenset(),
                           if keep_out(x) or getattr(x, 'graphic', False)]
             _fixed_ids = {id(x) for x in fixed_segs}
             cands = [x for x in segs if id(x) not in _fixed_ids]
-            # (an end INSIDE the net's own filled art joins it. The run
-            # routes to such an island at a terminal it adds in the shape's
-            # interior and takes away before this sweep (art_terminals), and
-            # the strokes are the outline alone: read by them, the leg that
-            # joined a filled rectangle at its middle was a dead tail, went,
-            # and the island shipped unjoined on a net graded whole.)
-            _in_fill = in_own_fill(segs)
-            _kept, dead = prune_dead_end_segments(cands, fixed_segs, vias, pads,
-                                                  fill_anchor=_in_fill)
+            # (an end INSIDE the net's own filled art, where its track enters
+            # it, joins it: the pruner reads the art among `fixed_segs`. The
+            # run routes to such an island at a terminal it adds in the
+            # shape's interior and takes away before this sweep
+            # (art_terminals), and the strokes are the outline alone: read by
+            # them, the leg that joined a filled rectangle at its middle was a
+            # dead tail, went, and the island shipped unjoined on a net graded
+            # whole.)
+            _kept, dead = prune_dead_end_segments(cands, fixed_segs, vias, pads)
             if dead:
                 did = {id(x) for x in dead}
                 t_segs = [x for x in segs if id(x) not in did]
@@ -3344,20 +3381,16 @@ def sweep_dangling_via_branches(board, net_ids, protected_ids=frozenset(),
             # prune above proposes the track, but it still carries a pad, so
             # the gate refuses it and the copper past the anchor ships as
             # KiCad `track_dangling`. Cut it at the anchor instead.
-            via_pts, pad_pts, degree, seg_index = _body_anchor_models(
+            via_pts, pad_pts, degree, seg_index, fills = _body_anchor_models(
                 segs, vias, pads, 1.0)
             # Each end on its own: a refused trim at one end must not hide
             # the other end's tail.
             for x, _end in [(x, e) for x in segs if id(x) not in _fixed_ids
                             for e in (True, False)]:
-                if _in_fill is not None and (
-                        _in_fill(x.start_x, x.start_y, x.layer)
-                        or _in_fill(x.end_x, x.end_y, x.layer)):
-                    continue
                 _tr = trim_tail_at_body_anchor(
                     x, segs, vias, pads, via_pts=via_pts, pad_pts=pad_pts,
                     degree=degree, seg_index=seg_index, cell=1.0,
-                    ends=(_end,))
+                    ends=(_end,), fills=fills)
                 if _tr is None:
                     continue
                 trimmed, _free_is_start = _tr
@@ -3370,7 +3403,7 @@ def sweep_dangling_via_branches(board, net_ids, protected_ids=frozenset(),
                 # FREE needs more: cutting one end alone would just move the
                 # dangle, so that track is cut at both ends or not at all.
                 if _end_is_free(trimmed, not _free_is_start, x, segs, vias,
-                                pads, degree, seg_index):
+                                pads, degree, seg_index, fills):
                     _rest = [y for y in segs if y is not x] + [trimmed]
                     _tr2 = trim_tail_at_body_anchor(
                         trimmed, _rest, vias, pads, cell=1.0,
@@ -3971,7 +4004,9 @@ def remove_orphan_islands(results, pcb_data: PCBData, scope_net_ids=None,
 
 
 def _body_anchor_models(all_net_segs, vias, pads_n, cell):
-    """The per-net models `trim_tail_at_body_anchor` reads.
+    """The per-net models `trim_tail_at_body_anchor` reads: ``(via_pts,
+    pad_pts, degree, seg_index, fills)``, ``fills`` the net's own filled
+    copper art (`own_fill_shapes`).
 
     Rebuilding these inside the per-segment call is quadratic; a caller that
     trims many segments on one net builds them once.
@@ -4000,13 +4035,13 @@ def _body_anchor_models(all_net_segs, vias, pads_n, cell):
         for cx in range(lo_x, hi_x + 1):
             for cy in range(lo_y, hi_y + 1):
                 seg_index[(o.layer, cx, cy)].append(o)
-    return via_pts, pad_pts, degree, seg_index
+    return via_pts, pad_pts, degree, seg_index, own_fill_shapes(all_net_segs)
 
 
 def trim_tail_at_body_anchor(s, all_net_segs, vias, pads_n, tol: float = None,
                              zones_n=(), via_pts=None, pad_pts=None,
                              degree=None, seg_index=None, cell: float = 1.0,
-                             ends=(True, False)):
+                             ends=(True, False), fills=None):
     """The Segment to keep when ``s`` carries a dead tail past a body anchor.
 
     ``s`` has one free end (degree 1, not on a pad/via/another same-net track)
@@ -4025,9 +4060,12 @@ def trim_tail_at_body_anchor(s, all_net_segs, vias, pads_n, tol: float = None,
     trim at one end still lets the other end's tail be cut.
 
     Pure: no mutation. ``via_pts`` / ``pad_pts`` / ``degree`` / ``seg_index``
-    may be passed when a caller already built the net's models (the cleanup
-    does); otherwise all four are built here. The pad test is layer-scoped
-    (`endpoint_reaches_pad`), not the radial one `_point_anchored` uses.
+    / ``fills`` may be passed when a caller already built the net's models
+    (`_body_anchor_models`; the cleanup does); otherwise they are built here.
+    The pad test is layer-scoped (`endpoint_reaches_pad`), not the radial one
+    `_point_anchored` uses. An end inside the net's own filled copper art,
+    which the track enters there, is joined (`_fill_anchors_end`): the copper
+    past the art's outline is not a tail.
     """
     from connectivity import end_touches
     if tol is None:
@@ -4038,8 +4076,10 @@ def trim_tail_at_body_anchor(s, all_net_segs, vias, pads_n, tol: float = None,
 
     if (via_pts is None or pad_pts is None or degree is None
             or seg_index is None):
-        via_pts, pad_pts, degree, seg_index = _body_anchor_models(
+        via_pts, pad_pts, degree, seg_index, fills = _body_anchor_models(
             all_net_segs, vias, pads_n, cell)
+    elif fills is None:
+        fills = own_fill_shapes(all_net_segs)
 
     dx, dy = s.end_x - s.start_x, s.end_y - s.start_y
     L2 = dx * dx + dy * dy
@@ -4050,7 +4090,7 @@ def trim_tail_at_body_anchor(s, all_net_segs, vias, pads_n, tol: float = None,
         if degree[key(fx, fy, s.layer)] != 1:
             continue
         if _point_anchored(fx, fy, s.layer, via_pts, pad_pts,
-                           seg_index, cell, s, tol):
+                           seg_index, cell, s, tol, fills=fills):
             continue
         # Exact pad anchoring: _point_anchored's pad test is RADIAL, which
         # both over- and under-credits; a stub touching real pad copper ON ITS
@@ -4174,7 +4214,7 @@ def trim_dangles_past_body_anchor(results, pcb_data: PCBData, scope_net_ids=None
         zones_n = [z for z in (getattr(pcb_data, 'zones', []) or [])
                    if z.net_id == net_id]
         base_disc = None  # lazily computed only when a trim is proposed
-        via_pts, pad_pts, degree, seg_index = _body_anchor_models(
+        via_pts, pad_pts, degree, seg_index, fills = _body_anchor_models(
             all_net_segs, vias, pads_n, _CELL)
 
         for s in list(net_segs):
@@ -4182,7 +4222,7 @@ def trim_dangles_past_body_anchor(results, pcb_data: PCBData, scope_net_ids=None
                 _trim = trim_tail_at_body_anchor(
                     s, all_net_segs, vias, pads_n, tol=tol, zones_n=zones_n,
                     via_pts=via_pts, pad_pts=pad_pts, degree=degree,
-                    seg_index=seg_index, cell=_CELL, ends=(_end,))
+                    seg_index=seg_index, cell=_CELL, ends=(_end,), fills=fills)
                 if _trim is None:
                     continue
                 _twin, _free_is_start = _trim

@@ -18,7 +18,8 @@ from kicad_parser import PCBData, Segment, Via, Pad, pad_drill_circles, pad_dril
 from routing_config import GridRouteConfig, GridCoord, extra_on_layer, extra_layer_groups
 import routing_defaults as defaults
 from routing_utils import build_layer_map, iter_pad_blocked_cells, pad_blocked_cells_array, \
-    circle_offsets, segment_blocked_cells_array, segment_blocked_spans, GRID_TIE_EPS
+    circle_offsets, segment_blocked_cells_array, segment_blocked_spans, GRID_TIE_EPS, \
+    capsule_axis_gap_cells
 from net_queries import expand_pad_layers
 
 # Import Rust router
@@ -539,7 +540,11 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
             a track's capsule is stamped (`_add_via_obstacle`'s `exact`) --
             instead of the disc of whole cells with its diagonal margin. For
             a map read by a search that tests a diagonal step's two side
-            cells itself (plan_together's). The router's own maps keep the
+            cells itself (plan_together's). Such a search takes an AXIS step
+            on its two ends alone, so on this map a via's and a track's
+            keep-out also close both ends of an axis step that passes inside
+            the reach between two centres it leaves open (a round end off the
+            grid: routing_utils.axis_gap_cells). The router's own maps keep the
             default: its search tests a diagonal on its two end cells alone,
             which is what the margin is for.
     """
@@ -828,6 +833,15 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
         cells_arr = segment_blocked_spans(
             seg.start_x, seg.start_y, seg.end_x, seg.end_y,
             expansion_mm, coord.grid_step)
+        if via_exact:
+            # the map of a search that takes an axis step on its two ends
+            # alone (the module's `via_exact`): an end cap off the grid closes
+            # both ends of a step that passes inside it, as the via's does
+            _gap = capsule_axis_gap_cells(seg.start_x, seg.start_y, seg.end_x, seg.end_y,
+                                          expansion_mm, coord.grid_step)
+            if len(_gap):
+                cells_arr = np.vstack([cells_arr, np.column_stack(
+                    [_gap[:, 0], _gap[:, 1], _gap[:, 1]])]).astype(np.int32)
         if len(cells_arr):
             (_lift_cell_batch if _lift_nets else _seg_cell_batch
              ).setdefault(layer_idx, []).append(cells_arr)
@@ -1142,7 +1156,7 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
     # Add hole-to-hole clearance blocking for existing drills
     _report("drill holes", 0, 0, force=True)
     add_drill_hole_obstacles(obstacles, pcb_data, config, nets_to_route_set,
-                             extra_clearance)
+                             extra_clearance, axis_steps=via_exact)
     _report.finish()
 
     # #422: return the real map (never the stamp proxy) so downstream clone/
@@ -2848,7 +2862,7 @@ def _pad_has_copper(pad) -> bool:
 
 def block_track_cells_near_drills(obstacles: GridObstacleMap, drill_holes,
                                   track_width: float, clearance: float,
-                                  grid_step: float, layer_idxs):
+                                  grid_step: float, layer_idxs, axis_steps: bool = False):
     """Block TRACK cells on each layer in ``layer_idxs`` within
     ``drill/2 + track/2 + clearance`` of every drill hole, so a routed track
     cannot cross an NPTH mounting hole or a foreign PTH barrel (issue #233).
@@ -2861,7 +2875,10 @@ def block_track_cells_near_drills(obstacles: GridObstacleMap, drill_holes,
     stamps track cells on copper layers and uses the copper-to-hole ``clearance``
     rather than the hole-to-hole drill minimum. A drill goes through every layer,
     so the multi-layer signal map passes all copper layer indices; the single-layer
-    plane map passes just its own.
+    plane map passes just its own. ``axis_steps`` (the map of a search that takes
+    an axis step on its two ends alone, build_base_obstacle_map's `via_exact`):
+    a hole off the grid also closes both ends of an axis step that passes inside
+    its disc (routing_utils.capsule_axis_gap_cells).
     """
     if clearance < 0 or not layer_idxs:
         return
@@ -2883,6 +2900,10 @@ def block_track_cells_near_drills(obstacles: GridObstacleMap, drill_holes,
         ii, jj = np.nonzero(mask)
         if ii.size:
             chunks.append(np.column_stack([exs[ii], eys[jj]]).astype(np.int32))
+        if axis_steps:
+            _gap = capsule_axis_gap_cells(hx, hy, hx, hy, required_dist, grid_step)
+            if len(_gap):
+                chunks.append(_gap)
     if not chunks:
         return
     arr = np.vstack(chunks)
@@ -3361,7 +3382,7 @@ def stamp_hole_rule_pad_holes(obstacles, pads, config: GridRouteConfig,
 
 def add_drill_hole_obstacles(obstacles: GridObstacleMap, pcb_data: PCBData,
                               config: GridRouteConfig, nets_to_route_set: set,
-                              extra_clearance: float = 0.0):
+                              extra_clearance: float = 0.0, axis_steps: bool = False):
     """Keep routed copper off existing drill holes -- vias, PTH pad barrels, and
     NPTH mounting holes alike (excluding the net(s) being routed, which must still
     reach their own through-holes).
@@ -3380,6 +3401,8 @@ def add_drill_hole_obstacles(obstacles: GridObstacleMap, pcb_data: PCBData,
         pcb_data: PCB data containing vias and pads with drills
         config: Routing configuration
         nets_to_route_set: Set of net IDs being routed (excluded from blocking)
+        axis_steps: the holes' track keep-outs also close an axis step that
+            passes inside them (block_track_cells_near_drills)
     """
     # The board's own copper-to-hole floor, once per call (cached per board).
     _hole_clr = resolve_hole_clearance(pcb_data, config)
@@ -3454,7 +3477,7 @@ def add_drill_hole_obstacles(obstacles: GridObstacleMap, pcb_data: PCBData,
             npth_clr = (max(config.clearance, defaults.NPTH_TO_TRACK_CLEARANCE,
                             _hole_clr) + _stamp_ex)
             block_track_cells_near_drills(obstacles, npth_holes, _stamp_w,
-                                          npth_clr, config.grid_step, _stamp_layers)
+                                          npth_clr, config.grid_step, _stamp_layers, axis_steps=axis_steps)
 
     # #1853: a .kicad_dru hole_clearance rule holds copper off the HOLE of
     # another net's pad (`stamp_hole_rule_pad_holes`). The pads of the nets
@@ -3477,7 +3500,7 @@ def add_drill_hole_obstacles(obstacles: GridObstacleMap, pcb_data: PCBData,
         for (_stamp_w, _stamp_ex), _stamp_layers in _hole_widths.items():
             block_track_cells_near_drills(obstacles, peg_holes, _stamp_w,
                                           _hole_clr + _stamp_ex,
-                                          config.grid_step, _stamp_layers)
+                                          config.grid_step, _stamp_layers, axis_steps=axis_steps)
 
     # Milled NPTH SLOTS are board edge to KiCad (#448): its DRC grades copper
     # proximity to the slot wall at copper_edge_clearance (sofle_pico SW25),
@@ -3493,7 +3516,7 @@ def add_drill_hole_obstacles(obstacles: GridObstacleMap, pcb_data: PCBData,
             for (_stamp_w, _stamp_ex), _stamp_layers in _hole_widths.items():
                 block_track_cells_near_drills(obstacles, npth_slot_holes, _stamp_w,
                                               edge_eff + _stamp_ex, config.grid_step,
-                                              _stamp_layers)
+                                              _stamp_layers, axis_steps=axis_steps)
         # Via-copper edge band: block_via_cells_near_drills builds its radius as
         # hole_r + clearance + via_drill/2, so passing
         # edge_eff + (via_size - via_drill)/2 yields hole_r + edge_eff + via_size/2
@@ -5246,7 +5269,11 @@ def _add_via_obstacle(obstacles: GridObstacleMap, via, coord: GridCoord,
                cells, carries no diagonal margin and is not grown for a centre off the grid:
                those three belong to a search that tests a diagonal step on its two end cells
                alone, and the exact stamp is for one that tests the two side cells as well.
-               The other three arguments of the stamp are not read then.
+               The track keep-out also closes both cells of an axis step whose two ends the
+               disc leaves open and which passes inside it (capsule_axis_gap_cells: a via off
+               the grid, its chord along a grid line between two centres) -- such a search
+               takes an axis step on its two ends alone. The other three arguments of the
+               stamp are not read then.
     """
     if exact is not None:
         track_mm, via_mm = exact
@@ -5255,6 +5282,10 @@ def _add_via_obstacle(obstacles: GridObstacleMap, via, coord: GridCoord,
             for layer_idx in span:
                 _batch_cells_one_layer(obstacles, segment_blocked_cells_array(
                     via.x, via.y, via.x, via.y, track_mm[layer_idx], coord.grid_step), layer_idx, blocked_cells)
+                _gap = capsule_axis_gap_cells(via.x, via.y, via.x, via.y, track_mm[layer_idx],
+                                              coord.grid_step)
+                if len(_gap):
+                    _batch_cells_one_layer(obstacles, _gap, layer_idx, blocked_cells)
         _batch_vias(obstacles, segment_blocked_cells_array(via.x, via.y, via.x, via.y, via_mm, coord.grid_step),
                     blocked_vias)
         return

@@ -1061,9 +1061,9 @@ See [Rip-Up and Reroute](rip-up-reroute.md) for how failed routes trigger rip-up
 
 The options above are on both `route.py` and `route_diff.py` unless marked.
 
-**Finger exits (opt-in, `KICAD_FINGER_EXITS=1`).** The fingers of a card edge's two faces stand in line, so a via
+**Finger exits (on by default; `KICAD_FINGER_EXITS=0` turns them off).** The fingers of a card edge's two faces stand in line, so a via
 dropped at one face's finger tip stands in front of the finger on the other face, whose only way off is straight
-inward on its own layer. With the variable set, each finger of a mating edge connector keeps an EXIT: its column
+inward on its own layer. So each finger of a mating edge connector keeps an EXIT: its column
 (the band `check_drc` grades another net's track in, to the midpoints with its neighbours) carried on from its inner
 end `net_keepouts.FINGER_EXIT_MM` (1 mm) inward, on every layer, that no other net's via may enter
 (`net_keepouts.derive_finger_bands`, `finger_band` `exit`). Every routing step honours it as it honours the strip
@@ -1077,8 +1077,17 @@ took the one place the finger beside it had for its own, and that net shipped op
 1 net open against 2. And a finger of a net poured on no layer the finger stands on (a ground finger, joined to its
 planes by a via alone) keeps its WAY TO THAT VIA: its column on its own layer, from its inner end to the end of its via
 place, closed to other nets' tracks (`finger_band` `place`): a pair from the fingers beside it ran across that column
-just past its tip and the finger shipped open; with the ways the chain shipped none. Off by default; the bus chain
-sets it (`awx_settings.CHAIN_ENV`).
+just past its tip and the finger shipped open; with the ways the chain shipped none. So does every finger another net
+faces, whose net leads anywhere, where its column is at least `net_keepouts.FINGER_WAY_MIN_COLUMN_MM` (0.85 mm)
+wide -- room for its track to run on past a via of the facing finger's net in its via place: the facing finger's exit
+keeps its via off the first millimetre too, so its one way off is the same. Measured on a 4-layer board with a 1 mm
+pitch whose ground and supply fingers' tracks turned across the columns beside them just past their tips, the plain
+autoroute shipped 4 nets open with the exits (three signals and a pair's leg at the connector) and none without; with
+these ways it ships none. In a narrower column that via closes the column, and a finger facing a pair has to step into
+a neighbour's column past the pair's vias, the fingers beside it stepping aside with it, so there no signal finger
+keeps a way. A finger alone on its net leads nowhere and keeps none. On by default since the plain autoroute of
+every corpus board with a card edge (9 boards) shipped 2 nets fewer open with all of these than without (each of two
+boards 1 -> 0, the same in three A/Bs) and none more, in 15% less time over the 9.
 
 **Planning the nets together (opt-in, `KICAD_PLAN_TOGETHER=1`).** Routed one after another, each net takes the way
 that is best for it alone, and on a crowded board the ways close regions on one another: each net routes alone, and
@@ -1088,7 +1097,9 @@ shares with the others' and found again while it shares any, the price of sharin
 routes stand clear of one another. The plan reads a via's keep-out one way, whichever net the via is of: a place at
 exactly the reach -- a track there stands exactly the clearance off the via -- is open, so a track takes the way
 between two vias two reaches apart (the router's own search reads a via a quarter of a grid step wider, for its
-diagonal steps). A route is found a leg at a time: a later leg rides the vias of the legs before it
+diagonal steps). Copper standing off the grid -- a via, a track's end, a pad's corner -- also closes both places of
+a step along a grid line that would pass inside its reach between two open places, so no route of the plan grazes
+it. A route is found a leg at a time: a later leg rides the vias of the legs before it
 (a barrel joins every layer) and lays none within the drill hole-to-hole floor of one, and a route whose own vias
 stand closer than that floor as drawn is left to the search. Each net the plan routes is then laid by its plan in
 place of a search, ahead of the nets left to the search, and is not ripped for one of those. A net with a pour, a width or a clearance of its own
