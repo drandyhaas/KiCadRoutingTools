@@ -393,18 +393,29 @@ def fanout_floors():
             balls.append((f"{'ABCDE'[i]}{j + 1}", round((j - 2) * pitch, 3),
                           round((i - 2) * pitch, 3), 0.4, 0.4, f"S{k}"))
             partners.append((str(k), 0, round((k - 13) * 0.7, 3), 0.4, 0.4, f"S{k}"))
+    # X1: a second part under a rule of its own with the same values, so the
+    # two courtyards are read as one region
     parts = [_fp('U1', 105, 100, balls, crt=(-3.0, -3.0, 3.0, 3.0), shape='circle'),
-             _fp('J1', 124, 100, partners)]
+             _fp('J1', 124, 100, partners),
+             _fp('X1', 115, 94, [('1', 0, 0, 0.5, 0.5, None)], crt=(-1, -1, 1, 1))]
     with tempfile.TemporaryDirectory() as td:
         board = _write(td, 'fan', _board(parts),
                        _rule('part', "A.insideCourtyard('U1')", clearance=0.15, width=0.15,
-                             layer='outer'), project=_project(0.127, 0.127))
+                             layer='outer')
+                       + _rule('other', "A.insideCourtyard('X1')", clearance=0.15, width=0.15,
+                               layer='outer'), project=_project(0.127, 0.127))
         pcb = _parse(board)
+        regs, _rules, _text, _pcb = _regions(board, 0.127, 0.127)
+        ok(len(regs) == 1 and regs[0].where == 'the courtyards of U1, X1',
+           f"the two rules' courtyards are one region: {[r.where for r in regs]}")
         if floors is not None:
             c, w, lines = floors(pcb, pcb.footprints['U1'], ['F.Cu', 'B.Cu'], 0.127, 0.127)
             ok(abs(c - 0.15) < 1e-9 and abs(w - 0.15) < 1e-9 and len(lines) == 2,
                f"the part in the courtyard escapes at the rule's clearance and "
                f"track_width minimum: {c} / {w}")
+            ok(all("rule 'part':" in l and 'in the courtyard of U1,' in l for l in lines),
+               f"and its lines name the rule and courtyard its pads stand in, not the "
+               f"region's other one: {lines}")
             c, w, lines = floors(pcb, pcb.footprints['J1'], ['F.Cu', 'B.Cu'], 0.127, 0.127)
             ok((c, w, lines) == (0.127, 0.127, []),
                f"a part outside it keeps the run's: {c} / {w}")

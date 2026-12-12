@@ -116,7 +116,7 @@ class Region:
     rule conditioned on `A.insideCourtyard('REF')`), not a drawn rule area."""
     __slots__ = ('rule', 'area', 'value', 'polygon', 'layers', 'ring', 'width', 'order',
                  'width_order', 'zone', 'bounds', 'min_width', 'courtyard', 'width_ring',
-                 'names')
+                 'names', 'parts')
 
     def __init__(self, rule, area, value, polygon, layers, ring, width=None, order=0,
                  courtyard=False):
@@ -127,6 +127,7 @@ class Region:
         self.width_ring = False
         self.courtyard = courtyard
         self.names = (area,)      # the areas / courtyards it is made of
+        self.parts = ((area, rule, polygon),)   # ... each with its rule and outline
         self.order = order        # the clearance rule's position in the file
         self.width_order = order  # the track_width rule's position in the file
         self.zone = None          # the split zone (tight regions)
@@ -139,7 +140,7 @@ class Region:
     @property
     def where(self) -> str:
         """The region as a message names it."""
-        return f"the {self.area}" if self.courtyard else f"rule area '{self.area}'"
+        return _where(self.names, self.courtyard)
 
 
 #: `_KeptTable` is built up to this many entries (grid cells of the masks'
@@ -213,6 +214,18 @@ class _KeptTable:
             kept += length - inside
         whole = (length > 0) & (kept == length)
         return whole, (length > 0) & (kept > 0) & ~whole
+
+
+def _where(names, courtyard: bool) -> str:
+    """Regions as a message names them: "rule area 'ROOM'", "the courtyard
+    of U1", "the courtyards of U1, U7"."""
+    names = list(dict.fromkeys(names))
+    if not courtyard:
+        return "rule area " + ', '.join(f"'{n}'" for n in names)
+    head = 'courtyard of '
+    if len(names) > 1 and all(n.startswith(head) for n in names):
+        return "the courtyards of " + ', '.join(n[len(head):] for n in names)
+    return ', '.join(f"the {n}" for n in names)
 
 
 class AreaClearance:
@@ -1536,9 +1549,9 @@ def mark_honoured(rules, pcb_data, config=None) -> None:
                 if lo is not None:
                     part = (f"track_width min {lo:g} mm: a narrower track of the run is "
                             f"drawn at it there")
-            where = (', '.join(f"the {n}" for n in names
-                               if any(n in reg.names for reg in mine)) if is_courtyard
-                     else "rule area " + ', '.join(f"'{n}'" for n in names))
+            where = _where(names if not is_courtyard else
+                           [n for n in names if any(n in reg.names for reg in mine)],
+                           is_courtyard)
             said.setdefault(id(r), (r, where, []))[2].append(part)
     for r, where, parts in said.values():
         if not r.honoured:
@@ -1690,6 +1703,7 @@ def _merge_courtyards(regions, rules):
         m.width_order = max(r.width_order for r in run)
         m.min_width, m.width_ring = first.min_width, first.width_ring
         m.names = tuple(n for r in run for n in r.names)
+        m.parts = tuple(p for r in run for p in r.parts)
         merged.append(m)
     return merged
 
@@ -2262,15 +2276,21 @@ def _part_region_floors(pcb_data, footprint, layers, clearance, track_width):
     c, w, lines = clearance, track_width, []
     ref = getattr(footprint, 'reference', '?')
     for r in area.regions:
-        if not (set(r.layers) & on) or not r.polygon.intersects(field):
+        if not (set(r.layers) & on):
             continue
+        # the areas / courtyards of the region the field itself stands in
+        hit = [(name, rule) for name, rule, outline in r.parts if outline.intersects(field)]
+        if not hit:
+            continue
+        rule = "', '".join(dict.fromkeys(ru for _n, ru in hit))
+        where = _where([n for n, _ru in hit], r.courtyard)
         if r.value is not None and r.value > c + 1e-9:
-            lines.append(f".kicad_dru rule '{r.rule}': {ref}'s escape is spaced at its "
-                         f"clearance in {r.where}, {c:g} -> {r.value:g} mm")
+            lines.append(f".kicad_dru rule '{rule}': {ref}'s escape is spaced at its "
+                         f"clearance in {where}, {c:g} -> {r.value:g} mm")
             c = r.value
         if r.min_width is not None and r.min_width > w + 1e-9:
-            lines.append(f".kicad_dru rule '{r.rule}': {ref}'s escape is drawn at its "
-                         f"track_width minimum in {r.where}, {w:g} -> {r.min_width:g} mm")
+            lines.append(f".kicad_dru rule '{rule}': {ref}'s escape is drawn at its "
+                         f"track_width minimum in {where}, {w:g} -> {r.min_width:g} mm")
             w = r.min_width
     return c, w, lines
 
