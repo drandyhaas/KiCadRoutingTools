@@ -54,7 +54,7 @@ print(f"Zdiff = {zdiff:.1f} ohms (Zodd = {zodd:.1f})")
 
 A trace running *through a ground pour on its own layer* is not a microstrip.
 The side copper adds capacitance and pulls Z0 down — hard. On a 0.2 mm
-dielectric a 0.36 mm trace is ~51 Ω as a microstrip but only ~34 Ω with ground
+dielectric a 0.36 mm trace is ~50 Ω as a microstrip but only ~34 Ω with ground
 0.1 mm away on each side. Routing a microstrip-derived width through a pour is
 the error #486 describes.
 
