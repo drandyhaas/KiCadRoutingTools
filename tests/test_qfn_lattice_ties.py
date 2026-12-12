@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """THE QFN LATTICE LAYS NO SUPPLY COPPER ACROSS OTHER COPPER: a supply pin's stub -- the track from its pad to the point
 its via stands beside (awx/lattice_array.py QfnArray._choose_balls) -- clears every other net's copper: the stubs of the
-pins chosen before it, the board's tracks and the copper a footprint draws (QfnArray._read_copper). And what the
+pins chosen before it, the board's tracks and the copper a footprint draws -- and keeps out of a keep-out area
+that keeps tracks off (QfnArray._read_copper). And what the
 lattice lays that still does not clear is not shipped: qfn_fanout's lattice method grades a crossing too
-(lattice_method.clearance_refusals) and does not lay the supply copper that crosses (drop_ties), its pin left to the
-route after.
+(lattice_method.clearance_refusals) and does not lay the supply copper that crosses, or reaches into a keep-out
+(drop_ties), its pin left to the route after.
 
   python3 tests/test_qfn_lattice_ties.py
 
@@ -18,9 +19,12 @@ pins of two nets -- GND, and a rail of two pins, VDD --, every other pin a signa
 2. THE FRAME: the part draws a frame of copper round its exposed pad on the pads' layer (net-0 strokes, foreign to every
    net). Its tests off, the lattice chooses supply pins' stubs inward across the frame: the witness. With them, no stub
    within the clearance of it, no piece of the part's copper too near or across it, check_drc clean.
-3. THE GUARD: qfn_fanout's lattice method on the corner fixture, the lattice's tests off: the guard names the crossing,
-   the supply copper that crosses is not laid (fanout_paths' ties_dropped, the reason named), the part stays on the
-   lattice, every lane out, and the copper it ships clears.
+3. THE KEEP-OUT: the part carries a rule area under its body, inside its pins, that keeps tracks off. Its tests off,
+   the lattice lays supply stubs into it, and check_drc finds them: the witness. With them, none in it, check_drc
+   clean, the corner pins served.
+4. THE GUARD: qfn_fanout's lattice method on the corner and the keep-out fixtures, the lattice's tests off: the guard
+   names the crossing (the keep-out), the supply copper that crosses (reaches into it) is not laid (fanout_paths'
+   ties_dropped, the reason named), the part stays on the lattice, every lane out, and the copper it ships clears.
 """
 import contextlib
 import io
@@ -36,6 +40,7 @@ FAILS = []
 SIZES = dict(clearance=0.15, track_width=0.1, via_diameter=0.5, via_drill=0.25)
 N, PITCH, BODY, PAD, EP = 8, 0.5, 5.0, (0.8, 0.25), 2.0       # pins a face; the pad's length and width
 FRAME = 1.85                                                    # the frame's half side: between the pins and the pad
+KEEPOUT = 1.9                                                   # the rule area's half side: inside the pins
 
 
 def ok(what, cond, detail=''):
@@ -60,8 +65,10 @@ def _pins():
     return out
 
 
-def build(path, frame=False):
-    """the fixture board at `path` (and its .kicad_pro): the QFN U1 at (20, 20) on a 40 mm two-layer board"""
+def build(path, frame=False, keepout=False):
+    """the fixture board at `path` (and its .kicad_pro): the QFN U1 at (20, 20) on a 40 mm two-layer board; `frame`: U1
+    draws copper strokes round its exposed pad; `keepout`: U1 carries a rule area under its body, inside its pins
+    (tracks and vias not allowed)"""
     cx, cy = 20.0, 20.0
     uid = iter(range(1, 10 ** 6))
     u = lambda: '00000000-0000-4000-8000-%012d' % next(uid)        # noqa: E731
@@ -82,6 +89,12 @@ def build(path, frame=False):
         h = FRAME
         for (x0, y0), (x1, y1) in (((-h, -h), (h, -h)), ((h, -h), (h, h)), ((h, h), (-h, h)), ((-h, h), (-h, -h))):
             fp.append(f'    (fp_line (start {x0:g} {y0:g}) (end {x1:g} {y1:g}) (stroke (width 0.1) (type solid)) (layer "F.Cu") (uuid "{u()}"))')
+    if keepout:
+        h = KEEPOUT
+        pts = ' '.join(f'(xy {cx + x:g} {cy + y:g})' for x, y in ((-h, -h), (h, -h), (h, h), (-h, h)))
+        fp.append(f'    (zone (layer "F.Cu") (uuid "{u()}") (hatch full 0.5) (connect_pads (clearance 0)) (min_thickness 0.25)\n'
+                  f'      (keepout (tracks not_allowed) (vias allowed) (pads allowed) (copperpour not_allowed) (footprints allowed))\n'
+                  f'      (fill (thermal_gap 0.5) (thermal_bridge_width 0.5)) (polygon (pts {pts})))')
     fp.append('  )')
     items = ['\n'.join(fp)]
     # (each signal's test pad straight out of its pin, 3 mm past the pads; the rail's and ground's at a cap beside the part)
@@ -226,8 +239,27 @@ def frame(td):
     ok('...every lane out', not rep['no_way'], rep['no_way'])
 
 
-def guard(td, path):
-    print('3. what the lattice still lays across is not shipped: qfn_fanout\'s lattice method')
+def keepout(td):
+    print('3. a rule area under the part\'s body that keeps tracks off')
+    path = build(os.path.join(td, 'keepout.kicad_pcb'), keepout=True)
+    pcb = parse(path)
+    ok('witness: the rule area parses as a keep-out forbidding tracks', any(not k.get('tracks_allowed', True)
+                                                                            for k in pcb.board_info.keepouts), pcb.board_info.keepouts)
+    rep0, cop0, bad0 = lay(path, off=True)
+    ok('witness: its tests off, the lattice lays supply copper into the area', any('keep-out' in b['why'] for b in bad0),
+       [b['why'] for b in bad0])
+    ok('witness: ...and check_drc finds it', any(r.get('type') == 'keepout' for r in drc_rows(path, cop0, td, 'keepout_off')))
+    rep, cop, bad = lay(path)
+    ok('with them, no piece of the part\'s copper in the area or too near another net\'s', not bad, [b['why'] for b in bad])
+    ok('...check_drc clean', not drc_rows(path, cop, td, 'keepout_on'))
+    ok('...the corner pins served, every lane out', not ({'1', '32'} & set(rep['supply']['left'])) and not rep['no_way'],
+       (rep['supply'], rep['no_way']))
+    return path
+
+
+def guard(td, path, reason, what):
+    """qfn_fanout's lattice method on the fixture at `path`, with the lattice's tests off and on: the supply copper the
+    guard names not laid, for `reason` (a word of the guard's), the copper `what`"""
     import qfn_fanout
     from qfn_fanout import lattice_method as LM
     from qfn_fanout.lattice_method import clearance_refusals
@@ -239,16 +271,17 @@ def guard(td, path):
                                                             track_width=SIZES['track_width'], via_size=SIZES['via_diameter'],
                                                             via_drill=SIZES['via_drill'], grid_step=0.1)
         got[off] = (dict(LM.LAST_PARTS.get('U1') or {}), tr, vi, failed, pcb)
+    tag = os.path.basename(path)
     r, tr, vi, failed, pcb = got[True]
     drop = r.get('ties_dropped') or []
-    ok('its tests off, the part stays on the lattice, every lane out', r.get('path') == 'lattice' and r.get('out') == r.get('lanes')
-       and not failed, (r.get('path'), r.get('fallback'), r.get('why'), r.get('out'), r.get('lanes')))
-    ok('...the supply copper that crosses not laid, the reason named', drop and all('across' in g['why'] for g in drop), drop)
+    ok(f'{tag}: its tests off, the part stays on the lattice, every lane out', r.get('path') == 'lattice'
+       and r.get('out') == r.get('lanes') and not failed, (r.get('path'), r.get('fallback'), r.get('why'), r.get('out'), r.get('lanes')))
+    ok(f'...the supply copper {what} not laid, the reason named', drop and all(reason in g['why'] for g in drop), drop)
     ok('...and named on the run\'s record', bool(drop) and all(g['net'] in ('GND', 'VDD') for g in drop), drop)
     bad = clearance_refusals(pcb, tr, vi, lambda a, b: SIZES['clearance'], 0.25, 0.3, limit=None)
     ok('...the copper it ships clears', not bad, bad)
     r, tr, vi, failed, pcb = got[False]
-    ok('with its tests, nothing not laid', r.get('path') == 'lattice' and not r.get('ties_dropped'), r.get('ties_dropped'))
+    ok(f'{tag}: with its tests, nothing not laid', r.get('path') == 'lattice' and not r.get('ties_dropped'), r.get('ties_dropped'))
     ok('...the copper it ships clears', not clearance_refusals(pcb, tr, vi, lambda a, b: SIZES['clearance'], 0.25, 0.3, limit=None))
 
 
@@ -256,7 +289,10 @@ def main():
     with tempfile.TemporaryDirectory(prefix='qfn_ties_') as td:
         path = corner(td)
         frame(td)
-        guard(td, path)
+        path_ko = keepout(td)
+        print('4. what the lattice still lays across, or into a keep-out, is not shipped: qfn_fanout\'s lattice method')
+        guard(td, path, 'across', 'that crosses')
+        guard(td, path_ko, 'keep-out', 'in the area')
     print('FAILED: ' + '; '.join(FAILS) if FAILS else 'ALL PASS')
     return 1 if FAILS else 0
 

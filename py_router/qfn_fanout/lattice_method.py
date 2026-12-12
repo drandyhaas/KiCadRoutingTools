@@ -19,8 +19,9 @@ together -- the step's ``--nets`` is not read, because lanes laid apart block ea
 THE CLEARANCE LADDER: the part is laid at the step's sizes -- every pad of a net in a wider class kept off at that class
 from the first (QfnArray._pad_more, rules 'net_class') -- and kept where its copper clears the board at the classes the
 step leaves (KiCad's pairwise max of the two nets' clearances). SUPPLY COPPER THAT DOES NOT CLEAR IS NOT LAID: a piece
-of a net no lane carries -- a supply pin's stub, via or strap, a rail's way -- across another net's copper, or too near
-it at the clearance it was laid at, is taken off with the copper of its net joined to it, its pin left to the route
+of a net no lane carries -- a supply pin's stub, via or strap, a rail's way -- across another net's copper, in a
+keep-out area, or too near either at the clearance it was laid at, where no lane's copper is named with it, is taken
+off with the copper of its net joined to it, its pin left to the route
 after (``fanout_paths``' ``ties_dropped``; ``supply_left``, every supply pin the lattice leaves unserved). Else the
 lanes whose copper breaks a class clearance
 are laid again at it, LOCALLY -- those lanes alone, everything else held (the lane whose own net asks the clearance,
@@ -359,8 +360,8 @@ def clearance_refusals(pcb_data, tracks, vias, clr, hole_to_hole, edge, limit=4,
     one). ``named``: each reason a dict -- 'why', 'a' (the new piece's net), 'b' (the other's; None for the edge or a
     keep-out), 'b_new' (the other is new copper too), 'c' (the clearance it breaks; None for a hole, the edge or a
     keep-out; a crossing's, the pair's clearance), 'cross' (across the other, or in a filled shape: no clearance
-    clears it), 'ia' (the new piece: its index in ``tracks``, a via len(tracks) on;
-    None for a keep-out), 'ib' (the other's, where it is new copper too)."""
+    clears it), 'ia' (the new piece: its index in ``tracks``, a via len(tracks) on), 'ib' (the other's, where it is
+    new copper too)."""
     import check_drc as CD
     from net_queries import KICAD_DRC_EPSILON_MM as EPS
     layers = list(pcb_data.board_info.copper_layers)
@@ -489,7 +490,14 @@ def clearance_refusals(pcb_data, tracks, vias, clr, hole_to_hole, edge, limit=4,
                 in_fill(f'via of net {v.net_id} in a filled shape of {sh.owner_ref or "the board"}', v.net_id, sh, len(segs) + k_)
     why = CD.keepout_refusal(pcb_data, segs, vs)
     if why:
-        say(why, None)
+        # (named: each piece in a keep-out area graded alone, so the piece is named)
+        each = [(CD.keepout_refusal(pcb_data, [s], []), s.net_id, k_) for k_, s in enumerate(segs)] \
+            + [(CD.keepout_refusal(pcb_data, [], [v]), v.net_id, len(segs) + k_) for k_, v in enumerate(vs)] if named else []
+        each = [e_ for e_ in each if e_[0]]
+        for w_, net_, k_ in each:
+            say(w_, net_, k_)
+        if not each:
+            say(why, None)
     return out if limit is None else out[:limit]
 
 
@@ -815,8 +823,9 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
     def drop_ties(base):
         """THE SUPPLY COPPER THAT DOES NOT CLEAR, NOT LAID: where the guard names no lane's copper -- a piece of a net no
         lane of the part carries (a supply pin's stub, its via, a strap, a rail's way) across another net's copper that
-        is no lane's either (the board's, or the part's supply copper), in a filled shape foreign to it, or too near it
-        at the clearance it was laid at (not a net class's above that, which the ladder lays the whole part again at)
+        is no lane's either (the board's, or the part's supply copper), in a filled shape foreign to it, in a keep-out
+        area, too near the board's edge or a hole, or too near another net's copper at the clearance it was laid at (not
+        a net class's above that, which the ladder lays the whole part again at)
         -- that piece is taken off with every piece of its net joined to it, its pin left to the route after; of two
         such pieces, the first named. Where a lane's copper is named, class_relay lays the lane again, as before.
         Returns (base, [{'net', 'at', 'pieces', 'why'}]): what was taken off, where the piece the guard named stood"""

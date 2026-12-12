@@ -1365,9 +1365,11 @@ class QfnArray(Array):
         """THE BOARD'S OWN COPPER NEAR THE LATTICE, read for the supply pins' copper, chosen before lattice_ends.prepare
         reads that copper for the lanes: every track, and every stroke of copper a footprint draws -- net-0 copper,
         foreign to every net but those of its own footprint's pads it touches (check_drc.graphic_own_pad_nets, the
-        lift the router's map and check_drc's crossing test make) --, each on its layer; and the filled shapes a
-        footprint draws (check_drc.FilledCopperGate). A part's own drawn copper round its pads -- a frame round its
-        exposed pad -- is copper all the same: a supply pin's stub laid inward across it was a short the step shipped"""
+        lift the router's map and check_drc's crossing test make) --, each on its layer; the filled shapes a footprint
+        draws (check_drc.FilledCopperGate); and the keep-out areas that keep tracks off the pads' layer. A part's own
+        drawn copper round its pads -- a frame round its exposed pad -- is copper all the same, and its own rule area
+        under its body as forbidding: a supply pin's stub laid inward across either was a short, or a keep-out
+        violation, the step shipped"""
         from check_drc import FilledCopperGate, copper_width, graphic_own_pad_nets
         x0, y0, x1, y1 = self.X[0] - 1.0, self.Y[0] - 1.0, self.X[-1] + 1.0, self.Y[-1] + 1.0
         cu = set(pcb.board_info.copper_layers or ())
@@ -1398,6 +1400,26 @@ class QfnArray(Array):
         self._cu_fill = gate if gate else None
         self._cu_clr, self._cu_w = rules['clearance'], rules['fan_track'] / 2
         self._cu_via = rules['via_size'] / 2
+        # (...and the board's KEEP-OUT AREAS that keep tracks off the pads' layer -- a part's own rule area under its body
+        # among them --, each with the clearance a track keeps from it, as Array._keep_out reads them for the lanes'
+        # points: [(area, its box, clearance)])
+        self._cu_ko = []
+        if self.reads_keepouts:
+            import shapely
+            from mask_artwork import routing_keepouts
+            cu_l = list(pcb.board_info.copper_layers or ())
+            for ko in routing_keepouts(pcb):
+                poly = ko.get('polygon') or []
+                if len(poly) < 3 or ko.get('tracks_allowed', True):
+                    continue
+                kl = ko.get('layers') or set()
+                on_ = not kl or self.pad_layer in kl or '*.Cu' in kl \
+                    or (bool({'F&B.Cu', 'F&B'} & set(kl)) and self.pad_layer in (cu_l[:1] + cu_l[-1:]))
+                if not on_:
+                    continue
+                area = shapely.Polygon(poly, [h_ for h_ in (ko.get('holes') or []) if len(h_) >= 3])
+                c_ = rules['clearance'] if ko.get('clearance') is None else float(ko['clearance'])
+                self._cu_ko.append((area, area.bounds, c_))
 
     def _cu_near(self, lo, hi, reach):
         """the board's copper (_read_copper) whose 1 mm cells meet the box lo-hi grown by `reach`"""
@@ -1413,7 +1435,8 @@ class QfnArray(Array):
         """a track of `net` from a to b on the pads' layer (`half` its half width; the supply copper's track's) clears the
         board's own copper there (_read_copper): no track of another net and no stroke foreign to it nearer than the
         clearance -- KiCad's pair of the two nets', where a net class asks more --, none across it, no filled shape
-        foreign to it in its way"""
+        foreign to it in its way, and no keep-out area that keeps tracks off the layer nearer than the area's
+        clearance"""
         from lattice_ends import seg_gap
         half = self._cu_w if half is None else half
         pl = self.pad_layer
@@ -1427,6 +1450,16 @@ class QfnArray(Array):
                 return False
         if self._cu_fill is not None and self._cu_fill.segment_hit(a[0], a[1], b[0], b[1], 2 * half, pl, net, c0) is not None:
             return False
+        if self._cu_ko:
+            import shapely
+            line = None
+            for area, (x0, y0, x1, y1), c_ in self._cu_ko:
+                r_ = half + c_
+                if hi[0] < x0 - r_ or lo[0] > x1 + r_ or hi[1] < y0 - r_ or lo[1] > y1 + r_:
+                    continue
+                line = line or (shapely.LineString([a, b]) if (abs(a[0] - b[0]) + abs(a[1] - b[1])) > 1e-12 else shapely.Point(a))
+                if area.distance(line) < r_ - 1e-6:
+                    return False
         return True
 
     def _via_clear(self, s, net):
