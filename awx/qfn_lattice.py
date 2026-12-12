@@ -28,9 +28,10 @@ where they stand on one, of a part with no lattice of its own --, at the step's 
 two parts, the first keeps round after round whether the pair's legs cross there, as the round before made the two
 agree. Each part's pairs are reported (`pairs`), with why where one is not laid as a pair. That is the pair's PLAN --
 every other lane is laid round it --, and the pair is LEFT TO THE ROUTE (leave_pairs_to_route): its copper is each
-leg's stub alone, out of its pad on the pads' layer as far as its straight start, no via, the legs in their pins'
-order, and the route after couples it from there, its hand and its destination's layer included (its record:
-'drawn' 'stubs'). The one pair kept as laid is one dived with its vias side by side, its legs not crossing.
+leg's stub alone, out of its pad on the pads' layer along its pin's way out as far as its straight start, cut at its
+first bend, no via, the legs in their pins' order, and the route after couples it from there, its hand and its
+destination's layer included (its record: 'drawn' 'stubs'). The one pair kept as laid is one dived with its vias side
+by side, its legs not crossing.
 
 The output carries every lane's copper and the supply copper (the supply pins' vias and straps, the rails' ways). A
 via the lattice lays in a pad or a paste opening of its net is declared filled and capped (IPC-4761 Type VII,
@@ -187,8 +188,9 @@ def kept_as_laid(v):
 
 def leave_pairs_to_route(rep, cop):
     """A PAIR LEFT TO THE ROUTE: the lattice lays each pair's whole way -- every other lane laid round it -- but its
-    copper is each leg's STUB alone: from its pad along its way on the pads' layer as far as its straight start reaches
-    (lattice_qfn.QfnLanes.legs), no via, so the two leave the part in their pins' order and the route after couples
+    copper is each leg's STUB alone: from its pad straight out along its pin's way out of the part, on the pads' layer,
+    as far as its straight start reaches (lattice_qfn.QfnLanes.legs) and no further than the leg's first bend
+    (_stub_of), no via, so the two leave the part in their pins' order, side by side, and the route after couples
     them from there, the hand and the layer its destination asks included. The one pair kept as laid is one the lattice
     took down with its vias side by side, its legs not crossing (kept_as_laid). `rep`, `cop`: a part's lay_part
     report and copper. Returns (copper, the pairs left to the route); each such pair's record says so ('drawn':
@@ -215,7 +217,10 @@ def leave_pairs_to_route(rep, cop):
 
 def _stub_of(tracks, leg):
     """leg `leg`'s stub out of its tracks: from its pad's middle along the tracks on the pads' layer, `reach` of them,
-    the track that passes it cut there"""
+    the track that passes it cut there -- and none past the first that leaves the pin's way out (`dir`): the stub is the
+    leg's straight start, cut at its first bend. A leg laid apart from its mate, or one that turns to cross it, bends
+    inside its stub's reach: kept past the bend, the two ends stood mid-turn, the one leg heading across the other's
+    line, and the route after read the pair's hand from those ends and could not attach its legs to them"""
     def key(q):
         return (round(q[0], 6), round(q[1], 6))
     at = collections.defaultdict(list)
@@ -232,6 +237,11 @@ def _stub_of(tracks, leg):
         seen.add(id(t_))
         far = t_['end'] if key(t_['start']) == key(cur) else t_['start']
         ln = math.hypot(far[0] - cur[0], far[1] - cur[1])
+        dx, dy = leg.get('dir') or (0.0, 0.0)
+        if ln > 1e-9 and (dx or dy) and (abs((far[0] - cur[0]) * dy - (far[1] - cur[1]) * dx) > 1e-6 * ln
+                                        or (far[0] - cur[0]) * dx + (far[1] - cur[1]) * dy <= 0.0):
+            # (the leg's first bend: off its pin's way out of the part)
+            break
         if run + ln > leg['reach'] + 1e-9:
             f = (leg['reach'] - run) / ln
             far = (cur[0] + f * (far[0] - cur[0]), cur[1] + f * (far[1] - cur[1]))

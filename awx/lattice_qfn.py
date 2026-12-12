@@ -1996,11 +1996,12 @@ class QfnLanes:
         return out
 
     def legs(self):
-        """{lane: {'net_id', 'pin', 'pad' [x, y], 'layer', 'reach'}} for every leg of a pair both of whose nets are lanes
-        here (laid as one, or as two lanes): its pad, the pads' layer, and how far along its copper from the pad's middle
-        its STUB reaches -- to its ball, then on out to the depth its face's fan puts the first row of vias (its straight
-        start's end, QfnArray._start_seg, read whether or not a face's plan released it) -- the copper it keeps where its
-        pair is left to the route (qfn_lattice.leave_pairs_to_route)"""
+        """{lane: {'net_id', 'pin', 'pad' [x, y], 'layer', 'reach', 'dir'}} for every leg of a pair both of whose nets
+        are lanes here (laid as one, or as two lanes): its pad, the pads' layer, and how far along its copper from
+        the pad's middle its STUB reaches -- to its ball, then on out to the depth its face's fan puts the first
+        row of vias (its straight start's end, QfnArray._start_seg, read whether or not a face's plan released it)
+        -- the copper it keeps where its pair is left to the route (qfn_lattice.leave_pairs_to_route); `dir` its
+        pin's way out of the part, (x, y)"""
         R, out = self.R, {}
         for pn, nn in list(self.pairs) + list(self.pair_apart.values()):
             for k in (pn, nn):
@@ -2011,5 +2012,5 @@ class QfnLanes:
                 reach = math.hypot(b[0] - p.global_x, b[1] - p.global_y) + max(
                     0.0, R.geo['r0'][f] + R.fans[f][3] - abs((b[0] - R.c[0]) * d[0] + (b[1] - R.c[1]) * d[1]))
                 out[k] = dict(net_id=self.nid[k], pin=p.pad_number, pad=[p.global_x, p.global_y], layer=R.pad_layer,
-                              reach=round(reach, 6))
+                              reach=round(reach, 6), dir=list(d))
         return out

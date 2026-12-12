@@ -2011,6 +2011,16 @@ and DP2, q68p4dp/conn:3 DP2), and q56p4L6dp/conn:2 DP1 in two -- pairs the
 lattice dives off the pads' layer, whose stubs then leave route_diff no launch
 inside the lattice's field.
 
+Each leg's stub is cut at the leg's first bend (`_stub_of`): a pair the
+lattice lays as two lanes, or crosses to change its hand, bends inside its
+stub's reach, and the stub cut by reach alone ended mid-turn -- one leg heading
+across its mate's line -- so route_diff read the pair's hand from those ends
+and could not attach its legs to them. Cut at the bend, the 54 benches carry
+the same copper; on the 14 pair benches, over the same three draws, 43.7 of the
+47 pairs route coupled a draw (the same), 1.7 nets are left open a draw (1.3:
+one bench, q48p4dp/conn:2, leaves 0 to 3 open from draw to draw either way),
+with 689 vias a draw (698).
+
 ### Building the zynq article
 
 The second bench is built from a public board: `ZYNQ7020_AD9364_V2` from
