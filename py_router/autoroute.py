@@ -1936,16 +1936,37 @@ def costs_after_bus(ch, h, costs):
     return priced
 
 
+def _copper_block(content, uuid, kinds=('(segment', '(via', '(arc')):
+    """(start, end) of the track or via block of CONTENT whose uuid is UUID,
+    or None."""
+    from kicad_writer import _sexpr_block_end
+    k = content.find(f'(uuid "{uuid}")')
+    if k < 0:
+        return None
+    a = max(content.rfind(kind, 0, k) for kind in kinds)
+    if a < 0:
+        return None
+    e = _sexpr_block_end(content, a)
+    return (a, e) if e > k else None
+
+
 def take_up_laid(ch, before, after, names, tag, parent, said=None, within=None):
-    """The board AFTER with the tracks and vias of the nets NAMES that BEFORE
-    did not have (by uuid) taken out -- the copper one step laid for them --
-    written as the chain's next board (siblings carried, named for TAG), its
-    path returned; AFTER itself when the step laid them nothing. Said as a
-    decision about PARENT, the step whose copper it takes up, so the
-    Autorouter tab shows it on that step's row (a decision is matched to a
-    row by its tag). SAID(nets, tracks, vias): the decision's words, when the
-    copper is not the pair step's single-ended fallback's. WITHIN (x0, y0,
-    x1, y1): only a via in the box, and a track with an end in it."""
+    """The board AFTER with the nets NAMES returned to the copper BEFORE gave
+    them -- the copper one step laid for them taken out -- written as the
+    chain's next board (siblings carried, named for TAG), its path returned;
+    AFTER itself when the step laid them nothing. What the step laid is the
+    tracks and vias BEFORE did not have (by uuid), and those it CHANGED: a
+    track or via BEFORE has (its uuid) that stands in AFTER at another place,
+    on another layer or at another size is put back as BEFORE has it. Taken
+    up without it, the added half of a change went and the changed half
+    stayed: a stub the step moved to another layer, with the via it added
+    in the pad to reach it, kept the layer and lost the via, and stood cut
+    off its pad. Said as a decision about PARENT, the step whose copper it
+    takes up, so the Autorouter tab shows it on that step's row (a decision
+    is matched to a row by its tag). SAID(nets, tracks, vias): the decision's
+    words, when the copper is not the pair step's single-ended fallback's.
+    WITHIN (x0, y0, x1, y1): only a via in the box, and a track with an end
+    in it."""
     import contextlib
     import io as _io
     from copy_board import copy_board
@@ -1957,12 +1978,27 @@ def take_up_laid(ch, before, after, names, tag, parent, said=None, within=None):
     ids = {i for i, n in pa.nets.items() if n.name in set(names)}
     segs = [s for s in pa.segments if s.net_id in ids and s.uuid and s.uuid not in had]
     vias = [v for v in pa.vias if v.net_id in ids and v.uuid and v.uuid not in had]
+
+    def where(x):
+        if hasattr(x, 'start_x'):
+            return (round(x.start_x, 6), round(x.start_y, 6), round(x.end_x, 6), round(x.end_y, 6),
+                    x.layer, round(x.width, 6))
+        return (round(x.x, 6), round(x.y, 6), round(x.size, 6), round(x.drill, 6), tuple(x.layers))
+    was = {x.uuid: x for x in list(pb.segments) + list(pb.vias) if x.uuid}
+    changed = [(x, was[x.uuid]) for x in list(pa.segments) + list(pa.vias)
+               if x.net_id in ids and x.uuid and x.uuid in was
+               and type(x) is type(was[x.uuid]) and where(x) != where(was[x.uuid])]
     if within:
         def inside(x, y):
             return within[0] <= x <= within[2] and within[1] <= y <= within[3]
+
+        def in_box(x):
+            return inside(x.x, x.y) if not hasattr(x, 'start_x') else \
+                inside(x.start_x, x.start_y) or inside(x.end_x, x.end_y)
         segs = [s for s in segs if inside(s.start_x, s.start_y) or inside(s.end_x, s.end_y)]
         vias = [v for v in vias if inside(v.x, v.y)]
-    if not segs and not vias:
+        changed = [(x, b) for x, b in changed if in_box(x) or in_box(b)]
+    if not segs and not vias and not changed:
         return after
     with open(after, encoding='utf-8') as fh:
         content = fh.read()
@@ -1970,6 +2006,18 @@ def take_up_laid(ch, before, after, names, tag, parent, said=None, within=None):
                    if board_uses_name_nets(content) else None)
     content, n_s = remove_segments_from_content(content, segs, names_by_id)
     content, n_v = remove_vias_from_content(content, vias, names_by_id)
+    if changed:
+        with open(before, encoding='utf-8') as fh:
+            content_b = fh.read()
+        for x, _b in changed:
+            ab, bb = _copper_block(content, x.uuid), _copper_block(content_b, x.uuid)
+            if ab and bb:
+                content = content[:ab[0]] + content_b[bb[0]:bb[1]] + content[ab[1]:]
+                if hasattr(x, 'start_x'):
+                    n_s += 1
+                else:
+                    n_v += 1
+        segs = segs + [x for x, _b in changed]
     ch.end_step()
     ch.n += 1
     out = os.path.join(ch.work, f'step{ch.n:02d}_{tag}.kicad_pcb')

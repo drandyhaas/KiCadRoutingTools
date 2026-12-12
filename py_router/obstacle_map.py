@@ -1579,6 +1579,157 @@ def _rasterize_polygon_box(poly_points, coord: GridCoord, margin: float, clip_bo
     return result
 
 
+def _polygon_convex_corners(poly) -> "np.ndarray":
+    """(K, 2) float64: the vertices where a closed polygon's outline turns
+    OUTWARD -- its convex corners. A repeated point is no corner, nor is a
+    point on a straight run; a degenerate polygon (no area) is all corners."""
+    P = np.asarray(poly, dtype=np.float64).reshape(-1, 2)
+    if len(P) == 0:
+        return P
+    P = P[np.any(P != np.roll(P, 1, axis=0), axis=1)]
+    if len(P) < 3:
+        return P
+    x, y = P[:, 0], P[:, 1]
+    area2 = float(np.sum(x * np.roll(y, -1) - np.roll(x, -1) * y))
+    if area2 == 0.0:
+        return P
+    e_in = P - np.roll(P, 1, axis=0)
+    e_out = np.roll(P, -1, axis=0) - P
+    turn = e_in[:, 0] * e_out[:, 1] - e_in[:, 1] * e_out[:, 0]
+    return P[turn * area2 > 0.0]
+
+
+def _steps_to_polygon_distance(ax, ay, bx, by, poly) -> "np.ndarray":
+    """(K,) the least distance from each segment (ax, ay)-(bx, by) to the
+    closed polygon's outline: 0 where a segment crosses it."""
+    P = np.asarray(poly, dtype=np.float64).reshape(-1, 2)
+    px, py = P[:, 0][None, :], P[:, 1][None, :]
+    qx, qy = np.roll(P[:, 0], -1)[None, :], np.roll(P[:, 1], -1)[None, :]
+    ax, ay, bx, by = ax[:, None], ay[:, None], bx[:, None], by[:, None]
+
+    def _pt_seg(x, y, x1, y1, x2, y2):
+        dx, dy = x2 - x1, y2 - y1
+        ll = dx * dx + dy * dy
+        t = ((x - x1) * dx + (y - y1) * dy) / np.where(ll > 0.0, ll, 1.0)
+        t = np.clip(np.where(ll > 0.0, t, 0.0), 0.0, 1.0)
+        return np.hypot(x - (x1 + t * dx), y - (y1 + t * dy))
+
+    d = np.minimum(np.minimum(_pt_seg(ax, ay, px, py, qx, qy), _pt_seg(bx, by, px, py, qx, qy)),
+                   np.minimum(_pt_seg(px, py, ax, ay, bx, by), _pt_seg(qx, qy, ax, ay, bx, by)))
+
+    def _orient(x1, y1, x2, y2, x3, y3):
+        return (x2 - x1) * (y3 - y1) - (y2 - y1) * (x3 - x1)
+    crosses = ((_orient(ax, ay, bx, by, px, py) * _orient(ax, ay, bx, by, qx, qy) < 0.0)
+               & (_orient(px, py, qx, qy, ax, ay) * _orient(px, py, qx, qy, bx, by) < 0.0))
+    return np.where(crosses, 0.0, d).min(axis=1)
+
+
+#: The router's moves: a step to each of the 8 neighbouring cells.
+_GRID_STEPS = ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1))
+
+
+#: polygon_pad_track_mask's cells closed past the exact keep-out, per (polygon, grid, reach, buffer): a route asks
+#: for the same few keys thousands of times (one call per pad per map build), and they are few cells or none. LRU.
+_POLY_TRACK_MORE: "OrderedDict[tuple, np.ndarray]" = OrderedDict()
+_POLY_TRACK_MORE_CAP = 16384
+
+
+def _polygon_track_more(poly, g, margin, extra, band, gx_lo, gy_lo, nx, ny, mask, edist) -> "np.ndarray":
+    """The raster indices polygon_pad_track_mask closes past the exact keep-out `mask`: round each convex corner by
+    `extra`, then the nearer end of every step between two open cells that passes inside `margin`."""
+    more = np.zeros(mask.size, dtype=bool)
+    if extra > 0.0:
+        ring = np.flatnonzero(~mask & (edist < margin + extra - GRID_TIE_EPS))
+        corners = _polygon_convex_corners(poly) if ring.size else ()
+        if len(corners):
+            gy_off, gx_off = np.divmod(ring, nx)
+            cx = (gx_off + gx_lo).astype(np.float64) * g
+            cy = (gy_off + gy_lo).astype(np.float64) * g
+            r2 = (margin + extra - GRID_TIE_EPS) ** 2
+            near = np.zeros(ring.size, dtype=bool)
+            for k in range(0, len(corners), 256):
+                V = corners[k:k + 256]
+                d2 = (cx[:, None] - V[None, :, 0]) ** 2 + (cy[:, None] - V[None, :, 1]) ** 2
+                near |= (d2 < r2).any(axis=1)
+            more[ring[near]] = True
+    shut = mask | more
+    cand = np.flatnonzero(~shut & (edist < band))
+    if cand.size:
+        cy_off, cx_off = np.divmod(cand, nx)
+        for dx, dy in _GRID_STEPS:
+            jx, jy = cx_off + dx, cy_off + dy
+            ok = (jx >= 0) & (jx < nx) & (jy >= 0) & (jy < ny)
+            i, j = cand[ok], jy[ok] * nx + jx[ok]
+            ok = ~shut[j]
+            i, j = i[ok], j[ok]
+            if not i.size:
+                continue
+            iy, ix = np.divmod(i, nx)
+            ax = (ix + gx_lo).astype(np.float64) * g
+            ay = (iy + gy_lo).astype(np.float64) * g
+            d = _steps_to_polygon_distance(ax, ay, ax + dx * g, ay + dy * g, poly)
+            bad = d < margin - GRID_TIE_EPS
+            # the end nearer the outline (both on a tie) -- every intruding
+            # step is met from that end, which lies in `cand`
+            more[i[bad & (edist[i] <= edist[j])]] = True
+            more[j[bad & (edist[j] <= edist[i])]] = True
+    idx = np.flatnonzero(more)
+    idx.setflags(write=False)
+    return idx
+
+
+def polygon_pad_track_mask(poly, coord: GridCoord, margin: float, corner_buffer: float):
+    """A custom pad polygon's TRACK keep-out on the grid: ``(gx_lo, gy_lo,
+    nx, mask)`` in `_rasterize_polygon_box`'s layout (read the cells with
+    `_box_masked_cells`), or None for an empty raster.
+
+    A cell is closed where its centre is inside the polygon or nearer its
+    outline than `margin` -- and where a STEP the router can take from it, to
+    a neighbouring cell that is open, passes nearer the outline than `margin`
+    (the step's end nearer the polygon is closed). The router's search takes a
+    base-width track's step on its end cells alone, so a diagonal step between
+    two centres the exact keep-out leaves open can pass nearer a corner than
+    either centre -- 1.8 um inside a 0.09 mm clearance at a 0.1 mm grid,
+    measured, and KiCad grades it. Every step is measured, so the one row of
+    cells a track runs along between two fine-pitch pads, whose every step
+    clears both, stays open.
+
+    `corner_buffer` is the buffer the other pad shapes carry on this map: half
+    a cell is the step's own reach, measured here; what it holds beyond that
+    (a diff-pair centreline map's allowance for its legs' sub-grid offset) is
+    kept as a buffer round each CONVEX corner. Along a straight edge the
+    distance changes linearly over a step and a concave corner pulls no outline
+    toward it, so a comb's finger channels (#188) keep their exact width."""
+    g = coord.grid_step
+    if corner_buffer <= 0.0:
+        gx_lo, gy_lo, nx, _ny, inside, edist = _rasterize_polygon_box(poly, coord, margin)
+        if inside is None:
+            return None
+        return gx_lo, gy_lo, nx, inside | (edist <= margin - GRID_TIE_EPS)
+    extra = max(corner_buffer - 0.5 * g, 0.0)
+    # The end of an intruding step nearer the outline lies within half a
+    # diagonal step (0.71 cell) of its closest approach; its other end one
+    # step further.
+    band = margin + extra + 0.75 * g
+    reach = band + 1.5 * g
+    gx_lo, gy_lo, nx, ny, inside, edist = _rasterize_polygon_box(poly, coord, reach)
+    if inside is None:
+        return None
+    mask = inside | (edist <= margin - GRID_TIE_EPS)
+    key = (np.asarray(poly, dtype=np.float64).tobytes(), g, margin, corner_buffer)
+    more = _POLY_TRACK_MORE.get(key)
+    if more is None:
+        more = _polygon_track_more(poly, g, margin, extra, band, gx_lo, gy_lo, nx, ny, mask, edist)
+        _POLY_TRACK_MORE[key] = more
+        while len(_POLY_TRACK_MORE) > _POLY_TRACK_MORE_CAP:
+            _POLY_TRACK_MORE.popitem(last=False)
+    else:
+        _POLY_TRACK_MORE.move_to_end(key)
+    if more.size:
+        mask[more] = True
+    return gx_lo, gy_lo, nx, mask
+
+
 def _rasterize_polygon(poly_points, coord: GridCoord, margin: float, clip_bounds=None):
     """Compat wrapper: :func:`_rasterize_polygon_box` with the gx/gy meshgrid
     materialized, as ``(gx_flat, gy_flat, inside, edge_dist)`` (or four ``None``
@@ -5824,12 +5975,21 @@ def _add_pad_obstacle(obstacles: GridObstacleMap, pad, coord: GridCoord,
         on_copper = any(l.endswith('.Cu') for l in expanded_layers)
         via_margin = (config.via_size / 2 + _via_clr(expanded_layers) + extra_clearance
                       + config.via_hole_extra(_via_clr(expanded_layers), pad=pad))
+        # the track keep-out's corner buffer, as the other pad shapes' below
+        # (a via stands at a cell centre, so the via keep-out needs none)
+        poly_corner_buffer = config.grid_step * (0.75 if extra_clearance > 0 else 0.5)
 
         def _emit(poly, m, via_pass, layer_idxs=None):
-            gx_lo, gy_lo, nx, ny, inside, edist = _rasterize_polygon_box(poly, coord, m)
-            if inside is None:
-                return
-            mask = inside | (edist <= m - GRID_TIE_EPS)
+            if via_pass:
+                gx_lo, gy_lo, nx, ny, inside, edist = _rasterize_polygon_box(poly, coord, m)
+                if inside is None:
+                    return
+                mask = inside | (edist <= m - GRID_TIE_EPS)
+            else:
+                _raster = polygon_pad_track_mask(poly, coord, m, poly_corner_buffer)
+                if _raster is None:
+                    return
+                gx_lo, gy_lo, nx, mask = _raster
             if not mask.any():
                 return
             gxs, gys = _box_masked_cells(gx_lo, gy_lo, nx, mask)
