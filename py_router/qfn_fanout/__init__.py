@@ -290,6 +290,37 @@ def pad_has_stub_escape(pad, segments, vias, part_hull, layer, copper_layers) ->
 SERVED_IN_RUN = ('served-in-run',)
 
 
+class _LazySites:
+    """#qfn-joint: a site generator cached as it is consumed, so the joint
+    side search scans each pad's static tests at most once and never further
+    than its deepest visit."""
+
+    def __init__(self, gen):
+        self._gen, self._seen = gen, []
+
+    def __iter__(self):
+        i = 0
+        while True:
+            if i < len(self._seen):
+                yield self._seen[i]
+            elif self._gen is None:
+                return
+            else:
+                nxt = next(self._gen, None)
+                if nxt is None:
+                    self._gen = None
+                    return
+                self._seen.append(nxt)
+                yield nxt
+            i += 1
+# #qfn-joint: via site tests (each a `site_clears_run` call, accepted or
+# rejected, the precheck included) per pad of a side the joint side search
+# may spend before the greedy result stands. A work bound, not a geometric
+# limit: it caps the search at about this x pads x the cost of one greedy
+# trial's site test, however many ladder rungs re-run the side.
+_JOINT_SITE_TESTS_PER_PAD = 10
+
+
 def underpad_pad_counts(ref: str) -> Dict:
     """The last via-drop's per-PAD ledger (#1804), as the CLI's JSON_SUMMARY
     and the fanout tab's completion message carry it; {} when the run
@@ -1803,7 +1834,11 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
             return outward + axis
         return axis + outward
 
-    def place_pin(pi, mode, placed):
+    def static_sites(pi, mode):
+        # #qfn-joint: `pin_sites` split in two. This half yields every via
+        # site of `pi` that passes the tests NOT reading this run's output
+        # (stub vs the board map and erased copper), in preference order, as
+        # (vx, vy, reuse); `site_clears_run` is the half that does.
         ex, ey = pi.escape_direction
         px, py = pi.pad.global_x, pi.pad.global_y
         _om, _ocfg = _obstacles_for(pi.pad.net_id)          # #1529
@@ -1847,23 +1882,39 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
             # regardless.
             if (stub_layer_idx is None or
                     _om.line_clear(px, py, _rvx, _rvy, stub_layer, _ocfg)) \
-                    and stub_clears_erased(px, py, _rvx, _rvy, pi.pad.net_id) \
-                    and not run_output_conflict(
-                        _rvx, _rvy, pi.pad.net_id, placed, px, py,
-                        via_size=via_size, via_drill=via_drill,
-                        clearance=clearance, track_width=track_width,
-                        hole_to_hole=_h2h, adds_via=False,
-                        pair_clearance=_pc if _priced else None):
-                return (_rvx, _rvy)
+                    and stub_clears_erased(px, py, _rvx, _rvy, pi.pad.net_id):
+                yield (_rvx, _rvy, True)
         for d in candidate_offsets(pi.pad_width, mode):
             vx, vy = snap(px + ex * d), snap(py + ey * d)
             stub_ok = (stub_layer_idx is None or
                        _om.line_clear(px, py, vx, vy, stub_layer, _ocfg))
             if stub_ok \
-                    and stub_clears_erased(px, py, vx, vy, pi.pad.net_id) \
-                    and via_clears(vx, vy, pi.pad.net_id, placed, px, py):
-                return (vx, vy)
-        return None
+                    and stub_clears_erased(px, py, vx, vy, pi.pad.net_id):
+                yield (vx, vy, False)
+
+    def site_clears_run(pi, site, placed):
+        vx, vy, reuse = site
+        px, py = pi.pad.global_x, pi.pad.global_y
+        if reuse:
+            return not run_output_conflict(
+                vx, vy, pi.pad.net_id, placed, px, py,
+                via_size=via_size, via_drill=via_drill,
+                clearance=clearance, track_width=track_width,
+                hole_to_hole=_h2h, adds_via=False,
+                pair_clearance=_pc if _priced else None)
+        return via_clears(vx, vy, pi.pad.net_id, placed, px, py)
+
+    def pin_sites(pi, mode, placed, sites=None):
+        # Every legal via site of `pi` against `placed`, in preference
+        # order: `place_pin` takes the first, the joint side search
+        # (#qfn-joint) backtracks through the rest over `sites`, its cached
+        # `static_sites` list.
+        for site in (static_sites(pi, mode) if sites is None else sites):
+            if site_clears_run(pi, site, placed):
+                yield (site[0], site[1])
+
+    def place_pin(pi, mode, placed):
+        return next(pin_sites(pi, mode, placed), None)
 
     def stub_blocker(px, py, vx, vy, net_id):
         """#1981: a name for what refused a pad-to-via stub, for the drop
@@ -1916,6 +1967,87 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
                 seen[why[0] if why else 'the via test'] += 1
         return seen, len(sites)
 
+    def served_in_run(pad, placed):
+        return any(n == pad.net_id and endpoint_on_pad(pad, vx, vy, POSITION_TOLERANCE)
+                   for vx, vy, n, _px, _py in placed)
+
+    def joint_side(pis, committed, need):
+        """#qfn-joint: the side's via sites chosen TOGETHER. The greedy configs
+        give each pad its first legal site in one fixed order, so a pad that
+        took the rung its neighbour needed leaves that neighbour without one,
+        although an assignment escaping both exists (a pad between two others
+        whose only sites are rungs it could also have avoided). Backtracks in
+        side order over every pad's legal sites (each tested by `pin_sites`
+        against the board and everything placed before it, the same tests as
+        `trial`), nearest first, cutting every branch that can no longer
+        place `need` pads, so only an assignment placing `need` or more is
+        returned (idx->pos|None), else None. Runs only on a side the greedy configs left short, so a
+        side they escape fully is unchanged. `budget` caps the via site tests
+        (every branch point pays at least one; the search is exponential in
+        the worst case); when it runs out, the best greedy result stands."""
+        n = len(pis)
+        # A pad with no legal site against the committed vias alone has none
+        # once more vias are placed, so it can only be served in-run by a
+        # same-net pad. reach[i] = pads from i on that may still escape; a
+        # branch that cannot reach `need` is cut.
+        nets = [p.pad.net_id for p in pis]
+        sites = [_LazySites(static_sites(p, 'near')) for p in pis]
+        budget = [_JOINT_SITE_TESTS_PER_PAD * n]
+
+        def legal(i, placed):
+            # `pin_sites` over the cached static sites, every run test paid
+            # from `budget`; stops when it runs out.
+            for site in sites[i]:
+                if budget[0] <= 0:
+                    return
+                budget[0] -= 1
+                if site_clears_run(pis[i], site, placed):
+                    yield (site[0], site[1])
+
+        can = [nets.count(nets[i]) > 1
+               or next(legal(i, committed), None) is not None
+               for i in range(n)]
+        reach = [0] * (n + 1)
+        for i in range(n - 1, -1, -1):
+            reach[i] = reach[i + 1] + can[i]
+        if reach[0] < need or budget[0] <= 0:
+            return None
+
+        def rec(i, placed, got_n, res):
+            if i == n:
+                # The cut below lets a last pad with no site through at
+                # need-1; such a leaf ties the greedy result and must not
+                # replace it.
+                return dict(res) if got_n >= need else None
+            if budget[0] <= 0 or got_n + reach[i] < need:
+                return None
+            pad = pis[i].pad
+            if served_in_run(pad, placed):
+                res[i] = SERVED_IN_RUN
+                got = rec(i + 1, placed, got_n + 1, res)
+                del res[i]
+                return got
+            if can[i]:
+                for pos in legal(i, placed):
+                    res[i] = pos
+                    placed.append((pos[0], pos[1], pad.net_id,
+                                   pad.global_x, pad.global_y))
+                    got = rec(i + 1, placed, got_n + 1, res)
+                    placed.pop()
+                    del res[i]
+                    if got is not None:
+                        return got
+                    if budget[0] <= 0:
+                        return None
+            if budget[0] <= 0:
+                return None
+            res[i] = None
+            got = rec(i + 1, placed, got_n, res)
+            del res[i]
+            return got
+
+        return rec(0, list(committed), 0, {})
+
     def trial(pis, order, mode_fn, committed):
         # Greedily place a side under one configuration; return idx->pos|None.
         placed = list(committed)
@@ -1927,9 +2059,7 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
             # there is refused on hole-to-hole and read as a dropped pad.
             # The CENTRE, not the barrel: the commit loop may clamp that via
             # to its own pad's edge, and any size of it still lands here.
-            _p = pis[idx].pad
-            if any(n == _p.net_id and endpoint_on_pad(_p, vx, vy, POSITION_TOLERANCE)
-                   for vx, vy, n, _px, _py in placed):
+            if served_in_run(pis[idx].pad, placed):
                 results[idx] = SERVED_IN_RUN
                 continue
             pos = place_pin(pis[idx], mode_fn(idx), placed)
@@ -1970,6 +2100,7 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
         by_side[pi.side].append(pi)
 
     n_alt = 0
+    n_joint = 0
     for _si, (side, pis) in enumerate(by_side.items()):
         _prog(_si + 1, len(by_side),
               f"placing via drops, side {side} ({len(pis)} pin(s))")
@@ -1984,6 +2115,14 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
                 best, best_n, best_ci = results, n_placed, ci
             if best_n == len(pis):
                 break
+        if best_n < len(pis) and not env_knobs.QFN_UNDERPAD_NO_ALT_STAGGER:
+            # #qfn-joint: one more escaped pad than the best config, or none.
+            joint = joint_side(pis, placed_global, best_n + 1)
+            if joint is not None:
+                best = joint
+                best_n = sum(1 for v in joint.values() if v is not None)
+                best_ci = 0
+                n_joint += 1
         if best_ci != 0:
             n_alt += 1
         # Commit the winning configuration.
@@ -2071,7 +2210,8 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
     print(f"  Underpad via-drop: {len(vias)} vias placed, {len(dropped)} dropped "
           f"(pitch {pitch:.2f}, via {via_size:.2f}, stagger {stagger:.3f} mm"
           f"{', via-in-pad' if allow_via_in_pad else ''}"
-          f"{f', {n_alt} side(s) used an alternative stagger' if n_alt else ''})")
+          f"{f', {n_alt} side(s) used an alternative stagger' if n_alt else ''}"
+          f"{f', {n_joint} side(s) used the joint search' if n_joint else ''})")
     dropped_blockers = []
     if dropped:
         print(f"    dropped (no clear via offset): {dropped}")
