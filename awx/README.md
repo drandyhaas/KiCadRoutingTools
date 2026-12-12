@@ -1757,6 +1757,14 @@ python3 tests/stress/bus_boards.py --cases kintex,h616 --set GROUP_ENDS_LATTICE=
   away from the source, every nearer escape standing on one taken before it
   -- takes a cheaper one, and the lanes that stood on it move along the row
   in their turn; kept where the bus's ends cost less in all.
+- **A pair at a row part** takes its stubs, straight out of two pins side by
+  side. Where they do not serve it -- a part in front of its pins leaves the
+  pair no room past their ends, and a leg has no end or one turned away from
+  the source -- it takes **escapes with a via, its two legs together**: on
+  one layer, their exits side by side as their pads stand (no farther apart,
+  in the pads' order), the cheapest such two clear of the board's copper, of
+  the ends taken and of each other. Neither leg is then chosen again alone
+  (`tests/test_622_lattice_pair_row_ends.py`).
 - **Two buses' lanes that meet round the array they share** are priced as
   the group's own model counts them (`group_ends.between_rows`): a lane runs
   round the array from its exit to where it is headed, the way that does not
