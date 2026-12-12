@@ -2748,17 +2748,45 @@ def _route(board, out, src, dest, k, rounds, inproc, log, run_rules, json_out=No
     by_name_ = {nn_.name: nn_ for nn_ in pcb.nets.values() if nn_.name}
     keep_ = {p_.component_ref for p_ in pull_pads} | {
         q_.component_ref for n_ in names if n_ in by_name_ for q_ in by_name_[n_].pads}
-    for d in ([] if group else dests):
-        clear_row_escapes(base, d, names, sorted(keep_ - {src, d}), work, log)
     # (THE LATTICE'S CAPTURE, GROUP_ENDS_LATTICE=1 under ENDS_CAPTURE: the group's lattice reads each net's pads, the
     # bus's frame and a row part's escapes -- none of the source's fanout -- so the capture is written from the base
     # board here and the run ends: lattice_capture)
-    if not group and awx_settings.get('ENDS_CAPTURE') and awx_settings.group_ends_lattice():
+    lattice_cap = bool(not group and awx_settings.get('ENDS_CAPTURE') and awx_settings.group_ends_lattice())
+    # (...and A PAIR'S ROOM PAST ITS STUBS' ENDS IS READ ON THE BOARD AS THE GROUP PREPARES IT: the lattice lays its
+    # ends on the group's board -- the passives beside a fine-pitch row part moved off its whole fan-out zone
+    # (group_ends.row_zone) -- where the base board here has them off the stubs and the vias at their ends alone. A
+    # pair's stub is offered only with room for the pair past its end (fanout_from_plan.pair_exit_clear), which
+    # reaches into that zone: a resistor in front of two pins, which the group's own preparation then moved aside,
+    # cost both legs of a pair their stubs for a part no longer there, and one leg was left no end. The room is read
+    # on a copy of the base prepared as the group prepares its board; the rest of the menu on the base as before)
+    room = None
+    if lattice_cap:
+        import escape_moves as em_
+        import pairs as pairs_
+        if any(em_.row_part(pcb.footprints[d]) for d in dests) and pairs_.pair_names([short(n) for n in names]):
+            import shutil
+            room = os.path.join(work, 'room.kicad_pcb')
+            shutil.copyfile(base, room)
+            fp.copy_pro(base, room)
+    for d in ([] if group else dests):
+        clear_row_escapes(base, d, names, sorted(keep_ - {src, d}), work, log)
+    if room is not None:
+        import group_ends as _ge
+        os.makedirs(os.path.join(work, 'room'), exist_ok=True)
+        moved_ = sorted({r_ for d in dests for r_ in clear_row_escapes(
+            room, d, names, sorted(keep_ - {src, d}), os.path.join(work, 'room'), lambda *a_: None,
+            zone=_ge.row_zone)})
+        if moved_:
+            log(f'  the pairs\' room past their stubs read with {len(moved_)} passive(s) off the row parts\' fan-out '
+                f'zones, as the group prepares its board: ' + ', '.join(moved_))
+        else:
+            room = None
+    if lattice_cap:
         import lattice_capture
         rc_ = lattice_capture.capture(base, src, dest, names, short,
                                       {**awx_settings.environ(), **(settings or {}), **STEP_SETTINGS,
                                        _rules.SETTING: _rules.as_setting(run_rules),
-                                       'ROUND_EDITS_BUS': f'{src}:{dest}'}, work, log)
+                                       'ROUND_EDITS_BUS': f'{src}:{dest}'}, work, log, room=room)
         raise SystemExit(rc_)
 
     # 2. the source fanned out, the project floor, the ladder

@@ -1802,7 +1802,13 @@ python3 tests/stress/bus_boards.py --cases kintex,h616 --set GROUP_ENDS_LATTICE=
   pads, the bus's frame and a row part's escapes -- none of the source's
   fanout -- so under this setting a bus's capture is its plan state built on
   its base board, each ball given a stub of no reach in memory: no comb, no
-  rescue of refused balls, no passives moved, no pairs planned again.
+  rescue of refused balls, no passives moved, no pairs planned again. A
+  pair's room past its stubs' ends alone is read on that board prepared as
+  the group prepares its own -- the passives off a fine-pitch row part's
+  whole fan-out zone (`group_ends.row_zone`), not off its stubs and the vias
+  at their ends alone: the lattice lays its ends on the group's board, a
+  pair's stub is offered only with that room, and a passive the group then
+  moves aside stood in it (`tests/test_622_lattice_pair_room_board.py`).
 
 Measured with the command above (one board a run; the first four at once on
 one machine, the fifth alone):
