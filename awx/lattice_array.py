@@ -1064,6 +1064,136 @@ def twin_area(pcb, ref, rules):
     return shapely.union_all(parts)
 
 
+# (A FACING PIN'S EXIT: a pin in a row of another row part close by (qfn_geometry), whose net has another pad and none
+# of its own copper on the pad yet, is fanned after this part -- and where a pin beside it stands nearer than a track
+# and a clearance either side, its way out is past its pad's outer end alone. Where that end faces this lattice, a
+# lattice laid first filled the room in front with its vias and with tracks on the pin's layer, and the pin's lane,
+# laid later, had no way. Each such pin keeps an EXIT (facing_exits): a band a track wide straight out of its pad,
+# kept from every via of this lattice and from its tracks on the pin's layer, a clearance and a half track off -- room
+# for one track of the step's width with a clearance either side --; deep enough for the pin's lane to drop a via past
+# its row (a clearance and a via), or, in less room, to turn along it (a clearance and a track). THE ROOM IN FRONT, up
+# to the nearest pad of another part across the band -- this part's own pins facing it across a gap --, is shared: the
+# exit takes half of it less half a clearance, no more, and the rest is this lattice's. A pin whose half holds no turn
+# keeps no exit: the room is left to the lattice laid now. The exits of two parts facing each other meet nowhere, each
+# in its own half. FACING_EXITS 0: none kept)
+FACING_EXITS = 1
+
+
+def _row_geometry(pcb, r_):
+    """qfn_geometry of part `r_`, memoised on the board"""
+    memo = pcb.__dict__.setdefault('_row_geometry', {})
+    if r_ not in memo:
+        memo[r_] = qfn_geometry(pcb.footprints[r_])
+    return memo[r_]
+
+
+def facing_exits(pcb, ref, rules, box, skip=()):
+    """THE FACING PINS' EXITS round part `ref`'s lattice (this module's note above), the lattice inside `box` (x0, y0,
+    x1, y1): [(layer, the band -- a shapely box --, part, pad number, depth)], one each pin of another row part but those
+    in `skip` (stacked twins: twin_area keeps their room) whose band meets the box"""
+    import shapely
+    from check_drc import point_to_pad_distance, segment_to_pad_copper_distance
+    w = max(rules['fan_track'], rules['track'])
+    clr, via = rules['clearance'], rules['via_size']
+    turn, need = clr + w, clr + via
+    cu = set(pcb.board_info.copper_layers)
+    bx0, by0, bx1, by1 = box
+    m_ = need + 2.0                                     # (a row part this near the box may face it)
+    cand = []
+    for r_, fp in pcb.footprints.items():
+        if r_ == ref or r_ in skip or not fp.pads:
+            continue
+        if min(p.global_x for p in fp.pads) > bx1 + m_ or max(p.global_x for p in fp.pads) < bx0 - m_ \
+                or min(p.global_y for p in fp.pads) > by1 + m_ or max(p.global_y for p in fp.pads) < by0 - m_:
+            continue
+        g = _row_geometry(pcb, r_)
+        if g is not None:
+            cand.append((r_, g))
+    if not cand:
+        return []
+    # (the copper of each net round the box -- a pin with its net's copper on it is fanned already)
+    near_ = lambda x, y: bx0 - m_ <= x <= bx1 + m_ and by0 - m_ <= y <= by1 + m_     # noqa: E731
+    seg_by, via_by = collections.defaultdict(list), collections.defaultdict(list)
+    for s in pcb.segments:
+        if s.net_id and not (min(s.start_x, s.end_x) > bx1 + m_ or max(s.start_x, s.end_x) < bx0 - m_
+                             or min(s.start_y, s.end_y) > by1 + m_ or max(s.start_y, s.end_y) < by0 - m_):
+            seg_by[s.net_id].append(s)
+    for v in pcb.vias:
+        if v.net_id and near_(v.x, v.y):
+            via_by[v.net_id].append(v)
+    # (every other part's pad round the box, each by its copper's extent: what stands in front of a band)
+    pads_ = [(p, p.global_x - p.size_x / 2, p.global_y - p.size_y / 2, p.global_x + p.size_x / 2, p.global_y + p.size_y / 2)
+             for fp in pcb.footprints.values() for p in fp.pads if p.size_x > 0 and p.size_y > 0 and near_(p.global_x, p.global_y)]
+    out = []
+    for r_, g in cand:
+        for f, ps in g['faces'].items():
+            a, c = _NRM[f]
+            # (a pin whose sides its row closes: a pin beside it nearer than a track and a clearance either side)
+            ax_ = 'global_y' if a else 'global_x'
+            sz_ = 'size_y' if a else 'size_x'
+            row = sorted(ps, key=lambda q: getattr(q, ax_))
+            gap = {}
+            for q1, q2 in zip(row, row[1:]):
+                d_ = abs(getattr(q2, ax_) - getattr(q1, ax_)) - (getattr(q1, sz_) + getattr(q2, sz_)) / 2
+                gap[id(q1)] = min(gap.get(id(q1), 9e9), d_)
+                gap[id(q2)] = min(gap.get(id(q2), 9e9), d_)
+            for p in ps:
+                if p.drill or not p.net_id or p.net_id not in pcb.nets or len(pcb.nets[p.net_id].pads) < 2 \
+                        or gap.get(id(p), 9e9) >= w + 2 * clr - 1e-9:
+                    continue
+                lay = next((l_ for l_ in p.layers if l_ in cu), None)
+                if lay is None:
+                    continue
+                if any(s.layer == lay and segment_to_pad_copper_distance(s.start_x, s.start_y, s.end_x, s.end_y, p) <= s.width / 2 + 1e-6
+                       for s in seg_by.get(p.net_id, ())) \
+                        or any(point_to_pad_distance(v.x, v.y, p) <= v.size / 2 + 1e-6 for v in via_by.get(p.net_id, ())):
+                    continue
+                # (the room in front: the nearest pad of another part across the band and a track and a clearance
+                # either side, straight out of the pin's outer end)
+                ex, ey = p.global_x + a * p.size_x / 2, p.global_y + c * p.size_y / 2
+                lat = w / 2 + clr
+                room = 9e9
+                for q, qx0, qy0, qx1, qy1 in pads_:
+                    if q.component_ref == r_:
+                        continue
+                    if a:
+                        if qy1 <= p.global_y - lat or qy0 >= p.global_y + lat:
+                            continue
+                        t_ = (qx0 - ex) if a > 0 else (ex - qx1)
+                    else:
+                        if qx1 <= p.global_x - lat or qx0 >= p.global_x + lat:
+                            continue
+                        t_ = (qy0 - ey) if c > 0 else (ey - qy1)
+                    if t_ > -1e-9:
+                        room = min(room, t_)
+                depth = min(need, (room - clr) / 2)
+                if depth < turn - 1e-9:
+                    continue
+                x1_, y1_ = ex + a * depth, ey + c * depth
+                band = shapely.box(min(ex, x1_), p.global_y - w / 2, max(ex, x1_), p.global_y + w / 2) if a else \
+                    shapely.box(p.global_x - w / 2, min(ey, y1_), p.global_x + w / 2, max(ey, y1_))
+                b0, b1, b2, b3 = band.bounds
+                if b0 > bx1 or b2 < bx0 or b1 > by1 or b3 < by0:
+                    continue
+                out.append((lay, band, r_, p.pad_number, round(depth, 4)))
+    return out
+
+
+def exit_refusals(exits, tracks, vias, clr):
+    """what of `tracks` and `vias` (the writer's dicts) stands in an exit of `exits` (facing_exits) -- a track on the
+    exit's layer nearer its band than its half and the clearance `clr`, a via on any layer nearer than its half and
+    it: [why], one an exit"""
+    import shapely
+    out = []
+    for lay, band, r_, pn, _d in exits:
+        if any(t.get('layer') == lay and band.distance(shapely.LineString([t['start'], t['end']])) < t['width'] / 2 + clr - 1e-6
+               for t in tracks):
+            out.append(f'a track on {lay} in the exit kept for {r_}.{pn}')
+        elif any(band.distance(shapely.Point(v['x'], v['y'])) < v['size'] / 2 + clr - 1e-6 for v in vias):
+            out.append(f'a via in the exit kept for {r_}.{pn}')
+    return out
+
+
 class QfnArray(Array):
     """A ROW PART'S LATTICE: the rectangle from its middle out to a BOUNDARY some way past its pads, a uniform lattice
     -- FINE, m points between two via sites, m an even split of the pin pitch near the run's grid (2 m points a pitch:
@@ -1231,6 +1361,11 @@ class QfnArray(Array):
         self.ni, self.nj = len(self.X), len(self.Y)
         self.x0, self.y0 = self.X[0], self.Y[0]
         self.Nc = (N_['W'], N_['N'])                # (the middle's point)
+        # ---- THE FACING PINS' EXITS (facing_exits): kept from every via of this lattice and its tracks on their layer
+        # (_keep_out)
+        self.exits = facing_exits(pcb, ref, rules, (self.X[0], self.Y[0], self.X[-1], self.Y[-1]), skip=self.twins) \
+            if FACING_EXITS else []
+        self._exit_pts = None
         # (THE BOARD'S OWN COPPER a supply pin's stub, its ball and its via must clear: its tracks, and the copper a
         # footprint draws -- _read_copper)
         self._read_copper(pcb, rules)
@@ -1524,6 +1659,37 @@ class QfnArray(Array):
                 if l_ != self.pad_layer:
                     self.free[l_].difference_update(hit)
             ko = {(int(i_), int(j_)) for i_, j_ in zip(gi[d_ < r_v], gj[d_ < r_v])}
+            self.site_ok -= ko
+            for q in ko:
+                self.site_nets.pop(q, None)
+            self.ko_sites = frozenset(self.ko_sites | ko)
+        if getattr(self, 'exits', None):
+            # (THE FACING PINS' EXITS: no track of this lattice on a pin's layer nearer its band than the track's half and
+            # the clearance, no via nearer any band than the via's half and the clearance -- the points read once)
+            if self._exit_pts is None:
+                import shapely
+                r_t = max(rules['fan_track'], rules['track']) / 2 + rules['clearance'] - 1e-6
+                r_v = rules['via_size'] / 2 + rules['clearance'] - 1e-6
+                X, Y = np.asarray(self.X, float), np.asarray(self.Y, float)
+                by_l, ko = {}, set()
+                for l_ in sorted({e_[0] for e_ in self.exits}):
+                    area = shapely.union_all([e_[1] for e_ in self.exits if e_[0] == l_])
+                    x0_, y0_, x1_, y1_ = area.bounds
+                    rc = max(r_t, r_v)
+                    ii = np.nonzero((X >= x0_ - rc) & (X <= x1_ + rc))[0]
+                    jj = np.nonzero((Y >= y0_ - rc) & (Y <= y1_ + rc))[0]
+                    if not len(ii) or not len(jj):
+                        continue
+                    gi, gj = np.meshgrid(ii, jj, indexing='ij')
+                    gi, gj = gi.ravel(), gj.ravel()
+                    d_ = shapely.distance(area, shapely.points(X[gi], Y[gj]))
+                    by_l[l_] = {(int(i_), int(j_)) for i_, j_ in zip(gi[d_ < r_t], gj[d_ < r_t])}
+                    ko |= {(int(i_), int(j_)) for i_, j_ in zip(gi[d_ < r_v], gj[d_ < r_v])}
+                self._exit_pts = (by_l, frozenset(ko))
+            by_l, ko = self._exit_pts
+            for l_, hit in by_l.items():
+                if l_ in self.free:
+                    self.free[l_].difference_update(hit)
             self.site_ok -= ko
             for q in ko:
                 self.site_nets.pop(q, None)

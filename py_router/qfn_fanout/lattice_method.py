@@ -13,7 +13,8 @@ together -- the step's ``--nets`` is not read, because lanes laid apart block ea
     footprint draws) and the ladder below leaves it so -- that copper is dropped and the stub fanout runs, as
     ``--method stubs``;
   * a lane the lattice leaves with no way out -- the stub fanout for those nets alone, on the board with the lattice's
-    copper laid, each net's stubs kept only where they clear the board and the lattice's copper;
+    copper laid, each net's stubs kept only where they clear the board and the lattice's copper, and stand in no exit
+    the lattice kept for a facing pin of another part (lattice_array.facing_exits);
   * a via span (``--via-span``) -- the stub fanout: the lattice lays through vias only;
   * a step that asks for vias at or in the pads (``--escape-method underpad``, ``--allow-via-in-pad``) -- the stub
     fanout, as ``--method stubs``: the lattice lays no via at or in a pad (``fallback`` via-in-pad).
@@ -117,6 +118,7 @@ def _say(ref):
                        if r.get('rungs') else '')
                     + (f", {len(r['class_lanes'])} lane(s) laid again at a class clearance" if r.get('class_lanes') else '')
                     + (f", {len(r['ties_dropped'])} supply tie(s) not laid" if r.get('ties_dropped') else '')
+                    + (f", {len(r['facing'])} facing pin(s) of other parts kept their exits" if r.get('facing') else '')
                     + (f", clearance {r['clearance']}" if r.get('clearance') else ''))
     print(f"QFN_FANOUT_PATH {ref}: {r.get('path')}" + (f" ({r['fallback']})" if r.get('fallback') else '')
           + ' -- ' + '; '.join(b for b in bits if b) + f" [{r.get('secs', 0.0):.1f} s]", flush=True)
@@ -1033,6 +1035,9 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
                 QF.LAST_HOLE_TO_HOLE.append(e_)
         still = []
         c_of = graded(at)
+        # (...and clear of the exits the lattice kept for the facing pins of other parts: lattice_array.facing_exits)
+        ex_ = RE.facing_exits(pcb_data, ref, rules_at(sizes), tuple(rep['box']), skip=RE.stacked_twins(pcb_data, ref)) \
+            if RE.FACING_EXITS else []
         for k in no_way:
             nid = names.get(k)
             t_ = [t for t in st if t.get('net_id') == nid]
@@ -1040,7 +1045,8 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
             if not (t_ or v_):
                 still.append(k)
                 continue
-            why = clearance_refusals(board, t_, v_, lambda na, nb: max(c_of(na), c_of(nb)), h2h, edge, limit=1)
+            why = clearance_refusals(board, t_, v_, lambda na, nb: max(c_of(na), c_of(nb)), h2h, edge, limit=1) \
+                or RE.exit_refusals(ex_, t_, v_, c_of(nid))
             if why:
                 print(f"  {ref} {k}: its stub dropped ({why[0]})", flush=True)
                 still.append(k)
@@ -1088,7 +1094,8 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
               escalated=used, rungs=rungs_kept, grid=grid, sizes=dict(sizes), clearance=took,
               supply_left=list(rep['supply'].get('left') or ()),
               **({'class_lanes': dict(sorted(relaid.items()))} if relaid else {}),
-              **({'ties_dropped': list(ties_dropped)} if ties_dropped else {}))
+              **({'ties_dropped': list(ties_dropped)} if ties_dropped else {}),
+              **({'facing': rep['facing']} if rep.get('facing') else {}))
     from protected_nets import note_qfn_lattice_parts
     note_qfn_lattice_parts({ref: {'lanes': rep['lanes'], 'out': rep['lanes'] - len(no_way), 'stubbed': stubbed,
                                   'open': still, 'sizes': dict(sizes),
