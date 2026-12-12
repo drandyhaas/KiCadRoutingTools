@@ -2182,13 +2182,66 @@ def _try_route_between_regions(
     else:
         lo_src, hi_tgt = anchors_j, anchors_i
 
+    def _try_route_clear(src, tgt, iters, label):
+        """_try_route at min_track_width, kept only where its emitted copper
+        is clear (wide_route_clear) -- the gate the widening step below has
+        always had.
+
+        Why: the search's source/target seed cells are exemption-cleared
+        (clone_fresh / add_source_target_cell), so its last step may enter a
+        seed that stands inside another net's keep-out. A region's seeds are
+        points of its FILL, and fill stands nearer a foreign track than a
+        strap's centre may -- by half the strap's width where the zone's
+        clearance is the track's. The map is exact for every other cell, and
+        the minimum-width route was taken as validated on that ground; the
+        leg INTO such a seed was never measured. Measured on a 4-layer
+        board: a 0.2 mm join strap ended on a fill seed 0.054 mm, copper to
+        copper, from a signal track the same plane pass had just re-laid.
+
+        A refused route is tried again without the seed its failing end leg
+        stands on -- the region is one conductor, another of its anchors
+        serves -- at most once per seed. A route refused elsewhere than at an
+        end, or with no other seed left, is no route: the join is reported
+        unjoined, as any join that finds no way is."""
+        if pcb_data is None or net_id is None:
+            return _try_route(src, tgt, 0, iters, label)
+        src, tgt = list(src), list(tgt)
+        used = 0
+        for _ in range(len(src) + len(tgt)):
+            res, used = _try_route(src, tgt, 0, iters, label)
+            if res is None or wide_route_clear(res[0], min_track_width,
+                                               pcb_data, net_id, config):
+                return res, used
+            pts = res[0]
+            bad = None
+            # (the end legs: the first and last same-layer steps of the route)
+            for end, nxt in ((0, 1), (len(pts) - 1, len(pts) - 2)):
+                if not 0 <= nxt < len(pts) or pts[end][2] != pts[nxt][2]:
+                    continue
+                if not wide_route_clear([pts[nxt], pts[end]], min_track_width,
+                                        pcb_data, net_id, config):
+                    bad = pts[end]
+                    break
+            if bad is None:
+                break
+            cell = coord.to_grid(bad[0], bad[1])
+            keep_s = [a for a in src if coord.to_grid(a[0], a[1]) != cell]
+            keep_t = [a for a in tgt if coord.to_grid(a[0], a[1]) != cell]
+            if (len(keep_s), len(keep_t)) == (len(src), len(tgt)) \
+                    or not keep_s or not keep_t:
+                break
+            _attempt_details.append(
+                f"seed ({bad[0]:.2f}, {bad[1]:.2f}) in a keep-out: dropped")
+            src, tgt = keep_s, keep_t
+        return None, used
+
     # Step 1: Try minimum width first (both directions) with full budget
-    result, base_iterations = _try_route(
-        lo_src, hi_tgt, 0, max_iterations, f"w={min_track_width:.2f}mm few->many")
+    result, base_iterations = _try_route_clear(
+        lo_src, hi_tgt, max_iterations, f"w={min_track_width:.2f}mm few->many")
 
     if result is None:
-        result, base_iterations = _try_route(
-            hi_tgt, lo_src, 0, max_iterations, f"w={min_track_width:.2f}mm many->few")
+        result, base_iterations = _try_route_clear(
+            hi_tgt, lo_src, max_iterations, f"w={min_track_width:.2f}mm many->few")
 
     if result is None:
         # Can't route even at min width - try open-space fallback
@@ -2210,7 +2263,7 @@ def _try_route_between_regions(
             open_attempts.append((anchors_i + [open_i], anchors_j + [open_j], open_i))
 
         for src, tgt, via_candidate in open_attempts:
-            result, base_iterations = _try_route(src, tgt, 0, max_iterations, "open")
+            result, base_iterations = _try_route_clear(src, tgt, max_iterations, "open")
             if result:
                 route_pts = result[0]
                 for pt in route_pts:
@@ -3387,13 +3440,17 @@ def wide_route_clear(route_points, width, pcb_data, net_id, config,
     keeps the required clearance from foreign copper, the board edge, and
     NPTH drills.
 
-    Why: the width UPGRADE re-routes an already-validated narrow strap at a
-    wider width with an obstacle margin -- but source/target seed cells are
-    exemption-cleared (clone_fresh), so upgraded copper anchored on a seed
-    can bulge into a keep-out the narrow route never touched (orangecrab:
-    0.8mm oracle straps overlapping RAM vias by 0.29mm; crkbd: 22 repair
-    straps 0.05mm inside the board edge band). The upgrade is OPTIONAL
-    copper -- callers reject it on any conflict and keep the narrow route.
+    Why: source/target seed cells are exemption-cleared (clone_fresh), so
+    a strap anchored on a seed can stand in a keep-out the obstacle map
+    holds every other cell of the route out of. The width UPGRADE re-routes
+    the narrow strap wider with an obstacle margin, and its copper on a seed
+    bulges further (orangecrab: 0.8mm oracle straps overlapping RAM vias by
+    0.29mm; crkbd: 22 repair straps 0.05mm inside the board edge band); the
+    upgrade is OPTIONAL copper -- callers reject it on any conflict and keep
+    the narrow route. The MINIMUM-width strap is measured the same way
+    (_try_route_between_regions' _try_route_clear): its leg into a seed is
+    no more validated by the map than the wide one's, and a refused one is
+    routed again from the region's other anchors.
     Checks (same geometry as check_drc): foreign vias (all layers), foreign
     same-layer segments, pads (exact rotated-rect distance + local
     override), Edge.Cuts rings incl. cutouts, NPTH drill floors, and (#1782)
