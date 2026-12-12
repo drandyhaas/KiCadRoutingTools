@@ -1200,7 +1200,12 @@ class QfnArray(Array):
     a pin every 2 m points, as a ball array's ball) -- each axis by its own faces' pitch.
     THE BOUNDARY, each axis: past the pads' outer ends by the larger of what the faces' fans need (fan_depth) and the
     room the board leaves clear round the part (other parts' copper, the outline), the latter no more than twice the
-    former.
+    former. THE ROOM BEFORE THE FAN (rules 'fan_rung': the finest track and via the run may lay a lane at): a face
+    whose fan at the run's sizes is deeper than the room the board leaves straight out of its lanes' pins -- another
+    part's pad there on the pads' layer, a track's bar wide; a pad off the face's corner is in no lane's way -- stands
+    at that room, no nearer than its fan at the finest sizes needs (`room_faces`: {face: (the run's fan depth, the
+    boundary's)}); a lane whose via the nearer boundary leaves no room for has no way at the run's sizes, and its
+    caller lays it again at a finer rung.
     A pin's BALL -- where its copper leaves the pad: a SIGNAL pin's, on its own axis just past its pad, its lane's
     start; the points straight on that only its own pad keeps a track off (its CORRIDOR) are open to its own lane
     alone (the caller keeps every other lane off them). A SUPPLY pin's -- a poured net's, the exposed pad's net's, a
@@ -1335,6 +1340,46 @@ class QfnArray(Array):
             tf = ('E' if dx > 0 else 'W') if abs(dx) >= abs(dy) else ('S' if dy > 0 else 'N')
             if tf != self.pin_face_of(faces)[pn]:
                 self.bring[tf] += 1
+        # (THE ROOM BEFORE THE FAN, rules 'fan_rung' -- the finest track and via the run may lay a lane at: a face
+        # whose fan at the run's sizes needs more depth than the room the board leaves straight out of its lanes' pins
+        # stands at that room, no nearer than its fan at the finest sizes needs. Every lane runs out to the boundary
+        # and ends there: a boundary past the parts in front of the face puts the lanes' ends among them, side by
+        # side, in the room the route after needs to take them on. The room is read in front of the face's LANES, a
+        # track's bar wide -- a pad off the face's corner, beside the lanes' ways, is in no lane's way out -- and on
+        # the pads' layer: a pad on another layer alone (a part on the board's other side) stands in no lane's way out
+        # of the pads)
+        self.room_faces = {}
+        if rules.get('fan_rung'):
+            rf_ = dict(rules, **rules['fan_rung'])
+            ahead_ = {f: 9e9 for f in faces}
+            for f, ps in faces.items():
+                a_, c_ = _NRM[f]
+                for p0 in ps:
+                    if p0.pad_number not in self.lane_pins:
+                        continue
+                    for f_ in pcb.footprints.values():
+                        for q in f_.pads:
+                            if id(q) in mine or q.pad_type == 'np_thru_hole':
+                                continue
+                            if not (q.drill or self.pad_layer in q.layers
+                                    or any(l_.startswith('*') and l_.endswith('.Cu') for l_ in q.layers)):
+                                continue
+                            if a_:
+                                if abs(q.global_y - p0.global_y) >= q.size_y / 2 + bar:
+                                    continue
+                                d = a_ * (q.global_x - cx) - q.size_x / 2 - bar - R0x
+                            else:
+                                if abs(q.global_x - p0.global_x) >= q.size_x / 2 + bar:
+                                    continue
+                                d = c_ * (q.global_y - cy) - q.size_y / 2 - bar - R0y
+                            if d > -bar:
+                                ahead_[f] = min(ahead_[f], max(d, 0.0))
+            for f, ps in faces.items():
+                if ahead_[f] < D_[f] - 1e-9:
+                    d_ = min(D_[f], max(ahead_[f], fan_depth(len(ps), self.pty if f in 'WE' else self.ptx, rf_)[0]))
+                    if d_ < D_[f] - 1e-9:
+                        self.room_faces[f] = (round(D_[f], 4), round(d_, 4))
+                        D_[f] = d_
         # (rules 'extension': a floor on how far past the pads the boundary stands -- qfn_fanout's --extension, the
         # lanes' reach out of the part before the route beyond takes them)
         ext_ = float(rules.get('extension') or 0.0)

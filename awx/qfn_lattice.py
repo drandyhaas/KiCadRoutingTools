@@ -173,6 +173,9 @@ def lay_part(board, ref, rules, partners=None, ends=None, plan=False, cap_room=F
     if R.exits:
         # (the pins of other parts whose exits the lattice kept clear: lattice_array.facing_exits)
         rep['facing'] = sorted(f'{e_[2]}.{e_[3]}' for e_ in R.exits)
+    if getattr(R, 'room_faces', None):
+        # (the faces whose boundary stands at the room in front, not at their fan's depth: {face: [fan, boundary] mm})
+        rep['room_faces'] = {f: list(v) for f, v in R.room_faces.items()}
     return rep, draw(Q, rules, cu)
 
 

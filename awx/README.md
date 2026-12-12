@@ -1925,7 +1925,14 @@ lanes are left with no way it escalates LOCALLY: those lanes alone are laid
 again at each smaller rung the step's `--escalation` policy allows, in turn,
 every other lane and the supply copper held on the board, the clearance kept;
 a lane left with no way at every rung is laid again with the lanes round it
-(`AREA_PITCHES`). Only the lanes that took a rung get its net class
+(`AREA_PITCHES`). A face whose fan at the step's via is deeper than the room
+the board leaves straight out of its lanes' pins (another part's pad there, on
+the pads' layer; a pad off the face's corner is in no lane's way) stands at that
+room, no nearer than the finest rung's fan needs (QfnArray's `fan_rung` rule):
+every lane ends at the boundary, and one past the room ended among the parts in
+front of the face, in the room the route needs to take it on (`fanout_paths`'
+`room_faces`).
+Only the lanes that took a rung get its net class
 (`lattice_rung_<part>`, `_2`, ... one a rung, above every class in priority)
 rather than lowering the Default class. The clearance is a ladder: the step's,
 kept where the copper clears the board at the classes the step leaves; else the

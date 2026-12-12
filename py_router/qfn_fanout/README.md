@@ -178,6 +178,18 @@ fronts declare it at their floor writeback (`declare_rung_classes`,
 `result_apply.declare_lattice_rungs_live`); JSON_SUMMARY
 `lattice_rung_classes` names them.
 
+**The boundary stands at the room in front.** Each face's boundary stands past
+the pads by the depth its fan of vias needs at the step's via. Where another
+part's pad on the pads' layer stands straight out of the face's lanes nearer
+than that, the face
+stands at that room instead, no nearer than the fan of the finest rung the
+`--escalation` policy allows needs (none under `off`): every lane runs out to
+the boundary and ends there, and a boundary past the parts in front of a face
+left the lanes' ends among them, side by side, in the room the route after
+needs to take them on. A lane the nearer boundary leaves no via room goes down
+the rungs as above (`fanout_paths`' `room_faces`: each such face, its fan's
+depth and its boundary's).
+
 The stub fanout is the backup, part by part:
 
 - a part the lattice cannot model (pads at a non-orthogonal angle, pads inside
