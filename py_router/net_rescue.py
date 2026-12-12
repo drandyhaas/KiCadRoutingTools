@@ -1109,10 +1109,10 @@ def _tally_search(stats, result):
                                + int((result or {}).get('iterations') or 0))
 
 
-def _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
-                  strict_endpoints: bool = False, island_points=None,
-                  endpoints=None, stats=None, fit_gap: bool = False,
-                  run_grid: bool = False):
+def _attempt_edge_run(pcb_data, net_id, gap, config, net_clearances,
+                      strict_endpoints: bool = False, island_points=None,
+                      endpoints=None, stats=None, fit_gap: bool = False,
+                      run_grid: bool = False, _workers=None):
     """Try to route one gap inside a scoped window. Returns (result, cfg_used)
     or (None, None). Routes through free space only - no rip-up.
 
@@ -1190,18 +1190,11 @@ def _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
     else:
         rungs = _rescue_rungs(config, fine_grid, pcb_data, net_id, keep_width=fit_gap)
     searched = None     # the last rung whose search ran and kept nothing
-    for cfg in rungs:
-        if searched is not None and _repeats_search(searched, cfg, window, net_id):
-            continue    # (it would search the same graph to the same answer)
-        # Rung 0 keeps the run's exact clearance semantics (incl. per-netclass
-        # spacing). The neck-down rungs' whole point is spacing below nominal
-        # FOR THE RESCUED NET, so its own map entry is dropped (the builder's
-        # routing-side floor maxes over the routed nets, and the rescued net's
-        # nominal class value would snap the necked cfg.clearance back up).
-        # Foreign obstacles KEEP their per-net class clearance: the builder
-        # prices each obstacle at max(cfg.clearance, its own class), so a
-        # POWER_HI via stays 0.25-priced even while the rescued net necks down
-        # (dropping the whole map under-blocked exactly that cross-class pair).
+
+    def _prep(cfg):
+        # One rung's map, bounds and seeds (main thread, rung order: the
+        # rescue map cache and the window it builds on are shared). None:
+        # the rung has no sides to route.
         at_nominal = cfg.clearance >= config.clearance - 1e-9
         rung_clearances = net_clearances
         if not at_nominal and net_clearances:
@@ -1289,11 +1282,11 @@ def _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
                 island_points=island_points)
         if split_err:
             if endpoints is not None:
-                continue
+                return None
             if strict_endpoints:
                 # #570: no anchors for THIS gap's sides -> nothing this
                 # window can honestly route. Do not weld a random pair.
-                continue
+                return None
             src_over = tgt_over = None
         # #1146: the keep-away band of the whole board's copper, priced only
         # where it reaches the window the rung routes in (the clone is per
@@ -1309,22 +1302,223 @@ def _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
                             if src_over is not None and tgt_over is not None else None)
         except Exception:                                      # noqa: BLE001
             blocked_rows = None
+        return obstacles, bounds, src_over, tgt_over, blocked_rows
+
+    def _search(cfg, p, win):
+        obstacles, bounds, src_over, tgt_over, _rows = p
         # (island_first: only the path is read from a rung's search)
-        result = route_net_with_obstacles(window, net_id, replace(cfg, island_first=True),
-                                          obstacles, bounds=bounds,
-                                          sources_override=src_over,
-                                          targets_override=tgt_over)
+        return route_net_with_obstacles(win, net_id, replace(cfg, island_first=True),
+                                        obstacles, bounds=bounds,
+                                        sources_override=src_over,
+                                        targets_override=tgt_over)
+
+    def _accepts(cfg, result):
+        if not result or result.get('failed'):
+            return False
+        if _result_escapes_window(result, window, cfg):
+            print(f"    rescue rung rejected: route escaped the window "
+                  f"bounds (fence leak) net={net_id}")
+            return False
+        return not _tie_band_rejects(pcb_data, net_id, cfg, result, 'rescue rung')
+
+    workers = _rescue_workers() if _workers is None else _workers
+    # (one usable layer: _repeats_search skips rungs, which speculation
+    # would search for nothing)
+    if (workers > 1 and len(rungs) > 1
+            and sum(1 for c in config.get_layer_costs() if c >= 0) > 1):
+        return _parallel_rungs(rungs, workers, window, pcb_data, net_id, stats,
+                               _prep, _search, _accepts)
+    for cfg in rungs:
+        if searched is not None and _repeats_search(searched, cfg, window, net_id):
+            continue    # (it would search the same graph to the same answer)
+        p = _prep(cfg)
+        if p is None:
+            continue
+        result = _search(cfg, p, window)
         _tally_search(stats, result)
-        searched = (cfg, src_over, tgt_over, blocked_rows, result)
-        if result and not result.get('failed'):
-            if _result_escapes_window(result, window, cfg):
-                print(f"    rescue rung rejected: route escaped the window "
-                      f"bounds (fence leak) net={net_id}")
-                continue
-            if _tie_band_rejects(pcb_data, net_id, cfg, result, 'rescue rung'):
-                continue
+        searched = (cfg, p[2], p[3], p[4], result)
+        if _accepts(cfg, result):
             return result, cfg
     return None, None
+
+
+# ---- parallel rescue rungs (KRT_RESCUE_WORKERS) ---------------------------
+
+_RUNG_POOL = None
+_PAR_ABANDONED = []     # searches whose answer serial would never have read
+
+
+def _rescue_workers():
+    try:
+        return max(0, int(os.environ.get('KRT_RESCUE_WORKERS', '0') or 0))
+    except ValueError:
+        return 0
+
+
+def _rung_pool(workers):
+    global _RUNG_POOL
+    if _RUNG_POOL is None or _RUNG_POOL._max_workers != workers:
+        from concurrent.futures import ThreadPoolExecutor
+        _RUNG_POOL = ThreadPoolExecutor(max_workers=workers,
+                                        thread_name_prefix='rescue-rung')
+    return _RUNG_POOL
+
+
+def _rung_state(window, pcb_data):
+    """What a rung's prep can change: the window's attributes (the base build
+    writes the own-pad lift rows onto the board it is given) and the parent's
+    rescue map cache (contents and LRU order)."""
+    cache = getattr(pcb_data, '_rescue_map_cache', None)
+    return dict(vars(window)), (None if cache is None else list(cache.items()))
+
+
+def _restore_rung_state(window, pcb_data, snap):
+    attrs, items = snap
+    vars(window).clear()
+    vars(window).update(attrs)
+    cache = getattr(pcb_data, '_rescue_map_cache', None)
+    if cache is not None:
+        cache.clear()
+        if items:
+            cache.update(items)
+
+
+def _parallel_rungs(rungs, workers, window, pcb_data, net_id, stats,
+                    prep, search, accepts):
+    """The serial rung ladder, its searches run ahead on `workers` threads.
+
+    Preps run on this thread in rung order, each assuming every rung before
+    it is searched and refused (the serial path's state when it gets there);
+    each search gets a shallow copy of the window as that prep left it. The
+    answers are then read in rung order exactly as the serial loop reads
+    them. Where the serial loop would stop early (a rung accepted) or never
+    prep a rung (_repeats_search), the state is put back to what it was
+    before the first prep the serial loop would not have run, and the
+    searches past that point are dropped unread."""
+    import copy
+    pool = _rung_pool(workers)
+    inflight = _c.deque()       # (index, cfg, prep, future, state before prep)
+    searched = None
+    i = 0
+
+    def _drop_rest():
+        if inflight:
+            _restore_rung_state(window, pcb_data, inflight[0][4])
+        for item in inflight:
+            if item[3] is not None:
+                _PAR_ABANDONED.append(item[3])
+        inflight.clear()
+
+    def _ready(item):
+        return item[3] is None or item[3].done()
+
+    while i < len(rungs) or inflight:
+        if (i < len(rungs) and len(inflight) < workers
+                and not (inflight and _ready(inflight[0]))):
+            cfg = rungs[i]
+            snap = _rung_state(window, pcb_data)
+            p = prep(cfg)
+            fut = (None if p is None
+                   else pool.submit(search, cfg, p, copy.copy(window)))
+            inflight.append((i, cfg, p, fut, snap))
+            i += 1
+            continue
+        idx, cfg, p, fut, snap = inflight[0]
+        if searched is not None and _repeats_search(searched, cfg, window, net_id):
+            # serial skips this rung before its prep: undo it and all after
+            _drop_rest()
+            i = idx + 1
+            continue
+        inflight.popleft()
+        if p is None:
+            continue
+        result = fut.result()
+        _tally_search(stats, result)
+        searched = (cfg, p[2], p[3], p[4], result)
+        if accepts(cfg, result):
+            _drop_rest()
+            return result, cfg
+    return None, None
+
+
+def _par_canon(x):
+    try:
+        import numpy as _np
+        if isinstance(x, _np.ndarray):
+            return ('nd', x.dtype.str, x.shape, x.tolist())
+    except ImportError:
+        pass
+    if isinstance(x, dict):
+        return {repr(k): _par_canon(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [_par_canon(v) for v in x]
+    if isinstance(x, (set, frozenset)):
+        return sorted(repr(v) for v in x)
+    return repr(x)
+
+
+def _attempt_edge(*args, **kwargs):
+    """Try to route one gap inside a scoped window: _attempt_edge_run.
+    KRT_RESCUE_PAR_CHECK=<file>: run it serial, then parallel
+    (KRT_RESCUE_WORKERS, default 4) from the same state, log the comparison
+    and the two walls, return the serial answer and leave the serial state."""
+    chk = os.environ.get('KRT_RESCUE_PAR_CHECK')
+    if not chk:
+        return _attempt_edge_run(*args, **kwargs)
+    import inspect
+    import json
+    ba = inspect.signature(_attempt_edge_run).bind(*args, **kwargs)
+    ba.apply_defaults()
+    a = dict(ba.arguments)
+    pcb_data = a['pcb_data']
+    cache = getattr(pcb_data, '_rescue_map_cache', None)
+    if cache is None:
+        cache = pcb_data._rescue_map_cache = _c.OrderedDict()
+    before = list(cache.items())
+    a['_workers'] = 1
+    st0 = dict(a['stats'] or {})
+    t0 = time.perf_counter()
+    ser = _attempt_edge_run(**a)
+    t_ser = time.perf_counter() - t0
+    after = list(cache.items())
+    cache.clear()
+    cache.update(before)
+    a['_workers'] = _rescue_workers() or 4
+    real_stats = a['stats']
+    a['stats'] = None if real_stats is None else {}
+    t0 = time.perf_counter()
+    par = _attempt_edge_run(**a)
+    t_par = time.perf_counter() - t0
+    par_after = list(cache.items())
+    for f in _PAR_ABANDONED:            # (outside the timing)
+        try:
+            f.result()
+        except Exception:               # noqa: BLE001
+            pass
+    _PAR_ABANDONED.clear()
+    cache.clear()
+    cache.update(after)
+    cs, cp = _par_canon(ser), _par_canon(par)
+    diff = []
+    if cs != cp:
+        if isinstance(ser[0], dict) and isinstance(par[0], dict):
+            keys = set(ser[0]) | set(par[0])
+            diff = sorted(str(k) for k in keys
+                          if _par_canon(ser[0].get(k)) != _par_canon(par[0].get(k)))
+        diff = diff or ['result']
+    if repr(ser[1]) != repr(par[1]):
+        diff.append('cfg')
+    if real_stats is not None and any(
+            real_stats.get(k, 0) - st0.get(k, 0) != a['stats'].get(k, 0)
+            for k in ('searches', 'iterations')):
+        diff.append('stats')
+    if [k for k, _v in after] != [k for k, _v in par_after]:
+        diff.append('cache')
+    rec = {'net': a['net_id'], 'won': ser[0] is not None and not (ser[0] or {}).get('failed'),
+           'ser': round(t_ser, 3), 'par': round(t_par, 3), 'same': not diff, 'diff': diff}
+    with open(chk, 'a') as fh:
+        fh.write(json.dumps(rec) + '\n')
+    return ser
 
 
 def _tie_band_rejects(pcb_data, net_id, cfg, result, what):
