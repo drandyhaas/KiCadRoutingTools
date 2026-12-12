@@ -1268,7 +1268,8 @@ def _rungs_kept(ctx, ref, res):
         ks = groups[key_]
         rk = ref if i_ == 0 else f'{ref}_{i_ + 1}'
         LAST_RUNGS[rk] = {'sizes': sz, 'nets': ks, 'net_ids': [names[k] for k in ks if k in names]}
-        rungs_kept.append({'key': rk, 'sizes': sz, 'nets': len(ks)})
+        # ('members': its lanes of no net class of their own -- the nets only the rung's class puts in a class)
+        rungs_kept.append({'key': rk, 'sizes': sz, 'nets': len(ks), 'members': [k for k in ks if names.get(k) not in ctx.nc]})
         for k in ks:
             for kind, q in (('clearance', 'clearance'), ('track_width', 'track_width'), ('via_diameter', 'via_diameter'),
                             ('hole_size', 'via_drill')):
@@ -1297,11 +1298,14 @@ def _note_laid(ref, res, stubbed, still, rungs_kept, why, secs, lat_secs, **more
 
 
 def _record(ref, res, stubbed, still, rungs_kept, **more):
-    """part `ref` in the qfn_lattice_parts record's entry: a later qfn_fanout step on it lays nothing"""
+    """part `ref` in the qfn_lattice_parts record's entry: a later qfn_fanout step on it lays nothing. Each rung kept
+    names its 'members', its lanes of no net class of their own -- route_diff reads them (protected_nets.
+    qfn_lattice_rung_nets): a class of the lattice's alone switches per-pair geometry on for those nets' pairs only"""
     rep = res['rep']
     return {ref: {'lanes': rep['lanes'], 'out': rep['lanes'] - len(rep['no_way']), 'stubbed': stubbed, 'open': still,
                   'sizes': dict(res['sizes']),
-                  **({'rungs': [dict(r_['sizes'], nets=r_['nets']) for r_ in rungs_kept]} if rungs_kept else {}), **more}}
+                  **({'rungs': [dict(r_['sizes'], nets=r_['nets'], members=r_['members']) for r_ in rungs_kept]}
+                     if rungs_kept else {}), **more}}
 
 
 def _group_fanout(ctx, footprint, pcb_data, group, t0):
