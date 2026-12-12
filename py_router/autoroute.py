@@ -164,6 +164,8 @@ sys.path.insert(0, HERE)
 import env_knobs  # noqa: E402
 import routing_defaults  # noqa: E402
 
+from routing_constants import PLANE_FALLBACK_COST  # noqa: E402
+
 TOOLS = {
     'planes': os.path.join(HERE, 'route_planes.py'),
     'bus': os.path.join(REPO, 'awx', 'route_bus.py'),
@@ -182,7 +184,6 @@ GRID_FINE = 0.05             # ... with a fine-pitch part whose escapes cannot e
 CONGESTED_NETS = 150         # skill: CONGESTED = fine BGA or > 150 nets
 RAIL_WIDTH = 0.3
 PLANE_LAYER_COST = -1.0      # inner planes stay solid; a positive price lets signals cross
-PLANE_FALLBACK_COST = 3.0    # a later pass's price on a solid plane, the route step's in the plan skill
 ROUTE_PASSES = 3             # the first pass plus up to two on its result
 EFFORT_FACTOR = 2.0          # --effort-factor's default
 FINE_VIA_PITCH = 0.65        # an array at or under this pitch escapes on the fine via first
