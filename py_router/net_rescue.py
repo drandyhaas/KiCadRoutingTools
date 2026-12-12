@@ -1345,6 +1345,7 @@ def _attempt_edge_run(pcb_data, net_id, gap, config, net_clearances,
 # ---- parallel rescue rungs (KRT_RESCUE_WORKERS) ---------------------------
 
 _RUNG_POOL = None
+_SERIAL_RUNGS = 1       # rungs searched one at a time before any runs ahead
 _PAR_ABANDONED = []     # searches whose answer serial would never have read
 
 
@@ -1394,11 +1395,16 @@ def _parallel_rungs(rungs, workers, window, pcb_data, net_id, stats,
     them. Where the serial loop would stop early (a rung accepted) or never
     prep a rung (_repeats_search), the state is put back to what it was
     before the first prep the serial loop would not have run, and the
-    searches past that point are dropped unread."""
+    searches past that point are dropped unread.
+
+    Nothing runs ahead until _SERIAL_RUNGS rungs have been searched and
+    refused: most accepted calls take an early rung, and there speculation
+    only adds the preps of rungs that are never read."""
     import copy
     pool = _rung_pool(workers)
     inflight = _c.deque()       # (index, cfg, prep, future, state before prep)
     searched = None
+    refused = 0
     i = 0
 
     def _drop_rest():
@@ -1420,7 +1426,8 @@ def _parallel_rungs(rungs, workers, window, pcb_data, net_id, stats,
         return item[3] is None or item[3].done()
 
     while i < len(rungs) or inflight:
-        if (i < len(rungs) and len(inflight) < workers
+        if (i < len(rungs)
+                and len(inflight) < (workers if refused >= _SERIAL_RUNGS else 1)
                 and not (inflight and _ready(inflight[0]))):
             cfg = rungs[i]
             snap = _rung_state(window, pcb_data)
@@ -1455,6 +1462,7 @@ def _parallel_rungs(rungs, workers, window, pcb_data, net_id, stats,
         if accepts(cfg, result):
             _drop_rest()
             return result, cfg
+        refused += 1
     return None, None
 
 
