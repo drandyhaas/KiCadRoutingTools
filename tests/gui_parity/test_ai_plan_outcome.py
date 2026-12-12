@@ -68,11 +68,20 @@ class AIPlanOutcomeTests(unittest.TestCase):
                     'content': [{'type': 'text', 'text': report}]}})
                 self.tab._append_transcript(text)
             state.feed({'type': 'result', 'is_error': False, 'result': report})
-        else:
+        elif backend == 'opencode':
             text = state.feed({'type': 'text', 'part': {
                 'type': 'text', 'text': report}})
             if streamed:
                 self.tab._append_transcript(text)
+        elif backend == 'codex':
+            text = state.feed({'type': 'item.completed', 'item': {
+                'type': 'agent_message', 'text': report}})
+            if streamed:
+                self.tab._append_transcript(text)
+            state.feed({'type': 'turn.completed'})
+        elif backend == 'agy':
+            state.feed({'event': 'result', 'result': {
+                'status': 'SUCCESS', 'response': report}})
         self.tab._on_done(*state.finish(0, ''))
 
     def assert_no_plan(self):

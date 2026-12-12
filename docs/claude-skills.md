@@ -33,7 +33,7 @@ Both can dispatch a subagent, so an analysis skill can hand its close-out to an 
 
 The behavioural half of the contract - *analysis and planning only, and any subagent you dispatch is given this sentence verbatim and answers with `VERDICT=`, never `RESULT=`* - is prompt text, not an enforced flag, and lives once in `ai_backend.ANALYSIS_CONSTRAINT`. Every GUI analysis prompt is built from it; `tests/test_552_analysis_constraint.py` is what keeps that true. The enforceable form exists and is owed rather than done: `claude --agents <json>` can define a subagent and its tools outright, which is what #552 item 2 ultimately wants.
 
-`/plan-pcb-placement` writes files (its groups, intent, placed boards and report), so it does not run under the read-only `pcb-analysis` agent; the GUI's placement runs use Claude Code.
+`/plan-pcb-placement` writes files (its groups, intent, placed boards and report), so it does not run under the read-only `pcb-analysis` opencode agent; the GUI's placement runs support Claude Code, Codex, and Agy.
 
 The skills' RESULT/plan output contracts are tuned on Claude models; smaller models may follow them less reliably.
 
@@ -46,11 +46,11 @@ The skills' RESULT/plan output contracts are tuned on Claude models; smaller mod
 The plugin exposes the placement, routing, and analysis skills listed in the
 button map below. `/stress-test-router` and `/make-3d-movie` run from the checkout.
 The GUI spawns
-the selected agent CLI - Claude Code or opencode, per the **Backend**
-dropdown on the **Auto** tab; the placement runs need Claude Code - headless
-with the working directory set to the plugin root, streams a
+the selected agent CLI - Claude Code, opencode, Codex, or Agy, per the **Backend**
+dropdown on the **Auto** tab. Placement runs support Claude Code, Codex, and
+Agy. The plugin runs the selected backend headless, streams a
 live transcript, and parses a machine-readable `RESULT=` last line back into
-controls):
+controls:
 
 | Where | Button | Skill | What it fills / shows |
 |-------|--------|-------|------------------------|

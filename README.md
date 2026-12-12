@@ -284,16 +284,28 @@ The plugin provides a full graphical interface for all routing features, running
   <img src="docs/claude_tab.png" alt="AI tab: planned steps, controls, and live transcript" width="700">
 </p>
 
-With [Claude Code](https://claude.ai/claude-code) or [opencode](https://opencode.ai) installed, the routing dialog gains AI assistance throughout (the plugin spawns the selected agent CLI headless, streams a live transcript, and fills GUI controls from the results). The **Backend** dropdown on the Auto tab picks the CLI: Claude Code runs Anthropic models; opencode takes `provider/model` strings for many providers (including its built-in free tier), with `opencode auth login` adding provider accounts. Both discover the same `.claude/skills/`; opencode runs them under a read-only `pcb-analysis` agent defined in `opencode.json` (the equivalent of the Claude run's read-only tool allowlist). Neither grants a dedicated write tool, though both grant `Bash`, so neither is a sandbox — the allowlist states intent, and `--allowedTools` auto-approves rather than restricts. Both can dispatch a subagent, so an analysis skill can hand its close-out to an independent verifier (#552): the Claude allowlist grants the dispatch tool per run, and the `pcb-analysis` agent grants opencode's `task` tool in `opencode.json`. A caller asking opencode for a tool set naming `Write`/`Edit` is refused rather than silently downgraded.
+With Claude Code, [opencode](https://opencode.ai), Codex, or Agy installed, the routing dialog gains AI assistance throughout (the plugin spawns the selected agent CLI headless, streams a live transcript, and fills GUI controls from the results). The **Backend** dropdown on the Auto tab picks the CLI: Claude Code runs Anthropic models; opencode takes `provider/model` strings for many providers; Codex uses `codex exec`; and Agy uses its non-interactive print mode. Claude Code and opencode discover `.claude/skills/`; Codex and Agy are given the selected skill's path explicitly. Codex runs in `workspace-write` rooted at the placement workdir (or a disposable datasheet directory for analysis), with network enabled for datasheet lookup. Agy runs in `auto` mode with permissions pre-approved so headless skill commands can execute. opencode remains read-only through the `pcb-analysis` agent defined in `opencode.json`, so a write-capable request is refused rather than silently downgraded.
 
 The tab has two sub-tabs:
 
 - **Routing** - *Plan Routing* runs `/plan-pcb-routing`: the plan fills the parameter fields across the tabs and appears as a checkable step list, which *Run Selected Steps* executes sequentially in-process on the live board with per-step status marks. *Review Routed Board* and *Diagnose Routing Failures* give post-route QA and failure root-causing. Backend, model, and effort selectors control every AI run and persist with the dialog settings (model/effort remembered per backend).
-- **Placement** - *Place (AI)* and *Place + Route (AI)* run `/plan-pcb-placement place` / `full` headless into a `krt_placement/` folder beside the board. The tab shows the seed candidates with a preview, a status line read from the run's milestone ledger, and at the end REPORT.md; *Apply Result to Board* moves the open board's parts to the result's poses and locks (and, after *Place + Route*, its routed copper). These two need Claude Code. *Beautify Labels* (no AI) tidies the reference-designator silkscreen (`py_placer/beautify_labels.py`).
+- **Placement** - *Place (AI)* and *Place + Route (AI)* run `/plan-pcb-placement place` / `full` headless into a `krt_placement/` folder beside the board. The tab shows the seed candidates with a preview, a status line read from the run's milestone ledger, and at the end REPORT.md; *Apply Result to Board* moves the open board's parts to the result's poses and locks (and, after *Place + Route*, its routed copper). Claude Code, Codex, and Agy support these write-capable runs. *Beautify Labels* (no AI) tidies the reference-designator silkscreen (`py_placer/beautify_labels.py`).
 - **Save / Load a plan** - *Save…* writes the generated step list to a JSON file; *Load…* reads one back and runs it with **no Claude call** — handy for replaying a workflow that worked on another board. A recorded command chain converts to a loadable plan too (`python3 py_router/make_plan.py <run dir>`; see [Plans from the command line](docs/claude-skills.md#plans-from-the-command-line)).
 - **Per-field "Ask AI" buttons** - power nets/widths (Route tab), stackup check (Layers), differential-pair verification by pin function (Differential tab), net-to-plane layer mappings and GND return via distance (Planes tab).
 
 The full button-to-skill map is in [Claude Skills - Plugin GUI Integration](docs/claude-skills.md#plugin-gui-integration). Datasheet-based skills use web lookups and take a few minutes; every run shows a live transcript with cancel.
+
+#### Headless placement (no KiCad GUI)
+
+Run placement directly against a board file with Claude Code, Codex, or Agy. The command
+stages `input.kicad_pcb` under a new `krt_placement/` work directory and writes
+the selected result as `final.kicad_pcb`; it never edits the input board.
+
+```bash
+python3 headless_place.py --board /path/to/board.kicad_pcb --backend claude --mode place
+python3 headless_place.py --board /path/to/board.kicad_pcb --backend codex --mode place
+python3 headless_place.py --board /path/to/board.kicad_pcb --backend agy --mode full
+```
 
 ### Installation
 
@@ -921,7 +933,7 @@ KiCadRoutingTools/
 │   ├── placement_gui.py      # Auto tab, AI Placement sub-tab
 │   ├── labels_gui.py         # Auto tab, Labels sub-tab (Beautify Labels)
 │   ├── placement_run.py      # Placement run folders, prompts and progress (krt_placement/)
-│   ├── ai_backend.py         # Agent CLI backend selection (Claude Code / opencode)
+│   ├── ai_backend.py         # Agent CLI backends (Claude Code/opencode/Codex/Agy)
 │   ├── board_swaps.py        # Shared board pad/net swap helpers
 │   ├── deps_check.py         # Plugin dependency checks
 │   ├── about_tab.py          # About tab with version info

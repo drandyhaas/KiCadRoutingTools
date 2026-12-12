@@ -139,6 +139,11 @@ def main():
     tab.set_backend_value('opencode')  # persistence restore path, same rule
     check("restore of unsupported backend reverts too",
           tab.get_backend_value() == 'claude')
+    for supported in ('codex', 'agy'):
+        tab.set_backend_value(supported)
+        check(f"restore selects supported {supported} backend",
+              tab.get_backend_value() == supported)
+    tab.set_backend_value('claude')
 
     # Model/effort dropdowns: suggestions loaded, Default means no flag,
     # a chosen value must reach the CLI argv (asserted post-run below).

@@ -1,7 +1,7 @@
 """
 KiCad Routing Tools - AI Placement sub-tab (Auto tab notebook).
 
-Two Claude-Code-driven actions ("Place" via /plan-pcb-placement place, "Place +
+Two agent-driven actions ("Place" via /plan-pcb-placement place, "Place +
 Route" via /plan-pcb-placement full); the non-AI "Beautify Labels" action has
 its own Labels sub-tab (labels_gui). The layout follows the AI Routing sub-tab:
 a large pane on the left (here the run's candidates table and the preview),
@@ -17,10 +17,8 @@ line, and renders a preview frame of each new board while the run is going.
 At the end REPORT.md and the run folder are surfaced in the tab and the
 result can be explicitly applied back to the live board.
 
-Claude Code is REQUIRED for the two AI actions: the tab's own backend
-dropdown lists every harness but only lets Claude Code be chosen (the opencode
-analysis agent denies edits, and these skills must write), and the buttons are
-disabled with an install hint when the CLI is missing.
+Claude Code, Codex, and Agy can run the two AI actions. The opencode analysis
+agent remains unavailable because these skills must write.
 """
 
 import os
@@ -273,9 +271,8 @@ class PlacementTab(wx.Panel):
         self.append_log = append_log or (lambda text: None)
         self.sync_pcb_data_callback = sync_pcb_data_callback
         # The backend dropdown shows every harness but only
-        # PLACEMENT_SUPPORTED_BACKENDS can actually be selected (today:
-        # Claude Code - the skills must write, and e.g. opencode's analysis
-        # agent denies edits). self.backend always holds a SUPPORTED backend.
+        # PLACEMENT_SUPPORTED_BACKENDS can actually be selected; self.backend
+        # always holds one of those write-capable backends.
         self.backend = BACKENDS[PLACEMENT_SUPPORTED_BACKENDS[0]]
         # Model/effort entries remembered PER BACKEND, exactly as the
         # Routing tab does: without this, switching backend carried the
@@ -353,9 +350,8 @@ class PlacementTab(wx.Panel):
             self, choices=[BACKENDS[bid].label for bid in BACKEND_IDS])
         self.backend_choice.SetSelection(BACKEND_IDS.index(self.backend.id))
         self.backend_choice.SetToolTip(
-            "Harness that runs the /plan-pcb-placement skill. Only Claude Code "
-            "can run it (placement runs must WRITE, and the other harnesses' "
-            "agents deny edits); picking another one reverts.")
+            "Harness that runs the /plan-pcb-placement skill. Claude Code, "
+            "Codex, and Agy support its required file writes; opencode does not.")
         self.backend_choice.Bind(wx.EVT_CHOICE, self._on_backend_choice)
         sel_grid.Add(self.backend_choice, 0, wx.EXPAND)
         sel_grid.Add(wx.StaticText(self, label="Model:"), 0,
@@ -513,14 +509,11 @@ class PlacementTab(wx.Panel):
     def _on_backend_choice(self, event):
         bid = BACKEND_IDS[self.backend_choice.GetSelection()]
         if bid not in PLACEMENT_SUPPORTED_BACKENDS:
-            # Revert: shown (greyed) so the roadmap is visible, but placement
-            # runs must WRITE and only this backend's agent may edit.
+            # Revert: placement runs must write, and this backend cannot.
             self.backend_choice.SetSelection(BACKEND_IDS.index(self.backend.id))
             self.set_status(
                 f"{BACKENDS[bid].label} cannot drive placement yet - these "
-                f"runs must write, and only "
-                f"{BACKENDS[PLACEMENT_SUPPORTED_BACKENDS[0]].label} supports "
-                "that today.")
+                "runs must write. Choose Claude Code, Codex, or Agy.")
             return
         # Remember the OUTGOING backend's entries first (ai_gui parity).
         self._backend_params[self._last_backend.id] = {
@@ -605,7 +598,7 @@ class PlacementTab(wx.Panel):
 
         label = MODE_LABELS[mode]
         self._set_running_ui(True)
-        self.set_status(f"{label} — starting Claude Code...")
+        self.set_status(f"{label} — starting {self.backend.label}...")
         self._append_transcript(
             f"=== {label} run ===\nworkdir: {workdir}\n"
             f"model: {model or 'default'}  effort: {effort or 'default'}\n\n")
@@ -617,13 +610,12 @@ class PlacementTab(wx.Panel):
         try:
             self._runner.run(prompt, model=model, effort=effort,
                              allowed_tools=PLACEMENT_ALLOWED_TOOLS,
-                             add_dirs=(workdir,))
+                             add_dirs=(workdir,), working_dir=workdir)
         except ValueError as e:
             # #552: a backend can now REFUSE an allowlist it cannot serve
             # (opencode's pinned agent denies edits, and placement writes).
-            # PLACEMENT_SUPPORTED_BACKENDS keeps that unreachable today, but
-            # placement_run.py invites growing that tuple -- and without this
-            # handler the refusal would escape into the wx event handler with
+            # The supported-backend list normally keeps this unreachable, but
+            # without the handler a backend refusal would escape into wx with
             # _set_running_ui(True) already latched: buttons disabled forever,
             # an orphan workdir, and the carefully worded message never shown.
             self._runner = None
