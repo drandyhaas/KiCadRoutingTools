@@ -1404,9 +1404,16 @@ def _parallel_rungs(rungs, workers, window, pcb_data, net_id, stats,
     def _drop_rest():
         if inflight:
             _restore_rung_state(window, pcb_data, inflight[0][4])
+        keep = bool(os.environ.get('KRT_RESCUE_PAR_CHECK'))
         for item in inflight:
-            if item[3] is not None:
-                _PAR_ABANDONED.append(item[3])
+            fut = item[3]
+            if fut is None:
+                continue
+            # a queued search is cancelled; a running one finishes and is
+            # freed with its future (kept only for the check mode, which
+            # waits for it outside its timing)
+            if not fut.cancel() and keep:
+                _PAR_ABANDONED.append(fut)
         inflight.clear()
 
     def _ready(item):
@@ -1417,7 +1424,15 @@ def _parallel_rungs(rungs, workers, window, pcb_data, net_id, stats,
                 and not (inflight and _ready(inflight[0]))):
             cfg = rungs[i]
             snap = _rung_state(window, pcb_data)
-            p = prep(cfg)
+            try:
+                p = prep(cfg)
+            except Exception as exc:                         # noqa: BLE001
+                # serial only preps this rung once every rung before it
+                # is refused: raise it when the head gets here, prep no
+                # further (state stays as the failed prep left it)
+                inflight.append((i, cfg, exc, None, snap))
+                i = len(rungs)
+                continue
             fut = (None if p is None
                    else pool.submit(search, cfg, p, copy.copy(window)))
             inflight.append((i, cfg, p, fut, snap))
@@ -1430,6 +1445,8 @@ def _parallel_rungs(rungs, workers, window, pcb_data, net_id, stats,
             i = idx + 1
             continue
         inflight.popleft()
+        if isinstance(p, BaseException):
+            raise p
         if p is None:
             continue
         result = fut.result()
