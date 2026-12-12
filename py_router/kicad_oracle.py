@@ -467,6 +467,55 @@ def _component_points(segs, vias, comp_of_seg, comp_of_via, root,
     return pts
 
 
+def _canon_cli_ends(pcb_data, net_id, A, B, comps):
+    """#2153: run-independent anchors for one kicad-cli-origin link.
+
+    kicad-cli refills the zones with threaded fillers before its DRC, so the
+    item it names for each side of an unconnected pair -- and the point on
+    that item -- moves between identical-input runs (measured: one side was
+    an In1.Cu track at (121.00,77.10) in one run and a B.Cu track at
+    (121.30,77.40) of the same copper component in the next). The zone snap
+    only canonicalizes 'zone' ends. Here every end that lies on copper is
+    resolved to its copper extent (_cluster_points: the track+via component,
+    or the pad group), and the link is re-anchored at the nearest approach
+    between the two extents (nearest_pair, the exact source's rule) -- a
+    function of the board alone. An end on no copper (bare fill) keeps its
+    point; both ends on ONE component (nothing to bridge in the track graph)
+    leave the link as reported."""
+    from kicad_exact_fill import nearest_pair
+    ext = []
+    for (x, y, lyr, kind) in (A, B):
+        if kind == 'zone':
+            ext.append(([(x, y, lyr)] if lyr else [(x, y)], None, False,
+                        'zone'))
+            continue
+        pts, root = _cluster_points(pcb_data, net_id, x, y, lyr, comps)
+        on_copper = root is not None or not (
+            len(pts) == 1 and abs(pts[0][0] - x) < 1e-9
+            and abs(pts[0][1] - y) < 1e-9)
+        # The kind follows the resolved copper, not kicad-cli's report
+        # (which names a via in one run, a track in the next): track+via
+        # component -> 'track', pad group -> 'pad'. Downstream only tells
+        # 'zone' from the rest.
+        ext.append((pts, root, on_copper,
+                    kind if not on_copper else
+                    'track' if root is not None else 'pad'))
+    (pa, ra, ca, ka), (pb, rb, cb, kb) = ext
+    if not (ca or cb) or (ra is not None and ra == rb):
+        return A, B
+    a, b = nearest_pair(pa, pb)
+    if a is None:
+        return A, B
+
+    def _end(p, orig, kind):
+        if len(p) > 2:
+            return (p[0], p[1], p[2], kind)
+        if kind == 'zone' or kind == orig[3] and p == (orig[0], orig[1]):
+            return orig
+        return (p[0], p[1], None, 'via')
+    return _end(a, A, ka), _end(b, B, kb)
+
+
 def _pad_cluster_rung(pcb_data, net_id, x, y, layer, comps, tol):
     """Pad rung of _cluster_points (see its docstring for the motivation).
 
@@ -2776,6 +2825,7 @@ def oracle_reconnect(board_file: str, net_names, config,
             progress_callback(0, 0, f"KiCad-oracle round {rnd + 1}: "
                                     f"canonicalizing {len(ours)} anchor(s)...")
         _snap_cache = {}
+        _comps_cache = {}
         _snapped = []
         for _link in ours:
             net_name, A, B = _link
@@ -2804,6 +2854,15 @@ def oracle_reconnect(board_file: str, net_names, config,
                                                  bl_, config.clearance,
                                                  cache=_snap_cache)
                     B = (bx_, by_, bl_, bk_)
+                # #2153: track/via/pad ends jitter too (kicad-cli names a
+                # different item of the same copper per run): re-anchor at
+                # the nearest approach between the two copper extents.
+                if ak_ != 'zone' or bk_ != 'zone':
+                    if nid not in _comps_cache:
+                        _comps_cache[nid] = _net_track_components(pcb_data,
+                                                                  nid)
+                    A, B = _canon_cli_ends(pcb_data, nid, A, B,
+                                           _comps_cache[nid])
             if nid is not None:
                 # #1279: an end on a protected sense branch off its join pad
                 # lands on the join pad (KiCad's ratsnest and the exact
@@ -2811,7 +2870,7 @@ def oracle_reconnect(board_file: str, net_names, config,
                 A, B = (join_link_end(pcb_data, nid, A),
                         join_link_end(pcb_data, nid, B))
             _snapped.append((net_name, A, B))
-        del _snap_cache
+        del _snap_cache, _comps_cache
         ours = sorted(_snapped,
                       key=lambda l: (l[0], l[1][:2], l[2][:2],
                                      l[1][3], l[2][3]))

@@ -38,6 +38,10 @@ STUB2 = (25.0, 30.0, 34.0, 30.0)
 # board's recheck).
 CAPTURES = ((17.30, 17.40), (17.00, 17.10))
 
+# Two captures of kicad-cli's link for the track end of STUB1: two points of
+# the same stub, far apart along it.
+TRACK_CAPTURES = ((30.0, 20.0), (33.0, 20.0))
+
 # The exact source's link for STUB2, more than 2 mm from the cli link, so the
 # union keeps the cli link as "unseen by the exact source".
 EXACT_STUB2 = ('GND', (18.0, 30.0, 'B.Cu', 'zone'),
@@ -142,6 +146,31 @@ def test_cli_link_unseen_by_exact_source():
         f"the exact-source link's anchor was moved (#648):\n{log}"
     print("  PASS: both captures weld identical copper; the exact link "
           "keeps its raw anchor")
+
+
+def test_cli_track_end_on_one_component():
+    # kicad-cli names a different item of the same track component per run
+    # (a via in one, a track on another layer in the next): the track end is
+    # re-anchored at the nearest approach of its whole component
+    links = [[('GND', (17.30, 17.40, 'B.Cu', 'zone'),
+               (x, y, 'B.Cu', 'track'))] for x, y in TRACK_CAPTURES]
+    runs = [_run_oracle([], l) for l in links]
+    for log, copper in runs:
+        assert 'kicad-cli link(s) added' in log, log
+        assert len(copper) > 2, f"no weld landed:\n{log}"
+    (log1, c1), (log2, c2) = runs
+    assert c1 == c2, (
+        "a kicad-cli track end jittered along one component shipped "
+        f"different copper:\n  run 1 {c1}\n  run 2 {c2}\n--- log 1\n{log1}"
+        f"--- log 2\n{log2}")
+    import re
+    anchors = [re.findall(r'GND: \(([-\d.]+,[-\d.]+)\)<->\(([-\d.]+,'
+                          r'[-\d.]+)\)', log) for log, _ in runs]
+    assert anchors[0] and anchors[0] == anchors[1], (
+        "the link anchors (they seed the exact-fill tier and key the retry "
+        f"bookkeeping) follow kicad-cli's jitter: {anchors}")
+    print("  PASS: both captures weld identical copper from identical "
+          "anchors (track end jittered along its component)")
 
 
 if __name__ == '__main__':
