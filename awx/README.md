@@ -937,7 +937,18 @@ escape of a signal outside those nets and route that whole net to its far
 pad, among signals that have only their escapes; a round that connected
 its reserved net so, across the exits of the signals beside it, left two
 of them no way and stood by the open nets alone
-(`tests/test_622_router_round_key.py`). The parts off an array
+(`tests/test_622_router_round_key.py`). **A pocket the router's routes
+fill is a wall too** (`pockets_full`, `pocket_fill`): the pads they leave
+with no way out of a pocket at the sizes the chain routes at
+(`pocket_ways.full`), beyond those the group's lay left, are walled in in the
+round's grade, named apart as `walled.pockets`. So the router first stands
+only where it fills no pocket, and a round that fills one ranks behind a
+round that does not; no lesson is drawn from those pads, whose ways are
+asked all at once (a pad the walls test names already keeps its lesson). Two leftover nets routed whole on the pads' layer round
+both sides of a fine-pitch part left it a way for 28 of its 35 pads (30 of
+34 on the lay); the round graded clean, no rung was laid, and the chain
+shipped seven of that part's nets open
+(`tests/test_622_router_pocket_fill.py`). The parts off an array
 that are no bus of the step's (`router_buses`: a header, a flash, a
 resistor array sharing a few nets with it) are routed the same way only
 with `BUS_ROUTER=1`. By default they are the chain's: its route step plans

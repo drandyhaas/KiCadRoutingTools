@@ -784,7 +784,9 @@ def _lay_group(work, tag, s, grp, cur, sizes, router, board, groups, k, rounds, 
     # nets routed by route.py at the sizes asked for (_router_step, its first round) BEFORE the fab escalation;
     # left clean, it stands and no rung is tried. A four-bus board's lay left two such nets open on every run:
     # three rungs at finer sizes laid the failed buses again for nothing (each no better), and the router step
-    # after them joined both in 25 s. Not clean, it is thrown away and the escalation goes on as before
+    # after them joined both in 25 s. Not clean, it is thrown away and the escalation goes on as before -- and a pocket
+    # its routes fill is walled in its grade (_router_step): two leftovers routed whole round a fine-pitch part on its
+    # pads' layer graded clean, and the chain shipped seven of that part's nets open
     rb_ = [r_ for r_ in router if r_['group'] == s]
     pre_ = None
     lo_ = router_first(step_out, sj_, s) if os.path.isfile(step_out) else None
@@ -2211,6 +2213,36 @@ def _cut_ties(board, step_out, step_json, sj, grp, log, sizes):
     return None
 
 
+def pockets_full(board, path, sj, sizes, names=(), of=None):
+    """THE POCKETS of the group's board at `path` (its summary SJ; BOARD the board the group came in with) that hold
+    more pads than they have ways out AT THE SIZES THE CHAIN ROUTES AT (_standing_sizes): pocket_ways.full, of the
+    pads beside the copper of the group's buses' nets and of the nets `names` (a router's: full names, or the whole
+    route's) -- `of`: the parts asked in their place"""
+    import pocket_ways
+    from coherent_nets import net_keys
+    bus = [(r_['src'], r_['dest'].split('+'), sorted(_bus_nets(r_) or ())) for r_ in sj.get('buses') or ()]
+    names_ = {n_ for _s, _d, ns_ in bus for n_ in ns_} | set(names)
+    refs = sorted({r_ for s_, ds_, _n in bus for r_ in [s_] + list(ds_)})
+    rules0, _sz = _standing_sizes(board, sj, sizes)
+    pcb = parse_kicad_pcb_quiet(path)
+    keys = net_keys(pcb)
+    by = {n_.name: n_.name for n_ in pcb.nets.values() if n_.name}
+    by.update({keys.get(n_.name, n_.name): n_.name for n_ in pcb.nets.values() if n_.name})
+    with _installed(rules0):
+        return pocket_ways.full(pcb, path, refs, sorted({by.get(n_, n_) for n_ in names_}),
+                                (rules0.track, rules0.via_size, rules0.clearance), of=of)
+
+
+def pocket_fill(had, now):
+    """THE PADS A ROUTER'S ROUTES LEAVE WITH NO WAY OUT OF A POCKET, beyond those the lay it routed from left: of the
+    over-full pockets `now` (pockets_full, on the router's board) and `had` (on the lay), the pads left on the router's
+    board that the lay did not leave, where it leaves more of them than the lay did -- else none (a pocket's best
+    order may leave another pad of the same count). ['REF.PAD'], sorted"""
+    left_now = {k_ for pk in now for k_ in pk['pads']}
+    left_had = {k_ for pk in had for k_ in pk['pads']}
+    return sorted(left_now - left_had) if len(left_now) > len(left_had) else []
+
+
 def _pocket_ties(board, step_out, step_json, sj, grp, log, sizes):
     """THE POCKETS A GROUP'S LANES LEAVE WITH FEWER WAYS OUT THAN NETS, ANSWERED (pocket_ways), once its supply ties
     stand: on the group's board STEP_OUT (its summary SJ; BOARD the board the group came in with), each part beside
@@ -2240,14 +2272,12 @@ def _pocket_ties(board, step_out, step_json, sj, grp, log, sizes):
     the lanes made -- for the group laid again with them tied before its lanes (_lay_taught)"""
     import field_ties
     import pocket_ways
-    from coherent_nets import net_keys
     from copy_board import copy_board
     t0 = time.time()
     g0 = sj['grade']
     bus = [(r_['src'], r_['dest'].split('+'), sorted(_bus_nets(r_) or ())) for r_ in sj.get('buses') or ()]
     router = [(b_['src'], b_['dest'].split('+'), b_['nets']) for b_ in (sj.get('router') or {}).get('buses') or ()]
     names_ = sorted({n_ for _s, _d, ns_ in bus for n_ in ns_})
-    refs = sorted({r_ for s_, ds_, _n in bus for r_ in [s_] + list(ds_)})
     rules0, _sz = _standing_sizes(board, sj, sizes)
     rung0 = (rules0.track, rules0.via_size, rules0.clearance)
     rank = lambda g_: (len(g_['open']) + len((g_.get('router') or {}).get('open') or ()),       # noqa: E731
@@ -2256,12 +2286,7 @@ def _pocket_ties(board, step_out, step_json, sj, grp, log, sizes):
     def ask(path, of=None):
         """the pockets of the board at `path` that hold more pads than they have ways out, at the chain's sizes
         (`of`: the parts asked, pocket_ways.full's)"""
-        pcb = parse_kicad_pcb_quiet(path)
-        keys = net_keys(pcb)
-        by = {n_.name: n_.name for n_ in pcb.nets.values() if n_.name}
-        by.update({keys.get(n_.name, n_.name): n_.name for n_ in pcb.nets.values() if n_.name})
-        with _installed(rules0):
-            return pocket_ways.full(pcb, path, refs, sorted({by.get(n_, n_) for n_ in names_}), rung0, of=of)
+        return pockets_full(board, path, sj, sizes, of=of)
 
     def said(pk):
         return (f"{pk['ref']} on {pk['layer']} -- " + ', '.join(f"{nm.split('/')[-1]} ({', '.join(ps)})"
@@ -2462,6 +2487,14 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
     The round that stands is the least by router_round_key: the fewest nets open -- the
     buses' and the router buses' together, and the nets its routes left no way --, then the fewest violations, then
     the fewest balls walled in; of two alike the earlier.
+    A POCKET ITS ROUTES FILL IS A WALL TOO: the pads they leave with no way out of a pocket at the chain's sizes
+    (pockets_full), beyond those the lay left (pocket_fill), are walled in in the round's grade (`walled`, and apart
+    as `pockets`), so the cheap repair stands only where it fills none and a round that fills one ranks behind a round
+    that does not. No lesson is drawn from them (made_walls): a pocket's pads ask their ways all at once, not a ball's
+    way at a time -- but a pad the walls test names already is walled and a lesson as before, not one of `pockets`.
+    Measured: a bus's two leftover nets, routed whole on the pads' layer round both sides of a
+    fine-pitch part, left it a way for 28 of its 35 pads (30 of 34 on the lay); the round graded clean, no rung was
+    laid, and the chain shipped seven nets open at that part
 
     Returns (OUT, its summary's path, status, summary, record): the round that stands, its summary the group's with
     `grade` (board_grade, the router buses' nets with the buses') and `router`, the record -- the nets, each round's
@@ -2657,10 +2690,12 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
         return wb, kept_ways.ways_file(wb)
 
     lay_boxed = {}              # (the nets with no way on a lay itself, plan_boxed's: asked once a lay)
+    lay_full = {}               # (...and its over-full pockets, pockets_full's: asked once a lay)
 
     def graded(r, out, lay):
         """(round R's grade on OUT, its key): the grade's `boxed` the nets its routes left no way -- none where the
-        route step's plan could not be asked of the lay"""
+        route step's plan could not be asked of the lay -- and its `walled` with the pads its routes left no way out
+        of a pocket (pocket_fill), named apart as `walled.pockets`"""
         t = time.time()
         bus = [(r_['src'], r_['dest'].split('+'), sorted(_bus_nets(r_) or ())) for r_ in lay['sj'].get('buses') or ()]
         # (the route step's plan asked of the lay and of the round's board while that board is graded: the three wait
@@ -2676,6 +2711,15 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
         if had is None:
             now = None          # (no verdict on the lay: the round's board's is read against nothing)
         g['boxed'] = sorted(keys.get(n, n) for n in now - had) if now is not None else []
+        # (...AND THE POCKETS ITS ROUTES FILL, at the chain's sizes: the pads left with no way out of one, beyond those
+        # the lay left -- walled in, as the balls its routes wall in are)
+        if lay['out'] not in lay_full:
+            lay_full[lay['out']] = pockets_full(board, lay['out'], lay['sj'], sizes, names=nets)
+        # (a pad the walls test names already is its as before -- walled, and a lesson)
+        fill = [k_ for k_ in pocket_fill(lay_full[lay['out']], pockets_full(board, out, lay['sj'], sizes, names=nets))
+                if k_ not in set(g['walled']['walled'])]
+        if fill:
+            g['walled'] = dict(g['walled'], walled=sorted(set(g['walled']['walled']) | set(fill)), pockets=fill)
         secs['grade'] += time.time() - t
         return g, router_round_key(g, g['boxed'])
 
@@ -2702,8 +2746,10 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
 
     def made_walls(g, lay_):
         """the balls a round's grade `g` has walled in that the group's lay `lay_` did not wall, on no router bus's
-        net (a router net left open is reserved first): the router buses' routes walled them"""
-        before = set(((lay_['sj'].get('grade') or {}).get('walled') or {}).get('walled') or ())
+        net (a router net left open is reserved first): the router buses' routes walled them. Not a pocket's pads
+        that the walls test does not name (`walled.pockets`): no lesson is drawn from those"""
+        before = set(((lay_['sj'].get('grade') or {}).get('walled') or {}).get('walled') or ()) | \
+            set(g['walled'].get('pockets') or ())
         return sorted(k_ for k_ in g['walled']['walled'] if k_ not in before and k_ not in set(g['router']['walled']))
 
     def said(r, g, out):
@@ -2712,7 +2758,8 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
                    net_ways=[w_['ball'] for w_ in net_ways] if r > 1 else [],
                    open=sorted(keys.get(n, n) for n in g['router']['open']), bus_open=len(g['open']),
                    drc=g['drc']['n'], walled=len(g['walled']['walled']), router_walled=list(g['router']['walled']),
-                   made_walls=made_walls(g, lay), boxed=list(g.get('boxed') or ()), secs_route=round(secs['route']),
+                   made_walls=made_walls(g, lay), pockets=list(g['walled'].get('pockets') or ()),
+                   boxed=list(g.get('boxed') or ()), secs_route=round(secs['route']),
                    secs_lay=round(secs['lay']), board=out)
         rounds.append(rec)
         log(f'route_bus: router round {r}: '
@@ -2727,6 +2774,8 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
             + (f', open {", ".join(rec["open"])}' if rec['open'] else '')
             + f'; the board: {rec["bus_open"]} bus net(s) open, drc {rec["drc"]}, {rec["walled"]} walled'
             + (f' ({", ".join(rec["made_walls"])} by the router buses\' routes)' if rec['made_walls'] else '')
+            + (f'; no way out of a pocket left by its routes for {", ".join(rec["pockets"])} (at the chain\'s sizes)'
+               if rec['pockets'] else '')
             + (f'; no way left for {", ".join(rec["boxed"])} (the route step\'s plan)' if rec['boxed'] else ''))
         bus_events.emit('router', 'round', group=src, bus=None, round=r, open=len(rec['open']), bus_open=rec['bus_open'],
                         drc=rec['drc'], walled=rec['walled'], relaid=rec['relaid'])
