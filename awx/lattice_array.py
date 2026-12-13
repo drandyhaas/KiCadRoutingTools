@@ -222,6 +222,25 @@ class Array:
             self.tight = False
         self.vias_now = set()                               # the sites that carry, or are promised, a via
         self._read_board(pcb, layers, rules)
+        # (THE BALLS THE BOARD ALREADY JOINS TO THEIR NET: a via of its net that reaches the ball, a track of it that
+        # ends on the ball on the ball's layer -- bga_fanout.ball_has_copper, the test the group's own model drops a
+        # ball from its menus by (group_ends.served_balls). Such a ball asks the array for nothing
+        # (lattice_ends.prepare); its copper is the board's, read above as any other. Unread, a ball joined to its
+        # pad beneath the array was asked a place all the same: its join closes the site it stands on to every net,
+        # its own too, so the ball took a second via on another site -- or, with none left, a lane of its own out of
+        # the array -- and the lanes beside it were left a place short)
+        from bga_fanout import ball_has_copper
+        mine_ = {p.net_id for p in self.pads if p.net_id}
+        vias_, trks_ = collections.defaultdict(list), collections.defaultdict(list)
+        for v in pcb.vias:
+            if v.net_id in mine_:
+                vias_[v.net_id].append({'x': v.x, 'y': v.y, 'size': v.size, 'net_id': v.net_id})
+        for s in pcb.segments:
+            if s.net_id in mine_ and not getattr(s, 'graphic', False):
+                trks_[s.net_id].append({'start': (s.start_x, s.start_y), 'end': (s.end_x, s.end_y), 'layer': s.layer,
+                                        'net_id': s.net_id})
+        self.served = frozenset(p.pad_number for p in self.pads if p.net_id
+                                and ball_has_copper(p, vias_.get(p.net_id, ()), trks_.get(p.net_id, ()), trk))
 
     def _read_board(self, pcb, layers, rules, extra=(), open_=None):
         """the board read onto the lattice as it stands (X, Y, m, pad_layer): the points a track's centre may stand on
