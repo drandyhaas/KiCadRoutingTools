@@ -1748,6 +1748,20 @@ python3 tests/stress/bus_boards.py --cases kintex,h616 --set GROUP_ENDS_LATTICE=
   other lanes in its way allowed to move: a short pair's leg held to an inner
   layer otherwise came back on the pads' layer each time, its via's only
   place taken by its mate and another lane.
+- **Via must have room** (`lattice_group.change_place`,
+  `lattice_ends.run_takes`). Such a lane on two layers changes layer at the
+  via of one of its ends, the lanes' route moving that end's run past its via
+  onto the other end's layer. Where that run lies over another lane that
+  holds the layer it must take -- a lane whose two ends both stand on it, so
+  it cannot leave it there -- and its other end offers no such place either
+  (a run as blocked, or a row part's stub), the lane has no place for its
+  change, and that state is what must not be. A lane on that layer that is
+  free to leave it (it arrives on another) blocks nothing: the two can end on
+  different layers. Anywhere a place stands, the price above stays.
+  Two lanes out of one exit site on two layers, one of them headed for the
+  other's layer at a row part's stub, were priced as one change asked, and
+  the lanes' route found no plan for the bus
+  (`tests/test_622_lattice_via_room.py`).
 - **Two lanes of a bus between two arrays are out of order by the frame's
   own orders** (`lattice_group.frame_order`): each array's edge unrolled from
   the far face's cut, the source's one way round and the destination's the
