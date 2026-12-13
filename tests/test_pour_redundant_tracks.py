@@ -18,7 +18,9 @@ What must hold:
   * a track whose pour is pinched shut (a foreign track cutting the pour
     across) is kept;
   * the end-of-run pass strips the written file and leaves input copper
-    (told by value from the input signature) alone.
+    (told by value from the input signature) alone;
+  * check_net_connectivity(stable_zone_hubs=True): excluding a track from the
+    graph keeps the pour's joins between the pads, as a rebuild does.
 
     python3 -X utf8 tests/test_pour_redundant_tracks.py
 """
@@ -153,6 +155,22 @@ def main():
         pcb, removed, _ = prune(write(d, 'pinched', STRAIGHT, cut=True))
         check(not removed, 'a track across a pour cut shut is kept',
               f'{len(removed)} removed')
+
+        # stable_zone_hubs: the pour's joins survive excluding a track end
+        import contextlib
+        import io
+        from kicad_parser import parse_kicad_pcb
+        from check_connected import check_net_connectivity, analyze_conn_excluding
+        with contextlib.redirect_stdout(io.StringIO()):
+            pcb = parse_kicad_pcb(write(d, 'hubs', STRAIGHT))
+        segs = [s for s in pcb.segments if s.net_id == 1]
+        args = (1, segs, [], pcb.pads_by_net.get(1, []), [z for z in pcb.zones if z.net_id == 1])
+        g = check_net_connectivity(*args, pcb_data=pcb, return_graph=True,
+                                   stable_zone_hubs=True)['graph']
+        check(analyze_conn_excluding(g, {0, 1})['connected'],
+              'stable_zone_hubs: excluding the tracks leaves the pads joined by the pour')
+        r = check_net_connectivity(1, [], [], args[3], args[4], pcb_data=pcb)
+        check(r['connected'], '...as a rebuild without them says')
 
         # the end-of-run pass on a written file
         import route

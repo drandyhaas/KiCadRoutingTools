@@ -5794,8 +5794,9 @@ def prune_pour_redundant_tracks(pcb_data: PCBData, scope_net_ids=None,
     Returns (segments removed, nets pruned). The caller removes them from its
     own channels; ``pcb_data.segments`` is left as it was."""
     from collections import defaultdict
-    from check_connected import (check_net_connectivity, make_real_fill_validator,
-                                 point_in_polygon, _point_in_pad)
+    from check_connected import (check_net_connectivity, analyze_conn_excluding,
+                                 make_real_fill_validator, point_in_polygon,
+                                 _point_in_pad)
     from kicad_parser import is_immutable_copper, pour_zones
     from plane_fill_model import trusted_zone_model
     _trusted = {}
@@ -5894,9 +5895,10 @@ def prune_pour_redundant_tracks(pcb_data: PCBData, scope_net_ids=None,
         def trusted(z):
             return trusted_zone_model(pcb_data, z, _trusted,
                                       net_clearances=net_clearances)
-        # (each model graded on the copper left, rebuilt: the shared graph's
-        # exclusion shortcut would drop a pour's joins along with the track
-        # end they are recorded on)
+        # Each model's graph is built once with its pour joins hubbed on a pad
+        # or via (stable_zone_hubs), so a removal is graded by dropping the
+        # tracks' edges (analyze_conn_excluding); the set kept is then graded
+        # again on the copper left, rebuilt, and reverted if that disagrees.
         models = (dict(zone_credit_validator=zcv, fill_model_for=trusted),
                   dict(zone_credit_validator=zcv), {})
 
@@ -5904,16 +5906,47 @@ def prune_pour_redundant_tracks(pcb_data: PCBData, scope_net_ids=None,
             return check_net_connectivity(
                 net_id, [s for i, s in enumerate(net_segs) if i not in excl],
                 net_vias, net_pads, zones, pcb_data=pcb_data, **kw)
-        base = [grade(set(), kw) for kw in models]
-        joints = _soft_joint_pairs(net_segs, net_vias, net_pads)
+        full = [check_net_connectivity(net_id, net_segs, net_vias, net_pads, zones,
+                                       pcb_data=pcb_data, return_graph=True,
+                                       stable_zone_hubs=True, **kw) for kw in models]
+        if not all(f.get('graph') for f in full):
+            continue
+        base = full
         dropped = set()
+        # A soft joint a removal opens lies at the removed tracks' ends: the
+        # joints of the copper around them are compared, with and without.
+        G = 1.0
+        seg_cells = defaultdict(set)
+        for i, s in enumerate(net_segs):
+            for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y)):
+                seg_cells[(int(x // G), int(y // G))].add(i)
+        item_cells = defaultdict(list)
+        for it in list(net_vias) + list(net_pads):
+            x, y = (it.x, it.y) if hasattr(it, 'drill') and hasattr(it, 'x') else (it.global_x, it.global_y)
+            item_cells[(int(x // G), int(y // G))].append(it)
+
+        def around(idx):
+            cells = {(int(x // G), int(y // G)) for i in idx for x, y in
+                     ((net_segs[i].start_x, net_segs[i].start_y),
+                      (net_segs[i].end_x, net_segs[i].end_y))}
+            near = {(cx + dx, cy + dy) for cx, cy in cells
+                    for dx in (-2, -1, 0, 1, 2) for dy in (-2, -1, 0, 1, 2)}
+            segs = set()
+            items = []
+            for c in near:
+                segs |= seg_cells.get(c, set())
+                items.extend(item_cells.get(c, ()))
+            return segs, items
 
         def holds(extra):
             trial = dropped | extra
-            if any(worse(b, grade(trial, kw)) for b, kw in zip(base, models)):
+            if any(worse(b, analyze_conn_excluding(b['graph'], trial)) for b in base):
                 return False
-            kept = [s for i, s in enumerate(net_segs) if i not in trial]
-            return not (_soft_joint_pairs(kept, net_vias, net_pads) - joints)
+            local, items = around(extra)
+            lv = [v for v in items if not hasattr(v, 'pad_number')]
+            lp = [p for p in items if hasattr(p, 'pad_number')]
+            return not (_soft_joint_pairs([net_segs[i] for i in local if i not in trial], lv, lp)
+                        - _soft_joint_pairs([net_segs[i] for i in local if i not in dropped], lv, lp))
 
         # Group testing: a set of chains goes whole when the net holds without
         # it, else it is split in two and each half tried, so the few chains
@@ -5928,6 +5961,8 @@ def prune_pour_redundant_tracks(pcb_data: PCBData, scope_net_ids=None,
                 mid = len(group) // 2
                 stack.append(group[mid:])
                 stack.append(group[:mid])
+        if dropped and any(worse(b, grade(dropped, kw)) for b, kw in zip(base, models)):
+            dropped = set()     # the shortcut and the rebuilt grade disagree: keep all
         if dropped:
             nets_pruned += 1
             removed.extend(net_segs[i] for i in sorted(dropped))
