@@ -4073,12 +4073,13 @@ def assign_waypoints_to_mst_edges(waypoints, pad_grid, mst_edges):
     return buckets
 
 
-# Issue #180: a SHORT power-net connection (span <= this, ~max_search_radius) that
+# Issue #180: a SHORT power-net connection (span <= SHORT_POWER_EDGE_MM,
+# ~max_search_radius, in routing_defaults since the planners read it too) that
 # can't fit the full power width is routed at the widest width that DOES fit --
 # full -> /2 -> /4 -> ... -> fab floor -- instead of failing. This lets a power
 # ball daisy-chain to an adjacent same-net ball with a thin escape, while long
 # trunks keep the full power width (current capacity).
-SHORT_POWER_EDGE_MM = 10.0
+from routing_defaults import SHORT_POWER_EDGE_MM  # noqa: E402
 
 
 # A wide net entering a pad narrower than its class cannot keep its width for

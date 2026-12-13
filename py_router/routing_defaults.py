@@ -86,6 +86,13 @@ NECKDOWN_TAPER_LENGTH = 0.5  # mm narrow->wide width taper (0 = abrupt)
 # the tap router (route_planes); not a CLI/GUI parameter. The fab / board
 # policies do not read it (their necks are shaped by NECKDOWN_LENGTH).
 PAD_ENTRY_NECK_MM = 2.0
+# Issue #180: a power-net MST edge no longer than this whose full width is
+# blocked steps a width ladder and keeps the widest that fits; a longer one is
+# retried at the default width for its whole length (single_ended_routing's
+# long-trunk branch). The planners (autoroute.high_current_rails, the
+# plan-pcb-routing and recommend-plane-mappings skills) pour a high-current
+# rail whose pads stand farther apart than this, rather than route it.
+SHORT_POWER_EDGE_MM = 10.0
 TRACK_PROXIMITY_DISTANCE = 2.0  # mm
 # #1146 pairwise keep-away: band cost per cell (mm equivalent; 0 = measure
 # and report only) and the radius around the routed net's own pads where the

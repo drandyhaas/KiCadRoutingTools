@@ -26,8 +26,12 @@ congestion before the router starts:
   2. planes        on 4+ layer boards the fewest inner layers that put a
                    plane next to every signal layer (In1+In2 on 4 layers,
                    In1+In4 on 6, In1+In3+In6 on 8): GND, then the dominant
-                   rail, then GND again; a rail with balls on two ball arrays
-                   a region of the dominant rail's layer (shared_rails);
+                   rail, then GND again; a rail with balls on two ball arrays,
+                   or a high-current rail (asked 1 mm or more by the board's
+                   records or its class, or 500 mA traced by the
+                   analyze-power-nets skill) whose pads stand farther apart
+                   than the router's short power edge, a region of the
+                   dominant rail's layer (shared_rails, high_current_rails);
                    GND on B.Cu on 2-layer boards;
                    poured first, and signals kept off the inner planes
                    until the route step's later passes. A pour the board
@@ -604,6 +608,65 @@ def shared_rails(pcb, rails, census):
     return out
 
 
+#: A rail is HIGH-CURRENT when it is asked this wide or wider: a route
+#: step's recorded request, its own net class's width, or the width the
+#: analyze-power-nets skill's table gives the current it traced
+#: (power_paths.current_to_width_mm: 500 mA and up).
+HIGH_CURRENT_WIDTH_MM = 1.0
+
+
+def high_current_rails(pcb, rails, board):
+    """{name: why} for the rails of RAILS ([(name, pads)], the dominant rail's
+    left out) poured as REGIONS of the rail layer because they carry current:
+    each asked HIGH_CURRENT_WIDTH_MM or wider -- by the board's records (the
+    width a route step was asked for, `power_widths`; the current the
+    analyze-power-nets skill traced, `net_current_ma`, through its own width
+    table) or by its net class's track width -- whose pads stand farther
+    apart than the router's short-edge span (routing_defaults.
+    SHORT_POWER_EDGE_MM: the router's MST over them has a longer edge, and a
+    blocked wide edge that long is routed at the default width for its whole
+    length). A pour joins such a rail's pads by a via each, with no trunk to
+    neck. A rail the board says nothing about is left to tracks."""
+    from protected_nets import (read_power_widths, read_power_analysis,
+                                pro_path_for_board)
+    from power_paths import current_to_width_mm
+    from list_nets import net_track_width_map_by_id
+    from connectivity import compute_component_mst_edges
+    from routing_defaults import SHORT_POWER_EDGE_MM
+    pro = pro_path_for_board(board)
+    asked = read_power_widths(pro)
+    _roles, currents = read_power_analysis(pro)
+    by_name = {n.name: n for n in pcb.nets.values() if n.name}
+    try:
+        class_w = net_track_width_map_by_id(
+            board, {n.net_id: n.name for n in by_name.values()})
+    except Exception:                                       # noqa: BLE001
+        class_w = {}
+    out = {}
+    for name, _n in rails:
+        net = by_name.get(name)
+        if net is None:
+            continue
+        why = []
+        if (asked.get(name) or 0) >= HIGH_CURRENT_WIDTH_MM - 1e-9:
+            why.append(f'asked {asked[name]:g} mm')
+        if (class_w.get(net.net_id) or 0) >= HIGH_CURRENT_WIDTH_MM - 1e-9:
+            why.append(f'its class draws it {class_w[net.net_id]:g} mm')
+        ma = currents.get(name)
+        if ma is not None and current_to_width_mm(ma) >= HIGH_CURRENT_WIDTH_MM - 1e-9:
+            why.append(f'{ma:g} mA traced')
+        if not why:
+            continue
+        pos = [(p.global_x, p.global_y) for p in net.pads
+               if getattr(p, 'pad_type', '') != 'np_thru_hole']
+        span = max((d for _a, _b, d in compute_component_mst_edges(
+            pos, {i: i for i in range(len(pos))})), default=0.0)
+        if span > SHORT_POWER_EDGE_MM:
+            out[name] = (f"a high-current rail ({', '.join(why)}) whose pads stand "
+                         f"up to {span:.0f} mm apart")
+    return out
+
+
 def bus_missing():
     """What the bus step needs and this Python lacks (ortools; constrained triangles), in one line
     with how to install it, or None. The bus step's own gate
@@ -984,6 +1047,7 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
     census = fanout_census(pcb)
     planes = []                         # [(net, layer)]
     regions = []                        # the rails poured as regions of the rail layer
+    region_why = {}                     # ... and why each is one
     if gnd:
         if n_layers >= 4:
             at = plane_layers(n_layers)
@@ -991,6 +1055,11 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
             if rails and rails[0][1] >= RAIL_PLANE_PADS and len(nets) > 1:
                 nets[1] = rails[0][0]
                 regions = shared_rails(pcb, rails[1:], census)
+                region_why = {n: 'a rail with balls on two ball arrays' for n in regions}
+                hc = high_current_rails(pcb, [r for r in rails[1:] if r[0] not in regions],
+                                        board)
+                region_why.update(hc)
+                regions = regions + [n for n in hc if n not in regions]
             planes = [(n, layers[i]) for n, i in zip(nets, at)]
             planes += [(n, layers[at[1]]) for n in regions]
         else:
@@ -1116,6 +1185,7 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
                 floor_first=bool(floor_first), bus_step=bool(bus_step), size_rungs=rungs,
                 planes=planes, kept_pours=[] if finish else keep,
                 regions=[] if finish else regions,
+                region_why={} if finish else {n: region_why.get(n, '') for n, _l in regions},
                 plane_nets=plane_nets, power_nets=power_nets,
                 layer_costs=layer_costs, parts=parts, grid=grid,
                 # the fine-pitch parts whose fanout must end every escape on
@@ -1596,7 +1666,9 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
                 ('a GND pour on the bottom of a 2-layer board' if len(a['layers']) == 2
                  else 'the fewest inner planes that put one next to every signal '
                       'layer; GND, then the dominant rail')
-                + ''.join(f'; {n} a region of {l}: a rail with balls on two ball arrays'
+                + ''.join(f"; {n} a region of {l}: "
+                          + ((a.get('region_why') or {}).get(n)
+                             or 'a rail with balls on two ball arrays')
                           for n, l in a.get('regions') or ()) + kept)
         bus = a.get('bus') or {}
         if bus.get('buses'):
