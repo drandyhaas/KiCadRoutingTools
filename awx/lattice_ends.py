@@ -1223,9 +1223,42 @@ def carry_over(R, sn, ban, mate=None):
             rip(R, m_)
             gone.add(m_)
     for it_ in new:
-        R.resv.aug(it_, set(), lambda s_: taken(R, s_))
+        rematch(R, it_)
     matched = set(R.resv.match.values())
     return new, gone, [it_ for it_ in new if it_ not in matched]
+
+
+def rematch(R, it):
+    """AN ITEM GIVEN A KEPT SITE ON THE LATTICE AS IT STANDS (carry_over: its site of the round before is no longer
+    its own): one of its sites no lane's copper keeps a via off, THE FEWEST OTHER ITEMS MOVED FIRST -- each moved
+    in turn to another site of its own, MOVE_ROOM of them at most -- and ONLY SO THAT EVERY SUPPLY BALL KEEPS ITS
+    COPPER (unserved, against what the bare array itself cuts off: the gate every other change passes, settle).
+    True where it has one; else the kept sites as they were and False.
+    Matched by the first chain of moves that ends on a free site, whatever it did to the balls (Resv.aug), an item
+    whose own pad was free took a neighbour's site and nine more were moved in turn: two of them to places a via's
+    spacing apart, where the supply's plan can stand one via only -- a ball was left no copper, and the field laid
+    with it"""
+    match, items = R.resv.match, R.resv.items
+
+    def place(i_, more, seen):
+        # (each way of giving i_ a site: a free one, or -- `more` moves left -- one whose item moves on in turn)
+        for s_ in items[i_]:
+            if s_ in seen or taken(R, s_):
+                continue
+            j_ = match.get(s_)
+            if j_ is None:
+                match[s_] = i_
+                yield
+                del match[s_]
+            elif more:
+                match[s_] = i_
+                yield from place(j_, more - 1, seen | {s_})
+                match[s_] = j_
+    for more in range(MOVE_ROOM + 1):
+        for _ in place(it, more, frozenset()):
+            if not unserved(R) - R.un0:
+                return True
+    return False
 
 
 def settle(R, hold=()):
