@@ -3899,6 +3899,10 @@ Examples:
                         help="Skip actual routing, only do swaps and write debug info")
     parser.add_argument("--debug-memory", action="store_true",
                         help="Print memory usage statistics at key points during routing")
+    parser.add_argument("--preserve-passing", action="store_true",
+                        help="Stage a --force-reroute in separate files. Reuse the input on "
+                             "loss of a recorded pass, a new open or a new DRC violation. "
+                             "See improvement_gate in --json-out. CLI file workflow only.")
     parser.add_argument("--force-reroute", action="store_true",
                         help="Rip and re-route AS PAIRS every differential pair "
                              "selected by --nets, even if already fully connected "
@@ -4193,6 +4197,10 @@ Examples:
                   f"(mm: {_classes}); diff-pair routing respects cross-class max(A,B). "
                   f"Override with --net-clearances.")
 
+    if args.preserve_passing:
+        from pair_retry import stage_retry
+        retry = stage_retry(args, net_names, parser)
+
     batch_route_diff_pairs(args.input_file, args.output_file, net_names,
                 net_clearances=_net_clearances_map,
                 quick=args.quick,
@@ -4371,3 +4379,6 @@ Examples:
     _rc857 = finish_design_rules(args, 0)
     if _rc857:
         sys.exit(_rc857)
+
+    if args.preserve_passing:
+        retry.finish()

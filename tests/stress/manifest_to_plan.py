@@ -654,6 +654,9 @@ TOOL_APPEND_FLAGS = {
 
 # Per-tool flags whose presence makes the command no plan step, with why.
 TOOL_REFUSED_FLAGS = {
+    'route_diff.py': {
+        '--preserve-passing': 'selects between two saved projects after DRC, CLI files only',
+    },
     'route_bus.py': {
         '--find': ('prints the buses the step would route and stops; it routes '
                    'nothing, and converting it would ROUTE them'),

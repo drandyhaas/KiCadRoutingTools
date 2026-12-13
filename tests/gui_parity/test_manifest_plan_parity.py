@@ -889,6 +889,8 @@ _SAME_AS_ROUTE = ('--debug-lines', '--debug-memory', '--enable-used-layers',
                   '--schematic-dir', '--strict-sizes', '--verbose')
 
 DIFF_CLI_ONLY = {f: ROUTE_CLI_ONLY[f] for f in _SAME_AS_ROUTE}
+DIFF_CLI_ONLY['--preserve-passing'] = (
+    "compares two saved projects and publishes a file set. The converter refuses it.")
 # KNOWN GAPS (route_diff.py). EMPTY: --diff-pair-centerline-setback left when
 # it got its converter row, its alias and its reset line.
 DIFF_KNOWN_GAPS = {}
