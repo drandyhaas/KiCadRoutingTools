@@ -122,7 +122,7 @@ the GUI's ticked via override) is drawn as asked. Nothing steps under `--escalat
 | Option | Description | Default |
 |--------|-------------|---------|
 | `--component`, `-c` | Component reference | Auto-detect QFN/QFP |
-| `--method` | `stubs` (the stub fanout below) or `lattice` (the part's lattice, the stub fanout its backup part by part; see [The lattice method](#the-lattice-method---method-lattice)) | the `KICAD_QFN_METHOD` knob, else `stubs` |
+| `--method` | `stubs` (the stub fanout below), `lattice` (the part's lattice, the stub fanout its backup part by part; see [The lattice method](#the-lattice-method---method-lattice)) or `auto` (the lattice on a board with a copper layer between its outer two, the stub fanout on a board without one) | the `KICAD_QFN_METHOD` knob, else `stubs` |
 | `--output`, `-o` | Output PCB file | kicad_files/qfn_fanout_test.kicad_pcb |
 | `--layer`, `-l` | Routing layer for the stubs; any layer but the part's own warns, since the stubs then miss its SMD pads (#96). GUI: the QFN panel's **Escape layer** | the layer the part is mounted on |
 | `--width`, `--track-width`, `-w` | Track width (mm) | 0.1 |
@@ -150,7 +150,14 @@ described in [Configuration](../../docs/configuration.md#fab-tier-options).
 Off by default; `--method lattice`, or the `KICAD_QFN_METHOD=lattice` knob for
 every step that names no method. The engine decides (`generate_qfn_fanout`'s
 `method`, `lattice_method.py`), so the CLI, a recorded chain, autoroute and the
-GUI's in-process fanout all take it from one place. The part is laid by the
+GUI's in-process fanout all take it from one place.
+
+`--method auto` (the knob's `auto`) picks by the board: the lattice where the
+board has a copper layer between its outer two, the stub fanout where it has
+none (`lattice_method.auto_stubs_reason`; the part's path is `stubs` with the
+`fallback` `layers`). The lattice moves a lane it cannot keep on the pads'
+layer to another layer, and on a two-layer board the one other layer is the
+far side, which the route beyond needs for itself. The part is laid by the
 QFN lattice (`awx/qfn_lattice.py`, see
 [awx/README.md](../../awx/README.md#a-row-parts-lattice-qfn_latticepy-opt-in)):
 every signal pin's lane (a pin whose net has a pad on another part) out to a

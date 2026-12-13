@@ -413,8 +413,9 @@ def refresh() -> None:
     # value is 'full', so a typo cannot silently shorten the ladder.
     g['QFN_ONPAD_REACH'] = _s('KICAD_QFN_ONPAD_REACH', 'full').strip().lower()
     # qfn_fanout's METHOD when the step names none (--method): 'stubs' (the
-    # default, the stub fanout) or 'lattice' (the part's lattice, the stub
-    # fanout its backup part by part -- qfn_fanout.lattice_method). Read by the
+    # default, the stub fanout), 'lattice' (the part's lattice, the stub
+    # fanout its backup part by part -- qfn_fanout.lattice_method) or 'auto'
+    # (the lattice on a board with inner copper layers, stubs on one without). Read by the
     # engine, so a recorded chain, autoroute and the GUI all take it; a corpus
     # arm turns it on with --env KICAD_QFN_METHOD=lattice.
     g['QFN_METHOD'] = _s('KICAD_QFN_METHOD', '').strip().lower()
