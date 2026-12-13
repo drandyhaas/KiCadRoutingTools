@@ -723,6 +723,26 @@ board a QFN's cap edge stood on the line of one pad's escape: that net had
 no end in any round, and with the cap moved 0.2 mm all eleven of the bus's
 nets were routed.
 
+**Under a row.** A row part's pad may also come in by a via inside the part
+-- in the strip behind its row, between a connector's two rows -- and a run
+on another layer under the row, out by the face toward the source
+(`escape_moves._row_inward`). On that layer the row's pads are not in the
+run's way; its vias are: a pin of a poured net keeps a via place in it, and
+an end within a via's bar of that place is set aside. So a run passes the
+row on **its pins' own lines, as well as on the lines a pin pitch from its
+pad's own**: a pin's line stands a whole pitch from the pins either side of
+it, and the lines are read off the pins of the row the run passes under
+(`Grid.pins`). The tests that set an end aside decide which of them stand.
+Where a part's two rows stand in line the two are the same lines. Where
+they stand half a pitch apart, the lines a pitch from the pad's own are the
+near row's gaps, half a pitch from the pins either side of them: with those
+alone, every near pin that keeps a via place shuts both gaps beside it. On
+one board whose connector's rows stand so, 28 of a bus's 114 lanes left the
+part turned away from the source -- round its ends, across the lanes
+between -- and the lanes' solve found no plan in its time; with the pins'
+lines 10 do, and the step lays all 114
+(`tests/test_622_row_lines_under.py`).
+
 **A row of small parts** (`route_bus.small_rows`) is a row part's pins made of
 several parts. Each series part is a row of one pad (`escape_moves.grid_of`'s
 series branch, `Grid.outs`): its pad leaves straight away from the part's other
