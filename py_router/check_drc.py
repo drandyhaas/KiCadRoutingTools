@@ -22,6 +22,7 @@ from geometry_utils import (
     closest_point_on_segment,
     segment_to_segment_closest_points,
     segment_to_segment_distance as _seg_seg_dist_coords,
+    segments_intersect as _segments_cross,
     via_on_layer,
     via_copper_layers,
 )
@@ -898,6 +899,24 @@ def _point_to_polys_distance(x: float, y: float, polys) -> float:
     return best
 
 
+def _nearest_point_on_polys(x: float, y: float, polys) -> Tuple[float, float]:
+    """The point of the polygons' copper nearest (x, y): (x, y) itself where
+    it is inside one (an overlap has no outward direction)."""
+    best, bp = float('inf'), (x, y)
+    for poly in polys:
+        n = len(poly)
+        if n >= 3 and _point_in_poly(x, y, poly):
+            return (x, y)
+        for i in range(n):
+            ax, ay = poly[i]
+            bx, by = poly[(i + 1) % n]
+            qx, qy = closest_point_on_segment(x, y, ax, ay, bx, by)
+            d = math.hypot(x - qx, y - qy)
+            if d < best:
+                best, bp = d, (qx, qy)
+    return bp
+
+
 # Sweep item 6 (#625 follow-up): per-poly edge arrays, memoized like the
 # ring arrays above (a pad's polygons list lives as long as the pad).
 _POLYS_EDGE_CACHE: Dict[int, tuple] = {}
@@ -934,68 +953,85 @@ def _polys_edge_arrays(polys):
     return arrays
 
 
-def _segment_to_polys_distance(x1: float, y1: float, x2: float, y2: float, polys):
-    """Min distance from a segment to custom-pad polygon copper (0 if it enters),
-    sampled along the segment like segment_to_rect_distance. Returns (dist, pt).
+def _seg_nearest_to_edge(x1: float, y1: float, x2: float, y2: float,
+                         ax: float, ay: float, bx: float, by: float):
+    """(distance, nearest point on (x1, y1)-(x2, y2)) between that segment and
+    the edge (ax, ay)-(bx, by): 0 and the crossing where they cross, else the
+    least of the four endpoint-to-other-segment distances (segment_to_segment_
+    distance's terms)."""
+    if _segments_cross(x1, y1, x2, y2, ax, ay, bx, by):
+        sdx, sdy, edx, edy = x2 - x1, y2 - y1, bx - ax, by - ay
+        den = sdx * edy - sdy * edx
+        if den != 0.0:
+            t = ((ax - x1) * edy - (ay - y1) * edx) / den
+            t = 0.0 if t < 0.0 else (1.0 if t > 1.0 else t)
+            return 0.0, (x1 + t * sdx, y1 + t * sdy)
+    best = (point_to_segment_distance(x1, y1, ax, ay, bx, by), (x1, y1))
+    d = point_to_segment_distance(x2, y2, ax, ay, bx, by)
+    if d < best[0]:
+        best = (d, (x2, y2))
+    for px, py in ((ax, ay), (bx, by)):
+        q = closest_point_on_segment(px, py, x1, y1, x2, y2)
+        d = math.hypot(px - q[0], py - q[1])
+        if d < best[0]:
+            best = (d, (q[0], q[1]))
+    return best
 
-    Sweep item 6 (#625 follow-up): the 0.05mm samples x poly edges used to run
-    the scalar _point_to_polys_distance per sample (millions of calls per DRC
-    on custom-pad boards). The broadcast below NOMINATES the minimal samples
-    (multiply-squared kernel; **2 = libm pow rounds 1 ULP apart on rare
-    values), then the winners are recomputed with the scalar in sample order,
-    preserving the strict first-minimum tie-break -- returns byte-identical."""
-    length = math.hypot(x2 - x1, y2 - y1)
-    n = max(10, int(length / 0.05))
-    arrays = _polys_edge_arrays(polys)
-    if arrays is not None and (n + 1) * len(arrays[0]) >= 4096:
-        px1, py1, pdx, pdy, plen_sq = arrays
-        t = np.arange(n + 1, dtype=np.float64) / n
-        sx = x1 + t * (x2 - x1)
-        sy = y1 + t * (y2 - y1)
-        # inside-any test + min edge distance per sample, chunked.
-        best_d2 = np.empty(n + 1)
-        inside = np.zeros(n + 1, dtype=bool)
-        _B = max(1, 2_000_000 // max(1, len(px1)))
-        for s in range(0, n + 1, _B):
-            bx = sx[s:s + _B, None]
-            by = sy[s:s + _B, None]
-            for poly in polys:
-                P = np.asarray(poly, dtype=np.float64)
-                if len(P) < 2:
-                    continue
-                yi = P[:, 1][None, :]
-                yj = np.roll(P[:, 1], 1)[None, :]
-                xi = P[:, 0][None, :]
-                xj = np.roll(P[:, 0], 1)[None, :]
-                cond = (yi > by) != (yj > by)
-                with np.errstate(divide='ignore', invalid='ignore'):
-                    xint = (xj - xi) * (by - yi) / (yj - yi) + xi
-                    crossing = cond & (bx < xint)
-                inside[s:s + _B] |= (np.count_nonzero(crossing, axis=1) & 1).astype(bool)
-            best_d2[s:s + _B] = _pt_edges_d2(bx, by, px1[None, :], py1[None, :],
-                                             pdx[None, :], pdy[None, :],
-                                             plen_sq[None, :]).min(axis=1)
-        best_d2 = np.where(inside, 0.0, best_d2)
-        m = best_d2.min()
-        cand = np.nonzero(best_d2 <= m + 8 * np.spacing(m))[0]
-        best = float('inf')
-        best_pt = (x1, y1)
-        for i in cand:
-            d = _point_to_polys_distance(float(sx[i]), float(sy[i]), polys)
-            if d < best:
-                best = d
-                best_pt = (float(sx[i]), float(sy[i]))
-        return best, best_pt
-    best = float('inf')
-    best_pt = (x1, y1)
-    for i in range(n + 1):
-        t = i / n
-        px = x1 + t * (x2 - x1)
-        py = y1 + t * (y2 - y1)
-        d = _point_to_polys_distance(px, py, polys)
+
+def _segment_to_polys_distance(x1: float, y1: float, x2: float, y2: float, polys):
+    """EXACT min distance from the segment (x1, y1)-(x2, y2) to custom-pad
+    polygon copper, 0 where it touches or enters a polygon. Returns (dist, the
+    segment's nearest point). It is the distance KiCad's DRC measures between
+    a track's centreline and the pad's shape: no edge or corner is stepped over.
+
+    It used to be SAMPLED along the segment (every 0.05 mm, ten samples at the
+    least), which sees the segment's closest approach to a polygon's corner
+    only where a sample falls -- up to (spacing / 2)^2 / 2d too far, so a graze
+    read short of what it is: a 0.42 mm track 1.8 um inside a 0.09 mm
+    clearance of a corner read 0.95 um inside it, and KiCad flagged what the
+    graded margin let through. Edges are nominated as the board-edge rings'
+    are (_segment_to_rings_distance) and the winners measured with the scalar."""
+    for poly in polys:
+        if len(poly) >= 3:
+            if _point_in_poly(x1, y1, poly):
+                return 0.0, (x1, y1)
+            if _point_in_poly(x2, y2, poly):
+                return 0.0, (x2, y2)
+    edges = [(poly[i], poly[(i + 1) % n]) for poly in polys for n in (len(poly),)
+             if n >= 2 for i in range(n)]
+    if not edges:
+        return float('inf'), (x1, y1)
+    cand = range(len(edges))
+    if len(edges) >= _RINGS_VECTOR_MIN_EDGES:
+        ex1, ey1, edx, edy, elen_sq = _polys_edge_arrays(polys)   # (the same edges, in order)
+        ex2, ey2 = ex1 + edx, ey1 + edy
+
+        def _ccw(ax, ay, bx, by, cx, cy):
+            return (cy - ay) * (bx - ax) > (by - ay) * (cx - ax)
+        inter = ((_ccw(x1, y1, ex1, ey1, ex2, ey2) != _ccw(x2, y2, ex1, ey1, ex2, ey2))
+                 & (_ccw(x1, y1, x2, y2, ex1, ey1) != _ccw(x1, y1, x2, y2, ex2, ey2)))
+        sdx, sdy = x2 - x1, y2 - y1
+        slen_sq = sdx * sdx + sdy * sdy
+        d2 = np.minimum(
+            np.minimum(_pt_edges_d2(x1, y1, ex1, ey1, edx, edy, elen_sq),
+                       _pt_edges_d2(x2, y2, ex1, ey1, edx, edy, elen_sq)),
+            np.minimum(
+                _pt_edges_d2(ex1, ey1, np.float64(x1), np.float64(y1),
+                             np.float64(sdx), np.float64(sdy), np.float64(slen_sq)),
+                _pt_edges_d2(ex2, ey2, np.float64(x1), np.float64(y1),
+                             np.float64(sdx), np.float64(sdy), np.float64(slen_sq))))
+        d2 = np.where(inter, 0.0, d2)
+        m = d2.min()
+        # (nominated loosely: the edge ends here are x1 + dx, an ULP off the drawn points)
+        cand = np.nonzero(d2 <= m + 1e-12 + 8 * np.spacing(m))[0].tolist()
+    best, best_pt = float('inf'), (x1, y1)
+    for i in cand:
+        (ax, ay), (bx, by) = edges[i]
+        d, pt = _seg_nearest_to_edge(x1, y1, x2, y2, ax, ay, bx, by)
         if d < best:
-            best = d
-            best_pt = (px, py)
+            best, best_pt = d, pt
+            if d == 0.0:
+                break
     return best, best_pt
 
 

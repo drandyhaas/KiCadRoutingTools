@@ -1097,7 +1097,9 @@ shares with the others' and found again while it shares any, the price of sharin
 routes stand clear of one another. The plan reads a via's keep-out one way, whichever net the via is of: a place at
 exactly the reach -- a track there stands exactly the clearance off the via -- is open, so a track takes the way
 between two vias two reaches apart (the router's own search reads a via a quarter of a grid step wider, for its
-diagonal steps). A route is found a leg at a time: a later leg rides the vias of the legs before it
+diagonal steps). Copper standing off the grid -- a via, a track's end, a pad's corner -- also closes both places of
+a step along a grid line that would pass inside its reach between two open places, so no route of the plan grazes
+it. A route is found a leg at a time: a later leg rides the vias of the legs before it
 (a barrel joins every layer) and lays none within the drill hole-to-hole floor of one, and a route whose own vias
 stand closer than that floor as drawn is left to the search. Each net the plan routes is then laid by its plan in
 place of a search, ahead of the nets left to the search, and is not ripped for one of those. A net with a pour, a width or a clearance of its own

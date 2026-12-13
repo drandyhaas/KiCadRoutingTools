@@ -234,6 +234,10 @@ REFUSED_TOOLS = {
         'the coupled solve of the awx buses off one array, a stage of '
         'route_bus; the plan\'s bus step is route_bus.py, not this. Run it on '
         'the CLI'),
+    'served_pairs.py': (
+        'lays the teeth by which a served array\'s differential pairs leave '
+        'it, a stage of route_bus; the plan\'s bus step is route_bus.py, not '
+        'this. Run it on the CLI'),
     'chain_after_bus.py': (
         'runs the rest of a board\'s chain after an awx bus step, as the bus '
         'development grades it (autoroute\'s chain from its bus step on); the '

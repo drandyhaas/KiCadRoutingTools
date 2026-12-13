@@ -876,6 +876,35 @@ def _board_rule_sizes(rules, floor):
                 pair_width=_num(d.get('diff_pair_width') or floor['pair_width']))
 
 
+def _floor_pair_sizes(eff):
+    """(pair_gap, pair_width) at the fab floor EFF (effective_floors): the
+    floor's clearance and track, each at least 0.1 mm."""
+    return (_num(max(0.1, _num(eff['drc_clearance']))),
+            _num(max(0.1, _num(max(eff['fab_track_width'], 0.1)))))
+
+
+def pair_step_sizes(board, board_rules=False):
+    """(width, gap): the track and P/N gap the chain's pair step routes a
+    differential pair at on BOARD -- analyze's pair_width and pair_gap, read
+    the same way: the fab floor's (_floor_pair_sizes), or with BOARD_RULES the
+    board's Default class's diff-pair width and gap (_board_rule_sizes). The
+    bus step lays the teeth of a served array's pairs at them, so the pair
+    step goes on from a tooth as a pair."""
+    from list_nets import read_design_rules, effective_floors
+    from kicad_parser import parse_kicad_pcb
+    with contextlib.redirect_stdout(sys.stderr):
+        n_layers = len(parse_kicad_pcb(board).board_info.copper_layers)
+    rules = read_design_rules(board)
+    eff = rules.get('effective') or effective_floors(rules.get('constraints') or {}, n_layers)
+    gap, width = _floor_pair_sizes(eff)
+    if board_rules:
+        br = _board_rule_sizes(rules, dict(clearance=_num(eff['drc_clearance']),
+                                           track=_num(max(eff['fab_track_width'], 0.1)),
+                                           via=0.0, drill=0.0, pair_gap=gap, pair_width=width))
+        gap, width = br['pair_gap'], br['pair_width']
+    return width, gap
+
+
 def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
             floor_first=False, keep_placement=False, bus_step=None):
     """The board read for the chain. BUS_STEP (None: routing_defaults.BUS_STEP,
@@ -900,7 +929,7 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
     track = _num(max(eff['fab_track_width'], 0.1))
     via, drill = _num(eff['working_via_diameter']), _num(eff['working_via_drill'])
     fine_via, fine_drill = _num(eff['fine_via_diameter']), _num(eff['fine_via_drill'])
-    pair_gap, pair_width = _num(max(0.1, clearance)), _num(max(0.1, track))
+    pair_gap, pair_width = _floor_pair_sizes(eff)
     floor = dict(name='floor', clearance=clearance, track=track)
     rungs = [floor]
     if not (board_rules or floor_first):
@@ -1685,7 +1714,7 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
             'steps': rows}
 
 
-def bus_handoff(before, after, arrays):
+def bus_handoff(before, after, arrays, summary=None):
     """What the bus step handed on, read off the boards BEFORE and AFTER it:
     {'served': the ARRAYS with copper the step laid (a track end or a via, on
     the pad's own net) on a pad of them -- an array it fanned out, which no
@@ -1693,7 +1722,11 @@ def bus_handoff(before, after, arrays):
     (refan_served_pairs) --, 'nets': the nets AFTER's records hold
     protected and BEFORE's do not (the lanes handed on, and the poured nets
     the step laid copper of), 'names': every net name of AFTER, 'balls':
-    {served array: the net names of its pads}, 'before': BEFORE}."""
+    {served array: the net names of its pads}, 'teeth': {served array: the
+    legs of the differential pairs the step laid a TOOTH for there} -- read
+    off its SUMMARY's `pair_teeth` (awx/served_pairs.py): a pair the pair step
+    goes on from as it stands, which no fanout fans again --, 'before':
+    BEFORE}."""
     from kicad_parser import parse_kicad_pcb
     from protected_nets import read_protected_nets, pro_path_for_board
     with contextlib.redirect_stdout(sys.stderr):
@@ -1727,11 +1760,25 @@ def bus_handoff(before, after, arrays):
               and any(on(p) for p in pb.footprints[ref].pads)]
     nets = sorted(set(read_protected_nets(pro_path_for_board(after)))
                   - set(read_protected_nets(pro_path_for_board(before))))
+    teeth = {}
+    for t in (summary or {}).get('pair_teeth') or ():
+        if t.get('ref') in served:
+            teeth.setdefault(t['ref'], []).extend(t.get('legs') or ())
     return {'served': served, 'nets': nets,
             'names': sorted({n.name for n in pb.nets.values() if n.name}),
             'balls': {ref: sorted({p.net_name for p in pb.footprints[ref].pads if p.net_name})
                       for ref in served},
+            'teeth': {ref: sorted(set(v)) for ref, v in teeth.items()},
             'before': before}
+
+
+def teeth_said(h):
+    """The decision's words for the pairs the bus step H laid teeth for:
+    '' when none."""
+    t = (h or {}).get('teeth') or {}
+    n = sum(len(v) // 2 for v in t.values())
+    return (f"; {n} differential pair(s) leave {', '.join(sorted(t))} by the step's teeth, "
+            f"left out of the fanouts: the pair step goes on from them" if n else '')
 
 
 def bus_step(ch, a):
@@ -1768,7 +1815,7 @@ def bus_step(ch, a):
         ch.decide('bus', False, 'the bus step failed' + after_it)
         return None
     base = (ch.held or {}).get('result') or ''
-    h = bus_handoff(before, out, bus['arrays'])
+    h = bus_handoff(before, out, bus['arrays'], summary)
     if not h['served']:
         ch.end_step(result=base + '; laid no copper on its arrays: not kept', kept=False)
         ch.decide('bus', False, f"it laid no copper on {', '.join(bus['arrays'])}: "
@@ -1801,7 +1848,7 @@ def bus_step(ch, a):
               + (f"; {', '.join(left)}, with no copper of it, fanned out as usual"
                  if left else '')
               + f"; {len(h['nets'])} net(s) handed on protected, left out of the "
-                f"fanouts and the pair step" + still, served=h['served'], protected=h['nets'],
+                f"fanouts and the pair step" + teeth_said(h) + still, served=h['served'], protected=h['nets'],
               left_open=open_own, failed=failed, board=out)
     return h
 
@@ -1889,16 +1936,37 @@ def costs_after_bus(ch, h, costs):
     return priced
 
 
+def _copper_block(content, uuid, kinds=('(segment', '(via', '(arc')):
+    """(start, end) of the track or via block of CONTENT whose uuid is UUID,
+    or None."""
+    from kicad_writer import _sexpr_block_end
+    k = content.find(f'(uuid "{uuid}")')
+    if k < 0:
+        return None
+    a = max(content.rfind(kind, 0, k) for kind in kinds)
+    if a < 0:
+        return None
+    e = _sexpr_block_end(content, a)
+    return (a, e) if e > k else None
+
+
 def take_up_laid(ch, before, after, names, tag, parent, said=None, within=None):
-    """The board AFTER with the tracks and vias of the nets NAMES that BEFORE
-    did not have (by uuid) taken out -- the copper one step laid for them --
-    written as the chain's next board (siblings carried, named for TAG), its
-    path returned; AFTER itself when the step laid them nothing. Said as a
-    decision about PARENT, the step whose copper it takes up, so the
-    Autorouter tab shows it on that step's row (a decision is matched to a
-    row by its tag). SAID(nets, tracks, vias): the decision's words, when the
-    copper is not the pair step's single-ended fallback's. WITHIN (x0, y0,
-    x1, y1): only a via in the box, and a track with an end in it."""
+    """The board AFTER with the nets NAMES returned to the copper BEFORE gave
+    them -- the copper one step laid for them taken out -- written as the
+    chain's next board (siblings carried, named for TAG), its path returned;
+    AFTER itself when the step laid them nothing. What the step laid is the
+    tracks and vias BEFORE did not have (by uuid), and those it CHANGED: a
+    track or via BEFORE has (its uuid) that stands in AFTER at another place,
+    on another layer or at another size is put back as BEFORE has it. Taken
+    up without it, the added half of a change went and the changed half
+    stayed: a stub the step moved to another layer, with the via it added
+    in the pad to reach it, kept the layer and lost the via, and stood cut
+    off its pad. Said as a decision about PARENT, the step whose copper it
+    takes up, so the Autorouter tab shows it on that step's row (a decision
+    is matched to a row by its tag). SAID(nets, tracks, vias): the decision's
+    words, when the copper is not the pair step's single-ended fallback's.
+    WITHIN (x0, y0, x1, y1): only a via in the box, and a track with an end
+    in it."""
     import contextlib
     import io as _io
     from copy_board import copy_board
@@ -1910,12 +1978,27 @@ def take_up_laid(ch, before, after, names, tag, parent, said=None, within=None):
     ids = {i for i, n in pa.nets.items() if n.name in set(names)}
     segs = [s for s in pa.segments if s.net_id in ids and s.uuid and s.uuid not in had]
     vias = [v for v in pa.vias if v.net_id in ids and v.uuid and v.uuid not in had]
+
+    def where(x):
+        if hasattr(x, 'start_x'):
+            return (round(x.start_x, 6), round(x.start_y, 6), round(x.end_x, 6), round(x.end_y, 6),
+                    x.layer, round(x.width, 6))
+        return (round(x.x, 6), round(x.y, 6), round(x.size, 6), round(x.drill, 6), tuple(x.layers))
+    was = {x.uuid: x for x in list(pb.segments) + list(pb.vias) if x.uuid}
+    changed = [(x, was[x.uuid]) for x in list(pa.segments) + list(pa.vias)
+               if x.net_id in ids and x.uuid and x.uuid in was
+               and type(x) is type(was[x.uuid]) and where(x) != where(was[x.uuid])]
     if within:
         def inside(x, y):
             return within[0] <= x <= within[2] and within[1] <= y <= within[3]
+
+        def in_box(x):
+            return inside(x.x, x.y) if not hasattr(x, 'start_x') else \
+                inside(x.start_x, x.start_y) or inside(x.end_x, x.end_y)
         segs = [s for s in segs if inside(s.start_x, s.start_y) or inside(s.end_x, s.end_y)]
         vias = [v for v in vias if inside(v.x, v.y)]
-    if not segs and not vias:
+        changed = [(x, b) for x, b in changed if in_box(x) or in_box(b)]
+    if not segs and not vias and not changed:
         return after
     with open(after, encoding='utf-8') as fh:
         content = fh.read()
@@ -1923,6 +2006,18 @@ def take_up_laid(ch, before, after, names, tag, parent, said=None, within=None):
                    if board_uses_name_nets(content) else None)
     content, n_s = remove_segments_from_content(content, segs, names_by_id)
     content, n_v = remove_vias_from_content(content, vias, names_by_id)
+    if changed:
+        with open(before, encoding='utf-8') as fh:
+            content_b = fh.read()
+        for x, _b in changed:
+            ab, bb = _copper_block(content, x.uuid), _copper_block(content_b, x.uuid)
+            if ab and bb:
+                content = content[:ab[0]] + content_b[bb[0]:bb[1]] + content[ab[1]:]
+                if hasattr(x, 'start_x'):
+                    n_s += 1
+                else:
+                    n_v += 1
+        segs = segs + [x for x, _b in changed]
     ch.end_step()
     ch.n += 1
     out = os.path.join(ch.work, f'step{ch.n:02d}_{tag}.kicad_pcb')
@@ -1978,12 +2073,15 @@ def _rung_ladder(variants, rungs):
 def served_pair_legs(a, h, ref):
     """The legs (P, N in turn) of the differential pairs of a['pair_nets'] the
     bus step H did not hand on and both of whose legs have a ball on REF, an
-    array it served."""
+    array it served -- but a pair the step laid a tooth for at REF (H's
+    'teeth'): it leaves the array as a pair already."""
     on = set(((h or {}).get('balls') or {}).get(ref) or ())
     bus = set((h or {}).get('nets') or ())
+    teeth = set(((h or {}).get('teeth') or {}).get(ref) or ())
     pn = a['pair_nets']
     return [n for i in range(0, len(pn) - 1, 2) for n in pn[i:i + 2]
-            if not {pn[i], pn[i + 1]} & bus and {pn[i], pn[i + 1]} <= on]
+            if not {pn[i], pn[i + 1]} & bus and {pn[i], pn[i + 1]} <= on
+            and not {pn[i], pn[i + 1]} <= teeth]
 
 
 def refan_served_pairs(ch, a, h, ref, pitch, L, costs, rungs):
