@@ -1400,13 +1400,72 @@ def _restore_rung_state(window, pcb_data, snap):
             cache.update(items)
 
 
+# What a rung's search writes IN PLACE on the board it is given (a shallow
+# copy of the window shares these with the window and, for the registries,
+# with the parent board): the #189 via-in-pad unblock commits its vias and
+# stub segments to the board's lists (#803) and registers their sizes, sites
+# and blockers. Serial preps the next rung after these writes; a search run
+# ahead gets private copies, and its writes reach the window only when the
+# head reads its answer.
+_SEARCH_WRITES = ('vias', 'segments', '_unblock_via_sizes', '_unblock_via_sites',
+                  '_via_unblock_blame')
+
+
+def _private_board(window):
+    """A shallow copy of `window` whose in-place search writes stay its own."""
+    import copy
+    win = copy.copy(window)
+    for name in _SEARCH_WRITES:
+        v = getattr(window, name, None)
+        if isinstance(v, list):
+            setattr(win, name, list(v))
+        elif isinstance(v, dict):
+            setattr(win, name, {k: (set(x) if isinstance(x, set) else x)
+                                for k, x in v.items()})
+    return win
+
+
+def _search_wrote(window, win):
+    """True when the search on `win` (from _private_board(window)) changed
+    what serial's search would have changed on the window itself."""
+    if getattr(win, '_copper_epoch', 0) != getattr(window, '_copper_epoch', 0):
+        return True
+    for name in _SEARCH_WRITES:
+        a, b = getattr(window, name, None), getattr(win, name, None)
+        if isinstance(a, list) and isinstance(b, list):
+            if [id(x) for x in a] != [id(x) for x in b]:
+                return True
+        elif a != b:
+            return True
+    return False
+
+
+def _apply_search_writes(window, win):
+    """Make the window (and the containers it shares with the parent) what
+    the search would have left it as, run on the window serially."""
+    if hasattr(win, '_copper_epoch'):
+        window._copper_epoch = win._copper_epoch
+    for name in _SEARCH_WRITES:
+        a, b = getattr(window, name, None), getattr(win, name, None)
+        if b is None:
+            continue
+        if isinstance(a, list):
+            a[:] = b
+        elif isinstance(a, dict):
+            a.clear()
+            a.update(b)
+        else:
+            setattr(window, name, b)
+
+
 def _parallel_rungs(rungs, workers, window, pcb_data, net_id, stats,
                     prep, search, accepts):
     """The serial rung ladder, its searches run ahead on `workers` threads.
 
     Preps run on this thread in rung order, each assuming every rung before
     it is searched and refused (the serial path's state when it gets there);
-    each search gets a shallow copy of the window as that prep left it. The
+    each search gets a shallow copy of the window as that prep left it, with
+    private copies of what a search writes in place (_SEARCH_WRITES). The
     answers are then read in rung order exactly as the serial loop reads
     them. Where the serial loop would stop early (a rung accepted) or never
     prep a rung (_repeats_search), the state is put back to what it was
@@ -1416,11 +1475,11 @@ def _parallel_rungs(rungs, workers, window, pcb_data, net_id, stats,
     Nothing runs ahead until _SERIAL_RUNGS rungs have been searched and
     refused: most accepted calls take an early rung, and there speculation
     only adds the preps of rungs that are never read."""
-    import copy
     new_token, install = _cancel_api()
     pool = _rung_pool(workers)
     tokens = {}                 # future -> CancelToken of its search
     inflight = _c.deque()       # (index, cfg, prep, future, state before prep)
+    boards = {}                 # future -> the private board it searches
     searched = None
     refused = 0
     i = 0
@@ -1463,9 +1522,11 @@ def _parallel_rungs(rungs, workers, window, pcb_data, net_id, stats,
             fut = None
             if p is not None:
                 token = new_token()
+                win = _private_board(window)
                 fut = pool.submit(_cancellable, install, token, search,
-                                  cfg, p, copy.copy(window))
+                                  cfg, p, win)
                 tokens[fut] = token
+                boards[fut] = win
             inflight.append((i, cfg, p, fut, snap))
             i += 1
             continue
@@ -1481,6 +1542,14 @@ def _parallel_rungs(rungs, workers, window, pcb_data, net_id, stats,
         if p is None:
             continue
         result = fut.result()
+        win = boards.pop(fut)
+        tokens.pop(fut, None)
+        if _search_wrote(window, win):
+            # serial preps every later rung after these writes: drop the
+            # ones prepped before them, apply them, prep again from here
+            _drop_rest()
+            _apply_search_writes(window, win)
+            i = idx + 1
         _tally_search(stats, result)
         searched = (cfg, p[2], p[3], p[4], result)
         if accepts(cfg, result):
