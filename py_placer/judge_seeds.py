@@ -9,6 +9,15 @@ The placement skill's judging step (plan-pcb-placement 3.7): every seed
 copied out and scored, so the seeds compare. Before this, each run wrote its
 own shell helper for it (#1327).
 
+--watch-length-groups FILE grades the saved step outputs against one
+board_score length spec after routing. JSON_SUMMARY.length_history names
+the first loss of a passing group, any recovery, and a copy command for
+the last board that passed every watched group together. Each invocation
+archives each board and its siblings before the next step can edit them.
+A stopped chain leaves an incomplete history in length-history-* if it
+produced any boards. A history write or grading error returns exit 4.
+This diagnostic does not change the ranking or reroute any nets.
+
 THE CHAIN is a text file, one command per line, the board's routing chain as
 `plan-pcb-routing` writes it (pour, fanout, the decap clearance step,
 route_diff, route.py). A line ending in `\\` continues on the next; blank
@@ -140,6 +149,7 @@ import subprocess
 import sys
 import threading
 import time
+from typing import TYPE_CHECKING, NamedTuple
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -167,6 +177,16 @@ CLOSE_FRACTION = 0.15
 #: `--confirm close` full-routes at most this many seeds (the best ones); the
 #: ones it leaves out are named, with the options that confirm them (#1473).
 CONFIRM_MAX = 4
+
+
+if TYPE_CHECKING:
+    from length_history import LengthHistory
+
+
+class WatchedChain(NamedTuple):
+    """The same step list and spec snapshot for each seed and confirmation."""
+    steps: list
+    history: 'LengthHistory'
 
 
 def read_chain(path):
@@ -303,13 +323,15 @@ def record_step(manifest, argv, knobs=None):
     """One command into a route folder's own manifest (#1592), in the format
     `redo_record` writes a self-recorded step in: this interpreter spelled
     `python3`, the run's cwd, and the knobs the step runs with (the judge's
-    own and the line's prefix) as its `NAME=value` prefix."""
+    own and the line's prefix) as its `NAME=value` prefix. Return the command
+    and those same replay knobs for optional step history."""
     from env_knobs import is_replay_knob
     from redo_record import write_record
     cmd = ['python3'] + list(argv[1:]) if argv and argv[0] == sys.executable else list(argv)
     env = dict(os.environ, **(knobs or {}))
-    write_record(manifest, cmd, os.getcwd(),
-                 {k: v for k, v in sorted(env.items()) if is_replay_knob(k)})
+    replay = {k: v for k, v in sorted(env.items()) if is_replay_knob(k)}
+    write_record(manifest, cmd, os.getcwd(), replay)
+    return cmd, replay
 
 
 def judge_seed(run, s, steps, intent, lock, baseline=None, full=False):
@@ -332,6 +354,9 @@ def judge_seed(run, s, steps, intent, lock, baseline=None, full=False):
     record_step(manifest, [sys.executable, '-X', 'utf8',
                            os.path.join(ROOT, 'py_router', 'copy_board.py'), placed, cur])
     res = {'seed': s, 'steps': []}
+    history = None
+    if isinstance(steps, WatchedChain):
+        steps, history = steps
     log_path = os.path.join(w, 'chain.log')
     with open(log_path, 'w', encoding='utf-8') as log:
         for i, line in enumerate(steps, 1):
@@ -340,7 +365,7 @@ def judge_seed(run, s, steps, intent, lock, baseline=None, full=False):
             argv, added = step_argv(line, {'in': cur, 'out': out, 'dir': w, 'seed': s, 'run': run},
                                     full=full)
             knobs = step_env(line)
-            record_step(manifest, argv, knobs)
+            cmd, replay = record_step(manifest, argv, knobs)
             log.write(f"$ {' '.join(shlex.quote(a) for a in [f'{k}={v}' for k, v in knobs.items()] + argv)}\n"
                       + ('# --quick 2 added: the judge routes every route.py / route_diff.py '
                          'step at level 2\n' if added else ''))
@@ -357,6 +382,12 @@ def judge_seed(run, s, steps, intent, lock, baseline=None, full=False):
                                      f'wrote no board; see {log_path}')
                     break
                 cur = out
+                if history and 'history_error' not in res:
+                    try:
+                        snapshot = history.snapshot(f's{s}_{tag}', i, out, cmd, replay)
+                        res.setdefault('outputs', []).append(snapshot)
+                    except OSError as ex:
+                        res['history_error'] = f'cannot archive step {i}: {ex}'
     if 'failed' not in res:
         fast = os.path.join(run, f's{s}_{tag}.kicad_pcb')
         copy_board(cur, fast)
@@ -511,6 +542,8 @@ def main(argv=None):
     ap.add_argument('--chain', required=True,
                     help='the routing chain, one command per line with {in} {out} {dir} '
                          '{seed} {run} placeholders')
+    ap.add_argument('--watch-length-groups', metavar='FILE',
+                    help='trace length regressions across saved steps using board_score groups')
     ap.add_argument('--intent',
                     help="the run's intent, passed to quick_score: the floorplan graded with "
                          "the route (the skill passes it)")
@@ -595,6 +628,13 @@ def main(argv=None):
     except OSError as ex:
         print(f'judge_seeds: cannot read --chain {a.chain}: {ex}', file=sys.stderr)
         return 2
+    history = None
+    if a.watch_length_groups is not None:
+        from length_history import LengthHistory
+        try:
+            history = LengthHistory(run, a.watch_length_groups)
+        except (OSError, ValueError, OverflowError) as ex:
+            ap.error(f'cannot read --watch-length-groups: {ex}')
     bad = chain_problems(steps)
     if bad:
         print('judge_seeds: the chain cannot judge a seed: ' + '; '.join(bad)
@@ -621,6 +661,8 @@ def main(argv=None):
         baseline = None
     elif not baseline:
         print('  NOTE: judge.json names no baseline: quick_score leaves the assembly ungraded')
+    if history:
+        steps = WatchedChain(steps, history)
     lock = threading.Lock()
     with ThreadPoolExecutor(max_workers=max(1, a.jobs)) as pool:
         results = list(pool.map(lambda s: judge_seed(run, s, steps, a.intent, lock, baseline,
@@ -661,6 +703,7 @@ def main(argv=None):
     capped = (f"--confirm close takes at most {CONFIRM_MAX}, the {CONFIRM_MAX} best of the "
               f"{len(close)} close seeds, and leaves out {', '.join(map(str, left))} "
               f"({confirm_all(close, ranking)} confirms every one)") if left else ''
+    full_replays = []
     confirmed, best = [], (scored[0]['seed'] if scored else None)
     if scored and a.confirm is not None:
         pick = close[:CONFIRM_MAX] if a.confirm == 'close' else ranking[:int(a.confirm)]
@@ -678,6 +721,7 @@ def main(argv=None):
             # a seed whose confirm route fails was still judged at level 2
             failed += [dict(r, stage='full-route confirm') for r in full
                        if 'failed' in r]
+            full_replays = full
             if confirmed:
                 print('judge_seeds: confirmed ranking (full route, same key):')
                 for r in confirmed:
@@ -698,6 +742,29 @@ def main(argv=None):
               f"the best (same defects, {band}): level 2 cannot rank them. Re-run with "
               f"--confirm close to route them at the full level"
               + (f": {capped}" if capped else ''))
+    histories = {}
+    if history:
+        for batch, stage in ((results, 'full' if a.full else 'fast'), (full_replays, 'full')):
+            for r in batch:
+                error = r.get('history_error') or r.get('failed')
+                if 'history_error' in r:
+                    failed.append(dict(r, failed=error, stage='length history'))
+                if not r.get('outputs'):
+                    continue
+                tag = f"s{r['seed']}_{stage}"
+                try:
+                    h = histories[tag] = history.trace(tag, r['outputs'], error)
+                except (OSError, ValueError, TypeError, KeyError) as ex:
+                    failed.append(dict(r, failed=str(ex), stage='length history'))
+                    continue
+                for event in h['events']:
+                    recovered = event.get('recovered_at')
+                    print(f"  {tag} step {event['step']}: {event['group']} "
+                          f"pass -> {event['to']}"
+                          + (f", recovered at step {recovered}" if recovered else ''))
+                print(f"  {tag} final lengths: {h['final']}. See {h['report']}")
+                print(f"  Retry from step {h['last_passing_step']}: {h['retry']}"
+                      if h['retry'] else '  No saved step passed all watched groups together.')
     for r in failed:
         print(f"  WARNING: seed {r['seed']} "
               f"{r['stage'] + ' failed' if r.get('stage') else 'not judged'}: "
@@ -710,6 +777,7 @@ def main(argv=None):
             **{k: (r['score'].get('quality') or {}).get(k)
                for k in ('vias', 'copper_mm', 'segments')}})
             | {'seconds': r['seconds']} for r in results},
+        **({'length_history': histories} if history else {}),
         'level': 'full' if a.full else 2,
         'ranking': [r['seed'] for r in scored],
         'close': close,

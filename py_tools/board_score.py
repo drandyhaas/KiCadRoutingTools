@@ -1472,8 +1472,11 @@ def score_return_vias(pcb, nets) -> dict:
     return {'ran': True, 'count': rep['uncovered'], **rep}
 
 
-def score_length(board: str, groups_file: str) -> dict:
+def score_length(board: str, groups_file: str, *, include_lengths=False) -> dict:
     """Length-match spread per declared group, via net_queries (no new geometry).
+
+    `include_lengths` retains each measured net's length for the step history
+    even for a spread-only group. Chains always carry their track lengths.
 
     `--length-groups` is a JSON file::
 
@@ -1635,9 +1638,9 @@ def score_length(board: str, groups_file: str) -> dict:
             if ambiguous:
                 detail[gname]['ambiguous_pair'] = ambiguous
         if lo is not None or hi is not None:
-            detail[gname].update(min_mm=lo, max_mm=hi, out_of_bounds=bounds,
-                                 lengths_mm={n: round(v, 4)
-                                             for n, v in lengths.items()})
+            detail[gname].update(min_mm=lo, max_mm=hi, out_of_bounds=bounds)
+        if include_lengths or lo is not None or hi is not None:
+            detail[gname]['lengths_mm'] = {n: round(v, 4) for n, v in lengths.items()}
         if unknown:
             detail[gname]['unknown_keys'] = unknown
         # #1248: the lengths include each member's pad-to-die term, as KiCad's

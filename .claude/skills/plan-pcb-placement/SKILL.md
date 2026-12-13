@@ -1389,6 +1389,11 @@ python3 -X utf8 py_placer/place_simple.py wk/<run>/fixed.kicad_pcb 'wk/<run>/s{s
    which say nothing about the placement.) It ends by ranking the seeds
    and naming the best. `--jobs N` routes N seeds at once: a judging route
    takes up to about 1.3 GB on a small board and 5 GB on a 350-part one.
+   To find the step that lost a passing length or skew budget, add
+   `--watch-length-groups <board_score-groups.json>`. Read
+   `JSON_SUMMARY.length_history` for the step, any recovery and a command
+   to copy the last board that passed every watched group together.
+   This diagnostic archives each step and leaves the ranking unchanged.
    Never ship a `--quick` board. Level 2 is a screen, not a verdict: its
    copper reads -2% to +8% off the full route's per seed, and when every seed
    routes its blocking is decided by one open net. Seeds that lie within that
