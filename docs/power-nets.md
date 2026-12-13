@@ -119,6 +119,20 @@ the rest: its last step records it in the board's records (`power_roles` and
 project copy), and every route step reads it. Each judged pad is named in the
 log: `Power trunk first: N pad(s) carry no current ...`.
 
+## No Tracks Beside a Pour
+
+A route step lays a poured net's tracks where the pour is cut at the time;
+later copper (a straightened staircase, a rip) can open the pour again, and the
+board would then ship tracks under the asked width that only crowd a pour
+already joining their ends. At the end of every route step (both fronts, on
+the board it ships) `pcb_modification.prune_pour_redundant_tracks` removes the
+runs of track this step laid on a layer where their net pours, inside that
+pour, whose removal leaves the net joined exactly as before -- held to the
+joins KiCad's fill is sure to make (#1581: KiCad's own fill when installed,
+else a conservative model), never to a pour that is not really there. Input,
+locked and sense-held copper is never removed. The log says
+`Pour-redundant tracks (end of run): removed N segment(s) ...`.
+
 ## AI-Powered Power Net Analysis
 
 Use the `/analyze-power-nets` Claude Code skill for AI-powered datasheet lookup and component analysis. This is the recommended approach as it catches mislabeled power pins and provides current-based track width recommendations.

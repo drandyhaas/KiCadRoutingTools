@@ -5768,6 +5768,172 @@ def prune_grazing_segments(results, pcb_data: PCBData, scope_net_ids=None,
     return len(removed_routed_ids) + len(original_to_remove), nets_pruned, original_to_remove
 
 
+def prune_pour_redundant_tracks(pcb_data: PCBData, scope_net_ids=None,
+                                removable_ids=None, net_clearances=None
+                                ) -> Tuple[List[Segment], int]:
+    """Drop the tracks a poured net's own pour makes redundant: a run of
+    track laid on a layer where its net pours, inside that pour, whose
+    removal leaves the net joined exactly as before -- the pour joins its
+    ends anyway. Such a track joins nothing the pour does not; on a power net
+    it is copper under the asked width that only crowds the pour (a 0.2 mm
+    GND track between two decoupling caps the ground pour already joins).
+
+    A candidate is a CHAIN: the tracks of one net and layer joined end to end
+    with nothing else at the joints (no pad, via or third track), each inside
+    one pour of its net on its layer, each removable (``removable_ids``: the
+    copper the run laid; None = any) and none immutable. Chains go in groups
+    (all of them, then the halves of a group that does not hold, longest
+    first), and a group goes only when the net is no worse connected without
+    it on every model a removal must satisfy: the fill-validated
+    model, the grading model, and -- since the pour then carries the joint --
+    the joins KiCad's fill is sure to make (#1581, plane_fill_model.
+    trusted_zone_model: KiCad's own fill when it is installed). Never trust a
+    pour that is not really there. A removal that would open a soft joint is
+    refused too.
+
+    Returns (segments removed, nets pruned). The caller removes them from its
+    own channels; ``pcb_data.segments`` is left as it was."""
+    from collections import defaultdict
+    from check_connected import (check_net_connectivity, make_real_fill_validator,
+                                 point_in_polygon, _point_in_pad)
+    from kicad_parser import is_immutable_copper, pour_zones
+    from plane_fill_model import trusted_zone_model
+    _trusted = {}
+
+    zones_by_net = defaultdict(list)
+    for z in pour_zones(getattr(pcb_data, 'zones', None) or ()):
+        if z.net_id and getattr(z, 'polygon', None):
+            zones_by_net[z.net_id].append(z)
+    if not zones_by_net:
+        return [], 0
+    segs_by_net = defaultdict(list)
+    seen = set()
+    for s in pcb_data.segments:
+        if id(s) in seen or s.net_id not in zones_by_net:
+            continue
+        if scope_net_ids is not None and s.net_id not in scope_net_ids:
+            continue
+        seen.add(id(s))
+        segs_by_net[s.net_id].append(s)
+    vias_by_net = defaultdict(list)
+    for v in pcb_data.vias:
+        vias_by_net[v.net_id].append(v)
+
+    def inside(z, x, y):
+        return (point_in_polygon(x, y, z.polygon)
+                and not any(point_in_polygon(x, y, h)
+                            for h in (getattr(z, 'holes', None) or ())))
+
+    def worse(before, after):
+        return ((before.get('connected') and not after.get('connected')) or
+                len(after.get('disconnected_pads') or []) > len(before.get('disconnected_pads') or []) or
+                (after.get('num_components') or 1) > (before.get('num_components') or 1))
+
+    removed: List[Segment] = []
+    nets_pruned = 0
+    for net_id, net_segs in sorted(segs_by_net.items()):
+        zones = zones_by_net[net_id]
+        net_pads = pcb_data.pads_by_net.get(net_id, [])
+        net_vias = vias_by_net.get(net_id, [])
+        layer_zones = defaultdict(list)
+        for z in zones:
+            layer_zones[z.layer].append(z)
+
+        def cand(s):
+            if getattr(s, 'graphic', False) or is_immutable_copper(s):
+                return False
+            if removable_ids is not None and id(s) not in removable_ids:
+                return False
+            return any(inside(z, s.start_x, s.start_y) and inside(z, s.end_x, s.end_y)
+                       for z in layer_zones.get(s.layer, ()))
+        idx = [i for i, s in enumerate(net_segs) if cand(s)]
+        if not idx:
+            continue
+        # Chains: candidate tracks joined end to end with nothing else there
+        def key(s, e):
+            x, y = (s.start_x, s.start_y) if e == 0 else (s.end_x, s.end_y)
+            return (s.layer, round(x, 3), round(y, 3))
+        at = defaultdict(list)
+        for i, s in enumerate(net_segs):
+            at[key(s, 0)].append(i)
+            at[key(s, 1)].append(i)
+        busy = set()
+        for (layer, x, y), members in at.items():
+            if any(_point_in_pad(x, y, p) for p in net_pads
+                   if layer in p.layers or any(l.startswith('*') for l in p.layers)):
+                busy.add((layer, x, y))
+            elif any(abs(v.x - x) <= v.size / 2 and abs(v.y - y) <= v.size / 2
+                     for v in net_vias):
+                busy.add((layer, x, y))
+        cset = set(idx)
+        parent = {i: i for i in idx}
+
+        def find(a):
+            while parent[a] != a:
+                parent[a] = parent[parent[a]]
+                a = parent[a]
+            return a
+        for k, members in at.items():
+            if k in busy or len(members) != 2:
+                continue
+            a, b = members
+            if a in cset and b in cset and a != b:
+                ra, rb = find(a), find(b)
+                if ra != rb:
+                    parent[ra] = rb
+        chains = defaultdict(list)
+        for i in idx:
+            chains[find(i)].append(i)
+
+        def length(c):
+            return sum(math.hypot(net_segs[i].end_x - net_segs[i].start_x,
+                                  net_segs[i].end_y - net_segs[i].start_y) for i in c)
+        order = sorted(chains.values(), key=lambda c: (-length(c), min(c)))
+        zcv = make_real_fill_validator(pcb_data, net_id)
+
+        def trusted(z):
+            return trusted_zone_model(pcb_data, z, _trusted,
+                                      net_clearances=net_clearances)
+        # (each model graded on the copper left, rebuilt: the shared graph's
+        # exclusion shortcut would drop a pour's joins along with the track
+        # end they are recorded on)
+        models = (dict(zone_credit_validator=zcv, fill_model_for=trusted),
+                  dict(zone_credit_validator=zcv), {})
+
+        def grade(excl, kw):
+            return check_net_connectivity(
+                net_id, [s for i, s in enumerate(net_segs) if i not in excl],
+                net_vias, net_pads, zones, pcb_data=pcb_data, **kw)
+        base = [grade(set(), kw) for kw in models]
+        joints = _soft_joint_pairs(net_segs, net_vias, net_pads)
+        dropped = set()
+
+        def holds(extra):
+            trial = dropped | extra
+            if any(worse(b, grade(trial, kw)) for b, kw in zip(base, models)):
+                return False
+            kept = [s for i, s in enumerate(net_segs) if i not in trial]
+            return not (_soft_joint_pairs(kept, net_vias, net_pads) - joints)
+
+        # Group testing: a set of chains goes whole when the net holds without
+        # it, else it is split in two and each half tried, so the few chains
+        # that carry a joint cost a few gradings, not one each.
+        stack = [order]
+        while stack:
+            group = stack.pop()
+            extra = {i for c in group for i in c}
+            if holds(extra):
+                dropped |= extra
+            elif len(group) > 1:
+                mid = len(group) // 2
+                stack.append(group[mid:])
+                stack.append(group[:mid])
+        if dropped:
+            nets_pruned += 1
+            removed.extend(net_segs[i] for i in sorted(dropped))
+    return removed, nets_pruned
+
+
 # #958: smooth_octolinear_chains accepts an octolinear connector of EQUAL
 # length -- equal to floating-point roundoff, never min_gain as an allowance to
 # get longer -- when it emits strictly fewer legs; a leg at or under

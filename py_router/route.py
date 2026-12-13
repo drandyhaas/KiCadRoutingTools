@@ -1715,6 +1715,110 @@ def _power_branch_ids(board, segments, power_names, input_file=None):
         return set()
 
 
+def _late_pour_redundant_prune(pcb_data, output_file, return_results,
+                               results_data, write_model, input_signature,
+                               scope_names, keep_input_copper,
+                               clearances_by_name=None):
+    """Drop the tracks this run laid that a poured net's own pour makes
+    redundant (pcb_modification.prune_pour_redundant_tracks): a run of track
+    on a layer where its net pours, inside the pour, between copper the pour
+    joins anyway -- on a power net, copper under the asked width that only
+    crowds the pour. Every removal is held to the joins KiCad's fill is sure
+    to make (#1581), never to a pour that is not really there.
+
+    ONCE, on the board this run SHIPS, after every pass that lays copper
+    (the routing, the plane finalize, the reconciliation): a track is laid
+    when the pour is cut there, and later copper -- a straightened staircase,
+    a rip -- can open the pour again, so only the finished board can say
+    which tracks the pour has made redundant. Same plumbing and scope as
+    _late_strict_collapse1063: the written file on the CLI, the write model on
+    the GUI; the run's nets plus every net whose copper it changed; only the
+    copper this run laid (input copper is told from it by VALUE,
+    input_signature), never locked or sense-held copper. A via the removal
+    leaves dangling is the dangling-via sweep's, which runs after it.
+    ``clearances_by_name`` ({net name: class clearance}) carves the fill the
+    removal is held to at each foreign item's class, as KiCad refills.
+    Returns the number of segments removed."""
+    import copy as _copy
+    from collections import Counter
+    from improvement_gate import copper_signature, copper_item_key
+    from pcb_modification import prune_pour_redundant_tracks
+    try:
+        rd = None
+        if return_results:
+            rd = results_data if results_data is not None else {}
+            board = _copy.copy(pcb_data)
+            if write_model is not None:
+                segs_by_net, _vb = write_model(rd)
+                board.segments = [x for _l in segs_by_net.values() for x in _l]
+                board.vias = [x for _l in _vb.values() for x in _l]
+            else:
+                board.segments = list(pcb_data.segments)
+                board.vias = list(pcb_data.vias)
+        elif output_file and os.path.isfile(output_file):
+            from kicad_parser import parse_kicad_pcb as _pk_pour
+            board = _pk_pour(output_file)
+        else:
+            return 0
+        from kicad_parser import pour_zones
+        name_of = {nid: n.name for nid, n in board.nets.items()}
+        poured = {z.net_id for z in pour_zones(getattr(board, 'zones', None) or ())}
+        if not poured:
+            return 0
+        final_sig = copper_signature(board.segments, board.vias, name_of.get)
+        changed = {n for n in set(final_sig) | set(input_signature or {})
+                   if final_sig.get(n) != (input_signature or {}).get(n)}
+        names = set(scope_names) | changed
+        scope = {nid for nid, nm in name_of.items() if nm in names and nid in poured}
+        if not scope:
+            return 0
+        left = {n: Counter(c) for n, c in (input_signature or {}).items()}
+        owned = set()
+        for s in board.segments:
+            c = left.get(name_of.get(s.net_id))
+            k = copper_item_key(s)
+            if c and c[k] > 0:
+                c[k] -= 1                   # input copper
+            else:
+                owned.add(id(s))
+        nc = None
+        if clearances_by_name:
+            nc = {nid: clearances_by_name[nm] for nid, nm in name_of.items()
+                  if nm in clearances_by_name}
+        removed, nets = prune_pour_redundant_tracks(
+            board, scope_net_ids=scope, removable_ids=owned, net_clearances=nc)
+        if not removed:
+            return 0
+        if return_results:
+            gone = {id(x) for x in removed}
+            for r in rd.get('results') or []:
+                if r.get('new_segments'):
+                    r['new_segments'] = [x for x in r['new_segments']
+                                         if id(x) not in gone]
+            if rd.get('all_swap_segments'):
+                rd['all_swap_segments'] = [x for x in rd['all_swap_segments']
+                                           if id(x) not in gone]
+            pcb_data.segments = [x for x in pcb_data.segments
+                                 if id(x) not in gone]
+            bump_copper_epoch(pcb_data)
+            n_s = len(removed)
+        else:
+            n_s, _nv = _strip_written_copper(output_file, removed, [], name_of)
+            if n_s != len(removed):
+                print(f"  WARNING: pour-redundant prune: chose {len(removed)} "
+                      f"segment(s), found {n_s} in the written file")
+        import math as _m
+        mm = sum(_m.hypot(s.end_x - s.start_x, s.end_y - s.start_y) for s in removed)
+        print(f"  Pour-redundant tracks (end of run): removed {n_s} segment(s), "
+              f"{mm:.1f} mm, on {nets} poured net(s): their pour joins those "
+              f"ends anyway")
+        return n_s
+    except Exception as _e:                                     # noqa: BLE001
+        print(f"  (end-of-run pour-redundant prune skipped: "
+              f"{type(_e).__name__}: {_e})")
+        return 0
+
+
 def _late_strict_collapse1063(pcb_data, output_file, return_results, results_data,
                               write_model, input_signature, scope_names,
                               keep_input_copper):
@@ -4295,7 +4399,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
             _lw = _late_length_snapshot1851(pcb_data, output_file, as_gui, rd,
                                             None, _skew_path1798, _scope1166)
             full = quick < 2
-            for _pass in ((_late_kicad_dangling_split1217, _late_strict_collapse1063)
+            for _pass in ((_late_kicad_dangling_split1217, _late_strict_collapse1063,
+                           _late_pour_redundant_prune)
                           if full else ()) + (_late_dangling_via_sweep1166,) + (
                     (_late_stacked_dedup162, _late_kicad_dangling_split1217)
                     if full else ()):
@@ -10049,6 +10154,18 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
             {pcb_data.nets[_n].name for _n in sweep_scope_ids
              if _n in pcb_data.nets},
             keep_input_copper)
+        # The tracks a poured net's own pour has made redundant on the
+        # finished board (the collapse skips zoned nets). Before the sweeps:
+        # a removal can free a via.
+        _late_pour_redundant_prune(
+            pcb_data, output_file, return_results, locals().get('results_data'),
+            _gui_write_model, _input_sig1069,
+            {pcb_data.nets[_n].name for _n in sweep_scope_ids
+             if _n in pcb_data.nets},
+            keep_input_copper,
+            {pcb_data.nets[_n].name: _c
+             for _n, _c in (getattr(config, 'net_clearances', None) or {}).items()
+             if _n in pcb_data.nets})
         # #1525: the dead ends of the nets the in-run cleanup kept as
         # unfinished (#473) and a later pass finished. After the collapse
         # (as the in-run sweep runs after it), before the via sweep, which
