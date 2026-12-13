@@ -1985,7 +1985,12 @@ surface-mount row part on its side, at most 8 mm off with clear room between,
 90% of whose 12 or more lanes go to the part alone) are laid together as
 partners, in the first step that lays either (`lattice_method.partner_census`):
 two rounds, each lattice in its half of the room, the two parts' own lanes
-headed for each other's exits. Each part's path is a
+headed for each other's exits. A part and its stacked twin (the same chip's
+alternate footprint on the other side, at the same place) have the nets they
+share joined inside the body, in the first step that lays either: one via a
+net, each pin's track straight in on its own layer (`lattice_array.
+plan_twin_joins`), and one lane out a joined net, from the pin whose face faces
+its destination; no lane of either part runs through the body. Each part's path is a
 `QFN_FANOUT_PATH` line and a JSON_SUMMARY `fanout_paths` entry: `lattice`,
 `lattice+stubs`, `stubs` (with its `fallback`: unmodelled, error, audit,
 clearance, via-span) or `already-laid`.

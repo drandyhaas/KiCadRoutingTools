@@ -235,6 +235,26 @@ left out, and a group that cannot be laid leaves the part laid alone. A
 through-hole part is never a partner (its pins stand on every layer), nor are
 parts sharing a bus with a third.
 
+**Stacked twins are joined inside the body.** A *stacked twin* is a part on the
+board's other outer side whose pads lie over this part's -- an alternate
+footprint of the same chip at the same place (`lattice_array.stacked_twins`).
+A net the two share -- one signal pin of each on a face of each, no supply net
+of either, no diff pair's leg -- is one terminal: the first lattice step of
+either part, the other not fanned yet, joins its two pins by one via inside
+both parts' rows, each pin's track straight in from its pad on its own pads'
+layer to it (`plan_twin_joins`: the shortest way on a grid inside the body, a
+pitch's quarter a step, clear of every other net's copper and of the joins laid
+before it; the nets whose pins stand nearest first). A net whose join does not
+fit, or does not clear the board, is left as the two parts leave it unjoined.
+The net then leaves the two parts by one lane: from the pin whose face faces
+its destination (`twin_lane_owner`), none where its only pads are the twins'.
+Every lattice of either part reads the joins off the board (`twin_joins`): the
+other part's pin of a joined net is no lane of its, and the body is the joins'
+alone -- no lane of either part runs through it, on any layer. The step says
+what it joined (`fanout_paths`' `twin_joins`); a twin fanned before, or one the
+lattice cannot model, keeps the rivals' behaviour, each part laning every pin
+out.
+
 A part the lattice laid is recorded (`kicad_routing_tools.qfn_lattice_parts`,
 carried down the chain with the project and the board), and a later
 `qfn_fanout` step on that part lays nothing. The stub fanout's own settings

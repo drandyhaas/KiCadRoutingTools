@@ -29,7 +29,9 @@ route after the lattices joins the two ends: awx/qfn_lattice.py lays the lattice
 STACKED TWINS: a part stacked on this one from the other side (lattice_array.stacked_twins) is no destination of its
 lanes, and its room -- its pads and their starts -- takes no via of this part and no track off the pads' layer
 (lattice_array.twin_area, QfnArray._keep_out): the lanes leave it on the pads' layer, a pair's legs in their pins'
-order, the swap and the change of layer its destination asks left to the route (left_to_route).
+order, the swap and the change of layer its destination asks left to the route (left_to_route). Where the two parts'
+shared nets are JOINED in the body (lattice_array.twin_joins, laid by qfn_fanout's lattice method), the twin's lane of
+a joined net is no lane here, and no lane runs through the body (twin_ban).
 FACING PINS: a pin of another row part close by, its pad's outer end toward this lattice, not fanned yet (no copper of
 its net on it) and of a net with another pad, keeps its EXIT -- a band straight out of its pad, kept from every via of
 this lattice and its tracks on the pin's layer, in its half of the room in front (lattice_array.facing_exits) -- so its
@@ -404,6 +406,18 @@ class QfnLanes:
             self.keep_t[k] = self.keep_t[k] | self.near_pts([s_], vneed_)
         allk = set().union(*self.keep_t.values()) if self.keep_t else set()
         self.forbid0 = {k: (allc - self.corr[k]) | (allk - self.keep_t[k]) for k in self.lanes}
+        # (STACKED TWINS JOINED IN THE BODY: the twins' body is the joins' alone -- no lane of this part through it, on
+        # any layer: lattice_array.twin_join_bodies)
+        self.twin_ban = set()
+        if RE.TWIN_JOINS:
+            X_, Y_ = np.asarray(R.X, float), np.asarray(R.Y, float)
+            for bx0_, by0_, bx1_, by1_ in RE.twin_join_bodies(pcb, ref):
+                ii_ = np.nonzero((X_ > bx0_ + 1e-9) & (X_ < bx1_ - 1e-9))[0]
+                jj_ = np.nonzero((Y_ > by0_ + 1e-9) & (Y_ < by1_ - 1e-9))[0]
+                self.twin_ban |= {(int(i_), int(j_)) for i_ in ii_ for j_ in jj_}
+            if self.twin_ban:
+                for k in self.lanes:
+                    self.forbid0[k] |= self.twin_ban - self.corr[k]
         # (each lane's fan site -- its held site where its face is planned, else the pattern's -- and the points a
         # track or a via of another lane would take it from: HOLD_UNLAID_SITES)
         self.fan_site, self.site_zone = {}, {}
