@@ -184,7 +184,10 @@ def solve_net(pcb_data, net_id: int, sources: Iterable[str], loads: Dict[str, fl
     copper path joins it to a source), `vias` and `segments` (each
     with `current_a`, `rating_a`, `over`), `total_current_a`,
     `stated_current_a`, `max_drop_mv`, `pours` (each pour solved: layer,
-    cells, mesh), `not_modelled` (what was left out of the solve), `errors`
+    cells, mesh, sheet index, origin and terminal_inflow_a), and
+    `unrated_pour_sheets` (indices with solved current but no rating).
+    `rating_coverage` is separate from connectivity. Do not sum sheet
+    inflows along a series path. Other fields include `not_modelled` (what was left out of the solve), `errors`
     (references that are not pads of the net), and `complete` with
     `incomplete` (why not). A solve is INCOMPLETE when a stated load is left
     out -- no copper path to a source, or not a pad of the net -- or the net
@@ -374,6 +377,7 @@ def solve_net(pcb_data, net_id: int, sources: Iterable[str], loads: Dict[str, fl
 
     # pours: each fill model coarsened to a mesh of sheet resistors
     meshed = 0
+    sheet_balance = []
     if zones:
         try:
             from plane_fill_model import get_fill_models
@@ -521,7 +525,10 @@ def solve_net(pcb_data, net_id: int, sources: Iterable[str], loads: Dict[str, fl
                         cs = [c for c, _x, _y in cells_within(ex, ey, t.width / 2.0)]
                         for c in cs or contact_cells(touch):
                             nw.join(end, c)
+                sheet_balance.append({})
                 result['pours'].append({'layer': layer, 'cells': count,
+                                        'sheet_index': meshed,
+                                        'mesh_origin_mm': [float(m.x0), float(m.y0)],
                                         'mesh_mm': round(side, 4),
                                         'sheet_mohm_per_sq': round(sheet_ohms * 1e3, 4)})
                 meshed += 1
@@ -616,9 +623,26 @@ def solve_net(pcb_data, net_id: int, sources: Iterable[str], loads: Dict[str, fl
             continue
         amps = abs(volts[a] - volts[b]) / e['ohms']
         if e['kind'] == 'pour':
+            # KCL on this sheet only. Interior contributions cancel. Counting
+            # absolute edge currents instead would multiply by the path length
+            # in cells. A node joined to a pad or via is a single terminal.
+            current = (volts[a] - volts[b]) / e['ohms']
+            balance = sheet_balance[e['index']]
+            balance[a] = balance.get(a, 0.) + current
+            balance[b] = balance.get(b, 0.) - current
             continue
         bucket = seg_amps if e['kind'] == 'segment' else via_amps
         bucket[e['index']] = max(bucket.get(e['index'], 0.0), amps)
+    # A sheet may be crossed more than once in series. This is the sum
+    # of terminal injections per solved sheet, not a local current limit,
+    # and is not additive across sheets. Disconnected islands carry no flow.
+    result['unrated_pour_sheets'] = []
+    for sheet, balance in zip(result['pours'], sheet_balance):
+        injected = sum(float(i) for i in balance.values() if i > 0)
+        sheet['terminal_inflow_a'] = round(injected, 9)
+        sheet['rating_a'] = None
+        if injected > max(1e-9, abs(total) * 1e-8):
+            result['unrated_pour_sheets'].append(sheet['sheet_index'])
     for i, amps in sorted(seg_amps.items()):
         s = segs[i]
         oz = stackup_copper_oz(pcb_data, s.layer)
@@ -652,6 +676,10 @@ def solve_net(pcb_data, net_id: int, sources: Iterable[str], loads: Dict[str, fl
         [f"{len(unreached)} load(s) with no copper path to a source: "
          + ', '.join(unreached)] if unreached else []) + list(result['errors'])
     result['complete'] = not result['incomplete']
+    result['rating_coverage'] = (
+        'incomplete solve' if not result['complete'] else
+        'unrated sheet current' if result['unrated_pour_sheets'] else
+        'tracks and vias only')
     return result
 
 
