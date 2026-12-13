@@ -63,7 +63,8 @@ def find_exchanges(targets_left_open: Dict[str, dict],
     partner is part of it."""
     pool = list(names)
     seen = set()
-    out: List[Tuple[str, str]] = []
+    blamed: List[Tuple[str, str]] = []
+    boxed: List[Tuple[str, str]] = []
     for x in sorted(targets_left_open or {}):
         y = partner_name(x, pool)
         if not y:
@@ -73,12 +74,20 @@ def find_exchanges(targets_left_open: Dict[str, dict],
             continue
         rec = targets_left_open.get(x) or {}
         blk = rec.get('blockers') or []
-        if y in blk or y in targets_left_open or rec.get('boxed_in'):
+        if y in blk or y in targets_left_open:
             seen.add(key)
-            out.append((x, y))
-        if len(out) >= PAIR_CAP:
-            break
-    return out
+            blamed.append((x, y))
+        elif rec.get('boxed_in'):
+            boxed.append((x, y))
+    # A pair the blame channels found ranks before a boxed-in leg, so the
+    # boxed-in signature never takes a PAIR_CAP slot from an exchange the
+    # lap took before it (the boxed-in list only adds pairs). A pair listed
+    # through its partner's blame is not listed again as boxed in.
+    for p in boxed:
+        if frozenset(p) not in seen:
+            seen.add(frozenset(p))
+            blamed.append(p)
+    return blamed[:PAIR_CAP]
 
 
 def shared_pad_box(pads_x: Sequence[Tuple[str, float, float, float, float]],

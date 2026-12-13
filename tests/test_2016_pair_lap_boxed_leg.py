@@ -14,6 +14,8 @@ Rows:
   1. unit: find_exchanges reports an open leg whose record says boxed_in,
      though no blocker is named and its partner is connected; a leg that
      is neither boxed in nor blaming its partner is still no exchange.
+     Blamed exchanges rank first, so the boxed-in legs never take a
+     PAIR_CAP slot from one.
   2. unit: close_over_partners -- a crosser's eligible partner leg joins
      right after it and does not count against the cap; an ineligible
      partner stays out; nothing is listed twice.
@@ -64,6 +66,15 @@ def row1_boxed_in_signature():
     tlo = {'SDA': {'boxed_in': True, 'blockers': []}}
     check(px.find_exchanges(tlo, names) == [],
           'boxed-in net without a partner: no exchange')
+    # The boxed-in signature only adds pairs: two boxed-in legs that sort
+    # first never push out an exchange the blame channels found.
+    names = ['A_P', 'A_N', 'B_P', 'B_N', 'USB_DP', 'USB_DM']
+    tlo = {'A_N': {'boxed_in': True, 'blockers': []},
+           'B_N': {'boxed_in': True, 'blockers': []},
+           'USB_DP': {'boxed_in': False, 'blockers': ['USB_DM']}}
+    got = px.find_exchanges(tlo, names)
+    check(got == [('USB_DP', 'USB_DM'), ('A_N', 'A_P')],
+          f'blamed exchange keeps its cap slot ahead of boxed-in legs {got}')
 
 
 def row2_close_over_partners():
