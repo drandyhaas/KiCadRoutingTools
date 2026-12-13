@@ -16,6 +16,10 @@ together -- the step's ``--nets`` is not read, because lanes laid apart block ea
     copper laid, each net's stubs kept only where they clear the board and the lattice's copper, and stand in no exit
     the lattice kept for a facing pin of another part (lattice_array.facing_exits);
   * a via span (``--via-span``) -- the stub fanout: the lattice lays through vias only;
+  * with ``--method auto`` (``auto_stubs_reason``), every part of a board with no copper layer between its outer two
+    -- the stub fanout, as ``--method stubs`` (``fallback`` layers): the lattice moves the lanes it cannot keep on the
+    pads' layer to another layer, and there the one other layer is the far side. On a board with inner layers
+    ``auto`` is ``lattice``.
   * a step that asks for vias at or in the pads (``--escape-method underpad``, ``--allow-via-in-pad``) -- the stub
     fanout, as ``--method stubs``: the lattice lays no via at or in a pad (``fallback`` via-in-pad).
 
@@ -94,7 +98,7 @@ stub fanout: above).
 
 Each part's path is said on a ``QFN_FANOUT_PATH`` line and published in ``LAST_PARTS`` (JSON_SUMMARY
 ``fanout_paths``): ``lattice``, ``lattice+stubs``, ``stubs`` (with its ``fallback``: unmodelled / error / audit /
-clearance / via-span / via-in-pad), or ``already-laid``; a part laid in a group names its ``partners``. No step of it is timed out: it ends when the lattice and the stubs end.
+clearance / via-span / via-in-pad / layers), or ``already-laid``; a part laid in a group names its ``partners``. No step of it is timed out: it ends when the lattice and the stubs end.
 """
 import collections
 import contextlib
@@ -107,7 +111,7 @@ import sys
 import time
 import types
 
-METHODS = ('stubs', 'lattice')
+METHODS = ('stubs', 'lattice', 'auto')
 DEFAULT_METHOD = 'stubs'
 SIZE_KEYS = ('clearance', 'track_width', 'via_diameter', 'via_drill')
 
@@ -130,7 +134,7 @@ _AWX = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.absp
 
 
 def resolve_method(method=None):
-    """'stubs' or 'lattice': ``method`` when given, else the KICAD_QFN_METHOD knob, else 'stubs'."""
+    """'stubs', 'lattice' or 'auto': ``method`` when given, else the KICAD_QFN_METHOD knob, else 'stubs'."""
     m = method
     if not m:
         import env_knobs
@@ -141,6 +145,18 @@ def resolve_method(method=None):
     if m not in METHODS:
         raise ValueError(f"qfn_fanout method {method!r}: one of {', '.join(METHODS)}")
     return m
+
+
+def auto_stubs_reason(pcb_data):
+    """Why ``--method auto`` gives this board's parts to the stub fanout, or None where the lattice lays them. THE
+    BOARD HAS NO COPPER LAYER BETWEEN ITS OUTER TWO: a lane the lattice cannot keep on the pads' layer goes to another
+    layer, and here the one other layer is the far side -- the side the route beyond needs for itself. On the corpus
+    boards of two copper layers the lattice left no board with fewer open nets than the stub fanout and several with
+    more; on the boards with inner layers it left fewer."""
+    if len(pcb_data.board_info.copper_layers) < 3:
+        return ("the board has no copper layer between its outer two: a lane the lattice moves off the pads' layer "
+                "would have only the far side to go to (--method auto)")
+    return None
 
 
 def note_path(ref, path, why, **more):

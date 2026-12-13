@@ -2361,14 +2361,27 @@ def generate_qfn_fanout(footprint: Footprint, pcb_data: PCBData, *args,
                         via_span_type: Optional[str] = None,
                         method: Optional[str] = None, **kwargs):
     """The part's fan-out by ``method``: 'stubs' (the stub fanout,
-    :func:`stub_fanout`) or 'lattice' (the part's lattice with the stub
-    fanout as its backup, part by part: ``qfn_fanout.lattice_method``).
+    :func:`stub_fanout`), 'lattice' (the part's lattice with the stub
+    fanout as its backup, part by part: ``qfn_fanout.lattice_method``) or
+    'auto' (the lattice on a board with a copper layer between its outer
+    two, the stub fanout on a board without one:
+    ``lattice_method.auto_stubs_reason``).
     None reads the KICAD_QFN_METHOD knob, else 'stubs'. Both fronts call
     this, so the CLI's --method, the knob and the GUI meet here.
     Returns (tracks, vias, failed_nets)."""
     from qfn_fanout import lattice_method
     m = lattice_method.resolve_method(method)
     lattice_method.LAST_PARTS.clear()
+    if m == 'auto':
+        why = lattice_method.auto_stubs_reason(pcb_data)
+        if why is None:
+            m = 'lattice'
+        else:
+            lattice_method.LAST_IGNORED.clear()
+            lattice_method.note_path(footprint.reference, 'stubs', why, fallback='layers')
+            lattice_method._say(footprint.reference)
+            return stub_fanout(footprint, pcb_data, *args, via_span=via_span,
+                               via_span_type=via_span_type, **kwargs)
     if m == 'lattice':
         return lattice_method.lattice_fanout(
             footprint, pcb_data, args, dict(kwargs, via_span=via_span,
@@ -3624,9 +3637,11 @@ def main():
                              "With --nets either method via-drops the interior pads the filter "
                              "selects (stub: after its fan, #1717); a run without --nets never "
                              "via-drops the exposed/thermal pad.")
-    parser.add_argument('--method', choices=['stubs', 'lattice'], default=None,
+    parser.add_argument('--method', choices=['stubs', 'lattice', 'auto'], default=None,
                         help="How the part is fanned out: 'stubs' (the stub fanout, the "
-                             "default) or 'lattice' -- the part's lattice "
+                             "default), 'auto' (the lattice on a board with a copper layer "
+                             "between its outer two, the stub fanout on a board without "
+                             "one) or 'lattice' -- the part's lattice "
                              "(awx/qfn_lattice.py), every lane of the part laid together, "
                              "with the stub fanout as its backup part by part: a part the "
                              "lattice cannot model, a lattice that fails its audit or does "
@@ -4117,7 +4132,7 @@ def main():
     from qfn_fanout import lattice_method as _lm
     summary['fanout_method'] = _lm.resolve_method(args.method)
     summary['fanout_paths'] = {k: dict(v) for k, v in _lm.LAST_PARTS.items()}
-    if summary['fanout_method'] == 'lattice':
+    if summary['fanout_method'] in ('lattice', 'auto'):
         summary['lattice_ignored'] = list(_lm.LAST_IGNORED)
     if _rung_plan:
         # the net classes a kept rung declared: {part: [class names]}
