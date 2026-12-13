@@ -2512,6 +2512,23 @@ def bare_balls(board, ref, nets, track_width):
             if p.net_id and sn(p.net_name or '') in want and not ball_has_copper(p, vias, tracks, track_width)]
 
 
+def escape_ladder(base, floors):
+    """[Rules] the sizes a whole-array escape is tried at (fan_array): `base`, then each rung of the fab ladder
+    `floors` (fab_tiers.escalation_rungs) below it -- the via and the track stepped down together, a rung that
+    changes neither left out. No rung's track goes below `base.track_floor`, the track-width minimum of a rule
+    region the bus stands in (route_bus.region_sizes): its vias step down all the same"""
+    import dataclasses
+    ladder = [base]
+    held = min(base.fan_track, base.track_floor)
+    for f in floors:
+        r = dataclasses.replace(base, fan_track=max(min(ladder[-1].fan_track, f['track_width']), held),
+                                via_size=min(ladder[-1].via_size, f['via_diameter']),
+                                via_drill=min(ladder[-1].via_drill, f['via_drill']))
+        if (r.fan_track, r.via_size, r.via_drill) != (ladder[-1].fan_track, ladder[-1].via_size, ladder[-1].via_drill):
+            ladder.append(r)
+    return ladder
+
+
 def fan_array(board, out, ref, bus, others, other_layers, far=None, drops=(), log=print, rungs=None, **solve):
     """The array's joint escape at ONE size for the whole fanout: planned and laid at the chain's fan track and via,
     and -- only when a ball is left bare or a plane ball undropped -- the whole of it again at the next rung of the
@@ -2529,15 +2546,7 @@ def fan_array(board, out, ref, bus, others, other_layers, far=None, drops=(), lo
     base = _rules.active()
     with contextlib.redirect_stdout(io.StringIO()):
         ncu = len(parse_kicad_pcb(board).board_info.copper_layers or ()) or 4
-    ladder = [base]
-    for f in (escalation_rungs(ncu) if not rungs else ()):
-        r = dataclasses.replace(base, fan_track=min(ladder[-1].fan_track, f['track_width']),
-                                via_size=min(ladder[-1].via_size, f['via_diameter']),
-                                via_drill=min(ladder[-1].via_drill, f['via_drill']))
-        if (r.fan_track, r.via_size, r.via_drill) != (ladder[-1].fan_track, ladder[-1].via_size, ladder[-1].via_drill):
-            ladder.append(r)
-    if rungs:
-        ladder = list(rungs)
+    ladder = list(rungs) if rungs else escape_ladder(base, escalation_rungs(ncu))
     stem = out[:-len('.kicad_pcb')] if out.endswith('.kicad_pcb') else out
     reports, best = [], None
     try:

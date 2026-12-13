@@ -187,6 +187,10 @@ class Rules:
     fan_track: float = FAN_TRACK
     lane_pitch: float = LANE_PITCH
     exit_pitch: float = EXIT_PITCH
+    #: the track-width minimum of a rule region the run's parts stand in (route_bus.region_sizes, read off the
+    #: board's rules file by py_router): no stage draws a track below it of its own accord -- a rung of the fab
+    #: escalation, a lane's necked end stretch, an array's escape a rung down. 0: none
+    track_floor: float = 0.0
     source: str = 'awx/rules.py constants'
     notes: tuple = ()
 
@@ -339,7 +343,7 @@ resolves its own and supplies them to every stage; without it every stage
 has the constants."""
 
 _NUMBERS = ('clearance', 'track', 'via_size', 'via_drill', 'grid', 'hole_to_hole', 'edge_clearance', 'fan_track',
-            'lane_pitch', 'exit_pitch')
+            'lane_pitch', 'exit_pitch', 'track_floor')
 
 
 def as_setting(rules):

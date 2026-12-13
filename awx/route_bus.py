@@ -128,8 +128,10 @@ def escalation_ladder(run_rules, board):
     (net_rescue._size_escalation_ladder), for a bus's open lanes or the whole bus. Two or three rungs on which the
     lanes' track, the escapes' track and the via step down TOGETHER from the run's sizes to the installed policy's
     floor -- the fab ladder's last rung under --escalation fab, the board's own declared floors under board, no rung
-    under off (fab_tiers.escalation_rungs). The clearance is never reduced: it is the DRC floor's. [Rules], the
-    narrowest last"""
+    under off (fab_tiers.escalation_rungs). The clearance is never reduced: it is the DRC floor's. Nor does a rung's
+    track go below the rules' `track_floor` -- the track-width minimum of a rule region the bus's parts stand in
+    (region_sizes) -- while the vias step down as they do; with none, the rungs as they are. [Rules], the narrowest
+    last"""
     import dataclasses
     import fab_tiers as ft
     import rules as _rules
@@ -137,6 +139,10 @@ def escalation_ladder(run_rules, board):
     if not ladder:
         return []
     w_floor = min(f['track_width'] for f in ladder)
+    held = ()
+    if run_rules.track_floor > w_floor:
+        w_floor = run_rules.track_floor
+        held = (f'no track below {w_floor:g}, the track_width minimum of a rule region the bus stands in',)
     w0, f0 = run_rules.track, run_rules.fan_track
     vias = [(f['via_diameter'], min(f['via_drill'], run_rules.via_drill)) for f in ladder
             if f['via_diameter'] < run_rules.via_size - 1e-9]
@@ -149,6 +155,9 @@ def escalation_ladder(run_rules, board):
     for k in range(1, n + 1):
         w = round(w0 + (w_floor - w0) * k / n, 4) if w0 > w_floor else w0
         fw = round(f0 + (w_floor - f0) * k / n, 4) if f0 > w_floor else f0
+        if held:
+            # (...the rounding never under the region's minimum)
+            w, fw = max(w, min(w0, w_floor)), max(fw, min(f0, w_floor))
         v, dr = vias[min(m - 1, (k * m - 1) // n)] if m else (run_rules.via_size, run_rules.via_drill)
         if (w, fw, v, dr) in seen:
             continue
@@ -162,7 +171,8 @@ def escalation_ladder(run_rules, board):
         # (the rung's pitches its own sizes', as the run's are its own: rules.pitches)
         lp, ep_ = _rules.pitches(w, run_rules.clearance)
         out.append(dataclasses.replace(run_rules, track=w, fan_track=fw, via_size=v, via_drill=dr, lane_pitch=lp,
-                                       exit_pitch=ep_, source=f'the fab escalation, rung {len(out) + 1}', notes=past))
+                                       exit_pitch=ep_, source=f'the fab escalation, rung {len(out) + 1}',
+                                       notes=past + held))
     return out
 
 
@@ -285,6 +295,86 @@ def resolve_rules(board, clearance=None, clearance_ceiling=None, track_width=Non
     return dataclasses.replace(r, source='the chain\'s sizes, resolved as route.py resolves its own')
 
 
+#: A GROUP'S OWN KEY AMONG ITS SIZES (region_sizes): {'track_width': the track-width minimum of the rule regions its
+#: parts stand in, which no rung of its escalation goes below (None where none sets one); 'asked': the step's sizes as
+#: it was given them; 'rules': what was raised, by which rule}. The step's own, from the board's rules file alone: it
+#: has no flag, and a bus's process is given the sizes themselves (step_sizes)
+REGION = 'rule_region'
+
+
+def step_sizes(sizes):
+    """`sizes` as resolve_rules and a bus's process take them: SIZE_ARGS alone -- a group's without its REGION"""
+    return {n: v for n, v in sizes.items() if n in SIZE_ARGS}
+
+
+def asked_sizes(sizes):
+    """the step's sizes as it was given them: a group's (region_sizes) without what its rule regions raised"""
+    return (sizes.get(REGION) or {}).get('asked', sizes)
+
+
+def region_sizes(board, pcb, refs, sizes, log=print):
+    """THE SIZES A GROUP OF BUSES IS ROUTED AT WHERE ITS PARTS STAND IN A RULE REGION -- a `.kicad_dru` clearance or
+    track_width rule scoped by a rule area or by a part's courtyard, which the route step holds by position
+    (area_clearance). The step lays a group at ONE lane track, ONE escape track and ONE clearance (rules.py), so it
+    takes a region as a fan-out does (area_clearance.part_region_floors): tighten only, the whole group at the
+    region's values. `sizes` (the step's) with, for the parts `refs` of the group (its source and its destinations,
+    on `pcb`, BOARD parsed):
+    - the lanes' and the escapes' tracks raised to the largest track_width minimum a region sets where a part's pads
+      stand -- and that minimum held by every rung of the group's escalation (escalation_ladder), whose vias step
+      down as they do: a rung below it drew every track in the region under the rule;
+    - the clearance raised to the largest a region sets there, over a --clearance-ceiling too: a rule outranks the
+      ceiling (#498).
+    Every stage of the group resolves the sizes it is given, so its ends, its field, its lanes, its router buses and
+    its ties are drawn and spaced at them. A relaxing region changes nothing. `sizes` itself where no region binds
+    (a board with no rules file is not read at all): the group as it was. `pcb` None: BOARD is parsed here."""
+    if not os.path.isfile(os.path.splitext(board)[0] + '.kicad_dru'):
+        return sizes
+    from area_clearance import part_region_floors, part_rule_width_minimum
+    if pcb is None:
+        pcb = parse_kicad_pcb_quiet(board)
+    run_rules, _pol, rungs = _ladder(board, sizes)
+    narrow = min(run_rules.track, run_rules.fan_track)
+    # (...and the narrowest track any rung of the group would draw: a rule's minimum between a rung and the sizes
+    # asked for raises nothing, and is one the escalation would go below -- the minimum as the rules file says it,
+    # which the fab floor does not raise for a rung that is itself the fab's)
+    low = min([narrow] + [w_ for rr in rungs for w_ in (rr.track, rr.fan_track)])
+    c, w, floor, said = run_rules.clearance, narrow, None, []
+    for ref in dict.fromkeys(refs):
+        fp = pcb.footprints.get(ref)
+        if fp is None:
+            continue
+        c_, w_, lines = part_region_floors(pcb, fp, None, run_rules.clearance, narrow, what='bus')
+        c, w = max(c, c_), max(w, w_)
+        said += [ln for ln in lines if ln not in said]
+        m_ = part_rule_width_minimum(pcb, fp, None, run_rules.clearance, low)
+        if m_ is not None and (floor is None or m_ > floor):
+            floor = m_
+    # (a track raised stands at the region's minimum, the fab floor's where that is the higher)
+    if w > narrow + 1e-9:
+        floor = max(floor or 0.0, w)
+    if floor is None and c <= run_rules.clearance + 1e-9:
+        for ln in said:             # (a region that could not be read: said, the sizes as they came)
+            log(f'route_bus: {ln}')
+        return sizes
+    out = dict(sizes)
+    if w > run_rules.track + 1e-9:
+        out['track_width'] = w
+    if w > run_rules.fan_track + 1e-9:
+        out['fanout_track_width'] = w
+    if c > run_rules.clearance + 1e-9:
+        out['clearance'] = c
+        if sizes.get('clearance_ceiling') is not None and sizes['clearance_ceiling'] < c:
+            out['clearance_ceiling'] = c
+    out[REGION] = dict(track_width=floor, asked=dict(sizes), rules=said)
+    for ln in said:
+        log(f'route_bus: {ln}')
+    got = resolve_rules(board, log=lambda *a_, **k_: None, **step_sizes(out))
+    log(f'route_bus: the buses off {next(iter(dict.fromkeys(refs)))} at track {got.track:g}, escapes '
+        f'{got.fan_track:g}, clearance {got.clearance:g} -- a rule region\'s, where its parts stand in one'
+        + (f'; no rung of the fab escalation below track {floor:g}' if floor is not None else ''))
+    return out
+
+
 def route_bus(board, out, src, dest, k=None, rounds=4, inproc=False, log=print, json_out=None, settings=None,
               feedback_rounds=0, pack=False, **sizes):
     """Route the bus between `src` and `dest` on `board`, writing `out`, at the chain's sizes (`sizes`: SIZE_ARGS,
@@ -302,7 +392,19 @@ def route_bus(board, out, src, dest, k=None, rounds=4, inproc=False, log=print, 
         from kicad_parser import parse_kicad_pcb
         with contextlib.redirect_stdout(sys.stderr):
             settings = dict(settings or {}, ROUTE_LAYERS=all_layers(parse_kicad_pcb(board)))
+    # (A BUS BY ITSELF STANDS IN ITS PARTS' RULE REGIONS AS A GROUP DOES, region_sizes: its sizes raised to them. A
+    # group's bus's process is given its group's sizes, and nothing is raised again)
+    own_ = region_sizes(board, None, [src] + str(dest).split('+'), sizes, log=lambda *a_, **k_: None)
+    at_ = step_sizes(own_)
+    if at_ != sizes:
+        log('route_bus: the bus\'s sizes raised to the rule regions its parts stand in: '
+            + ', '.join(f'--{n.replace("_", "-")} {v:g}' for n, v in sorted(at_.items()) if sizes.get(n) != v))
+        sizes = at_
     run_rules = resolve_rules(board, log=log, **sizes)
+    # (...and the region's track-width minimum the rules' own: no stage of the bus narrows a track below it)
+    if (own_.get(REGION) or {}).get('track_width'):
+        import dataclasses
+        run_rules = dataclasses.replace(run_rules, track_floor=float(own_[REGION]['track_width']))
     install_escalation(board, run_rules)
     prev = _rules.active()
     _rules.install(run_rules)
@@ -695,6 +797,7 @@ def _route_buses(board, out, work, buses, k, rounds, inproc, log, json_out, feed
     for s, d in buses:
         groups.setdefault(s, []).append((s, d))
     cur, runs, codes, routers = board, [], [], []
+    run_sizes = sizes
 
     # (every bus's lanes on every copper layer: the setting each bus's process takes, unless the caller named them)
     env_ = awx_settings.environ()
@@ -711,6 +814,9 @@ def _route_buses(board, out, work, buses, k, rounds, inproc, log, json_out, feed
             _fresh(step_out, step_json)
             bus_events.emit('group', 'start', group=s, buses=[f'{s}:{d_}' for _s, d_ in grp],
                             work=bus_events.work_dir(step_out))
+            # THE GROUP'S SIZES, the step's raised to the rule regions its parts stand in (region_sizes) -- `sizes`
+            # for every stage of the group below: its ends, its lanes, its rungs, its router buses, its ties
+            sizes = region_sizes(board, pcb, [s] + [r_ for _s, d_ in grp for r_ in d_.split('+')], run_sizes, log)
             rules0_, _pol0, rungs0_ = _ladder(cur, sizes)
             with _installed(rules0_):
                 code, _g = negotiated_buses.route_grouped(cur, step_out, grp, k, rounds, inproc, log, step_json,
@@ -810,6 +916,7 @@ def _route_buses(board, out, work, buses, k, rounds, inproc, log, json_out, feed
                                  grade=r_['grade'], summary=r_['summary'], group=step_json))
             if os.path.isfile(step_out):
                 cur = step_out
+    sizes = run_sizes       # (the step's own again: a group's sizes were its group's)
     # THE TEETH of the served arrays' differential pairs (served_pairs), laid last, on the board every group, router
     # round and supply tie has finished: a pair no bus routes leaves its array as a pair, where it fits, and the chain's
     # pair step goes on from it -- the chain's re-fan leaves such a pair alone (autoroute.bus_handoff reads the record)
@@ -896,7 +1003,12 @@ def _installed(run_rules):
 
 def _ladder(board, sizes):
     """(the run's rules, its escalation policy's name, the rungs below the sizes asked for) of BOARD at `sizes`"""
-    run_rules = resolve_rules(board, log=lambda *a_, **k_: None, **sizes)
+    import dataclasses
+    run_rules = resolve_rules(board, log=lambda *a_, **k_: None, **step_sizes(sizes))
+    # (a group's rule regions hold its tracks, the run's and every rung's: region_sizes)
+    floor = (sizes.get(REGION) or {}).get('track_width')
+    if floor:
+        run_rules = dataclasses.replace(run_rules, track_floor=float(floor))
     policy = install_escalation(board, run_rules)
     return run_rules, policy, escalation_ladder(run_rules, board)
 
@@ -1405,7 +1517,9 @@ def _fan_facts(sizes=None):
     it was not --, the environment its process is given, the rules' clearance and grid)"""
     import awx_settings
     import rules as _rules
-    R, sz = _rules.active(), sizes or {}
+    # (the chain's own sizes: a group's are the step's raised to its rule regions, which the chain's fanouts read
+    # for themselves -- asked_sizes)
+    R, sz = _rules.active(), asked_sizes(sizes or {})
     four = [sz.get('clearance_ceiling') or sz.get('clearance') or R.clearance, sz.get('track_width') or R.track,
             sz.get('via_size') or R.via_size, sz.get('via_drill') or R.via_drill]
     return four, dict(awx_settings.environ()), R.clearance, R.grid

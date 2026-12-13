@@ -411,8 +411,13 @@ Validate routed boards against the *real* spec, with the right checker — most
   the minimum inside (`raise_tracks` per route, `raised_run_copper` in the
   cleanup pipeline and the end-of-run pass). The fan-out engines floor their
   one clearance and one width at the regions the part's pads stand in
-  (`area_clearance.part_region_floors`), tighten-only. A condition with any
-  other term is not routed to and is reported.
+  (`area_clearance.part_region_floors`), tighten-only. The bus step does the
+  same per group of buses (`route_bus.region_sizes`: its lanes, escapes, ties
+  and router buses at the regions its parts stand in, a served array's pair
+  teeth at that array's), and the region's minimum rides in its rules
+  (`Rules.track_floor`) so that no rung of its escalation and no neck of its
+  own goes below it. A condition with any other term is not routed to and is
+  reported.
   **Via rules (#1676) are read at the same place.** `DesignRules.via_floors` is
   what binds a via (condition, and the project's `rule_severities`); a step given
   no explicit via starts there (`via_from_class`), and `fab_tiers.escalation_rungs`

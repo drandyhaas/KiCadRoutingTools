@@ -113,10 +113,12 @@ class Region:
     ``min_width``: its keep-outs reserve the wider track out to the ring and
     the run's tracks are split at its zone, but its clearance is read as a
     relaxing region's is. ``courtyard``: the region is a part's courtyard (a
-    rule conditioned on `A.insideCourtyard('REF')`), not a drawn rule area."""
+    rule conditioned on `A.insideCourtyard('REF')`), not a drawn rule area.
+    ``rule_min_width``: the minimum behind ``min_width`` as the rules file
+    says it, before the fab floor raised it (`part_rule_width_minimum`)."""
     __slots__ = ('rule', 'area', 'value', 'polygon', 'layers', 'ring', 'width', 'order',
                  'width_order', 'zone', 'bounds', 'min_width', 'courtyard', 'width_ring',
-                 'names', 'parts')
+                 'names', 'parts', 'rule_min_width')
 
     def __init__(self, rule, area, value, polygon, layers, ring, width=None, order=0,
                  courtyard=False):
@@ -124,6 +126,7 @@ class Region:
         self.polygon, self.layers, self.ring = polygon, layers, ring
         self.width = width
         self.min_width = None
+        self.rule_min_width = None
         self.width_ring = False
         self.courtyard = courtyard
         self.names = (area,)      # the areas / courtyards it is made of
@@ -1702,6 +1705,8 @@ def _merge_courtyards(regions, rules):
                    width=first.width, order=max(r.order for r in run), courtyard=True)
         m.width_order = max(r.width_order for r in run)
         m.min_width, m.width_ring = first.min_width, first.width_ring
+        m.rule_min_width = max((r.rule_min_width for r in run if r.rule_min_width is not None),
+                               default=None)
         m.names = tuple(n for r in run for n in r.names)
         m.parts = tuple(p for r in run for p in r.parts)
         merged.append(m)
@@ -1765,7 +1770,8 @@ def derive(rules, pcb_data, config) -> Optional[AreaClearance]:
                     # it and no track_width rule after it caps a track under it
                     lo = (r.constraints.get('track_width') or {}).get('min')
                     if lo is not None:
-                        lo = max(float(lo), _fab_floor(copper, kind))
+                        asked = float(lo)
+                        lo = max(asked, _fab_floor(copper, kind))
                         if lo > tw_min + 1e-9:
                             later = _later_width_rule(rules, r, lo, 'max')
                             if later:
@@ -1773,7 +1779,7 @@ def derive(rules, pcb_data, config) -> Optional[AreaClearance]:
                                     r.name, f"{what}track_width minimum: track_width rule "
                                             f"'{later}' after it asks for a narrower track"))
                             else:
-                                reg.min_width = lo
+                                reg.min_width, reg.rule_min_width = lo, asked
     if not found and not skipped:
         return None
     for reg in found.values():
@@ -2221,35 +2227,41 @@ _PART_FLOORS = {}
 
 
 def part_region_floors(pcb_data, footprint, layers, clearance: float,
-                       track_width: float):
+                       track_width: float, what: str = 'escape'):
     """(clearance, track width, lines) a generator that lays copper from one
-    part's pads -- a fan-out -- holds its escape to, floored at the rule
-    regions its pad field stands in on ``layers``: the largest clearance a
-    region sets above ``clearance`` and the largest track_width minimum
-    above ``track_width``. Such an engine spaces its copper at one clearance
-    and draws it at one width, so it composes as it does over a layer rule:
-    tighten only (a region that RELAXES leaves the values as they are, the
-    wider side). ``lines`` say what was raised and by which rule. The values
-    come back unchanged without a region there. Never raises."""
+    part's pads -- a fan-out, a bus between two parts -- holds that copper
+    to, floored at the rule regions the part's pad field stands in on
+    ``layers``: the largest clearance a region sets above ``clearance`` and
+    the largest track_width minimum above ``track_width``. Such an engine
+    spaces its copper at one clearance and draws it at one width, so it
+    composes as it does over a layer rule: tighten only (a region that
+    RELAXES leaves the values as they are, the wider side). ``lines`` say
+    what was raised and by which rule, ``what`` naming the copper (the
+    part's "escape", its "bus"). The values come back unchanged without a
+    region there. Never raises."""
     key = (id(pcb_data), getattr(footprint, 'reference', None), tuple(layers or ()),
-           round(float(clearance), 9), round(float(track_width), 9))
+           round(float(clearance), 9), round(float(track_width), 9), what)
     got = _PART_FLOORS.get(key)
     if got is not None and got[0] is pcb_data:
         return got[1]
     out = (clearance, track_width, [])
     try:
-        out = _part_region_floors(pcb_data, footprint, layers, clearance, track_width)
+        out = _part_region_floors(pcb_data, footprint, layers, clearance, track_width,
+                                  what)
     except Exception as e:                                      # noqa: BLE001
         out = (clearance, track_width,
                [f"Rule regions over {getattr(footprint, 'reference', '?')}'s pads could "
-                f"not be read ({type(e).__name__}: {e}); the escape keeps its values"])
+                f"not be read ({type(e).__name__}: {e}); the {what} keeps its values"])
     if len(_PART_FLOORS) > 16:
         _PART_FLOORS.clear()
     _PART_FLOORS[key] = (pcb_data, out)
     return out
 
 
-def _part_region_floors(pcb_data, footprint, layers, clearance, track_width):
+def _part_regions(pcb_data, footprint, layers, clearance, track_width):
+    """[(region, [(area or courtyard, its rule)])]: the rule regions a run at
+    ``clearance`` and ``track_width`` reads on ``layers``, each with the
+    areas / courtyards of it that ``footprint``'s pad field stands in."""
     import contextlib
     import io
     from shapely.geometry import box
@@ -2259,7 +2271,7 @@ def _part_region_floors(pcb_data, footprint, layers, clearance, track_width):
     path = getattr(pcb_data, 'source_path', '') or ''
     if (not copper or not pads or not path
             or not os.path.isfile(os.path.splitext(path)[0] + '.kicad_dru')):
-        return clearance, track_width, []
+        return []
     from routing_config import GridRouteConfig
     from kicad_dru import install_layer_clearances
     cfg = GridRouteConfig(layers=copper, clearance=clearance, track_width=track_width)
@@ -2267,29 +2279,53 @@ def _part_region_floors(pcb_data, footprint, layers, clearance, track_width):
         install_layer_clearances(cfg, None, None, pcb_data)
     area = getattr(cfg, 'area_clearance', None)
     if area is None:
-        return clearance, track_width, []
+        return []
     field = box(min(p.global_x - p.size_x / 2.0 for p in pads),
                 min(p.global_y - p.size_y / 2.0 for p in pads),
                 max(p.global_x + p.size_x / 2.0 for p in pads),
                 max(p.global_y + p.size_y / 2.0 for p in pads))
     on = set(layers or copper)
-    c, w, lines = clearance, track_width, []
-    ref = getattr(footprint, 'reference', '?')
+    out = []
     for r in area.regions:
         if not (set(r.layers) & on):
             continue
         # the areas / courtyards of the region the field itself stands in
         hit = [(name, rule) for name, rule, outline in r.parts if outline.intersects(field)]
-        if not hit:
-            continue
+        if hit:
+            out.append((r, hit))
+    return out
+
+
+def part_rule_width_minimum(pcb_data, footprint, layers, clearance: float,
+                            above: float):
+    """The largest track_width MINIMUM above ``above`` that a rule region
+    ``footprint``'s pad field stands in sets on ``layers``, as the board's
+    rules file says it -- not raised to the fab floor, as the region's own
+    `min_width` is: what a generator that steps its width down a ladder of
+    its own must not go below there (`part_region_floors` floors the width
+    it starts at). None where no region sets one. Never raises."""
+    try:
+        got = [r.rule_min_width for r, _hit in
+               _part_regions(pcb_data, footprint, layers, clearance, above)
+               if r.rule_min_width is not None and r.rule_min_width > above + 1e-9]
+    except Exception:                                           # noqa: BLE001
+        return None
+    return max(got, default=None)
+
+
+def _part_region_floors(pcb_data, footprint, layers, clearance, track_width,
+                        what='escape'):
+    c, w, lines = clearance, track_width, []
+    ref = getattr(footprint, 'reference', '?')
+    for r, hit in _part_regions(pcb_data, footprint, layers, clearance, track_width):
         rule = "', '".join(dict.fromkeys(ru for _n, ru in hit))
         where = _where([n for n, _ru in hit], r.courtyard)
         if r.value is not None and r.value > c + 1e-9:
-            lines.append(f".kicad_dru rule '{rule}': {ref}'s escape is spaced at its "
+            lines.append(f".kicad_dru rule '{rule}': {ref}'s {what} is spaced at its "
                          f"clearance in {where}, {c:g} -> {r.value:g} mm")
             c = r.value
         if r.min_width is not None and r.min_width > w + 1e-9:
-            lines.append(f".kicad_dru rule '{rule}': {ref}'s escape is drawn at its "
+            lines.append(f".kicad_dru rule '{rule}': {ref}'s {what} is drawn at its "
                          f"track_width minimum in {where}, {w:g} -> {r.min_width:g} mm")
             w = r.min_width
     return c, w, lines
