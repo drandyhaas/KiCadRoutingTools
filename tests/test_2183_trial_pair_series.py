@@ -49,6 +49,10 @@ def test_route_both_poses():
         assert min(after['remaining_mm'].values()) > 0.4
         for row in (before, after):
             assert row['skew_to_remove_mm'] == 0
+            assert row['project_rules'] == 'trial'
+            pro = Path(row['board']).with_suffix('.kicad_pro')
+            settings = json.loads(pro.read_text(encoding='utf-8'))['board']['design_settings']
+            assert settings['rules']['min_track_width'] == 0.15
             assert row['checks']['check_drc'] == row['checks']['check_connected'] == 0
             pcb = parse(row['board'])
             j, = ps.pair_junctions(pcb)[0]
@@ -56,6 +60,23 @@ def test_route_both_poses():
         check([sys.executable, *shlex.split(result['replay'])[1:]], accept=True)
         moved = parse(str(d / 'trials/retry.kicad_pcb'))
         assert [moved.footprints[r].y for r in result['refs']] == [17.6, 18.9]
+
+
+def test_project_width_floor():
+    with tempfile.TemporaryDirectory() as tmp:
+        src = _fixture(Path(tmp))
+        # The shorter pose fits the length budget but both routes use 0.15 mm.
+        rules = {'min_track_width': 0.2, 'min_clearance': 0.2}
+        src.with_suffix('.kicad_pro').write_text(json.dumps(
+            {'board': {'design_settings': {'rules': rules}}}), encoding='utf-8')
+        result = _run(src, fail=True)
+        assert not result['replay'] and len(result['trials']) == 2
+        for row in result['trials']:
+            assert row['checks']['check_drc'] == 1 and not row['eligible']
+            assert row['project_rules'] == 'input'
+            pro = Path(row['board']).with_suffix('.kicad_pro')
+            settings = json.loads(pro.read_text(encoding='utf-8'))['board']['design_settings']
+            assert settings['rules']['min_track_width'] == 0.2
 
 
 def test_lock_and_budget():
@@ -161,6 +182,7 @@ def test_duplicate_group():
 
 if __name__ == '__main__':
     test_route_both_poses()
+    test_project_width_floor()
     test_lock_and_budget()
     test_other_group_and_reference()
     test_tuning_obstacle()

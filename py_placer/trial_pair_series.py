@@ -130,12 +130,18 @@ def _trial(a, pcb, junction, refs, nets, spec, group, index, offset):
         findings = json.loads(plan.read_text(encoding='utf-8'))['violations']
         if findings:
             return dict(row, reason='floorplan findings', findings=findings)
+    # Keep every existing project floor. For a standalone board let the
+    # router create a project on the copy so KiCad sees the trial rules.
+    row['project_rules'] = 'input' if a.board.with_suffix('.kicad_pro').is_file() else 'trial'
+    preserve = ['--no-fix-drc-settings'] if row['project_rules'] == 'input' else []
     if not run('py_router/route_diff.py', placed, routed, '--nets', *nets,
-               '--layers', *a.layers, '--track-width', a.track_width,
+               *preserve, '--layers', *a.layers, '--track-width', a.track_width,
                '--diff-pair-gap', a.diff_pair_gap, '--diff-pair-intra-match',
                '--ac-couple-match', '--length-match-tolerance', group.get('tolerance_mm', 0.1),
                '--json-out', folder / 'matcher.json'):
         return dict(row, reason='routing failed')
+    if not routed.with_suffix('.kicad_pro').is_file():
+        return dict(row, reason='missing trial project rules')
     route = json.loads((folder / 'matcher.json').read_text(encoding='utf-8'))
     row['matcher'] = [r for r in route.get('ac_coupled_xnets', [])
                       if set(r['p_nets'] + r['n_nets']) == set(nets)]
@@ -237,6 +243,8 @@ def main():
         p.error(str(ex))
     path = a.directory / 'report.json'
     path.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
+    if any(r.get('project_rules') == 'trial' for r in report['trials']):
+        print('No input project. Verify the generated trial rules before applying a move.')
     print(f"{report['decision']} for {', '.join(report['refs'])}. See {path}")
     if report['replay']:
         print(report['replay'])
