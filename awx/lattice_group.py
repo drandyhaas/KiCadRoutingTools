@@ -666,8 +666,14 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
         if arr_bus[bus]:
             fp_, dref_ = cap['st']['pcb'], cap['st']['dref']
             SBf, DBf = wf.box_of(fp_, sref), wf.box_of(fp_, dref_)
+            # (...the destination's cut a hair off its far face's middle, as the source's is: a lane that arrives
+            # exactly at the middle stands on one side of it for every reader -- at the cut itself it was first in
+            # this order and last in the route's, out of order with every lane of its bus there and with none here)
             ORD[bus] = (arrays[sref].s_of(to_board(bus, (SBf[0], (SBf[1] + SBf[3]) / 2 + we.SRC_TIE))),
-                        arrays[dref_].s_of(to_board(bus, (DBf[2], (DBf[1] + DBf[3]) / 2))))
+                        arrays[dref_].s_of(to_board(bus, (DBf[2], (DBf[1] + DBf[3]) / 2 + we.SRC_TIE))))
+    # (THE GAP'S ROOM, gap_over: each such bus's gap between its two arrays, and what a crossing takes in it)
+    GAPS = {bus: FL.Gap(wf.box_of(Bp, sref), wf.box_of(Bp, caps[bus]['st']['dref'])) for bus in ORD}
+    gap_sz = FL.gap_sizes(rules)
 
     def frame_key(k, e_, s_):
         """where lane k's end e_ stands in its bus's frame order, by its place s_ round that end's array: unrolled from
@@ -796,6 +802,55 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
             """whether lanes k and j are read by their bus's frame order: one bus's, between two arrays"""
             return k in okt and j in okt and k[0] == j[0]
 
+        # (THE GAP'S ROOM, FL.gap_over. Each such lane's OTHER end as it stands -- fixed while this array is laid: seen
+        # from the source, the side of the destination it arrives on and, on the near face, where its stretch of the
+        # gap ends; seen from the destination, where its stretch starts)
+        gfar = {}
+        for k in okt:
+            R2_ = arrays[pads[k][1 - e].component_ref]
+            r2_ = R2_.routes.get(key_name(k))
+            s2_ = R2_.s[r2_['exit'][1]] if r2_ is not None else R2_.toward((pads[k][1 - e].global_x, pads[k][1 - e].global_y))
+            u2_ = GAPS[k[0]].u(FL.ring_xy(R2_, s2_))
+            gfar[k] = (GAPS[k[0]].side(FL.ring_face(R2_, s2_), s2_ % R2_.P < ORD[k[0]][1] % R2_.P), u2_) if e == 0 else u2_
+        gpos = {k: i_ for i_, k in enumerate(mine)}
+
+        def gap_row(k, s_):
+            """lane k's stretch of its bus's gap with its end here at the place s_: (the side of the destination it
+            arrives on, where the stretch starts, where it ends on the near face -- None on a ring)"""
+            G_, q_ = GAPS[k[0]], FL.ring_xy(R, s_)
+            if e == 0:
+                return gfar[k][0], G_.u(q_), (gfar[k][1] if gfar[k][0] == 0 else None)
+            sd_ = G_.side(FL.ring_face(R, s_), s_ % R.P < ORD[k[0]][1] % R.P)
+            return sd_, gfar[k], (G_.u(q_) if sd_ == 0 else None)
+
+        def gap_keys(k, s_):
+            """lane k's places in its bus's order, (at the source, at the destination), its end here at the place s_"""
+            return (frame_key(k, e, s_), okt[k]) if e == 0 else (okt[k], frame_key(k, e, s_))
+
+        gap_at = {}
+
+        def gap_now():
+            """{lane: the crossings it must make in its bus's gap that the gap does not hold} as the lanes stand here
+            -- read once a version of the array's routes"""
+            v_ = gap_at.get(R.ver)
+            if v_ is None:
+                v_, E_ = {}, exits()
+                for bus_ in sorted({k[0] for k in okt} - groomy):
+                    ks = [k for k in mine if k in okt and k[0] == bus_ and E_[k]]
+                    if len(ks) < 2:
+                        continue
+                    rows, keys = [gap_row(k, E_[k][1]) for k in ks], [gap_keys(k, E_[k][1]) for k in ks]
+                    h_ = min((r_[2] for r_ in rows if r_[2] is not None), default=GAPS[bus_].hbox)
+                    got = FL.gap_over(np.array([a_ for a_, _b in keys], dtype=float), np.array([b_ for _a, b_ in keys], dtype=float),
+                                      np.array([r_[0] for r_ in rows]), np.array([r_[1] for r_ in rows], dtype=float),
+                                      np.array([h_ if r_[2] is None else r_[2] for r_ in rows], dtype=float),
+                                      np.array([lay_ix[E_[k][0]] for k in ks]), np.array([bool(is_short[k]) for k in ks]),
+                                      gap_sz)
+                    v_.update({k: n_ for k, n_ in zip(ks, got.tolist()) if n_})
+                gap_at.clear()
+                gap_at[R.ver] = v_
+            return v_
+
         def crossed(k, sk, j, sj):
             """whether lanes k and j, leaving here at the places sk and sj, are out of order: by their bus's frame
             (frame_key) where they are one bus's between two arrays, else by each one's place against the place
@@ -826,6 +881,16 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
         lay_ix = {L: i_ for i_, L in enumerate([pl] + inner)}
         bus_ix = {b_: i_ for i_, b_ in enumerate(sorted({bus_of[k] for k in mine}))}
         is_short = {k: bool(FL.SHORT) and off(R, k, e) < FL.short_len(rules, k in mate) for k in mine}
+        # (A GAP WITH ROOM FOR EVERY TWO OF ITS BUS'S LANES TO CROSS A PITCH APART, wherever they leave and arrive, holds
+        # whatever they ask of it: nothing of that bus is counted, FL.gap_roomy)
+        groomy = set()
+        for bus_ in sorted({k[0] for k in okt}):
+            ks_ = [k for k in mine if k in okt and k[0] == bus_]
+            if ks_:
+                R2_ = arrays[pads[ks_[0]][1 - e].component_ref]
+                if FL.gap_roomy(GAPS[bus_], FL.box_of(R if e == 0 else R2_), FL.box_of(R2_ if e == 0 else R), len(ks_),
+                                any(is_short[k] for k in ks_), gap_sz):
+                    groomy.add(bus_)
         row_bus = {k: e == 0 and not arr_bus[k[0]] for k in mine}       # (the lanes that end at a row part, seen from the source)
         # (TWO BUSES' LANES MEET ROUND THE ARRAY THEY SHARE, FL.MEET: the source, where more buses than one leave it)
         meet = e == 0 and len(bus_ix) > 1
@@ -1006,6 +1071,33 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
             # function that priced them (what it reads is what the key holds). A pass that moves nothing lays every
             # lane again to the same prices, and a lane tried on a layer and taken back is laid again as before. Not a
             # lane held to a layer: its price reads the array's free points as they stand)
+            # (THE GAP'S ROOM for this lane's crossings at a place, gap_one: its bus's other lanes as they stand -- read
+            # off their ends here and at their other array, which the key below holds -- built when first asked for)
+            gO = []
+
+            def gap_at_place(L, s_):
+                if k[0] in groomy:
+                    return 0
+                if not gO:
+                    js_ = [j for j in mine if j != k and j in okt and j[0] == k[0] and exit_of(j)]
+                    rows_, keys_ = [gap_row(j, exit_of(j)[1]) for j in js_], [gap_keys(j, exit_of(j)[1]) for j in js_]
+                    gO.append((FL.gap_others(np.array([a_ for a_, _b in keys_], dtype=float),
+                                             np.array([b_ for _a, b_ in keys_], dtype=float),
+                                             np.array([r_[0] for r_ in rows_], dtype=int),
+                                             np.array([r_[1] for r_ in rows_], dtype=float),
+                                             np.array([np.nan if r_[2] is None else r_[2] for r_ in rows_], dtype=float),
+                                             np.array([lay_ix[exit_of(j)[0]] for j in js_], dtype=int), nlay,
+                                             np.array([bool(is_short[j]) for j in js_], dtype=bool),
+                                             np.array([gpos[k] > gpos[j] for j in js_], dtype=bool)),
+                               min((r_[2] for r_ in rows_ if r_[2] is not None), default=None)))
+                o_, h_ = gO[0]
+                sd_, en_, end_ = gap_row(k, s_)
+                if end_ is not None:
+                    h_ = end_ if h_ is None else min(h_, end_)
+                elif h_ is None:
+                    h_ = GAPS[k[0]].hbox
+                src_, dst_ = gap_keys(k, s_)
+                return FL.gap_one(o_, src_, dst_, sd_, en_, h_ if end_ is None else end_, lay_ix[L], bool(short_), h_, gap_sz)
             tbl = key_ = None
             if k not in only:
                 key_ = (R.ref, e, k, tgt[k], okt.get(k), want[k], far[k], oxy, em_, hfar, short_, far_rg, g2_, tuple(oth), tuple(oth_t),
@@ -1131,6 +1223,10 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                     c += CHANGE + ((FL.FRONT2 if (L == pl or far_rg) else FL.TIGHT) if short_ else 0.0)
                 nx_ = ncross(L, s_)
                 c += CROSS * nx_
+                if k in okt:
+                    # (...and the crossings it must make in the gap between its two arrays, whatever the layers, that
+                    # its stretch of the gap does not hold: what must not be -- priced as an end that cannot be laid)
+                    c += FL.FRONT2 * gap_at_place(L, s_)
                 if ob_:
                     # (THE OTHER BUSES' LANES IT WOULD MEET on its way round the array from here: each, whatever the
                     # two's layers, FL.MEET; one on this lane's layer with its exit near, a change of layer with no
@@ -1400,7 +1496,9 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                 if n_ and p_ < n_ and E[p_] and E[n_]:
                     if E[p_][0] != E[n_][0] or abs(circ(R, E[p_][1], E[n_][1])) > 2.2 * max(R.hx, R.hy) or between_(E, p_, n_):
                         split += 1
-            return (miss + lost + cutn + split + nblk, v + 2 * cover + FL.CROWD * over_room(), x, round(fine, 6))
+            # (...and the crossings in the gap between a bus's two arrays that the gap does not hold: what must not be)
+            gapn = sum(gap_now().values())
+            return (miss + lost + cutn + split + nblk + gapn, v + 2 * cover + FL.CROWD * over_room(), x, round(fine, 6))
 
         snap = lambda: FL.state(R)                  # noqa: E731
         back = lambda sn: FL.restore(R, sn)         # noqa: E731  (exact, and a state may be gone back to more than once)
@@ -1647,13 +1745,14 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
             bad = [('leg', k) for k in mine if key_name(k) not in R.routes] \
                 + [('other', key) for key in R.others if key not in R.routes and key not in walled0] \
                 + [('short', k) for k in mine if short2(k)] \
-                + [('room', k) for k in mine if room2(k) or near2(k)] \
+                + [('room', k) for k in mine if room2(k) or near2(k) or k in gap_now()] \
                 + ([('pair', k) for k in mine if mate.get(k) and k < mate[k] and split_now(k)] if rnd < 2 else [])
             if not bad:
                 break
             for kind, it in bad:
                 if (it in R.routes if kind == 'other' else (key_name(it) in R.routes) if kind == 'leg'
-                        else not split_now(it) if kind == 'pair' else not (room2(it) or near2(it)) if kind == 'room' else not short2(it)):
+                        else not split_now(it) if kind == 'pair' else not (room2(it) or near2(it) or it in gap_now()) if kind == 'room'
+                        else not short2(it)):
                     continue
                 if kind in ('pair', 'room') and (failed_at.get(it) == ver[0] or work_pair[0] >= work_pass):
                     continue
@@ -1777,6 +1876,10 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
         top = sum(1 for k in mine if E[k] and E[k][0] == pl and not E[k][2])
         log(f'  {R.ref}: {len(mine)} legs of {len({bus_of[k] for k in mine})} bus(es); (must-not-be, vias, same-layer crossings) by pass: '
             + ' -> '.join(str(h[:3]) for h in hist))
+        if okt:
+            gn_ = gap_now()
+            log(f'     crossings in the gap between the arrays that the gap does not hold: {sum(gn_.values())} '
+                f'{sorted((key_name(k), n_) for k, n_ in gn_.items())[:8]}')
         sp_ = [(key_name(p_), E[p_][0], E[mate[p_]][0], round(abs(circ(R, E[p_][1], E[mate[p_]][1])), 2),
                 pads[p_][e].pad_number, pads[mate[p_]][e].pad_number) for p_ in mine
                if p_ in mate and p_ < mate[p_] and E[p_] and E[mate[p_]]
@@ -2752,7 +2855,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
             dests_ = list(st.get('dests') or [st['dref']])
             if arr_bus[bus]:
                 db_ = wf.box_of(fpcb, st['dref'])
-                plan['dest_cut'] = float((db_[1] + db_[3]) / 2)
+                plan['dest_cut'] = float((db_[1] + db_[3]) / 2 + we.SRC_TIE)
             else:
                 c_ = (cap.get('last') or {}).get('cut')
                 if c_ is not None:

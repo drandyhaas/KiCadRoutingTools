@@ -206,6 +206,208 @@ def short_len(rules, pair=False):
     return SHORT * (8 * vneed + 2 * pitch + (pitch if pair else 0.0))
 
 
+SWEEP = 4.0         # (whole_solve.K_SWEEP: the steepest a lane sweeps across the lanes it crosses)
+
+
+def gap_sizes(rules):
+    """what a crossing takes in the gap between a bus's two arrays -- the lanes' route's own sizes (whole_solve): (the
+    lane pitch a lane that holds its place keeps between its crossers of one layer, braid.LANE_MIN; a sweep's step, the
+    same along a lane that runs across them; the margin a crossing keeps from both lanes' ends; the solve's step), mm"""
+    clear = rules['clearance'] + 0.005
+    pitch = rules['track'] + clear + 0.02
+    return pitch, pitch / math.sqrt(1 + SWEEP * SWEEP), clear, pitch / 5
+
+
+# THE GAP'S ROOM. Two lanes of a bus that leave one array in one order and arrive round the other in the other cross on
+# the way -- whatever their layers. Two that arrive on one side of the destination cross on its ring, which has its
+# length for them. Any other two cross in the gap between the arrays, and there a lane has only its own stretch of the
+# gap for all its crossings, as the lanes' route lays them (whole_solve, read here as it reads them): each crossing
+# inside the stretch the two lanes share; the lanes it must cross on one side of it met in turn, the nearer first, each
+# a step of the solve after the one before; its crossings by the lanes of one layer a slot apart -- a lane pitch where
+# it holds its place and they pass it side by side, a sweep's step where it runs across them. And two lanes on ONE
+# layer are on two where they cross, so one of them changes layer before it: where neither has room for a change (a
+# lane too short for one, short_len) that crossing has no place at all. A lane with more crossings than its gap holds
+# so is what must not be: no plan of the route lays it.
+def ring_face(R, s):
+    """the face of array R ('N', 'E', 'S', 'W') the place s round its edge stands on, s measured from its first
+    corner along its north face and on round (lattice_group.ring's s_of, read back)"""
+    (x0, y0), (x1, y1) = R.xy((0, 0)), R.xy((R.ni - 1, R.nj - 1))
+    W, H = x1 - x0, y1 - y0
+    s = s % (2 * (W + H))
+    return 'N' if s < W else 'E' if s < W + H else 'S' if s < 2 * W + H else 'W'
+
+
+def ring_xy(R, s):
+    """the point of array R's edge at the place s round it (lattice_group.ring's s_of, read back)"""
+    (x0, y0), (x1, y1) = R.xy((0, 0)), R.xy((R.ni - 1, R.nj - 1))
+    W, H = x1 - x0, y1 - y0
+    s = s % (2 * (W + H))
+    if s < W:
+        return (x0 + s, y0)
+    if s < W + H:
+        return (x1, y0 + s - W)
+    if s < 2 * W + H:
+        return (x1 - (s - W - H), y1)
+    return (x0, y1 - (s - 2 * W - H))
+
+
+class Gap:
+    """A BUS'S GAP BETWEEN ITS TWO ARRAYS, as the lanes' route's frame reads it (whole_frame): the line through the two
+    parts' middles a lane's stretch is measured along (`u`); the face of the destination turned to the source (the
+    near face: a lane that arrives there ends in the gap); its two side faces, each a ring's, whose lanes leave the
+    gap at the arrival line; and its far face, a lane there on the ring of its side of the far face's cut. `sbox`,
+    `dbox`: the two parts' pad boxes on the board"""
+    NORMAL = {'N': (0.0, -1.0), 'E': (1.0, 0.0), 'S': (0.0, 1.0), 'W': (-1.0, 0.0)}
+    ROUND = 'NESW'          # (the faces in the order a place round an array runs through them: ring_face)
+
+    def __init__(self, sbox, dbox):
+        cs = ((sbox[0] + sbox[2]) / 2, (sbox[1] + sbox[3]) / 2)
+        cd = ((dbox[0] + dbox[2]) / 2, (dbox[1] + dbox[3]) / 2)
+        n_ = math.hypot(cd[0] - cs[0], cd[1] - cs[1]) or 1.0
+        self.d = ((cd[0] - cs[0]) / n_, (cd[1] - cs[1]) / n_)
+        self.near = min(self.ROUND, key=lambda f: self.NORMAL[f][0] * self.d[0] + self.NORMAL[f][1] * self.d[1])
+        i_ = self.ROUND.index(self.near)
+        self.far = self.ROUND[(i_ + 2) % 4]
+        self.pre = self.ROUND[(i_ + 1) % 4]         # (the side face a place round the array passes before the far face)
+        x0, y0, x1, y1 = dbox
+        # (with no lane on the near face, the ring lanes leave the gap where its line meets that face)
+        self.hbox = self.u({'N': ((x0 + x1) / 2, y0), 'E': (x1, (y0 + y1) / 2), 'S': ((x0 + x1) / 2, y1),
+                            'W': (x0, (y0 + y1) / 2)}[self.near])
+
+    def u(self, q):
+        """where the point q stands along the gap's line, mm"""
+        return q[0] * self.d[0] + q[1] * self.d[1]
+
+    def side(self, face, before):
+        """the side of the destination a lane arrives on, its end there on the face `face`: 0 the near face, 1 or 2
+        a ring -- a side face's own; on the far face the ring of its side of that face's cut (`before`: whether its
+        place round the array stands before the cut)"""
+        if face == self.near:
+            return 0
+        if face == self.far:
+            return 1 if before else 2
+        return 1 if face == self.pre else 2
+
+
+def gap_roomy(G, sbox, dbox, n, fixed, sizes):
+    """whether the gap G of a bus of n lanes holds whatever its lanes ask of it, wherever they leave the source's ring
+    (the box `sbox`) and arrive at the destination's (`dbox`): the shortest stretch two of its lanes can share --
+    from the farthest a lane can enter the gap to the nearest one can leave it -- has room for the n - 1 lanes one
+    lane can cross, each a lane pitch after the one before (the most _unplaced asks between two), and none of them is
+    held to its layer (`fixed`). Such a gap is not counted: gap_over is 0 of every lane in every state"""
+    stay, _move, marg, g = sizes
+    ws = max(1, int(math.ceil(stay / g - 1e-9)))
+    us = [G.u((x, y)) for x in (sbox[0], sbox[2]) for y in (sbox[1], sbox[3])]
+    ud = [G.u((x, y)) for x in (dbox[0], dbox[2]) for y in (dbox[1], dbox[3])]
+    room = min(min(ud), G.hbox) - max(us) - 2 * marg
+    return not fixed and math.floor(room / g) - 1 >= max(n - 2, 0) * ws
+
+
+def _unplaced(items):
+    """how many of a lane's crossings in the gap find no place along it. `items`: one a crossing -- (whether the lane
+    it crosses leaves the source after this one, how far from it, its window's last step, its first, the slot it
+    takes, the crosser's layer). On each side the nearer lane is met first, each crossing a step after the one before;
+    a layer's crossers a slot apart; of the two sides' next, the one whose window ends first is placed first"""
+    q = {sd: sorted((x_ for x_ in items if x_[0] == sd), key=lambda x_: x_[1:3]) for sd in (False, True)}
+    cur, free, n = {False: None, True: None}, {}, 0
+    while q[False] or q[True]:
+        sd = min((sd_ for sd_ in (False, True) if q[sd_]), key=lambda sd_: q[sd_][0][2])
+        _a, _d, hi, lo, w, lay = q[sd].pop(0)
+        t = max(lo, free.get(lay, lo), lo if cur[sd] is None else cur[sd] + 1)
+        if t > hi:
+            n += 1
+        else:
+            cur[sd], free[lay] = t, t + w
+    return n
+
+
+def gap_over(src, dst, side, entry, tend, layer, fixed, sizes, only=None):
+    """THE CROSSINGS EACH LANE OF A BUS MUST MAKE IN THE GAP BETWEEN ITS TWO ARRAYS THAT ITS GAP DOES NOT HOLD (an array
+    of counts, a lane each; with `only` that one lane's count). One entry a lane, in arrays: `src` and `dst` its
+    places in the bus's order at the source and at the destination (two lanes are out of order where the two orders
+    disagree); `side` the side of the destination it arrives on (Gap.side: 0 the near face, else a ring -- two lanes
+    of one ring cross on it, not in the gap); `entry` and `tend` where its stretch of the gap starts and ends, mm along
+    the gap's line; `layer` its layer, a number; `fixed` whether it has no room for a change of layer (two such
+    lanes on one layer have no place to cross). `sizes`: gap_sizes.
+    Of two lanes that cross, the one that crosses more lanes of the other's layer runs across them and the other
+    holds its place (as many each: the one with the shorter stretch runs across; then the later in the arrays)."""
+    n = len(src)
+    out = np.zeros(n, dtype=int)
+    if n < 2:
+        return 0 if only is not None else out
+    stay, move, marg, g = sizes
+    ws, wm = max(1, int(math.ceil(stay / g - 1e-9))), max(1, int(math.ceil(move / g - 1e-9)))
+    gap = ((src[:, None] - src[None, :]) * (dst[:, None] - dst[None, :]) < 0) \
+        & ((side[:, None] != side[None, :]) | (side[:, None] == 0))
+    if not gap.any() or (only is not None and not gap[only].any()):
+        return 0 if only is not None else out
+    lays = np.unique(layer)
+    lix = np.searchsorted(lays, layer)
+    cnt = np.stack([(gap & (lix[None, :] == l_)).sum(axis=1) for l_ in range(len(lays))], axis=1)
+    mine_, theirs = cnt[:, lix], cnt[:, lix].T      # (lane i's crossers on j's layer; j's on i's)
+    span = tend - entry
+    rank = np.arange(n)
+    runs = (mine_ > theirs) | ((mine_ == theirs) & ((span[:, None] < span[None, :])
+                                                   | ((span[:, None] == span[None, :]) & (rank[:, None] > rank[None, :]))))
+    stuck = gap & (lix[:, None] == lix[None, :]) & fixed[:, None] & fixed[None, :]
+    for i in ([only] if only is not None else np.nonzero(gap.any(axis=1))[0].tolist()):
+        out[i] = int(stuck[i].sum())
+        js = np.nonzero(gap[i] & ~stuck[i])[0]
+        if not len(js):
+            continue
+        lo = np.maximum(entry[i], entry[js]) + marg
+        hi = np.maximum(np.minimum(tend[i], tend[js]) - marg, lo + g)
+        lo, hi = np.rint(lo / g).astype(int), np.rint(hi / g).astype(int)
+        if int(hi.min()) - int(lo.max()) >= (len(js) - 1) * ws:
+            continue        # (room for them all a lane pitch apart, the most they take: none read one by one)
+        out[i] += _unplaced(list(zip((src[js] > src[i]).tolist(), np.abs(src[js] - src[i]).tolist(), hi.tolist(), lo.tolist(),
+                                    np.where(runs[i, js], wm, ws).tolist(), lix[js].tolist())))
+    return int(out[only]) if only is not None else out
+
+
+def gap_others(src, dst, side, entry, end, lix, nlay, fixed, later):
+    """the other lanes of a bus as gap_one reads them, while one lane's place is chosen: gap_over's arrays of them
+    (`end`: where a near-face lane's stretch ends; a ring's lane's ends at the arrival line, given with the lane),
+    `lix` their layers as numbers below `nlay`, `later` whether the lane being placed stands after each in the
+    arrays' order -- and each one's crossers among them, by layer"""
+    gap = ((src[:, None] - src[None, :]) * (dst[:, None] - dst[None, :]) < 0) \
+        & ((side[:, None] != side[None, :]) | (side[:, None] == 0))
+    cnt = np.stack([(gap & (lix[None, :] == l_)).sum(axis=1) for l_ in range(nlay)], axis=1) if len(src) else \
+        np.zeros((0, nlay), dtype=int)
+    return dict(src=src, dst=dst, side=side, entry=entry, end=end, lix=lix, cnt=cnt, fixed=fixed, later=later)
+
+
+def gap_one(o, src, dst, side, entry, tend, lk, fixed, h, sizes):
+    """gap_over's count for ONE lane, the others standing as `o` has them (gap_others): the lane's two places in the
+    bus's order, the side it arrives on, its stretch of the gap (`entry`, `tend`), its layer's number `lk`, and the
+    arrival line `h` the ring lanes leave the gap at with this lane where it is"""
+    if not len(o['src']):
+        return 0
+    gap = ((src - o['src']) * (dst - o['dst']) < 0) & ((o['side'] != side) | (side == 0))
+    if not gap.any():
+        return 0
+    stay, move, marg, g = sizes
+    ws, wm = max(1, int(math.ceil(stay / g - 1e-9))), max(1, int(math.ceil(move / g - 1e-9)))
+    stuck = gap & (o['lix'] == lk) & o['fixed'] if fixed else np.zeros(len(gap), dtype=bool)
+    n0 = int(stuck.sum())
+    js = np.nonzero(gap & ~stuck)[0]
+    if not len(js):
+        return n0
+    en, lj = o['entry'][js], o['lix'][js]
+    te = np.where(o['side'][js] == 0, o['end'][js], h)
+    lo = np.maximum(entry, en) + marg
+    hi = np.maximum(np.minimum(tend, te) - marg, lo + g)
+    lo, hi = np.rint(lo / g).astype(int), np.rint(hi / g).astype(int)
+    if int(hi.min()) - int(lo.max()) >= (len(js) - 1) * ws:
+        return n0           # (room for them all a lane pitch apart, the most they take: none read one by one)
+    mine_ = np.bincount(o['lix'][gap], minlength=o['cnt'].shape[1])[lj]
+    theirs = o['cnt'][js, lk] + 1
+    sk, sj = tend - entry, te - en
+    runs = (mine_ > theirs) | ((mine_ == theirs) & ((sk < sj) | ((sk == sj) & o['later'][js])))
+    return n0 + _unplaced(list(zip((o['src'][js] > src).tolist(), np.abs(o['src'][js] - src).tolist(), hi.tolist(), lo.tolist(),
+                              np.where(runs, wm, ws).tolist(), lj.tolist())))
+
+
 def box_of(R):
     """array R's box on the board, (x0, y0, x1, y1): the ring its lanes leave it by"""
     (x0, y0), (x1, y1) = R.xy((0, 0)), R.xy((R.ni - 1, R.nj - 1))
