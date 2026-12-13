@@ -1678,6 +1678,43 @@ def _shipped_skew_rows1798(in_run_rows, at_input, shipped):
     return rows
 
 
+def _power_branch_ids(board, segments, power_names, input_file=None):
+    """id()s of the power nets' segments that run only to pads carrying no
+    current (routing_common.branch_segment_ids over power_paths.
+    pads_without_current, read from ``board``'s parts and its records:
+    ``input_file``'s on the CLI, the live board's on the GUI). Measured on the
+    board the run ships, so it is the same on both fronts; set() when the
+    analysis cannot run."""
+    try:
+        from power_paths import pads_without_current
+        from routing_common import branch_segment_ids
+        judged = pads_without_current(board, power_names, power_names,
+                                      input_file=input_file)
+        if not judged:
+            return set()
+        by_name = {n.name: nid for nid, n in board.nets.items()}
+        segs_by, vias_by, zones_by = {}, {}, {}
+        for s in segments:
+            segs_by.setdefault(s.net_id, []).append(s)
+        for v in board.vias:
+            vias_by.setdefault(v.net_id, []).append(v)
+        for z in getattr(board, 'zones', None) or ():
+            zones_by.setdefault(z.net_id, []).append(z)
+        out = set()
+        for name, nc in judged.items():
+            nid = by_name.get(name)
+            if nid is None or not segs_by.get(nid):
+                continue
+            out |= branch_segment_ids(
+                nid, segs_by[nid], vias_by.get(nid, ()),
+                board.nets[nid].pads, zones_by.get(nid, ()), set(nc),
+                copper_layers=board.board_info.copper_layers)
+        return out
+    except Exception as _e:                                     # noqa: BLE001
+        print(f"  (power branch measurement skipped: {type(_e).__name__}: {_e})")
+        return set()
+
+
 def _late_strict_collapse1063(pcb_data, output_file, return_results, results_data,
                               write_model, input_signature, scope_names,
                               keep_input_copper):
@@ -10145,12 +10182,19 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                 from area_clearance import is_room_neck as _neck1843
                 _segs1033 = [_s for _s in _segs1033 if not _neck1843(
                     getattr(config, 'area_clearance', None), _s)]
+                # A branch to pads that carry no current (a sense input, a
+                # divider, a pull-up: power_paths.pads_without_current, the
+                # judgement the route step routed by) is measured apart and
+                # is never under width.
+                _branch1033 = _power_branch_ids(
+                    _board1033, _segs1033, list(_req1033), input_file)
                 _pw1033 = power_width_report(
                     _segs1033,
                     {_ids1033[_nm]: _w for _nm, _w in _req1033.items()
                      if _nm in _ids1033},
                     lambda _ni: (_board1033.nets[_ni].name
-                                 if _ni in _board1033.nets else f"Net {_ni}"))
+                                 if _ni in _board1033.nets else f"Net {_ni}"),
+                    branch_ids=_branch1033)
                 # #1033: WHICH power nets this run routed. The block above
                 # measures every --power-nets net on the board (disclosure);
                 # the design_rules rows and --strict-sizes below judge only
@@ -10230,6 +10274,12 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                               f" (min {_r['min_mm']:g})"
                               for _nm, _r in _short1033)
                           + f" -- JSON_SUMMARY power_widths{RESET}")
+                _br1033 = [(_nm, _r['branch_mm']) for _nm, _r in _pw1033.items()
+                           if _r.get('branch_mm')]
+                if _br1033:
+                    print("Power widths: branches to pads that carry no current "
+                          "(not counted under width): "
+                          + ", ".join(f"{_nm} {_b:.1f} mm" for _nm, _b in _br1033))
         except Exception as _pwe:                               # noqa: BLE001
             print(f"  (power-width disclosure skipped: {_pwe})")
 

@@ -47,6 +47,14 @@ PRO_KEY = "protected_nets"
 IMPEDANCE_KEY = "net_impedance"
 SNPC_KEY = "same_net_pad_clearance"
 POWER_WIDTHS_KEY = "power_widths"
+#: The analyze-power-nets skill's classification (power_paths.
+#: save_power_analysis): {ref: {'role', 'current_ma'?, 'supply_nets'?,
+#: 'input_nets'?, 'notes'?}} for the parts the agent classified, and
+#: {net: mA} for the current each net carries. The route step judges which
+#: pads of a power net carry current from the roles (power_paths.
+#: pads_without_current); the planners read a rail's current.
+POWER_ROLES_KEY = "power_roles"
+NET_CURRENT_KEY = "net_current_ma"
 #: #1503: the pairs a route_diff step length-matched P to N, keyed by the P
 #: net: {'n': N net, 'tolerance_mm': the skew it matched to, 'source': 'cli'
 #: | 'dru' | 'default'} -- what the graders hold a pair to when no
@@ -305,6 +313,78 @@ def persist_lap_history(pro_path: str, history: Optional[list],
         if verbose:
             print(f"  (skipped route-step trade record: {e})")
         return False
+
+
+def persist_power_analysis(pro_path: Optional[str], roles: Dict[str, dict],
+                           currents: Dict[str, float], verbose: bool = True,
+                           board=None) -> bool:
+    """Store the power analysis (power_paths.save_power_analysis): the
+    classified parts under POWER_ROLES_KEY and the net currents under
+    NET_CURRENT_KEY, each REPLACING the previous record -- an analysis is
+    whole, and a part the agent no longer classifies must not keep an old
+    role. FILE (``board`` None) into the project, LIVE into the live board's
+    records, as persist_lap_history."""
+    value = {POWER_ROLES_KEY: json.loads(json.dumps(roles or {})),
+             NET_CURRENT_KEY: json.loads(json.dumps(currents or {}))}
+
+    def _apply(ns):
+        changed = False
+        for k, v in value.items():
+            if ns.get(k) != v:
+                ns[k] = v
+                changed = True
+        return changed
+    try:
+        if board is not None:
+            changed = tool_records.update_live_namespace(board, _apply)
+        else:
+            if not pro_path or not os.path.isfile(pro_path):
+                if verbose:
+                    print(f"  (power analysis not recorded: no project file "
+                          f"{pro_path!r} beside the board)")
+                return False
+            proj = tool_records.load_project(pro_path)
+            ns = proj.setdefault(PRO_NAMESPACE, {})
+            changed = _apply(ns)
+            if changed:
+                tool_records.stamp_revision(proj)
+                with open(pro_path, 'w', encoding='utf-8') as f:
+                    json.dump(proj, f, indent=2)
+        if changed and verbose:
+            print(f"  Power analysis recorded: {len(value[POWER_ROLES_KEY])} "
+                  f"classified part(s), {len(value[NET_CURRENT_KEY])} net "
+                  f"current(s) (every route step reads them)")
+        return changed
+    except Exception as e:
+        if verbose:
+            print(f"  (skipped power analysis record: {e})")
+        return False
+
+
+def _power_analysis_from(ns: dict):
+    roles = (ns or {}).get(POWER_ROLES_KEY) or {}
+    cur = (ns or {}).get(NET_CURRENT_KEY) or {}
+    roles = ({str(k): dict(v) for k, v in roles.items() if isinstance(v, dict)}
+             if isinstance(roles, dict) else {})
+    currents = {}
+    if isinstance(cur, dict):
+        for k, v in cur.items():
+            try:
+                currents[str(k)] = float(v)
+            except (TypeError, ValueError):
+                pass
+    return roles, currents
+
+
+def read_power_analysis(pro_path: str):
+    """(roles, net currents) recorded beside a .kicad_pro, ({}, {}) when none."""
+    return _power_analysis_from(_namespace(pro_path))
+
+
+def read_power_analysis_for_pcb_data(pcb_data, input_file: Optional[str] = None):
+    """(roles, net currents) for the board an engine is working on (the same
+    discovery rule as read_impedance_for_pcb_data)."""
+    return _power_analysis_from(_pcb_data_namespace(pcb_data, input_file))
 
 
 def persist_deferred_audits(pro_path: str, record: Optional[dict],

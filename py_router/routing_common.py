@@ -203,7 +203,7 @@ def net_width_lengths(segments) -> Dict[int, Dict[float, float]]:
 
 
 def power_width_report(segments, requested: Dict[int, float],
-                       name_of) -> Dict[str, Dict]:
+                       name_of, branch_ids=None) -> Dict[str, Dict]:
     """Per requested-width net, how much of its copper is at that width (#1033).
 
     `requested` is {net_id: width asked for} -- the run's --power-nets-widths
@@ -213,27 +213,354 @@ def power_width_report(segments, requested: Dict[int, float],
     a result (run 32: +3V3 asked 0.3, 34% of its length shipped at the 0.127
     signal width, and nothing in the summary said so).
 
+    `branch_ids` (id() of segments, branch_segment_ids): copper that runs only
+    to pads which carry no current -- a sense input, a divider, a pull-up --
+    is measured apart, as `branch_mm`, and is never under width: the width
+    request is for the current, and none flows there.
+
     Returns {net_name: {requested_mm, length_mm, under_mm, under_share,
-    min_mm, by_width_mm}}. `under_mm` counts copper narrower than requested
-    by more than 1 um, so the taper steps of a neck-down count as narrow --
-    they are. Nets with no copper are listed with length 0 (asked, not laid).
+    min_mm, by_width_mm, branch_mm}}. `under_mm` counts copper narrower than
+    requested by more than 1 um, so the taper steps of a neck-down count as
+    narrow -- they are. `min_mm` is the narrowest copper that carries current.
+    Nets with no copper are listed with length 0 (asked, not laid).
     """
+    import math as _math
+    branch_ids = branch_ids or set()
     acc = net_width_lengths(segments)
+    trunk = net_width_lengths([s for s in segments if id(s) not in branch_ids])
+    branch: Dict[int, float] = {}
+    for s in segments:
+        if id(s) in branch_ids and s.net_id and not getattr(s, 'graphic', False):
+            branch[s.net_id] = branch.get(s.net_id, 0.0) + _math.hypot(
+                s.end_x - s.start_x, s.end_y - s.start_y)
     out: Dict[str, Dict] = {}
     for nid, req in sorted(requested.items()):
         prof = acc.get(nid, {})
+        tprof = trunk.get(nid, {})
         total = sum(prof.values())
-        under = sum(L for w, L in prof.items() if w < req - 1e-3)
+        under = sum(L for w, L in tprof.items() if w < req - 1e-3)
         out[name_of(nid)] = {
             'requested_mm': round(float(req), 4),
             'length_mm': round(total, 2),
             'under_mm': round(under, 2),
             'under_share': round(under / total, 4) if total > 0 else 0.0,
-            'min_mm': (round(min(prof), 4) if prof else None),
+            'min_mm': (round(min(tprof), 4) if tprof else None),
             'by_width_mm': {f'{w:g}': round(L, 2)
                             for w, L in sorted(prof.items())},
+            'branch_mm': round(branch.get(nid, 0.0), 2),
         }
     return out
+
+
+def branch_segment_ids(net_id: int, segments, vias, pads, zones,
+                       noncurrent, copper_layers=None) -> Set[int]:
+    """id()s of the net's SEGMENTS that carry no current: copper whose every
+    path leads only to pads in ``noncurrent`` ({(ref, pad number)}, power_paths.
+    pads_without_current) -- the branch to a sense input, a divider, a pull-up.
+
+    The copper is read as a graph of where current can flow: a node where
+    track ends meet (on one layer, an end inside the other's end cap), at a
+    via (every layer it spans), at a pad (an end on its copper, a via barrel
+    on it, a pad overlapping it, or a track passing over it), and a track
+    that another track's end or a via meets mid-length is split there. A pour
+    joins the nodes where current enters or leaves it -- a via, a pad that
+    carries current, and a track's free end (a tap ending in the fill) --
+    inside its outline on its layer. It is credited by outline (a pour only
+    ever joins more), and never at a pad that carries no current nor where
+    one track simply continues into the next, so a branch laid across a pour
+    stays a branch.
+    Its bridges split it into 2-edge-connected pieces, which form a tree; a
+    piece holding a pad that carries current, or a pour, is an anchor, and
+    pieces that are no anchor and hang from the tree by at most one bridge are
+    pruned until none is left. A track whose every piece is pruned is a
+    branch. A loop is never pruned unless all of it leads nowhere, and copper
+    between two anchors never is.
+
+    Guard: the copper graph must join the pads at least as check_net_
+    connectivity's copper graph does. A join it missed would make the far
+    side look like a dead end, so otherwise nothing is called a branch."""
+    import math as _math
+    from collections import defaultdict
+    segs = [s for s in segments if not getattr(s, 'graphic', False)]
+    if not segs or not noncurrent:
+        return set()
+    pads = list(pads)
+    vias = list(vias)
+    zones = [z for z in (zones or ()) if getattr(z, 'polygon', None)]
+    layers = list(copper_layers or ())
+    if not layers:
+        def _order(l):        # stack order: F.Cu, In1.Cu .. InN.Cu, B.Cu
+            if l == 'F.Cu':
+                return (0, 0)
+            if l == 'B.Cu':
+                return (2, 0)
+            try:
+                return (1, int(l[2:-3]))
+            except ValueError:
+                return (1, 999)
+        layers = sorted({s.layer for s in segs}
+                        | {l for v in vias for l in (v.layers or ())
+                           if l.endswith('.Cu')}
+                        | {l for p in pads for l in (p.layers or ())
+                           if l.endswith('.Cu') and not l.startswith('*')},
+                        key=_order)
+    from net_queries import expand_pad_layers
+    from check_connected import _point_in_pad, point_in_polygon
+    from geometry_utils import via_copper_layers
+
+    parent = {}
+
+    def node(k):
+        parent.setdefault(k, k)
+        return k
+
+    def find(a):
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+
+    def join(a, b):
+        ra, rb = find(node(a)), find(node(b))
+        if ra != rb:
+            parent[ra] = rb
+
+    CELL = 1.0
+    ends = defaultdict(list)          # (layer, cx, cy) -> [(x, y, w, key)]
+    for i, s in enumerate(segs):
+        for e, (x, y) in enumerate(((s.start_x, s.start_y), (s.end_x, s.end_y))):
+            node(('e', i, e))
+            ends[(s.layer, int(x // CELL), int(y // CELL))].append((x, y, s.width, ('e', i, e)))
+
+    def near_ends(layer, x, y, r):
+        for cx in range(int((x - r) // CELL), int((x + r) // CELL) + 1):
+            for cy in range(int((y - r) // CELL), int((y + r) // CELL) + 1):
+                yield from ends.get((layer, cx, cy), ())
+    # track ends whose caps overlap
+    for i, s in enumerate(segs):
+        for e, (x, y) in enumerate(((s.start_x, s.start_y), (s.end_x, s.end_y))):
+            for (ox, oy, ow, k) in near_ends(s.layer, x, y, s.width):
+                if k[1] != i and _math.hypot(ox - x, oy - y) <= 0.5 * max(s.width, ow) + 1e-6:
+                    join(('e', i, e), k)
+    # T-junctions and pads over a track's body split it
+    cuts = defaultdict(list)          # segment index -> [(t, node key)]
+    grid = defaultdict(list)          # (layer, cx, cy) -> [segment index]
+    for i, s in enumerate(segs):
+        r = s.width / 2.0
+        for cx in range(int((min(s.start_x, s.end_x) - r) // CELL),
+                        int((max(s.start_x, s.end_x) + r) // CELL) + 1):
+            for cy in range(int((min(s.start_y, s.end_y) - r) // CELL),
+                            int((max(s.start_y, s.end_y) + r) // CELL) + 1):
+                grid[(s.layer, cx, cy)].append(i)
+
+    def hosts(layer, x, y, reach):
+        seen = set()
+        for cx in range(int((x - reach) // CELL), int((x + reach) // CELL) + 1):
+            for cy in range(int((y - reach) // CELL), int((y + reach) // CELL) + 1):
+                for i in grid.get((layer, cx, cy), ()):
+                    if i not in seen:
+                        seen.add(i)
+                        yield i
+
+    def body_hit(i, x, y, reach):
+        s = segs[i]
+        dx, dy = s.end_x - s.start_x, s.end_y - s.start_y
+        L2 = dx * dx + dy * dy
+        if L2 <= 1e-12:
+            return None
+        tt = ((x - s.start_x) * dx + (y - s.start_y) * dy) / L2
+        if tt <= 0.0 or tt >= 1.0:
+            return None
+        px, py = s.start_x + tt * dx, s.start_y + tt * dy
+        return tt if _math.hypot(px - x, py - y) <= reach + 1e-6 else None
+    for j, s in enumerate(segs):
+        for e, (x, y) in enumerate(((s.start_x, s.start_y), (s.end_x, s.end_y))):
+            for i in hosts(s.layer, x, y, 0.0):
+                if i == j:
+                    continue
+                tt = body_hit(i, x, y, (segs[i].width + s.width) / 2.0)
+                if tt is not None:
+                    cuts[i].append((tt, ('e', j, e)))
+    pad_layers = []
+    for k, p in enumerate(pads):
+        pl = [l for l in expand_pad_layers(list(p.layers or ()), layers) if l in layers]
+        pad_layers.append(pl)
+        pk = node(('p', k))
+        for l in pl:
+            r = max(p.size_x, p.size_y) / 2.0
+            for (ox, oy, w, ek) in near_ends(l, p.global_x, p.global_y, r + 2.0):
+                if _point_in_pad(ox, oy, p, margin=w / 2.0):
+                    join(pk, ek)
+            for i in hosts(l, p.global_x, p.global_y, min(p.size_x, p.size_y) / 2.0):
+                tt = body_hit(i, p.global_x, p.global_y,
+                              segs[i].width / 2.0 + min(p.size_x, p.size_y) / 2.0)
+                if tt is not None:
+                    cuts[i].append((tt, pk))
+    pad_grid = defaultdict(list)
+    for kp, p in enumerate(pads):
+        r = max(p.size_x, p.size_y) / 2.0 + 0.5
+        for cx in range(int((p.global_x - r) // CELL), int((p.global_x + r) // CELL) + 1):
+            for cy in range(int((p.global_y - r) // CELL), int((p.global_y + r) // CELL) + 1):
+                pad_grid[(cx, cy)].append(kp)
+
+    def pads_near(x, y):
+        return pad_grid.get((int(x // CELL), int(y // CELL)), ())
+    # pads whose copper overlaps (a thermal pad's vias, a split pad)
+    for kp, p in enumerate(pads):
+        for kq in pads_near(p.global_x, p.global_y):
+            if kq == kp or not set(pad_layers[kp]) & set(pad_layers[kq]):
+                continue
+            q = pads[kq]
+            if (_point_in_pad(q.global_x, q.global_y, p, margin=min(q.size_x, q.size_y) / 2.0)
+                    or _point_in_pad(p.global_x, p.global_y, q,
+                                     margin=min(p.size_x, p.size_y) / 2.0)):
+                join(('p', kp), ('p', kq))
+    for k, v in enumerate(vias):
+        vk = node(('v', k))
+        for l in (via_copper_layers(v, layers) or layers):
+            for (ox, oy, _w, ek) in near_ends(l, v.x, v.y, v.size / 2.0):
+                if _math.hypot(ox - v.x, oy - v.y) <= v.size / 2.0 + 1e-6:
+                    join(vk, ek)
+            for i in hosts(l, v.x, v.y, v.size / 2.0):
+                tt = body_hit(i, v.x, v.y, (segs[i].width + v.size) / 2.0)
+                if tt is not None:
+                    cuts[i].append((tt, vk))
+            for kp in pads_near(v.x, v.y):
+                if l in pad_layers[kp] and _point_in_pad(v.x, v.y, pads[kp],
+                                                         margin=v.size / 2.0):
+                    join(vk, ('p', kp))
+    current_pad = [(getattr(p, 'component_ref', None), getattr(p, 'pad_number', None))
+                   not in noncurrent for p in pads]
+    # Edges: each track, split at its cuts
+    edges = []                        # (node a, node b, segment index)
+    for i, s in enumerate(segs):
+        chain = [('e', i, 0)] + [k for _t, k in sorted(cuts.get(i, ()))] + [('e', i, 1)]
+        for a, b in zip(chain, chain[1:]):
+            edges.append((a, b, i))
+    # Guard: the copper graph joins the pads at least as check_connected's does
+    try:
+        from check_connected import check_net_connectivity
+        ref = check_net_connectivity(net_id, segs, vias, pads, [])
+        tmp = dict(parent)
+        for a, b, _i in edges:
+            join(a, b)
+        mine = {find(('p', k)) for k in range(len(pads))}
+        parent.clear()
+        parent.update(tmp)
+        if len(mine) > max(1, ref.get('num_components') or 1):
+            return set()
+    except Exception:                                            # noqa: BLE001
+        return set()
+    # Where a pour joins: vias, current pads, a track's free end
+    incid = defaultdict(int)
+    for a, b, _i in edges:
+        incid[find(a)] += 1
+        incid[find(b)] += 1
+    has_pad = {find(('p', k)) for k in range(len(pads))}
+    anchors_keys = [('p', k) for k in range(len(pads)) if current_pad[k]]
+    for k, z in enumerate(zones):
+        zk = node(('z', k))
+        anchors_keys.append(zk)
+        holes = getattr(z, 'holes', None) or ()
+
+        def inside(x, y, z=z, holes=holes):
+            return (point_in_polygon(x, y, z.polygon)
+                    and not any(point_in_polygon(x, y, h) for h in holes))
+        for i, s in enumerate(segs):
+            if s.layer != z.layer:
+                continue
+            for e, (x, y) in enumerate(((s.start_x, s.start_y), (s.end_x, s.end_y))):
+                r = find(('e', i, e))
+                if incid[r] == 1 and r not in has_pad and inside(x, y):
+                    join(zk, ('e', i, e))
+        for kv, v in enumerate(vias):
+            if z.layer in (via_copper_layers(v, layers) or layers) and inside(v.x, v.y):
+                join(zk, ('v', kv))
+        for kp, p in enumerate(pads):
+            if current_pad[kp] and z.layer in pad_layers[kp] \
+                    and inside(p.global_x, p.global_y):
+                join(zk, ('p', kp))
+    edges = [(find(a), find(b), i) for a, b, i in edges]
+    # Bridges (Tarjan, iterative; a parallel edge is never a bridge)
+    ids = {}
+    for a, b, _i in edges:
+        ids.setdefault(a, len(ids))
+        ids.setdefault(b, len(ids))
+    n = len(ids)
+    adj = [[] for _ in range(n)]
+    E = [(ids[a], ids[b], i) for a, b, i in edges]
+    for k, (a, b, _i) in enumerate(E):
+        if a != b:
+            adj[a].append((b, k))
+            adj[b].append((a, k))
+    disc = [-1] * n
+    low = [0] * n
+    bridge = [False] * len(E)
+    timer = 0
+    for root in range(n):
+        if disc[root] != -1:
+            continue
+        disc[root] = low[root] = timer
+        timer += 1
+        stack = [(root, -1, iter(adj[root]))]
+        while stack:
+            v, pe, it = stack[-1]
+            for w, k in it:
+                if k == pe:
+                    continue
+                if disc[w] == -1:
+                    disc[w] = low[w] = timer
+                    timer += 1
+                    stack.append((w, k, iter(adj[w])))
+                    break
+                low[v] = min(low[v], disc[w])
+            else:
+                stack.pop()
+                if stack:
+                    u = stack[-1][0]
+                    low[u] = min(low[u], low[v])
+                    if low[v] > disc[u]:
+                        bridge[pe] = True
+    piece = list(range(n))
+
+    def pf(a):
+        while piece[a] != a:
+            piece[a] = piece[piece[a]]
+            a = piece[a]
+        return a
+    for k, (a, b, _i) in enumerate(E):
+        if not bridge[k] and a != b:
+            ra, rb = pf(a), pf(b)
+            if ra != rb:
+                piece[ra] = rb
+    anchors = {pf(ids[find(k)]) for k in anchors_keys if find(k) in ids}
+    tree = defaultdict(list)
+    for k, (a, b, _i) in enumerate(E):
+        if bridge[k]:
+            tree[pf(a)].append((pf(b), k))
+            tree[pf(b)].append((pf(a), k))
+    pieces = {pf(a) for a in range(n)}
+    deg = {p_: len(tree.get(p_, ())) for p_ in pieces}
+    pruned = set()
+    dead = set()
+    queue = [p_ for p_ in pieces if deg[p_] <= 1 and p_ not in anchors]
+    while queue:
+        q = queue.pop()
+        if q in pruned:
+            continue
+        pruned.add(q)
+        for m, k in tree.get(q, ()):
+            if k in dead:
+                continue
+            dead.add(k)
+            deg[m] -= 1
+            if deg[m] <= 1 and m not in anchors and m not in pruned:
+                queue.append(m)
+    live = set()
+    for a, b, i in E:
+        if not (pf(a) in pruned or pf(b) in pruned):
+            live.add(i)
+    return {id(segs[i]) for i in range(len(segs)) if i not in live}
 
 
 def segment_identity(s, net_name):
