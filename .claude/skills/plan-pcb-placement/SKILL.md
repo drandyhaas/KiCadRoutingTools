@@ -341,6 +341,12 @@ Write `wk/<run>/groups.json` (the format is in `py_placer/placement/grouping.py`
   one face with their pads parallel -- split, `route_diff` may route that
   side single-ended. `place_simple` does not read the row, so put such a
   pair's two parts in one group, and read the `pair_series` warnings.
+  For an aligned pair with a declared chain budget, try
+  `py_placer/trial_pair_series.py --help` on the placement before routing
+  those four nets. It tests both parts together, records actual routed
+  margins and suggests a pose only after assembly, DRC, connectivity and
+  length checks. Supply the placement intent and use `--require-reference`
+  when plane continuity is required. Review the saved trial before reuse.
 - **Hints, each a soft term of the objective:** `near` (a list of groups to
   sit against), `apart` (groups to keep 3 mm from), `edge` (`N`/`S`/`E`/`W`,
   a group that belongs on a board side; a group holding an edge connector

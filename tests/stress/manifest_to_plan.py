@@ -57,6 +57,9 @@ REFUSED_TOOLS = {
         'places the board by its groups and one annealed objective; the plan '
         'format has no placement step. Run it BEFORE the plan and start the '
         'plan from the placed board'),
+    'trial_pair_series.py': (
+        'compares placements on scratch boards. Run it before the plan '
+        'and start the plan from the selected placement'),
     'judge_seeds.py': (
         "fast-routes and scores place_simple's judged seeds (the placement "
         "skill's judging step); the plan format has no placement step. Run "
