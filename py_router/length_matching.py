@@ -5208,7 +5208,9 @@ def regrade_ac_chains(rows, pcb_data):
     'within-tolerance' inside the tolerance, else 'unmatched' (the pass's
     reason kept, or 'copper-skew-over-tolerance' / 'not-measured');
     'not-matchable' keeps its status. `spans_differ` says the series parts'
-    spans differ between the sides and are not in the skew. In place."""
+    spans differ between the sides and are not in the skew. `match_lost`
+    flags a matcher pass followed by a failed or missing final measurement.
+    This comparison alone cannot attribute the difference to a pass. In place."""
     from chain_length import pair_chain_skew
     for r in rows:
         m = pair_chain_skew(pcb_data, r['p_nets'], r['n_nets'], pads=r.get('pads'))
@@ -5217,6 +5219,7 @@ def regrade_ac_chains(rows, pcb_data):
         r['matcher_skew_mm'] = r.get('skew_mm')
         r['skew_mm'] = m['skew_mm']
         r['spans_differ'] = m['spans_differ']
+        r['match_lost'] = False
         if st == 'not-matchable':
             continue
         if m['skew_mm'] is None:
@@ -5229,6 +5232,8 @@ def regrade_ac_chains(rows, pcb_data):
             r['status'] = 'unmatched'
             if st in ('matched', 'within-tolerance') or not r.get('reason'):
                 r['reason'] = 'copper-skew-over-tolerance'
+        r['match_lost'] = (st in ('matched', 'within-tolerance')
+                           and r['status'] == 'unmatched')
     return rows
 
 
@@ -5238,9 +5243,14 @@ def ac_chains_not_matched(rows):
     A row is listed unless its status is 'matched' or 'within-tolerance'.
     The engine's console line and the GUI's completion dialog both name the
     chains from this, so the two fronts cannot word a verdict differently."""
-    return [f"{r['nets']} ({r.get('reason') or r.get('status')}"
-            + (f", skew={r['skew_mm']:.3f}mm" if r.get('skew_mm') is not None
-               else "") + ")"
+    def detail(row):
+        skew = row.get('skew_mm')
+        if row.get('match_lost') and row.get('matcher_skew_mm') is not None:
+            final = f"{skew:.4f}mm" if skew is not None else "not-measured"
+            return f", matcher={row['matcher_skew_mm']:.4f}mm, final={final}"
+        return f", skew={skew:.3f}mm" if skew is not None else ""
+
+    return [f"{r['nets']} ({r.get('reason') or r.get('status')}{detail(r)})"
             for r in rows or []
             if r.get('status') not in ('matched', 'within-tolerance')]
 

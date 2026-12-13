@@ -54,6 +54,27 @@ def test_lanes():
         assert 'DPB_N' in out and 'C2.99' in out and '0 graded end to end' in out, out[-1200:]
 
 
+def test_match_lost():
+    from length_matching import ac_chains_not_matched, regrade_ac_chains
+    with tempfile.TemporaryDirectory() as d:
+        src = _board(d)
+        # Regrade a controlled matcher pass against known copper. The
+        # comparison should still work if the router learns to rematch.
+        path, _, doc, _ = arm(d, src, 'named', *FLAGS, *LANES)
+        row, = doc['ac_coupled_xnets']
+        assert not row['match_lost'] and row['skew_mm'] <= 0.1, row
+        before = dict(row, tolerance_mm=0.001, status='matched', skew_mm=0.0004)
+        regrade_ac_chains([before], parse_kicad_pcb(path))
+        assert before['match_lost'] and before['status'] == 'unmatched', before
+        message, = ac_chains_not_matched([before])
+        assert "matcher=0.0004mm" in message and f"final={row['skew_mm']:.4f}mm" in message
+
+        # Losing connectivity must keep the original measurement and show the gap.
+        regrade_ac_chains([row], parse_kicad_pcb(src))
+        assert row['match_lost'] and row['reason'] == 'not-measured', row
+        assert 'final=not-measured' in ac_chains_not_matched([row])[0]
+
+
 def test_lane_guards():
     with tempfile.TemporaryDirectory() as d:
         src = _board(d)
@@ -91,6 +112,7 @@ def test_named_single_ended_fallback():
 
 if __name__ == '__main__':
     test_lanes()
+    test_match_lost()
     test_lane_guards()
     test_named_single_ended_fallback()
     print('ALL PASS')
