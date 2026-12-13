@@ -177,6 +177,8 @@ class NetImpedance:
     shipped_ohms: float = 0.0           # length-weighted over `ohms_length_mm`
     ohms_length_mm: float = 0.0         # length the reading covers (a pair: coupled)
 
+    gap_runs: List[dict] = field(default_factory=list)   # #2200, per straight segment
+
     @property
     def ohms_off_pct(self) -> Optional[float]:
         """How far the shipped impedance is off the declared one, %; None
@@ -575,6 +577,35 @@ def _sample_points(x1: float, y1: float, x2: float, y2: float,
         t = i / n
         out.append((x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, t * length))
     return out
+
+
+def _gap_runs(layer, samples, failures):
+    """Group charged intervals [i,i+1) within one segment, in travel order.
+
+    Each entry is either an exemption/pass (None) or the failed sample's
+    kind and measured gap. Missing copper has no numeric gap. Segment
+    boundaries keep bends, unrelated branches and different layers apart.
+    """
+    i = 0
+    while i < len(failures):
+        if failures[i] is None:
+            i += 1
+            continue
+        kind, gap = failures[i]
+        start = i
+        lo = hi = gap
+        i += 1
+        while i < len(failures) and failures[i] and failures[i][0] == kind:
+            value = failures[i][1]
+            if value is not None:
+                lo, hi = min(lo, value), max(hi, value)
+            i += 1
+        yield dict(kind=kind, layer=layer,
+                   start_mm=[round(v, 6) for v in samples[start][:2]],
+                   end_mm=[round(v, 6) for v in samples[i][:2]],
+                   length_mm=round(samples[i][2] - samples[start][2], 8),
+                   min_gap_mm=None if lo is None else round(lo, 6),
+                   max_gap_mm=None if hi is None else round(hi, 6))
 
 
 def measure_side_gap(copper: LayerCopper, x: float, y: float,
@@ -1143,6 +1174,8 @@ def analyze_impedance(pcb, net_patterns: Optional[List[str]] = None,
                 # coplanar gap, that promise is broken over this whole segment.
                 if net_gap > 0:
                     result.length_no_ground_mm += seg_len
+                    result.gap_runs.extend(_gap_runs(
+                        layer, [samples[0], samples[-1]], [('no_ground', None)]))
                 continue
 
             # Probe far enough to tell "gap is wider than promised" from "no
@@ -1166,7 +1199,8 @@ def analyze_impedance(pcb, net_patterns: Optional[List[str]] = None,
                             <= max(seg.start_y, seg.end_y) + reach):
                         halos.append((pd, m, reach))
 
-            for (sx, sy, _) in samples[:n_int]:
+            failures = [None] * n_int if net_gap > 0 else []
+            for i, (sx, sy, _) in enumerate(samples[:n_int]):
                 gap = measure_side_gap(same_layer, sx, sy, dx, dy, half_w,
                                        max_probe, net_id)
                 # Over the net's own pad, or within its pour clearance of it.
@@ -1184,6 +1218,7 @@ def analyze_impedance(pcb, net_patterns: Optional[List[str]] = None,
                             result.length_at_own_pad_mm += per_sample
                         else:
                             result.length_no_ground_mm += per_sample
+                            failures[i] = ('no_ground', None)
                 else:
                     result.gap_samples.append(gap)
                     if net_gap > 0 and \
@@ -1192,6 +1227,7 @@ def analyze_impedance(pcb, net_patterns: Optional[List[str]] = None,
                             result.length_at_own_pad_mm += per_sample
                         else:
                             result.length_gap_wrong_mm += per_sample
+                            failures[i] = ('wrong_gap', gap)
                     if cpwg_applies(gap, h, ratio_limit):
                         result.tight_gap_length_mm += per_sample
                         z0_here = cpwg_z0(seg.width, gap, h,
@@ -1203,6 +1239,7 @@ def analyze_impedance(pcb, net_patterns: Optional[List[str]] = None,
                     z0_weighted += z0_here * per_sample
                     z0_nom_weighted += z0_nom * per_sample
                     weight += per_sample
+            result.gap_runs.extend(_gap_runs(layer, samples, failures))
 
         if weight > 0:
             result.z0_measured = z0_weighted / weight
@@ -1351,6 +1388,11 @@ def format_report(report: BoardImpedanceReport, verbose: bool = False,
                 frac = 100 * bad / n.outer_length_mm if n.outer_length_mm else 0.0
                 lines.append(f"  {n.net_name[:28]:<28} {n.length_no_ground_mm:>10.2f} "
                              f"{n.length_gap_wrong_mm:>14.2f} {frac:>6.1f}%")
+                if n.gap_runs:
+                    run = max(n.gap_runs, key=lambda row: row['length_mm'])
+                    lines.append(f"    longest gap failure {run['kind']} on {run['layer']} "
+                                 f"{run['start_mm']} -> {run['end_mm']} mm "
+                                 f"({run['length_mm']:.4f} mm)")
             if len(ranked) > top:
                 lines.append(f"  ... and {len(ranked) - top} more nets")
         else:
@@ -1476,6 +1518,7 @@ def report_to_dict(report: BoardImpedanceReport) -> dict:
                 'length_gap_wrong_mm': round(n.length_gap_wrong_mm, 4),
                 'length_at_own_pad_mm': round(n.length_at_own_pad_mm, 4),
                 'declared_gap_mm': n.declared_gap,
+                'gap_runs': n.gap_runs,
                 'promise_broken': n.promise_broken,
                 'z0_nominal': round(n.z0_nominal, 3),
                 'z0_measured': round(n.z0_measured, 3),
