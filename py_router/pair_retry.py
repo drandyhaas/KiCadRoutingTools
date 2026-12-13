@@ -110,6 +110,85 @@ def _drc(board):
     return Counter(json.dumps(item, sort_keys=True) for item in errors)
 
 
+def _impedance(board, pcb, names, gaps):
+    """Measure the same per-net crossings as board_score. Compare side gaps
+    on fresh KiCad fills only, never a stored input vs an unfilled trial."""
+    from net_queries import literal_net_pattern
+    tools = Path(__file__).resolve().parents[1] / 'py_tools'
+    if tools.is_dir() and str(tools) not in sys.path:
+        sys.path.append(str(tools))
+    from check_impedance import analyze_impedance
+    from kicad_exact_fill import write_filled_board
+
+    with tempfile.TemporaryDirectory(dir=board.parent) as tmp:
+        if gaps:
+            filled = Path(tmp) / 'filled.kicad_pcb'
+            copy_siblings(str(board), str(filled))
+            status = write_filled_board(str(board), str(filled), project_from=str(board))
+            if not status.ok:
+                raise ValueError(f'coplanar guard needs a KiCad refill: {status.reason}')
+            pcb = parse_kicad_pcb(str(filled))
+        report = analyze_impedance(
+            pcb, net_patterns=[literal_net_pattern(n) for n in sorted(names)],
+            net_declared_gaps={i: gaps[n.name] for i, n in pcb.nets.items() if n.name in gaps},
+            fill_source='auto' if gaps else 'model', require_stored_fill=bool(gaps))
+        return {r.net_name: r for r in report.nets if r.net_name in names}
+
+
+def compare_planes(source, trial, before, after, selected):
+    """Check selected tracks and other controlled nets whose reference or
+    side pour a retry can cut. Keep before/after values per net, never totals."""
+    from protected_nets import read_impedance_specs, impedance_graded
+    specs = read_impedance_specs(str(source.with_suffix('.kicad_pro')))
+    controlled = {name for name, spec in specs.items() if impedance_graded(spec)}
+    from kicad_parser import pour_zones
+    pours = {z.net_id for z in pour_zones(before.zones) if z.net_id and z.polygon}
+    routed = {before.nets[s.net_id].name for s in before.segments
+              if s.net_id and s.net_id not in pours}
+    names = (controlled | selected) & routed
+    gaps = {}
+    for name in controlled & routed:
+        gap = float(specs[name].get('coplanar_gap') or 0)
+        if not math.isfinite(gap) or gap < 0:
+            raise ValueError(f'invalid coplanar gap for {name}')
+        if gap:
+            gaps[name] = gap
+    if not names or not (before.zones or after.zones or gaps):
+        return []
+    old = _impedance(source, before, names, gaps)
+    new = _impedance(trial, after, names, gaps)
+    now = read_impedance_specs(str(trial.with_suffix('.kicad_pro')))
+    problems = []
+    for name in sorted(names):
+        a, b = old.get(name), new.get(name)
+        reasons = []
+        if name in gaps:
+            spec = now.get(name)
+            if not impedance_graded(spec) or float(spec.get('coplanar_gap') or 0) != gaps[name]:
+                reasons.append('coplanar requirement changed')
+        if a is None or b is None:
+            reasons.append('missing measurement')
+        else:
+            if len(b.crossings) > len(a.crossings) or b.length_over_void_mm > a.length_over_void_mm + 1e-6:
+                reasons.append('reference plane regressed')
+            if name in gaps:
+                if not a.outer_length_mm or not b.outer_length_mm:
+                    reasons.append('missing coplanar measurement')
+                elif b.promise_broken and (not a.promise_broken or
+                        b.length_no_ground_mm > a.length_no_ground_mm + 1e-6 or
+                        b.length_gap_wrong_mm > a.length_gap_wrong_mm + 1e-6):
+                    reasons.append('coplanar gap regressed')
+        if reasons:
+            problems.append(dict(net=name, reasons=reasons, before=_plane_row(a), after=_plane_row(b)))
+    return problems
+
+
+def _plane_row(net):
+    if net is not None:
+        return dict(crossings=len(net.crossings), void_mm=net.length_over_void_mm,
+                    no_ground_mm=net.length_no_ground_mm, wrong_gap_mm=net.length_gap_wrong_mm)
+
+
 def _files(path):
     return [path.with_suffix(ext) for ext in (*SIBLING_EXTS, '.kicad_pcb')]
 
@@ -168,17 +247,22 @@ class PairRetry:
         baseline = _drc(self.before)
         errors = (_drc(original) | _drc(self.trial)) - baseline
         reasons = [f"{r['key']} {r['reason']}" for r in rows if r['reason']]
+        members = {n for r in rows for n in r['p_nets'] + r['n_nets']}
+        planes = compare_planes(self.before, self.trial, before, after, self.selected | members)
+        for row in planes:
+            reasons.extend(f"{row['net']} {reason}" for reason in row['reasons'])
         if lost:
             reasons.append('connectivity regressed')
         if errors:
             reasons.append('new DRC violation')
         return dict(verdict='reject' if reasons else 'accept', reasons=reasons, protected=rows,
-                    new_drc=sum(errors.values()), connectivity_regressions=lost)
+                    new_drc=sum(errors.values()), connectivity_regressions=lost,
+                    plane_regressions=planes)
 
     def finish(self):
         try:
             gate = self.evaluate()
-        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        except Exception as exc:  # no unverified trial may be published
             gate = dict(verdict='reject', reasons=[f'could not verify retry: {exc}'])
         gate['selected'] = str(self.output)
         board = self.before if gate['verdict'] == 'reject' else self.trial

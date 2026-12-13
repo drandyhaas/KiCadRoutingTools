@@ -643,6 +643,12 @@ def _pair_patterns(pcb_data, net_names):
     return literal_net_patterns(list(net_names), board_net_names(pcb_data))
 
 
+def _retry_members(pcb_data, net_names):
+    """Match the router's selection when a pattern named only one leg or the base."""
+    pairs = find_differential_pairs(pcb_data, _pair_patterns(pcb_data, net_names))
+    return set(net_names) | {name for p in pairs.values() for name in (p.p_net_name, p.n_net_name)}
+
+
 def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[str],
                 layers: List[str] = None,
                 # #1676: no explicit via was asked for (the CLI's omitted
@@ -3901,7 +3907,8 @@ Examples:
                         help="Print memory usage statistics at key points during routing")
     parser.add_argument("--preserve-passing", action="store_true",
                         help="Stage a --force-reroute in separate files. Reuse the input on "
-                             "loss of a recorded pass, a new open or a new DRC violation. "
+                             "loss of a recorded pass, a new open, a DRC or reference-plane regression. "
+                             "Recorded coplanar gaps require fresh KiCad fills. "
                              "See improvement_gate in --json-out. CLI file workflow only.")
     parser.add_argument("--force-reroute", action="store_true",
                         help="Rip and re-route AS PAIRS every differential pair "
@@ -4199,7 +4206,7 @@ Examples:
 
     if args.preserve_passing:
         from pair_retry import stage_retry
-        retry = stage_retry(args, net_names, parser)
+        retry = stage_retry(args, _retry_members(pcb_data, net_names), parser)
 
     batch_route_diff_pairs(args.input_file, args.output_file, net_names,
                 net_clearances=_net_clearances_map,

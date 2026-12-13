@@ -811,7 +811,8 @@ def analyze_impedance(pcb, net_patterns: Optional[List[str]] = None,
                       board_name: str = "",
                       net_declared_gaps: Optional[Dict[int, float]] = None,
                       fill_source: str = 'auto',
-                      net_declared_ohms: Optional[Dict[int, dict]] = None
+                      net_declared_ohms: Optional[Dict[int, dict]] = None,
+                      *, require_stored_fill: bool = False
                       ) -> BoardImpedanceReport:
     """Walk every routed segment and measure what the pre-route model assumed.
 
@@ -845,6 +846,9 @@ def analyze_impedance(pcb, net_patterns: Optional[List[str]] = None,
             KiCad's fill is read at exact distance; the model to within half
             a cell. The reference-plane continuity check reads the model
             either way.
+        require_stored_fill: For a freshly refilled board. Refuse missing
+            fill data. A pour absent from this fill has no copper, even
+            where the raster model predicts an island.
         net_declared_ohms: Per-net impedance declarations (net_id -> the
             sibling .kicad_pro record: ohms, differential, pair_gap,
             coplanar_gap), auto-read like the gaps. Each such net reports the
@@ -926,6 +930,12 @@ def analyze_impedance(pcb, net_patterns: Optional[List[str]] = None,
                    for nid, _nm in selected)
     islands, source, why = kicad_fill_islands(pcb, fill_source)
     exact_by_layer = _exact_polys_by_layer(pcb, islands)
+    if require_stored_fill:
+        if source != 'stored':
+            raise ValueError('could not read fresh coplanar fill')
+        for z in pour_zones(getattr(pcb, 'zones', None)):
+            if z.net_id and z.polygon:
+                exact_by_layer.setdefault(z.layer, {}).setdefault(z.net_id, [])
     report.gap_source = source
     if source == 'model' and auditing:
         report.notes.append(

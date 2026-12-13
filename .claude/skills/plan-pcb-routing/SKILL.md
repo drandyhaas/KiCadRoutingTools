@@ -3832,7 +3832,10 @@ For a file-based pair retry, use `route_diff.py INPUT OUTPUT --nets P N
 --force-reroute --preserve-passing --json-out decision.json` with the
 original matching options. Use separate input and output paths. The
 `improvement_gate` report names the protected records, both measurements
-and the selected output. A rejection copies the original board and siblings
+and the selected output. Check `plane_regressions` for added reference
+crossings or void length on selected and impedance-controlled signals.
+The guard measures existing coplanar declarations on two fresh KiCad fills.
+If either fill cannot be verified, it refuses the retry. A rejection copies the original board and siblings
 to OUTPUT. The routing tallies describe the attempted route. This file
 comparison cannot be replayed as a live GUI step.
 
