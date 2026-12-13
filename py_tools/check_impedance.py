@@ -174,6 +174,7 @@ class NetImpedance:
     declared_ohms: float = 0.0
     declared_differential: bool = False
     declare_only: bool = False          # the record changed no width (#1630)
+    ohms_runs: List[dict] = field(default_factory=list)
     shipped_ohms: float = 0.0           # length-weighted over `ohms_length_mm`
     ohms_length_mm: float = 0.0         # length the reading covers (a pair: coupled)
 
@@ -663,63 +664,152 @@ def _nominal_z0(pcb, layer: str, width: float, coplanar_gap: float = 0.0) -> flo
                         params.copper_thickness, params.dielectric_constant)
 
 
-def _point_seg_dist(x: float, y: float, s) -> float:
-    ex, ey = s.end_x - s.start_x, s.end_y - s.start_y
-    l2 = ex * ex + ey * ey
-    t = 0.0 if l2 <= 0 else max(0.0, min(1.0, ((x - s.start_x) * ex
-                                               + (y - s.start_y) * ey) / l2))
-    return math.hypot(x - s.start_x - t * ex, y - s.start_y - t * ey)
+def _axis(seg):
+    """Canonical endpoints, unit tangent and length, independent of track direction."""
+    (x, y), (u, v) = sorted(((seg.start_x, seg.start_y), (seg.end_x, seg.end_y)))
+    length = math.hypot(u - x, v - y)
+    if length > 0 and seg.width:
+        return x, y, (u - x) / length, (v - y) / length, length
+
+
+def _facing(axis, width, mates, limit):
+    """Partition a leg at each parallel mate endpoint. No round-cap credit.
+    Permit 10 microradians of angular rounding, use the normal separation
+    at the overlap midpoint. Ambiguous cross sections are left unmeasured.
+    """
+    x, y, tx, ty, length = axis
+    spans = []
+    cuts = {0., length}
+    for p, other in mates:
+        u, v, dx, dy, size = other
+        sine = tx * dy - ty * dx
+        if abs(sine) > 1e-5:
+            continue
+        t = (u - x) * tx + (v - y) * ty
+        dot = tx * dx + ty * dy
+        lo, hi = sorted((t, t + size * dot))
+        lo, hi = max(0., lo), min(length, hi)
+        if hi - lo <= 1e-9:
+            continue
+        # Normal distance varies linearly over very slightly tilted
+        # traces. Clip the coupling window before integration so splitting
+        # a mate at a cutoff does not change the measured length.
+        slope = sine / dot
+        zero = (v - y) * tx - (u - x) * ty - t * slope
+        radii = (width + p.width) / 2
+        if abs(slope) > 1e-12:
+            for d in (-limit-radii, -radii, radii, radii+limit):
+                cut = (d - zero) / slope
+                if lo < cut < hi:
+                    cuts.add(cut)
+        spans.append((lo, hi, zero, slope, radii, p.width))
+        cuts.update((lo, hi))
+    cuts = sorted(cuts)
+    for a, b in zip(cuts, cuts[1:]):
+        if b - a <= 1e-9:
+            continue
+        here = []
+        for lo, hi, zero, slope, radii, w in spans:
+            if lo <= a and b <= hi:
+                gap = round(abs(zero + slope * (a + b) / 2) - radii, 9)
+                if gap <= limit + 1e-9:
+                    here.append((gap, w))
+        if not here:
+            yield a, b, None, 'no facing mate'
+        elif len(here) != 1:
+            yield a, b, None, 'ambiguous'
+        else:
+            gap, w = here[0]
+            if gap <= 0:
+                yield a, b, None, 'overlap'
+            elif abs(w - width) > 1e-9:
+                yield a, b, gap, 'unequal widths'
+            else:
+                yield a, b, gap, ''
+
+
+def _merge_ohms_runs(rows):
+    """Coalesce adjacent collinear spans with identical measured geometry."""
+    from collections import Counter
+    degree = Counter((r['layer'], r[k]) for r in rows for k in ('start', 'end'))
+    by_end = {}
+    runs = []
+    for row in sorted(rows, key=lambda r: (r['layer'], r['start'], r['end'])):
+        key = tuple(row[k] for k in ('layer', 'width_mm', 'gap_mm', 'status', 'ohms'))
+        prev = by_end.get((key, row['start']))
+        if prev is not None and degree[row['layer'], row['start']] == 2:
+            x, y = prev['start']
+            a, b = prev['end']
+            u, v = row['end']
+            if abs((a-x)*(v-b) - (b-y)*(u-a)) <= 1e-5 * prev['length_mm'] * row['length_mm']:
+                prev['end'] = row['end']
+                prev['length_mm'] += row['length_mm']
+                del by_end[key, row['start']]
+                row = prev
+            else:
+                runs.append(row)
+        else:
+            runs.append(row)
+        by_end[key, row['end']] = row
+    return runs
 
 
 def shipped_impedance(pcb, segs, partner_segs, spec: dict,
-                      sample_step: float = DEFAULT_SAMPLE_STEP
+                      sample_step: float = DEFAULT_SAMPLE_STEP, *, runs=None
                       ) -> Tuple[float, float]:
-    """(ohms, length mm): the model's impedance of a net's SHIPPED copper,
-    length-weighted, for its declaration `spec` (#1630). Single-ended: Z0 at
-    each segment's width. Differential: Zdiff at each sample's width and its
-    measured edge-to-edge gap to the partner on the same layer, over the
-    length where the two are coupled (within COUPLED_GAP_FACTOR x the declared
-    pair gap). A declared coplanar gap selects the CPW model, as the route
-    step solved with. (0, 0) when nothing could be read."""
+    """Return modeled ohms and measured mm. On differential declarations
+    integrate only facing, equal-width, same-layer parallel intervals.
+    No point sampling here. Retain sample_step for existing callers.
+    This geometric model does not check intervening conductors or solve
+    fields. Optional runs include all uncovered or unsupported spans.
+    """
     from impedance import calculate_impedance_for_layer
     diff = bool(spec.get('differential'))
     cg = float(spec.get('coplanar_gap') or 0.0)
     pg = float(spec.get('pair_gap') or 0.0)
+    target = float(spec.get('ohms') or 0.)
     limit = COUPLED_GAP_FACTOR * pg if pg > 0 else 0.5
-    cache: Dict[Tuple[str, float, float], float] = {}
-
-    def z_at(layer, width, gap):
-        key = (layer, round(width, 5), round(gap, 4))
-        if key not in cache:
-            r = calculate_impedance_for_layer(pcb, layer, width, gap,
-                                              coplanar_gap=cg)
-            cache[key] = float(r.get('zdiff' if diff else 'z0') or 0.0)
-        return cache[key]
-
-    total = length = 0.0
+    cache = {}
+    partners = {}
+    if diff:
+        for mate in partner_segs:
+            axis = _axis(mate)
+            if axis:
+                partners.setdefault(mate.layer, []).append((mate, axis))
+    weighted, lengths, rows = [], [], []
     for seg in segs:
-        seg_len = math.hypot(seg.end_x - seg.start_x, seg.end_y - seg.start_y)
-        if seg_len <= 0 or not seg.width:
+        axis = _axis(seg)
+        if axis is None:
             continue
-        samples = _sample_points(seg.start_x, seg.start_y, seg.end_x, seg.end_y,
-                                 sample_step)
-        n_int = max(1, len(samples) - 1)
-        per = seg_len / n_int
-        mates = [p for p in partner_segs if p.layer == seg.layer and p.width]
-        for sx, sy, _ in samples[:n_int]:
-            gap = 0.0
-            if diff:
-                if not mates:
-                    continue
-                gap = min(_point_seg_dist(sx, sy, p) - p.width / 2.0
-                          for p in mates) - seg.width / 2.0
-                if gap <= 0 or gap > limit:
-                    continue
-            z = z_at(seg.layer, seg.width, gap)
-            if z > 0:
-                total += z * per
-                length += per
-    return (total / length if length > 0 else 0.0), length
+        x, y, tx, ty, size = axis
+        intervals = (_facing(axis, seg.width, partners.get(seg.layer, ()), limit)
+                     if diff else [(0., size, 0., '')])
+        for a, b, gap, status in intervals:
+            z = None
+            if not status:
+                key = (seg.layer, seg.width, gap)
+                if key not in cache:
+                    result = calculate_impedance_for_layer(
+                        pcb, seg.layer, seg.width, gap, coplanar_gap=cg)
+                    cache[key] = result.get('zdiff' if diff else 'z0')
+                z = cache[key]
+                if z and z > 0 and math.isfinite(z):
+                    weighted.append(z * (b - a))
+                    lengths.append(b - a)
+                    pct = (z - target) * 100 / target if target else 0
+                    status = ('low' if pct < -DECLARED_OHMS_TOLERANCE_PCT else
+                              'high' if pct > DECLARED_OHMS_TOLERANCE_PCT else 'in range')
+                else:
+                    status, z = 'no model', None
+            if runs is not None:
+                rows.append(dict(layer=seg.layer, width_mm=seg.width, gap_mm=gap,
+                                 start=(round(x + a*tx, 9), round(y + a*ty, 9)),
+                                 end=(round(x + b*tx, 9), round(y + b*ty, 9)),
+                                 length_mm=b-a, status=status, ohms=z))
+    if runs is not None:
+        runs.extend(_merge_ohms_runs(rows))
+    length = math.fsum(lengths)
+    return (math.fsum(weighted) / length if length else 0.), length
 
 
 def publish_class_clearances(pcb) -> None:
@@ -1220,7 +1310,7 @@ def analyze_impedance(pcb, net_patterns: Optional[List[str]] = None,
             mates = (segments_by_net.get(partners.get(net_id), [])
                      if result.declared_differential else [])
             result.shipped_ohms, result.ohms_length_mm = shipped_impedance(
-                pcb, segments_by_net[net_id], mates, spec, sample_step)
+                pcb, segments_by_net[net_id], mates, spec, sample_step, runs=result.ohms_runs)
 
         if result.routed_length_mm > 0:
             report.nets.append(result)
@@ -1260,7 +1350,7 @@ def _percentiles(values: List[float], pcts=(5, 25, 50, 75, 95)) -> Dict[str, flo
 
 
 def format_report(report: BoardImpedanceReport, verbose: bool = False,
-                  top: int = 20) -> str:
+                  top: int = 20, min_run_mm: float = 1.0) -> str:
     lines: List[str] = []
     lines.append("=" * 78)
     lines.append(f"Impedance / return-path analysis: {report.board}")
@@ -1386,6 +1476,16 @@ def format_report(report: BoardImpedanceReport, verbose: bool = False,
         lines.append(f"  {off} of {len(held)} declared net(s) off target or unread "
                      f"(not counted in the exit code).")
 
+        if verbose:
+            long_runs = [(n.net_name, r) for n in held for r in n.ohms_runs
+                         if r['status'] != 'in range' and r['length_mm'] >= min_run_mm]
+            lines.append(f"  Local excursions and unread spans >= {min_run_mm:g} mm"
+                         f" ({len(long_runs)} runs, advisory, all spans in JSON)")
+            for name, run in sorted(long_runs, key=lambda t: -t[1]['length_mm'])[:top]:
+                z = 'unread' if run['ohms'] is None else f"{run['ohms']:.2f} ohm"
+                lines.append(f"  {name} {run['layer']} {run['start']} to {run['end']}"
+                             f" {run['length_mm']:.3f} mm {z} ({run['status']})")
+
     # --- side gap / CPW ---
     gaps = report.all_gaps
     lines.append("")
@@ -1485,6 +1585,11 @@ def report_to_dict(report: BoardImpedanceReport) -> dict:
                 'declare_only': n.declare_only,
                 'shipped_ohms': round(n.shipped_ohms, 3),
                 'ohms_length_mm': round(n.ohms_length_mm, 4),
+                'ohms_runs': n.ohms_runs,
+                'ohms_unmeasured_mm': round(math.fsum(
+                    r['length_mm'] for r in n.ohms_runs if r['ohms'] is None), 6),
+                'ohms_outside_mm': round(math.fsum(
+                    r['length_mm'] for r in n.ohms_runs if r['status'] in ('high', 'low')), 6),
                 'ohms_off_pct': (None if n.ohms_off_pct is None
                                  else round(n.ohms_off_pct, 3)),
                 'crossing_detail': [
@@ -1545,6 +1650,8 @@ def main() -> int:
                         help='Write the full report as JSON')
     parser.add_argument('--verbose', action='store_true',
                         help='List every individual crossing')
+    parser.add_argument('--min-run-mm', type=float, default=1.,
+                        help='Shortest local impedance span in verbose summary (default 1 mm)')
     parser.add_argument('--top', type=int, default=20,
                         help='Rows per table (default 20)')
     parser.add_argument('--exit-zero', action='store_true',
@@ -1612,7 +1719,7 @@ def main() -> int:
         net_declared_gaps=net_declared_gaps,
         net_declared_ohms=net_declared_ohms)
 
-    print(format_report(report, verbose=args.verbose, top=args.top))
+    print(format_report(report, verbose=args.verbose, top=args.top, min_run_mm=args.min_run_mm))
 
     if args.json:
         with open(args.json, 'w') as fh:
