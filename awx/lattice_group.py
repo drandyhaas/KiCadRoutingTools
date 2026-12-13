@@ -266,10 +266,16 @@ def solve(cap_dir, board, out, passes=4):
     fld = os.path.join(out, 'shared_field.kicad_pcb')
 
     def walls(Bp_, refs_, bus_):
-        """(field_walls of the field as written, {a ringed ball's or a cut island's key: its lessons in turn})"""
+        """(field_walls of the field as written, {a ringed ball's or a cut island's key: its lessons in turn}) -- a
+        supply pin of the group's row parts (group.json's 'rows') the field leaves no way named, the ends keeping the
+        place in it already (field_walls' `rows`)"""
         more_ = {}
+        try:
+            rows_ = json.load(open(os.path.join(out, 'group.json'))).get('rows') or []
+        except (OSError, ValueError):
+            rows_ = []
         with contextlib.redirect_stdout(io.StringIO()):
-            got_ = ge.field_walls(Bp_, board, fld, sorted(refs_), bus_, every=more_)
+            got_ = ge.field_walls(Bp_, board, fld, sorted(refs_), bus_, every=more_, rows=rows_)
         return got_, more_
 
     def key_of(c_):
@@ -335,9 +341,9 @@ def solve(cap_dir, board, out, passes=4):
         for key_, net_, kind_, what_ in got:
             if key_ in more:
                 continue
-            if kind_ in ('ball', 'island'):
-                # (a ball of an array no moving of the vias round it frees, a supply island none joins: no place of
-                # another part's pad to keep)
+            if kind_ in ('ball', 'island', 'pin'):
+                # (a ball of an array no moving of the vias round it frees, a supply island none joins, a row part's own
+                # supply pin -- the place in it kept already: no place of another part's pad to keep)
                 said.append(f'{key_} ({net_}): NO WAY KEPT -- {what_}')
                 continue
             if kind_ != 'sites':
@@ -2743,11 +2749,28 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
         low_ = ft_.floors_to_drawn(fld, tracks, vias_)
         if low_:
             print(f'  the project\'s minimums lowered to what was drawn: {low_[0]} -> {low_[1]}')
+        bus_names = sorted({cap['st']['byname'][n_][1].name for cap in caps.values() for n_ in cap['st']['launch']
+                            if n_ in cap['st']['byname']})
+        # (THE GROUP'S ROW PARTS -- its buses' destinations that are no array -- and WHAT EACH ONE'S SUPPLY PINS KEEP, as
+        # the field leaves it: route_bus.kept_ways, told to the lanes where every stage reads the bench
+        # (joint_lanes.kept). The ends keep the place in such a pin (choose_berths' kept_); the lanes keep every layer's
+        # copper off that place, as the ends do, and their vias and their tracks on the pin's layer off its way into the
+        # strip behind it)
+        import contextlib
+        import io
+        import route_bus as rb_
+        out_g['rows'] = sorted({r_ for cap in caps.values() for r_ in (cap['st'].get('dests') or [cap['st']['dref']])}
+                               - set(arrays))
+        with contextlib.redirect_stdout(io.StringIO()):
+            fpcb_ = parse_kicad_pcb(fld)
+        out_g['kept'] = rb_.kept_ways(fpcb_, out_g['rows'], set(bus_names), via_s, clr)
+        if out_g['kept']:
+            n_k = collections.Counter(k_['kind'] for k_ in out_g['kept'])
+            print(f'  what the row parts\' supply pins keep, told to the lanes: {n_k["place"]} place(s) in a pin, '
+                  f'{n_k["way"]} way(s) into the strip')
         with open(os.path.join(out, 'group.json'), 'w') as fh_w_:
             json.dump(out_g, fh_w_, indent=1)
         print(f'  drawn: {len(tracks)} tracks, {len(vias_)} vias -> {fld}; plans -> {out}/group.json  [{time.time() - t0:.1f} s in all]')
-        bus_names = sorted({cap['st']['byname'][n_][1].name for cap in caps.values() for n_ in cap['st']['launch']
-                            if n_ in cap['st']['byname']})
         rc = 0 if all(len(gb_['plan']['nets']) == len(caps[b_]['st']['launch']) for b_, gb_ in out_g['buses'].items()) else 1
         return rc, bus_names, out_g, lost_
 

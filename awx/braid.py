@@ -1473,6 +1473,10 @@ def setup(board, names, dest, log, plan=None, pairs=False):
         # nets -- joint_lanes.foreign)
         import joint_lanes
         joint_lanes.foreign(pcb)
+    # (a group's ends: what its row parts' supply pins keep -- the place in each and its way into the strip -- copper of
+    # their own nets the lanes keep off: joint_lanes.kept)
+    import joint_lanes
+    joint_lanes.kept(pcb)
     byname = by_key(pcb)
     # (a bus step's pull pads, read off their nets for the step: each its lane's own copper -- own_pulls)
     own_pulls(pcb, byname)
