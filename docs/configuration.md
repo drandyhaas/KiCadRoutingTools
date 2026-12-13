@@ -1144,7 +1144,10 @@ that is best for it alone, and on a crowded board the ways close regions on one 
 together some stay open whatever the order. With the variable set, `route.py` first finds whole routes for the run's
 signal nets with one another in view (`py_router/plan_together.py`): every net's route is priced for the ground it
 shares with the others' and found again while it shares any, the price of sharing rising round by round, until the
-routes stand clear of one another. The plan reads a via's keep-out one way, whichever net the via is of: a place at
+routes stand clear of one another. Where the board has a rule region -- a `.kicad_dru` clearance or track_width rule
+scoped by a rule area or by a part's courtyard, above -- the plan spaces its routes at the region's values inside it
+and within its ring, as the search does: the planned nets' own copper, the ground two routes dispute and the judge of
+what is kept all read the region. The plan reads a via's keep-out one way, whichever net the via is of: a place at
 exactly the reach -- a track there stands exactly the clearance off the via -- is open, so a track takes the way
 between two vias two reaches apart (the router's own search reads a via a quarter of a grid step wider, for its
 diagonal steps). Copper standing off the grid -- a via, a track's end, a pad's corner -- also closes both places of
