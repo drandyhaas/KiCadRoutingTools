@@ -18,7 +18,8 @@ On a board of its own -- four layers, the ground poured on the first inner one, 
 2. the pocket asked whole is over-full: one pocket of the three parts, six pads, a way for five, the three ground
    pads its poured pads;
 3. controls, each one fact changed -- room for a second track under the row, the three rails one net: not over-full;
-4. two parts whose ways stand together are two pockets, and neither is over-full: a second row in a strip of its own;
+4. a second row in a strip of its own is a pocket of its own, and neither over-full with room under each; a part
+   over-full by itself (no channel under the row) is a pocket by itself, as it was asked before;
 5. the stage (_pocket_ties): no tie inside the pocket at any rung, the pad left named walled in, and the three ground
    pads taught to the next lay (`first`);
 6. the rail-tie pass takes them: rails_before names the taught pads (and none without them), and lay_rails gives
@@ -58,7 +59,7 @@ def check(cond, msg):
 
 CHAIN = (0.1, 0.45, 0.1)                # (track, via, clearance): the sizes the chain routes at
 GND, RA, RB, RC, LANE0 = 1, 2, 3, 4, 5
-UNDER = [8.9, 9.3, 9.7, 10.1, 10.5, 10.9, 11.3]     # the other layers' lanes along the strip: no via of any rung between
+UNDER = [8.9, 9.3, 9.7, 10.1, 10.5, 10.9, 11.3]     # the other layers' lanes along the strip: no via of any rung fits
 ROW = 10.0                              # the row: pads 0.3 mm square, a channel 0.35 mm high over it and under it
 
 
@@ -152,7 +153,7 @@ with tempfile.TemporaryDirectory() as td:
     check(r == [], f'3. not over-full with room for a second track under the row -- {[g["pads"] for g in r]}')
     p3 = write(os.path.join(td, 'one.kicad_pcb'), rails=(RA, RA, RA))
     r = asked(ft._load(p3), p3)
-    check(r == [], f'3. not over-full with the three rails one net (two nets, two channels) -- {[g["pads"] for g in r]}')
+    check(r == [], f'3. not over-full with the three rails one net (two nets, two ways) -- {[g["pads"] for g in r]}')
 
     # ---- 4. two rows, each in a strip of its own: two pockets
     p4 = write(os.path.join(td, 'two.kicad_pcb'), second=True)
@@ -161,7 +162,13 @@ with tempfile.TemporaryDirectory() as td:
           f'4. a second row in a strip of its own is a pocket of its own -- {[g.get("refs") for g in r]}')
     p4 = write(os.path.join(td, 'two_wide.kicad_pcb'), second=True, low=10.75)
     r = asked(ft._load(p4), p4)
-    check(r == [], f'4. ...and neither is over-full with room for a second track under each -- {[g["pads"] for g in r]}')
+    check(r == [], f'4. ...and neither is over-full with room for two tracks under each -- {[g["pads"] for g in r]}')
+
+    p4 = write(os.path.join(td, 'shut.kicad_pcb'), low=10.35)
+    r = asked(ft._load(p4), p4)
+    check(sorted(g.get('refs') or [g.get('ref')] for g in r) == [['C2'], ['C3']],
+          f'4. with no channel under the row a part past the first is over-full by itself, and a pocket by itself -- '
+          f'{[g.get("refs") for g in r]}')
 
     # ---- 5. the stage, its files and graders stood in for
     bare_path = write(os.path.join(td, 'bare.kicad_pcb'), lanes=False)

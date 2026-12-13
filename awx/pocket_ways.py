@@ -33,8 +33,9 @@ through another's via, two vias on one place -- stand in ONE pocket, and its pad
 parts. Asked part by part, a row of capacitors in one strip of their layer, the lanes of every other layer under the
 row, each read two ways for its two pads -- the same two for every part of the row -- and the row was handed on with
 one via place for six pads: the chain gave it to a rail, and the ground shipped open at two of them. A part whose
-ways cross no other part's is a pocket by itself, as it was asked before; one whose bare pads are of a single net is
-no pocket by itself (its pad joins nothing it has to share), and stands in another's where its way crosses it.
+ways cross no other part's is a pocket by itself, as it was asked before, and so is one over-full by itself: its
+shortage is its own, named and answered as it was. A part whose bare pads are of a single net is no pocket by itself
+(its pad joins nothing it has to share), and stands in another's where its way crosses it.
 
 THE ANSWER (tie, way_out): the pad of a POURED net of such a pocket -- its pour on another layer, one via away -- is
 tied INSIDE the pocket, by field_ties.way: a stub and a via to its pour's main body, the other nets' ways out held
@@ -253,8 +254,10 @@ def ask(pcb, crop, home, pads, fixed, rung, poured=()):
     import route_bus as rb
     from kicad_parser import is_immutable_copper
     layers = list(pcb.board_info.copper_layers)
-    by = {_key(p): p for p in pads}
-    net_of = {k: p.net_id for k, p in by.items()}
+    by = collections.defaultdict(list)      # (pads of one number on a part are one pad, asked as one)
+    for p in pads:
+        by[_key(p)].append(p)
+    net_of = {k: ps[0].net_id for k, ps in by.items()}
     xs, ys = [p.global_x for p in pads], [p.global_y for p in pads]
     step = rb.CAGE_STEP
     ids = sorted(by, key=lambda k: (net_of[k] in poured, pcb.nets[net_of[k]].name, net_of[k], k))
@@ -266,7 +269,7 @@ def ask(pcb, crop, home, pads, fixed, rung, poured=()):
         nets = {}
         for n in sorted(set(net_of.values())):
             nets[n] = _net_rooms(rb._walls(crop, fixed, n, is_immutable_copper), pcb, n, home, layers, view, rung, step)
-        rooms = {k: _rooms(nets[net_of[k]], [by[k]], view, step) for k in ids}
+        rooms = {k: _rooms(nets[net_of[k]], by[k], view, step) for k in ids}
         best = None
         for order in orders:
             got = _served(rooms, order, edge, rung, step, net_of)
@@ -348,8 +351,9 @@ def full(pcb, path, refs, names, rung, only=None, of=None):
     """THE POCKETS THAT HOLD MORE PADS THAN THEY HAVE WAYS OUT on `pcb` (the board at `path`), at `rung` (track, via,
     clearance: the sizes the chain routes at): of the pads the step's pads test asks beside the arrays `refs` (`names`
     the bus nets, full: route_bus._cage_pads), the bare surface pads on one layer, none on a layer its net pours on.
-    Each part's are asked by themselves, the parts whose ways cannot stand together are one pocket (together), and a
-    pocket of two or more nets is asked whole (ask). `only`: the parts asked, where given. `of`: the parts whose
+    Each part's are asked by themselves; of the parts that have their ways so, those whose ways cannot stand together
+    are one pocket (together), and a pocket of two or more nets is asked whole (ask); a part over-full by itself is
+    a pocket by itself. `only`: the parts asked, where given. `of`: the parts whose
     pads are asked in place of the pads test's -- a pocket's, asked of the board its lanes were laid on, where the
     pads test (which asks the pads by the bus's copper) names none.
     [{ref: its parts ('A+B'), refs: [its parts], layer, nets: {net name: ['REF.PAD']}, net_of: {'REF.PAD': net name},
@@ -403,8 +407,9 @@ def full(pcb, path, refs, names, rung, only=None, of=None):
     keys = sorted(parts)
     for i, a in enumerate(keys):
         for b in keys[i + 1:]:
-            if a[0] != b[0] or span[a] is None or span[b] is None or find(a) == find(b) or span[a][0] > span[b][2] \
-                    or span[b][0] > span[a][2] or span[a][1] > span[b][3] or span[b][1] > span[a][3]:
+            if a[0] != b[0] or alone[a]['full'] or alone[b]['full'] or span[a] is None or span[b] is None \
+                    or find(a) == find(b) or span[a][0] > span[b][2] or span[b][0] > span[a][2] \
+                    or span[a][1] > span[b][3] or span[b][1] > span[a][3]:
                 continue
             if any(not together(wa, wb, rung) for wa in alone[a]['lines'].values()
                    for wb in alone[b]['lines'].values()):
@@ -432,7 +437,7 @@ def full(pcb, path, refs, names, rung, only=None, of=None):
             nets[nm[p.net_id]].append(_key(p))
         out.append(dict(
             ref='+'.join(r for _h, r in members), refs=[r for _h, r in members], layer=home,
-            nets={n: sorted(ks) for n, ks in nets.items()}, net_of=net_of, served=got['served'],
+            nets={n: sorted(set(ks)) for n, ks in nets.items()}, net_of=net_of, served=got['served'],
             left=sorted({net_of[k] for k in got['left']}), pads=sorted(got['left']),
             poured=sorted(n for i, n in nm.items() if pours.get(i)), ids={n: i for i, n in nm.items()},
             ways=got['ways'], site=got['site'], box=got['box'], view=got['view']))
