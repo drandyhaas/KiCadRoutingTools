@@ -1204,19 +1204,27 @@ def _pair_unit_lap(output_file, rk, filter_names):
         vias = [(name_of.get(v.net_id), v.x, v.y) for v in pcb.vias]
         cand = [n for n in _px.crossers_in_box(segs, vias, box, (x, y))
                 if n not in zone_names]
-        crossers = [n for n in filter_names(cand)][:_px.CROSSER_CAP]
+        _all = [n for n in name_of.values() if n]
+        _elig = [n for n in filter_names(
+            [p for p in (_px.partner_name(c, _all) for c in cand)
+             if p and p not in (x, y)]) if n not in zone_names]
+        crossers = _px.close_over_partners(
+            [n for n in filter_names(cand)], _elig)
         tmp = output_file[:-len('.kicad_pcb')] + '.pairlap.kicad_pcb' \
             if output_file.endswith('.kicad_pcb') else output_file + '.pairlap'
         _stage_lap_board(output_file, tmp)
         strip_ids = {id_of[n] for n in [x, y] + crossers}
+        _vias = [v for v in pcb.vias if v.net_id in strip_ids]
+        _kept = _px.inpad_escape_vias(_vias, pcb.pads_by_net)
         n_s, n_v = _strip_written_copper(
             tmp, [s for s in pcb.segments if s.net_id in strip_ids],
-            [v for v in pcb.vias if v.net_id in strip_ids], name_of)
+            [v for v in _vias if id(v) not in _kept], name_of)
         print(f"  Pair-unit lap: {x} open against its partner {y} -- "
               f"stripped {n_s} segment(s) / {n_v} via(s) of the pair"
               + (f" and the row's crosser(s) {', '.join(crossers)}"
                  if crossers else "")
-              + "; routing the pair first, then the crossers")
+              + (f"; kept {len(_kept)} via-in-pad escape(s)" if _kept else "")
+              + "; routing the pair and crossers in one run, open leg first")
         sub = dict(rk, force_reroute=False, return_results=False)
         # Nominal rules only: the rescue keeps its finer-grid rung (an
         # interleaved row's pads sit off the coarse grid -- USB-C 0.5 mm
@@ -1228,13 +1236,27 @@ def _pair_unit_lap(output_file, rk, filter_names):
         _ft._ESCALATION = 'off'
         ok = False
         try:
-            _ok1, f1, _t1 = batch_route(tmp, tmp, [x, y], **sub)
-            f2 = 0
-            if not f1 and crossers:
-                _ok2, f2, _t2 = batch_route(tmp, tmp, crossers, **sub)
-            ok = not f1 and not f2
-            why = (f"{f1} pair leg(s) failed" if f1 else
-                   f"{f2} crosser(s) failed" if f2 else "")
+            # One sub-run routes the open leg, its partner and the crossers
+            # together, the open leg first while the cleared row is empty
+            # (a partner laid first takes the row's one free escape again).
+            # Split into a pair run and a crosser run, the crossers found
+            # the pair as committed copper they could rip only to restore:
+            # a crosser ripped the open leg again and the lap refused. In
+            # one run every lap net is the run's own, so the rip-up ladder
+            # trades among them as the main pass does.
+            _ok1, f1, _t1 = batch_route(tmp, tmp, [x, y] + crossers,
+                                        **dict(sub,
+                                               ordering_strategy='original'))
+            # A sub-run may rip pre-existing copper the run is authorized to
+            # rip and restore it only in part: its victims left open fail
+            # the lap -- a kept board must not break a net that was
+            # connected on the input.
+            _lapset = {x, y, *crossers}
+            _vic = [n for n in (getattr(batch_route, '_victims_left_open',
+                                        None) or []) if n not in _lapset]
+            ok = not f1 and not _vic
+            why = (f"{f1} lap net(s) failed" if f1 else
+                   f"ripped and left open {', '.join(_vic)}" if _vic else "")
         except Exception as e:  # the lap is optional; the board stays
             why = f"{type(e).__name__}: {e}"
         finally:

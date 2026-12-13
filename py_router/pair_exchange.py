@@ -49,8 +49,18 @@ def partner_name(name: str, names: Iterable[str]) -> Optional[str]:
 def find_exchanges(targets_left_open: Dict[str, dict],
                    names: Iterable[str]) -> List[Tuple[str, str]]:
     """(open leg, partner) for every open target whose partner is either
-    open too or named among its blockers -- the exchange signature. Each
-    pair is reported once, open leg first; at most PAIR_CAP pairs."""
+    open too, named among its blockers, or the leg died boxed in -- the
+    exchange signature. Each pair is reported once, open leg first; at most
+    PAIR_CAP pairs.
+
+    The boxed-in case: a partner the run may rip (named in
+    --rip-existing-nets) but that is already connected is in neither blame
+    channel -- the pre-existing-copper hint skips nets the run may rip, and
+    the rip-up ladder sees only copper the run laid itself -- so a leg
+    walled in by its partner's join and the row's crossers ends with no
+    blocker named at all. Its static box-in verdict is then the only trace
+    of the wall, and the lap's own shared-footprint box decides whether the
+    partner is part of it."""
     pool = list(names)
     seen = set()
     out: List[Tuple[str, str]] = []
@@ -61,8 +71,9 @@ def find_exchanges(targets_left_open: Dict[str, dict],
         key = frozenset((x, y))
         if key in seen:
             continue
-        blk = (targets_left_open.get(x) or {}).get('blockers') or []
-        if y in blk or y in targets_left_open:
+        rec = targets_left_open.get(x) or {}
+        blk = rec.get('blockers') or []
+        if y in blk or y in targets_left_open or rec.get('boxed_in'):
             seen.add(key)
             out.append((x, y))
         if len(out) >= PAIR_CAP:
@@ -154,3 +165,38 @@ def crossers_in_box(segments: Iterable[Tuple[str, float, float, float, float]],
         if x0 <= vx <= x1 and y0 <= vy <= y1:
             hits[name] = hits.get(name, 0) + 1
     return [n for n, _c in sorted(hits.items(), key=lambda kv: (-kv[1], kv[0]))]
+
+
+def inpad_escape_vias(vias, pads_by_net) -> set:
+    """ids of the vias the lap must NOT strip: each sits in a pad of its own
+    net (a fanout's via-in-pad escape). The lap's sub-runs route at nominal
+    rules, and a fanout may have dropped that via at the board's finer via
+    size, which nominal rules cannot lay again -- stripping it leaves the pad
+    boxed and the lap fails on copper it threw away itself. The via sits
+    inside its own pad, so it blocks little beyond the pad itself."""
+    from fab_notes import via_in_pad_sites
+    return {id(v) for v, _pad in via_in_pad_sites(vias, pads_by_net)}
+
+
+def close_over_partners(crossers: Sequence[str], eligible: Iterable[str],
+                        cap: int = CROSSER_CAP) -> List[str]:
+    """`crossers` (most copper first) cut to `cap` nets counted per pair:
+    a crosser's partner leg, when `eligible`, joins it right after it and
+    does not count against the cap. Stripping one leg of a pair leaves the
+    other's join standing in the box, so the freed leg is boxed by its own
+    partner and the reroute rips that partner as a victim -- strip the
+    pair whole instead."""
+    pool = set(eligible)
+    out: List[str] = []
+    units = 0
+    for n in crossers:
+        if n in out:
+            continue
+        if units >= cap:
+            break
+        units += 1
+        out.append(n)
+        p = partner_name(n, pool)
+        if p is not None and p not in out:
+            out.append(p)
+    return out

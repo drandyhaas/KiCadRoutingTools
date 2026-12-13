@@ -6,7 +6,7 @@ crossing their shared pad row (pair_exchange.py, route._pair_unit_lap).
 The field case: a USB-C row interleaves /USB_D+ and /USB_D- (D+ D- D+ D- at
 0.5 mm pitch, off the 0.05 grid); VBUS crossed the row before the pair
 routed, and every lap swapped which leg shipped open. The lap strips both legs and the crossers, routes
-the pair, then the crossers, at nominal rules, and keeps the copy only when
+the pair and the crossers in one run, open leg first, at nominal rules, and keeps the copy only when
 every net closes.
 
 Rows:
