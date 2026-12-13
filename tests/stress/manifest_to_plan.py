@@ -278,6 +278,9 @@ NOOP_TOOLS = {
         'writes a FILLED copy of the board for delivery (#910); KiCad fills '
         'the live board itself (every GUI step refills its zones), as for '
         'route.py\'s --write-fill'),
+    'check_reachability.py': (
+        'measures escape capacity and tests optional moves on temporary '
+        'copies. The input placement stays unchanged'),
     'plane_score.py': (
         'scores plane fragility on a scratch copy; nothing the chain reads is '
         'written'),

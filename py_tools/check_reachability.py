@@ -4,6 +4,13 @@
     python3 check_reachability.py board.kicad_pcb --net GND --at 142.5,88.1
     python3 check_reachability.py board.kicad_pcb --pad U3.23
     python3 check_reachability.py board.kicad_pcb --pad U3.23 --track 0.15 --json
+    python3 check_reachability.py board.kicad_pcb --part U2 --try-move C1 --retry-fanout bga
+
+For a simultaneous deficit, --try-move probes a single explicitly movable
+cut member on disposable placements. Pass --intent to enforce the design's
+floorplan. The default result is advisory. Add --retry-fanout to require a
+routed trial with DRC and connectivity checks before suggesting a move.
+The input placement's verdict determines the exit status in either mode.
 
 Measures the widest track that can reach the rest of the net from that pad, by
 Euclidean distance transform plus an exact Kruskal widest path (see
@@ -61,7 +68,7 @@ re-enters placement and throws away every routed board.
 
 #: #937 registry: which door(s) show this tool, and whether it changes
 #: the board. Read by krt_registry.py -- by AST, never imported.
-KRT_TOOL = {'scope': ['placement', 'combined'], 'kind': 'instrument'}
+KRT_TOOL = {'scope': ['placement', 'combined'], 'kind': 'conditional'}
 
 import _path  # noqa: F401  (py_tools -> py_router/py_placer on sys.path)
 import argparse
@@ -306,6 +313,13 @@ def _part_main(args, pcb, tier=None, overrides=None):
         print(str(exc), file=sys.stderr)
         return 2
     d = f.to_dict()
+    if args.try_move or args.retry_fanout:
+        from placement.escape_relief import search
+        try:
+            d['relief'] = search(args, pcb, f)
+        except (ValueError, KeyError, OSError, OverflowError) as ex:
+            print(f'cannot resolve relief: {ex}', file=sys.stderr)
+            return 2
     if args.json_out:
         with open(args.json_out, 'w', encoding='utf-8') as fh:
             json.dump(d, fh, indent=2)
@@ -352,6 +366,19 @@ def _part_main(args, pcb, tier=None, overrides=None):
               f"areas, locked copper)")
     print("  it counts nets that can leave by a track, not a via site beside "
           "each pin: a via-drop fan-out can still lose its sites to routing")
+    if 'relief' in d:
+        relief = d['relief']
+        if relief['best']:
+            best = relief['best']
+            print(f"  Advisory move {relief['ref']} by {best['offset_mm']} mm, "
+                  f"deficit {best['before']} -> {best['after']}")
+            print(f"  {best['replay']}")
+            print('  Local routing verified on a copy.' if best.get('retry') else
+                  '  Flow only. Retry fanout and routing before accepting the move.')
+        else:
+            print(f"  No move suggested. {relief['reason']}")
+            if relief.get('fanout'):
+                print(f"  Fanout on a copy: {relief['fanout']}")
     return 1 if f.deficit else 0
 
 
@@ -373,6 +400,15 @@ def main(argv=None):
                         "--via override them, --margin is the window round "
                         "the part's pads (default 3). Exit 1 only for a "
                         "positive deficit")
+    p.add_argument('--try-move', metavar='REF',
+                   help='with --part, try translating this movable cut member on copies. '
+                        'The original deficit still determines the exit code')
+    p.add_argument('--offset', type=float, nargs=2, action='append', metavar=('DX', 'DY'),
+                   help='repeat up to 16 times. Default 0.3 and 0.8 mm in four directions')
+    p.add_argument('--intent', help='floorplan intent to enforce on trial moves')
+    p.add_argument('--retry-fanout', choices=['bga', 'qfn'],
+                   help='retry BGA or QFN underpad fanout on a copy and require a checked '
+                        'local route for relief. With zero deficit inspect routed blockers instead')
     p.add_argument('--at', help="x,y of the stranded pad (mm)")
     p.add_argument('--net', help="net name; inferred from --pad when given")
     p.add_argument('--layers', default=None,
@@ -427,6 +463,10 @@ def main(argv=None):
                            set_default_fab_tier)
     add_fab_tier_args(p)
     args = p.parse_args(argv)
+    if (args.try_move or args.retry_fanout) and not args.part:
+        p.error('--try-move and --retry-fanout need --part')
+    if (args.offset or args.intent) and not args.try_move:
+        p.error('--offset and --intent need --try-move')
     try:
         _tier, _tier_over = fab_tier_from_args(args)
     except SystemExit as exc:                     # a missing override FILE
