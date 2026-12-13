@@ -118,6 +118,15 @@ level only, into the `--confirm` names (`s<S>_full_route/`,
 boards, `chain.log` and the route's own `redo_commands.sh` in
 `s<S>_full_route/`, the routed board in `s<S>_full.kicad_pcb` (#1592).
 
+OPTIONAL LENGTH GROUPS (#2182). Add --length-groups FILE to --full or
+--confirm with the same JSON as board_score. The fast shortlist is unchanged.
+On full routes, after placement, blocking and joins, prefer fewer unmeasured
+groups, then fewer failures under matching coverage, then vias and copper.
+A lone --confirm close finalist also gets a full route. JSON_SUMMARY.length
+gives each full seed's failures, unmeasured names and first reason. The input
+and detailed grade are saved as length-groups.json and length.json beside
+chain.log. The quick_score file and blocking count keep their original meaning.
+
 Exit codes: 0 every seed scored; 4 a seed's chain wrote no board or its
 score could not be read (named); 2 nothing run: judge.json unreadable or
 naming no seed (with no `--seeds`, no seed without a placement defect), a seed's placement missing, `--full` with `--confirm`, or a
@@ -131,7 +140,9 @@ KRT_TOOL = {'scope': ['placement', 'combined'], 'kind': 'actor'}
 import _path  # noqa: F401  (py_placer -> py_router/py_tools on sys.path)
 
 import argparse
+import hashlib
 import json
+import math
 import os
 import re
 import shlex
@@ -141,6 +152,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PLACEHOLDERS = ('in', 'out', 'dir', 'seed', 'run')
@@ -312,7 +324,139 @@ def record_step(manifest, argv, knobs=None):
                  {k: v for k, v in sorted(env.items()) if is_replay_knob(k)})
 
 
-def judge_seed(run, s, steps, intent, lock, baseline=None, full=False):
+def _length_spec(path):
+    """Snapshot the user's board_score input once, before the first route."""
+    from board_score import LENGTH_GROUP_KEYS
+    raw = Path(path).read_bytes()
+    groups = json.loads(raw.decode('utf-8'))
+    if not isinstance(groups, dict) or not groups:
+        raise ValueError('expected a nonempty object of named length groups')
+    for name, g in groups.items():
+        if not isinstance(g, dict) or not name:
+            raise ValueError(f'{name!r}: expected a named group object')
+        extra = sorted(set(g) - LENGTH_GROUP_KEYS)
+        if extra:
+            raise ValueError(f'{name}: unknown length keys {extra}')
+        if g.get('mode', 'total') not in ('total', 'pin_pair'):
+            raise ValueError(f'{name}: expected mode total or pin_pair')
+        if ('nets' in g) == ('chains' in g):
+            raise ValueError(f'{name}: give either nets or chains')
+        lanes = g['chains'] if 'chains' in g else [g['nets']]
+        if lanes != 'auto' and not (
+                isinstance(lanes, list) and lanes and all(
+                    isinstance(lane, list) and lane
+                    and all(isinstance(n, str) and n for n in lane) for lane in lanes)):
+            raise ValueError(f'{name}: invalid list of nets or chains')
+        if lanes != 'auto':
+            members = [tuple(lane) for lane in lanes] if 'chains' in g else g['nets']
+            if len(set(members)) != len(members):
+                raise ValueError(f'{name}: repeated net or chain')
+            if len(members) < 2 and g.get('min_mm') is None and g.get('max_mm') is None:
+                raise ValueError(f'{name}: a single member needs a length bound')
+        pads = g.get('pads')
+        if pads is not None and not (
+                g.get('mode') == 'pin_pair' and isinstance(pads, dict)
+                and all(isinstance(pair, list) and len(pair) == 2
+                        and all(isinstance(x, str) and x for x in pair)
+                        for pair in pads.values())):
+            raise ValueError(f'{name}: pads needs pin_pair mode and two pad names per net')
+        for k in ('tolerance_mm', 'min_mm', 'max_mm'):
+            if k not in g or (k != 'tolerance_mm' and g[k] is None):
+                continue
+            v = g[k]
+            if type(v) not in (int, float) or not math.isfinite(v) or v < 0:
+                raise ValueError(f'{name}: invalid {k}')
+        lo, hi = g.get('min_mm'), g.get('max_mm')
+        if lo is not None and hi is not None and lo > hi:
+            raise ValueError(f'{name}: min_mm exceeds max_mm')
+    return raw
+
+
+def _grade_lengths(board, folder, spec):
+    """Keep the per-group evidence beside the route that produced it."""
+    from board_score import score_length
+    path = Path(folder) / 'length-groups.json'
+    path.write_bytes(spec)
+    grade = score_length(board, str(path))
+    groups = grade['groups']
+    failed, unmeasured, missing = [], [], {}
+    for name, row in groups.items():
+        if row.get('missing_nets'):
+            missing[name] = sorted(row['missing_nets'])
+        if row.get('skipped') or name in missing or row.get('unbridged'):
+            unmeasured.append(name)
+        # A partial group may still fail on the nets present. An open
+        # connection is already counted in blocking and has no verdict.
+        if row.get('pass') is False or (row.get('skipped') and not row.get('unjoined_nets')):
+            failed.append(name)
+    reasons = []
+    if unmeasured:
+        name = unmeasured[0]
+        row = groups[name]
+        why = row.get('skipped') or row.get('missing_nets') or row.get('unbridged')
+        reasons.append(f'{name} unmeasured or incomplete ({why})')
+    if failed:
+        name = failed[0]
+        row = groups[name]
+        if row.get('out_of_bounds'):
+            b = row['out_of_bounds'][0]
+            delta = abs(b['length_mm'] - b['limit_mm'])
+            reasons.append(f"{name} {b['member']} misses {b['bound']} {_margin(delta)}")
+        elif 'spread_mm' in row:
+            delta = row['spread_mm'] - row['tolerance_mm']
+            reasons.append(f'{name} skew over {_margin(delta)}')
+        else:
+            reasons.append(f'{name} invalid group or path')
+    summary = {'spec_sha256': hashlib.sha256(spec).hexdigest(),
+               'failed': failed, 'unmeasured': unmeasured, 'missing_nets': missing,
+               'reason': ', '.join(reasons) or 'all groups passed'}
+    (Path(folder) / 'length.json').write_text(
+        json.dumps(dict(grade, **summary), indent=2) + '\n', encoding='utf-8')
+    return summary
+
+
+def _margin(delta):
+    # board_score decides before rounding lengths to four decimal places.
+    if delta < 0.00005:
+        return 'by less than the reporting precision'
+    return f'by {delta:.4g} mm'
+
+
+def _rank(results):
+    """Compare failures within each coverage set, then merge by the quick key."""
+    from quick_score import judge_key
+    scored = [r for r in results if 'score' in r]
+    if not scored or 'length' not in scored[0]:
+        return sorted(scored, key=lambda r: judge_key(r['score']))
+
+    # Order each set independently. Adding an unrelated partial measurement
+    # must never reverse two seeds which can be compared on their failures.
+    groups = {}
+    for r in scored:
+        length = r['length']
+        missing = length.get('missing_nets', {})
+        coverage = frozenset((g, tuple(missing.get(g, ()))) for g in length['unmeasured'])
+        groups.setdefault(coverage, []).append(r)
+
+    def key(r, compare_failures):
+        base = judge_key(r['score'])
+        length = r['length']
+        failures = len(length['failed']) if compare_failures else 0
+        return base[:3] + (len(length['unmeasured']), failures) + base[3:]
+
+    # Between sets consider only the best remaining seed from each. At
+    # equal coverage counts but different names, use economy to break ties.
+    queues = [sorted(group, key=lambda r: key(r, True)) for group in groups.values()]
+    ranked = []
+    while queues:
+        i = min(range(len(queues)), key=lambda i: key(queues[i][0], False))
+        ranked.append(queues[i].pop(0))
+        if not queues[i]:
+            queues.pop(i)
+    return ranked
+
+
+def judge_seed(run, s, steps, intent, lock, baseline=None, full=False, length_spec=None):
     """Route seed `s` by the chain and score it. -> its result dict. With
     `full` the route steps run at the full level and the files are
     `s<S>_full_route/`, `s<S>_full.*` (`--confirm`, `--full`). The route
@@ -375,6 +519,12 @@ def judge_seed(run, s, steps, intent, lock, baseline=None, full=False):
                 res['score'] = json.load(fh)
         except (OSError, ValueError) as ex:
             res['failed'] = f'quick_score exited {rc} and wrote no score ({ex}); see {log_path}'
+        if full and length_spec is not None and 'score' in res:
+            try:
+                res['length'] = _grade_lengths(fast, w, length_spec)
+            except (OSError, ValueError, TypeError, KeyError) as ex:
+                del res['score']
+                res['failed'] = f'could not grade --length-groups for {fast}: {ex}'
     res['seconds'] = round(time.time() - t0, 1)
     with lock:
         print(f'  seed {s}{" (full route)" if full else ""}: {_line(res)} '
@@ -386,7 +536,6 @@ def close_band(best):
     """The blocking (or joins_needed) band within which a seed is close to
     the best's count `best` (#1826): `CLOSE_BLOCKING`, or `CLOSE_FRACTION` of
     `best` rounded up where that is wider."""
-    import math
     if not isinstance(best, (int, float)) or best <= 0:
         return CLOSE_BLOCKING
     return max(CLOSE_BLOCKING, math.ceil(round(CLOSE_FRACTION * best, 9)))
@@ -495,10 +644,13 @@ def _line(res):
     q = sc.get('quality') or {}
     fp = (sc.get('blocking_by') or {}).get('floorplan')
     asm = (sc.get('blocking_by') or {}).get('assembly')
+    length = res.get('length')
     return (f"blocking {sc.get('blocking')} joins_needed {sc.get('joins_needed')} "
             + (f"floorplan {fp} " if fp is not None else '')
             + (f"assembly {asm} " if asm is not None else '')
-            + f"vias {q.get('vias')} copper_mm {q.get('copper_mm')} segments {q.get('segments')}")
+            + f"vias {q.get('vias')} copper_mm {q.get('copper_mm')} segments {q.get('segments')}"
+            + (f" length: {len(length['failed'])} failed, "
+               f"{len(length['unmeasured'])} unmeasured, {length['reason']}" if length else ''))
 
 
 def main(argv=None):
@@ -529,6 +681,9 @@ def main(argv=None):
                          "step) and rank them by that route: no level-2 pass. With --seeds S, the "
                          "full route of one seed by the chain, into s<S>_full_route/ (per-step "
                          "boards, chain.log, redo_commands.sh) and s<S>_full.kicad_pcb (#1592)")
+    ap.add_argument('--length-groups', metavar='JSON',
+                    help="board_score length groups to grade on --full or --confirm routes "
+                         "after joins and before via count. Leaves level 2 unchanged.")
     ap.add_argument('--jobs', type=int, default=1,
                     help='seeds routed at once (default 1: a judging route takes up to about '
                          '1.3 GB on a small board and 5 GB on a 350-part one)')
@@ -545,6 +700,14 @@ def main(argv=None):
               're-routes level-2 seeds at it. Pass one of them. Nothing was routed.',
               file=sys.stderr)
         return 2
+    length_spec = None
+    if a.length_groups is not None:
+        if not (a.full or a.confirm):
+            ap.error('--length-groups requires --full or --confirm')
+        try:
+            length_spec = _length_spec(a.length_groups)
+        except (OSError, ValueError, OverflowError) as ex:
+            ap.error(f'cannot read --length-groups {a.length_groups}: {ex}')
     run = os.path.dirname(os.path.abspath(a.judge))
     try:
         with open(a.judge, encoding='utf-8') as fh:
@@ -624,9 +787,9 @@ def main(argv=None):
     lock = threading.Lock()
     with ThreadPoolExecutor(max_workers=max(1, a.jobs)) as pool:
         results = list(pool.map(lambda s: judge_seed(run, s, steps, a.intent, lock, baseline,
-                                                     full=a.full), named))
-    from quick_score import judge_key
-    scored = sorted((r for r in results if 'score' in r), key=lambda r: judge_key(r['score']))
+                                                     full=a.full, length_spec=length_spec), named))
+    scored = _rank(results)
+    full = results if a.full else []
     failed = [r for r in results if 'failed' in r]
     # the quick/full spread is level 2's: a full route has none to settle
     close = [] if a.full else close_seeds(scored)
@@ -636,7 +799,9 @@ def main(argv=None):
     ranking = [r['seed'] for r in scored]
     if scored:
         print('judge_seeds: ranked by quick_score.judge_key (floorplan errors + assembly, '
-              'blocking, joins_needed, vias, copper_mm, segments)'
+              'blocking, joins_needed, '
+              + ('length coverage and failures, ' if a.full and length_spec else '')
+              + 'vias, copper_mm, segments)'
               + (', full route' if a.full else '') + ':')
         for r in scored:
             print(f"  seed {r['seed']}: {_line(r)}")
@@ -650,12 +815,15 @@ def main(argv=None):
                      + ('' if a.confirm is not None else ' (run --confirm close)')
                      if apart else "no other seed lies that close to the best"))
         b = scored[0]['seed']
-        print(f"judge_seeds: best seed {b}"
-              + (f" by the full route: keep its placement s{b}.kicad_pcb; its routed board is "
-                 f"s{b}_full.kicad_pcb" if a.full else
-                 f": keep its placement s{b}.kicad_pcb (never the --quick board)"
-                 + (f"; level 2 does not separate it from seed(s) "
-                    f"{', '.join(map(str, apart[1:]))}" if apart else '')))
+        if length_spec and not a.full:
+            print(f"judge_seeds: level 2 leader {b} before length grading")
+        else:
+            print(f"judge_seeds: best seed {b}"
+                  + (f" by the full route: keep its placement s{b}.kicad_pcb; its routed board is "
+                     f"s{b}_full.kicad_pcb" if a.full else
+                     f": keep its placement s{b}.kicad_pcb (never the --quick board)"
+                     + (f"; level 2 does not separate it from seed(s) "
+                        f"{', '.join(map(str, apart[1:]))}" if apart else '')))
     # the close seeds `--confirm close` leaves out, past its cap
     left = close[CONFIRM_MAX:] if a.confirm in (None, 'close') else []
     capped = (f"--confirm close takes at most {CONFIRM_MAX}, the {CONFIRM_MAX} best of the "
@@ -664,7 +832,7 @@ def main(argv=None):
     confirmed, best = [], (scored[0]['seed'] if scored else None)
     if scored and a.confirm is not None:
         pick = close[:CONFIRM_MAX] if a.confirm == 'close' else ranking[:int(a.confirm)]
-        if len(pick) < 2 and a.confirm == 'close':
+        if len(pick) < 2 and a.confirm == 'close' and not length_spec:
             print('judge_seeds: --confirm close: no other seed lies within the quick/full '
                   'spread of the best; nothing to confirm')
         else:
@@ -672,14 +840,18 @@ def main(argv=None):
                   f"route (--quick taken off every route step)" + (f": {capped}" if capped else ''))
             with ThreadPoolExecutor(max_workers=max(1, a.jobs)) as pool:
                 full = list(pool.map(lambda s: judge_seed(run, s, steps, a.intent, lock,
-                                                          baseline, full=True), pick))
-            confirmed = sorted((r for r in full if 'score' in r),
-                               key=lambda r: judge_key(r['score']))
+                                                          baseline, full=True,
+                                                          length_spec=length_spec), pick))
+            confirmed = _rank(full)
+            if length_spec and not confirmed:
+                best = None
             # a seed whose confirm route fails was still judged at level 2
             failed += [dict(r, stage='full-route confirm') for r in full
                        if 'failed' in r]
             if confirmed:
-                print('judge_seeds: confirmed ranking (full route, same key):')
+                print('judge_seeds: confirmed ranking (full route, '
+                      + ('length coverage and failures before vias' if length_spec else 'same key')
+                      + '):')
                 for r in confirmed:
                     print(f"  seed {r['seed']}: {_line(r)}")
                 best = confirmed[0]['seed']
@@ -717,6 +889,8 @@ def main(argv=None):
         # blocked at level 2 ([] at the 1-net band or with one seed in it)
         'not_separable': apart,
         'confirmed': [r['seed'] for r in confirmed],
+        **({'length': {str(r['seed']): r['length'] for r in full if 'length' in r}}
+           if length_spec else {}),
         'best': best}))
     return 4 if failed else 0
 
