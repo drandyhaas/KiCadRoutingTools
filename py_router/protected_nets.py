@@ -52,7 +52,7 @@ POWER_WIDTHS_KEY = "power_widths"
 #: 'input_nets'?, 'notes'?}} for the parts the agent classified, and
 #: {net: mA} for the current each net carries. The route step judges which
 #: pads of a power net carry current from the roles (power_paths.
-#: pads_without_current); the planners read a rail's current.
+#: pads_without_current).
 POWER_ROLES_KEY = "power_roles"
 NET_CURRENT_KEY = "net_current_ma"
 #: #1503: the pairs a route_diff step length-matched P to N, keyed by the P

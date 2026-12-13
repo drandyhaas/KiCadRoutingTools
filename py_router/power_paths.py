@@ -573,7 +573,7 @@ def net_currents_ma(components: Dict[str, ComponentInfo],
     straight from its pins (#1377). A source's rating is a limit, not a load,
     and is never added. Each ground net carries the sinks that have a pad on
     it, once each. ``get_power_net_recommendations`` turns these into widths;
-    ``save_power_analysis`` records them for the planners (a declared current).
+    ``save_power_analysis`` records them beside the classification.
     """
     net_currents: Dict[str, float] = {}
     charged: Set[Tuple[str, str]] = set()          # (sink ref, net)
@@ -820,8 +820,8 @@ def save_power_analysis(board_path: str, components: Dict[str, ComponentInfo],
     ``kicad_routing_tools``, carried down a chain by the project copy): the
     parts the agent classified (``power_roles``) and the current each net
     carries (``net_current_ma``). Every route step then judges which pads
-    carry current from this classification (``pads_without_current``), and
-    the planners read a rail's current from it. ``board`` (the GUI): into the
+    carry current from this classification (``pads_without_current``).
+    ``board`` (the GUI): into the
     live board's records instead."""
     from protected_nets import persist_power_analysis, pro_path_for_board
     currents = {n: round(float(ma), 1)

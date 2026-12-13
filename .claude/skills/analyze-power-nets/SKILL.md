@@ -203,9 +203,8 @@ current monitor `classify_component(components, 'U10', ComponentRole.
 CURRENT_SINK, current_rating_ma=1, supply_nets=['+3V3'])` makes its sense pins
 on the monitored rail branches; a series sense resistor in the power path is
 `PASS_THROUGH`, or its rail's load stops at it. When unsure, leave a part
-unclassified: unread pads carry current. The planners also read
-`net_current_ma` as a rail's declared current (a high-current rail is poured
-as a region of a plane layer). In a session that may not write files, skip
+unclassified: unread pads carry current. The record also keeps
+`net_current_ma`, the current each net carries. In a session that may not write files, skip
 this step: the route step then reads the automatic classification alone.
 
 ## Example Analysis Session
