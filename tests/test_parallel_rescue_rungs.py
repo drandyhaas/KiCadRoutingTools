@@ -64,6 +64,20 @@ def ladder(accept_first, raise_at, workers=4, rungs=5):
                               prep, search, accepts)
 
 
+class FakeToken:
+    made = []
+
+    def __init__(self):
+        self.stop = threading.Event()
+        FakeToken.made.append(self)
+
+    def cancel(self):
+        self.stop.set()
+
+
+TOKEN = threading.local()
+nr._cancel_api = lambda: (FakeToken, lambda t: setattr(TOKEN, 't', t))
+
 os.environ.pop('KRT_RESCUE_PAR_CHECK', None)
 nr._PAR_ABANDONED.clear()
 
@@ -126,6 +140,55 @@ got = nr._parallel_rungs(list(range(6)), 4, types.SimpleNamespace(tag='w'), type
                          lambda cfg, p, win: {'cfg': cfg}, lambda cfg, r: True)
 check('4. the first rung accepted preps no other rung', got == ({'cfg': 0}, 0) and prepped == [0],
       f'{got!r}, prepped {prepped}')
+
+# 5. a search still running when its rung is dropped is told to stop; the read ones are not
+FakeToken.made.clear()
+started, finished, seen = threading.Event(), threading.Event(), {}
+
+
+def prep5(cfg):
+    return (cfg, None, None, None, None)
+
+
+def search5(cfg, p, win):
+    tok = TOKEN.t
+    if cfg == F:
+        started.wait(5)                 # read only once rung F + 1 is running
+        return {'cfg': cfg}
+    if cfg == F + 1:
+        started.set()
+        seen['stopped'] = tok.stop.wait(5)
+        finished.set()
+    return {'cfg': cfg}
+
+
+got = nr._parallel_rungs(list(range(F + 2)), 4, types.SimpleNamespace(tag='w'), types.SimpleNamespace(), 1, None,
+                         prep5, search5, lambda cfg, r: cfg == F)
+finished.wait(10)
+check('5a. the accepted rung is rung F', got == ({'cfg': F}, F), repr(got))
+check('5b. the running dropped search is told to stop', seen.get('stopped') is True, repr(seen))
+check('5c. no read search is told to stop',
+      [t.stop.is_set() for t in FakeToken.made] == [False] * F + [False, True], [t.stop.is_set() for t in FakeToken.made])
+
+# 6. the real search stops at its next poll once its thread's token is cancelled
+sys.path.insert(0, os.path.join(ROOT, 'rust_router'))
+import grid_router                                                           # noqa: E402
+
+obs = grid_router.GridObstacleMap(1)
+rt = grid_router.GridRouter(via_cost=0, h_weight=1.0)
+far = [(10 ** 6, 10 ** 6, 0)]           # unreachable within the cap: the search runs to it
+_, free_its, _ = rt.route_multi(obs, [(0, 0, 0)], far, 20000)
+tok = grid_router.CancelToken()
+tok.cancel()
+grid_router.set_search_cancel(tok)
+try:
+    _, cut_its, _ = rt.route_multi(obs, [(0, 0, 0)], far, 20000)
+finally:
+    grid_router.set_search_cancel(None)
+_, after_its, _ = rt.route_multi(obs, [(0, 0, 0)], far, 20000)
+check('6a. a cancelled token stops the search at its first poll', cut_its == 1024, f'{cut_its} iterations')
+check('6b. no token: the search runs to its cap, also after a token is removed',
+      free_its == after_its == 20000, f'{free_its}, {after_its}')
 
 print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)

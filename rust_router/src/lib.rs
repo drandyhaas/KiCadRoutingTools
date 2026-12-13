@@ -27,6 +27,7 @@ mod prep_geom;
 mod ends_nbhd;
 mod lattice_route;
 mod geometry_kernels;
+mod cancel;
 
 pub use obstacle_map::GridObstacleMap;
 pub use router::GridRouter;
@@ -153,6 +154,8 @@ fn grid_router(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     m.add_class::<GridObstacleMap>()?;
     m.add_class::<GridRouter>()?;
+    m.add_class::<cancel::CancelToken>()?;
+    m.add_function(wrap_pyfunction!(cancel::set_search_cancel, m)?)?;
     m.add_class::<PoseRouter>()?;
     m.add_class::<ends_kernel::EndsKernel>()?;
     m.add_class::<prep_geom::PrepHits>()?;

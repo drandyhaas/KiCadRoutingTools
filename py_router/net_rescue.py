@@ -1365,6 +1365,22 @@ def _rung_pool(workers):
     return _RUNG_POOL
 
 
+def _cancel_api():
+    """(token class, install-on-this-thread) of grid_router's search cancel."""
+    import grid_router
+    return grid_router.CancelToken, grid_router.set_search_cancel
+
+
+def _cancellable(install, token, search, *args):
+    """Run `search` on this worker thread with `token` installed: once the
+    token is cancelled, its grid searches stop at their next poll."""
+    install(token)
+    try:
+        return search(*args)
+    finally:
+        install(None)
+
+
 def _rung_state(window, pcb_data):
     """What a rung's prep can change: the window's attributes (the base build
     writes the own-pad lift rows onto the board it is given) and the parent's
@@ -1401,7 +1417,9 @@ def _parallel_rungs(rungs, workers, window, pcb_data, net_id, stats,
     refused: most accepted calls take an early rung, and there speculation
     only adds the preps of rungs that are never read."""
     import copy
+    new_token, install = _cancel_api()
     pool = _rung_pool(workers)
+    tokens = {}                 # future -> CancelToken of its search
     inflight = _c.deque()       # (index, cfg, prep, future, state before prep)
     searched = None
     refused = 0
@@ -1415,11 +1433,13 @@ def _parallel_rungs(rungs, workers, window, pcb_data, net_id, stats,
             fut = item[3]
             if fut is None:
                 continue
-            # a queued search is cancelled; a running one finishes and is
-            # freed with its future (kept only for the check mode, which
-            # waits for it outside its timing)
-            if not fut.cancel() and keep:
-                _PAR_ABANDONED.append(fut)
+            # a queued search is cancelled; a running one is told to stop
+            # (its answer is never read) and is freed with its future (kept
+            # only for the check mode, which waits for it outside its timing)
+            if not fut.cancel():
+                tokens[fut].cancel()
+                if keep:
+                    _PAR_ABANDONED.append(fut)
         inflight.clear()
 
     def _ready(item):
@@ -1440,8 +1460,12 @@ def _parallel_rungs(rungs, workers, window, pcb_data, net_id, stats,
                 inflight.append((i, cfg, exc, None, snap))
                 i = len(rungs)
                 continue
-            fut = (None if p is None
-                   else pool.submit(search, cfg, p, copy.copy(window)))
+            fut = None
+            if p is not None:
+                token = new_token()
+                fut = pool.submit(_cancellable, install, token, search,
+                                  cfg, p, copy.copy(window))
+                tokens[fut] = token
             inflight.append((i, cfg, p, fut, snap))
             i += 1
             continue

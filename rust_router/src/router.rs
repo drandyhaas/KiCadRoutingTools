@@ -582,6 +582,12 @@ impl GridSearch {
             return SearchStep::IterationCap;
         }
         self.iterations += 1;
+        // an abandoned speculative search (cancel.rs); a thread with no
+        // token installed never stops here
+        if self.iterations % crate::cancel::CANCEL_POLL == 0
+            && crate::cancel::search_cancelled() {
+            return SearchStep::IterationCap;
+        }
         // #529 first-tranche reference snapshot (>= not ==: the boundary pop
         // may be a duplicate skip below, but iterations counts it either way).
         if self.iterations >= self.snapshot_at {
