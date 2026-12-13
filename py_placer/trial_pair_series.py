@@ -28,6 +28,7 @@ import sys
 from board_score import LENGTH_GROUP_KEYS, score_length
 from copy_board import copy_board
 from kicad_parser import parse_kicad_pcb
+from net_queries import literal_net_pattern
 from placement.reconcile import discover_mechanical, load_mechanical
 from placement.pair_series import junction_geometry, pair_junctions, split_reasons
 from reference_plane import reference_plane_report
@@ -143,7 +144,8 @@ def _trial(a, pcb, junction, refs, nets, spec, group, index, offset):
     # and explicitly require every member of this junction to be connected.
     connected = run('py_router/check_connected.py', routed, '--routed-only')
     row['checks']['routed_only'] = row['checks']['check_connected']
-    selected = run('py_router/check_connected.py', routed, '--nets', *nets)
+    selected = run('py_router/check_connected.py', routed, '--nets',
+                   *(literal_net_pattern(n) for n in nets))
     grades = score_length(str(routed), str(spec))['groups']
     row.update(board=str(routed), groups=grades)
     bad = [name for name, g in grades.items() if not g.get('pass') or g.get('missing_nets')]

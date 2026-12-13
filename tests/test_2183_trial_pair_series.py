@@ -119,7 +119,14 @@ def test_placement_scope():
                 (property "Reference" "{ref}" (at 0 0) (layer "F.SilkS"))
                 (pad "1" smd rect (at 0 0) (size 0.4 0.4) (layers "F.Cu") (net "OTHER")))
             """
+        # On the checker's glob channel, brackets must stay literal.
+        spec = d / 'groups.json'
+        groups = spec.read_text(encoding='utf-8')
+        for prefix in ('DPA', 'DPB'):
+            text = text.replace(prefix + '_', prefix + '[0]_')
+            groups = groups.replace(prefix + '_', prefix + '[0]_')
         src.write_text(text + ')', encoding='utf-8')
+        spec.write_text(groups, encoding='utf-8')
         log = d / 'manifest.sh'
         log.write_text('original', encoding='utf-8')
         env = dict(os.environ, REDO_MANIFEST=str(log), PLACEMENT_MANIFEST=str(log))
