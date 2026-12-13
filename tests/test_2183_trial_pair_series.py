@@ -62,6 +62,45 @@ def test_route_both_poses():
         assert [moved.footprints[r].y for r in result['refs']] == [17.6, 18.9]
 
 
+PADS = {'DPA_P': ['J1.1', 'C1.1'], 'DPA_N': ['J1.2', 'C2.1'],
+        'DPB_P': ['C1.2', 'J2.1'], 'DPB_N': ['C2.2', 'J2.2']}
+
+
+def test_named_chains():
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp)
+        src = _fixture(d)
+        named = dict(GROUP, mode='pin_pair', pads=PADS, max_mm=25)
+        (d / 'groups.json').write_text(json.dumps({'pair': named}), encoding='utf-8')
+        result = _run(src)
+        assert result['decision'] == 'keep'
+        for row in result['trials']:
+            chains = row['groups']['pair']['chains']
+            assert {k: v for leg in chains.values()
+                    for k, v in leg['measured_pads'].items()} == PADS
+            cmd = next(shlex.split(s) for s in row['commands'] if 'route_diff.py' in s)
+            assert '--diff-pair-intra-lane' in cmd
+            assert all(f'{net}={a}:{b}' in cmd for net, (a, b) in PADS.items())
+            assert row['checks']['check_drc'] == row['checks']['check_connected'] == 0
+
+
+def test_bad_named_chains():
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp)
+        src = _fixture(d)
+        partial = dict(PADS)
+        del partial['DPA_N']
+        for pads, why in [(partial, 'all four'), (dict(PADS, extra=['A.1', 'B.1']), 'all four'),
+                          (dict(PADS, DPB_N=['C2.99', 'J2.2']), 'C2.99 names 0'),
+                          (dict(PADS, DPB_N=['C2.2', 'C2.2']), 'named twice')]:
+            named = dict(GROUP, mode='pin_pair', pads=pads)
+            (d / 'groups.json').write_text(json.dumps({'pair': named}), encoding='utf-8')
+            check(PY + [TRIAL, src, d / 'trials', '--length-groups', d / 'groups.json',
+                        '--group', 'pair', '--layers', 'F.Cu', 'B.Cu', '--track-width', '0.15',
+                        '--diff-pair-gap', '0.25'], code=2, refuse=why)
+            assert not (d / 'trials').exists()
+
+
 def test_project_width_floor():
     with tempfile.TemporaryDirectory() as tmp:
         src = _fixture(Path(tmp))
@@ -182,6 +221,8 @@ def test_duplicate_group():
 
 if __name__ == '__main__':
     test_route_both_poses()
+    test_named_chains()
+    test_bad_named_chains()
     test_project_width_floor()
     test_lock_and_budget()
     test_other_group_and_reference()

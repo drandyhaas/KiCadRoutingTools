@@ -343,7 +343,10 @@ Write `wk/<run>/groups.json` (the format is in `py_placer/placement/grouping.py`
   pair's two parts in one group, and read the `pair_series` warnings.
   For an aligned pair with a declared chain budget, try
   `py_placer/trial_pair_series.py --help` on the placement before routing
-  those four nets. It tests both parts together, records actual routed
+  those four nets. With `mode: pin_pair`, name both pads on all four nets,
+  including the respective series pad. The trial passes these lanes to the
+  router and grades the saved paths independently of the AC matcher.
+  It tests both parts together, records actual routed
   margins and suggests a pose only after assembly, DRC, connectivity and
   length checks. Supply the placement intent and use `--require-reference`
   when plane continuity is required. Review the saved trial before reuse.

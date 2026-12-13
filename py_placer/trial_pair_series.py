@@ -3,7 +3,10 @@
 
 Run from the repository root on a placement before routing the selected
 nets. Supply a board_score length file and the name of a two-leg, two-net
-series group in total mode. Other groups in the file must also pass before
+series group. Use total mode or pin_pair with explicit pads for all four
+nets. Each named path must touch its series part. The matcher also has to
+pass its own checks, which may use total copper on older routers or under
+a binding KiCad skew rule. Other groups in the file must also pass before
 a suggestion is made. Each offset is an absolute displacement in mm from
 the input. The original pose is always tried first.
 
@@ -28,7 +31,7 @@ import sys
 from board_score import LENGTH_GROUP_KEYS, score_length
 from copy_board import copy_board
 from kicad_parser import parse_kicad_pcb
-from net_queries import literal_net_pattern
+from net_queries import literal_net_pattern, pin_pair_pads
 from placement.reconcile import discover_mechanical, load_mechanical
 from placement.pair_series import junction_geometry, pair_junctions, split_reasons
 from reference_plane import reference_plane_report
@@ -66,12 +69,26 @@ def _target(pcb, groups, name):
         if lo is not None and hi is not None and lo > hi:
             raise ValueError(f'{label}: min_mm exceeds max_mm')
     group = groups[name]
-    if group.get('mode', 'total') != 'total' or 'nets' in group or 'pads' in group:
-        raise ValueError('the trial group needs explicit chains in total mode')
+    if 'nets' in group or (group.get('mode') != 'pin_pair' and 'pads' in group):
+        raise ValueError('the trial group needs explicit chains and pads require pin_pair mode')
     for junction in pair_junctions(pcb)[0]:
         legs = [[pcb.nets[i].name for i in side] for side in zip(*junction.pair_nets)]
         if group.get('chains') in (legs, legs[::-1], [leg[::-1] for leg in legs],
                                    [leg[::-1] for leg in legs[::-1]]):
+            if group.get('mode') == 'pin_pair':
+                pads = group.get('pads')
+                if not isinstance(pads, dict) or set(pads) != {n for leg in legs for n in leg}:
+                    raise ValueError('pin_pair needs explicit pads for all four nets')
+                for pair in junction.pair_nets:
+                    for nid, ref in zip(pair, (junction.p_ref, junction.n_ref)):
+                        net = pcb.nets[nid].name
+                        names = pads[net]
+                        if not (isinstance(names, list) and len(names) == 2 and
+                                all(isinstance(s, str) and s for s in names)):
+                            raise ValueError(f'{net}: name two copper pads')
+                        endpoints = pin_pair_pads(pcb, nid, names)
+                        if ref not in {p.component_ref for p in endpoints}:
+                            raise ValueError(f'{net}: lane must include series part {ref}')
             return junction
     raise ValueError('chains do not describe one detected series junction')
 
@@ -134,7 +151,11 @@ def _trial(a, pcb, junction, refs, nets, spec, group, index, offset):
     # router create a project on the copy so KiCad sees the trial rules.
     row['project_rules'] = 'input' if a.board.with_suffix('.kicad_pro').is_file() else 'trial'
     preserve = ['--no-fix-drc-settings'] if row['project_rules'] == 'input' else []
-    if not run('py_router/route_diff.py', placed, routed, '--nets', *nets,
+    lanes = []
+    if group.get('mode') == 'pin_pair':
+        lanes = ['--diff-pair-intra-lane',
+                 *(f"{net}={':'.join(group['pads'][net])}" for net in nets)]
+    if not run('py_router/route_diff.py', placed, routed, '--nets', *nets, *lanes,
                *preserve, '--layers', *a.layers, '--track-width', a.track_width,
                '--diff-pair-gap', a.diff_pair_gap, '--diff-pair-intra-match',
                '--ac-couple-match', '--length-match-tolerance', group.get('tolerance_mm', 0.1),
