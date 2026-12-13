@@ -635,7 +635,9 @@ routed means routing it again.
 
 With explicit source and load pads and a millivolt budget on solid pours,
 use `py_tools/trial_power_crossing.py --help` on the power-routed finalist
-before routing a suspected signal crossing. Give each rail in the
+before routing a suspected signal crossing. A custom `zone_connection solid`
+rule is compatible with already solid pours and pads. Other connection
+overrides leave the result unresolved. Give each rail in the
 `check_power_drop` loads file a `max_drop_mv`. Compare the direct and
 alternate route reports, including the fill mesh and overloads, before
 choosing a board. This estimate cannot certify physical power delivery.

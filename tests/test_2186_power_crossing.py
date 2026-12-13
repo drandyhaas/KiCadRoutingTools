@@ -110,6 +110,39 @@ def test_checked_retry():
         assert not (d / 'missing/direct.kicad_pcb').exists()
 
 
+def test_solid_override():
+    with tempfile.TemporaryDirectory() as tmp:
+        board = _board(Path(tmp))
+        dru = board.with_suffix('.kicad_dru')
+
+        def result():
+            return measure(board, _model(), 0.25)['rails']['VDD']
+
+        control = result()
+        assert control['status'] == 'pass'
+        solid = """(version 1)
+(rule "connector" (condition "A.NetName == 'GND' && A.memberOfFootprint('C1')")
+  (constraint zone_connection solid))
+"""
+        dru.write_text(solid + '# (constraint zone_connection thermal)\n', encoding='utf-8')
+        assert result() == control
+        # A solid override cannot change an already solid connection, even
+        # on the watched net. An additional override can still invalidate it.
+        dru.write_text(solid.replace('GND', 'VDD'), encoding='utf-8')
+        assert result() == control
+        for clause in ('thermal_reliefs', 'thermal', 'none', 'solid thermal', '(min 1)', 'solid'):
+            rule = f'(rule "last" (constraint zone_connection {clause}))'
+            if clause == 'solid':
+                rule = rule[:-1]  # malformed rule container
+            dru.write_text(solid + rule, encoding='utf-8')
+            row = result()
+            assert row['status'] == 'unresolved' and 'custom' in row['reason']
+        dru.write_text(solid, encoding='utf-8')
+        board.write_text(board.read_text(encoding='utf-8').replace(
+            'connect_pads yes', 'connect_pads'), encoding='utf-8')
+        assert result()['status'] == 'unresolved'
+
+
 def test_no_fill_or_other_rail_regression():
     r = measure(t.BOARD, _model(), 0.25)['rails']['VDD']
     assert r['status'] == 'unresolved'
@@ -148,5 +181,6 @@ def test_no_fill_or_other_rail_regression():
 if __name__ == '__main__':
     test_recompute()
     test_checked_retry()
+    test_solid_override()
     test_no_fill_or_other_rail_regression()
     print('ALL PASS')

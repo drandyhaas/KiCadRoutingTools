@@ -55,14 +55,30 @@ def _loads(path):
 
 
 def _unsupported_fill(board):
-    # The parser does not resolve hatch geometry or custom pad-connection
-    # rules. Conservatively decline the whole board when either is present.
+    # Hatch geometry is outside the fill model.
     if re.search(r'\(\s*mode\s+"?hatch"?\s*\)', Path(board).read_text(encoding='utf-8')):
         return 'hatched fill is not modeled'
     rules = Path(board).with_suffix('.kicad_dru')
-    if rules.is_file() and re.search(r'\(\s*constraint\s+zone_connection\b',
-                                     rules.read_text(encoding='utf-8')):
-        return 'custom zone connection rules are not modeled'
+    if not rules.is_file():
+        return None
+    text = rules.read_text(encoding='utf-8')
+    if 'zone_connection' not in text:
+        return None
+    from design_rules import validate_dru_structure
+    from kicad_dru import _parse_nodes, _tokenize
+    try:
+        validate_dru_structure(text)
+    except ValueError as exc:
+        return f'invalid custom rules: {exc}'
+    # measure() independently requires solid zones and solid pad connections.
+    # An override to solid is therefore a no-op, whatever its scope. Inspect
+    # every clause, including repeated constraints, without guessing which
+    # conditions KiCad will match or interpreting comments as rules.
+    for rule in _parse_nodes(_tokenize(text)):
+        for clause in rule[2:]:
+            if (clause[:2] == ['constraint', 'zone_connection']
+                    and clause[2:] != ['solid']):
+                return f'custom zone connection in rule {rule[1]!r} is not modeled'
 
 
 def measure(board, model, mesh):
