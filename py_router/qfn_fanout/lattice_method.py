@@ -59,8 +59,9 @@ out of the pads on the pads' layer, no via, in the pins' order, the two cut flus
 straight start (each cut at its first bend), never inside the pads (qfn_lattice.leave_pairs_to_route); a pair whose
 legs must cross keeps each leg cut at its own first bend -- the route after couples the pair from there, the hand and
 the layer its destination asks included; a pair dived with its vias side by side, its legs not crossing, is kept as
-laid.
-``fanout_paths``' ``pairs_left_to_route`` names them.
+laid -- unless its destination stands in front of it on the pads' layer, the room there open (lattice_qfn
+FRONT_FLAT): such a pair is held on the pads' layer and left to the route. ``fanout_paths``' ``pairs_left_to_route``
+names them, ``pairs_kept_as_laid`` the dived pairs kept.
 
 PARTNERS: a part and its SATELLITE -- another surface-mount row part the lattice models, on the same side and apart
 from it (their pads' boxes do not meet) by no more than PARTNER_GAP, the room between the two no more than PARTNER_ROOM
@@ -175,6 +176,7 @@ def _say(ref):
                     + (f", still open {len(r['open'])}" if r.get('open') else '')
                     + (f", pairs {r['pairs_together']}/{r['pairs']} as pairs" if r.get('pairs') else '')
                     + (f", {len(r['pairs_left_to_route'])} left to the route as stubs" if r.get('pairs_left_to_route') else '')
+                    + (f", {len(r['pairs_kept_as_laid'])} kept as laid, dived by vias side by side" if r.get('pairs_kept_as_laid') else '')
                     + ((', rungs kept ' + '; '.join(f"{g['sizes']} on {g['nets']} lane(s)" for g in r['rungs']))
                        if r.get('rungs') else '')
                     + (f", {len(r['class_lanes'])} lane(s) laid again at a class clearance" if r.get('class_lanes') else '')
@@ -1321,6 +1323,12 @@ def _rungs_kept(ctx, ref, res):
     return rungs_kept
 
 
+def _kept_as_laid(v):
+    """pair record `v` is kept as the lattice laid it (qfn_lattice.kept_as_laid: dived by vias side by side) --
+    reported apart from the pairs as pairs, which it may not be (a pair on another layer than its destination's)"""
+    return _lattice_modules()[0].kept_as_laid(v)
+
+
 def _note_laid(ref, res, stubbed, still, rungs_kept, why, secs, lat_secs, **more):
     """part `ref`'s path, as the lattice laid it (`res`, _ladder's), into LAST_PARTS"""
     rep = res['rep']
@@ -1333,6 +1341,8 @@ def _note_laid(ref, res, stubbed, still, rungs_kept, why, secs, lat_secs, **more
               pairs=len(pairs), pairs_together=sum(1 for v in pairs.values() if v.get('ok') and v.get('together')),
               pairs_apart=sorted(n_ for n_, v in pairs.items() if not (v.get('ok') and v.get('together'))),
               pairs_left_to_route=sorted(n_ for n_, v in pairs.items() if v.get('drawn') == 'stubs'),
+              pairs_kept_as_laid=sorted(n_ for n_, v in pairs.items() if v.get('nets') and v.get('drawn') != 'stubs'
+                                        and _kept_as_laid(v)),
               escalated=rungs_kept[0]['sizes'] if rungs_kept else None, rungs=rungs_kept, grid=res['grid'],
               sizes=dict(res['sizes']), clearance=res['took'],
               supply_left=list(rep['supply'].get('left') or ()),

@@ -32,7 +32,8 @@ leg's stub alone, out of its pad on the pads' layer along its pin's way out, no 
 the two cut FLUSH -- at one depth, the shorter leg's straight start (each leg cut at its first bend), never inside the
 pads (_flush) -- but a pair whose legs must cross, each leg cut at its own first bend; and the route after couples it
 from there, its hand and its destination's layer included (its record: 'drawn' 'stubs', 'stub_mm' the depth past the
-pads' middle). The one pair kept as laid is one dived with its vias side by side, its legs not crossing.
+pads' middle). The one pair kept as laid is one dived with its vias side by side, its legs not crossing, its
+destination not standing in front of it on the pads' layer (lattice_qfn.FRONT_FLAT: such a pair is held flat).
 
 The output carries every lane's copper and the supply copper (the supply pins' vias and straps, the rails' ways). A
 via the lattice lays in a pad or a paste opening of its net is declared filled and capped (IPC-4761 Type VII,
@@ -183,8 +184,10 @@ def lay_part(board, ref, rules, partners=None, ends=None, plan=False, cap_room=F
 
 def kept_as_laid(v):
     """a pair (its lay_part record `v`) whose copper is kept as the lattice laid it: laid together, both legs diving by
-    vias side by side, its legs not crossing -- every other pair is left to the route (leave_pairs_to_route)"""
-    return bool(v.get('together') and v.get('vias') == 'side by side' and not v.get('crossed') and not v.get('legs_cross'))
+    vias side by side, its legs not crossing, its destination not in front of it on the pads' layer (lattice_qfn
+    FRONT_FLAT: the route reaches that with no via) -- every other pair is left to the route (leave_pairs_to_route)"""
+    return bool(v.get('together') and v.get('vias') == 'side by side' and not v.get('crossed') and not v.get('legs_cross')
+                and not v.get('dest_in_front'))
 
 
 def leave_pairs_to_route(rep, cop):

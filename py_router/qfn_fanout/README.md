@@ -228,8 +228,17 @@ layer its destination asks. A lattice that carried the legs on to its boundary
 left the route no room in front of a near destination (a series resistor, an
 ESD part), committed a hand the route could not cross back, or crossed the legs
 with vias the route then could not use. The one pair kept as laid is one the
-lattice dived with its vias side by side, its legs not crossing.
-`fanout_paths`' `pairs_left_to_route` names the pairs left so.
+lattice dived with its vias side by side, its legs not crossing -- but not a
+pair whose destination stands in front of it on the pads' layer: its two
+destination pads on that layer alone, ahead of its face within 45 degrees of
+its pins' way out, and no pad of another net in the strip from its pads to
+them (as wide as its legs, a track and a clearance either side). Such a pair's
+legs are held on the pads' layer and the pair is left to the route: a dive put
+two vias between it and a destination the route reaches with none, and the
+route laid its launch against them. A pair whose legs must cross is not held.
+`fanout_paths`' `pairs_left_to_route` names the pairs left so, and
+`pairs_kept_as_laid` the dived pairs kept (the path line says `N kept as
+laid`).
 
 **Partners.** A part and its *satellite* are laid together, in the first
 `qfn_fanout` step that lays either: another surface-mount row part the lattice
