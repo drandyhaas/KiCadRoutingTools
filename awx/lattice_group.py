@@ -217,6 +217,27 @@ def answer_in_place(c_, fld, walls):
     return left
 
 
+def change_place(R, leg, want, R2=None, berth_via=None, holds=None):
+    """VIA MUST HAVE ROOM: whether lane `leg`, its end at array R on another layer than its other end's (`want`), has a
+    place for that change of layer where the lane is too short for one between its two parts (FL.short_len): the via
+    of one of its two ends, where the lanes' route changes such a lane's layer (whole_solve's via ends), the end's run
+    past that via moved onto the other end's layer standing where no other lane HOLDS it (FL.run_takes). A lane holds
+    a layer at an end where its two ends both stand on it (`holds(R_, lane, L)`): it cannot leave it there for another,
+    where a lane on two layers, or one that leaves on it and arrives on another, may. Its other end is another array's
+    route (`R2`), or the end taken at a row part (`berth_via`: whether it has a via of its own -- such a via is a place).
+    An end not laid yet is read as one. A lane whose every such run lies over a lane holding the layer it must take
+    has none: no plan lays it"""
+    here = R.routes.get(leg)
+    if here is None or want is None:
+        return True
+    h = (lambda R_: None) if holds is None else (lambda R_: (lambda o, L: holds(R_, o, L)))
+    if FL.run_takes(R, leg, want, h(R)):
+        return True
+    if R2 is not None:
+        return leg not in R2.routes or FL.run_takes(R2, leg, here['exit'][0], h(R2))
+    return berth_via is None or bool(berth_via)
+
+
 def frame_pads(fp):
     """the two pads of footprint `fp` that place a bus's own frame (group.json's 'frame'): the first and the last by
     number of the pads a number names alone. The step's reader (group_ends.bus_stage) finds each again by its number,
@@ -834,6 +855,28 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
             r2 = R2.routes.get(key_name(k)) if R2 is not None else None
             return r2 is not None and r2['via'] is None
 
+        name_k = {key_name(k_): k_ for k_ in mine}
+
+        def holds(R_, o, L):
+            """lane `o` holds layer L at array R_ (change_place): it leaves R_ on L, and its other end -- a row part's
+            end taken, else its route at the other array -- stands on L too"""
+            k_ = name_k.get(o)
+            r_ = R_.routes.get(o)
+            if k_ is None or r_ is None or r_['exit'][0] != L:
+                return False
+            if R_ is R:
+                return want[k_] == L
+            r0_ = R.routes.get(o)
+            return r0_ is not None and r0_['exit'][0] == L
+
+        def change_site(k):
+            """change_place of lane k here, against its other end as it stands: another array's route, or the end taken
+            at a row part"""
+            o = 1 - e
+            R2 = arrays.get(pads[k][o].component_ref) if (o == 0 or arr_bus[k[0]]) else None
+            b_ = berth.get(k) if R2 is None else None
+            return change_place(R, key_name(k), want[k], R2, None if b_ is None else b_['via'] is not None, holds)
+
         ex_at = [None, None, None]      # (the routes' version; each lane's exit at it; what the faces' counts count at it)
         face_of = R.face_of
 
@@ -1304,6 +1347,10 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                     v += FL.TIGHT * asks_           # (each change of layer asked of a lane with no room for one)
                     if want[k] is not None and ek[0] != want[k] and (ek[2] == 0 or far_rigid(k)):
                         v += FL.FRONT2 - FL.TIGHT   # (...its ends on two layers and one of them rigid: no way to lay it)
+                    elif want[k] is not None and ek[0] != want[k] and not change_site(k):
+                        # (...and VIA MUST HAVE ROOM: no place for its change -- each via end's run lies where another
+                        # lane holds the layer it must take -- what must not be)
+                        nblk += 1
                 fine += ALIGN_MM * abs(circ(R, ek[1], tgt[k])) + R.step * len(R.routes[key_name(k)]['pts'])
             # (the lanes out of order on one layer, every two of them at once: circ's own operations on arrays, the
             # pairs in the order the lanes stand in `mine`)
@@ -1759,9 +1806,11 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                    if meet else ''))
         if FL.SHORT:
             nr_ = sorted({tuple(sorted((key_name(k), key_name(j)))) for k in mine for j in room2(k)})
+            nv_ = [key_name(k) for k in mine if short2(k) and E[k][2] and not far_rigid(k) and not change_site(k)]
             log(f'     lanes too short for a change of layer (their two parts under {FL.short_len(rules):.2f} mm apart): '
-                f'{sum(1 for k in mine if tight(k))}; with ends on two layers: {[key_name(k) for k in mine if short2(k)][:12]}; '
-                f'out of order on one layer with one of them -- crossings with no room: {len(nr_)} {nr_[:8]}; '
+                f'{sum(1 for k in mine if tight(k))}; with ends on two layers: {[key_name(k) for k in mine if short2(k)][:12]}'
+                + (f', of them with no place for the change (what must not be): {nv_[:12]}' if nv_ else '')
+                + f'; out of order on one layer with one of them -- crossings with no room: {len(nr_)} {nr_[:8]}; '
                 f'asked for a change some other way (a blocked front, a part in the way, a pair\'s hands): '
                 f'{[key_name(k) for k in mine if ask2(k)][:12]}')
         if WY is not None:
