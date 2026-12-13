@@ -114,6 +114,11 @@ PLAN_TARGETS = 0
 # coupling the pair from there -- but for a pair dived with its vias side by side, its legs not crossing, kept as laid.
 # 0 off)
 PAIRS = 1
+# (A PAIR WHOSE DESTINATION STANDS IN FRONT ON THE PADS' LAYER -- dest_in_front: its legs held on the pads' layer (hold),
+# and never kept as laid dived by vias (qfn_lattice.kept_as_laid): a dive put two vias between the pair and a
+# destination the route reaches with none, and the route after laid its launch against them. A pair whose legs must
+# cross (its pins stand the other way round from its destination) is not held: its crossing stays the lattice's. 0 off)
+FRONT_FLAT = 1
 PAIR_X = 50.0           # (a pair out on two layers, apart, another lane between, in the other order: in a lane's exit's
 #                         price, as lattice_ends prices a pair's tips apart; in the state's worth, what must not be)
 PAIR_ROOM = 5.0         # (a pair's first leg's exit with no free point beside it, on the side its mate must stand)
@@ -222,6 +227,26 @@ class End:
         self.component_ref, self.global_x, self.global_y, self.layers, self.face = ref, x, y, [layer], face
 
 
+def _seg_box_dist(s0, s1, p):
+    """how far segment s0-s1 stands from pad p's copper box (its size square to the board: 0 where they meet)"""
+    hx, hy = p.size_x / 2, p.size_y / 2
+    x0, y0, x1, y1 = p.global_x - hx, p.global_y - hy, p.global_x + hx, p.global_y + hy
+
+    def pt_box(q):
+        return math.hypot(max(x0 - q[0], 0.0, q[0] - x1), max(y0 - q[1], 0.0, q[1] - y1))
+
+    def pt_seg(q):
+        vx, vy = s1[0] - s0[0], s1[1] - s0[1]
+        L2 = vx * vx + vy * vy
+        t = 0.0 if L2 < 1e-12 else max(0.0, min(1.0, ((q[0] - s0[0]) * vx + (q[1] - s0[1]) * vy) / L2))
+        return math.hypot(q[0] - s0[0] - t * vx, q[1] - s0[1] - t * vy)
+    # (the segment crosses the box: sampled along it at a tenth of the box's smaller side)
+    n = max(2, int(math.hypot(s1[0] - s0[0], s1[1] - s0[1]) / max(1e-3, min(hx, hy) / 5)) + 1)
+    if any(pt_box((s0[0] + (s1[0] - s0[0]) * i / n, s0[1] + (s1[1] - s0[1]) * i / n)) == 0.0 for i in range(n + 1)):
+        return 0.0
+    return min([pt_box(s0), pt_box(s1)] + [pt_seg(c) for c in ((x0, y0), (x0, y1), (x1, y0), (x1, y1))])
+
+
 def hand(d, p, n):
     """the side of the way d a pair's P stands on beside its N (points p, n): +1 / -1 (lattice_ends.hand_sign's), 0
     where neither. Two tracks laid side by side keep it all along: a pair's legs leave the lattice with the hand they
@@ -293,6 +318,7 @@ class QfnLanes:
         self.pair_apart = {}                        # (a pair of two lanes here whose pins do not stand side by side)
         self.left_to_route = {}                     # (a pair in a stacked twin's room: what its legs leave to the route)
         self.hold = {}                              # (...and the layer its legs leave on, the pads')
+        self.front_flat = set()                     # (a pair whose destination stands in front on the pads' layer)
         self.front_for, self._front = {}, {}         # (lay_pair: a first leg -> its mate, kept off the mate's front)
         if PAIRS:
             self.read_pairs(pcb, rules)
@@ -602,8 +628,49 @@ class QfnLanes:
                     self.left_to_route[key] = left
                 h = hp
                 self.hold[pn] = self.hold[nn] = R.pad_layer
+            elif FRONT_FLAT and h * hp >= 0 and self.dest_in_front(pn, nn):
+                # (A PAIR WHOSE DESTINATION STANDS IN FRONT, ON THE PADS' LAYER: no via takes it down -- its legs are
+                # held on the pads' layer, in their pins' order; a pair whose legs must cross is not held)
+                self.hold[pn] = self.hold[nn] = R.pad_layer
+                self.front_flat.add(key)
             self.pair_sg[key] = -h
             self.pair_swap[key] = h * hp < 0
+
+    def dest_in_front(self, pn, nn):
+        """pair (pn, nn)'s destination STANDS IN FRONT OF IT ON THE PADS' LAYER: each leg's destination a bare pad on the
+        pads' layer alone (pad_dest: of a part with no lattice of its own, undrilled) and ahead of the pair's face, out of
+        the part past the pair's pads, no farther to the side than ahead (its bearing from the pair's pins within 45
+        degrees of their way out), and THE ROOM IN FRONT open: no pad of another net with copper on the pads' layer
+        within the pair's way there -- the strip from the pair's pads' outer edge to its destination, as wide as its two
+        legs and a track and a clearance either side. A leg then reaches it on the pads' layer going out of the part,
+        with no turn back along the face and nothing to pass, so a via would take the pair down only for the route to
+        bring it back up"""
+        R = self.R
+        if self.pad_dest.get(pn) != R.pad_layer or self.pad_dest.get(nn) != R.pad_layer:
+            return False
+        a, b = self.pad[pn], self.pad[nn]
+        d = RE._NRM[R.pin_face[a.pad_number]]
+        mx, my = (a.global_x + b.global_x) / 2, (a.global_y + b.global_y) / 2
+        # (the pads' outer edge along the way out: the destination stands past it)
+        edge = max((abs(d[0]) * p.size_x + abs(d[1]) * p.size_y) / 2 for p in (a, b))
+        for q in (self.dest[pn], self.dest[nn]):
+            ahead = (q.global_x - mx) * d[0] + (q.global_y - my) * d[1]
+            side = abs((q.global_x - mx) * d[1] - (q.global_y - my) * d[0])
+            if ahead <= edge or side > ahead:
+                return False
+        # (the room in front: the strip from the pads' edge to the destination's middle)
+        qp, qn = self.dest[pn], self.dest[nn]
+        s0 = (mx + edge * d[0], my + edge * d[1])
+        s1 = ((qp.global_x + qn.global_x) / 2, (qp.global_y + qn.global_y) / 2)
+        half = math.hypot(a.global_x - b.global_x, a.global_y - b.global_y) / 2 + self.rules['track'] + self.rules['clearance']
+        nets = {self.nid[pn], self.nid[nn]}
+        for fp in self.pcb.footprints.values():
+            for p in fp.pads:
+                if p.net_id in nets or p.pad_type == 'np_thru_hole' or not (p.drill or R.pad_layer in p.layers):
+                    continue
+                if _seg_box_dist(s0, s1, p) < half - 1e-9:
+                    return False
+        return True
 
     def arrival_hand(self, pn, nn):
         """the hand (hand()) pair (pn, nn)'s legs arrive at their destinations with, laid side by side: the way they
@@ -2000,6 +2067,8 @@ class QfnLanes:
                     rec['legs_cross'] = hand(RE._NRM[R.face_of[R.routes[self.name[pn]]['exit'][1]]], *xy_) * self.pin_hand[key] < 0
             if key in self.left_to_route:
                 rec['left_to_route'] = list(self.left_to_route[key])
+            if key in self.front_flat:
+                rec['dest_in_front'] = True
             rec['ok'] = st_ is None
             if st_ or not rec['together']:
                 note = self.pair_note.get(key)
@@ -2010,12 +2079,14 @@ class QfnLanes:
         return out
 
     def legs(self):
-        """{lane: {'net_id', 'pin', 'pad' [x, y], 'layer', 'reach', 'dir'}} for every leg of a pair both of whose nets
+        """{lane: {'net_id', 'pin', 'pad' [x, y], 'layer', 'reach', 'dir', 'pad_out', 'pad_across'}} for every leg of a
+        pair both of whose nets
         are lanes here (laid as one, or as two lanes): its pad, the pads' layer, and how far along its copper from
         the pad's middle its STUB reaches -- to its ball, then on out to the depth its face's fan puts the first
         row of vias (its straight start's end, QfnArray._start_seg, read whether or not a face's plan released it)
         -- the copper it keeps where its pair is left to the route (qfn_lattice.leave_pairs_to_route); `dir` its
-        pin's way out of the part, (x, y)"""
+        pin's way out of the part, (x, y); `pad_out` how far its pad's copper reaches from its middle along `dir`,
+        `pad_across` how wide it stands across it (None for a pad of another shape, or not square to the part)"""
         R, out = self.R, {}
         for pn, nn in list(self.pairs) + list(self.pair_apart.values()):
             for k in (pn, nn):
@@ -2025,6 +2096,12 @@ class QfnLanes:
                 d = RE._NRM[f]
                 reach = math.hypot(b[0] - p.global_x, b[1] - p.global_y) + max(
                     0.0, R.geo['r0'][f] + R.fans[f][3] - abs((b[0] - R.c[0]) * d[0] + (b[1] - R.c[1]) * d[1]))
+                # (the pad's copper: how far it reaches out from its middle along the pin's way out, and how wide it
+                # stands across it -- read only for a plain pad square to the part, whose copper holds a straight
+                # track from its middle out to its edge)
+                plain = p.shape in ('rect', 'roundrect', 'oval', 'circle') and not (getattr(p, 'rect_rotation', 0.0) or 0.0)
                 out[k] = dict(net_id=self.nid[k], pin=p.pad_number, pad=[p.global_x, p.global_y], layer=R.pad_layer,
-                              reach=round(reach, 6), dir=list(d))
+                              reach=round(reach, 6), dir=list(d),
+                              pad_out=round((abs(d[0]) * p.size_x + abs(d[1]) * p.size_y) / 2, 6) if plain else None,
+                              pad_across=round(abs(d[1]) * p.size_x + abs(d[0]) * p.size_y, 6) if plain else None)
         return out

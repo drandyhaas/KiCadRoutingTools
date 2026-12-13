@@ -2052,6 +2052,31 @@ the same copper; on the 14 pair benches, over the same three draws, 43.7 of the
 one bench, q48p4dp/conn:2, leaves 0 to 3 open from draw to draw either way),
 with 689 vias a draw (698).
 
+The two stubs are then cut flush (`_flush`): at one depth along the pins'
+way out, the shorter of the two straight starts, never inside the pads. Each
+leg cut at its own bend left the ends staggered -- one leg bending at its pad
+to close on its mate, the other running on -- and route_diff read the pair's
+hand from the slanted line between them (a false polarity mismatch: a pair
+left uncoupled), or laid one leg across the tip of the other's longer stub (a
+clearance fault). A pair whose legs must cross keeps each leg's own first
+bend, where the lattice began the crossing the route must make. Over the same
+three draws, 43.7 of the 47 pairs route coupled a draw (the same), 2.3 nets are
+left open a draw (1.7; q48p4dp/conn:2 leaves 0 to 3 open from draw to draw
+either way), with 674 vias a draw (689).
+
+A pair whose destination stands in front of it on the pads' layer is held on
+that layer (`lattice_qfn.FRONT_FLAT`, `QfnLanes.dest_in_front`): both
+destination pads on the pads' layer alone, ahead of the pair's face past its
+pads within 45 degrees of its pins' way out, and the room in front open -- no
+pad of another net with copper on that layer within the strip from the pair's
+pads to them, its legs' span and a track and a clearance either side wide. It
+is never kept as laid dived (`kept_as_laid`): a dive put two vias between the
+pair and a destination the route reaches with none, and route_diff's bare-pad
+target swap laid an inner-layer stub against the partner's via. A pair whose
+legs must cross is not held. On the 14 pair benches, over the same three
+draws, 43.7 pairs route coupled a draw (the same), 2.3 nets are left open a
+draw, with 669 vias a draw.
+
 ### Building the zynq article
 
 The second bench is built from a public board: `ZYNQ7020_AD9364_V2` from

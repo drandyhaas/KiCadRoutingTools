@@ -216,14 +216,29 @@ The stub fanout is the backup, part by part:
 **Differential pairs are left to the route.** The lattice plans a pair whose
 pins stand side by side as one unit, and every other lane is laid round that
 plan, but the pair's copper is only its legs' stubs: out of the pads on the
-pads' layer as far as each leg's straight start, cut at its first bend, no via,
-the legs in their pins' order. `route_diff.py` then couples the pair from its pins, with the hand and the
+pads' layer, no via, the legs in their pins' order, both cut at one depth along
+the pins' way out -- the shorter leg's straight start (each leg cut at its
+first bend), never inside the pads (a shorter one runs on to the pads' outer
+edge, a track wholly in its own pad) -- so the two ends stand abreast. Cut at two depths, the line between the ends slanted,
+and the route read a hand the pins do not have, or laid one leg across the tip
+of the other's longer stub. A pair whose legs must cross (its pins stand the
+other way round from its destination) keeps each leg cut at its own first
+bend, where the lattice began the crossing. `route_diff.py` then couples the pair from its pins, with the hand and the
 layer its destination asks. A lattice that carried the legs on to its boundary
 left the route no room in front of a near destination (a series resistor, an
 ESD part), committed a hand the route could not cross back, or crossed the legs
 with vias the route then could not use. The one pair kept as laid is one the
-lattice dived with its vias side by side, its legs not crossing.
-`fanout_paths`' `pairs_left_to_route` names the pairs left so.
+lattice dived with its vias side by side, its legs not crossing -- but not a
+pair whose destination stands in front of it on the pads' layer: its two
+destination pads on that layer alone, ahead of its face within 45 degrees of
+its pins' way out, and no pad of another net in the strip from its pads to
+them (as wide as its legs, a track and a clearance either side). Such a pair's
+legs are held on the pads' layer and the pair is left to the route: a dive put
+two vias between it and a destination the route reaches with none, and the
+route laid its launch against them. A pair whose legs must cross is not held.
+`fanout_paths`' `pairs_left_to_route` names the pairs left so, and
+`pairs_kept_as_laid` the dived pairs kept (the path line says `N kept as
+laid`).
 
 **Partners.** A part and its *satellite* are laid together, in the first
 `qfn_fanout` step that lays either: another surface-mount row part the lattice
