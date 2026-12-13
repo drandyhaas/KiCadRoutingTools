@@ -5211,7 +5211,7 @@ def regrade_ac_chains(rows, pcb_data):
     spans differ between the sides and are not in the skew. In place."""
     from chain_length import pair_chain_skew
     for r in rows:
-        m = pair_chain_skew(pcb_data, r['p_nets'], r['n_nets'])
+        m = pair_chain_skew(pcb_data, r['p_nets'], r['n_nets'], pads=r.get('pads'))
         st = r.get('status')
         r['matcher_status'] = st
         r['matcher_skew_mm'] = r.get('skew_mm')
@@ -5519,7 +5519,8 @@ def _ac_member_unrouted_reason(diag):
 
 
 def apply_ac_coupled_length_matching(xnet, routed_results, config, pcb_data,
-                                     pair_diagnostics=None):
+                                     pair_diagnostics=None, *, pads=None,
+                                     original_segment_ids=None, original_via_ids=None):
     """End-to-end length-match one AC-coupled XNet (issue #196).
 
     Matches the concatenated P conductor (the sum of every member pair's P net)
@@ -5550,6 +5551,8 @@ def apply_ac_coupled_length_matching(xnet, routed_results, config, pcb_data,
     | 'no-room-for-meanders' | 'member-not-routed' |
     'member-deferred-<why>'}.
     """
+    if pads is not None and (original_segment_ids is None or original_via_ids is None):
+        raise ValueError('AC lane measurement needs original segment and via IDs')
     tol = config.length_match_tolerance
     name = "+".join(xnet.base_names)
 
@@ -5589,9 +5592,34 @@ def apply_ac_coupled_length_matching(xnet, routed_results, config, pcb_data,
     # compensated summation, so a float sum differs by an ULP or two between
     # KiCad's bundled python and the system one -- enough to flip a decision
     # made from it and make routing depend on the interpreter.
-    total_p = math.fsum(md['p_len'] for md in members)
-    total_n = math.fsum(md['n_len'] for md in members)
-    delta = abs(total_p - total_n)
+    def measure_lanes():
+        # #2177: measure what the writer would ship, preserving original stubs.
+        # The trial must not publish the meanders to the live board or caches.
+        from copy import copy
+        from routing_common import sync_pcb_data_segments
+        from chain_length import pair_chain_skew
+        trial = copy(pcb_data)
+        sync_pcb_data_segments(trial, routed_results, original_segment_ids,
+                               original_via_ids=original_via_ids)
+        return pair_chain_skew(trial, xnet.p_net_ids, xnet.n_net_ids, pads=pads)
+
+    if pads is not None:
+        lane = measure_lanes()
+        if lane['skew_mm'] is None:
+            missing = lane['p']['unjoined_nets'] + lane['n']['unjoined_nets']
+            return _rec(None, 'not-matchable', 'unjoined lane: ' + ', '.join(missing))
+        for md in members:
+            for side in ('p', 'n'):
+                net = pcb_data.nets[md[f'{side}_net_id']].name
+                length = lane[side]['net_mm'][net]
+                md[f'{side}_len'] = length
+                md[f'{side}_stub'] = length - md[f'{side}_routed'] - md[f'{side}_die']
+        total_p, total_n = lane['p']['track_mm'], lane['n']['track_mm']
+        delta = lane['skew_mm']
+    else:
+        total_p = math.fsum(md['p_len'] for md in members)
+        total_n = math.fsum(md['n_len'] for md in members)
+        delta = abs(total_p - total_n)
     bridges = ", ".join(xnet.bridge_refs)
     print(f"    AC-couple {name}: end-to-end P={total_p:.3f}mm, N={total_n:.3f}mm, "
           f"delta={delta:.3f}mm (coupled via {bridges})")
@@ -5660,6 +5688,16 @@ def apply_ac_coupled_length_matching(xnet, routed_results, config, pcb_data,
     new_total_s = (total_p if S == 'p' else total_n) + added_total
     new_total_l = total_n if S == 'p' else total_p
     new_delta = abs(new_total_l - new_total_s)
+    if pads is not None and snapshots:
+        # Extra copper can be off the requested path. Keep a trial only
+        # when both paths still measure and the actual skew improved.
+        lane = measure_lanes()
+        new_delta = lane['skew_mm']
+        if new_delta is None or new_delta >= delta:
+            for res_obj, orig_segs in snapshots.values():
+                res_obj['new_segments'] = orig_segs
+            return _rec(delta, 'unmatched', 'meanders-did-not-improve-lane')
+        added_total = lane[S]['track_mm'] - (total_p if S == 'p' else total_n)
     if added_total > tol and new_delta >= delta:
         # Mirror intra-pair's guard: a matching pass never degrades the board.
         # End-to-end compare only -- the phase-2 spill member is deliberately
@@ -5669,7 +5707,7 @@ def apply_ac_coupled_length_matching(xnet, routed_results, config, pcb_data,
         print(f"    AC-couple {name}: meanders would increase end-to-end delta "
               f"({new_delta:.3f}mm >= {delta:.3f}mm), reverting")
         return _rec(delta, 'unmatched', 'meanders-would-worsen')
-    if added_total <= tol:
+    if added_total <= tol and not (pads is not None and snapshots):
         print(f"    AC-couple {name}: could not fit end-to-end meanders "
               f"(residual delta={delta:.3f}mm)")
         return _rec(delta, 'unmatched', 'no-room-for-meanders')

@@ -5447,13 +5447,20 @@ def recorded_chain_groups(path, pcb_data):
     return out
 
 
-def chain_skew_row(pcb_data, ch):
+def chain_skew_row(pcb_data, ch, reasons=None):
     """One recorded chain's end-to-end grade (#1799): {'skew_mm', 'p_mm',
     'n_mm', 'excess_mm', 'spans_differ', 'measure'} on
     `chain_length.pair_chain_skew`, or None when a side is unmeasured."""
     from chain_length import pair_chain_skew
-    m = pair_chain_skew(pcb_data, ch['p_nets'], ch['n_nets'])
+    try:
+        m = pair_chain_skew(pcb_data, ch['p_nets'], ch['n_nets'], pads=ch.get('pads'))
+    except ValueError as ex:
+        if reasons is not None:
+            reasons.append(str(ex))
+        return None
     if m['skew_mm'] is None:
+        if reasons is not None:
+            reasons.extend(m['p']['unjoined_nets'] + m['n']['unjoined_nets'])
         return None
     return {'skew_mm': m['skew_mm'], 'p_mm': m['p']['track_mm'],
             'n_mm': m['n']['track_mm'],
@@ -5819,9 +5826,10 @@ def _pair_rule_pass(pcb_file, pcb_data, matching_net_ids, violations, quiet):
     for ch, p_ids, n_ids in chains:
         if not any(in_scope(m) for m in p_ids + n_ids):
             continue
-        row = chain_skew_row(pcb_data, ch)
+        reasons = []
+        row = chain_skew_row(pcb_data, ch, reasons)
         if row is None:
-            unmeasured.append(f"chain {ch['name']}")
+            unmeasured.append(f"chain {ch['name']}: {', '.join(reasons)}")
             continue
         n_chain += 1
         if row['skew_mm'] <= ch['tolerance_mm'] + 1e-6:
@@ -5878,8 +5886,8 @@ def _pair_rule_pass(pcb_file, pcb_data, matching_net_ids, violations, quiet):
               f"{n_skew} group(s)/pair(s) graded, {summary['skew_out_of_range']} "
               f"net(s) out of range; uncoupled: {n_unc} pair(s) graded, "
               f"{summary['uncoupled_over']} over"
-              + (f"; {len(unmeasured)} not measured (pads not joined by track "
-                 f"copper): {', '.join(unmeasured[:4])}"
+              + (f"; {len(unmeasured)} not measured (unresolved pads or missing track "
+                 f"connection): {', '.join(unmeasured[:4])}"
                  + (' ...' if len(unmeasured) > 4 else '') if unmeasured else ''))
         if chains:
             print(f"  AC-coupled chains (recorded by route_diff, #1799): "
