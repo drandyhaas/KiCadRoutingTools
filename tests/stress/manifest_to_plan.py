@@ -130,6 +130,9 @@ REFUSED_TOOLS = {
         'writes a copper keep-out rule area that every later route step obeys '
         '(#1200); the plan format has no step for it. Run it on the CLI and '
         'start the plan from its output'),
+    'tune_recorded_pair.py': (
+        'changes a straight track and verifies a new board on disk. '
+        'Run the CLI tuner first and start the plan from its checked output'),
     # A pure check_join is a check and never reaches this table; with
     # --keep-staged it is a copper step a chain continues from (#1637).
     'check_join.py': (
