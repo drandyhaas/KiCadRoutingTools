@@ -375,6 +375,9 @@ def _part_main(args, pcb, tier=None, overrides=None):
             print(f"  {best['replay']}")
             print('  Local routing verified on a copy.' if best.get('retry') else
                   '  Flow only. Retry fanout and routing before accepting the move.')
+            vip = best.get('retry', {}).get('via_in_pad', {})
+            if vip.get('count'):
+                print(f"  Via-in-pad at {', '.join(vip['sites'])}. {vip['note']}")
         else:
             print(f"  No move suggested. {relief['reason']}")
             if relief.get('fanout'):

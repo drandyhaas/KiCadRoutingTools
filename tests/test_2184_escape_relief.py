@@ -49,12 +49,29 @@ def test_recovery():
         assert reply['best'] == good and good['recovered'] == ['G[5]']
         assert good['after'] == 0 and not good['introduced']
         assert good['retry']['verified'], good['retry']
+        vip = good['retry']['via_in_pad']
+        assert 'U2.5' in vip['sites'] and 'Type VII' in vip['note']
         cmd = shlex.split(good['replay'])
         out = Path(cmd[3])
         assert out == Path(tmp).absolute() / 'grid-relief-2.kicad_pcb' and not out.exists()
         check([sys.executable, *cmd[1:]], accept=True)
         assert grid_test.parse_kicad_pcb(str(out)).footprints['C1'].x == 10.8
         assert src.read_bytes() == before
+
+
+def test_project_width_floor():
+    with tempfile.TemporaryDirectory() as tmp:
+        src = Path(grid_test.grid(str(Path(tmp) / 'grid.kicad_pcb'), cap=True))
+        # Both the fanout and routing steps must keep this floor above 0.2 mm.
+        rules = {'min_track_width': 0.25, 'min_clearance': 0.2}
+        src.with_suffix('.kicad_pro').write_text(json.dumps(
+            {'board': {'design_settings': {'rules': rules}}}), encoding='utf-8')
+        reply = _probe(src, '--offset', '0.8', '0', '--retry-fanout', 'bga')
+        trial, = reply['trials']
+        assert trial['after'] == 0 and reply['best'] is None
+        retry = trial['retry']
+        assert not retry['verified'] and retry['drc_exit'] == 1
+        assert retry['connected_exit'] == retry['routed_only_exit'] == 0
 
 
 def test_no_move():
@@ -122,6 +139,7 @@ def test_route_order():
 
 if __name__ == '__main__':
     test_recovery()
+    test_project_width_floor()
     test_no_move()
     test_neighbor()
     test_route_order()

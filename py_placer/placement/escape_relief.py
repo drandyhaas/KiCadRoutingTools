@@ -13,6 +13,7 @@ import tempfile
 from copy_board import SIBLING_EXTS, copy_board
 from kicad_parser import parse_kicad_pcb
 from net_queries import literal_net_pattern
+from route_summary import merge_route_summaries
 from .escape_flow import part_flow
 from .reconcile import discover_mechanical, load_mechanical
 
@@ -31,7 +32,8 @@ def _run(script, *args):
 def _retry(args, board, f):
     """Retry fanout and route the demand nets. A fanout count alone can miss an open pad."""
     common = ['--track-width', f.rules['track_mm'], '--clearance', f.rules['clearance_mm'],
-              '--via-size', f.rules['via_mm'], '--strict-sizes', '--escalation', 'off']
+              '--via-size', f.rules['via_mm'], '--strict-sizes', '--escalation', 'off',
+              '--no-fix-drc-settings']
     fab = []
     if args.fab_tier:
         fab += ['--fab-tier', args.fab_tier]
@@ -57,6 +59,11 @@ def _retry(args, board, f):
     if not route.is_file():
         out['reason'] = routed.stdout[-500:] or 'no route'
         return out
+    # A connected escape can still carry a fabrication requirement. The
+    # temporary board and its routing log disappear at the end of the probe.
+    summary = merge_route_summaries(routed.stdout) or {}
+    if summary.get('via_in_pad'):
+        out['via_in_pad'] = summary['via_in_pad']
     drc = _run('py_router/check_drc.py', route, *fab)
     joined = _run('py_router/check_connected.py', route, '--nets',
                   *(literal_net_pattern(n) for n in f.nets))
