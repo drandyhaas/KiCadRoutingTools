@@ -1470,27 +1470,22 @@ def size_values_below_authored(pcb_path: str, floors: dict, rules_from: str) -> 
         # #1843: a track_width rule conditioned on a rule area binds a track
         # by where it stands, as check_drc resolves it
         dr.area_index(pcb)
+        # #2178: rules come from the authored project, but the courtyards
+        # and via discs must be those of the board being measured.
+        courtyards = dr.courtyard_index(pcb, pcb_path)
     except Exception as e:  # pragma: no cover - parser is robust, but stay safe
         print(f"warning: could not resolve authored size floors ({e})", file=sys.stderr)
         return {}
+    vias = [(v, dr.via_item(v, courtyards)) for v in pcb.vias]
     objs = {
-        "min_track_width": [(s.width, dr.item_for_net(s.net_id, "track", s.layer), s.layer)
-                            for s in pcb.segments if s.width and s.width > 0
-                            and not getattr(s, "graphic", False)],
-        # #1842: each via as itself, so a micro via is held to the micro via
-        # minimums (#1844) and not counted under the through via's
-        "min_via_diameter": [(v.size, dr.via_item(v), None)
-                             for v in pcb.vias if v.size],
-        "min_via_drill": [(v.drill, dr.via_item(v), None)
-                          for v in pcb.vias if v.drill],
-        # ... and a micro via's ring as itself, so the micro via rule binds it
-        "min_via_annular_width": [((v.size - v.drill) / 2.0,
-                                   dr.via_item(v) if getattr(v, 'via_type', None) == 'micro'
-                                   else dr.item_for_net(v.net_id, "via"), None)
-                                  for v in pcb.vias
+        "min_via_diameter": [(v.size, item, None) for v, item in vias if v.size],
+        "min_via_drill": [(v.drill, item, None) for v, item in vias if v.drill],
+        "min_via_annular_width": [((v.size - v.drill) / 2.0, item, None)
+                                  for v, item in vias
                                   if v.size and v.drill and v.size > v.drill],
     }
-    holes = [(v.drill, dr.item_for_net(v.net_id, "via"), None) for v in pcb.vias
+    # #1842: a micro via has its own drill floor.
+    holes = [(v.drill, item, None) for v, item in vias
              if v.drill and getattr(v, 'via_type', None) != 'micro']
     for fp in pcb.footprints.values():
         for pad in fp.pads:
