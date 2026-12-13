@@ -844,6 +844,33 @@ class AreaClearance:
                                    kind='clearance')
         return default if i is None else self.regions[i].value
 
+    def drawn_sizes(self, x1, y1, x2, y2, layer, clearance: float, width: float):
+        """(clearance, width) a track laid outside the search -- a cleanup
+        pass's shortcut -- is checked at where a region will draw it wider:
+        ``width`` raised to the track_width minimum of a region whose split
+        zone the track meets (`raised_run_copper` draws its piece there at
+        the minimum once the pass has run), and ``clearance`` raised by half
+        of that gain, for a neighbour in the region that is still to be
+        drawn at the minimum too. The values as given away from every such
+        region. (A region's CLEARANCE is the pass's own to hold, pair by
+        pair.)"""
+        w, geom = width, None
+        for r in self.regions:
+            if (r.min_width is None or r.zone is None or layer not in r.layers
+                    or r.min_width <= w + 1e-9):
+                continue
+            b = r.zone.bounds
+            if (max(x1, x2) < b[0] or min(x1, x2) > b[2]
+                    or max(y1, y2) < b[1] or min(y1, y2) > b[3]):
+                continue
+            if geom is None:
+                geom = _line(x1, y1, x2, y2)
+            if r.zone.intersects(geom):
+                w = r.min_width
+        if w > width:
+            return clearance + (w - width) / 2.0, w
+        return clearance, width
+
     def via_clearance(self, via, default: float) -> float:
         """The clearance a via is held to: a region's where its disc meets
         the area on a layer the area is drawn on, else ``default`` (the

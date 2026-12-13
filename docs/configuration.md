@@ -450,7 +450,8 @@ keep-outs reserve the wider track (out to the ring a tightened region
 keeps), the track is split where it leaves the region's split zone, and
 each piece inside is widened. The per-route width pass does it for a
 single-ended route; the cleanup pipeline and the end-of-run pass do it for
-whatever else the run laid (a tap, a rescue, a pair's connector). A track
+whatever else the run laid (a tap, a rescue, a pair's connector), and the
+smoothing pass checks a shortcut there at the width it will be drawn at. A track
 already narrower than the width the run draws its net at was necked to keep
 a clearance and stays as it is, as does locked and input copper. This
 holds for a rule area's rule as for a courtyard's. A coupled pair is laid

@@ -409,7 +409,8 @@ Validate routed boards against the *real* spec, with the right checker — most
   than the run's, and where its `min` is above a width the run draws the
   region's keep-outs reserve the wider track and the run's tracks are drawn at
   the minimum inside (`raise_tracks` per route, `raised_run_copper` in the
-  cleanup pipeline and the end-of-run pass). The fan-out engines floor their
+  cleanup pipeline and the end-of-run pass; the smoothing pass checks a
+  shortcut at that width, `AreaClearance.drawn_sizes`). The fan-out engines floor their
   one clearance and one width at the regions the part's pads stand in
   (`area_clearance.part_region_floors`), tighten-only. The bus step does the
   same per group of buses (`route_bus.region_sizes`: its lanes, escapes, ties
