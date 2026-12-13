@@ -633,6 +633,13 @@ power net the analysis could not trace gets the width its IPC-2221 table gives
 for your estimate. Settle the widths here: changing them after the board is
 routed means routing it again.
 
+With explicit source and load pads and a millivolt budget on solid pours,
+use `py_tools/trial_power_crossing.py --help` on the power-routed finalist
+before routing a suspected signal crossing. Give each rail in the
+`check_power_drop` loads file a `max_drop_mv`. Compare the direct and
+alternate route reports, including the fill mesh and overloads, before
+choosing a board. This estimate cannot certify physical power delivery.
+
 ### Whose rules does the project hold? (decide once, before the first chain; #1599)
 
 The floors in the board's `.kicad_pro` / `.kicad_dru` (Board Setup >

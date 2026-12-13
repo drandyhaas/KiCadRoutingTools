@@ -154,6 +154,9 @@ REFUSED_TOOLS = {
         'seeds the board once per seed and ranks them; the plan format has no '
         'placement step, and adopting a seed is a decision. Run it on the CLI '
         'and start the plan from the adopted board'),
+    'trial_power_crossing.py': (
+        'compares signal routes on copies using a load model. Review the '
+        'report and use the selected route before replaying later steps'),
     'converge.py': (
         'the placement convergence driver (ledger, ranked poses, stepping '
         'back); its moves are decisions and the plan format has no placement '
