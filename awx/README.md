@@ -1858,6 +1858,15 @@ python3 tests/stress/bus_boards.py --cases kintex,h616 --set GROUP_ENDS_LATTICE=
   away from the source, every nearer escape standing on one taken before it
   -- takes a cheaper one, and the lanes that stood on it move along the row
   in their turn; kept where the bus's ends cost less in all.
+- **Each bus's crossings are told as both its readers count them**
+  (`negotiated_buses.tell_crossings`), a line a bus at the end of the
+  group's log once the buses have run: the ends' own count of the bus's
+  lanes out of order on one layer, written beside its plan (`group.json`,
+  the bus's `crossings`), and the pairs out of order its lanes' first solve
+  reads in its frame, on whatever layers. The ends are chosen by the first.
+  An end turned away from the source rides round its part across every lane
+  between, and the ends count none of those. Told only: nothing reads the
+  line back (`tests/test_622_row_lines_under.py`).
 - **A pair at a row part** takes its stubs, straight out of two pins side by
   side. Where they do not serve it -- a part in front of its pins leaves the
   pair no room past their ends, and a leg has no end or one turned away from

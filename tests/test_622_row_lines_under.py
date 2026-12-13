@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """A lane on another layer passes a row on its pins' own lines, as well as on the lines a pin pitch from its pad's
-own (awx/escape_moves.py _row_inward, Grid.pins).
+own (awx/escape_moves.py _row_inward, Grid.pins); and each bus's crossings are told as its ends count
+them beside the count its lanes' solve reads (awx/lattice_group.py, awx/negotiated_buses.py tell_crossings).
 
   python3 tests/test_622_row_lines_under.py
 
@@ -28,6 +29,12 @@ group's ends found on it:
 7. a far pin with free gaps leaves toward the source, as before;
 8. the same board with its rows in line (the control): the far pin leaves toward the source on its own line, which
    is the near pin's -- the rows half a pitch apart are what shut it out.
+
+The crossings told:
+9. the group's ends write each bus's own count of its lanes' crossings beside its plan;
+10. tell_crossings says it beside the count the bus's lanes' solve reads in its frame -- the bus's first solve after
+    the ends', not a later one's -- to the log and at the end of the group's own log; a bus whose lanes' solve
+    built no frame is said so.
 """
 import contextlib
 import io
@@ -52,6 +59,7 @@ sys.path.insert(0, AWX)
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))
 sys.path.insert(0, os.path.join(ROOT, 'tests'))
 import escape_moves as em  # noqa: E402
+import negotiated_buses as nb  # noqa: E402
 from kicad_parser import parse_kicad_pcb  # noqa: E402
 from run_utils import evidence  # noqa: E402
 
@@ -234,7 +242,7 @@ with tempfile.TemporaryDirectory() as td:
           'via place, and a near pin\'s line within reach stands a whole pitch from each',
           all(any(abs(y - k) < BAR for k in kept_y) for y in gaps) and len(free) >= 1
           and all(min(abs(y - k) for k in kept_y) >= RP - 1e-9 for y in free), (gaps, kept_y, free))
-    plan, _gb, menu = ends_of(td, 'half', RP / 2)
+    plan, gb, menu = ends_of(td, 'half', RP / 2)
     e_t, e_f = end_of(plan, 'S_T'), end_of(plan, 'S_F')
     check('6. that far pin\'s lane leaves toward the source, its run on such a near pin\'s line',
           e_t is not None and e_t[1] == (-1, 0) and any(abs(e_t[0] - y) < 1e-3 for y in free),
@@ -246,6 +254,44 @@ with tempfile.TemporaryDirectory() as td:
     check('8. the same board with its rows in line (the control): the far pin leaves toward the source on its own '
           'line, the near pin\'s', e_l is not None and e_l[1] == (-1, 0)
           and abs(e_l[0] - pin_xy(*BUS['S_T'][1], 0.0)[1]) < 1e-3, e_l)
+
+    check('9. the group\'s ends write each bus\'s own count of its lanes\' crossings beside its plan',
+          isinstance(gb.get('crossings'), int) and isinstance(gb.get('changes'), int),
+          {k: gb.get(k) for k in ('crossings', 'changes')})
+    # ...told: a group's result and the step's events made for it (the lanes' solves are not run here)
+    g = os.path.join(td, 'told', 'group')
+    os.makedirs(g)
+    with open(os.path.join(g, 'group.json'), 'w') as fh:
+        json.dump({'buses': {'J1': {'crossings': 20}, 'A_B': {'crossings': 3}, 'Q': {'crossings': 0}}}, fh)
+    with open(g + '.log', 'w') as fh:
+        fh.write('group ends: 3 buses\n')
+    ev = os.path.join(td, 'told', 'events.jsonl')
+    with open(ev, 'w') as fh:           # (a solve before the ends': not the lanes')
+        fh.write(json.dumps({'stage': 'solve', 'kind': 'end', 'bus': 'U1:J1', 'crossings': 999}) + '\n')
+    off = os.path.getsize(ev)
+    with open(ev, 'a') as fh:
+        for row in ({'stage': 'solve', 'kind': 'end', 'bus': 'U1:J1', 'crossings': 835, 'status': 'UNKNOWN'},
+                    {'stage': 'solve', 'kind': 'progress', 'bus': 'U1:A+B'},
+                    {'stage': 'solve', 'kind': 'end', 'bus': 'U1:J1', 'crossings': 2},
+                    {'stage': 'solve', 'kind': 'end', 'bus': 'U1:A+B', 'crossings': 7}):
+            fh.write(json.dumps(row) + '\n')
+    tell = getattr(nb, 'tell_crossings', None)
+    said, lines = [], []
+    if tell is not None:
+        os.environ['BUS_EVENTS'] = ev
+        try:
+            lines = tell(g, [('U1', 'J1'), ('U1', 'A+B'), ('U1', 'Q')], off, said.append)
+        finally:
+            del os.environ['BUS_EVENTS']
+    with open(g + '.log') as fh:
+        logged = fh.read().splitlines()
+    by = {ln.split(':')[0].strip(): ln for ln in lines}
+    check('10. each bus\'s crossings told as its ends count them beside the count its lanes\' first solve reads',
+          tell is not None and '20' in by.get('J1', '') and '835' in by.get('J1', '') and '999' not in by.get('J1', '')
+          and ' 2 ' not in by.get('J1', '') and '3' in by.get('A+B', '') and '7' in by.get('A+B', ''), lines)
+    check('10. ...a bus whose lanes\' solve built no frame is said so', 'no frame' in by.get('Q', ''), by.get('Q'))
+    check('10. ...to the log and at the end of the group\'s own log', bool(lines) and said == lines
+          and logged == ['group ends: 3 buses'] + lines, (said, logged))
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
 sys.exit(1 if BAD else 0)
