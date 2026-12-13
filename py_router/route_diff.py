@@ -2705,6 +2705,11 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     # #521's protection noting moved below the copper measure (#1303): a pair
     # is protected only when the copper it ships is coupled.
 
+    if ac_coupled_summary:
+        from ac_rematch import reading
+        for row in ac_coupled_summary:
+            row['after_match'] = reading(pcb_data, row)
+
     # ----- --force-reroute custody (#1399) ---------------------------------
     # A stripped pair whose re-route landed NO copper gets its ORIGINAL back
     # (same objects), so a failed re-route never costs a working route; a
@@ -2805,6 +2810,18 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         rematch_intra_pairs_on_shipped_copper(
             intra_pair_reports, diff_pair_ids_to_route, routed_results,
             config, pcb_data, pair_geom=getattr(state, 'pair_diff_geom', None))
+
+    if ac_coupled_summary:
+        from ac_rematch import retry_chain
+        for row, chain in zip(ac_coupled_summary, ac_xnets):
+            retry_chain(row, chain, routed_results, pcb_data, config,
+                        getattr(state, 'pair_diff_geom', None), input_file,
+                        diff_pair_ids_to_route, original_segment_ids)
+            if 'rematch' in row:
+                retry = row['rematch']
+                print(f"  AC re-match {row['nets']} "
+                      f"{row['after_cleanup']['skew_mm']} -> {retry['final']['skew_mm']} mm "
+                      f"({retry.get('reason', 'kept')})")
 
     # Build summary data
     import json
