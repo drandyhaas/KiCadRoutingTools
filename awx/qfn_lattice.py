@@ -117,6 +117,8 @@ def draw(Q, rules, cu):
         r = R.routes.get(nm_)
         if r is None:
             continue
+        if Q.rail_stops(nm_):
+            continue            # (a power rail's way with no via, short of its net's pads, stops at its pad: RAIL_VIA)
         st = R.pad_stub(pad_)
         if st is not None:
             tracks.append({'start': st[0], 'end': st[1], 'width': w_, 'layer': R.pad_layer, 'net_id': net})
@@ -136,6 +138,11 @@ def draw(Q, rules, cu):
         if r['via'] is not None:
             q = R.xy(r['via'])
             vias.append({'x': q[0], 'y': q[1], 'size': rules['via_size'], 'drill': rules['via_drill'], 'layers': [cu[0], cu[-1]], 'net_id': net})
+    # (a pin served on the pads' layer -- lattice_qfn.FRONT_FLAT: its straight start alone, out of its pad, as far as
+    # the pin's start runs (QfnArray's keep_seg) and the board leaves a track room on the pads' layer)
+    for k in getattr(Q, 'flat', ()):
+        for seg in Q.flat_stub(k):
+            tracks.append({'start': seg[0], 'end': seg[1], 'width': rules['fan_track'], 'layer': R.pad_layer, 'net_id': Q.nid[k]})
     st_, sv_, _left = FL.supply_copper(R, rules)
     return {'tracks': tracks + st_, 'vias': vias + sv_}
 
@@ -164,7 +171,9 @@ def lay_part(board, ref, rules, partners=None, ends=None, plan=False, cap_room=F
     rep = dict(lanes=len(Q.lanes), no_way=g['no_way'], vias=g['vias'], changes=g['changes'], cross=g['cross'],
                keepers=len(Q.keepers), planned=len(Q.place), start=Q.start, worth=list(worth), secs=round(time.time() - t0, 1),
                supply=dict(vias=g['supply']['vias'], served_by=g['supply']['served_by'], left=g['supply']['left']),
-               rails=dict(ways=len(R.others), laid=sum(1 for k_ in R.others if k_ in R.routes)), audit=len(g['audit']),
+               rails=dict(ways=len(R.others), laid=sum(1 for k_ in R.others if k_ in R.routes),
+                          stopped=sorted(R.others[k_][1][0].pad_number for k_ in R.others if Q.rail_stops(k_))),
+               flat=sorted(Q.pad[k].pad_number for k in Q.flat), audit=len(g['audit']),
                exits={k: [R.routes[Q.name[k]]['exit'][0], *R.xy(R.routes[Q.name[k]]['exit'][1]), R.routes[Q.name[k]]['via'] is not None,
                           R.face_of[R.routes[Q.name[k]]['exit'][1]]] for k in Q.lanes if Q.name[k] in R.routes},
                box=[*R.xy((0, 0)), *R.xy((R.ni - 1, R.nj - 1))], pins={k: Q.pad[k].pad_number for k in Q.lanes})

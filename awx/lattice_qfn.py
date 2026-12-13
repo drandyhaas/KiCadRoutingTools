@@ -118,6 +118,25 @@ PAIR_X = 50.0           # (a pair out on two layers, apart, another lane between
 #                         price, as lattice_ends prices a pair's tips apart; in the state's worth, what must not be)
 PAIR_ROOM = 5.0         # (a pair's first leg's exit with no free point beside it, on the side its mate must stand)
 PAIR_APART = 2.0        # (a pair as a pair at the boundary, its legs laid apart inside: in vias, est)
+# (A PIN SERVED ON ITS OWN LAYER: a lane kept on the pads' layer by order (a keeper) whose net's other pads all stand
+# in front of its face, on the pads' layer -- the nearest within the face's fan depth, every one nearer its pad than a
+# change of layer needs room (front_local_pins) -- a local decoupling net, a series part right in front -- takes no via
+# and no lane: it is drawn its straight start alone, out of its pad on the pads' layer (flat_stub), and its FRONT -- the
+# way straight on from it to the boundary -- is kept from every other way's track on the pads' layer and from every
+# other net's via, so the route after joins it to the pads in front on its own layer. A via there only took the room in
+# front a pin beside it needed for its own via, and the route after came back up to the pads' layer. 0 off)
+FRONT_FLAT = 1
+# (A SUPPLY WAY WITH NO VIA STOPS AT ITS PAD: a rail's way out (RAIL_WAYS) of a POWER net -- one the board reads as
+# power or ground: list_nets.power_net_evidence, the rules a chain's --power-nets are built from -- is drawn only where
+# it takes a via -- in the fan, onto a layer beneath the pads' -- or where it ends at a pad of its net (within a track
+# and a clearance of it: the cap it was headed for, joined by the route in one step). Such a way laid on the pads'
+# layer alone and ending short of its net's pads is planned as before (the lanes laid round it) but not drawn
+# (rail_stops, qfn_lattice.draw): the run is left to the route and the planes, its pads bare. A signal net on two pins
+# of the part (a rail by its pins alone) keeps its way. Such a way ran out into the room in front with nothing to drop
+# to and parked there, among the parts in front, where another net had to launch. Only on a board with a copper layer
+# between its outer two: on a board of two the pins left bare have no inner plane to come to, and the way to the cap
+# on the pads' layer is the route's own (the stub fanout lays such a board under --method auto). 0 off)
+RAIL_VIA = 1
 STARTS = ('by name', 'round the part', 'round the part, the other way', 'by target', 'crossers first')
 
 
@@ -160,6 +179,43 @@ def interleaved(P, sa, da, sb, db):
         u = np.mod(x - lo, P)
         return (u > TIE) & (u < ln - TIE)
     return (inside(lb, la, na) ^ inside(np.mod(lb + nb, P), la, na)) | (inside(la, lb, nb) ^ inside(np.mod(la + na, P), lb, nb))
+
+
+def front_local_pins(pcb, ref, geo, pad_layer, rules, pins):
+    """FRONT_FLAT: the pins of `pins` (pad numbers of row part `ref`, geometry `geo`) whose net's every pad on another
+    part stands in front of the pin's face -- its pad's near side past the face's pads' outer ends -- with copper on
+    `pad_layer`, nearer the pin's pad than a change of layer needs room (lattice_ends.short_len at `rules`), the nearest
+    of them in the room the face's fan of vias would take (its near side within the fan's depth past the pads' outer
+    ends: lattice_array.fan_depth at `rules`)"""
+    out = set()
+    lim = FL.short_len(rules)
+    fan = {f: RE.fan_depth(len(ps), geo['pitch'][1] if f in 'WE' else geo['pitch'][0], rules)[0]
+           for f, ps in geo['faces'].items()}
+    cx, cy = geo['c']
+    for f, ps in geo['faces'].items():
+        a, c = RE._NRM[f]
+        r0 = geo['r0'][f]
+        for p in ps:
+            if p.pad_number not in pins or not p.net_id or p.net_id not in pcb.nets:
+                continue
+            oth = [q for q in pcb.nets[p.net_id].pads if q.component_ref != ref]
+            ok = bool(oth)
+            nearest = 9e9
+            for q in oth:
+                if q.pad_type == 'np_thru_hole' or not (pad_layer in q.layers or '*.Cu' in q.layers):
+                    ok = False
+                    break
+                # (its near side's depth past the face's outer ends: a, c the face's outward way)
+                near = (q.global_x - cx) * a + (q.global_y - cy) * c - (abs(a) * q.size_x + abs(c) * q.size_y) / 2
+                gx = max(abs(q.global_x - p.global_x) - (q.size_x + p.size_x) / 2, 0.0)
+                gy = max(abs(q.global_y - p.global_y) - (q.size_y + p.size_y) / 2, 0.0)
+                if near < r0 - 1e-6 or math.hypot(gx, gy) >= lim:
+                    ok = False
+                    break
+                nearest = min(nearest, near - r0)
+            if ok and nearest <= fan[f] + 1e-6:
+                out.add(p.pad_number)
+    return out
 
 
 def split_buses(tgt, P, nbus=NBUS):
@@ -308,10 +364,40 @@ class QfnLanes:
         if self.hplan is not None:
             # (the plan's own: the lanes it keeps on the pads' layer)
             self.keepers = {k for k in self.lanes if self.hplan['lanes'].get(k, {}).get('way') == 'straight'}
+        # (FRONT_FLAT: the pins served on the pads' layer alone -- no lane of the plan's: a lane kept on the pads' layer
+        # by order (a keeper) whose net's other pads all stand right in front (a pair's legs are the pair's) -- each
+        # its front kept: on the pads' layer the points a track and a clearance (less a step) off the way
+        # straight on out of its ball to the boundary, from every other way's track; the via sites a via's bar off it
+        # from every other net's via)
+        self.flat, self.flat_front, self.flat_vban = [], set(), {}
+        if FRONT_FLAT:
+            fl_ = front_local_pins(pcb, ref, geo, R.pad_layer, rules, {self.pad[k].pad_number for k in self.lanes})
+            self.flat = sorted(k for k in self.lanes if self.pad[k].pad_number in fl_ and k not in self.mate
+                               and k in self.keepers and self.pad[k].pad_number in R.ball
+                               and not isinstance(self.dest[k], End) and self.dest[k].component_ref not in (partners or ()))
+            self.lanes = [k for k in self.lanes if k not in self.flat]
+            self.round_ = [k for k in self.round_ if k not in self.flat]
+            self.keepers -= set(self.flat)
+            w_f = max(rules['fan_track'], rules['track'])
+            tt_f = w_f + rules['clearance']
+            vneed_f = rules['via_size'] / 2 + rules['clearance'] + w_f / 2
+            corr_all = set().union(*R.corridor.values()) if R.corridor else set()
+            for k in self.flat:
+                pn_ = self.pad[k].pad_number
+                d_ = RE._NRM[R.pin_face[pn_]]
+                pts_, q_ = [], R.ball[pn_]
+                while 0 <= q_[0] < R.ni and 0 <= q_[1] < R.nj:
+                    pts_.append(q_)
+                    q_ = (q_[0] + d_[0], q_[1] + d_[1])
+                self.flat_front |= self.near_pts(pts_, tt_f - max(R.sx, R.sy)) - corr_all - {R.ball[pn_]}
+                for q_ in self.near_pts(pts_, vneed_f):
+                    if not (q_[0] % R.m or q_[1] % R.m):
+                        self.flat_vban.setdefault(q_, set()).add(self.nid[k])
+            self.flat_front -= {R.ball[self.pad[k].pad_number] for k in self.lanes}
         self.held, self.face_plan, self.held_way, self.plan_why = {}, {}, {}, {}
         if SHORT_FACE_PLAN:
             self.plan_short_faces(pcb, rules)
-        bus_pads = {(ref, self.pad[k].pad_number) for k in self.lanes}
+        bus_pads = {(ref, self.pad[k].pad_number) for k in list(self.lanes) + list(self.flat)}
         # (RAIL_WAYS: a rail's pins -- a supply net with no pour -- are no supply balls of the plan: no via site kept for
         # them, no via to no plane; each run of them side by side gets a way of its own out, from the pin of the run
         # nearest the net's pad elsewhere, the way another net's ball gets out of a ball array)
@@ -377,14 +463,15 @@ class QfnLanes:
         self.ord = order_
         self.s_sorted = R.s_row[order_]
         # (a lane's own corridor is its alone: every other lane is kept off it)
-        self.corr = {k: set(R.corridor.get(self.pad[k].pad_number, ())) for k in self.lanes}
+        # (...a pin served on the pads' layer's too: FRONT_FLAT)
+        self.corr = {k: set(R.corridor.get(self.pad[k].pad_number, ())) for k in list(self.lanes) + list(self.flat)}
         allc = set().union(*self.corr.values()) if self.corr else set()
         # (...and the straight start of each, to the fan's first row: every other lane's track and every other net's
         # via kept off it)
         w = max(rules['fan_track'], rules['track'])
         tt = w + rules['clearance']
         self.keep_t = {}
-        for k in self.lanes:
+        for k in list(self.lanes) + list(self.flat):
             seg = R.keep_seg.get(self.pad[k].pad_number)
             kt = set()
             if seg is not None:
@@ -451,6 +538,15 @@ class QfnLanes:
                 b = ban_.get(net)
                 return base_valid_(s_, net) and (b is None or s_ not in b)
             R.valid = valid
+        if self.flat_vban:
+            # (FRONT_FLAT: no other net's via in a pin's front -- the pins served on the pads' layer)
+            base_valid_f, fv_ = R.valid, self.flat_vban
+
+            def valid_f(s_, net, base_valid_f=base_valid_f, fv_=fv_):
+                b = fv_.get(s_)
+                return base_valid_f(s_, net) and (b is None or b == {net})
+            R.valid = valid_f
+        self.flat_idx = np.array(sorted(q[0] * R.nj + q[1] for q in self.flat_front), dtype=np.int64) if self.flat_front else None
         self.forbid_all = allc | allk
         self.cap_sites = {}
         if CAP_ROOM:
@@ -461,6 +557,12 @@ class QfnLanes:
         # (the lanes kept on the pads' layer by order alone: the most whose targets stand in the pins' order)
         # ---- RAIL_WAYS: each run of a rail's pins side by side, one way out, toward its nearest other pad
         self.rail_tgt = {}
+        # (RAIL_VIA: the nets the board reads as power or ground -- on a board with a copper layer between its outer two)
+        self.power_nets = set()
+        self.rail_via = bool(RAIL_VIA) and len(pcb.board_info.copper_layers or ()) >= 3
+        if self.rail_via and self.rail_runs:
+            from list_nets import power_net_evidence
+            self.power_nets = set(power_net_evidence(pcb))
         for key, (net_, p_, q_) in self.rail_runs.items():
             R.others[key] = (net_, [p_])
             self.rail_tgt[key] = R.toward((q_.global_x, q_.global_y))
@@ -471,6 +573,55 @@ class QfnLanes:
         self.EXIT_MEMO = {}
         self._routed, self._canon = {}, {}           # (route_k's answers, by the state and the asking)
         self._held = {}                               # (held_by's, by the sites kept and the way)
+
+    def rail_stops(self, key):
+        """RAIL_VIA: whether rail way `key` (laid) is not drawn -- a power net's way with no via whose end stands farther
+        than a track and a clearance from every pad of its net on another part, on a board with inner copper"""
+        R = self.R
+        r = R.routes.get(key)
+        if not self.rail_via or key not in self.rail_tgt or r is None or r['via'] is not None:
+            return False
+        net = R.others[key][0]
+        if net not in self.power_nets:
+            return False
+        x_, y_ = R.xy(r['pts'][-1][1])
+        reach = self.rules['track'] + self.rules['clearance']
+        for q in RE.lane_dest_pads(self.pcb, self.ref, net):
+            if R.pad_layer not in q.layers and '*.Cu' not in q.layers:
+                continue
+            if math.hypot(max(abs(x_ - q.global_x) - q.size_x / 2, 0.0), max(abs(y_ - q.global_y) - q.size_y / 2, 0.0)) < reach - 1e-9:
+                return False
+        return True
+
+    def flat_stub(self, k):
+        """FRONT_FLAT: pin k's copper, [(a, b)...] on the pads' layer -- out of its pad to its ball, then straight on as far
+        as its start runs (QfnArray's keep_seg) over points the board leaves a track room (its corridor's, or free)"""
+        R = self.R
+        pad_ = self.pad[k]
+        pn_ = pad_.pad_number
+        out = []
+        st = R.pad_stub(pad_)
+        if st is not None and math.hypot(st[1][0] - st[0][0], st[1][1] - st[0][1]) > 1e-6:
+            out.append(st)
+        seg = R.keep_seg.get(pn_)
+        if seg is None:
+            return out
+        b = R.ball[pn_]
+        d_ = RE._NRM[R.pin_face[pn_]]
+        reach = math.hypot(seg[1][0] - seg[0][0], seg[1][1] - seg[0][1])
+        cor, fr = self.corr.get(k, ()), R.free[R.pad_layer]
+        q, last = b, b
+        while True:
+            q = (q[0] + d_[0], q[1] + d_[1])
+            if not (0 <= q[0] < R.ni and 0 <= q[1] < R.nj) or (q not in cor and q not in fr):
+                break
+            x_, y_ = R.xy(q)
+            if math.hypot(x_ - seg[0][0], y_ - seg[0][1]) > reach + 1e-9:
+                break
+            last = q
+        if last != b:
+            out.append((R.xy(b), R.xy(last)))
+        return out
 
     def cap_rooms(self, pcb, plane_nets, rules, vneed, tt):
         """CAP_ROOM: (points kept from every lane, {(ref, pad): site}) -- each surface pad of a poured net on another part
@@ -1130,7 +1281,7 @@ class QfnLanes:
                 u = xat(op, z)
                 q = (cx + a * (z + r0), u) if not lat else (u, cy + c * (z + r0))
                 pt = R.at(q)
-                if (pt not in fr and pt not in cor) or (sup_ and not sup_clear(R.xy(pt), vneed)):
+                if (pt not in fr and pt not in cor) or pt in self.flat_front or (sup_ and not sup_clear(R.xy(pt), vneed)):
                     return False
             return True
         step_l = R.sx if lat else R.sy
@@ -1147,9 +1298,10 @@ class QfnLanes:
             p = U((self.pad[k].global_x, self.pad[k].global_y))
             net = self.nid[k]
             cand = []
-            # (its via: on a site in front of the face, the turn early or late)
+            # (its via: on a site in front of the face, the turn early or late -- none for a lane served on the pads'
+            # layer, FRONT_FLAT)
             for s_ in sites:
-                if not R._valid(s_, net):
+                if not R._valid(s_, net) or self.flat_vban.get(s_, {net}) != {net}:
                     continue
                 q = R.xy(s_)
                 z, u = Z(q), U(q)
@@ -1560,7 +1712,7 @@ class QfnLanes:
                     want |= {q[0] * R.nj + q[1] for q in z_}
             if want:
                 held_idx = np.array(sorted(want), dtype=np.int64)
-        if open_idx is None and held_idx is None and tube is None:
+        if open_idx is None and held_idx is None and tube is None and self.flat_idx is None:
             return FL.route(R, name, pad, net, self.layers, R.pad_layer, inn, exit_cost, forbid, push=push, keep=keep)
         FL.N_ROUTE[0] += 1
         pl = R.pad_layer
@@ -1579,6 +1731,12 @@ class QfnLanes:
             for L in inn:
                 free[L] = free[L].copy()
                 free[L][held_idx] = 0
+        if self.flat_idx is not None:
+            # (FRONT_FLAT: the fronts of the pins served on the pads' layer, closed there to every way)
+            free[pl] = free[pl].copy()
+            free[pl][self.flat_idx] = 0
+            if open_idx is not None and len(open_idx):
+                free[pl][open_idx] = 1
         valid = R.valid
         if tube is not None:
             for L in lay:

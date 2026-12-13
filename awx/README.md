@@ -1865,6 +1865,24 @@ lane moves, and the best is kept. Before any lane, the supply pins are served:
 a poured net's pin gets a via, and a rail's run of pins gets one way out toward
 its cap. A pin's fan site is kept for it while its lane is unlaid.
 
+A pin whose net's other pads all stand right in front of its face, on the pads'
+layer -- the nearest within the depth the face's fan of vias takes, every one
+nearer than a change of layer needs room (`lattice_ends.short_len`) -- and that
+keeps its layer by order (a decoupling net, a series part right in front) takes
+no via and no lane (`lattice_qfn.FRONT_FLAT`, `front_local_pins`): it is drawn
+its straight start alone, on the pads' layer, and its front -- the way straight
+on to the boundary -- is kept from every other way's track on that layer and
+every other net's via, so the route joins it to the pads in front on its own
+layer. A via there took the room in front a neighbouring pin needed for its own.
+A rail's way out of a power net (`list_nets.power_net_evidence`) that the
+lattice laid on the pads' layer alone, with no via, and that ends short of its
+net's pads (farther than a track and a clearance from each) is planned as before
+but not drawn (`lattice_qfn.RAIL_VIA`, `QfnLanes.rail_stops`, `rails`'
+`stopped`): the run is left to the route and the planes, its pads bare, rather
+than parked in the room in front with nothing to drop to. A way that ends at its
+cap is drawn, and on a board with no copper layer between its outer two every
+rail's way is drawn (no inner plane for the bare pins to come to).
+
 - **The plan's places** (`lattice_plan.plan`, `lattice_qfn.PLAN_TARGETS`). Before
   anything is laid, the order on each layer is planned from the destinations.
   On the pads' layer the largest set of lanes already in order stays straight.
