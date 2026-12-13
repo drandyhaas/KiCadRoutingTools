@@ -100,6 +100,7 @@ class LengthHistory:
         folder = self.root / tag
         report = folder / 'history.json'
         steps, events, pending, last_pass = [], [], {}, {}
+        gaps, missing, measured = [], {}, {}
         checkpoint = None
         for step, board, command, hashes in outputs:
             if sha256_file(self.spec) != self.digest:
@@ -111,6 +112,21 @@ class LengthHistory:
             current = {'step': step, 'command': command, 'board': board.name,
                        'sha256': hashes, 'groups': groups}
             for name, reading in groups.items():
+                # A failed group can lose connectivity too. Record a gap once
+                # on entry and close it on the next complete measurement, even
+                # when the group still fails. This is separate from pass loss.
+                if reading['status'] == 'unmeasured' or reading.get('missing_nets'):
+                    if name in measured and name not in missing:
+                        previous, status = measured[name]
+                        gap = {'group': name, 'step': step, 'last_measured_step': previous,
+                               'previous_status': status}
+                        gaps.append(gap)
+                        missing[name] = gap
+                else:
+                    if name in missing:
+                        missing.pop(name).update(measured_again_at=step,
+                                                 new_status=reading['status'])
+                    measured[name] = (step, reading['status'])
                 if reading['status'] == 'pass':
                     for event in pending.pop(name, {}).values():
                         event['recovered_at'] = step
@@ -142,6 +158,10 @@ class LengthHistory:
         final = 'fail' if 'fail' in statuses else 'unmeasured' if 'unmeasured' in statuses else 'pass'
         summary = {'report': str(report), 'spec_sha256': self.digest, 'events': events,
                    'final': final, 'last_passing_step': checkpoint and checkpoint['step'],
+                   'measurement_gaps': gaps,
+                   'last_passing_by_group': {
+                       name: {'step': prev['step'], 'board': str(folder / prev['board'])}
+                       for name, prev in last_pass.items()},
                    'retry': retry}
         if error:
             summary.update(final='incomplete', last_verdict=final, error=error)

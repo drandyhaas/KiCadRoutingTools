@@ -1393,6 +1393,10 @@ python3 -X utf8 py_placer/place_simple.py wk/<run>/fixed.kicad_pcb 'wk/<run>/s{s
    `--watch-length-groups <board_score-groups.json>`. Read
    `JSON_SUMMARY.length_history` for the step, any recovery and a command
    to copy the last board that passed every watched group together.
+   `measurement_gaps` also records loss of a previously measured failure.
+   `measured_again_at` can still be a failure. Compare the archived
+   `last_passing_by_group` boards to diagnose an individual lane even when
+   no single step passed every budget. Only a joint pass gets a retry command.
    This diagnostic archives each step and leaves the ranking unchanged.
    Never ship a `--quick` board. Level 2 is a screen, not a verdict: its
    copper reads -2% to +8% off the full route's per seed, and when every seed

@@ -96,6 +96,31 @@ def test_coverage_and_no_joint_checkpoint():
         doc = _run(d, '{in}', '{run}/later.kicad_pcb')
         history = doc['length_history']['s1_full']
         assert history['last_passing_step'] is None and history['retry'] is None
+        assert {k: v['step'] for k, v in history['last_passing_by_group'].items()} == {
+            'short': 1, 'long': 2}
+
+
+def test_coverage_loss_before_first_pass():
+    with tempfile.TemporaryDirectory(prefix='watch group history ') as td:
+        d = Path(td)
+        _setup(d)
+        # One lane is over budget throughout. The other passes independently.
+        (d / 'spec.json').write_text(
+            '{"slow":{"nets":["/A","/B"],"max_mm":9},"ok":{"nets":["/B"],"max_mm":11}}',
+            encoding='utf-8')
+        history = _run(d, '{in}', '{in}', '{run}/open.kicad_pcb',
+                       '{run}/open.kicad_pcb', '{run}/later.kicad_pcb',
+                       '{run}/open.kicad_pcb')['length_history']['s1_full']
+        assert history['events'] == [] and history['retry'] is None
+        first, last = history['measurement_gaps']
+        assert first['group'] == 'slow' and first['step'] == 3
+        assert first['last_measured_step'] == 2 and first['previous_status'] == 'fail'
+        assert first['measured_again_at'] == 5 and first['new_status'] == 'fail'
+        assert last['step'] == 6 and 'measured_again_at' not in last
+        good = history['last_passing_by_group']
+        assert list(good) == ['ok'] and good['ok']['step'] == 6
+        assert Path(good['ok']['board']).is_file()
+        assert 'step_6.kicad_pcb' == Path(good['ok']['board']).name
 
 
 def test_unbounded_and_changed_spec():
@@ -177,6 +202,7 @@ def test_reject_malformed_groups():
 if __name__ == '__main__':
     test_lost_and_recovered()
     test_coverage_and_no_joint_checkpoint()
+    test_coverage_loss_before_first_pass()
     test_unbounded_and_changed_spec()
     test_edit_in_place_then_stop()
     test_partial_failure()

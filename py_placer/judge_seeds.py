@@ -762,6 +762,11 @@ def main(argv=None):
                     print(f"  {tag} step {event['step']}: {event['group']} "
                           f"pass -> {event['to']}"
                           + (f", recovered at step {recovered}" if recovered else ''))
+                for gap in h['measurement_gaps']:
+                    again = gap.get('measured_again_at')
+                    print(f"  {tag} step {gap['step']}: {gap['group']} lost measurement"
+                          + (f", measured again at step {again} ({gap['new_status']})"
+                             if again is not None else ''))
                 print(f"  {tag} final lengths: {h['final']}. See {h['report']}")
                 print(f"  Retry from step {h['last_passing_step']}: {h['retry']}"
                       if h['retry'] else '  No saved step passed all watched groups together.')
