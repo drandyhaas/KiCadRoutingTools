@@ -1,8 +1,9 @@
-"""A POCKET'S WAYS OUT, COUNTED AGAINST THE NETS THAT NEED THEM -- and the poured net's pad of an over-full pocket
-tied inside it (route_bus._pocket_ties, after the supply ties).
+"""A POCKET'S WAYS OUT, COUNTED AGAINST THE PADS THAT NEED THEM -- and the poured nets' pads of an over-full pocket
+tied inside it (route_bus._pocket_ties, after the supply ties), or, where the lanes leave them no place inside it,
+tied before the lanes of a lay made again (route_bus.route_buses, field_ties.lay_rails).
 
-A bus's lanes leave a part beside them standing in a pocket of its own layer: a strip between two lanes, closed at one
-end, a gap one track wide at the other, the lanes of the other layers over it at their pitch so that no via fits
+A bus's lanes leave the parts beside them standing in a pocket of their layer: a strip between two lanes, closed at
+one end, a gap one track wide at the other, the lanes of the other layers over it at their pitch so that no via fits
 inside. The step's walls tests ask each pad ALONE, at the fab ladder's finest rung (route_bus.walled_grade: the cage,
 a via site, the pocket of a pad whose net's other bare pads stand beside it), and each pad of such a part has its way
 out -- the same one. A way out serves one net. Measured: a decoupling capacitor between two ball arrays, its two pads
@@ -11,20 +12,29 @@ and no place for a via of the chain's size; both pads read free, the chain's rou
 pad's via -- 7 mm of track out through it -- and the rail's pad, whose net has no pour and no way but that gap,
 shipped open at every pass and every size.
 
-THE QUESTION (full): of the bare pads a part has on one layer, of two or more nets -- the pads the step's pads test
-asks (route_bus._cage_pads), none on a layer its own net pours on, which its pour joins -- can every net have a way
-out AT ONCE, at the sizes the chain routes at? A net's way is a track from its pads, over the cells of their layer
-with room for it (the step's own raster: placement.reachability's slack field over the walls no later step moves,
-route_bus._walls), to
+THE QUESTION (full): of the bare pads the step's pads test asks (route_bus._cage_pads), none on a layer its own net
+pours on, which its pour joins -- can every pad of a pocket have its way out AT ONCE, at the sizes the chain routes
+at? A pad's way is a track from it, over the cells of its layer with room for it (the step's own raster:
+placement.reachability's slack field over the walls no later step moves, route_bus._walls), to
   * a place a via of the chain's stands clear on every layer, on the route step's tap grid (a via site: one way) --
     one off its own pad first, as route_bus.ball_way takes them;
-  * copper its net already has that reaches on (a track, a via, a plated pad -- not another bare pad of its net);
+  * copper its net already has that reaches on (a track, a via, a plated pad -- not another bare pad of its net), or
+    the way of a pad of its net served before it: two pads of a net joined by a track share the way of one;
   * or the edge of the view (the cage test's own: a gap out of the pocket, one way for each track it has room for).
-The nets are served in turn, each by its nearest way with the ways before it standing as copper at the track's pitch
-(a via's at its own). Where some order serves them all the part's pads have their ways; where NO ORDER DOES the
-pocket holds more nets than it has ways out, and the nets the best order leaves are named. Asked first in a view a
-via's reach wide, where only a via site or the net's copper is a way, and of the whole view only where that is not
-enough: most parts stand beside their own via sites.
+The pads are served in turn, each by its nearest way with the ways before it standing -- another net's as copper at
+the track's pitch (a via's at its own). Where some order serves them all the pads have their ways; where NO ORDER
+DOES the pocket holds more pads than it has ways out, and the pads the best order leaves are named. Asked first in a
+view a via's reach wide, where only a via site or the net's copper is a way, and of the whole view only where that
+is not enough: most parts stand beside their own via sites.
+
+A POCKET IS THE ROOM, NOT THE PART. Each part's bare pads on a layer are asked by themselves first, and every pad's
+way is kept; the parts whose ways, so found, cannot stand together -- two lines nearer than a track's pitch, a line
+through another's via, two vias on one place -- stand in ONE pocket, and its pads are asked together, across the
+parts. Asked part by part, a row of capacitors in one strip of their layer, the lanes of every other layer under the
+row, each read two ways for its two pads -- the same two for every part of the row -- and the row was handed on with
+one via place for six pads: the chain gave it to a rail, and the ground shipped open at two of them. A part whose
+ways cross no other part's is a pocket by itself, as it was asked before; one whose bare pads are of a single net is
+no pocket by itself (its pad joins nothing it has to share), and stands in another's where its way crosses it.
 
 THE ANSWER (tie, way_out): the pad of a POURED net of such a pocket -- its pour on another layer, one via away -- is
 tied INSIDE the pocket, by field_ties.way: a stub and a via to its pour's main body, the other nets' ways out held
@@ -32,7 +42,8 @@ as copper while it is searched, in the box of the ground the pad reaches with th
 pad's that has no pour, and its way through it is laid too (way_out): a track to the first place past the gap a via
 of the chain's fits. At the sizes the board stands at there is by the question's own answer no via inside; the
 caller asks again a rung of the fab ladder at a time, for those ties alone (route_bus._pocket_ties, as the supply
-cuts' ties are)."""
+cuts' ties are). A pocket whose poured pads have no tie inside it at any rung has them tied BEFORE the lanes, a via
+beside each (field_ties.lay_rails), and its group laid again round them (route_bus.route_buses)."""
 import collections
 import copy
 import itertools
@@ -42,14 +53,24 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 EPS = 1e-6
-ORDERS = 3          # the nets of one pocket asked in every order up to this many; past it, each net first once
+ORDERS = 3          # the pads of one pocket asked in every order up to this many; past it, each pad first once
 
 
-def _rooms(walls, pcb, nid, pads, home, layers, view, rung, step):
+def _rect(q, view, shape, step, grow=0.0):
+    """the cells (j0, j1, i0, i1) of pad `q`'s box in a raster of `view`, `grow` wider"""
+    h, w = shape
+    i0 = int(math.floor((q.global_x - q.size_x / 2 - grow - view[0]) / step))
+    i1 = int(math.ceil((q.global_x + q.size_x / 2 + grow - view[0]) / step))
+    j0 = int(math.floor((q.global_y - q.size_y / 2 - grow - view[1]) / step))
+    j1 = int(math.ceil((q.global_y + q.size_y / 2 + grow - view[1]) / step))
+    return max(j0, 0), min(j1, h), max(i0, 0), min(i1, w)
+
+
+def _net_rooms(walls, pcb, nid, home, layers, view, rung, step):
     """net `nid`'s rooms in `view`, on `walls` (route_bus._walls: its walls and its own copper): {free: the cells of
     `home` a track of `rung` fits (its own copper's too), via_ok: those of the route step's tap grid where a via of
-    `rung` stands clear on every layer, joined: the cells of its copper that reaches on (not a bare pad's), own: its
-    pads' cells (`pads`: the part's), start: those cells' indices}"""
+    `rung` stands clear on every layer, joined: the cells of its copper that reaches on (not a bare pad's), copper:
+    the cells of its own copper}"""
     import numpy as np
     from scipy import ndimage
     import route_bus as rb
@@ -66,26 +87,27 @@ def _rooms(walls, pcb, nid, pads, home, layers, view, rung, step):
             via_ok &= D2 >= via / 2.0 - EPS
     h, w = free.shape
     via_ok &= rb._tap_cells(view, w, h, step)
-
-    def rect(q, grow=0.0):
-        i0 = int(math.floor((q.global_x - q.size_x / 2 - grow - view[0]) / step))
-        i1 = int(math.ceil((q.global_x + q.size_x / 2 + grow - view[0]) / step))
-        j0 = int(math.floor((q.global_y - q.size_y / 2 - grow - view[1]) / step))
-        j1 = int(math.ceil((q.global_y + q.size_y / 2 + grow - view[1]) / step))
-        return max(j0, 0), min(j1, h), max(i0, 0), min(i1, w)
     # (the net's bare pads in the view are no copper that reaches on: route_bus._pocketed's reading)
     bare = np.zeros((h, w), dtype=bool)
     for q in pcb.nets[nid].pads:
         if home in q.layers and view[0] - 1 <= q.global_x <= view[2] + 1 and view[1] - 1 <= q.global_y <= view[3] + 1 \
                 and rb._bare_pad(pcb, q):
-            j0, j1, i0, i1 = rect(q, step)
+            j0, j1, i0, i1 = _rect(q, view, (h, w), step, step)
             bare[j0:j1, i0:i1] = True
-    mine = np.zeros((h, w), dtype=bool)
+    return dict(free=free, via_ok=via_ok, joined=own & ~ndimage.binary_dilation(bare), copper=own)
+
+
+def _rooms(net_rooms, pads, view, step):
+    """the rooms of the pads `pads` of a net (`net_rooms`: _net_rooms' of that net in `view`): its free, via_ok and
+    joined, with own: the pads' cells, start: those cells' indices"""
+    import numpy as np
+    shape = net_rooms['free'].shape
+    mine = np.zeros(shape, dtype=bool)
     for q in pads:
-        j0, j1, i0, i1 = rect(q)
+        j0, j1, i0, i1 = _rect(q, view, shape, step)
         mine[j0:j1, i0:i1] = True
-    mine &= own
-    return dict(free=free, via_ok=via_ok, joined=own & ~ndimage.binary_dilation(bare), own=mine,
+    mine &= net_rooms['copper']
+    return dict(free=net_rooms['free'], via_ok=net_rooms['via_ok'], joined=net_rooms['joined'], own=mine,
                 start=np.flatnonzero(mine.ravel()).tolist())
 
 
@@ -163,17 +185,34 @@ def _standing(way, shape, rung, step):
     return tb, vb
 
 
-def _served(rooms, order, edge, rung, step):
-    """{net: its way} of the nets `order` served in turn, each with the ways before it standing"""
-    tb = vb = None
+def _served(rooms, order, edge, rung, step, net_of):
+    """{pad: its way} of the pads `order` served in turn, each with the ways before it standing: another net's
+    (`net_of` {pad: its net}) as copper to it, its own net's as copper of its net that reaches on -- a pad may end
+    on the way of a pad of its net served before it"""
+    import numpy as np
+    stand = {}          # net -> [the cells its ways close to another net's track, to its via, the ways' cells]
     got = {}
-    for nid in order:
-        way = _nearest(rooms[nid], edge, tb, vb)
+    for k in order:
+        n = net_of[k]
+        tb = vb = None
+        for m, (t2, v2, _cells) in stand.items():
+            if m != n:
+                tb, vb = (t2, v2) if tb is None else (tb | t2, vb | v2)
+        room, mine = rooms[k], stand.get(n)
+        if mine is not None:
+            on = np.zeros(room['free'].shape, dtype=bool)
+            on.ravel()[mine[2]] = True
+            room = dict(room, free=room['free'] | on, joined=room['joined'] | on)
+        way = _nearest(room, edge, tb, vb)
         if way is None:
             continue
-        got[nid] = way
-        t2, v2 = _standing(way, rooms[nid]['free'].shape, rung, step)
-        tb, vb = (t2, v2) if tb is None else (tb | t2, vb | v2)
+        got[k] = way
+        t2, v2 = _standing(way, room['free'].shape, rung, step)
+        if mine is None:
+            stand[n] = [t2, v2, list(way[0])]
+        else:
+            mine[0], mine[1] = mine[0] | t2, mine[1] | v2
+            mine[2] += list(way[0])
     return got
 
 
@@ -195,115 +234,208 @@ def near_view(rung):
     return 2.0 * (via + clearance) + track + clearance
 
 
-def ask(pcb, foot, home, nets, fixed, rung, poured=()):
-    """THE QUESTION of the pads `nets` {net id: [its bare pads]} of the part `foot` on the layer `home`, `fixed` the
-    nets whose copper no later step moves, `rung` (track, via, clearance) the sizes asked at, `poured` the nets with
-    a pour: asked last of each order's ties, so that of two orders that serve as many nets the one that leaves a
-    POURED net is taken -- its pad is one via from its pour, the other's has its way out or nothing. None where every
-    net has its way at once; else {served: {net id: the kind of its way}, left: [net ids with none], ways: {net id: (its
-    way ALONE as a line [(x, y)], its kind) -- None with none}, site: the same to the nearest via site or copper of
-    its net (the view's edge no way), box: {net id: the box of the ground it reaches with the others' ways
-    standing}, view}"""
+def _key(p):
+    return f'{p.component_ref}.{p.pad_number}'
+
+
+def ask(pcb, crop, home, pads, fixed, rung, poured=()):
+    """THE QUESTION of the bare pads `pads` on the layer `home`, asked together: `crop` the board round them
+    (route_bus._cropped), `fixed` the nets whose copper no later step moves, `rung` (track, via, clearance) the sizes
+    asked at, `poured` the nets with a pour: asked last of each order's ties, so that of two orders that serve as
+    many pads the one that leaves a POURED net's is taken -- its pad is one via from its pour, the other's has its
+    way out or nothing. {full: whether no order serves every pad, lines: {'REF.PAD': (its way in the best order as a
+    line [(x, y)], its kind 'via' | 'net' | 'edge')}} and, where full, served: {'REF.PAD': the kind of its way}, left:
+    ['REF.PAD' with none], ways: {'REF.PAD': (its way ALONE as a line, its kind) -- None with none}, site: the same
+    to the nearest via site or copper of its net (the view's edge no way), box: {'REF.PAD': the box of the ground it
+    reaches with the other nets' ways standing}, view}"""
     import numpy as np
     from scipy import ndimage
     import route_bus as rb
     from kicad_parser import is_immutable_copper
     layers = list(pcb.board_info.copper_layers)
-    crop = rb._cropped(pcb, foot)
-    pads = [p for ps in nets.values() for p in ps]
+    by = {_key(p): p for p in pads}
+    net_of = {k: p.net_id for k, p in by.items()}
     xs, ys = [p.global_x for p in pads], [p.global_y for p in pads]
     step = rb.CAGE_STEP
-    ids = sorted(nets, key=lambda n: (n in poured, pcb.nets[n].name, n))
+    ids = sorted(by, key=lambda k: (net_of[k] in poured, pcb.nets[net_of[k]].name, net_of[k], k))
     orders = list(itertools.permutations(ids)) if len(ids) <= ORDERS else \
         [tuple(ids[k:] + ids[:k]) for k in range(len(ids))]
     best = rooms = view = None
     for reach, edge in ((near_view(rung), False), (rb.CAGE_VIEW, True)):
         view = (min(xs) - reach, min(ys) - reach, max(xs) + reach, max(ys) + reach)
-        rooms = {n: _rooms(rb._walls(crop, fixed, n, is_immutable_copper), pcb, n, nets[n], home, layers, view, rung,
-                           step) for n in ids}
+        nets = {}
+        for n in sorted(set(net_of.values())):
+            nets[n] = _net_rooms(rb._walls(crop, fixed, n, is_immutable_copper), pcb, n, home, layers, view, rung, step)
+        rooms = {k: _rooms(nets[net_of[k]], [by[k]], view, step) for k in ids}
         best = None
         for order in orders:
-            got = _served(rooms, order, edge, rung, step)
-            if len(got) == len(ids):
-                return None
+            got = _served(rooms, order, edge, rung, step, net_of)
             if best is None or len(got) > len(best[1]):
                 best = (order, got)
+            if len(got) == len(ids):
+                break
+        if len(best[1]) == len(ids):
+            break
     order, got = best
     shape = rooms[ids[0]]['free'].shape
-    alone = {n: _nearest(rooms[n], True) for n in ids}
+    as_line = lambda w: (_line(w[0], shape, view, step), w[1]) if w else None      # noqa: E731
+    lines = {k: as_line(got[k]) for k in got}
+    if len(got) == len(ids):
+        return dict(full=False, lines=lines)
+    alone = {k: _nearest(rooms[k], True) for k in ids}
     box = {}
-    for n in ids:
-        # (the ground the net reaches with the others' ways out standing: where its tie is searched)
+    for k in ids:
+        # (the ground the pad reaches with the other nets' ways out standing: where its tie is searched)
         tb = None
         for m in ids:
-            if m != n and alone[m] is not None:
+            if net_of[m] != net_of[k] and alone[m] is not None:
                 t2, _v2 = _standing(alone[m], shape, rung, step)
                 tb = t2 if tb is None else tb | t2
-        free = rooms[n]['free'] if tb is None else rooms[n]['free'] & (~tb | rooms[n]['own'])
+        free = rooms[k]['free'] if tb is None else rooms[k]['free'] & (~tb | rooms[k]['own'])
         lab, _k = ndimage.label(free, structure=np.ones((3, 3), dtype=bool))
-        here = np.isin(lab, [k for k in np.unique(lab.ravel()[rooms[n]['start']]) if k])
+        here = np.isin(lab, [c for c in np.unique(lab.ravel()[rooms[k]['start']]) if c])
         jj, ii = np.nonzero(here)
         if len(jj):
-            box[n] = (view[0] + ii.min() * step, view[1] + jj.min() * step, view[0] + (ii.max() + 1) * step,
+            box[k] = (view[0] + ii.min() * step, view[1] + jj.min() * step, view[0] + (ii.max() + 1) * step,
                       view[1] + (jj.max() + 1) * step)
-    # (...and each net's way ALONE to the nearest place a via of the chain's fits, or copper of its net: where a way
+    # (...and each pad's way ALONE to the nearest place a via of the chain's fits, or copper of its net: where a way
     # out laid for it ends -- way_out)
-    site = {n: _nearest(rooms[n], False) for n in ids}
-    as_line = lambda w: (_line(w[0], shape, view, step), w[1]) if w else None      # noqa: E731
-    return dict(served={n: got[n][1] for n in got}, left=[n for n in ids if n not in got],
-                ways={n: as_line(alone[n]) for n in ids}, site={n: as_line(site[n]) for n in ids}, box=box, view=view)
+    site = {k: _nearest(rooms[k], False) for k in ids}
+    return dict(full=True, lines=lines, served={k: got[k][1] for k in got}, left=[k for k in ids if k not in got],
+                ways={k: as_line(alone[k]) for k in ids}, site={k: as_line(site[k]) for k in ids}, box=box, view=view)
 
 
-def full(pcb, path, refs, names, rung, only=None):
-    """THE POCKETS THAT HOLD MORE NETS THAN THEY HAVE WAYS OUT on `pcb` (the board at `path`), at `rung` (track, via,
+def _off(p, a, b):
+    """the distance from point `p` to the run a-b"""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    L = dx * dx + dy * dy
+    t = 0.0 if L == 0 else max(0.0, min(1.0, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / L))
+    return math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy)
+
+
+def _gap(P, Q):
+    """the least distance between the lines `P` and `Q` [(x, y)] (a line of one point: that point)"""
+    def cross(a, b, c, d):
+        o = lambda u, v, w: (v[0] - u[0]) * (w[1] - u[1]) - (v[1] - u[1]) * (w[0] - u[0])      # noqa: E731
+        return o(a, b, c) * o(a, b, d) < 0 and o(c, d, a) * o(c, d, b) < 0
+    runs = lambda L: list(zip(L, L[1:])) or [(L[0], L[0])]      # noqa: E731
+    best = math.inf
+    for a, b in runs(P):
+        for c, d in runs(Q):
+            if cross(a, b, c, d):
+                return 0.0
+            best = min(best, _off(a, c, d), _off(b, c, d), _off(c, a, b), _off(d, a, b))
+    return best
+
+
+def together(wa, wb, rung):
+    """whether two pads' ways (each (its line [(x, y)], its kind), as ask's `lines`) can stand TOGETHER at `rung`
+    (track, via, clearance): their lines a track's pitch apart, a line a via's room off the other's via, two vias a
+    via's pitch apart"""
+    track, via, clearance = rung
+    (pa, ka), (pb, kb) = wa, wb
+    if _gap(pa, pb) < track + clearance - EPS:
+        return False
+    room = via / 2.0 + clearance + track / 2.0
+    if ka == 'via' and _gap(pa[-1:], pb) < room - EPS:
+        return False
+    if kb == 'via' and _gap(pb[-1:], pa) < room - EPS:
+        return False
+    return not (ka == 'via' and kb == 'via' and _gap(pa[-1:], pb[-1:]) < via + clearance - EPS)
+
+
+def full(pcb, path, refs, names, rung, only=None, of=None):
+    """THE POCKETS THAT HOLD MORE PADS THAN THEY HAVE WAYS OUT on `pcb` (the board at `path`), at `rung` (track, via,
     clearance: the sizes the chain routes at): of the pads the step's pads test asks beside the arrays `refs` (`names`
-    the bus nets, full: route_bus._cage_pads), each part's bare surface pads on one layer, of two or more nets, none
-    on a layer its net pours on -- asked together (ask). `only`: the parts asked, where given.
-    [{ref, layer, nets: {net name: ['REF.PAD']}, served: {net name: 'via' | 'net' | 'edge'}, left: [net names],
-    pads: the left nets' ['REF.PAD'], poured: [net names poured on another layer], ways, site, box (ask's, by net
-    name), ids: {net name: id}}]"""
+    the bus nets, full: route_bus._cage_pads), the bare surface pads on one layer, none on a layer its net pours on.
+    Each part's are asked by themselves, the parts whose ways cannot stand together are one pocket (together), and a
+    pocket of two or more nets is asked whole (ask). `only`: the parts asked, where given. `of`: the parts whose
+    pads are asked in place of the pads test's -- a pocket's, asked of the board its lanes were laid on, where the
+    pads test (which asks the pads by the bus's copper) names none.
+    [{ref: its parts ('A+B'), refs: [its parts], layer, nets: {net name: ['REF.PAD']}, net_of: {'REF.PAD': net name},
+    served: {'REF.PAD': 'via' | 'net' | 'edge'}, left: [the names of the nets with a pad left], pads: the pads left
+    ['REF.PAD'], poured: [net names poured on another layer], ways, site, box (ask's, by pad), ids: {net name: id}}]"""
+    import types
     import route_bus as rb
     bus = set(names)
     fixed = rb._fixed_nets(pcb, path, bus)
     ids_ = {i for i, nn in pcb.nets.items() if nn.name in bus}
-    asked = rb._cage_pads(pcb, refs, bus, [s for s in pcb.segments if s.net_id in ids_ and
-                                           not getattr(s, 'graphic', False)],
-                          [v for v in pcb.vias if v.net_id in ids_])
+    if of is None:
+        asked = rb._cage_pads(pcb, refs, bus, [s for s in pcb.segments if s.net_id in ids_ and
+                                               not getattr(s, 'graphic', False)],
+                              [v for v in pcb.vias if v.net_id in ids_])
+    else:
+        asked = {r: [p for p in pcb.footprints[r].pads if p.net_id and p.net_name and p.pad_type != 'np_thru_hole'
+                     and len(pcb.nets[p.net_id].pads) > 1] for r in sorted(of) if r in pcb.footprints}
     layers = list(pcb.board_info.copper_layers)
     pours = collections.defaultdict(set)
     for z in pcb.zones or ():
         if z.net_id:
             pours[z.net_id].add(z.layer)
-    out = []
+    poured = {n for n in pours if pours[n]}
+    parts = collections.defaultdict(list)       # (layer, part) -> its bare pads there
     for ref in sorted(asked):
-        if only is not None and ref not in only:
+        if (only is not None and ref not in only) or pcb.footprints.get(ref) is None:
             continue
-        foot = pcb.footprints.get(ref)
-        if foot is None:
-            continue
-        by_layer = collections.defaultdict(lambda: collections.defaultdict(list))
         for p in asked[ref]:
             on = [L for L in layers if L in p.layers]
             if len(on) != 1 or (p.drill or 0) or p.pad_type == 'np_thru_hole' or on[0] in pours.get(p.net_id, ()) \
                     or not rb._bare_pad(pcb, p):
                 continue
-            by_layer[on[0]][p.net_id].append(p)
-        for home in sorted(by_layer):
-            nets = by_layer[home]
-            if len(nets) < 2:
+            parts[on[0], ref].append(p)
+    # each part by itself: whether its pads have their ways, and every pad's way
+    alone = {k: ask(pcb, rb._cropped(pcb, pcb.footprints[k[1]]), k[0], ps, fixed, rung, poured)
+             for k, ps in sorted(parts.items())}
+    # the parts whose ways cannot stand together are one pocket
+    root = {k: k for k in parts}
+
+    def find(k):
+        while root[k] != k:
+            root[k] = root[root[k]]
+            k = root[k]
+        return k
+    reach = rung[0] + rung[1] + 2.0 * rung[2]
+    span = {}
+    for k, got in alone.items():
+        pts = [q for ln, _kind in got['lines'].values() for q in ln]
+        span[k] = (min(q[0] for q in pts) - reach, min(q[1] for q in pts) - reach, max(q[0] for q in pts) + reach,
+                   max(q[1] for q in pts) + reach) if pts else None
+    keys = sorted(parts)
+    for i, a in enumerate(keys):
+        for b in keys[i + 1:]:
+            if a[0] != b[0] or span[a] is None or span[b] is None or find(a) == find(b) or span[a][0] > span[b][2] \
+                    or span[b][0] > span[a][2] or span[a][1] > span[b][3] or span[b][1] > span[a][3]:
                 continue
-            got = ask(pcb, foot, home, nets, fixed, rung, {n for n in nets if pours.get(n)})
-            if got is None:
-                continue
-            nm = {n: pcb.nets[n].name for n in nets}
-            key = lambda p: f'{ref}.{p.pad_number}'      # noqa: E731
-            out.append(dict(
-                ref=ref, layer=home, nets={nm[n]: sorted(key(p) for p in ps) for n, ps in nets.items()},
-                served={nm[n]: k for n, k in got['served'].items()}, left=sorted(nm[n] for n in got['left']),
-                pads=sorted(key(p) for n in got['left'] for p in nets[n]),
-                poured=sorted(nm[n] for n in nets if pours.get(n)), ids={nm[n]: n for n in nets},
-                ways={nm[n]: w for n, w in got['ways'].items()}, site={nm[n]: w for n, w in got['site'].items()},
-                box={nm[n]: b for n, b in got['box'].items()}, view=got['view']))
+            if any(not together(wa, wb, rung) for wa in alone[a]['lines'].values()
+                   for wb in alone[b]['lines'].values()):
+                root[find(a)] = find(b)
+    pockets = collections.defaultdict(list)
+    for k in keys:
+        pockets[find(k)].append(k)
+    out = []
+    for members in sorted(pockets.values()):
+        home = members[0][0]
+        pads = [p for k in members for p in parts[k]]
+        if len({p.net_id for p in pads}) < 2:
+            continue
+        if len(members) == 1:
+            got = alone[members[0]]
+        else:
+            feet = [q for _h, r in members for q in pcb.footprints[r].pads]
+            got = ask(pcb, rb._cropped(pcb, types.SimpleNamespace(pads=feet)), home, pads, fixed, rung, poured)
+        if not got['full']:
+            continue
+        nm = {p.net_id: pcb.nets[p.net_id].name for p in pads}
+        net_of = {_key(p): nm[p.net_id] for p in pads}
+        nets = collections.defaultdict(list)
+        for p in pads:
+            nets[nm[p.net_id]].append(_key(p))
+        out.append(dict(
+            ref='+'.join(r for _h, r in members), refs=[r for _h, r in members], layer=home,
+            nets={n: sorted(ks) for n, ks in nets.items()}, net_of=net_of, served=got['served'],
+            left=sorted({net_of[k] for k in got['left']}), pads=sorted(got['left']),
+            poured=sorted(n for i, n in nm.items() if pours.get(i)), ids={n: i for i, n in nm.items()},
+            ways=got['ways'], site=got['site'], box=got['box'], view=got['view']))
     return out
 
 
@@ -326,11 +458,10 @@ def tie(a, pocket, filled, track, via, drill):
     board = copy.copy(a)
     board.segments, board.vias = list(a.segments), list(a.vias)
     for nm in pocket['poured']:
-        nid = pocket['ids'][nm]
-        box = pocket['box'].get(nm)
         mains = [(L, max(ps, key=area)) for (n_, L), ps in sorted(filled.items())
                  if n_ == nm and L != pocket['layer'] and ps]
         for key in pocket['nets'][nm]:
+            box = pocket['box'].get(key)
             ref, num = key.rsplit('.', 1)
             pad = next((p for p in a.footprints[ref].pads if str(p.pad_number) == num), None)
             if pad is None or box is None or not mains:
@@ -343,13 +474,14 @@ def tie(a, pocket, filled, track, via, drill):
             held = copy.copy(board)
             held.segments, held.vias = list(board.segments), list(board.vias)
             for m, way in sorted(pocket['ways'].items()):
-                if m == nm or not way:
+                if pocket['net_of'][m] == nm or not way:
                     continue
                 pts, kind = way
-                held.segments += [Segment(p[0], p[1], q[0], q[1], track, pocket['layer'], pocket['ids'][m])
+                mid = pocket['ids'][pocket['net_of'][m]]
+                held.segments += [Segment(p[0], p[1], q[0], q[1], track, pocket['layer'], mid)
                                   for p, q in zip(pts, pts[1:])]
                 if kind == 'via':
-                    held.vias.append(Via(pts[-1][0], pts[-1][1], via, drill, [cu[0], cu[-1]], pocket['ids'][m]))
+                    held.vias.append(Via(pts[-1][0], pts[-1][1], via, drill, [cu[0], cu[-1]], mid))
             fills = [(L, c) for L, c in ((L, rb._clip_box(P, bx)) for L, P in mains) if c]
             if not fills:
                 none[key] = 'no pour of its net over the pocket'
@@ -394,8 +526,8 @@ def way_out(board, pocket, filled, grow):
     for nm in sorted(pocket['nets']):
         if nm in pocket['poured']:
             continue
-        to = pocket['site'].get(nm)
         for key in pocket['nets'][nm]:
+            to = pocket['site'].get(key)
             ref, num = key.rsplit('.', 1)
             pad = next((p for p in b.footprints[ref].pads if str(p.pad_number) == num), None)
             if pad is None or not to:

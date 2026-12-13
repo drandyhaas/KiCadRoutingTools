@@ -26,7 +26,9 @@ On a board of its own -- four layers, the ground poured on the first inner one, 
    minimums lowered to what was drawn, the board graded and kept, both pads tied, nothing named walled;
 8. a tie the board grades worse with is not kept, and the pocket is named: the pad left in the grade's `walled` and
    `full`;
-9. no place for a via inside the strip at any rung: nothing laid, the pad named walled.
+9. no place for a via inside the strip at any rung: nothing laid, the pad named walled;
+10. what the stage teaches the next lay (`first`): the poured pad of a pocket still over-full that the lanes made --
+    none where every pad was tied, none where the board came with the pocket.
 """
 import contextlib
 import copy
@@ -202,11 +204,19 @@ check(len(through) == 1 and abs(through[0]['start'][0] - GAP_X) < 0.06 and abs(t
 
 
 # ---- 7-9. the stage, its files and graders stood in for
-def stage(b0, grade_of, rungs=((0.09, 0.3, 0.15), (0.08, 0.25, 0.15))):
+def bare(b):
+    """the board `b` as it came to the step: without the bus's copper"""
+    p_ = copy.copy(b)
+    p_.segments = [s_ for s_ in b.segments if s_.net_id < B1]
+    p_.vias = [v_ for v_ in b.vias if v_.net_id < B1]
+    return p_
+
+
+def stage(b0, grade_of, rungs=((0.09, 0.3, 0.15), (0.08, 0.25, 0.15)), came=None):
     """_pocket_ties on the board `b0`, the group's board a name in a temporary directory: the boards kept in memory
     by path (copy_board, relay and the parsers stood in), the ladder `rungs` [(track, via, drill)] below the chain's
-    sizes, the grade `grade_of(pcb)`. -> (the stage's answer, the boards, the log, the floors lowered, the sizes
-    each tie was searched at)"""
+    sizes, the grade `grade_of(pcb)`, `came` the board the group came in with (`b0` without the bus's copper unless
+    given). -> (the stage's answer, the boards, the log, the floors lowered, the sizes each tie was searched at)"""
     import copy_board as cb
     def R(tr, vi, dr):
         return types.SimpleNamespace(track=tr, fan_track=tr, clearance=0.1, via_size=vi, via_drill=dr, grid=0.025,
@@ -239,6 +249,7 @@ def stage(b0, grade_of, rungs=((0.09, 0.3, 0.15), (0.08, 0.25, 0.15))):
     with tempfile.TemporaryDirectory() as td:
         step = os.path.join(td, 'g.kicad_pcb')
         boards[step] = b0
+        boards[os.path.join(td, 'in.kicad_pcb')] = came if came is not None else bare(b0)
         with open(os.path.join(td, 'bus.json'), 'w') as f:
             json.dump(dict(routed=bus_of(b0)), f)
         sj = dict(grade=grade_of(b0), buses=[dict(src='U1', dest='U2', summary=os.path.join(td, 'bus.json'))])
@@ -282,6 +293,7 @@ else:
     check(sj2['grade']['walled']['walled'] == [] and not sj2['grade']['walled'].get('full'),
           '7. ...nothing named walled in')
     check(pw.full(b2, PROJ, ['U1'], names, CHAIN) == [], '7. ...and the tied board asked again is not over-full')
+    check(rec.get('first') == [], f'10. every pad tied: the next lay is taught nothing -- {rec.get("first")}')
 
     # ---- 8. a tie the board grades worse with
     worse = lambda b: dict(open=['RAIL'] if any(v_.net_id == GND for v_ in b.vias) else [], drc=dict(n=0),  # noqa: E731
@@ -304,6 +316,15 @@ else:
     check(sj2['grade']['walled']['walled'] == ['C1.2'] and sj2['grade']['walled'].get('full') == ['C1.2 (GND)'],
           f'9. ...and the pad named walled in: {sj2["grade"]["walled"]}')
     check(math.isfinite(rec.get('secs', math.nan)), '9. ...the record written')
+
+    # ---- 10. what the stage teaches the next lay
+    check(rec.get('first') == ['C1.2'],
+          f'10. a pocket still over-full that the lanes made: its poured pad is the next lay\'s to tie before the '
+          f'lanes -- {rec.get("first")}')
+    (out, js, sj2), boards, said, floors, step = stage(board(across='none'), CLEAN, came=board(across='none'))
+    rec = sj2.get('pocket_ties') or {}
+    check(rec.get('first') == [] and sj2['grade']['walled'].get('full') == ['C1.2 (GND)'],
+          f'10. the board came with the pocket: named, and nothing taught -- {rec.get("first")}')
 
 print(f'FAILED: {len(fails)}' if fails else 'PASSED')
 sys.exit(1 if fails else 0)

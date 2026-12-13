@@ -5127,9 +5127,17 @@ def main():
         # ---- ...and THE PACKS' RAIL PADS TIED (field_ties.lay_rails): a pull's supply pad whose rail pours on an inner
         # layer alone given its via beside it now, on the board every bus's ends and lanes are read on, so they go
         # round it -- tied after the lanes it had no via place left
+        # (...AND THE PADS A LAY BEFORE THIS ONE TAUGHT, TIES_FIRST: the poured nets' pads of the pockets its lanes
+        # left with fewer ways out than pads, written by the step for the group it lays again -- route_bus.route_buses.
+        # The run's own setting, read before a capture's are given)
+        first_ = []
+        if awx_settings.get('TIES_FIRST'):
+            with open(awx_settings.get('TIES_FIRST'), encoding='utf-8') as fh_t_:
+                first_ = list(json.load(fh_t_))
         with awx_settings.given(genv):
             P_ = _ft.lay_rails(prep, {sref} | {d_ for cap in caps.values()
-                                               for d_ in (cap['st'].get('dests') or [cap['st']['dref']])}, bus_, log)
+                                               for d_ in (cap['st'].get('dests') or [cap['st']['dref']])}, bus_, log,
+                               first=first_)
         if P_ and P_['tied']:
             board = prep
         # ---- THE ENDS ON THE BALL LATTICE (GROUP_ENDS_LATTICE=1): on the board prepared above, every bus's ends found
