@@ -60,7 +60,7 @@ straight start (each cut at its first bend), never inside the pads (qfn_lattice.
 legs must cross keeps each leg cut at its own first bend -- the route after couples the pair from there, the hand and
 the layer its destination asks included; a pair dived with its vias side by side, its legs not crossing, is kept as
 laid -- unless its destination stands in front of it on the pads' layer, the room there open (lattice_qfn
-FRONT_FLAT): such a pair is held on the pads' layer and left to the route. ``fanout_paths``' ``pairs_left_to_route``
+PAIR_FRONT_FLAT): such a pair is held on the pads' layer and left to the route. ``fanout_paths``' ``pairs_left_to_route``
 names them, ``pairs_kept_as_laid`` the dived pairs kept.
 
 PARTNERS: a part and its SATELLITE -- another surface-mount row part the lattice models, on the same side and apart

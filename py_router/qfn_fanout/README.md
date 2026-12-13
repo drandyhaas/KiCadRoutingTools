@@ -202,6 +202,17 @@ poured net that the lattice gives no via site (inward and outward) gets no lane
 of its own out to the boundary -- such a lane ended there with no via, among the
 parts in front -- and is named in `fanout_paths`' `supply_left`.
 
+**Supply and local pins are served on their own layer.** A pin whose net's
+other pads all stand right in front of its face on the pads' layer (the nearest
+within the face's fan depth, every one nearer than a change of layer needs room),
+and that keeps its layer by order, takes no via: it gets its straight start
+alone, out of its pad, and its way straight out is kept clear of every other
+net's track on that layer and every other net's via -- the route joins it to the
+pads in front. A power net's rail way that the lattice leaves on the pads' layer
+with no via, ending short of its net's pads, is not drawn: those pins are left
+bare for the route and the planes (a way that ends at its cap is kept; on a
+board with no copper layer between its outer two every rail's way is kept).
+
 The stub fanout is the backup, part by part:
 
 - a part the lattice cannot model (pads at a non-orthogonal angle, pads inside

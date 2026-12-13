@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A PAIR WHOSE DESTINATION STANDS IN FRONT ON THE PADS' LAYER IS NOT DIVED (awx/lattice_qfn.py FRONT_FLAT,
+"""A PAIR WHOSE DESTINATION STANDS IN FRONT ON THE PADS' LAYER IS NOT DIVED (awx/lattice_qfn.py PAIR_FRONT_FLAT,
 dest_in_front; awx/qfn_lattice.py kept_as_laid): its legs are held on the pads' layer, no via, and such a pair is
 never kept as laid dived -- it is left to the route as flush stubs.
 
