@@ -29,6 +29,29 @@ def _run(script, *args):
                           errors='replace', env=env)
 
 
+def _blocker_summary(dropped):
+    """Rank the fanout tool's observations by affected pads, then via sites.
+
+    Each site reports one obstacle. A pad can hit the same obstacle both
+    directly and on the way to the via. Count it once for that obstacle.
+    """
+    stub_path = "the pad-to-via stub's path"
+    prefix = stub_path + " ("
+    rows = {}
+    for drop in dropped:
+        for reason, count in drop['blockers'].items():
+            named_stub = reason.startswith(prefix) and reason.endswith(')')
+            label = reason[len(prefix):-1] if named_stub else reason
+            row = rows.setdefault(label, dict(blocker=label, pads=set(), sites=0, stub_sites=0))
+            row['pads'].add(drop['pad'])
+            row['sites'] += count
+            if named_stub or reason == stub_path:
+                row['stub_sites'] += count
+    for row in rows.values():
+        row['pads'] = sorted(row['pads'])
+    return sorted(rows.values(), key=lambda r: (-len(r['pads']), -r['sites'], r['blocker']))
+
+
 def _retry(args, board, f):
     """Retry fanout and route the demand nets. A fanout count alone can miss an open pad."""
     common = ['--track-width', f.rules['track_mm'], '--clearance', f.rules['clearance_mm'],
@@ -49,6 +72,8 @@ def _retry(args, board, f):
                 if line.startswith('JSON_SUMMARY: ')), {})
     out = {'fanout_exit': result.returncode, 'verified': False,
            **{k: doc.get(k) for k in ('requested', 'escaped', 'failed', 'dropped_blockers')}}
+    if out['dropped_blockers']:
+        out['blocker_summary'] = _blocker_summary(out['dropped_blockers'])
     if result.returncode or not fanout.is_file() or not doc.get('requested'):
         out['reason'] = result.stdout[-500:] or 'no fanout result'
         return out

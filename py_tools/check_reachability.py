@@ -10,6 +10,10 @@ For a simultaneous deficit, --try-move probes a single explicitly movable
 cut member on disposable placements. Pass --intent to enforce the design's
 floorplan. The default result is advisory. Add --retry-fanout to require a
 routed trial with DRC and connectivity checks before suggesting a move.
+With zero deficit and existing routing, QFN fanout ranks observed blockers
+by the number of dropped pads. See relief.fanout.dropped_blockers in --json
+for per-pad counts. A blocker on a stub path is a nearby obstacle,
+not proof that moving it alone will free the pad.
 The input placement's verdict determines the exit status in either mode.
 
 Measures the widest track that can reach the rest of the net from that pad, by
@@ -381,7 +385,16 @@ def _part_main(args, pcb, tier=None, overrides=None):
         else:
             print(f"  No move suggested. {relief['reason']}")
             if relief.get('fanout'):
-                print(f"  Fanout on a copy: {relief['fanout']}")
+                fanout = relief['fanout']
+                if fanout.get('blocker_summary') and not fanout.get('reason'):
+                    print(f"  Fanout on a copy: {fanout['escaped']}/{fanout['requested']} "
+                          f"nets escaped, {fanout['failed']} failed. Observed blockers by pad count:")
+                    for b in fanout['blocker_summary']:
+                        print(f"    {b['blocker']}: {len(b['pads'])} pad(s) "
+                              f"({', '.join(b['pads'])}), {b['sites']} site(s) "
+                              f"including {b['stub_sites']} on stub paths")
+                else:
+                    print(f"  Fanout on a copy: {fanout}")
     return 1 if f.deficit else 0
 
 

@@ -110,6 +110,23 @@ def test_neighbor():
         assert 'moves the deficit' in trial['reason']
 
 
+def test_blocker_summary():
+    from placement.escape_relief import _blocker_summary
+    blockers = [
+        {'pad': 'U1.2', 'blockers': {'via PWR(1)': 1,
+                                    "the pad-to-via stub's path (via PWR(1))": 3}},
+        {'pad': 'U1.1', 'blockers': {'via PWR(1)': 1, 'track SIG': 6}},
+        {'pad': 'U1.3', 'blockers': {'board edge': 2, "the pad-to-via stub's path": 1}}]
+    rows = _blocker_summary(blockers)
+    assert rows == [
+        {'blocker': 'via PWR(1)', 'pads': ['U1.1', 'U1.2'], 'sites': 5, 'stub_sites': 3},
+        {'blocker': 'track SIG', 'pads': ['U1.1'], 'sites': 6, 'stub_sites': 0},
+        {'blocker': 'board edge', 'pads': ['U1.3'], 'sites': 2, 'stub_sites': 0},
+        {'blocker': "the pad-to-via stub's path", 'pads': ['U1.3'], 'sites': 1, 'stub_sites': 1}]
+    assert rows == _blocker_summary(reversed(blockers))
+    assert _blocker_summary([]) == []
+
+
 def test_route_order():
     import test_1981_dropped_via_site_named as site
     with tempfile.TemporaryDirectory() as tmp:
@@ -135,6 +152,13 @@ def test_route_order():
         doc = json.loads(r.stdout)['relief']
         assert doc['best'] is None and not doc['trials']
         assert f'track {other.net_name}' in str(doc['fanout']['dropped_blockers']), doc
+        rows = doc['fanout']['blocker_summary']
+        assert any(row['blocker'] == f'track {other.net_name}' and
+                   f'{site.PART}.{pad.pad_number}' in row['pads'] for row in rows), rows
+        text = check([sys.executable, tool('check_reachability.py'), blocked, '--part',
+                      site.PART, '--retry-fanout', 'qfn'], accept=True).stdout
+        assert 'Fanout on a copy' in text and f'track {other.net_name}' in text
+        assert 'nets escaped' in text and 'site(s)' in text and 'No move suggested' in text
 
 
 if __name__ == '__main__':
@@ -142,5 +166,6 @@ if __name__ == '__main__':
     test_project_width_floor()
     test_no_move()
     test_neighbor()
+    test_blocker_summary()
     test_route_order()
     print('ALL PASS')
