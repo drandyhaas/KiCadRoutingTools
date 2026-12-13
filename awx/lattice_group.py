@@ -2568,7 +2568,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
             was_ = [s_ for s_ in sorted((stood or {}).get(ref, ())) if s_ not in R.vias]
             for vp in (list(R.vias) + was_ if R.near is None else ()):
                 for b_, (a_, c_) in enumerate(ORTH):
-                    dl, dl2 = FL.via_off(rules, R.hx if a_ else R.hy)
+                    dl, dl2 = FL.via_off(rules, R.hx if a_ else R.hy, R.hy if a_ else R.hx)
                     if dl <= 0 and dl2 <= 0:
                         continue
                     pt_ = (vp[0] + a_, vp[1] + c_)
