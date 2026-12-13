@@ -746,6 +746,20 @@ across its legs, and a net with a test point on it. The stub pads come off
 their nets for the step and go back on in OUT, for the chain to connect the
 stub.
 
+A net with a pad on the parts of several buses of one group -- an address
+line to two memories off one array -- is ONE bus's lane
+(`route_bus.lane_owners`): the bus whose end of it is nearest its source
+ball, a tie the earlier bus of the group, a pair whole to the bus its two
+legs together are nearest. Every bus's process reads the group's buses
+(`negotiated_buses.GROUP_BUSES`) and names the same owner off the board. To
+the other buses it is no bus net, and its pad on their parts a stub off that
+lane. The group's field gives that pad its way out as it gives every pad of
+its parts, so it carries copper of the lane's net before any lane is laid:
+the lanes' connectivity is read without the copper that stands on a pull pad
+alone (`route_bus.lane_view`), as a row of that copper against its own pad is
+no violation. The hop from that pad to the lane is the chain's, as every
+stub's is.
+
 A stub pad of a routed lane that a short tie reaches from its net's dog-bone
 via at either array -- at most `ATTACH_PITCHES` (1.5) of the array's ball
 pitch, straight or along the array's ball and gap lines round other copper;

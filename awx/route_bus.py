@@ -29,6 +29,9 @@ at the chain's sizes (resolve_rules: the routing CLIs' flags, an omitted one res
 1. The bus: every net between SRC and DEST the ladder admits (make_bench.pair_nets) -- and every one OTHER PADS
    alone keep out (pulled_nets: a pull, a termination, a test point, another part's pin; no rail), laid as a lane,
    its stub pads off its net for the step and back on it in OUT, the stub the rest of the chain's to connect.
+   A net SEVERAL BUSES OF THE GROUP would lay -- a pad on each one's part -- is one bus's lane (lane_owners: the
+   bus whose end of it is nearest its source ball) and no net of the others; its pad on their parts is a stub of
+   that lane, the rest of the chain's to connect as every stub is.
    Refused: a pair through a termination part between the arrays (the whole route lays no waypoint); and a pair leg
    whose partner is refused or is no lane between the arrays (half_pairs: a pair is laid whole or not at all). The
    bus's copper, if any, is stripped: the step lays both ends of every lane. The whole route names a net by its name's
@@ -1167,7 +1170,7 @@ def _bus_rung(board, prev, failed, grp, out_i, json_i, k, rounds, inproc, log, f
     bare = os.path.join(work_i, 'kept.bare.kicad_pcb')
     _bare_arrays(board, kept, failed, bare)
     code_f, _g = nb.route_grouped(kept, out_i, failed, k, rounds, inproc, log, json_i, feedback_rounds, start=start,
-                                  rungs_below=below, capture_board=bare, **sizes_i)
+                                  rungs_below=below, capture_board=bare, whole=grp, **sizes_i)
     try:
         sj_f = json.load(open(json_i))
     except (OSError, ValueError):
@@ -2829,15 +2832,27 @@ def _route(board, out, src, dest, k, rounds, inproc, log, run_rules, json_out=No
     log(f'route_bus: {os.path.basename(board)}, copper layers {pcb.board_info.copper_layers}, {src} -> {dest}')
 
     # 1. the bus, its copper stripped
-    names = sorted({n for d in dests for n in mb.pair_nets(pcb, src, d)})
-    for d in dests:
-        log(f'  {len(mb.pair_nets(pcb, src, d))} nets between {src} and {d}')
     import awx_settings
     # the nets other pads alone keep out (pulled_nets: a pull, a termination, a test point, another part's pin) laid as
     # lanes, each a place in the bus's order: a fly-by DDR3 bus's address and command nets, terminated to its Vtt past
     # the memory, are as much the bus's as its data -- left to the router after it, a board lost 12 of 26 round the
     # lanes laid before them
-    pulled = {k_: v_ for d in dests for k_, v_ in pulled_nets(pcb, src, d, names).items()}
+    names, pulled = bus_claims(pcb, src, dest)
+    for d in dests:
+        log(f'  {len(mb.pair_nets(pcb, src, d))} nets between {src} and {d}')
+    # ONE LANE A NET (lane_owners): a net another bus of the group would lay as well -- it has a ball on that bus's
+    # part too -- is the lane of the bus whose end of it is nearest its source ball. To every other bus it is no bus
+    # net, and its ball there a stub pad of that lane
+    theirs = {n_: b_ for n_, b_ in lane_owners(pcb, group_buses()).items() if b_ != (src, dest) and n_ in set(names)}
+    if theirs:
+        names = [n_ for n_ in names if n_ not in theirs]
+        pulled = {n_: v_ for n_, v_ in pulled.items() if n_ not in theirs}
+        by_bus_ = collections.defaultdict(list)
+        for n_, b_ in sorted(theirs.items()):
+            by_bus_[b_].append(short(n_))
+        log(f'  {len(theirs)} more are another bus of the group\'s lanes, its end of each the nearer the source ball '
+            f'-- no nets of this bus, their pads here stubs off those lanes: '
+            + '; '.join(f'{b_[0]} -> {b_[1]} {", ".join(v_)}' for b_, v_ in sorted(by_bus_.items())))
     if pulled:
         names = sorted(set(names) | set(pulled))
         log(f'  {len(pulled)} more with other pads beside their two ends (a pull, a termination, a test point, another '
@@ -3180,7 +3195,9 @@ def _route(board, out, src, dest, k, rounds, inproc, log, run_rules, json_out=No
     # it laid connected, never nothing for the sake of a few nets, and the rest of the chain routes those
     # (a net laid to a gather is whole when its lane is: its pad's hop is the router's -- the checks below read the
     # board without those pads, short_view)
-    conn_pcb = short_view(routed_pcb, sorted(short_.values()), os.path.join(work, 'routed_short.kicad_pcb'))
+    pulled_of = {f'{p_.component_ref}.{p_.pad_number}': short(p_.net_name) for p_ in pull_pads}
+    conn_pcb = lane_view(short_view(routed_pcb, sorted(short_.values()), os.path.join(work, 'routed_short.kicad_pcb')),
+                         pulled_of, os.path.join(work, 'routed_lanes.kicad_pcb'))
     if rc != 0:
         wr.run([checker('check_connected.py'), conn_pcb, '--nets'] + net_patterns(nets, keys), awx_settings.environ(),
                log_path=os.path.join(work, 'conn_open.log'), own_process=True)
@@ -3253,7 +3270,9 @@ def _route(board, out, src, dest, k, rounds, inproc, log, run_rules, json_out=No
     put_others = set()
     for _ in range(6):
         pats = net_patterns(nets, keys)
-        conn_pcb = short_view(routed_pcb, sorted(short_.values()), os.path.join(work, 'routed_short.kicad_pcb'))
+        conn_pcb = lane_view(short_view(routed_pcb, sorted(short_.values()),
+                                        os.path.join(work, 'routed_short.kicad_pcb')),
+                             pulled_of, os.path.join(work, 'routed_lanes.kicad_pcb'))
         env_c = awx_settings.environ()
         ask_cc = beside(lambda conn_pcb=conn_pcb, pats=pats, env_c=env_c: wr.run(
             [checker('check_connected.py'), conn_pcb, '--nets'] + pats, env_c,
@@ -6309,6 +6328,75 @@ def escape_blocks(txt, pcb, ref, names, grow=1.5):
     return out
 
 
+def group_buses():
+    """the buses of the group this process's bus is routed in [(src, dest)], in the group's order
+    (negotiated_buses.GROUP_BUSES, which gives every bus's process its whole group's) -- none for a bus by itself"""
+    import awx_settings
+    import negotiated_buses as nb_
+    try:
+        return [tuple(b_) for b_ in json.loads(awx_settings.get(nb_.GROUP_BUSES) or '[]')]
+    except ValueError:
+        return []
+
+
+def bus_claims(pcb, src, dest):
+    """(the nets the bus `src` -> `dest` would lay as lanes, sorted; {those of them other pads keep out: [its stub
+    pads]}) on `pcb`: every net between `src` and a part of `dest` the ladder admits (make_bench.pair_nets) and
+    every one other pads alone keep out (pulled_nets)"""
+    with step_policy():
+        import make_bench as mb
+    import flow_frame as ff
+    dests = ff.dest_refs(dest)
+    names = sorted({n for d in dests for n in mb.pair_nets(pcb, src, d)})
+    pulled = {k_: v_ for d in dests for k_, v_ in pulled_nets(pcb, src, d, names).items()}
+    return sorted(set(names) | set(pulled)), pulled
+
+
+def lane_owners(pcb, buses):
+    """ONE LANE A NET: {net (full name): the bus (src, dest) that lays it} for every net MORE THAN ONE of `buses`
+    [(src, dest)] -- one group's, in its order -- would lay as a lane (bus_claims): a net with a ball on its source
+    and one on each of several buses' parts. Laid by each, it left its source ball by one tooth a bus, each bus read
+    the other's end of it as a piece of its own net left open and put its lane back, and the copies' lanes crossed
+    every lane between them. It is the lane of the bus whose END OF IT IS NEAREST ITS SOURCE BALL (pad centre to pad
+    centre, the nearest two where a part holds more) -- the lane's run the shortest, the rest of the net a stub off
+    it -- a tie the earlier bus of the group's; A PAIR GOES WHOLE: both legs to the bus the two together are nearest.
+    Read off the board alone, so every bus's process of the group names the same owner"""
+    import pairs as _pairs
+    from coherent_nets import net_keys
+    import flow_frame as ff
+    if len(buses) < 2:
+        return {}
+    claims = collections.defaultdict(list)
+    for b_ in buses:
+        if b_[0] not in pcb.footprints or any(r_ not in pcb.footprints for r_ in ff.dest_refs(b_[1])):
+            continue
+        for n_ in bus_claims(pcb, b_[0], b_[1])[0]:
+            claims[n_].append(b_)
+    shared = {n_: bs_ for n_, bs_ in claims.items() if len(bs_) > 1}
+    if not shared:
+        return {}
+    by_name = {n_.name: n_ for n_ in pcb.nets.values() if n_.name}
+
+    def reach(n_, b_):
+        ends_ = set(ff.dest_refs(b_[1]))
+        at_s = [p_ for p_ in by_name[n_].pads if p_.component_ref == b_[0]]
+        at_d = [p_ for p_ in by_name[n_].pads if p_.component_ref in ends_]
+        return min(math.hypot(a_.global_x - c_.global_x, a_.global_y - c_.global_y) for a_ in at_s for c_ in at_d)
+    keys = net_keys(pcb)
+    full = {keys.get(n_, n_): n_ for n_ in shared}
+    mate = {}
+    for base_, (pn_, nn_) in _pairs.pair_names(sorted(keys.get(n_.name, n_.name) for n_ in pcb.nets.values()
+                                                      if n_.name), admit_all=True).items():
+        if pn_ in full and nn_ in full and shared[full[pn_]] == shared[full[nn_]]:
+            mate[full[pn_]], mate[full[nn_]] = full[nn_], full[pn_]
+    rank = {b_: i_ for i_, b_ in enumerate(buses)}
+    out = {}
+    for n_, bs_ in shared.items():
+        both = [n_] + ([mate[n_]] if n_ in mate else [])
+        out[n_] = min(bs_, key=lambda b_: (round(sum(reach(m_, b_) for m_ in both), 6), rank[b_]))
+    return out
+
+
 def pulled_nets(pcb, src, dest, names):
     """{net name: [its stub pads]} for the nets between `src` and `dest` that another pad keeps out of `names`
     (make_bench.pair_nets): one pad on each of the two parts, and any other pads -- a pull or a termination (a PHY's
@@ -6501,6 +6589,79 @@ def short_view(path, pads, out):
         f.write(txt)
     import fanout_from_plan as fp
     fp.copy_pro(path, out)
+    return out
+
+
+def lane_view(path, pulled, out):
+    """the board `path` -- a step's, its pull pads off their nets -- without THE COPPER THAT STANDS ON A PULL PAD
+    ALONE, written to `out` (its project beside it): what a connectivity check reads of the lanes. `pulled` {REF.PAD:
+    its lane's net, by the whole route's name} (the step's PULLED). A pull pad may carry copper of its own before any
+    lane is laid: a ball of another array of the group, which the group's field gives its way out. A piece of the
+    net's copper that joins such a pad and NEITHER END of its lane is that stub's, the hop from it to the lane the
+    rest of the chain's as every stub's is -- as a row of the net's copper against its own pull pad is no violation
+    (whole_route.drc_count). Read as the lane's, the net was two pieces however its lane was laid: every such lane
+    was refused and put back as it came. `path` itself where no pull pad carries such a piece"""
+    import check_connected as _cc
+    from coherent_nets import by_key
+    from geometry_utils import UnionFind
+    with step_policy():
+        import make_bench as mb
+    if not pulled:
+        return path
+    pcb = parse_kicad_pcb_quiet(path)
+    bn = by_key(pcb)
+    stubs = collections.defaultdict(list)
+    for key_, lane_ in sorted(pulled.items()):
+        ref_, _dot, num_ = key_.partition('.')
+        fp_ = pcb.footprints.get(ref_)
+        pad_ = next((q_ for q_ in (fp_.pads if fp_ else ()) if q_.pad_number == num_), None)
+        if pad_ is not None and lane_ in bn and bn[lane_][0]:
+            stubs[bn[lane_][0]].append(pad_)
+    r3 = lambda x_, y_: (round(x_, 3), round(y_, 3))        # noqa: E731
+    gone_s, gone_v = set(), set()
+    for nid_, on_ in stubs.items():
+        segs_ = [s_ for s_ in pcb.segments if s_.net_id == nid_]
+        vias_ = [v_ for v_ in pcb.vias if v_.net_id == nid_]
+        ends_ = [q_ for q_ in pcb.nets[nid_].pads if all(q_ is not o_ for o_ in on_)]
+        if not (segs_ or vias_):
+            continue
+        with contextlib.redirect_stdout(io.StringIO()):
+            g_ = _cc.check_net_connectivity(nid_, segs_, vias_, ends_ + on_, [], return_graph=True,
+                                            pcb_data=pcb).get('graph') or {}
+        uf_ = UnionFind()
+        for a_, c_ in g_.get('edges') or ():
+            uf_.union(a_, c_)
+        at_ = g_.get('pad_index_repr') or {}
+        of_ends = {uf_.find(at_[i_]) for i_ in range(len(ends_)) if i_ in at_}
+        alone = {uf_.find(at_[i_]) for i_ in range(len(ends_), len(ends_) + len(on_)) if i_ in at_} - of_ends
+        if not alone:
+            continue
+        gone_s |= {(nid_, s_.layer, frozenset((r3(s_.start_x, s_.start_y), r3(s_.end_x, s_.end_y))))
+                   for i_, s_ in enumerate(segs_) if uf_.find(2 * i_) in alone}
+        gone_v |= {(nid_, r3(v_.x, v_.y)) for j_, v_ in enumerate(vias_)
+                   if j_ in (g_.get('via_index_repr') or {}) and uf_.find(g_['via_index_repr'][j_]) in alone}
+    if not (gone_s or gone_v):
+        return path
+    name_id = {n_.name: i_ for i_, n_ in pcb.nets.items() if n_.name}
+
+    def net_of(block):
+        m_ = re.search(r'\(net (\d+)\)', block)
+        return int(m_.group(1)) if m_ else name_id.get(block_net_name(block))
+
+    def of_stub(token):
+        def f(block):
+            a_, c_, L_ = mb.block_geom(block, token)
+            if token == 'via':
+                return (net_of(block), r3(*a_)) in gone_v
+            return (net_of(block), L_, frozenset((r3(*a_), r3(*c_)))) in gone_s
+        return f
+    txt = open(path, encoding='utf-8').read()
+    txt = mb.walk_blocks(txt, 'segment', of_stub('segment'))
+    txt = mb.walk_blocks(txt, 'via', of_stub('via'))
+    with open(out, 'w', encoding='utf-8') as f:
+        f.write(txt)
+    from copy_board import copy_siblings
+    copy_siblings(path, out)
     return out
 
 
