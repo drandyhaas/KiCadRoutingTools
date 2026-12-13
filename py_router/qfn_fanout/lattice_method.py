@@ -55,9 +55,11 @@ leg of it with no way -- is laid again as one, alone, then with every lane round
 out as a pair; ``fanout_paths``' ``pairs_apart`` names the pairs shipped not as pairs.
 
 PAIRS LEFT TO THE ROUTE: the pairs so laid are the part's plan, and its copper keeps of each pair only its legs' stubs,
-out of the pads on the pads' layer as far as the legs' straight starts, each cut at its first bend, no via, in the
-pins' order (qfn_lattice.leave_pairs_to_route) -- the route after couples the pair from there, the hand and the layer
-its destination asks included; a pair dived with its vias side by side, its legs not crossing, is kept as laid.
+out of the pads on the pads' layer, no via, in the pins' order, the two cut flush at one depth -- the shorter leg's
+straight start (each cut at its first bend), never inside the pads (qfn_lattice.leave_pairs_to_route); a pair whose
+legs must cross keeps each leg cut at its own first bend -- the route after couples the pair from there, the hand and
+the layer its destination asks included; a pair dived with its vias side by side, its legs not crossing, is kept as
+laid.
 ``fanout_paths``' ``pairs_left_to_route`` names them.
 
 PARTNERS: a part and its SATELLITE -- another surface-mount row part the lattice models, on the same side and apart

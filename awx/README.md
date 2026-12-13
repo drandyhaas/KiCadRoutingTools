@@ -2052,6 +2052,18 @@ the same copper; on the 14 pair benches, over the same three draws, 43.7 of the
 one bench, q48p4dp/conn:2, leaves 0 to 3 open from draw to draw either way),
 with 689 vias a draw (698).
 
+The two stubs are then cut flush (`_flush`): at one depth along the pins'
+way out, the shorter of the two straight starts, never inside the pads. Each
+leg cut at its own bend left the ends staggered -- one leg bending at its pad
+to close on its mate, the other running on -- and route_diff read the pair's
+hand from the slanted line between them (a false polarity mismatch: a pair
+left uncoupled), or laid one leg across the tip of the other's longer stub (a
+clearance fault). A pair whose legs must cross keeps each leg's own first
+bend, where the lattice began the crossing the route must make. Over the same
+three draws, 43.7 of the 47 pairs route coupled a draw (the same), 2.3 nets are
+left open a draw (1.7; q48p4dp/conn:2 leaves 0 to 3 open from draw to draw
+either way), with 674 vias a draw (689).
+
 ### Building the zynq article
 
 The second bench is built from a public board: `ZYNQ7020_AD9364_V2` from

@@ -216,8 +216,14 @@ The stub fanout is the backup, part by part:
 **Differential pairs are left to the route.** The lattice plans a pair whose
 pins stand side by side as one unit, and every other lane is laid round that
 plan, but the pair's copper is only its legs' stubs: out of the pads on the
-pads' layer as far as each leg's straight start, cut at its first bend, no via,
-the legs in their pins' order. `route_diff.py` then couples the pair from its pins, with the hand and the
+pads' layer, no via, the legs in their pins' order, both cut at one depth along
+the pins' way out -- the shorter leg's straight start (each leg cut at its
+first bend), never inside the pads (a shorter one runs on to the pads' outer
+edge, a track wholly in its own pad) -- so the two ends stand abreast. Cut at two depths, the line between the ends slanted,
+and the route read a hand the pins do not have, or laid one leg across the tip
+of the other's longer stub. A pair whose legs must cross (its pins stand the
+other way round from its destination) keeps each leg cut at its own first
+bend, where the lattice began the crossing. `route_diff.py` then couples the pair from its pins, with the hand and the
 layer its destination asks. A lattice that carried the legs on to its boundary
 left the route no room in front of a near destination (a series resistor, an
 ESD part), committed a hand the route could not cross back, or crossed the legs
