@@ -201,6 +201,14 @@ def t_branch():
     run = [make_seg(10, 0, 25, 0, width=0.5)]
     got = branch_segment_ids(1, segs + run, [], [a, b, n, c], [], nc)
     check('a run between two current pads is not a branch', not (got & {id(run[0])}))
+    # a branch that starts inside a big current pad (its first stretch lies
+    # within the pad) and runs to the pull-up is still a branch
+    big = make_pad(1, 0, 0, ref='D1', num='1', size_x=1.8, size_y=1.8)
+    br2 = [make_seg(0.02, 0.01, 5.0, 0.01, width=0.3)]
+    got = branch_segment_ids(1, br2, [], [big, make_pad(1, 5.0, 0.0, ref='R2', num='1', size_x=1.6,
+                                                        size_y=1.6)], [], {('R2', '1')})
+    check('a branch starting inside a big current pad is a branch',
+          got == {id(br2[0])}, f'{len(got)} found')
     # a pad sitting on a track's body, away from its ends, is joined there
     e = make_pad(1, 2.5, 0, ref='C3', num='1')
     got = branch_segment_ids(1, segs, [], [a, b, n, e], [], nc)

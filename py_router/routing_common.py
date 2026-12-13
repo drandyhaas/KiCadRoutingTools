@@ -556,9 +556,19 @@ def branch_segment_ids(net_id: int, segments, vias, pads, zones,
             deg[m] -= 1
             if deg[m] <= 1 and m not in anchors and m not in pruned:
                 queue.append(m)
-    live = set()
+    # A track is live while a stretch of it between two distinct nodes is
+    # unpruned; a stretch that starts and ends in one node (inside a pad it
+    # passes over) carries nothing, and counts only for a track that is all
+    # such stretches.
+    live, spans = set(), set()
     for a, b, i in E:
-        if not (pf(a) in pruned or pf(b) in pruned):
+        pa, pb = pf(a), pf(b)
+        if pa != pb:
+            spans.add(i)
+            if pa not in pruned and pb not in pruned:
+                live.add(i)
+    for a, b, i in E:
+        if i not in spans and pf(a) not in pruned:
             live.add(i)
     return {id(segs[i]) for i in range(len(segs)) if i not in live}
 
