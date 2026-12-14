@@ -246,7 +246,8 @@ def solve(cap_dir, board, out, passes=4):
     from every start with every place kept so far kept from the outset -- the order the lanes leave in is the search's,
     and a lane the places leave no room for in one start's order has it in another's -- at most FULL_AGAIN times.
     The field laid at the end is the one worth the most of all the rounds laid: the fewest that must not be, then the
-    fewest pads walled in, then its worth; its walled pads named.
+    fewest pads walled in and balls left no copper of their own (read back off the field as drawn), then its worth;
+    its walled pads named, and such a ball named on the step's console.
 
     A BALL OF AN ARRAY THE FIELD RINGS IN, A SUPPLY ISLAND ITS VIAS CUT (field_walls' ball pass,
     group_ends.island_cuts) IS ANSWERED WHERE IT STANDS, NO LANE MOVED (answer_in_place): once no pad's lesson is
@@ -272,7 +273,7 @@ def solve(cap_dir, board, out, passes=4):
         return got_, more_
 
     def key_of(c_):
-        return (c_['w'][0], len(c_['walled'])) + tuple(c_['w'][1:])
+        return (c_['w'][0], len(c_['walled']) + len(c_['lost'])) + tuple(c_['w'][1:])
     for rnd in range(WALL_ROUNDS + 1):
         seen, laid = None, None
         if full and STARTS > 1 and STARTS_AT_ONCE > 1:
@@ -313,7 +314,10 @@ def solve(cap_dir, board, out, passes=4):
         ring = [(k_, n_, more[k_]) for k_, n_, kind_, _w in got if kind_ == 'sites' and k_ in more]
         cur = {'fin': fin, 'w': list(w_got), 'far': set(far), 'ban': dict(ban), 'start': chosen, 'rnd': rnd + 1,
                'rc': rc, 'Bp': Bp, 'refs': refs, 'bus': bus_names, 'draw': drw, 'got': got, 'rings': ring, 'moved': None,
-               'walled': {k_ for k_, _n, kind_, _w in got if k_ not in more and kind_ != 'island'}}
+               'walled': {k_ for k_, _n, kind_, _w in got if k_ not in more and kind_ != 'island'},
+               # (the balls the field as drawn leaves no copper of their own -- read back off it, FL.read_back: weighed
+               # with the pads it walls in, and named at the end)
+               'lost': {f'{r_}.{n_}' for r_, n_ in drw[3]}}
         rounds.append(cur)
         if not full and cur['w'][0] > prev['w'][0]:
             # (THE ROUND LEFT MORE THAT MUST NOT BE -- a lane with no way out, a pair apart -- than the field it was laid
@@ -391,6 +395,10 @@ def solve(cap_dir, board, out, passes=4):
         best['walled'] |= set(answer_in_place(best, fld, walls))
     if best['walled'] and (best is cur or late):
         print(f'  walled in all the same: {", ".join(sorted(best["walled"]))}', flush=True)
+    if best['lost']:
+        # (said where the step's console reads it: its own audit of the field failed, and the field is laid all the same)
+        print(f'group ends: the field leaves {", ".join(sorted(best["lost"]))} no via and no strap of '
+              f'{"its" if len(best["lost"]) == 1 else "their"} own -- no round of it serves every ball', flush=True)
     return rc
 
 
@@ -2568,7 +2576,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
             was_ = [s_ for s_ in sorted((stood or {}).get(ref, ())) if s_ not in R.vias]
             for vp in (list(R.vias) + was_ if R.near is None else ()):
                 for b_, (a_, c_) in enumerate(ORTH):
-                    dl, dl2 = FL.via_off(rules, R.hx if a_ else R.hy)
+                    dl, dl2 = FL.via_off(rules, R.hx if a_ else R.hy, R.hy if a_ else R.hx)
                     if dl <= 0 and dl2 <= 0:
                         continue
                     pt_ = (vp[0] + a_, vp[1] + c_)

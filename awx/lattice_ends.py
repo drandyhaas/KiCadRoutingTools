@@ -140,14 +140,53 @@ def balls_by(R, s):
     return R.balls_by(s, EDGEVIA)
 
 
-def via_off(rules, h):
-    """how far a track a lattice step h from a via's centre is drawn off it: (on the pads' layer, on another layer).
-    On the pads' layer what the fan-out's own rule lacks, and a hair -- pads stand either side of it. On another layer
-    what the lanes' route's audit asks of a lane beside a via: half its track, the hug clearance, half a grid step
-    (plan_audit's static bar)"""
+HAIR = 0.002        # mm: what a point of a track drawn off a via keeps from it past the via's bar
+
+
+def drawn_off_by(d0, bar, h, along, k=2.0, c=0.0):
+    """THE LEAST A POINT A LATTICE STEP `h` BESIDE A VIA IS DRAWN OFF IT, `d0` or more, for the PIECE of its track to
+    its next point to keep `bar` from the via's centre. That point, a step `along` on, may be drawn off a via on ITS
+    other side -- by as much (k 2, c 0), or by `c` where this one is drawn by d (k 1) -- and the piece between the two
+    then leans toward this via by k d + c over the step: its nearest place to the via is inside the piece, nearer
+    than the point. (h + d) along >= bar hypot(along, k d + c): `d0` where that holds, else the root where it comes
+    to hold. Drawn off for the point alone, a piece between two points drawn off opposite ways stood inside the bar
+    by more than the point's hair (a half pitch 0.375 beside a via of 0.5: the points 0.402 off its centre, the piece
+    0.3979, the bar 0.4). None where no d does: the two vias leave no track a way between them"""
+    short = lambda d: (h + d) * along < bar * math.hypot(along, k * d + c)      # noqa: E731
+    if not short(d0):
+        return d0
+    # ((along^2 - bar^2 k^2) d^2 + 2 (h along^2 - bar^2 k c) d + along^2 (h^2 - bar^2) - bar^2 c^2 = 0)
+    qa = along * along - bar * bar * k * k
+    qb = 2 * (h * along * along - bar * bar * k * c)
+    qc = along * along * (h * h - bar * bar) - bar * bar * c * c
+    if abs(qa) < 1e-12:
+        d = -qc / qb if qb > 0 else None
+    else:
+        disc = qb * qb - 4 * qa * qc
+        d = (-qb + math.sqrt(disc)) / (2 * qa) if disc >= 0 else None
+    return d if d is not None and d >= d0 else None
+
+
+def via_off(rules, h, along):
+    """how far a track a lattice step h from a via's centre is drawn off it, its next point a step `along` on: (on the
+    pads' layer, on another layer). THE POINT a hair past its bar: on the pads' layer the fan-out's own -- pads stand
+    either side of it --, on another layer what the lanes' route's audit asks of a lane beside a via: half its track,
+    the hug clearance, half a grid step (plan_audit's static bar). THE PIECE to its next point at the fan-out's bar
+    or past it, whichever way that point is drawn (drawn_off_by): by as much, or -- the pads' layer's offset, which a
+    point of another layer takes where the wider would draw it into a pad -- by the other layer's. Where two vias
+    leave a track no way between them, the point's own offset"""
     fan = rules['via_size'] / 2 + rules['clearance'] + rules['fan_track'] / 2
     lane = rules['via_size'] / 2 + rules['clearance'] + 0.005 + rules['track'] / 2 + rules.get('grid', 0.025) / 2
-    return (fan - h + 0.002) if fan - h + 0.002 > 0 else 0.0, max(fan, lane) - h + 0.002
+    point = max(fan + HAIR - h, 0.0)
+    wide = max(max(fan, lane) + HAIR - h, 0.0)
+    other = drawn_off_by(wide, fan, h, along)
+    if other is None:
+        other = wide
+    on_pads = drawn_off_by(point, fan, h, along)
+    if on_pads is None:
+        return point, other
+    mixed = drawn_off_by(on_pads, fan, h, along, 1.0, other)
+    return (on_pads if mixed is None else mixed), other
 
 
 def behind(R, p, ball_xy, to_xy):
@@ -462,9 +501,10 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
     # that does, the point and the via behind it are kept apart as two lanes' copper too near each other are (R.pb))
     R.pb, R.pb_near = {}, {}
     if R.near is None:
-        far_ = R.pushed_into_pad({L: tuple(max(via_off(rules, h_)[0 if L == R.pad_layer else 1], 0.0) for h_ in (R.hx, R.hy))
-                                  for L in layers})
-        R.pb = R.pushed_into_pad({L: tuple(max(via_off(rules, h_)[0], 0.0) for h_ in (R.hx, R.hy)) for L in far_})
+        steps_ = ((R.hx, R.hy), (R.hy, R.hx))       # (a step across a row and the step along it; across a column)
+        far_ = R.pushed_into_pad({L: tuple(max(via_off(rules, h_, al_)[0 if L == R.pad_layer else 1], 0.0)
+                                           for h_, al_ in steps_) for L in layers})
+        R.pb = R.pushed_into_pad({L: tuple(max(via_off(rules, h_, al_)[0], 0.0) for h_, al_ in steps_) for L in far_})
         R.pb_near = {L: {p_: b_ & ~R.pb.get(L, {}).get(p_, 0) for p_, b_ in v_.items() if b_ & ~R.pb.get(L, {}).get(p_, 0)}
                      for L, v_ in far_.items()}
         R.pb_near = {L: v_ for L, v_ in R.pb_near.items() if v_}
@@ -1183,9 +1223,42 @@ def carry_over(R, sn, ban, mate=None):
             rip(R, m_)
             gone.add(m_)
     for it_ in new:
-        R.resv.aug(it_, set(), lambda s_: taken(R, s_))
+        rematch(R, it_)
     matched = set(R.resv.match.values())
     return new, gone, [it_ for it_ in new if it_ not in matched]
+
+
+def rematch(R, it):
+    """AN ITEM GIVEN A KEPT SITE ON THE LATTICE AS IT STANDS (carry_over: its site of the round before is no longer
+    its own): one of its sites no lane's copper keeps a via off, THE FEWEST OTHER ITEMS MOVED FIRST -- each moved
+    in turn to another site of its own, MOVE_ROOM of them at most -- and ONLY SO THAT EVERY SUPPLY BALL KEEPS ITS
+    COPPER (unserved, against what the bare array itself cuts off: the gate every other change passes, settle).
+    True where it has one; else the kept sites as they were and False.
+    Matched by the first chain of moves that ends on a free site, whatever it did to the balls (Resv.aug), an item
+    whose own pad was free took a neighbour's site and nine more were moved in turn: two of them to places a via's
+    spacing apart, where the supply's plan can stand one via only -- a ball was left no copper, and the field laid
+    with it"""
+    match, items = R.resv.match, R.resv.items
+
+    def place(i_, more, seen):
+        # (each way of giving i_ a site: a free one, or -- `more` moves left -- one whose item moves on in turn)
+        for s_ in items[i_]:
+            if s_ in seen or taken(R, s_):
+                continue
+            j_ = match.get(s_)
+            if j_ is None:
+                match[s_] = i_
+                yield
+                del match[s_]
+            elif more:
+                match[s_] = i_
+                yield from place(j_, more - 1, seen | {s_})
+                match[s_] = j_
+    for more in range(MOVE_ROOM + 1):
+        for _ in place(it, more, frozenset()):
+            if not unserved(R) - R.un0:
+                return True
+    return False
 
 
 def settle(R, hold=()):
@@ -1257,7 +1330,6 @@ def supply_copper(R, rules, plan=None):
     pl = R.pad_layer
     mark = lambda net: '+%d' % net
     tracks, vias = [], []
-    need = rules['via_size'] / 2 + rules['clearance'] + rules['fan_track'] / 2
     vnet, own, pending = plan if plan is not None else serve(R)
     drawn = lambda b: OTHERS_VIA or R.sup[b] in R.plane_nets
     is_site = R.is_site
@@ -1291,7 +1363,7 @@ def supply_copper(R, rules, plan=None):
         for t_ in range(1, 2 * R.m):
             R.occ[pl][(b[0] + t_ * a_, b[1] + t_ * c_)] = mark(net)
         pa, pb, pm = R.xy(b), R.xy(t), R.xy(mid)
-        dl = need - (R.hy if a_ else R.hx) + 0.002
+        dl = via_off(rules, R.hy if a_ else R.hx, R.hx if a_ else R.hy)[0]
         if R.tight and side and dl > 0:
             vq = R.xy(side[0])
             n_ = math.hypot(pm[0] - vq[0], pm[1] - vq[1]) or 1.0
@@ -1824,7 +1896,7 @@ def nb_rules(R, layers, rules):
     along a row, along a column) -- where two tracks a step apart can stand nearer than that once drawn off their vias;
     else {} (nothing asked)"""
     need = rules['fan_track'] + rules['clearance']          # (every track of the lattice is drawn at the fan-out's width)
-    (dx1, dx2), (dy1, dy2) = via_off(rules, R.hx), via_off(rules, R.hy)
+    (dx1, dx2), (dy1, dy2) = via_off(rules, R.hx, R.hy), via_off(rules, R.hy, R.hx)
     out = {L: (need, max(dx1 if L == R.pad_layer else dx2, 0.0), max(dy1 if L == R.pad_layer else dy2, 0.0)) for L in layers}
     short = any(R.hx - 2 * px < need - 1e-9 or R.hy - 2 * py < need - 1e-9 for _n, px, py in out.values())
     return out if short else {}
