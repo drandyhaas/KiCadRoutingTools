@@ -11,7 +11,19 @@ layer, and on a board of two copper layers the one other layer is the far side.
    lays the very copper `--method lattice` lays.
 3. THE RULE reads the board's copper layers and nothing else: `auto_stubs_reason` gives a reason on two layers and
    None on four.
+4. AUTO IS THE DEFAULT: a step with no --method and no knob runs as `auto` -- on the two-layer bench the stub fanout
+   (fallback `layers`) with the very copper `--method stubs` lays, on the four-layer bench the lattice with the very
+   copper `--method lattice` lays. The witness: `--method stubs` still forces the stub fanout on four layers.
+5. ONE DEFAULT ON EVERY FRONT (lattice_method.DEFAULT_METHOD): the CLI's --method defaults to None and offers
+   lattice_method.METHODS; the engine's `method` defaults to None and resolves it to DEFAULT_METHOD; the GUI's
+   fanout call passes the config's qfn_method, which no plugin control or saved setting carries, so None; and
+   manifest_to_plan converts a recorded step with no --method to a plan step with no qfn_method (an explicit one is
+   carried), so a replayed plan takes the same default.
+6. A RUN STARTS WITH NONE OF THE LAST RUN'S RECORDS: the GUI fans many parts in one process and declares
+   lattice_method.LAST_RUNGS after each, so a rung an earlier part kept must not be declared again by a later run --
+   generate_qfn_fanout empties LAST_RUNGS and LAST_IGNORED as it starts, on every path.
 """
+import ast
 import contextlib
 import io
 import json
@@ -49,6 +61,13 @@ def bench(td, family):
     run_utils.evidence(raw, f'the generated {family} bench')
     with open(raw[:-len('.kicad_pcb')] + '.json') as fh:
         return raw, json.load(fh)
+
+
+def no_knob():
+    """this environment without the KICAD_QFN_METHOD knob: a step that names no method takes the default"""
+    env = dict(os.environ)
+    env.pop('KICAD_QFN_METHOD', None)
+    return env
 
 
 def fanout(board, out, spec, *extra, env=None):
@@ -94,6 +113,14 @@ def two_layers(td):
     js_l, _ = fanout(raw, os.path.join(td, 'lat.kicad_pcb'), spec, '--method', 'lattice')
     ok('witness: --method lattice on the same board takes the lattice', path_of(js_l, ref).get('path') == 'lattice',
        js_l.get('fanout_paths'))
+    fresh_records(raw, spec)
+    print('4. auto is the default: two copper layers')
+    js_d, _ = fanout(raw, os.path.join(td, 'default.kicad_pcb'), spec, env=no_knob())
+    rd = path_of(js_d, ref)
+    ok('no --method, no knob: the step runs as auto', js_d.get('fanout_method') == 'auto', js_d.get('fanout_method'))
+    ok('...the stub fanout, with the very copper --method stubs lays', rd.get('path') == 'stubs'
+       and rd.get('fallback') == 'layers'
+       and copper(os.path.join(td, 'default.kicad_pcb')) == copper(os.path.join(td, 'stubs.kicad_pcb')), rd)
 
 
 def inner_layers(td):
@@ -108,6 +135,15 @@ def inner_layers(td):
     js_l, _ = fanout(raw, os.path.join(td, 'lat4.kicad_pcb'), spec, '--method', 'lattice')
     ok('...with the very copper --method lattice lays',
        copper(os.path.join(td, 'auto4.kicad_pcb')) == copper(os.path.join(td, 'lat4.kicad_pcb')))
+    print('4. auto is the default: inner copper layers')
+    js_d, _ = fanout(raw, os.path.join(td, 'default4.kicad_pcb'), spec, env=no_knob())
+    rd = path_of(js_d, ref)
+    ok('no --method, no knob: the step runs as auto', js_d.get('fanout_method') == 'auto', js_d.get('fanout_method'))
+    ok('...the lattice, with the very copper --method lattice lays', rd.get('path') == 'lattice'
+       and copper(os.path.join(td, 'default4.kicad_pcb')) == copper(os.path.join(td, 'lat4.kicad_pcb')), rd)
+    js_s, _ = fanout(raw, os.path.join(td, 'stubs4.kicad_pcb'), spec, '--method', 'stubs', env=no_knob())
+    ok('witness: --method stubs still forces the stub fanout here', path_of(js_s, ref).get('path') == 'stubs'
+       and not path_of(js_s, ref).get('fallback'), path_of(js_s, ref))
 
 
 def the_rule():
@@ -121,12 +157,105 @@ def the_rule():
     ok('auto is a method', lattice_method.resolve_method('auto') == 'auto')
 
 
+def fresh_records(raw, spec):
+    print("6. a run starts with none of the last run's records")
+    import qfn_fanout
+    from qfn_fanout import lattice_method as LM
+    pcb = parse(raw)
+    for how in ('stubs', 'auto', 'lattice'):
+        LM.LAST_RUNGS['U_EARLIER'] = {'sizes': {}, 'nets': ['N'], 'net_ids': [1]}
+        LM.LAST_IGNORED[:] = ['--nets EARLIER']
+        with contextlib.redirect_stdout(io.StringIO()):
+            qfn_fanout.generate_qfn_fanout(pcb.footprints[spec['ref']], pcb, method=how, clearance=spec['clearance'],
+                                           track_width=spec['track'], via_size=spec['via'], via_drill=spec['drill'],
+                                           grid_step=0.1)
+        ok(f"--method {how}: an earlier run's kept rung is not this run's", 'U_EARLIER' not in LM.LAST_RUNGS,
+           sorted(LM.LAST_RUNGS))
+        ok(f"--method {how}: nor its ignored settings", '--nets EARLIER' not in LM.LAST_IGNORED, LM.LAST_IGNORED)
+
+
+def _call(tree, pred):
+    """the first ast.Call in `tree` for which pred(call) holds, else None"""
+    return next((n for n in ast.walk(tree) if isinstance(n, ast.Call) and pred(n)), None)
+
+
+def _kw(call, name):
+    return next((k.value for k in call.keywords if k.arg == name), None)
+
+
+def one_default():
+    print('5. one default on every front')
+    import inspect
+    import env_knobs
+    import qfn_fanout
+    from qfn_fanout import lattice_method
+    ok('the default is auto', lattice_method.DEFAULT_METHOD == 'auto', lattice_method.DEFAULT_METHOD)
+    ok('...and one of the methods', lattice_method.DEFAULT_METHOD in lattice_method.METHODS, lattice_method.METHODS)
+    was = getattr(env_knobs, 'QFN_METHOD', '')
+    try:
+        env_knobs.QFN_METHOD = ''
+        ok('engine: no method and no knob resolves to the default',
+           lattice_method.resolve_method(None) == lattice_method.DEFAULT_METHOD, lattice_method.resolve_method(None))
+        env_knobs.QFN_METHOD = 'stubs'
+        ok('engine: the knob outranks the default', lattice_method.resolve_method(None) == 'stubs')
+        ok('engine: a named method outranks the knob', lattice_method.resolve_method('lattice') == 'lattice')
+    finally:
+        env_knobs.QFN_METHOD = was
+    sig = inspect.signature(qfn_fanout.generate_qfn_fanout)
+    ok("engine: generate_qfn_fanout's method defaults to None", sig.parameters['method'].default is None)
+
+    # the CLI: --method defaults to None (the engine resolves it) and offers the engine's methods
+    with open(os.path.join(ROOT, 'py_router', 'qfn_fanout', '__init__.py'), encoding='utf-8') as fh:
+        cli = ast.parse(fh.read())
+    arg = _call(cli, lambda c: isinstance(c.func, ast.Attribute) and c.func.attr == 'add_argument'
+                and c.args and isinstance(c.args[0], ast.Constant) and c.args[0].value == '--method')
+    ok('CLI: a --method flag', arg is not None)
+    if arg is not None:
+        d = _kw(arg, 'default')
+        ok('CLI: --method defaults to None, so the engine default applies',
+           isinstance(d, ast.Constant) and d.value is None, ast.dump(d) if d is not None else 'no default=')
+        ch = _kw(arg, 'choices')
+        ok("CLI: --method's choices are lattice_method.METHODS", ch is not None and 'METHODS' in ast.unparse(ch),
+           ast.unparse(ch) if ch is not None else 'no choices=')
+
+    # the GUI: the fanout call passes the config's qfn_method, and nothing in the plugin sets one
+    gui_path = os.path.join(ROOT, 'kicad_routing_plugin', 'fanout_gui.py')
+    with open(gui_path, encoding='utf-8') as fh:
+        gui = ast.parse(fh.read())
+    kw = [k for n in ast.walk(gui) if isinstance(n, ast.Call) for k in n.keywords if k.arg == 'method']
+    ok("GUI: the fanout call's method is config.get('qfn_method')",
+       len(kw) == 1 and ast.unparse(kw[0].value) == "config.get('qfn_method')",
+       [ast.unparse(k.value) for k in kw])
+    plug = os.path.join(ROOT, 'kicad_routing_plugin')
+    hits = []
+    for name in sorted(os.listdir(plug)):
+        if name.endswith('.py'):
+            with open(os.path.join(plug, name), encoding='utf-8') as fh:
+                hits += [(name, i) for i, ln in enumerate(fh, 1) if 'qfn_method' in ln and 'config.get(' not in ln]
+    ok('GUI: no control or saved setting carries a qfn_method, so a GUI run passes None', not hits, hits)
+
+    # manifest_to_plan: no --method -> no qfn_method; an explicit one is carried
+    sys.path.insert(0, os.path.join(ROOT, 'tests', 'stress'))
+    import manifest_to_plan as m2p
+    ok("manifest_to_plan: qfn_fanout's --method maps to qfn_method",
+       m2p.TOOL_FLAG_PARAMS.get('qfn_fanout.py', {}).get('--method') == 'qfn_method')
+    base = ['python3', 'py_router/qfn_fanout.py', 'a.kicad_pcb', '--output', 'b.kicad_pcb', '--component', 'U1']
+    with contextlib.redirect_stdout(io.StringIO()):
+        bare = m2p.parse_command(list(base))
+        named = m2p.parse_command(base + ['--method', 'stubs'])
+    ok('manifest_to_plan: a step with no --method carries no qfn_method',
+       'qfn_method' not in (bare.get('params') or {}), bare)
+    ok('manifest_to_plan: an explicit --method is carried', (named.get('params') or {}).get('qfn_method') == 'stubs',
+       named)
+
+
 def main():
     with tempfile.TemporaryDirectory() as td:
         two_layers(td)
     with tempfile.TemporaryDirectory() as td:
         inner_layers(td)
     the_rule()
+    one_default()
     print(f'\n{len(FAILS)} failure(s)' + (': ' + '; '.join(FAILS) if FAILS else ''))
     return 1 if FAILS else 0
 

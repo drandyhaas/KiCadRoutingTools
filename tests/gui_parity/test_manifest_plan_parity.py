@@ -948,12 +948,14 @@ QFN_CLI_ONLY = {f: ROUTE_CLI_ONLY[f] for f in ('--enable-used-layers',
                                                '--keep-thermal', '--output',
                                                '--strict-sizes')}
 QFN_KNOWN_GAPS = {
-    '--method': "qfn_fanout's method (stubs | lattice: the part's lattice with "
-                "the stub fanout as its backup part by part) converts to "
-                "qfn_method, which no Fanout-tab control reads: the QFN panel's "
-                "'Lattice fanout' option runs awx/qfn_lattice.py instead, with "
-                "no stub backup. A GUI run takes the lattice method from the "
-                "KICAD_QFN_METHOD knob, which the engine reads on both fronts",
+    '--method': "qfn_fanout's method (auto | stubs | lattice: the part's "
+                "lattice with the stub fanout as its backup part by part) "
+                "converts to qfn_method, which no Fanout-tab control reads: the "
+                "QFN panel's 'Lattice fanout' option runs awx/qfn_lattice.py "
+                "instead, with no stub backup. A GUI run takes the engine's "
+                "default (lattice_method.DEFAULT_METHOD, auto, as the CLI's "
+                "omitted --method does), or the KICAD_QFN_METHOD knob, which "
+                "the engine reads on both fronts",
 }
 # (--layer left this list when the QFN panel got its escape-layer choice: item
 # 0 is the part's mounted layer, the CLI's omitted flag, which is all the

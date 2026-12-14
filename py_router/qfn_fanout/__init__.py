@@ -2366,12 +2366,18 @@ def generate_qfn_fanout(footprint: Footprint, pcb_data: PCBData, *args,
     'auto' (the lattice on a board with a copper layer between its outer
     two, the stub fanout on a board without one:
     ``lattice_method.auto_stubs_reason``).
-    None reads the KICAD_QFN_METHOD knob, else 'stubs'. Both fronts call
-    this, so the CLI's --method, the knob and the GUI meet here.
+    None reads the KICAD_QFN_METHOD knob, else
+    ``lattice_method.DEFAULT_METHOD`` ('auto'). Both fronts call this, so
+    the CLI's --method, the knob and the GUI meet here.
     Returns (tracks, vias, failed_nets)."""
     from qfn_fanout import lattice_method
     m = lattice_method.resolve_method(method)
+    # A run starts with none of the last run's records: the GUI fans many
+    # parts in one process and declares LAST_RUNGS after each, so a rung kept
+    # by an earlier part's lattice would be declared again by a later run
     lattice_method.LAST_PARTS.clear()
+    lattice_method.LAST_RUNGS.clear()
+    lattice_method.LAST_IGNORED.clear()
     if m == 'auto':
         why = lattice_method.auto_stubs_reason(pcb_data)
         if why is None:
@@ -3637,11 +3643,14 @@ def main():
                              "With --nets either method via-drops the interior pads the filter "
                              "selects (stub: after its fan, #1717); a run without --nets never "
                              "via-drops the exposed/thermal pad.")
-    parser.add_argument('--method', choices=['stubs', 'lattice', 'auto'], default=None,
-                        help="How the part is fanned out: 'stubs' (the stub fanout, the "
-                             "default), 'auto' (the lattice on a board with a copper layer "
-                             "between its outer two, the stub fanout on a board without "
-                             "one) or 'lattice' -- the part's lattice "
+    # default None: the engine resolves an omitted --method (the knob, else
+    # lattice_method.DEFAULT_METHOD), so the CLI and the GUI share one default
+    from qfn_fanout import lattice_method as _lm_m
+    parser.add_argument('--method', choices=list(_lm_m.METHODS), default=None,
+                        help="How the part is fanned out: 'auto' (the default: the "
+                             "lattice on a board with a copper layer between its outer "
+                             "two, the stub fanout on a board without one), 'stubs' (the "
+                             "stub fanout, every board) or 'lattice' -- the part's lattice "
                              "(awx/qfn_lattice.py), every lane of the part laid together, "
                              "with the stub fanout as its backup part by part: a part the "
                              "lattice cannot model, a lattice that fails its audit or does "
@@ -3650,7 +3659,7 @@ def main():
                              "vias at or in the pads (--escape-method underpad, "
                              "--allow-via-in-pad). A part the lattice laid in an "
                              "earlier step is not laid again. Default: the KICAD_QFN_METHOD "
-                             "knob, else stubs. In lattice mode --extension is a floor on "
+                             "knob, else auto. In lattice mode --extension is a floor on "
                              "how far past the pads the lattice's boundary stands, and "
                              "--nets, --grid-step, --power-nets and --layer are not read "
                              "(the run says which it was given).")

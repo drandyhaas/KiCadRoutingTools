@@ -1,4 +1,5 @@
-"""qfn_fanout's LATTICE METHOD (``--method lattice``, or the KICAD_QFN_METHOD=lattice knob; off by default).
+"""qfn_fanout's LATTICE METHOD (``--method lattice``, or the KICAD_QFN_METHOD=lattice knob; ``--method auto``, the
+default, takes it on a board with inner copper layers -- below).
 
 The part's lanes are laid on its lattice (awx/qfn_lattice.py's ``lay_part``: every signal pin's lane -- a pin whose net
 has a pad on another part; a pin whose net no other part has gets none, and its pad keeps every lane off -- out to a
@@ -16,10 +17,11 @@ together -- the step's ``--nets`` is not read, because lanes laid apart block ea
     copper laid, each net's stubs kept only where they clear the board and the lattice's copper, and stand in no exit
     the lattice kept for a facing pin of another part (lattice_array.facing_exits);
   * a via span (``--via-span``) -- the stub fanout: the lattice lays through vias only;
-  * with ``--method auto`` (``auto_stubs_reason``), every part of a board with no copper layer between its outer two
-    -- the stub fanout, as ``--method stubs`` (``fallback`` layers): the lattice moves the lanes it cannot keep on the
-    pads' layer to another layer, and there the one other layer is the far side. On a board with inner layers
-    ``auto`` is ``lattice``.
+  * with ``--method auto`` (``auto_stubs_reason``; the DEFAULT, DEFAULT_METHOD: a step that names no method and no
+    knob), every part of a board with no copper layer between its outer two -- the stub fanout, as ``--method stubs``
+    (``fallback`` layers): the lattice moves the lanes it cannot keep on the pads' layer to another layer, and there
+    the one other layer is the far side. On a board with inner layers ``auto`` is ``lattice``. ``--method stubs``
+    and ``--method lattice`` force one.
   * a step that asks for vias at or in the pads (``--escape-method underpad``, ``--allow-via-in-pad``) -- the stub
     fanout, as ``--method stubs``: the lattice lays no via at or in a pad (``fallback`` via-in-pad).
 
@@ -115,7 +117,9 @@ import time
 import types
 
 METHODS = ('stubs', 'lattice', 'auto')
-DEFAULT_METHOD = 'stubs'
+#: The method of a step that names none (no --method, no KICAD_QFN_METHOD knob) -- THE ONE SOURCE: the CLI's --method
+#: defaults to None and the GUI passes None (it has no method control), so both reach this through resolve_method.
+DEFAULT_METHOD = 'auto'
 SIZE_KEYS = ('clearance', 'track_width', 'via_diameter', 'via_drill')
 
 #: The last run's parts: {ref: {'path', 'why', ...}} -- JSON_SUMMARY ``fanout_paths``.
@@ -137,7 +141,7 @@ _AWX = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.absp
 
 
 def resolve_method(method=None):
-    """'stubs', 'lattice' or 'auto': ``method`` when given, else the KICAD_QFN_METHOD knob, else 'stubs'."""
+    """'stubs', 'lattice' or 'auto': ``method`` when given, else the KICAD_QFN_METHOD knob, else DEFAULT_METHOD."""
     m = method
     if not m:
         import env_knobs

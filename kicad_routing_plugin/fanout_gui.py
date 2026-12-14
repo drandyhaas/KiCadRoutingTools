@@ -1502,17 +1502,21 @@ class QFNOptionsPanel(wx.ScrolledWindow):
 
         # The QFN lattice fanout (awx/qfn_lattice.py), experimental and OFF by
         # default. Ticked, Fanout runs the lattice for the selected part in
-        # place of the stub fanout above: as a child process on a snapshot of
-        # the board, with the CLI's own command line (qfn_lattice_run), its
-        # sizes from the shared panel's override boxes as the Bus tab takes
-        # them. Each control is named after its plan param.
+        # place of the panel's own fanout above (qfn_fanout's default method,
+        # auto: its lattice, with the stub fanout as backup, on a board with
+        # inner copper layers, the stub fanout on one without): as a child
+        # process on a snapshot of the board, with the CLI's own command line
+        # (qfn_lattice_run), its sizes from the shared panel's override boxes
+        # as the Bus tab takes them. Each control is named after its plan param.
         lat_box = wx.StaticBox(self, label="QFN lattice (experimental)")
         lat_sizer = wx.StaticBoxSizer(lat_box, wx.VERTICAL)
         self.qfn_lattice = wx.CheckBox(self, label="Lattice fanout (experimental)")
         self.qfn_lattice.SetValue(False)
         self.qfn_lattice.SetToolTip(
             "Run the QFN lattice fanout (awx/qfn_lattice.py) for the selected "
-            "part instead of the stub fanout: every signal pin's lane is laid on "
+            "part instead of the panel's own fanout (unticked, the part's lattice "
+            "with the stub fanout as backup on a board with inner copper layers, "
+            "the stub fanout on one without): every signal pin's lane is laid on "
             "the part's lattice out to a boundary past its pads, in the order and "
             "on the layer its destination asks, and the supply pins are served. "
             "It lays every lane of the part (the net selection is not used) and "
@@ -2347,7 +2351,9 @@ class FanoutTab(wx.Panel):
             # qfn_fanout.py --method: the panel has no control for it (its
             # "Lattice fanout" option runs awx/qfn_lattice.py as a child
             # instead), so None -- the engine then reads the KICAD_QFN_METHOD
-            # knob, else the stub fanout (qfn_fanout.lattice_method)
+            # knob, else lattice_method.DEFAULT_METHOD ('auto': the lattice on
+            # a board with inner copper layers, the stub fanout on one
+            # without), the very default the CLI's omitted --method takes
             method=config.get('qfn_method'),
             net_filter=net_patterns,
             layer=escape_layer,

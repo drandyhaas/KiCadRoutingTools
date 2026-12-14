@@ -1959,10 +1959,13 @@ rail's way is drawn (no inner plane for the bare pins to come to).
 python3 awx/qfn_lattice.py board.kicad_pcb out.kicad_pcb --component U1 [--component J1] [--json-out out.json]
 ```
 
-**In the chain: `qfn_fanout.py --method lattice`** (off by default; the
-`KICAD_QFN_METHOD=lattice` knob turns it on for every `qfn_fanout` step, so a
-recorded chain, autoroute and the GUI's in-process fanout take it from one
-place, `py_router/qfn_fanout/lattice_method.py`). The step lays the part's
+**In the chain: `qfn_fanout.py`'s lattice method.** Its default method,
+`--method auto`, lays the lattice on a board with a copper layer between its
+outer two and the stub fanout on a board without one; `--method lattice` and
+`--method stubs` force one, and the `KICAD_QFN_METHOD` knob sets it for every
+`qfn_fanout` step that names none, so a recorded chain, autoroute and the GUI's
+in-process fanout take it from one place
+(`py_router/qfn_fanout/lattice_method.py`, `DEFAULT_METHOD`). The step lays the part's
 lattice alone, every lane at once, at the step's sizes: its clearance,
 `--width`, via size and drill, hole-to-hole and board-edge clearance. Where
 lanes are left with no way it escalates LOCALLY: those lanes alone are laid

@@ -2,6 +2,11 @@
 
 Creates escape routing for QFN (Quad Flat No-leads) and QFP (Quad Flat Package) packages in KiCad PCB files.
 
+A part is fanned out by one of two methods: the **stub fanout** described below, or the part's **lattice** (every lane
+of the part planned together, the stub fanout its backup part by part). The default, `--method auto`, lays the lattice
+on a board with a copper layer between its outer two and the stub fanout on a board without one; `--method lattice` and
+`--method stubs` force one. See [The lattice method](#the-lattice-method---method-lattice).
+
 ## Features
 
 - **Generic package support** - Works with any QFN/QFP package regardless of pin count or size
@@ -122,7 +127,7 @@ the GUI's ticked via override) is drawn as asked. Nothing steps under `--escalat
 | Option | Description | Default |
 |--------|-------------|---------|
 | `--component`, `-c` | Component reference | Auto-detect QFN/QFP |
-| `--method` | `stubs` (the stub fanout below), `lattice` (the part's lattice, the stub fanout its backup part by part; see [The lattice method](#the-lattice-method---method-lattice)) or `auto` (the lattice on a board with a copper layer between its outer two, the stub fanout on a board without one) | the `KICAD_QFN_METHOD` knob, else `stubs` |
+| `--method` | `auto` (the lattice on a board with a copper layer between its outer two, the stub fanout on a board without one), `stubs` (the stub fanout below, on every board) or `lattice` (the part's lattice on every board, the stub fanout its backup part by part; see [The lattice method](#the-lattice-method---method-lattice)) | the `KICAD_QFN_METHOD` knob, else `auto` |
 | `--output`, `-o` | Output PCB file | kicad_files/qfn_fanout_test.kicad_pcb |
 | `--layer`, `-l` | Routing layer for the stubs; any layer but the part's own warns, since the stubs then miss its SMD pads (#96). GUI: the QFN panel's **Escape layer** | the layer the part is mounted on |
 | `--width`, `--track-width`, `-w` | Track width (mm) | 0.1 |
@@ -147,17 +152,26 @@ described in [Configuration](../../docs/configuration.md#fab-tier-options).
 
 ### The lattice method (`--method lattice`)
 
-Off by default; `--method lattice`, or the `KICAD_QFN_METHOD=lattice` knob for
-every step that names no method. The engine decides (`generate_qfn_fanout`'s
-`method`, `lattice_method.py`), so the CLI, a recorded chain, autoroute and the
-GUI's in-process fanout all take it from one place.
-
-`--method auto` (the knob's `auto`) picks by the board: the lattice where the
-board has a copper layer between its outer two, the stub fanout where it has
-none (`lattice_method.auto_stubs_reason`; the part's path is `stubs` with the
+**On by default where the board has inner copper layers.** The default method,
+`--method auto`, picks by the board: the lattice where the board has a copper
+layer between its outer two, the stub fanout where it has none
+(`lattice_method.auto_stubs_reason`; the part's path is `stubs` with the
 `fallback` `layers`). The lattice moves a lane it cannot keep on the pads'
 layer to another layer, and on a two-layer board the one other layer is the
-far side, which the route beyond needs for itself. The part is laid by the
+far side, which the route beyond needs for itself. `--method lattice` lays the
+lattice on every board, `--method stubs` the stub fanout on every board; the
+`KICAD_QFN_METHOD` knob (`auto`, `lattice` or `stubs`) sets the method of every
+step that names none. The engine decides (`generate_qfn_fanout`'s `method`,
+`lattice_method.resolve_method`, the one default `lattice_method.DEFAULT_METHOD`),
+so the CLI, a recorded chain, autoroute and the GUI's in-process fanout (which
+has no method control and passes none) all take it from one place.
+
+The lattice does not price a class/type-scoped or track-scoped `.kicad_dru`
+clearance rule (the rules the stub fanout holds since #1565, such as
+`A.NetClass == 'HV' && B.NetClass == 'HV'`); on a board whose QFN nets such a
+rule binds, pass `--method stubs`.
+
+The part is laid by the
 QFN lattice (`awx/qfn_lattice.py`, see
 [awx/README.md](../../awx/README.md#a-row-parts-lattice-qfn_latticepy-opt-in)):
 every signal pin's lane (a pin whose net has a pad on another part) out to a
