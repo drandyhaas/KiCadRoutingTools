@@ -1715,10 +1715,118 @@ def _power_branch_ids(board, segments, power_names, input_file=None):
         return set()
 
 
+def _write_model_copper(orig_seg_by_net, orig_via_by_net, rd):
+    """The board the GUI applier will produce from `rd`: the input copper
+    (`orig_*_by_net`) MINUS what it removes PLUS what it adds, as
+    ({net: segs}, {net: vias}) -- batch_route's _gui_write_model."""
+    _drop_s = {id(s) for s in (rd.get('segments_to_remove') or [])}
+    _drop_v = {id(v) for v in (rd.get('vias_to_remove') or [])}
+    _as = {nid: [s for s in lst if id(s) not in _drop_s]
+           for nid, lst in orig_seg_by_net.items()}
+    _av = {nid: [v for v in lst if id(v) not in _drop_v]
+           for nid, lst in orig_via_by_net.items()}
+    for _r6 in rd.get('results', []):
+        for _s6 in (_r6.get('new_segments') or []):
+            _as.setdefault(_s6.net_id, []).append(_s6)
+        for _v6 in (_r6.get('new_vias') or []):
+            _av.setdefault(_v6.net_id, []).append(_v6)
+    for _s6 in (rd.get('all_swap_segments') or []):
+        _as.setdefault(_s6.net_id, []).append(_s6)
+    for _v6 in (rd.get('all_swap_vias') or []):
+        _av.setdefault(_v6.net_id, []).append(_v6)
+    return _as, _av
+
+
+def _shipped_copper_signature(pcb_data, output_file, return_results,
+                              results_data, write_model):
+    """copper_signature of the board the run would ship NOW: the written file
+    on the CLI, the write model on the GUI. None when there is no board to
+    read (the caller then cannot tell copper apart by when it was laid)."""
+    from improvement_gate import copper_signature
+    try:
+        if return_results:
+            if write_model is None:
+                return None
+            sb, vb = write_model(results_data or {})
+            segs = [x for _l in sb.values() for x in _l]
+            vias = [x for _l in vb.values() for x in _l]
+            nets = pcb_data.nets
+        elif output_file and os.path.isfile(output_file):
+            from kicad_parser import parse_kicad_pcb as _pk_sig
+            b = _pk_sig(output_file)
+            segs, vias, nets = b.segments, b.vias, b.nets
+        else:
+            return None
+        return copper_signature(
+            segs, vias, lambda nid: nets[nid].name if nid in nets else None)
+    except Exception as _e:                                     # noqa: BLE001
+        print(f"  (copper snapshot skipped: {type(_e).__name__}: {_e})")
+        return None
+
+
+def _finalize_laid_copper(before, after, before_reaudit, at_end, custody_names):
+    """{net name: Counter of copper_item_key}: the copper the plane finalize
+    laid, from _shipped_copper_signature snapshots taken as it began
+    (`before`), as it ended (`after`), after the reconciliation
+    (`before_reaudit`) and before the end-of-run passes (`at_end`): what the
+    finalize itself laid (its pad repair, region joins, oracle welds), what
+    the reconciliation laid on the nets the finalize handed it in custody
+    (`custody_names`, its forced links), and what the re-audits and their
+    soft-joint bridge laid after it. None when the first snapshot is
+    missing. A missing later snapshot spares everything from the last one
+    there is on, so copper whose pass is unknown is never taken."""
+    from collections import Counter
+    if before is None:
+        return None
+
+    def laid(a, b, names=None):
+        return {n: Counter(c) - Counter(a.get(n) or {})
+                for n, c in (b or {}).items()
+                if names is None or n in names}
+    out = {}
+
+    def add(d):
+        for n, c in d.items():
+            if c:
+                out[n] = out.get(n, Counter()) + c
+    if after is None:
+        add(laid(before, at_end or before_reaudit or {}))
+        return out
+    add(laid(before, after))
+    if before_reaudit is None:
+        add(laid(after, at_end or {}))
+        return out
+    add(laid(after, before_reaudit, set(custody_names or ())))
+    add(laid(before_reaudit, at_end or {}))
+    return out
+
+
+def _open_nets_of_run(board, net_ids, poured):
+    """Names of the nets of `net_ids` (the run's own --nets) still open on
+    `board`, graded as the end-of-run re-grade grades them
+    (improvement_gate.grade_nets: a single net not joined, a multipoint
+    net's pads short of joined), on fill models built for `board`'s copper.
+    The nets without a pour go first, and a pour net is graded only when
+    every one of them is joined: one open net is the whole answer the caller
+    needs."""
+    from improvement_gate import grade_nets
+    from plane_fill_model import CopperView
+    view = CopperView(board, board.segments, board.vias)
+    name_of = {nid: n.name for nid, n in board.nets.items()}
+    plain = sorted(n for n in net_ids if n not in poured)
+    for group in (plain, sorted(n for n in net_ids if n in poured)):
+        out = {name_of.get(nid, str(nid)) for nid, g in
+               grade_nets(view, group).items() if g['broken']}
+        if out:
+            return out
+    return set()
+
+
 def _late_pour_redundant_prune(pcb_data, output_file, return_results,
                                results_data, write_model, input_signature,
                                scope_names, keep_input_copper,
-                               clearances_by_name=None):
+                               clearances_by_name=None,
+                               finalize_laid=None, channel_margin=None):
     """Drop the tracks this run laid that a poured net's own pour makes
     redundant (pcb_modification.prune_pour_redundant_tracks): a run of track
     on a layer where its net pours, inside the pour, between copper the pour
@@ -1737,7 +1845,18 @@ def _late_pour_redundant_prune(pcb_data, output_file, return_results,
     input_signature), never locked or sense-held copper. A via the removal
     leaves dangling is the dangling-via sweep's, which runs after it.
     ``clearances_by_name`` ({net name: class clearance}) carves the fill the
-    removal is held to at each foreign item's class, as KiCad refills.
+    removal is held to at each foreign item's class, as KiCad refills, and
+    as the finalize's model reads it.
+    ``finalize_laid`` ({net name: Counter of copper_item_key},
+    _finalize_laid_copper) is the copper the plane finalize laid: its pad
+    repair, region joins and oracle welds, the custody links it handed the
+    reconciliation, and the welds of the re-audits after it. Each ties a pad
+    or a piece of pour the fill was read as cut off, and none is taken.
+    None: nothing recorded, every copper the run laid may go.
+    ``channel_margin`` is prune_pour_redundant_tracks' (necks don't count).
+    Nothing is removed while the run leaves one of its own nets (its --nets,
+    ``scope_names``) open (_open_nets_of_run): a later step routes it, and
+    its routes cross the pour where a pruned track kept the way shut.
     Returns the number of segments removed."""
     import copy as _copy
     from collections import Counter
@@ -1772,21 +1891,47 @@ def _late_pour_redundant_prune(pcb_data, output_file, return_results,
         scope = {nid for nid, nm in name_of.items() if nm in names and nid in poured}
         if not scope:
             return 0
+        # No prune while the run leaves a net it was asked to route open: a
+        # later step routes it, and its routes cross the pour where a pruned
+        # track held the pour's pieces together and kept the way shut.
+        still_open = _open_nets_of_run(
+            board, {nid for nid, nm in name_of.items() if nm in set(scope_names)},
+            poured)
+        if still_open:
+            print(f"  Pour-redundant tracks (end of run): none removed -- the "
+                  f"run leaves {len(still_open)} of its net(s) open "
+                  f"({', '.join(sorted(still_open)[:6])}"
+                  f"{', ...' if len(still_open) > 6 else ''}), which a later "
+                  f"step routes across the pour")
+            return 0
         left = {n: Counter(c) for n, c in (input_signature or {}).items()}
+        # The finalize's copper ties a pad or a piece of pour the fill was
+        # read as cut off (a pad on a pinched fill island): no reading of the
+        # fill here takes it back.
+        spare = {n: Counter(c) for n, c in (finalize_laid or {}).items()}
         owned = set()
+        spared = 0
         for s in board.segments:
-            c = left.get(name_of.get(s.net_id))
+            nm = name_of.get(s.net_id)
+            c = left.get(nm)
             k = copper_item_key(s)
             if c and c[k] > 0:
                 c[k] -= 1                   # input copper
-            else:
-                owned.add(id(s))
+                continue
+            f = spare.get(nm)
+            if f and f[k] > 0:
+                f[k] -= 1                   # the finalize's
+                if s.net_id in scope:
+                    spared += 1
+                continue
+            owned.add(id(s))
         nc = None
         if clearances_by_name:
             nc = {nid: clearances_by_name[nm] for nid, nm in name_of.items()
                   if nm in clearances_by_name}
         removed, nets = prune_pour_redundant_tracks(
-            board, scope_net_ids=scope, removable_ids=owned, net_clearances=nc)
+            board, scope_net_ids=scope, removable_ids=owned, net_clearances=nc,
+            channel_margin=channel_margin)
         if not removed:
             return 0
         if return_results:
@@ -1811,7 +1956,8 @@ def _late_pour_redundant_prune(pcb_data, output_file, return_results,
         mm = sum(_m.hypot(s.end_x - s.start_x, s.end_y - s.start_y) for s in removed)
         print(f"  Pour-redundant tracks (end of run): removed {n_s} segment(s), "
               f"{mm:.1f} mm, on {nets} poured net(s): their pour joins those "
-              f"ends anyway")
+              f"ends anyway" + (f"; kept the {spared} the plane finalize laid"
+                                if spared else ""))
         return n_s
     except Exception as _e:                                     # noqa: BLE001
         print(f"  (end-of-run pour-redundant prune skipped: "
@@ -8427,6 +8573,21 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                   f"KICAD_FINALIZE_ONLY=1 + --skip-routing)")
         except Exception as _e9c:
             print(f"  (pre-finalize checkpoint failed: {_e9c})")
+    # Where the copper the end-of-run pour prune may not take comes from:
+    # the shipped board's copper, by value, as the plane finalize begins, as
+    # it ends, after the reconciliation and before the end-of-run passes
+    # (_finalize_laid_copper). Taken whenever the prune will run.
+    _fin_sigs = {}
+    _fin_snap = (final_reconcile and not skip_routing and not _ckpt_stop
+                 and quick < 2)
+
+    def _fin_snapshot(when):
+        if _fin_snap:
+            _fin_sigs[when] = _shipped_copper_signature(
+                pcb_data, output_file, return_results, locals_rd666(),
+                lambda rd: _write_model_copper(_orig_seg_by_net,
+                                               _orig_via_by_net, rd))
+    _fin_snapshot('before')
     # #1896: the zone nets this step's plane finalize served, whose pads the
     # end of the run counts per tap via on the board it ships (None: no
     # finalize ran).
@@ -9292,6 +9453,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         elif output_file and os.path.isfile(output_file):
             _cap_moves_to_file666(output_file, 'plane finalize')
 
+    _fin_snapshot('after')
+
     # VERIFIED-POUR RE-AUDIT, half 1: keep the board the finalize's oracle
     # verified. The final reconciliation below lays and rips copper WITH RIP
     # AUTHORITY after that audit, and nothing used to look again: its rescues
@@ -9927,6 +10090,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
             _RECONCILE_RAISED[0] = True
             print(f"{RED}  final reconciliation pass failed: {_e}{RESET}")
 
+    _fin_snapshot('before_reaudit')
+
     # #589 post-reconciliation oracle RE-AUDIT (KICAD_FINALIZE_REAUDIT=1,
     # experiment): the finalize's oracle leg audits BEFORE the final
     # reconciliation lays its forced-link/rescue copper WITH RIP AUTHORITY,
@@ -10056,23 +10221,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         MINUS what it removes PLUS what it adds, as ({net: segs}, {net: vias}).
         NOT pcb_data, which also carries orphan copper from rip/reroute that
         reaches no apply channel (the same trap the #8 write-model sweep
-        documents)."""
-        _drop_s = {id(s) for s in (rd.get('segments_to_remove') or [])}
-        _drop_v = {id(v) for v in (rd.get('vias_to_remove') or [])}
-        _as = {nid: [s for s in lst if id(s) not in _drop_s]
-               for nid, lst in _orig_seg_by_net.items()}
-        _av = {nid: [v for v in lst if id(v) not in _drop_v]
-               for nid, lst in _orig_via_by_net.items()}
-        for _r6 in rd.get('results', []):
-            for _s6 in (_r6.get('new_segments') or []):
-                _as.setdefault(_s6.net_id, []).append(_s6)
-            for _v6 in (_r6.get('new_vias') or []):
-                _av.setdefault(_v6.net_id, []).append(_v6)
-        for _s6 in (rd.get('all_swap_segments') or []):
-            _as.setdefault(_s6.net_id, []).append(_s6)
-        for _v6 in (rd.get('all_swap_vias') or []):
-            _av.setdefault(_v6.net_id, []).append(_v6)
-        return _as, _av
+        documents). (_write_model_copper)"""
+        return _write_model_copper(_orig_seg_by_net, _orig_via_by_net, rd)
 
     # VERIFIED-POUR RE-AUDIT, half 2 (_verified_pour_reaudit): re-audit the
     # pours the finalize verified, weld what the reconciliation cut, refuse the
@@ -10133,6 +10283,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
             locals().get('results_data'), _gui_write_model,
             _oracle_nets984, config)
 
+    _fin_snapshot('at_end')
+
     # #1063: the strict collapse, ONCE, after every pass that lays copper (the
     # finalize, the oracle legs, the reconciliation laps, the #678 weld) and
     # before the sweep, the #962 via stamp and the #1069 re-grade, so all of
@@ -10165,7 +10317,12 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
             keep_input_copper,
             {pcb_data.nets[_n].name: _c
              for _n, _c in (getattr(config, 'net_clearances', None) or {}).items()
-             if _n in pcb_data.nets})
+             if _n in pcb_data.nets},
+            finalize_laid=_finalize_laid_copper(
+                _fin_sigs.get('before'), _fin_sigs.get('after'),
+                _fin_sigs.get('before_reaudit'), _fin_sigs.get('at_end'),
+                _custody_nets9),
+            channel_margin=config.clearance + config.track_width / 2.0)
         # #1525: the dead ends of the nets the in-run cleanup kept as
         # unfinished (#473) and a later pass finished. After the collapse
         # (as the in-run sweep runs after it), before the via sweep, which
