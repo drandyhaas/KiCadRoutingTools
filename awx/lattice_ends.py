@@ -1859,6 +1859,27 @@ def couple(R, lp, ln, bp, bn, netp, netn, pl, inner, exit_p, exit_n):
              ln: {'cost': half, 'pts': ptsn, 'via': vn, 'exit': ptsn[-1]}}, moved)
 
 
+def run_takes(R, leg, L, holds=None):
+    """whether lane `leg`'s end at array R can take layer L at its own via: its route has a via, and no point of its run
+    past that via -- the run on its exit layer, which the lanes' route moves onto another layer with the via end
+    (relayer.clashes) -- stands where another lane HOLDS L (`holds(lane, L)`: every lane on L there, where not given).
+    A run lying over a lane held on L has no room for the change there: the two runs would lie on one another, and
+    neither can leave"""
+    r = R.routes.get(leg)
+    if r is None or r['via'] is None:
+        return False
+    xl = r['exit'][0]
+    if xl == L:
+        return True
+    occ = R.occ.get(L) or {}
+    for L_, p in r['pts'][1:]:
+        if L_ == xl:
+            o = occ.get(p)
+            if o is not None and o != leg and (holds is None or holds(o, L)):
+                return False
+    return True
+
+
 def held_by(R, r):
     """the reserved sites a route stands on, or beside where the rules forbid a via there"""
     used = {p for _L, p in r['pts']} | ({r['via']} if r['via'] is not None else set())

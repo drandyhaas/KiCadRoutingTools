@@ -181,7 +181,8 @@ def lift_walls(ctx, laid, routed, board, names, dest, base_s, base_v):
             got, ok_, how = again(lanes, list(ch['lines']), ch['vias'],
                                   tries=((False, 0.0), (False, bd.TRACK + bd.CLEAR)))
             freed = ok_ and not rb._caged_on(ctx.pcb, {r: [n]}, fixed, rung, reach=rb._cage_reach(ctx.pcb, whole)) \
-                and not rb._sites_closed(ctx.pcb, {r: [n]}, fixed, rung) and not pocketed(r, n, fixed)
+                and not rb._sites_closed(ctx.pcb, {r: [n]}, fixed, rung) and not pocketed(r, n, fixed) \
+                and not rb._ways_closed(ctx.pcb, {r: [n]}, fixed, rung)
             made = walls_elsewhere(keep_s, keep_v, lanes) if freed else []
             if freed and not made:
                 for m in lanes:
@@ -248,11 +249,13 @@ def lift_walls(ctx, laid, routed, board, names, dest, base_s, base_v):
         else:
             # (A REMEDY ONLY FOR A WALL THE LANES MAKE: its way out between them, every laid lane soft, asks one to
             # move -- rb.lanes_to_move; a ball with no such way at all is tried as before. A ball whose wall is its VIA
-            # SITE -- its first join one via, no site of its own within reach, rb._sites_closed -- is the lanes' by
-            # walls_made's own test, its site free with them gone: its way out asks no lane to move, the site does)
+            # SITE -- its first join one via, no site of its own within reach, rb._sites_closed; a supply pad with no
+            # way of its own, rb._ways_closed -- is the lanes' by walls_made's own test, its site free with them gone:
+            # its way out asks no lane to move, the site does)
             ch_ = rb.ball_channel(ctx.pcb, pad, fixed, rung, {id(o): m for m in laid for o in laid[m][1] + laid[m][2]})
             if ch_ is not None and not rb.lanes_to_move(ch_, laid) and not pocket_ \
-                    and not rb._sites_closed(ctx.pcb, {r: [n]}, fixed, rung):
+                    and not rb._sites_closed(ctx.pcb, {r: [n]}, fixed, rung) \
+                    and not rb._ways_closed(ctx.pcb, {r: [n]}, fixed, rung):
                 print(f'{k} WALLED IN by {", ".join(lanes)}: its way out between the lanes asks none of them to move '
                       f'-- no lift answers it, left as laid')
                 continue
@@ -304,9 +307,10 @@ def lift_walls(ctx, laid, routed, board, names, dest, base_s, base_v):
             got, ok_, how = again(lanes_, vline, [(sx, sy)])
             fixed_ = rb._fixed_nets(ctx.pcb, board, whole)
             # (reached, and left a via site of its own where its first join is one via: _sites_closed; out of its
-            # pocket where it is another part's pad: _pocketed)
+            # pocket where it is another part's pad: _pocketed; a way of its own where it is a supply pad: _ways_closed)
             freed = ok_ and not rb._caged_on(ctx.pcb, {r: [n]}, fixed_, rung, reach=rb._cage_reach(ctx.pcb, whole)) \
-                and not rb._sites_closed(ctx.pcb, {r: [n]}, fixed_, rung) and not pocketed(r, n, fixed_)
+                and not rb._sites_closed(ctx.pcb, {r: [n]}, fixed_, rung) and not pocketed(r, n, fixed_) \
+                and not rb._ways_closed(ctx.pcb, {r: [n]}, fixed_, rung)
             made = walls_elsewhere(keep_s, keep_v, lanes_) if freed else []
             if freed and not made:
                 for m in lanes_:
