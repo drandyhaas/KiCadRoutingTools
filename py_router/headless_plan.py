@@ -100,6 +100,18 @@ def step_labels(steps):
 SNAPSHOT_FORMAT = '{prefix}{n:02d}_{action}.kicad_pcb'
 
 
+def hold_app_awake():
+    """One activity for the rest of this process, so macOS does not App-Nap a
+    headless wx app -- it has no window to be visible, and napped, its engine
+    runs at a fraction of its speed (kicad_routing_plugin/app_nap.py). A no-op
+    off macOS or where it cannot be had."""
+    try:
+        from kicad_routing_plugin.app_nap import hold_for_process
+        hold_for_process('KiCad Routing Tools: a headless run')
+    except Exception:                                       # noqa: BLE001
+        pass
+
+
 def exit_main_loop(app, retry_ms=20):
     """End ``app``'s MainLoop from a timer or callback, safely.
 
@@ -148,6 +160,7 @@ def run_plan(board_path, steps, indices=None, snapshot_dir=None,
     indices = list(range(len(steps))) if indices is None else list(indices)
 
     app = wx.App(False)
+    hold_app_awake()
     # wx's own log, too: its default target shows a logged error as a modal box
     # from the next idle event, or at exit, which nobody can dismiss. Here and
     # not sooner (wx.App resets it) or later (changing it flushes the old one).

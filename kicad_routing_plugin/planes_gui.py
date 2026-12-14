@@ -843,6 +843,9 @@ class PlanesTab(wx.Panel):
 
         # Run in thread
         import threading
+        # (no App Nap while it runs: app_nap; ended in _on_operation_complete)
+        from . import app_nap
+        app_nap.hold(self, 'KiCad Routing Tools: planes')
         self._routing_thread = threading.Thread(
             target=self._run_planes_operation,
             args=(config,),
@@ -1363,6 +1366,8 @@ class PlanesTab(wx.Panel):
         try:
             self._on_operation_complete_body()
         finally:
+            from . import app_nap
+            app_nap.release(self)
             self.action_btn.Enable()
             self.cancel_btn.SetLabel("Close")
 

@@ -483,6 +483,9 @@ class AutorouteTab(wx.Panel):
             kw['creationflags'] = subprocess.CREATE_NEW_PROCESS_GROUP
         else:
             kw['start_new_session'] = True
+        # (no App Nap while it runs -- its polls and the tab's own work: app_nap; ended in _finished)
+        from . import app_nap
+        app_nap.hold(self, 'KiCad Routing Tools: autorouter')
         try:
             self._proc = subprocess.Popen(
                 self.argv, cwd=self.workdir, env=env, stdout=subprocess.PIPE,
@@ -490,6 +493,7 @@ class AutorouteTab(wx.Panel):
                 errors='replace', bufsize=1, **kw)
         except OSError as e:
             self._proc = None
+            app_nap.release(self)
             self.set_status(f"Could not start the autorouter: {e}")
             return
         self._stopped = False
@@ -872,6 +876,8 @@ class AutorouteTab(wx.Panel):
     # ------------------------------------------------------------ finish
 
     def _finished(self):
+        from . import app_nap
+        app_nap.release(self)
         self._timer.Stop()
         proc, self._proc = self._proc, None
         self.returncode = proc.returncode if proc is not None else None

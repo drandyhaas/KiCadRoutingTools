@@ -29,6 +29,7 @@ for _sib in ('py_placer', 'py_tools'):
 
 import routing_defaults as defaults
 from kicad_parser import mm_to_iu
+from .app_nap import keep_awake as _keep_awake
 
 #: #742: `bga_fanout.constants.DEFAULT_VIA_SIZE`, the value
 #: `place_fanout_clearance.py --default-via-size` defaults to and
@@ -1821,10 +1822,15 @@ class FanoutTab(wx.Panel):
         self.close_btn.SetLabel("Cancel")
         self.status_text.SetLabel(label)
         self.progress_bar.Pulse()
+        # (no App Nap while it runs: app_nap; ended in _end_run)
+        from . import app_nap
+        app_nap.hold(self, 'KiCad Routing Tools: fanout')
         wx.Yield()
 
     def _end_run(self):
         """Leave the running state, whatever the outcome."""
+        from . import app_nap
+        app_nap.release(self)
         self._running = False
         self._fanout_thread = None
         self.fanout_btn.Enable()
@@ -3412,6 +3418,7 @@ class FanoutTab(wx.Panel):
             traceback.print_exc()
             return f"{CAP_FAILED}: {e})"
 
+    @_keep_awake('KiCad Routing Tools: decoupling caps')
     def run_cap_optimization(self, log=None):
         """Standalone decoupling-cap optimization on the live board (#130).
 
@@ -3420,6 +3427,7 @@ class FanoutTab(wx.Panel):
         clearance/grid/via from the Basic tab and the advanced cap knobs from
         the BGA options panel, runs the shared engine, and applies the moves.
         Synchronous, no modal dialog. Returns a one-line summary or None.
+        No App Nap while it runs (app_nap).
         """
         import pcbnew
         board = pcbnew.GetBoard()

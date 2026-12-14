@@ -956,6 +956,9 @@ class DifferentialTab(wx.Panel):
 
         # Run routing in a thread
         import threading
+        # (no App Nap while it runs: app_nap; ended in _on_routing_complete)
+        from . import app_nap
+        app_nap.hold(self, 'KiCad Routing Tools: differential pairs')
         self._routing_thread = threading.Thread(
             target=self._run_diff_routing,
             args=(config, net_names),
@@ -1254,6 +1257,8 @@ class DifferentialTab(wx.Panel):
             with redirect_prints_to_log(self.append_log):
                 self._on_routing_complete_body()
         finally:
+            from . import app_nap
+            app_nap.release(self)
             self.route_btn.Enable()
             self.cancel_btn.SetLabel("Close")
 

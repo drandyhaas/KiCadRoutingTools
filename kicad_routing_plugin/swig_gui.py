@@ -3916,6 +3916,9 @@ class RoutingDialog(wx.Dialog):
         # executor start the NEXT step before this one's tracks landed
         # (Andy's 'tracks don't all appear, rerun fixes it').
         self._apply_pending = True
+        # (no App Nap while it runs: app_nap; ended in _poll_routing)
+        from . import app_nap
+        app_nap.hold(self, 'KiCad Routing Tools: routing')
         self._routing_thread = threading.Thread(
             target=self._run_routing,
             args=(config,),
@@ -4345,6 +4348,8 @@ class RoutingDialog(wx.Dialog):
                 tick_stage_clock(self, self.status_text)
             wx.CallLater(100, self._poll_routing)
         else:
+            from . import app_nap
+            app_nap.release(self)
             self.route_btn.Enable()
             self.cancel_btn.SetLabel("Close")
 
