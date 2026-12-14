@@ -5,11 +5,11 @@ The compiled half of KiCad Routing Tools: the Python extension module
 searches and obstacle map, the placer's per-move kernels, and the grid searches
 of the `awx/` whole-route bus router. The rest is Python that calls in here.
 
-**Current Version: 0.24.17** (the crate version in `Cargo.toml`)
+**Current Version: 0.24.18** (the crate version in `Cargo.toml`)
 
 > **Release note:** the newest published release is
-> [v0.24.5](https://github.com/drandyhaas/KiCadRoutingTools/releases/tag/v0.24.5)
-> (2026-12-06), and its binaries are crate 0.24.5 (a net's lane priced, not rewarded).
+> [v0.24.18](https://github.com/drandyhaas/KiCadRoutingTools/releases/tag/v0.24.18)
+> (2026-12-09), and its binaries are crate 0.24.18 (the bus step's searches, and less work per step of the A\* search).
 >
 > A release's binaries are built from the crate at its tag, and `/VERSION` can
 > lead `Cargo.toml` (a Python-only release bumps only `/VERSION`), so a release
@@ -17,6 +17,7 @@ of the `awx/` whole-route bus router. The rest is Python that calls in here.
 >
 > | Release | Crate binaries |
 > |---|---|
+> | v0.24.18 | 0.24.18 |
 > | v0.24.5 | 0.24.5 |
 > | v0.24.4 | 0.24.4 |
 > | v0.24.3 | 0.24.3 |
@@ -456,6 +457,15 @@ src/
 
 ## Version History
 
+### 0.24.18 (2026-12-09)
+
+- **Less work per step of the A\* search, the same paths** (`router.rs`, `obstacle_map.rs`; #2139): the least layer
+  cost is read once when the router is built (`min_layer_cost`; the layer costs have no setter), the current layer's
+  cost, its direction preference and the via branch's current-layer cost are read once per expansion rather than per
+  neighbour, a relax reuses the node index its read of the neighbour found (`relax_idx`), a search with one target
+  compares its key rather than probing a set, and an empty stub-proximity, layer-proximity or free-via map answers
+  without a hash probe. The search's iterations and paths are unchanged.
+
 ### 0.24.17 (2026-12-08)
 
 - **The far cage test's via site is the route step's** (`cage.rs`: `ViaSites`; `far_cage_test` takes the tap grid's
@@ -634,7 +644,7 @@ src/
 ### 0.24.8 (2026-12-04)
 
 - **`lattice_route`: one lane's way out of a ball array on the lattice** (`awx/lattice_ends.py` `route()`, the bus
-  step's optional lattice ends, `GROUP_ENDS_LATTICE=1`). Dijkstra over (layer, lattice point) from the lane's ball to
+  step's lattice ends, its default; `GROUP_ENDS_LATTICE=0` runs the menus instead). Dijkstra over (layer, lattice point) from the lane's ball to
   the array's edge -- a step along a row or column, the ball's first step on the diagonal too, a via to each other
   layer -- its end priced by the caller's `exit_cost`, asked of each edge point in the order the search reaches it.
   Exact: the same doubles in the same order as the Python search and the heap ordered as its tuples are, so the same

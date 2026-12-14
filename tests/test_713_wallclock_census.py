@@ -183,8 +183,18 @@ REGISTRY = {
     'py_router/plan_together.py': (
         'reporting', "the plan's elapsed seconds in its round and summary lines and its "
         "record's `seconds`, which nothing compares"),
+    'py_router/qfn_fanout/lattice_method.py': (
+        'reporting', "a part's `secs` and `lattice_secs` on its QFN_FANOUT_PATH line and in "
+        "JSON_SUMMARY's fanout_paths; nothing compares them"),
     'py_router/leg_rip.py': ('reporting', 'per-rip ms print'),
     'py_router/net_rescue.py': ('reporting', "per-net timing and summary['time']"),
+    'py_router/pour_guard.py': (
+        'reporting', "PourSplitCheck's `secs`, the time its pour checks took: "
+        "the smoothing prints it (`pour check N s`) and returns it in its "
+        "stats as `pour_check_s`; nothing compares it"),
+    'py_router/pour_cut_exchange.py': (
+        'reporting', "repair_cut_pieces' `time`, its elapsed seconds in "
+        "JSON_SUMMARY's `pour_cut_exchange` entry; nothing compares it"),
     'py_router/phase3_routing.py': ('reporting', 'stats.total_time'),
     'py_router/plane_fragility.py': ('reporting', 'refresh_s accumulator'),
     'py_router/plane_obstacle_builder.py': ('reporting', 'per-stage timing prints'),
@@ -296,6 +306,12 @@ REGISTRY = {
         'for 5 s at most (_abort_child) and its state cleared; the rest is '
         "elapsed time shown in the rows and the status. The step's result is "
         'its own exit and output, never a clock.'),
+    'kicad_routing_plugin/fanout_gui.py': (
+        'hang_detector',
+        "the Fanout tab's QFN lattice option probes its python in a child "
+        '(qfn_lattice_run.PROBE) under a 180 s timeout; its expiry reads the '
+        'python as not ready, named, and the lattice does not run. The run\'s '
+        'result is the child\'s own exit and output, never a clock.'),
 
     # --- an event-loop yield ------------------------------------------------
     'kicad_routing_plugin/differential_gui.py': (

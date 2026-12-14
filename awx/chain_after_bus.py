@@ -19,7 +19,8 @@ the shared router, off in a plain autoroute run:
   - KICAD_RESCUE_TRIES_BY_PARTS=1: the rescue gives a net in k parts 2(k-1) gap tries (docs/rip-up-reroute.md).
 One already set in the environment is kept as it is.
 
-What runs is autoroute's own run_plan, with two of its steps read off the boards instead of run:
+What runs is autoroute's own run_plan -- in the frame of the arrays the bus step served (autoroute.field_frame), as
+autoroute --bus-step runs it -- with two of its steps read off the boards instead of run:
   - the planes step: the pours are read off BUS, as autoroute's --finish reads them (their nets power nets, an inner
     layer with one a plane the first passes keep off);
   - the bus step: what it handed on is read off PRE_BUS and BUS by autoroute.bus_handoff (the arrays it served, not
@@ -35,7 +36,9 @@ complete. Without it the sizes are autoroute's.
 --grade GRADE.json: OUT graded board-wide when the chain ends -- open nets by check_connected (zone-aware, the KiCad
 cross-check off), copper DRC by check_drc at the board's recorded floors (--clearance-margin 0.1), and KiCad's own DRC
 after refilling the zones (its unconnected items and the nets they name, its copper violations; skipped, and said,
-without kicad-cli) -- with the vias, segments and copper length. The grade's files go beside GRADE.json.
+without kicad-cli) -- with the vias, segments and copper length. KiCad's violations PRE_BUS already carries (a pad
+the placement put inside the board's edge rule) are counted apart, kc_preexisting / kc_copper_preexisting, and left
+out of kc_copper, as the corpus grader subtracts its input board's. The grade's files go beside GRADE.json.
 
 Any other argument goes to autoroute as given (e.g. --plane-layer-cost 3).
 """
@@ -55,14 +58,9 @@ PY = os.path.join(HERE, '..', 'py_router')
 sys.path.insert(0, PY)
 import awx_settings  # noqa: E402  (beside this file; it reads nothing as it is imported)
 
-#: The bus chain's settings (the module's text), each an opt-in of the shared router.
-CHAIN_ENV = {
-    'KICAD_PLAN_TOGETHER': '1',
-    **awx_settings.CHAIN_PLAN_PADS,     # (KICAD_PLAN_TAPS, KICAD_PLAN_TAPS_CUT: the bus step's ask reads the same)
-    'KICAD_AUTOROUTE_LATER_RIP': '1',
-    'KICAD_AUTOROUTE_LATER_ITERATIONS': '3000000',
-    'KICAD_RESCUE_TRIES_BY_PARTS': '1',
-}
+#: The bus chain's settings (the module's text), each an opt-in of the shared router: awx_settings.CHAIN_ENV, the one
+#: definition autoroute's own bus-step chain reads too.
+CHAIN_ENV = awx_settings.CHAIN_ENV
 
 #: KiCad DRC types counted as copper violations in the grade.
 COPPER = {'clearance', 'shorting_items', 'tracks_crossing', 'track_width', 'via_diameter', 'hole_clearance',
@@ -76,8 +74,36 @@ def bus_summary(bus):
                 None)
 
 
-def grade(board, out_json):
-    """BOARD graded board-wide into OUT_JSON (the module's text) -> the grade"""
+def _kc_key(v):
+    """a KiCad violation's identity across two boards: its type and its items, each by its description and place --
+    so one the board's input already carried (an edge connector's pad inside the board's own edge rule) is known
+    again on the board routed from it, and one on an item a step moved is not"""
+    def at(it):
+        q = it.get('pos') or {}
+        return (it.get('description', ''), round(float(q.get('x', 0.0)), 3), round(float(q.get('y', 0.0)), 3))
+    return v.get('type'), tuple(sorted(at(it) for it in v.get('items') or ()))
+
+
+def split_preexisting(violations, baseline):
+    """(new, pre-existing): a routed board's KiCad violations split by whether its input (`baseline`, the input's
+    own) already had each -- counted occurrence by occurrence, as the corpus grader subtracts its baseline"""
+    left = collections.Counter(_kc_key(v) for v in baseline)
+    new, old = [], []
+    for v in violations:
+        k = _kc_key(v)
+        if left[k] > 0:
+            left[k] -= 1
+            old.append(v)
+        else:
+            new.append(v)
+    return new, old
+
+
+def grade(board, out_json, baseline=None):
+    """BOARD graded board-wide into OUT_JSON (the module's text) -> the grade. With BASELINE (the board the chain's
+    bus step was given), KiCad's violations the baseline already carries are counted apart (kc_preexisting,
+    kc_copper_preexisting) and left out of kc_copper -- the corpus grader's baseline subtraction: a pad placed
+    inside the board's edge rule is no routing step's"""
     from check_connected import run_connectivity_check
     from kicad_oracle import find_kicad_cli
     from kicad_parser import parse_kicad_pcb
@@ -113,7 +139,18 @@ def grade(board, out_json):
                     if m:
                         nets.add(m.group(1))
                         break
-            v = collections.Counter(x['type'] for x in kj.get('violations', []))
+            viol = kj.get('violations', [])
+            old = []
+            if baseline and os.path.isfile(baseline):
+                kb_p = os.path.join(d, 'g_kc_input.json')
+                subprocess.run([kc, 'pcb', 'drc', '--refill-zones', '--severity-error', '--format', 'json',
+                                '--output', kb_p, baseline], capture_output=True)
+                with open(kb_p) as f:
+                    viol, old = split_preexisting(viol, json.load(f).get('violations', []))
+                g['kc_preexisting'] = len(old)
+                g['kc_copper_preexisting'] = dict(collections.Counter(
+                    x['type'] for x in old if x['type'] in COPPER))
+            v = collections.Counter(x['type'] for x in viol)
             g['kc_unconnected_items'] = len(kj.get('unconnected_items', []))
             g['kc_open_nets'] = sorted(nets)
             g['kc_copper'] = {k: n for k, n in v.items() if k in COPPER}
@@ -158,10 +195,11 @@ def main(argv=None):
     import autoroute as ar          # (after the settings: env_knobs reads them as it is imported)
 
     with open(summ) as f:
-        arrays = sorted({r for b in json.load(f).get('buses') or [] for r in [b['src']] + str(b['dest']).split('+')})
-    h = ar.bus_handoff(pre, bus, arrays)
+        summ_ = json.load(f)
+    arrays = sorted({r for b in summ_.get('buses') or [] for r in [b['src']] + str(b['dest']).split('+')})
+    h = ar.bus_handoff(pre, bus, arrays, summ_)
     print('CHAIN_AFTER_BUS: ' + json.dumps({'pre_bus': pre, 'bus': bus, 'arrays': arrays, 'served': h['served'],
-                                            'protected': len(h['nets'])}), flush=True)
+                                            'protected': len(h['nets']), 'teeth': h['teeth']}), flush=True)
     _analyze = ar.analyze
 
     def analyze(board, finish=False, plane_cost=ar.PLANE_LAYER_COST, **kw):
@@ -176,11 +214,21 @@ def main(argv=None):
             print(f"CHAIN_AFTER_BUS: sizes given: clearance {sizes[0]:g}, track {sizes[1]:g}, via {sizes[2]:g}/"
                   f"{sizes[3]:g} (autoroute's own fine via {a['fine_via']:g}/{a['fine_drill']:g} for fine-pitch "
                   f"escapes)", flush=True)
+        # (the frame of the arrays the bus step served, which the chain after it routes in: autoroute.field_frame,
+        # at the chain's sizes and the field's own via)
+        from kicad_parser import parse_kicad_pcb
+        with contextlib.redirect_stdout(sys.stderr):
+            fr = ar.field_frame(parse_kicad_pcb(board),
+                                ar.field_vias(h['served'], a['via'], a['parts'], a['via'], a['fine_via']),
+                                a['track'], a['clearance'])
+        if fr:
+            a['frame'] = fr
         return a
 
     def bus_step(ch, a):
         ch.decide('bus', True, f"the bus step's own board, read off it: it served {', '.join(h['served']) or 'none'}, "
-                               f"whose fanouts are skipped; {len(h['nets'])} net(s) handed on protected",
+                               f"whose fanouts are skipped; {len(h['nets'])} net(s) handed on protected"
+                               + ar.teeth_said(h),
                   served=h['served'], protected=h['nets'], board=bus)
         return h
 
@@ -188,7 +236,7 @@ def main(argv=None):
     sys.argv = ['autoroute.py', bus, out] + (['--dry-run'] if args.dry_run else []) + rest
     rc = ar.main()
     if args.grade and not args.dry_run and os.path.isfile(out):
-        grade(out, os.path.abspath(args.grade))
+        grade(out, os.path.abspath(args.grade), baseline=pre)
     return rc
 
 

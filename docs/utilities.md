@@ -2683,7 +2683,10 @@ See [bga_fanout/README.md](../py_router/bga_fanout/README.md) for detailed docum
 
 ## QFN/QFP Fanout Generator (`qfn_fanout.py`)
 
-Generates stub tracks for QFN/QFP package fanout.
+Generates the escape copper for a QFN/QFP part: by default (`--method auto`)
+the part's lattice on a board with inner copper layers and the stub fanout on
+a board without one -- see
+[QFN Fanout](../py_router/qfn_fanout/README.md#the-lattice-method---method-lattice).
 
 ### Usage
 
@@ -2692,6 +2695,10 @@ python3 py_router/qfn_fanout.py input.kicad_pcb --output output.kicad_pcb --comp
 
 Options:
   --component, -c     Component reference (auto-detected if not specified)
+  --method            auto (default: the lattice on a board with a copper layer
+                      between its outer two, the stub fanout on a board without
+                      one), stubs or lattice (force one); default the
+                      KICAD_QFN_METHOD knob, else auto
   --output, -o        Output PCB file (default: kicad_files/qfn_fanout_test.kicad_pcb)
   --layer, -l         Routing layer (default: the layer the component is mounted on)
   --width, --track-width, -w  Track width in mm (default: 0.1)
@@ -2885,11 +2892,92 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    plane next to every signal layer, so each signal layer has a reference:
    In1+In2 on 4 layers, In1+In4 on 6, In1+In3+In6 on 8
    (`autoroute.plane_layers`). The first is GND, the second the dominant rail
-   (when one reaches 10 pads), any others GND again. Signals are kept off
+   (when one reaches 10 pads), any others GND again. A rail with balls on two
+   ball arrays, 5 of them or more (`SHARED_RAIL_BALLS`, one more than the
+   four a reference has at most there) -- the supply of what runs between the
+   arrays, a memory's and its controller's I/O bank -- is poured as a REGION
+   of the dominant rail's layer (`autoroute.shared_rails`; route_planes'
+   split, the dominant rail the layer's sheet): a via under each ball joins
+   it, where tracks would need ways out of both arrays and across the field
+   between them, the room the signals between the arrays need. Signals are kept off
    them until the route step's later passes (`--plane-layer-cost`). GND on B.Cu on 2-layer
    boards, where the pour is an outer layer the signals share. Rails are the nets
    `list_nets.find_power_nets` names, and nets carrying power pins
    (`power_in`/`power_out`) of two or more parts that are not a diff pair.
+2a. **Buses (experimental, with `--bus-step`)**: the default is
+   `routing_defaults.BUS_STEP`, which main ships off and the Autorouter tab's
+   *Bus step* box reads too. Off, every array is fanned out as in step 3. On,
+   on a board with a ball array
+   (`route_bus.is_array`), the buses the bus step finds at the chain's sizes
+   (`route_bus.bus_plan`, what `awx/route_bus.py --find` prints: a ball array
+   to another ball array sharing 8 nets or more, or to a row part no track
+   passes between the pads of) are routed whole by `awx/route_bus.py` in one
+   call on the poured board, before any other fanout, as the
+   `/plan-pcb-routing` skill's bus step does: `--inproc` at the step's default
+   rounds (`routing_defaults.BUS_ROUNDS`, 2; on the ball lattice, the
+   step's default ends, a group runs one round whatever it says), the
+   chain's clearance ceiling and track for the lanes and the escapes, and the
+   fine via when one of the bus's arrays is at 0.65 mm or finer (the via the
+   fanout's first rung would take), else the working via. The step plans each
+   bus's lane order, layers, vias and both ends' fanout together, serves every
+   ball of its arrays, and hands the lanes on protected (#521) and locked. It
+   is kept when it laid copper on an array it serves, nothing on the board it
+   hands on refuses it -- graded by the chain after the group's buses are
+   merged and the step's repairs and ties are done: its summary names its
+   buses, and the board has no violation the board before it had not (a net's
+   length or skew rule aside: no step of the chain tunes a length). A bus whose
+   process failed or named no nets is said, and its nets are the chain's: the
+   other buses are kept, since only the buses that ended are merged. The step's own nets (each bus's, routed or put back) that board
+   still has open are named in the step's result and decision, not refused:
+   the route step joins them, as it joins every one the step leaves on the
+   test boards, which a fanout of the arrays would not; a ball its own far
+   grade reads walled in is said too. And that board must rank no lower than
+   the board before it (open nets, then violations); otherwise, as
+   for a failed step, the chain goes on from the board before it and the
+   arrays are fanned out as usual -- the chain the switch would run off. With
+   `--board-rules` it routes at the widest clearance a net class declares for
+   a net with a pad on the ball arrays, since it lays every lane at one
+   clearance, so every class keeps its own in the project it ships (a lane
+   that comes near a wider class elsewhere is a violation the keep test
+   refuses); otherwise at the chain's clearance as a ceiling, every class
+   clamped to it as on the route steps. It needs `ortools`: without it the plan's
+   bus row says so, with the `pip install` line, and the chain runs without
+   the step. A board where it finds no bus plans no bus step. Once the step is
+   kept, every step after it runs with the bus chain's settings
+   (`awx_settings.CHAIN_ENV`, said as the `bus_chain` decision): the route
+   step plans a run's signal nets together with the vias of the supply pads
+   its routes would strand, the route passes after a rung's first may rip any
+   copper the earlier passes laid from a 3,000,000-iteration budget, and the
+   rescue gives a net in k parts 2(k-1) gap tries -- each an opt-in of the
+   shared router, the settings the bus step's chain is developed and judged
+   under (`awx/chain_after_bus.py` runs that same chain on a board a bus step
+   already routed). The bus step itself runs without them, and a setting the
+   environment already gives is kept as it is.
+2b. **The frame** (`autoroute.field_frame`, the `frame` row and decision): the
+   fanouts and every step after them route on the board shifted -- rigidly, to
+   the nanometre, by `py_router/board_frame.py` -- so the ball rows and columns
+   of the arrays the chain routes through (those the bus step serves, and
+   every other it fans out) stand on the grid, and the board ships shifted
+   back. The bus step and a fanout escape every ball to a via a half pitch off
+   it on each axis, so the channel between two neighbouring vias runs along a
+   ball row or column with a spare of (pitch - via - track - 2 x clearance) / 2
+   either side of its middle (0.025 mm for 0.45 mm vias at 0.8 mm, 0.1/0.1 mm),
+   and a grid passes it only where one of its lines lies inside that spare.
+   Every channel of an array lies as far off the grid as its balls, so an
+   array placed a few hundredths of a millimetre off the 0.1 mm grid closed its
+   whole field to that grid and the route step found the way only at 0.05 mm
+   (four times the cells). The shift, per axis, is the one that puts the most
+   of the arrays' balls on a row or column inside its spare (an array with no
+   spare has no say), the smaller one on a tie; none when they stand on the
+   grid already. After a bus step it is the 0.1 mm grid's frame. Without one it
+   is the frame of the grid the board routes on, never at the cost of the
+   0.1 mm grid: a board whose fine-pitch parts can go onto the 0.1 mm grid in
+   its own frame but not in the arrays' routes on 0.1 mm in its own, and a
+   board on 0.05 mm routes in the arrays' frame of that grid (none where every
+   row and column lies inside its spare of it already). The fine-pitch parts
+   the align step moves are put on the grid of that frame, the grid decision
+   after the fanouts reads their escapes in it, and the chain's DRC baseline
+   is shifted with the board.
 3. **Fanout**: the part's shape is read from its copper pads, in its own
    frame, one land per pin, with each exposed pad set aside together with the
    pads under it, and each marker (a net-less pad unlike the part's commonest
@@ -2908,6 +2996,16 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    form neither shape (a mezzanine aside), a through-hole part other than a PGA, and any
    connector, socket, header or magnetics by footprint name
    (`autoroute.NOT_FANOUT_NAMES`) is not fanned out. Plane nets are excluded.
+   An array the kept bus step laid copper on is not fanned out again, and
+   every fanout also excludes the nets the bus step handed on protected --
+   but for the balls of its differential pairs the step does not route: the
+   step served each with a via beside it, and from two vias inside a ball
+   field the pair step finds no room to start a coupled pair, so those
+   escapes are taken up and the balls fanned out again first, with
+   `bga_fanout --diff-pairs`, every part held (`--immovable-refs`) and
+   without the dogbone method (the step's own escape over again). A pair it
+   cannot escape whole -- a ball dropped, or its copper in a violation --
+   keeps the bus step's escapes, and the rest are fanned out again without it.
    A part that drops escapes or leaves grazes at the first size rung is
    retried at the fab floor, as the skill retries a fanout at the
    manufacturing floor (its writeback then puts the floor into the project
@@ -2916,7 +3014,12 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    attempt that escaped most, then grazed least (`drc_grazes`, less what the
    decap step clears, #1685).
    BGA escapes take the same layer costs as the route step.
-4. **Decaps**: `place_fanout_clearance.py` once, after the fanouts. A 2-pad
+4. **Decaps**: `place_fanout_clearance.py` once, after the fanouts. After a
+   kept bus step it moves only the parts by the ball arrays the chain itself
+   fanned out (`--near`), and does not run when the bus step served every
+   ball array: the parts by an array the bus step served stay where its
+   escapes and its walled-ball check left them (moved, a signal resistor
+   pulled toward its own net's ball sealed another net's escape). A 2-pad
    C/R/FB part it leaves shorted to a BGA's fanout copper (a `short: true`
    pad-via or pad-segment item of `check_drc`, the copper on a net of that
    BGA's balls) is held in a re-fan of that BGA from the board it was fanned
@@ -2925,7 +3028,8 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    `place_fanout_clearance.py` runs again. The board with fewer shorts, then
    fewer dropped escapes, is kept; a dropped ball is routed from the bare ball
    by the route step (#1521).
-5. **Diff pairs**: name-detected pairs routed first with `route_diff.py`. A
+5. **Diff pairs**: name-detected pairs routed first with `route_diff.py`, but
+   for a pair the bus step handed on routed. A
    pair net the step leaves in a track or via DRC violation (by `check_drc`,
    against the board before the step) is ripped and routed again on its own with
    `route.py --force-reroute`, single-ended, named exactly where that name
@@ -2943,7 +3047,10 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    are rippable, so the stubs it left do not block their partners. The first
    pass keeps signals off the planes; up to two further passes on the result
    may cross them at 3.0 (`autoroute.PLANE_FALLBACK_COST`), so a plane carries
-   only what could not route without it. While nets stay open, the whole step
+   only what could not route without it. After a kept bus step every step
+   prices the planes at 3.0, the first pass too (`autoroute.costs_after_bus`):
+   the bus step's lanes cross the planes, and it hands on balls whose only way
+   out does. While nets stay open, the whole step
    is routed again from the board it started on at each narrower size rung
    (`route_floor`, with passes of its own), the skill's
    congestion escalation; a narrower rung ships only when it ranks above the
@@ -3014,7 +3121,9 @@ Options:
                      later route passes may cross them, at 3.0; a positive
                      price lets every step cross them (the plan-pcb-routing
                      skill's route step uses 3.0), trading reference integrity
-                     for routability.
+                     for routability. After a kept bus step, whose lanes cross
+                     the planes, a negative price is 3.0 in every step that
+                     follows.
   --board-rules      Route to the board's own declared rules: its Default
                      net class's clearance, track width, via and diff-pair
                      gap/width, each held at its Board Setup minimums (the via
@@ -3028,7 +3137,16 @@ Options:
                      instead of the standard tier with the floor below it
                      (#1522). Not with --board-rules.
   --keep-placement   No step moves a part: the decap step, which moves
-                     decoupling caps off the fanout copper, is not run.
+                     decoupling caps off the fanout copper, is not run, nor
+                     the bus step (--bus-step), which moves the parts by
+                     its arrays.
+  --bus-step, --no-bus-step
+                     EXPERIMENTAL: on a board with a ball array, route the
+                     buses the bus step (awx/route_bus.py) finds whole, after
+                     the planes and before every fanout (step 2a), the steps
+                     after a kept bus step running with the bus chain's
+                     settings (awx_settings.CHAIN_ENV). Default:
+                     routing_defaults.BUS_STEP, which main ships off.
   --write-fill       Write the shipped board with its zones filled by KiCad's
                      own ZONE_FILLER (needs KiCad's python), so it reads no
                      phantom plane opens when opened or graded before a
@@ -3050,9 +3168,9 @@ follow it (the plugin's Autorouter sub-tab reads nothing else):
 | Line | When | What it carries |
 |------|------|-----------------|
 | `AUTOROUTE_ANALYSIS` | first | everything `analyze()` read off the board, including where the rules came from (`rules_source`), why each part is fanned out (`fanout_why`) and why the larger ones are not (`not_fanned`), and the grounds and rails it found |
-| `AUTOROUTE_PLAN` | after the analysis | the design rules and `rules_why`, planes, parts, pairs, power nets, and `steps`: one `{tag, tool, what, why, optional}` row per step it means to run; an optional row runs only if what comes before calls for it |
-| `AUTOROUTE_STEP` | each step start and end | `state` `running`, then `done` or `failed` (one of each per step run), or `skipped` with its `reason` for a planned step that never ran. An ending carries `seconds`, `rc`, a one-line `result`, the step's own `summary` (escapes, caps moved, pairs routed, routed/failed/vias), the `cmd` and `log`, a route pass's `grade` (open nets, real DRC) and whether it was `kept`, and on failure `error_tail`, the last lines of its log. A step the plan did not list (a fanout's next rung, a re-fan, the pair re-route) names its planned row as `parent` |
-| `AUTOROUTE_DECISION` | when the chain chooses | `{tag, kept, why}`: the fanout rung kept, a re-fan or a route pass kept or not, the pair nets ripped or re-routed |
+| `AUTOROUTE_PLAN` | after the analysis | the design rules and `rules_why`, planes, parts, pairs, power nets, and `steps`: one `{tag, tool, what, why, optional}` row per step it means to run; an optional row runs only if what comes before calls for it (a later route pass, or the fanout of an array the bus step serves). On a board with a ball array, `bus`: `buses` and `not_taken` (`{src, dest, nets, why}` each), the `arrays` the step serves, its `via`/`drill`, and `missing` (what it lacks, with the install line) or `error` when it cannot run |
+| `AUTOROUTE_STEP` | each step start and end | `state` `running`, then `done` or `failed` (one of each per step run), or `skipped` with its `reason` for a planned step that never ran. An ending carries `seconds`, `rc`, a one-line `result`, the step's own `summary` (each bus's exit, lanes, vias, copper and walled balls, escapes, caps moved, pairs routed, routed/failed/vias), the `cmd` and `log`, a route pass's `grade` (open nets, real DRC) and whether it was `kept`, and on failure `error_tail`, the last lines of its log. A step the plan did not list (a fanout's next rung, a re-fan, the pair re-route) names its planned row as `parent` |
+| `AUTOROUTE_DECISION` | when the chain chooses | `{tag, kept, why}`: the bus step kept or not (with the arrays it `served` and the nets it handed on `protected`), the fanout rung kept, a re-fan or a route pass kept or not, the pair nets ripped or re-routed |
 | `AUTOROUTE_SUMMARY` | last | the shipped step (`final_step`, `final_tag`), `output`, `open`, `open_nets`, `drc`, `drc_items`, what the `drc` count is not (`relaxed_rules`, `ungraded_rules`, `ungraded_rule_names`, #2060), `seconds`; with `error` when nothing shipped |
 
 `KRT_AUTOROUTE_FAIL_STEPS` (step tags, comma separated) makes those steps run
@@ -3339,7 +3457,9 @@ Read-only scan for **weird copper** a routed board should not have. One
 category each:
 
 - `dangling-end` -- trace ends and tails anchored on no same-net pad, via,
-  T-junction or zone outline. A track that runs on past a tee or a via on its
+  T-junction or zone outline, nor inside a filled copper shape of the net
+  that the track enters (a track lying wholly inside one is named, as KiCad
+  names it). A track that runs on past a tee or a via on its
   body is named once no anchor's copper touches its end (half the track's
   width plus half the anchor's), where KiCad's DRC reports `track_dangling`
   (#1870; it used to be allowed 3 track widths). `--tolerance` still drops

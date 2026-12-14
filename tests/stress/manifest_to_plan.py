@@ -31,6 +31,9 @@ TOOL_ACTIONS = {
     'repair_planes.py': 'repair_planes',
     'bga_fanout.py': 'fanout',
     'qfn_fanout.py': 'fanout',
+    # the QFN lattice (awx/qfn_lattice.py, experimental): a QFN fanout step
+    # with the QFN panel's lattice option ticked, which runs it as a child
+    'qfn_lattice.py': 'fanout',
     # the bus step (awx/route_bus.py): the GUI's Bus tab runs it as a child
     'route_bus.py': 'bus',
 }
@@ -167,6 +170,11 @@ REFUSED_TOOLS = {
     'run_plan.py': (
         'runs a whole GUI plan on the CLI (#507); a plan step cannot hold a '
         'plan. Load that plan in the AI tab instead'),
+    'board_frame.py': (
+        'shifts the whole board rigidly so a chain routes in the frame of its '
+        'ball arrays, and the chain\'s board is shifted back after its last '
+        'step (autoroute\'s frame step); the plan format has no step that moves '
+        'the board and moves it back. Run it on the CLI'),
     # The awx bus router's stages and benches. route_bus.py, the one that sits
     # in a board's chain (the bus step), converts to a `bus` step; these build
     # or replay research benches, or are a stage of it.
@@ -226,15 +234,15 @@ REFUSED_TOOLS = {
         'the coupled solve of the awx buses off one array, a stage of '
         'route_bus; the plan\'s bus step is route_bus.py, not this. Run it on '
         'the CLI'),
+    'served_pairs.py': (
+        'lays the teeth by which a served array\'s differential pairs leave '
+        'it, a stage of route_bus; the plan\'s bus step is route_bus.py, not '
+        'this. Run it on the CLI'),
     'chain_after_bus.py': (
         'runs the rest of a board\'s chain after an awx bus step, as the bus '
         'development grades it (autoroute\'s chain from its bus step on); the '
         'plan\'s steps after the bus step are its own steps, not this. Run it '
         'on the CLI'),
-    'qfn_lattice.py': (
-        'lays a row part\'s lanes on its lattice (awx, opt-in): no GUI tab '
-        'runs it, and the plan\'s QFN fanout step is qfn_fanout.py, not this. '
-        'Run it on the CLI'),
     'whole_passages.py': (
         'reads the passages a bus\'s lanes take through an awx bench and '
         'checks a plan against them; a research tool, not a board-chain step. '
@@ -433,6 +441,9 @@ LIST_FLAGS = {
 EXTEND_LIST_FLAGS = {'--keep-away'}
 BOOL_FLAGS = {
     '--rip-blocker-nets': 'rip_blocker_nets',
+    # qfn_lattice.py's (the one tool that spells it): the QFN panel's lattice
+    # option's checkbox of that name.
+    '--cap-room': 'lattice_cap_room',
     '--smoothing': 'smoothing',      # #536 octolinear smoothing (default ON)
     # (--no-smoothing is in INVERTED_BOOL_FLAGS below: it used to be here as
     # `no_smoothing`, a name no control or alias matched.)
@@ -573,7 +584,11 @@ IGNORE_FLAGS = {'--output', '--summary-json', '--schematic-dir', '--report',
                 # #857: a HARNESS exit-code flag (non-zero when anything was
                 # delivered below its requested size); changes no copper, and
                 # the GUI's results panel is its equivalent.
-                '--strict-sizes'}
+                '--strict-sizes',
+                # route_bus.py's: it changes only --find's printed line (which
+                # buses the plan skill plans the step for); a route of the
+                # buses reads nothing from it.
+                '--bus-step', '--no-bus-step'}
 
 # Per-tool flag renames: bga_fanout calls the trace width --width (routed to the
 # Basic-tab track_width, which BGA fanout reads). qfn_fanout also uses --width
@@ -608,8 +623,15 @@ TOOL_FLAG_PARAMS = {
     # resolves the board's Default class exactly as the CLI does; a
     # --clearance-ceiling maps to the global clearance_ceiling row, which the
     # panel's resolver caps at.
+    # --method (auto | stubs | lattice): qfn_fanout's own method, carried as
+    # qfn_method. The Fanout tab has no control for it (its "Lattice fanout"
+    # option runs awx/qfn_lattice.py, which has no stub backup), so the
+    # parity gate lists it as a known gap. An omitted --method emits no
+    # param, and both fronts then take the engine's default
+    # (lattice_method.DEFAULT_METHOD, 'auto'); the engine also reads the
+    # KICAD_QFN_METHOD knob on both fronts.
     'qfn_fanout.py': {'--width': 'qfn_track_width', '--clearance': 'qfn_clearance',
-                      '--layer': 'qfn_layer'},
+                      '--layer': 'qfn_layer', '--method': 'qfn_method'},
     # bga_fanout's coupled-pair gap is the BGA panel's OWN control, never the
     # diff tab's diff_pair_gap that the global row targets (#493: that one
     # resolves to the net-class gap).
@@ -619,6 +641,11 @@ TOOL_FLAG_PARAMS = {
     'route_bus.py': {'--rounds': 'rounds', '--feedback-rounds': 'feedback_rounds',
                      '--k': 'k', '--fanout-track-width': 'fanout_track_width',
                      '--round-edits': 'round_edits'},
+    # qfn_lattice.py's --escalation is the lattice's OWN (off by default), the
+    # QFN panel's lattice_escalation choice -- never the routing tabs' shared
+    # Escalation, which the global row targets. Its sizes are the global rows,
+    # the shared panel's override boxes.
+    'qfn_lattice.py': {'--escalation': 'lattice_escalation'},
 }
 
 # Per-tool REPEATED flags (argparse action='append', one value each) that land
@@ -627,6 +654,9 @@ TOOL_FLAG_PARAMS = {
 # --bus is a switch, BOOL_FLAGS' bus_enabled).
 TOOL_APPEND_FLAGS = {
     'route_bus.py': {'--bus': 'buses'},
+    # qfn_lattice.py's --component, repeated: the first is the step's
+    # component, the rest its partners (the fanout branch splits them).
+    'qfn_lattice.py': {'--component': '_lattice_components'},
 }
 
 # Per-tool flags whose presence makes the command no plan step, with why.
@@ -639,6 +669,15 @@ TOOL_REFUSED_FLAGS = {
                   'a chain\'s bus step names its buses with --bus'),
         '--dest': ('goes with --src: one bus by itself (a debugging aid); a '
                    'chain\'s bus step names its buses with --bus'),
+    },
+    # The QFN panel's lattice option has no control for these (its partners,
+    # escalation and cap room are the ones it shows): a step without them
+    # would lay the lattice at its own default, not as recorded.
+    'qfn_lattice.py': {
+        '--rounds': ('sets how many times the lattices are laid, which the '
+                     'Fanout tab\'s lattice option does not; run it on the CLI'),
+        '--grid': ('sets the lattice\'s grid, which the Fanout tab\'s lattice '
+                   'option does not; run it on the CLI'),
     },
 }
 
@@ -931,6 +970,16 @@ def parse_command(argv, cwd=None):
     elif action == 'fanout':
         step['kind'] = 'bga' if tool == 'bga_fanout.py' else 'qfn'
         step['nets'] = [str(n) for n in nets] or ['*']
+        if tool == 'qfn_lattice.py':
+            # The QFN panel's lattice option: on, the first --component the
+            # step's part, the rest its partners (the Partner parts field).
+            step['params']['qfn_lattice'] = True
+            comps = step.pop('_lattice_components', [])
+            if comps:
+                step['component'] = comps[0]
+            partners = [c for c in dict.fromkeys(comps[1:]) if c != comps[0]]
+            if partners:
+                step['params']['lattice_partners'] = partners
     # --plane-net-layers was collected above and then never copied out: the
     # LIST_FLAGS row's own comment says a converted plan used to drop it, and
     # it still did (26 kept bga_fanout steps on 18 corpus boards).

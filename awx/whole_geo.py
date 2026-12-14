@@ -1327,6 +1327,11 @@ def static_sides(sol):
             carry[(ii, f)] = 1 if f == h else _cor.side_carry(spines[h], spines[f], c_, boxes[h][ii][3], LANE_ST)
     # each part's own pads (an island's: whole_ctx.part_islands joins parts no lane passes between), its box else
     RECTS = [ISL.get((st_[5], frozenset(st_[4]))) or [tuple(st_[:4])] for st_ in STATIC]
+
+    def end_pin(f, ii, kt_, ot_, g):
+        """the side of island ii that a lane's own fixed end (column kt_, offset ot_ in frame f) holds the lane to, or
+        None (corridor.end_side: an end inside the island's box, between its pads, by the pads on its own column)"""
+        return _cor.end_side(FR[f]['sp'], kt_ * G, ot_, boxes[f][ii][:4], RECTS[ii], g, WIN)
     vboxes = {}
     for f in FR:
         sp = FR[f]['sp']
@@ -1476,8 +1481,7 @@ def static_sides(sol):
                     v = PIECE[(f, n)]
                     p_ = None
                     for kt_, ot_ in ((v['k0'], v['o0']), (v['k1'], v['o1'])):
-                        if ot_ is not None and sa - g <= kt_ * G <= sb + g:
-                            p_ = -1 if ot_ < (oa + ob) / 2 else 1
+                        p_ = end_pin(f, ii, kt_, ot_, g) or p_
                     if NL > 2 and (f, n, ii) in SIDE:
                         # (more routing layers than two: a lane near its change is on two layers' lists -- the side an
                         # earlier layer's split gave it stands in this one, one side of the island for the lane)
@@ -1657,7 +1661,7 @@ def static_sides(sol):
                 sa_, sb_ = bl[ii][:2]
                 g_ = LANE_ST + hw[n]
                 v_ = PIECE.get((f, n))
-                return v_ is not None and any(ot_ is not None and sa_ - g_ <= kt_ * G <= sb_ + g_
+                return v_ is not None and any(end_pin(f, ii, kt_, ot_, g_) is not None
                                               for kt_, ot_ in ((v_['k0'], v_['o0']), (v_['k1'], v_['o1'])))
 
             def order_at(ii):
@@ -1811,15 +1815,14 @@ def static_sides(sol):
                     side = -1 if (float(np.mean(mo_)) if mo_ else o_) < (oa + ob) / 2 else 1
                 if side is None:
                     for kt_, ot_ in ((v['k0'], v['o0']), (v['k1'], v['o1'])):
-                        if ot_ is not None and sa - g <= kt_ * G <= sb + g:
-                            side = -1 if ot_ < (oa + ob) / 2 else 1
+                        side = end_pin(f, ii, kt_, ot_, g) or side
                 if side is None:
                     mo_ = mean_o.get((f, n, ii))
                     side = -1 if (float(np.mean(mo_)) if mo_ else o_) < (oa + ob) / 2 else 1
                 if flipped(n, lab):
                     side = -side          # the polish found no room on this side: the lane passes the island on the other
                 forced = next((ROOMLESS[(f, ii, Ly)] for Ly in sorted(lay & Ls) if (f, ii, Ly) in ROOMLESS), None)
-                pinned = any(ot_ is not None and sa - g <= kt_ * G <= sb + g
+                pinned = any(end_pin(f, ii, kt_, ot_, g) is not None
                              for kt_, ot_ in ((v['k0'], v['o0']), (v['k1'], v['o1'])))
                 if forced and (f, ii) not in SPLIT and not pinned and not carried:
                     side = forced             # never against the lane's own fixed end, nor against its home side

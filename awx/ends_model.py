@@ -481,7 +481,7 @@ def find_special(M, meta, calls):
                     a, b = M.rp[r], M.rp[r + 1]
                     xs = [(int(x), int(c_)) for x, c_ in zip(M.rv[a:b], M.rc[a:b]) if x != v]
                     if xs and all(x in lane_of for x, _c in xs):
-                        cv = int(M.rc[k_ := a + list(M.rv[a:b]).index(v)])
+                        cv = int(M.rc[(k_ := a + list(M.rv[a:b]).index(v))])
                         j, k_end = lane_of[xs[0][0]]
                         places.append({'var': v, 'lane': j, 'end': k_end, 'bus': meta['lanes'][j]['bus'],
                                        'y': [y for y in meta['lanes'][j]['y'][k_end]],

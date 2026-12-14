@@ -4,11 +4,13 @@ finer grid that puts its off-grid pads on the grid.
 
 The board: kicad_files/qfn_underpad_coupling's 0.5 mm-pitch QFN, eight nets
 joining its top-row pads (x = n + 0.25, off the 0.1 grid) to its bottom row,
-under a 0.28 mm .kicad_dru clearance floor. At --grid-step 0.1 route.py ends
-4/8 routed; the final reconciliation's hint read "the blocking copper belongs
-to 2 pre-existing net(s) committed by an earlier run/step ... Retry with
---rip-existing-nets 'N7' 'N2'" -- copper this same run laid, and a rip that
-recovers nothing at that grid, while a scoped re-route at 0.05 routes 3 of 4.
+under a 0.28 mm .kicad_dru clearance floor. The eight are recorded in the
+project as a length-matched group, so no pass of the run moves one's route
+for another's. At --grid-step 0.1 route.py ends 4/8 routed; the final
+reconciliation's hint read "the blocking copper belongs to 2 pre-existing
+net(s) committed by an earlier run/step ... Retry with --rip-existing-nets
+'N7' 'N2'" -- copper this same run laid, and a rip that recovers nothing at
+that grid, while a scoped re-route at 0.05 routes 3 of 4.
 
 Rows:
   1. unit: pads_off_grid -- pads at n + 0.25 / 13.4375 are off a 0.1 grid,
@@ -106,6 +108,17 @@ def main():
             fh.write(s)
         with open(os.path.join(tmp, 'qfn.kicad_dru'), 'w', encoding='utf-8') as fh:
             fh.write('(version 1)\n(rule "pin_clearance"\n  (constraint clearance (min 0.28mm)))\n')
+        # the eight nets a matched group: the copper that boxes a net in stays
+        # this run's own and stays where it was laid
+        with open(os.path.join(tmp, 'qfn.kicad_pro'), 'w', encoding='utf-8') as fh:
+            fh.write('{}\n')
+        from protected_nets import persist_protected_nets, read_protected_nets
+        group = sorted(set(net_of.values()))
+        persist_protected_nets(os.path.join(tmp, 'qfn.kicad_pro'),
+                               {n: 'length-matched' for n in group}, verbose=False)
+        if sorted(read_protected_nets(os.path.join(tmp, 'qfn.kicad_pro'))) != group:
+            print("  [BROKEN TEST] the matched group was not recorded")
+            return 1
         print("4. route.py at --grid-step 0.1")
         r = run_check([sys.executable, '-B', '-X', 'utf8', tool('route.py'), qfn, out,
                        '--nets', 'N*', '--track-width', '0.1', '--clearance', '0.28',

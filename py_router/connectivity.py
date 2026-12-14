@@ -906,6 +906,8 @@ def get_terminal_component_info(
 def compute_component_mst_edges(
     positions: List[Tuple[float, float]],
     components: Dict[int, int],
+    deferred=frozenset(),
+    passive=frozenset(),
 ) -> List[Tuple[int, int, float]]:
     """Minimum spanning tree over connected COMPONENTS of terminals (#317).
 
@@ -921,6 +923,17 @@ def compute_component_mst_edges(
 
     Returns [(idx_a, idx_b, dist)] with indices into `positions`; idx_a is on
     the already-spanned side of the tree when the edge is added.
+
+    ``deferred`` (component ids): components joined only after every other
+    one is spanned -- a power net's components whose pads carry no current
+    (power_paths.pads_without_current). The tree over the others is then the
+    MST of the current-carrying pads alone (its TRUNK, which no current
+    reaches through a deferred pad), and each deferred component hangs off
+    the nearest spanned component as a branch. Empty: the plain MST.
+    ``passive`` (terminal indices): terminals that carry no current; a trunk
+    edge (between two components outside ``deferred``) is realized by a pair
+    of the others where a component has one, so the trunk lands on the pads
+    that carry the current, not on a pull-up beside them.
     """
     n = len(positions)
     comp_terminals: Dict[int, List[int]] = {}
@@ -942,23 +955,33 @@ def compute_component_mst_edges(
     INF = float('inf')
     best: Dict[int, Tuple[float, int, int]] = {c: (INF, -1, -1) for c in comp_ids}
 
+    trunk_terminals = {c: ([i for i in ts if i not in passive] or ts)
+                       for c, ts in comp_terminals.items()} if passive else comp_terminals
+
+    def terms(c, other):
+        if c in deferred or other in deferred:
+            return comp_terminals[c]
+        return trunk_terminals[c]
+
     def relax(from_comp: int) -> None:
-        for a in comp_terminals[from_comp]:
-            ax, ay = positions[a]
-            for c, entry in best.items():
-                for b in comp_terminals[c]:
+        for c, entry in best.items():
+            for a in terms(from_comp, c):
+                ax, ay = positions[a]
+                for b in terms(c, from_comp):
                     bx, by = positions[b]
                     d = abs(ax - bx) + abs(ay - by)
                     if d < entry[0]:
                         entry = (d, a, b)
                 best[c] = entry
 
-    start = comp_ids[0]
+    trunk = [c for c in comp_ids if c not in deferred]
+    start = trunk[0] if trunk else comp_ids[0]
     del best[start]
     relax(start)
     edges: List[Tuple[int, int, float]] = []
     while best:
-        next_comp = min(best, key=lambda c: (best[c][0], c))
+        pool = [c for c in best if c not in deferred] or list(best)
+        next_comp = min(pool, key=lambda c: (best[c][0], c))
         d, a, b = best.pop(next_comp)
         edges.append((a, b, d))
         relax(next_comp)

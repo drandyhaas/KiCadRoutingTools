@@ -260,6 +260,9 @@ def get_dialog_settings(dialog):
         'fanout_qfn_allow_via_in_pad': dialog.fanout_tab.qfn_options.allow_via_in_pad.GetValue(),
         # By NAME: the choice lists the board's own copper layers.
         'fanout_qfn_layer': dialog.fanout_tab.qfn_options.qfn_layer.GetStringSelection(),
+        # The QFN lattice option (experimental, off by default): one dict,
+        # keyed by its plan param names.
+        'fanout_qfn_lattice': dialog.fanout_tab.qfn_options.lattice_config(),
 
         # Planes tab settings
         'planes_net_panel_checked': list(dialog.planes_tab.net_panel.get_selected_nets()),
@@ -818,6 +821,8 @@ def restore_dialog_settings(dialog, settings):
         _ql = dialog.fanout_tab.qfn_options.qfn_layer
         _qi = _ql.FindString(str(settings['fanout_qfn_layer']))
         _ql.SetSelection(_qi if _qi >= 0 else 0)
+    if isinstance(settings.get('fanout_qfn_lattice'), dict):
+        dialog.fanout_tab.qfn_options.set_lattice_config(settings['fanout_qfn_lattice'])
 
     # Restore planes tab settings
     # (No mode restore since #562: the tab is pour-creation only, so a

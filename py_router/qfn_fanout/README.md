@@ -2,6 +2,11 @@
 
 Creates escape routing for QFN (Quad Flat No-leads) and QFP (Quad Flat Package) packages in KiCad PCB files.
 
+A part is fanned out by one of two methods: the **stub fanout** described below, or the part's **lattice** (every lane
+of the part planned together, the stub fanout its backup part by part). The default, `--method auto`, lays the lattice
+on a board with a copper layer between its outer two and the stub fanout on a board without one; `--method lattice` and
+`--method stubs` force one. See [The lattice method](#the-lattice-method---method-lattice).
+
 ## Features
 
 - **Generic package support** - Works with any QFN/QFP package regardless of pin count or size
@@ -122,6 +127,7 @@ the GUI's ticked via override) is drawn as asked. Nothing steps under `--escalat
 | Option | Description | Default |
 |--------|-------------|---------|
 | `--component`, `-c` | Component reference | Auto-detect QFN/QFP |
+| `--method` | `auto` (the lattice on a board with a copper layer between its outer two, the stub fanout on a board without one), `stubs` (the stub fanout below, on every board) or `lattice` (the part's lattice on every board, the stub fanout its backup part by part; see [The lattice method](#the-lattice-method---method-lattice)) | the `KICAD_QFN_METHOD` knob, else `auto` |
 | `--output`, `-o` | Output PCB file | kicad_files/qfn_fanout_test.kicad_pcb |
 | `--layer`, `-l` | Routing layer for the stubs; any layer but the part's own warns, since the stubs then miss its SMD pads (#96). GUI: the QFN panel's **Escape layer** | the layer the part is mounted on |
 | `--width`, `--track-width`, `-w` | Track width (mm) | 0.1 |
@@ -143,6 +149,186 @@ The fab floor and escalation flags every routing step shares (`--fab-tier`,
 the post-run DRC-settings flags (`--no-fix-drc-settings`,
 `--relax-drc-severities`, `--keep-thermal`, `--enable-used-layers`) are
 described in [Configuration](../../docs/configuration.md#fab-tier-options).
+
+### The lattice method (`--method lattice`)
+
+**On by default where the board has inner copper layers.** The default method,
+`--method auto`, picks by the board: the lattice where the board has a copper
+layer between its outer two, the stub fanout where it has none
+(`lattice_method.auto_stubs_reason`; the part's path is `stubs` with the
+`fallback` `layers`). The lattice moves a lane it cannot keep on the pads'
+layer to another layer, and on a two-layer board the one other layer is the
+far side, which the route beyond needs for itself. `--method lattice` lays the
+lattice on every board, `--method stubs` the stub fanout on every board; the
+`KICAD_QFN_METHOD` knob (`auto`, `lattice` or `stubs`) sets the method of every
+step that names none. The engine decides (`generate_qfn_fanout`'s `method`,
+`lattice_method.resolve_method`, the one default `lattice_method.DEFAULT_METHOD`),
+so the CLI, a recorded chain, autoroute and the GUI's in-process fanout (which
+has no method control and passes none) all take it from one place.
+
+The lattice holds the board's `.kicad_dru` clearance rules as the stub fanout
+does (#1565) and `check_drc` grades them: the per-layer rules (#498), the rules
+scoped by net class, item type or net name (#1491, such as
+`A.NetClass == 'HV' && B.NetClass == 'HV'` or `A.Type == 'Via' && B.Type ==
+'Track'`), the track rules (#735) and the rules bound to one part (#2071). It
+lays every lane at one clearance; its guard prices each pair of items its copper
+makes through the route steps' own resolver (`lattice_method.PairRules`), and
+the clearance ladder below lays the lanes the guard names again at the value
+the rule sets between them -- a part rule's at the clearance of its keep-out
+round the pad. A lane of a net that a rule reading its class by name binds
+(`A.NetClass == 'X'`, `hasExactNetclass`) takes no rung: the net class a rung
+declares would take the net out of the class the rule names. The step names the
+rules on a `.kicad_dru clearance rules held by the lattice's guard` line. On a
+board with no `.kicad_dru`, or none of these rules in it, the lattice is as it
+was. On the in-repo QFN-76 with #1565's HV rule (0.2 mm over a 0.1 mm class),
+the lattice laid 222 rows `check_drc` grades below it (KiCad: 154); it now lays
+the part with none, its time about doubled by the lanes laid again.
+
+The part is laid by the
+QFN lattice (`awx/qfn_lattice.py`, see
+[awx/README.md](../../awx/README.md#a-row-parts-lattice-qfn_latticepy-opt-in)):
+every signal pin's lane (a pin whose net has a pad on another part) out to a
+boundary past its pads, in the order and on the layer its destination asks, the
+supply pins served, all of the part's lanes
+together -- so `--nets` is not read. Its sizes are the step's: `--clearance`,
+`--width`, the via size and drill, `--hole-to-hole-clearance` and
+`--board-edge-clearance`. The clearance is a ladder: the part is laid at the
+step's clearance and kept where its copper clears the board at the classes the
+step leaves (KiCad's pairwise max of the two nets' clearances) and the
+`.kicad_dru` rules above; else the lanes it names laid again, locally, at the
+clearance they break, the rest held; else at the
+largest net class of the nets whose pad copper reaches the lattice -- the
+part's own and its neighbours', which the lattice otherwise prices at its one
+clearance -- or the widest value a `.kicad_dru` rule sets between two of them,
+over every lane; else it goes to the stub fanout (`fanout_paths`' `clearance`: `step` or `class`). Where
+it leaves lanes with no way it is laid again at each smaller rung the step's
+`--escalation` policy allows (none under `off`), the clearance never below the
+part's net class; the narrowing is disclosed in `design_rules`. A kept rung
+declares a net class of its own on the part's lanes' nets (`lattice_rung_<part>`,
+one per source class: the net's own class copied with the laid track, via and
+drill, and with the rung's clearance where the net has no class of its own),
+above every class in priority, so KiCad and this repo's readers both resolve
+the lanes to it; the Default class is not lowered for it. KiCad has no class
+of its own for the minimum clearance, hole clearance, track width, via and
+drill, so those Board Setup minimums are lowered to the rung class's. Both
+fronts declare it at their floor writeback (`declare_rung_classes`,
+`result_apply.declare_lattice_rungs_live`); JSON_SUMMARY
+`lattice_rung_classes` names them.
+
+**The boundary stands at the room in front.** Each face's boundary stands past
+the pads by the depth its fan of vias needs at the step's via. Where another
+part's pad on the pads' layer stands straight out of the face's lanes nearer
+than that, the face
+stands at that room instead, no nearer than the fan of the finest rung the
+`--escalation` policy allows needs (none under `off`): every lane runs out to
+the boundary and ends there, and a boundary past the parts in front of a face
+left the lanes' ends among them, side by side, in the room the route after
+needs to take them on. A lane the nearer boundary leaves no via room goes down
+the rungs as above (`fanout_paths`' `room_faces`: each such face, its fan's
+depth and its boundary's).
+
+**A poured pin with no via place is left to the route.** A supply pin of a
+poured net that the lattice gives no via site (inward and outward) gets no lane
+of its own out to the boundary -- such a lane ended there with no via, among the
+parts in front -- and is named in `fanout_paths`' `supply_left`.
+
+**Supply and local pins are served on their own layer.** A pin whose net's
+other pads all stand right in front of its face on the pads' layer (the nearest
+within the face's fan depth, every one nearer than a change of layer needs room),
+and that keeps its layer by order, takes no via: it gets its straight start
+alone, out of its pad, and its way straight out is kept clear of every other
+net's track on that layer and every other net's via -- the route joins it to the
+pads in front. A power net's rail way that the lattice leaves on the pads' layer
+with no via, ending short of its net's pads, is not drawn: those pins are left
+bare for the route and the planes (a way that ends at its cap is kept; on a
+board with no copper layer between its outer two every rail's way is kept).
+
+The stub fanout is the backup, part by part:
+
+- a part the lattice cannot model (pads at a non-orthogonal angle, pads inside
+  the rows on more than one net, no rows), or a step with a `--via-span` -- the
+  stub fanout, with the step's `--nets`, as `--method stubs`;
+- the lattice raises, its own audit fails, or its copper does not clear the
+  board and itself (graded at KiCad's epsilon and the net classes) -- its copper
+  is dropped and the stub fanout runs;
+- lanes left with no way out -- the stub fanout for those nets alone, on the
+  board with the lattice's copper, each net's stubs kept only where they clear.
+
+**Differential pairs are left to the route.** The lattice plans a pair whose
+pins stand side by side as one unit, and every other lane is laid round that
+plan, but the pair's copper is only its legs' stubs: out of the pads on the
+pads' layer, no via, the legs in their pins' order, both cut at one depth along
+the pins' way out -- the shorter leg's straight start (each leg cut at its
+first bend), never inside the pads (a shorter one runs on to the pads' outer
+edge, a track wholly in its own pad) -- so the two ends stand abreast. Cut at two depths, the line between the ends slanted,
+and the route read a hand the pins do not have, or laid one leg across the tip
+of the other's longer stub. A pair whose legs must cross (its pins stand the
+other way round from its destination) keeps each leg cut at its own first
+bend, where the lattice began the crossing. `route_diff.py` then couples the pair from its pins, with the hand and the
+layer its destination asks. A lattice that carried the legs on to its boundary
+left the route no room in front of a near destination (a series resistor, an
+ESD part), committed a hand the route could not cross back, or crossed the legs
+with vias the route then could not use. The one pair kept as laid is one the
+lattice dived with its vias side by side, its legs not crossing -- but not a
+pair whose destination stands in front of it on the pads' layer: its two
+destination pads on that layer alone, ahead of its face within 45 degrees of
+its pins' way out, and no pad of another net in the strip from its pads to
+them (as wide as its legs, a track and a clearance either side). Such a pair's
+legs are held on the pads' layer and the pair is left to the route: a dive put
+two vias between it and a destination the route reaches with none, and the
+route laid its launch against them. A pair whose legs must cross is not held.
+`fanout_paths`' `pairs_left_to_route` names the pairs left so, and
+`pairs_kept_as_laid` the dived pairs kept (the path line says `N kept as
+laid`).
+
+**Partners.** A part and its *satellite* are laid together, in the first
+`qfn_fanout` step that lays either: another surface-mount row part the lattice
+models, on the same side, no more than 8 mm off (`PARTNER_GAP`, their pads'
+boxes not meeting), the room between them no more than 10% covered by other
+parts' pads, at least 12 of whose lanes -- and 90% of them -- go to the part and
+nowhere else (an SDRAM beside its controller). There is no flag: the board
+decides (`partner_census`). The two lattices are laid in turn, two rounds, each
+on the board with the other's copper, each keeping to its half of the room
+between them, each such lane headed for the other part's exit (its place and
+layer) -- the part with the most lanes planned first -- so the lanes cross the
+gap straight rather than leaving the route to make the vias between the two.
+Each part's lanes take the ladder and the backups below; every part of the group
+is recorded laid, naming its `partners`. A partner already laid or fanned is
+left out, and a group that cannot be laid leaves the part laid alone. A
+through-hole part is never a partner (its pins stand on every layer), nor are
+parts sharing a bus with a third.
+
+**Stacked twins are joined inside the body.** A *stacked twin* is a part on the
+board's other outer side whose pads lie over this part's -- an alternate
+footprint of the same chip at the same place (`lattice_array.stacked_twins`).
+A net the two share -- one signal pin of each on a face of each, no supply net
+of either, no diff pair's leg -- is one terminal: the first lattice step of
+either part, the other not fanned yet, joins its two pins by one via inside
+both parts' rows, each pin's track straight in from its pad on its own pads'
+layer to it (`plan_twin_joins`: the shortest way on a grid inside the body, a
+pitch's quarter a step, clear of every other net's copper and of the joins laid
+before it; the nets whose pins stand nearest first). A net whose join does not
+fit, or does not clear the board, is left as the two parts leave it unjoined.
+The net then leaves the two parts by one lane: from the pin whose face faces
+its destination (`twin_lane_owner`), none where its only pads are the twins'.
+Every lattice of either part reads the joins off the board (`twin_joins`): the
+other part's pin of a joined net is no lane of its, and the body is the joins'
+alone -- no lane of either part runs through it, on any layer. The step says
+what it joined (`fanout_paths`' `twin_joins`); a twin fanned before, or one the
+lattice cannot model, keeps the rivals' behaviour, each part laning every pin
+out.
+
+A part the lattice laid is recorded (`kicad_routing_tools.qfn_lattice_parts`,
+carried down the chain with the project and the board), and a later
+`qfn_fanout` step on that part lays nothing. The stub fanout's own settings
+(`--nets`, `--grid-step`, `--escape-method`, `--allow-via-in-pad`,
+`--power-nets`, `--layer`) are not read; the step says which it was given
+(`lattice_ignored`). `--extension` is read as a floor on how far past the pads
+the lattice's boundary stands. Each part's path is printed
+(`QFN_FANOUT_PATH U1: lattice -- ...`) and published in JSON_SUMMARY
+`fanout_paths`: `lattice`, `lattice+stubs`, `stubs` with its `fallback`
+(`unmodelled`, `error`, `audit`, `clearance`, `via-span`), or `already-laid`;
+`fanout_method` is the method the step ran.
 
 ### Clearance: the board's own, escalating only where a pad needs it (#1328)
 
@@ -316,6 +502,7 @@ python3 py_router/qfn_fanout.py board.kicad_pcb --component U1 --nets 'INT*' \
 ```
 qfn_fanout/
 ├── __init__.py    # Main fanout logic and public API
+├── lattice_method.py  # --method lattice: the QFN lattice, the stub fanout its backup
 ├── layout.py      # Layout analysis functions
 ├── geometry.py    # Stub position calculations
 └── types.py       # Data types: QFNLayout, PadInfo, FanoutStub
@@ -323,7 +510,8 @@ qfn_fanout/
 
 ### Key Components
 
-- **`generate_qfn_fanout()`** - Main function that generates fanout tracks
+- **`generate_qfn_fanout()`** - Main function: the part's fanout by its `method` (stubs or lattice)
+- **`stub_fanout()`** - The stub fanout (`--method stubs`)
 - **`analyze_qfn_layout()`** - Extracts package parameters from pad geometry
 - **`analyze_pad()`** - Determines pad side and escape direction
 - **`calculate_fanout_stub()`** - Calculates two-segment stub positions
@@ -344,7 +532,9 @@ output at `--clearance`: `pad_via`, `via_segment`, `pad_segment`,
 `max_stub_mm` for a run that via-dropped), the per-pad `pads_requested` =
 `pads_escaped` + `pads_already_served` + the pads named in `dropped_pads`,
 with `pads_reused` and `vias_placed` (the surface fan's pads and the
-via-drop's together), `env_knobs`, and `design_rules` when a
+via-drop's together), `fanout_method` and `fanout_paths` (each part's path,
+see the lattice method above; `lattice_ignored` in lattice mode), `env_knobs`,
+and `design_rules` when a
 feature was delivered below its requested size. Unless `--no-fix-drc-settings`,
 the output's `.kicad_pro` DRC floors are lowered to what the fanout drew (#160);
 a run that drew no copper writes no floors, and the via floors are written only

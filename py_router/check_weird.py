@@ -132,7 +132,7 @@ from connectivity import (COINCIDENCE_TOL, end_touches, endpoint_reaches_pad,
                           span_endpoint_degree, via_copper_layers)
 from routing_constants import SOFT_JOINT_MIN_GAP
 from pcb_modification import (_point_anchored, _prune_net_cycles, _pt_seg_dist,
-                              _restore_soft_joint_bridges,
+                              _restore_soft_joint_bridges, own_fill_shapes,
                               StrictRemovalModel, strict_removable_segments,
                               STRICT_REMOVAL_MAX_SEGS)
 
@@ -314,7 +314,9 @@ def _check_dangles(net_id, name, net_segs, net_vias, net_pads, net_zones,
                    soft_pts, findings, join_tol: float = 0.0, copper_layers=()):
     """Degree-1 endpoints that _point_anchored calls unanchored and that are
     not inside a same-net zone outline. Half-segment tails past a mid-body
-    anchor reuse trim_dangles_past_body_anchor's geometry (report-only)."""
+    anchor reuse trim_dangles_past_body_anchor's geometry (report-only). An
+    end inside the net's own filled copper art, which its track enters
+    there, is joined, as KiCad and the cleanup have it (`own_fill_shapes`)."""
     tol = COINCIDENCE_TOL
     track_segs = [s for s in net_segs if not getattr(s, 'graphic', False)]
     if not track_segs:
@@ -367,6 +369,7 @@ def _check_dangles(net_id, name, net_segs, net_vias, net_pads, net_zones,
     zones_by_layer = defaultdict(list)
     for z in net_zones:
         zones_by_layer[z.layer].append(z)
+    fills = own_fill_shapes(net_segs)
 
     for s in track_segs:
         dx, dy = s.end_x - s.start_x, s.end_y - s.start_y
@@ -379,7 +382,7 @@ def _check_dangles(net_id, name, net_segs, net_vias, net_pads, net_zones,
             if ((s.layer, round(fx, 3), round(fy, 3)) in soft_pts):
                 continue  # already reported as the more specific soft-joint
             if _point_anchored(fx, fy, s.layer, via_pts_on(s.layer), pad_pts,
-                               seg_index, _CELL, s, tol):
+                               seg_index, _CELL, s, tol, fills=fills):
                 continue
             # _point_anchored's pad test is RADIAL (center distance vs the
             # max half-dimension) and misses rectangular pad corners: a stub
