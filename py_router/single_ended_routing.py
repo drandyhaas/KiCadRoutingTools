@@ -6201,6 +6201,50 @@ def _pour_launch_pair_anchors(pcb_data, net_id, sources, targets,
         return [], []
 
 
+def _noncurrent_terminals(pcb_data, net_id, config, pad_info):
+    """{pad_info index: why} for the terminals of a WIDE power net (one
+    asked wider than the layer's routing width) that carry no current, by
+    the power analysis the analyze-power-nets skill uses
+    (power_paths.pads_without_current: the recorded classification over the
+    automatic one; when unsure a pad carries current). {} for any other net,
+    and for a terminal that is no footprint pad (a stub's free end)."""
+    widths = getattr(config, 'power_net_widths', None) or {}
+    if net_id not in widths or net_id not in pcb_data.nets:
+        return {}
+    layer = config.layers[0]
+    if config.get_net_track_width(net_id, layer) <= config.get_track_width(layer) + 1e-9:
+        return {}
+    try:
+        from power_paths import pads_without_current
+        asked = [pcb_data.nets[n].name for n in widths if n in pcb_data.nets]
+        name = pcb_data.nets[net_id].name
+        judged = pads_without_current(pcb_data, asked, asked).get(name) or {}
+    except Exception as e:                                       # noqa: BLE001
+        print(f"  (power analysis skipped for {net_id}: {type(e).__name__}: {e})")
+        return {}
+    out = {}
+    for i, info in enumerate(pad_info):
+        p = info[5] if len(info) > 5 else None
+        ref = getattr(p, 'component_ref', None)
+        if ref is None:
+            continue
+        why = judged.get((ref, getattr(p, 'pad_number', None)))
+        if why is not None:
+            out[i] = why
+    return out
+
+
+def _branch_config(config, net_id):
+    """``config`` with ``net_id`` out of the power widths: a branch of a
+    power net to a pad that carries no current routes at the net's own
+    default width (its class's, else the layer's), not the power width."""
+    widths = dict(getattr(config, 'power_net_widths', None) or {})
+    if net_id not in widths:
+        return config
+    widths.pop(net_id)
+    return replace(config, power_net_widths=widths)
+
+
 def _select_multipoint_main_edge(pcb_data, pad_info, pad_components,
                                  mst_edges, lane_path):
     """Pick which MST edge Phase 1 routes NOW; the rest defer to Phase 3.
@@ -6502,6 +6546,54 @@ def _route_multipoint_main_impl(
     else:
         mst_edges = compute_component_mst_edges(pad_positions, pad_components)
 
+    # A wide power net's TRUNK first: the pads that carry current are spanned
+    # by their own MST and routed at the net's width; a component whose every
+    # pad carries none (a sense input, a divider, a pull-up, an enable) hangs
+    # off it as a BRANCH, routed after the trunk at the default width
+    # (route_multipoint_taps). Pads judged by the power analysis
+    # (_noncurrent_terminals), conservatively.
+    _branch_comps = frozenset()
+    _noncur = _noncurrent_terminals(pcb_data, net_id, config, pad_info) if mst_edges else {}
+    if _noncur:
+        _all_c = {pad_components.get(i, i) for i in range(len(pad_info))}
+        _cur_c = {pad_components.get(i, i) for i in range(len(pad_info))
+                  if i not in _noncur}
+        if len(_cur_c) >= 2:
+            _branch_comps = frozenset(_all_c - _cur_c)
+            _passive = frozenset(_noncur)
+            if len(_outs) >= 2:
+                mst_edges = []
+                for _idxs in _by_out.values():
+                    if len(_idxs) < 2:
+                        continue
+                    _sub_pos = [pad_positions[_i] for _i in _idxs]
+                    _sub_comp = {_j: pad_components.get(_idxs[_j], _idxs[_j])
+                                 for _j in range(len(_idxs))}
+                    mst_edges.extend(
+                        (_idxs[_a], _idxs[_b], _d) for _a, _b, _d in
+                        compute_component_mst_edges(
+                            _sub_pos, _sub_comp, deferred=_branch_comps,
+                            passive=frozenset(_j for _j in range(len(_idxs))
+                                              if _idxs[_j] in _passive)))
+            else:
+                mst_edges = compute_component_mst_edges(
+                    pad_positions, pad_components, deferred=_branch_comps,
+                    passive=_passive)
+
+            def _nm(i):
+                p = pad_info[i][5]
+                return f"{p.component_ref}.{p.pad_number}"
+            _shown = sorted(_noncur.items(), key=lambda kv: _nm(kv[0]))
+            print(f"  Power trunk first: {len(_noncur)} pad(s) carry no current"
+                  + (f", {len(_branch_comps)} branch(es) at the default width"
+                     if _branch_comps else "") + ": "
+                  + "; ".join(f"{_nm(i)} ({w})" for i, w in _shown[:4])
+                  + (f"; +{len(_shown) - 4} more" if len(_shown) > 4 else ""))
+
+    def _is_branch(e):
+        return (pad_components.get(e[0], e[0]) in _branch_comps
+                or pad_components.get(e[1], e[1]) in _branch_comps)
+
     if not mst_edges:
         print(f"  All pads already connected by existing copper - nothing to route")
         return {
@@ -6585,7 +6677,8 @@ def _route_multipoint_main_impl(
     # Pad indices are a stable geometric identity here (pads_by_net order is
     # verified identical across fronts), so this is deterministic without
     # changing which edge wins on length.
-    mst_edges = sorted(mst_edges, key=lambda e: (-e[2], e[0], e[1]))
+    # (a wide power net's trunk edges first, its branches after: _is_branch)
+    mst_edges = sorted(mst_edges, key=lambda e: (_is_branch(e), -e[2], e[0], e[1]))
     _edges_before = list(mst_edges)
     mst_edges = _select_multipoint_main_edge(pcb_data, pad_info,
                                              pad_components, mst_edges,
@@ -6688,7 +6781,9 @@ def _route_multipoint_main_impl(
     # power nets whose other 54 pads had clear connections. A failed edge now
     # falls through to the next candidate; Phase 3 later handles every
     # remaining edge individually with honest failed-pad reporting.
-    max_main_attempts = min(len(mst_edges), 8)
+    # (the main edge is a trunk edge while the net has one)
+    max_main_attempts = min(sum(1 for e in mst_edges if not _is_branch(e))
+                            or len(mst_edges), 8)
     path = None
     total_iterations = 0
     cumulative_iterations = 0
@@ -6870,6 +6965,7 @@ def _route_multipoint_main_impl(
                     'pad_components': pad_components,
                     'original_segments': [],
                     'mst_edges': [_dummy] + mst_edges,
+                    'branch_comps': _branch_comps,
                     'edge_selection_note': _sel_note,
                     'waypoint_buckets': waypoint_buckets,
                     'phase1_exhausted': True,
@@ -7029,6 +7125,9 @@ def _route_multipoint_main_impl(
         'original_segments': segments,
         # Store MST edges for Phase 3 (sorted longest first)
         'mst_edges': mst_edges,
+        # A wide power net's components that carry no current (Phase 1's
+        # labeling): Phase 3 routes their branches at the default width
+        'branch_comps': _branch_comps,
         'edge_selection_note': _sel_note,
         # Per-edge guide-corridor waypoint buckets (issue #7), for Phase 3 taps
         'waypoint_buckets': waypoint_buckets,
@@ -7426,6 +7525,13 @@ def _route_multipoint_taps_impl(
     mst_edges = main_result.get('mst_edges', [])
     pad_components = main_result.get('pad_components', {i: i for i in range(len(pad_info))})
     waypoint_buckets = main_result.get('waypoint_buckets', {})  # per-edge corridor waypoints
+    # A wide power net's components whose pads carry no current (Phase 1,
+    # _noncurrent_terminals): their edges route after the trunk's (the edge
+    # list holds them last) at the default width, and a trunk edge never
+    # launches from their copper -- the current would then run through it.
+    branch_comps = main_result.get('branch_comps') or frozenset()
+    branch_cfg = _branch_config(config, net_id) if branch_comps else config
+    branch_copper = set()   # id() of the copper this call's branch edges laid
 
     # Build set of "routed components" - components with at least one explicitly routed pad
     # Pads in zone-connected components are effectively routed if any pad in that component is routed
@@ -7572,6 +7678,8 @@ def _route_multipoint_taps_impl(
     # Per-layer fractional track margins (#156): exact extra half-width over
     # the stamps' reserve, no ceil, no +1 (see track_margins_for_net).
     track_margin = config.track_margins_for_net(net_id)
+    branch_margin = (branch_cfg.track_margins_for_net(net_id)
+                     if branch_cfg is not config else track_margin)
 
     total_iterations = 0
 
@@ -7646,6 +7754,10 @@ def _route_multipoint_taps_impl(
 
         src_pad = pad_info[src_idx]
         tgt_pad = pad_info[tgt_idx]
+        # A branch to a component that carries no current: the default width
+        _branch = pad_components.get(tgt_idx, tgt_idx) in branch_comps
+        ecfg = branch_cfg if _branch else config
+        emargin = branch_margin if _branch else track_margin
 
         # Show progress: [current/total] with failure count (global across all nets)
         current_global = global_offset + edges_routed + len(failed_edges) + 1
@@ -7662,9 +7774,11 @@ def _route_multipoint_taps_impl(
         obstacles.clear_source_target_cells()
         all_tap_points = _clear_launch_rows(
             get_all_segment_tap_points(
-                [_s for _s in all_segments if id(_s) not in _pour_taps],
+                [_s for _s in all_segments if id(_s) not in _pour_taps
+                 and (_branch or id(_s) not in branch_copper)],
                 coord, layer_names,
-                vias=[_v for _v in all_vias if id(_v) not in _pour_taps]),
+                vias=[_v for _v in all_vias if id(_v) not in _pour_taps
+                      and (_branch or id(_v) not in branch_copper)]),
             obstacles, coord, pcb_data, net_id)
 
         # Always include the designated source pad position as a potential source
@@ -7804,7 +7918,7 @@ def _route_multipoint_taps_impl(
             (path, tap_iterations, forward_blocked, backward_blocked, reversed_tap_path,
              _, _, necked_down, uniform_width, unblock_vias,
              unblock_segments) = _route_with_via_unblock(
-                router, obstacles, config, sources, targets, track_margin,
+                router, obstacles, ecfg, sources, targets, emargin,
                 pcb_data, net_id, print_prefix="      ", direction_labels=("forward", "backward"),
                 waypoints=waypoint_buckets.get(frozenset((src_idx, tgt_idx)), []),
                 pending_vias=all_vias, pad_sources=False
@@ -7850,14 +7964,14 @@ def _route_multipoint_taps_impl(
                     _register_unblock_via(obstacles, _vgx, _vgy, layer_names,
                                           _via189, net_id, config, coord,
                                           _rings189)
-                    _retry_cfg = replace(config, max_iterations=config.max_probe_iterations)
+                    _retry_cfg = replace(ecfg, max_iterations=config.max_probe_iterations)
                     _tgts2 = list(targets) + [(_vgx, _vgy, li)
                                               for li in range(len(layer_names))]
                     try:
                         (path, _it2, _fb2, _bb2, reversed_tap_path, _, _,
                          necked_down, uniform_width) = _route_main_connection(
                             router, obstacles, _retry_cfg, sources, _tgts2,
-                            track_margin, pcb_data, net_id, print_prefix="      ",
+                            emargin, pcb_data, net_id, print_prefix="      ",
                             pad_sources=False)
                     finally:
                         # A kept via gets its lasting ring as this edge's
@@ -7953,21 +8067,21 @@ def _route_multipoint_taps_impl(
             end_original = _fill_end
             path_end_layer = _fill_end[2]
         segments, vias = _path_to_segments_vias(
-            path, coord, layer_names, net_id, config,
+            path, coord, layer_names, net_id, ecfg,
             (tap_x, tap_y, tap_layer),  # start_original (actual tap point used)
             end_original,
             through_hole_positions,
             pcb_data
         )
         segments = _assign_wide_route_widths(
-            segments, config, net_id, obstacles, coord, layer_names,
-            track_margin, necked_down, uniform_width, neck_start=False, pcb_data=pcb_data)
+            segments, ecfg, net_id, obstacles, coord, layer_names,
+            emargin, necked_down, uniform_width, neck_start=False, pcb_data=pcb_data)
         # Re-neck terminal grazes AFTER width assignment (#212): the neckdown/uniform
         # passes rebuild widths and would otherwise restore a grazing terminal leg to
         # base/power width, undoing the graze-neck applied during conversion.
         _hard_tap = _neck_route_terminal_grazes(segments, path, coord,
                                                 (tap_x, tap_y), (tgt_x, tgt_y),
-                                                pcb_data, net_id, config)
+                                                pcb_data, net_id, ecfg)
         # ...and the keep-out backstop (#1777), failed the same way.
         _ko_tap = None if _hard_tap else _route_keepout_refusal(
             pcb_data, list(segments) + list(unblock_segments),
@@ -8019,6 +8133,8 @@ def _route_multipoint_taps_impl(
         segments = _drop_segments_already_present(segments, all_segments)
         all_segments.extend(segments)
         all_vias.extend(vias)
+        if _branch:
+            branch_copper.update(id(_x) for _x in list(segments) + list(vias))
         # Make this edge's vias reusable by later edges of the same net, so a
         # later edge changing layers at one of these cells reuses the via, and
         # block a hole-to-hole ring so a later edge can't drop a via beside it.

@@ -1910,6 +1910,11 @@ class PlanExecutor:
                 # #678: the plan's fanout steps' pour-served balls.
                 persist_pour_served_pads(_pro, consume_pour_served_pads(),
                                          board=_live)
+                # the parts the plan's lattice-method fanout steps laid
+                from protected_nets import (consume_qfn_lattice_parts,
+                                            persist_qfn_lattice_parts)
+                persist_qfn_lattice_parts(_pro, consume_qfn_lattice_parts(),
+                                          board=_live)
                 # #1807: the improvement gate's record of the last trade.
                 from improvement_gate import consume_lap_history
                 from protected_nets import persist_lap_history
