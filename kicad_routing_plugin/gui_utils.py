@@ -154,7 +154,7 @@ def progress_view(current, total, label):
 
 #: A worker's status line unchanged this long (seconds) shows how long it has
 #: been unchanged (tick_stage_clock).
-STAGE_CLOCK_AFTER = 3.0
+STAGE_CLOCK_AFTER = 2.0
 
 
 def tick_stage_clock(owner, status_text):
