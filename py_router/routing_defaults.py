@@ -24,10 +24,19 @@ FAB_TIER = 'auto'        # 'standard' | 'advanced' | 'auto'
 ESCALATION = 'fab'       # 'off' | 'board' | 'fab'
 
 # The bus step (awx/route_bus.py): its --rounds and --feedback-rounds, read by
-# its argparse and by the GUI's Bus tab, which runs the step as a child process
-# and passes a flag only where its control differs from these. The plan skill's bus step leaves both unset.
+# its argparse, by autoroute's bus step (which passes them), and by the GUI's
+# Bus tab, which runs the step as a child process and passes a flag only where
+# its control differs from these. The plan skill's bus step leaves both unset.
 BUS_ROUNDS = 2
 BUS_FEEDBACK_ROUNDS = 0
+
+# Whether the full-route ways run the bus step, EXPERIMENTAL, on every board
+# where it finds a bus: autoroute's step 2a (its --bus-step / --no-bus-step
+# default, and the Autorouter tab's box), and the plan checker's R21, which then
+# refuses a plan that leaves such a bus to the fanouts (its --bus-step /
+# --no-bus-step default). Off, autoroute fans every array out as before and R21
+# holds every plan; the skill's own Step 1a and the Bus tab run the step either way.
+BUS_STEP = False
 
 # Grid parameters
 GRID_STEP = 0.1  # mm
@@ -357,6 +366,9 @@ RESCUE_MAX_MARGIN_CELLS = 30      # a rung whose wide-net A* track margin exceed
                                   # past the run's own): the swept-capsule test
                                   # costs (2r+1)^2 cells per neighbour
 RESCUE_MAX_EDGES_PER_NET = 8      # max gap-closing attempts per rescued net
+RESCUE_EXCHANGE_WINDOW = 1.5      # mm past a failed gap's box: the other nets'
+                                  # routes of the run there may move for it
+                                  # (net_rescue._exchange_gap)
 RESCUE_MAX_ITERATIONS = 1_000_000  # per-rung A* backstop. Deliberately generous:
                                    # hopeless rungs exhaust the small fenced window
                                    # in far fewer iterations no matter the budget

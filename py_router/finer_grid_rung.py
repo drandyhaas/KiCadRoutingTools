@@ -50,6 +50,19 @@ def rung_blockers(open_targets: dict, names) -> list:
     return out
 
 
+def authority_words(granted, plan_kept) -> str:
+    """The clause a lap's authority line prints for the blockers it was
+    granted: ' with rip authority over A, B' for those a lap may rip, then
+    ' (none over C: routed by the run's plan, which no lap rips)' for those
+    the run's plan routed -- plan_together.KEPT is dropped from every lap's
+    rippable set, so a grant naming one is never used. '' for neither."""
+    kept = [n for n in granted or () if n in (plan_kept or ())]
+    over = [n for n in granted or () if n not in kept]
+    return ((f" with rip authority over {', '.join(over)}" if over else "")
+            + (f" (none over {', '.join(kept)}: routed by the run's plan, "
+               f"which no lap rips)" if kept else ""))
+
+
 def plan(open_targets: dict, outer_boxed: set, grid_step: float,
          board_bounds, n_layers: int):
     """Decide the rung. Returns (names, fine_grid, cells, reason): names is

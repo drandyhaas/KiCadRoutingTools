@@ -23,6 +23,18 @@ from __future__ import annotations
 
 import os
 
+# BLAS thread pools: default to 1 thread when the user has not chosen. The
+# routers' numpy work is small-array elementwise/reduction ops, for which
+# OpenBLAS/MKL worker threads only spin-wait (measured: route.py --help burned
+# 2.25s user CPU in 0.68s wall, a full esp_prog route 10.0s vs 6.1s CPU at
+# equal wall time). Must be set before numpy loads; this module is the first
+# import of the router CLIs. A pre-set value (any) is respected.
+for _blas_threads_var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS",
+                          "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS",
+                          "VECLIB_MAXIMUM_THREADS"):
+    os.environ.setdefault(_blas_threads_var, "1")
+del _blas_threads_var
+
 _OFF = ('0', 'off', 'false')
 _ON = ('1', 'true', 'on')
 
@@ -103,6 +115,11 @@ def refresh() -> None:
     # routing_defaults.RESCUE_MAX_EDGES_PER_NET, which stops a net in more than 9 parts short even when every try
     # joins one. Opt-in.
     g['RESCUE_TRIES_BY_PARTS'] = _opt_in('KICAD_RESCUE_TRIES_BY_PARTS')
+    # KICAD_FINGER_EXITS: each finger of a mating edge connector keeps its EXIT -- its column, a millimetre
+    # inward from its inner end -- free of other nets' vias (net_keepouts.derive_finger_bands 'exit'): a via at one
+    # face's finger tip walls the facing finger on the other face, whose only way off is straight in. With it its
+    # via place and its way in (docs/configuration.md). On by default; KICAD_FINGER_EXITS=0 turns it off.
+    g['FINGER_EXITS'] = _on_default('KICAD_FINGER_EXITS')
     # #658 in-run river packing: pack each routed bus member's runs against
     # already-committed sibling runs at the copper choke point, BEFORE the
     # route becomes an obstacle -- the vacated lane is then free for every
@@ -400,6 +417,14 @@ def refresh() -> None:
     # restrictions and are named separately for that reason. An unrecognised
     # value is 'full', so a typo cannot silently shorten the ladder.
     g['QFN_ONPAD_REACH'] = _s('KICAD_QFN_ONPAD_REACH', 'full').strip().lower()
+    # qfn_fanout's METHOD when the step names none (--method): 'auto' (the
+    # lattice on a board with inner copper layers, stubs on one without),
+    # 'stubs' (the stub fanout) or 'lattice' (the part's lattice, the stub
+    # fanout its backup part by part -- qfn_fanout.lattice_method). Unset
+    # (''), the engine takes lattice_method.DEFAULT_METHOD ('auto'). Read by
+    # the engine, so a recorded chain, autoroute and the GUI all take it; a
+    # corpus arm forces one with --env KICAD_QFN_METHOD=stubs.
+    g['QFN_METHOD'] = _s('KICAD_QFN_METHOD', '').strip().lower()
     # #619 which halves of the nets_to_route erasure the under-pad escape tests
     # its pad->via stub against: 'all' (default) | 'via' | 'seg' | 'off'.
     # An A/B isolation knob like KICAD_NO_SOFT_JOINT_BRIDGE, not a behaviour
@@ -511,6 +536,11 @@ def refresh() -> None:
     g['PLAN_MAX_PADS'] = _i('KICAD_PLAN_MAX_PADS', 0)
     g['PLAN_ROUNDS'] = _i('KICAD_PLAN_ROUNDS', 0)
     g['PLAN_ONLY'] = _s('KICAD_PLAN_ONLY')
+    # ...and, with it, THE NETS WITH NO WAY ALONE (plan_together.plan_routes' `verdict`): each net's first leg
+    # searched once, no route priced against another and none kept -- a net has no way where that leg has none,
+    # which no other net's route decides. The report's `boxed` is the whole plan's; its other keys are empty (no
+    # supply pad's via is asked).
+    g['PLAN_BOXED_ONLY'] = _opt_in('KICAD_PLAN_BOXED_ONLY')
     # ...and THE SUPPLY PADS' VIAS planned with them (plan_together.plan_run, `taps`): 1 the pads on no layer their
     # net pours on, 2 those of a net poured on an inner layer too whose own layer's pour is an outer one. Opt-in.
     g['PLAN_TAPS'] = _i('KICAD_PLAN_TAPS', 0)

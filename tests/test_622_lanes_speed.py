@@ -23,6 +23,10 @@ awx/lp_memo.py: the LPs of whole_geo, whole_embed and whole_polish).
 3. THE LP MEMO: the same LP asked again in a process is answered as it was -- a hit, the very values -- and a copy (the
    caller may write to it); one value changed by an ulp is a miss; an answer of arrays in a tuple (whole_geo's duals
    and basis) is kept and handed back alike.
+
+`run_all` runs it as RUN_ALL_PARTS units (`--part I/3`): 1 and 3; 2 on its first wall set; 2 on its second, with the
+balls of one net in one call. Each far part holds its own verdicts to both ways (the whole file holds the two wall
+sets' verdicts together).
 """
 import contextlib
 import gzip
@@ -33,6 +37,9 @@ import random
 import shutil
 import sys
 import tempfile
+
+#: 1 and 3 | 2, the first wall set | 2, the second wall set and one net's balls in one call
+RUN_ALL_PARTS = 3
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))) if os.path.basename(
     os.path.dirname(os.path.abspath(__file__))) == 'tests' else os.getcwd()
@@ -422,7 +429,9 @@ def test_cage():
     check(f'the cases both ways: {caged} caged, {free} free', caged >= 20 and free >= 20)
 
 
-def test_far_cage():
+def test_far_cage(wall_sets=None, one_call=True):
+    """2, on WALL_SETS (names of `walls` below; None: both), and with ONE_CALL the balls of one net asked in one
+    call; the verdicts of the wall sets asked must come out both ways."""
     pcb, ref = strewn_board()
     foot = pcb.footprints[ref]
     # (the balls whose nets have pads off the array, by net: the far question's)
@@ -439,6 +448,8 @@ def test_far_cage():
     rb._on_route_grid = lambda a, balls, rung, to, view, caged_, args: caged_   # (the raster's verdicts alone)
     try:
         for wn, fixed in walls.items():
+            if wall_sets is not None and wn not in wall_sets:
+                continue
             whole = rb._CageCrop(pcb, lambda o, fixed=fixed: o.net_id in fixed or is_immutable_copper(o) or rb._peer(o))
             for rung in rungs:
                 ref_, got = [], []
@@ -455,7 +466,7 @@ def test_far_cage():
     # (the balls of one net and part in one call: each answered as alone)
     fixed = walls['half the nets']
     whole = rb._CageCrop(pcb, lambda o: o.net_id in fixed or is_immutable_copper(o) or rb._peer(o))
-    many = [by_net[i] for i in nets[:3] if i not in fixed][:2]
+    many = [by_net[i] for i in nets[:3] if i not in fixed][:2] if one_call else []
     for qs in many:
         to = [o for o in pcb.nets[qs[0].net_id].pads if o.component_ref != ref]
         qs = qs[::max(1, len(qs) // 8)][:8]
@@ -492,10 +503,35 @@ def test_lp_memo():
     check('an answer of arrays in a tuple: a hit, the same arrays', lp_memo.STATS['hits'] == h1 + 1 and b is not None
           and np.array_equal(a[0], b[0]) and np.array_equal(a[2][0], b[2][0]))
 
+def _part(text):
+    i, _, n = text.partition('/')
+    try:
+        i, n = int(i), int(n)
+    except ValueError:
+        raise SystemExit(f'--part wants I/N, got {text!r}')
+    if not 0 <= i < n:
+        raise SystemExit(f'--part {text}: need 0 <= I < N')
+    return i, n
+
+
+#: the units `--part I/N` deals out, every N-th from the I-th
+UNITS = [lambda: (test_cage(), test_lp_memo()),
+         lambda: test_far_cage(['every net'], one_call=False),
+         lambda: test_far_cage(['half the nets'], one_call=True)]
+
 if __name__ == '__main__':
-    test_cage()
-    test_far_cage()
-    test_lp_memo()
+    if '--part' in sys.argv:
+        i, n = _part(sys.argv[sys.argv.index('--part') + 1])
+        units = UNITS[i::n]
+        if not units:
+            print('part is EMPTY -- nothing to run, asserting nothing')
+            sys.exit(0)
+        for unit in units:
+            unit()
+    else:
+        test_cage()
+        test_far_cage()
+        test_lp_memo()
     print(f'\n{N[0] - len(BAD)} of {N[0]} checks passed')
     if BAD:
         print('FAILED: ' + str(len(BAD)))

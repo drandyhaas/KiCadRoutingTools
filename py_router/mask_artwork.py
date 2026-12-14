@@ -386,11 +386,18 @@ def _graphics(content: str, footprints):
     # every graphic start in one linear pass; a mask token belongs to the
     # nearest graphic before it (an rfind per token is quadratic on a board
     # of tens of thousands of mask graphics)
+    # (the mask tokens first: a board with none has no artwork to place, and
+    # the pass over every graphic of the file -- tens of thousands of
+    # footprint drawings on some boards, a second a read -- finds nothing to
+    # give them)
+    masks = list(_MASK_LAYER_RE.finditer(content))
+    if not masks:
+        return
     gstarts, gmatch = [], []
     for m in _GRAPHIC_RE.finditer(content):
         gstarts.append(m.start())
         gmatch.append(m)
-    for lm in _MASK_LAYER_RE.finditer(content):
+    for lm in masks:
         pos = lm.start()
         gi = bisect_right(gstarts, pos) - 1
         if gi < 0:

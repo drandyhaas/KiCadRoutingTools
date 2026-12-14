@@ -1054,6 +1054,13 @@ python3 tests/stress/cloud_replay_sets.py --sets set1-set28 --label mine \
 python3 tests/stress/pair_arms.py $STRESS_DIR/cloud_base-kc_<sha> $STRESS_DIR/cloud_mine-kc_<sha>
 ```
 
+After the per-board net and DRC deltas, `pair_arms.py` prints the arms' cost:
+wall seconds, CPU seconds and peak RSS (totals, CPU per tool, and the `--top N`
+boards each moved most). Judge a speed change by CPU seconds, which a busy
+cloud host inflates far less than wall time; each row records its host's CPU
+model, and a board whose two rows ran on different models is marked `*`,
+since CPU seconds compare only on the same processor.
+
 Run `--only plan` first: it spends nothing and checks every board is found
 (on a fresh corpus it cannot price the run, having no replay times yet).
 `--limit 0 --exclude` replaces the default `--limit -5`, which picks the five

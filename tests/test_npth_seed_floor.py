@@ -155,7 +155,7 @@ def _d11_obstacle_map_reads_the_board(check):
         real = obstacle_map.block_track_cells_near_drills
         real_via = obstacle_map.block_via_cells_near_drills
         obstacle_map.block_track_cells_near_drills = (
-            lambda o, holes, tw, clr, step, layers: captured.append(clr))
+            lambda o, holes, tw, clr, step, layers, **_k: captured.append(clr))
         obstacle_map.block_via_cells_near_drills = (
             lambda *a, **k: None)
         try:

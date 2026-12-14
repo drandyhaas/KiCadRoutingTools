@@ -40,6 +40,18 @@ from diff_pair_custody import (classify_diff_pair_failure, record_casualty,
 from terminal_colors import RED, GREEN, RESET
 
 
+def _say_ladder_failed(pcb_data, ripped_items):
+    """#1394 in the reroute loop: the ladder DID find blockers, ripped them
+    and restores them now that the retry still failed -- name them, as the
+    main pass does, so the failure never reads as a box-in with nothing to
+    rip."""
+    names = [(pcb_data.nets[it[0]].name if it[0] in pcb_data.nets else f"Net {it[0]}")
+             for it in ripped_items]
+    print(f"  {RED}ROUTE FAILED - ripping {len(names)} blocker net(s) "
+          f"({', '.join(names[:5])}{', ...' if len(names) > 5 else ''}) "
+          f"did not free a path{RESET}")
+
+
 def run_reroute_loop(
     state: RoutingState,
     route_index_start: int = 0,
@@ -742,6 +754,7 @@ def run_reroute_loop(
                         # If all N levels failed, restore all ripped nets
                         if not reroute_succeeded and ripped_items:
                             print(f"  {RED}All rip-up attempts failed: Restoring {len(ripped_items)} net(s){RESET}")
+                            _say_ladder_failed(pcb_data, ripped_items)
                             for net_id_tmp, saved_result_tmp, ripped_ids, was_in_results in reversed(ripped_items):
                                 restore_net(net_id_tmp, saved_result_tmp, ripped_ids, was_in_results,
                                            pcb_data, routed_net_ids, routed_net_paths,
@@ -1195,6 +1208,7 @@ def run_reroute_loop(
                         # If all N levels failed, restore all ripped nets
                         if not reroute_succeeded and ripped_items:
                             print(f"  {RED}All rip-up attempts failed: Restoring {len(ripped_items)} net(s){RESET}")
+                            _say_ladder_failed(pcb_data, ripped_items)
                             for net_id_tmp, saved_result_tmp, ripped_ids, was_in_results in reversed(ripped_items):
                                 restore_net(net_id_tmp, saved_result_tmp, ripped_ids, was_in_results,
                                            pcb_data, routed_net_ids, routed_net_paths,

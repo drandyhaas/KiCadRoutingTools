@@ -83,6 +83,7 @@ source to zero at the radius.
 | `keep_away_free` | `1.5` | Radius around the routed net's own pads where the keep-away band is not priced |
 | `keep_away_cost` | `0.5` | Cost per cell inside a keep-away band (0 = measure and report only) |
 | `plan_probe` | `False` | Marks a config as the global plan's (#589) rough-route PROBE, whose relaxed legality lets probe terminals overlap future nets' copper. Set only on the plan's `replace()` clone — never on a config that emits copper |
+| `island_first` | `False` | A search whose answer is the path alone (the net rescue's window searches, whose failed frontier and iteration counts decide nothing): when both direction probes run to their budget it first searches from the side with fewer seeds, aiming at the other side's seeds and every state that side leaves an unenterable seed by, and answers no route outright when that search runs out of states -- the answer both full searches would give, the forward one often only at its budget. Set by the rescue on its rung routes; never on a search whose frontier feeds rip-up |
 | `ripped_route_avoidance_radius` | `1.0` | Radius around just-ripped routes |
 | `ripped_route_avoidance_cost` | `0.1` | Cost for other nets near a ripped net's former route, reserving it for that net's reroute (the ripped net itself never pays it) |
 
@@ -1145,6 +1146,19 @@ segment_blocked_spans(x1, y1, x2, y2, margin, grid_step) -> np.ndarray        # 
 The cells whose centre lies within `margin` of the true float segment (a
 capsule). The span form `(gx, gy_lo, gy_hi)` covers exactly the same cells in
 less memory and is what stamps into the obstacle map.
+
+```python
+axis_gap_cells(points, margin, grid_step, is_open) -> np.ndarray              # (N, 2)
+capsule_axis_gap_cells(x1, y1, x2, y2, margin, grid_step) -> np.ndarray       # (N, 2)
+```
+The cells at both ends of every axis step between two neighbouring cell
+centres that passes nearer one of `points` (the centres of an outline's round
+parts) than `margin` while `is_open(gx, gy)` holds for both ends. A stamp that
+reads cell centres alone is exact only at them: round copper off the grid (a
+via, a track's end, a pad's corner) can pass between two open centres. A map
+read by a search that takes an axis step on its two ends alone closes these
+too (the route step's plan does). `capsule_axis_gap_cells` is the capsule's,
+with the capsule's own predicate for "open"; on-grid copper has none.
 
 ```python
 point_in_pad_rect(x, y, pad, margin=0.0) -> bool

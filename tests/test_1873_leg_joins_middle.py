@@ -32,7 +32,13 @@ the doubled stretch stops and joins them there. Checked:
      The step says it folds them, Z0_P's among them, and no Z* net ships copper
      laid along itself -- with the fold's call or its result taken out of
      route_diff, the doubled stretches ship.
+
+Rows 3 and 4 are two independent routes of the same board, so `run_all` runs
+them as two units (`RUN_ALL_PARTS`): part 0 is rows 1-3, part 1 is row 4.
+
+    python3 tests/test_1873_leg_joins_middle.py [--part I/2]
 """
+import argparse
 import json
 import os
 import sys
@@ -47,6 +53,9 @@ from run_utils import check, evidence  # noqa: E402
 
 PY = [sys.executable, '-X', 'utf8']
 FAILS = []
+
+#: Rows 3 and 4 each route the board once, independently (see the docstring).
+RUN_ALL_PARTS = 2
 
 
 def ok(cond, msg):
@@ -194,13 +203,36 @@ def the_fold_in_the_route(td):
        f"and no Z* net on the shipped board reads any: {[k for k, v in laid.items() if v]}")
 
 
+def _part(text):
+    i, _, n = text.partition('/')
+    try:
+        i, n = int(i), int(n)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f'--part wants I/N, got {text!r}')
+    if not 0 <= i < n:
+        raise argparse.ArgumentTypeError(f'--part {text}: need 0 <= I < N')
+    return i, n
+
+
 def main():
-    the_fold()
-    via_beside_the_join()
-    left_alone()
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--part', type=_part, default=None, metavar='I/N',
+                    help='run every N-th of the two units from the I-th '
+                         '(0: rows 1-3, 1: row 4)')
+    a = ap.parse_args()
+    i, n = a.part or (0, 1)
+    units = [0, 1][i::n]
     with tempfile.TemporaryDirectory() as td:
-        the_route(td)
-        the_fold_in_the_route(td)
+        if 0 in units:
+            the_fold()
+            via_beside_the_join()
+            left_alone()
+            the_route(td)
+        if 1 in units:
+            the_fold_in_the_route(td)
+    if not units:
+        print("part is EMPTY -- nothing to run, asserting nothing")
+        return 0
     if FAILS:
         print(f"\nFAILED ({len(FAILS)}):")
         for f in FAILS:

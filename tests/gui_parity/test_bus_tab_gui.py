@@ -286,7 +286,7 @@ def main():
               len(rec) == 1 and shlex.split(rec[0]) == ['python3'] + tab.argv[1:], rec)
         evs = [json.loads(ln) for ln in open(tab.events_path, encoding='utf-8')]
         kinds = {(e['stage'], e['kind']) for e in evs}
-        check("the events file names every stage", {('capture', 'end'), ('ends', 'solve'), ('route', 'start'),
+        check("the events file names every stage", {('capture', 'end'), ('ends', 'end'), ('route', 'start'),
                                                     ('fanout', 'end'), ('solve', 'end'), ('loop', 'end'),
                                                     ('lay', 'end'), ('bus', 'graded'), ('step', 'end')} <= kinds,
               sorted(kinds))

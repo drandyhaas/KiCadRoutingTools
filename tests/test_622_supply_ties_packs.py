@@ -67,7 +67,7 @@ check(key(ft.pieces_of(a + b + c, va)) == key([a + va, b, c]),
       '1. tracks of one net that share an end are a piece, the via at its end with them; a far track of the net and '
       'another net\'s track from the same point are pieces of their own')
 rail = [T(0, 0, 0, 1), T(0, 1, 0, 2), T(0, 2, 0, 3)]         # a rail run through pads at (0, 1) and (0, 2)
-at_pad = lambda nid, x, y: nid == 1 and abs(x) < 1e-6 and y in (1, 2)       # noqa: E731
+at_pad = lambda nid, x, y, layer=None: nid == 1 and abs(x) < 1e-6 and y in (1, 2)       # noqa: E731
 check(key(ft.pieces_of(rail, [])) == key([rail]), '1. a rail run pad to pad is one piece as drawn')
 check(key(ft.pieces_of(rail, [], cut=at_pad)) == key([[t_] for t_ in rail]),
       '1. ...and a piece a span with its pads named')

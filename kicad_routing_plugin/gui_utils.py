@@ -1150,6 +1150,12 @@ def persist_live_tool_records(board, same_net_pad_clearance=None):
             # #678: the fanout tab's pour-served balls, same step boundary.
             persist_pour_served_pads(_pro, consume_pour_served_pads(),
                                      board=board)
+            # the parts qfn_fanout's lattice method laid (a later fanout step
+            # lays them no more), same step boundary
+            from protected_nets import (consume_qfn_lattice_parts,
+                                        persist_qfn_lattice_parts)
+            persist_qfn_lattice_parts(_pro, consume_qfn_lattice_parts(),
+                                      board=board)
             # #1807: the improvement gate's record of this step's trade.
             from improvement_gate import consume_lap_history
             from protected_nets import persist_lap_history

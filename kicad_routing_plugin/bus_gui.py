@@ -46,7 +46,7 @@ import wx
 
 from . import bus_progress as bp
 from .autoroute_gui import _fmt_secs, _prune_workdirs, _tail_file, python_for_subprocess
-from .child_run import ChildProcess, snapshot_board
+from .child_run import ChildProcess, child_env, snapshot_board
 
 #: Each run's work folder is a temp folder with this prefix; a new run keeps
 #: the newest KEEP_RUNS - 1 earlier ones.
@@ -64,10 +64,6 @@ _STATE_COLOURS = {
 
 _COLUMNS = (("Group / bus / stage", 230), ("State", 90), ("Time", 56), ("Result", 420))
 
-#: The environment a python of the user's own choosing must not inherit from
-#: KiCad's: these point an interpreter at KiCad's own library.
-_FOREIGN_PYTHON_VARS = ('PYTHONHOME', 'PYTHONPATH', 'PYTHONEXECUTABLE', '__PYVENV_LAUNCHER__',
-                        'PYTHONSTARTUP')
 
 
 def _defaults():
@@ -87,10 +83,12 @@ class BusOptionsPanel(wx.Panel):
         grid.Add(wx.StaticText(self, label="Rounds:"), 0, wx.ALIGN_CENTER_VERTICAL)
         self.rounds = wx.SpinCtrl(self, min=1, max=50, initial=d.BUS_ROUNDS, size=(80, -1))
         self.rounds.SetToolTip(
-            "--rounds: the group's rounds at most. A round that leaves the board "
-            "short of clean (a net open, a violation, a ball walled in) sends what "
-            "its buses found back to the group's ends model, and the buses are "
-            "routed again; the best round's board is kept.")
+            "--rounds: the group's rounds at most, with the menus finding its ends "
+            "(GROUP_ENDS_LATTICE=0). A round that leaves the board short of clean "
+            "(a net open, a violation, a ball walled in) sends what its buses found "
+            "back to the group's ends model, and the buses are routed again; the "
+            "best round's board is kept. On the ball lattice, the bus step's default, "
+            "a group runs one round whatever this says.")
         grid.Add(self.rounds, 0)
         grid.Add(wx.StaticText(self, label="Feedback rounds:"), 0, wx.ALIGN_CENTER_VERTICAL)
         self.feedback_rounds = wx.SpinCtrl(self, min=0, max=50, initial=d.BUS_FEEDBACK_ROUNDS,
@@ -148,9 +146,9 @@ class BusOptionsPanel(wx.Panel):
         self.bus_python = wx.TextCtrl(self, size=(150, -1))
         self.bus_python.SetHint("KiCad's python")
         self.bus_python.SetToolTip(
-            "The Python the bus step runs under (it needs OR-Tools). Empty: the "
-            "Python KiCad runs plugins with. The step never runs in KiCad's own "
-            "process.")
+            "The Python the bus step runs under (it needs OR-Tools), and the "
+            "Fanout tab's QFN lattice too. Empty: the Python KiCad runs plugins "
+            "with. Neither ever runs in KiCad's own process.")
         py.Add(self.bus_python, 1, wx.EXPAND)
         self.bus_python_btn = wx.Button(self, label="...", size=(30, -1))
         self.bus_python_btn.Bind(wx.EVT_BUTTON, self._browse_python)
@@ -611,14 +609,10 @@ class BusTab(wx.Panel):
         return self.options.bus_python.GetValue().strip() or python_for_subprocess()
 
     def _child_env(self, python):
-        env = dict(os.environ, PYTHONUNBUFFERED='1')
+        env = child_env(python, python_for_subprocess())
         # (the step's events go to its default file, <OUT stem>.bus/events.jsonl)
         env.pop('BUS_EVENTS', None)
         env.pop('BUS_EVENTS_BUS', None)
-        if os.path.normcase(os.path.abspath(python)) != os.path.normcase(
-                os.path.abspath(python_for_subprocess())):
-            for k in _FOREIGN_PYTHON_VARS:
-                env.pop(k, None)
         return env
 
     def check_python(self, force=False):

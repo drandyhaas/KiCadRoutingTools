@@ -387,6 +387,50 @@ def apply_remaps(argv, remaps):
     return out
 
 
+def engine_remaps(manifest_text, remaps, recorded_engine=False):
+    """The rewrite that makes a replay run THIS checkout's tools: [(recorded
+    repo + '/', this repo + '/')], or [] when there is nothing to rewrite.
+
+    A manifest names its tools by absolute path (<repo>/py_router/route.py),
+    and a replay used to run whatever lived at that path. Recorded on this
+    machine, that is the main checkout -- so a replay launched from a git
+    worktree silently ran the main checkout's engine (relocate_moved_scripts
+    rewrites only a DEAD path), while "Code under test" named the worktree's
+    commit. The recorded root is read as the cloud replay reads it
+    (sweep_lib.recorded_repo_prefix). Nothing is added when it IS this
+    checkout, when a user --remap already rewrites it (an explicit
+    `--remap <repo>/:<worktree>/` -- ab_replay_grade's --extra-remap -- still
+    wins), or with --recorded-engine."""
+    if recorded_engine:
+        return []
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'modal_sweep'))
+    from sweep_lib import recorded_repo_prefix
+    rec = recorded_repo_prefix(manifest_text)
+    if not rec:
+        return []
+    rec = rec.rstrip('/\\')
+    own = str(REPO)
+    if os.path.normcase(os.path.realpath(rec)) == os.path.normcase(os.path.realpath(own)):
+        return []
+    for old, _new in remaps:
+        old = old.rstrip('/\\')
+        if old and (rec + '/').startswith(old + '/'):
+            return []
+    # Only a CHECKOUT of this repo is rewritten: every tool the manifest runs
+    # from under the recorded root must be here too (a moved script found
+    # where relocate_moved_scripts finds it). A hand-made manifest running a
+    # helper from a scratch folder names no such root.
+    tools = sorted(set(re.findall(re.escape(rec) + r"/(\S+?\.py)(?=\s|$|['\"])", manifest_text)))
+    missing = [t for t in tools
+               if not os.path.exists(relocate_moved_scripts([os.path.join(own, t)])[0])]
+    if not tools or missing:
+        if tools:
+            print(f"Engine: the recorded {rec}/ is kept -- this checkout has no "
+                  f"{', '.join(missing[:3])}" + (" ..." if len(missing) > 3 else ""))
+        return []
+    return [(rec + '/', own + '/')]
+
+
 #: The write flag that makes a check_* tool's command a COPPER step: it writes
 #: a board a chain continues from, and records itself (#1397). Matched with
 #: argparse's own rule that an unambiguous prefix of a long option is it.
@@ -521,17 +565,19 @@ def board_tokens(argv):
     return [vals[i] for i in idx[:-1]], vals[idx[-1]]
 
 
-def run_site(cwd, argv, remaps=(), workdir=None):
+def run_site(cwd, argv, remaps=(), workdir=None, engine=()):
     """(cwd, argv) as the replay RUNS a recorded command: `--remap` applied to
-    its argv and its cwd, and every command in `--workdir` when one is given
-    (the run loop's own reading, #1776)."""
+    its argv and its cwd, then `engine` (engine_remaps) to its argv, and every
+    command in `--workdir` when one is given (the run loop's own reading, #1776)."""
     argv = apply_remaps(argv, remaps) if remaps else list(argv)
+    if engine:
+        argv = apply_remaps(argv, engine)
     if workdir:
         return workdir, argv
     return (apply_remaps([cwd], remaps)[0] if cwd and remaps else cwd), argv
 
 
-def refused_commands(cmds, manifest=None, remaps=(), workdir=None):
+def refused_commands(cmds, manifest=None, remaps=(), workdir=None, engine=()):
     """{index: why} for every command its tool would refuse before doing
     anything (cli_argv_check): at argparse, or in a post-parse check its main
     makes on the arguments or on a file they name, resolved against the
@@ -556,7 +602,7 @@ def refused_commands(cmds, manifest=None, remaps=(), workdir=None):
     for i, (_cwd, argv) in enumerate(cmds):
         if is_check_cmd(argv) or '--help' in argv or '-h' in argv:
             continue
-        cwd, argv = run_site(_cwd, argv, remaps, workdir)
+        cwd, argv = run_site(_cwd, argv, remaps, workdir, engine)
         why = rejection(argv, cwd=cwd or here)
         if why:
             out[i] = why
@@ -938,6 +984,11 @@ def main():
                          "that runs past it is killed (process tree) and counted as a "
                          "failure, so a non-terminating board (issue #211) can't wedge "
                          "the whole replay forever. Pass 0 to disable the cap.")
+    ap.add_argument("--recorded-engine", action="store_true",
+                    help="Run the tools at the paths the manifest recorded, not this "
+                         "checkout's (the default rewrites a recorded repo root that is "
+                         "not this checkout -- a worktree replaying a main-checkout "
+                         "manifest -- onto this checkout)")
     args = ap.parse_args()
 
     # Record a route trace for each replayed route.py / route_diff.py step
@@ -974,6 +1025,11 @@ def main():
     print(f"Replaying {len(cmds)} recorded command(s) from {args.manifest}")
     if remaps:
         print("Remaps: " + ", ".join(f"{o} -> {n}" for o, n in remaps))
+    with open(args.manifest, encoding="utf-8", errors="replace") as _fh:
+        engine = engine_remaps(_fh.read(), remaps, args.recorded_engine)
+    if engine:
+        print(f"Engine: this checkout's tools ({engine[0][1]}), not the recorded "
+              f"{engine[0][0]} (--recorded-engine runs those)")
 
     # Side files first: a command is judged where it will run (#1776), and a
     # file it names (an --intent) is there only once seeded.
@@ -986,7 +1042,7 @@ def main():
     # is never replayed, in either mode, and binds no board (#1640). The
     # recorder no longer writes one; an older manifest may still carry it.
     refused = refused_commands(cmds, args.manifest, remaps=remaps,
-                               workdir=args.workdir)
+                               workdir=args.workdir, engine=engine)
     for i, why in sorted(refused.items()):
         print(f"    refused [{i+1}]: {why} -- not replayed")
     live = [c for i, c in enumerate(cmds) if i not in refused]
@@ -1052,7 +1108,7 @@ def main():
         if prune_keep is not None and (i - 1) not in prune_keep:
             print(f"[{i}/{len(cmds)}] prune: {' '.join(map(shlex.quote, argv[:3]))} ...")
             continue
-        argv = relocate_moved_scripts(apply_remaps(argv, remaps))
+        argv = relocate_moved_scripts(apply_remaps(apply_remaps(argv, remaps), engine))
         # --workdir forces every command into one directory (chains relative outputs
         # correctly); otherwise use the command's recorded cwd, remapped.
         if args.workdir:

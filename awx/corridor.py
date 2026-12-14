@@ -522,6 +522,31 @@ def line_extent(sp: Spine, s: float, rects, g: float) -> Optional[Tuple[float, f
     return (lo, hi) if lo <= hi else None
 
 
+def end_side(sp: Spine, s: float, o: Optional[float], box, rects, g: float, win: float) -> Optional[int]:
+    """the side of a part -- -1 below it in offset, +1 above -- that a lane's own FIXED END (its tooth or its berth, at
+    column `s` and offset `o` of spine `sp`; `o` None where the lane has no fixed end there) holds the lane to, or
+    None. `box` (s0, s1, o0, o1) the part's box in the frame, `rects` its pads [(x0, y0, x1, y1)], `g` the lane's half
+    width and its clearance, `win` the reach within which a part concerns a lane (whole_geo's WIN).
+
+    An end in the part's span beside its box is on that side of it: it cannot move. An end INSIDE the box may stand
+    between the part's pads, on no side of the box: it is held by the part's own copper on its column (line_extent,
+    grown by `g`) -- to the side of it it stands on, and to none where none of it stands across that column within
+    `win`. An end ON that copper (another lane's stub or via where this lane's end stands) keeps the box's middle.
+    Read off the box's middle alone, a shield footprint whose two header rows stand either side of the source array
+    pinned every tooth on the source's far half to the far end of a 36 mm header: those lanes went round it and back,
+    at three times their length"""
+    s0, s1, o0, o1 = box
+    if o is None or not (s0 - g <= s <= s1 + g):
+        return None
+    if o0 < o < o1:
+        ext = line_extent(sp, s, rects, g)
+        if ext is None or max(ext[0] - o, o - ext[1], 0.0) > win:
+            return None
+        if o < ext[0] or o > ext[1]:
+            return -1 if o < ext[0] else 1
+    return -1 if o < (o0 + o1) / 2 else 1
+
+
 def round_cover(x: float, y: float, rx: float, ry: float):
     """a ROUND pad or hole (centre x, y, half-sizes rx, ry) as rectangles for line_extent: the cross of two, each its
     full size one way and cos 45 of it the other. It covers the circle and reaches 0.22 of its radius past it at its
