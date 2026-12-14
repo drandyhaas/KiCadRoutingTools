@@ -1801,11 +1801,32 @@ def _finalize_laid_copper(before, after, before_reaudit, at_end, custody_names):
     return out
 
 
+def _open_nets_of_run(board, net_ids, poured):
+    """Names of the nets of `net_ids` (the run's own --nets) still open on
+    `board`, graded as the end-of-run re-grade grades them
+    (improvement_gate.grade_nets: a single net not joined, a multipoint
+    net's pads short of joined), on fill models built for `board`'s copper.
+    The nets without a pour go first, and a pour net is graded only when
+    every one of them is joined: one open net is the whole answer the caller
+    needs."""
+    from improvement_gate import grade_nets
+    from plane_fill_model import CopperView
+    view = CopperView(board, board.segments, board.vias)
+    name_of = {nid: n.name for nid, n in board.nets.items()}
+    plain = sorted(n for n in net_ids if n not in poured)
+    for group in (plain, sorted(n for n in net_ids if n in poured)):
+        out = {name_of.get(nid, str(nid)) for nid, g in
+               grade_nets(view, group).items() if g['broken']}
+        if out:
+            return out
+    return set()
+
+
 def _late_pour_redundant_prune(pcb_data, output_file, return_results,
                                results_data, write_model, input_signature,
                                scope_names, keep_input_copper,
                                clearances_by_name=None,
-                               finalize_laid=None):
+                               finalize_laid=None, channel_margin=None):
     """Drop the tracks this run laid that a poured net's own pour makes
     redundant (pcb_modification.prune_pour_redundant_tracks): a run of track
     on a layer where its net pours, inside the pour, between copper the pour
@@ -1832,6 +1853,10 @@ def _late_pour_redundant_prune(pcb_data, output_file, return_results,
     reconciliation, and the welds of the re-audits after it. Each ties a pad
     or a piece of pour the fill was read as cut off, and none is taken.
     None: nothing recorded, every copper the run laid may go.
+    ``channel_margin`` is prune_pour_redundant_tracks' (necks don't count).
+    Nothing is removed while the run leaves one of its own nets (its --nets,
+    ``scope_names``) open (_open_nets_of_run): a later step routes it, and
+    its routes cross the pour where a pruned track kept the way shut.
     Returns the number of segments removed."""
     import copy as _copy
     from collections import Counter
@@ -1866,6 +1891,19 @@ def _late_pour_redundant_prune(pcb_data, output_file, return_results,
         scope = {nid for nid, nm in name_of.items() if nm in names and nid in poured}
         if not scope:
             return 0
+        # No prune while the run leaves a net it was asked to route open: a
+        # later step routes it, and its routes cross the pour where a pruned
+        # track held the pour's pieces together and kept the way shut.
+        still_open = _open_nets_of_run(
+            board, {nid for nid, nm in name_of.items() if nm in set(scope_names)},
+            poured)
+        if still_open:
+            print(f"  Pour-redundant tracks (end of run): none removed -- the "
+                  f"run leaves {len(still_open)} of its net(s) open "
+                  f"({', '.join(sorted(still_open)[:6])}"
+                  f"{', ...' if len(still_open) > 6 else ''}), which a later "
+                  f"step routes across the pour")
+            return 0
         left = {n: Counter(c) for n, c in (input_signature or {}).items()}
         # The finalize's copper ties a pad or a piece of pour the fill was
         # read as cut off (a pad on a pinched fill island): no reading of the
@@ -1892,7 +1930,8 @@ def _late_pour_redundant_prune(pcb_data, output_file, return_results,
             nc = {nid: clearances_by_name[nm] for nid, nm in name_of.items()
                   if nm in clearances_by_name}
         removed, nets = prune_pour_redundant_tracks(
-            board, scope_net_ids=scope, removable_ids=owned, net_clearances=nc)
+            board, scope_net_ids=scope, removable_ids=owned, net_clearances=nc,
+            channel_margin=channel_margin)
         if not removed:
             return 0
         if return_results:
@@ -10282,7 +10321,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
             finalize_laid=_finalize_laid_copper(
                 _fin_sigs.get('before'), _fin_sigs.get('after'),
                 _fin_sigs.get('before_reaudit'), _fin_sigs.get('at_end'),
-                _custody_nets9))
+                _custody_nets9),
+            channel_margin=config.clearance + config.track_width / 2.0)
         # #1525: the dead ends of the nets the in-run cleanup kept as
         # unfinished (#473) and a later pass finished. After the collapse
         # (as the in-run sweep runs after it), before the via sweep, which

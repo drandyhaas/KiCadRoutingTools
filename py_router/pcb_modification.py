@@ -5769,7 +5769,8 @@ def prune_grazing_segments(results, pcb_data: PCBData, scope_net_ids=None,
 
 
 def prune_pour_redundant_tracks(pcb_data: PCBData, scope_net_ids=None,
-                                removable_ids=None, net_clearances=None
+                                removable_ids=None, net_clearances=None,
+                                channel_margin=None
                                 ) -> Tuple[List[Segment], int]:
     """Drop the tracks a poured net's own pour makes redundant: a run of
     track laid on a layer where its net pours, inside that pour, whose
@@ -5806,6 +5807,12 @@ def prune_pour_redundant_tracks(pcb_data: PCBData, scope_net_ids=None,
     it (plane_fill_model.set_board_net_clearances), so every model carves a
     foreign item at its class.
 
+    ``channel_margin`` (route.py: its clearance + half its track width) adds
+    one more model, plane_fill_model.channel_fill_model: the fill with one
+    more route beside every foreign item. Necks don't count: in a via field
+    the pour joins through necks between the vias, and a later step's route
+    through the corridor a removed track leaves severs them.
+
     Returns (segments removed, nets pruned). The caller removes them from its
     own channels; ``pcb_data.segments`` is left as it was."""
     from collections import defaultdict
@@ -5814,7 +5821,7 @@ def prune_pour_redundant_tracks(pcb_data: PCBData, scope_net_ids=None,
                                  _point_in_pad)
     from kicad_parser import is_immutable_copper, pour_zones
     from plane_fill_model import (trusted_zone_model, CopperView,
-                                  set_board_net_clearances)
+                                  set_board_net_clearances, channel_fill_model)
     if net_clearances:
         set_board_net_clearances(pcb_data, net_clearances)
 
@@ -5918,12 +5925,23 @@ def prune_pour_redundant_tracks(pcb_data: PCBData, scope_net_ids=None,
 
         def models_on(board):
             cache = {}
+            narrowed = {}
 
             def trusted(z):
                 return trusted_zone_model(board, z, cache,
                                           net_clearances=net_clearances)
-            return (dict(zone_credit_validator=zcv, fill_model_for=trusted),
-                    dict(zone_credit_validator=zcv), {})
+
+            def channel(z):
+                m = narrowed.get(id(z))
+                if m is None:
+                    m = channel_fill_model(board, z, channel_margin)
+                    narrowed[id(z)] = m
+                return m
+            out = (dict(zone_credit_validator=zcv, fill_model_for=trusted),
+                   dict(zone_credit_validator=zcv), {})
+            if channel_margin:
+                out += (dict(fill_model_for=channel),)
+            return out
         # Each model's graph is built once with its pour joins hubbed on a pad
         # or via (stable_zone_hubs), so a removal is graded by dropping the
         # tracks' edges (analyze_conn_excluding) -- on the fill of the board

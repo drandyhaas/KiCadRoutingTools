@@ -180,17 +180,17 @@ def main():
 
         # The end-of-run pass: copper the plane finalize laid is never taken,
         # even where the pour joins its ends (here the open flood joins C2
-        # and C3); the same copper laid by another pass is.
+        # and C3); the same copper laid by another pass is. (On the tied
+        # board, so the run leaves no net open; the tie stays either way.)
         import route
         from collections import Counter
         from improvement_gate import copper_signature
         names = lambda b: {i: n.name for i, n in b.nets.items()}.get
-        flood = write(d, 'late_finalize', FLOOD)
-        b = parse(flood)
+        b = parse(write(d, 'flood_only', FLOOD))
         laid = copper_signature(b.segments, b.vias, names(b))
         for label, fl, want in (('the finalize laid it', laid, 0),
                                 ('another pass laid it', {}, 1)):
-            path = write(d, 'late_' + str(want), FLOOD)
+            path = write(d, 'late_' + str(want), TIE + FLOOD)
             with contextlib.redirect_stdout(io.StringIO()):
                 try:
                     n = route._late_pour_redundant_prune(
@@ -199,7 +199,7 @@ def main():
                 except TypeError as e:
                     n = f'refused: {e}'
             left = [s for s in parse(path).segments if s.net_id == 1]
-            check(n == want and len(left) == 1 - want,
+            check(n == want and len(left) == 3 - want,
                   f'end-of-run pass, {label}: {want} removed', f'{n} removed, '
                   f'{len(left)} left')
 

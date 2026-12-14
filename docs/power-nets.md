@@ -149,6 +149,15 @@ Two rules keep it from opening what the plane finalize joined:
   joins, oracle welds), what the reconciliation lays on the nets the finalize
   handed it in custody, and what the re-audits after it lay is never taken.
   The log line adds `kept the N the plane finalize laid`.
+- **Necks don't count.** A removal also holds only where the pour joins the
+  track's ends with one more routing channel (the step's clearance plus half
+  its track width) carved beside every foreign item: in a via field the pour
+  joins through necks between the vias, and a later step's route through the
+  corridor a pruned track leaves severs them.
+- **Nothing while the step leaves a net open.** No track is pruned in a step
+  that leaves one of its own nets (its `--nets`) open -- a single net not
+  joined, a multipoint net's pads short -- since a later step routes it
+  across the pour. The log says which nets held it back.
 
 ## AI-Powered Power Net Analysis
 
