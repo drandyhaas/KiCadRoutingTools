@@ -170,13 +170,16 @@ def unbanned_or_all(nm, moves, banned, what):
     return ok
 
 
-def plan_state(pcb, names, banned=frozenset()):
+def plan_state(pcb, names, banned=frozenset(), pair_room=None):
     """Everything the plan reads off ONE board: the menus of legal escapes
     at both ends, the launch points (the source teeth AS THEY ARE on this
     board), the layer each tooth ends on, the taut-path buses. `banned`
     holds (net, move signature) pairs the fanout has REFUSED to lay as
     asked: the plan's model said they were possible, the engine said no,
-    and the engine is the authority -- they leave the menus."""
+    and the engine is the authority -- they leave the menus. `pair_room`:
+    the board a pair's room at its berth's exit is read on (pair_exit_clear)
+    where that is not `pcb` -- the same board, its passives where the ends
+    will find them (the lattice's capture: route_bus)."""
     plan_state._pair_legs = None
     _nol = sorted(set(route_layers.layers()) - set(pcb.board_info.copper_layers or ()))
     if _nol:
@@ -350,7 +353,8 @@ def plan_state(pcb, names, banned=frozenset()):
                 _plegs[_pn], _plegs[_nn] = _nn, _pn
             plan_state._pair_legs = _plegs
         if nm in _plegs and _plegs[nm] in byname:
-            keep = [m for m in dmenu[nm] if pair_exit_clear(pcb, nid, byname[_plegs[nm]][0], m, free=run_free)]
+            keep = [m for m in dmenu[nm] if pair_exit_clear(pcb if pair_room is None else pair_room, nid,
+                                                           byname[_plegs[nm]][0], m, free=run_free)]
             if len(keep) < len(dmenu[nm]):
                 print(f'  {nm}: {len(dmenu[nm]) - len(keep)} of {len(dmenu[nm])} berth moves have no room '
                       f'for the pair at the exit -- dropped')

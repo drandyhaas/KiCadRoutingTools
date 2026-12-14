@@ -10,7 +10,8 @@ cost at an array, in vias: its via there; one more where its layer is not its ot
 target; one for each lane of its own bus and layer it leaves in the wrong order with.
 A ROW PART's end is one of its pad's own escapes (the capture's list, geometry alone): the stub on the pad's layer
 where the lane leaves the source on that layer, else a stub and a via where one stands clear of the ends already
-taken -- taken pad by pad, nothing searched.
+taken -- taken pad by pad, nothing searched. A PAIR's legs take their stubs, side by side; a pair whose stubs toward
+the source do not serve it takes escapes with a via, its two legs together on one layer, their exits side by side.
 The source array first, every bus's lanes together; then each destination array and the row parts' ends, their
 targets the source's ways out; then the source once more, and the row parts' ends once more.
 Writes OUT as the group's model writes its result: OUT/shared_field.kicad_pcb (the board and the ends' copper) and
@@ -1835,6 +1836,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
         """each lane of a bus that ends at row parts takes one of its pad's escapes, pad by pad along the rows: the
         stub alone where the lane leaves the source on the pad's layer, else the cheapest escape with a via that
         stands clear of the ends taken before it (then the lane keeps its layer); else the stub, the lane to change.
+        A pair's legs take stubs alone, and escapes with a via only the two together (pairs_by_via).
         Returns what the bus's ends cost in all. `quiet`: nothing logged"""
         log = (lambda *a_, **k_: None) if quiet else print
         dm = caps[bus]['st']['dmenu']
@@ -1892,12 +1894,13 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                 return True
             return False
 
-        def options(k):
+        def options(k, by_via=False):
             """lane k's ends at its pad, the cheapest first: (cost, its place in the menu, the move, the lane's layer
             there). A stub on its own layer; an escape with a via on the layer the lane leaves the source on -- and,
             dearer by a change, on each other layer but the pad's own: a pad whose every escape toward the source on
             the lane's layer stands on an end already taken has another layer to take before the stub turned away
-            from the source, which the lanes' route has no plan for under its own part"""
+            from the source, which the lanes' route has no plan for under its own part. A PAIR's leg: its stubs alone
+            -- or (`by_via`) its escapes with a via alone, which its pair takes together (pair_by_via)"""
             r = S0.routes.get(key_name(k))
             Lw = r['exit'][0] if r is not None else None
             padL = next((l_ for l_ in pads[k][1].layers if l_ in layers), None)
@@ -1914,10 +1917,10 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                 # with a via turned the same way, whose lane the route lays on a layer of its own under the part)
                 away += 3.0 if (away and not m.vias) else 0.0
                 ln = sum(math.hypot(q_[0] - p_[0], q_[1] - p_[1]) for p_, q_, _L in m.legs)
-                if not m.vias:
+                if k in mate and bool(m.vias) != by_via:
+                    Ls = []                 # (a pair's legs: stubs on the pads' layer, side by side -- or both by a via)
+                elif not m.vias:
                     Ls = [m.layer]
-                elif k in mate:
-                    Ls = []                 # (a pair's legs: stubs on the pads' layer, side by side)
                 else:
                     Ls = ([Lw] if Lw not in (None, padL) else []) + [l_ for l_ in [S0.pad_layer] + S0.inner if l_ not in (Lw, padL)]
                 for L in Ls:
@@ -2075,6 +2078,74 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                 log(f'       BERTH {k[1]} pad {pads[k][1].component_ref}.{pads[k][1].pad_number} at ({pads[k][1].global_x:.2f}, {pads[k][1].global_y:.2f}); the lane leaves the source on {Lw}; '
                     f'its options: {[(round(c_, 2), m_.direction, m_.vias, L_, tuple(round(x_, 2) for x_ in to_board(bus, m_.exit_pt))) for c_, _i2, m_, L_ in opts]}')
             take(k, count=True)
+
+        # (A PAIR WHOSE STUBS DO NOT SERVE IT -- a leg with no end, or one whose stub is turned away from the source: a
+        # part stands in front of its pads, a pair's room past their stubs' ends is not there, and its stubs toward the
+        # source are in no menu -- takes ESCAPES WITH A VIA, ITS TWO LEGS TOGETHER: on one layer, their exits side by
+        # side as their pads stand -- no farther apart, in the pads' order -- so the pair leaves its part as one lane, as
+        # its stubs would have had it. The cheapest such two clear of the board's own copper, of the ends taken and of
+        # each other, where they cost less than what the legs had. Its legs' ends are then one: neither is chosen
+        # again alone (better, rechoose))
+        def turned(k):
+            fx_, fy_ = FAR[berth[k]['move'].direction]
+            e_ = berth[k]['move'].exit_pt
+            return fx_ * (src_c[0] - e_[0]) + fy_ * (src_c[1] - e_[1]) < 0
+
+        def pair_by_via(a, b):
+            """the pair's legs a, b -- neither with an end -- each on an escape with a via, the two together (above):
+            True, or False with nothing taken"""
+            pa, pb = pads[a][1], pads[b][1]
+            ux, uy = pa.global_x - pb.global_x, pa.global_y - pb.global_y
+            apart = math.hypot(ux, uy) + 1e-6
+            va_, vb_ = options(a, by_via=True)[1], options(b, by_via=True)[1]
+            best = None
+            for ca, ia, ma, La in va_:
+                if not vb_ or (best is not None and ca + vb_[0][0] >= best[0] - 1e-9):
+                    break
+                if not static_ok(a, ia, ma, La):
+                    continue
+                tra, via_a = copper(a, ia, ma, La)
+                if clash(tra, via_a, nid[a]):
+                    continue
+                ea = to_board(bus, ma.exit_pt)
+                for cb, ib, mb, Lb in vb_:
+                    if best is not None and ca + cb >= best[0] - 1e-9:
+                        break
+                    eb = to_board(bus, mb.exit_pt)
+                    dx, dy = ea[0] - eb[0], ea[1] - eb[1]
+                    if Lb != La or math.hypot(dx, dy) > apart or dx * ux + dy * uy <= 0 or not static_ok(b, ib, mb, Lb):
+                        continue
+                    trb, via_b = copper(b, ib, mb, Lb)
+                    if clash(trb, via_b, nid[b]) or _clash2(tra, via_a, trb, via_b):
+                        continue
+                    best = (ca + cb, (ca, ma, La, tra, via_a), (cb, mb, Lb, trb, via_b))
+            if best is None:
+                return False
+            put(a, *best[1])
+            put(b, *best[2])
+            return True
+
+        def pairs_by_via(among=None):
+            """each pair of the bus (`among`: of these legs) whose stubs do not serve it, on escapes with a via where
+            it has them (pair_by_via) and they cost less: how many"""
+            n_ = 0
+            for a in order:
+                b = mate.get(a)
+                if b is None or b not in opt_of or order.index(b) < order.index(a) or (among is not None and a not in among and b not in among):
+                    continue
+                if all(k_ in berth and not turned(k_) for k_ in (a, b)):
+                    continue
+                was_, h_ = paid.get(a, NO_END) + paid.get(b, NO_END), hold()
+                drop(a), drop(b)
+                if pair_by_via(a, b) and paid[a] + paid[b] < was_ - 1e-9:
+                    n_ += 1
+                else:
+                    back_to(h_)
+            return n_
+
+        def as_one(k):
+            """lane k is a pair's leg on an escape with a via: its end and its mate's are one (pair_by_via)"""
+            return k in mate and k in berth and bool(berth[k]['move'].vias)
         # (A WAY BACK: the pads take their ends one after another, and a lane whose cheaper ends all stood on ends taken
         # before it was left a dear one -- turned away from the source, to round its part across the lanes between. Such
         # a lane takes a cheaper end; each lane standing on it moves on to a free end of about its own price, or takes one
@@ -2089,6 +2160,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                 berth.pop(k_, None)
             berth.update(h_[0])
             got.clear(), got.update(h_[1]), paid.clear(), paid.update(h_[2])
+        n_via = pairs_by_via()
 
         def better(k, old_k, allow, seen, depth=0):
             """lane k (off its end, which cost old_k) on another, the lanes that stood on that one moved on in their turn
@@ -2106,7 +2178,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                 work[0] += 1
                 tr, via = copper(k, i_, m, L)
                 bl = clash(tr, via, nid[k], every=True)
-                if not any(b_ in seen for b_ in bl):
+                if not any(b_ in seen or as_one(b_) for b_ in bl):
                     was_b = {b_: paid[b_] for b_ in bl}
                     for b_ in bl:
                         drop(b_)
@@ -2128,6 +2200,8 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
         for _rnd in range(3):
             moved_ = 0
             for k in sorted(mine, key=lambda k_: (-(paid.get(k_, NO_END) - (opt_of[k_][1][0][0] if opt_of[k_][1] else 0.0)), order.index(k_))):
+                if as_one(k):
+                    continue
                 opts = opt_of[k][1]
                 have = paid.get(k, NO_END)
                 if not opts or have - opts[0][0] < CHANGE - 1e-9:
@@ -2156,6 +2230,8 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
             n['with a via' if m.vias else ('stub' if Lw in (None, L) else 'stub, the lane to change layer')] += 1
         if n_back:
             n['a dear end changed for a cheaper, the ends in its way chosen again'] = n_back
+        if n_via:
+            n['pairs whose stubs do not serve them, their two legs on escapes with a via together'] = n_via
         if away_:
             log(f'  {bus}: ends turned away from the source: {away_[:12]}')
         log(f'  {bus}: {len(mine)} ends at row parts -- {dict(n)}; lanes\' layers there {dict(collections.Counter(b_["layer"] for k_, b_ in berth.items() if k_[0] == bus))}')
@@ -2163,11 +2239,14 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
         def rechoose(ks):
             """lanes `ks` -- their layers at the source have changed -- choose their ends again, every other lane's as
             it stands: what the bus's ends then cost in all"""
+            # (a pair on escapes with a via is chosen again whole)
+            ks = set(ks) | {mate[k_] for k_ in ks if as_one(k_)}
             for k_ in ks:
                 drop(k_)
                 opt_of[k_] = options(k_)
             for k_ in sorted(ks, key=order.index):
                 take(k_)
+            pairs_by_via(among=ks)
             return total()
         berth_re[bus] = (rechoose, hold, back_to)
         return total()
