@@ -1986,11 +1986,16 @@ cut-out lanes).
 Only the lanes that took a rung get its net class
 (`lattice_rung_<part>`, `_2`, ... one a rung, above every class in priority)
 rather than lowering the Default class. The clearance is a ladder: the step's,
-kept where the copper clears the board at the classes the step leaves; else the
-lanes whose copper breaks a class clearance laid again at it, locally, the rest
-held; else (copper no lane carries, the supply's, breaks it) the largest net
-class of the nets whose pads reach the lattice (the part's own and its
-neighbours') over every lane; else the stub fanout.
+kept where the copper clears the board at the classes the step leaves and the
+board's `.kicad_dru` clearance rules (per layer, scoped by class, type or name,
+track, part: `lattice_method.PairRules`, the route steps' resolver); else the
+lanes whose copper breaks a class clearance or a rule laid again at it, locally,
+the rest held; else (copper no lane carries, the supply's, breaks it) the
+largest net class of the nets whose pads reach the lattice (the part's own and
+its neighbours'), or the widest value a rule sets between two of them, over
+every lane; else the stub fanout. A lane of a net that a rule reading its class
+by name binds takes no rung (its rung's net class would take the net out of
+that class).
 The stub fanout is its backup, part by part: a part the lattice cannot model
 (`qfn_geometry` None), a lattice that raises, fails its own audit or does not
 clear the board (its copper dropped), and a via span all take the stub fanout
