@@ -2078,6 +2078,19 @@ def _neck_route_terminal_grazes(segments, path, coord, start_original, end_origi
     return _hard
 
 
+def _exact_end_on_terminal_leg(n, f, o, tol=1e-6):
+    """Does `o` lie on the leg from `n` to `f`, strictly past `n` and before
+    `f`? (Then a stub from `f` to `o` doubles back along the leg.)"""
+    dx, dy = f[0] - n[0], f[1] - n[1]
+    L2 = dx * dx + dy * dy
+    if L2 < 1e-18:
+        return False
+    t = ((o[0] - n[0]) * dx + (o[1] - n[1]) * dy) / L2
+    if not (0.0 < t < 1.0):
+        return False
+    return abs((o[0] - n[0]) * dy - (o[1] - n[1]) * dx) / math.sqrt(L2) <= tol
+
+
 def _merge_terminal_to_exact(path, term_idx, neighbor_idx, original, pts,
                              pcb_data, net_id, config, layer_names):
     """#4: route.py is on-grid, but a route's TERMINAL connects to an off-grid pad
@@ -2087,7 +2100,11 @@ def _merge_terminal_to_exact(path, term_idx, neighbor_idx, original, pts,
     replace pts[term_idx] with the exact endpoint so the terminal segment runs to
     the clean point and the grazing grid-cell vertex disappears. Returns True if
     merged (caller then skips the separate connection stub). Uses explicit path
-    indices, not coordinate matching, so float noise can't pick the wrong segment."""
+    indices, not coordinate matching, so float noise can't pick the wrong segment.
+
+    Also merged, whatever the grid cell clears: an exact endpoint lying ON the
+    terminal leg short of the grid cell (an off-grid pad centre the on-grid leg
+    runs through), where the stub would only double back along the leg."""
     if original is None or len(path) < 2:
         return False
     if path[term_idx][2] != path[neighbor_idx][2]:
@@ -2098,6 +2115,13 @@ def _merge_terminal_to_exact(path, term_idx, neighbor_idx, original, pts,
     fx, fy = pts[term_idx]
     if abs(ox - fx) < 1e-9 and abs(oy - fy) < 1e-9:
         return False  # exact endpoint already is the grid cell
+    if _exact_end_on_terminal_leg(pts[neighbor_idx], (fx, fy), (ox, oy)):
+        # The off-grid endpoint lies on the terminal leg itself, short of the
+        # grid cell: the leg overshoots it and the connecting stub would run
+        # straight back along the leg. End the leg there instead -- a sub-span
+        # of copper the route already cleared.
+        pts[term_idx] = (ox, oy)
+        return True
     # #1136: each foreign pad at the clearance check_drc grades the pair at
     # on this layer (the base, with the foreign class excess folded per pad).
     _base, _ncl = _pair_floor(config, net_id, ol)
@@ -3781,8 +3805,23 @@ def _route_net_with_obstacles_impl(pcb_data: PCBData, net_id: int, config: GridR
     new_segments = []
     new_vias = []
 
+    # An off-grid terminal ON its leg, short of the grid end: end the leg
+    # there rather than overshoot and stub back (see _merge_terminal_to_exact).
+    pts = [coord.to_float(p[0], p[1]) for p in path]
+
+    def _on_leg(orig, ti, ni):
+        if not orig or len(path) < 2 or path[ti][2] != path[ni][2] \
+                or layer_names[path[ti][2]] != orig[2]:
+            return False
+        if _exact_end_on_terminal_leg(pts[ni], pts[ti], (orig[0], orig[1])):
+            pts[ti] = (orig[0], orig[1])
+            return True
+        return False
+    merge_start = _on_leg(start_original, 0, 1)
+    merge_end = _on_leg(end_original, len(path) - 1, len(path) - 2)
+
     start_bridge = None
-    if start_original:
+    if start_original and not merge_start:
         first_grid_x, first_grid_y = coord.to_float(path_start[0], path_start[1])
         orig_x, orig_y, orig_layer = start_original
         if abs(orig_x - first_grid_x) > 0.001 or abs(orig_y - first_grid_y) > 0.001:
@@ -3802,8 +3841,8 @@ def _route_net_with_obstacles_impl(pcb_data: PCBData, net_id: int, config: GridR
         gx1, gy1, layer1 = path[i]
         gx2, gy2, layer2 = path[i + 1]
 
-        x1, y1 = coord.to_float(gx1, gy1)
-        x2, y2 = coord.to_float(gx2, gy2)
+        x1, y1 = pts[i]
+        x2, y2 = pts[i + 1]
 
         if layer1 != layer2:
             # Check if layer change is at an existing through-hole pad
@@ -3845,7 +3884,7 @@ def _route_net_with_obstacles_impl(pcb_data: PCBData, net_id: int, config: GridR
             path_vias=new_vias, gate=_gate):
         new_segments = [sg for sg in new_segments if sg is not start_bridge]
 
-    if end_original:
+    if end_original and not merge_end:
         last_grid_x, last_grid_y = coord.to_float(path_end[0], path_end[1])
         orig_x, orig_y, orig_layer = end_original
         if (abs(orig_x - last_grid_x) > 0.001 or abs(orig_y - last_grid_y) > 0.001) \
