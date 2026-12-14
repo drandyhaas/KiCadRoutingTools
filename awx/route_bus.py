@@ -4441,6 +4441,12 @@ def board_grade(board, routed, buses, work, log=print, tag='board', field=None, 
     # step's to lay only where it cuts no ball off its pour -- measured where KiCad is there to pour, part of the
     # verdict there)
     off_ = plane_balls.get('off') or []
+    # (...and A PLANE BALL THE STEP'S RUNS CUT OFF ITS POUR, plane_balls_grade's `cut`: walled, as its remedies read it
+    # (walls_made's `pour` -- kept_ways, route_lanes.lift_walls). Told and not counted, twelve ground balls a ring of
+    # lanes cut off the pour of a two-layer board shipped, and the route step found no way to join them)
+    pcut_ = sorted({k_.split(' ', 1)[0] for k_ in plane_balls.get('cut') or ()} - set(walled['walled']))
+    if pcut_:
+        walled = dict(walled, walled=list(walled['walled']) + pcut_, pour_cut=list(plane_balls['cut']))
     # (...and THE LOADS OF A SUPPLY ISLAND the step cut off it, supply_cuts: walled from their net as a ball walled in
     # is -- counted with them, so the round is not clean and the next one's ends model is told the island (its file
     # in `work`))
@@ -4861,7 +4867,7 @@ def _on_route_grid(a, balls, rung, to, view, caged, args):
     fence = clearance + track / 2.0 + 2.0 * g
     ask = free_
     step = float(args[3])
-    m = (0.5 ** 0.5 + 0.5) * g + (1.0 + 0.5 ** 0.5) * step
+    m = _screen_margin(g, step)
     sc = list(args)
     sc[9] = a.vias.copy()
     sc[9][:, 2] += np.where(a.via_net != int(balls[0].net_id), 2.0 * g, 0.0)
@@ -4952,6 +4958,19 @@ def _on_route_grid(a, balls, rung, to, view, caged, args):
         path, _it, _b = router.route_with_frontier(o_, src, tgt, n_cells + 1000, False, 0, None, None, 0, 0)
         out[i] = path is None
     return out
+
+
+def _screen_margin(g, step):
+    """THE SCREEN'S MARGIN on the clearance (_on_route_grid): with it, a way the raster of cell `step` reads open keeps
+    every grid point of a route grid `g` nearest it free -- (1/sqrt2 + 1/2) g + (1 + 1/sqrt2) step"""
+    return (0.5 ** 0.5 + 0.5) * g + (1.0 + 0.5 ** 0.5) * step
+
+
+def _grid_spare(pcb):
+    """the room a remedy's way keeps past a track on `pcb` so the route step's grid finds it (ball_channel's `spare`,
+    a remedy's second pass): the screen's margin (_screen_margin) on the route step's own grid (_route_grid), at the
+    raster's cell"""
+    return _screen_margin(_route_grid(pcb), CAGE_STEP)
 
 
 def _peer(o):
@@ -5062,7 +5081,8 @@ def plain_caps(board, refs, bus, lock, work, tag, log=print):
            awx_settings.environ(), log_path=logp, own_process=True)
 
 
-def walls_made(before, after, refs, bus, moved, project=None, only=None, pads=False, grid=True):
+def walls_made(before, after, refs, bus, moved, project=None, only=None, pads=False, grid=True, pour=False,
+               cut=None):
     """{'REF.PAD': [net]} the balls of `refs` on no bus net (`bus`, full names) that the board `after` walls in and
     `before` did not -- walled_grade's test at its finest rung -- each with the nets of `moved` (full names, whose
     copper is all that differs) that wall it: the nearest whose copper taken away alone frees the ball, else the fewest
@@ -5077,7 +5097,12 @@ def walls_made(before, after, refs, bus, moved, project=None, only=None, pads=Fa
     row part's own pin -- is walled too: a lane lifted off one connector's walled pin and routed again free stood its
     via just behind the next pin of the row, a ground pin, and no question of the remedy's own saw that pin lose its
     only via site. `grid` (_caged_on's): False where a remedy SELECTS what it answers (kept_ways.find, lift_walls), the
-    default where it checks what it made (walls_elsewhere)"""
+    default where it checks what it made (walls_elsewhere).
+    `pour`: A PLANE BALL THE MOVED COPPER CUTS OFF ITS POUR is walled too (_pour_cut_made: on a piece of its net's
+    pour other than the main one, on the main one before) -- the step's grade counts it (plane_balls_grade's `cut`),
+    and its remedies ask it as they ask a ball no way reaches: a ring of lanes on a two-layer board's poured layer
+    round an array's half, the other layer full inside the array, cut twelve ground balls off the pour, and the route
+    step found no way to join them. Named with the nets bordering its piece; `cut` (a set) is given their keys"""
     from kicad_parser import parse_kicad_pcb
     with contextlib.redirect_stdout(io.StringIO()):
         b_out, b_in = (parse_kicad_pcb(b) if isinstance(b, str) else b for b in (after, before))
@@ -5160,8 +5185,11 @@ def walls_made(before, after, refs, bus, moved, project=None, only=None, pads=Fa
         noway = set(_ways_closed(b_out, {r: [n for n in v if f'{r}.{n}' not in set(now) | sited | pocket]
                                          for r, v in cand.items() if v and not is_array(b_out.footprints[r])},
                                  fixed, rung, crops))
+    cut_ = _pour_cut_made(b_in, b_out, refs, bus, segs, vias, rung) if pour else {}
+    if cut is not None:
+        cut |= set(cut_)
     if not now and not sited and not pocket and not noway:
-        return {}
+        return dict(cut_)
     by_r = lambda ks: {r: [k.split('.', 1)[1] for k in ks if k.split('.', 1)[0] == r] for r in crops}  # noqa: E731
     was = set(_caged_on(b_in, by_r(now), _fixed_nets(b_in, before, bus), rung, reach=reach, grid=grid)) if now else set()
     if sited:
@@ -5217,6 +5245,8 @@ def walls_made(before, after, refs, bus, moved, project=None, only=None, pads=Fa
         if who is None:
             who = next((order[:j] for j in range(2, len(order) + 1) if frees(order[:j])), [])
         out[k] = [b_out.nets[i].name for i in who]
+    for k, who in cut_.items():
+        out.setdefault(k, who)
     return out
 
 
@@ -5227,10 +5257,15 @@ CAGE_FAR_CELLS = 2000                   # a far view's cells across, at most (it
 def _cropped(pcb, foot):
     """PCB with only the copper within CAGE_VIEW (and a millimetre) of `foot`'s pads -- each ball's raster reads no
     more, and a board's every track read per ball per layer was most of the census's time (sdi_mipi_conv: 22 s)"""
-    import copy
-    g = CAGE_VIEW + 1.0
     xs, ys = [p.global_x for p in foot.pads], [p.global_y for p in foot.pads]
-    x0, y0, x1, y1 = min(xs) - g, min(ys) - g, max(xs) + g, max(ys) + g
+    return _cropped_box(pcb, (min(xs) - CAGE_VIEW, min(ys) - CAGE_VIEW, max(xs) + CAGE_VIEW, max(ys) + CAGE_VIEW))
+
+
+def _cropped_box(pcb, box):
+    """PCB with only the copper within a millimetre of `box` (x0, y0, x1, y1) and the parts with a pad within 3 mm of
+    it -- _cropped's, for a raster read over a box that is not one part's (ball_channel's far way, pour_channel)"""
+    import copy
+    x0, y0, x1, y1 = box[0] - 1.0, box[1] - 1.0, box[2] + 1.0, box[3] + 1.0
     c = copy.copy(pcb)
     c.segments = [s for s in pcb.segments if max(s.start_x, s.end_x) >= x0 and min(s.start_x, s.end_x) <= x1
                   and max(s.start_y, s.end_y) >= y0 and min(s.start_y, s.end_y) <= y1]
@@ -5921,7 +5956,7 @@ CHANNEL_SHORT = 100.0   # (ball_channel) a cell of the way with no room for a tr
 CHANNEL_VIA = 1.0       # (ball_channel) a change of layer on the way, in mm of it
 
 
-def ball_channel(pcb, pad, fixed, rung, soft):
+def ball_channel(pcb, pad, fixed, rung, soft, far=None, spare=None):
     """THE WAY OUT OF ball `pad` BETWEEN THE LANES, on `pcb` with `fixed`'s copper the walls: from the ball's own copper
     to what the cage test asks it to reach (_caged: the rest of its net in its view, else the view's edge), over the
     cells a track of `rung` fits with the copper of `soft` gone ({id of a track or via of `pcb`: its lane} -- what a
@@ -5935,6 +5970,14 @@ def ball_channel(pcb, pad, fixed, rung, soft):
     _caged's raster and its targets. A walled ball's via site alone, reserved, kept nothing open where the wall stood
     past it: a ball of an array's second row, its stub out between two lanes that ran on side by side a track's width
     short of a track's room.
+    `far` (the pads of the ball's net off its part) and `spare`: THE WAY ASKED AS THE GRID ASKS IT, a remedy's second
+    pass (kept_ways.find, route_lanes.lift_walls) for a ball the route grid's check walls in and the raster frees
+    (_caged_on's `grid`). The far question's box -- the ball, its part and those pads, a view round them -- and no way
+    out by its edge, as _far_caged asks it: in the near view such a ball's way reached the view's edge inside the pocket
+    the lanes close a few millimetres on, and asked no lane to move. `spare` the room a cell of the way keeps past a
+    track (and a via site past a via), else a raster cell: the route grid's screen margin (_grid_spare), with which
+    every grid point nearest the way is free -- a way through an exact fit no grid point lies in is none for the route
+    step. A ball whose net has no pad off its part is asked in its near view, `spare` kept.
     {'lines': [(p, q, layer)] the way from the end of the ball's own copper on, 'vias': [(x, y)] its changes of layer,
     'lanes': the lanes of `soft` a track along it is short of its clearance to, the nearest the ball first, 'short':
     the mm of it with no room as laid, 'end': 'net' or 'edge'}; None where there is no such way"""
@@ -5945,7 +5988,14 @@ def ball_channel(pcb, pad, fixed, rung, soft):
         sys.path.insert(0, os.path.join(HERE, '..', 'py_placer'))
     from placement.reachability import slack_field
     track, via, clearance = rung
-    walls = _walls(_cropped(pcb, pcb.footprints[pad.component_ref]), fixed, pad.net_id, is_immutable_copper)
+    if far:
+        part_ = pcb.footprints[pad.component_ref].pads
+        xs_ = [pad.global_x] + [o.global_x for o in far] + [p_.global_x for p_ in part_]
+        ys_ = [pad.global_y] + [o.global_y for o in far] + [p_.global_y for p_ in part_]
+        fview = (min(xs_) - CAGE_VIEW, min(ys_) - CAGE_VIEW, max(xs_) + CAGE_VIEW, max(ys_) + CAGE_VIEW)
+        walls = _walls(_cropped_box(pcb, fview), fixed, pad.net_id, is_immutable_copper)
+    else:
+        walls = _walls(_cropped(pcb, pcb.footprints[pad.component_ref]), fixed, pad.net_id, is_immutable_copper)
     hard, lanes = copy.copy(walls), copy.copy(walls)
     hard.segments = [s for s in walls.segments if id(s) not in soft]
     hard.vias = [v for v in walls.vias if id(v) not in soft]
@@ -5956,10 +6006,13 @@ def ball_channel(pcb, pad, fixed, rung, soft):
         return None
     nid, step = pad.net_id, CAGE_STEP
     view = (pad.global_x - CAGE_VIEW, pad.global_y - CAGE_VIEW, pad.global_x + CAGE_VIEW, pad.global_y + CAGE_VIEW)
+    if far:
+        view = fview
     layers = list(pcb.board_info.copper_layers)
     home = next((L for L in layers if L in pad.layers), layers[0])
     layers = [home] + [L for L in layers if L != home]
-    need = track / 2.0 + step
+    spare_ = step if spare is None else spare
+    need = track / 2.0 + spare_
     ok, price, own, room, hroom = [], [], [], [], []
     for L in layers:
         _s, o, D = slack_field(walls, nid, L, view, clearance, None, step)
@@ -5986,7 +6039,7 @@ def ball_channel(pcb, pad, fixed, rung, soft):
     # (a site the lanes crowd is one as a cell of track is: taken, dearer by what the lanes leave it short of -- as
     # they leave a track short over a via's width -- and the lanes it is short of are asked to part round it. Taken
     # only where room was, a ball beside its own via site took a way 4 mm long between the lanes instead)
-    vneed = via / 2.0 + step
+    vneed = via / 2.0 + spare_
     via_ok = tap_ & np.logical_and.reduce([Dh >= vneed for Dh in hroom])
     vroom = np.minimum.reduce(room)
     via_hop = CHANNEL_VIA + CHANNEL_SHORT * via * np.clip((vneed - vroom) / (vneed + clearance), 0.0, 1.0)
@@ -6016,7 +6069,8 @@ def ball_channel(pcb, pad, fixed, rung, soft):
                     isl[lj][y, x] = True
                     todo.append((lj, y, x))
     edge = np.zeros((h, w), dtype=bool)
-    edge[0, :] = edge[-1, :] = edge[:, 0] = edge[:, -1] = True
+    if not far:
+        edge[0, :] = edge[-1, :] = edge[:, 0] = edge[:, -1] = True
     tgt = [(o & ~i_) | (edge & k_) for o, i_, k_ in zip(own, isl, ok)]
     dist, prev, heap, end = {(0, sy, sx): 0.0}, {(0, sy, sx): None}, [(0.0, 0, sy, sx)], None
     while heap:
@@ -6051,7 +6105,20 @@ def ball_channel(pcb, pad, fixed, rung, soft):
     cells.reverse()
     # (from the end of the ball's own copper on: what stands on its own stub reserves nothing)
     k0 = max((i for i, (li, y, x) in enumerate(cells) if isl[li][y, x]), default=0)
-    way = cells[k0:]
+    last = cells[-1]
+    return dict(_channel_out(cells[k0:], layers, view, step, own, room, need, vroom, vneed, own_via, lanes, soft,
+                             clearance), end='net' if own[last[0]][last[1], last[2]] else 'edge')
+
+
+def _channel_out(way, layers, view, step, own, room, need, vroom, vneed, own_via, lanes, soft, clearance):
+    """A WAY'S CELLS AS A REMEDY KEEPS THEM (ball_channel, pour_channel): `way` [(layer index, row, col)] on the
+    raster `view` / `step`, each run on one layer its turns (a cell and a half off the line taken as the raster's),
+    a via where it changes layer off a via of the net's own (`own_via`: cells); and the lanes of `soft` ({id of a
+    track or via of `lanes`: its lane}) it is short of its clearance to -- their copper within a track's room
+    (`need`) of a cell of it with none as laid (`room`, the clearance-adjusted room per layer; `own` the net's own
+    copper, never short), on the cell's layer, and within a via's room (`vneed`, `vroom`) of a via of it with none
+    as laid, on every layer -- the nearest the way's start first.
+    {'lines': [(p, q, layer)], 'vias': [(x, y)], 'lanes': [lane], 'short': mm of the way with no room as laid}"""
     at = lambda c: (float(view[0] + (c[2] + 0.5) * step), float(view[1] + (c[1] + 0.5) * step))   # noqa: E731
 
     def turns(run):
@@ -6107,9 +6174,8 @@ def ball_channel(pcb, pad, fixed, rung, soft):
             if soft[id(v)] not in first and \
                     math.hypot(px - v.x, py - v.y) < reach + clearance + v.size / 2.0:
                 first[soft[id(v)]] = i
-    last = cells[-1]
     return dict(lines=lines, vias=vias_, lanes=sorted(first, key=lambda m: (first[m], str(m))),
-                short=round(len(short) * step, 3), end='net' if own[last[0]][last[1], last[2]] else 'edge')
+                short=round(len(short) * step, 3))
 
 
 def lanes_to_move(ch, laid=None):
@@ -6125,6 +6191,345 @@ def lanes_to_move(ch, laid=None):
     if not ch:
         return []
     return [m for m in ch['lanes'] if laid is None or m in laid]
+
+
+# ---- THE POUR'S PIECES ON THE RASTER (the remedies' question of plane_balls_grade's `cut`) ----
+
+def _pour_view(pcb, bus):
+    """the box the remedies ask a pour's pieces in: the bus's copper and a view round it (_cage_reach), and its raster's
+    cell -- CAGE_STEP, coarser past CAGE_FAR_CELLS across; (None, None) with no bus copper"""
+    view = _cage_reach(pcb, bus)
+    if view is None:
+        return None, None
+    return view, max(CAGE_STEP, max(view[2] - view[0], view[3] - view[1]) / CAGE_FAR_CELLS)
+
+
+def _own_mask(pcb, nid, layer, view, step):
+    """the cells of `view` net `nid`'s copper stands on, on `layer`: its tracks there, its vias, its pads there"""
+    import numpy as np
+    from placement.reachability import _capsule, _rect
+    from net_queries import pad_on_layer
+    w = int(math.ceil((view[2] - view[0]) / step))
+    h = int(math.ceil((view[3] - view[1]) / step))
+    own = np.zeros((h, w), dtype=bool)
+    for s in pcb.segments:
+        if s.net_id == nid and s.layer == layer:
+            _capsule(own, s.start_x, s.start_y, s.end_x, s.end_y, s.width / 2.0, view, step)
+    for v in pcb.vias:
+        if v.net_id == nid:
+            _capsule(own, v.x, v.y, v.x, v.y, v.size / 2.0, view, step)
+    for fp in pcb.footprints.values():
+        for p in fp.pads:
+            if p.net_id == nid and getattr(p, 'pad_type', '') != 'np_thru_hole' and pad_on_layer(p, layer):
+                _rect(own, p.global_x, p.global_y, p.size_x, p.size_y, view, step, getattr(p, 'rect_rotation', 0.0) or 0.0)
+    return own
+
+
+def _pour_pieces(pcb, nid, view, step, rung):
+    """THE PIECES OF NET `nid`'s POUR on `pcb`, read on the raster over `view` (cell `step`) as KiCad's filler leaves
+    them: on each layer the net pours on, the cells inside its zones' outlines (their cut-outs out, another net's pour
+    of a higher priority on the layer out) where the fill stands -- its minimum width's half and the clearance (the
+    zone's, the rung's where that is more) clear of every other net's copper (slack_field's room, a track of the fill's
+    minimum width) -- and on every layer the net's own copper; joined where they touch on a layer and, across the
+    layers, at the net's own vias and plated-through pads. A piece with fill on the view's edge runs on past it: such
+    pieces are all the MAIN piece, the pour the board holds round the bus; where none reaches the edge, the piece with
+    the most fill. {'layers': [layer], 'lab': [the cells' piece per layer, 0 none], 'main': {piece}, 'fill': [cells
+    the pour fills per layer], 'width': the fill's minimum width}; None where the net pours on no layer of the board"""
+    import numpy as np
+    from scipy import ndimage
+    from kicad_parser import pour_zones, pad_is_plated_through
+    if os.path.join(HERE, '..', 'py_placer') not in sys.path:
+        sys.path.insert(0, os.path.join(HERE, '..', 'py_placer'))
+    from placement.reachability import slack_field, _region, _capsule, _rect
+    layers = list(pcb.board_info.copper_layers)
+    pours = [z for z in pour_zones(pcb.zones or ()) if z.layer in layers and len(z.polygon) >= 3]
+    mine = [z for z in pours if z.net_id == nid]
+    if not mine:
+        return None
+    w = int(math.ceil((view[2] - view[0]) / step))
+    h = int(math.ceil((view[3] - view[1]) / step))
+    width = max([z.min_thickness or 0.0 for z in mine]) or rung[0]
+    labs, fills, n0 = [], [], 0
+    for L in layers:
+        zs = [z for z in mine if z.layer == L]
+        if zs:
+            cl = max([z.clearance or 0.0 for z in zs] + [rung[2]])
+            _s, own, D = slack_field(pcb, nid, L, view, cl, None, step)
+            inside = np.zeros((h, w), dtype=bool)
+            for z in zs:
+                _region(inside, z.polygon, z.holes, view, step)
+            top = max(z.priority for z in zs)
+            for z in pours:
+                if z.layer == L and z.net_id != nid and z.priority > top:
+                    out_ = np.zeros((h, w), dtype=bool)
+                    _region(out_, z.polygon, z.holes, view, step)
+                    inside &= ~out_
+            fill = inside & (D >= width / 2.0)
+        else:
+            own = _own_mask(pcb, nid, L, view, step)
+            fill = np.zeros((h, w), dtype=bool)
+        lab, n = ndimage.label(fill | own)
+        lab[lab > 0] += n0
+        n0 += n
+        labs.append(lab)
+        fills.append(fill)
+    # (the layers joined at the net's own vias and plated-through pads)
+    join = np.zeros((h, w), dtype=bool)
+    for v in pcb.vias:
+        if v.net_id == nid:
+            _capsule(join, v.x, v.y, v.x, v.y, v.size / 2.0, view, step)
+    for fp in pcb.footprints.values():
+        for p in fp.pads:
+            if p.net_id == nid and pad_is_plated_through(p):
+                _rect(join, p.global_x, p.global_y, p.size_x, p.size_y, view, step, getattr(p, 'rect_rotation', 0.0) or 0.0)
+    parent = np.arange(n0 + 1)
+
+    def root(a):
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+    if join.any() and len(layers) > 1:
+        at = np.stack([lab_[join] for lab_ in labs], axis=1)
+        for i in range(len(layers)):
+            for j in range(i + 1, len(layers)):
+                both = (at[:, i] > 0) & (at[:, j] > 0)
+                for a, b in {(int(x), int(y)) for x, y in zip(at[both, i], at[both, j])}:
+                    ra, rb_ = root(a), root(b)
+                    if ra != rb_:
+                        parent[max(ra, rb_)] = min(ra, rb_)
+    roots = np.array([root(a) for a in range(n0 + 1)])
+    labs = [roots[lab_] for lab_ in labs]
+    edge = np.zeros((h, w), dtype=bool)
+    edge[0, :] = edge[-1, :] = edge[:, 0] = edge[:, -1] = True
+    main = {int(r_) for lab_, f_ in zip(labs, fills) for r_ in np.unique(lab_[edge & f_]) if r_}
+    if not main:
+        area = collections.Counter()
+        for lab_, f_ in zip(labs, fills):
+            ids_, cnt_ = np.unique(lab_[f_], return_counts=True)
+            for i_, c_ in zip(ids_, cnt_):
+                if i_:
+                    area[int(i_)] += int(c_)
+        main = {area.most_common(1)[0][0]} if area else set()
+    return dict(layers=layers, lab=labs, main=main, fill=fills, width=width)
+
+
+def _piece_of(pieces, pad, view, step):
+    """the piece of `pieces` (_pour_pieces') ball `pad` stands on: the label under its centre on a layer of its copper,
+    else the most common label on its copper there; 0 where none"""
+    import numpy as np
+    w = pieces['lab'][0].shape[1]
+    h = pieces['lab'][0].shape[0]
+    cx, cy = int((pad.global_x - view[0]) / step), int((pad.global_y - view[1]) / step)
+    if not (0 <= cx < w and 0 <= cy < h):
+        return 0
+    for li, L in enumerate(pieces['layers']):
+        if L in pad.layers or '*.Cu' in pad.layers or (pad.drill or 0) > 0:
+            r_ = int(pieces['lab'][li][cy, cx])
+            if r_:
+                return r_
+            k = max(1, int(min(pad.size_x, pad.size_y) / 2 / step))
+            box = pieces['lab'][li][max(0, cy - k):cy + k + 1, max(0, cx - k):cx + k + 1]
+            ids_, cnt_ = np.unique(box[box > 0], return_counts=True)
+            if len(ids_):
+                return int(ids_[int(np.argmax(cnt_))])
+    return 0
+
+
+def plane_balls_of(pcb, refs, bus):
+    """{net id: [pad]} THE PLANE BALLS a pour's question asks (plane_balls_grade's): the balls of the ball arrays of
+    `refs` on a net of none of `bus` (full names) that pours on a layer of the board, with another pad"""
+    from kicad_parser import pour_zones
+    layers = set(pcb.board_info.copper_layers or ())
+    poured = {z.net_id for z in pour_zones(pcb.zones or ()) if z.net_id and z.layer in layers}
+    out = collections.defaultdict(list)
+    for r in refs:
+        foot = pcb.footprints.get(r)
+        if foot is None or not poured or not is_array(foot):
+            continue
+        for p in foot.pads:
+            if p.net_id in poured and p.net_name not in set(bus) and len(pcb.nets[p.net_id].pads) > 1:
+                out[p.net_id].append(p)
+    return dict(out)
+
+
+def pour_cut(pcb, balls, view, step, rung):
+    """{'REF.PAD': (net id, piece)} the plane balls of `balls` ({net id: [pad]}, plane_balls_of') that stand on a piece
+    of their net's pour other than its MAIN piece on `pcb` (_pour_pieces, over `view` at `step`), and the pieces read
+    {net id: _pour_pieces'}: ({...}, {...})"""
+    out, got = {}, {}
+    for nid, ps in balls.items():
+        pc = _pour_pieces(pcb, nid, view, step, rung)
+        if pc is None:
+            continue
+        got[nid] = pc
+        for p in ps:
+            r_ = _piece_of(pc, p, view, step)
+            if r_ and r_ not in pc['main']:
+                out[f'{p.component_ref}.{p.pad_number}'] = (nid, r_)
+    return out, got
+
+
+def _pour_cut_made(b_in, b_out, refs, bus, segs, vias, rung):
+    """{'REF.PAD': [net]} THE PLANE BALLS THE MOVED COPPER CUT OFF THEIR POUR (walls_made's `pour`): of `refs`'
+    plane balls (plane_balls_of), those on a piece of their net's pour other than its main one on `b_out` and on the
+    main one on `b_in` (pour_cut, both over the bus's view on `b_out`), each with the nets of the moved copper (`segs`,
+    `vias`) that border its piece -- within a clearance, the fill's half width and their own half width, two raster
+    cells more, of the piece's fill on a layer it pours on -- the nearest first. A RING OF LANES cuts a piece, no lane
+    of it alone: the nets named are the ring's, not the fewest whose copper taken away rejoins it"""
+    import numpy as np
+    from scipy import ndimage
+    balls = plane_balls_of(b_out, refs, bus)
+    if not balls or not (segs or vias):
+        return {}
+    view, step = _pour_view(b_out, bus)
+    if view is None:
+        return {}
+    now, pieces = pour_cut(b_out, balls, view, step, rung)
+    if not now:
+        return {}
+    was, _p = pour_cut(b_in, {nid: [p for p in ps if f'{p.component_ref}.{p.pad_number}' in now]
+                              for nid, ps in balls.items()}, view, step, rung)
+    cut = {k: v for k, v in now.items() if k not in was}
+    out, near = {}, {}
+    for k, (nid, r_) in sorted(cut.items()):
+        if (nid, r_) not in near:
+            pc = pieces[nid]
+            d_ = {}
+            for li, L in enumerate(pc['layers']):
+                piece = (pc['lab'][li] == r_) & pc['fill'][li]
+                if not piece.any():
+                    continue
+                dist = ndimage.distance_transform_edt(~piece) * step
+                h, w = piece.shape
+                for o in list(segs) + list(vias):
+                    if hasattr(o, 'start_x') and o.layer != L:
+                        continue
+                    pts = ([(o.start_x + (o.end_x - o.start_x) * t / n_, o.start_y + (o.end_y - o.start_y) * t / n_)
+                            for n_ in [max(1, int(math.hypot(o.end_x - o.start_x, o.end_y - o.start_y) / step))]
+                            for t in range(n_ + 1)] if hasattr(o, 'start_x') else [(o.x, o.y)])
+                    r0 = (o.width if hasattr(o, 'start_x') else o.size) / 2.0
+                    reach = rung[2] + pc['width'] / 2.0 + r0 + 2 * step
+                    for x, y in pts:
+                        cx, cy = int((x - view[0]) / step), int((y - view[1]) / step)
+                        if 0 <= cx < w and 0 <= cy < h and dist[cy, cx] <= reach and dist[cy, cx] < d_.get(o.net_id, 9e9):
+                            d_[o.net_id] = float(dist[cy, cx])
+            near[(nid, r_)] = [b_out.nets[i].name for i in sorted(d_, key=lambda i: (d_[i], i))]
+        out[k] = near[(nid, r_)]
+    return out
+
+
+def pour_channel(pcb, pad, fixed, rung, soft, bus, spare=None):
+    """THE WAY OF A CUT PIECE OF POUR BACK TO ITS NET'S MAIN PIECE, BETWEEN THE LANES (kept_ways.find, route_lanes.
+    lift_walls: a plane ball the lanes cut off its pour, _pour_cut_made): on the layers ball `pad`'s net pours on, from
+    the piece it stands on to the main piece (_pour_pieces over the bus's view, `bus` its nets), over the cells a strip
+    of the fill's minimum width (a track's where that is more) fits with the copper of `soft` gone, never across a piece
+    of it -- ball_channel's way, priced as it prices one (CHANNEL_SHORT), changing layer at the net's own vias alone: the
+    way is the POUR's, on its layer, so the fill joins across where the way was once the lanes part round it and it is
+    taken up. `spare` the room a cell of it keeps past the strip as laid, else a raster cell.
+    {'lines', 'vias': [], 'lanes', 'short', 'end': 'net', 'width': the strip's width}; None where the ball's piece is
+    its main one, or there is no such way"""
+    import heapq
+    import numpy as np
+    from kicad_parser import is_immutable_copper
+    if os.path.join(HERE, '..', 'py_placer') not in sys.path:
+        sys.path.insert(0, os.path.join(HERE, '..', 'py_placer'))
+    from placement.reachability import slack_field
+    track, _via, clearance = rung
+    view0, step = _pour_view(pcb, bus)
+    if view0 is None:
+        return None
+    pc = _pour_pieces(pcb, pad.net_id, view0, step, rung)
+    if pc is None:
+        return None
+    r0 = _piece_of(pc, pad, view0, step)
+    if not r0 or r0 in pc['main']:
+        return None
+    width = max(track, pc['width'])
+    # (THE WHOLE VIEW the pieces are read in: a ring of lanes round a piece is a bundle, and the way between them runs
+    # along the bundle to where it opens -- past any view round the piece itself)
+    poured = [li for li, f_ in enumerate(pc['fill']) if f_.any()]
+    if not poured:
+        return None
+    view, i0, j0 = view0, 0, 0
+    walls = _walls(_cropped_box(pcb, view), fixed, pad.net_id, is_immutable_copper)
+    hard, lanes = copy.copy(walls), copy.copy(walls)
+    hard.segments = [s for s in walls.segments if id(s) not in soft]
+    hard.vias = [v for v in walls.vias if id(v) not in soft]
+    lanes.segments = [s for s in walls.segments if id(s) in soft]
+    lanes.vias = [v for v in walls.vias if id(v) in soft]
+    lanes.footprints = {}
+    if not lanes.segments and not lanes.vias:
+        return None
+    nid = pad.net_id
+    layers = [pc['layers'][li] for li in poured]
+    need = width / 2.0 + (step if spare is None else spare)
+    ok, price, own, room, start, tgt = [], [], [], [], [], []
+    for li, L in zip(poured, layers):
+        _s, o, D = slack_field(walls, nid, L, view, clearance, None, step)
+        Dh = slack_field(hard, nid, L, view, clearance, None, step)[2]
+        Dl = slack_field(lanes, nid, L, view, clearance, None, step)[2]
+        h, w = o.shape
+        lab = pc['lab'][li][j0:j0 + h, i0:i0 + w]
+        if lab.shape != o.shape:
+            lab_ = np.zeros(o.shape, dtype=lab.dtype)
+            lab_[:lab.shape[0], :lab.shape[1]] = lab
+            lab = lab_
+        mains = np.isin(lab, list(pc['main']))
+        start.append(lab == r0)
+        tgt.append(mains)
+        ok.append(((Dh >= width / 2.0) | o | start[-1] | mains) & (Dl > -0.5))
+        price.append(np.where(o | start[-1] | mains, 0.01,
+                              1.0 + CHANNEL_SHORT * np.clip((need - D) / (need + clearance), 0.0, 1.0)))
+        own.append(o | start[-1] | mains)
+        room.append(D)
+    h, w = ok[0].shape
+    own_via = set()
+    for v in walls.vias:
+        cx, cy = int((v.x - view[0]) / step), int((v.y - view[1]) / step)
+        if v.net_id == nid and 0 <= cx < w and 0 <= cy < h:
+            own_via.add((cy, cx))
+    # (from the piece's edge: its every cell a start, the way's price from there on)
+    dist, prev, heap, end = {}, {}, [], None
+    for li in range(len(layers)):
+        ys_, xs_ = np.nonzero(start[li] & ok[li])
+        for y, x in zip(ys_.tolist(), xs_.tolist()):
+            dist[(li, y, x)], prev[(li, y, x)] = 0.0, None
+            heap.append((0.0, li, y, x))
+    heapq.heapify(heap)
+    while heap:
+        d, li, y, x = heapq.heappop(heap)
+        if d > dist.get((li, y, x), 9e18):
+            continue
+        if tgt[li][y, x]:
+            end = (li, y, x)
+            break
+        okL, prL = ok[li], price[li]
+        for dy, dx in ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)):
+            y1, x1 = y + dy, x + dx
+            if not (0 <= y1 < h and 0 <= x1 < w) or not okL[y1, x1] or (dy and dx and not (okL[y, x1] and okL[y1, x])):
+                continue
+            d1 = d + step * (1.41421356 if dy and dx else 1.0) * prL[y1, x1]
+            if d1 < dist.get((li, y1, x1), 9e18):
+                dist[(li, y1, x1)], prev[(li, y1, x1)] = d1, (li, y, x)
+                heapq.heappush(heap, (d1, li, y1, x1))
+        if (y, x) in own_via:
+            for lj in range(len(layers)):
+                if lj != li and ok[lj][y, x] and d < dist.get((lj, y, x), 9e18):
+                    dist[(lj, y, x)], prev[(lj, y, x)] = d, (li, y, x)
+                    heapq.heappush(heap, (d, lj, y, x))
+    if end is None:
+        return None
+    cells = []
+    while end is not None:
+        cells.append(end)
+        end = prev[end]
+    cells.reverse()
+    # (the way from the last cell of the piece to the first of the main piece: what stands on the fill reserves nothing)
+    k0 = max((i for i, (li, y, x) in enumerate(cells) if start[li][y, x]), default=0)
+    no_room = np.full((h, w), np.inf)
+    return dict(_channel_out(cells[k0:], layers, view, step, own, room, need, no_room, 0.0, own_via, lanes, soft,
+                             clearance), end='net', width=round(width, 4))
 
 
 def changed_nets(board, routed, names):
