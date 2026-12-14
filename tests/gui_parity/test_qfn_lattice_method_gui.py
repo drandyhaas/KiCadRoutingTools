@@ -16,6 +16,10 @@ one file) and replays the tab's own captured kwargs through the text-parsed engi
      and half a track more) beside the same board: both fronts read it (the engine's lattice_method.PairRules, off
      the board's own path), lay the lanes it names again at its value (clearance 'class'), and lay the same copper,
      copper the rule moved off the run without it
+  6. THE TAB SHOWS THE LATTICE AT WORK (lattice_method's PROGRESS): while the worker lays the part, the tab's status line
+     and bar move -- many label changes, each the part's lattice saying where it is (its preparation, its starts, its
+     lanes), the bar set to a rising value (never falling while the run lasts), and no stretch of the run with neither
+     moving longer than a third of it
 
 Its stub-fanout sibling is test_fanout_rotated_gui.py (the stub fanout's local frame on a rotated part).
 
@@ -97,10 +101,16 @@ def run_gui(pcbnew, src, ref):
     def _capture(tracks, vias, failed_nets=None, **kw):
         captured.update(tracks=tracks, vias=vias, failed=failed_nets or [])
 
+    import time
+    shown = []                                      # (seconds, 'label'|'value', what) the tab showed while it ran
+
     try:
         qfn_fanout.generate_qfn_fanout = _spy
         tab = dialog.fanout_tab
         tab._apply_fanout_results = _capture          # stop at the engine boundary: no live-board mutation
+        _lbl, _val = tab.status_text.SetLabel, tab.progress_bar.SetValue
+        tab.status_text.SetLabel = lambda s_, _f=_lbl: (shown.append((time.monotonic(), 'label', str(s_))), _f(s_))[1]
+        tab.progress_bar.SetValue = lambda v_, _f=_val: (shown.append((time.monotonic(), 'value', int(v_))), _f(v_))[1]
         fp = pcb_data.footprints[ref]
         nets = sorted({p.net_name for p in fp.pads if p.net_id and p.net_name})
         tab._run_qfn_fanout(fp, nets, tab.qfn_options.get_config())
@@ -112,7 +122,7 @@ def run_gui(pcbnew, src, ref):
             kwargs.pop('progress_callback', None)       # live closures over the tab, not routing parameters
             kwargs.pop('cancel_check', None)
         return ({'tracks': captured.get('tracks') or [], 'vias': captured.get('vias') or [],
-                 'failed': sorted(captured.get('failed') or [])}, kwargs, row, done)
+                 'failed': sorted(captured.get('failed') or []), 'shown': shown}, kwargs, row, done)
     finally:
         qfn_fanout.generate_qfn_fanout = real_engine
         dialog.Destroy()
@@ -194,6 +204,24 @@ def main():
         print("4. the copper is a lattice's", flush=True)
         check("tracks and vias laid", gui['tracks'] and gui['vias'], f"{len(gui['tracks'])} tracks, "
               f"{len(gui['vias'])} vias")
+
+        print("6. the tab shows the lattice at work", flush=True)
+        shown = gui['shown']
+        run = [e for e in shown if not (e[1] == 'label' and e[2].startswith(('Applying', 'Refilling', 'Syncing',
+                                                                           'Complete')))]
+        t0 = shown[0][0] if shown else 0.0
+        t1 = next((t for t, k, w in shown if k == 'label' and w.startswith('Applying')), shown[-1][0] if shown else 0.0)
+        lattice = [w for _t, k, w in run if k == 'label' and w.startswith(f'QFN {ref}: ')]
+        check("many status lines from the lattice", len(set(lattice)) >= 15, len(set(lattice)))
+        for words in ('preparing the lattice', 'lattice start 1/5', 'lattice start 5/5', 'lanes'):
+            check(f"a status line says '{words}'", any(words in w for w in lattice), sorted(set(lattice))[:8])
+        vals = [w for t, k, w in run if k == 'value' and t <= t1 and w]
+        check("the bar is set to rising values while the run lasts", len(set(vals)) >= 10
+              and all(b >= a for a, b in zip(vals, vals[1:])), vals[:40])
+        moves = sorted(t for t, _k, _w in run if t <= t1)
+        gap = max((b - a for a, b in zip([t0] + moves, moves + [t1])), default=t1 - t0)
+        check("no stretch of the run with neither moving longer than a third of it",
+              t1 > t0 and gap <= (t1 - t0) / 3, f"longest {gap:.1f} s of {t1 - t0:.1f} s")
 
         print("5. a .kicad_dru clearance rule: both fronts hold it", flush=True)
         src_r = os.path.join(tmp, 'ruled.kicad_pcb')

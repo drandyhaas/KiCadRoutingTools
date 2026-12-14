@@ -174,9 +174,14 @@ class PlacementRunMonitor:
         self._newest = None
 
     def start(self):
+        # (no App Nap while the run lasts: app_nap; ended in stop)
+        from . import app_nap
+        app_nap.hold(self, 'KiCad Routing Tools: placement')
         self._timer.Start(self.TICK_MS)
 
     def stop(self):
+        from . import app_nap
+        app_nap.release(self)
         self._timer.Stop()
 
     def note_transcript(self, text):
