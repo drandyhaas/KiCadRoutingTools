@@ -1265,6 +1265,8 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                 v_ = est_at[R.ver] = est_now()
             return v_
 
+        x_pairs = [()]              # (est_now's lanes out of order on one layer, as it last counted them)
+
         def est_now():
             miss = sum(1 for k in mine if key_name(k) not in R.routes)
             lost = sum(1 for key in R.others if key not in R.routes and key not in walled0)
@@ -1333,6 +1335,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                     if FL.SHORT:
                         v += FL.TIGHT * sum(1 for k, j in part if tight(k) or tight(j))
             x = len(edges)
+            x_pairs[0] = edges
             cover, es = 0, list(edges)
             while es:
                 top = collections.Counter(n_ for ed in es for n_ in ed).most_common(1)[0][0]
@@ -1473,6 +1476,11 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
             return dict(zip(ks, m_.any(axis=1).tolist()))
 
         if measure:
+            if measure == 'pairs':
+                # (...'pairs': the lanes out of order on one layer here, every two of them -- the crossings of est's
+                # count, for each bus's own share of them, _solve)
+                est_now()
+                return list(x_pairs[0])
             # (...'who': with the lanes that have a change or a crossing with no room for it here)
             if measure != 'who':
                 return est()
@@ -2537,6 +2545,23 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
         print(f'GROUP {sref} -> {", ".join(drefs)}: {len(lanes)} legs, {len(caps)} buses; at arrays {[b_ for b_ in caps if arr_bus[b_]]}, at row parts '
               f'{[b_ for b_ in caps if not arr_bus[b_]]}; vias + changes + 2 x dips counted at the arrays {vias}; not out {sum(v[0] for v in res.values())}; '
               f'ENDS FOUND IN {dt:.1f} s')
+    # (EACH BUS'S OWN CROSSINGS AS THESE ENDS COUNT THEM: two of its lanes out of order on one layer, at the source and
+    # at its array -- est's pairs, the bus's own; one bus between two arrays, its own search's count. Written beside
+    # its plan, and told with the count its lanes' solve reads in its own frame once that solve has built it
+    # (negotiated_buses.tell_crossings): where the two stand far apart the ends were chosen blind to what the lanes
+    # then have to cross. Read off the state as it stands; nothing is laid by it)
+    x_bus = collections.Counter()
+    if one_ is not None and arr_bus[one_]:
+        x_bus[one_] = int(w_[2])
+    else:
+        mute_ = lambda *a_, **k_: None      # noqa: E731
+        for k_, j_ in solve_array(S0, 0, src_l, mute_, measure='pairs'):
+            if k_[0] == j_[0]:
+                x_bus[k_[0]] += 1
+        for bus in caps:
+            if arr_bus[bus]:
+                x_bus[bus] += len(solve_array(arrays[caps[bus]['st']['dref']], 1, [k for k in lanes if k[0] == bus],
+                                              mute_, measure='pairs'))
     # ---- the ends as copper on the bare board, and each bus's plan in its own frame
     as_laid = {ref: FL.state(R) for ref, R in arrays.items()}       # (the lanes as laid: what every drawing starts from)
     left0 = {ref: set(FL.serve(R)[2]) for ref, R in arrays.items()} if FL.SUPPLY_DRAWN else {}
@@ -2682,7 +2707,11 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                     plan['dest_entry'] = {nm: list(G_.pt(G_.s(tuple(plan['ends'][nm][1])))) for nm in plan['nets']}
             # (the bus's own frame, which two of the source's pads place)
             fr = {p.pad_number: list(to_frame(bus, (p.global_x, p.global_y))) for p in frame_pads(Bp.footprints[sref])}
-            out_g['buses'][bus] = {'plan': plan, 'src': sref, 'frame': fr, 'state': {}}
+            # (the bus's crossings and its lanes with ends on two layers, as these ends count them: the group's
+            # model's own keys, read where the bus's ends are laid for its lanes and by tell_crossings)
+            out_g['buses'][bus] = {'plan': plan, 'src': sref, 'frame': fr, 'state': {}, 'crossings': int(x_bus[bus]),
+                                   'changes': sum(1 for nm in plan['nets']
+                                                  if plan['tooth_layer'][nm] != plan['dest_layer'][nm])}
             nl = [nm for nm in st['launch'] if nm not in plan['ends']]
             print(f'  {bus}: {len(plan["nets"])} of {len(st["launch"])} nets with both ends' + (f'; WITHOUT: {nl[:10]}' if nl else '')
                   + f'; teeth by layer {dict(collections.Counter(plan["tooth_layer"].values()))}, berths {dict(collections.Counter(plan["dest_layer"].values()))}, '

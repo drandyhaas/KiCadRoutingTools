@@ -715,6 +715,40 @@ def standing_order(field, dests, src=None):
     return ordered(dests, n_, near, room)
 
 
+def tell_crossings(group, buses, offset=0, log=print):
+    """EACH BUS'S CROSSINGS AS ITS TWO READERS COUNT THEM, told once the buses `buses` [(src, dest)] of the group's
+    ends in `group` (its directory) have run: the ends' own count of the bus's lanes out of order (group.json, the
+    bus's 'crossings': the lattice's, two of its lanes out of order on one layer) beside the count its lanes' solve
+    reads -- its frame's inverted pairs, on whatever layers, the bus's first solve's among the step's events from
+    byte `offset` on (whole_solve's 'solve' 'end': the first solve is the whole bus's).
+    A line a bus, to `log` and at the end of the group's own log (GROUP.log). The ends choose each lane's ends by
+    what they count; where the lanes' frame then reads many times that, the ends were chosen blind to it -- an end
+    turned away from the source rides round its part and crosses every lane between, and the ends count none of
+    those. Told only: nothing reads the lines back, and no end and no lane is laid differently for them. Returns the
+    lines"""
+    import group_ends
+    gdir = os.path.abspath(group)
+    gj = os.path.join(gdir, 'group.json')
+    gb = (json.load(open(gj)).get('buses') or {}) if os.path.isfile(gj) else {}
+    first, path = {}, awx_settings.get(bus_events.ENV)
+    for ev in (bus_events.read(path, offset)[0] if path else ()):
+        if ev.get('stage') == 'solve' and ev.get('kind') == 'end' and ev.get('crossings') is not None:
+            first.setdefault(ev.get('bus'), ev['crossings'])
+    lines = []
+    for src, dest in buses:
+        ends, n = (gb.get(group_ends.bus_key(dest)) or {}).get('crossings'), first.get(f'{src}:{dest}')
+        lines.append(f'  {dest}: its lanes\' crossings -- the ends count '
+                     + ('none of their own' if ends is None else str(ends))
+                     + ('; its lanes\' solve built no frame' if n is None
+                        else f'; its lanes\' solve reads {n} pair(s) out of order in its frame, on whatever layers'))
+    for ln in lines:
+        log(ln)
+    if os.path.isfile(gdir + '.log'):
+        with open(gdir + '.log', 'a', encoding='utf-8') as f:
+            f.write(''.join(ln + '\n' for ln in lines))
+    return lines
+
+
 def route_on_field(board, field, out, buses, k=None, rounds=4, inproc=False, log=print, json_out=None,
                    feedback_rounds=0, t0=None, settings=None, **sizes):
     """The buses `buses` [(src, dest)] routed negotiated on the shared field `field` (the group's model's, from
@@ -743,8 +777,12 @@ def route_on_field(board, field, out, buses, k=None, rounds=4, inproc=False, log
                       **(settings or {})},
                      k, rounds, inproc, feedback_rounds, sizes)
             for b in buses]
+    ev0 = awx_settings.get(bus_events.ENV)
+    ev0 = os.path.getsize(ev0) if ev0 and os.path.isfile(ev0) else 0    # (the step's events so far: the buses' follow)
     bus_events.emit('route', 'start', group=src, bus=None, buses=[f'{src}:{d}' for d in dests], negotiated=not one)
     codes = _run_all(jobs, log, ended=lambda d: open(os.path.join(jd, f'{d}.finished'), 'w').close(), src=src)
+    if (settings or {}).get('GROUP_ENDS'):
+        tell_crossings(settings['GROUP_ENDS'], buses, ev0, log)
 
     # 4. merged
     boards = [_bus_out(work, phase, b) for b in buses]
