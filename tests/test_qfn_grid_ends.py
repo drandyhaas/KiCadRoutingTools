@@ -117,7 +117,7 @@ def test_grid_end():
 def fanout(board, out):
     r = subprocess.run([sys.executable, '-X', 'utf8', os.path.join(ROOT, 'py_router', 'qfn_fanout.py'),
                         board, '--component', REF, '--output', out, '--width', str(WIDTH),
-                        '--clearance', str(CLEAR), '--grid-step', str(GRID)],
+                        '--clearance', str(CLEAR), '--grid-step', str(GRID), '--method', 'stubs'],
                        capture_output=True, text=True)
     m = re.search(r'^JSON_SUMMARY: (\{.*\})$', r.stdout, re.M)
     return r, (json.loads(m.group(1)) if m else None)

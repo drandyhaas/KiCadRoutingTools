@@ -137,7 +137,7 @@ def main():
         r = run_check([sys.executable, '-X', 'utf8', 'py_router/qfn_fanout.py',
                        evidence(BOARD, 'coldfire board'), '--component', 'U102',
                        '--nets', '*', '!GND*', '--width', str(TW),
-                       '--clearance', '0.15', '-o', out], accept=True)
+                       '--clearance', '0.15', '--method', 'stubs', '-o', out], accept=True)
         evidence(out, 'qfn_fanout output')
         line = next((l for l in r.stdout.splitlines() if 'JSON_SUMMARY' in l), '')
         js = json.loads(line.split('JSON_SUMMARY:', 1)[1]) if line else {}

@@ -2358,7 +2358,48 @@ def _widen_power_stub_legs(stubs, power_w, track_width, clearance, seg_grazes,
 
 def generate_qfn_fanout(footprint: Footprint, pcb_data: PCBData, *args,
                         via_span: Optional[List[str]] = None,
-                        via_span_type: Optional[str] = None, **kwargs):
+                        via_span_type: Optional[str] = None,
+                        method: Optional[str] = None, **kwargs):
+    """The part's fan-out by ``method``: 'stubs' (the stub fanout,
+    :func:`stub_fanout`), 'lattice' (the part's lattice with the stub
+    fanout as its backup, part by part: ``qfn_fanout.lattice_method``) or
+    'auto' (the lattice on a board with a copper layer between its outer
+    two, the stub fanout on a board without one:
+    ``lattice_method.auto_stubs_reason``).
+    None reads the KICAD_QFN_METHOD knob, else
+    ``lattice_method.DEFAULT_METHOD`` ('auto'). Both fronts call this, so
+    the CLI's --method, the knob and the GUI meet here.
+    Returns (tracks, vias, failed_nets)."""
+    from qfn_fanout import lattice_method
+    m = lattice_method.resolve_method(method)
+    # A run starts with none of the last run's records: the GUI fans many
+    # parts in one process and declares LAST_RUNGS after each, so a rung kept
+    # by an earlier part's lattice would be declared again by a later run
+    lattice_method.LAST_PARTS.clear()
+    lattice_method.LAST_RUNGS.clear()
+    lattice_method.LAST_IGNORED.clear()
+    if m == 'auto':
+        why = lattice_method.auto_stubs_reason(pcb_data)
+        if why is None:
+            m = 'lattice'
+        else:
+            lattice_method.LAST_IGNORED.clear()
+            lattice_method.note_path(footprint.reference, 'stubs', why, fallback='layers')
+            lattice_method._say(footprint.reference)
+            return stub_fanout(footprint, pcb_data, *args, via_span=via_span,
+                               via_span_type=via_span_type, **kwargs)
+    if m == 'lattice':
+        return lattice_method.lattice_fanout(
+            footprint, pcb_data, args, dict(kwargs, via_span=via_span,
+                                            via_span_type=via_span_type))
+    lattice_method.note_path(footprint.reference, 'stubs', 'the stub fanout (--method stubs)')
+    return stub_fanout(footprint, pcb_data, *args, via_span=via_span,
+                       via_span_type=via_span_type, **kwargs)
+
+
+def stub_fanout(footprint: Footprint, pcb_data: PCBData, *args,
+                via_span: Optional[List[str]] = None,
+                via_span_type: Optional[str] = None, **kwargs):
     """`_generate_qfn_fanout_all`, on a via span when one is given (#1842):
     the via drops join exactly that run of neighbouring copper layers, and
     for the call the board carries only the copper the span has
@@ -2408,6 +2449,31 @@ def _hole_rule_pass(footprint, pcb_data, result, asked_via=None):
     disclose_hole_ring_vias(pcb_data, result[1], asked_via,
                             f"QFN fanout {footprint.reference}")
     return result
+
+
+def reset_run_records():
+    """Every per-run record (the LAST_* lists and reports) emptied, as a run
+    starts -- the stub engine's and the lattice method's alike."""
+    LAST_CANCEL_SKIPPED.clear()
+    LAST_ESCALATED.clear()          # #1328
+    LAST_FILTER_MISSES.clear()      # #1641
+    LAST_SKIPPED_INTERIOR.clear()   # #1717
+    LAST_UNDERPAD_REPORT.clear()    # #1804: a run with no via-drop reports none
+    LAST_STUB_REPORT.clear()        # #1834: nor one with no surface fan
+    LAST_POWER_STUBS_AT_WIDTH.clear()   # #1743
+    LAST_BOARD_SETUP_VIAS.clear()   # #1775
+    LAST_HOLE_RULES.clear()         # #1853
+    LAST_HOLE_TO_HOLE.clear()       # #2106
+    _RULES_SAID.clear()             # #1565: said once per call
+    # #619: and the erased-set report, for the same reason. `generate_qfn_fanout`
+    # returns early on several paths that never reach `_underpad_via_escape`
+    # (no recognised layout, no pad_infos, a cancel), and the surface fan never
+    # reaches it at all -- so without this a later reader gets the PREVIOUS
+    # footprint's set, from a different board. Measured over the tracked corpus:
+    # 155 of 408 footprints with >=4 pads never enter the escape, and every one
+    # of them was being graded against whatever ran before it.
+    global LAST_ERASED_SETS
+    LAST_ERASED_SETS = {}
 
 
 def _generate_qfn_fanout_all(footprint: Footprint,
@@ -2514,26 +2580,7 @@ def _generate_qfn_fanout_all(footprint: Footprint,
     # #1676: the rungs below start at the board's own via rules
     from design_rules import install_board_via_rule_floors
     install_board_via_rule_floors(pcb_data)
-    LAST_CANCEL_SKIPPED.clear()
-    LAST_ESCALATED.clear()          # #1328
-    LAST_FILTER_MISSES.clear()      # #1641
-    LAST_SKIPPED_INTERIOR.clear()   # #1717
-    LAST_UNDERPAD_REPORT.clear()    # #1804: a run with no via-drop reports none
-    LAST_STUB_REPORT.clear()        # #1834: nor one with no surface fan
-    LAST_POWER_STUBS_AT_WIDTH.clear()   # #1743
-    LAST_BOARD_SETUP_VIAS.clear()   # #1775
-    LAST_HOLE_RULES.clear()         # #1853
-    LAST_HOLE_TO_HOLE.clear()       # #2106
-    _RULES_SAID.clear()             # #1565: said once per call
-    # #619: and the erased-set report, for the same reason. `generate_qfn_fanout`
-    # returns early on several paths that never reach `_underpad_via_escape`
-    # (no recognised layout, no pad_infos, a cancel), and the surface fan never
-    # reaches it at all -- so without this a later reader gets the PREVIOUS
-    # footprint's set, from a different board. Measured over the tracked corpus:
-    # 155 of 408 footprints with >=4 pads never enter the escape, and every one
-    # of them was being graded against whatever ran before it.
-    global LAST_ERASED_SETS
-    LAST_ERASED_SETS = {}
+    reset_run_records()
     _cancelled = [False]
 
     def _cancel() -> bool:
@@ -3596,6 +3643,26 @@ def main():
                              "With --nets either method via-drops the interior pads the filter "
                              "selects (stub: after its fan, #1717); a run without --nets never "
                              "via-drops the exposed/thermal pad.")
+    # default None: the engine resolves an omitted --method (the knob, else
+    # lattice_method.DEFAULT_METHOD), so the CLI and the GUI share one default
+    from qfn_fanout import lattice_method as _lm_m
+    parser.add_argument('--method', choices=list(_lm_m.METHODS), default=None,
+                        help="How the part is fanned out: 'auto' (the default: the "
+                             "lattice on a board with a copper layer between its outer "
+                             "two, the stub fanout on a board without one), 'stubs' (the "
+                             "stub fanout, every board) or 'lattice' -- the part's lattice "
+                             "(awx/qfn_lattice.py), every lane of the part laid together, "
+                             "with the stub fanout as its backup part by part: a part the "
+                             "lattice cannot model, a lattice that fails its audit or does "
+                             "not clear the board, the lanes it leaves with no way out "
+                             "(qfn_fanout/lattice_method.py), and a step that asks for "
+                             "vias at or in the pads (--escape-method underpad, "
+                             "--allow-via-in-pad). A part the lattice laid in an "
+                             "earlier step is not laid again. Default: the KICAD_QFN_METHOD "
+                             "knob, else auto. In lattice mode --extension is a floor on "
+                             "how far past the pads the lattice's boundary stands, and "
+                             "--nets, --grid-step, --power-nets and --layer are not read "
+                             "(the run says which it was given).")
     __import__('via_span').add_cli_flags(parser, "Drop the escape vias")
     parser.add_argument('--via-size', type=float, default=None,
                         help="Underpad escape via outer diameter (mm, default the board's "
@@ -3816,6 +3883,7 @@ def main():
             footprint,
             pcb_data,
             via_span=args.via_span, via_span_type=args.via_span_type,
+            method=args.method,
             net_filter=args.nets,
             layer=layer,
             track_width=args.width,
@@ -3925,12 +3993,18 @@ def main():
     # floors on every run). #1529: the escape is spaced at the net classes,
     # so they are kept -- or capped at --clearance-ceiling when one was
     # given -- as route.py's writeback does.
+    # the lattice method: the smallest track and via its copper was laid at (a
+    # pair's legs at their class width, an escalated rung), the step's otherwise
+    from qfn_fanout.lattice_method import written_sizes
+    _w_tw, _w_vs, _w_vd = written_sizes(tracks, vias, args.width,
+                                        getattr(args, 'via_size', None),
+                                        getattr(args, 'via_drill', None))
     _fix_kw = fanout_fix_kwargs('qfn', tracks, vias, clearance=eff_clearance,
-                                track_width=args.width,
+                                track_width=_w_tw,
                                 # #1842: a micro via's size is no statement
                                 # about the board's via minimums
-                                via_size=None if _micro_span else getattr(args, 'via_size', None),
-                                via_drill=None if _micro_span else getattr(args, 'via_drill', None),
+                                via_size=None if _micro_span else _w_vs,
+                                via_drill=None if _micro_span else _w_vd,
                                 clearance_ceiling=getattr(args, 'clearance_ceiling', None),
                                 # #2106: the drill floor its vias were spaced
                                 # at, as the engine resolved it
@@ -3974,6 +4048,33 @@ def main():
                     pro_path_for_board(out_path), args.same_net_pad_clearance)
         except Exception as _e:
             print(f"  (skipped same-net pad clearance record: {_e})")
+    if out_path and os.path.isfile(out_path):
+        # the parts the lattice method laid, so a later fanout step on one of
+        # them lays nothing (qfn_fanout.lattice_method)
+        try:
+            from protected_nets import (consume_qfn_lattice_parts,
+                                        persist_qfn_lattice_parts,
+                                        pro_path_for_board)
+            persist_qfn_lattice_parts(pro_path_for_board(out_path),
+                                      consume_qfn_lattice_parts())
+        except Exception as _e:
+            print(f"  (skipped the QFN lattice parts record: {_e})")
+    # a rung the lattice method kept: the net class it declares on the part's
+    # lanes' nets (qfn_fanout.lattice_method), the Board Setup minimums no
+    # higher -- after the floor writeback, which leaves those lanes out
+    from qfn_fanout import lattice_method as _lm_r
+    _rung_plan = {}
+    if out_path and os.path.isfile(out_path) and _lm_r.LAST_RUNGS:
+        if getattr(args, 'no_fix_drc_settings', False):
+            print("  (--no-fix-drc-settings: the lattice rung's net class is not "
+                  "declared; declare it in Board Setup)")
+        else:
+            try:
+                from protected_nets import pro_path_for_board as _ppb_r
+                _rung_plan = _lm_r.declare_rung_classes(_ppb_r(out_path),
+                                                        _lm_r.LAST_RUNGS)
+            except Exception as _e:
+                print(f"  (the lattice rung's net class was not declared: {_e})")
     # After the writeback, so the grade reads the project as written: its
     # Default floor and (#1529) its net classes, as check_drc does.
     drc_grazes = {}
@@ -4035,6 +4136,16 @@ def main():
     # without re-parsing the board. `via_in_pad` is the fab question, so it
     # agrees with the IPC-4761 note printed above it.
     summary['allow_via_in_pad'] = bool(getattr(args, 'allow_via_in_pad', False))
+    # The method, and the path each part took (qfn_fanout.lattice_method):
+    # lattice, lattice+stubs, stubs (with its fallback), already-laid.
+    from qfn_fanout import lattice_method as _lm
+    summary['fanout_method'] = _lm.resolve_method(args.method)
+    summary['fanout_paths'] = {k: dict(v) for k, v in _lm.LAST_PARTS.items()}
+    if summary['fanout_method'] in ('lattice', 'auto'):
+        summary['lattice_ignored'] = list(_lm.LAST_IGNORED)
+    if _rung_plan:
+        # the net classes a kept rung declared: {part: [class names]}
+        summary['lattice_rung_classes'] = _rung_plan.get('names', {})
     if LAST_UNDERPAD_REPORT:
         summary['via_in_pad'] = LAST_UNDERPAD_REPORT.get('via_in_pad', 0)
         summary['via_in_pad_clamped'] = LAST_UNDERPAD_REPORT.get('clamped', 0)
