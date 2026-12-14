@@ -1018,6 +1018,7 @@ Key functions in `py_tools/analyze_power_paths.py` (used by `/analyze-power-nets
 - `classify_component(components, ref, role, current_rating_ma, notes, supply_nets, input_nets)` - Set component classification (`supply_nets` names the rails of a part whose pads carry no pintype and whose nets are not rail-named, a source's outputs; `input_nets` names a source's inputs and replaces what its pins say)
 - `trace_power_paths(pcb, components)` - Trace each load upstream (regulators entered output to input only) to the source feeding it
 - `get_power_net_recommendations(pcb, components, paths)` - Get recommended track widths (a sink's rating is charged once per net; a source's rating is a limit, never a load)
+- `save_power_analysis(board, components, paths)` - Record the classification and net currents in the board's records, which every route step reads to judge which pads of a power net carry current (`pads_without_current`; the trunk is routed at width first, a branch to a pad that carries none at the default width). The core lives in `py_router/power_paths.py`; this module re-exports it
 
 ### Optimization
 
@@ -1044,7 +1045,8 @@ Key functions in `py_tools/analyze_power_paths.py` (used by `/analyze-power-nets
 | `cleanup_pipeline.py` | The one ordered post-route cleanup pipeline both routing fronts run |
 | `improvement_gate.py` | Never ship a board a run made worse (#600): reverts the step when connectivity regressed |
 | `fix_kicad_drc_settings.py` | Write the routed floors into the output's `.kicad_pro` so KiCad's DRC grades what was routed |
-| `protected_nets.py` / `tool_records.py` | Records later steps must honour (matched groups, routed pairs, impedance, pour promises), kept on the board and in the `.kicad_pro` |
+| `protected_nets.py` / `tool_records.py` | Records later steps must honour (matched groups, routed pairs, impedance, pour promises, the power analysis), kept on the board and in the `.kicad_pro` |
+| `power_paths.py` | The power analysis core: part roles, current tracing, and which pads of a power net carry current (`pads_without_current`), read by the route step (trunk first, branches at the default width) and re-exported by `py_tools/analyze_power_paths.py` for the `/analyze-power-nets` skill |
 
 ### I/O and Utilities
 
