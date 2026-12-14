@@ -323,7 +323,12 @@ carried down the chain with the project and the board), and a later
 `qfn_fanout` step on that part lays nothing. The stub fanout's own settings
 (`--nets`, `--escape-method`, `--allow-via-in-pad`, `--power-nets`,
 `--layer`) are not read; the step says which it was given
-(`lattice_ignored`).
+(`lattice_ignored`). `--extension` is read as a floor on how far past the pads
+the lattice's boundary stands. Each part's path is printed
+(`QFN_FANOUT_PATH U1: lattice -- ...`) and published in JSON_SUMMARY
+`fanout_paths`: `lattice`, `lattice+stubs`, `stubs` with its `fallback`
+(`unmodelled`, `error`, `audit`, `clearance`, `via-span`), or `already-laid`;
+`fanout_method` is the method the step ran.
 
 **The lanes end on `--grid-step`, as the stubs do.** The lattice runs on a
 lattice of its part's own pitch, so its lanes end off the route's grid, and the
@@ -339,12 +344,20 @@ cut flush move as one, to points at one depth. A tip no grid point near clears
 keeps its end. The tips the step leaves off the grid, the stubs its lanes with
 no way took included, are read off the copper laid and published as the stub
 fanout publishes them: JSON_SUMMARY `off_grid_ends` ("U1.5"), and per part
-`fanout_paths`' `grid_ends` (`grid_step`, `moved`, `off`). `--extension` is read as a floor on how far past the pads
-the lattice's boundary stands. Each part's path is printed
-(`QFN_FANOUT_PATH U1: lattice -- ...`) and published in JSON_SUMMARY
-`fanout_paths`: `lattice`, `lattice+stubs`, `stubs` with its `fallback`
-(`unmodelled`, `error`, `audit`, `clearance`, `via-span`), or `already-laid`;
-`fanout_method` is the method the step ran.
+`fanout_paths`' `grid_ends` (`grid_step`, `moved`, `off`).
+
+**A lane whose destination stands under its pins dives there.** A signal
+pin whose lane's destination (the nearest pad of its net on another part) is a
+surface pad on another layer, its middle inside the part's pins -- a capacitor
+under the part, a resistor under the pin -- goes down at its pin before the
+lattice is laid: a via in its pad where the board lets a via stand in a pad of
+its net (the step's `--same-net-pad-clearance`, else the board's record; none
+active), else one just past its pad's end on its own axis, at the step's via
+size, the first that clears and takes no neighbour's straight start nor a
+supply neighbour's via sites (`lattice_method._dives`). The lattice lays no lane
+for it (`fanout_paths`' `dives`). Run out to the boundary, such a lane went away
+from its destination, and the route, coming back for it, met the lattice's
+lanes and its own copper there.
 
 ### Clearance: the board's own, escalating only where a pad needs it (#1328)
 

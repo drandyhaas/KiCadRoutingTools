@@ -1692,9 +1692,13 @@ class QfnArray(Array):
         # has no pad elsewhere -- a no-connect pin with a net of its own, or one whose only other pad is a stacked
         # twin's (lane_dest_pads) -- has no lane, and so no corridor: its pad keeps every lane off as every other
         # pad does)
+        # (...and a pin whose lane DIVED at its pin -- rules 'dive_pins' {part: pins}, qfn_fanout.lattice_method._dives: its
+        # destination under its own pins, its via laid at or in its pad before the lattice -- has none: its copper is on
+        # the board, a pad and a via of its net the lanes keep off)
+        dived = set((rules.get('dive_pins') or {}).get(ref, ()))
         every = {p.pad_number for ps in faces.values() for p in ps if p.net_id and p.net_id not in self.supply_nets
-                 and lane_dest_pads(pcb, ref, p.net_id)}
-        self.lane_pins = set(every if lanes is None else lanes)
+                 and p.pad_number not in dived and lane_dest_pads(pcb, ref, p.net_id)}
+        self.lane_pins = set(every if lanes is None else lanes) - dived
         self.held = bool(held)
         # (the pins the fan's pattern is read off: every lane's, a held lattice's too -- its lanes' vias stand where the
         # part's whole fan puts them)

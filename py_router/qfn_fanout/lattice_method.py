@@ -106,6 +106,16 @@ rule). The stub fanout's own settings -- its ``--nets``, ``--power-nets``, ``--l
 says which it was given (``--escape-method underpad`` and ``--allow-via-in-pad`` send the part to the stub fanout:
 above).
 
+A LANE WHOSE DESTINATION STANDS UNDER ITS OWN PINS DIVES THERE (_dives): a signal pin -- no supply net, no diff pair's
+leg -- whose lane's destination, the nearest pad of its net on another part, is a surface pad on another copper layer
+whose middle stands inside the part's pins (a capacitor under the part, a resistor under the pin) goes down at its pin
+before the lattice is laid: a via in its pad where the board lets a via stand in a pad of its net (the step's same-net
+pad clearance, else the board's record: none active), else one just past its pad's end on its own axis, the nearer
+its destination -- the step's via, the first that clears, taking no neighbour's straight start and standing beside no
+supply pin's via sites. The lattice lays no lane for it and keeps its lanes off the dive (rules 'dive_pins';
+``fanout_paths``' ``dives``). Laid out to the boundary, such a lane ran away from its destination and the route after,
+coming back for it, met the lattice's lanes and its own copper there.
+
 THE LANES' ENDS ON THE ROUTE'S GRID (_grid_tips): the step's ``--grid-step`` is read as the stub fanout reads it -- every
 tip of the lattice's copper off that grid moves onto the nearest grid point whose short jog clears (a pair's two flush
 stubs as one), and the tips the step leaves off it, its stubs' included, are read off the copper laid (_note_grid) and
@@ -200,6 +210,7 @@ def _say(ref):
                        if r.get('rungs') else '')
                     + (f", {len(r['class_lanes'])} lane(s) laid again at a class clearance" if r.get('class_lanes') else '')
                     + (f", {len(r['ties_dropped'])} supply tie(s) not laid" if r.get('ties_dropped') else '')
+                    + (f", {len(r['dives'])} lane(s) dived at the pin" if r.get('dives') else '')
                     + (f", {len(r['facing'])} facing pin(s) of other parts kept their exits" if r.get('facing') else '')
                     + ((', boundary at the room in front on '
                         + ', '.join(f"{f} ({a:g} -> {b:g} mm)" for f, (a, b) in sorted(r['room_faces'].items())))
@@ -1013,7 +1024,9 @@ def _step_context(pcb_data, a, QL, RE, QF):
                                  names={n.name: nid for nid, n in pcb_data.nets.items()},
                                  # (the step's --extension: a floor on how far past the pads the lattice's boundary
                                  # stands -- QfnArray's 'extension' rule)
-                                 ext=float(a.get('extension') or 0.0))
+                                 ext=float(a.get('extension') or 0.0),
+                                 # (the pins whose lane dived at the pin, by part: _dives)
+                                 dive_pins={})
 
 
 def _rules_for(ctx, grid):
@@ -1030,6 +1043,8 @@ def _rules_for(ctx, grid):
         # (the net classes: a pad of a net in a wider class kept off at it from the first lattice on -- QfnArray's
         # _pad_more -- as the guard grades it)
         r_['net_class'] = ctx.nc
+        # (the pins whose lane dived at the pin -- _dives: no lane of the lattice's)
+        r_['dive_pins'] = {k_: set(v_) for k_, v_ in getattr(ctx, 'dive_pins', {}).items()}
         return r_
     return rules_at
 
@@ -1515,6 +1530,95 @@ def _stub_no_way(ctx, footprint, board, res, c_of, skip=()):
     return tracks, vias, stubbed, still, board
 
 
+def _dives(ctx, board, refs):
+    """A LANE WHOSE DESTINATION STANDS UNDER ITS OWN PINS DIVES THERE (rather than run out to the boundary): a signal
+    pin of a part of `refs` -- no supply net, no diff pair's leg -- whose lane's destination, the nearest pad of its net
+    on another part, is a surface pad on another copper layer than the pins' whose middle stands inside the part's
+    pins (the box of its pads' copper: a capacitor under the part, a resistor under the pin) goes down at its pin: a
+    via IN its pad where the board lets a via stand in a pad of its net (the step's same-net pad clearance, else the
+    board's record of it: none active), else one just past its pad's end on its own axis -- out or in, the nearer its
+    destination --, a straight track from the pad's middle to it; the step's via and track, the first that clears the
+    board and the dives before it at the step's clearances (clearance_refusals, the board's .kicad_dru rules). A dive
+    takes no other pin's way: a via on a pin's axis beside its pad leaves each neighbour's straight start a track and a
+    clearance clear only where the pitch holds half a via, a clearance and half a track; and a dive beside its pad
+    stands where no supply pin beside it (a pitch either way on the face) puts its via, the sites between them.
+    Laid out to the boundary, such a lane ran away from its destination, and the route after, coming back for it, met
+    the lanes the lattice laid round it and the route's own copper there: a capacitor's pin under the part, its lane's
+    via outside the face, shipped open; a resistor under the pin had its lane's end beside the next pad, whose via site
+    the route then took for that lane's dive. Returns (tracks, vias, {ref: {pin: 'in pad' | 'beside'}})"""
+    RE = ctx.RE
+    cu = list(board.board_info.copper_layers)
+    st = ctx.step
+    via, drill, w = st['via_diameter'], st['via_drill'], st['track_width']
+    snpc = ctx.a.get('same_net_pad_clearance')
+    if snpc is None:
+        from protected_nets import read_snpc_for_pcb_data
+        snpc = read_snpc_for_pcb_data(board)
+    in_pad_ok = (snpc or 0.0) <= 0
+    zone_nets = {z.net_id for z in (board.zones or []) if z.net_id}
+    pair_nets = RE._pair_net_names(board)
+
+    def c_of(na, nb):
+        return max(st['clearance'], ctx.nc.get(na, 0.0), ctx.nc.get(nb, 0.0))
+    tracks, vias, out = [], [], {}
+    cur = board
+    for ref in refs:
+        fp = board.footprints.get(ref)
+        geo = RE.qfn_geometry(fp) if fp is not None else None
+        if geo is None:
+            continue
+        pl = next((l_ for p in fp.pads for l_ in p.layers if l_ in cu), cu[0])
+        pads = [p for p in fp.pads if p.pad_type != 'np_thru_hole']
+        box = (min(p.global_x - p.size_x / 2 for p in pads), min(p.global_y - p.size_y / 2 for p in pads),
+               max(p.global_x + p.size_x / 2 for p in pads), max(p.global_y + p.size_y / 2 for p in pads))
+        ep = geo['ep']
+        cnt = collections.Counter(p.net_id for ps in geo['faces'].values() for p in ps if p.net_id)
+        supply = zone_nets | ({ep.net_id} if ep is not None and ep.net_id else set()) | {n for n, c_ in cnt.items() if c_ > 1}
+        for f, ps in geo['faces'].items():
+            d = RE._NRM[f]
+            pitch = geo['pitch'][0 if f in 'NS' else 1] or geo['pitch'][1 if f in 'NS' else 0]
+            for i, p in enumerate(ps):
+                nm = p.net_name
+                if not p.net_id or p.net_id in supply or nm in pair_nets:
+                    continue
+                dests = RE.lane_dest_pads(board, ref, p.net_id)
+                if not dests:
+                    continue
+                q = min(dests, key=lambda q_: (math.hypot(q_.global_x - p.global_x, q_.global_y - p.global_y), q_.component_ref))
+                q_cu = [l_ for l_ in q.layers if l_ in cu]
+                if (q.drill or 0) > 0 or '*.Cu' in q.layers or not q_cu or pl in q_cu \
+                        or not (box[0] <= q.global_x <= box[2] and box[1] <= q.global_y <= box[3]):
+                    continue
+                # (the neighbours' straight starts: a track and a clearance clear of a via on this pin's axis)
+                ways_ok = pitch >= via / 2 + c_of(p.net_id, 0) + w / 2 - 1e-9
+                nbr_supply = any(0 <= j < len(ps) and ps[j].net_id in supply for j in (i - 1, i + 1))
+                hl = (abs(d[0]) * p.size_x + abs(d[1]) * p.size_y) / 2
+                reach = hl + c_of(p.net_id, 0) + via / 2
+                cands = []
+                if in_pad_ok and ways_ok:
+                    cands.append(('in pad', (p.global_x, p.global_y)))
+                if ways_ok and not nbr_supply:
+                    side = [(p.global_x + s_ * d[0] * reach, p.global_y + s_ * d[1] * reach) for s_ in (1, -1)]
+                    side.sort(key=lambda c_: math.hypot(c_[0] - q.global_x, c_[1] - q.global_y))
+                    cands += [('beside', c_) for c_ in side]
+                for how, c_ in cands:
+                    c_ = (round(c_[0], 6), round(c_[1], 6))
+                    v_ = [{'x': c_[0], 'y': c_[1], 'size': via, 'drill': drill, 'layers': [cu[0], cu[-1]], 'net_id': p.net_id}]
+                    t_ = [] if how == 'in pad' else [{'start': (p.global_x, p.global_y), 'end': c_, 'width': w, 'layer': pl,
+                                                      'net_id': p.net_id}]
+                    if clearance_refusals(cur, t_, v_, c_of, ctx.h2h, ctx.edge, limit=1, rules=ctx.rules):
+                        continue
+                    tracks += t_
+                    vias += v_
+                    cur = _with_copper(cur, t_, v_)
+                    out.setdefault(ref, {})[p.pad_number] = how
+                    break
+    for ref, ds in out.items():
+        print(f"QFN lattice method: {ref}: {len(ds)} lane(s) whose destination stands under its pins dived at the pin: "
+              + ', '.join(f"{ref}.{pn} ({how})" for pn, how in sorted(ds.items()))[:300], flush=True)
+    return tracks, vias, out
+
+
 #: THE LANES' ENDS ON THE ROUTE'S GRID: the candidate points a tip is tried at (the grid points within one grid step of
 #: it, nearest first), and how far back along its last track the jog onto one starts, in grid steps.
 GRID_TIP_JOG = 2
@@ -1977,21 +2081,40 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
             print(f"QFN lattice method: {', '.join(out_)} of {ref}'s partners laid or fanned in an earlier step; left out",
                   flush=True)
             group = partner_group(pcb_data, ref, exclude=set(out_))
+    def dive(rs):
+        # (A LANE WHOSE DESTINATION STANDS UNDER ITS OWN PINS DIVES THERE: _dives, laid before the lattice, whose lanes
+        # keep off it -- the dived pins no lanes of its: rules 'dive_pins')
+        dt_, dv_, dd_ = _dives(ctx, pcb_data, rs)
+        ctx.dive_pins = {r_: set(v_) for r_, v_ in dd_.items()}
+        if dv_:
+            from fab_notes import apply_stamps_in_memory, print_via_protection_record, via_protection_stamps
+            stamps_, record_ = via_protection_stamps(dv_, [], pcb_data)
+            apply_stamps_in_memory(stamps_)
+            print_via_protection_record(record_, 'QFN lattice dives')
+        return dt_, dv_, dd_
     if len(group) > 1:
         for r in group:
             for k_ in [k_ for k_ in LAST_RUNGS if k_ == r or k_.startswith(r + '_')]:
                 LAST_RUNGS.pop(k_)
-        got = _group_fanout(ctx, footprint, pcb_data, group, t0)
+        dt, dv, dd = dive(group)
+        got = _group_fanout(ctx, footprint, _with_copper(pcb_data, dt, dv) if dd else pcb_data, group, t0)
         if got is not None:
-            return (jt + list(got[0]), jv + list(got[1]), got[2]) if jv else got
+            for r, ds in dd.items():
+                if r in LAST_PARTS:
+                    LAST_PARTS[r]['dives'] = dict(ds)
+            return (jt + dt + list(got[0]), jv + dv + list(got[1]), got[2])
         for r in group:
             if r != ref:
                 LAST_PARTS.pop(r, None)
             for k_ in [k_ for k_ in LAST_RUNGS if k_ == r or k_.startswith(r + '_')]:
                 LAST_RUNGS.pop(k_)
+    dt, dv, dd = dive([ref])
+    if dd:
+        pcb_data = _with_copper(pcb_data, dt, dv)
     res = _ladder(ctx, pcb_data, ref)
     lat_secs[0] = res['lat_secs']
     if not res['ok']:
+        ctx.dive_pins = {}
         pcb_data = board0
         return stubs(res['fallback'], res['why'])
     # ---- the pairs left to the route: their copper the legs' stubs (qfn_lattice.leave_pairs_to_route)
@@ -2013,9 +2136,10 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
     apply_stamps_in_memory(stamps)
     print_via_protection_record(record, 'QFN lattice')
     _note_laid(ref, res, stubbed, still, rungs_kept, 'the lattice laid the part', round(time.time() - t0, 2), res['lat_secs'],
-               **({'twin_joins': joined} if joined else {}), **({'grid_ends': grid_ends} if grid_ends else {}))
+               **({'twin_joins': joined} if joined else {}), **({'grid_ends': grid_ends} if grid_ends else {}),
+               **({'dives': dict(dd[ref])} if dd.get(ref) else {}))
     from protected_nets import note_qfn_lattice_parts
     note_qfn_lattice_parts(_record(ref, res, stubbed, still, rungs_kept))
     _say(ref)
     failed = list(still)
-    return QF._hole_rule_pass(footprint, board0, (jt + tracks, jv + vias, failed), a.get('via_size'))
+    return QF._hole_rule_pass(footprint, board0, (jt + dt + tracks, jv + dv + vias, failed), a.get('via_size'))
