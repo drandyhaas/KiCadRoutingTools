@@ -2433,6 +2433,77 @@ def router_lessons(last, first, on_field, tried, tried_n):
     return new, walls, boxed
 
 
+def router_rounds_end(keys, relaid, patience=None):
+    """WHETHER THE ROUTER ROUNDS END ON WANT OF PROGRESS after the rounds whose keys are `keys` (router_round_key, in
+    round order), each of which laid the group again where `relaid` says so, and the round that stands so far: (end,
+    that round, counted from 1). They end once `patience` ROUNDS THAT LAID THE GROUP AGAIN, in a row, are no better
+    than the best before them -- the lanes' own limit (whole_route.PATIENCE, where their loop ends, not converging).
+    A round no better is one whose key is not less than the best's (of two alike the earlier stands). A round that
+    only routes, the group not laid again, neither counts nor starts the count again; a better round, of either kind,
+    starts it again. Lessons alone did not end them: each round reserved the nets the round before left open, every
+    round opened others, and the rounds ran until nearly every router net had been reserved -- eight rounds, the five
+    after the one that stood each worse than it, each laying the group again, over an hour of route.py and of the
+    group's lays. Rounds that only route are a few minutes each, and on another board the fourth of four such rounds
+    was the best"""
+    if patience is None:
+        import whole_route as wr
+        patience = wr.PATIENCE
+    best, idle = 0, 0
+    for i in range(1, len(keys)):
+        if keys[i] < keys[best]:
+            best, idle = i, 0
+        elif relaid[i]:
+            idle += 1
+    return idle >= patience, best + 1
+
+
+def take_up_found(board, ways_json):
+    """THE WAYS KEPT FOR A ROUTER ROUND TAKEN UP AGAIN from the round's `board`, every piece of them found there
+    (kept_ways.take_up), and the pieces not found: ([{way, net, layer, start, end} or {way, net, at}]). route.py may
+    rework a held way that lies on a net it routes; such a piece is its copper now, the rest of the ways are still no
+    copper of the board's. Where every piece is found, kept_ways.take_up alone. The pieces are matched as
+    kept_ways.take_up matches them, and it takes up the found ones (a record of them beside `ways_json`)"""
+    import types
+    import kept_ways
+    from kicad_writer import remove_segments_from_content, remove_vias_from_content
+    ways = json.load(open(ways_json))['ways']
+    pcb = parse_kicad_pcb_quiet(board)
+    names = {i: n.name for i, n in pcb.nets.items()}
+    with open(board, encoding='utf-8') as f:
+        txt = f.read()
+    gone_t, gone_v = [], []
+    remove_segments_from_content(
+        txt, [types.SimpleNamespace(start_x=t['start'][0], start_y=t['start'][1], end_x=t['end'][0],
+                                    end_y=t['end'][1], layer=t['layer'], net_id=t['net_id'], width=t['width'],
+                                    way=w, piece=t) for w in ways for t in w['tracks']],
+        net_id_to_name=names, unmatched_out=gone_t, match_width=True)
+    remove_vias_from_content(
+        txt, [types.SimpleNamespace(x=v['x'], y=v['y'], size=v['size'], drill=v['drill'], layers=v['layers'],
+                                    net_id=v['net_id'], way=w, piece=v) for w in ways for v in w['vias']],
+        net_id_to_name=names, unmatched_out=gone_v)
+    if not gone_t and not gone_v:
+        kept_ways.take_up(board, ways_json)
+        return []
+    lost = {id(g.piece) for g in gone_t + gone_v}
+    found = [dict(w, tracks=[t for t in w['tracks'] if id(t) not in lost],
+                  vias=[v for v in w['vias'] if id(v) not in lost]) for w in ways]
+    found_json = os.path.splitext(ways_json)[0] + '.found.json'
+    with open(found_json, 'w', encoding='utf-8') as f:
+        json.dump({'ways': found}, f, indent=1)
+    kept_ways.take_up(board, found_json)
+    return [dict(way=g.way['ball'], net=g.way['net'], layer=g.layer, start=list(g.piece['start']),
+                 end=list(g.piece['end'])) for g in gone_t] + \
+        [dict(way=g.way['ball'], net=g.way['net'], at=[g.x, g.y]) for g in gone_v]
+
+
+def piece_said(p):
+    """a way's piece take_up_found did not find, for the round's log"""
+    if 'at' in p:
+        return f"{p['net']} via ({p['at'][0]:.3f}, {p['at'][1]:.3f})"
+    return (f"{p['net']} {p['layer']} ({p['start'][0]:.3f}, {p['start'][1]:.3f})-"
+            f"({p['end'][0]:.3f}, {p['end'][1]:.3f})")
+
+
 def way_record(base, routed, name):
     """THE WAY the net `name` (its full name) was given on the board `routed` (parsed) over the board `base` (parsed)
     it was routed from, recorded as kept_ways lays a way: {ball (the net's name), net, net_id, tracks, vias, length} --
@@ -2483,6 +2554,12 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
     lesson too, as a ball they wall in is (router_lessons): its way is found on the group's lay, where that plan had
     one, by route.py with that net alone, and kept for the next round as a ball's way out is -- route.py routes round
     it, and it is taken up after; once a net, so the rounds end.
+    THEY END ON WANT OF PROGRESS TOO: once two rounds in a row that laid the group again are no better than the best by
+    router_round_key, the lanes' own limit (router_rounds_end); a round that only routes neither counts nor starts the
+    count again -- every round reserving the nets the round before left open, and every round opening others, ran them
+    until nearly every router net had been reserved, each round laying the group again. A WAY KEPT THAT ROUTE.PY
+    REWORKED -- a held way on a net it routes -- ends nothing: every piece of the ways found again is taken up, the
+    pieces not found are named in the round's log and record (take_up_found), and the rounds go on.
     `one_round`: its first round alone, no lesson drawn (the cheap repair tried before the fab escalation).
     The round that stands is the least by router_round_key: the fewest nets open -- the
     buses' and the router buses' together, and the nets its routes left no way --, then the fewest violations, then
@@ -2575,7 +2652,8 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
     def attempt(r, lay_board, first, alone=None, ways_json=None):
         """round R on the group's board LAY_BOARD: the nets `first` routed alone first (ALONE: that board, already
         routed) and protected, then every router net still open; the WAYS kept on LAY_BOARD (WAYS_JSON, kept_ways'
-        record) taken up from the board that leaves, and their nets' hold lifted"""
+        record) taken up from the board that leaves, and their nets' hold lifted -- every piece found again; one
+        route.py reworked is named (take_up_found) and the rounds go on"""
         cur = lay_board
         if first:
             cur = alone or route(lay_board, os.path.join(work, f'r{r}_first.kicad_pcb'), first, f'r{r}_first')
@@ -2587,12 +2665,12 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
         else:
             copy_(cur, out)
         if ways_json:
-            import kept_ways
-            try:
-                kept_ways.take_up(out, ways_json)
-            except SystemExit as e:
-                log(f'  router round {r}: {e}')
-                mute.append(f'r{r} ways')
+            gone = take_up_found(out, ways_json)
+            if gone:
+                ways_left[r] = [piece_said(p_) for p_ in gone]
+                log(f'  router round {r}: {len(gone)} piece(s) of the ways kept for the round not found again on '
+                    f'{os.path.basename(out)}, route.py\'s copper now: {", ".join(ways_left[r])} -- every other piece '
+                    f'taken up, the rounds go on')
             pro = pro_path_for_board(out)
             nb._set_protected(pro, {n_: v_ for n_, v_ in read_protected_nets(pro).items() if v_ != WAY_HOLD})
         protect(out, nets)
@@ -2743,6 +2821,8 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
     rounds, first, on_field, field_r = [], [], [], field
     ball_ways, tried = [], set()     # (the walled balls' ways kept for route.py's rounds; every ball one was sought for)
     net_ways, tried_n = [], set()    # (...the ways of the nets the routes left none; every such net one was sought for)
+    ways_left = {}                   # (round -> the pieces of its ways route.py reworked, not taken up: take_up_found)
+    laid_again = {}                  # (round -> whether it laid the group again: router_rounds_end counts those)
 
     def made_walls(g, lay_):
         """the balls a round's grade `g` has walled in that the group's lay `lay_` did not wall, on no router bus's
@@ -2759,8 +2839,9 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
                    open=sorted(keys.get(n, n) for n in g['router']['open']), bus_open=len(g['open']),
                    drc=g['drc']['n'], walled=len(g['walled']['walled']), router_walled=list(g['router']['walled']),
                    made_walls=made_walls(g, lay), pockets=list(g['walled'].get('pockets') or ()),
-                   boxed=list(g.get('boxed') or ()), secs_route=round(secs['route']),
-                   secs_lay=round(secs['lay']), board=out)
+                   boxed=list(g.get('boxed') or ()), ways_left=list(ways_left.get(r, ())),
+                   laid_again=bool(laid_again.get(r)), secs_route=round(secs['route']), secs_lay=round(secs['lay']),
+                   board=out)
         rounds.append(rec)
         log(f'route_bus: router round {r}: '
             + ('; '.join(x_ for x_ in (
@@ -2784,6 +2865,7 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
     g1, key1 = graded(1, out1, lay)
     said(1, g1, out1)
     best = dict(key=key1, round=1, out=out1, grade=g1, lay=lay)
+    keys_r = [key1]                  # (each round's key, in order: router_rounds_end)
     r = 1
     while not mute and not one_round:
         new, walls, boxed = router_lessons(rounds[-1], first, on_field, tried, tried_n)
@@ -2884,14 +2966,22 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
                 ball_ways, net_ways, base_r, wj = [], [], lay['out'], None
                 tried.clear()
                 tried_n.clear()
+        laid_again[r] = bool(kept)
         out_r = attempt(r, base_r, [n for n in first if n not in on_field], alone=None if kept else alone,
                         ways_json=wj)
         g_r, key_r = graded(r, out_r, lay)
         said(r, g_r, out_r)
+        keys_r.append(key_r)
         if key_r < best['key']:
             best = dict(key=key_r, round=r, out=out_r, grade=g_r, lay=lay)
         else:
             log(f'  router round {r}: no better than round {best["round"]}, which stands so far')
+        # (...AND THEY END ON WANT OF PROGRESS: the lanes' own limit of rounds in a row no better than the best,
+        # counted of the rounds that laid the group again)
+        if router_rounds_end(keys_r, [bool(laid_again.get(i_)) for i_ in range(1, r + 1)], wr.PATIENCE)[0]:
+            log(f'  router rounds: {wr.PATIENCE} in a row that laid the group again no better than round '
+                f'{best["round"]} -- not converging, they end')
+            break
     if mute:
         log(f'  router: route.py gave no verdict ({", ".join(mute)}: no board, or its run thrown away) -- no lesson drawn, round '
             f'{best["round"]} stands')

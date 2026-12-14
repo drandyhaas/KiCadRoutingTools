@@ -970,7 +970,24 @@ asked all at once (a pad the walls test names already keeps its lesson). Two lef
 both sides of a fine-pitch part left it a way for 28 of its 35 pads (30 of
 34 on the lay); the round graded clean, no rung was laid, and the chain
 shipped seven of that part's nets open
-(`tests/test_622_router_pocket_fill.py`). The parts off an array
+(`tests/test_622_router_pocket_fill.py`). **The rounds end on want of
+progress** (`router_rounds_end`): once two rounds in a row that lay the
+group again are no better than the best by `router_round_key` -- the
+lanes' own limit (`whole_route.PATIENCE`) -- the best stands. A round
+that only routes, the group not laid again, is a few minutes and neither
+counts nor starts the count again (on one run the fourth of four such
+rounds was the best); a better round of either kind starts it again.
+Lessons alone did not end them: every round reserved the nets the round
+before left open and opened others, and on one board the rounds ran to
+eight, the five after the one that stood each worse than it and each
+laying the group again. Ended after the fifth, the same round stands, the
+step's copper and the chain's are identical, and the step took 3574 s
+instead of 6496; on 18 recorded runs of more than one round the same
+round stands. A way kept for a round that route.py reworked (a
+held way on a net it routes) no longer ends the rounds either: every piece
+found again is taken up and the rest named in the round's log and record
+(`take_up_found`, `ways_left`) (`tests/test_622_router_rounds_end.py`).
+The parts off an array
 that are no bus of the step's (`router_buses`: a header, a flash, a
 resistor array sharing a few nets with it) are routed the same way only
 with `BUS_ROUTER=1`. By default they are the chain's: its route step plans
