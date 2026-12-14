@@ -3,7 +3,9 @@
 a pad that already has its surface escape, and says how many it skipped, as
 qfn_fanout.py's JSON_SUMMARY `pads_already_served` does.
 
-Drives the REAL FanoutTab of a headless RoutingDialog, stub escape, every
+Drives the REAL FanoutTab of a headless RoutingDialog, stub escape (the
+stub fanout named on both fronts: the default, auto, lays the lattice on this
+board's inner layers), every
 net of kicad_files/tigard.kicad_pcb's U3, on the board qfn_fanout.py wrote
 for the same part (the CLI's lap 1): the tab lays no track and no via, its
 surface-fan ledger names all 48 pads served, as the CLI's own second lap
@@ -100,6 +102,12 @@ def main():
     sys.path.insert(0, os.path.join(REPO, 'py_router'))
     sys.path.insert(0, os.path.join(REPO, 'py_tools'))
     sys.path.insert(0, os.path.join(REPO, 'tests', 'gui_parity'))
+    # The stub escape is this gate's subject: the default method, auto, lays
+    # the part's lattice on this board's inner layers, so both fronts name the
+    # stub fanout -- the CLI by --method, the tab (it has no method control)
+    # through the knob the engine reads in-process.
+    import env_knobs
+    env_knobs.QFN_METHOD = 'stubs'
     app = wx.App(False)  # noqa: F841
     wx.Log.SetActiveTarget(wx.LogStderr())
 
@@ -114,7 +122,7 @@ def main():
         subprocess.run([py, os.path.join(REPO, 'py_router', 'copy_board.py'), BOARD, b0],
                        check=True, capture_output=True)
         cli = [py, '-X', 'utf8', os.path.join(REPO, 'py_router', 'qfn_fanout.py')]
-        tail = ['--component', REF]
+        tail = ['--component', REF, '--method', 'stubs']
         subprocess.run(cli + [b0, '--output', b1] + tail, check=True, capture_output=True)
         out = subprocess.run(cli + [b1, '--output', b2] + tail, check=True,
                              capture_output=True, text=True).stdout

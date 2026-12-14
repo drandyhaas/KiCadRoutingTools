@@ -22,6 +22,8 @@ T2 THE HAND-OFF: bus_handoff reads the record (`teeth`), served_pair_legs leaves
    and A and B are not handed on, so the pair step still routes them.
 T3 THE PAIR STEP GOES ON: route_diff on the teeth board routes B coupled from its tooth; on the field as the bus step
    left it (B's dog-bones stacked a pitch apart) it does not.
+T4 ONLY A SERVED ARRAY: on the board as the step was given it (a group that laid nothing), no tooth is laid, the record
+   names the array unserved, and the hand-off reads it as not served, so the chain fans it out.
 """
 import contextlib
 import io
@@ -226,6 +228,21 @@ def main():
           f'T2: the re-fan takes up only the pair with no tooth (got {legs})')
     check(not set(h['nets']) & {'SA_P', 'SA_N', 'SB_P', 'SB_N'},
           'T2: the pairs with teeth are not handed on, so the pair step still routes them')
+
+    # ---- T4
+    if sp is not None:
+        none_b = os.path.join(work, 'teeth_none.kicad_pcb')
+        with contextlib.redirect_stdout(io.StringIO()):
+            rec4 = sp.lay_teeth(pre, none_b, before=pre, arrays=['U1'],
+                                sizes=dict(clearance=CLEAR, track_width=TRACK, via_size=VIA, via_drill=DRILL),
+                                log=lambda *a, **k: None)
+        check(not rec4['teeth'] and rec4.get('board') is None and rec4.get('unserved') == ['U1'],
+              f"T4: a step that laid nothing on the array lays no tooth there, and the record names it unserved "
+              f"(teeth {[t['legs'] for t in rec4['teeth']]}, unserved {rec4.get('unserved')})")
+        h4 = ar.bus_handoff(pre, none_b if rec4.get('board') else pre, ['U1'],
+                            summary={'pair_teeth': rec4['teeth']})
+        check(not h4['served'],
+              f"T4: the hand-off then reads the array as not served, so the chain fans it out (served {h4['served']})")
 
     # ---- T3
     def route(board, tag):

@@ -62,8 +62,10 @@ def check(label, ok, detail=''):
 
 
 def fan(inp, out, *extra):
+    # (the stub fanout's method named: the default, auto, lays the lattice on a board with inner copper layers)
     r = subprocess.run([sys.executable, '-X', 'utf8', 'py_router/qfn_fanout.py',
-                        inp, '--component', 'U1', '--output', out] + list(extra),
+                        inp, '--component', 'U1', '--output', out, '--method', 'stubs']
+                       + list(extra),
                        cwd=ROOT, capture_output=True, text=True, encoding='utf-8',
                        errors='replace', timeout=600)
     log = r.stdout + r.stderr

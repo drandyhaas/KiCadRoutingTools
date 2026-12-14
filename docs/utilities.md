@@ -2683,7 +2683,10 @@ See [bga_fanout/README.md](../py_router/bga_fanout/README.md) for detailed docum
 
 ## QFN/QFP Fanout Generator (`qfn_fanout.py`)
 
-Generates stub tracks for QFN/QFP package fanout.
+Generates the escape copper for a QFN/QFP part: by default (`--method auto`)
+the part's lattice on a board with inner copper layers and the stub fanout on
+a board without one -- see
+[QFN Fanout](../py_router/qfn_fanout/README.md#the-lattice-method---method-lattice).
 
 ### Usage
 
@@ -2692,6 +2695,10 @@ python3 py_router/qfn_fanout.py input.kicad_pcb --output output.kicad_pcb --comp
 
 Options:
   --component, -c     Component reference (auto-detected if not specified)
+  --method            auto (default: the lattice on a board with a copper layer
+                      between its outer two, the stub fanout on a board without
+                      one), stubs or lattice (force one); default the
+                      KICAD_QFN_METHOD knob, else auto
   --output, -o        Output PCB file (default: kicad_files/qfn_fanout_test.kicad_pcb)
   --layer, -l         Routing layer (default: the layer the component is mounted on)
   --width, --track-width, -w  Track width in mm (default: 0.1)

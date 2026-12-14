@@ -86,6 +86,53 @@ the pin entry narrows. When no such route exists the edge fails at the power wid
 than shipping a thin trunk, and the log says so: `Neck-down refused (--escalation off)`
 with the edge's span, and a hint naming the allowance instead of advising a smaller track.
 
+## Trunk First: Pads That Carry No Current
+
+A power net's width request is for its current, and not every pad on the net
+carries any: a current-sense input, a divider's top, a pull-up, an enable tied
+to the rail. For a power net asked wider than the layer's routing width, the
+route step judges each pad by the same power analysis the `/analyze-power-nets`
+skill runs (`py_router/power_paths.py`, which `py_tools/analyze_power_paths.py`
+re-exports -- one source, no second heuristic):
+
+- the multipoint MST is built over the pads that carry current first (the
+  TRUNK), each trunk edge landing on such a pad, and the trunk is routed at the
+  net's width before anything else of the net;
+- a component whose every pad carries none hangs off the trunk as a BRANCH,
+  routed after it at the net's default width (its class's, else the layer's),
+  and no trunk edge launches from branch copper;
+- the `power_widths` disclosure (and `board_score`'s `requested_under`)
+  measures branch copper apart, as `branch_mm`, and never counts it under
+  width. Branch copper is found on the shipped board (`routing_common.
+  branch_segment_ids`): the copper whose every path leads only to such pads.
+
+When unsure, a pad carries current. A pad carries none only when the analysis
+says so: a SHUNT part (a resistor, a filter cap) whose other nets carry no
+current; a pin the board types as a signal pin (an `input`, `output`,
+`bidirectional` ... pintype whose pin function names no supply or ground); or a
+pad of a part the agent classified whose named nets leave it out. A pad with no
+pin metadata, a pass-through or an unknown part always carries current, and so
+does a pull-up to such a pad. On a board with no pin metadata the automatic
+classification therefore decides little; the skill's classification decides
+the rest: its last step records it in the board's records (`power_roles` and
+`net_current_ma` in `kicad_routing_tools`, carried down a chain by the
+project copy), and every route step reads it. Each judged pad is named in the
+log: `Power trunk first: N pad(s) carry no current ...`.
+
+## No Tracks Beside a Pour
+
+A route step lays a poured net's tracks where the pour is cut at the time;
+later copper (a straightened staircase, a rip) can open the pour again, and the
+board would then ship tracks under the asked width that only crowd a pour
+already joining their ends. At the end of every route step (both fronts, on
+the board it ships) `pcb_modification.prune_pour_redundant_tracks` removes the
+runs of track this step laid on a layer where their net pours, inside that
+pour, whose removal leaves the net joined exactly as before -- held to the
+joins KiCad's fill is sure to make (#1581: KiCad's own fill when installed,
+else a conservative model), never to a pour that is not really there. Input,
+locked and sense-held copper is never removed. The log says
+`Pour-redundant tracks (end of run): removed N segment(s) ...`.
+
 ## AI-Powered Power Net Analysis
 
 Use the `/analyze-power-nets` Claude Code skill for AI-powered datasheet lookup and component analysis. This is the recommended approach as it catches mislabeled power pins and provides current-based track width recommendations.
