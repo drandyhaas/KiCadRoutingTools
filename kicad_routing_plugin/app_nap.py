@@ -43,7 +43,7 @@ def _say(what):
             pass
 
 
-def _runtime():
+def _objc_rt():
     """(objc, msg) -- msg(obj, selector, *args, argtypes=(), restype=c_void_p) -- or None off macOS or where the
     runtime cannot be loaded (said once)."""
     global _RT
@@ -84,7 +84,7 @@ def _runtime():
 def begin(reason='KiCad Routing Tools: a long job'):
     """Hold an activity: the token for `end`, or None (not macOS, or it could not be had -- said once)."""
     global ACTIVE
-    rt = _runtime()
+    rt = _objc_rt()
     if rt is None:
         return None
     try:
@@ -112,7 +112,7 @@ def end(token):
     global ACTIVE
     if not token:
         return
-    rt = _runtime()
+    rt = _objc_rt()
     if rt is None:
         return
     try:
