@@ -1939,6 +1939,21 @@ python3 py_router/route_movie.py step1.kicad_pcb step2.kicad_pcb final.kicad_pcb
 - `--size` (default 1000 px), `--fps` (default 12), `--theme` (default `dark`).
 - `--max-frames` (default 2400) — past that many router events, several share
   a frame.
+- `--sound` — the movie with a sound track (`awx/film_sound.py`, over
+  `awx/whole_movie_sound.py`, the whole-route film's sound): each step announced
+  (its name and, from its trace, its router events), a tick for each track laid,
+  a blip for a restore, a snap for a rip, a pluck as each net of an untraced step
+  lands, a bell at each new stage, and the whole-route film's music under it,
+  ducked under the voice and brought to -16 LUFS. Each step holds its last frame
+  until its line is spoken. Needs ffmpeg, numpy and scipy and an `.mp4` output;
+  `--voice` picks the voice (default Kokoro-82M's `kokoro:am_puck`, installed into
+  the cache on first use and run offline, or a macOS `say` voice).
+
+`awx/film_sound.py`'s `SoundFilm` gives any film drawn frame by frame the same
+treatment: set `film.caption` to start a scene (its line, from a
+`{caption: words}` dict, spoken from its start, the previous scene's last frame
+held until its own line is done), `film.cue(kind, x)` for an effect at the
+present frame, `film.add(img)` for frames, and `close()` for the mix.
 
 ## Placement Movie (`place_movie.py`)
 
