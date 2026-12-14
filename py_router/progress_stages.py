@@ -177,9 +177,9 @@ def parse_line(line):
 def line_callback(stream=None, interval=0.25):
     """The progress_callback a CLI main hands its engine: with the KICAD_PROGRESS_LINES knob on -- a front-end running
     the CLI as a child sets it (the Autorouter tab, the Fanout tab's lattice child) -- each report a format_line line on
-    stdout, flushed -- a counted report at most every ``interval`` seconds unless its total changed (a new loop), a
-    fraction report as it comes (its Stages throttles it already); without the knob None, and the run prints what it
-    always printed."""
+    stdout, flushed -- a counted report at most every ``interval`` seconds unless its total changed (a new loop); an
+    uncounted one (a stage's name) and a fraction report (its Stages throttles it already) as they come; without the
+    knob None, and the run prints what it always printed."""
     import env_knobs
     if not getattr(env_knobs, 'PROGRESS_LINES', False):
         return None
@@ -191,7 +191,7 @@ def line_callback(stream=None, interval=0.25):
 
     def cb(current, total, label=''):
         now = time.monotonic()
-        if not is_fraction(total) and total == last['total'] and now - last['t'] < interval:
+        if total and not is_fraction(total) and total == last['total'] and now - last['t'] < interval:
             return
         last['t'], last['total'] = now, total
         try:

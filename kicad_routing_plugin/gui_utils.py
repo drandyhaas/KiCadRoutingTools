@@ -152,6 +152,36 @@ def progress_view(current, total, label):
     return pct, f"{label} ({current}/{total})"
 
 
+#: A worker's status line unchanged this long (seconds) shows how long it has
+#: been unchanged (tick_stage_clock).
+STAGE_CLOCK_AFTER = 3.0
+
+
+def tick_stage_clock(owner, status_text):
+    """A running worker's status line, from the tab's poll: where it has said
+    the same thing for STAGE_CLOCK_AFTER seconds or more -- one search, a zone
+    refill, a board read, work no engine counts -- the seconds it has, after
+    it ('... - 12 s'), so the line shows the run alive and how long this stage
+    has run. The engine's next report replaces it. State on OWNER (the tab).
+    Guarded: it never breaks the poll."""
+    try:
+        import time
+        cur = status_text.GetLabel()
+        now = time.monotonic()
+        st = getattr(owner, '_stage_clock', None)
+        if st is None or cur != st[2]:
+            owner._stage_clock = [cur, now, cur]
+            return
+        n = int(now - st[1])
+        if n >= STAGE_CLOCK_AFTER:
+            text = f"{st[0]} - {n} s"
+            if text != st[2]:
+                status_text.SetLabel(text)
+                st[2] = text
+    except Exception:                                       # noqa: BLE001
+        pass
+
+
 def ui_thread_status(status_text, progress_bar, message, percent=None):
     """Show `message` for work running ON the wx main thread.
 

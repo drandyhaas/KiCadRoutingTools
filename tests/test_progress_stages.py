@@ -23,6 +23,9 @@ mechanism, progress_callback(current, total, label) -- and gui_utils.progress_vi
 10. PROGRESS LINES (a CLI run as a front-end's child): line_callback is None without the KICAD_PROGRESS_LINES knob;
    with it each report is a KRT_PROGRESS line that parse_line reads back exactly, a fraction report's total WHOLE
    again; any other line parses to None; child_run.ProgressTail follows a log file across partial writes.
+11. THE STAGE CLOCK (gui_utils.tick_stage_clock, a tab's poll while its worker runs): a status line unchanged for
+   STAGE_CLOCK_AFTER seconds shows the seconds after it ('... - 4 s'), counting on; the engine's next line replaces it
+   and the count starts again.
 """
 import os
 import sys
@@ -201,6 +204,48 @@ def main():
     check("nothing new: no change", not pt.poll())
     os.environ.pop('KICAD_PROGRESS_LINES', None)
     env_knobs.refresh()
+
+    print("11. the stage clock")
+    from kicad_routing_plugin import gui_utils
+
+    class Label:
+        def __init__(self, s_):
+            self.s = s_
+
+        def GetLabel(self):
+            return self.s
+
+        def SetLabel(self, s_):
+            self.s = s_
+
+    class Tab:
+        pass
+    real_mono = gui_utils.__dict__.get('time')
+    import time as _t
+    _t_mono = _t.monotonic
+    _t.monotonic = clock
+    try:
+        tab, lab = Tab(), Label('Plane finalize: KiCad-oracle round 1...')
+        gui_utils.tick_stage_clock(tab, lab)
+        clock.t += 1
+        gui_utils.tick_stage_clock(tab, lab)
+        check("under STAGE_CLOCK_AFTER: the line as the engine said it", lab.s == 'Plane finalize: KiCad-oracle round 1...',
+              lab.s)
+        clock.t += 3
+        gui_utils.tick_stage_clock(tab, lab)
+        check("past it: the seconds after it", lab.s == 'Plane finalize: KiCad-oracle round 1... - 4 s', lab.s)
+        clock.t += 2
+        gui_utils.tick_stage_clock(tab, lab)
+        check("counting on", lab.s == 'Plane finalize: KiCad-oracle round 1... - 6 s', lab.s)
+        lab.SetLabel('GND (3/9)')
+        clock.t += 1
+        gui_utils.tick_stage_clock(tab, lab)
+        clock.t += 1
+        gui_utils.tick_stage_clock(tab, lab)
+        check("the engine's next line replaces it, the count starts again", lab.s == 'GND (3/9)', lab.s)
+    finally:
+        _t.monotonic = _t_mono
+    del real_mono
 
     print()
     if FAILS:

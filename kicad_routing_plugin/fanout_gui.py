@@ -1910,6 +1910,9 @@ class FanoutTab(wx.Panel):
         if self._fanout_thread is not None and self._fanout_thread.is_alive():
             if self._cancel_requested:
                 self.status_text.SetLabel("Cancelling...")
+            else:
+                from .gui_utils import tick_stage_clock
+                tick_stage_clock(self, self.status_text)
             wx.CallLater(100, self._poll_operation, apply_kw, kind)
         else:
             self._on_operation_complete(apply_kw, kind)
@@ -2579,6 +2582,9 @@ class FanoutTab(wx.Panel):
                 self._fanout_status(ln.strip())
         self._lattice_lines.extend(ln for ln in lines if parse_line(ln) is None)
         if not done:
+            if not self._cancel_requested:
+                from .gui_utils import tick_stage_clock
+                tick_stage_clock(self, self.status_text)
             wx.CallLater(self.LATTICE_POLL_MS, self._poll_lattice)
             return
         self._lattice_child = None

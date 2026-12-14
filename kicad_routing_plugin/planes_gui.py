@@ -1348,6 +1348,9 @@ class PlanesTab(wx.Panel):
         if self._routing_thread and self._routing_thread.is_alive():
             if self._cancel_requested:
                 self.status_text.SetLabel("Cancelling...")
+            else:
+                from .gui_utils import tick_stage_clock
+                tick_stage_clock(self, self.status_text)
             wx.CallLater(100, self._poll_operation)
         else:
             self._on_operation_complete()

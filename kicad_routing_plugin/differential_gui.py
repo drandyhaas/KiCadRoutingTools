@@ -1231,6 +1231,9 @@ class DifferentialTab(wx.Panel):
             # Check if cancel was requested
             if self._cancel_requested:
                 self.status_text.SetLabel("Cancelling... (waiting for current operation)")
+            else:
+                from .gui_utils import tick_stage_clock
+                tick_stage_clock(self, self.status_text)
             # Still running, poll again
             wx.CallLater(100, self._poll_routing)
         else:

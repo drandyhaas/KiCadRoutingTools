@@ -4339,6 +4339,10 @@ class RoutingDialog(wx.Dialog):
         """Poll for routing thread completion AND results application."""
         if (self._routing_thread and self._routing_thread.is_alive()) \
                 or getattr(self, '_apply_pending', False):
+            if self._routing_thread and self._routing_thread.is_alive() \
+                    and not self._cancel_requested:
+                from .gui_utils import tick_stage_clock
+                tick_stage_clock(self, self.status_text)
             wx.CallLater(100, self._poll_routing)
         else:
             self.route_btn.Enable()

@@ -348,9 +348,9 @@ class QfnLanes:
                     dests[p.pad_number] = (e_[1], e_[2])
         R = RE.QfnArray(pcb, ref, self.layers, rules, (0.0, 0.0), geo=geo, dests=dests if GROW_TOWARD else None, partners=partners,
                         lanes=None if only is None else set(only), held=only is not None, box=box, held_tracks=held_tracks,
-                        progress=None if progress is None else (lambda at, what: self._tick(at, 'preparing the lattice', what)))
+                        progress=None if progress is None else (lambda at, what: self._tick(at, 'preparing the lattice: ' + what)))
         self.R = R
-        self._tick(0.6, 'preparing the lattice', 'the lanes and their destinations')
+        self._tick(0.6, 'preparing the lattice: the lanes and their destinations')
         # ---- the lanes: each signal pin with a pad of its net on another part
         self.pad, self.dest, self.nid = {}, {}, {}
         for p in R.pads:
@@ -430,7 +430,7 @@ class QfnLanes:
                         self.flat_vban.setdefault(q_, set()).add(self.nid[k])
             self.flat_front -= {R.ball[self.pad[k].pad_number] for k in self.lanes}
         self.held, self.face_plan, self.held_way, self.plan_why = {}, {}, {}, {}
-        self._tick(0.7, 'preparing the lattice', 'the faces and the rails')
+        self._tick(0.7, 'preparing the lattice: the faces and the rails')
         if SHORT_FACE_PLAN:
             self.plan_short_faces(pcb, rules)
         bus_pads = {(ref, self.pad[k].pad_number) for k in list(self.lanes) + list(self.flat)}
@@ -448,7 +448,7 @@ class QfnLanes:
             for key_ in [k_ for k_ in (getattr(R, 'cutout', None) or {}) if R.others.get(k_, (None,))[0] in plane_nets]:
                 R.others.pop(key_, None)
                 R.cutout.pop(key_, None)
-        self._tick(0.85, 'preparing the lattice', 'the boundary and the targets')
+        self._tick(0.85, 'preparing the lattice: the boundary and the targets')
         R.s_of, R.toward, R.P = LG.ring(R)
         R.s = {n: R.s_of(R.xy(n)) for i in range(R.ni) for j in range(R.nj) for n in [(i, j)] if R.edge(n)}
         R.face_of = {n: R.face(n) for n in R.s}
@@ -1934,7 +1934,7 @@ class QfnLanes:
         self.order = order
         n0 = FL.N_ROUTE[0]
         # (the other nets' ways first -- a rail's to its cap -- on the bare array, as solve_array lays them)
-        self._tick(0.0, 'laying', 'the rails\' ways first')
+        self._tick(0.0, 'laying: the rails\' ways first')
         self.walled0 = R.walled0 = [key for key in sorted(R.others) if key not in R.routes and not self.escape(key)]
         for i_, k in enumerate(order):
             self._tick(PROG_LAY[0] * i_ / len(order), 'laying', f'lanes {i_}/{len(order)}')
