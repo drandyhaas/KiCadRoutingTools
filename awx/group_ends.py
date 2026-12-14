@@ -2763,7 +2763,8 @@ def qfn_berths(st, pcb):
             tracks, _vias, failed = generate_qfn_fanout(
                 foot, bare, net_filter=full, layer=foot.layer, track_width=rl.fan_track, clearance=rl.clearance,
                 grid_step=rl.grid, escape_method='stub', via_size=bd.VIA_SIZE, via_drill=bd.VIA_DRILL,
-                net_clearances={}, clearance_ceiling=rl.clearance, board_edge_clearance=edge_)
+                net_clearances={}, clearance_ceiling=rl.clearance, board_edge_clearance=edge_,
+                method='stubs')  # the berth is read off a stub fanout's stubs, whatever the QFN default
         by_net = collections.defaultdict(list)
         for t_ in tracks:
             by_net[t_['net_id']].append((tuple(t_['start']), tuple(t_['end']), t_['layer']))

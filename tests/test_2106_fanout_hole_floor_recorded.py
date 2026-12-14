@@ -222,7 +222,7 @@ def arm_c_to_f(tmp):
     shutil.copyfile(QFN_BOARD, qsrc)
     qout = os.path.join(tmp, 'qfn', 'out.kicad_pcb')
     r = run_check([sys.executable, '-X', 'utf8', os.path.join(ROOT, 'py_router', 'qfn_fanout.py'),
-                   qsrc, '--component', 'U2', '--output', qout], accept=True)
+                   qsrc, '--component', 'U2', '--method', 'stubs', '--output', qout], accept=True)
     qsum = json_line(r.stdout, 'JSON_SUMMARY') or {}
     qrule = project_rule(qout)
     ok("the qfn stub run placed no via (the control's premise)",
