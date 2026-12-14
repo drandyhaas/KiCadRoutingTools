@@ -2001,9 +2001,12 @@ The stub fanout is its backup, part by part: a part the lattice cannot model
 clear the board (its copper dropped), and a via span all take the stub fanout
 as `--method stubs` would; the lanes the lattice leaves with no way get the stub
 fanout for their nets alone, kept where each net's stubs clear the lattice's
-copper. The step's `--nets`, `--grid-step`, `--escape-method`,
-`--allow-via-in-pad`, `--power-nets` and `--layer` are the stub fanout's and
-are not read; the step names the ones it was given. `--extension` is a floor on
+copper. The step's `--nets`, `--escape-method`, `--allow-via-in-pad`,
+`--power-nets` and `--layer` are the stub fanout's and are not read; the step
+names the ones it was given. Its `--grid-step` is read: every lane's tip off
+that grid moves onto the nearest grid point whose short jog clears
+(`lattice_method._grid_tips`; a pair's two flush stubs as one), and the tips
+left off it are published as the stub fanout's are (`off_grid_ends`). `--extension` is a floor on
 how far past the pads the boundary stands (QfnArray's `extension` rule). A part the
 lattice laid is recorded (`qfn_lattice_parts` in the board's records), and a
 later `qfn_fanout` step on it lays nothing. A part and its satellite (another

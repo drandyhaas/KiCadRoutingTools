@@ -321,9 +321,25 @@ out.
 A part the lattice laid is recorded (`kicad_routing_tools.qfn_lattice_parts`,
 carried down the chain with the project and the board), and a later
 `qfn_fanout` step on that part lays nothing. The stub fanout's own settings
-(`--nets`, `--grid-step`, `--escape-method`, `--allow-via-in-pad`,
-`--power-nets`, `--layer`) are not read; the step says which it was given
-(`lattice_ignored`). `--extension` is read as a floor on how far past the pads
+(`--nets`, `--escape-method`, `--allow-via-in-pad`, `--power-nets`,
+`--layer`) are not read; the step says which it was given
+(`lattice_ignored`).
+
+**The lanes end on `--grid-step`, as the stubs do.** The lattice runs on a
+lattice of its part's own pitch, so its lanes end off the route's grid, and the
+route reaches such an end only by a connector from the grid point beside it.
+So every tip of the lattice's copper -- an end of its tracks no other copper of
+its net meets (`qfn_fanout.copper_tips`) -- off the grid moves onto the grid
+point nearest it, within one grid step: the track runs on as laid to two grid
+steps short of the tip and a straight jog takes it to the point, kept where it
+clears the board, the rest of the copper and every other jog at the clearance
+each lane was laid at (and the board's `.kicad_dru` rules), in no pad of its
+net (`lattice_method._grid_tips`). The two stubs of a pair left to the route
+cut flush move as one, to points at one depth. A tip no grid point near clears
+keeps its end. The tips the step leaves off the grid, the stubs its lanes with
+no way took included, are read off the copper laid and published as the stub
+fanout publishes them: JSON_SUMMARY `off_grid_ends` ("U1.5"), and per part
+`fanout_paths`' `grid_ends` (`grid_step`, `moved`, `off`). `--extension` is read as a floor on how far past the pads
 the lattice's boundary stands. Each part's path is printed
 (`QFN_FANOUT_PATH U1: lattice -- ...`) and published in JSON_SUMMARY
 `fanout_paths`: `lattice`, `lattice+stubs`, `stubs` with its `fallback`
