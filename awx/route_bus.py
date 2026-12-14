@@ -910,6 +910,9 @@ def _route_buses(board, out, work, buses, k, rounds, inproc, log, json_out, feed
                     step_out, step_json, sj_ = _supply_ties(
                         cur, step_out, step_json, sj_, grp, log,
                         chain=dict(pre=board, buses=[b_ for g_ in groups.values() for b_ in g_], sizes=sizes))
+                # ...AND THE POCKETS THE LANES LEAVE WITH FEWER WAYS OUT THAN NETS, their poured pads tied inside
+                # them (_pocket_ties): the walls tests ask each pad alone, and a way out serves one net
+                step_out, step_json, sj_ = _pocket_ties(cur, step_out, step_json, sj_, grp, log, sizes)
             codes.append(code)
             for r_ in got or [dict(src=s, dest=g_[1], exit=None, grade=None, summary=None) for g_ in grp]:
                 runs.append(dict(src=r_['src'], dest=r_['dest'], exit=1 if r_['exit'] is None else r_['exit'],
@@ -2146,6 +2149,164 @@ def _cut_ties(board, step_out, step_json, sj, grp, log, sizes):
             return out_b, js_new, sj_new
     log(f'route_bus: supply cuts: no tie left the board clean ({int(time.time() - t0)} s) -- the fab escalation')
     return None
+
+
+def _pocket_ties(board, step_out, step_json, sj, grp, log, sizes):
+    """THE POCKETS A GROUP'S LANES LEAVE WITH FEWER WAYS OUT THAN NETS, ANSWERED (pocket_ways), once its supply ties
+    stand: on the group's board STEP_OUT (its summary SJ; BOARD the board the group came in with), each part beside
+    its arrays whose bare pads on one layer, of two or more nets, cannot all have a way out at once AT THE SIZES THE
+    CHAIN ROUTES AT (pocket_ways.full: a gap a track wide is one net's way, a via site one net's) has the pad of its
+    POURED net tied inside the pocket -- a stub and a via to its pour, the other nets' ways out held while it is
+    searched (pocket_ways.tie) -- so the way out is the pad's whose net has no pour, AND THAT WAY IS LAID FOR IT, a
+    track of its own layer to the first place past the gap a via of the chain's fits (pocket_ways.way_out: the
+    chain's search does not take a gap that is an exact fit, and the step's own walls test, which asks the search's
+    question, names the pad walled in once the tie stands on the pocket's one via site). The step's walls tests ask
+    each pad alone, at the fab ladder's finest rung, and pass such a part: each pad has its way, the same one.
+    Handed on so, the chain's route step gives that way to whichever net it asks first, and the other ships open.
+
+    At the sizes the group stands at, then on each rung of the fab ladder below them FOR THOSE TIES ALONE, the
+    project's minimums lowered to what they draw (field_ties.floors_to_drawn) -- as the supply cuts' ties are laid
+    (_cut_ties): a pocket over-full at the chain's via has by that reading no place for one inside.
+
+    KEPT, a rung at a time, where the board then grades no worse (board_grade: no more nets open, no more violations,
+    nothing more walled in -- what a tie walls answered by the ties' own gate, _tie_gate) and fewer pads are left
+    with no way. A POCKET STILL OVER-FULL IS NAMED WALLED IN: its pads with no way at the chain's sizes join the
+    grade's `walled` (and `full`, apart). Returns (OUT, its summary's path, its summary): the tied board's, its
+    summary the group's with the new `grade` and `pocket_ties` {pockets, tied, rung, tracks, vias, full, secs};
+    STEP_OUT's own where no pocket is over-full"""
+    import field_ties
+    import pocket_ways
+    from coherent_nets import net_keys
+    from copy_board import copy_board
+    t0 = time.time()
+    g0 = sj['grade']
+    bus = [(r_['src'], r_['dest'].split('+'), sorted(_bus_nets(r_) or ())) for r_ in sj.get('buses') or ()]
+    router = [(b_['src'], b_['dest'].split('+'), b_['nets']) for b_ in (sj.get('router') or {}).get('buses') or ()]
+    names_ = sorted({n_ for _s, _d, ns_ in bus for n_ in ns_})
+    refs = sorted({r_ for s_, ds_, _n in bus for r_ in [s_] + list(ds_)})
+    rules0, _sz = _standing_sizes(board, sj, sizes)
+    rung0 = (rules0.track, rules0.via_size, rules0.clearance)
+    rank = lambda g_: (len(g_['open']) + len((g_.get('router') or {}).get('open') or ()),       # noqa: E731
+                       math.inf if g_['drc']['n'] is None else g_['drc']['n'], len(g_['walled']['walled']))
+
+    def ask(path):
+        """the pockets of the board at `path` that hold more nets than they have ways out, at the chain's sizes"""
+        pcb = parse_kicad_pcb_quiet(path)
+        keys = net_keys(pcb)
+        by = {n_.name: n_.name for n_ in pcb.nets.values() if n_.name}
+        by.update({keys.get(n_.name, n_.name): n_.name for n_ in pcb.nets.values() if n_.name})
+        with _installed(rules0):
+            return pocket_ways.full(pcb, path, refs, sorted({by.get(n_, n_) for n_ in names_}), rung0)
+
+    def said(pk):
+        return (f"{pk['ref']} on {pk['layer']} -- " + ', '.join(f"{nm.split('/')[-1]} ({', '.join(ps)})"
+                                                               for nm, ps in sorted(pk['nets'].items()))
+                + f": a way for {len(pk['served'])} of its {len(pk['nets'])} nets")
+    full0 = ask(step_out)
+    if not full0:
+        return step_out, step_json, sj
+    at0 = f'track {rung0[0]} via {rung0[1]} clearance {rung0[2]}'
+    log(f'route_bus: pockets: {len(full0)} part(s) whose pads have fewer ways out than nets at {at0} (the sizes the '
+        f'chain routes at): ' + '; '.join(said(pk) for pk in full0))
+    stem = step_out[:-len('.kicad_pcb')]
+    out_b, js_new = stem + '.pockets.kicad_pcb', stem + '.pockets.summary.json'
+    _r, _pol, rungs = _ladder(board, sizes)
+    i0 = int((sj.get('escalation') or {}).get('kept') or 0)
+    kept_t, kept_v, kept, kept_at, g_kept, now = [], [], {}, None, None, full0
+    stands = False          # (whether OUT holds exactly the ties kept)
+    for i, rr in [(i0, rules0)] + [(i0 + 1 + j, rr) for j, rr in enumerate(rungs[i0:])]:
+        todo = [pk for pk in now if pk['poured']]
+        if not todo:
+            break
+        at_ = f'track {rr.fan_track} via {rr.via_size}/{rr.via_drill} (rung {i})'
+        with contextlib.redirect_stdout(io.StringIO()):
+            copy_board(step_out, out_b)
+        field_ties.relay(out_b, kept_t, kept_v)
+        stands = False
+        tracks, vs, laid, led = [], [], {}, {}
+        with _installed(rr):
+            a = field_ties._load(out_b)
+            filled = field_ties._pours(out_b)
+            for pk in todo:
+                got = pocket_ways.tie(a, pk, filled, rules0.track, rules0.via_size, rules0.via_drill)
+                for k_, why in sorted(got['none'].items()):
+                    log(f'route_bus: pockets: {k_} -- no tie inside its pocket at {at_}: {why}')
+                if not got['tied'] or got['none']:
+                    continue                # (nothing of a pocket is laid until its every poured pad has its tie)
+                # ...AND THE WAY OUT LAID FOR THE PADS IT IS LEFT TO (pocket_ways.way_out), at the sizes the group
+                # stands at, else at this rung's
+                grow = rules0.via_size + rules0.clearance
+                with _installed(rules0):
+                    w = pocket_ways.way_out(got['board'], pk, filled, grow)
+                if w['none']:
+                    w = pocket_ways.way_out(got['board'], pk, filled, grow)
+                for k_, why in sorted(w['none'].items()):
+                    log(f'route_bus: pockets: {k_} -- no way out of its pocket laid at {at_}: {why}')
+                a = w['board']
+                tracks, vs = tracks + list(got['tracks']) + list(w['tracks']), vs + list(got['vs']) + list(w['vs'])
+                laid.update(got['tied'])
+                led.update(w['joined'])
+        if not (tracks or vs):
+            continue
+        field_ties.relay(out_b, tracks, vs)
+        all_t, all_v = kept_t + tracks, kept_v + vs
+        field_ties.floors_to_drawn(out_b, all_t, all_v)
+        base = g_kept or g0
+        worse = lambda g_: rank(g_) > rank(base) or \
+            bool(set(g_['walled']['walled']) - set(base['walled']['walled']))      # noqa: E731
+        with _installed(rules0):
+            g = board_grade(board, out_b, bus, os.path.join(os.path.dirname(step_out), 'pockets'),
+                            log=lambda *a_: None, tag=f'pockets{i}', field=sj.get('field'), router=router)
+        told = []
+        for lap_ in range(TIE_LAPS):
+            if not worse(g):
+                break
+            # (WHAT A TIE CUT OFF OR WALLED IN, ANSWERED BY THE MEASURE THAT NAMED IT: the ties' own gate)
+            with _installed(rr):
+                all_t, all_v, did = _tie_gate(board, step_out, out_b, all_t, all_v, g, g0, names_)
+            if not did:
+                break
+            told += did
+            field_ties.floors_to_drawn(out_b, all_t, all_v)
+            with _installed(rules0):
+                g = board_grade(board, out_b, bus, os.path.join(os.path.dirname(step_out), 'pockets'),
+                                log=lambda *a_: None, tag=f'pockets{i}g{lap_}', field=sj.get('field'), router=router)
+        after = ask(out_b) if (all_t or all_v) else now
+        left = lambda pks: {k_ for pk in pks for k_ in pk['pads']}      # noqa: E731
+        line = (f'{", ".join(sorted(laid))} tied inside its pocket at {at_}'
+                + (f', {", ".join(sorted(led))} given its way out of it' if led else '')
+                + f' -- {len(tracks)} tracks, {len(vs)} vias '
+                f'({", ".join(f"{k_} {mm} mm" for k_, mm in sorted({**laid, **led}.items()))})'
+                + (f'; {"; ".join(told)}' if told else ''))
+        if worse(g) or not (all_t or all_v) or len(left(after)) >= len(left(now)):
+            log(f'route_bus: pockets: {line} -- NOT KEPT: the board grades {rank(g)} (nets open, violations, walled) '
+                f'against {rank(base)}, {len(left(after))} pad(s) with no way against {len(left(now))}')
+            continue
+        kept_t, kept_v, g_kept, now, kept_at, stands = all_t, all_v, g, after, i, True
+        kept.update(laid)
+        kept.update(led)
+        log(f'route_bus: pockets: {line}; the board grades {rank(g)} (nets open, violations, walled), kept')
+    if (kept_t or kept_v) and not stands:
+        with contextlib.redirect_stdout(io.StringIO()):
+            copy_board(step_out, out_b)
+        field_ties.relay(out_b, kept_t, kept_v)
+        field_ties.floors_to_drawn(out_b, kept_t, kept_v)
+    # A POCKET STILL OVER-FULL IS NAMED: its pads with no way at the chain's sizes are walled in there
+    g = dict(g_kept or g0)
+    named = sorted(f"{k_} ({nm})" for pk in now for nm in pk['left'] for k_ in pk['nets'][nm])
+    if named:
+        g['walled'] = dict(g['walled'], full=named,
+                           walled=sorted(set(g['walled']['walled']) | {k_ for pk in now for k_ in pk['pads']}))
+        log(f'route_bus: pockets: WALLED IN at {at0}, a pocket with fewer ways out than nets and no pad of a poured '
+            f'net left to tie inside it: {", ".join(named)} -- the net ships open unless a later step lays a finer via')
+    sj_new = dict(sj, grade=g, pocket_ties=dict(
+        pockets=[dict(ref=pk['ref'], layer=pk['layer'], nets=pk['nets'], served=pk['served'], left=pk['left'])
+                 for pk in full0], tied=sorted(kept), rung=kept_at, tracks=len(kept_t), vias=len(kept_v),
+        full=named, secs=int(time.time() - t0)))
+    with open(js_new, 'w', encoding='utf-8') as f:
+        json.dump(sj_new, f, indent=1)
+    log(f'route_bus: pockets: {len(kept)} pad(s) tied, {len(named)} left with no way ({int(time.time() - t0)} s)')
+    return (out_b if kept_t or kept_v else step_out), js_new, sj_new
 
 
 def router_round_key(grade, boxed=()):
