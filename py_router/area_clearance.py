@@ -1007,36 +1007,126 @@ def split_run_copper(area, segments, skip=None):
     return split_segments_at_zones(segments, zones, skip=skip, margin_of=_margin)
 
 
-def raised_run_copper(area, config, segments, pairs, net_id_of=None):
+def raised_run_copper(area, config, segments, pairs, net_id_of=None, board=None,
+                      kept=None):
     """``pairs`` (`split_run_copper` of ``segments``: [(host, pieces)]) with
     every piece a region's track_width minimum binds drawn at it
     (`raise_pieces`), and a pair added for each whole track it widens. The
     copper a pass laid without the per-route width pass -- a coupled pair, a
     tap, a rescue -- is drawn inside the rule's window here. ``net_id_of``
     (segment -> the net id ``config`` knows it by) when the segments come
-    from another parse of the board."""
+    from another parse of the board.
+
+    That copper was laid with no search on a map whose keep-outs reserve the
+    wider track, so with ``board`` -- the board ``segments`` stand on, in the
+    net ids ``config`` reads -- a piece is drawn at the minimum only where it
+    keeps, that wide, the clearance KiCad holds it to from every other net's
+    copper, the other pieces widened with it (`_hold_clearance`). One that
+    does not is drawn as it was and added to ``kept`` (a list, when given):
+    a shortfall of the rule's minimum, for the caller to disclose. A graze is
+    never traded for a width."""
     if not any(r.min_width is not None for r in area.regions):
         return pairs
     split = {id(h): ps for h, ps in pairs}
-    out = []
+    out, widened = [], []
     for s in segments:
         nid = s.net_id if net_id_of is None else net_id_of(s)
         base = run_base_width(config, nid, s.layer) if nid is not None else float(s.width)
         got, changed = [], False
         for p in split.get(id(s), [s]):
+            w0 = float(p.width)
             ps = raise_pieces(area, p, base)
             changed = changed or ps is not None
             got.extend(ps if ps is not None else [p])
+            # (raise_pieces draws new pieces: ``p`` and the host keep their width)
+            widened += [(q, w0, s.net_id) for q in (ps or ()) if q.width > w0 + 1e-9]
         if changed or id(s) in split:
             out.append((s, got))
+    if board is not None and widened:
+        still = _hold_clearance(board, config, out, widened)
+        if kept is not None:
+            kept.extend(still)
+        # (a track whose widening was all taken back, no split zone splitting
+        # it and every piece of it at its width: as it was)
+        back = {id(h) for h in _hosts_of(out, still)}
+        out = [(s, ps) for s, ps in out
+               if id(s) not in back or id(s) in split
+               or any(abs(p.width - s.width) > 1e-9 for p in ps)]
     return out
+
+
+def _hosts_of(out, pieces):
+    """The hosts of ``out`` ([(host, pieces)]) one of ``pieces`` is a piece of."""
+    ids = {id(p) for p in pieces}
+    return [h for h, ps in out if any(id(p) in ids for p in ps)]
+
+
+#: what `_hold_clearance` reads as kept: the smoothing pass's own tolerance
+#: for a shortcut (`pcb_modification.smooth_octolinear_chains` clears()),
+#: far inside KiCad's DRC epsilon -- a piece the region's keep-outs reserved
+#: stands at the clearance to the grid's rounding
+HOLD_TOL = 1e-4
+
+
+def _widen_fits(board, config, piece, net_id, hole, spare) -> bool:
+    """``piece``, at its width, keeps by ``spare`` (a negative one: within
+    it) the clearance KiCad holds it to on ``board``: from the other nets'
+    pads, tracks and vias (`_terminal_room`, each pair priced through
+    ``config``, a rule region's value where one binds it), the board edge
+    and, by the copper-to-hole floor ``hole``, every foreign hole."""
+    from single_ended_routing import _terminal_room
+    w = float(piece.width)
+    own, d, edge_room, _sd = _terminal_room(piece, (), board, net_id, config)
+    return (d - w / 2.0 >= own + spare
+            and edge_room - w / 2.0 >= spare
+            and _hole_room(board, net_id, piece, hole) >= spare)
+
+
+def _hold_clearance(board, config, out, widened) -> list:
+    """The pieces `raised_run_copper` widened (``widened``: [(piece, its
+    width before, net id)]) held to their clearance on ``board``: each is
+    graded at the minimum with every piece of ``out`` laid as drawn (the
+    others widened too), and one that does not keep its clearance is drawn
+    at its width before. Then each of those is graded again, in turn, with
+    the copper as it then stands -- the narrow ones that made it fail may
+    have stayed narrow -- and widened where it now keeps it. Returns the
+    pieces left narrow. ``board``'s copper is as it was after."""
+    from obstacle_map import resolve_hole_clearance
+    from single_ended_routing import fixed_copper
+    hole = float(resolve_hole_clearance(board, config) or 0.0)
+    pieces = {id(h): ps for h, ps in out}
+    saved = board.segments
+    board.segments = [p for x in saved for p in pieces.get(id(x), [x])]
+    board._foreign_seg_arr_cache = None
+    try:
+        with fixed_copper(board):
+            failed = [(p, w0, nid, float(p.width)) for p, w0, nid in widened
+                      if not _widen_fits(board, config, p, nid, hole, -HOLD_TOL)]
+        for p, w0, _nid, _wide in failed:
+            p.width = w0
+        board._foreign_seg_arr_cache = None
+        still = []
+        for p, w0, nid, wide in failed:
+            p.width = wide
+            board._foreign_seg_arr_cache = None
+            if not _widen_fits(board, config, p, nid, hole, -HOLD_TOL):
+                p.width = w0
+                board._foreign_seg_arr_cache = None
+                still.append(p)
+        return still
+    finally:
+        board.segments = saved
+        board._foreign_seg_arr_cache = None
 
 
 def split_results(results, pcb_data, config, scope_net_ids=None) -> int:
     """Split the routed copper of ``results`` (their `new_segments`, which
     are the same objects as in ``pcb_data.segments``) at the tight areas'
     split zones, in both lists, and draw each piece a region's track_width
-    minimum binds at it. Locked and sense-held copper stays whole.
+    minimum binds at it where it keeps its clearance that wide
+    (`raised_run_copper`; one that would not is said on the console, and the
+    run's census discloses it, `width_shortfall_census`). Locked and
+    sense-held copper stays whole.
     Returns the number of tracks split or widened; 0 (and nothing touched)
     without a tight area."""
     area = getattr(config, 'area_clearance', None)
@@ -1051,7 +1141,10 @@ def split_results(results, pcb_data, config, scope_net_ids=None) -> int:
     segs = [s for r in results for s in (r.get('new_segments') or [])
             if (scope is None or s.net_id in scope)]
     pairs = split_run_copper(area, segs, skip=is_immutable_copper)
-    pairs = raised_run_copper(area, config, segs, pairs)
+    kept = []
+    pairs = raised_run_copper(area, config, segs, pairs, board=pcb_data, kept=kept)
+    if kept:
+        print(f"  {shortfall_line(len(kept))}")
     if not pairs:
         return 0
     pieces = {id(h): ps for h, ps in pairs}
@@ -1983,6 +2076,77 @@ def neck_census(segments, area, name_of, input_keys=None, full_width_of=None) ->
     for r in out:
         r['length_mm'] = round(r['length_mm'], 3)
     return out
+
+
+def shortfall_line(n: int) -> str:
+    """The console clause for ``n`` pieces `raised_run_copper` left below a
+    region's track_width minimum."""
+    return (f"Rule-area track_width (#1843): {n} piece(s) left below a region's "
+            f"minimum: drawn at it they would not keep their clearance -- "
+            f"JSON_SUMMARY area_width_shortfalls")
+
+
+def width_shortfall_census(segments, area, name_of, input_keys=None) -> List[dict]:
+    """#1843: every track the run ships below the track_width MINIMUM of the
+    region whose rule binds it by KiCad's reading (its copper meets the
+    area; the last width rule in the file), one row per (rule, net, layer):
+    ``{rule, area, net, layer, width_mm, min_mm, count, length_mm}`` -- the
+    tracks KiCad grades as a track_width error: a piece the end-of-run
+    widening left narrow because it would not keep its clearance at the
+    minimum (`raised_run_copper`), a neck. Measured on the shipped copper
+    (``segments``; one whose `routing_common.segment_identity` is in
+    ``input_keys`` was on the input board, and locked, sense-held and
+    graphic copper is not the run's either). [] without a minimum."""
+    if area is None or not any(r.min_width is not None for r in area.regions):
+        return []
+    import math
+    from kicad_parser import is_immutable_copper
+    from routing_common import segment_identity
+    rows = {}
+    for s in segments:
+        if (not s.net_id or getattr(s, 'graphic', False) or is_immutable_copper(s)):
+            continue
+        i = area.region_of_segment(s.start_x, s.start_y, s.end_x, s.end_y, s.layer,
+                                   float(s.width), kind='width')
+        if i is None:
+            continue
+        r = area.regions[i]
+        lo = r.rule_min_width if r.rule_min_width is not None else r.min_width
+        if lo is None or float(s.width) >= lo - 1e-9:
+            continue
+        name = name_of(s.net_id)
+        if input_keys and segment_identity(s, name) in input_keys:
+            continue
+        # (the rule and the area / courtyard of the region the track meets)
+        geom = _line(s.start_x, s.start_y, s.end_x, s.end_y)
+        hit = [(n_, ru) for n_, ru, outline in r.parts
+               if outline.distance(geom) < float(s.width) / 2.0 + 1e-9] or \
+            [(n_, ru) for n_, ru, _o in r.parts]
+        rule = "', '".join(dict.fromkeys(ru for _n, ru in hit))
+        where = _where([n_ for n_, _ru in hit], r.courtyard)
+        row = rows.setdefault((rule, where, name, s.layer), {
+            'rule': rule, 'area': where, 'net': name, 'layer': s.layer,
+            'width_mm': round(float(s.width), 4), 'min_mm': round(float(lo), 4),
+            'count': 0, 'length_mm': 0.0})
+        row['count'] += 1
+        row['width_mm'] = min(row['width_mm'], round(float(s.width), 4))
+        row['length_mm'] += math.hypot(s.end_x - s.start_x, s.end_y - s.start_y)
+    out = sorted(rows.values(), key=lambda r: (r['rule'], r['net'], r['layer']))
+    for r in out:
+        r['length_mm'] = round(r['length_mm'], 3)
+    return out
+
+
+def width_shortfall_lines(rows) -> List[str]:
+    """The console lines of `width_shortfall_census` rows (both engines
+    print them)."""
+    if not rows:
+        return []
+    return ["Rule-area track_width shortfalls: " + "; ".join(
+        f"rule '{r['rule']}' {r['net']}: {r['count']} track(s), {r['length_mm']:g} mm "
+        f"down to {r['width_mm']:g} mm under its {r['min_mm']:g} mm minimum on "
+        f"{r['layer']} in {r['area']}" for r in rows)
+        + " -- JSON_SUMMARY area_width_shortfalls"]
 
 
 def neck_lines(rows) -> List[str]:

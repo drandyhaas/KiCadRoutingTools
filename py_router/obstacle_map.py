@@ -1067,7 +1067,8 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
             # composes: a net with a protected branch is built in full
             from sense_branch import protected_branches as _branches
             if any(_b.net_id in _only for _b in _branches(pcb_data)):
-                raise DeltaIneligible('sense branch under a rule region')
+                raise DeltaIneligible('a net with a protected sense branch, on a board '
+                                      'with a rule region')
         _plus = GridObstacleMap(num_layers)
         _sense_stamp(_plus, pcb_data, config, set(_only), coord, layer_map,
                      _obstacle_clearance, extra_clearance)

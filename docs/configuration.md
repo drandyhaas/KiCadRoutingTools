@@ -451,9 +451,15 @@ keeps), the track is split where it leaves the region's split zone, and
 each piece inside is widened. The per-route width pass does it for a
 single-ended route; the cleanup pipeline and the end-of-run pass do it for
 whatever else the run laid (a tap, a rescue, a pair's connector), and the
-smoothing pass checks a shortcut there at the width it will be drawn at. A track
+smoothing pass checks a shortcut there at the width it will be drawn at.
+That copper was laid with no wider track reserved, so a piece of it is
+widened only where it keeps its clearance from every other net's copper at
+the minimum; one that would not stays at its width, as the console says. A track
 already narrower than the width the run draws its net at was necked to keep
-a clearance and stays as it is, as does locked and input copper. This
+a clearance and stays as it is, as does locked and input copper. Every
+track the run ships below a region's minimum (rule, net, layer, count) is
+listed in JSON_SUMMARY `area_width_shortfalls`: KiCad grades each as a
+track_width error. This
 holds for a rule area's rule as for a courtyard's. A coupled pair is laid
 at one width as at one gap, so a pair that has to pass such a region is
 built at the minimum for the run (`area_pair_gaps` rows carry `width` /
@@ -466,7 +472,11 @@ over a layer rule, tighten-only: where the part's pads stand in a region on
 an escape layer -- its own courtyard, under such a rule -- the escape (and a
 BGA's plane drops) is spaced at the region's clearance where that is above
 the run's and drawn at its `track_width` minimum, said per rule on the
-console. A region that relaxes the clearance leaves a fan-out at the class
+console. The QFN lattice (`--method lattice`, and `auto` on a board with
+inner layers) lays a part's lanes on every copper layer at one clearance and
+one width too: it reads the regions the pads of the part and of the partners
+it lays with it stand in, on any copper layer, and no rung of its ladder
+draws a track below the minimum. A region that relaxes the clearance leaves a fan-out at the class
 values (the wider side), unless it is a rule area holding the whole ball
 field on every layer (above).
 

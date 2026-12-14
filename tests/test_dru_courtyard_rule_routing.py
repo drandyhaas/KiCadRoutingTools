@@ -257,6 +257,8 @@ def tight():
                l.strip() for l in text.splitlines() if 'violations (' in l))
         ok(not doc.get('area_necks'),
            f"a widened track is not reported as a neck: {doc.get('area_necks')}")
+        ok(not doc.get('area_width_shortfalls'),
+           f"and no track ships below the minimum: {doc.get('area_width_shortfalls')}")
 
 
 def relaxing():

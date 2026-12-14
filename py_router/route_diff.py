@@ -3376,6 +3376,15 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
             print(_ln)
         if _necks1843:
             summary['area_necks'] = _necks1843
+        # ...and every track it ships below a region's track_width minimum
+        from area_clearance import width_shortfall_census, width_shortfall_lines
+        _short1843 = width_shortfall_census(pcb_data.segments, _area1843,
+                                            lambda _n: _nm1843.get(_n, f"Net {_n}"),
+                                            _input_seg_keys1679)
+        for _ln in width_shortfall_lines(_short1843):
+            print(_ln)
+        if _short1843:
+            summary['area_width_shortfalls'] = _short1843
     # #857: what this run delivered below a requested size (route.py's
     # key), when it delivered anything there.
     from fab_tiers import narrowed_summary
@@ -3441,6 +3450,8 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
             'rule_area_keepouts': summary.get('rule_area_keepouts'),
             # #1843: JSON_SUMMARY['area_necks'] (absent without a neck)
             'area_necks': summary.get('area_necks'),
+            # #1843: JSON_SUMMARY['area_width_shortfalls'] (absent without one)
+            'area_width_shortfalls': summary.get('area_width_shortfalls'),
             # #1842: JSON_SUMMARY['via_span'] (None without a span)
             'via_span': summary.get('via_span'),
             # successful/failed only count pairs that were coupled-routed or

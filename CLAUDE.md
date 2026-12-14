@@ -410,9 +410,14 @@ Validate routed boards against the *real* spec, with the right checker — most
   region's keep-outs reserve the wider track and the run's tracks are drawn at
   the minimum inside (`raise_tracks` per route, `raised_run_copper` in the
   cleanup pipeline and the end-of-run pass; the smoothing pass checks a
-  shortcut at that width, `AreaClearance.drawn_sizes`). The fan-out engines floor their
-  one clearance and one width at the regions the part's pads stand in
-  (`area_clearance.part_region_floors`), tighten-only. The bus step does the
+  shortcut at that width, `AreaClearance.drawn_sizes`). `raised_run_copper`'s
+  copper reserved no wider track, so it widens a piece only where it keeps its
+  clearance that wide; the rest stays narrow, and every track the run ships
+  below a minimum is named in `JSON_SUMMARY.area_width_shortfalls`. The fan-out
+  engines, the QFN lattice included, floor their one clearance and one width at
+  the regions the part's pads stand in (`area_clearance.part_region_floors`),
+  tighten-only, and no rung of the lattice's ladder goes below the minimum
+  (`part_rule_width_minimum`). The bus step does the
   same per group of buses (`route_bus.region_sizes`: its lanes, escapes, ties
   and router buses at the regions its parts stand in, a served array's pair
   teeth at that array's), and the region's minimum rides in its rules
