@@ -703,7 +703,8 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
     for p in R.pads:
         # (a net of one pad on the whole board joins nothing: a ball left unconnected wants no way out. A THROUGH-HOLE
         # PIN is its own via -- its barrel on every layer, its plane's and the router's alike: no copper of the plan's.
-        # Given one, a connector's every pin took a via beside it or in its drill)
+        # Given one, a connector's every pin took a via beside it or in its drill. A BALL THE BOARD ALREADY JOINS
+        # (R.served) wants none either: no site kept below, so no way out of the array where none is left)
         if p.net_id and (R.ref, p.pad_number) not in bus_pads and npads[p.net_id] > 1 and p.pad_number not in R.served \
                 and not pad_is_plated_through(p):
             by[p.net_id].append(p)
@@ -771,11 +772,15 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
             tg = [(q.global_x, q.global_y) for fp in pcb.footprints.values() if fp.reference != R.ref for q in fp.pads if q.net_id == net]
             near_ = [g for g in tg if max(x0 - g[0], g[0] - x1, y0 - g[1], g[1] - y1, 0.0) <= 3.0]
             R.local['#' + str(net)] = near_
-    # (THE PATTERN's sites, each its ball's: of every ball that joins something, where a via fits for its net)
+    # (THE PATTERN's sites, each its ball's: of every ball that joins something, where a via fits for its net -- none of
+    # a ball array's ball the board already joins (R.served: no item above), which asks for no place of any kind. A
+    # row part's pin with a via in its pad keeps its pattern's site, as it did)
+    done_ = {p.pad_number for p in R.pads if p.pad_number in R.served and (R.ref, p.pad_number) not in bus_pads} \
+        if R.kind == 'bga' else set()
     R.pat_of = {}
     if PAT:
         for p in R.pads:
-            if p.net_id and npads[p.net_id] > 1:
+            if p.net_id and npads[p.net_id] > 1 and p.pad_number not in done_:
                 b_ = R.ball[p.pad_number]
                 s_ = pat_site(R, b_)
                 if valid(s_, p.net_id):
@@ -785,7 +790,7 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
         # straight off the edge of an outer ball. A track on another layer along a ROW OF BALLS stands on them, ball
         # after ball; along the gap beside the row it stands on none)
         for p in R.pads:
-            if p.net_id and npads[p.net_id] > 1:
+            if p.net_id and npads[p.net_id] > 1 and p.pad_number not in done_:
                 b_ = R.ball[p.pad_number]
                 for s_ in R.edge_sites(b_, EDGEVIA) + ([b_] if b_ in R.inpad else []):
                     if valid(s_, p.net_id):

@@ -1724,6 +1724,19 @@ python3 tests/stress/bus_boards.py --cases kintex,h616 --set GROUP_ENDS_LATTICE=
   shipped walled in and a four-bus group was laid again whole a rung down
   for it (with the rail poured as a region under the arrays, a rail ball
   beside it too).
+- **A ball the board already joins to its net asks the array for nothing**
+  (`lattice_array.Array.served`): a via of its net that reaches the ball, or
+  a track of it that ends on the ball on the ball's layer
+  (`bga_fanout.ball_has_copper`, the test the menus drop such a ball by).
+  It has no item in that plan, so no via site is kept for it and it is given
+  no way out of the array; no site of the pattern's is its own; it is not
+  among the balls read back. Its copper stays in the way, as any other on
+  the board. A ball joined to its pad beneath the array is one: the join
+  closes the site it stands on to every net, its own too, so read as
+  unserved the ball took a second via on another site or, with none left, a
+  lane of its own out of the array, and a bus lane beside it was left no
+  way out (`tests/test_622_lattice_served_balls.py`). A row part's array
+  reads its served pins as it did.
 - **A pad the field walls in** (the step's own cage test of the field as
   laid: a decoupling capacitor's pad beneath an array, a test point's) has
   its lesson read and the field laid again, three times at most. Where other
