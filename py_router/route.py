@@ -1715,10 +1715,38 @@ def _power_branch_ids(board, segments, power_names, input_file=None):
         return set()
 
 
+def _shipped_copper_signature(pcb_data, output_file, return_results,
+                              results_data, write_model):
+    """copper_signature of the board the run would ship NOW: the written file
+    on the CLI, the write model on the GUI. None when there is no board to
+    read (the caller then cannot tell copper apart by when it was laid)."""
+    from improvement_gate import copper_signature
+    try:
+        if return_results:
+            if write_model is None:
+                return None
+            sb, vb = write_model(results_data or {})
+            segs = [x for _l in sb.values() for x in _l]
+            vias = [x for _l in vb.values() for x in _l]
+            nets = pcb_data.nets
+        elif output_file and os.path.isfile(output_file):
+            from kicad_parser import parse_kicad_pcb as _pk_sig
+            b = _pk_sig(output_file)
+            segs, vias, nets = b.segments, b.vias, b.nets
+        else:
+            return None
+        return copper_signature(
+            segs, vias, lambda nid: nets[nid].name if nid in nets else None)
+    except Exception as _e:                                     # noqa: BLE001
+        print(f"  (copper snapshot skipped: {type(_e).__name__}: {_e})")
+        return None
+
+
 def _late_pour_redundant_prune(pcb_data, output_file, return_results,
                                results_data, write_model, input_signature,
                                scope_names, keep_input_copper,
-                               clearances_by_name=None):
+                               clearances_by_name=None,
+                               prefinalize_signature=None):
     """Drop the tracks this run laid that a poured net's own pour makes
     redundant (pcb_modification.prune_pour_redundant_tracks): a run of track
     on a layer where its net pours, inside the pour, between copper the pour
@@ -1737,7 +1765,13 @@ def _late_pour_redundant_prune(pcb_data, output_file, return_results,
     input_signature), never locked or sense-held copper. A via the removal
     leaves dangling is the dangling-via sweep's, which runs after it.
     ``clearances_by_name`` ({net name: class clearance}) carves the fill the
-    removal is held to at each foreign item's class, as KiCad refills.
+    removal is held to at each foreign item's class, as KiCad refills, and
+    as the finalize's model reads it.
+    ``prefinalize_signature`` (_shipped_copper_signature as the plane
+    finalize began) narrows that to the copper the run laid BEFORE its
+    finalize: what the finalize's pad repair, region joins and oracle welds
+    lay, and what the passes after it lay, ties copper the fill was read as
+    cut between, and is never taken. None: every copper the run laid.
     Returns the number of segments removed."""
     import copy as _copy
     from collections import Counter
@@ -1773,14 +1807,30 @@ def _late_pour_redundant_prune(pcb_data, output_file, return_results,
         if not scope:
             return 0
         left = {n: Counter(c) for n, c in (input_signature or {}).items()}
+        # The copper laid before the plane finalize, less the input's: the
+        # only copper the prune may take when the run recorded it. What the
+        # finalize lays (its pad repair, region joins and oracle welds) and
+        # what the passes after it lay (the reconciliation's custody links,
+        # the re-audit's welds) joins copper the fill was read as cut between
+        # -- a pad on a pinched fill island -- so no reading of the fill here
+        # may take it back.
+        first = None
+        if prefinalize_signature is not None:
+            first = {n: Counter(c) - Counter((input_signature or {}).get(n) or {})
+                     for n, c in prefinalize_signature.items()}
         owned = set()
         for s in board.segments:
             c = left.get(name_of.get(s.net_id))
             k = copper_item_key(s)
             if c and c[k] > 0:
                 c[k] -= 1                   # input copper
-            else:
-                owned.add(id(s))
+                continue
+            if first is not None:
+                f = first.get(name_of.get(s.net_id))
+                if not f or f[k] <= 0:
+                    continue                # laid by the finalize or after it
+                f[k] -= 1
+            owned.add(id(s))
         nc = None
         if clearances_by_name:
             nc = {nid: clearances_by_name[nm] for nid, nm in name_of.items()
@@ -8336,6 +8386,29 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                            state.net_obstacles_cache,
                            pcb_data=pcb_data, config=config)
 
+    def _gui_write_model(rd):
+        """The board the GUI applier will produce from `rd`: input copper
+        MINUS what it removes PLUS what it adds, as ({net: segs}, {net: vias}).
+        NOT pcb_data, which also carries orphan copper from rip/reroute that
+        reaches no apply channel (the same trap the #8 write-model sweep
+        documents)."""
+        _drop_s = {id(s) for s in (rd.get('segments_to_remove') or [])}
+        _drop_v = {id(v) for v in (rd.get('vias_to_remove') or [])}
+        _as = {nid: [s for s in lst if id(s) not in _drop_s]
+               for nid, lst in _orig_seg_by_net.items()}
+        _av = {nid: [v for v in lst if id(v) not in _drop_v]
+               for nid, lst in _orig_via_by_net.items()}
+        for _r6 in rd.get('results', []):
+            for _s6 in (_r6.get('new_segments') or []):
+                _as.setdefault(_s6.net_id, []).append(_s6)
+            for _v6 in (_r6.get('new_vias') or []):
+                _av.setdefault(_v6.net_id, []).append(_v6)
+        for _s6 in (rd.get('all_swap_segments') or []):
+            _as.setdefault(_s6.net_id, []).append(_s6)
+        for _v6 in (rd.get('all_swap_vias') or []):
+            _av.setdefault(_v6.net_id, []).append(_v6)
+        return _as, _av
+
     # #348 (glasgow /SCL): END-OF-RUN RECONCILIATION. Mid-run rip churn can
     # leave a victim net partially connected whose gap is trivially routable
     # in the FINAL board state -- /SCL shipped with 6 pads open after a rip
@@ -8427,6 +8500,16 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                   f"KICAD_FINALIZE_ONLY=1 + --skip-routing)")
         except Exception as _e9c:
             print(f"  (pre-finalize checkpoint failed: {_e9c})")
+    # The copper this run laid before its plane finalize, by value, on the
+    # board it would ship now: the end-of-run pour prune takes only this
+    # copper, never what the finalize (its pad repair, region joins, oracle
+    # welds) or a pass after it lays (_late_pour_redundant_prune). Taken
+    # whenever the prune will run, the finalize running or not.
+    _prefin_sig = None
+    if final_reconcile and not skip_routing and not _ckpt_stop and quick < 2:
+        _prefin_sig = _shipped_copper_signature(
+            pcb_data, output_file, return_results, locals_rd666(),
+            _gui_write_model)
     # #1896: the zone nets this step's plane finalize served, whose pads the
     # end of the run counts per tap via on the board it ships (None: no
     # finalize ran).
@@ -10051,34 +10134,11 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         except Exception as _e10:
             print(f"  post-reconciliation re-audit failed: {_e10}")
 
-    def _gui_write_model(rd):
-        """The board the GUI applier will produce from `rd`: input copper
-        MINUS what it removes PLUS what it adds, as ({net: segs}, {net: vias}).
-        NOT pcb_data, which also carries orphan copper from rip/reroute that
-        reaches no apply channel (the same trap the #8 write-model sweep
-        documents)."""
-        _drop_s = {id(s) for s in (rd.get('segments_to_remove') or [])}
-        _drop_v = {id(v) for v in (rd.get('vias_to_remove') or [])}
-        _as = {nid: [s for s in lst if id(s) not in _drop_s]
-               for nid, lst in _orig_seg_by_net.items()}
-        _av = {nid: [v for v in lst if id(v) not in _drop_v]
-               for nid, lst in _orig_via_by_net.items()}
-        for _r6 in rd.get('results', []):
-            for _s6 in (_r6.get('new_segments') or []):
-                _as.setdefault(_s6.net_id, []).append(_s6)
-            for _v6 in (_r6.get('new_vias') or []):
-                _av.setdefault(_v6.net_id, []).append(_v6)
-        for _s6 in (rd.get('all_swap_segments') or []):
-            _as.setdefault(_s6.net_id, []).append(_s6)
-        for _v6 in (rd.get('all_swap_vias') or []):
-            _av.setdefault(_v6.net_id, []).append(_v6)
-        return _as, _av
-
     # VERIFIED-POUR RE-AUDIT, half 2 (_verified_pour_reaudit): re-audit the
     # pours the finalize verified, weld what the reconciliation cut, refuse the
     # reconciliation when a pour stays cut and it did not connect more than
-    # it cut. After _gui_write_model (the GUI grades the change-set with it)
-    # and before #984, which bridges the weld's joints.
+    # it cut (the GUI grades the change-set with _gui_write_model). Before
+    # #984, which bridges the weld's joints.
     _vp_open_links = []
     if _vp_snap is not None:
         try:
@@ -10165,7 +10225,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
             keep_input_copper,
             {pcb_data.nets[_n].name: _c
              for _n, _c in (getattr(config, 'net_clearances', None) or {}).items()
-             if _n in pcb_data.nets})
+             if _n in pcb_data.nets},
+            prefinalize_signature=_prefin_sig)
         # #1525: the dead ends of the nets the in-run cleanup kept as
         # unfinished (#473) and a later pass finished. After the collapse
         # (as the in-run sweep runs after it), before the via sweep, which

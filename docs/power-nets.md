@@ -133,6 +133,21 @@ else a conservative model), never to a pour that is not really there. Input,
 locked and sense-held copper is never removed. The log says
 `Pour-redundant tracks (end of run): removed N segment(s) ...`.
 
+Two rules keep it from opening what the plane finalize joined:
+
+- **Graded on the fill without the track.** Every model the removal is held
+  to is the fill of the board *without* the copper it takes -- the fill the
+  finalize reads when it finds a pad on a pinched fill island and ties it by
+  track. Where a higher-priority pour of another net covers the track's path,
+  that pour is carved round the track, and the carved corridor is fill of the
+  track's own pour along it: on the board that still has the track, the
+  track's own corridor joins its ends. Without it the higher pour fills the
+  corridor and the pad is cut off again.
+- **Only the copper laid before the plane finalize.** The step records its
+  board's copper, by value, as the finalize begins; what the finalize lays
+  (its pad repair, region joins, oracle welds) and what any pass after it lays
+  (the reconciliation's custody links, the re-audit's welds) is never taken.
+
 ## AI-Powered Power Net Analysis
 
 Use the `/analyze-power-nets` Claude Code skill for AI-powered datasheet lookup and component analysis. This is the recommended approach as it catches mislabeled power pins and provides current-based track width recommendations.
