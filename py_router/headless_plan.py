@@ -159,8 +159,8 @@ def run_plan(board_path, steps, indices=None, snapshot_dir=None,
     board_path = os.path.abspath(board_path)
     indices = list(range(len(steps))) if indices is None else list(indices)
 
-    app = wx.App(False)
     hold_app_awake()
+    app = wx.App(False)
     # wx's own log, too: its default target shows a logged error as a modal box
     # from the next idle event, or at exit, which nobody can dismiss. Here and
     # not sooner (wx.App resets it) or later (changing it flushes the old one).
