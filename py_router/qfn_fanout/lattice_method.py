@@ -1603,7 +1603,8 @@ def _dives(ctx, board, refs):
                     cands += [('beside', c_) for c_ in side]
                 for how, c_ in cands:
                     c_ = (round(c_[0], 6), round(c_[1], 6))
-                    v_ = [{'x': c_[0], 'y': c_[1], 'size': via, 'drill': drill, 'layers': [cu[0], cu[-1]], 'net_id': p.net_id}]
+                    # (a through via, as the writer writes every via the tool drills)
+                    v_ = [{'x': c_[0], 'y': c_[1], 'size': via, 'drill': drill, 'layers': ['F.Cu', 'B.Cu'], 'net_id': p.net_id}]
                     t_ = [] if how == 'in pad' else [{'start': (p.global_x, p.global_y), 'end': c_, 'width': w, 'layer': pl,
                                                       'net_id': p.net_id}]
                     if clearance_refusals(cur, t_, v_, c_of, ctx.h2h, ctx.edge, limit=1, rules=ctx.rules):
