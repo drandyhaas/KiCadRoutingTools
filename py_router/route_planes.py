@@ -4829,13 +4829,16 @@ Examples:
         print(f"Loaded per-net clearances for {len(_explicit_nc)}/{len(_nc_nets)} nets "
               f"from {args.net_clearances}")
 
-    # The engine's cooperative `cancel_check` / `progress_callback` are the
-    # GUI's (the planes tab's Cancel button); the CLI passes neither. There is
-    # deliberately no wall-clock budget -- no result this tool produces may
-    # depend on timing.
+    # The engine's cooperative `cancel_check` is the GUI's (the planes tab's
+    # Cancel button); the CLI passes none, and its `progress_callback` only
+    # under KICAD_PROGRESS_LINES (KRT_PROGRESS lines for a front-end running
+    # this as a child). There is deliberately no wall-clock budget -- no
+    # result this tool produces may depend on timing.
+    from progress_stages import line_callback
     create_plane(
         input_file=args.input_file,
         output_file=args.output_file,
+        progress_callback=line_callback(),
         ripup_blocker_select=args.ripup_blocker_select,
         net_names=net_names,
         plane_layers=plane_layers,

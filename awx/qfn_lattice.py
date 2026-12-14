@@ -150,11 +150,12 @@ def draw(Q, rules, cu):
 
 
 def lay_part(board, ref, rules, partners=None, ends=None, plan=False, cap_room=False, log=print, cross=None, only=None, box=None,
-             held_tracks=()):
+             held_tracks=(), progress=None):
     """part `ref`'s lattice laid on `board` (a file, or the board parsed -- read, never changed): (its report, its
     copper). `cross` {(P net, N net): whether the pair's legs cross here} (lattice_qfn.QfnLanes'). `only` (pad numbers)
     and `box`: those pins' lanes alone, the board carrying the part's other copper laid by an earlier lattice inside
-    `box` (its report's) -- QfnLanes' HELD; that copper's tracks `held_tracks` (Segments, not on the board)"""
+    `box` (its report's) -- QfnLanes' HELD; that copper's tracks `held_tracks` (Segments, not on the board).
+    `progress`: progress(fraction done, stage, detail) as it lays (QfnLanes' PROGRESS), or None"""
     import lattice_qfn as LQ
     pcb = _quiet_parse(board) if isinstance(board, str) else board
     cu = list(pcb.board_info.copper_layers)
@@ -164,7 +165,7 @@ def lay_part(board, ref, rules, partners=None, ends=None, plan=False, cap_room=F
     try:
         Q = LQ.QfnLanes(pcb, ref, cu, rules, partners=set(partners) if partners else None,
                         ends={k: tuple(v) for k, v in ends.items()} if ends else None, log=log, cross=cross, only=only, box=box,
-                        held_tracks=held_tracks)
+                        held_tracks=held_tracks, progress=progress)
         worth = Q.solve()
         g = Q.grade()
     finally:
@@ -423,6 +424,10 @@ def main(argv=None):
     print(f'QFN lattice: {", ".join(parts)} -- clearance {sizes["clearance"]} track {sizes["track_width"]} via {sizes["via_diameter"]}/'
           f'{sizes["via_drill"]} grid {grid}; {rounds} round(s); escalation {a.escalation}' + (f' ({len(rungs)} rung(s))' if rungs else ''), flush=True)
     rep, cop, used = {}, {}, {}
+    # (PROGRESS: with the KICAD_PROGRESS_LINES knob -- the Fanout tab's lattice child sets it -- the run as KRT_PROGRESS
+    # lines, one rising fraction, a share each round of each part: progress_stages)
+    from progress_stages import Stages, line_callback
+    prog = Stages(line_callback(), prefix='QFN lattice: ')
     # (A PAIR BETWEEN PARTS, WHERE ITS LEGS CROSS: a pair whose pins stand the other way round at its two parts crosses
     # in one of them. The first part keeps, round after round, what the round before made agree -- its legs crossing
     # there or not, as the partner laid after it took them; else it reads the order off the partner's exits again)
@@ -437,14 +442,18 @@ def main(argv=None):
                 partners = [r for r in parts if r != ref] or None
                 ends = {k: [r, e[1], e[2], e[0], e[4]] for r in others for k, e in rep[r]['exits'].items()} or None
                 cross = held if ref == parts[0] else None
+                j_ = rnd * len(parts) + parts.index(ref)
+                sp = prog.span(j_ / (rounds * len(parts)), (j_ + 1) / (rounds * len(parts)), f'round {rnd + 1}/{rounds}, {ref}: ')
                 got = lay_part(inp, ref, lattice_rules(sizes, grid, board_rules), partners, ends, plan=ref == parts[0],
-                               cap_room=a.cap_room, log=lambda *_a, **_k: None, cross=cross)
+                               cap_room=a.cap_room, log=lambda *_a, **_k: None, cross=cross,
+                               progress=sp.span(0.0, 0.8 if rungs else 1.0, 'lattice ').report)
                 used.pop(ref, None)
                 if rungs and got[0]['no_way']:
-                    for r_ in rungs:
+                    for i_, r_ in enumerate(rungs):
                         sz = {q: min(sizes[q], r_[q]) for q in SIZE_KEYS}
                         g2 = lay_part(inp, ref, lattice_rules(sz, grid, board_rules, handoff=sizes['clearance'] + sizes['track_width']),
-                                      partners, ends, plan=ref == parts[0], cap_room=a.cap_room, log=lambda *_a, **_k: None, cross=cross)
+                                      partners, ends, plan=ref == parts[0], cap_room=a.cap_room, log=lambda *_a, **_k: None, cross=cross,
+                                      progress=sp.span(0.8, 1.0).creep(f'rung {i_ + 1}/{len(rungs)}: ').report)
                         if len(g2[0]['no_way']) < len(got[0]['no_way']):
                             got, used[ref] = g2, sz
                         if not got[0]['no_way']:
