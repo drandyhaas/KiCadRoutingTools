@@ -13,7 +13,11 @@ That is exactly how `_global_to_local`'s transposed rotation survived -- wrong
 for 620/1079 pads on this very board, and nothing went red.
 
 What this pins, driving the REAL FanoutTab on a REAL headless RoutingDialog
-against the CLI's text-parsed engine call, same board, same component:
+against the CLI's text-parsed engine call, same board, same component, both
+legs the STUB fanout (the KICAD_QFN_METHOD knob set to stubs in-process: only
+the stub fanout reads the local frame, and the default method, auto, lays the
+part's lattice on this board's inner layers; the default's own parity is
+test_qfn_lattice_method_gui.py's):
 
   1. side classification is IDENTICAL across the two fronts. This is the
      assertion that catches a local-frame bug: the transposed body reported
@@ -216,7 +220,9 @@ def run_gui(pcbnew):
         # result through wx.CallLater, and Yield-pumping never fires wx timers
         # on Windows (see wx_pump.py).
         from wx_pump import run_until
-        run_until(lambda: not getattr(tab, '_running', False), 300)
+        done = run_until(lambda: not getattr(tab, '_running', False), 300)
+        from qfn_fanout import lattice_method
+        path = (lattice_method.LAST_PARTS.get(REF) or {}).get('path')
 
         kwargs = seen.get('kwargs')
         if kwargs is not None:
@@ -231,7 +237,8 @@ def run_gui(pcbnew):
         return ({'footprint': fp, 'sides': _sides(fp),
                  'tracks': captured.get('tracks') or [],
                  'vias': captured.get('vias') or [],
-                 'failed': captured.get('failed') or []},
+                 'failed': captured.get('failed') or [],
+                 'done': done, 'path': path},
                 nets, kwargs)
     finally:
         qfn_fanout.generate_qfn_fanout = real_engine
@@ -242,13 +249,14 @@ def run_cli(kwargs):
     """The CLI front: text-parsed PCBData into the shared engine, with the
     GUI's own resolved kwargs."""
     from kicad_parser import parse_kicad_pcb
-    from qfn_fanout import generate_qfn_fanout
+    from qfn_fanout import generate_qfn_fanout, lattice_method
 
     pcb = parse_kicad_pcb(BOARD)
     fp = pcb.footprints[REF]
     tracks, vias, failed = generate_qfn_fanout(fp, pcb, **kwargs)
     return {'footprint': fp, 'sides': _sides(fp), 'tracks': tracks,
-            'vias': vias, 'failed': failed}
+            'vias': vias, 'failed': failed,
+            'path': (lattice_method.LAST_PARTS.get(REF) or {}).get('path')}
 
 
 def main():
@@ -267,6 +275,12 @@ def main():
         print(f"SKIP: {os.path.relpath(BOARD, REPO)} not found")
         return 0
 
+    # The stub fanout's local frame is this gate's subject; the tab has no
+    # method control, so both legs name the stub fanout through the knob the
+    # engine reads on both fronts (see the docstring).
+    import env_knobs
+    env_knobs.QFN_METHOD = 'stubs'
+
     app = wx.App(False)  # noqa: F841 - must outlive the dialog
     wx.Log.SetActiveTarget(wx.LogStderr())
     wx.MessageBox = lambda *a, **k: wx.OK
@@ -278,6 +292,7 @@ def main():
     r.append(_ok("captured the tab's engine kwargs (the CLI leg replays these, "
                  "so the two fronts cannot differ by a parameter)",
                  bool(kwargs)))
+    r.append(_ok("the tab's worker finished", gui['done']))
     if not kwargs:
         print("\nThe tab never reached generate_qfn_fanout -- nothing to compare")
         return 1
@@ -293,6 +308,8 @@ def main():
                  abs(rot % 180) > 1e-9))
     r.append(_ok(f"both fronts analysed {REF} as a QFN",
                  bool(cli['sides']) and bool(gui['sides'])))
+    r.append(_ok(f"both fronts ran the stub fanout (GUI {gui['path']}, CLI "
+                 f"{cli['path']})", gui['path'] == cli['path'] == 'stubs'))
     if not (cli['sides'] and gui['sides']):
         print("\nCannot continue without a QFN layout on both fronts")
         return 1
@@ -317,8 +334,9 @@ def main():
           f"{len(cli['failed'])} failed")
     print(f"      GUI: {len(gui['tracks'])} tracks, {len(gui['vias'])} vias, "
           f"{len(gui['failed'])} failed")
-    r.append(_ok("fanout actually produced copper (a silent no-op would pass "
-                 "every parity check below)", len(cli['tracks']) > 0))
+    r.append(_ok("fanout actually produced copper on both fronts (a silent "
+                 "no-op would pass every parity check below)",
+                 len(cli['tracks']) > 0 and len(gui['tracks']) > 0))
     r.append(_ok("track sets identical across fronts",
                  _copper_key(cli['tracks']) == _copper_key(gui['tracks'])))
     r.append(_ok("via counts identical across fronts",

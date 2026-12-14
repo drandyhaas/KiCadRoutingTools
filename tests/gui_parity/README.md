@@ -99,11 +99,16 @@ Planes tab: `test_plane_all_layers_parity.py`, `test_plane_layer_costs_gui.py`,
 described below).
 
 Fanout tab and cap placement:
-- `test_fanout_rotated_gui.py` — QFN fanout on a rotated footprint: the only
-  routing consumer of the pad locals the GUI computes.
+- `test_qfn_lattice_method_gui.py` — the QFN fanout's default method (`auto`)
+  on both fronts: the tab passes no method, and on a generated four-layer QFN
+  bench both fronts lay the part's lattice with identical tracks and vias.
+- `test_fanout_rotated_gui.py` — QFN stub fanout on a rotated footprint: the
+  only routing consumer of the pad locals the GUI computes (both legs name the
+  stub fanout through the `KICAD_QFN_METHOD` knob in-process; the lattice reads
+  no local frame).
 - `test_fanout_backside_gui.py` — BGA fanout on a part flipped to B.Cu.
 - `test_fanout_threaded_gui.py` — the escape runs on a worker thread and still
-  applies (#621).
+  applies (#621); run with the stub fanout, seconds on its board.
 - `test_1641_fanout_filter_misses_gui.py` — a selected net with no pad to fan
   out (an interior pad, stub escape) is named in the completion message, and
   a net named with a bus index (`D[3]`) is fanned out by its name.

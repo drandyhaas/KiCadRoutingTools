@@ -664,8 +664,10 @@ def make_config(board, pcb, sizes, width):
 def lay_teeth(board, out, before=None, arrays=(), sizes=None, board_rules=False, log=print):
     """THE TEETH on BOARD (the bus step's finished board), written to OUT: {'teeth': [{ref, legs, kind, layer, dir,
     tips, vias, far_vias, hand_match, length}], 'left': [{ref, legs, why}], 'board': OUT, or None when it laid
-    nothing, 'secs'}. BEFORE: the board the step was given (the nets the step handed on are the protected nets BOARD's
-    records hold and BEFORE's do not); ARRAYS: the parts of the step's buses (its ball arrays are taken)"""
+    nothing, 'unserved': the ball arrays of ARRAYS the step laid no copper on, which get no tooth, 'secs'}. BEFORE: the
+    board the step was given (the nets the step handed on are the protected nets BOARD's records hold and BEFORE's do
+    not, and the arrays it served those with copper of its own on a ball); ARRAYS: the parts of the step's buses (its
+    ball arrays are taken)"""
     import autoroute as ar
     from kicad_parser import parse_kicad_pcb
     from protected_nets import read_protected_nets, pro_path_for_board
@@ -680,9 +682,21 @@ def lay_teeth(board, out, before=None, arrays=(), sizes=None, board_rules=False,
     if before:
         handed -= set(read_protected_nets(pro_path_for_board(before)))
     arrays = [r for r in dict.fromkeys(arrays) if r in pcb.footprints and is_array(pcb.footprints[r])]
+    # (THE ARRAYS THE STEP SERVED, and no other: those with copper of the step's on a ball, as the chain's hand-off
+    # reads them (autoroute.bus_handoff). A group whose ends were refused lays nothing and leaves its arrays as they
+    # came, for the chain to fan out, pairs and all; a tooth on such an array is the only copper on its balls, and
+    # the hand-off then reads the array as served and skips its fanout)
+    unserved = []
+    if before:
+        served = set(ar.bus_handoff(before, board, arrays)['served'])
+        unserved = [r for r in arrays if r not in served]
+        arrays = [r for r in arrays if r in served]
     width, gap = ar.pair_step_sizes(board, board_rules)
     units, out_why = tooth_pairs(pcb, arrays, handed, width, gap, skew_tied(board, pcb))
-    rec = {'teeth': [], 'left': [], 'board': None, 'width': width, 'gap': gap}
+    rec = {'teeth': [], 'left': [], 'board': None, 'width': width, 'gap': gap, 'unserved': unserved}
+    if unserved:
+        log(f'served_pairs: no tooth at {", ".join(unserved)}: the step laid no copper on a ball of it, and the chain '
+            f'fans it out')
     if not units:
         rec['left'] = [dict(ref=ref, legs=[pn, nn], why=w_, rule=True) for (ref, pn, nn), w_ in sorted(out_why.items())]
         rec['secs'] = round(time.time() - t0, 1)

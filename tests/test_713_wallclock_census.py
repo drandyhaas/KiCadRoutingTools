@@ -183,6 +183,9 @@ REGISTRY = {
     'py_router/plan_together.py': (
         'reporting', "the plan's elapsed seconds in its round and summary lines and its "
         "record's `seconds`, which nothing compares"),
+    'py_router/qfn_fanout/lattice_method.py': (
+        'reporting', "a part's `secs` and `lattice_secs` on its QFN_FANOUT_PATH line and in "
+        "JSON_SUMMARY's fanout_paths; nothing compares them"),
     'py_router/leg_rip.py': ('reporting', 'per-rip ms print'),
     'py_router/net_rescue.py': ('reporting', "per-net timing and summary['time']"),
     'py_router/pour_guard.py': (
