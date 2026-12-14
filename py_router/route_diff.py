@@ -4250,8 +4250,11 @@ Examples:
                   f"(mm: {_classes}); diff-pair routing respects cross-class max(A,B). "
                   f"Override with --net-clearances.")
 
+    from progress_stages import line_callback
     batch_route_diff_pairs(args.input_file, args.output_file, net_names,
                 net_clearances=_net_clearances_map,
+                # (KRT_PROGRESS lines for a front-end running this as a child)
+                progress_callback=line_callback(),
                 quick=args.quick,
                 direction_order=args.direction,
                 ordering_strategy=args.ordering,

@@ -2576,7 +2576,13 @@ def _generate_qfn_fanout_all(footprint: Footprint,
     failed_nets -- an unfinished search has measured nothing. The untried pads'
     nets are published as qfn_fanout.LAST_CANCEL_SKIPPED. Passing None (the
     default, and what the CLI passes) is fully inert.
+
+    Progress: its passes (the surface fan, the via-drops) each count from 1,
+    so the callback hears them as one rising fraction
+    (progress_stages.loops), each report's label still `label (i/N)`.
     """
+    from progress_stages import loops
+    progress_callback = loops(progress_callback)
     # #1676: the rungs below start at the board's own via rules
     from design_rules import install_board_via_rule_floors
     install_board_via_rule_floors(pcb_data)
@@ -3888,9 +3894,12 @@ def main():
     # may depend on timing, or the same command stops producing the same board.
     from via_span import SpanError as _SpanError
     try:
+        from progress_stages import line_callback
         tracks, vias, _failed_nets = generate_qfn_fanout(
             footprint,
             pcb_data,
+            # (KRT_PROGRESS lines for a front-end running this as a child)
+            progress_callback=line_callback(),
             via_span=args.via_span, via_span_type=args.via_span_type,
             method=args.method,
             net_filter=args.nets,

@@ -1,3 +1,48 @@
+5cbbb00150f44ea3709f2e3f56b3755643df4713 2026-12-14 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Audit of cb6face40..5cbbb0015: origin/main through 4b1aeb931 (the QFN lattice
+merges, the bus step's stub berths, the lattice's .kicad_dru rules) and the
+gui-progress branch (edf7c001c..5cbbb0015): GUI progress feedback for every
+long GUI process, and no App Nap while one runs. macOS, KiCad 10.0.6.
+(A) Flags: none added, removed or re-defaulted. A new env knob,
+  KICAD_PROGRESS_LINES (display only, env_knobs._NOT_REPLAYED_NAMES so a
+  redo manifest never carries it): the routing CLIs (route, route_diff,
+  route_planes, bga_fanout, qfn_fanout, place_fanout_clearance,
+  awx/qfn_lattice.py) print their engine's progress as KRT_PROGRESS lines;
+  the Autorouter tab and the Fanout tab's lattice child set it and read them.
+(B) Engine params: lay_part / QfnLanes / QfnArray gain progress=None (the
+  lattice's ticks); lattice_method's _ladder / _first_lay / _group_fanout /
+  _stub_no_way gain prog (a progress_stages.Stages). The public engines keep
+  their signatures; every CLI main now passes progress_callback (None unless
+  the knob is on). The BGA and QFN stub engines wrap their callback in
+  progress_stages.loops (one rising fraction across their passes) on both
+  fronts.
+(C) Post-passes: none.
+(D) Results data: none. Progress reports change no copper: the q32/q64/
+  q64-pairs/q76 QFN benches lay identical tracks and vias with and without a
+  callback, and qfn_fanout.py's board is identical with the knob on and off.
+(E) GUI: gui_utils.progress_view is the one formatter (route, diff, planes,
+  fanout); the Fanout tab's bar follows every counted report (it pulsed once
+  before); tick_stage_clock shows how long a worker's status line has stood
+  after 2 s; app_nap holds an NSActivityUserInitiated activity while any
+  long job runs (route, diff, planes, fanout and its cap pass, labels,
+  autorouter, bus, placement, the AI plan) and for headless runs
+  (headless_plan, wx_pump). No control added or removed (settings unchanged).
+(F) Gates: run_gui_parity.py 100/101 on c502d2b5d (21 min, none skipped);
+  the one failure, test_wx_log_no_modal (headless_plan held the App Nap
+  activity between wx.App and its log target), fixed in 5cbbb0015 and
+  passing, with test_fix_drc_preference_plan, test_plan_refused_step_stops
+  and test_1698_plan_clearance_parity_gui re-run on it (PASS).
+  test_gui_engine_parity PARITY; test_manifest_plan_parity,
+  test_cli_postpass_coverage, test_settings_roundtrip PASS.
+  Extended: test_qfn_lattice_method_gui (arm 6: the real Fanout tab's status
+  line and bar while the lattice lays), test_qfn_lattice_tab_gui (progress
+  arm: the child's lines move status and bar, none in the Log),
+  test_autoroute_tab_gui (progress arm: a step's engine progress in its row,
+  the status line and the bar inside the step). Modal suite on 5b5fb75b8
+  (5cbbb0015 less its one-line reorder in headless_plan) 1731 passed, 0
+  failed (+46 self-skipped).
+
+---- previous audit ----
 cb6face40c4f35b61a32bd7b7b59386d93d89fdc 2026-12-13 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
 Audit of 92bfbe76e..cb6face40: local main since v0.24.18 (aef23fcfc: #1394
 rip-ladder naming, the pour-redundant prune, power branches, power-widths F2
