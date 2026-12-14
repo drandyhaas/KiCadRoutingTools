@@ -150,11 +150,9 @@ def find(bench, plan, nets, dest):
     if not segs:
         return [], []
     board = with_copper(pcb, segs, vias)
-    cut = set()
     with contextlib.redirect_stdout(io.StringIO()):
-        # (selected on the raster, as its way is measured: no question of the route grid -- rb._caged_on's `grid`;
-        # and a plane ball the lanes cut off its pour, its piece's way the pour's -- walls_made's `pour`)
-        walled = rb.walls_made(pcb, board, refs, full, full, project=bench, pads=True, grid=False, pour=True, cut=cut)
+        # (selected on the raster, as its way is measured: no question of the route grid -- rb._caged_on's `grid`)
+        walled = rb.walls_made(pcb, board, refs, full, full, project=bench, pads=True, grid=False)
         # (THE SECOND PASS: a ball the route grid's check walls in and the raster frees -- the grade's question,
         # walls_made at its default -- asked for its way as the grid asks it, ball_channel's `far` and `spare`)
         grid_ = {k_: v_ for k_, v_ in rb.walls_made(pcb, board, refs, full, full, project=bench, pads=True).items()
@@ -165,40 +163,31 @@ def find(bench, plan, nets, dest):
     asked = with_copper(board, ends, [])
     cu = list(pcb.board_info.copper_layers)
     spare = rb._grid_spare(pcb) if grid_ else None
-    # (the plane balls cut off their pour, by their piece: ONE way a piece, from it to the main pour on the layer it
-    # pours on, a strip of the fill's width -- the piece's first ball carries it, the others named with it)
-    piece_of = {}
-    if cut:
-        view_, step_ = rb._pour_view(board, full)
-        piece_of = rb.pour_cut(board, rb.plane_balls_of(board, refs, full), view_, step_, rung)[0] if view_ else {}
-    out, none, pieces = [], [], {}
+    out, none = [], []
     for k in sorted(walled) + sorted(grid_):
         r, n = k.split('.', 1)
         pad = next(p for p in pcb.footprints[r].pads if p.pad_number == n)
         wide = rung[0] + 2 * rb.CAGE_STEP
-        if k in cut and piece_of.get(k) in pieces:
-            if pieces[piece_of[k]] is not None:
-                pieces[piece_of[k]]['balls'].append(k)
-            continue
         with contextlib.redirect_stdout(io.StringIO()):
-            if k in cut:
-                ch = rb.pour_channel(asked, pad, fixed, rung, soft, full)
-                pieces[piece_of.get(k, k)] = None
-                if ch is not None:
-                    wide = ch['width'] + 2 * rb.CAGE_STEP
-            elif k in grid_:
+            if k in grid_:
                 far = [o for o in pcb.nets[pad.net_id].pads if o.component_ref != r]
                 ch = rb.ball_channel(asked, pad, fixed, rung, soft, far=far or None, spare=spare)
                 wide = rung[0] + 2 * spare
             else:
                 ch = rb.ball_channel(asked, pad, fixed, rung, soft)
         if ch is None:
-            none.append((k, 'no way out between the lanes' if k not in cut else
-                         'its piece of pour has no way to the rest between the lanes'))
+            none.append((k, 'no way out between the lanes'))
             continue
         if not rb.lanes_to_move(ch):
             # (a way that asks no lane to move: kept, it adds no room the lanes do not leave -- rb.lanes_to_move)
             none.append((k, 'its way out asks no lane to move -- no way kept frees it, handed on'))
+            continue
+        if k in grid_ and any(max(abs(x - pad.global_x), abs(y - pad.global_y)) > rb.CAGE_VIEW
+                              for a, b, _L in ch['lines'] for x, y in (a, b)):
+            # (A FAR WAY IS THE LAY'S -- route_lanes.lift_walls' second pass, its walling lanes lifted and routed again
+            # round it: the plan keeps a way inside the cage's view alone, the loop run again on a bench it changes
+            # where the ball stands)
+            none.append((k, 'its way out as the grid asks it runs past the cage\'s view -- left to the lay'))
             continue
         tr = [{'start': (round(a[0], 4), round(a[1], 4)), 'end': (round(b[0], 4), round(b[1], 4)), 'width': round(wide, 4),
                'layer': L, 'net_id': pad.net_id} for a, b, L in ch['lines']
@@ -208,14 +197,11 @@ def find(bench, plan, nets, dest):
         if not tr:
             none.append((k, 'a way out of no length'))
             continue
-        w = {'ball': k, 'net': pad.net_name, 'net_id': pad.net_id, 'tracks': tr, 'vias': vs,
-             'lanes': list(ch['lanes']), 'short': ch['short'], 'end': ch['end'],
-             'length': round(sum(math.hypot(t['end'][0] - t['start'][0], t['end'][1] - t['start'][1])
-                                 for t in tr), 3),
-             'why': 'pour' if k in cut else 'grid' if k in grid_ else 'walled', 'balls': [k]}
-        if k in cut:
-            pieces[piece_of.get(k, k)] = w
-        out.append(w)
+        out.append({'ball': k, 'net': pad.net_name, 'net_id': pad.net_id, 'tracks': tr, 'vias': vs,
+                    'lanes': list(ch['lanes']), 'short': ch['short'], 'end': ch['end'],
+                    'length': round(sum(math.hypot(t['end'][0] - t['start'][0], t['end'][1] - t['start'][1])
+                                        for t in tr), 3),
+                    'why': 'grid' if k in grid_ else 'walled'})
     return out, none
 
 
@@ -272,14 +258,9 @@ def take_up(board, ways_json):
 
 def said(w):
     """a way's line for the round's log"""
-    why = w.get('why')
-    head = (f"WAY {w['ball']} ({w['net']}): " +
-            (f"its pour cut off by the plan's lanes ({', '.join(w.get('balls') or [w['ball']])}) -- its piece's way "
-             f"to the rest of the pour, {w['length']:g} mm" if why == 'pour' else
-             f"walled in by the plan's lanes on the route grid -- its way out as the grid asks it, {w['length']:g} mm "
-             f"to {'the rest of its net' if w['end'] == 'net' else 'the edge of its view'}" if why == 'grid' else
-             f"walled in by the plan's lanes -- its way out, {w['length']:g} mm to "
-             f"{'the rest of its net' if w['end'] == 'net' else 'the edge of its view'}"))
+    head = (f"WAY {w['ball']} ({w['net']}): walled in by the plan's lanes"
+            + (' on the route grid -- its way out as the grid asks it, ' if w.get('why') == 'grid' else ' -- its way out, ')
+            + f"{w['length']:g} mm to {'the rest of its net' if w['end'] == 'net' else 'the edge of its view'}")
     return (head + ', kept between the lanes'
             + (f" ({', '.join(w['lanes'])} short of a track's room to it over {w['short']:g} mm)" if w['lanes']
                else ' (none of them short of room to it)'))

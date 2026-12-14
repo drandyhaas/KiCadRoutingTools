@@ -157,9 +157,17 @@ def lift_walls(ctx, laid, routed, board, names, dest, base_s, base_v):
                                     project=board, pads=True, pour=True))
 
     def cut_off(pad):
-        """whether plane ball `pad` stands on a piece of its pour other than the main one on ctx.pcb (rb.pour_cut)"""
-        view_, step_ = rb._pour_view(ctx.pcb, whole)
-        return view_ is not None and bool(rb.pour_cut(ctx.pcb, {pad.net_id: [pad]}, view_, step_, rung)[0])
+        """whether plane ball `pad` stands on a piece of its pour other than the main one on ctx.pcb (rb.pour_cut) with
+        no way back to it on any layer (rb._pieces_with_way) -- walls_made's `pour` question of one ball"""
+        view_, step_ = rb._pour_view(ctx.pcb, whole, refs)
+        if view_ is None:
+            return False
+        got_, pcs_ = rb.pour_cut(ctx.pcb, {pad.net_id: [pad]}, view_, step_, rung)
+        if not got_:
+            return False
+        nid_, r_ = next(iter(got_.values()))
+        return r_ not in rb._pieces_with_way(ctx.pcb, nid_, pcs_[nid_], view_, step_, rung,
+                                             rb._fixed_nets(ctx.pcb, board, whole))
 
     def parted(k, pad, chan=None):
         """ball `k`'s whole way out kept between the lanes (route_bus.ball_channel): the laid singles it is short of
@@ -169,15 +177,16 @@ def lift_walls(ctx, laid, routed, board, names, dest, base_s, base_v):
         the way is asked for again with its copper a wall: the way keeps its whole room off it, and the lane on its
         other side makes all of it. None when the ball is reached so (said); else why not, all as it was.
         `chan` the way's question (route_bus.ball_channel's arguments): the second pass's, as the grid asks it; 'pour'
-        for a plane ball the lanes cut off its pour -- its piece's way to the main pour (route_bus.pour_channel), the
-        ball reached where its piece is the main one again"""
+        for a plane ball the lanes cut off its pour -- its piece's way to the main pour across the fewest lanes
+        (route_bus.pour_channel), each lane it crosses routed again off the poured layer there or round, in no band
+        where its band has no room for that; the ball reached where its piece is the main one again"""
         r, n = k.split('.', 1)
         fixed = rb._fixed_nets(ctx.pcb, board, whole)
         stand, why = [], 'no way out between the lanes'
         while True:
             soft = {id(o): m for m in laid if m not in stand for o in laid[m][1] + laid[m][2]}
             if chan == 'pour':
-                ch = rb.pour_channel(ctx.pcb, pad, fixed, rung, soft, whole)
+                ch = rb.pour_channel(ctx.pcb, pad, fixed, rung, soft, whole, refs=refs)
             else:
                 ch = (chan or rb.ball_channel)(ctx.pcb, pad, fixed, rung, soft)
             if ch is None:
@@ -190,8 +199,23 @@ def lift_walls(ctx, laid, routed, board, names, dest, base_s, base_v):
             ctx.pcb.segments = [s for s in keep_s if id(s) not in drop_]
             ctx.pcb.vias = [v for v in keep_v if id(v) not in drop_]
             routed.difference_update(lanes)
-            got, ok_, how = again(lanes, list(ch['lines']), ch['vias'],
-                                  tries=((False, 0.0), (False, bd.TRACK + bd.CLEAR)))
+            if chan == 'pour':
+                # (THE POUR'S WAY, held a strip of the fill's width -- the lines either side of it where that is more
+                # than a track -- and a lane it crosses routed again round it: in its band, a slice wider, else in
+                # none, off the poured layer where it crosses or round, whichever the router lays)
+                half_ = max(0.0, (ch.get('width') or bd.TRACK) - bd.TRACK) / 2.0
+                lines_ = list(ch['lines'])
+                if half_ > 1e-9:
+                    for (ax_, ay_), (bx_, by_), L_ in ch['lines']:
+                        n_ = math.hypot(bx_ - ax_, by_ - ay_) or 1.0
+                        ox_, oy_ = -(by_ - ay_) / n_ * half_, (bx_ - ax_) / n_ * half_
+                        lines_ += [((ax_ + ox_, ay_ + oy_), (bx_ + ox_, by_ + oy_), L_),
+                                   ((ax_ - ox_, ay_ - oy_), (bx_ - ox_, by_ - oy_), L_)]
+                got, ok_, how = again(lanes, lines_, ch['vias'],
+                                      tries=((False, 0.0), (False, bd.TRACK + bd.CLEAR), (True, 0.0)))
+            else:
+                got, ok_, how = again(lanes, list(ch['lines']), ch['vias'],
+                                      tries=((False, 0.0), (False, bd.TRACK + bd.CLEAR)))
             if chan == 'pour':
                 freed = ok_ and not cut_off(pad)
             else:
@@ -205,10 +229,10 @@ def lift_walls(ctx, laid, routed, board, names, dest, base_s, base_v):
                 held['lines'] += list(ch['lines'])
                 held['vias'] += list(ch['vias'])
                 if chan == 'pour':
-                    print(f'{k} CUT OFF ITS POUR: its piece\'s way to the rest kept between the lanes, {ch["short"]:g} mm '
-                          f'of it with no room as laid -- {", ".join(lanes)} lifted and routed again round it, joined '
-                          f'({", ".join(how)})' + (f'; {", ".join(stand)} with no room to part, left standing' if stand
-                                                    else ''))
+                    print(f'{k} CUT OFF ITS POUR: its piece\'s way to the main pour kept, {ch["short"]:g} mm of it '
+                          f'across a lane or with no room as laid -- {", ".join(lanes)} lifted and routed again round '
+                          f'it, joined ({", ".join(how)})'
+                          + (f'; {", ".join(stand)} with no room to part, left standing' if stand else ''))
                     return None
                 print(f'{k} WALLED IN: its way out kept between the lanes, {ch["short"]:g} mm of it with no room as '
                       f'laid (to {"the rest of its net" if ch["end"] == "net" else "the edge of its view"}) -- '
@@ -359,17 +383,28 @@ def lift_walls(ctx, laid, routed, board, names, dest, base_s, base_v):
             left(k, pad, f'{k} WALLED IN by {", ".join(by_ or who)}: {said_}'
                  + (f', nor round the {len(tries) - 1} next' if len(tries) > 1 else ''), chan)
 
+    # (A PLANE BALL THE LANES CUT OFF ITS POUR with no way back -- walls_made's `pour`: its piece's way to the main
+    # pour, across the fewest lanes, the lanes it crosses or is short of room to routed again round it. ONCE A PIECE:
+    # its other balls stand on the same piece and ask the same way)
+    piece_, tried_ = {}, set()
+    if cut:
+        view_, step_ = rb._pour_view(ctx.pcb, whole, refs)
+        if view_ is not None:
+            piece_ = rb.pour_cut(ctx.pcb, rb.plane_balls_of(ctx.pcb, refs, whole), view_, step_, rung)[0]
     for k, who in walls.items():
         if k in cut:
-            # (A PLANE BALL THE LANES CUT OFF ITS POUR: its piece's way to the main pour parted between the lanes --
-            # a via site of its own it has already, its wall is the pour's)
+            if piece_.get(k, k) in tried_:
+                continue
+            tried_.add(piece_.get(k, k))
             r, n = k.split('.', 1)
             pad = next(p for p in ctx.pcb.footprints[r].pads if p.pad_number == n)
             if not cut_off(pad):
-                continue                # (joined again by a remedy of a ball of its piece before it)
+                continue                # (joined again by a remedy before it)
+            same = sorted(k_ for k_ in cut if piece_.get(k_) is not None and piece_.get(k_) == piece_.get(k))
             why = parted(k, pad, 'pour')
             if why is not None:
-                print(f'{k} CUT OFF ITS POUR by {", ".join(who) or "the lanes"}: {why} -- left as laid')
+                print(f'{k} CUT OFF ITS POUR' + (f' ({", ".join(same)})' if len(same) > 1 else '')
+                      + f' by {", ".join(who) or "the lanes"}: {why} -- left as laid')
             continue
         answer(k, who)
     # THE SECOND PASS: a ball the route grid's check walls in -- the grade's own question, walls_made at its default
