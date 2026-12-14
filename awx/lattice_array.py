@@ -1647,7 +1647,7 @@ class QfnArray(Array):
     cut_out_poured = False
 
     def __init__(self, pcb, ref, layers, rules, other_c, pairs=False, geo=None, lanes=None, dests=None, partners=None,
-                 held=False, box=None, held_tracks=()):
+                 held=False, box=None, held_tracks=(), progress=None):
         self.ref, self.layers = ref, layers
         fp = pcb.footprints[ref]
         self.pads = list(fp.pads)
@@ -1842,6 +1842,7 @@ class QfnArray(Array):
         for _round in range(QFN_RECHOOSE + 1):
             # (FIRST READING: the board alone -- the pins' balls are chosen on it)
             self._balls = None
+            progress and progress(0.15, 'reading the board round the part')
             self._read_board(pcb, layers, rules)
             self._balls, self.way, self._dir, stubs = self._choose_balls(pcb, rules, skip)
             # ---- each signal pin's CORRIDOR: the points past its pad, on the way out, that only its own pad keeps a track
@@ -1854,6 +1855,7 @@ class QfnArray(Array):
                     if (q_[0] - b_[0]) * a_ + (q_[1] - b_[1]) * c_ > 0:
                         self.corridor.setdefault(pn, set()).add(q_)
             # (SECOND READING: with each supply pin's stub to its ball read as pads are, and the corridors open)
+            progress and progress(0.35, 'reading the board again, the supply stubs and the corridors')
             self._read_board(pcb, layers, rules, extra=stubs, open_={q_ for qs in self.corridor.values() for q_ in qs})
             self._stubs = {s_.pad_number: s_ for s_ in stubs}
             # (...a step out of a corridor -- or into it, from the ball -- is a step of the pin's own lane: its own pad is no
@@ -1871,6 +1873,7 @@ class QfnArray(Array):
                            for o in self._on.get(pl, ())
                            if o is not own and abs(o.global_x - xa) < 2 and abs(o.global_y - ya) < 2):
                         cut_.discard(st)
+            progress and progress(0.55, 'holding the copper laid before')
             self._hold_tracks(held_tracks, rules)
             self.vv = max(via + clr, rules.get('via_drill', 0.0) + rules.get('hole_to_hole', 0.0))
             # ---- each signal pin's START: the segment from its ball straight out to the fan's first row; no other net's

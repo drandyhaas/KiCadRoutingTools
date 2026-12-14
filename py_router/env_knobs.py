@@ -420,6 +420,12 @@ def refresh() -> None:
     # the engine, so a recorded chain, autoroute and the GUI all take it; a
     # corpus arm forces one with --env KICAD_QFN_METHOD=stubs.
     g['QFN_METHOD'] = _s('KICAD_QFN_METHOD', '').strip().lower()
+    # PROGRESS LINES (progress_stages.line_callback): a CLI main prints its
+    # engine's progress reports as KRT_PROGRESS lines, for a front-end that
+    # runs it as a child and reads them (the Autorouter tab, the Fanout tab's
+    # lattice child set it). Display only: no copper reads it, so a replay
+    # does not carry it (_NOT_REPLAYED_NAMES).
+    g['PROGRESS_LINES'] = _opt_in('KICAD_PROGRESS_LINES')
     # #619 which halves of the nets_to_route erasure the under-pad escape tests
     # its pad->via stub against: 'all' (default) | 'via' | 'seg' | 'off'.
     # An A/B isolation knob like KICAD_NO_SOFT_JOINT_BRIDGE, not a behaviour
@@ -731,7 +737,7 @@ _NOT_REPLAYED = __import__('re').compile(
     r'^(KICAD|KRT)_(\w*PYTHON\w*|CLI(_\w+)?|SWEEP_\w+|\w+_DIR)$')
 _NOT_REPLAYED_NAMES = frozenset({'KICAD_SAVELOG', 'KICAD_IMAGE',
                                  'KRT_CMD_TIMING_LEDGER', 'KICAD_FORCE_COLOR',
-                                 'KRT_NO_PCBNEW'})
+                                 'KRT_NO_PCBNEW', 'KICAD_PROGRESS_LINES'})
 
 
 def is_replay_knob(name: str) -> bool:

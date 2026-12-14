@@ -143,6 +143,10 @@ FRONT_FLAT = 1
 # on the pads' layer is the route's own (the stub fanout lays such a board under --method auto). 0 off)
 RAIL_VIA = 1
 STARTS = ('by name', 'round the part', 'round the part, the other way', 'by target', 'crossers first')
+#: PROGRESS (QfnLanes' `progress`): the shares of a lattice's work its preparation and its last pair fix take; each start
+#: of solve an equal share of the rest -- and within a start, the share its first laying, its passes and its repairs take
+PROG_PREP, PROG_PAIRS = 0.1, 0.05
+PROG_LAY = (0.4, 0.8, 0.9)
 
 
 def runs_cross(P, sa, da, ra, sb, db, rb, lane):
@@ -322,8 +326,11 @@ class QfnLanes:
     no supply pin served"""
 
     def __init__(self, pcb, ref, layers, rules, nbus=NBUS, log=print, partners=None, ends=None, cross=None, only=None,
-                 box=None, held_tracks=()):
+                 box=None, held_tracks=(), progress=None):
         self.pcb, self.ref, self.layers, self.rules, self.log = pcb, ref, list(layers), rules, log
+        # (PROGRESS: progress(fraction of this lattice's work, stage, detail) or None -- _tick)
+        self.progress, self._share, self._stage = progress, (0.0, PROG_PREP), ''
+        self._tick(0.0, 'preparing the lattice')
         self.cross_asked = dict(cross or {})
         t0 = time.time()
         geo = RE.qfn_geometry(pcb.footprints[ref])
@@ -340,8 +347,10 @@ class QfnLanes:
                 if e_ is not None:
                     dests[p.pad_number] = (e_[1], e_[2])
         R = RE.QfnArray(pcb, ref, self.layers, rules, (0.0, 0.0), geo=geo, dests=dests if GROW_TOWARD else None, partners=partners,
-                        lanes=None if only is None else set(only), held=only is not None, box=box, held_tracks=held_tracks)
+                        lanes=None if only is None else set(only), held=only is not None, box=box, held_tracks=held_tracks,
+                        progress=None if progress is None else (lambda at, what: self._tick(at, 'preparing the lattice', what)))
         self.R = R
+        self._tick(0.6, 'preparing the lattice', 'the lanes and their destinations')
         # ---- the lanes: each signal pin with a pad of its net on another part
         self.pad, self.dest, self.nid = {}, {}, {}
         for p in R.pads:
@@ -421,6 +430,7 @@ class QfnLanes:
                         self.flat_vban.setdefault(q_, set()).add(self.nid[k])
             self.flat_front -= {R.ball[self.pad[k].pad_number] for k in self.lanes}
         self.held, self.face_plan, self.held_way, self.plan_why = {}, {}, {}, {}
+        self._tick(0.7, 'preparing the lattice', 'the faces and the rails')
         if SHORT_FACE_PLAN:
             self.plan_short_faces(pcb, rules)
         bus_pads = {(ref, self.pad[k].pad_number) for k in list(self.lanes) + list(self.flat)}
@@ -438,6 +448,7 @@ class QfnLanes:
             for key_ in [k_ for k_ in (getattr(R, 'cutout', None) or {}) if R.others.get(k_, (None,))[0] in plane_nets]:
                 R.others.pop(key_, None)
                 R.cutout.pop(key_, None)
+        self._tick(0.85, 'preparing the lattice', 'the boundary and the targets')
         R.s_of, R.toward, R.P = LG.ring(R)
         R.s = {n: R.s_of(R.xy(n)) for i in range(R.ni) for j in range(R.nj) for n in [(i, j)] if R.edge(n)}
         R.face_of = {n: R.face(n) for n in R.s}
@@ -1101,6 +1112,13 @@ class QfnLanes:
                                'its second leg found no way within its pitch of the first (and its via beside the first\'s), either leg first: laid apart')
         return all(self.name[x] in R.routes for x in key)
 
+    def _tick(self, at, stage, detail=''):
+        """PROGRESS: `at` of the current share of this lattice's work done (its preparation, a start of solve, the last
+        pair fix: PROG_PREP, PROG_PAIRS), what it is doing and its count -- to `progress`, where one was given"""
+        if self.progress is not None:
+            a, b = self._share
+            self.progress(a + (b - a) * at, self._stage + stage, detail)
+
     def relay(self, k, deep=0):
         """lane k laid again: a pair's leg with its mate (lay_pair), any other alone (do)"""
         return self.lay_pair(k, deep=deep) if k in self.mate else self.do(k, deep)
@@ -1112,7 +1130,9 @@ class QfnLanes:
         the layers its legs stand on first, the first try that mends it kept. The pairs so mended"""
         R = self.R
         n_ok = 0
-        for key in self.pairs:
+        for i_, key in enumerate(self.pairs):
+            if not quick:
+                self._tick(i_ / len(self.pairs), 'pairs laid again together', f'pairs {i_}/{len(self.pairs)}')
             E = self.exits()
             st0 = self.pair_state(key, E)
             if not st0 and self.name[key[0]] in self.together:
@@ -1914,14 +1934,18 @@ class QfnLanes:
         self.order = order
         n0 = FL.N_ROUTE[0]
         # (the other nets' ways first -- a rail's to its cap -- on the bare array, as solve_array lays them)
+        self._tick(0.0, 'laying', 'the rails\' ways first')
         self.walled0 = R.walled0 = [key for key in sorted(R.others) if key not in R.routes and not self.escape(key)]
-        for k in order:
+        for i_, k in enumerate(order):
+            self._tick(PROG_LAY[0] * i_ / len(order), 'laying', f'lanes {i_}/{len(order)}')
             if self.name[k] not in R.routes:
                 self.relay(k)
         hist = [self.est()]
         for _p in range(passes):
             moved = 0
-            for k in order:
+            for i_, k in enumerate(order):
+                self._tick(PROG_LAY[0] + (PROG_LAY[1] - PROG_LAY[0]) * (_p + i_ / len(order)) / passes,
+                           f'pass {_p + 1}/{passes}', f'lanes {i_}/{len(order)}')
                 if k in self.mate and k != self.pair_key(k)[0]:
                     continue                # (a pair laid again once, both legs, at its P)
                 before = R.routes.get(self.name[k])
@@ -1939,11 +1963,15 @@ class QfnLanes:
             gone = [k for k in self.lanes if self.name[k] not in R.routes]
             if not gone:
                 break
+            self._tick(PROG_LAY[1] + (PROG_LAY[2] - PROG_LAY[1]) * _rnd / 3, f'repair {_rnd + 1}/3',
+                       f'{len(gone)} lane(s) not out')
             self.budget[0] = 300
             kept, queue = set(), list(gone)
             for _it in range(60):
                 if not queue:
                     break
+                self._tick(PROG_LAY[1] + (PROG_LAY[2] - PROG_LAY[1]) * (_rnd + _it / 60) / 3, f'repair {_rnd + 1}/3',
+                           f'{len(gone)} lane(s) not out, try {_it + 1}')
                 k = queue.pop(0)
                 if self.relay(k):
                     continue
@@ -1988,7 +2016,9 @@ class QfnLanes:
             bad = [k for k in self.lanes if self.name[k] not in R.routes]
             if not bad:
                 break
-            for k in bad:
+            for i_, k in enumerate(bad):
+                self._tick(PROG_LAY[2] + (1.0 - PROG_LAY[2]) * (rnd + i_ / len(bad)) / 3,
+                           f'lanes not out laid with their neighbours, round {rnd + 1}/3', f'lanes {i_}/{len(bad)}')
                 if self.name[k] in R.routes:
                     continue
                 was, sn = self.est(), self.snap()
@@ -2021,7 +2051,10 @@ class QfnLanes:
         best = None
         self.by_start = {}
         names = STARTS
-        for st in (range(len(names)) if starts is None else starts):
+        sts = list(range(len(names)) if starts is None else starts)
+        for i_, st in enumerate(sts):
+            w_ = (1.0 - PROG_PREP - PROG_PAIRS) / len(sts)
+            self._share, self._stage = (PROG_PREP + w_ * i_, PROG_PREP + w_ * (i_ + 1)), f'start {i_ + 1}/{len(sts)}: '
             self.back(base)
             t0 = time.time()
             w = self.lay(st, passes)
@@ -2034,6 +2067,8 @@ class QfnLanes:
         self.start = best[1]
         if self.pairs:
             # (the pairs not as pairs, on the best start's state: laid again together -- pair_fix)
+            self._share, self._stage = (1.0 - PROG_PAIRS, 1.0), ''
+            self._tick(0.0, 'pairs laid again together')
             self.budget = [600]
             self.pair_fix()
             return self.est()

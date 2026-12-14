@@ -5425,7 +5425,13 @@ def _generate_bga_fanout_all(footprint: Footprint,
     its class, and a ball whose escape falls short of its own class is
     re-escaped at it (bga_fanout.class_clearance). Plane drops are laid one
     class at a time, lowest first, each at its class.
+
+    Progress: its passes each count their balls from 1, so the callback hears
+    them as one rising fraction (progress_stages.loops), each report's label
+    still `label (i/N)`.
     """
+    from progress_stages import loops
+    progress_callback = loops(progress_callback)
     # #1676: the rungs below start at the board's own via rules
     from design_rules import install_board_via_rule_floors
     install_board_via_rule_floors(pcb_data)
@@ -6060,9 +6066,12 @@ def main():
         print(f"Error: --via-span {args.via_span[0]} {args.via_span[1]}: {args.component} "
               f"is on {footprint.layer}, which is not an end of the span")
         return 1
+    from progress_stages import line_callback
     tracks, vias_to_add, vias_to_remove, _failed_nets = generate_bga_fanout(
         footprint,
         pcb_data,
+        # (KRT_PROGRESS lines for a front-end running this as a child)
+        progress_callback=line_callback(),
         via_span=args.via_span, via_span_type=args.via_span_type,   # #1842
         same_net_pad_clearance=args.same_net_pad_clearance,  # #581
         net_filter=args.nets,

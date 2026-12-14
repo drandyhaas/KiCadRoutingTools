@@ -2028,6 +2028,20 @@ class FanoutTab(wx.Panel):
         ui_thread_status(getattr(self, 'status_text', None),
                          getattr(self, 'progress_bar', None), message)
 
+    def _fanout_progress(self, current, total, message):
+        """An escape engine's progress report, progress_callback(current,
+        total, label): the status line, and the bar at the report's fraction
+        (gui_utils.progress_view: a counted x/N, or the lattice's whole-run
+        fraction). Only counted reports reach the status feed -- the uncounted
+        phase chatter (gridding, staging, ...) is log-only. Safe from the
+        worker: ui_thread_status marshals off-thread callers with CallAfter."""
+        from .gui_utils import progress_view, ui_thread_status
+        pct, text = progress_view(current, total, message)
+        if pct is not None:
+            ui_thread_status(getattr(self, 'status_text', None),
+                             getattr(self, 'progress_bar', None), text,
+                             percent=pct)
+
     def _on_fanout(self, event):
         """Handle fanout button click."""
         component_ref = self.net_panel.get_selected_component()
@@ -2211,13 +2225,10 @@ class FanoutTab(wx.Panel):
             # ceiling (bga_fanout.py reads the file's, under --clearance-ceiling).
             net_clearances=live_net_clearances(self.pcb_data),
             clearance_ceiling=shared.get('clearance_ceiling'),
-            # Per-ball progress into the status line. Safe from the worker:
-            # ui_thread_status marshals off-thread callers with CallAfter.
-            # Only the counted x/N lines reach the status feed -- the
-            # uncounted phase chatter (gridding, staging, ...) is log-only.
-            progress_callback=(lambda c, t, m:
-                               self._fanout_status(f"{m} ({c}/{t})")
-                               if t else None),
+            # Per-ball progress into the status line and the bar
+            # (_fanout_progress). Safe from the worker: ui_thread_status
+            # marshals off-thread callers with CallAfter.
+            progress_callback=self._fanout_progress,
         )
         apply_kw = dict(
             fanout_config={
@@ -2383,12 +2394,10 @@ class FanoutTab(wx.Panel):
             # #2106: the Basic tab's hole-to-hole floor, as the BGA path
             # (qfn_fanout.py --hole-to-hole-clearance)
             hole_to_hole_clearance=shared.get('hole_to_hole_clearance'),
-            # See the BGA path: safe from the worker via ui_thread_status.
-            # Only the counted x/N lines reach the status feed -- the
-            # uncounted phase chatter (gridding, staging, ...) is log-only.
-            progress_callback=(lambda c, t, m:
-                               self._fanout_status(f"{m} ({c}/{t})")
-                               if t else None),
+            # See the BGA path (_fanout_progress). The lattice method
+            # reports its whole run as one rising fraction, its label saying
+            # where it is (lattice_method's PROGRESS).
+            progress_callback=self._fanout_progress,
         )
         apply_kw = dict(
             fanout_config={
@@ -2504,7 +2513,7 @@ class FanoutTab(wx.Panel):
         import shlex
         import tempfile
         from .autoroute_gui import _prune_workdirs, python_for_subprocess
-        from .child_run import ChildProcess, child_env, snapshot_board
+        from .child_run import ChildProcess, child_env, progress_env, snapshot_board
         from .qfn_lattice_run import QFN_LATTICE_SCRIPT
         python, ok, what = self.lattice_python()
         if not ok:
@@ -2531,9 +2540,10 @@ class FanoutTab(wx.Panel):
                                                      json_out=self._lattice_json)
             self.lattice_output = out
             self._lattice_log("QFN lattice: " + " ".join(shlex.quote(a) for a in self.lattice_argv))
+            # (progress_env: its progress as KRT_PROGRESS lines, _poll_lattice)
             self._lattice_child = ChildProcess(
                 self.lattice_argv, self.lattice_workdir,
-                env=child_env(python, python_for_subprocess()),
+                env=progress_env(child_env(python, python_for_subprocess())),
                 log_path=os.path.join(self.lattice_workdir, 'lattice.log')).start()
         except Exception as e:                                  # noqa: BLE001
             self._lattice_child = None
@@ -2557,11 +2567,17 @@ class FanoutTab(wx.Panel):
             self.status_text.SetLabel("Cancelling...")
         child.tick()
         lines, done = child.drain()
+        from progress_stages import parse_line
         for ln in lines:
+            pr = parse_line(ln)
+            if pr is not None:
+                # (a progress report: the status line and the bar, not the Log)
+                self._fanout_progress(*pr)
+                continue
             self._lattice_log(ln)
             if ln.lstrip().startswith(('round ', 'QFN_LATTICE ')):
                 self._fanout_status(ln.strip())
-        self._lattice_lines.extend(lines)
+        self._lattice_lines.extend(ln for ln in lines if parse_line(ln) is None)
         if not done:
             wx.CallLater(self.LATTICE_POLL_MS, self._poll_lattice)
             return
@@ -3211,12 +3227,10 @@ class FanoutTab(wx.Panel):
                 allow_rotations=fanout_config.get('cap_allow_rotation', True),
                 beneath_only=bool(fanout_config.get('cap_beneath_only', False)),
                 intent=_cap_intent,
-                # Runs ON the UI thread; _fanout_status forces the repaint so
-                # the label moves per cap visit instead of freezing (#130).
-                # x/N lines only (see the fanout call sites).
-                progress_callback=(lambda c, t, m:
-                                   self._fanout_status(f"{m} ({c}/{t})")
-                                   if t else None),
+                # Runs ON the UI thread; ui_thread_status forces the repaint so
+                # the label and the bar move per cap visit instead of freezing
+                # (#130). x/N lines only (_fanout_progress).
+                progress_callback=self._fanout_progress,
             )
 
             # #726: a placement names a PCBData key, which for a duplicated

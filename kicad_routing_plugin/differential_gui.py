@@ -971,10 +971,11 @@ class DifferentialTab(wx.Panel):
         if total > 0:
             # Range first, then a clamped value (#1751): wx asserts on a
             # position past the range.
+            from .gui_utils import progress_view
+            pct, text = progress_view(current, total, step_name)
             self.progress_bar.SetRange(100)
-            self.progress_bar.SetValue(
-                max(0, min(100, int(100 * current / total))))
-            self.status_text.SetLabel(f"{step_name} ({current}/{total})")
+            self.progress_bar.SetValue(pct)
+            self.status_text.SetLabel(text)
         else:
             # Setup phase - no count, just show the step name
             self.progress_bar.Pulse()

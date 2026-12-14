@@ -909,9 +909,11 @@ class PlanesTab(wx.Panel):
     def _update_progress(self, current, total, label):
         """Update progress bar and status text (must run on the UI thread)."""
         if total > 0:
+            from .gui_utils import progress_view
+            pct, text = progress_view(current, total, label)
             self.progress_bar.SetRange(100)
-            self.progress_bar.SetValue(min(100, int(100 * current / total)))
-            self.status_text.SetLabel(f"{label} ({current}/{total})")
+            self.progress_bar.SetValue(pct)
+            self.status_text.SetLabel(text)
         else:
             self.progress_bar.Pulse()  # Indeterminate phase
             self.status_text.SetLabel(label)
