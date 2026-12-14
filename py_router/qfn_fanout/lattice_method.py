@@ -100,7 +100,9 @@ way; no lane of either part runs through the body. Where the part falls to the s
 A part the lattice has laid is RECORDED (the ``qfn_lattice_parts`` record, protected_nets), so a later qfn_fanout step
 on it -- a chain fans a part more than once, with other nets -- lays nothing. Its sizes are the step's: clearance
 (or the part's net class, the ladder above), track width, via size and drill, the hole-to-hole and board-edge
-clearances, but for the lanes that took a rung (LOCAL ESCALATION).
+clearances, but for the lanes that took a rung (LOCAL ESCALATION) -- the clearance and track raised, tighten-only,
+to a .kicad_dru rule region the pads of the part or its partners stand in (a courtyard or a rule area: _region_floors),
+whose track_width minimum no rung goes below.
 The step's ``--extension`` is a floor on how far past the pads the lattice's boundary stands (QfnArray's ``extension``
 rule). The stub fanout's own settings -- its ``--nets``, ``--grid-step``, ``--power-nets``, ``--layer`` -- are not
 read, and the step says which it was given (``--escape-method underpad`` and ``--allow-via-in-pad`` send the part to the
@@ -797,15 +799,17 @@ def _held_board(pcb_data, tracks, vias, grow):
     return board, segs
 
 
-def _rungs(n_cu, sizes, clearance_floor=0.0):
+def _rungs(n_cu, sizes, clearance_floor=0.0, track_floor=0.0):
     """the step policy's rungs (fab_tiers.escalation_rungs; none under ``off``), each the step's sizes no larger than
     the rung -- its clearance never below `clearance_floor`, the part's nets' net class (no lane escalates below its
-    class, as no stub does) --, distinct, the step's own sizes left out"""
+    class, as no stub does), its track never below `track_floor`, the track_width minimum of a rule region the parts'
+    pads stand in (_region_floors) --, distinct, the step's own sizes left out"""
     import fab_tiers
     out = []
     for r_ in fab_tiers.escalation_rungs(n_cu):
         sz = {q: min(sizes[q], float(r_[q])) for q in SIZE_KEYS}
         sz['clearance'] = max(sz['clearance'], clearance_floor)
+        sz['track_width'] = max(sz['track_width'], track_floor)
         if all(abs(sz[q] - sizes[q]) < 1e-9 for q in SIZE_KEYS):
             continue
         if all(any(abs(sz[q] - o[q]) > 1e-9 for q in SIZE_KEYS) for o in out):
@@ -990,9 +994,10 @@ def _fanned(pcb, fp):
     return False
 
 
-def _step_context(pcb_data, a, QL, RE, QF):
+def _step_context(pcb_data, a, QL, RE, QF, track_floor=0.0):
     """what a step reads once for every part it lays: its sizes, the net classes (read as the stub fanout reads them),
-    the hole-to-hole and board-edge clearances, the nets by name"""
+    the hole-to-hole and board-edge clearances, the nets by name; `track_floor` the track no rung of the ladder goes
+    below (_region_floors)"""
     n_cu = len(pcb_data.board_info.copper_layers)
     step = dict(clearance=float(a['clearance']), track_width=float(a['track_width']),
                 via_diameter=float(a['via_size']), via_drill=float(a['via_drill']))
@@ -1013,12 +1018,49 @@ def _step_context(pcb_data, a, QL, RE, QF):
             print(f"QFN lattice method: .kicad_dru clearance rules held by the lattice's guard: {rules.describe()}",
                   flush=True)
     return types.SimpleNamespace(pcb_data=pcb_data, a=a, QL=QL, RE=RE, QF=QF, n_cu=n_cu, step=step, nc=nc, h2h=h2h, edge=edge,
-                                 rules=rules,
+                                 rules=rules, track_floor=float(track_floor or 0.0),
                                  board_rules={'min_hole_to_hole': h2h, 'min_copper_edge_clearance': edge},
                                  names={n.name: nid for nid, n in pcb_data.nets.items()},
                                  # (the step's --extension: a floor on how far past the pads the lattice's boundary
                                  # stands -- QfnArray's 'extension' rule)
                                  ext=float(a.get('extension') or 0.0))
+
+
+def _region_floors(pcb_data, ref, a):
+    """THE RULE REGIONS THE PART STANDS IN (area_clearance, #1843): a .kicad_dru clearance or track_width rule scoped by
+    a rule area or by a part's courtyard, which the route steps hold by position. The lattice lays a part at ONE
+    clearance and ONE track, on every copper layer, so it takes a region as the stub fanout does
+    (area_clearance.part_region_floors): tighten only, at the regions the pads of part `ref` and of its partners
+    (partner_group: the lattice lays them in the same step) stand in on any copper layer, each raise said on the
+    console. Returns (`a` with its clearance and track raised -- `a` itself where nothing is --, the track no rung of the
+    ladder goes below: the largest track_width minimum such a region sets above the narrowest track a rung would draw,
+    as the rules file says it, and the raised track where the step's was raised; 0.0 without one). A board with no
+    .kicad_dru is not read at all."""
+    path = getattr(pcb_data, 'source_path', '') or ''
+    if not path or not os.path.isfile(os.path.splitext(path)[0] + '.kicad_dru'):
+        return a, 0.0
+    import fab_tiers
+    from area_clearance import part_region_floors, part_rule_width_minimum
+    c0, w0 = float(a['clearance']), float(a['track_width'])
+    low = min([w0] + [float(r_['track_width']) for r_ in fab_tiers.escalation_rungs(len(pcb_data.board_info.copper_layers))])
+    c, w, floor, said = c0, w0, 0.0, []
+    for r in dict.fromkeys([ref] + list(partner_group(pcb_data, ref))):
+        fp = pcb_data.footprints.get(r)
+        if fp is None:
+            continue
+        c_, w_, lines = part_region_floors(pcb_data, fp, None, c0, w0)
+        c, w = max(c, c_), max(w, w_)
+        said += [ln for ln in lines if ln not in said]
+        m_ = part_rule_width_minimum(pcb_data, fp, None, c0, low)
+        if m_ is not None:
+            floor = max(floor, m_)
+    for ln in said:
+        print(f"  {ln}", flush=True)
+    if w > w0 + 1e-9:
+        floor = max(floor, w)
+    if c <= c0 + 1e-9 and w <= w0 + 1e-9:
+        return a, floor
+    return dict(a, clearance=c, track_width=w), floor
 
 
 def _rules_for(ctx, grid):
@@ -1028,7 +1070,7 @@ def _rules_for(ctx, grid):
         r_['extension'] = ctx.ext
         # (THE ROOM BEFORE THE FAN: the finest track and via a lane may take -- the smallest rung the policy gives below
         # `sz` -- the depth a face's boundary may come in to where its fan at `sz` is deeper than the room in front)
-        fine = _rungs(ctx.n_cu, sz, sz['clearance'])
+        fine = _rungs(ctx.n_cu, sz, sz['clearance'], ctx.track_floor)
         if fine:
             r_['fan_rung'] = dict(track=fine[-1]['track_width'], fan_track=fine[-1]['track_width'],
                                   via_size=fine[-1]['via_diameter'], via_drill=fine[-1]['via_drill'])
@@ -1150,7 +1192,7 @@ def _ladder(ctx, board, ref, partners=None, ends=None, cross=None, plan=True, pr
         graded at that clearance keeps it from every piece of it, as from every pad (KiCad grades a pair at the larger
         of its two nets'), so a smaller one would only break it -- in turn, every other lane and the supply copper held:
         a lane out at a rung keeps it, the rest go on to the next"""
-        rungs = _rungs(n_cu, sizes, sizes['clearance'])
+        rungs = _rungs(n_cu, sizes, sizes['clearance'], ctx.track_floor)
         hand = sizes['clearance'] + sizes['track_width']
         for i_, sz in enumerate(rungs):
             ks = [k for k in base[0]['no_way'] if (among is None or k in among) and not no_rung(k)]
@@ -1815,7 +1857,10 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
         print(f"QFN lattice method: {ref}'s lanes are laid together; the stub fanout's settings are not read: "
               f"{', '.join(LAST_IGNORED)}", flush=True)
     prog.report(0.005, 'the lattice fan-out: the step\'s sizes, classes and rules')
-    ctx = _step_context(pcb_data, a, QL, RE, QF)
+    # (the step's clearance and track raised to the rule regions the part and its partners stand in, as the stub
+    # fanout raises its own: _region_floors. The stub fanout, where it lays the part, reads them itself from `a`)
+    a_lat, track_floor = _region_floors(pcb_data, ref, a)
+    ctx = _step_context(pcb_data, a_lat, QL, RE, QF, track_floor)
     ctx.prog = prog
     # ---- STACKED TWINS JOINED IN THE BODY: the joins laid first, the part's lattice on the board with them (the stub
     # fanout, where it lays the part, on the board without them)
