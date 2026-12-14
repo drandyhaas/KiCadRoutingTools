@@ -1562,9 +1562,45 @@ class FilledCopperGate:
         self.shapes = filled_graphic_shapes(pcb_data)
         self._lift = {}
         self._own_pad_nets = None
+        self._hw = None             # (each shape's widest stroke, halved)
+        self._grid = None           # (the shapes by INDEX_CELL squares: _near)
 
     def __bool__(self):
         return bool(self.shapes)
+
+    # (a gate of more shapes than this answers a float clearance off a grid of
+    # its shapes' boxes, not by reading every shape: a board's art can draw
+    # thousands, and a fan-out asks one gate for every via site it weighs)
+    INDEX_MIN = 64
+    INDEX_CELL = 1.0
+
+    def _half_widths(self):
+        if self._hw is None:
+            self._hw = [max(m.width for m in sh.members) / 2.0 for sh in self.shapes]
+        return self._hw
+
+    def _near(self, x0, y0, x1, y1, q):
+        """The indices, in list order, of every shape whose box grown by its
+        half stroke and `q` (and a hair) meets the box x0..x1, y0..y1 -- every
+        shape the box test of via_hit / segment_hit can keep, and others."""
+        c = self.INDEX_CELL
+        if self._grid is None:
+            grid = {}
+            for k, (sh, hw) in enumerate(zip(self.shapes, self._half_widths())):
+                bx0, by0, bx1, by1 = sh._bbox
+                for i in range(int(math.floor((bx0 - hw) / c)), int(math.floor((bx1 + hw) / c)) + 1):
+                    for j in range(int(math.floor((by0 - hw) / c)), int(math.floor((by1 + hw) / c)) + 1):
+                        grid.setdefault((i, j), []).append(k)
+            self._grid = grid
+        q += 1e-6
+        got = set()
+        grid = self._grid
+        for i in range(int(math.floor((x0 - q) / c)), int(math.floor((x1 + q) / c)) + 1):
+            for j in range(int(math.floor((y0 - q) / c)), int(math.floor((y1 + q) / c)) + 1):
+                ks = grid.get((i, j))
+                if ks:
+                    got.update(ks)
+        return sorted(got)
 
     def track_nets(self, shape) -> frozenset:
         """The nets whose tracks may enter `shape`."""
@@ -1590,17 +1626,21 @@ class FilledCopperGate:
             return frozenset({shape.net_id}) if shape.net_id else frozenset()
         return self.track_nets(shape)
 
-    @staticmethod
-    def _reach(shape, clearance):
-        return (max(m.width for m in shape.members) / 2.0
-                + (clearance(shape) if callable(clearance) else clearance))
+    def _order(self, x0, y0, x1, y1, q, clearance):
+        """(index, shape, half stroke) to read, in list order: every shape, or
+        -- a float clearance on a gate of many -- those _near the box"""
+        hw = self._half_widths()
+        if callable(clearance) or len(self.shapes) < self.INDEX_MIN:
+            return zip(range(len(self.shapes)), self.shapes, hw)
+        shapes = self.shapes
+        return ((k, shapes[k], hw[k]) for k in self._near(x0, y0, x1, y1, q + clearance))
 
     def via_hit(self, x, y, size, net_id, clearance):
         """The first filled shape a through via at (x, y) would short or graze,
         or None. A via spans the stack, so every shape counts, on any layer."""
-        for sh in self.shapes:
+        for _k, sh, hw in self._order(x, y, x, y, size / 2.0, clearance):
             x0, y0, x1, y1 = sh._bbox
-            need = size / 2.0 + self._reach(sh, clearance)
+            need = size / 2.0 + (hw + (clearance(sh) if callable(clearance) else clearance))
             if x < x0 - need or x > x1 + need or y < y0 - need or y > y1 + need:
                 continue
             if net_id in self.via_nets(sh):
@@ -1612,11 +1652,11 @@ class FilledCopperGate:
     def segment_hit(self, x1, y1, x2, y2, width, layer, net_id, clearance):
         """The first filled shape on `layer` a track would short or graze, or
         None."""
-        for sh in self.shapes:
+        for _k, sh, hw in self._order(min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2), width / 2.0, clearance):
             if sh.layer != layer:
                 continue
             x0, y0, xe, ye = sh._bbox
-            need = width / 2.0 + self._reach(sh, clearance)
+            need = width / 2.0 + (hw + (clearance(sh) if callable(clearance) else clearance))
             if (max(x1, x2) < x0 - need or min(x1, x2) > xe + need
                     or max(y1, y2) < y0 - need or min(y1, y2) > ye + need):
                 continue
