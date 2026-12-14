@@ -320,13 +320,21 @@ def conflicts(out, bus_of, path, log=print):
     return len(conf)
 
 
-def give_back(out, board, path, log=print):
+def give_back(out, board, path, log=print, order=()):
     """The merged board's conflicts between a bus's net and ANOTHER net (conflicts.json at `path`) settled by giving the
     other net back: its copper this step laid -- on `out` and not on the board the step came in with, `board` -- taken
     off `out`, the net left for the rest of the chain to route (another net's copper the step may take up, a bus net's
     never). A whole-array bus lays the shared array's other nets again each round, round its own escapes there, and the
     other buses, routed round the shared field's, never see it: an other net's escape laid onto the layer another bus's
-    lane ran on was the merged board's one conflict. Two buses' nets meeting stay as they are, named. Returns the nets given back"""
+    lane ran on was the merged board's one conflict.
+    TWO BUSES' NETS MEETING, the buses in the STANDING ORDER `order` (standing_order): the net of the LATER bus given
+    back the same way -- the bus that planned round the earlier one's lanes and laid after it, so the one that met
+    copper it should have gone round. It stays the step's own: open now, the group's router routes it on the board
+    as it stands, every other lane held (route_bus.bus_leftovers, router_first), a pair's leg the whole route's again
+    -- a meeting at one via is answered there, not by laying every bus of the group again a rung down. A bus a lane's
+    repair re-escaped into another bus's track that had been laid since met it at one via: the whole group was laid
+    again at the advanced tier's sizes; given back, route.py joined that net on the group's board in 33 s. Two buses
+    not in `order` stay as they are, named. Returns the nets given back"""
     import make_bench as mb
     from coherent_nets import net_keys
     from kicad_parser import parse_kicad_pcb
@@ -336,6 +344,11 @@ def give_back(out, board, path, log=print):
         return []
     give = sorted({c_['net2'] if c_['bus1'] else c_['net1'] for c_ in conf
                    if bool(c_['bus1']) != bool(c_['bus2']) and (c_['net2'] if c_['bus1'] else c_['net1'])})
+    rank = {d_: i_ for i_, d_ in enumerate(order or ())}
+    later = sorted({(c_['net1'] if rank[c_['bus1']] > rank[c_['bus2']] else c_['net2']) for c_ in conf
+                    if c_['bus1'] and c_['bus2'] and c_['bus1'] != c_['bus2']
+                    and c_['bus1'] in rank and c_['bus2'] in rank and c_['net1'] and c_['net2']})
+    give = sorted(set(give) | set(later))
     if not give:
         return []
     with contextlib.redirect_stdout(io.StringIO()):
@@ -379,8 +392,11 @@ def give_back(out, board, path, log=print):
     txt = mb.walk_blocks(txt, 'via', laid_here('via'))
     with open(out, 'w', encoding='utf-8') as f:
         f.write(txt)
+    mine_ = [g_ for g_ in give if g_ in later]
     log(f'  the merged board: {", ".join(give)} given back -- {gone[0]} piece(s) of copper the step laid them taken off, '
-        f'theirs to route in the rest of the chain (each met a bus\'s net there)')
+        + (f'{", ".join(mine_)} of a later bus in the standing order, open for the group\'s router' if mine_ else '')
+        + ('; ' if mine_ and len(mine_) < len(give) else '')
+        + (f'theirs to route in the rest of the chain (each met a bus\'s net there)' if len(mine_) < len(give) else ''))
     return give
 
 
@@ -722,7 +738,7 @@ def route_on_field(board, field, out, buses, k=None, rounds=4, inproc=False, log
         n_conf = conflicts(out, bus_of, os.path.join(work, 'conflicts.json'), log=log)
         if n_conf:
             # (a bus's net meeting another net there: the other net given back, for the chain -- give_back)
-            given = give_back(out, board, os.path.join(work, 'conflicts.json'), log=log)
+            given = give_back(out, board, os.path.join(work, 'conflicts.json'), log=log, order=ordr)
             if given:
                 n_conf = conflicts(out, bus_of, os.path.join(work, 'conflicts.json'), log=log)
         protect_laid(board, out, log=log)

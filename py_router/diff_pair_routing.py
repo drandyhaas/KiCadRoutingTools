@@ -858,26 +858,64 @@ def _collect_setback_blocked_cells(center_x, center_y, dir_x, dir_y, layer_idx, 
 
 
 def _xo_natural(centerline_mm, p_sign, original_src, original_tgt,
-                forced_source_dir, forced_target_dir):
+                forced_source_dir, forced_target_dir, crossings=()):
     """What a rejected route found, for the polarity ladder's crossover rung
     (diff_pair_crossover.try_crossover): its simplified centreline in mm with
     layer indices, in ROUTE order, the endpoint tuples it ran between in that
-    order, the physical-end directions forced at those ends, and P's side at
-    its start. The route runs from whichever original end its first point is
-    nearer, so the ends are matched to it by distance, not assumed."""
+    order, the physical-end directions forced at those ends, P's side at its
+    start, and the end its legs crossed at ('src' / 'tgt' in route order;
+    None where they did not cross, or crossed at both). The route runs from
+    whichever original end its first point is nearer, so the ends are matched
+    to it by distance, not assumed.
+
+    `crossings` are the points where the lay's P and N cross. The lay keeps
+    one hand from end to end, so where it crosses is the end that needs the
+    other hand: the end whose hand the route started from was misread when
+    that is its own start."""
     if not centerline_mm or len(centerline_mm) < 2:
         return None
     x0, y0 = centerline_mm[0][0], centerline_mm[0][1]
 
-    def d(ep):
-        return math.hypot((ep[5] + ep[7]) / 2 - x0, (ep[6] + ep[8]) / 2 - y0)
+    def mid(ep):
+        return ((ep[5] + ep[7]) / 2, (ep[6] + ep[8]) / 2)
+
+    def d(ep, q=(x0, y0)):
+        m = mid(ep)
+        return math.hypot(m[0] - q[0], m[1] - q[1])
     if d(original_src) <= d(original_tgt):
         src_ep, tgt_ep, src_dir, tgt_dir = original_src, original_tgt, forced_source_dir, forced_target_dir
     else:
         src_ep, tgt_ep, src_dir, tgt_dir = original_tgt, original_src, forced_target_dir, forced_source_dir
+    ends = {'src' if d(src_ep, q) <= d(tgt_ep, q) else 'tgt' for q in crossings}
     return {'centerline': [(float(x), float(y), int(L)) for x, y, L in centerline_mm],
             'p_sign': int(p_sign), 'src_ep': src_ep, 'tgt_ep': tgt_ep,
-            'src_forced': src_dir, 'tgt_forced': tgt_dir}
+            'src_forced': src_dir, 'tgt_forced': tgt_dir,
+            'crossed_end': ends.pop() if len(ends) == 1 else None}
+
+
+def _crossover_for_crossing_lay(pcb_data, diff_pair, config, obstacles, base_obstacles,
+                                unrouted_stubs, natural, spent_iterations):
+    """The polarity crossover (#1055) for a lay refused because its legs CROSS
+    -- each other, or the pair's own copper already on the board (a stub, a
+    swap stub's via) -- when the detector saw no mismatch. The detector reads
+    a hand from the cross product at an end, and at two pads stacked in line
+    with the route that reading is noise, so a pair whose two ends need
+    opposite hands can reach no rung of the ladder. The crossing is the
+    evidence the detector lacks; the crossover is the rung that answers it.
+
+    Only in the crossover's second search (`diff_pair_crossover.second_search`:
+    a pair the hybrid escape left uncoupled, tried again at the end of the
+    run); everywhere else the refusal stands as it always has. A success
+    result, or None (the caller's refusal stands)."""
+    from diff_pair_crossover import try_crossover, second_search_on
+    if not natural or not second_search_on():
+        return None
+    print("  The lay's legs cross: trying a crossover (the pair's ends need opposite hands)")
+    xo = try_crossover(pcb_data, diff_pair, config, obstacles, base_obstacles,
+                       unrouted_stubs, natural, route_diff_pair_with_obstacles)
+    if xo is not None:
+        xo['iterations'] = spent_iterations + xo.get('iterations', 0)
+    return xo
 
 
 def _detect_polarity(simplified_path, coord,
@@ -3404,6 +3442,38 @@ def _pn_tracks_cross_full(new_segments, pcb_data, p_net_id, n_net_id,
                                         (ns.start_x, ns.start_y), (ns.end_x, ns.end_y)):
                 return True
     return False
+
+
+def _pn_crossing_points(new_segments, pcb_data, p_net_id, n_net_id):
+    """Where P and N cross on one layer, over the pair's full copper as
+    _pn_tracks_cross_full reads it (the new segments and the pair's copper
+    already on the board): one point per crossing pair of segments."""
+    seg_ids = {id(s) for s in new_segments}
+    segs = list(new_segments) + [s for s in pcb_data.segments
+                                 if s.net_id in (p_net_id, n_net_id) and id(s) not in seg_ids]
+    p_segs = [s for s in segs if s.net_id == p_net_id]
+    n_segs = [s for s in segs if s.net_id == n_net_id]
+    out = []
+    for ps in p_segs:
+        a, b = (ps.start_x, ps.start_y), (ps.end_x, ps.end_y)
+        for ns in n_segs:
+            if ps.layer != ns.layer:
+                continue
+            c, d = (ns.start_x, ns.start_y), (ns.end_x, ns.end_y)
+            if not segments_intersect_tuple(a, b, c, d):
+                continue
+            rx, ry = b[0] - a[0], b[1] - a[1]
+            sx, sy = d[0] - c[0], d[1] - c[1]
+            den = rx * sy - ry * sx
+            if abs(den) < 1e-12:
+                # collinear touch: midway between the nearest two endpoints
+                q, r = min(((q, r) for q in (a, b) for r in (c, d)),
+                           key=lambda qr: math.hypot(qr[0][0] - qr[1][0], qr[0][1] - qr[1][1]))
+                out.append(((q[0] + r[0]) / 2, (q[1] + r[1]) / 2))
+                continue
+            u = ((c[0] - a[0]) * sy - (c[1] - a[1]) * sx) / den
+            out.append((a[0] + u * rx, a[1] + u * ry))
+    return out
 
 
 # Tolerance fraction matching check_drc's default --clearance-margin, so a graze
@@ -6047,6 +6117,7 @@ def _route_diff_pair_with_obstacles_impl(pcb_data: PCBData, diff_pair: DiffPairN
                                     swap_allowed_ends: Tuple[str, ...] = ('source', 'target'),
                                     force_swap: bool = False,
                                     force_no_swap: bool = False,
+                                    force_hand: Optional[int] = None,
                                     ) -> Optional[dict]:
     """
     Route a differential pair using centerline + offset approach.
@@ -6075,6 +6146,12 @@ def _route_diff_pair_with_obstacles_impl(pcb_data: PCBData, diff_pair: DiffPairN
 
     force_swap: internal - re-route committing to the pad-swap resolution
     (used to generate the swap candidate for length comparison).
+
+    force_hand: internal - lay P on this side (+1 left, -1 right) of the way
+    from the source endpoint to the target, whichever way the route is
+    searched, and do not read a hand off the ends. The polarity crossover
+    routes its spans with it: each span's hand is the crossover's, which
+    the end it joins cannot misread (#1055).
     """
     p_net_id = diff_pair.p_net_id
     n_net_id = diff_pair.n_net_id
@@ -6424,6 +6501,11 @@ def _route_diff_pair_with_obstacles_impl(pcb_data: PCBData, diff_pair: DiffPairN
         p_tgt_x, p_tgt_y, n_tgt_x, n_tgt_y,
         config
     )
+    if force_hand is not None:
+        # the detector reads the routing direction; the hand is given along
+        # the endpoints' order, which a backward search runs against
+        p_sign = -force_hand if routing_backwards else force_hand
+        polarity_swap_needed = False
     n_sign = -p_sign
 
     # Resolve a polarity mismatch. Two mechanisms:
@@ -6772,16 +6854,27 @@ def _route_diff_pair_with_obstacles_impl(pcb_data: PCBData, diff_pair: DiffPairN
               f"{_gap:.4f}mm apart on {_s.layer} (need {_need:.4f}mm) "
               f"at ({_s.start_x:.3f},{_s.start_y:.3f}) -- rejecting the pair "
               f"rather than shipping a short")
-        return {
+        # where the legs cross -- each other, or the pair's copper already on
+        # the board -- if they do: the end that needs the other hand
+        _x318 = ([] if swap_target_pads else
+                 _pn_crossing_points(p_segs + n_segs, pcb_data, p_net_id, n_net_id))
+        refused = {
             'failed': True,
             'intra_pair_short': True,
             'intra_pair_gap': round(_gap, 5),
             'xo_natural': _xo_natural(simplified_path_float, p_sign, original_src, original_tgt,
-                                      forced_source_dir, forced_target_dir),
+                                      forced_source_dir, forced_target_dir, crossings=_x318),
             'iterations': 0,
             'blocked_cells_forward': [],
             'blocked_cells_backward': [],
         }
+        if (_x318 and not force_swap and not force_no_swap and force_hand is None
+                and not (flip_source or flip_target)):
+            xo = _crossover_for_crossing_lay(pcb_data, diff_pair, config, obstacles, base_obstacles,
+                                             unrouted_stubs, refused['xo_natural'], total_iterations)
+            if xo is not None:
+                return xo
+        return refused
     if _widen is not None:
         _match_member_necks(p_segs, n_segs, p_edge_segs, n_edge_segs)
 
@@ -6947,14 +7040,24 @@ def _route_diff_pair_with_obstacles_impl(pcb_data: PCBData, diff_pair: DiffPairN
                                              + result.get('iterations', 0))
                 return swap_result
             print("  Pad-swap retry did not produce a clean route either")
+        x_nat = _xo_natural(simplified_path_float, p_sign, original_src, original_tgt,
+                            forced_source_dir, forced_target_dir,
+                            crossings=([] if pending_swap else _pn_crossing_points(
+                                result.get('new_segments', []), pcb_data, p_net_id, n_net_id)))
+        if (not force_swap and not force_no_swap and force_hand is None
+                and not (flip_source or flip_target)):
+            xo = _crossover_for_crossing_lay(
+                pcb_data, diff_pair, config, obstacles, base_obstacles, unrouted_stubs, x_nat,
+                result.get('iterations', 0) + ((swap_result or {}).get('iterations', 0) or 0))
+            if xo is not None:
+                return xo
         print("  (terminals likely have opposite P/N pad order; needs a polarity "
               "swap, a layer change, or opposite-side joins)")
         out = {
             'failed': True,
             'iterations': result.get('iterations', 0),
             'pn_crossing': True,
-            'xo_natural': _xo_natural(simplified_path_float, p_sign, original_src, original_tgt,
-                                      forced_source_dir, forced_target_dir),
+            'xo_natural': x_nat,
             # The untangling swap retry never ran because the per-pair policy
             # forbids swaps for this pair (#279) - report it as wanted-but-denied.
             'polarity_swap_denied': (not force_swap and not force_no_swap

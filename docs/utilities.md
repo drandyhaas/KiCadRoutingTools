@@ -2683,7 +2683,10 @@ See [bga_fanout/README.md](../py_router/bga_fanout/README.md) for detailed docum
 
 ## QFN/QFP Fanout Generator (`qfn_fanout.py`)
 
-Generates stub tracks for QFN/QFP package fanout.
+Generates the escape copper for a QFN/QFP part: by default (`--method auto`)
+the part's lattice on a board with inner copper layers and the stub fanout on
+a board without one -- see
+[QFN Fanout](../py_router/qfn_fanout/README.md#the-lattice-method---method-lattice).
 
 ### Usage
 
@@ -2692,6 +2695,10 @@ python3 py_router/qfn_fanout.py input.kicad_pcb --output output.kicad_pcb --comp
 
 Options:
   --component, -c     Component reference (auto-detected if not specified)
+  --method            auto (default: the lattice on a board with a copper layer
+                      between its outer two, the stub fanout on a board without
+                      one), stubs or lattice (force one); default the
+                      KICAD_QFN_METHOD knob, else auto
   --output, -o        Output PCB file (default: kicad_files/qfn_fanout_test.kicad_pcb)
   --layer, -l         Routing layer (default: the layer the component is mounted on)
   --width, --track-width, -w  Track width in mm (default: 0.1)
@@ -2885,7 +2892,14 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    plane next to every signal layer, so each signal layer has a reference:
    In1+In2 on 4 layers, In1+In4 on 6, In1+In3+In6 on 8
    (`autoroute.plane_layers`). The first is GND, the second the dominant rail
-   (when one reaches 10 pads), any others GND again. Signals are kept off
+   (when one reaches 10 pads), any others GND again. A rail with balls on two
+   ball arrays, 5 of them or more (`SHARED_RAIL_BALLS`, one more than the
+   four a reference has at most there) -- the supply of what runs between the
+   arrays, a memory's and its controller's I/O bank -- is poured as a REGION
+   of the dominant rail's layer (`autoroute.shared_rails`; route_planes'
+   split, the dominant rail the layer's sheet): a via under each ball joins
+   it, where tracks would need ways out of both arrays and across the field
+   between them, the room the signals between the arrays need. Signals are kept off
    them until the route step's later passes (`--plane-layer-cost`). GND on B.Cu on 2-layer
    boards, where the pour is an outer layer the signals share. Rails are the nets
    `list_nets.find_power_nets` names, and nets carrying power pins
@@ -2939,6 +2953,31 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    under (`awx/chain_after_bus.py` runs that same chain on a board a bus step
    already routed). The bus step itself runs without them, and a setting the
    environment already gives is kept as it is.
+2b. **The frame** (`autoroute.field_frame`, the `frame` row and decision): the
+   fanouts and every step after them route on the board shifted -- rigidly, to
+   the nanometre, by `py_router/board_frame.py` -- so the ball rows and columns
+   of the arrays the chain routes through (those the bus step serves, and
+   every other it fans out) stand on the grid, and the board ships shifted
+   back. The bus step and a fanout escape every ball to a via a half pitch off
+   it on each axis, so the channel between two neighbouring vias runs along a
+   ball row or column with a spare of (pitch - via - track - 2 x clearance) / 2
+   either side of its middle (0.025 mm for 0.45 mm vias at 0.8 mm, 0.1/0.1 mm),
+   and a grid passes it only where one of its lines lies inside that spare.
+   Every channel of an array lies as far off the grid as its balls, so an
+   array placed a few hundredths of a millimetre off the 0.1 mm grid closed its
+   whole field to that grid and the route step found the way only at 0.05 mm
+   (four times the cells). The shift, per axis, is the one that puts the most
+   of the arrays' balls on a row or column inside its spare (an array with no
+   spare has no say), the smaller one on a tie; none when they stand on the
+   grid already. After a bus step it is the 0.1 mm grid's frame. Without one it
+   is the frame of the grid the board routes on, never at the cost of the
+   0.1 mm grid: a board whose fine-pitch parts can go onto the 0.1 mm grid in
+   its own frame but not in the arrays' routes on 0.1 mm in its own, and a
+   board on 0.05 mm routes in the arrays' frame of that grid (none where every
+   row and column lies inside its spare of it already). The fine-pitch parts
+   the align step moves are put on the grid of that frame, the grid decision
+   after the fanouts reads their escapes in it, and the chain's DRC baseline
+   is shifted with the board.
 3. **Fanout**: the part's shape is read from its copper pads, in its own
    frame, one land per pin, with each exposed pad set aside together with the
    pads under it, and each marker (a net-less pad unlike the part's commonest
@@ -3418,7 +3457,9 @@ Read-only scan for **weird copper** a routed board should not have. One
 category each:
 
 - `dangling-end` -- trace ends and tails anchored on no same-net pad, via,
-  T-junction or zone outline. A track that runs on past a tee or a via on its
+  T-junction or zone outline, nor inside a filled copper shape of the net
+  that the track enters (a track lying wholly inside one is named, as KiCad
+  names it). A track that runs on past a tee or a via on its
   body is named once no anchor's copper touches its end (half the track's
   width plus half the anchor's), where KiCad's DRC reports `track_dangling`
   (#1870; it used to be allowed 3 track widths). `--tolerance` still drops

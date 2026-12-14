@@ -929,6 +929,86 @@ def _rescue_rungs(config, fine_grid, pcb_data, net_id, keep_width=False):
     return [_bound_rung_margin(r, net_id, config.grid_step) for r in rungs]
 
 
+#: The config fields a via step-down rung changes (`_via_step_down`).
+_VIA_GEOMETRY = frozenset(('via_size', 'via_drill', 'net_via_sizes'))
+
+
+def _repeats_search(searched, cfg, board, net_id) -> bool:
+    """Would rung `cfg` search exactly the graph the last rung searched, to
+    the same answer? `searched` is that rung's (config, source rows, target
+    rows, the rows whose cell its map blocked, result).
+
+    The via geometry (`_VIA_GEOMETRY`) reaches a rung only as via legality --
+    its map's blocked via cells and via rungs, the window fence's via band,
+    the free and same-net via stamps -- never its track cells, its seeds or
+    its track margin (the one exception, a board via of no size whose track
+    keep-out is stamped at the run's via, is never judged here). So a rung
+    that differs from the last in nothing else searches the same graph
+    wherever no via can change a state, which holds when:
+
+    * at most one layer U is usable (the rest forbidden, as `--layers` with
+      one layer leaves them): grid_router's step() lays no track on a
+      forbidden layer and ends no via on one, so a via starts only at a seed
+      on a forbidden layer and lands on U;
+    * every such seed has a twin seed on U at its cell, which starts no
+      dearer (U's cost at most 1.0, the forbidden layer's), so that via never
+      lowers a state's cost -- and `_seed_exits` drops it as a seed's own;
+    * no such seed's cell is blocked and no net keep-out binds the net: the
+      two route helpers that add or move seed rows act only on a blocked row
+      and keep it on its layer (a twin they move off U leaves its cell
+      blocked, where the via cannot land); and
+    * with a forbidden layer listed, the last search failed with neither
+      probe stuck, so the via-in-pad unblock (gated on a stuck probe; a map
+      of one layer never runs it) did not run -- or it found a path its rung
+      then refused, which the same search finds and refuses again.
+
+    The step-down then repeats the rung before it, iteration for iteration: a
+    rescue on one layer searched every failed floor rung once per via rung
+    (126 of 126 such searches, a third of one rescue's search time)."""
+    prev, src, tgt, blocked_rows, result = searched
+    if not result or src is None or tgt is None or blocked_rows is None:
+        return False
+    if result.get('failed') and len(getattr(prev, 'layers', None) or ()) > 1:
+        lim = getattr(prev, 'max_probe_iterations', 0) or 0
+        if not (lim > 0 and (result.get('iterations_forward') or 0) >= lim
+                and (result.get('iterations_backward') or 0) >= lim):
+            return False
+    costs = list(prev.get_layer_costs())
+    usable = [i for i, c in enumerate(costs) if c >= 0]
+    if len(usable) > 1:
+        return False
+    if usable:
+        u = usable[0]
+        for rows in (src, tgt):
+            on_u = {(r[0], r[1]) for r in rows if r[2] == u}
+            if any(r[2] != u and ((r[0], r[1]) not in on_u
+                                  or (r[0], r[1], r[2]) in blocked_rows)
+                   for r in rows):
+                return False
+        if costs[u] > 1000 and any(r[2] != u for r in list(src) + list(tgt)):
+            return False
+    from net_keepouts import _binding
+    if _binding(board, (net_id,)):
+        return False
+    if any(not ((getattr(v, 'size', 0) or 0) > 0) for v in (getattr(board, 'vias', None) or ())):
+        return False
+    a, b = vars(prev), vars(cfg)
+    if a.keys() != b.keys():
+        return False
+    for k, va in a.items():
+        if k in _VIA_GEOMETRY:
+            continue
+        vb = b[k]
+        if va is vb:
+            continue
+        try:
+            if not bool(va == vb):
+                return False
+        except Exception:                                      # noqa: BLE001
+            return False
+    return True
+
+
 def _bound_rung_margin(cfg, net_id, run_grid):
     """Coarsen ONE rung's grid until the rescued net's A* track margin fits
     RESCUE_MAX_MARGIN_CELLS, never past the run's own grid.
@@ -1109,7 +1189,10 @@ def _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
                                                     defaults.RESCUE_MAX_ITERATIONS))]
     else:
         rungs = _rescue_rungs(config, fine_grid, pcb_data, net_id, keep_width=fit_gap)
+    searched = None     # the last rung whose search ran and kept nothing
     for cfg in rungs:
+        if searched is not None and _repeats_search(searched, cfg, window, net_id):
+            continue    # (it would search the same graph to the same answer)
         # Rung 0 keeps the run's exact clearance semantics (incl. per-netclass
         # spacing). The neck-down rungs' whole point is spacing below nominal
         # FOR THE RESCUED NET, so its own map entry is dropped (the builder's
@@ -1218,12 +1301,21 @@ def _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
         # that the board-wide band would cost about a minute per stamp.
         stamp_keep_away(obstacles, cfg, pcb_data, net_id,
                         window=window.board_info.board_bounds)
+        # (each seed row's cell as the search's helpers will read it, before
+        # the search marks its own terminals: _repeats_search)
+        try:
+            blocked_rows = ({(r[0], r[1], r[2]) for r in list(src_over) + list(tgt_over)
+                             if obstacles.is_blocked(r[0], r[1], r[2])}
+                            if src_over is not None and tgt_over is not None else None)
+        except Exception:                                      # noqa: BLE001
+            blocked_rows = None
         # (island_first: only the path is read from a rung's search)
         result = route_net_with_obstacles(window, net_id, replace(cfg, island_first=True),
                                           obstacles, bounds=bounds,
                                           sources_override=src_over,
                                           targets_override=tgt_over)
         _tally_search(stats, result)
+        searched = (cfg, src_over, tgt_over, blocked_rows, result)
         if result and not result.get('failed'):
             if _result_escapes_window(result, window, cfg):
                 print(f"    rescue rung rejected: route escaped the window "

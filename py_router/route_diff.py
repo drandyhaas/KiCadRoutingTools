@@ -944,6 +944,11 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     _input_seg_keys1679 = {_sid1679(_s, pcb_data.nets[_s.net_id].name)
                            for _s in pcb_data.segments
                            if _s.net_id in pcb_data.nets}
+    # ...and its vias, for the legs a pair may take in the other order
+    # (couple_uncoupled_hybrids): only copper the run was given is mirrored
+    from routing_common import via_identity as _vid1055
+    _input_via_keys1055 = {_vid1055(_v, pcb_data.nets[_v.net_id].name)
+                           for _v in pcb_data.vias if _v.net_id in pcb_data.nets}
     # KICAD_ROUTE_TRACE=1: the pairs' copper as laid, ripped and restored, for
     # route_movie.py (written beside the output at the end)
     from route_trace import attach as _attach_route_trace
@@ -1250,10 +1255,31 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
 
     _per_pair_geometry = bool(diff_pair_width_from_class or diff_pair_gap_from_class
                               or net_clearances or _gap_rules_bind or _coupled_floor)
+    # A QFN LATTICE'S RUNG CLASSES: the classes a kept rung declares on its own
+    # lanes' nets (qfn_lattice_parts' 'rungs' members) switch per-pair geometry
+    # on for no pair but one of those nets'. Where nothing else of the board's
+    # would switch it on, every other pair keeps the call's geometry, as on the
+    # board before the lattice laid it -- the switch built them all at the fab
+    # tier's nominal width and gap instead.
+    from protected_nets import read_qfn_lattice_parts_for_pcb_data, qfn_lattice_rung_nets
+    _rung_names = qfn_lattice_rung_nets(read_qfn_lattice_parts_for_pcb_data(pcb_data, input_file))
+    _rung_ids = {i for i, n in pcb_data.nets.items() if n.name in _rung_names}
+    _rung_only = bool(_per_pair_geometry and _rung_ids and not (
+        diff_pair_width_from_class or diff_pair_gap_from_class or _gap_rules_bind or _coupled_floor
+        or any(i not in _rung_ids for i in (net_clearances or {}))))
+
+    def _per_pair(_p):
+        """pair `_p` is built at per-pair geometry (#435/#530/#1145): as the
+        call's switch says, but where only a lattice's rung classes switch it on,
+        only a pair with a net of theirs"""
+        return _per_pair_geometry and (not _rung_only or _p.p_net_id in _rung_ids
+                                       or _p.n_net_id in _rung_ids)
+
     if impedance is not None and _per_pair_geometry and _target_pairs \
             and diff_pair_gap is not None:
         _built = sorted({round(_pair_build_gap(_p, _p.p_net_name, diff_pair_gap,
                                                clearance, announce=False), 4)
+                         if _per_pair(_p) else round(diff_pair_gap, 4)
                          for _p in _target_pairs})
         if len(_built) == 1 and abs(_built[0] - diff_pair_gap) > 1e-9:
             print(f"Diff-pair gap {_built[0]:g}mm: every pair is built at it (its net "
@@ -1929,7 +1955,7 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         _area_cfg1843, pcb_data, diff_pair_ids_to_route_set,
         lambda _p: (_pair_build_gap(_p, _p.p_net_name, config.diff_pair_gap,
                                     config.clearance, announce=False)
-                    if _per_pair_geometry else config.diff_pair_gap))
+                    if _per_pair(_p) else config.diff_pair_gap))
     if _area_plan:
         _extra_ko = keepouts_for(_area_cfg1843, pcb_data, _area_plan)
         if _extra_ko:
@@ -1939,7 +1965,7 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
             if _row['how'] == 'widened':
                 _area_gap_raise[_row['p_net_id']] = max(
                     _row['value'], _area_gap_raise.get(_row['p_net_id'], 0.0))
-                _per_pair_geometry = True
+                _per_pair_geometry, _rung_only = True, False
             print(f"  #1843: diff pair {_row['pair']}: gap {_row['gap']:g} mm is below "
                   f"rule '{_row['rule']}' ({_row['value']:g} mm) in rule area "
                   f"'{_row['area']}' -- "
@@ -2166,6 +2192,8 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         if _per_pair_geometry:
             _wfloor = _pair_geometry_inputs()['wfloor']
             for _pn, _pair in diff_pair_ids_to_route:
+                if not _per_pair(_pair):
+                    continue    # (a lattice's rung classes alone switched it on: the call's geometry)
                 _cw = _pair_class_geometry(_pair)[0]
                 # --impedance derives width per layer, so a netclass width must
                 # not override it (#610: from_class now purely means "the flag
@@ -2546,9 +2574,36 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     # #1742: a pair the fallback routed single-ended because no coupled
     # route fit at its layer widths is tried coupled once more, narrowed to
     # fit, in place of its own fallback copper (put back if none is found)
-    from diff_pair_loop import couple_fallback_pairs_narrowed
+    from diff_pair_loop import couple_fallback_pairs_narrowed, couple_uncoupled_hybrids
     successful += couple_fallback_pairs_narrowed(state, diff_pair_ids_to_route,
                                                  se_fallback_summary)
+    # #1055: a pair the hybrid escape left uncoupled is tried coupled once
+    # more, under the polarity crossover's second search, in place of its
+    # hybrid copper (put back exactly when no coupled, complete route is found)
+    # -- and then with one end's legs in the other order
+    couple_uncoupled_hybrids(state, diff_pair_ids_to_route,
+                             input_keys=(_input_seg_keys1679, _input_via_keys1055),
+                             bare_pad_swaps=bare_pad_swaps)
+    # A pair coupled with its legs in the other order ships the mirrored legs
+    # as a result of their own: written, and cleaned, as this run's copper,
+    # while the sync and the length measures keep reading them as the pair's
+    # stubs, as they read the input's legs they replace. The legs as laid
+    # leave the output with the cleanup's input strip below. A bare-pad target
+    # swap it lifted ships no more (as the #142 retry above drops one).
+    _hand_strip_segs, _hand_strip_vias = [], []
+    for _sw in getattr(state, 'hand_swaps', None) or ():
+        results.append({'new_segments': list(_sw['add_segs']),
+                        'new_vias': list(_sw['add_vias']), 'hand_legs': _sw['pair']})
+        original_segment_ids.update(id(_s) for _s in _sw['add_segs'])
+        original_via_ids.update(id(_v) for _v in _sw['add_vias'])
+        _hand_strip_segs.extend(_sw['strip_segs'])
+        _hand_strip_vias.extend(_sw['strip_vias'])
+        if _sw.get('bare_pad'):
+            _gone = {id(_x) for _x in list(_sw['bare_pad']['stubs'])
+                     + list(_sw['bare_pad']['vias'])}
+            all_swap_segments[:] = [_s for _s in all_swap_segments if id(_s) not in _gone]
+            all_swap_vias[:] = [_v for _v in all_swap_vias if id(_v) not in _gone]
+            bare_pad_swaps.pop(_sw['pair'], None)
 
     # Report the nets left single-ended (state.diff_pair_single_ended_nets),
     # grouped by WHY (#1764): a pair's far terminals peeled off its coupled
@@ -2651,8 +2706,10 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     # built it (the map each was placed on was the span's)
     if config.via_span:
         from via_span import apply_span as _apply_span1842
+        # (legs taken in the other order keep their vias' own kind)
         _retyped1842 = (sum(_apply_span1842(_r.get('new_vias'), config)
-                            for _r in results if isinstance(_r, dict))
+                            for _r in results
+                            if isinstance(_r, dict) and not _r.get('hand_legs'))
                         + _apply_span1842(all_swap_vias, config))
         if _retyped1842:
             print(f"  Via span: {_retyped1842} via(s) laid by a through-via site "
@@ -2751,12 +2808,15 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     cleanup_input_strip = _dp_cleanup.input_strip_segments
     if force_stale_segs:
         cleanup_input_strip = list(cleanup_input_strip or []) + force_stale_segs
+    if _hand_strip_segs:
+        cleanup_input_strip = list(cleanup_input_strip or []) + _hand_strip_segs
     # #508 finding 11: the pipeline's removed input VIAS were dropped on the
     # floor here -- the orphan-island sweep deletes them from pcb_data, but
     # neither the writer nor the GUI ever heard, so the output kept via
     # barrels the router had withdrawn (firing: cm4_underwater step4_diff).
     cleanup_input_strip_vias = list(
-        getattr(_dp_cleanup, 'input_strip_vias', None) or []) + force_stale_vias
+        getattr(_dp_cleanup, 'input_strip_vias', None) or []) + force_stale_vias \
+        + _hand_strip_vias
 
     # #1622: the cleanup changes lengths with no regard to the match (a
     # graze re-bend took 1.378 mm out of a member matched to 0.089 mm), so a

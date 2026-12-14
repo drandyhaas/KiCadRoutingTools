@@ -277,12 +277,12 @@ def test_bus_step():
         expect(args[:2] == ['{IN}', '{OUT}'] and args[2:] == want,
                f"the command is the plan skill's bus step ({args})")
 
-        AP.bus_handoff = lambda before, after, arrays: {'served': [], 'nets': [], 'names': []}
+        AP.bus_handoff = lambda before, after, arrays, summary=None: {'served': [], 'nets': [], 'names': []}
         ch = Scripted()
         h = _quiet(AP.bus_step, ch, _bus_a())
         expect(h is None and ch.cur == 'in', "no copper on its arrays: not kept")
 
-        AP.bus_handoff = lambda before, after, arrays: {'served': ['U3', 'U4'], 'nets': ['D0'],
+        AP.bus_handoff = lambda before, after, arrays, summary=None: {'served': ['U3', 'U4'], 'nets': ['D0'],
                                                         'names': ['D0']}
         ch = Scripted(grades={'in': {'open': 40, 'drc': 0}, 'bus.kicad_pcb': {'open': 41, 'drc': 0}})
         h = _quiet(AP.bus_step, ch, _bus_a())
@@ -398,7 +398,7 @@ def test_run_plan():
         handed = []
         AP.route_passes = lambda ch, a__, L_, costs_, *a_, **k_: (handed.append(list(costs_)), (ch, ch.cur, None))[1]
         names = sorted(set(a['globs']) | {'RAM_D13'})
-        AP.bus_handoff = lambda before, after, arrays: {
+        AP.bus_handoff = lambda before, after, arrays, summary=None: {
             'served': ['U3', 'U4'], 'nets': ['RAM_D13'] + pair, 'names': names}
         made_fail = set()
         _quiet(AP.run_plan, 'in', 'out', a, '.', effort_factor=2.0)
@@ -462,7 +462,7 @@ def test_run_plan():
 
         # every ball array served by the bus step: no decap step at all, said why
         bgas = [r for r, tool, _p in a['parts'] if tool == 'bga']
-        AP.bus_handoff = lambda before, after, arrays: {'served': bgas, 'nets': ['RAM_D13'] + pair, 'names': names}
+        AP.bus_handoff = lambda before, after, arrays, summary=None: {'served': bgas, 'nets': ['RAM_D13'] + pair, 'names': names}
         _quiet(AP.run_plan, 'in', 'out', a, '.', effort_factor=2.0)
         ch2 = made[-1]
         expect(not [t for _, t, _ in ch2.calls if t == 'decap']
@@ -472,7 +472,7 @@ def test_run_plan():
         # other pins -- the nets the step handed on and every pair's left out (the pair step keeps a pair's two
         # pins side by side; the four-sided fanout splays each its own way)
         qfn = next(r for r, tool, _p in a['parts'] if tool == 'qfn')
-        AP.bus_handoff = lambda before, after, arrays: {
+        AP.bus_handoff = lambda before, after, arrays, summary=None: {
             'served': ['U3', 'U4', qfn], 'nets': ['RAM_D13'] + pair, 'names': names}
         _quiet(AP.run_plan, 'in', 'out', a, '.', effort_factor=2.0)
         ch3 = made[-1]
@@ -487,7 +487,7 @@ def test_run_plan():
         expect(others and not any('!' + AP._glob(n) in fu1 for n in others),
                "...where a part the step did not serve keeps the pairs' pins")
         expect('served' in ch3.skipped.get('fanout_U3', ''), "...and a ball array it served is still not fanned out")
-        AP.bus_handoff = lambda before, after, arrays: {
+        AP.bus_handoff = lambda before, after, arrays, summary=None: {
             'served': ['U3', 'U4'], 'nets': ['RAM_D13'] + pair, 'names': names}
 
         made_fail = {'bus'}
