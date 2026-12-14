@@ -474,7 +474,8 @@ class PairRules:
         from routing_config import GridRouteConfig
         cfg = GridRouteConfig(layers=list(pcb_data.board_info.copper_layers), track_width=step['track_width'],
                               clearance=step['clearance'])
-        install_layer_clearances(cfg, None, None, pcb_data)
+        # (the rules report names the rule regions honoured: the step's sizes are floored at them, _region_floors)
+        install_layer_clearances(cfg, None, None, pcb_data, honour_areas=True)
         cfg.set_net_clearances(dict(nc or {}), ())
         v = install_pair_rule_channels(cfg, pcb_data, None)
         kos = []
@@ -1044,16 +1045,17 @@ def _region_floors(pcb_data, ref, a):
     c0, w0 = float(a['clearance']), float(a['track_width'])
     low = min([w0] + [float(r_['track_width']) for r_ in fab_tiers.escalation_rungs(len(pcb_data.board_info.copper_layers))])
     c, w, floor, said = c0, w0, 0.0, []
-    for r in dict.fromkeys([ref] + list(partner_group(pcb_data, ref))):
-        fp = pcb_data.footprints.get(r)
-        if fp is None:
-            continue
-        c_, w_, lines = part_region_floors(pcb_data, fp, None, c0, w0)
-        c, w = max(c, c_), max(w, w_)
-        said += [ln for ln in lines if ln not in said]
-        m_ = part_rule_width_minimum(pcb_data, fp, None, c0, low)
-        if m_ is not None:
-            floor = max(floor, m_)
+    with _reads_unannounced():
+        for r in dict.fromkeys([ref] + list(partner_group(pcb_data, ref))):
+            fp = pcb_data.footprints.get(r)
+            if fp is None:
+                continue
+            c_, w_, lines = part_region_floors(pcb_data, fp, None, c0, w0)
+            c, w = max(c, c_), max(w, w_)
+            said += [ln for ln in lines if ln not in said]
+            m_ = part_rule_width_minimum(pcb_data, fp, None, c0, low)
+            if m_ is not None:
+                floor = max(floor, m_)
     for ln in said:
         print(f"  {ln}", flush=True)
     if w > w0 + 1e-9:
@@ -1061,6 +1063,26 @@ def _region_floors(pcb_data, ref, a):
     if c <= c0 + 1e-9 and w <= w0 + 1e-9:
         return a, floor
     return dict(a, clearance=c, track_width=w), floor
+
+
+@contextlib.contextmanager
+def _reads_unannounced():
+    """_region_floors' reads of the regions install the board's rules quietly; the once-per-process records of what an
+    install printed (the rules report, the per-layer map, the area rules not routed to) are put back as they were after,
+    so the step's own install (PairRules.for_step) still prints them"""
+    import area_clearance
+    import design_rules
+    import kicad_dru
+    sets = [s for s in (getattr(design_rules, '_ANNOUNCED', None), getattr(kicad_dru, '_ANNOUNCED', None),
+                        getattr(kicad_dru, '_SCOPED_ANNOUNCED', None), getattr(kicad_dru, '_TRACK_ANNOUNCED', None),
+                        getattr(area_clearance, '_ANNOUNCED', None)) if isinstance(s, set)]
+    saved = [set(s) for s in sets]
+    try:
+        yield
+    finally:
+        for s, was in zip(sets, saved):
+            s.clear()
+            s.update(was)
 
 
 def _rules_for(ctx, grid):

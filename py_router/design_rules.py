@@ -4364,12 +4364,16 @@ def _install_rule_floors(config, rules, pcb_data) -> None:
 
 
 def install_design_rules(config, input_file, pcb_data=None, *, fab_floor=None,
-                         cli=None, board=None, net_keepouts=False):
+                         cli=None, board=None, net_keepouts=False, honour_areas=False):
     """Build the board's DesignRules and attach it as ``config.rules``. The
     .kicad_dru / .kicad_pro are discovered beside ``input_file`` (else
     ``pcb_data.source_path``), the same way install_layer_clearances does.
     Prints the unsupported-rule report once per (board, rules). Never raises
-    into the engine: a failure leaves ``config.rules`` at None with a note."""
+    into the engine: a failure leaves ``config.rules`` at None with a note.
+    ``honour_areas``: the caller holds the rule regions without stamping the
+    net-filtered keep-outs (the QFN lattice, which floors its one clearance
+    and width at them), so the report names the area rules as the route
+    steps do (`area_clearance.mark_honoured`). It changes the report only."""
     try:
         path = input_file or getattr(pcb_data, 'source_path', '') or ''
         if board is not None:
@@ -4417,10 +4421,11 @@ def install_design_rules(config, input_file, pcb_data=None, *, fab_floor=None,
                 config.edge_floors, pcb_data)
         except Exception as e:                                 # noqa: BLE001
             rules.notes.append(f"per-net edge bands not derived ({e})")
-    if net_keepouts and pcb_data is not None:
+    if (net_keepouts or honour_areas) and pcb_data is not None:
         # #1843: and the clearance rules scoped by a rule area
         from area_clearance import mark_honoured
         mark_honoured(rules, pcb_data, config)
+    if net_keepouts and pcb_data is not None:
         # #1116: no via in an edge connector's contact finger, and #2022:
         # no copper in its finger strip but a finger's own entry
         try:

@@ -22,13 +22,17 @@ track_width min 0.25 mm:
      fallback), every track it lays is at least 0.25 mm, check_drc finds no
      track_width or clearance row, and the step names the rule for both
      values; every rung the ladder kept draws its track at 0.25 mm or more;
+     the step's rules report names the rule as routed to in the courtyard,
+     not as NOT honoured, and the RULE GUARD does not list it;
   2. `--method auto` on the same four-layer board: the same;
   3. the ladder itself: the rungs the policy gives below the step's sizes
      step the track under the minimum without a floor and never below it
      with one, and so does the finest rung a face's fan is sized for
      ('fan_rung');
   4. INERT: a .kicad_dru with no region (a track_width rule below the run's
-     width) lays the very copper of the run with no .kicad_dru.
+     width) lays the very copper of the run with no .kicad_dru;
+  5. the step's reads of the regions take no announcement from its own
+     install: a per-layer rule is still announced on the console.
 
     python3 tests/test_dru_region_qfn_lattice.py
 """
@@ -151,6 +155,12 @@ def floored(td, raw, spec, n, method):
        all(float((g.get('sizes') or g).get('track_width', 0)) >= 0.25 - 1e-9 for g in rungs), f'rungs {rungs}')
     rows = drc(out)
     ok(f'{label}: check_drc finds no track_width or clearance row', not rows, f'{rows}')
+    ok(f"{label}: the rules report names rule 'fan' routed to in the courtyard",
+       ".kicad_dru rule 'fan': in the courtyard of U1, clearance min 0.2 mm: tracks and vias are "
+       "routed to it there" in log, 'not on the console')
+    ok(f"{label}: and not as NOT honoured, nor in the RULE GUARD",
+       "rule 'fan': NOT honoured" not in log and 'insideCourtyard() not modelled' not in log,
+       [ln for ln in log.splitlines() if 'NOT honoured' in ln or 'not modelled' in ln][:3])
     for kind, what in (('clearance', "U1's escape is spaced at its clearance in the courtyard of U1, 0.15 -> 0.2 mm"),
                        ('track', "U1's escape is drawn at its track_width minimum in the courtyard of U1, "
                                  "0.2 -> 0.25 mm")):
@@ -195,6 +205,14 @@ def inert(td, raw, spec):
     ok('and no rule raises the step', 'U1\'s escape is' not in log_a + log_b)
 
 
+def announced(td, raw, spec):
+    print("5. a per-layer rule is announced by the lattice's step")
+    a = stage(raw, os.path.join(td, 'p_layer.kicad_pcb'), '(rule "inner" (layer inner) (constraint clearance (min 0.2mm)))\n')
+    _js, log = fanout(a, os.path.join(td, 'p_layer_fan.kicad_pcb'), spec, 'lattice')
+    ok('the per-layer map is said on the console',
+       "Per-layer clearance rules from the board's .kicad_dru (#498" in log, 'not on the console')
+
+
 def main():
     with tempfile.TemporaryDirectory() as td:
         raw, spec = bench(td)
@@ -205,6 +223,7 @@ def main():
         floored(td, raw, spec, 2, None)
         ladder()
         inert(td, raw, spec)
+        announced(td, raw, spec)
     print()
     if FAILS:
         print(f'FAILED ({len(FAILS)}):')
