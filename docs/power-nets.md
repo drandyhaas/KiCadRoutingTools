@@ -143,10 +143,12 @@ Two rules keep it from opening what the plane finalize joined:
   track's own pour along it: on the board that still has the track, the
   track's own corridor joins its ends. Without it the higher pour fills the
   corridor and the pad is cut off again.
-- **Only the copper laid before the plane finalize.** The step records its
-  board's copper, by value, as the finalize begins; what the finalize lays
-  (its pad repair, region joins, oracle welds) and what any pass after it lays
-  (the reconciliation's custody links, the re-audit's welds) is never taken.
+- **Never the plane finalize's copper.** The step records its board's copper,
+  by value, as the finalize begins and ends, after the reconciliation and
+  before its end-of-run passes; what the finalize lays (its pad repair, region
+  joins, oracle welds), what the reconciliation lays on the nets the finalize
+  handed it in custody, and what the re-audits after it lay is never taken.
+  The log line adds `kept the N the plane finalize laid`.
 
 ## AI-Powered Power Net Analysis
 

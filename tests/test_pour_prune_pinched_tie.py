@@ -26,9 +26,11 @@ What must hold:
   * when KiCad is installed: its refill of the board without the tie leaves
     C1.1 off, and with the tie joins it (the corridor is real fill while the
     track is there);
-  * the end-of-run pass never takes copper laid at or after the plane
-    finalize (not in the pre-finalize signature), even where the pour joins
-    its ends, and takes it when the signature says the run laid it before.
+  * the end-of-run pass never takes copper the plane finalize laid, even
+    where the pour joins its ends, and takes the same copper laid by another
+    pass; the finalize's copper is what it laid itself, what the
+    reconciliation laid on the nets it handed over in custody, and what the
+    re-audits after it laid -- not the reconciliation's other copper.
 
 On 4b1aeb931 the prune removes the tie.
 
@@ -176,40 +178,56 @@ def main():
                   "...and joins it with the tie (the corridor is real fill "
                   "while the track is there)")
 
-        # The end-of-run pass: copper laid at or after the plane finalize is
-        # never taken, even where the pour joins its ends (here the open
-        # flood joins C2 and C3).
+        # The end-of-run pass: copper the plane finalize laid is never taken,
+        # even where the pour joins its ends (here the open flood joins C2
+        # and C3); the same copper laid by another pass is.
         import route
+        from collections import Counter
         from improvement_gate import copper_signature
-        flood = write(d, 'late_finalize', FLOOD)
-        pre = parse(write(d, 'prefinalize', ''))
         names = lambda b: {i: n.name for i, n in b.nets.items()}.get
-        prefin = copper_signature(pre.segments, pre.vias, names(pre))
-        with contextlib.redirect_stdout(io.StringIO()):
-            try:
-                n = route._late_pour_redundant_prune(
-                    None, flood, False, None, None, {}, {'GND'}, False,
-                    prefinalize_signature=prefin)
-            except TypeError as e:
-                n = f'refused: {e}'
-        left = [s for s in parse(flood).segments if s.net_id == 1]
-        check(n == 0 and len(left) == 1,
-              'the end-of-run pass keeps copper the finalize (or a later pass) laid',
-              f'{n} removed, {len(left)} left')
-        flood2 = write(d, 'late_first_pass', FLOOD)
-        b = parse(flood2)
-        prefin = copper_signature(b.segments, b.vias, names(b))
-        with contextlib.redirect_stdout(io.StringIO()):
-            try:
-                n = route._late_pour_redundant_prune(
-                    None, flood2, False, None, None, {}, {'GND'}, False,
-                    prefinalize_signature=prefin)
-            except TypeError as e:
-                n = f'refused: {e}'
-        left = [s for s in parse(flood2).segments if s.net_id == 1]
-        check(n == 1 and not left,
-              '...and takes the copper the run laid before its finalize',
-              f'{n} removed, {len(left)} left')
+        flood = write(d, 'late_finalize', FLOOD)
+        b = parse(flood)
+        laid = copper_signature(b.segments, b.vias, names(b))
+        for label, fl, want in (('the finalize laid it', laid, 0),
+                                ('another pass laid it', {}, 1)):
+            path = write(d, 'late_' + str(want), FLOOD)
+            with contextlib.redirect_stdout(io.StringIO()):
+                try:
+                    n = route._late_pour_redundant_prune(
+                        None, path, False, None, None, {}, {'GND'}, False,
+                        finalize_laid=fl)
+                except TypeError as e:
+                    n = f'refused: {e}'
+            left = [s for s in parse(path).segments if s.net_id == 1]
+            check(n == want and len(left) == 1 - want,
+                  f'end-of-run pass, {label}: {want} removed', f'{n} removed, '
+                  f'{len(left)} left')
+
+        # Which copper is the finalize's: what it laid, what the
+        # reconciliation laid on its custody nets, what the re-audits laid.
+        fin = getattr(route, '_finalize_laid_copper', None)
+        if fin is None:
+            check(False, '_finalize_laid_copper exists')
+        else:
+            T, R, X, W = ('s', 'tap'), ('s', 'retry'), ('s', 'signal'), ('s', 'weld')
+            before = {'GND': Counter()}
+            after = {'GND': Counter([T])}
+            recon = {'GND': Counter([T, R]), 'P3V3': Counter([R]), '/S': Counter([X])}
+            end = {'GND': Counter([T, R, W]), 'P3V3': Counter([R]), '/S': Counter([X])}
+            got = fin(before, after, recon, end, ['GND'])
+            check(got.get('GND') == Counter([T, R, W]) and not got.get('P3V3')
+                  and not got.get('/S'),
+                  "the finalize's copper: its own, its custody nets' "
+                  "reconciliation, the re-audits'", str(got))
+            got = fin(before, after, recon, end, [])
+            check(got.get('GND') == Counter([T, W]),
+                  "...and not the reconciliation's retries off custody", str(got))
+            check(fin(None, after, recon, end, ['GND']) is None,
+                  '...nothing recorded without the first snapshot')
+            got = fin(before, None, recon, end, [])
+            check(got.get('GND') == Counter([T, R, W]),
+                  '...and everything from the last snapshot there is on when '
+                  'one is missing', str(got))
     finally:
         shutil.rmtree(d, ignore_errors=True)
     if FAILURES:
