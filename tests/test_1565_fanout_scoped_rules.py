@@ -12,7 +12,8 @@ A.NetClass == 'HV'`) gave the same 17. On a 0.8 mm BGA with 0.16 mm between IO
 nets, bga_fanout left 23 rows (10 via-segment, 13 pad-segment) the rule adds,
 laid by its fab-floor rescue below the run clearance.
 
-Checks (each a fanout run, graded by check_drc.py, which grades both rules):
+Checks (each a fanout run, graded by check_drc.py, which grades both rules;
+the QFN runs are the stub fanout's, --method stubs):
   1. QFN, scoped rule: every pad escapes and the output grades clean.
   2. QFN, the same rule as a track rule: the same.
   3. QFN, a .kicad_dru with no scoped or track rule: copper identical to the
@@ -43,7 +44,9 @@ from run_utils import check as run_check, evidence                 # noqa: E402
 
 QFN = os.path.join(ROOT, 'kicad_files', 'haasoscope_pro_max_test.kicad_pcb')
 BGA = os.path.join(ROOT, 'kicad_files', 'glasgow_revC.kicad_pcb')
-QFN_ARGS = ['--component', 'U2', '--nets', '*', '!GND', '--width', '0.15',
+# (the stub fanout's method named: the default, auto, lays the part's lattice on this board's inner layers, and the
+# lattice prices a pair at its net classes and layer rules, not at a scoped or track rule)
+QFN_ARGS = ['--component', 'U2', '--nets', '*', '!GND', '--width', '0.15', '--method', 'stubs',
             '--fab-tier', 'standard', '--escalation', 'board', '--no-fix-drc-settings']
 BGA_ARGS = ['--component', 'U30', '--layers', 'F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu',
             '--nets', '*', '!GND', '!+3V3', '!+1V2', '--track-width', '0.12',

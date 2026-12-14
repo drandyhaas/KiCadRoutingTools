@@ -1255,10 +1255,31 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
 
     _per_pair_geometry = bool(diff_pair_width_from_class or diff_pair_gap_from_class
                               or net_clearances or _gap_rules_bind or _coupled_floor)
+    # A QFN LATTICE'S RUNG CLASSES: the classes a kept rung declares on its own
+    # lanes' nets (qfn_lattice_parts' 'rungs' members) switch per-pair geometry
+    # on for no pair but one of those nets'. Where nothing else of the board's
+    # would switch it on, every other pair keeps the call's geometry, as on the
+    # board before the lattice laid it -- the switch built them all at the fab
+    # tier's nominal width and gap instead.
+    from protected_nets import read_qfn_lattice_parts_for_pcb_data, qfn_lattice_rung_nets
+    _rung_names = qfn_lattice_rung_nets(read_qfn_lattice_parts_for_pcb_data(pcb_data, input_file))
+    _rung_ids = {i for i, n in pcb_data.nets.items() if n.name in _rung_names}
+    _rung_only = bool(_per_pair_geometry and _rung_ids and not (
+        diff_pair_width_from_class or diff_pair_gap_from_class or _gap_rules_bind or _coupled_floor
+        or any(i not in _rung_ids for i in (net_clearances or {}))))
+
+    def _per_pair(_p):
+        """pair `_p` is built at per-pair geometry (#435/#530/#1145): as the
+        call's switch says, but where only a lattice's rung classes switch it on,
+        only a pair with a net of theirs"""
+        return _per_pair_geometry and (not _rung_only or _p.p_net_id in _rung_ids
+                                       or _p.n_net_id in _rung_ids)
+
     if impedance is not None and _per_pair_geometry and _target_pairs \
             and diff_pair_gap is not None:
         _built = sorted({round(_pair_build_gap(_p, _p.p_net_name, diff_pair_gap,
                                                clearance, announce=False), 4)
+                         if _per_pair(_p) else round(diff_pair_gap, 4)
                          for _p in _target_pairs})
         if len(_built) == 1 and abs(_built[0] - diff_pair_gap) > 1e-9:
             print(f"Diff-pair gap {_built[0]:g}mm: every pair is built at it (its net "
@@ -1934,7 +1955,7 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         _area_cfg1843, pcb_data, diff_pair_ids_to_route_set,
         lambda _p: (_pair_build_gap(_p, _p.p_net_name, config.diff_pair_gap,
                                     config.clearance, announce=False)
-                    if _per_pair_geometry else config.diff_pair_gap))
+                    if _per_pair(_p) else config.diff_pair_gap))
     if _area_plan:
         _extra_ko = keepouts_for(_area_cfg1843, pcb_data, _area_plan)
         if _extra_ko:
@@ -1944,7 +1965,7 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
             if _row['how'] == 'widened':
                 _area_gap_raise[_row['p_net_id']] = max(
                     _row['value'], _area_gap_raise.get(_row['p_net_id'], 0.0))
-                _per_pair_geometry = True
+                _per_pair_geometry, _rung_only = True, False
             print(f"  #1843: diff pair {_row['pair']}: gap {_row['gap']:g} mm is below "
                   f"rule '{_row['rule']}' ({_row['value']:g} mm) in rule area "
                   f"'{_row['area']}' -- "
@@ -2171,6 +2192,8 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         if _per_pair_geometry:
             _wfloor = _pair_geometry_inputs()['wfloor']
             for _pn, _pair in diff_pair_ids_to_route:
+                if not _per_pair(_pair):
+                    continue    # (a lattice's rung classes alone switched it on: the call's geometry)
                 _cw = _pair_class_geometry(_pair)[0]
                 # --impedance derives width per layer, so a netclass width must
                 # not override it (#610: from_class now purely means "the flag
