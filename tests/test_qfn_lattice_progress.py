@@ -9,7 +9,8 @@ ticks), and what the stub fanout's passes report.
    start of its five, the passes, the clearance check, the end.
 2. REPORTING CHANGES NOTHING: the same tracks, vias and failed nets with the callback as without it.
 3. THE STUB FANOUT (the same part on two layers: `auto` lays it by the stubs): its passes heard as one rising
-   fraction too (progress_stages.loops), the labels keeping their counts.
+   fraction too (progress_stages.loops), the labels keeping their counts. And where the lattice method hands a part
+   to the stubs (`--method lattice` with vias in the pads asked for), a status line says so and why.
 4. A CLI RUN AS A FRONT-END'S CHILD: `qfn_fanout.py` under KICAD_PROGRESS_LINES=1 prints KRT_PROGRESS lines that
    parse back to rising fraction reports; without the knob it prints none; the output board's copper is the same.
 5. THE FANOUT TAB'S LATTICE CHILD (`awx/qfn_lattice.py`) under the knob prints its rounds' lattice progress as
@@ -52,7 +53,7 @@ def key(tracks, vias):
                     round(v.get('drill') or 0, 6)) for v in vias))
 
 
-def fan(board, spec, cb):
+def fan(board, spec, cb, **more):
     """the engine on a freshly parsed board: ((tracks, vias) key, failed, LAST_PARTS row)"""
     from kicad_parser import parse_kicad_pcb
     import qfn_fanout
@@ -61,7 +62,7 @@ def fan(board, spec, cb):
     fp = pcb.footprints[spec['ref']]
     tr, vi, failed = qfn_fanout.generate_qfn_fanout(
         fp, pcb, layer=fp.layer, track_width=spec['track'], clearance=spec['clearance'], via_size=spec['via'],
-        via_drill=spec['drill'], progress_callback=cb)
+        via_drill=spec['drill'], progress_callback=cb, **more)
     return key(tr, vi), sorted(failed), dict(lattice_method.LAST_PARTS.get(spec['ref']) or {})
 
 
@@ -117,6 +118,14 @@ def main():
     check("its counted reports arrive as fraction reports, label '... (i/N)'", len(counted) >= 5, got2[:6])
     v2 = [c for c, t, _m in got2 if t]
     check("the fraction never falls", v2 and all(b >= a for a, b in zip(v2, v2[1:])), v2)
+    got3 = []
+    with contextlib.redirect_stdout(io.StringIO()):
+        _k3, _f3, row3 = fan(b4, s4, lambda c, t, m: got3.append((c, t, m)), method='lattice',
+                             escape_method='underpad')
+    check("the lattice method hands the part to the stubs (vias in the pads asked for)",
+          row3.get('path') == 'stubs' and row3.get('fallback') == 'via-in-pad', row3)
+    check("...and a status line says so, and why",
+          any('the stub fanout lays the part (via-in-pad)' in m for _c, _t, m in got3), [m for _c, _t, m in got3][:4])
 
     print("4. a CLI run as a front-end's child: KRT_PROGRESS lines")
     outs = {}

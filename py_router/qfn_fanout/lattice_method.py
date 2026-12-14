@@ -1782,6 +1782,7 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
         note_path(ref, 'stubs', why, fallback=fallback, secs=round(time.time() - t0, 2),
                   **({'lattice_secs': lat_secs[0]} if lat_secs[0] is not None else {}))
         _say(ref)
+        prog.report(None, f'the stub fanout lays the part ({fallback}): {why}'[:160])
         # (the stub fanout's own progress on from where the lattice left the bar)
         cb_ = prog.span(prog.at(), 1.0).callback()
         out = QF.stub_fanout(footprint, pcb_data, via_span=via_span, via_span_type=via_span_type,
