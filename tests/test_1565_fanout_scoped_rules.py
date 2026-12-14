@@ -44,8 +44,8 @@ from run_utils import check as run_check, evidence                 # noqa: E402
 
 QFN = os.path.join(ROOT, 'kicad_files', 'haasoscope_pro_max_test.kicad_pcb')
 BGA = os.path.join(ROOT, 'kicad_files', 'glasgow_revC.kicad_pcb')
-# (the stub fanout's method named: the default, auto, lays the part's lattice on this board's inner layers, and the
-# lattice prices a pair at its net classes and layer rules, not at a scoped or track rule)
+# (the stub fanout's method named: the default, auto, lays the part's lattice on this board's inner layers; the
+# lattice's own hold of these rules is test_qfn_lattice_dru_rules.py)
 QFN_ARGS = ['--component', 'U2', '--nets', '*', '!GND', '--width', '0.15', '--method', 'stubs',
             '--fab-tier', 'standard', '--escalation', 'board', '--no-fix-drc-settings']
 BGA_ARGS = ['--component', 'U30', '--layers', 'F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu',

@@ -12,6 +12,10 @@ one file) and replays the tab's own captured kwargs through the text-parsed engi
   2. both fronts lay the part by the lattice (lattice_method.LAST_PARTS: path 'lattice', every lane out)
   3. the same copper on both: tracks (ends, net, layer, width) and vias (place, net, size, drill), the same failed nets
   4. the copper carries vias (a surface stub fan lays none), so the gate compares a lattice, not a stub run
+  5. a .kicad_dru clearance rule (an item-type rule, `A.Type == 'Via' && B.Type == 'Track'`, at the step's clearance
+     and half a track more) beside the same board: both fronts read it (the engine's lattice_method.PairRules, off
+     the board's own path), lay the lanes it names again at its value (clearance 'class'), and lay the same copper,
+     copper the rule moved off the run without it
 
 Its stub-fanout sibling is test_fanout_rotated_gui.py (the stub fanout's local frame on a rotated part).
 
@@ -147,7 +151,8 @@ def main():
         if r.returncode or not os.path.isfile(raw):
             raise AssertionError(f"BROKEN TEST: synth_qfn.py failed: {r.stdout[-800:]}{r.stderr[-800:]}")
         with open(raw[:-len('.kicad_pcb')] + '.json') as fh:
-            ref = json.load(fh)['ref']
+            spec = json.load(fh)
+        ref = spec['ref']
         src = os.path.join(tmp, 'board.kicad_pcb')
         pcbnew.SaveBoard(src, pcbnew.LoadBoard(raw))
         if not (os.path.isfile(src) and os.path.isfile(src[:-len('.kicad_pcb')] + '.kicad_pro')):
@@ -189,6 +194,31 @@ def main():
         print("4. the copper is a lattice's", flush=True)
         check("tracks and vias laid", gui['tracks'] and gui['vias'], f"{len(gui['tracks'])} tracks, "
               f"{len(gui['vias'])} vias")
+
+        print("5. a .kicad_dru clearance rule: both fronts hold it", flush=True)
+        src_r = os.path.join(tmp, 'ruled.kicad_pcb')
+        pcbnew.SaveBoard(src_r, pcbnew.LoadBoard(src))
+        c_ = round(float(spec['clearance']) + float(spec['track']) / 2, 4)
+        with open(src_r[:-len('.kicad_pcb')] + '.kicad_dru', 'w') as fh:
+            fh.write(f'(version 1)\n(rule "R" (constraint clearance (min {c_}mm)) '
+                     f'(condition "A.Type == \'Via\' && B.Type == \'Track\'"))\n')
+        gui_r, kwargs_r, gui_row_r, done_r = run_gui(pcbnew, src_r, ref)
+        check("the tab's worker finished (ruled board)", done_r, f"not within {RUN_TIMEOUT} s")
+        cli_r, cli_row_r, _l = run_cli(src_r, ref, kwargs_r or kwargs)
+        for name, row in (('GUI', gui_row_r), ('CLI', cli_row_r)):
+            check(f"{name}: the lattice lays the part, the lanes the rule breaks laid again at its value",
+                  row.get('path') in ('lattice', 'lattice+stubs') and row.get('clearance') == 'class'
+                  and row.get('class_lanes'),
+                  {k: row.get(k) for k in ('path', 'fallback', 'clearance', 'lanes', 'out')})
+        check("tracks identical (ruled board)", _tracks_key(gui_r['tracks']) == _tracks_key(cli_r['tracks']),
+              f"GUI {len(gui_r['tracks'])}, CLI {len(cli_r['tracks'])}")
+        check("vias identical (ruled board)", _vias_key(gui_r['vias']) == _vias_key(cli_r['vias']),
+              f"GUI {len(gui_r['vias'])}, CLI {len(cli_r['vias'])}")
+        check("failed nets identical (ruled board)", gui_r['failed'] == cli_r['failed'],
+              f"GUI {gui_r['failed']}, CLI {cli_r['failed']}")
+        check("the rule moved the copper off the run without it",
+              (_tracks_key(gui_r['tracks']), _vias_key(gui_r['vias']))
+              != (_tracks_key(gui['tracks']), _vias_key(gui['vias'])))
     finally:
         if not keep:
             shutil.rmtree(tmp, ignore_errors=True)

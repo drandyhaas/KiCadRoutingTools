@@ -166,10 +166,23 @@ step that names none. The engine decides (`generate_qfn_fanout`'s `method`,
 so the CLI, a recorded chain, autoroute and the GUI's in-process fanout (which
 has no method control and passes none) all take it from one place.
 
-The lattice does not price a class/type-scoped or track-scoped `.kicad_dru`
-clearance rule (the rules the stub fanout holds since #1565, such as
-`A.NetClass == 'HV' && B.NetClass == 'HV'`); on a board whose QFN nets such a
-rule binds, pass `--method stubs`.
+The lattice holds the board's `.kicad_dru` clearance rules as the stub fanout
+does (#1565) and `check_drc` grades them: the per-layer rules (#498), the rules
+scoped by net class, item type or net name (#1491, such as
+`A.NetClass == 'HV' && B.NetClass == 'HV'` or `A.Type == 'Via' && B.Type ==
+'Track'`), the track rules (#735) and the rules bound to one part (#2071). It
+lays every lane at one clearance; its guard prices each pair of items its copper
+makes through the route steps' own resolver (`lattice_method.PairRules`), and
+the clearance ladder below lays the lanes the guard names again at the value
+the rule sets between them -- a part rule's at the clearance of its keep-out
+round the pad. A lane of a net that a rule reading its class by name binds
+(`A.NetClass == 'X'`, `hasExactNetclass`) takes no rung: the net class a rung
+declares would take the net out of the class the rule names. The step names the
+rules on a `.kicad_dru clearance rules held by the lattice's guard` line. On a
+board with no `.kicad_dru`, or none of these rules in it, the lattice is as it
+was. On the in-repo QFN-76 with #1565's HV rule (0.2 mm over a 0.1 mm class),
+the lattice laid 222 rows `check_drc` grades below it (KiCad: 154); it now lays
+the part with none, its time about doubled by the lanes laid again.
 
 The part is laid by the
 QFN lattice (`awx/qfn_lattice.py`, see
@@ -181,10 +194,13 @@ together -- so `--nets` is not read. Its sizes are the step's: `--clearance`,
 `--width`, the via size and drill, `--hole-to-hole-clearance` and
 `--board-edge-clearance`. The clearance is a ladder: the part is laid at the
 step's clearance and kept where its copper clears the board at the classes the
-step leaves (KiCad's pairwise max of the two nets' clearances); else at the
+step leaves (KiCad's pairwise max of the two nets' clearances) and the
+`.kicad_dru` rules above; else the lanes it names laid again, locally, at the
+clearance they break, the rest held; else at the
 largest net class of the nets whose pad copper reaches the lattice -- the
 part's own and its neighbours', which the lattice otherwise prices at its one
-clearance -- over every lane; else it goes to the stub fanout (`fanout_paths`' `clearance`: `step` or `class`). Where
+clearance -- or the widest value a `.kicad_dru` rule sets between two of them,
+over every lane; else it goes to the stub fanout (`fanout_paths`' `clearance`: `step` or `class`). Where
 it leaves lanes with no way it is laid again at each smaller rung the step's
 `--escalation` policy allows (none under `off`), the clearance never below the
 part's net class; the narrowing is disclosed in `design_rules`. A kept rung
