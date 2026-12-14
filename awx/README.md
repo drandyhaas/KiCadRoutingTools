@@ -701,6 +701,25 @@ beside it left it a hundredth too little to give more. Not on a solve's
 relayed bench (more routing layers than two) nor among negotiated buses:
 there the lay's guard stands alone (`tests/test_622_kept_ways.py`).
 
+**A plane ball the lanes cut off its pour is walled**, by the grade and by
+the remedies alike. The grade's own count (`plane_balls_grade`'s `cut`,
+KiCad's fill) is walled with the rest; the remedies ask it on the raster
+(`walls_made`'s `pour`: `_pour_pieces` reads the net's pour as the filler
+leaves it -- inside its zones, its minimum width and clearance clear of other
+copper -- joined through its own vias, the pieces on the view's edge the main
+one), and keep its piece one way back to the main pour between the lanes, on
+the poured layer, a strip of the fill's width (`pour_channel`; `kept_ways`,
+`lift_walls`). A ring of lanes on a two-layer board's poured layer round half
+of an array cut twelve ground balls off the pour, each with its via, so no
+cage test saw it, and the route step found no way to join them. **A remedy
+then asks the grid's balls a second time**: it selects on the raster, and a
+ball the route grid alone walls in -- a way through an exact fit no grid
+point lies in -- is asked again, its way asked as the grid asks it: to the
+rest of its net, no exit by the view's edge, a grid's screen margin to spare
+(`ball_channel`'s `far` and `spare`). A reference ball the lanes closed in a
+pocket longer than its view was asked of no remedy, and its net shipped open
+(`tests/test_622_pour_cut_walled.py`).
+
 It exits 0 whenever it writes OUT (#1738): the bus nets it hands on connected
 and clean (those it put back are in `refused`), or none handed on and OUT the
 board as it came. The summary's `exit` says which, and over several buses it
