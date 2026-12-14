@@ -2599,6 +2599,28 @@ def trusted_zone_model(pcb_data, zone, cache, net_clearances=None):
     return m
 
 
+def channel_fill_model(pcb_data, zone, margin):
+    """`zone`'s fill as it would be with one more route beside every foreign
+    item: each foreign net carved `margin` wider than its rule (a removal
+    pass gives the route's half-width plus its clearance), so a neck between
+    two foreign items a single later track could sever reads as cut. Built
+    for `pcb_data`'s copper, never cached on the board. None when no model
+    can be built (the caller then has no such reading)."""
+    if not margin or margin <= 0:
+        return None
+    base = dict(getattr(pcb_data, _NC_ATTR, None) or {})
+    zc = zone.clearance if zone.clearance is not None \
+        else defaults.PLANE_ZONE_CLEARANCE
+    own = zone.net_id
+    nc = {nid: max(zc, base.get(nid, 0.0)) + margin
+          for nid in list((getattr(pcb_data, 'nets', None) or {}).keys()) + [0]
+          if nid != own}
+    if own in base:
+        nc[own] = base[own]
+    m = ZoneFillModel(pcb_data, zone, net_clearances=nc)
+    return m if m.ok else None
+
+
 def lookup_zone_model(zone):
     """Prebuilt model for this zone OBJECT, or None. No pcb_data needed --
     for call sites that only carry the zone (build happens elsewhere)."""
