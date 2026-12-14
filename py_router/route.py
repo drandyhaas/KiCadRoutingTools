@@ -1715,6 +1715,28 @@ def _power_branch_ids(board, segments, power_names, input_file=None):
         return set()
 
 
+def _write_model_copper(orig_seg_by_net, orig_via_by_net, rd):
+    """The board the GUI applier will produce from `rd`: the input copper
+    (`orig_*_by_net`) MINUS what it removes PLUS what it adds, as
+    ({net: segs}, {net: vias}) -- batch_route's _gui_write_model."""
+    _drop_s = {id(s) for s in (rd.get('segments_to_remove') or [])}
+    _drop_v = {id(v) for v in (rd.get('vias_to_remove') or [])}
+    _as = {nid: [s for s in lst if id(s) not in _drop_s]
+           for nid, lst in orig_seg_by_net.items()}
+    _av = {nid: [v for v in lst if id(v) not in _drop_v]
+           for nid, lst in orig_via_by_net.items()}
+    for _r6 in rd.get('results', []):
+        for _s6 in (_r6.get('new_segments') or []):
+            _as.setdefault(_s6.net_id, []).append(_s6)
+        for _v6 in (_r6.get('new_vias') or []):
+            _av.setdefault(_v6.net_id, []).append(_v6)
+    for _s6 in (rd.get('all_swap_segments') or []):
+        _as.setdefault(_s6.net_id, []).append(_s6)
+    for _v6 in (rd.get('all_swap_vias') or []):
+        _av.setdefault(_v6.net_id, []).append(_v6)
+    return _as, _av
+
+
 def _shipped_copper_signature(pcb_data, output_file, return_results,
                               results_data, write_model):
     """copper_signature of the board the run would ship NOW: the written file
@@ -8386,29 +8408,6 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                            state.net_obstacles_cache,
                            pcb_data=pcb_data, config=config)
 
-    def _gui_write_model(rd):
-        """The board the GUI applier will produce from `rd`: input copper
-        MINUS what it removes PLUS what it adds, as ({net: segs}, {net: vias}).
-        NOT pcb_data, which also carries orphan copper from rip/reroute that
-        reaches no apply channel (the same trap the #8 write-model sweep
-        documents)."""
-        _drop_s = {id(s) for s in (rd.get('segments_to_remove') or [])}
-        _drop_v = {id(v) for v in (rd.get('vias_to_remove') or [])}
-        _as = {nid: [s for s in lst if id(s) not in _drop_s]
-               for nid, lst in _orig_seg_by_net.items()}
-        _av = {nid: [v for v in lst if id(v) not in _drop_v]
-               for nid, lst in _orig_via_by_net.items()}
-        for _r6 in rd.get('results', []):
-            for _s6 in (_r6.get('new_segments') or []):
-                _as.setdefault(_s6.net_id, []).append(_s6)
-            for _v6 in (_r6.get('new_vias') or []):
-                _av.setdefault(_v6.net_id, []).append(_v6)
-        for _s6 in (rd.get('all_swap_segments') or []):
-            _as.setdefault(_s6.net_id, []).append(_s6)
-        for _v6 in (rd.get('all_swap_vias') or []):
-            _av.setdefault(_v6.net_id, []).append(_v6)
-        return _as, _av
-
     # #348 (glasgow /SCL): END-OF-RUN RECONCILIATION. Mid-run rip churn can
     # leave a victim net partially connected whose gap is trivially routable
     # in the FINAL board state -- /SCL shipped with 6 pads open after a rip
@@ -8509,7 +8508,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     if final_reconcile and not skip_routing and not _ckpt_stop and quick < 2:
         _prefin_sig = _shipped_copper_signature(
             pcb_data, output_file, return_results, locals_rd666(),
-            _gui_write_model)
+            lambda rd: _write_model_copper(_orig_seg_by_net,
+                                           _orig_via_by_net, rd))
     # #1896: the zone nets this step's plane finalize served, whose pads the
     # end of the run counts per tap via on the board it ships (None: no
     # finalize ran).
@@ -10134,11 +10134,19 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         except Exception as _e10:
             print(f"  post-reconciliation re-audit failed: {_e10}")
 
+    def _gui_write_model(rd):
+        """The board the GUI applier will produce from `rd`: input copper
+        MINUS what it removes PLUS what it adds, as ({net: segs}, {net: vias}).
+        NOT pcb_data, which also carries orphan copper from rip/reroute that
+        reaches no apply channel (the same trap the #8 write-model sweep
+        documents). (_write_model_copper)"""
+        return _write_model_copper(_orig_seg_by_net, _orig_via_by_net, rd)
+
     # VERIFIED-POUR RE-AUDIT, half 2 (_verified_pour_reaudit): re-audit the
     # pours the finalize verified, weld what the reconciliation cut, refuse the
     # reconciliation when a pour stays cut and it did not connect more than
-    # it cut (the GUI grades the change-set with _gui_write_model). Before
-    # #984, which bridges the weld's joints.
+    # it cut. After _gui_write_model (the GUI grades the change-set with it)
+    # and before #984, which bridges the weld's joints.
     _vp_open_links = []
     if _vp_snap is not None:
         try:
