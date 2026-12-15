@@ -1841,6 +1841,30 @@ python3 tests/stress/bus_boards.py --cases kintex,h616 --set GROUP_ENDS_LATTICE=
   array and arrive at the other, holds whatever they ask and is not counted
   (`gap_roomy`). A single bus between two arrays
   (`lattice_ends.solve_pair`) is not counted so yet.
+- **Where the gap between a bus's two arrays is short, its ends on the facing
+  stretches are handed to the bus's own route a point nearer their outer
+  row** (`lattice_ends.short_gap_ends`, `near_trim`; `lattice_group`'s field
+  and plan). Every end stands on its array's rim, two points past the outer
+  row, so two arrays that face each other lose four points of their gap to
+  the rims: 3.2 mm between the outer rows left 1.6 mm between the tips. Short
+  is the lanes' route's own measure: the gap between the rims under the
+  length that leaves a single lane's change of layer a place (`short_len`).
+  The ends are searched on the rim, as ever; where the field is drawn and the
+  plan written, a single lane's end on the stretch of each array's face that
+  looks onto the other array (`near_face`: the other array's box across it)
+  stands one point in, on its own line straight in from the rim, as far as
+  its own copper allows -- an end whose via stands in the ring stands on its
+  via, nothing is drawn onto a ball. Its copper and its plan's end are the
+  one route drawn, so every reader after the hand-over -- the relayer's runs
+  and the layers' separations they give the solve, the walls -- reads it as
+  it stands; its front's span is told from its tip. The rest of that face,
+  the other faces, a pair's legs (one point in, its end connector has no pose
+  between the ring's vias) and every bus whose gap is longer keep the rim. An
+  array whose half pitch puts even one point past what the lanes' route's
+  walls see of the board in front of an end keeps the rim too
+  (`near_points`: `whole_cells.walls` looks within three lane bars, and the
+  array's box is copper to it out to the rim)
+  (`tests/test_622_lattice_near_ends.py`).
 - **Every other ball** is served by one plan (`lattice_ends.serve`): a kept
   via site, a strap to a served neighbour, a via in its pad. Every change of
   the state passes one gate (`settle`), which reads every such ball again and
