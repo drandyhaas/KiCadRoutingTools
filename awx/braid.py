@@ -1600,6 +1600,9 @@ def setup(board, names, dest, log, plan=None, pairs=False):
     ctx.src_cut = None
     if plan and plan.get('src_cut') is not None:
         ctx.src_cut = (2.0 * CY - float(plan['src_cut'])) if chi < 0 else float(plan['src_cut'])
+    # ...and the frame of the plan the bench was RELAYED from (whole_route.keep_frame_cut: a group's ring cut, the s
+    # on the destination's walk in this frame, with that plan's lanes) -- whole_frame.build takes it for those lanes
+    ctx.frame_cut = (plan or {}).get('frame_cut')
     # (the nets whose ends' layers are HELD -- a group's model's, group_ends: the lanes that cross another bus's)
     ctx.held_layers = frozenset((plan or {}).get('held_layers') or ())
     # (...and the layers each end has room on, where that model read them: a via end's layer is chosen among them)

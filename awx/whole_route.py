@@ -1830,7 +1830,27 @@ def relay_ends(d, bench, J, say, name='fo_layers', env=None):
                 json.dump(rows_, fh_w_)
             if env is not None:
                 env['VBAN_WALLS'] = vb_
+    keep_frame_cut(out, bench, J)
     return out
+
+
+def keep_frame_cut(out, bench, J):
+    """the bench `out` relayed from the plan J carries that plan's FRAME: a group's ring cut (J['dcut'], the s on the
+    destination's walk) with the plan's lanes, as `frame_cut` in its sidecar, for every stage that frames the bench
+    (whole_frame.build). The cut is chosen by the rings' room, and the room is read off where the lanes' via ends
+    stand and on which layers: on the fanout's bench for the solve, on the relayed one -- its ends moved onto the
+    plan's layers, the vias that join nothing dropped -- for the layout, the polish, the snap and the lay. Measured
+    again there a 74-lane bus's frame took another cut, two lanes round the other side: its plan had no layout (the
+    geometry's LP unbounded), no loop reached a plan, and two partial plans left 21 lanes to the router"""
+    if out == bench or J.get('dcut') is None:
+        return
+    sc_ = os.path.splitext(out)[0] + '.plan.json'
+    if not os.path.isfile(sc_):
+        return
+    sc = json.load(open(sc_))
+    sc['frame_cut'] = {'lanes': sorted(J['launch']), 's': float(J['dcut'])}
+    with open(sc_, 'w', encoding='utf-8') as fh_w_:
+        json.dump(sc, fh_w_, indent=1, sort_keys=True)
 
 
 def relayed(d, bench, J, env, say, name='fo_layers'):
