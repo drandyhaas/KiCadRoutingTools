@@ -661,6 +661,37 @@ def make_config(board, pcb, sizes, width):
     return cfg, rules
 
 
+class RegionConfig:
+    """The teeth's config (make_config) at an array that stands in a rule region -- a `.kicad_dru` clearance rule
+    scoped by its courtyard or by a rule area (area_clearance): every pair of nets held to the region's clearance
+    where that is the larger, the rest the config's own"""
+
+    def __init__(self, cfg, clearance):
+        self._cfg, self._floor = cfg, clearance
+        self.clearance = max(cfg.clearance, clearance)
+
+    def __getattr__(self, name):
+        return getattr(self._cfg, name)
+
+    def pair_clearance(self, a, b, layer=None):
+        return max(self._cfg.pair_clearance(a, b, layer), self._floor)
+
+
+def region_teeth(pcb, arrays, cfg, clearance, width, log=print):
+    """{array: (the width its teeth are drawn at, the config they are spaced and graded with)}: `width` and `cfg`,
+    and at an array whose pads stand in a rule region the region's track_width minimum and clearance where those are
+    the larger (area_clearance.part_region_floors) -- as the pair step builds a pair that has to pass such a region,
+    at the region's values (area_clearance.pair_gap_plan), so it goes on from the tooth as a pair there too"""
+    from area_clearance import part_region_floors
+    out = {}
+    for ref in arrays:
+        c_, w_, lines = part_region_floors(pcb, pcb.footprints[ref], None, clearance, width, what='pair tooth')
+        for ln in lines:
+            log(f'served_pairs: {ln}')
+        out[ref] = (w_, RegionConfig(cfg, c_) if c_ > clearance + 1e-9 else cfg)
+    return out
+
+
 def lay_teeth(board, out, before=None, arrays=(), sizes=None, board_rules=False, log=print):
     """THE TEETH on BOARD (the bus step's finished board), written to OUT: {'teeth': [{ref, legs, kind, layer, dir,
     tips, vias, far_vias, hand_match, length}], 'left': [{ref, legs, why}], 'board': OUT, or None when it laid
@@ -709,11 +740,8 @@ def lay_teeth(board, out, before=None, arrays=(), sizes=None, board_rules=False,
     solid = solid_layers(pcb)
     edge_cl = rules.edge_clearance or 0.0
 
-    def gap_of(layer, a, b):
-        # route_diff floors the gap at the pair's own clearance (#441, #1145): the teeth stand at the floored gap
-        return max(gap, cfg.pair_clearance(a, b, layer))
-    s0 = width + gap
-    setback = 4 * s0 / 2                    # diff_pair_multipoint: 4 half-spacings when no setback is set
+    # (each array's own width and config: a rule region's where the array stands in one -- region_teeth)
+    at = region_teeth(pcb, arrays, cfg, rules.clearance, width, log)
     grids = {r: analyze_bga_grid(pcb.footprints[r]) for r in arrays}
     by = {n.name: n for n in pcb.nets.values() if n.name}
     # each unit's escape copper, its starts, its far end
@@ -761,20 +789,31 @@ def lay_teeth(board, out, before=None, arrays=(), sizes=None, board_rules=False,
         p = max(g.pitch_x, g.pitch_y)
         box = (g.min_x - 6 * p, g.min_y - 6 * p, g.max_x + 6 * p, g.max_y + 6 * p)
         copper = Copper(pcb, box, owners)
-        checker = Checker(pcb, cfg, copper, names, edge_cl)
+        w_ref, cfg_ref = at[ref]
+        checker = Checker(pcb, cfg_ref, copper, names, edge_cl)
+
+        def gap_of(layer, a, b, cfg_ref=cfg_ref):
+            # route_diff floors the gap at the pair's own clearance (#441, #1145): the teeth stand at the floored gap
+            return max(gap, cfg_ref.pair_clearance(a, b, layer))
+        # diff_pair_multipoint: 4 half-spacings when no setback is set
+        s0 = w_ref + (gap if cfg_ref is cfg else max(gap, cfg_ref.clearance))
+        setback = 4 * s0 / 2
         for u in us:
             blockers[u] = collections.Counter()
-            os_ = unit_options(pcb, u, g, starts[u], checker, width, gap_of, setback, fars[u], layers, solid,
+            os_ = unit_options(pcb, u, g, starts[u], checker, w_ref, gap_of, setback, fars[u], layers, solid,
                                blockers[u])
             options += os_
     for i, o in enumerate(options):
         o.idx = i
-    clashes = conflicts(options, cfg.pair_clearance)
+    # (two arrays' teeth against each other at the larger of their configs' clearances)
+    wide = max((c_ for _w, c_ in at.values() if c_ is not cfg), key=lambda c_: c_.clearance, default=cfg)
+    clashes = conflicts(options, wide.pair_clearance)
+    cfg_at = {ref: c_ for ref, (_w, c_) in at.items()}
     banned, chosen, tries = set(), {}, 0
     while True:
         tries += 1
         chosen = choose(options, units, clashes, banned)
-        why = _laid(board, out, pcb, chosen, escapes, names, cfg, edge_cl)
+        why = _laid(board, out, pcb, chosen, escapes, names, cfg_at, edge_cl)
         if not why or tries > 5:
             break
         for u, w_ in why.items():
@@ -785,7 +824,7 @@ def lay_teeth(board, out, before=None, arrays=(), sizes=None, board_rules=False,
         for u in why:
             log(f'served_pairs: {u[0]} {u[1]}/{u[2]}: the laid check refused its tooth again ({why[u]}): left')
             banned.add(chosen.pop(u).idx)
-        why = _laid(board, out, pcb, chosen, escapes, names, cfg, edge_cl)
+        why = _laid(board, out, pcb, chosen, escapes, names, cfg_at, edge_cl)
     for u in units:
         o = chosen.get(u)
         if o is not None:
@@ -837,9 +876,10 @@ def _why_not(u, options, chosen, clashes, banned):
     return '; '.join(parts) or 'not chosen'
 
 
-def _laid(board, out, pcb, chosen, escapes, names, cfg, edge_cl):
+def _laid(board, out, pcb, chosen, escapes, names, cfg_at, edge_cl):
     """Write BOARD with CHOSEN's teeth (a pad tooth's pair's escape taken up) to OUT, then grade each tooth on it as
-    check_drc.new_copper_refusal grades not-yet-laid copper: {unit: why} for the ones it refuses"""
+    check_drc.new_copper_refusal grades not-yet-laid copper, with its array's config (CFG_AT {array: config}):
+    {unit: why} for the ones it refuses"""
     from copy_board import copy_board
     from kicad_parser import parse_kicad_pcb, board_uses_name_nets
     from kicad_writer import remove_segments_from_content, remove_vias_from_content, generate_segment_sexpr
@@ -874,6 +914,7 @@ def _laid(board, out, pcb, chosen, escapes, names, cfg, edge_cl):
     bad = {}
     for u, o in chosen.items():
         segs = o.segs()
+        cfg = cfg_at[u[0]]
         why = new_copper_refusal(segs, [], laid, cfg) or keepout_refusal(laid, segs)
         if not why:
             # (a crossing too: new_copper_refusal grades the clearance between closest points)

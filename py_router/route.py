@@ -2640,7 +2640,9 @@ def _late_area_edge_split1843(pcb_data, output_file, return_results,
     CLI, the write model on the GUI; the run's nets). Input copper -- told
     from the run's by VALUE -- stays whole (KiCad grades it as the board drew
     it, and the router held it so), and so does locked or sense-held copper.
-    Returns the number of tracks split; 0 without a tightened area."""
+    A piece inside an area whose track_width rule sets a minimum above its
+    width is drawn at that minimum (`area_clearance.raised_run_copper`).
+    Returns the number of tracks split or widened; 0 without such an area."""
     import copy as _copy
     from collections import Counter
     from improvement_gate import copper_item_key
@@ -2676,9 +2678,29 @@ def _late_area_edge_split1843(pcb_data, output_file, return_results,
                 c[k] -= 1
                 readonly.add(id(s))
         names = set(scope_names)
+        _run1843 = [s for s in board.segments if name_of.get(s.net_id) in names]
         pairs = split_run_copper(
-            area, [s for s in board.segments if name_of.get(s.net_id) in names],
+            area, _run1843,
             skip=lambda s: id(s) in readonly or is_immutable_copper(s))
+        # ...and each piece a rule's track_width minimum binds drawn at it,
+        # for the copper laid after the last per-route width pass, where it
+        # keeps its clearance that wide on the board it ships (graded in the
+        # net ids `config` reads: the board's own where they are the same)
+        from area_clearance import raised_run_copper
+        _ids1843 = {n.name: nid for nid, n in pcb_data.nets.items()}
+        _same1843 = all(_ids1843.get(_nm) == _nid for _nid, _nm in name_of.items() if _nm)
+        if not _same1843:
+            print("  WARNING: rule-area track_width (#1843): the written board numbers "
+                  "its nets apart from the run; its widened tracks are not graded "
+                  "for clearance")
+        _kept1843 = []
+        pairs = raised_run_copper(
+            area, config, [s for s in _run1843 if id(s) not in readonly], pairs,
+            net_id_of=lambda s: _ids1843.get(name_of.get(s.net_id)),
+            board=board if _same1843 else None, kept=_kept1843)
+        if _kept1843:
+            from area_clearance import shortfall_line
+            print(f"  {shortfall_line(len(_kept1843))} (end of run)")
         if not pairs:
             return 0
         if return_results:
@@ -2718,8 +2740,13 @@ def _late_area_edge_split1843(pcb_data, output_file, return_results,
             if missed:
                 print(f"  WARNING: rule-area edge split (#1843): chose "
                       f"{len(pairs)} track(s), found {n} in the written file")
-        print(f"  Rule-area edges (#1843, end of run): split {n} track(s) where "
-              f"they leave a tightened area; copper unchanged")
+        _wider1843 = sum(1 for h, ps in pairs
+                         if any(p.width > h.width + 1e-9 for p in ps))
+        _split1843 = sum(1 for _h, ps in pairs if len(ps) > 1)
+        print(f"  Rule-area edges (#1843, end of run): split {_split1843} track(s) "
+              f"where they leave a tightened area"
+              + (f"; {_wider1843} track(s) drawn at an area's track_width minimum "
+                 f"inside it" if _wider1843 else "; copper unchanged"))
         return n
     except Exception as _e:                                     # noqa: BLE001
         print(f"  (end-of-run rule-area edge split skipped: "
@@ -10657,15 +10684,32 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
             _segs1843 = _b1843.segments
             _names1843 = {_n: _nn.name for _n, _nn in _b1843.nets.items()}
         if _segs1843 is not None:
-            _necks1843 = neck_census(_segs1843, _area1843,
-                                     lambda _n: _names1843.get(_n, f"Net {_n}"),
-                                     _orig_seg_keys1282)
+            _nid1843 = {_nn.name: _n for _n, _nn in pcb_data.nets.items()}
+            _necks1843 = neck_census(
+                _segs1843, _area1843,
+                lambda _n: _names1843.get(_n, f"Net {_n}"), _orig_seg_keys1282,
+                full_width_of=lambda _nm, _l: (
+                    config.get_net_track_width(_nid1843[_nm], _l)
+                    if _nm in _nid1843 else None))
             for _ln in neck_lines(_necks1843):
                 print(_ln)
             if _necks1843:
                 summary['area_necks'] = _necks1843
                 if return_results:
                     results_data['area_necks'] = _necks1843
+            # ...and every track it ships below a region's track_width
+            # minimum: one the end-of-run widening left narrow to keep its
+            # clearance, a neck (a KiCad track_width error each)
+            from area_clearance import width_shortfall_census, width_shortfall_lines
+            _short1843 = width_shortfall_census(
+                _segs1843, _area1843, lambda _n: _names1843.get(_n, f"Net {_n}"),
+                _orig_seg_keys1282)
+            for _ln in width_shortfall_lines(_short1843):
+                print(_ln)
+            if _short1843:
+                summary['area_width_shortfalls'] = _short1843
+                if return_results:
+                    results_data['area_width_shortfalls'] = _short1843
 
     # #1371: the via rows of the design_rules ledger describe the vias that
     # SHIP. They were recorded per placement ATTEMPT -- a last-resort via the

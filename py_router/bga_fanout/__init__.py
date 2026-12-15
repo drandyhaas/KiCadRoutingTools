@@ -3312,6 +3312,18 @@ def _generate_bga_fanout_core(footprint: Footprint,
         print(f"  .kicad_dru: fanout clearance floored {clearance} -> {_mx_498} "
               f"(largest per-layer rule on the escape layers, #498)")
         clearance = _mx_498
+    # A rule region the ball field stands in -- the part's own courtyard a
+    # rule is conditioned on, a rule area on some of the layers -- floors
+    # the scalars the same way: the clearance at the region's where it is
+    # above the run's, the track width at its track_width minimum.
+    from area_clearance import part_region_floors
+    _rc, _rw, _rlines = part_region_floors(pcb_data, footprint, layers, clearance,
+                                           track_width)
+    for _l in _rlines:
+        print(f"  {_l}")
+    if _rc > clearance:
+        _clearance_floor = max(_clearance_floor, _rc)
+    clearance, track_width = _rc, _rw
 
     from bga_fanout.flip_frame import (is_back_side, to_front_frame, flip_hints,
                                        flip_results, other_layer)
@@ -3326,6 +3338,12 @@ def _generate_bga_fanout_core(footprint: Footprint,
         _args = dict(_entry_args)
         _args['footprint'] = rp.footprints[footprint.reference]
         _args['pcb_data'] = rp
+        # the rule floors above were read on the board as it is drawn (a
+        # region's layers and outline are the real board's): the turned run
+        # takes them as its own, and can only raise them again
+        _args['clearance'] = clearance
+        _args['track_width'] = track_width
+        _args['_clearance_floor'] = _clearance_floor
         _args['escape_dir_hints'] = flip_hints(escape_dir_hints, footprint, rp, back)
         from bga_fanout.flip_frame import _FLIP_FACE
         _args['bus'] = _bus_frame(bus, layer_map=other_layer)
@@ -5639,10 +5657,21 @@ def _generate_bga_fanout_all(footprint: Footprint,
                 net_filter and matches_net_filter(p.net_name, net_filter,
                                                   board_net_names(pcb_data)))}))
 
+        from area_clearance import part_region_floors
+        _drop_cl, _drop_tw, _drop_lines = part_region_floors(
+            pcb_data, footprint, layers, clearance, track_width)
+
         def _drops_at(cl_run, net_ok, cl_floor, have_t, have_v):
             """One drop pass at clearance `cl_run` over the drop nets
             `net_ok` admits (None: all), against the copper laid so far, with
             its fab-floor retry -- whose clearance stops at `cl_floor`."""
+            # a rule region the ball field stands in floors a drop as it
+            # floors an escape (`part_region_floors`)
+            if _drop_cl > cl_run + 1e-9:
+                cl_run = _drop_cl
+            if _drop_cl > clearance + 1e-9:
+                cl_floor = max(cl_floor, _drop_cl)
+            track_width = _drop_tw
             d_tracks, d_vias, rep = _plane_drop_pass(
                 footprint, pcb_data, have_t, have_v, net_filter,
                 layers, track_width, cl_run, via_size, via_drill, grid_step,

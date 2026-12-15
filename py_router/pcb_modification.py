@@ -6697,8 +6697,17 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
     import os as _665os
     _665trace = bool(_665os.environ.get('KICAD_665_TRACE'))
 
+    # A rule region whose track_width rule sets a minimum above the run's
+    # width (#1843: a rule area, a part's courtyard) draws a track at that
+    # minimum inside it once this pass has run. A shortcut there is checked at
+    # the width it will be drawn at: checked at the run's, one that cleared
+    # its neighbours stood closer than the clearance once it was widened.
+    _area = getattr(config, 'area_clearance', None) if config is not None else None
+
     def clears(x1, y1, x2, y2, layer, net_id, w):
         eff = pair_base(net_id, layer)
+        if _area is not None:
+            eff, w = _area.drawn_sizes(x1, y1, x2, y2, layer, eff, w)
         # `config`: the class/type-scoped .kicad_dru rules (#1491, #1561, #1630) the router held
         # every copper distance >= need, the hole floor, the edge and the keepouts: cheapest test first, stop at
         # the first failure; the pad and segment helpers sweep only the copper that can decide `>= need` (value

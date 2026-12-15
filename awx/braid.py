@@ -1795,7 +1795,9 @@ def route_lane_necked(self, nm, nid, virt, virt_vias, band, margin):
     rg_ = _ft.escalation_rungs(len(ctx.cfg.layers))
     if not rg_ or not getattr(self, '_geo', None) or nm not in self._geo.get('lanes', {}):
         return None
-    w_n = min(_rules.active().fan_track, rg_[0]['track_width'])
+    # (...and never below the track-width minimum of a rule region the bus stands in, rules.track_floor: the end
+    # stretches are where its arrays' courtyards are)
+    w_n = max(min(_rules.active().fan_track, rg_[0]['track_width']), _rules.active().track_floor)
     if w_n >= ctx.cfg.track_width - 1e-9:
         return None
     R_ = _ws.FACE_ROOM

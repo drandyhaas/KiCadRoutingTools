@@ -75,7 +75,9 @@ def _bus_argv(board, out, bus, k, rounds, inproc, feedback_rounds, sizes):
         argv.append('--inproc')
     if feedback_rounds:
         argv += ['--feedback-rounds', str(feedback_rounds)]
-    for name, v in sorted(sizes.items()):
+    # (the sizes a bus's process takes: a group's without its own record of its rule regions, route_bus.step_sizes)
+    import route_bus as rb
+    for name, v in sorted(rb.step_sizes(sizes).items()):
         argv += ['--' + name.replace('_', '-'), str(v)]
     return argv
 

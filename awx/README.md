@@ -1116,7 +1116,9 @@ alone on its array a group of one:
    routed again a rung down the fab ladder (`escalation_ladder`): the
    lanes' track, the escapes' track and the via step down together, two or
    three rungs to the policy's floor, and the clearance never -- it is the
-   DRC floor's. A rung is not the search again. It starts from the end the
+   DRC floor's. Nor does a track go below the `track_width` minimum of a
+   rule region the group's parts stand in (`region_sizes`): there the vias
+   step down alone. A rung is not the search again. It starts from the end the
    run before it kept (`group_ends --from --feedback --at-end`): the
    findings that run's lay left at its ends are answered by the model's
    repair -- every lane held on its ends but those the findings name and
@@ -4107,6 +4109,30 @@ ceiling; the floors the board's own; every size pinned up to the fab floor.
 The rules go to every stage as one setting (`rules.SETTING`), and `rules.install()`
 rewrites a module already imported, bit for bit as the import would
 (`tests/test_622_rules_supplied.py`).
+
+**A rule region raises a group's sizes** (`route_bus.region_sizes`). A
+`.kicad_dru` clearance or `track_width` rule scoped by a rule area or by a
+part's courtyard is held by position in the route step
+(`py_router/area_clearance.py`). The bus step lays a group at one lane
+track, one escape track and one clearance, so it takes such a region as a
+fan-out does (`area_clearance.part_region_floors`), tighten only: where a
+part of the group -- its source or a destination -- has its pads in a region,
+the group's tracks are raised to the region's `track_width` minimum and its
+clearance to the region's, over a `--clearance-ceiling` too (a rule outranks
+the ceiling). Every stage of the group resolves the sizes it is given, so its
+ends, its field, its lanes, its router buses' `route.py` and its ties are
+drawn and spaced at them; a bus's own process is given them as the flags it
+already takes. The minimum also rides in the rules (`Rules.track_floor`), and
+nothing narrows a track below it of its own accord: no rung of the group's
+escalation, no necked end stretch of a lane (`braid.route_lane_necked`), no
+rung of an array's whole escape (`joint_escape.escape_ladder`) -- the vias
+step down as they do. The teeth of a served array's pairs are drawn at the
+region's minimum and stood at its clearance at an array that stands in one
+(`served_pairs.region_teeth`), as the pair step builds a pair that passes
+such a region. There is no flag: the rules file is the one source, a board
+without one is not read, and a group whose parts stand in no region is
+routed at the sizes asked for, its rungs as they were
+(`tests/test_dru_region_bus_sizes.py`).
 
 With nothing supplied, as on the benches:
 
