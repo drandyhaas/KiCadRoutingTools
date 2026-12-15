@@ -779,45 +779,55 @@ def _lay_group(work, tag, s, grp, cur, sizes, router, board, groups, k, rounds, 
     # escapes' and the vias together (escalation_ladder), rung after rung to the policy's floor until one
     # leaves the board clean. The fewest open, then violations, then walled balls stands; of two alike the
     # one with fewer buses left to route again, then the earlier. The clearance is never reduced
-    # THE CHEAP REPAIR FIRST: a group whose lay left only nets open that the router takes (bus_leftovers -- a
-    # short route round the lanes laid into a small part's pads), nothing walled and no violation, has those
-    # nets routed by route.py at the sizes asked for (_router_step, its first round) BEFORE the fab escalation;
-    # left clean, it stands and no rung is tried. A four-bus board's lay left two such nets open on every run:
-    # three rungs at finer sizes laid the failed buses again for nothing (each no better), and the router step
-    # after them joined both in 25 s. Not clean, it is thrown away and the escalation goes on as before -- and a pocket
-    # its routes fill is walled in its grade (_router_step): two leftovers routed whole round a fine-pitch part on its
-    # pads' layer graded clean, and the chain shipped seven of that part's nets open
+    # THE CHEAP REPAIRS FIRST, IN TURN (cheap_first): a group whose lay failed only on loads its lanes cut off a
+    # supply island and on nets it left that the router takes (bus_leftovers -- a short route round the lanes laid
+    # into a small part's pads, a single net between two ball arrays) -- on either or both, no violation -- has the
+    # cut loads TIED where they stand, at its own sizes and then at finer ones for those ties alone (_cut_ties: kept
+    # where the board then grades clean but for the router's nets), and then those nets ROUTED by route.py on the
+    # board the ties leave, at the sizes asked for (_router_step, its first round), BEFORE the fab escalation. Left
+    # clean, the board stands and no rung is tried; else what the two laid is thrown away and the escalation goes on
+    # from the lay, as before. A four-bus board's lay left two leftover nets open on every run: three rungs at finer
+    # sizes laid the failed buses again for nothing (each no better), and the router step after them joined both in
+    # 25 s. A pocket the router's routes fill is walled in its grade (_router_step): two leftovers routed whole round a
+    # fine-pitch part on its pads' layer graded clean, and the chain shipped seven of that part's nets open
     rb_ = [r_ for r_ in router if r_['group'] == s]
-    pre_ = None
-    lo_ = router_first(step_out, sj_, s) if os.path.isfile(step_out) else None
-    if lo_:
-        log(f'route_bus: {len(sj_["grade"]["open"])} net(s) open, each the router\'s, nothing walled, no '
-            f'violation -- the router first, at the sizes asked for, before the fab escalation')
-        with _installed(_standing_sizes(cur, sj_, sizes)[0]):
-            pre_ = _router_step(cur, step_out, step_json, code, sj_, grp, rb_ + lo_, k, inproc, log,
-                                feedback_rounds, sizes, one_round=True)
-        if _group_key(pre_[3]) == (0, 0, 0):
-            log('route_bus: the router left the group clean -- no fab escalation')
-        else:
-            log(f'route_bus: the router left the group {_group_key(pre_[3])} -- thrown away, the fab '
-                f'escalation as before')
-            pre_ = None
-    # (...AND THE SUPPLY CUTS FIRST, cuts_first: a group whose grade fails only on loads its lanes cut off a
-    # supply island has them tied where they stand, at its own sizes and then at finer ones for those ties alone
-    # (_cut_ties) -- left clean, it stands and no rung is tried)
-    cut_ = None
-    if pre_ is None and os.path.isfile(step_out) and cuts_first(sj_):
-        log(f'route_bus: {len(cuts_first(sj_))} supply load(s) cut off their island and nothing else -- tied '
-            f'where they stand, before the fab escalation')
-        cut_ = _cut_ties(cur, step_out, step_json, sj_, grp, log, sizes)
-    if cut_ is not None:
-        step_out, step_json, sj_ = cut_
-    elif pre_ is None:
-        step_out, step_json, code, sj_ = _escalated(cur, step_out, step_json, code, sj_, grp, k, rounds,
-                                                    inproc, log, feedback_rounds, negotiated_buses, sizes)
-    else:
+    pre_ = cut_ = None
+    first_ = cheap_first(step_out, sj_, s) if os.path.isfile(step_out) else None
+    if first_:
+        cut0_, lo0_ = first_
+        on_ = (step_out, step_json, sj_)
+        if cut0_:
+            log(f'route_bus: {len(cut0_)} supply load(s) cut off their island and '
+                + (f'{len(sj_["grade"]["open"])} net(s) open, each the router\'s -- tied where they stand, the router '
+                   f'after them, before the fab escalation' if lo0_ else
+                   'nothing else -- tied where they stand, before the fab escalation'))
+            cut_ = on_ = _cut_ties(cur, step_out, step_json, sj_, grp, log, sizes,
+                                   open_ok=sj_['grade']['open'] if lo0_ else ())
+        # (the router's nets read again on the board the ties leave -- router_first: open nets, each the router's,
+        # nothing walled)
+        lo_ = lo0_ if not cut0_ else router_first(on_[0], on_[2], s) if on_ is not None else None
+        if lo_:
+            log(f'route_bus: {len(on_[2]["grade"]["open"])} net(s) open, each the router\'s, nothing walled, no '
+                f'violation -- the router first, at the sizes asked for, before the fab escalation')
+            with _installed(_standing_sizes(cur, on_[2], sizes)[0]):
+                pre_ = _router_step(cur, on_[0], on_[1], code, on_[2], grp, rb_ + lo_, k, inproc, log,
+                                    feedback_rounds, sizes, one_round=True)
+            if _group_key(pre_[3]) == (0, 0, 0):
+                log('route_bus: the router left the group clean -- no fab escalation')
+            else:
+                log(f'route_bus: the router left the group {_group_key(pre_[3])} -- thrown away'
+                    + (', the ties before it with it' if cut_ else '') + ', the fab escalation as before')
+                pre_ = cut_ = None
+        elif cut_ is not None and not _clean_grade(cut_[2]['grade']):
+            cut_ = None
+    if pre_ is not None:
         step_out, step_json, code, sj_, rec_ = pre_
         recs.append(rec_)
+    elif cut_ is not None:
+        step_out, step_json, sj_ = cut_
+    else:
+        step_out, step_json, code, sj_ = _escalated(cur, step_out, step_json, code, sj_, grp, k, rounds,
+                                                    inproc, log, feedback_rounds, negotiated_buses, sizes)
     got, neg_g = sj_.get('buses'), sj_.get('grade')
     # (a grade whose check_drc gave no verdict -- a crash -- said so)
     log('route_bus: the group\'s ends left '
@@ -2077,13 +2087,14 @@ def _supply_ties(board, step_out, step_json, sj, grp, log, chain=None):
     return tied_b, js_new, sj_new
 
 
-def cuts_first(sj):
+def cuts_first(sj, open_ok=()):
     """THE SUPPLY CUTS BEFORE THE FAB ESCALATION: the loads (supply_cuts' 'REF.PAD (net)') of a group whose grade (its
-    summary SJ) fails on nothing else -- no net open, the router buses' none, no violation, no plane ball off its pour,
-    every ball walled in one of those loads; else None (the escalation's, as before)"""
+    summary SJ) fails on nothing else -- no net open but those of `open_ok` (the router's, routed after the ties:
+    cheap_first), the router buses' none, no violation, no plane ball off its pour, every ball walled in one of those
+    loads; else None (the escalation's, as before)"""
     g = sj.get('grade')
-    if not g or g.get('dead') or g['drc']['n'] != 0 or g['open'] or (g.get('router') or {}).get('open') \
-            or (g.get('plane_balls') or {}).get('off'):
+    if not g or g.get('dead') or g['drc']['n'] != 0 or set(g['open']) - set(open_ok) \
+            or (g.get('router') or {}).get('open') or (g.get('plane_balls') or {}).get('off'):
         return None
     cut = g['walled'].get('supply_cut') or []
     if not cut or set(g['walled']['walled']) - {c.split(' ', 1)[0] for c in cut}:
@@ -2091,14 +2102,48 @@ def cuts_first(sj):
     return cut
 
 
-def _clean_grade(g):
-    """whether a group's grade is clean: nothing open (the router buses' nets neither), no violation, nothing walled
-    in, no plane ball off its pour"""
-    return _group_key(dict(grade=g)) == (0, 0, 0) and not (g.get('router') or {}).get('open') \
+def cheap_first(pcb, sj, group):
+    """THE CHEAP REPAIRS A GROUP'S FIRST LAY ASKS, IN TURN, BEFORE THE FAB ESCALATION: (the loads its lanes cut off a
+    supply island -- tied first: _cut_ties --, the nets its lay left that the router takes -- routed on the board the
+    ties leave: _router_step's first round) of a group whose grade (its summary SJ; `pcb` the board it hands on, or its
+    path, read only where the grade asks it) fails on those alone -- one of the two, or both; else None (the
+    escalation's, as before). Either alone is asked as it always was: the cut loads where cuts_first names them, the
+    nets where router_first does. Both: the cut loads cuts_first names with those nets open (no violation, no router
+    bus's net open, no plane ball off its pour, every ball walled in one of the loads), every net open one of the
+    router's leftovers (bus_leftovers). Each waited for the other's fault to be absent: a lay that left six of a row
+    part's nets open AND cut two loads off their island was routed again whole, three rungs of eight minutes each, the
+    cheap repairs never asked"""
+    from coherent_nets import net_keys
+    g = sj.get('grade')
+    if not g:
+        return None
+    if not g['open']:
+        cut = cuts_first(sj)
+        return (cut, []) if cut else None
+    lo = router_first(pcb, sj, group)
+    if lo:
+        return [], lo
+    cut = cuts_first(sj, g['open'])
+    if not cut:
+        return None
+    if isinstance(pcb, str):
+        pcb = parse_kicad_pcb_quiet(pcb)
+    lo = bus_leftovers(pcb, sj, group)
+    keys = net_keys(pcb)
+    if not lo or {keys.get(n, n) for n in g['open']} - {n for r in lo for n in r['names']}:
+        return None
+    return cut, lo
+
+
+def _clean_grade(g, open_ok=()):
+    """whether a group's grade is clean: nothing open but the nets of `open_ok` (the router's, routed after it) -- the
+    router buses' nets none --, no violation, nothing walled in, no plane ball off its pour"""
+    key = _group_key(dict(grade=g))
+    return key[1:] == (0, 0) and not set(g['open']) - set(open_ok) and not (g.get('router') or {}).get('open') \
         and not (g.get('plane_balls') or {}).get('off')
 
 
-def _cut_ties(board, step_out, step_json, sj, grp, log, sizes):
+def _cut_ties(board, step_out, step_json, sj, grp, log, sizes, open_ok=()):
     """THE LOADS A GROUP'S LANES CUT OFF THEIR SUPPLY ISLAND, TIED WHERE THEY STAND (cuts_first): on a copy of the
     group's board STEP_OUT (its summary SJ; BOARD the board the group came in with), each load given ITS WAY INTO THE
     ISLAND -- the shortest run of tie track, measured against the copper as it stands, from its pad to the fill of
@@ -2111,14 +2156,15 @@ def _cut_ties(board, step_out, step_json, sj, grp, log, sizes):
     ends, fanout and every bus's lanes laid again, 1500 s and more -- where a track of the step's own sizes joined
     each load.
 
-    KEPT where the board then grades clean (board_grade: nothing open, no violation, nothing walled). Returns (OUT,
-    its summary's path, its summary) of the kept board, its summary the group's with the new `grade` and `cut_ties`
-    {cut, rung, tracks, vias, ways, secs}; None where no try left the board clean (the escalation's)"""
+    KEPT where the board then grades clean (board_grade: nothing open, no violation, nothing walled) -- open, at most,
+    the nets of `open_ok`, the router's to route on the tied board next (cheap_first). Returns (OUT, its summary's
+    path, its summary) of the kept board, its summary the group's with the new `grade` and `cut_ties` {cut, rung,
+    tracks, vias, ways, secs}; None where no try left the board clean (the escalation's)"""
     import field_ties
     from copy_board import copy_board
     t0 = time.time()
     g0 = sj['grade']
-    cut = cuts_first(sj) or []
+    cut = cuts_first(sj, open_ok) or []
     at = g0['walled'].get('supply_cut_at') or {}
     to = g0['walled'].get('supply_cut_to') or {}
     if not cut or set(cut) - set(at):
@@ -2179,7 +2225,7 @@ def _cut_ties(board, step_out, step_json, sj, grp, log, sizes):
             # every rung's tie graded one load walled for one tied, and the whole group was routed again a rung down.
             told = []
             for lap_ in range(TIE_LAPS):
-                if _clean_grade(g):
+                if _clean_grade(g, open_ok):
                     break
                 with _installed(rr):
                     tracks, vs, did = _tie_gate(board, step_out, out_b, tracks, vs, g, g0, names_)
@@ -2192,7 +2238,7 @@ def _cut_ties(board, step_out, step_json, sj, grp, log, sizes):
                     g = board_grade(board, out_b, bus, os.path.join(os.path.dirname(step_out), 'cuts'),
                                     log=lambda *a_: None, tag=f'cuts{i}g{lap_}', field=sj.get('field'), router=router)
             key = _group_key(dict(grade=g))
-            clean = _clean_grade(g)
+            clean = _clean_grade(g, open_ok)
             said = (f'{", ".join(keys)} tied at {at_} -- {len(tracks)} tracks, {len(vs)} vias'
                     + (' (' + ', '.join(f'{k_} by its way into the island, {mm} mm'
                                         + (f' -- {over[k_]} mm of it over other nets\' pours' if over.get(k_) else '')
@@ -2206,8 +2252,9 @@ def _cut_ties(board, step_out, step_json, sj, grp, log, sizes):
                                                      ways=sorted(laid), secs=int(time.time() - t0)))
             with open(js_new, 'w', encoding='utf-8') as f:
                 json.dump(sj_new, f, indent=1)
-            log(f'route_bus: supply cuts: {said}; the board grades clean -- kept, no fab escalation '
-                f'({int(time.time() - t0)} s)')
+            log(f'route_bus: supply cuts: {said}; the board grades clean'
+                + (f' but for the {len(g["open"])} net(s) the router takes next -- kept' if g['open'] else
+                   ' -- kept, no fab escalation') + f' ({int(time.time() - t0)} s)')
             return out_b, js_new, sj_new
     log(f'route_bus: supply cuts: no tie left the board clean ({int(time.time() - t0)} s) -- the fab escalation')
     return None

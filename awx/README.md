@@ -963,6 +963,18 @@ the same five nets on the group's board as it stood in 27 s, one via
 narrowed. A pair's legs left open between ball arrays stay the whole
 route's: route.py lays a net, not a coupled pair
 (`tests/test_622_group_escalation.py` 19).
+**The two cheap repairs go in turn** (`cheap_first`): a lay whose only
+faults are nets the router takes and supply loads its lanes cut off their
+island -- either or both, no violation, no other ball walled in -- has the
+cut loads tied first (`_cut_ties`, below, told the router's nets: its board
+is kept where it grades clean but for them), and then those nets routed by
+the router's first round on the tied board. The board stands only where it
+then grades clean by the step's own grade (nets open, violations, balls
+walled in, the pockets the router's routes fill); else what the two laid is
+thrown away and the escalation goes on from the lay. Either fault alone is
+asked as before: the ties alone where `cuts_first` names the loads, the
+router alone where `router_first` names the nets
+(`tests/test_622_cheap_repairs_in_turn.py`).
 A net left open is reserved first in a round after: routed alone
 before the others or, where the lanes took its way, found on the group's
 field and kept there while the group is laid again. The round that stands
@@ -1332,9 +1344,11 @@ alone on its array a group of one:
    (`tests/test_622_failed_buses_names.py`).
    THE SUPPLY CUTS TIED FIRST (`cuts_first`, `_cut_ties`): a group whose
    grade fails on nothing but supply loads its lanes cut off their island
-   (`supply_cuts`) is not routed again a rung down. Its cut loads are tied
-   where they stand, in the box between the load's piece of its net and its
-   island's balls' piece (`supply_cuts`' `at`, `_cut_box`). Each load is
+   (`supply_cuts`) -- and on nets the router takes, which it routes after
+   the ties (`cheap_first`) -- is not routed again a rung down. Its cut
+   loads are tied where they stand, in the box between the load's piece
+   of its net and its island's balls' piece (`supply_cuts`' `at`,
+   `_cut_box`). Each load is
    first given ITS WAY INTO THE ISLAND (`field_ties.way`, `ways`): the
    shortest run of tie track from its pad to the fill of the balls' piece
    in that box (`supply_cuts`' `to`), on the board's own grid, every
@@ -1353,8 +1367,10 @@ alone on its array a group of one:
    the sizes the group stands at and then on each finer
    rung for those ties alone, the project's minimums lowered to what they
    draw (`field_ties.floors_to_drawn`), and each try graded at the sizes
-   the group stands at. Clean, the board stands; else the escalation goes
-   on as before. A few square millimetres of a pour took a four-bus group
+   the group stands at. Clean, the board stands -- clean but for the
+   router's nets, the router routes them on it next and the board stands
+   only where it then grades clean; else the escalation goes on as
+   before. A few square millimetres of a pour took a four-bus group
    a whole rung down -- its lay done again at finer sizes -- where a few
    millimetres of track at the step's own sizes joined each load
    (`tests/test_622_supply_cut_ties.py`,
