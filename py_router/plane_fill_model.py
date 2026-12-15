@@ -1128,7 +1128,7 @@ class ZoneFillModel:
         # The objects are HELD, not just their ids: a freed object's id can be
         # reused by a new one, which would read as "still stamped".
         self._stamped = f_vias + f_segs
-        self._stamped_ids = frozenset(map(id, self._stamped))
+        self._stamped_geo = _geo
         self._copper_key = _copper_key(pcb_data)
         from kicad_parser import pad_joins_zone
         for plist in pcb_data.pads_by_net.values():
@@ -1828,7 +1828,7 @@ class ZoneFillModel:
         m.__dict__.pop('_kept_memo', None)
         m.labels = self.labels.copy()
         m._stamped = now
-        m._stamped_ids = frozenset(geo)
+        m._stamped_geo = geo
         m._copper_key = _copper_key(pcb_data)
         inc.geo = geo
         local = True
@@ -2330,21 +2330,30 @@ def _model_is_current(pcb_data, zone, m):
     nothing was committed or ripped since the build. A changed key (the zone
     net's OWN commits bump it too, and those never carve its fill) compares
     the foreign copper the model would be stamped from now with what it was
-    stamped from. A model handed KiCad's own fill (IslandFillModel) or one
+    stamped from, value for value (_copper_geo): a via or track moved or
+    resized in place is the same object but no longer the copper the model
+    was carved by. A model handed KiCad's own fill (IslandFillModel) or one
     that could not be built carries no stamp and is kept as it is."""
-    stamped = getattr(m, '_stamped_ids', None)
+    stamped = getattr(m, '_stamped_geo', None)
     if stamped is None:
         return True
     key = _copper_key(pcb_data)
     if _same_key(m._copper_key, key):
         return True
     vias, segs = _foreign_copper(pcb_data, zone.net_id, zone.layer)
-    if (len(vias) + len(segs) == len(stamped)
-            and stamped.issuperset(map(id, vias))
-            and stamped.issuperset(map(id, segs))):
-        m._copper_key = key
-        return True
-    return False
+    if len(vias) + len(segs) != len(stamped):
+        return False
+    # (The stamped objects are held in `_stamped`, so no id here can be a
+    # freed object's reused by new copper.)
+    get = stamped.get
+    for it in vias:
+        if get(id(it)) != _copper_geo(it):
+            return False
+    for it in segs:
+        if get(id(it)) != _copper_geo(it):
+            return False
+    m._copper_key = key
+    return True
 
 
 # The newest default models of each (net, layer) with the boards they were
