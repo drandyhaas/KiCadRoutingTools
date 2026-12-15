@@ -408,6 +408,83 @@ def gap_one(o, src, dst, side, entry, tend, lk, fixed, h, sizes):
                               np.where(runs, wm, ws).tolist(), lj.tolist())))
 
 
+# THE ENDS NEARER THEIR ARRAY WHERE A BUS'S GAP IS SHORT. Every end stands on its array's lattice rim, two points past
+# the outer row of balls, so between two arrays that face each other the two rims take four points out of the gap: a
+# gap of 3.2 mm between the outer rows left 1.6 mm between the tips, and the bus's lanes' route had no plan for its
+# crossings there at the standard sizes. The ends are searched on the rim, as ever; where they are HANDED to a bus's
+# own route (lattice_group's field and plan) and the gap between the bus's two arrays is SHORT at the rim -- under the
+# length that leaves a single lane's change of layer a place (short_len, the lanes' route's own sizes) -- its single
+# lanes' ends on the stretch of each array's face that looks onto the other array stand NEAR points nearer their outer
+# row: on the lane's own line straight in from the rim, nothing drawn past the balls. The rest of that face, the other
+# faces, a pair's legs and every bus whose gap is longer keep the rim: there the rims' four points are a small part of
+# the gap, and nothing is asked of them.
+NEAR = 1        # (one point, and none where the lanes' route would not see the board in front of the end: near_points)
+
+
+def near_face(R, R2):
+    """(the face of array R turned to array R2, and the stretch of it that looks onto R2 -- from, to along the face):
+    R2's own box (box_of) across the face"""
+    a, b = box_of(R), box_of(R2)
+    d = ((b[0] + b[2]) - (a[0] + a[2]), (b[1] + b[3]) - (a[1] + a[3]))
+    f = max(Gap.ROUND, key=lambda f_: Gap.NORMAL[f_][0] * d[0] + Gap.NORMAL[f_][1] * d[1])
+    return (f, b[1], b[3]) if f in 'EW' else (f, b[0], b[2])
+
+
+def near_points(R, face, rules):
+    """how many lattice points nearer its outer row an end on `face` of array R may stand: NEAR, fewer where the lanes'
+    route would not see the board in front of it from there. The route's walls (whole_cells.walls, mouth) look for the
+    free board straight out of an end within three of a lane's bars -- half its track, the clearance and half a grid
+    step -- in steps of 0.4 of a grid step, and its array's box is copper to them out to the line its ends stand on:
+    an end farther in than that is read shut in on every layer"""
+    h = R.hx if face in 'EW' else R.hy
+    g = rules.get('grid', 0.025)
+    bar = rules['track'] / 2 + rules['clearance'] + g / 2
+    d = NEAR
+    while d and d * h + rules['track'] / 2 + 0.4 * g > 3 * bar + 1e-9:
+        d -= 1
+    return d
+
+
+def short_gap_ends(R, R2, rules):
+    """{array's ref: (face, from, to, points) or None}: where the ends of a bus between arrays R (its source) and R2
+    stand -- None at both where the gap between their rims (box_gap) leaves a single lane's change of layer a place
+    (short_len), the bus as it always was; else at each array the face turned to the other, the stretch of it that looks
+    onto the other (near_face) and the points nearer (near_points; None where none)"""
+    out = {R.ref: None, R2.ref: None}
+    if not SHORT or box_gap(box_of(R), box_of(R2)) >= short_len(rules):
+        return out
+    for A, B in ((R, R2), (R2, R)):
+        f, lo, hi = near_face(A, B)
+        d = near_points(A, f, rules)
+        out[A.ref] = (f, lo, hi, d) if d else None
+    return out
+
+
+def on_stretch(R, p, near):
+    """the edge point p of array R stands on the stretch `near` names (short_gap_ends': its face, from, to)"""
+    if near is None or R.face(p) != near[0]:
+        return False
+    q = R.xy(p)
+    c = q[1] if near[0] in 'EW' else q[0]
+    return near[1] - 1e-6 <= c <= near[2] + 1e-6
+
+
+def near_trim(R, r, face, steps):
+    """route r (route's: its points [(layer, point)], the ball first) with its last `steps` lattice steps taken off
+    where its own copper allows: each a step straight back along the face's normal on one layer -- never past its via
+    (an end whose via stands in the ring stands on it), never onto its ball. (its points, the steps taken off)"""
+    pts = list(r['pts'])
+    nrm = NRMV[face]
+    got = 0
+    while got < steps and len(pts) >= 3:
+        (L1, p1), (L0, p0) = pts[-1], pts[-2]
+        if L0 != L1 or (p1[0] - p0[0], p1[1] - p0[1]) != nrm:
+            break
+        pts.pop()
+        got += 1
+    return pts, got
+
+
 def box_of(R):
     """array R's box on the board, (x0, y0, x1, y1): the ring its lanes leave it by"""
     (x0, y0), (x1, y1) = R.xy((0, 0)), R.xy((R.ni - 1, R.nj - 1))

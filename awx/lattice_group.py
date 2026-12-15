@@ -674,6 +674,16 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
     # (THE GAP'S ROOM, gap_over: each such bus's gap between its two arrays, and what a crossing takes in it)
     GAPS = {bus: FL.Gap(wf.box_of(Bp, sref), wf.box_of(Bp, caps[bus]['st']['dref'])) for bus in ORD}
     gap_sz = FL.gap_sizes(rules)
+    # (...and WHERE ITS ENDS ARE HANDED ON, FL.short_gap_ends: a bus whose gap between its two arrays' rims is under
+    # the length that leaves a single lane's change of layer a place has its ends on each array's stretch facing the
+    # other drawn nearer their outer row where the field is drawn (lay), searched on the rim all the same. A pair's legs
+    # keep the rim: the pair is laid coupled from its tips, and one point in its end connector has no pose between the
+    # ring's vias)
+    NEAR_AT = {bus: FL.short_gap_ends(arrays[sref], arrays[caps[bus]['st']['dref']], rules) for bus in ORD}
+
+    def near_of(k, e_):
+        """the stretch, and the points nearer, of lane k's end e_ (FL.short_gap_ends) -- None: the rim"""
+        return None if k in mate or k[0] not in NEAR_AT else NEAR_AT[k[0]].get(pads[k][e_].component_ref)
 
     def frame_key(k, e_, s_):
         """where lane k's end e_ stands in its bus's frame order, by its place s_ round that end's array: unrolled from
@@ -2739,6 +2749,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
         drawn_.append(1)
         NRM = {'N': (0, -1), 'S': (0, 1), 'W': (-1, 0), 'E': (1, 0)}
         tracks, vias_, ends = [], [], {}
+        nearer = {}             # (lane, end) -> how far (mm) its tip stands in from its exit on the edge
         need = via_s / 2 + clr + trk / 2
         for ref, R in arrays.items():
             left_ = ()
@@ -2801,6 +2812,17 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                     r = R.routes.get(key_name(k))
                     if r is None:
                         continue
+                    nr_ = near_of(k, e)
+                    if nr_ is not None and FL.on_stretch(R, r['exit'][1], nr_):
+                        # (an end on a short gap's stretch: drawn its points nearer its outer row, as far as its own
+                        # copper allows. Its copper and its plan's end are the one route drawn here, so every reader
+                        # after the hand-over -- the relayer's runs, the layers' bans and separations, the walls --
+                        # reads the end as it stands)
+                        tp_ = FL.near_trim(R, r, nr_[0], nr_[3] * R.m)[0]
+                        if len(tp_) < len(r['pts']):
+                            q0_, q1_ = R.xy(r['exit'][1]), R.xy(tp_[-1][1])
+                            nearer[(k, e)] = math.hypot(q0_[0] - q1_[0], q0_[1] - q1_[1])
+                            r = dict(r, pts=tp_)
                     pts = draw(r, nid[k])
                     ends.setdefault(k, [None, None])[e] = (pts[-1][1], r['exit'][0], vec_frame(k[0], NRM[R.face(r['exit'][1])]))
             # (A BALL OF ANOTHER NET THE ARRAY GIVES NO VIA PLACE, still unserved: its way out of the array, drawn as the
@@ -2844,6 +2866,8 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                         FR, R_, fskip.get((bus, e_)), nid[(bus, nm)], r_['via'] is not None, (bus, nm) not in mate,
                         r_['exit'][0], r_['exit'][1], layers)
                     if sp_ is not None:
+                        if ((bus, nm), e_) in nearer:     # (read from the exit, told from the tip drawn in)
+                            sp_ = [v_ + nearer[((bus, nm), e_)] for v_ in sp_]
                         plan['front'].setdefault(nm, {})[str(e_)] = sp_
             # (THE CUTS, as the group's model gives them to the bus's own frame, each read off the bus's own board: the shared
             # source's far face's -- its middle, by the one side every reader takes; the destination's -- a ball array's
@@ -2874,6 +2898,14 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
             print(f'  {bus}: {len(plan["nets"])} of {len(st["launch"])} nets with both ends' + (f'; WITHOUT: {nl[:10]}' if nl else '')
                   + f'; teeth by layer {dict(collections.Counter(plan["tooth_layer"].values()))}, berths {dict(collections.Counter(plan["dest_layer"].values()))}, '
                   f'ends on two layers {sum(1 for nm in plan["nets"] if plan["tooth_layer"][nm] != plan["dest_layer"][nm])}')
+            if any(NEAR_AT.get(bus, {}).values()):
+                # (a short gap's ends nearer their arrays: the stretches, and the ends drawn in on each)
+                dn_ = collections.Counter((pads[k][e_].component_ref, round(v_, 3)) for (k, e_), v_ in nearer.items()
+                                          if k[0] == bus)
+                print(f'  {bus}: its gap is short -- ends nearer their outer row on '
+                      + '; '.join(f'{r_}\'s {v_[0]} face {v_[1]:.2f}..{v_[2]:.2f} by {v_[3]} point(s)'
+                                  for r_, v_ in NEAR_AT[bus].items() if v_)
+                      + f': drawn in {dict(sorted(dn_.items()))}')
         from kicad_writer import add_tracks_and_vias_to_pcb
         from copy_board import copy_board
         import shutil
