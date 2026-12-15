@@ -975,6 +975,16 @@ thrown away and the escalation goes on from the lay. Either fault alone is
 asked as before: the ties alone where `cuts_first` names the loads, the
 router alone where `router_first` names the nets
 (`tests/test_622_cheap_repairs_in_turn.py`).
+**The router crosses the planes at the chain's price** (`router_args`):
+route.py is given every copper layer, an inner one carrying a pour at the
+price the chain's route steps give it after a bus step
+(`autoroute.PLANE_FALLBACK_COST`), and a pour stays joined to its loads by
+route.py's own guard (#1260): the plane nets are no nets of its call, so an
+island the call could only cut is an obstacle to it, and a pour its copper
+cut nonetheless -- an island it was let across, a routed net's escape inside
+it -- is named by its audit (`pour_cuts`), and that run is thrown away as
+one its improvement gate threw away is: its board the lay as it came, the
+run named (`tests/test_622_cheap_repairs_in_turn.py` 8-10).
 A net left open is reserved first in a round after: routed alone
 before the others or, where the lanes took its way, found on the group's
 field and kept there while the group is laid again. The round that stands

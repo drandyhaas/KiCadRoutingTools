@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""The bus step's two cheap repairs, in turn, before the fab escalation (awx/route_bus.py: cheap_first, cuts_first,
-_clean_grade, _cut_ties, _lay_group).
+"""The bus step's two cheap repairs, in turn, before the fab escalation, and its router across the planes with route.py's
+own pour guard (awx/route_bus.py: cheap_first, cuts_first, _clean_grade, _cut_ties, _lay_group, router_args,
+_router_step).
 
   python3 tests/test_622_cheap_repairs_in_turn.py
 
 After a group's first lay the step has two cheap repairs before it routes the whole group again a rung down the fab
 ladder: the loads its lanes cut off a supply island tied where they stand (_cut_ties), and the nets its lay left that
 the router takes routed by route.py (_router_step's first round). Each used to wait for the other's fault to be absent,
-so a lay with both got neither.
+so a lay with both got neither. And the router kept off every poured inner layer, so on a board whose inner layers are
+both poured its nets went round on the surfaces.
 
+THE SEQUENCE
 1. cuts_first: the cut loads where every net open is one the router takes next (`open_ok`); None where another is;
 2. cheap_first: (the cut loads, the router's leftovers) of a grade that fails on those alone -- both, either; None where
    a ball is walled in for another reason, a violation stands, or a net is open that the router does not take;
@@ -18,6 +21,15 @@ so a lay with both got neither.
 5. ...the ties tying nothing clean: the escalation from the lay, the router not asked;
 6. ...the router not leaving the tied board clean: what both laid thrown away, the escalation from the lay;
 7. ...a ball walled in for another reason: the escalation, no cheap repair.
+
+THE ROUTER ACROSS THE PLANES
+8. router_args: an inner layer carrying a pour at the price the chain gives it after a bus step
+   (autoroute.PLANE_FALLBACK_COST), not kept off; a layer with no pour at 1;
+9. a run of the router whose route.py names a pour it cut (its own audit, #1260: a pour of a net outside its nets left
+   with more pads off it) is thrown away -- the round's board the lay as it came, the run named -- and the cheap
+   repair does not stand (route.py run for real on a board where a signal must cross another net's pour that joins two
+   of its pads, a routed net's pad inside it so its guard lets the run across);
+10. ...the same nets on a board whose pour does not span their way: the run stands, both nets joined.
 """
 import contextlib
 import io
@@ -36,7 +48,10 @@ if not os.path.isfile(BOARD):
     raise SystemExit(f'BROKEN TEST: no board {BOARD}')
 os.environ.pop('AWX_RULES', None)
 
+import autoroute as ar  # noqa: E402
 import route_bus as rb  # noqa: E402
+import run_utils  # noqa: E402
+from test_1260_pour_guard import _HEAD, _edge, _pad_fp, _zone  # noqa: E402
 
 BAD, N = [], [0]
 SIZES = dict(clearance_ceiling=0.1, track_width=0.15, fanout_track_width=0.12, via_size=0.45, via_drill=0.3)
@@ -265,6 +280,98 @@ with tempfile.TemporaryDirectory() as td:
     check('7. a ball walled in for another reason: the escalation, no cheap repair',
           got[:1] == [('escalation', f'{tag}.kicad_pcb')] and not any(c_[0] == 'ties' for c_ in got), got)
 rb.is_array = real_arr
+
+# ---- 8. router_args: the inner pours at the chain's price
+INNER_LAYERS = ('\t\t(0 "F.Cu" signal)\n\t\t(4 "In1.Cu" signal)\n\t\t(6 "In2.Cu" signal)\n\t\t(2 "B.Cu" signal)\n')
+
+
+def four_layer(path):
+    txt = _HEAD.replace('\t\t(0 "F.Cu" signal)\n\t\t(2 "B.Cu" signal)\n', INNER_LAYERS)
+    z = _zone('GND', [(1, 1), (39, 1), (39, 29), (1, 29)]).replace('(layer "F.Cu")', '(layer "In1.Cu")')
+    parts = [txt, _pad_fp('J1', 5, 15, 'SIG'), _pad_fp('J2', 35, 15, 'SIG'), _pad_fp('J3', 20, 5, 'GND')]
+    corners = [(0, 0), (40, 0), (40, 30), (0, 30)]
+    parts += [_edge(*corners[i], *corners[(i + 1) % 4]) for i in range(4)] + [z, ')\n']
+    open(path, 'w', encoding='utf-8', newline='\n').write(''.join(parts))
+    return run_utils.evidence(path, 'four-layer board')
+
+
+with tempfile.TemporaryDirectory() as td:
+    with contextlib.redirect_stdout(io.StringIO()):
+        p4 = parse_kicad_pcb(four_layer(os.path.join(td, 'four.kicad_pcb')))
+    if p4.board_info.copper_layers != ['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu'] or not p4.zones:
+        raise SystemExit(f'BROKEN TEST: the four-layer board parses as {p4.board_info.copper_layers}, '
+                         f'{len(p4.zones or [])} zone(s)')
+    args = rb.router_args(p4, {})
+    costs = [float(c) for c in args[args.index('--layer-costs') + 1:args.index('--layer-costs') + 5]]
+    check(f'8. the router\'s inner pour at the chain\'s price after a bus step ({ar.PLANE_FALLBACK_COST:g}), the '
+          f'unpoured inner layer and the surfaces at 1', costs == [1.0, ar.PLANE_FALLBACK_COST, 1.0, 1.0], costs)
+
+
+# ---- 9-10. a run of the router that cuts a pour: thrown away
+# (a locked track of another net across the whole height on B.Cu: the way between the board's halves is F.Cu's)
+WALL = ('\t(segment\n\t\t(start 20 0.4)\n\t\t(end 20 29.6)\n\t\t(width 0.2)\n\t\t(locked yes)\n'
+        '\t\t(layer "B.Cu")\n\t\t(net "WALL")\n\t\t(uuid "00000000-0000-0000-0000-000000000001")\n\t)\n')
+
+
+def crosscut(path, span=True):
+    """SIG from J1, inside a ZONE_NET pour on F.Cu, to J2; SIG2 from J5 to J6 across that pour, whose two pads (at its
+    top and bottom ends) it joins and nothing else does -- tests/test_1260_pour_cut_audit.py's board, B.Cu walled
+    across -- `span` False: the pour, and its second pad, stop short of SIG2's way"""
+    parts = [_HEAD, _pad_fp('J1', 20, 15, 'SIG'), _pad_fp('J2', 35, 15, 'SIG'),
+             _pad_fp('J3', 20, 1.2, 'ZONE_NET'), _pad_fp('J4', 20, 28.8 if span else 11, 'ZONE_NET'),
+             _pad_fp('J5', 5, 21, 'SIG2'), _pad_fp('J6', 35, 21, 'SIG2'), WALL]
+    corners = [(0, 0), (40, 0), (40, 30), (0, 30)]
+    parts += [_edge(*corners[i], *corners[(i + 1) % 4]) for i in range(4)]
+    parts += [_zone('ZONE_NET', [(14, 0), (26, 0), (26, 30 if span else 18), (14, 30 if span else 18)]), ')\n']
+    open(path, 'w', encoding='utf-8', newline='\n').write(''.join(parts))
+    return run_utils.evidence(path, 'crosscut board')
+
+
+def router_run(td, span):
+    """_router_step's first round on the crosscut board, route.py run for real, the step's graders stood in by the
+    router nets' own connectivity. -> (its summary, its record, its log)"""
+    said = []
+    lay_b = crosscut(os.path.join(td, f'lay{int(span)}.kicad_pcb'), span)
+    js = lay_b[:-len('.kicad_pcb')] + '.summary.json'
+    sj = {'grade': grade(), 'buses': [], 'field': None}
+    json.dump(sj, open(js, 'w'))
+    router = [dict(src='J1', dest='J2', group='J1', nets=1, names=['SIG'], legs=[]),
+              dict(src='J5', dest='J6', group='J1', nets=1, names=['SIG2'], legs=[])]
+
+    def graded(board_, routed_, buses_, work_, log=None, tag='', field=None, router=()):
+        with contextlib.redirect_stdout(io.StringIO()):
+            r_open = rb.open_on(parse_kicad_pcb(routed_), router)
+        return dict(open=[], drc={'n': 0}, walled={'walled': []}, plane_balls={'off': []},
+                    router=dict(open=r_open, walled=[], drc=0))
+    saved = (rb.board_grade, rb.plan_boxed_start, rb.pockets_full)
+    rb.board_grade = graded
+    rb.plan_boxed_start = lambda *a, **k: (lambda: None)
+    rb.pockets_full = lambda *a, **k: []
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            got = rb._router_step(lay_b, lay_b, js, 0, sj, [('J1', 'J2')], router, None, True, said.append, 0, {},
+                                  one_round=True)
+    finally:
+        rb.board_grade, rb.plan_boxed_start, rb.pockets_full = saved
+    rlog = open(os.path.join(lay_b[:-len('.kicad_pcb')] + '.router', 'r1.log'), errors='replace').read()
+    return got[3], got[4], said, rlog
+
+
+with tempfile.TemporaryDirectory() as td:
+    sj9, rec9, said9, rlog9 = router_run(td, True)
+    if 'Pour cut (#1260): ZONE_NET' not in rlog9:
+        raise SystemExit('BROKEN TEST: route.py did not cut the pour on the crosscut board -- nothing to refuse:\n'
+                         + rlog9[-1500:])
+    check('9. route.py names the pour its run cut, and the router throws that run away: both nets open again, the '
+          'run named', sorted(rec9['open']) == ['SIG', 'SIG2'] and any('a pour it cut' in m_ for m_ in rec9['mute']),
+          (rec9['open'], rec9['mute']))
+    check('9. ...the log says which pour', any('pour guard names a pour its run cut' in s_ and 'ZONE_NET' in s_
+                                               for s_ in said9), [s_ for s_ in said9 if 'pour' in s_])
+    check('9. ...and the cheap repair does not stand: its nets open in its grade',
+          sorted(sj9['grade']['router']['open']) == ['SIG', 'SIG2'], sj9['grade']['router'])
+    sj10, rec10, said10, rlog10 = router_run(td, False)
+    check('10. the pour short of their way: nothing cut, the run stands, both nets joined',
+          rec10['open'] == [] and not rec10['mute'] and 'Pour cut' not in rlog10, (rec10['open'], rec10['mute']))
 
 print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)

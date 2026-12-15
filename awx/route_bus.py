@@ -1397,16 +1397,22 @@ def router_args(pcb, sizes):
     (ROUTER_SIZES: the clearance, the track, the via -- the hole and edge floors route.py resolves from the board, as
     in the chain: given its --hole-to-hole-clearance, route.py stamped that floor in the project, and two of the
     field's plane drops, laid closer, read as a violation the board did not have), every copper layer -- an inner one
-    that carries a pour kept off (autoroute's PLANE_LAYER_COST: the planes stay solid. Crossed at a price, a header's
-    six nets cut a plane's pour, nothing in route.py's call repaired it -- the plane nets are no nets of it -- and its
-    improvement gate threw the whole run away), two layers at 1 and 1.5 --, autoroute's grid (0.05 mm where a part it
-    fans out has a pitch of GRID_FINE_PITCH or less, else 0.1), and no BGA exclusion zone: the nets leave from escapes
-    inside an array"""
+    that carries a pour at the price the chain's route steps give it after a bus step (autoroute's
+    PLANE_FALLBACK_COST, costs_after_bus: a plane carries only what could not route without it), two layers at 1 and
+    1.5 --, autoroute's grid (0.05 mm where a part it fans out has a pitch of GRID_FINE_PITCH or less, else 0.1), and
+    no BGA exclusion zone: the nets leave from escapes inside an array.
+    A POUR STAYS JOINED TO ITS LOADS BY ROUTE.PY'S OWN GUARD (#1260): its plane nets are no nets of the call, so an
+    island the call could only cut is an obstacle to it (its pour barriers), and a pour its copper cut nonetheless --
+    an island it was let across, a routed net's escape inside it -- is named by its audit of the board it ships
+    (`pour_cuts`), and that run is thrown away as one its improvement gate threw away is (_router_step). Kept off the
+    inner pours instead, on a board whose two inner layers are both poured the router left one of a row part's three
+    leftover nets open on the surfaces and the group was laid again a rung down at the advanced tier's sizes; across
+    the planes route.py joined all three, the group clean at the sizes asked for"""
     import autoroute as ar
     from kicad_parser import pour_zones
     layers = list(pcb.board_info.copper_layers)
     solid = {z.layer for z in pour_zones(pcb.zones or []) if not z.in_footprint and z.net_name} - {layers[0], layers[-1]}
-    costs = [1.0, 1.5] if len(layers) == 2 else [ar.PLANE_LAYER_COST if L in solid else 1.0 for L in layers]
+    costs = [1.0, 1.5] if len(layers) == 2 else [ar.PLANE_FALLBACK_COST if L in solid else 1.0 for L in layers]
     out = ['--no-bga-zones', '--layers', *layers, '--layer-costs', *(f'{c:g}' for c in costs),
            '--grid-step', f'{_route_grid(pcb):g}']
     for n in ROUTER_SIZES:
@@ -2675,13 +2681,23 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
         # (a run route.py's own improvement gate threw away -- its output the board as it came, whatever it routed:
         # no net of it is open for want of a way, and no lesson is drawn from it)
         try:
-            gate_ = (json.load(open(os.path.join(work, f'{tag}.json'))).get('improvement_gate') or {})
+            doc_ = json.load(open(os.path.join(work, f'{tag}.json')))
         except (OSError, ValueError):
-            gate_ = {}
+            doc_ = {}
+        gate_ = doc_.get('improvement_gate') or {}
         if isinstance(gate_, dict) and gate_.get('verdict') == 'reject':
             log(f'  route.py\'s improvement gate threw its run away ({os.path.join(work, tag + ".log")}): '
                 + '; '.join(f'{k_} {gate_[k_]}' for k_ in ('lost', 'worsened', 'fragmented') if gate_.get(k_)))
             mute.append(f'{tag} (its improvement gate)')
+        # (...and A RUN THAT CUT A POUR, as route.py's own audit names one (#1260: an island of a plane net outside
+        # its nets left with more pads off it than the board came with) -- thrown away the same way, the board as it
+        # came: nothing in the call repairs a pour of a net it does not route, and a load cut off its plane ships open)
+        elif doc_.get('pour_cuts'):
+            log(f'  route.py\'s pour guard names a pour its run cut ({os.path.join(work, tag + ".log")}): '
+                + '; '.join(f"{c_['net']} {c_['open_pads_before']} -> {c_['open_pads_after']} pad(s) off it"
+                            for c_ in doc_['pour_cuts']) + ' -- its run thrown away')
+            copy_(inp, out)
+            mute.append(f'{tag} (a pour it cut)')
         return out
 
     def opens(path, which):
