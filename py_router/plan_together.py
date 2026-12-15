@@ -1531,7 +1531,9 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             while left:
                 k = min(left, key=lambda i: (len(foes[i] & set(left)), len(left[i]['path']), left[i]['nid']))
                 rank[k] = len(rank)
-                for i in foes[k] & set(left):
+                # (the foes in TIED's order: a set of id()s iterates by address, which ranked them differently
+                # from run to run)
+                for i in [j for j in left if j in foes[k]]:
                     rank.setdefault(i, 10 ** 6 + len(rank))
                     left.pop(i)
                 left.pop(k, None)
