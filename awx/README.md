@@ -4128,7 +4128,12 @@ taken only with more routing layers than two. Every via is a through via.
   two runs within the rule of each other end on different layers. A pair's two
   legs move as one run, and each leg is held off its partner's ball and neck:
   TX_D5_P's run on B.Cu passed under TX_D5_N's ball, moved onto F.Cu it ran
-  across it, and the zynq LVDS bus's first 19 nets shipped a short.
+  across it, and the zynq LVDS bus's first 19 nets shipped a short. What
+  stands as the fanout laid it is left out -- the layer a run is laid on, two
+  runs laid on one layer -- only where all of the run is laid on that layer:
+  a pair's end whose legs stand on two layers is laid on neither (whichever
+  the end takes, a leg's run moves) and keeps every ban and every separation
+  (`whole_solve.as_laid`, `tests/test_622_split_pair_end_runs.py`).
 - **The solve.** A lane's runs between its changes each lie on one layer, two
   lanes cross only on different layers, and a crossing's room is shared only
   by the lanes crossing on one layer.
