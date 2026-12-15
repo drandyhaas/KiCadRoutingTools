@@ -18,6 +18,9 @@ track audit, a "covered" segment in a redundancy count). On watchy (--grid-step
      short of it) still gets its stub, which carries straight on
   4. end to end: route.py on watchy --nets /32K_N writes 2 segments, and no
      segment end folds back over its neighbour
+  5. the plane taps' own builder (route_planes._path_to_segments, used by the
+     plane finalize's pad taps): a pad centre on the last grid step ends the
+     tap there; control: one off the line keeps its stub
 
     python3 tests/test_terminal_leg_overshoot.py
 """
@@ -146,6 +149,23 @@ def main():
                 if u[0] * v[0] + u[1] * v[1] < 0:
                     bad.append(p)
         check(not bad, f'no fold-back (at {bad})')
+
+    print('5. route_planes._path_to_segments (plane pad taps)')
+    from types import SimpleNamespace
+    from route_planes import _path_to_segments
+    cfg = GridRouteConfig(track_width=0.2, clearance=0.2, grid_step=0.05,
+                          via_size=0.6, via_drill=0.3, layers=['F.Cu', 'B.Cu'])
+    tap = [(100, 100, 0), (100, 101, 0), (100, 102, 0)]  # (5,5) -> (5,5.1)
+    def tap_segs(px, py):
+        pad = SimpleNamespace(global_x=px, global_y=py)
+        return [(s['start'], s['end']) for s in
+                _path_to_segments(tap, (5.0, 5.0), pad, 'F.Cu', 1, cfg, GridCoord(0.05))]
+    segs = tap_segs(5.0, 5.08)
+    check(len(segs) == 2 and near(segs[-1][1], (5.0, 5.08)) and not folds(segs),
+          f'the tap ends on the pad centre, no stub back (got {segs})')
+    segs = tap_segs(5.02, 5.1)
+    check(len(segs) == 3 and near(segs[-1][1], (5.02, 5.1)),
+          f'control: an off-line centre keeps its stub (got {segs})')
 
     if FAILS:
         print(f'\nFAILED ({len(FAILS)})')

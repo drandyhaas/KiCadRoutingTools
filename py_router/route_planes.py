@@ -494,11 +494,23 @@ def _path_to_segments(path, via_pos, pad, pad_layer, net_id, config, coord):
     the pad end.
     """
     segments = []
+    # #2228: an exact end lying ON the path's end leg, short of the grid end,
+    # ends the leg there instead of overshooting and stubbing back along it.
+    from single_ended_routing import _exact_end_on_terminal_leg
+    pts = [coord.to_float(p[0], p[1]) for p in path]
+    pad_pt = (pad.global_x, pad.global_y)
+    merge_start = (len(pts) >= 2 and
+                   _exact_end_on_terminal_leg(pts[1], pts[0], tuple(via_pos)))
+    if merge_start:
+        pts[0] = tuple(via_pos)
+    merge_end = (len(pts) >= 2 and
+                 _exact_end_on_terminal_leg(pts[-2], pts[-1], pad_pt))
+    if merge_end:
+        pts[-1] = pad_pt
 
     # Add connecting segment from via to first path point
-    if path:
-        first_gx, first_gy, _ = path[0]
-        first_x, first_y = coord.to_float(first_gx, first_gy)
+    if path and not merge_start:
+        first_x, first_y = pts[0]
         if abs(via_pos[0] - first_x) > 0.001 or abs(via_pos[1] - first_y) > 0.001:
             segments.append({
                 'start': via_pos,
@@ -510,11 +522,8 @@ def _path_to_segments(path, via_pos, pad, pad_layer, net_id, config, coord):
 
     # Convert path points to segments
     for i in range(len(path) - 1):
-        gx1, gy1, _ = path[i]
-        gx2, gy2, _ = path[i + 1]
-
-        x1, y1 = coord.to_float(gx1, gy1)
-        x2, y2 = coord.to_float(gx2, gy2)
+        x1, y1 = pts[i]
+        x2, y2 = pts[i + 1]
 
         if (x1, y1) != (x2, y2):
             segments.append({
@@ -526,9 +535,8 @@ def _path_to_segments(path, via_pos, pad, pad_layer, net_id, config, coord):
             })
 
     # Add connecting segment from last path point to pad center
-    if path:
-        last_gx, last_gy, _ = path[-1]
-        last_x, last_y = coord.to_float(last_gx, last_gy)
+    if path and not merge_end:
+        last_x, last_y = pts[-1]
         if abs(pad.global_x - last_x) > 0.001 or abs(pad.global_y - last_y) > 0.001:
             segments.append({
                 'start': (last_x, last_y),
