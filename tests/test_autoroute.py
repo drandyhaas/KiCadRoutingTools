@@ -440,7 +440,7 @@ class GroupChain(AP.ChainEvents):
     def grade(self, board):
         return self.grades[board]
 
-    def run(self, kind, args, tag, parent=None, hold=False):
+    def run(self, kind, args, tag, parent=None, hold=False, extra_env=None):
         self.calls.append((tag, parent, self.cur, args[args.index('--nets') + 1:args.index('--no-bga-zones')]))
         self.deferred = getattr(self, 'deferred', []) + ['--defer-audits' in args]
         self.last_iterations = self.iters[len(self.calls) - 1]
