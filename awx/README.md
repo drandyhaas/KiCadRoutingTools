@@ -1808,6 +1808,39 @@ python3 tests/stress/bus_boards.py --cases kintex,h616 --set GROUP_ENDS_LATTICE=
   those places crowd onto one stretch of each array: judged by them, a
   38-lane bus was handed ends its route's first plan priced at 1130
   vias-worth, judged by the frame's orders at 538.
+- **The crossings a bus's lanes must make in the gap between its two arrays
+  are counted against the gap's room, whatever the layers**
+  (`lattice_ends.gap_over`, `gap_one`; a group's lanes,
+  `lattice_group.solve_array`). Two lanes out of order by those orders
+  cross on the way. Two that arrive on one side ring of the destination
+  cross there. Any other two cross in the gap, and there the lanes' route
+  gives a crossing only the stretch the two lanes share (`lattice_ends.Gap`:
+  the line through the two parts' middles, the face turned to the source,
+  the arrival line the ring lanes leave the gap at). Along a lane, the
+  lanes it crosses on one side of it are met in turn, the nearer first,
+  each a step of the solve after the one before; its crossers of one layer
+  stand a slot apart -- a lane pitch where it holds its place, a sweep's
+  step where it runs across them (`gap_sizes`) -- and two lanes on ONE
+  layer have no place to cross where neither has room for a change of
+  layer. A crossing with no place is what must not be: priced as an end
+  that cannot be laid where a lane's place is chosen, counted first in a
+  state's worth, and its lane laid again with its neighbours off. The
+  lattice had counted a crossing only between two lanes of one layer, and on
+  four layers it spread a bus over them until no two lanes of a layer were
+  out of order: a bus between two arrays 3.2 mm apart was handed ends with
+  287 crossings on two layers, 200 of them in the gap, six of one layer
+  where a near-face lane's stretch held one, and its route had no plan at
+  any size of the fab ladder. Counted so, the same bus's ends leave 43
+  crossings in the gap and its route plans them
+  (`tests/test_622_lattice_gap_room.py`). The destination's far-face cut
+  stands a hair off that face's middle, as the source's does
+  (`whole_ends.SRC_TIE`): a lane arriving exactly at the middle was first
+  in the lattice's order and last in the route's, out of order there with
+  every lane of its bus and here with none. A gap long enough for every two
+  of its bus's lanes to cross a lane pitch apart, wherever they leave one
+  array and arrive at the other, holds whatever they ask and is not counted
+  (`gap_roomy`). A single bus between two arrays
+  (`lattice_ends.solve_pair`) is not counted so yet.
 - **Every other ball** is served by one plan (`lattice_ends.serve`): a kept
   via site, a strap to a served neighbour, a via in its pad. Every change of
   the state passes one gate (`settle`), which reads every such ball again and
