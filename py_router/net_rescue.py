@@ -1855,13 +1855,15 @@ def route_boxed_first(pcb_data, config, net_ids, net_clearances=None, keep=None,
     are asked first: each gap of the net (its pieces, as the rescue finds them) in a window of the gap's own box and
     as much room round it as the cell budget leaves at the finest grid (fit_gap), through free space only, among the
     routes the run lays first (`keep` {net id: the plan's result}, held on the board while the searches run) and the
-    nets routed here before it.
+    nets routed here before it. A net with a way at the run's own grid and sizes on the board alone is asked at that
+    grid first, among the same routes: the run lays the plan's routes before it searches and no lap rips one, so a way
+    the net has only on the board alone is no way at its turn (a planned route's via in its one corridor).
 
     A net the plan's routes leave no way is asked again without them; where it is joined so, the plan's routes its
     copper stands on give way, and each is asked here in its turn after the nets above (with no right to move another
-    route). The nets are asked in turn, and again with the ones a turn left open first (a planned net among them
-    asked without its route), while that leaves fewer open; the turn that left fewest open, and moved fewest of the
-    plan's routes, is kept.
+    route), at the run's grid first, where the plan found its way. The nets are asked in turn, and again with the ones
+    a turn left open first (a planned net among them asked without its route), while that leaves fewer open; the turn
+    that left fewest open, and moved fewest of the plan's routes, is kept.
 
     The routes found here must not cut off the pads the run joins later: a piece of a net of the run (`scope`, all
     nets if None) beside the copper found here, within plan_together's JOIN_MM of the rest of its net, that this
@@ -1947,6 +1949,11 @@ def route_boxed_first(pcb_data, config, net_ids, net_clearances=None, keep=None,
             return None
         return edges
 
+    def _ask(net_id):
+        """_join, at the run's own grid first for a net with a way there: on the board alone (`own`), or a planned
+        route's (`held`), which the plan found at that grid"""
+        return (_join(net_id, run_grid=True) if net_id in own or net_id in held else None) or _join(net_id)
+
     def _turn(ask, promoted):
         """one turn over `ask` (the planned nets among them, `promoted`, without their routes) on the board as it
         stands -> (got {net: edges}, gave [planned nets not laid, in order], open [nets left open]); the board as it
@@ -1957,13 +1964,13 @@ def route_boxed_first(pcb_data, config, net_ids, net_clearances=None, keep=None,
         for net_id in ask:
             if net_id not in pcb_data.nets:
                 continue
-            e = _join(net_id)
+            e = _ask(net_id)
             if not e and net_id not in promoted and held:
                 # (no way among the plan's routes: asked again without them -- each still standing taken off for the
                 # search and put back after)
                 up = [n for n in held if n not in gave]
                 _take(*_held(up))
-                e = _join(net_id)
+                e = _ask(net_id)
                 _put(*_held(up))
                 if e:
                     foes = conflict_owner_ids(pcb_data, config, {net_id}, *_copper([e]))
@@ -1976,7 +1983,7 @@ def route_boxed_first(pcb_data, config, net_ids, net_clearances=None, keep=None,
             if e:
                 got[net_id] = e
         for net_id in [n for n in gave if n not in ask]:
-            e = _join(net_id)
+            e = _ask(net_id)
             if e:
                 got[net_id] = e
         _take(*_copper(got.values()))
@@ -2051,19 +2058,18 @@ def route_boxed_first(pcb_data, config, net_ids, net_clearances=None, keep=None,
         return cut
 
     # (a net the plan found no way for that has one at the run's own grid and sizes on the board alone -- the plan
-    # reads a way in windows of its own, the run's search in its own -- is the run's search's: it is not asked here)
-    own = []
+    # reads a way in windows of its own, the run's search in its own -- is asked at that grid first, among the plan's
+    # routes, as every net here is: left to the search, it found the plan's routes laid on the way it had, and no lap
+    # rips one of them. A way it has among them is kept; one it has only without them, they took: they give way)
+    own = set()
     for net_id in net_ids:
         e = _join(net_id, run_grid=True) if net_id in pcb_data.nets else None
         if e:
             _take(*_copper([e]))
-            own.append(net_id)
+            own.add(net_id)
     if own:
-        print(f"  {len(own)} of {len(net_ids)} net(s) with a way at the run's grid on the board alone, left to the "
-              f"search: {', '.join(pcb_data.nets[n].name for n in own)}")
-        net_ids = [n for n in net_ids if n not in own]
-        if not net_ids:
-            return {}, set()
+        print(f"  {len(own)} of {len(net_ids)} net(s) with a way at the run's grid on the board alone, asked at that "
+              f"grid first among the plan's routes: {', '.join(pcb_data.nets[n].name for n in net_ids if n in own)}")
     _put(*_held(held))
     reserved, best, turn = [], None, 0
     try:
@@ -2074,7 +2080,7 @@ def route_boxed_first(pcb_data, config, net_ids, net_clearances=None, keep=None,
                 seen.add(tuple(ask))
                 turn += 1
                 got, gave, open_ = _turn(ask, promoted)
-                print(f"  Turn {turn} at the fine grid: {len(got)} of {len(set(ask) | set(gave))} joined"
+                print(f"  Turn {turn}: {len(got)} of {len(set(ask) | set(gave))} joined"
                       + (f", {len([n for n in gave if n not in ask])} planned route(s) giving way "
                          f"({', '.join(pcb_data.nets[n].name for n in gave if n not in ask)})"
                          if any(n not in ask for n in gave) else '')
@@ -2110,8 +2116,8 @@ def route_boxed_first(pcb_data, config, net_ids, net_clearances=None, keep=None,
         out[net_id] = {'new_segments': segs, 'new_vias': vias,
                        'iterations': sum(r.get('iterations', 0) for r, _u in edges), 'planned': True}
     left = [n for n in gave if n not in out]
-    print(f"Plan: {len([n for n in out if n in set(net_ids)])} of {len(net_ids)} net(s) with no way of their own at "
-          f"the run's grid routed first at the fine grid ({turn} turn(s), {time.time() - t0:.1f} s)"
+    print(f"Plan: {len([n for n in out if n in set(net_ids)])} of {len(net_ids)} net(s) the plan left with no route of "
+          f"their own routed first ({turn} turn(s), {time.time() - t0:.1f} s)"
           + (f"; {len(gave)} planned route(s) gave way to them, {len(gave) - len(left)} routed here"
              + (f", left to the search: {', '.join(pcb_data.nets[n].name for n in left)}" if left else '')
              if gave else '')
