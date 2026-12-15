@@ -340,6 +340,18 @@ def blocked_spans(blocked, step):
     return spans
 
 
+def as_laid(vban, vsep, on, whole):
+    """the via ends' bans and separations (relayer.clashes': {end: the layers its run would stand beside copper on},
+    [two ends whose runs come within the rule of each other]) less what stands as the fanout laid it: never the layer a
+    run is laid on, nor two runs laid on one layer. `on(end)`: the layer the end's run is laid on -- a pair's, its
+    first leg's; `whole(end)`: all of it is. A PAIR's end whose legs stand on two layers is laid on neither: whichever
+    of them the end takes, the relayer moves a leg's run onto it, beside the copper of that layer and beside another
+    end's run laid there -- so that end keeps every ban and every separation. Returns (the bans, the separations)"""
+    ban = {k: v - ({on(k)} if whole(k) else set()) for k, v in vban.items()}
+    return ({k: v for k, v in ban.items() if v},
+            [(a, b) for a, b in vsep if not (whole(a) and whole(b) and on(a) == on(b))])
+
+
 def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, front=None, check=False,
           core=False, rules=False, lanecore=False, joint=None, cores=False, measure=False):
     """the solve of the bench ctx (whole_ctx.plan()) round the destination part `dest`: the JSON
@@ -492,10 +504,9 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
                 VBAN[(n, k_)] = (VBAN.get((n, k_)) or set()) | ban_
         if n_el:
             print(f'   via ends\' fronts: {n_el} end(s) kept off the layers their exits have no room on (the group\'s ends)')
-        # (never the layer a run is laid on, nor two already laid on one: the fanout's own, as it stands)
+        # (never the layer a run is laid on, nor two already laid on one: the fanout's own, as it stands -- as_laid)
         on_ = lambda key: (ctx.tooth_layer, ctx.dest_layer)[key[1]][key[0]]
-        VBAN = {k_: v_ - {on_(k_)} for k_, v_ in VBAN.items() if v_ - {on_(k_)}}
-        VSEP = [(a_, b_) for a_, b_ in VSEP if on_(a_) != on_(b_)]
+        VBAN, VSEP = as_laid(VBAN, VSEP, on_, lambda key: key[0] not in prs or ctx.pair_layers[key[0]][key[1]] == on_(key))
         # ...and a GROUP lane's LEG in its pocket (whole_frame.Group: from its landing at the pocket's mouth along the
         # strip to its berth's via): its last run lies there, beside whatever stands in the strip -- every layer whose
         # copper comes within the rule of it banned, its berth's own too (the leg is no laid stub: a part's decaps
