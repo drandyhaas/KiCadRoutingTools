@@ -759,6 +759,80 @@ def _grid_end(base, end, grid_step, clears, inside_pad):
     return None
 
 
+def on_grid(pt, grid_step, tol=1e-6):
+    """Whether point `pt` lies on the routing grid of `grid_step` (every
+    point does where the step is none)."""
+    if not grid_step or grid_step <= 0:
+        return True
+    return all(abs(v / grid_step - round(v / grid_step)) < tol for v in pt)
+
+
+def copper_tips(pcb_data, segments, tol=1e-4):
+    """THE TIPS of the tracks `segments` (Segments laid on `pcb_data`): each
+    end that no other copper of its net meets on its layer -- no other
+    track's end or run, no via of the net on that layer, no pad of the net
+    there. The route after takes the net on from each such end, and an end
+    off its grid it reaches only by a connector from the grid point beside
+    it. [(segment, (x, y))], a zero-length track none. Read off the copper
+    itself, whatever laid it -- the fan-out method's own report aside."""
+    from geometry_utils import via_on_layer
+    from net_queries import pad_on_layer
+    from check_connected import _point_in_pad
+    by = defaultdict(list)
+    for s in pcb_data.segments:
+        by[(s.net_id, s.layer)].append(s)
+    vias = defaultdict(list)
+    for v in pcb_data.vias:
+        vias[v.net_id].append(v)
+    pads = defaultdict(list)
+    for fp in pcb_data.footprints.values():
+        for p in fp.pads:
+            if p.net_id:
+                pads[p.net_id].append(p)
+
+    def runs_by(o, x, y):
+        ax, ay, bx, by_ = o.start_x, o.start_y, o.end_x, o.end_y
+        dx, dy = bx - ax, by_ - ay
+        L2 = dx * dx + dy * dy
+        t = 0.0 if L2 < 1e-18 else max(0.0, min(1.0, ((x - ax) * dx + (y - ay) * dy) / L2))
+        return math.hypot(x - ax - t * dx, y - ay - t * dy) <= tol
+
+    def met(s, x, y):
+        if any(o is not s and runs_by(o, x, y) for o in by[(s.net_id, s.layer)]):
+            return True
+        if any(via_on_layer(v, s.layer) and math.hypot(v.x - x, v.y - y) <= v.size / 2 + tol
+               for v in vias[s.net_id]):
+            return True
+        return any(pad_on_layer(p, s.layer) and _point_in_pad(x, y, p, tol) for p in pads[s.net_id])
+    out = []
+    for s in segments:
+        if math.hypot(s.end_x - s.start_x, s.end_y - s.start_y) < tol:
+            continue
+        for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y)):
+            if not met(s, x, y):
+                out.append((s, (x, y)))
+    return out
+
+
+def tip_names(pcb_data, tips, refs):
+    """Each tip of `tips` (copper_tips') named as the stub fanout names an
+    end, 'REF.PAD' -- the pad of its net on a part of `refs` nearest it --,
+    else by its net's name, once each, in order."""
+    out = []
+    for s, (x, y) in tips:
+        ps = [p for r in refs if r in pcb_data.footprints
+              for p in pcb_data.footprints[r].pads if p.net_id == s.net_id]
+        if ps:
+            p = min(ps, key=lambda q: math.hypot(q.global_x - x, q.global_y - y))
+            nm = f"{p.component_ref}.{p.pad_number}"
+        else:
+            net = pcb_data.nets.get(s.net_id)
+            nm = (net.name if net is not None and net.name else f"net {s.net_id}")
+        if nm not in out:
+            out.append(nm)
+    return out
+
+
 # Public API
 __all__ = [
     'generate_qfn_fanout',
@@ -2378,6 +2452,7 @@ def generate_qfn_fanout(footprint: Footprint, pcb_data: PCBData, *args,
     lattice_method.LAST_PARTS.clear()
     lattice_method.LAST_RUNGS.clear()
     lattice_method.LAST_IGNORED.clear()
+    lattice_method.LAST_OFF_GRID = None
     if m == 'auto':
         why = lattice_method.auto_stubs_reason(pcb_data)
         if why is None:
@@ -4164,7 +4239,11 @@ def main():
     # #1804/#1834: the run's PADS, surface fan and via-drop together
     # (requested/escaped/failed count NETS)
     summary.update(pad_counts(footprint.reference))
-    if 'off_grid_ends' in LAST_STUB_REPORT:
+    if _lm.LAST_OFF_GRID is not None:
+        # the lattice's tips off --grid-step, the stubs its lanes with no way
+        # took included, read off the copper it laid (lattice_method._note_grid)
+        summary['off_grid_ends'] = list(_lm.LAST_OFF_GRID)
+    elif 'off_grid_ends' in LAST_STUB_REPORT:
         # the surface fan's tips off --grid-step ("U1.5"); absent when no
         # surface fan ran
         summary['off_grid_ends'] = list(LAST_STUB_REPORT['off_grid_ends'])
