@@ -46,6 +46,7 @@ from power_paths import (  # noqa: F401  (public re-exports)
     _supply_nets, _regulator_terminals, root_regulator_warnings,
     _pass_through_links, joined_input_warnings, trace_power_paths,
     classified_parts_without_nets, net_currents_ma, get_power_net_recommendations,
+    current_to_width_mm,
     SIGNAL_PINTYPES, pad_is_signal_pin, nets_that_may_carry_current,
     pad_current_reason, apply_power_roles, power_role_records,
     save_power_analysis, load_power_analysis, classified_components,
