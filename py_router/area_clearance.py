@@ -1023,8 +1023,9 @@ def raised_run_copper(area, config, segments, pairs, net_id_of=None, board=None,
     keeps, that wide, the clearance KiCad holds it to from every other net's
     copper, the other pieces widened with it (`_hold_clearance`). One that
     does not is drawn as it was and added to ``kept`` (a list, when given):
-    a shortfall of the rule's minimum, for the caller to disclose. A graze is
-    never traded for a width."""
+    a shortfall of the rule's minimum, for the caller to disclose. A graze
+    KiCad grades is never traded for a width, and a width is never given up
+    for one it does not (`_widen_fits`)."""
     if not any(r.min_width is not None for r in area.regions):
         return pairs
     split = {id(h): ps for h, ps in pairs}
@@ -1061,25 +1062,22 @@ def _hosts_of(out, pieces):
     return [h for h, ps in out if any(id(p) in ids for p in ps)]
 
 
-#: what `_hold_clearance` reads as kept: the smoothing pass's own tolerance
-#: for a shortcut (`pcb_modification.smooth_octolinear_chains` clears()),
-#: far inside KiCad's DRC epsilon -- a piece the region's keep-outs reserved
-#: stands at the clearance to the grid's rounding
-HOLD_TOL = 1e-4
-
-
-def _widen_fits(board, config, piece, net_id, hole, spare) -> bool:
-    """``piece``, at its width, keeps by ``spare`` (a negative one: within
-    it) the clearance KiCad holds it to on ``board``: from the other nets'
-    pads, tracks and vias (`_terminal_room`, each pair priced through
-    ``config``, a rule region's value where one binds it), the board edge
-    and, by the copper-to-hole floor ``hole``, every foreign hole."""
+def _widen_fits(board, config, piece, net_id, hole) -> bool:
+    """``piece``, at its width, keeps the clearance KiCad holds it to on
+    ``board`` as KiCad grades it: from the other nets' pads, tracks and vias
+    (`_terminal_room`, each pair priced through ``config``, a rule region's
+    value where one binds it), the board edge and, by the copper-to-hole
+    floor ``hole``, every foreign hole -- no shortfall KiCad's DRC reports
+    (`net_queries.kicad_grades_shortfall`: in whole nm, beyond its epsilon).
+    A shortfall inside the epsilon is no reason to ship the piece narrow:
+    KiCad grades the narrow piece as a track_width error, and the wide one
+    as nothing."""
     from single_ended_routing import _terminal_room
+    from net_queries import kicad_grades_shortfall
     w = float(piece.width)
     own, d, edge_room, _sd = _terminal_room(piece, (), board, net_id, config)
-    return (d - w / 2.0 >= own + spare
-            and edge_room - w / 2.0 >= spare
-            and _hole_room(board, net_id, piece, hole) >= spare)
+    return not any(kicad_grades_shortfall(s) for s in (
+        own - (d - w / 2.0), w / 2.0 - edge_room, -_hole_room(board, net_id, piece, hole)))
 
 
 def _hold_clearance(board, config, out, widened) -> list:
@@ -1101,7 +1099,7 @@ def _hold_clearance(board, config, out, widened) -> list:
     try:
         with fixed_copper(board):
             failed = [(p, w0, nid, float(p.width)) for p, w0, nid in widened
-                      if not _widen_fits(board, config, p, nid, hole, -HOLD_TOL)]
+                      if not _widen_fits(board, config, p, nid, hole)]
         for p, w0, _nid, _wide in failed:
             p.width = w0
         board._foreign_seg_arr_cache = None
@@ -1109,7 +1107,7 @@ def _hold_clearance(board, config, out, widened) -> list:
         for p, w0, nid, wide in failed:
             p.width = wide
             board._foreign_seg_arr_cache = None
-            if not _widen_fits(board, config, p, nid, hole, -HOLD_TOL):
+            if not _widen_fits(board, config, p, nid, hole):
                 p.width = w0
                 board._foreign_seg_arr_cache = None
                 still.append(p)

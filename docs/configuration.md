@@ -454,7 +454,8 @@ whatever else the run laid (a tap, a rescue, a pair's connector), and the
 smoothing pass checks a shortcut there at the width it will be drawn at.
 That copper was laid with no wider track reserved, so a piece of it is
 widened only where it keeps its clearance from every other net's copper at
-the minimum; one that would not stays at its width, as the console says. A track
+the minimum, as KiCad grades it (a shortfall inside KiCad's DRC epsilon is
+no reason to ship the piece narrow); one that would not stays at its width, as the console says. A track
 already narrower than the width the run draws its net at was necked to keep
 a clearance and stays as it is, as does locked and input copper. Every
 track the run ships below a region's minimum (rule, net, layer, count) is
