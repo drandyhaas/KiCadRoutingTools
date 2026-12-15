@@ -415,110 +415,6 @@
    "uniques": 14
   }
  ],
- "2026-11-12": [
-  {
-   "count": 1456,
-   "referrer": "aocr.org",
-   "uniques": 1438
-  },
-  {
-   "count": 544,
-   "referrer": "Google",
-   "uniques": 352
-  },
-  {
-   "count": 416,
-   "referrer": "linkedin.com",
-   "uniques": 250
-  },
-  {
-   "count": 306,
-   "referrer": "github.com",
-   "uniques": 187
-  },
-  {
-   "count": 155,
-   "referrer": "forum.kicad.info",
-   "uniques": 115
-  },
-  {
-   "count": 144,
-   "referrer": "com.linkedin.android",
-   "uniques": 79
-  },
-  {
-   "count": 112,
-   "referrer": "l.facebook.com",
-   "uniques": 43
-  },
-  {
-   "count": 41,
-   "referrer": "Bing",
-   "uniques": 28
-  },
-  {
-   "count": 33,
-   "referrer": "DuckDuckGo",
-   "uniques": 13
-  },
-  {
-   "count": 25,
-   "referrer": "search.brave.com",
-   "uniques": 18
-  }
- ],
- "2026-11-13": [
-  {
-   "count": 1037,
-   "referrer": "aocr.org",
-   "uniques": 1019
-  },
-  {
-   "count": 523,
-   "referrer": "Google",
-   "uniques": 331
-  },
-  {
-   "count": 352,
-   "referrer": "linkedin.com",
-   "uniques": 195
-  },
-  {
-   "count": 302,
-   "referrer": "github.com",
-   "uniques": 184
-  },
-  {
-   "count": 150,
-   "referrer": "forum.kicad.info",
-   "uniques": 112
-  },
-  {
-   "count": 123,
-   "referrer": "com.linkedin.android",
-   "uniques": 59
-  },
-  {
-   "count": 113,
-   "referrer": "l.facebook.com",
-   "uniques": 39
-  },
-  {
-   "count": 42,
-   "referrer": "Bing",
-   "uniques": 28
-  },
-  {
-   "count": 32,
-   "referrer": "DuckDuckGo",
-   "uniques": 15
-  },
-  {
-   "count": 25,
-   "referrer": "search.brave.com",
-   "uniques": 17
-  }
- ],
  "2026-11-14": [
   {
    "count": 946,
@@ -2025,6 +1921,58 @@
    "count": 20,
    "referrer": "search.brave.com",
    "uniques": 15
+  }
+ ],
+ "2026-12-15": [
+  {
+   "count": 489,
+   "referrer": "Google",
+   "uniques": 343
+  },
+  {
+   "count": 220,
+   "referrer": "github.com",
+   "uniques": 144
+  },
+  {
+   "count": 211,
+   "referrer": "linkedin.com",
+   "uniques": 154
+  },
+  {
+   "count": 120,
+   "referrer": "forum.kicad.info",
+   "uniques": 87
+  },
+  {
+   "count": 42,
+   "referrer": "com.linkedin.android",
+   "uniques": 32
+  },
+  {
+   "count": 38,
+   "referrer": "Bing",
+   "uniques": 32
+  },
+  {
+   "count": 37,
+   "referrer": "DuckDuckGo",
+   "uniques": 20
+  },
+  {
+   "count": 31,
+   "referrer": "chatgpt.com",
+   "uniques": 26
+  },
+  {
+   "count": 25,
+   "referrer": "search.brave.com",
+   "uniques": 18
+  },
+  {
+   "count": 21,
+   "referrer": "l.facebook.com",
+   "uniques": 12
   }
  ]
 }
