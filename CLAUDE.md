@@ -412,7 +412,8 @@ Validate routed boards against the *real* spec, with the right checker — most
   cleanup pipeline and the end-of-run pass; the smoothing pass checks a
   shortcut at that width, `AreaClearance.drawn_sizes`). `raised_run_copper`'s
   copper reserved no wider track, so it widens a piece only where it keeps its
-  clearance that wide; the rest stays narrow, and every track the run ships
+  clearance that wide as KiCad grades it (no shortfall beyond its DRC epsilon,
+  `net_queries.kicad_grades_shortfall`); the rest stays narrow, and every track the run ships
   below a minimum is named in `JSON_SUMMARY.area_width_shortfalls`. The fan-out
   engines, the QFN lattice included, floor their one clearance and one width at
   the regions the part's pads stand in (`area_clearance.part_region_floors`),
