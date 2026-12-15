@@ -10,7 +10,8 @@ cost at an array, in vias: its via there; one more where its layer is not its ot
 target; one for each lane of its own bus and layer it leaves in the wrong order with.
 A ROW PART's end is one of its pad's own escapes (the capture's list, geometry alone): the stub on the pad's layer
 where the lane leaves the source on that layer, else a stub and a via where one stands clear of the ends already
-taken -- taken pad by pad, nothing searched.
+taken -- taken pad by pad, nothing searched. A PAIR's legs take their stubs, side by side; a pair whose stubs toward
+the source do not serve it takes escapes with a via, its two legs together on one layer, their exits side by side.
 The source array first, every bus's lanes together; then each destination array and the row parts' ends, their
 targets the source's ways out; then the source once more, and the row parts' ends once more.
 Writes OUT as the group's model writes its result: OUT/shared_field.kicad_pcb (the board and the ends' copper) and
@@ -216,6 +217,27 @@ def answer_in_place(c_, fld, walls):
     return left
 
 
+def change_place(R, leg, want, R2=None, berth_via=None, holds=None):
+    """VIA MUST HAVE ROOM: whether lane `leg`, its end at array R on another layer than its other end's (`want`), has a
+    place for that change of layer where the lane is too short for one between its two parts (FL.short_len): the via
+    of one of its two ends, where the lanes' route changes such a lane's layer (whole_solve's via ends), the end's run
+    past that via moved onto the other end's layer standing where no other lane HOLDS it (FL.run_takes). A lane holds
+    a layer at an end where its two ends both stand on it (`holds(R_, lane, L)`): it cannot leave it there for another,
+    where a lane on two layers, or one that leaves on it and arrives on another, may. Its other end is another array's
+    route (`R2`), or the end taken at a row part (`berth_via`: whether it has a via of its own -- such a via is a place).
+    An end not laid yet is read as one. A lane whose every such run lies over a lane holding the layer it must take
+    has none: no plan lays it"""
+    here = R.routes.get(leg)
+    if here is None or want is None:
+        return True
+    h = (lambda R_: None) if holds is None else (lambda R_: (lambda o, L: holds(R_, o, L)))
+    if FL.run_takes(R, leg, want, h(R)):
+        return True
+    if R2 is not None:
+        return leg not in R2.routes or FL.run_takes(R2, leg, here['exit'][0], h(R2))
+    return berth_via is None or bool(berth_via)
+
+
 def frame_pads(fp):
     """the two pads of footprint `fp` that place a bus's own frame (group.json's 'frame'): the first and the last by
     number of the pads a number names alone. The step's reader (group_ends.bus_stage) finds each again by its number,
@@ -245,7 +267,8 @@ def solve(cap_dir, board, out, passes=4):
     from every start with every place kept so far kept from the outset -- the order the lanes leave in is the search's,
     and a lane the places leave no room for in one start's order has it in another's -- at most FULL_AGAIN times.
     The field laid at the end is the one worth the most of all the rounds laid: the fewest that must not be, then the
-    fewest pads walled in, then its worth; its walled pads named.
+    fewest pads walled in and balls left no copper of their own (read back off the field as drawn), then its worth;
+    its walled pads named, and such a ball named on the step's console.
 
     A BALL OF AN ARRAY THE FIELD RINGS IN, A SUPPLY ISLAND ITS VIAS CUT (field_walls' ball pass,
     group_ends.island_cuts) IS ANSWERED WHERE IT STANDS, NO LANE MOVED (answer_in_place): once no pad's lesson is
@@ -264,14 +287,20 @@ def solve(cap_dir, board, out, passes=4):
     fld = os.path.join(out, 'shared_field.kicad_pcb')
 
     def walls(Bp_, refs_, bus_):
-        """(field_walls of the field as written, {a ringed ball's or a cut island's key: its lessons in turn})"""
+        """(field_walls of the field as written, {a ringed ball's or a cut island's key: its lessons in turn}) -- a
+        supply pin of the group's row parts (group.json's 'rows') the field leaves no way named, the ends keeping the
+        place in it already (field_walls' `rows`)"""
         more_ = {}
+        try:
+            rows_ = json.load(open(os.path.join(out, 'group.json'))).get('rows') or []
+        except (OSError, ValueError):
+            rows_ = []
         with contextlib.redirect_stdout(io.StringIO()):
-            got_ = ge.field_walls(Bp_, board, fld, sorted(refs_), bus_, every=more_)
+            got_ = ge.field_walls(Bp_, board, fld, sorted(refs_), bus_, every=more_, rows=rows_)
         return got_, more_
 
     def key_of(c_):
-        return (c_['w'][0], len(c_['walled'])) + tuple(c_['w'][1:])
+        return (c_['w'][0], len(c_['walled']) + len(c_['lost'])) + tuple(c_['w'][1:])
     for rnd in range(WALL_ROUNDS + 1):
         seen, laid = None, None
         if full and STARTS > 1 and STARTS_AT_ONCE > 1:
@@ -312,7 +341,10 @@ def solve(cap_dir, board, out, passes=4):
         ring = [(k_, n_, more[k_]) for k_, n_, kind_, _w in got if kind_ == 'sites' and k_ in more]
         cur = {'fin': fin, 'w': list(w_got), 'far': set(far), 'ban': dict(ban), 'start': chosen, 'rnd': rnd + 1,
                'rc': rc, 'Bp': Bp, 'refs': refs, 'bus': bus_names, 'draw': drw, 'got': got, 'rings': ring, 'moved': None,
-               'walled': {k_ for k_, _n, kind_, _w in got if k_ not in more and kind_ != 'island'}}
+               'walled': {k_ for k_, _n, kind_, _w in got if k_ not in more and kind_ != 'island'},
+               # (the balls the field as drawn leaves no copper of their own -- read back off it, FL.read_back: weighed
+               # with the pads it walls in, and named at the end)
+               'lost': {f'{r_}.{n_}' for r_, n_ in drw[3]}}
         rounds.append(cur)
         if not full and cur['w'][0] > prev['w'][0]:
             # (THE ROUND LEFT MORE THAT MUST NOT BE -- a lane with no way out, a pair apart -- than the field it was laid
@@ -330,9 +362,9 @@ def solve(cap_dir, board, out, passes=4):
         for key_, net_, kind_, what_ in got:
             if key_ in more:
                 continue
-            if kind_ in ('ball', 'island'):
-                # (a ball of an array no moving of the vias round it frees, a supply island none joins: no place of
-                # another part's pad to keep)
+            if kind_ in ('ball', 'island', 'pin'):
+                # (a ball of an array no moving of the vias round it frees, a supply island none joins, a row part's own
+                # supply pin -- the place in it kept already: no place of another part's pad to keep)
                 said.append(f'{key_} ({net_}): NO WAY KEPT -- {what_}')
                 continue
             if kind_ != 'sites':
@@ -390,6 +422,10 @@ def solve(cap_dir, board, out, passes=4):
         best['walled'] |= set(answer_in_place(best, fld, walls))
     if best['walled'] and (best is cur or late):
         print(f'  walled in all the same: {", ".join(sorted(best["walled"]))}', flush=True)
+    if best['lost']:
+        # (said where the step's console reads it: its own audit of the field failed, and the field is laid all the same)
+        print(f'group ends: the field leaves {", ".join(sorted(best["lost"]))} no via and no strap of '
+              f'{"its" if len(best["lost"]) == 1 else "their"} own -- no round of it serves every ball', flush=True)
     return rc
 
 
@@ -818,6 +854,28 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
             R2 = arrays.get(pads[k][1 - e].component_ref)
             r2 = R2.routes.get(key_name(k)) if R2 is not None else None
             return r2 is not None and r2['via'] is None
+
+        name_k = {key_name(k_): k_ for k_ in mine}
+
+        def holds(R_, o, L):
+            """lane `o` holds layer L at array R_ (change_place): it leaves R_ on L, and its other end -- a row part's
+            end taken, else its route at the other array -- stands on L too"""
+            k_ = name_k.get(o)
+            r_ = R_.routes.get(o)
+            if k_ is None or r_ is None or r_['exit'][0] != L:
+                return False
+            if R_ is R:
+                return want[k_] == L
+            r0_ = R.routes.get(o)
+            return r0_ is not None and r0_['exit'][0] == L
+
+        def change_site(k):
+            """change_place of lane k here, against its other end as it stands: another array's route, or the end taken
+            at a row part"""
+            o = 1 - e
+            R2 = arrays.get(pads[k][o].component_ref) if (o == 0 or arr_bus[k[0]]) else None
+            b_ = berth.get(k) if R2 is None else None
+            return change_place(R, key_name(k), want[k], R2, None if b_ is None else b_['via'] is not None, holds)
 
         ex_at = [None, None, None]      # (the routes' version; each lane's exit at it; what the faces' counts count at it)
         face_of = R.face_of
@@ -1256,6 +1314,8 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                 v_ = est_at[R.ver] = est_now()
             return v_
 
+        x_pairs = [()]              # (est_now's lanes out of order on one layer, as it last counted them)
+
         def est_now():
             miss = sum(1 for k in mine if key_name(k) not in R.routes)
             lost = sum(1 for key in R.others if key not in R.routes and key not in walled0)
@@ -1287,6 +1347,10 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                     v += FL.TIGHT * asks_           # (each change of layer asked of a lane with no room for one)
                     if want[k] is not None and ek[0] != want[k] and (ek[2] == 0 or far_rigid(k)):
                         v += FL.FRONT2 - FL.TIGHT   # (...its ends on two layers and one of them rigid: no way to lay it)
+                    elif want[k] is not None and ek[0] != want[k] and not change_site(k):
+                        # (...and VIA MUST HAVE ROOM: no place for its change -- each via end's run lies where another
+                        # lane holds the layer it must take -- what must not be)
+                        nblk += 1
                 fine += ALIGN_MM * abs(circ(R, ek[1], tgt[k])) + R.step * len(R.routes[key_name(k)]['pts'])
             # (the lanes out of order on one layer, every two of them at once: circ's own operations on arrays, the
             # pairs in the order the lanes stand in `mine`)
@@ -1324,6 +1388,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                     if FL.SHORT:
                         v += FL.TIGHT * sum(1 for k, j in part if tight(k) or tight(j))
             x = len(edges)
+            x_pairs[0] = edges
             cover, es = 0, list(edges)
             while es:
                 top = collections.Counter(n_ for ed in es for n_ in ed).most_common(1)[0][0]
@@ -1464,6 +1529,11 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
             return dict(zip(ks, m_.any(axis=1).tolist()))
 
         if measure:
+            if measure == 'pairs':
+                # (...'pairs': the lanes out of order on one layer here, every two of them -- the crossings of est's
+                # count, for each bus's own share of them, _solve)
+                est_now()
+                return list(x_pairs[0])
             # (...'who': with the lanes that have a change or a crossing with no room for it here)
             if measure != 'who':
                 return est()
@@ -1736,9 +1806,11 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                    if meet else ''))
         if FL.SHORT:
             nr_ = sorted({tuple(sorted((key_name(k), key_name(j)))) for k in mine for j in room2(k)})
+            nv_ = [key_name(k) for k in mine if short2(k) and E[k][2] and not far_rigid(k) and not change_site(k)]
             log(f'     lanes too short for a change of layer (their two parts under {FL.short_len(rules):.2f} mm apart): '
-                f'{sum(1 for k in mine if tight(k))}; with ends on two layers: {[key_name(k) for k in mine if short2(k)][:12]}; '
-                f'out of order on one layer with one of them -- crossings with no room: {len(nr_)} {nr_[:8]}; '
+                f'{sum(1 for k in mine if tight(k))}; with ends on two layers: {[key_name(k) for k in mine if short2(k)][:12]}'
+                + (f', of them with no place for the change (what must not be): {nv_[:12]}' if nv_ else '')
+                + f'; out of order on one layer with one of them -- crossings with no room: {len(nr_)} {nr_[:8]}; '
                 f'asked for a change some other way (a blocked front, a part in the way, a pair\'s hands): '
                 f'{[key_name(k) for k in mine if ask2(k)][:12]}')
         if WY is not None:
@@ -1835,6 +1907,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
         """each lane of a bus that ends at row parts takes one of its pad's escapes, pad by pad along the rows: the
         stub alone where the lane leaves the source on the pad's layer, else the cheapest escape with a via that
         stands clear of the ends taken before it (then the lane keeps its layer); else the stub, the lane to change.
+        A pair's legs take stubs alone, and escapes with a via only the two together (pairs_by_via).
         Returns what the bus's ends cost in all. `quiet`: nothing logged"""
         log = (lambda *a_, **k_: None) if quiet else print
         dm = caps[bus]['st']['dmenu']
@@ -1892,12 +1965,13 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                 return True
             return False
 
-        def options(k):
+        def options(k, by_via=False):
             """lane k's ends at its pad, the cheapest first: (cost, its place in the menu, the move, the lane's layer
             there). A stub on its own layer; an escape with a via on the layer the lane leaves the source on -- and,
             dearer by a change, on each other layer but the pad's own: a pad whose every escape toward the source on
             the lane's layer stands on an end already taken has another layer to take before the stub turned away
-            from the source, which the lanes' route has no plan for under its own part"""
+            from the source, which the lanes' route has no plan for under its own part. A PAIR's leg: its stubs alone
+            -- or (`by_via`) its escapes with a via alone, which its pair takes together (pair_by_via)"""
             r = S0.routes.get(key_name(k))
             Lw = r['exit'][0] if r is not None else None
             padL = next((l_ for l_ in pads[k][1].layers if l_ in layers), None)
@@ -1914,10 +1988,10 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                 # with a via turned the same way, whose lane the route lays on a layer of its own under the part)
                 away += 3.0 if (away and not m.vias) else 0.0
                 ln = sum(math.hypot(q_[0] - p_[0], q_[1] - p_[1]) for p_, q_, _L in m.legs)
-                if not m.vias:
+                if k in mate and bool(m.vias) != by_via:
+                    Ls = []                 # (a pair's legs: stubs on the pads' layer, side by side -- or both by a via)
+                elif not m.vias:
                     Ls = [m.layer]
-                elif k in mate:
-                    Ls = []                 # (a pair's legs: stubs on the pads' layer, side by side)
                 else:
                     Ls = ([Lw] if Lw not in (None, padL) else []) + [l_ for l_ in [S0.pad_layer] + S0.inner if l_ not in (Lw, padL)]
                 for L in Ls:
@@ -2075,6 +2149,74 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                 log(f'       BERTH {k[1]} pad {pads[k][1].component_ref}.{pads[k][1].pad_number} at ({pads[k][1].global_x:.2f}, {pads[k][1].global_y:.2f}); the lane leaves the source on {Lw}; '
                     f'its options: {[(round(c_, 2), m_.direction, m_.vias, L_, tuple(round(x_, 2) for x_ in to_board(bus, m_.exit_pt))) for c_, _i2, m_, L_ in opts]}')
             take(k, count=True)
+
+        # (A PAIR WHOSE STUBS DO NOT SERVE IT -- a leg with no end, or one whose stub is turned away from the source: a
+        # part stands in front of its pads, a pair's room past their stubs' ends is not there, and its stubs toward the
+        # source are in no menu -- takes ESCAPES WITH A VIA, ITS TWO LEGS TOGETHER: on one layer, their exits side by
+        # side as their pads stand -- no farther apart, in the pads' order -- so the pair leaves its part as one lane, as
+        # its stubs would have had it. The cheapest such two clear of the board's own copper, of the ends taken and of
+        # each other, where they cost less than what the legs had. Its legs' ends are then one: neither is chosen
+        # again alone (better, rechoose))
+        def turned(k):
+            fx_, fy_ = FAR[berth[k]['move'].direction]
+            e_ = berth[k]['move'].exit_pt
+            return fx_ * (src_c[0] - e_[0]) + fy_ * (src_c[1] - e_[1]) < 0
+
+        def pair_by_via(a, b):
+            """the pair's legs a, b -- neither with an end -- each on an escape with a via, the two together (above):
+            True, or False with nothing taken"""
+            pa, pb = pads[a][1], pads[b][1]
+            ux, uy = pa.global_x - pb.global_x, pa.global_y - pb.global_y
+            apart = math.hypot(ux, uy) + 1e-6
+            va_, vb_ = options(a, by_via=True)[1], options(b, by_via=True)[1]
+            best = None
+            for ca, ia, ma, La in va_:
+                if not vb_ or (best is not None and ca + vb_[0][0] >= best[0] - 1e-9):
+                    break
+                if not static_ok(a, ia, ma, La):
+                    continue
+                tra, via_a = copper(a, ia, ma, La)
+                if clash(tra, via_a, nid[a]):
+                    continue
+                ea = to_board(bus, ma.exit_pt)
+                for cb, ib, mb, Lb in vb_:
+                    if best is not None and ca + cb >= best[0] - 1e-9:
+                        break
+                    eb = to_board(bus, mb.exit_pt)
+                    dx, dy = ea[0] - eb[0], ea[1] - eb[1]
+                    if Lb != La or math.hypot(dx, dy) > apart or dx * ux + dy * uy <= 0 or not static_ok(b, ib, mb, Lb):
+                        continue
+                    trb, via_b = copper(b, ib, mb, Lb)
+                    if clash(trb, via_b, nid[b]) or _clash2(tra, via_a, trb, via_b):
+                        continue
+                    best = (ca + cb, (ca, ma, La, tra, via_a), (cb, mb, Lb, trb, via_b))
+            if best is None:
+                return False
+            put(a, *best[1])
+            put(b, *best[2])
+            return True
+
+        def pairs_by_via(among=None):
+            """each pair of the bus (`among`: of these legs) whose stubs do not serve it, on escapes with a via where
+            it has them (pair_by_via) and they cost less: how many"""
+            n_ = 0
+            for a in order:
+                b = mate.get(a)
+                if b is None or b not in opt_of or order.index(b) < order.index(a) or (among is not None and a not in among and b not in among):
+                    continue
+                if all(k_ in berth and not turned(k_) for k_ in (a, b)):
+                    continue
+                was_, h_ = paid.get(a, NO_END) + paid.get(b, NO_END), hold()
+                drop(a), drop(b)
+                if pair_by_via(a, b) and paid[a] + paid[b] < was_ - 1e-9:
+                    n_ += 1
+                else:
+                    back_to(h_)
+            return n_
+
+        def as_one(k):
+            """lane k is a pair's leg on an escape with a via: its end and its mate's are one (pair_by_via)"""
+            return k in mate and k in berth and bool(berth[k]['move'].vias)
         # (A WAY BACK: the pads take their ends one after another, and a lane whose cheaper ends all stood on ends taken
         # before it was left a dear one -- turned away from the source, to round its part across the lanes between. Such
         # a lane takes a cheaper end; each lane standing on it moves on to a free end of about its own price, or takes one
@@ -2089,6 +2231,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                 berth.pop(k_, None)
             berth.update(h_[0])
             got.clear(), got.update(h_[1]), paid.clear(), paid.update(h_[2])
+        n_via = pairs_by_via()
 
         def better(k, old_k, allow, seen, depth=0):
             """lane k (off its end, which cost old_k) on another, the lanes that stood on that one moved on in their turn
@@ -2106,7 +2249,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                 work[0] += 1
                 tr, via = copper(k, i_, m, L)
                 bl = clash(tr, via, nid[k], every=True)
-                if not any(b_ in seen for b_ in bl):
+                if not any(b_ in seen or as_one(b_) for b_ in bl):
                     was_b = {b_: paid[b_] for b_ in bl}
                     for b_ in bl:
                         drop(b_)
@@ -2128,6 +2271,8 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
         for _rnd in range(3):
             moved_ = 0
             for k in sorted(mine, key=lambda k_: (-(paid.get(k_, NO_END) - (opt_of[k_][1][0][0] if opt_of[k_][1] else 0.0)), order.index(k_))):
+                if as_one(k):
+                    continue
                 opts = opt_of[k][1]
                 have = paid.get(k, NO_END)
                 if not opts or have - opts[0][0] < CHANGE - 1e-9:
@@ -2156,6 +2301,8 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
             n['with a via' if m.vias else ('stub' if Lw in (None, L) else 'stub, the lane to change layer')] += 1
         if n_back:
             n['a dear end changed for a cheaper, the ends in its way chosen again'] = n_back
+        if n_via:
+            n['pairs whose stubs do not serve them, their two legs on escapes with a via together'] = n_via
         if away_:
             log(f'  {bus}: ends turned away from the source: {away_[:12]}')
         log(f'  {bus}: {len(mine)} ends at row parts -- {dict(n)}; lanes\' layers there {dict(collections.Counter(b_["layer"] for k_, b_ in berth.items() if k_[0] == bus))}')
@@ -2163,11 +2310,14 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
         def rechoose(ks):
             """lanes `ks` -- their layers at the source have changed -- choose their ends again, every other lane's as
             it stands: what the bus's ends then cost in all"""
+            # (a pair on escapes with a via is chosen again whole)
+            ks = set(ks) | {mate[k_] for k_ in ks if as_one(k_)}
             for k_ in ks:
                 drop(k_)
                 opt_of[k_] = options(k_)
             for k_ in sorted(ks, key=order.index):
                 take(k_)
+            pairs_by_via(among=ks)
             return total()
         berth_re[bus] = (rechoose, hold, back_to)
         return total()
@@ -2450,6 +2600,23 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
         print(f'GROUP {sref} -> {", ".join(drefs)}: {len(lanes)} legs, {len(caps)} buses; at arrays {[b_ for b_ in caps if arr_bus[b_]]}, at row parts '
               f'{[b_ for b_ in caps if not arr_bus[b_]]}; vias + changes + 2 x dips counted at the arrays {vias}; not out {sum(v[0] for v in res.values())}; '
               f'ENDS FOUND IN {dt:.1f} s')
+    # (EACH BUS'S OWN CROSSINGS AS THESE ENDS COUNT THEM: two of its lanes out of order on one layer, at the source and
+    # at its array -- est's pairs, the bus's own; one bus between two arrays, its own search's count. Written beside
+    # its plan, and told with the count its lanes' solve reads in its own frame once that solve has built it
+    # (negotiated_buses.tell_crossings): where the two stand far apart the ends were chosen blind to what the lanes
+    # then have to cross. Read off the state as it stands; nothing is laid by it)
+    x_bus = collections.Counter()
+    if one_ is not None and arr_bus[one_]:
+        x_bus[one_] = int(w_[2])
+    else:
+        mute_ = lambda *a_, **k_: None      # noqa: E731
+        for k_, j_ in solve_array(S0, 0, src_l, mute_, measure='pairs'):
+            if k_[0] == j_[0]:
+                x_bus[k_[0]] += 1
+        for bus in caps:
+            if arr_bus[bus]:
+                x_bus[bus] += len(solve_array(arrays[caps[bus]['st']['dref']], 1, [k for k in lanes if k[0] == bus],
+                                              mute_, measure='pairs'))
     # ---- the ends as copper on the bare board, and each bus's plan in its own frame
     as_laid = {ref: FL.state(R) for ref, R in arrays.items()}       # (the lanes as laid: what every drawing starts from)
     left0 = {ref: set(FL.serve(R)[2]) for ref, R in arrays.items()} if FL.SUPPLY_DRAWN else {}
@@ -2489,7 +2656,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
             was_ = [s_ for s_ in sorted((stood or {}).get(ref, ())) if s_ not in R.vias]
             for vp in (list(R.vias) + was_ if R.near is None else ()):
                 for b_, (a_, c_) in enumerate(ORTH):
-                    dl, dl2 = FL.via_off(rules, R.hx if a_ else R.hy)
+                    dl, dl2 = FL.via_off(rules, R.hx if a_ else R.hy, R.hy if a_ else R.hx)
                     if dl <= 0 and dl2 <= 0:
                         continue
                     pt_ = (vp[0] + a_, vp[1] + c_)
@@ -2595,7 +2762,11 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                     plan['dest_entry'] = {nm: list(G_.pt(G_.s(tuple(plan['ends'][nm][1])))) for nm in plan['nets']}
             # (the bus's own frame, which two of the source's pads place)
             fr = {p.pad_number: list(to_frame(bus, (p.global_x, p.global_y))) for p in frame_pads(Bp.footprints[sref])}
-            out_g['buses'][bus] = {'plan': plan, 'src': sref, 'frame': fr, 'state': {}}
+            # (the bus's crossings and its lanes with ends on two layers, as these ends count them: the group's
+            # model's own keys, read where the bus's ends are laid for its lanes and by tell_crossings)
+            out_g['buses'][bus] = {'plan': plan, 'src': sref, 'frame': fr, 'state': {}, 'crossings': int(x_bus[bus]),
+                                   'changes': sum(1 for nm in plan['nets']
+                                                  if plan['tooth_layer'][nm] != plan['dest_layer'][nm])}
             nl = [nm for nm in st['launch'] if nm not in plan['ends']]
             print(f'  {bus}: {len(plan["nets"])} of {len(st["launch"])} nets with both ends' + (f'; WITHOUT: {nl[:10]}' if nl else '')
                   + f'; teeth by layer {dict(collections.Counter(plan["tooth_layer"].values()))}, berths {dict(collections.Counter(plan["dest_layer"].values()))}, '
@@ -2627,11 +2798,28 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
         low_ = ft_.floors_to_drawn(fld, tracks, vias_)
         if low_:
             print(f'  the project\'s minimums lowered to what was drawn: {low_[0]} -> {low_[1]}')
+        bus_names = sorted({cap['st']['byname'][n_][1].name for cap in caps.values() for n_ in cap['st']['launch']
+                            if n_ in cap['st']['byname']})
+        # (THE GROUP'S ROW PARTS -- its buses' destinations that are no array -- and WHAT EACH ONE'S SUPPLY PINS KEEP, as
+        # the field leaves it: route_bus.kept_ways, told to the lanes where every stage reads the bench
+        # (joint_lanes.kept). The ends keep the place in such a pin (choose_berths' kept_); the lanes keep every layer's
+        # copper off that place, as the ends do, and their vias and their tracks on the pin's layer off its way into the
+        # strip behind it)
+        import contextlib
+        import io
+        import route_bus as rb_
+        out_g['rows'] = sorted({r_ for cap in caps.values() for r_ in (cap['st'].get('dests') or [cap['st']['dref']])}
+                               - set(arrays))
+        with contextlib.redirect_stdout(io.StringIO()):
+            fpcb_ = parse_kicad_pcb(fld)
+        out_g['kept'] = rb_.kept_ways(fpcb_, out_g['rows'], set(bus_names), via_s, clr)
+        if out_g['kept']:
+            n_k = collections.Counter(k_['kind'] for k_ in out_g['kept'])
+            print(f'  what the row parts\' supply pins keep, told to the lanes: {n_k["place"]} place(s) in a pin, '
+                  f'{n_k["way"]} way(s) into the strip')
         with open(os.path.join(out, 'group.json'), 'w') as fh_w_:
             json.dump(out_g, fh_w_, indent=1)
         print(f'  drawn: {len(tracks)} tracks, {len(vias_)} vias -> {fld}; plans -> {out}/group.json  [{time.time() - t0:.1f} s in all]')
-        bus_names = sorted({cap['st']['byname'][n_][1].name for cap in caps.values() for n_ in cap['st']['launch']
-                            if n_ in cap['st']['byname']})
         rc = 0 if all(len(gb_['plan']['nets']) == len(caps[b_]['st']['launch']) for b_, gb_ in out_g['buses'].items()) else 1
         return rc, bus_names, out_g, lost_
 

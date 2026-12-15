@@ -3594,6 +3594,12 @@ def _chain(K, o, R=4, base=None, dest=None, settings=None, F=0):
         if env.get('ENDS_SHORT'):
             import route_bus as _rb
             seq_c = _rb.short_view(seq, json.loads(env['ENDS_SHORT']), os.path.join(d, f'conn{tag}_short.kicad_pcb'))
+        # (PULLED, the bus step's: a pull pad that carries copper of its own -- a ball of another array of the group,
+        # with the way out the group's field gave it -- has that piece left out of the lanes' connectivity, as a row
+        # of it against its own pad is left out of their violations below: route_bus.lane_view)
+        if env.get('PULLED'):
+            import route_bus as _rb
+            seq_c = _rb.lane_view(seq_c, json.loads(env['PULLED']), os.path.join(d, f'conn{tag}_lanes.kicad_pcb'))
         dj = os.path.join(d, f'drc{tag}.json')
         if os.path.exists(dj):
             os.remove(dj)
