@@ -186,6 +186,28 @@ RAIL_WIDTH = 0.3
 PLANE_LAYER_COST = -1.0      # inner planes stay solid; a positive price lets signals cross
 PLANE_FALLBACK_COST = 3.0    # a later pass's price on a solid plane, the route step's in the plan skill
 ROUTE_PASSES = 3             # the first pass plus up to two on its result
+# The settings of a size rung's first pass when it keeps the signals off the
+# planes and a later pass may cross them: no per-net rescue (net_rescue.py) of
+# its own. Its rescue and the reconciliation laps that run it again try a net
+# that does not fit on the layers left to it at fine sizes, net by net, for
+# 10-60 s each; the next pass routes it across a plane. Measured on a 4-layer
+# board whose fast lines keep 1 mm from its comparator inputs: the first pass's
+# rescue ran 76 min and joined 2 of 130 such nets, and the passes crossing the
+# planes routed all of them in 9 min.
+FIRST_PASS_ENV = {'KICAD_NET_RESCUE': '0'}
+
+
+def first_pass_env(layer_costs, effort_factor):
+    """FIRST_PASS_ENV when a rung's first pass forbids a layer (a negative
+    cost) that its later passes may cross, and the second pass is sure to run
+    while nets stay open: route_passes starts it while the two passes' effort
+    stays within EFFORT_FACTOR x the first's, so from a factor of 2. Else None:
+    the first pass keeps its rescue, as the pass that would route its open
+    nets might never run."""
+    if (ROUTE_PASSES > 1 and effort_factor >= 2
+            and any(float(c) < 0 for c in layer_costs)):
+        return dict(FIRST_PASS_ENV)
+    return None
 EFFORT_FACTOR = 2.0          # --effort-factor's default
 FINE_VIA_PITCH = 0.65        # an array at or under this pitch escapes on the fine via first
 
@@ -1452,7 +1474,7 @@ class Chain(ChainEvents):
         env.update({k: v for k, v in self.env.items() if k not in os.environ})
         return env
 
-    def run(self, kind, args, tag, parent=None, hold=False):
+    def run(self, kind, args, tag, parent=None, hold=False, extra_env=None):
         """Run one tool from the current board to a fresh output; returns
         (output path or None, JSON_SUMMARY dict or None, JSON_SUMMARY_MIN).
         ``last_iterations`` is the router iterations its JSON_SUMMARY lines
@@ -1462,7 +1484,9 @@ class Chain(ChainEvents):
         Emits the step's `running` event, and its ending -- unless HOLD and
         the step produced a board, when the caller ends it with end_step
         once it is graded. PARENT names the planned row a step the plan did
-        not list belongs to (a fanout rung, a re-fan)."""
+        not list belongs to (a fanout rung, a re-fan). EXTRA_ENV: settings
+        this one step runs with, on top of the chain's (one the environment
+        already sets is kept as it is, as child_env does)."""
         self.end_step()
         self.n += 1
         out = os.path.join(self.work, f'step{self.n:02d}_{tag}.kicad_pcb')
@@ -1473,6 +1497,10 @@ class Chain(ChainEvents):
               'cmd': [os.path.basename(TOOLS[kind])] + argv[5:], 'log': log,
               'board': out, 'input': self.cur}
         env = self.child_env()
+        extra_env = {k: v for k, v in (extra_env or {}).items() if k not in os.environ}
+        if extra_env:
+            env.update(extra_env)
+            ev['env'] = dict(extra_env)
         if kind == 'bus':
             # (its progress events, at the step's own default -- which it
             # starts empty -- and never in a BUS_EVENTS this process was given)
@@ -1523,6 +1551,7 @@ class Chain(ChainEvents):
                            'iterations': self.last_iterations,
                            'argv': argv[4:], 'log': os.path.basename(log),
                            'seconds': seconds, 'summary': compact,
+                           'env': dict(extra_env),
                            'result': result})
         print(f"  [{self.n:02d}] {tag}: rc={rc}{'' if ok else ' (skipped)'}",
               flush=True)
@@ -1660,6 +1689,9 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
         + (', deeper rip-up (congested)' if a['congested'] else '')
         + ('; signals kept off the inner planes' if any(
             float(c) < 0 for c in a['layer_costs']) else '')
+        + ('; a net that does not fit is left to the passes that may cross them, '
+           'with no per-net rescue in this pass (KICAD_NET_RESCUE=0)'
+           if not finish and first_pass_env(a['layer_costs'], effort_factor) else '')
         + (f"; {len(a['route_groups'])} route.py calls per pass, each group a "
            f".kicad_dru clearance rule keeps apart first, then the other nets"
            if a.get('route_groups') else ''))
@@ -2828,7 +2860,7 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
 
     groups = a.get('route_groups') or []
 
-    def route_pass(args, tag):
+    def route_pass(args, tag, extra_env=None):
         """One route pass from the current board: one call, or -- when a
         .kicad_dru clearance rule keeps groups of nets apart -- one call per
         route group, each from the board the one before laid (one call would
@@ -2838,9 +2870,10 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
         --defer-audits: the last runs the end-of-run audits once, over what
         all of them laid. Returns the pass's board or None, with
         ch.last_iterations summed over its calls and the current board back
-        where the pass started, as for one call."""
+        where the pass started, as for one call. EXTRA_ENV: settings every
+        call of the pass runs with (first_pass_env)."""
         if not groups:
-            out, _, _ = ch.run('route', args, tag, hold=True)
+            out, _, _ = ch.run('route', args, tag, hold=True, extra_env=extra_env)
             return out
         start, out, its = ch.cur, None, None
         for j, nets in enumerate(groups):
@@ -2849,7 +2882,7 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
                              + ([] if last else ['--defer-audits']),
                              tag if j == 0 else f'{tag}_g{j + 1}',
                              parent=None if j == 0 else tag,
-                             hold=j == len(groups) - 1)
+                             hold=j == len(groups) - 1, extra_env=extra_env)
             if ch.last_iterations is not None:
                 its = (its or 0) + ch.last_iterations
             if o:
@@ -2897,6 +2930,9 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
         ch.accept(out)
     start = ch.cur
     crossing = [str(PLANE_FALLBACK_COST) if float(c) < 0 else c for c in costs]
+    # (not in --finish: there the first pass must rank above the input board
+    # or the passes end, so the pass after it is not sure to run)
+    first_env = None if finish else first_pass_env(costs, effort_factor)
     done = False
     for k, r in enumerate(rungs):
         if k:
@@ -2930,7 +2966,7 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
             args = base + ['--layers', *L, '--layer-costs', *(crossing if i else costs)]
             if i:
                 args = _later_args(args, getattr(ch, 'env', None))
-            out = route_pass(args, passes[i])
+            out = route_pass(args, passes[i], None if i else first_env)
             if ch.last_iterations is not None:
                 spent = (spent or 0) + ch.last_iterations
                 if first is None:
