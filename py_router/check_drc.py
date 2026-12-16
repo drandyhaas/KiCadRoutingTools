@@ -1097,10 +1097,11 @@ def _pad_reach_box(pad):
 
 def _build_graphic_unification(pcb_data):
     """Set the module-level map `check_drc` reads. See `graphic_effective_nets`."""
-    global _GRAPHIC_EFFECTIVE_NETS, _GRAPHIC_OWN_PAD_NETS, _FOOTPRINT_OWN_COPPER_NETS
+    global _GRAPHIC_EFFECTIVE_NETS, _GRAPHIC_OWN_PAD_NETS, _FOOTPRINT_OWN_COPPER_NETS, _GRAPHIC_BRIDGES
     _GRAPHIC_EFFECTIVE_NETS = graphic_effective_nets(pcb_data)
     _GRAPHIC_OWN_PAD_NETS = graphic_own_pad_nets(pcb_data)
     _FOOTPRINT_OWN_COPPER_NETS = footprint_own_copper_nets(pcb_data)
+    _GRAPHIC_BRIDGES = graphic_bridges(pcb_data)
 
 
 def graphic_effective_nets(pcb_data, include_mutable=True):
@@ -1335,25 +1336,14 @@ def graphic_own_pad_nets(pcb_data):
     less, which is the safe direction for a generator.
     """
     out = {}
-    fps = getattr(pcb_data, 'footprints', None) or {}
-    for g in pcb_data.segments:
-        if not getattr(g, 'graphic', False):
-            continue
-        owner = getattr(g, 'owner_ref', '')
-        fp = fps.get(owner) if owner else None
-        if fp is None:
-            continue
-        hw = g.width / 2.0
-        nets = set()
-        for pd in fp.pads:
-            if not pd.net_id:
-                continue
-            lys = pd.layers or []
-            if g.layer not in lys and '*.Cu' not in lys:
-                continue
-            if min(point_to_pad_distance(g.start_x, g.start_y, pd),
-                   point_to_pad_distance(g.end_x, g.end_y, pd)) <= hw + 1e-6:
-                nets.add(pd.net_id)
+    touched = _own_pad_touches(pcb_data)
+    # ...AND THE SAME OF A SHAPE: one drawn shape (a polygon, its perimeter segments one item in KiCad) whose edges
+    # touch pads of two nets bridges them as a single segment does, though no one edge touches both -- a part's
+    # body drawn in copper between its two pads, its west edge on one pad and its east edge on the other. Each edge
+    # was lifted for the one net it touches, a via of that net was laid beside the edge, and KiCad graded it against
+    # the shape, which it gives no net. The shape's nets are the union over its edges (bridging_shape_nets)
+    shape_nets = bridging_shape_nets(touched)
+    for g, fp, nets in touched:
         # A segment bridging pads of TWO DIFFERENT nets is lifted for BOTH
         # unless a declared tie says the short is intended -- and then each net
         # routes INTO it and they meet inside net-less copper, which KiCad
@@ -1377,10 +1367,54 @@ def graphic_own_pad_nets(pcb_data):
         tie = _net_tie_group_nets(fp, nets)
         if len(nets) > 1 and not (tie and nets <= tie):
             continue
+        sn = shape_nets.get(id(g), frozenset())
+        if len(sn) > 1:
+            s_tie = _net_tie_group_nets(fp, set(sn))
+            if not (s_tie and sn <= s_tie):
+                continue
         nets |= tie
         if nets:
             out[id(g)] = frozenset(nets)
     return out
+
+
+def _own_pad_touches(pcb_data):
+    """[(graphic segment, its footprint, the nets of that footprint's own pads the segment touches)] for every piece
+    of copper a footprint draws -- touch judged at the segment's endpoints, on the pad's layers (`graphic_own_pad_nets`'
+    one reading, which `graphic_bridges` shares)."""
+    fps = getattr(pcb_data, 'footprints', None) or {}
+    touched = []
+    for g in pcb_data.segments:
+        if not getattr(g, 'graphic', False):
+            continue
+        owner = getattr(g, 'owner_ref', '')
+        fp = fps.get(owner) if owner else None
+        if fp is None:
+            continue
+        hw = g.width / 2.0
+        nets = set()
+        for pd in fp.pads:
+            if not pd.net_id:
+                continue
+            lys = pd.layers or []
+            if g.layer not in lys and '*.Cu' not in lys:
+                continue
+            if min(point_to_pad_distance(g.start_x, g.start_y, pd),
+                   point_to_pad_distance(g.end_x, g.end_y, pd)) <= hw + 1e-6:
+                nets.add(pd.net_id)
+        touched.append((g, fp, nets))
+    return touched
+
+
+def bridging_shape_nets(touched):
+    """`{id(graphic segment): frozenset(net_ids)}` -- for each piece of a part's copper, the nets of the part's own
+    pads its whole SHAPE touches (`_graphic_shape_key`: the perimeter segments of one drawn shape share it; a line
+    is its own shape), from `touched` [(segment, its footprint, the nets of its own pads that segment touches)]."""
+    by_shape = {}
+    for g, _fp, nets in touched:
+        k = _graphic_shape_key(g) or ('item', id(g))
+        by_shape.setdefault(k, set()).update(nets)
+    return {id(g): frozenset(by_shape[_graphic_shape_key(g) or ('item', id(g))]) for g, _fp, _n in touched}
 
 
 def _net_tie_group_nets(fp, touched):
@@ -2174,6 +2208,30 @@ def footprint_own_pad_census(pcb_data, clearance: float = 0.0,
 
 _GRAPHIC_OWN_PAD_NETS = {}  # set per check run beside _GRAPHIC_EFFECTIVE_NETS
 _FOOTPRINT_OWN_COPPER_NETS = {}  # likewise; see footprint_own_copper_nets
+_GRAPHIC_BRIDGES = set()  # likewise; see graphic_bridges
+
+
+def graphic_bridges(pcb_data):
+    """`{id(graphic segment)}` -- the pieces of a part's own net-less copper whose SHAPE touches pads of two or
+    more of the part's nets that no declared net tie groups: a bridge between nets (#908's two-net rule, of a shape).
+
+    KiCad gives a part's copper no net and grades every track and via against it. Its own pads' nets are lent to
+    it here (`graphic_effective_nets`' pad arm) so that the part's own contact -- pad on art, which the footprint
+    draws -- is not read as copper this tool laid. A shape that touches pads of two nets is no copper of either:
+    the router lifts it for neither (`graphic_own_pad_nets`), so a track or a via of either net beside it is graded
+    as KiCad grades it (`_graphic_pair_is_same_net`, partner not a pad). The pads' own contact stays the part's."""
+    touched = _own_pad_touches(pcb_data)
+    shape_nets = bridging_shape_nets(touched)
+    out = set()
+    for g, fp, _nets in touched:
+        if g.net_id:
+            continue
+        sn = shape_nets[id(g)]
+        if len(sn) > 1:
+            tie = _net_tie_group_nets(fp, set(sn))
+            if not (tie and sn <= tie):
+                out.add(id(g))
+    return out
 
 
 def footprint_own_copper_nets(pcb_data):
@@ -2326,11 +2384,14 @@ def _append_per_item(violations, seen, row, a, b):
         violations[j] = row
 
 
-def _graphic_pair_is_same_net(seg_a, seg_b, net_a, net_b):
+def _graphic_pair_is_same_net(seg_a, seg_b, net_a, net_b, pad=False):
     """True when a pair involving copper GRAPHICS is the same electrical net
     under connectivity unification (see _build_graphic_unification). For a
     graphic-vs-graphic pair, two clusters sharing ANY effective net are one
-    electrical net (eurorack's two jack arts both solder into the OUT nets)."""
+    electrical net (eurorack's two jack arts both solder into the OUT nets).
+    A part's copper that bridges pads of two nets (`graphic_bridges`) is the
+    net of neither against a track or a via, as KiCad grades it; against a pad
+    (`pad`: the partner is one) it keeps the part's own pads' nets."""
     if _GRAPHIC_EFFECTIVE_NETS is None:
         return False
     ga = seg_a is not None and getattr(seg_a, 'graphic', False)
@@ -2341,6 +2402,8 @@ def _graphic_pair_is_same_net(seg_a, seg_b, net_a, net_b):
         return bool(ea & eb)
     for g, flag, other_net in ((seg_a, ga, net_b), (seg_b, gb, net_a)):
         if flag:
+            if not pad and id(g) in _GRAPHIC_BRIDGES:
+                return False
             eff = _GRAPHIC_EFFECTIVE_NETS.get(id(g))
             if eff is not None and other_net in eff:
                 return True
@@ -8880,7 +8943,7 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
                         _p, _piece, _eff, routing_layers)
                     if not _in:
                         continue
-                    if _graphic_pair_is_same_net(_g0, None, _sh.net_id, _p.net_id):
+                    if _graphic_pair_is_same_net(_g0, None, _sh.net_id, _p.net_id, pad=True):
                         _own = _footprint_own_copper_owner(_g0, None, _sh.net_id,
                                                            _p.net_id)
                         if _own:
@@ -9056,9 +9119,9 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
                 pad, seg, _eff, routing_layers, clearance_margin
             )
             if (not has_violation and overlap > 0.0     # #1803: accepted, counted
-                    and not _graphic_pair_is_same_net(seg, None, seg_net, pad_net)):
+                    and not _graphic_pair_is_same_net(seg, None, seg_net, pad_net, pad=True)):
                 _note_within_margin(pcb_data, pad_net, seg_net, overlap)
-            if has_violation and _graphic_pair_is_same_net(seg, None, seg_net, pad_net):
+            if has_violation and _graphic_pair_is_same_net(seg, None, seg_net, pad_net, pad=True):
                 has_violation = False
                 _own = _footprint_own_copper_owner(seg, None, seg_net, pad_net)
                 if _own:    # #995: the part's own pad against its own copper

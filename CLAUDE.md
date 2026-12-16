@@ -1011,7 +1011,11 @@ pcb = parse_kicad_pcb('path/to/file.kicad_pcb')
   copper is foreign to every net including the pad it was drawn around, so
   `check_drc.graphic_own_pad_nets` lifts the graphic segments that touch a pad
   of their OWN footprint, per SEGMENT — never the whole cluster, or a GND route
-  would cross watchy's whole antenna. It is a subset of
+  would cross watchy's whole antenna. The two-net test is per SHAPE: a drawn
+  shape (one uuid) whose pieces touch pads of two nets with no declared tie
+  is lifted for neither, and check_drc grades a track or via beside it as
+  KiCad does (`graphic_bridges`) -- no one edge of a part body drawn between
+  its two pads touches both, so a per-segment test lifted every edge. It is a subset of
   `graphic_effective_nets(include_mutable=False)` (attrs + pads), which is a
   subset of the checker's `include_mutable=True` answer, so **the generator can
   never be more permissive than the checker**; do not "simplify" it onto the
