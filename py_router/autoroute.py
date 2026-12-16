@@ -1647,6 +1647,30 @@ def _rules_args(a, clearance=None):
     return ['--clearance-ceiling', str(c)]
 
 
+def rung_repeats(board, prev, rung, a):
+    """True when the route step's size rung RUNG would route from BOARD exactly
+    as rung PREV did, so it need not run: the same track width, and every net
+    class BOARD's project declares, the Default class included, at or under
+    both rungs' clearance. The two rungs then differ only in the ceiling
+    (_rules_args), which reaches route.py only as min(class, ceiling): each
+    class's routing clearance, the run's base clearance (min(Default class,
+    ceiling)) and the class clearances the project writeback lowers to the
+    ceiling. With every class at or under it, both runs read the same numbers.
+    A board whose Default class an earlier step already lowered to the fab
+    floor routes at it under the first rung's ceiling too. Never with the
+    board's own rules, which route at --clearance rather than under a
+    ceiling."""
+    if a.get('board_rules') or rung['track'] != prev['track']:
+        return False
+    from list_nets import read_design_rules, board_default_netclass_clearance
+    with contextlib.redirect_stdout(sys.stderr):
+        classes = [(c or {}).get('clearance')
+                   for c in (read_design_rules(board).get('classes') or {}).values()]
+        classes.append(board_default_netclass_clearance(board))
+    lim = min(rung['clearance'], prev['clearance'])
+    return all(isinstance(v, (int, float)) and v <= lim for v in classes)
+
+
 def _fanout_rules_args(a, clearance=None):
     """A fanout step's clearance: --clearance and, as on the route steps, the
     ceiling by default or the board's own rules with --board-rules."""
@@ -2902,7 +2926,8 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
     started on at each narrower size rung (#2021: the plan skill's congestion
     escalation on aspirational rules, standard tier -> fab floor), with passes of its own,
     and a board ships only when it ranks above the best so far: a narrower
-    rung that does not complete more ships nothing. The REROUTE nets are first
+    rung that does not complete more ships nothing. A rung that would route
+    exactly as the one before it (rung_repeats) is not run. The REROUTE nets are first
     ripped and routed again on their own. Returns (chain, best board or None,
     its grade or None)."""
     rungs = a.get('size_rungs') or [dict(name='floor', clearance=a['clearance'],
@@ -3003,6 +3028,13 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
     first_env = None if finish else first_pass_env(costs, effort_factor)
     done = False
     for k, r in enumerate(rungs):
+        if k and rung_repeats(start, rungs[k - 1], r, a):
+            why = (f"it routes as the {rungs[k - 1]['name']} sizes did: every net "
+                   f"class is at or under {r['clearance']:g} mm already")
+            print(f"  {r['name']} sizes not routed: {why}", flush=True)
+            for tag in tags[k]:
+                ch.skip(tag, why)
+            continue
         if k:
             # the narrower rung routes the whole step again, from its start
             print(f"  {len(best[0]['open_nets']) if best and best[0] else '?'} net(s) "

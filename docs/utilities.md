@@ -3081,7 +3081,12 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    is routed again from the board it started on at each narrower size rung
    (`route_floor`, with passes of its own), the skill's
    congestion escalation; a narrower rung ships only when it ranks above the
-   best board so far. When the board's `.kicad_dru` keeps groups of nets
+   best board so far. A rung that would route exactly as the one before it
+   is not run (`autoroute.rung_repeats`): with the same track, the rungs
+   differ only in their ceiling, which route.py reads as min(class, ceiling),
+   so when every net class of the step's starting project, the Default class
+   included, is already at or under both rungs' clearance the narrower rung
+   would lay the same copper; its passes are skipped and say why. When the board's `.kicad_dru` keeps groups of nets
    apart (`list_nets.py --route-groups`), each pass is one `route.py` call
    per group, each from the board the one before laid (`route`, `route_g2`,
    ... under the pass's row), its router iterations summed for the effort
