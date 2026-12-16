@@ -1,7 +1,8 @@
 """lattice_capture.py -- A BUS'S CAPTURE FOR THE LATTICE (GROUP_ENDS_LATTICE=1): the plan state the group's lattice reads
 (lattice_group: each net's two pads, the bus's frame and chirality, a row part's pads' own escapes), built on the bus's
 BASE board -- its copper stripped, its pull pads off their nets, the passives off its row parts' escapes -- with NO
-fanout of the source.
+fanout of the source. A pair's room past its stubs' ends alone is read on that board with the passives where the
+group's preparation puts them (`room`): the lattice lays its ends on the group's board.
 
 The bus's own run fans its source out first (the comb, the refused balls' rescue, the passives moved off its vias, the
 split pairs planned again) and builds its plan state on that board: copper the group's ends never read -- the group
@@ -15,10 +16,12 @@ import io
 import os
 
 
-def capture(base, src, dest, names, short, env, work, log=print):
+def capture(base, src, dest, names, short, env, work, log=print, room=None):
     """the capture of the bus SRC -> DEST (its nets `names`, `short` their run names) written to ENDS_CAPTURE as
     whole_ends.choose writes it -- the plan state and the settings `env` its fanout stage would run under -- from the
-    bus's base board `base`. Returns 0, or 2 where the board will not turn into the bus's frame"""
+    bus's base board `base`. `room`: the base with its row parts' passives where the group's preparation puts them,
+    on which a pair's room past its stubs' ends is read (route_bus). Returns 0, or 2 where the board will not turn
+    into the bus's frame"""
     import awx_settings
     import fanout_from_plan as fp
     import flow_frame as ff
@@ -57,8 +60,15 @@ def capture(base, src, dest, names, short, env, work, log=print):
                 fpcb.segments.append(Segment(pad.global_x, pad.global_y, pad.global_x + d_, pad.global_y + d_, 0.05,
                                              next((l_ for l_ in pad.layers if l_.endswith('.Cu')), 'F.Cu'), nid))
                 n_stub += 1
+        fpcb_room = None
+        if room is not None:
+            frame_r = os.path.join(work, 'frame_room.kicad_pcb')
+            if not ff.turn_file(room, frame_r, q, cx, cy):
+                fp.copy_pro(room, frame_r)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    fpcb_room = parse_kicad_pcb(frame_r)
         with contextlib.redirect_stdout(io.StringIO()):
-            st = fp.plan_state(fpcb, nets)
+            st = fp.plan_state(fpcb, nets, pair_room=fpcb_room)
         cap = awx_settings.req('ENDS_CAPTURE')
         name = ''.join(c if c.isalnum() or c in '_.-' else '_' for c in dest)
         whole_ends._capture(os.path.join(cap, name + '.ends.pkl'),

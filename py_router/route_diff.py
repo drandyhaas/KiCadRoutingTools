@@ -1176,6 +1176,8 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     # #1843: {P net id: the tightened rule area value a pair that has to
     # pass the area is built at} (`area_clearance.pair_gap_plan`)
     _area_gap_raise = {}
+    # ...and {P net id: the track_width minimum of such an area}
+    _area_width_raise = {}
 
     def _pair_build_gap(_pair, _pn, call_gap, run_clr, announce=True,
                         floor_only=False):
@@ -1951,11 +1953,19 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     # pads' span, at the area's value. Inert without such an area.
     from area_clearance import pair_gap_plan, keepouts_for
     _area_cfg1843 = getattr(config, 'area_clearance', None)
+    def _pair_plan_width(_p):
+        # the width the per-pair geometry below builds the pair at
+        _cw = (_pair_class_geometry(_p)[0]
+               if diff_pair_width_from_class and impedance is None else None)
+        return max(_cw if _cw is not None else config.track_width,
+                   _pair_geometry_inputs()['wfloor'] if _per_pair(_p) else 0.0)
+
     _area_plan = pair_gap_plan(
         _area_cfg1843, pcb_data, diff_pair_ids_to_route_set,
         lambda _p: (_pair_build_gap(_p, _p.p_net_name, config.diff_pair_gap,
                                     config.clearance, announce=False)
-                    if _per_pair(_p) else config.diff_pair_gap))
+                    if _per_pair(_p) else config.diff_pair_gap),
+        width_of=_pair_plan_width)
     if _area_plan:
         _extra_ko = keepouts_for(_area_cfg1843, pcb_data, _area_plan)
         if _extra_ko:
@@ -1963,15 +1973,27 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
                        + _extra_ko)
         for _row in _area_plan:
             if _row['how'] == 'widened':
-                _area_gap_raise[_row['p_net_id']] = max(
-                    _row['value'], _area_gap_raise.get(_row['p_net_id'], 0.0))
+                if _row['value'] is not None:
+                    _area_gap_raise[_row['p_net_id']] = max(
+                        _row['value'], _area_gap_raise.get(_row['p_net_id'], 0.0))
+                if _row['width'] is not None:
+                    _area_width_raise[_row['p_net_id']] = max(
+                        _row['width'], _area_width_raise.get(_row['p_net_id'], 0.0))
                 _per_pair_geometry, _rung_only = True, False
-            print(f"  #1843: diff pair {_row['pair']}: gap {_row['gap']:g} mm is below "
-                  f"rule '{_row['rule']}' ({_row['value']:g} mm) in rule area "
-                  f"'{_row['area']}' -- "
-                  + ("kept out of the area, at its own gap" if _row['how'] == 'around'
+            _short1843 = [_t for _t in (
+                (f"gap {_row['gap']:g} mm is below its clearance ({_row['value']:g} mm)"
+                 if _row['value'] is not None else None),
+                (f"its track is narrower than the track_width minimum "
+                 f"({_row['width']:g} mm)" if _row['width'] is not None else None)) if _t]
+            _built1843 = [_t for _t in (
+                (f"gap {_row['value']:g} mm" if _row['value'] is not None else None),
+                (f"track width {_row['width']:g} mm" if _row['width'] is not None else None))
+                if _t]
+            print(f"  #1843: diff pair {_row['pair']}: rule '{_row['rule']}' in "
+                  f"{_row['where']}: {' and '.join(_short1843)} -- "
+                  + ("kept out of the area, at its own geometry" if _row['how'] == 'around'
                      else f"the area lies on its pads' span, so it is built at "
-                          f"{_row['value']:g} mm for the run (its impedance changes)"))
+                          f"{' and '.join(_built1843)} for the run (its impedance changes)"))
 
     # Upfront layer swap optimization: analyze all diff pairs and apply beneficial swaps
     # BEFORE MPS ordering, so ordering sees correct segment layers
@@ -2200,6 +2222,8 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
                 # was omitted", the impedance guard lives here).
                 _w = _cw if diff_pair_width_from_class and impedance is None else None
                 _ew = max(_w if _w is not None else config.track_width, _wfloor)
+                # a rule area's track_width minimum the pair has to pass (#1843)
+                _ew = max(_ew, _area_width_raise.get(_pair.p_net_id, 0.0))
                 # the gap the --impedance solve above was synced to (#1630)
                 _eg = _pair_build_gap(_pair, _pn, config.diff_pair_gap, config.clearance)
                 geom = (round(_ew, 4), round(_eg, 4))
@@ -2802,7 +2826,7 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
                                diff_pair_ids_to_route):
         print(f"  WARNING: diff pair {_pg['pair']}: its P-to-N gap "
               f"({_pg['gap']:g} mm) is below rule '{_pg['rule']}' "
-              f"({_pg['value']:g} mm) in rule area '{_pg['area']}'; KiCad grades the "
+              f"({_pg['value']:g} mm) in {_pg['where']}; KiCad grades the "
               f"pair there at the area's value and a coupled pair is not widened "
               f"inside it (#1843)")
     cleanup_input_strip = _dp_cleanup.input_strip_segments
@@ -3267,7 +3291,13 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         summary['area_pair_gaps'] = []
         for _row in _area_plan:
             _e = {k: _row[k] for k in ('pair', 'rule', 'area', 'value', 'gap', 'how')}
-            _e['built_gap'] = _row['value'] if _row['how'] == 'widened' else _row['gap']
+            _e['built_gap'] = (_row['value'] if _row['how'] == 'widened'
+                               and _row['value'] is not None else _row['gap'])
+            if _row.get('width') is not None:
+                # the track_width minimum of the area, and whether the pair
+                # is built at it
+                _e['width'] = _row['width']
+                _e['built_width'] = _row['width'] if _row['how'] == 'widened' else None
             _e['routed'] = _row['pair'] in _done
             summary['area_pair_gaps'].append(_e)
     # #1760/#1761: likewise the copper inside a board keep-out RULE AREA that
@@ -3335,13 +3365,26 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     if _area1843 is not None:
         from area_clearance import neck_census, neck_lines
         _nm1843 = {_n: _nn.name for _n, _nn in pcb_data.nets.items()}
+        _id1843 = {_nn.name: _n for _n, _nn in pcb_data.nets.items()}
         _necks1843 = neck_census(pcb_data.segments, _area1843,
                                  lambda _n: _nm1843.get(_n, f"Net {_n}"),
-                                 _input_seg_keys1679)
+                                 _input_seg_keys1679,
+                                 full_width_of=lambda _nm, _l: (
+                                     config.get_net_track_width(_id1843[_nm], _l)
+                                     if _nm in _id1843 else None))
         for _ln in neck_lines(_necks1843):
             print(_ln)
         if _necks1843:
             summary['area_necks'] = _necks1843
+        # ...and every track it ships below a region's track_width minimum
+        from area_clearance import width_shortfall_census, width_shortfall_lines
+        _short1843 = width_shortfall_census(pcb_data.segments, _area1843,
+                                            lambda _n: _nm1843.get(_n, f"Net {_n}"),
+                                            _input_seg_keys1679)
+        for _ln in width_shortfall_lines(_short1843):
+            print(_ln)
+        if _short1843:
+            summary['area_width_shortfalls'] = _short1843
     # #857: what this run delivered below a requested size (route.py's
     # key), when it delivered anything there.
     from fab_tiers import narrowed_summary
@@ -3407,6 +3450,8 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
             'rule_area_keepouts': summary.get('rule_area_keepouts'),
             # #1843: JSON_SUMMARY['area_necks'] (absent without a neck)
             'area_necks': summary.get('area_necks'),
+            # #1843: JSON_SUMMARY['area_width_shortfalls'] (absent without one)
+            'area_width_shortfalls': summary.get('area_width_shortfalls'),
             # #1842: JSON_SUMMARY['via_span'] (None without a span)
             'via_span': summary.get('via_span'),
             # successful/failed only count pairs that were coupled-routed or
@@ -4216,8 +4261,11 @@ Examples:
                   f"(mm: {_classes}); diff-pair routing respects cross-class max(A,B). "
                   f"Override with --net-clearances.")
 
+    from progress_stages import line_callback
     batch_route_diff_pairs(args.input_file, args.output_file, net_names,
                 net_clearances=_net_clearances_map,
+                # (KRT_PROGRESS lines for a front-end running this as a child)
+                progress_callback=line_callback(),
                 quick=args.quick,
                 direction_order=args.direction,
                 ordering_strategy=args.ordering,

@@ -5,16 +5,9 @@
 pads' copper it overlaps. A mounting hole's paste-only pad is a custom polygon
 of ~800 edges, and every pad sample went through the scalar
 `check_drc._point_to_polys_distance` against all of them: most of a cold build
-(two minutes on a 1500-opening board). Two changes, both exact:
+(two minutes on a 1500-opening board).
 
-  A. `_polys_any_within` decides "is any sample within thr of the polygons" in
-     numpy. The inside test is `_point_in_poly`'s expression op for op; the
-     edge distance is the scalar's per-edge formula, and a sample whose vector
-     distance lies within `_POLYS_BAND` of the threshold is re-decided by the
-     scalar. Randomised against the scalar: polygons, samples on vertices and
-     edges, samples just inside and outside the threshold, degenerate edges,
-     several polygons, out-of-bounds samples, non-finite coordinates.
-  B. `_pad_overlaps` answers as the pre-change scalar test on overlapping,
+  B. `_pad_overlaps` answers as the pre-vector scalar test on overlapping,
      touching, disjoint and nested custom-polygon cases, both directions.
   C. the net index is also memoised on CONTENT: a replaced container or a
      fresh board object with the same geometry reuses it (same apertures, in
@@ -35,8 +28,7 @@ sys.path[:0] = [os.path.join(REPO, 'py_router'), TESTS]
 
 from synth import make_pad  # noqa: E402
 import paste_apertures as pa  # noqa: E402
-from check_drc import (_pad_perimeter_points, _point_to_polys_distance,  # noqa: E402
-                       point_to_pad_distance)
+from check_drc import _pad_perimeter_points, point_to_pad_distance  # noqa: E402
 
 failures = []
 
@@ -45,11 +37,6 @@ def check(label, ok, detail=''):
     print(f"  [{'ok' if ok else 'FAIL'}] {label}{(': ' + detail) if detail and not ok else ''}")
     if not ok:
         failures.append(label)
-
-
-def scalar_any(points, polys, thr, b, grow=0.0):
-    return any(pa._in_bounds(x, y, b, grow) and _point_to_polys_distance(x, y, polys) <= thr
-               for (x, y) in points)
 
 
 def old_overlaps(ap, pad):
@@ -77,87 +64,6 @@ def disc(cx, cy, r, n, rng=None, jitter=0.0):
         rr = r + (rng.uniform(-jitter, jitter) if rng else 0.0)
         out.append((cx + rr * math.cos(2 * math.pi * k / n), cy + rr * math.sin(2 * math.pi * k / n)))
     return out
-
-
-def bounds_of(polys, pad=0.5):
-    xs = [x for p in polys for x, _ in p]
-    ys = [y for p in polys for _, y in p]
-    return (min(xs) - pad, min(ys) - pad, max(xs) + pad, max(ys) + pad)
-
-
-def samples_near(rng, polys, n):
-    """Vertices, edge points, and points a hair either side of the edges."""
-    pts = []
-    for _ in range(n):
-        poly = rng.choice(polys)
-        i = rng.randrange(len(poly))
-        (x1, y1), (x2, y2) = poly[i], poly[(i + 1) % len(poly)]
-        kind = rng.random()
-        if kind < 0.2:
-            pts.append((x1, y1))
-        else:
-            t = rng.random()
-            x, y = x1 + t * (x2 - x1), y1 + t * (y2 - y1)
-            L = math.hypot(x2 - x1, y2 - y1) or 1.0
-            off = rng.choice([0.0, 1e-9, -1e-9, 1e-9 * (1 + 1e-12), 1e-3, -1e-3, rng.uniform(-0.2, 0.2)])
-            pts.append((x - (y2 - y1) / L * off, y + (x2 - x1) / L * off))
-    return pts
-
-
-def part_a():
-    print('A. _polys_any_within == the scalar, randomised')
-    rng = random.Random(962)
-    mism = 0
-    trials = 0
-    for trial in range(400):
-        npoly = rng.choice([1, 1, 2, 3])
-        polys = []
-        for _ in range(npoly):
-            nv = rng.choice([3, 4, 7, 40, 200, 900])
-            polys.append(disc(rng.uniform(-50, 50), rng.uniform(-50, 50), rng.uniform(0.3, 3.0),
-                              nv, rng, rng.choice([0.0, 0.2])))
-        if rng.random() < 0.2:                      # a repeated vertex: a degenerate edge
-            p = polys[0]
-            p.insert(1, p[1])
-        pts = samples_near(rng, polys, rng.choice([5, 40, 300]))
-        pts += [(rng.uniform(-60, 60), rng.uniform(-60, 60)) for _ in range(20)]
-        if rng.random() < 0.5:                      # the order must not matter
-            rng.shuffle(pts)
-        thr = rng.choice([1e-9, 0.0, 0.1 + 1e-9, 0.15])
-        b = bounds_of(polys, rng.choice([0.0, 0.5]))
-        grow = rng.choice([0.0, 0.1])
-        # one sample at a time too: decided per point, not only "any"
-        for chunk in (pts, pts[:1], pts[len(pts) // 2:]):
-            trials += 1
-            if pa._polys_any_within(chunk, polys, thr, b, grow) != scalar_any(chunk, polys, thr, b, grow):
-                mism += 1
-        for q in pts[:30]:
-            trials += 1
-            if pa._polys_any_within([q] * 50, polys, thr, b, grow) != scalar_any([q], polys, thr, b, grow):
-                mism += 1
-    check(f'{trials} random cases agree', mism == 0, f'{mism} mismatches')
-
-    sq = [(0.0, 0.0), (2.0, 0.0), (2.0, 2.0), (0.0, 2.0)]
-    many = [(-1.0 + 0.001 * k, 1.0) for k in range(3000)]
-    b = (-5.0, -5.0, 5.0, 5.0)
-    check('a sample exactly on an edge counts', pa._polys_any_within([(2.0, 1.0)] * 3000, [sq], 1e-9, b))
-    check('a sample 1e-9 outside an edge counts at thr 1e-9',
-          pa._polys_any_within([(2.0 + 1e-9, 1.0)] * 3000, [sq], 1e-9, b)
-          == scalar_any([(2.0 + 1e-9, 1.0)], [sq], 1e-9, b))
-    check('a sample 2e-9 outside does not', not pa._polys_any_within([(2.0 + 2e-9, 1.0)] * 3000, [sq], 1e-9, b))
-    check('samples outside the bounds are ignored', not pa._polys_any_within(many, [sq], 1e-9, (5.0, 5.0, 6.0, 6.0)))
-    check('no samples', not pa._polys_any_within([], [sq], 1e-9, b))
-    nan = [(float('nan'), 1.0)] + [(1.0, 1.0)] * 3000
-    check('a NaN sample falls out of the bounds like _in_bounds', pa._polys_any_within(nan, [sq], 1e-9, b))
-    bad = [sq[:3] + [(float('inf'), 2.0)]]
-    pts = [(0.5, 0.5)] * 3000
-    check('a non-finite vertex takes the scalar',
-          pa._polys_any_within(pts, bad, 1e-9, b) == scalar_any(pts, bad, 1e-9, b))
-    far = [[(x + 2e4, y) for x, y in sq]]
-    pts = [(2e4 + 2.0 + 1e-9, 1.0)] * 3000
-    check('huge coordinates take the scalar',
-          pa._polys_any_within(pts, far, 1e-9, (-3e4, -3e4, 3e4, 3e4))
-          == scalar_any(pts, far, 1e-9, (-3e4, -3e4, 3e4, 3e4)))
 
 
 def poly_aperture(poly):
@@ -320,7 +226,6 @@ def part_d():
 
 
 if __name__ == '__main__':
-    part_a()
     part_b()
     part_c()
     part_d()

@@ -16,7 +16,8 @@ route_grouped:
    differ there or the coupling is paid for), and every stage plans round the other buses' lanes as they publish them
    (joint_lanes) in the buses' STANDING ORDER (standing_order): of two buses the later plans round the earlier one's
    planned lanes, the earlier round the later one's only once they are laid. A bus whose process ends is said ended
-   right away, so no other waits for it.
+   right away, so no other waits for it. A net several of the buses would lay is one bus's lane, by the same rule
+   in every bus's process (GROUP_BUSES, route_bus.lane_owners).
 4. MERGED (merge): OUT is the first bus's board with every other bus's nets' copper from that bus's own board -- those
    it routed and those it put back as they came --, every routed net protected. Each DRC violation between two buses'
    nets, or between a bus's net and another, is named (conflicts.json); another net's copper in one is given back to
@@ -75,7 +76,9 @@ def _bus_argv(board, out, bus, k, rounds, inproc, feedback_rounds, sizes):
         argv.append('--inproc')
     if feedback_rounds:
         argv += ['--feedback-rounds', str(feedback_rounds)]
-    for name, v in sorted(sizes.items()):
+    # (the sizes a bus's process takes: a group's without its own record of its rule regions, route_bus.step_sizes)
+    import route_bus as rb
+    for name, v in sorted(rb.step_sizes(sizes).items()):
         argv += ['--' + name.replace('_', '-'), str(v)]
     return argv
 
@@ -430,6 +433,15 @@ def protect_laid(board, out, log=print):
 # the group's ends, as its buses' runs take them
 GROUP_SET = {'GROUP_LAYERS': 'free'}
 
+# THE GROUP'S BUSES, as every bus's process takes them (route_bus.group_buses): a net that more than one bus of the
+# group would lay as a lane is one bus's, and each process says which by the same rule (route_bus.lane_owners)
+GROUP_BUSES = 'GROUP_BUSES'
+
+
+def buses_setting(buses):
+    """{GROUP_BUSES: `buses` [(src, dest)] as a bus's process reads them}"""
+    return {GROUP_BUSES: json.dumps([list(b_) for b_ in buses])}
+
 
 def _capture_all(jobs, files, log, src=None):
     """`jobs` (_bus_job's: each bus by itself, ENDS_ONLY, ENDS_CAPTURE) run at the same time, each STOPPED as soon as
@@ -476,7 +488,7 @@ ENDS_NO_ROOM = 7
 
 
 def route_grouped(board, out, buses, k=None, rounds=4, inproc=False, log=print, json_out=None, feedback_rounds=0,
-                  t0=None, start=None, rungs_below=None, capture_board=None, **sizes):
+                  t0=None, start=None, rungs_below=None, capture_board=None, whole=None, **sizes):
     """The buses off one array routed from THE GROUP'S ENDS (awx/group_ends.py): each bus's ends model
     captured by itself on `board` (work/caps, _capture_all), every bus's ends chosen in ONE model and the arrays
     fanned out once as chosen (work/group, its log work/group.log), then every bus routed negotiated on that field
@@ -493,7 +505,9 @@ def route_grouped(board, out, buses, k=None, rounds=4, inproc=False, log=print, 
     (group_ends --rungs-below) -- nothing routed, the summary's `ends` {exit: ENDS_NO_ROOM} for the escalation to
     answer from that end. `capture_board`: the board the buses' ends models are captured on, where it is not
     `board` -- the group's escalation's, a kept board with these buses' arrays bare (route_bus._bare_arrays); the
-    model's menus, the field and the lay are on `board`. Returns (exit code, grade lines)"""
+    model's menus, the field and the lay are on `board`. `whole`: every bus of the group `buses` are of, where they
+    are some of it (a rung that routes the buses that failed again, the others kept): which bus lays a net several
+    of the group's would is read off the whole group (GROUP_BUSES). Returns (exit code, grade lines)"""
     from copy_board import copy_board
     work = out[:-len('.kicad_pcb')] + '.bus'
     caps = os.path.join(work, 'caps')
@@ -504,8 +518,9 @@ def route_grouped(board, out, buses, k=None, rounds=4, inproc=False, log=print, 
     log(f'route_bus: {len(buses)} bus{"" if len(buses) == 1 else "es"} off {buses[0][0]} from the group\'s ends -- '
         + ', '.join(b[1] for b in buses))
     bus_events.emit('capture', 'start', group=buses[0][0], bus=None, buses=[f'{s}:{d}' for s, d in buses])
+    of_group = buses_setting(whole or buses)
     got = _capture_all([_bus_job(work, 'capture', b, capture_board or board,
-                                 {**_env0(), 'ENDS_ONLY': '1', 'ENDS_CAPTURE': caps},
+                                 {**_env0(), **of_group, 'ENDS_ONLY': '1', 'ENDS_CAPTURE': caps},
                                  k, 1, inproc, feedback_rounds, sizes) for b in buses],
                        {b[1]: os.path.join(caps, name_of(b[1]) + '.ends.pkl') for b in buses}, log, src=buses[0][0])
     if not all(got.values()):
@@ -554,7 +569,8 @@ def route_grouped(board, out, buses, k=None, rounds=4, inproc=False, log=print, 
         r_out = out if R == 1 else os.path.join(work, f'round{r}.kicad_pcb')
         r_json = json_out if R == 1 else os.path.join(work, f'round{r}.summary.json')
         code, grades = route_on_field(board, os.path.join(group, 'shared_field.kicad_pcb'), r_out, buses, k, 1, inproc,
-                                      log, r_json, feedback_rounds, t0=t0, settings={'GROUP_ENDS': group}, **sizes)
+                                      log, r_json, feedback_rounds, t0=t0,
+                                      settings={'GROUP_ENDS': group, **of_group}, **sizes)
         if R == 1:
             return code, grades
         try:
@@ -699,6 +715,40 @@ def standing_order(field, dests, src=None):
     return ordered(dests, n_, near, room)
 
 
+def tell_crossings(group, buses, offset=0, log=print):
+    """EACH BUS'S CROSSINGS AS ITS TWO READERS COUNT THEM, told once the buses `buses` [(src, dest)] of the group's
+    ends in `group` (its directory) have run: the ends' own count of the bus's lanes out of order (group.json, the
+    bus's 'crossings': the lattice's, two of its lanes out of order on one layer) beside the count its lanes' solve
+    reads -- its frame's inverted pairs, on whatever layers, the bus's first solve's among the step's events from
+    byte `offset` on (whole_solve's 'solve' 'end': the first solve is the whole bus's).
+    A line a bus, to `log` and at the end of the group's own log (GROUP.log). The ends choose each lane's ends by
+    what they count; where the lanes' frame then reads many times that, the ends were chosen blind to it -- an end
+    turned away from the source rides round its part and crosses every lane between, and the ends count none of
+    those. Told only: nothing reads the lines back, and no end and no lane is laid differently for them. Returns the
+    lines"""
+    import group_ends
+    gdir = os.path.abspath(group)
+    gj = os.path.join(gdir, 'group.json')
+    gb = (json.load(open(gj)).get('buses') or {}) if os.path.isfile(gj) else {}
+    first, path = {}, awx_settings.get(bus_events.ENV)
+    for ev in (bus_events.read(path, offset)[0] if path else ()):
+        if ev.get('stage') == 'solve' and ev.get('kind') == 'end' and ev.get('crossings') is not None:
+            first.setdefault(ev.get('bus'), ev['crossings'])
+    lines = []
+    for src, dest in buses:
+        ends, n = (gb.get(group_ends.bus_key(dest)) or {}).get('crossings'), first.get(f'{src}:{dest}')
+        lines.append(f'  {dest}: its lanes\' crossings -- the ends count '
+                     + ('none of their own' if ends is None else str(ends))
+                     + ('; its lanes\' solve built no frame' if n is None
+                        else f'; its lanes\' solve reads {n} pair(s) out of order in its frame, on whatever layers'))
+    for ln in lines:
+        log(ln)
+    if os.path.isfile(gdir + '.log'):
+        with open(gdir + '.log', 'a', encoding='utf-8') as f:
+            f.write(''.join(ln + '\n' for ln in lines))
+    return lines
+
+
 def route_on_field(board, field, out, buses, k=None, rounds=4, inproc=False, log=print, json_out=None,
                    feedback_rounds=0, t0=None, settings=None, **sizes):
     """The buses `buses` [(src, dest)] routed negotiated on the shared field `field` (the group's model's, from
@@ -721,13 +771,18 @@ def route_on_field(board, field, out, buses, k=None, rounds=4, inproc=False, log
         f'  every bus on the shared field, negotiated (meeting in {os.path.relpath(jd, os.path.dirname(out))}); '
         f'where two buses\' plans cross, the later of {", ".join(ordr)} plans round the earlier')
     jobs = [_bus_job(work, phase, b, field,
-                     {**_env0(), **({} if one else {'JOINT_DIR': jd, 'JOINT_PEERS': ','.join(dests),
-                                                    'JOINT_ORDER': ','.join(ordr)}),
+                     {**_env0(), **buses_setting(buses),
+                      **({} if one else {'JOINT_DIR': jd, 'JOINT_PEERS': ','.join(dests),
+                                         'JOINT_ORDER': ','.join(ordr)}),
                       **(settings or {})},
                      k, rounds, inproc, feedback_rounds, sizes)
             for b in buses]
+    ev0 = awx_settings.get(bus_events.ENV)
+    ev0 = os.path.getsize(ev0) if ev0 and os.path.isfile(ev0) else 0    # (the step's events so far: the buses' follow)
     bus_events.emit('route', 'start', group=src, bus=None, buses=[f'{src}:{d}' for d in dests], negotiated=not one)
     codes = _run_all(jobs, log, ended=lambda d: open(os.path.join(jd, f'{d}.finished'), 'w').close(), src=src)
+    if (settings or {}).get('GROUP_ENDS'):
+        tell_crossings(settings['GROUP_ENDS'], buses, ev0, log)
 
     # 4. merged
     boards = [_bus_out(work, phase, b) for b in buses]

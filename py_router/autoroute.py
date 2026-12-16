@@ -85,7 +85,9 @@ congestion before the router starts:
   6. route         route.py over every net with the poured nets and rails as
                    power nets, a first pass that keeps signals off the planes,
                    on the 0.1 mm grid when every fine-pitch part's escapes
-                   end on it, else on 0.05 mm, deeper rip-up on
+                   end on it (read off the board each fanout wrote, whatever
+                   its method: fanout_tips_off_grid), else on 0.05 mm,
+                   deeper rip-up on
                    congested boards, and leave to rip the stubs of any pair
                    route_diff could not couple; up to two further passes on the result
                    while nets are left open, which may cross the planes at
@@ -2369,23 +2371,29 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
                       'from its pads')
 
     # 3b. the grid the board routes on: the coarse one when every fine-pitch
-    # part's escapes end on it, else the fine one
+    # part's escapes end on it, else the fine one -- read off the board each
+    # fanout wrote (fanout_tips_off_grid), whatever its method, and off what
+    # its summary says besides
     if a.get('lattice_parts'):
         off, unsaid = [], []
         for f in fans:
             if f['ref'] in a['lattice_parts']:
                 og = (f['best'] or {}).get('off_grid')
-                if og is None:
+                seen = fanout_tips_off_grid(f['input'], f['best']['out'], [f['ref']], GRID_COARSE) \
+                    if f['best'] else None
+                if seen is None:
+                    seen = og           # (a board not read: what the step said, where it said it)
+                if seen is None:
                     unsaid.append(f['ref'])
                 else:
-                    off += og
+                    off += [k for k in dict.fromkeys(list(seen) + list(og or ())) if k not in off]
         parts_ = ', '.join(a['lattice_parts'])
         if off or unsaid:
             a['grid'] = GRID_FINE
             ch.decide('route', False, (f"{len(off)} escape(s) end off the {GRID_COARSE:g} mm "
                                       f"grid ({', '.join(off[:6])})" if off else
-                                      f"no fanout of {', '.join(unsaid)} says where its "
-                                      f"escapes end") + f": the board routes on {GRID_FINE:g} mm")
+                                      f"no fanout of {', '.join(unsaid)} left a board to read "
+                                      f"where its escapes end off") + f": the board routes on {GRID_FINE:g} mm")
         else:
             ch.decide('route', True, f"every escape of {parts_} ends on the "
                                     f"{GRID_COARSE:g} mm grid: the board routes on it")
@@ -2444,6 +2452,45 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
             rip, reroute = pair_step_followups(ch, a, pair_in, out, s, before, pairs=pairs)
 
     return route_passes(ch, a, L, costs, effort_factor, rip=rip, reroute=reroute)
+
+
+def fanout_tips_off_grid(before, after, refs, grid):
+    """THE TIPS A FANOUT LEFT OFF THE GRID, read off the board it wrote: each
+    end of a track the step laid on AFTER (its copper less BEFORE's) that no
+    other copper of its net meets -- the ends the route step takes the nets
+    on from (qfn_fanout.copper_tips) -- off GRID, named 'REF.PAD' by the pad
+    of its net on a part of REFS nearest it (qfn_fanout.tip_names). The
+    board, not the step's summary: a fanout that ends its escapes off the
+    grid and does not say so (a method with no such report) routes the
+    board on the grid all the same, every tip reached by a connector the
+    route step cannot know is clear. None where a board cannot be read."""
+    import collections
+    import qfn_fanout as QF
+    from kicad_parser import parse_kicad_pcb
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            pa, pb = parse_kicad_pcb(before), parse_kicad_pcb(after)
+    except Exception as e:                                          # noqa: BLE001
+        print(f"AUTOROUTE: the escapes' ends of {', '.join(refs)} not read ({type(e).__name__}: {e})",
+              file=sys.stderr)
+        return None
+
+    def key(p, s):
+        a_ = (round(s.start_x, 4), round(s.start_y, 4))
+        b_ = (round(s.end_x, 4), round(s.end_y, 4))
+        return (p.nets[s.net_id].name if s.net_id in p.nets else '', s.layer, min(a_, b_), max(a_, b_))
+    had = collections.Counter(key(pa, s) for s in pa.segments if not getattr(s, 'graphic', False))
+    new = []
+    for s in pb.segments:
+        if getattr(s, 'graphic', False):
+            continue
+        k = key(pb, s)
+        if had[k] > 0:
+            had[k] -= 1
+        else:
+            new.append(s)
+    tips = [t for t in QF.copper_tips(pb, new) if not QF.on_grid(t[1], grid)]
+    return QF.tip_names(pb, tips, refs)
 
 
 def rung_grazes(summary):

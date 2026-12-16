@@ -423,6 +423,64 @@ Rules on one area are read together, so one room can set both a clearance
 and a width; a room's width is not routed to when a later `track_width` rule
 asks for a wider track.
 
+**A part's courtyard as a rule area.** A clearance or `track_width` rule
+whose condition is one courtyard predicate on A, or an OR of them --
+`(rule "bga" (layer outer) (constraint track_width (min 0.1016mm)) (constraint clearance (min 0.1016mm)) (condition "A.insideCourtyard('U1')"))`,
+the usual way a board states its fan-out sizes under one part -- is routed
+to the same way: each courtyard the rule names is a region of the reader
+above, on every copper layer the rule's `(layer ...)` clause leaves (KiCad
+binds an item whose copper overlaps the courtyard whatever layer it is on).
+`insideCourtyard()` / `intersectsCourtyard()` read both of the part's
+courtyards, `insideFrontCourtyard()` the one on its own side,
+`insideBackCourtyard()` the other. Everything said of a rule area holds:
+the composed keep-outs, the ring and the track split of a tightened region,
+the pair plan, the passes that price a pair, the neck to a narrower width.
+The outlines are read from the board file's courtyard drawings. Courtyard
+regions that read alike -- the same layers and values, and no other clearance
+or `track_width` rule between their rules in the file, as with one "fan-out"
+rule per part -- are composed as ONE region of all their outlines, so each
+keep-out is stamped once for them rather than once per part. A condition
+with any other term, or a negated one, is not routed to and is reported.
+
+**A track_width minimum above the run's width.** Where a region's
+`track_width` rule sets a `min` above a width the run draws -- the rule above
+under a chain routing at 0.1 mm -- a track of the run is drawn AT that
+minimum inside the region and at its own width outside: the region's
+keep-outs reserve the wider track (out to the ring a tightened region
+keeps), the track is split where it leaves the region's split zone, and
+each piece inside is widened. The per-route width pass does it for a
+single-ended route; the cleanup pipeline and the end-of-run pass do it for
+whatever else the run laid (a tap, a rescue, a pair's connector), and the
+smoothing pass checks a shortcut there at the width it will be drawn at.
+That copper was laid with no wider track reserved, so a piece of it is
+widened only where it keeps its clearance from every other net's copper at
+the minimum, as KiCad grades it (a shortfall inside KiCad's DRC epsilon is
+no reason to ship the piece narrow); one that would not stays at its width, as the console says. A track
+already narrower than the width the run draws its net at was necked to keep
+a clearance and stays as it is, as does locked and input copper. Every
+track the run ships below a region's minimum (rule, net, layer, count) is
+listed in JSON_SUMMARY `area_width_shortfalls`: KiCad grades each as a
+track_width error. This
+holds for a rule area's rule as for a courtyard's. A coupled pair is laid
+at one width as at one gap, so a pair that has to pass such a region is
+built at the minimum for the run (`area_pair_gaps` rows carry `width` /
+`built_width`), and one that need not is kept out of it. A minimum is not
+routed to when a later `track_width` rule caps a track below it.
+
+**Fan-outs.** `bga_fanout.py` and `qfn_fanout.py` space an escape at one
+clearance and draw it at one width, so they compose over a rule region as
+over a layer rule, tighten-only: where the part's pads stand in a region on
+an escape layer -- its own courtyard, under such a rule -- the escape (and a
+BGA's plane drops) is spaced at the region's clearance where that is above
+the run's and drawn at its `track_width` minimum, said per rule on the
+console. The QFN lattice (`--method lattice`, and `auto` on a board with
+inner layers) lays a part's lanes on every copper layer at one clearance and
+one width too: it reads the regions the pads of the part and of the partners
+it lays with it stand in, on any copper layer, and no rung of its ladder
+draws a track below the minimum. A region that relaxes the clearance leaves a fan-out at the class
+values (the wider side), unless it is a rule area holding the whole ball
+field on every layer (above).
+
 A neck is the board's own rule, so it is allowed under every
 `--escalation` policy (`off` included) and is not a narrowing below a
 request: the shipped-width reports (power widths, impedance and class widths,
@@ -690,9 +748,12 @@ measured on kicad-cli 10.0.6. Such a rule is then not NOT GRADED. A rule whose
 condition is not read otherwise, or whose courtyard terms do not confine it to
 the part (`!A.insideCourtyard('U1')` binds a via outside that part,
 `A.insideCourtyard('U1') || A.NetName == 'X'` X's via anywhere), is listed as one
-that MAY relax, with the nets its other terms do not rule out. No routing step
-applies a courtyard-scoped rule: the router routes that copper at the class
-value. The end-of-step via grades (the per-rule lines above and
+that MAY relax, with the nets its other terms do not rule out. A clearance or
+`track_width` rule whose condition is courtyard predicates on A alone is routed
+to by position (see "A part's courtyard as a rule area" above); no routing step
+applies a courtyard-scoped rule of another kind (a via size, a ring) or with
+another term: the router routes that copper at the class value. The end-of-step
+via grades (the per-rule lines above and
 `board_setup_vias`) and the DRC writeback do read such a rule by position, as
 check_drc does (#1972). A via inside the courtyard is graded at the rule and is
 not named under the Board Setup minimum. The writeback lowers
@@ -1094,7 +1155,10 @@ that is best for it alone, and on a crowded board the ways close regions on one 
 together some stay open whatever the order. With the variable set, `route.py` first finds whole routes for the run's
 signal nets with one another in view (`py_router/plan_together.py`): every net's route is priced for the ground it
 shares with the others' and found again while it shares any, the price of sharing rising round by round, until the
-routes stand clear of one another. The plan reads a via's keep-out one way, whichever net the via is of: a place at
+routes stand clear of one another. Where the board has a rule region -- a `.kicad_dru` clearance or track_width rule
+scoped by a rule area or by a part's courtyard, above -- the plan spaces its routes at the region's values inside it
+and within its ring, as the search does: the planned nets' own copper, the ground two routes dispute and the judge of
+what is kept all read the region. The plan reads a via's keep-out one way, whichever net the via is of: a place at
 exactly the reach -- a track there stands exactly the clearance off the via -- is open, so a track takes the way
 between two vias two reaches apart (the router's own search reads a via a quarter of a grid step wider, for its
 diagonal steps). Copper standing off the grid -- a via, a track's end, a pad's corner -- also closes both places of

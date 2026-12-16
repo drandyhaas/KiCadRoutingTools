@@ -133,6 +133,32 @@ else a conservative model), never to a pour that is not really there. Input,
 locked and sense-held copper is never removed. The log says
 `Pour-redundant tracks (end of run): removed N segment(s) ...`.
 
+Two rules keep it from opening what the plane finalize joined:
+
+- **Graded on the fill without the track.** Every model the removal is held
+  to is the fill of the board *without* the copper it takes -- the fill the
+  finalize reads when it finds a pad on a pinched fill island and ties it by
+  track. Where a higher-priority pour of another net covers the track's path,
+  that pour is carved round the track, and the carved corridor is fill of the
+  track's own pour along it: on the board that still has the track, the
+  track's own corridor joins its ends. Without it the higher pour fills the
+  corridor and the pad is cut off again.
+- **Never the plane finalize's copper.** The step records its board's copper,
+  by value, as the finalize begins and ends, after the reconciliation and
+  before its end-of-run passes; what the finalize lays (its pad repair, region
+  joins, oracle welds), what the reconciliation lays on the nets the finalize
+  handed it in custody, and what the re-audits after it lay is never taken.
+  The log line adds `kept the N the plane finalize laid`.
+- **Necks don't count.** A removal also holds only where the pour joins the
+  track's ends with one more routing channel (the step's clearance plus half
+  its track width) carved beside every foreign item: in a via field the pour
+  joins through necks between the vias, and a later step's route through the
+  corridor a pruned track leaves severs them.
+- **Nothing while the step leaves a net open.** No track is pruned in a step
+  that leaves one of its own nets (its `--nets`) open -- a single net not
+  joined, a multipoint net's pads short -- since a later step routes it
+  across the pour. The log says which nets held it back.
+
 ## AI-Powered Power Net Analysis
 
 Use the `/analyze-power-nets` Claude Code skill for AI-powered datasheet lookup and component analysis. This is the recommended approach as it catches mislabeled power pins and provides current-based track width recommendations.

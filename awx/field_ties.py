@@ -1147,29 +1147,36 @@ def lay_beneath(board, arrays, skip=(), log=None):
     return out
 
 
-def rails_before(pcb, parts, lanes):
+def rails_before(pcb, parts, lanes, first=()):
     """the pads lay_rails ties: of each PACK -- a part none of `parts` with a pad on one of `lanes` (net names): a
     pull, a termination, a series part a bus's lane ends on, as route_bus._packs reads them -- each surface pad on a
     net poured on none of the pad's own layers (it reaches its pour by a via and nothing else), with another pad,
-    that no copper of its net joins yet (joined)"""
+    that no copper of its net joins yet (joined); and of the pads `first` ['REF.PAD'] -- those a lay before this
+    one taught: the poured nets' pads of a pocket its lanes left with fewer ways out than pads (pocket_ways,
+    route_bus._pocket_ties) -- each that is such a pad too, whatever its part"""
     poured = collections.defaultdict(set)
     for z in pcb.zones or ():
         if z.net_id:
             poured[z.net_id].add(z.layer)
     lanes = set(lanes)
     packs = {p.component_ref for f in pcb.footprints.values() for p in f.pads if p.net_name in lanes} - set(parts)
-    got = []
-    for r in sorted(packs):
-        for p in pcb.footprints[r].pads:
-            n = p.net_id
-            if not n or p.net_name in lanes or not poured.get(n) or p.drill or p.pad_type == 'np_thru_hole' \
-                    or '*.Cu' in p.layers or poured[n] & set(p.layers) or len(pcb.nets[n].pads) < 2 or joined(pcb, p):
-                continue
-            got.append(p)
+
+    def rail(p):
+        n = p.net_id
+        return bool(n) and p.net_name not in lanes and bool(poured.get(n)) and not p.drill \
+            and p.pad_type != 'np_thru_hole' and '*.Cu' not in p.layers and not poured[n] & set(p.layers) \
+            and len(pcb.nets[n].pads) >= 2 and not joined(pcb, p)
+    got = [p for r in sorted(packs) for p in pcb.footprints[r].pads if rail(p)]
+    seen = {id(p) for p in got}
+    for key in sorted(set(first)):
+        r, _dot, num = key.rpartition('.')
+        f = pcb.footprints.get(r)
+        got += [p for p in (f.pads if f is not None and r not in parts else ())
+                if str(p.pad_number) == num and id(p) not in seen and rail(p)]
     return got
 
 
-def lay_rails(board, parts, lanes, log=None):
+def lay_rails(board, parts, lanes, log=None, first=()):
     """THE PACKS' RAIL PADS TIED BEFORE THE LANES, on `board` in place: each pad of rails_before -- a pull-up's supply
     pad, its rail poured on an inner layer alone -- given a dog-bone: a track on its own layer from the pad to a via of
     its net beside it, the via standing on its rail's pour. Tied after the lanes (lay_after), it was too late: a pull
@@ -1177,6 +1184,10 @@ def lay_rails(board, parts, lanes, log=None):
     via place left -- the pass then tied two such pads to EACH OTHER, an island no pour reached, and the rail shipped
     open at both. Laid here, the via is the board's copper to the ends and to every bus's lanes, which go round it,
     and it is handed on with the board.
+    ...AND THE PADS A LAY BEFORE THIS ONE TAUGHT (`first` ['REF.PAD'], rails_before): the poured nets' pads of a
+    pocket the lanes left over-full -- a row of capacitors in one strip of their layer, the lanes of every other
+    layer under the row: with the lanes laid no via of theirs had a place within the strip at any rung, and tied
+    here each has the place beside its pad.
 
     A via site is tried round the pad, nearest first and away from the part's other pads first: clear of every other
     net's copper on every layer (braid.build_obstacles), of the board's gates (copper_gates), of every other hole by
@@ -1191,7 +1202,7 @@ def lay_rails(board, parts, lanes, log=None):
     from shapely.geometry import Point, Polygon
     t0 = time.time()
     a = _load(board)
-    pads = rails_before(a, parts, lanes)
+    pads = rails_before(a, parts, lanes, first)
     if not pads:
         return None
     R = _rules.active()
@@ -1276,6 +1287,10 @@ def lay_rails(board, parts, lanes, log=None):
         log(f'  the packs\' rail pads tied before the lanes: {len(tied)} of {len(pads)} (a via of its rail beside each, '
             f'its pour an inner layer\'s alone): {", ".join(tied) or "none"}'
             + (f'; no via place: {", ".join(out["left"])}' if out['left'] else '') + f' ({out["secs"]:.1f} s)')
+        taught = sorted(set(first) & set(map(name, pads)))
+        if taught:
+            log(f'  ...of them the pads of the pockets the lay before left with fewer ways out than pads: '
+                f'{", ".join(k_ + (" (tied)" if k_ in tied else " (no via place)") for k_ in taught)}')
     return out
 
 

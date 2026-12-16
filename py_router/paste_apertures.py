@@ -470,110 +470,85 @@ def _pad_overlaps(ap: PasteAperture, pad) -> bool:
     # cost 38 s per footprint (32.7 M point-segment distances), once per
     # route step's every board load.
     ab = ap.bounds
+    if _in_bounds(pad.global_x, pad.global_y, ab) and \
+            aperture_distance(pad.global_x, pad.global_y, ap) <= 1e-9:
+        return True
     n = max(8, int(max(pad.size_x, pad.size_y) / 0.05) + 1)
-    ap_polys = getattr(ap.shape_pad, 'polygons', None) if ap.shape_pad is not None else None
-    if ap_polys:
-        # A custom-polygon opening: `aperture_distance` is max(0, the polygon
-        # distance), so `<= 1e-9` is the polygon distance `<= 1e-9`.
-        pts = [(pad.global_x, pad.global_y)] + _pad_perimeter_points(pad, n)
-        if _polys_any_within(pts, ap_polys, 1e-9, ab):
+    pts = [(px, py) for (px, py) in _pad_perimeter_points(pad, n) if _in_bounds(px, py, ab)]
+    if ap.shape_pad is not None and _many_edges(ap.shape_pad):
+        # (a polygon opening of many sides: the samples asked together, as
+        # point_to_pad_distance answers each -- _pad_points_within)
+        if _pad_points_within(pts, ap.shape_pad, 1e-9):
             return True
     else:
-        if _in_bounds(pad.global_x, pad.global_y, ab) and \
-                aperture_distance(pad.global_x, pad.global_y, ap) <= 1e-9:
-            return True
-        for (px, py) in _pad_perimeter_points(pad, n):
-            if _in_bounds(px, py, ab) and aperture_distance(px, py, ap) <= 1e-9:
+        for (px, py) in pts:
+            if aperture_distance(px, py, ap) <= 1e-9:
                 return True
     reach = ap.width / 2.0 if ap.shape_pad is None else 0.0
     pb = _pad_copper_bounds(pad)
-    pad_polys = getattr(pad, 'polygons', None)
-    if pad_polys:
-        return _polys_any_within(_boundary_samples(ap), pad_polys,
-                                 reach + 1e-9, pb, reach)
-    for (vx, vy) in _boundary_samples(ap):
-        if _in_bounds(vx, vy, pb, reach) and \
-                point_to_pad_distance(vx, vy, pad) <= reach + 1e-9:
+    pts = [(vx, vy) for (vx, vy) in _boundary_samples(ap) if _in_bounds(vx, vy, pb, reach)]
+    if _many_edges(pad):
+        return _pad_points_within(pts, pad, reach + 1e-9)
+    for (vx, vy) in pts:
+        if point_to_pad_distance(vx, vy, pad) <= reach + 1e-9:
             return True
     return False
 
 
-#: Below this many point x edge pairs the scalar loop is cheaper than numpy.
-_POLYS_VECTOR_MIN = 2048
-#: The vector distance may differ from the scalar one by rounding only (a few
-#: ULP of the coordinates). Points whose vector distance lies within this band
-#: of the threshold are re-decided by the scalar itself.
-_POLYS_BAND = 1e-10
-#: Coordinates beyond this (mm) leave the band's few-ULP argument; scalar.
-_POLYS_MAX_COORD = 1e4
+#: A custom pad of at least this many polygon sides has its samples measured
+#: together (`_pad_points_within`); below it, one at a time.
+_MANY_EDGES = 64
 
 
-def _polys_any_within(points, polys, thr, b, grow=0.0) -> bool:
-    """Is `check_drc._point_to_polys_distance(x, y, polys) <= thr` for any point
-    with `_in_bounds(x, y, b, grow)`?
+def _many_edges(pad) -> bool:
+    polys = getattr(pad, 'polygons', None)
+    return bool(polys) and sum(len(p) for p in polys) >= _MANY_EDGES
 
-    The same answer as testing each point with the scalar, decided in numpy:
-    - the inside test is `_point_in_poly`'s expression, op for op, so it is
-      bit-identical (a point inside any polygon has distance 0);
-    - the min edge distance uses `check_drc._pt_edges_d2`, the scalar's
-      per-edge formula. It squares with a multiply where the scalar uses
-      `**2`, so it can differ by rounding: a point whose vector distance is
-      within `_POLYS_BAND` of `thr` is decided by the scalar itself.
-    """
-    from check_drc import _point_to_polys_distance, _pt_edges_d2
-    import numpy as np
-    rings = [r for r in polys if len(r) >= 1]
-    n_edges = sum(len(r) for r in rings)
-    if len(points) * n_edges < _POLYS_VECTOR_MIN:
-        return any(_in_bounds(x, y, b, grow) and _point_to_polys_distance(x, y, polys) <= thr
-                   for (x, y) in points)
-    P = np.asarray(points, dtype=np.float64).reshape(-1, 2)
-    # `_in_bounds`, the same comparisons on the same values.
-    g = grow + 1e-6
-    keep = ((b[0] - g <= P[:, 0]) & (P[:, 0] <= b[2] + g)
-            & (b[1] - g <= P[:, 1]) & (P[:, 1] <= b[3] + g))
-    idx = np.nonzero(keep)[0]
-    if not len(idx):
+
+def _pad_points_within(pts, pad, thr: float, chunk: int = 512) -> bool:
+    """Is any of the points within `thr` (> 0) of custom pad `pad`'s copper --
+    `check_drc.point_to_pad_distance(x, y, pad) <= thr` for some point -- with
+    exactly that function's answer?
+
+    The pad's polygons are read with numpy, a chunk of points at once: inside
+    one (the even-odd test `check_drc._point_in_poly` makes, step by step) is
+    distance 0; else the least distance to a side, by the formula of
+    `geometry_utils.point_to_segment_distance`. Where that reading stands
+    within a hair (1e-7 mm, ten million times the rounding either can carry)
+    of `thr`, the point is asked of point_to_pad_distance itself, so no answer
+    turns on how the two round."""
+    if not pts:
         return False
-    P = P[idx]
-    V = np.concatenate([np.asarray(r, dtype=np.float64).reshape(-1, 2) for r in rings])
-    if (not math.isfinite(thr) or not np.isfinite(P).all() or not np.isfinite(V).all()
-            or np.abs(P).max() > _POLYS_MAX_COORD or np.abs(V).max() > _POLYS_MAX_COORD):
-        return any(_point_to_polys_distance(points[int(i)][0], points[int(i)][1], polys) <= thr
-                   for i in idx)
-    X = P[:, 0][:, None]
-    Y = P[:, 1][:, None]
-    inside = np.zeros(len(P), dtype=bool)
-    for r in rings:
-        R = np.asarray(r, dtype=np.float64)
-        xi = R[:, 0][None, :]
-        yi = R[:, 1][None, :]
-        xj = np.roll(R[:, 0], 1)[None, :]
-        yj = np.roll(R[:, 1], 1)[None, :]
-        cond = (yi > Y) != (yj > Y)
+    import numpy as np
+    from check_drc import point_to_pad_distance
+    polys = [np.asarray(p, dtype=float) for p in pad.polygons if len(p)]
+    band = 1e-7
+    for k in range(0, len(pts), chunk):
+        P = np.asarray(pts[k:k + chunk], dtype=float)
+        x, y = P[:, :1], P[:, 1:]
+        inside = np.zeros(len(P), dtype=bool)
+        best = np.full(len(P), np.inf)
         with np.errstate(divide='ignore', invalid='ignore'):
-            crossing = cond & (X < (xj - xi) * (Y - yi) / (yj - yi) + xi)
-        inside |= (np.count_nonzero(crossing, axis=1) & 1).astype(bool)
-    if inside.any():
-        return True
-    E = np.concatenate([np.asarray(r, dtype=np.float64) for r in rings])
-    F = np.concatenate([np.roll(np.asarray(r, dtype=np.float64), -1, axis=0) for r in rings])
-    x1 = E[:, 0][None, :]
-    y1 = E[:, 1][None, :]
-    dx = (F[:, 0] - E[:, 0])[None, :]
-    dy = (F[:, 1] - E[:, 1])[None, :]
-    len_sq = dx * dx + dy * dy
-    block = max(1, 2_000_000 // n_edges)
-    d = np.empty(len(P))
-    for s in range(0, len(P), block):
-        d[s:s + block] = np.sqrt(_pt_edges_d2(X[s:s + block], Y[s:s + block],
-                                              x1, y1, dx, dy, len_sq).min(axis=1))
-    if (d < thr - _POLYS_BAND).any():
-        return True
-    for i in np.nonzero(np.abs(d - thr) <= _POLYS_BAND)[0]:
-        x, y = points[int(idx[i])]
-        if _point_to_polys_distance(x, y, polys) <= thr:
+            for poly in polys:
+                xi, yi = poly[:, 0][None, :], poly[:, 1][None, :]
+                xj, yj = np.roll(poly[:, 0], 1)[None, :], np.roll(poly[:, 1], 1)[None, :]
+                cross = ((yi > y) != (yj > y)) & (x < (xj - xi) * (y - yi) / (yj - yi) + xi)
+                inside |= (cross.sum(axis=1) % 2) == 1
+                x2, y2 = np.roll(poly[:, 0], -1)[None, :], np.roll(poly[:, 1], -1)[None, :]
+                dx, dy = x2 - xi, y2 - yi
+                l2 = dx * dx + dy * dy
+                t = ((x - xi) * dx + (y - yi) * dy) / l2
+                t = np.where(t < 1, t, 1.0)
+                t = np.where(t > 0, t, 0.0)
+                d = np.sqrt((x - (xi + t * dx)) ** 2 + (y - (yi + t * dy)) ** 2)
+                # (a side of no length: its end's distance)
+                d = np.where(l2 < 1e-10, np.sqrt((x - xi) ** 2 + (y - yi) ** 2), d)
+                best = np.minimum(best, d.min(axis=1))
+        if (inside | (best <= thr - band)).any():
             return True
+        for i in np.nonzero(~inside & (best <= thr + band))[0].tolist():
+            if point_to_pad_distance(float(P[i, 0]), float(P[i, 1]), pad) <= thr:
+                return True
     return False
 
 

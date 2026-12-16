@@ -340,6 +340,18 @@ def blocked_spans(blocked, step):
     return spans
 
 
+def as_laid(vban, vsep, on, whole):
+    """the via ends' bans and separations (relayer.clashes': {end: the layers its run would stand beside copper on},
+    [two ends whose runs come within the rule of each other]) less what stands as the fanout laid it: never the layer a
+    run is laid on, nor two runs laid on one layer. `on(end)`: the layer the end's run is laid on -- a pair's, its
+    first leg's; `whole(end)`: all of it is. A PAIR's end whose legs stand on two layers is laid on neither: whichever
+    of them the end takes, the relayer moves a leg's run onto it, beside the copper of that layer and beside another
+    end's run laid there -- so that end keeps every ban and every separation. Returns (the bans, the separations)"""
+    ban = {k: v - ({on(k)} if whole(k) else set()) for k, v in vban.items()}
+    return ({k: v for k, v in ban.items() if v},
+            [(a, b) for a, b in vsep if not (whole(a) and whole(b) and on(a) == on(b))])
+
+
 def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, front=None, check=False,
           core=False, rules=False, lanecore=False, joint=None, cores=False, measure=False):
     """the solve of the bench ctx (whole_ctx.plan()) round the destination part `dest`: the JSON
@@ -492,10 +504,9 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
                 VBAN[(n, k_)] = (VBAN.get((n, k_)) or set()) | ban_
         if n_el:
             print(f'   via ends\' fronts: {n_el} end(s) kept off the layers their exits have no room on (the group\'s ends)')
-        # (never the layer a run is laid on, nor two already laid on one: the fanout's own, as it stands)
+        # (never the layer a run is laid on, nor two already laid on one: the fanout's own, as it stands -- as_laid)
         on_ = lambda key: (ctx.tooth_layer, ctx.dest_layer)[key[1]][key[0]]
-        VBAN = {k_: v_ - {on_(k_)} for k_, v_ in VBAN.items() if v_ - {on_(k_)}}
-        VSEP = [(a_, b_) for a_, b_ in VSEP if on_(a_) != on_(b_)]
+        VBAN, VSEP = as_laid(VBAN, VSEP, on_, lambda key: key[0] not in prs or ctx.pair_layers[key[0]][key[1]] == on_(key))
         # ...and a GROUP lane's LEG in its pocket (whole_frame.Group: from its landing at the pocket's mouth along the
         # strip to its berth's via): its last run lies there, beside whatever stands in the strip -- every layer whose
         # copper comes within the rule of it banned, its berth's own too (the leg is no laid stub: a part's decaps
@@ -1056,10 +1067,7 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
     # beside it, turned 75 degrees at the via)
     NVC1 = len(VCUTS)
     off_ = {n: (_pairs.dive_offset(ctx.cfg, _pairs.pitch(TRK) / 2) if n in prs else 0.0) for n in M}
-    items = [((pd_.global_x, pd_.global_y), max(pd_.size_x, pd_.size_y) / 2)
-             for ref_, fp_ in ctx.pcb.footprints.items() if ref_ not in (Fr.src, *Fr.dests) for pd_ in fp_.pads
-             if pd_.pad_type != 'np_thru_hole' and any(L.endswith('.Cu') for L in pd_.layers)]
-    items += [((x_, y_), r_) for (x_, y_, r_, _L, _nm) in whole_ctx.foreign_teeth(ctx, M, (Fr.SB, *Fr.DBs.values()))]
+    items = whole_frame.via_cut_items(ctx, Fr)
     for (px_, py_), rp_ in items:
         sp_, op_ = (float(v_) for v_ in spine.project_pt((px_, py_)))
         for n in M:
@@ -1076,39 +1084,7 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
     # ring's stack (its lanes' pitches and a standoff out) cuts each lane by that lane's own place in the stack)
     NVC2 = len(VCUTS)
     if ring_of:
-        _dcp = Fr.dpads
-        _dcen = (sum(x_ for x_, _y in _dcp) / len(_dcp), sum(y_ for _x, y_ in _dcp) / len(_dcp))
-        for k_, sp_ in sorted(ring_of.items()):
-            mem_ = [n for n in M if bname.get(n) == k_]
-            if not mem_:
-                continue
-            band_ = sum(PITCH + (_pairs.pitch(TRK) if n in prs else 0.0) for n in mem_) + 2 * PITCH
-            wid_ = {n: PITCH + (_pairs.pitch(TRK) if n in prs else 0.0) for n in mem_}
-            sbe_ = {n: end[n] - Hn[n] + rs[k_] for n in mem_}             # where on the ring each lane berths
-            for (px_, py_), rp_ in items:
-                sb_, ob_ = (float(v_) for v_ in sp_.project_pt((px_, py_)))
-                if not (1e-6 < sb_ < float(sp_.S[-1]) - 1e-6):
-                    # (a pad past the ring's ends projects onto them, its offset read off the end leg's line: parts
-                    # 15-50 mm west of the source stood 'beside' the S ring and cut its lanes at its start, K47)
-                    continue
-                oc_ = float(sp_.project_pt(_dcen)[1])
-                out_ = (ob_ - 0.0) * (1.0 if 0.0 >= oc_ else -1.0)      # (its distance OUT from the ring spine)
-                for n in mem_:
-                    w_ = rp_ + VIA / 2 + CLR + (LD(n) if n in prs else 0.0)
-                    reach_ = rp_ + VIA / 2 + CLR + off_[n]
-                    if not (-reach_ < out_ < band_ + reach_):
-                        continue
-                    # (by the lane's own place in the stack -- a ring's lanes peel off to their berths in order, so
-                    # where the pad stands the lanes still on the ring that berth before this one run inside it: its
-                    # offset their widths and half its own, a lane pitch either way for the geometry, as a trunk
-                    # lane's reference. The whole stack cut every lane of the ring: the zynq LVDS at K47, six S-face
-                    # pairs with no change position left in their windows)
-                    o_n = sum(wid_[m_] for m_ in mem_ if m_ != n and sb_ < sbe_[m_] < sbe_[n]) + wid_[n] / 2
-                    if abs(out_ - o_n) >= reach_ + PITCH:
-                        continue
-                    u_ = u_ring(n, sb_)
-                    if Hn[n] < u_ + w_ and u_ - w_ < end[n]:
-                        VCUTS.append({'lane': n, 'u': u_, 'w': w_, 'built': 1})
+        VCUTS += whole_frame.ring_via_cuts(ctx, Fr, items, Hn, rs, end, u_ring, LD, off_)
         if len(VCUTS) > NVC2:
             print(f'   built-in via cuts on the rings at other parts\' pads: {len(VCUTS) - NVC2}')
     # ...and where a PAIR's DIVE meets the copper in front of its tooth: a pair whose tooth is a surface stub may change
@@ -2538,6 +2514,10 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
         print(f'   check: crossings on one layer {len(bad)}, lanes off their berth layer {len(badb)}')
         J = {'H0': H0, 'Hk': Hk, 'rs': rs, 'cross': {}, 'changes': {}, 'entry': entry, 'end': end, 'tend': tend, 'branch': bname,
              'final': Fn, 'launch': Ln}
+        if Fr.group is not None and Fr.dcut is not None:
+            # (a GROUP's ring cut, the frame this plan is of: every bench relayed from the plan carries it --
+            # whole_route.keep_frame_cut)
+            J['dcut'] = float(Fr.dcut)
         for (a, b), v in t.items():
             J['cross'][f'{a}|{b}'] = {'u': sv.Value(v) * G, 'ring': same(a, b) and sv.Value(v) * G > Hn[a] + 1e-9}
         for n in M:

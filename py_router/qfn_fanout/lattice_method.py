@@ -100,15 +100,38 @@ way; no lane of either part runs through the body. Where the part falls to the s
 A part the lattice has laid is RECORDED (the ``qfn_lattice_parts`` record, protected_nets), so a later qfn_fanout step
 on it -- a chain fans a part more than once, with other nets -- lays nothing. Its sizes are the step's: clearance
 (or the part's net class, the ladder above), track width, via size and drill, the hole-to-hole and board-edge
-clearances, but for the lanes that took a rung (LOCAL ESCALATION).
+clearances, but for the lanes that took a rung (LOCAL ESCALATION) -- the clearance and track raised, tighten-only,
+to a .kicad_dru rule region the pads of the part or its partners stand in (a courtyard or a rule area: _region_floors),
+whose track_width minimum no rung goes below.
 The step's ``--extension`` is a floor on how far past the pads the lattice's boundary stands (QfnArray's ``extension``
-rule). The stub fanout's own settings -- its ``--nets``, ``--grid-step``, ``--power-nets``, ``--layer`` -- are not
-read, and the step says which it was given (``--escape-method underpad`` and ``--allow-via-in-pad`` send the part to the
-stub fanout: above).
+rule). The stub fanout's own settings -- its ``--nets``, ``--power-nets``, ``--layer`` -- are not read, and the step
+says which it was given (``--escape-method underpad`` and ``--allow-via-in-pad`` send the part to the stub fanout:
+above).
+
+A LANE WHOSE DESTINATION STANDS UNDER ITS OWN PINS DIVES THERE (_dives): a signal pin -- no supply net, no diff pair's
+leg -- whose lane's destination, the nearest pad of its net on another part, is a surface pad on another copper layer
+whose middle stands inside the part's pins (a capacitor under the part, a resistor under the pin) goes down at its pin
+before the lattice is laid: a via in its pad where the board lets a via stand in a pad of its net (the step's same-net
+pad clearance, else the board's record: none active), else one just past its pad's end on its own axis, the nearer
+its destination -- the step's via, the first that clears, taking no neighbour's straight start and standing beside no
+supply pin's via sites. The lattice lays no lane for it and keeps its lanes off the dive (rules 'dive_pins';
+``fanout_paths``' ``dives``). Laid out to the boundary, such a lane ran away from its destination and the route after,
+coming back for it, met the lattice's lanes and its own copper there.
+
+THE LANES' ENDS ON THE ROUTE'S GRID (_grid_tips): the step's ``--grid-step`` is read as the stub fanout reads it -- every
+tip of the lattice's copper off that grid moves onto the nearest grid point whose short jog clears (a pair's two flush
+stubs as one), and the tips the step leaves off it, its stubs' included, are read off the copper laid (_note_grid) and
+published as the stub fanout's are: JSON_SUMMARY ``off_grid_ends``, ``fanout_paths``' ``grid_ends``.
 
 Each part's path is said on a ``QFN_FANOUT_PATH`` line and published in ``LAST_PARTS`` (JSON_SUMMARY
 ``fanout_paths``): ``lattice``, ``lattice+stubs``, ``stubs`` (with its ``fallback``: unmodelled / error / audit /
 clearance / via-span / via-in-pad / layers), or ``already-laid``; a part laid in a group names its ``partners``. No step of it is timed out: it ends when the lattice and the stubs end.
+
+PROGRESS: the step's ``progress_callback`` hears the whole run as one rising fraction (progress_stages.Stages: each
+report ``(current, WHOLE, label)``, the label saying where it is -- 'QFN U3: lattice start 2/5: laying, lanes 31/42',
+'QFN U3: rung 1/2 for 4 lane(s) with no way: ...', 'QFN U3: stub fanout for 3 lane(s) with no way'): the first lattice
+the most of it (its preparation, each start, each pass, each repair -- QfnLanes' PROGRESS), what the ladder lays after it
+a share of what is left each, then the stubs. Reporting changes nothing the run lays.
 """
 import collections
 import contextlib
@@ -121,6 +144,8 @@ import sys
 import time
 import types
 
+from progress_stages import Stages
+
 METHODS = ('stubs', 'lattice', 'auto')
 #: The method of a step that names none (no --method, no KICAD_QFN_METHOD knob) -- THE ONE SOURCE: the CLI's --method
 #: defaults to None and the GUI passes None (it has no method control), so both reach this through resolve_method.
@@ -131,6 +156,9 @@ SIZE_KEYS = ('clearance', 'track_width', 'via_diameter', 'via_drill')
 LAST_PARTS = {}
 #: The stub fanout's settings the last lattice run was given and did not read, as '--flag value' strings.
 LAST_IGNORED = []
+#: The tips the lattice's copper (and the stubs its lanes with no way took) leaves off the step's --grid-step, as
+#: 'REF.PAD' (_note_grid) -- the CLI's JSON_SUMMARY off_grid_ends; None where the lattice laid nothing.
+LAST_OFF_GRID = None
 #: The rungs the last run kept: {ref: {'sizes': SIZE_KEYS, 'nets': [lane net names], 'net_ids': [...]}} -- the net
 #: class each front declares on those nets at its writeback (declare_rung_classes, and the GUI's
 #: result_apply.declare_lattice_rungs_live), instead of lowering the board-wide floors. A part whose lanes took more
@@ -143,6 +171,8 @@ RUNG_CLASS = 'lattice_rung'
 #: A lane left with no way at every rung is laid again with the lanes whose pins stand within this many of the part's
 #: pin pitches of its pin, a round each (the area doubling), at the smallest rung (lattice_fanout's descend).
 AREA_PITCHES = (3, 6, 12)
+#: PROGRESS: the share of a part's ladder its first lattice takes (the rest: what the ladder lays after it)
+FIRST_SHARE = 0.7
 
 _AWX = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), 'awx')
 
@@ -192,6 +222,7 @@ def _say(ref):
                        if r.get('rungs') else '')
                     + (f", {len(r['class_lanes'])} lane(s) laid again at a class clearance" if r.get('class_lanes') else '')
                     + (f", {len(r['ties_dropped'])} supply tie(s) not laid" if r.get('ties_dropped') else '')
+                    + (f", {len(r['dives'])} lane(s) dived at the pin" if r.get('dives') else '')
                     + (f", {len(r['facing'])} facing pin(s) of other parts kept their exits" if r.get('facing') else '')
                     + ((', boundary at the room in front on '
                         + ', '.join(f"{f} ({a:g} -> {b:g} mm)" for f, (a, b) in sorted(r['room_faces'].items())))
@@ -245,12 +276,9 @@ def why_not_modelled(fp, tol=0.02):
 def ignored_settings(footprint, a):
     """The stub fanout's settings the run was given that the lattice does not read, as '--flag value' strings
     (``a``: the stub engine's arguments, bound)."""
-    import routing_defaults as RD
     out = []
     if a.get('net_filter'):
         out.append('--nets ' + ' '.join(a['net_filter'])[:120])
-    if (a.get('grid_step') or 0) and abs(a['grid_step'] - RD.GRID_STEP) > 1e-9:
-        out.append(f"--grid-step {a['grid_step']:g}")
     if a.get('power_nets'):
         out.append('--power-nets ' + ' '.join(a['power_nets'])[:80])
     if a.get('layer') and a['layer'] != footprint.layer:
@@ -462,7 +490,8 @@ class PairRules:
         from routing_config import GridRouteConfig
         cfg = GridRouteConfig(layers=list(pcb_data.board_info.copper_layers), track_width=step['track_width'],
                               clearance=step['clearance'])
-        install_layer_clearances(cfg, None, None, pcb_data)
+        # (the rules report names the rule regions honoured: the step's sizes are floored at them, _region_floors)
+        install_layer_clearances(cfg, None, None, pcb_data, honour_areas=True)
         cfg.set_net_clearances(dict(nc or {}), ())
         v = install_pair_rule_channels(cfg, pcb_data, None)
         kos = []
@@ -787,15 +816,17 @@ def _held_board(pcb_data, tracks, vias, grow):
     return board, segs
 
 
-def _rungs(n_cu, sizes, clearance_floor=0.0):
+def _rungs(n_cu, sizes, clearance_floor=0.0, track_floor=0.0):
     """the step policy's rungs (fab_tiers.escalation_rungs; none under ``off``), each the step's sizes no larger than
     the rung -- its clearance never below `clearance_floor`, the part's nets' net class (no lane escalates below its
-    class, as no stub does) --, distinct, the step's own sizes left out"""
+    class, as no stub does), its track never below `track_floor`, the track_width minimum of a rule region the parts'
+    pads stand in (_region_floors) --, distinct, the step's own sizes left out"""
     import fab_tiers
     out = []
     for r_ in fab_tiers.escalation_rungs(n_cu):
         sz = {q: min(sizes[q], float(r_[q])) for q in SIZE_KEYS}
         sz['clearance'] = max(sz['clearance'], clearance_floor)
+        sz['track_width'] = max(sz['track_width'], track_floor)
         if all(abs(sz[q] - sizes[q]) < 1e-9 for q in SIZE_KEYS):
             continue
         if all(any(abs(sz[q] - o[q]) > 1e-9 for q in SIZE_KEYS) for o in out):
@@ -980,9 +1011,10 @@ def _fanned(pcb, fp):
     return False
 
 
-def _step_context(pcb_data, a, QL, RE, QF):
+def _step_context(pcb_data, a, QL, RE, QF, track_floor=0.0):
     """what a step reads once for every part it lays: its sizes, the net classes (read as the stub fanout reads them),
-    the hole-to-hole and board-edge clearances, the nets by name"""
+    the hole-to-hole and board-edge clearances, the nets by name; `track_floor` the track no rung of the ladder goes
+    below (_region_floors)"""
     n_cu = len(pcb_data.board_info.copper_layers)
     step = dict(clearance=float(a['clearance']), track_width=float(a['track_width']),
                 via_diameter=float(a['via_size']), via_drill=float(a['via_drill']))
@@ -1003,12 +1035,72 @@ def _step_context(pcb_data, a, QL, RE, QF):
             print(f"QFN lattice method: .kicad_dru clearance rules held by the lattice's guard: {rules.describe()}",
                   flush=True)
     return types.SimpleNamespace(pcb_data=pcb_data, a=a, QL=QL, RE=RE, QF=QF, n_cu=n_cu, step=step, nc=nc, h2h=h2h, edge=edge,
-                                 rules=rules,
+                                 rules=rules, track_floor=float(track_floor or 0.0),
                                  board_rules={'min_hole_to_hole': h2h, 'min_copper_edge_clearance': edge},
                                  names={n.name: nid for nid, n in pcb_data.nets.items()},
                                  # (the step's --extension: a floor on how far past the pads the lattice's boundary
                                  # stands -- QfnArray's 'extension' rule)
-                                 ext=float(a.get('extension') or 0.0))
+                                 ext=float(a.get('extension') or 0.0),
+                                 # (the pins whose lane dived at the pin, by part: _dives)
+                                 dive_pins={})
+
+
+def _region_floors(pcb_data, ref, a):
+    """THE RULE REGIONS THE PART STANDS IN (area_clearance, #1843): a .kicad_dru clearance or track_width rule scoped by
+    a rule area or by a part's courtyard, which the route steps hold by position. The lattice lays a part at ONE
+    clearance and ONE track, on every copper layer, so it takes a region as the stub fanout does
+    (area_clearance.part_region_floors): tighten only, at the regions the pads of part `ref` and of its partners
+    (partner_group: the lattice lays them in the same step) stand in on any copper layer, each raise said on the
+    console. Returns (`a` with its clearance and track raised -- `a` itself where nothing is --, the track no rung of the
+    ladder goes below: the largest track_width minimum such a region sets above the narrowest track a rung would draw,
+    as the rules file says it, and the raised track where the step's was raised; 0.0 without one). A board with no
+    .kicad_dru is not read at all."""
+    path = getattr(pcb_data, 'source_path', '') or ''
+    if not path or not os.path.isfile(os.path.splitext(path)[0] + '.kicad_dru'):
+        return a, 0.0
+    import fab_tiers
+    from area_clearance import part_region_floors, part_rule_width_minimum
+    c0, w0 = float(a['clearance']), float(a['track_width'])
+    low = min([w0] + [float(r_['track_width']) for r_ in fab_tiers.escalation_rungs(len(pcb_data.board_info.copper_layers))])
+    c, w, floor, said = c0, w0, 0.0, []
+    with _reads_unannounced():
+        for r in dict.fromkeys([ref] + list(partner_group(pcb_data, ref))):
+            fp = pcb_data.footprints.get(r)
+            if fp is None:
+                continue
+            c_, w_, lines = part_region_floors(pcb_data, fp, None, c0, w0)
+            c, w = max(c, c_), max(w, w_)
+            said += [ln for ln in lines if ln not in said]
+            m_ = part_rule_width_minimum(pcb_data, fp, None, c0, low)
+            if m_ is not None:
+                floor = max(floor, m_)
+    for ln in said:
+        print(f"  {ln}", flush=True)
+    if w > w0 + 1e-9:
+        floor = max(floor, w)
+    if c <= c0 + 1e-9 and w <= w0 + 1e-9:
+        return a, floor
+    return dict(a, clearance=c, track_width=w), floor
+
+
+@contextlib.contextmanager
+def _reads_unannounced():
+    """_region_floors' reads of the regions install the board's rules quietly; the once-per-process records of what an
+    install printed (the rules report, the per-layer map, the area rules not routed to) are put back as they were after,
+    so the step's own install (PairRules.for_step) still prints them"""
+    import area_clearance
+    import design_rules
+    import kicad_dru
+    sets = [s for s in (getattr(design_rules, '_ANNOUNCED', None), getattr(kicad_dru, '_ANNOUNCED', None),
+                        getattr(kicad_dru, '_SCOPED_ANNOUNCED', None), getattr(kicad_dru, '_TRACK_ANNOUNCED', None),
+                        getattr(area_clearance, '_ANNOUNCED', None)) if isinstance(s, set)]
+    saved = [set(s) for s in sets]
+    try:
+        yield
+    finally:
+        for s, was in zip(sets, saved):
+            s.clear()
+            s.update(was)
 
 
 def _rules_for(ctx, grid):
@@ -1018,26 +1110,29 @@ def _rules_for(ctx, grid):
         r_['extension'] = ctx.ext
         # (THE ROOM BEFORE THE FAN: the finest track and via a lane may take -- the smallest rung the policy gives below
         # `sz` -- the depth a face's boundary may come in to where its fan at `sz` is deeper than the room in front)
-        fine = _rungs(ctx.n_cu, sz, sz['clearance'])
+        fine = _rungs(ctx.n_cu, sz, sz['clearance'], ctx.track_floor)
         if fine:
             r_['fan_rung'] = dict(track=fine[-1]['track_width'], fan_track=fine[-1]['track_width'],
                                   via_size=fine[-1]['via_diameter'], via_drill=fine[-1]['via_drill'])
         # (the net classes: a pad of a net in a wider class kept off at it from the first lattice on -- QfnArray's
         # _pad_more -- as the guard grades it)
         r_['net_class'] = ctx.nc
+        # (the pins whose lane dived at the pin -- _dives: no lane of the lattice's)
+        r_['dive_pins'] = {k_: set(v_) for k_, v_ in getattr(ctx, 'dive_pins', {}).items()}
         return r_
     return rules_at
 
 
-def _first_lay(ctx, board, ref, partners=None, ends=None, cross=None, plan=True):
+def _first_lay(ctx, board, ref, partners=None, ends=None, cross=None, plan=True, prog=None):
     """a partner group's round before the last: part `ref`'s lattice at the step's sizes, laid once (no ladder) -- its
     exits the ends of its partners' lanes, its copper on their board. {'ok', 'rep', 'cop'}, or {'ok': False,
-    'fallback', 'why'}"""
+    'fallback', 'why'}. `prog`: its PROGRESS (a Stages)"""
     rules_at = _rules_for(ctx, ctx.QL.grid_for(board, ref))
     try:
         with contextlib.redirect_stdout(io.StringIO()), _ledger_kept():
             rep, cop = ctx.QL.lay_part(board, ref, rules_at(ctx.step), plan=plan, log=lambda *_a, **_k: None,
-                                       partners=partners, ends=ends, cross=cross)
+                                       partners=partners, ends=ends, cross=cross,
+                                       progress=(prog or Stages()).span(0.0, 1.0, 'lattice ').report)
     except Exception as e:                                          # noqa: BLE001
         return dict(ok=False, fallback='error', why=f'the lattice raised {type(e).__name__}: {e}'[:300])
     if rep.get('audit'):
@@ -1045,13 +1140,16 @@ def _first_lay(ctx, board, ref, partners=None, ends=None, cross=None, plan=True)
     return dict(ok=True, rep=rep, cop=cop, at={})
 
 
-def _ladder(ctx, board, ref, partners=None, ends=None, cross=None, plan=True):
+def _ladder(ctx, board, ref, partners=None, ends=None, cross=None, plan=True, prog=None):
     """Part `ref` laid by the lattice on `board` -- THE CLEARANCE LADDER, LOCAL ESCALATION, the supply copper that does
     not clear, the pairs (this module's docstring); `partners`, `ends`, `cross` and `plan` as lay_part takes them (a
     partner group's: PARTNERS). Returns {'ok': True, 'rep', 'cop', 'at' ({lane: the sizes it was laid at, where not the
     step's}), 'took' (the ladder's rung), 'relaid', 'ties_dropped', 'sizes', 'lat_secs', 'graded', 'rules_at'}, or
-    {'ok': False, 'fallback' (error / audit / clearance), 'why', 'lat_secs'}: the stub fanout's"""
+    {'ok': False, 'fallback' (error / audit / clearance), 'why', 'lat_secs'}: the stub fanout's. `prog`: its PROGRESS
+    (a Stages) -- the first lattice FIRST_SHARE of it, each lattice the ladder lays after it a share of what is left"""
     QL, RE = ctx.QL, ctx.RE
+    prog = prog or Stages()
+    later = prog.span(FIRST_SHARE, 0.97)
     pcb_data = board
     footprint = board.footprints[ref]
     step, nc, h2h, edge, n_cu, names = ctx.step, ctx.nc, ctx.h2h, ctx.edge, ctx.n_cu, ctx.names
@@ -1084,7 +1182,7 @@ def _ladder(ctx, board, ref, partners=None, ends=None, cross=None, plan=True):
             return max(step['clearance'], nc.get(n, 0.0))
         return c_of
 
-    def sub_lay(base, ks, sz, handoff=None):
+    def sub_lay(base, ks, sz, handoff=None, stage='lanes laid again'):
         """LOCAL: lanes `ks` of the laid part (`base`: report, copper, {lane: the sizes it was laid at, where not the
         step's}) laid again at sizes `sz`, every other piece of the part's copper standing on the board -- grown, where
         `sz`'s clearance is below its net's, by the difference (KiCad grades a pair at the larger of the two). Where a
@@ -1099,7 +1197,8 @@ def _ladder(ctx, board, ref, partners=None, ends=None, cross=None, plan=True):
         board_, segs = _held_board(pcb_data, held_t, held_v, lambda n: c_of(n) - sz['clearance'])
         kw = {} if handoff is None else {'handoff': handoff}
         srep, scop = QL.lay_part(board_, ref, rules_at(sz, **kw), plan=plan, log=quiet,
-                                 only={rep_['pins'][k] for k in ks}, box=rep_['box'], held_tracks=segs, **pk)
+                                 only={rep_['pins'][k] for k in ks}, box=rep_['box'], held_tracks=segs,
+                                 progress=later.creep(f'{stage}: ').report, **pk)
         got = [k for k in ks if k in srep['exits']] if not srep.get('audit') else []
         if not got:
             return base
@@ -1135,14 +1234,15 @@ def _ladder(ctx, board, ref, partners=None, ends=None, cross=None, plan=True):
         graded at that clearance keeps it from every piece of it, as from every pad (KiCad grades a pair at the larger
         of its two nets'), so a smaller one would only break it -- in turn, every other lane and the supply copper held:
         a lane out at a rung keeps it, the rest go on to the next"""
-        rungs = _rungs(n_cu, sizes, sizes['clearance'])
+        rungs = _rungs(n_cu, sizes, sizes['clearance'], ctx.track_floor)
         hand = sizes['clearance'] + sizes['track_width']
-        for sz in rungs:
+        for i_, sz in enumerate(rungs):
             ks = [k for k in base[0]['no_way'] if (among is None or k in among) and not no_rung(k)]
             if not ks:
                 break
             # (a pair's leg with its mate: the two laid again as one)
-            base = sub_lay(base, [k for k in mates(ks, base[0]) if not no_rung(k)], sz, handoff=hand)
+            base = sub_lay(base, [k for k in mates(ks, base[0]) if not no_rung(k)], sz, handoff=hand,
+                           stage=f'rung {i_ + 1}/{len(rungs)} for {len(ks)} lane(s) with no way')
         # (THE AREA: a lane left with no way at every rung laid again with the lanes round it -- those whose pins stand
         # within AREA_PITCHES pitches of its pin, a round each, the area doubling -- at the smallest rung; where that lets
         # more out than it takes in, at the mildest rung that does as well. A few smaller vias and tracks in a small area,
@@ -1157,11 +1257,12 @@ def _ladder(ctx, board, ref, partners=None, ends=None, cross=None, plan=True):
                                                                       <= mult * pitch + 1e-9 for j in stuck if j in at_xy)}
                                    | set(stuck), base[0]) if not no_rung(k)}
             n0 = len(base[0]['no_way'])
-            got = sub_lay(base, ks, rungs[-1], handoff=hand)
+            area = f'{len(stuck)} lane(s) with no way laid with the lanes round them ({mult} pitches)'
+            got = sub_lay(base, ks, rungs[-1], handoff=hand, stage=area)
             if len(got[0]['no_way']) >= n0:
                 continue
             for sz in rungs[:-1]:
-                g2 = sub_lay(base, ks, sz, handoff=hand)
+                g2 = sub_lay(base, ks, sz, handoff=hand, stage=area)
                 if len(g2[0]['no_way']) <= len(got[0]['no_way']):
                     got = g2
                     break
@@ -1221,18 +1322,19 @@ def _ladder(ctx, board, ref, partners=None, ends=None, cross=None, plan=True):
             n0, p0 = len(base[0]['no_way']), sum(pair_ok(base[0], n_) for n_ in base[0].get('pairs') or {})
             sz = dict(base[2].get(ns_[0]) or base[2].get(ns_[1]))
             for mult in (0, AREA_PITCHES[-1]):
-                trial = sub_lay(base, mates(near_lanes(ns_, mult, base[0]), base[0]), sz)
+                trial = sub_lay(base, mates(near_lanes(ns_, mult, base[0]), base[0]), sz,
+                                stage=f'pair {nm_} laid again as a pair')
                 if pair_ok(trial[0], nm_) and len(trial[0]['no_way']) <= n0 \
                         and sum(pair_ok(trial[0], n_) for n_ in trial[0].get('pairs') or {}) > p0:
                     base = trial
                     break
         return base
 
-    def lay(sizes):
+    def lay(sizes, prog_):
         """the lattice at `sizes`, every lane, and the lanes it leaves with no way down the rungs (descend): (report,
-        copper, {lane: the sizes it was laid at, where not `sizes`})"""
+        copper, {lane: the sizes it was laid at, where not `sizes`}); `prog_` the first lattice's PROGRESS"""
         with contextlib.redirect_stdout(io.StringIO()), _ledger_kept():
-            rep_, cop_ = QL.lay_part(pcb_data, ref, rules_at(sizes), plan=plan, log=quiet, **pk)
+            rep_, cop_ = QL.lay_part(pcb_data, ref, rules_at(sizes), plan=plan, log=quiet, progress=prog_.report, **pk)
             first_pairs[0] = dict(rep_.get('pairs') or {})
             if rep_.get('audit'):
                 return rep_, cop_, {}
@@ -1243,6 +1345,7 @@ def _ladder(ctx, board, ref, partners=None, ends=None, cross=None, plan=True):
         nets' clearances (graded) -- a net at the step's clearance or its own class's above it, a lane that took a rung
         of no class of its own at the rung's"""
         c_of = graded(base[2])
+        later.report(None, 'checking that the copper clears the board')
         return clearance_refusals(pcb_data, base[1]['tracks'], base[1]['vias'], lambda na, nb: max(c_of(na), c_of(nb)),
                                   h2h, edge, limit=None if named else 4, named=named, rules=ctx.rules)
 
@@ -1359,7 +1462,7 @@ def _ladder(ctx, board, ref, partners=None, ends=None, cross=None, plan=True):
                     ks = sorted(k for k, v in need.items() if v == c_)
                     sz = dict(step, clearance=c_)
                     was = base
-                    base = sub_lay(base, ks, sz)
+                    base = sub_lay(base, ks, sz, stage=f'{len(ks)} lane(s) laid again at the class clearance {c_:g}')
                     if base is was:
                         # (none of them out: their copper dropped, no way -- the copper that broke the clearance goes)
                         base = drop(base, ks)
@@ -1400,7 +1503,8 @@ def _ladder(ctx, board, ref, partners=None, ends=None, cross=None, plan=True):
     ties_dropped = []
     for rung_name, sizes in ladder:
         try:
-            rep, cop, at = lay(sizes)
+            rep, cop, at = lay(sizes, prog.span(0.0, FIRST_SHARE, 'lattice ') if rung_name == 'step' else
+                               later.creep(f"the whole part at the class clearance {sizes['clearance']:g}: ", share=0.6))
         except Exception as e:                                      # noqa: BLE001
             lat_secs[0] = round(time.time() - lat_t0, 2)
             return failed('error', f'the lattice raised {type(e).__name__}: {e}'[:300])
@@ -1465,12 +1569,12 @@ def _ladder(ctx, board, ref, partners=None, ends=None, cross=None, plan=True):
                 sizes=sizes, lat_secs=lat_secs[0], graded=graded, rules_at=rules_at, grid=grid)
 
 
-def _stub_no_way(ctx, footprint, board, res, c_of, skip=()):
+def _stub_no_way(ctx, footprint, board, res, c_of, skip=(), prog=None):
     """the lanes part `footprint`'s lattice (`res`, _ladder's) leaves with no way: the stub fanout for those nets alone,
     on `board` (the lattice's copper laid on it), each net's stubs kept only where they clear the board and that copper
     at the clearances `c_of` grades, and stand in no exit the lattice kept for a facing pin of another part
-    (lattice_array.facing_exits) -- the stacked twins' and `skip`'s pins aside. Returns (tracks, vias, stubbed, still,
-    the board with the stubs kept laid on it)"""
+    (lattice_array.facing_exits) -- the stacked twins' and `skip`'s pins aside. `prog`: its PROGRESS (a Stages).
+    Returns (tracks, vias, stubbed, still, the board with the stubs kept laid on it)"""
     QF, RE = ctx.QF, ctx.RE
     ref = footprint.reference
     rep = res['rep']
@@ -1481,7 +1585,11 @@ def _stub_no_way(ctx, footprint, board, res, c_of, skip=()):
     h2h_said = list(QF.LAST_HOLE_TO_HOLE)
     print(f"QFN lattice method: {len(no_way)} lane(s) of {ref} with no way out -- the stub fanout for those nets: "
           f"{', '.join(no_way)[:200]}", flush=True)
-    st, sv, _sf = QF.stub_fanout(footprint, board, via_span=None, **dict(ctx.a, net_filter=list(no_way)))
+    prog = prog or Stages()
+    prog.report(0.0, f'stub fanout for {len(no_way)} lane(s) of {ref} with no way')
+    st, sv, _sf = QF.stub_fanout(footprint, board, via_span=None, **dict(ctx.a, net_filter=list(no_way),
+                                                                       progress_callback=prog.span(0.0, 0.8).callback()))
+    prog.report(0.8, f'checking that the stubs of {ref} clear the board')
     for e_ in h2h_said:
         if e_ not in QF.LAST_HOLE_TO_HOLE:
             QF.LAST_HOLE_TO_HOLE.append(e_)
@@ -1508,6 +1616,270 @@ def _stub_no_way(ctx, footprint, board, res, c_of, skip=()):
         vias += v_
         board = _with_copper(board, t_, v_)
     return tracks, vias, stubbed, still, board
+
+
+def _dives(ctx, board, refs):
+    """A LANE WHOSE DESTINATION STANDS UNDER ITS OWN PINS DIVES THERE (rather than run out to the boundary): a signal
+    pin of a part of `refs` -- no supply net, no diff pair's leg -- whose lane's destination, the nearest pad of its net
+    on another part, is a surface pad on another copper layer than the pins' whose middle stands inside the part's
+    pins (the box of its pads' copper: a capacitor under the part, a resistor under the pin) goes down at its pin: a
+    via IN its pad where the board lets a via stand in a pad of its net (the step's same-net pad clearance, else the
+    board's record of it: none active), else one just past its pad's end on its own axis -- out or in, the nearer its
+    destination --, a straight track from the pad's middle to it; the step's via and track, the first that clears the
+    board and the dives before it at the step's clearances (clearance_refusals, the board's .kicad_dru rules). A dive
+    takes no other pin's way: a via on a pin's axis beside its pad leaves each neighbour's straight start a track and a
+    clearance clear only where the pitch holds half a via, a clearance and half a track; and a dive beside its pad
+    stands where no supply pin beside it (a pitch either way on the face) puts its via, the sites between them.
+    Laid out to the boundary, such a lane ran away from its destination, and the route after, coming back for it, met
+    the lanes the lattice laid round it and the route's own copper there: a capacitor's pin under the part, its lane's
+    via outside the face, shipped open; a resistor under the pin had its lane's end beside the next pad, whose via site
+    the route then took for that lane's dive. Returns (tracks, vias, {ref: {pin: 'in pad' | 'beside'}})"""
+    RE = ctx.RE
+    cu = list(board.board_info.copper_layers)
+    st = ctx.step
+    via, drill, w = st['via_diameter'], st['via_drill'], st['track_width']
+    snpc = ctx.a.get('same_net_pad_clearance')
+    if snpc is None:
+        from protected_nets import read_snpc_for_pcb_data
+        snpc = read_snpc_for_pcb_data(board)
+    in_pad_ok = (snpc or 0.0) <= 0
+    zone_nets = {z.net_id for z in (board.zones or []) if z.net_id}
+    pair_nets = RE._pair_net_names(board)
+
+    def c_of(na, nb):
+        return max(st['clearance'], ctx.nc.get(na, 0.0), ctx.nc.get(nb, 0.0))
+    tracks, vias, out = [], [], {}
+    cur = board
+    for ref in refs:
+        fp = board.footprints.get(ref)
+        geo = RE.qfn_geometry(fp) if fp is not None else None
+        if geo is None:
+            continue
+        pl = next((l_ for p in fp.pads for l_ in p.layers if l_ in cu), cu[0])
+        pads = [p for p in fp.pads if p.pad_type != 'np_thru_hole']
+        box = (min(p.global_x - p.size_x / 2 for p in pads), min(p.global_y - p.size_y / 2 for p in pads),
+               max(p.global_x + p.size_x / 2 for p in pads), max(p.global_y + p.size_y / 2 for p in pads))
+        ep = geo['ep']
+        cnt = collections.Counter(p.net_id for ps in geo['faces'].values() for p in ps if p.net_id)
+        supply = zone_nets | ({ep.net_id} if ep is not None and ep.net_id else set()) | {n for n, c_ in cnt.items() if c_ > 1}
+        for f, ps in geo['faces'].items():
+            d = RE._NRM[f]
+            pitch = geo['pitch'][0 if f in 'NS' else 1] or geo['pitch'][1 if f in 'NS' else 0]
+            for i, p in enumerate(ps):
+                nm = p.net_name
+                if not p.net_id or p.net_id in supply or nm in pair_nets:
+                    continue
+                dests = RE.lane_dest_pads(board, ref, p.net_id)
+                if not dests:
+                    continue
+                q = min(dests, key=lambda q_: (math.hypot(q_.global_x - p.global_x, q_.global_y - p.global_y), q_.component_ref))
+                q_cu = [l_ for l_ in q.layers if l_ in cu]
+                if (q.drill or 0) > 0 or '*.Cu' in q.layers or not q_cu or pl in q_cu \
+                        or not (box[0] <= q.global_x <= box[2] and box[1] <= q.global_y <= box[3]):
+                    continue
+                # (the neighbours' straight starts: a track and a clearance clear of a via on this pin's axis)
+                ways_ok = pitch >= via / 2 + c_of(p.net_id, 0) + w / 2 - 1e-9
+                nbr_supply = any(0 <= j < len(ps) and ps[j].net_id in supply for j in (i - 1, i + 1))
+                hl = (abs(d[0]) * p.size_x + abs(d[1]) * p.size_y) / 2
+                reach = hl + c_of(p.net_id, 0) + via / 2
+                cands = []
+                if in_pad_ok and ways_ok:
+                    cands.append(('in pad', (p.global_x, p.global_y)))
+                if ways_ok and not nbr_supply:
+                    side = [(p.global_x + s_ * d[0] * reach, p.global_y + s_ * d[1] * reach) for s_ in (1, -1)]
+                    side.sort(key=lambda c_: math.hypot(c_[0] - q.global_x, c_[1] - q.global_y))
+                    cands += [('beside', c_) for c_ in side]
+                for how, c_ in cands:
+                    c_ = (round(c_[0], 6), round(c_[1], 6))
+                    # (a through via, as the writer writes every via the tool drills)
+                    v_ = [{'x': c_[0], 'y': c_[1], 'size': via, 'drill': drill, 'layers': ['F.Cu', 'B.Cu'], 'net_id': p.net_id}]
+                    t_ = [] if how == 'in pad' else [{'start': (p.global_x, p.global_y), 'end': c_, 'width': w, 'layer': pl,
+                                                      'net_id': p.net_id}]
+                    if clearance_refusals(cur, t_, v_, c_of, ctx.h2h, ctx.edge, limit=1, rules=ctx.rules):
+                        continue
+                    tracks += t_
+                    vias += v_
+                    cur = _with_copper(cur, t_, v_)
+                    out.setdefault(ref, {})[p.pad_number] = how
+                    break
+    for ref, ds in out.items():
+        print(f"QFN lattice method: {ref}: {len(ds)} lane(s) whose destination stands under its pins dived at the pin: "
+              + ', '.join(f"{ref}.{pn} ({how})" for pn, how in sorted(ds.items()))[:300], flush=True)
+    return tracks, vias, out
+
+
+#: THE LANES' ENDS ON THE ROUTE'S GRID: the candidate points a tip is tried at (the grid points within one grid step of
+#: it, nearest first), and how far back along its last track the jog onto one starts, in grid steps.
+GRID_TIP_JOG = 2
+
+
+def _grid_tips(ctx, board, refs, tracks, vias, c_of, pairs=()):
+    """THE LANES' ENDS ON THE ROUTE'S GRID (the step's ``--grid-step``, as the stub fanout's ends: qfn_fanout._grid_end).
+    The lattice runs on a lattice of its own part's pitch, and its lanes end -- the tips the route after takes each net
+    on from -- off the route's grid; the route reaches such an end only by a connector from the grid point beside it,
+    which it cannot know is clear, and a chain that finds one routes the whole board on its finer grid. So every TIP of
+    the lattice's copper -- an end of a track of `tracks` that no other copper of its net meets (qfn_fanout.copper_tips)
+    -- off the grid is moved onto the grid point nearest it, within one grid step, whose jog clears: the tip's track
+    runs on as laid to GRID_TIP_JOG grid steps short of the tip (its start, where it is no longer), and a straight jog
+    from there to the point, at the track's width, kept where it clears the board, the rest of the copper and every
+    other jog at the clearances `c_of` grades (clearance_refusals, the board's .kicad_dru rules) and lies inside no pad
+    of its net. A PAIR LEFT TO THE ROUTE (`pairs`: its two nets' ids) keeps its two stubs flush: its two tips move as
+    one, to points at one depth along their way out. A tip no such point clears keeps its end, and is named.
+    Returns (tracks, the tips left off the grid as 'REF.PAD', the tips moved); (tracks, None, 0) with no grid step"""
+    QF = ctx.QF
+    g = float(ctx.a.get('grid_step') or 0.0)
+    if g <= 0 or not tracks:
+        return tracks, None, 0
+    segs, vs = as_items(tracks, vias)
+    full = copy.copy(board)
+    full.segments = list(board.segments) + segs
+    full.vias = list(board.vias) + vs
+    idx = {id(s): i for i, s in enumerate(segs)}
+    tips = [(idx[id(s)], pt) for s, pt in QF.copper_tips(full, segs)]
+    n_ends = collections.Counter(i for i, _pt in tips)
+    off = [(i, pt) for i, pt in tips if n_ends[i] == 1 and not QF.on_grid(pt, g)]
+    if not off:
+        return tracks, [], 0
+    from check_connected import _point_in_pad
+    from net_queries import pad_on_layer
+    own = collections.defaultdict(list)
+    for fp in board.footprints.values():
+        for p in fp.pads:
+            if p.net_id:
+                own[p.net_id].append(p)
+
+    def shape(i, pt):
+        """the tip's track: (its far end, the jog's start, the way out (a unit vector))"""
+        t = tracks[i]
+        far = tuple(t['start'] if (abs(t['end'][0] - pt[0]) < 1e-9 and abs(t['end'][1] - pt[1]) < 1e-9) else t['end'])
+        L = math.hypot(pt[0] - far[0], pt[1] - far[1])
+        u = ((pt[0] - far[0]) / L, (pt[1] - far[1]) / L)
+        back = GRID_TIP_JOG * g
+        base = far if L <= back + 1e-9 else (round(pt[0] - u[0] * back, 6), round(pt[1] - u[1] * back, 6))
+        return far, base, u
+
+    def cands(i, pt):
+        """the grid points the tip may move to, nearest first: within one grid step, ahead of the jog's start, in no
+        pad of its net"""
+        t = tracks[i]
+        _far, base, u = shape(i, pt)
+        gx0, gy0 = math.floor(pt[0] / g), math.floor(pt[1] / g)
+        out = []
+        for gx in range(gx0 - 1, gx0 + 3):
+            for gy in range(gy0 - 1, gy0 + 3):
+                q = (round(gx * g, 9), round(gy * g, 9))
+                d = math.hypot(q[0] - pt[0], q[1] - pt[1])
+                if d > g + 1e-9 or (q[0] - base[0]) * u[0] + (q[1] - base[1]) * u[1] <= 1e-6:
+                    continue
+                if any(pad_on_layer(p, t['layer']) and _point_in_pad(q[0], q[1], p) for p in own[t['net_id']]):
+                    continue
+                out.append((d, q))
+        return [q for _d, q in sorted(out)]
+    # ---- the groups that move as one: a pair left to the route, its two tips' ways out the same; every other tip alone
+    by_net = {tracks[i]['net_id']: (i, pt) for i, pt in off}
+    groups, done = [], set()
+    for a_, b_ in pairs:
+        if a_ in by_net and b_ in by_net:
+            (ia, pa), (ib, pb) = by_net[a_], by_net[b_]
+            ua, ub = shape(ia, pa)[2], shape(ib, pb)[2]
+            # (flush: one way out, the two ends at one depth along it -- a pair whose legs must cross, each cut at its
+            # own first bend, moves as two tips)
+            if abs(ua[0] * ub[0] + ua[1] * ub[1] - 1.0) < 1e-6 \
+                    and abs((pa[0] - pb[0]) * ua[0] + (pa[1] - pb[1]) * ua[1]) < 1e-6:
+                ca, cb = cands(ia, pa), cands(ib, pb)
+                combos = sorted(((math.hypot(qa[0] - pa[0], qa[1] - pa[1]) + math.hypot(qb[0] - pb[0], qb[1] - pb[1]),
+                                  (qa, qb)) for qa in ca for qb in cb
+                                 if abs((qa[0] - qb[0]) * ua[0] + (qa[1] - qb[1]) * ua[1]) < 1e-6), key=lambda c_: c_[0])
+                groups.append(([ia, ib], [c_[1] for c_ in combos]))
+                done |= {ia, ib}
+    for i, pt in off:
+        if i not in done:
+            groups.append(([i], [(q,) for q in cands(i, pt)]))
+    tip_of = dict(off)
+
+    def moved(gi, k):
+        """group gi at its candidate k: {track index: (the track as it runs on to the jog, the jog)}"""
+        out = {}
+        for i, q in zip(groups[gi][0], groups[gi][1][k]):
+            t = tracks[i]
+            far, base, _u = shape(i, tip_of[i])
+            run = None if base == far else dict(t, start=far, end=base)
+            out[i] = (run, dict(t, start=base, end=q))
+        return out
+
+    def clr(na, nb):
+        return max(c_of(na), c_of(nb))
+    at = {gi: 0 for gi in range(len(groups)) if groups[gi][1]}
+    kept = {}
+    while at:
+        trial = dict(kept)
+        trial.update({gi: moved(gi, k) for gi, k in at.items()})
+        jogs, owner, rest = [], [], []
+        for gi, mv in trial.items():
+            for i, (run, jog) in mv.items():
+                jogs.append(jog)
+                owner.append(gi)
+                if run is not None:
+                    rest.append(run)
+        gone = {i for mv in trial.values() for i in mv}
+        chk = _with_copper(board, [t for j, t in enumerate(tracks) if j not in gone] + rest, vias)
+        blamed = set()
+        for r_ in clearance_refusals(chk, jogs, [], clr, ctx.h2h, ctx.edge, limit=None, named=True, rules=ctx.rules):
+            for ix in (r_.get('ia'), r_.get('ib') if r_.get('b_new') else None):
+                if ix is not None and ix < len(owner) and owner[ix] in at:
+                    blamed.add(owner[ix])
+        for gi in list(at):
+            if gi in blamed:
+                at[gi] += 1
+                if at[gi] >= len(groups[gi][1]):
+                    del at[gi]
+            else:
+                kept[gi] = trial[gi]
+                del at[gi]
+    out, done = [], set()
+    for mv in kept.values():
+        for i, (run, jog) in mv.items():
+            done.add(i)
+            if run is not None:
+                out.append(run)
+            out.append(jog)
+    out = [t for j, t in enumerate(tracks) if j not in done] + out
+    still = [(segs[i], tip_of[i]) for i in tip_of if i not in done]
+    return out, QF.tip_names(board, still, refs), len(done)
+
+
+def _left_pairs(ctx, reps):
+    """the pairs the lattice leaves to the route as stubs (qfn_lattice.leave_pairs_to_route) in the parts' reports
+    `reps`, each its two nets' ids"""
+    out = []
+    for rep in reps:
+        for v in (rep.get('pairs') or {}).values():
+            nets = v.get('nets') or []
+            if v.get('drawn') == 'stubs' and len(nets) == 2 and all(n in ctx.names for n in nets):
+                out.append(tuple(ctx.names[n] for n in nets))
+    return out
+
+
+def _note_grid(ctx, board, refs, tracks, vias, moved):
+    """the step's tips -- the lattice's and the stubs' its lanes with no way took, read off the copper laid
+    (qfn_fanout.copper_tips) -- off the step's grid, named (LAST_OFF_GRID: the CLI's JSON_SUMMARY off_grid_ends) and
+    said. Returns {'grid_step', 'moved', 'off'} for the parts' records, None with no grid step"""
+    QF = ctx.QF
+    g = float(ctx.a.get('grid_step') or 0.0)
+    if g <= 0:
+        return None
+    segs, vs = as_items(tracks, vias)
+    full = copy.copy(board)
+    full.segments = list(board.segments) + segs
+    full.vias = list(board.vias) + vs
+    off = QF.tip_names(board, [t for t in QF.copper_tips(full, segs) if not QF.on_grid(t[1], g)], refs)
+    global LAST_OFF_GRID
+    LAST_OFF_GRID = list(dict.fromkeys((LAST_OFF_GRID or []) + off))
+    if moved or off:
+        print(f"QFN lattice method: {', '.join(refs)}: {moved} lane end(s) moved onto the {g:g} mm grid"
+              + (f"; {len(off)} left off it (no grid point near clears): {', '.join(off[:12])}" if off else ''),
+              flush=True)
+    return {'grid_step': g, 'moved': moved, 'off': off}
 
 
 def _rungs_kept(ctx, ref, res):
@@ -1580,7 +1952,7 @@ def _record(ref, res, stubbed, still, rungs_kept, **more):
                      if rungs_kept else {}), **more}}
 
 
-def _group_fanout(ctx, footprint, pcb_data, group, t0):
+def _group_fanout(ctx, footprint, pcb_data, group, t0, prog=None):
     """PARTNERS (this module's docstring): part `footprint` and its partners laid together, `group` (partner_group's,
     the part planned first) -- PARTNER_ROUNDS rounds, each part in turn on the board with the others' copper as last
     laid, its partners the others, each lane of its and another's own (own_nets) headed for that part's exit, the first
@@ -1588,9 +1960,12 @@ def _group_fanout(ctx, footprint, pcb_data, group, t0):
     whole ladder (_ladder). The group's copper is graded as one; each part's lanes of no way given the stub fanout for
     those nets, kept where they clear; every part recorded laid. None where the group cannot be laid (a part's lattice
     raised, failed its audit or its ladder, or the group's copper does not clear): the caller lays the part alone.
-    Returns (tracks, vias, failed_nets), as the method does"""
+    `prog`: its PROGRESS (a Stages), a share each round of each part. Returns (tracks, vias, failed_nets), as the
+    method does"""
     QF = ctx.QF
     ref = footprint.reference
+    prog = prog or Stages()
+    n_lays = PARTNER_ROUNDS * len(group)
     print(f"QFN lattice method: {ref} laid with its partner(s) {', '.join(r for r in group if r != ref)} -- "
           f"{group[0]} planned first, {PARTNER_ROUNDS} round(s)", flush=True)
     lat_t0 = time.time()
@@ -1606,8 +1981,10 @@ def _group_fanout(ctx, footprint, pcb_data, group, t0):
                                  [v for o in others for v in res[o]['cop']['vias']])
             ends = {k: [o, e[1], e[2], e[0], e[4]] for o in others for k, e in res[o]['rep']['exits'].items()
                     if names.get(k) in own[frozenset((r, o))]} or None
+            j_ = rnd * len(group) + group.index(r)
             kw = dict(partners=[o for o in group if o != r], ends=ends, cross=held if r == group[0] else None,
-                      plan=r == group[0])
+                      plan=r == group[0], prog=prog.span(0.9 * j_ / n_lays, 0.9 * (j_ + 1) / n_lays,
+                                                         f'round {rnd + 1}/{PARTNER_ROUNDS}, {r}: '))
             got = _ladder(ctx, board, r, **kw) if last else _first_lay(ctx, board, r, **kw)
             if not got['ok']:
                 print(f"QFN lattice method: the partner group cannot be laid -- {r} in round {rnd + 1}: {got['fallback']} "
@@ -1638,20 +2015,27 @@ def _group_fanout(ctx, footprint, pcb_data, group, t0):
         return rung_c[n] if n in rung_c else max(step['clearance'], nc.get(n, 0.0))
     tracks = [t for r in group for t in res[r]['cop']['tracks']]
     vias = [v for r in group for v in res[r]['cop']['vias']]
+    prog.report(0.9, "checking that the group's copper clears the board")
     bad = clearance_refusals(pcb_data, tracks, vias, lambda na, nb: max(c_of(na), c_of(nb)), ctx.h2h, ctx.edge,
                              rules=ctx.rules)
     if bad:
         print(f"QFN lattice method: the partner group's copper does not clear as one ({'; '.join(bad)[:300]}); "
               f"{ref} laid alone", flush=True)
         return None
+    # ---- the lanes' ends on the route's grid (_grid_tips)
+    tracks, off_grid, moved = _grid_tips(ctx, pcb_data, group, tracks, vias, c_of,
+                                         pairs=_left_pairs(ctx, [res[r]['rep'] for r in group]))
     # ---- each part's lanes with no way: the stub fanout for those nets alone, on the board with the group's copper
     board = _with_copper(pcb_data, tracks, vias)
     stub = {}
-    for r in group:
-        st, sv, stubbed, still, board = _stub_no_way(ctx, pcb_data.footprints[r], board, res[r], c_of, skip=group)
+    for i_, r in enumerate(group):
+        st, sv, stubbed, still, board = _stub_no_way(ctx, pcb_data.footprints[r], board, res[r], c_of, skip=group,
+                                                     prog=prog.span(0.91 + 0.07 * i_ / len(group),
+                                                                    0.91 + 0.07 * (i_ + 1) / len(group)))
         tracks += st
         vias += sv
         stub[r] = (stubbed, still)
+    grid_ends = _note_grid(ctx, pcb_data, group, tracks, vias, moved)
     # ---- what the group laid, disclosed and recorded
     rungs = {r: _rungs_kept(ctx, r, res[r]) for r in group}
     from fab_notes import apply_stamps_in_memory, print_via_protection_record, via_protection_stamps
@@ -1665,7 +2049,9 @@ def _group_fanout(ctx, footprint, pcb_data, group, t0):
         _note_laid(r, res[r], *stub[r], rungs[r],
                    ('the lattice laid the part' if r == ref else f"the lattice laid the part in {ref}'s step")
                    + f" with its partner(s) {', '.join(mates_)}" + (', planned first' if r == group[0] else ''),
-                   secs, lat_secs, partners=mates_)
+                   secs, lat_secs, partners=mates_,
+                   **({'grid_ends': dict(grid_ends, off=[k for k in grid_ends['off'] if k.split('.')[0] == r])}
+                      if grid_ends else {}))
         entries.update(_record(r, res[r], *stub[r], rungs[r], partners=mates_))
     from protected_nets import note_qfn_lattice_parts
     note_qfn_lattice_parts(entries)
@@ -1690,6 +2076,7 @@ def _twin_joins(ctx, pcb_data, ref, laid):
         return tracks, vias, said
     rules = _rules_for(ctx, ctx.QL.grid_for(pcb_data, ref))(ctx.step)
     nc, step = ctx.nc, ctx.step
+    (getattr(ctx, 'prog', None) or Stages()).report(None, f"joining {ref}'s stacked twin(s) {', '.join(twins)} in the body")
 
     def c_of(na, nb):
         return max(step['clearance'], nc.get(na, 0.0), nc.get(nb, 0.0))
@@ -1735,6 +2122,11 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
     bound.apply_defaults()
     a = {k: v for k, v in bound.arguments.items() if k not in ('footprint', 'pcb_data')}
     QF.reset_run_records()
+    global LAST_OFF_GRID
+    LAST_OFF_GRID = None
+    # (PROGRESS: the whole run as one rising fraction -- this module's docstring)
+    prog = Stages(a.get('progress_callback'), prefix=f'QFN {ref}: ')
+    prog.report(0.0, 'the lattice fan-out: reading the part')
     LAST_IGNORED[:] = ignored_settings(footprint, a)
     for k_ in [k_ for k_ in LAST_RUNGS if k_ == ref or k_.startswith(ref + '_')]:
         LAST_RUNGS.pop(k_)
@@ -1746,7 +2138,11 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
         note_path(ref, 'stubs', why, fallback=fallback, secs=round(time.time() - t0, 2),
                   **({'lattice_secs': lat_secs[0]} if lat_secs[0] is not None else {}))
         _say(ref)
-        out = QF.stub_fanout(footprint, pcb_data, via_span=via_span, via_span_type=via_span_type, **dict(a, **over))
+        prog.report(None, f'the stub fanout lays the part ({fallback}): {why}'[:160])
+        # (the stub fanout's own progress on from where the lattice left the bar)
+        cb_ = prog.span(prog.at(), 1.0).callback()
+        out = QF.stub_fanout(footprint, pcb_data, via_span=via_span, via_span_type=via_span_type,
+                             **dict(a, **over, **({'progress_callback': cb_} if cb_ else {})))
         LAST_PARTS[ref]['secs'] = round(time.time() - t0, 2)
         return out
 
@@ -1774,7 +2170,12 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
     if LAST_IGNORED:
         print(f"QFN lattice method: {ref}'s lanes are laid together; the stub fanout's settings are not read: "
               f"{', '.join(LAST_IGNORED)}", flush=True)
-    ctx = _step_context(pcb_data, a, QL, RE, QF)
+    prog.report(0.005, 'the lattice fan-out: the step\'s sizes, classes and rules')
+    # (the step's clearance and track raised to the rule regions the part and its partners stand in, as the stub
+    # fanout raises its own: _region_floors. The stub fanout, where it lays the part, reads them itself from `a`)
+    a_lat, track_floor = _region_floors(pcb_data, ref, a)
+    ctx = _step_context(pcb_data, a_lat, QL, RE, QF, track_floor)
+    ctx.prog = prog
     # ---- STACKED TWINS JOINED IN THE BODY: the joins laid first, the part's lattice on the board with them (the stub
     # fanout, where it lays the part, on the board without them)
     jt, jv, joined = _twin_joins(ctx, pcb_data, ref, laid)
@@ -1790,41 +2191,68 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
             print(f"QFN lattice method: {', '.join(out_)} of {ref}'s partners laid or fanned in an earlier step; left out",
                   flush=True)
             group = partner_group(pcb_data, ref, exclude=set(out_))
+    def dive(rs):
+        # (A LANE WHOSE DESTINATION STANDS UNDER ITS OWN PINS DIVES THERE: _dives, laid before the lattice, whose lanes
+        # keep off it -- the dived pins no lanes of its: rules 'dive_pins')
+        dt_, dv_, dd_ = _dives(ctx, pcb_data, rs)
+        ctx.dive_pins = {r_: set(v_) for r_, v_ in dd_.items()}
+        if dv_:
+            from fab_notes import apply_stamps_in_memory, print_via_protection_record, via_protection_stamps
+            stamps_, record_ = via_protection_stamps(dv_, [], pcb_data)
+            apply_stamps_in_memory(stamps_)
+            print_via_protection_record(record_, 'QFN lattice dives')
+        return dt_, dv_, dd_
     if len(group) > 1:
         for r in group:
             for k_ in [k_ for k_ in LAST_RUNGS if k_ == r or k_.startswith(r + '_')]:
                 LAST_RUNGS.pop(k_)
-        got = _group_fanout(ctx, footprint, pcb_data, group, t0)
+        dt, dv, dd = dive(group)
+        got = _group_fanout(ctx, footprint, _with_copper(pcb_data, dt, dv) if dd else pcb_data, group, t0,
+                            prog=prog.span(0.01, 0.97))
         if got is not None:
-            return (jt + list(got[0]), jv + list(got[1]), got[2]) if jv else got
+            for r, ds in dd.items():
+                if r in LAST_PARTS:
+                    LAST_PARTS[r]['dives'] = dict(ds)
+            return (jt + dt + list(got[0]), jv + dv + list(got[1]), got[2])
         for r in group:
             if r != ref:
                 LAST_PARTS.pop(r, None)
             for k_ in [k_ for k_ in LAST_RUNGS if k_ == r or k_.startswith(r + '_')]:
                 LAST_RUNGS.pop(k_)
-    res = _ladder(ctx, pcb_data, ref)
+    dt, dv, dd = dive([ref])
+    if dd:
+        pcb_data = _with_copper(pcb_data, dt, dv)
+    # (where a partner group was tried and could not be laid, the part alone from where the bar stands)
+    res = _ladder(ctx, pcb_data, ref, prog=prog.span(0.01, 0.9) if len(group) < 2 else prog.creep(share=0.85))
     lat_secs[0] = res['lat_secs']
     if not res['ok']:
+        ctx.dive_pins = {}
         pcb_data = board0
         return stubs(res['fallback'], res['why'])
     # ---- the pairs left to the route: their copper the legs' stubs (qfn_lattice.leave_pairs_to_route)
     res['cop'] = QL.leave_pairs_to_route(res['rep'], res['cop'])[0]
     tracks, vias = list(res['cop']['tracks']), list(res['cop']['vias'])
+    # ---- the lanes' ends on the route's grid (_grid_tips)
+    tracks, off_grid, moved = _grid_tips(ctx, pcb_data, [ref], tracks, vias, res['graded'](res['at']),
+                                         pairs=_left_pairs(ctx, [res['rep']]))
     # ---- the lanes with no way: the stub fanout for those nets alone, kept where each net's stubs clear
     st, sv, stubbed, still, _board = _stub_no_way(ctx, footprint, _with_copper(pcb_data, tracks, vias), res,
-                                                  res['graded'](res['at']))
+                                                  res['graded'](res['at']), prog=prog.span(0.9, 0.98))
     tracks += st
     vias += sv
+    grid_ends = _note_grid(ctx, pcb_data, [ref], tracks, vias, moved)
     # ---- what the lattice laid, disclosed and recorded
     rungs_kept = _rungs_kept(ctx, ref, res)
     from fab_notes import apply_stamps_in_memory, print_via_protection_record, via_protection_stamps
     stamps, record = via_protection_stamps(vias, [], pcb_data)
     apply_stamps_in_memory(stamps)
     print_via_protection_record(record, 'QFN lattice')
+    prog.report(1.0, f"the lattice laid {res['rep']['lanes'] - len(still)} of {res['rep']['lanes']} lane(s)")
     _note_laid(ref, res, stubbed, still, rungs_kept, 'the lattice laid the part', round(time.time() - t0, 2), res['lat_secs'],
-               **({'twin_joins': joined} if joined else {}))
+               **({'twin_joins': joined} if joined else {}), **({'grid_ends': grid_ends} if grid_ends else {}),
+               **({'dives': dict(dd[ref])} if dd.get(ref) else {}))
     from protected_nets import note_qfn_lattice_parts
     note_qfn_lattice_parts(_record(ref, res, stubbed, still, rungs_kept))
     _say(ref)
     failed = list(still)
-    return QF._hole_rule_pass(footprint, board0, (jt + tracks, jv + vias, failed), a.get('via_size'))
+    return QF._hole_rule_pass(footprint, board0, (jt + dt + tracks, jv + dv + vias, failed), a.get('via_size'))

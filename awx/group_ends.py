@@ -2031,7 +2031,31 @@ def walled_on(before, after, refs, bus, prot, balls=False):
     return ff, rung, [k for k in now if k not in was]
 
 
-def field_walls(bare, bare_path, field, refs, bus, every=None):
+def ways_on(before, after, refs, bus, prot, rows=()):
+    """['REF.PAD'] THE SUPPLY PADS LEFT NO WAY: of the pads later routes must reach beside the arrays `refs` and beneath
+    them (route_bus._cage_pads, `after`'s copper the copper near) and the supply pins of the row parts `rows`
+    (route_bus.supply_pins), each a supply pad (route_bus._supply_pad) that reaches no via site and no via of its net
+    on `after` and did on `before` (both parsed; route_bus._ways_closed, at the fab ladder's finest rung). The walls
+    are walled_on's: the bus's nets (`bus`, full names), the protected ones (`prot`) and the poured ones"""
+    import route_bus as rb
+    bus, prot = set(bus), set(prot)
+
+    def fixed_of(pcb):
+        return {i for i, nn in pcb.nets.items() if nn.name in bus | prot} | \
+            {z.net_id for z in (pcb.zones or []) if z.net_id}
+    rung = rb._cage_rung(after)
+    asked = {r: [p.pad_number for p in ps] for r, ps in rb._cage_pads(after, refs, bus, after.segments,
+                                                                         after.vias).items()}
+    for r, ns in rb.supply_pins(after, rows, bus).items():
+        asked[r] = list(dict.fromkeys(list(asked.get(r, ())) + list(ns)))
+    now = rb._ways_closed(after, asked, fixed_of(after), rung)
+    if not now:
+        return []
+    was = set(rb._ways_closed(before, rb._by_ref(now), fixed_of(before), rung))
+    return [k for k in now if k not in was]
+
+
+def field_walls(bare, bare_path, field, refs, bus, every=None, rows=()):
     """THE PADS THE FIELD WALLS IN, and each one's lesson: the pads later routes must reach beside the arrays `refs`
     and beneath them (route_bus._cage_pads -- a decoupling capacitor's, a test point's) that the step's own cage test
     (route_bus._caged, at the fab ladder's finest rung) finds walled in on the laid `field` and free on the bare board
@@ -2045,8 +2069,10 @@ def field_walls(bare, bare_path, field, refs, bus, every=None):
     'sites' -- the fewest of the field's vias of other nets round it (WALL_CANDS nearest within WALL_NEAR, one, else
     WALL_VIAS of them, the nearest first; no bus net's, no locked one) whose sites, left to no other net's drop, free it
     (`what`: their centres) -- the balls dropped there take another site, share a via of their net or are strapped;
-    None -- no such sites free it (`what`: why); 'ball' -- so for a ball of an array (below). And each supply island
-    the field's vias cut (island_cuts).
+    None -- no such sites free it (`what`: why); 'ball' -- so for a ball of an array (below). A SUPPLY PAD THE FIELD
+    LEAVES NO WAY (ways_on: no via site its layer reaches, no via of its net) is None too -- it keeps a place for its own
+    via; a supply pin of a row part of `rows` so left is 'pin', named. And each supply island the field's vias cut
+    (island_cuts).
     `every` (a dict, filled): for each ball of an array and each island so named, its key -> EVERY such lesson in the
     order they are asked, the first the one `what` gives -- the least sets of vias whose moving frees it, as they
     are wanted (the lattice's local answer moves a few vias and asks the field again: lattice_group.solve).
@@ -2145,6 +2171,21 @@ def field_walls(bare, bare_path, field, refs, bus, every=None):
         if hit is None:
             out.append((k, pad.net_name, None, f'the field\'s copper, all of it, walls it in, and no {WALL_VIAS} of the '
                                                f'{nc} vias of other nets round it free it'))
+    # (...AND A SUPPLY PAD THE FIELD LEAVES NO WAY -- no via site its layer reaches, no via of its net: ways_on. Its pour
+    # is on another layer and its way to it a via, and the cage test reads the view's edge as a way out: a capacitor's
+    # rail pad under an array, the field's inner teeth of three lanes across its one free site, passed every test of
+    # the field and shipped open. Such a pad keeps a place for its own via, as one the cage test walls in. A ROW PART'S
+    # OWN PIN (`rows`) is named, no lesson: the ends keep the place in it already (lattice_group.choose_berths))
+    named = {k_ for k_, *_r in out}
+    rows_ = set(rows)
+    for k in ways_on(bare, f, refs, bus, prot, rows):
+        if k in named:
+            continue
+        r, n = k.split('.', 1)
+        pad = next(p for p in f.footprints[r].pads if p.pad_number == n)
+        why = f'no via site its layer reaches at {rung[0]}/{rung[1]}/{rung[2]}, nor a via of its net'
+        out.append((k, pad.net_name, 'pin', why + ', its own via\'s place kept by the ends already') if r in rows_
+                   else (k, pad.net_name, None, why))
     cuts = island_cuts(bare, f, bus)
     if every is not None:
         every.update((k, [what]) for k, _n, kind, what in cuts if kind == 'sites')
@@ -5127,9 +5168,17 @@ def main():
         # ---- ...and THE PACKS' RAIL PADS TIED (field_ties.lay_rails): a pull's supply pad whose rail pours on an inner
         # layer alone given its via beside it now, on the board every bus's ends and lanes are read on, so they go
         # round it -- tied after the lanes it had no via place left
+        # (...AND THE PADS A LAY BEFORE THIS ONE TAUGHT, TIES_FIRST: the poured nets' pads of the pockets its lanes
+        # left with fewer ways out than pads, written by the step for the group it lays again -- route_bus.route_buses.
+        # The run's own setting, read before a capture's are given)
+        first_ = []
+        if awx_settings.get('TIES_FIRST'):
+            with open(awx_settings.get('TIES_FIRST'), encoding='utf-8') as fh_t_:
+                first_ = list(json.load(fh_t_))
         with awx_settings.given(genv):
             P_ = _ft.lay_rails(prep, {sref} | {d_ for cap in caps.values()
-                                               for d_ in (cap['st'].get('dests') or [cap['st']['dref']])}, bus_, log)
+                                               for d_ in (cap['st'].get('dests') or [cap['st']['dref']])}, bus_, log,
+                               first=first_)
         if P_ and P_['tied']:
             board = prep
         # ---- THE ENDS ON THE BALL LATTICE (GROUP_ENDS_LATTICE=1): on the board prepared above, every bus's ends found

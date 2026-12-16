@@ -385,7 +385,9 @@ class Rule:
     # (parse_condition(courtyards=True)) when they are all it does not read.
     # `unsupported` stays set: only an item whose `courtyards` were measured
     # (check_drc's vias, and #1832 its tracks and pads) is resolved against
-    # it, by position. No routing step measures one, so none reads the rule.
+    # it, by position. The routing steps read a clearance / track_width rule
+    # of this kind as a region (`area_clearance.courtyard_eligible`), which
+    # sets `honoured`; they read no other kind.
     courtyard_condition: object = None
     # #1843: a clearance / track_width / hole_clearance rule's condition
     # parsed WITH its rule-area predicates (parse_condition(areas=True)) when
@@ -3715,6 +3717,27 @@ def _courtyard_confines(node) -> bool:
     return false_without(node)
 
 
+def courtyard_scope(node) -> Optional[List[Tuple[str, Optional[str]]]]:
+    """The (footprint pattern, side) of each term of a `courtyard_condition`
+    that is one courtyard predicate on A or an OR of them, in order; None for
+    any other condition. ``side`` is the predicate's (`_COURTYARD_FUNCS`):
+    None, 'front' or 'back'. Such a rule binds an item by where it stands and
+    by nothing else, so it is a region: the courtyards it names."""
+    if not isinstance(node, tuple) or not node:
+        return None
+    if node[0] == 'courtyard':
+        return [(node[3], node[2])] if node[1] == 'A' else None
+    if node[0] == 'or':
+        out: List[Tuple[str, Optional[str]]] = []
+        for part in node[1:]:
+            got = courtyard_scope(part)
+            if got is None:
+                return None
+            out += [g for g in got if g not in out]
+        return out or None
+    return None
+
+
 def _courtyard_negated(node, odd: bool = False) -> bool:
     """A courtyard term of an AST stands under an odd number of negations: it
     holds for an item OUTSIDE the part it names."""
@@ -3909,6 +3932,14 @@ class CourtyardIndex:
                 g = geom if abs(rot) < 0.01 else affinity.rotate(geom, -rot, origin=(0, 0))
                 g = affinity.translate(g, fp.x, fp.y)
                 self.parts.append((ref, lib, 'front' if side == own else 'back', g, g.bounds))
+
+    def outlines(self, pattern: str, side: Optional[str] = None) -> List[tuple]:
+        """(reference, side, outline) of each courtyard a predicate on
+        ``pattern`` reads (``side`` None: both of the part's), in board
+        coordinates, in a stable order (a part's own-side courtyard first)."""
+        return sorted(((ref, s, g) for ref, lib, s, g, _b in self.parts
+                       if (side is None or side == s) and _footprint_named(pattern, ref, lib)),
+                      key=lambda t: (str(t[0]), t[1] != 'front'))
 
     def of_disc(self, x: float, y: float, r: float) -> FrozenSet[Tuple[str, Optional[str], str]]:
         """The courtyards a disc of radius ``r`` at (x, y) overlaps (a
@@ -4333,12 +4364,16 @@ def _install_rule_floors(config, rules, pcb_data) -> None:
 
 
 def install_design_rules(config, input_file, pcb_data=None, *, fab_floor=None,
-                         cli=None, board=None, net_keepouts=False):
+                         cli=None, board=None, net_keepouts=False, honour_areas=False):
     """Build the board's DesignRules and attach it as ``config.rules``. The
     .kicad_dru / .kicad_pro are discovered beside ``input_file`` (else
     ``pcb_data.source_path``), the same way install_layer_clearances does.
     Prints the unsupported-rule report once per (board, rules). Never raises
-    into the engine: a failure leaves ``config.rules`` at None with a note."""
+    into the engine: a failure leaves ``config.rules`` at None with a note.
+    ``honour_areas``: the caller holds the rule regions without stamping the
+    net-filtered keep-outs (the QFN lattice, which floors its one clearance
+    and width at them), so the report names the area rules as the route
+    steps do (`area_clearance.mark_honoured`). It changes the report only."""
     try:
         path = input_file or getattr(pcb_data, 'source_path', '') or ''
         if board is not None:
@@ -4386,10 +4421,11 @@ def install_design_rules(config, input_file, pcb_data=None, *, fab_floor=None,
                 config.edge_floors, pcb_data)
         except Exception as e:                                 # noqa: BLE001
             rules.notes.append(f"per-net edge bands not derived ({e})")
-    if net_keepouts and pcb_data is not None:
+    if (net_keepouts or honour_areas) and pcb_data is not None:
         # #1843: and the clearance rules scoped by a rule area
         from area_clearance import mark_honoured
         mark_honoured(rules, pcb_data, config)
+    if net_keepouts and pcb_data is not None:
         # #1116: no via in an edge connector's contact finger, and #2022:
         # no copper in its finger strip but a finger's own entry
         try:

@@ -458,6 +458,7 @@ def candidate(pcb, names, dest, plan, tracks=(), cfg=None, board=None):
     ctx.dest_entry = {nm: (float(p_[0]), my_(p_[1])) for nm, p_ in plan['dest_entry'].items()} \
         if plan.get('dest_entry') else None
     ctx.src_cut = None if plan.get('src_cut') is None else my_(plan['src_cut'])
+    ctx.frame_cut = plan.get('frame_cut')
     # (the nets whose ends' layers are HELD -- a group's model's, group_ends: the lanes that cross another bus's)
     ctx.held_layers = frozenset(plan.get('held_layers') or ())
     # (...and the layers each end has room on, where that model read them: a via end's layer is chosen among them)

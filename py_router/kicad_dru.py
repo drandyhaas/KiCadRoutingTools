@@ -372,6 +372,11 @@ def _parse_dru_full(text: str, copper_layers: List[str]):
                 # #1843: read by position (area_clearance, design_rules.AreaIndex)
                 notes.append(f"rule '{name}': clearance {clearance_mm}mm scoped by "
                              f"a rule area -- handled by position (#1843)")
+            elif 'Courtyard(' in str(condition):
+                # read by position (area_clearance.courtyard_eligible,
+                # design_rules.CourtyardIndex)
+                notes.append(f"rule '{name}': clearance {clearance_mm}mm scoped by "
+                             f"a part's courtyard -- handled by position")
             elif _names_a_part(condition):
                 # #2071: read pair by pair (check_drc, through the resolver);
                 # the route steps say what they honour of it
@@ -2292,7 +2297,8 @@ _SCOPED_ANNOUNCED = set()  # (board path, rules) already printed this process
 _ANNOUNCED = set()  # (board path, map items) already printed this process
 
 
-def _install_rules_quietly(config, input_file, pcb_data, net_keepouts=False):
+def _install_rules_quietly(config, input_file, pcb_data, net_keepouts=False,
+                           honour_areas=False):
     """#530: attach the full DesignRules table as ``config.rules`` at the same
     chokepoint every engine already passes through for the layer map. Report-
     only in this phase (the resolver announces unsupported rules once per
@@ -2312,7 +2318,7 @@ def _install_rules_quietly(config, input_file, pcb_data, net_keepouts=False):
         except Exception:                                       # noqa: BLE001
             fab = None
         install_design_rules(config, input_file, pcb_data, fab_floor=fab,
-                             net_keepouts=net_keepouts)
+                             net_keepouts=net_keepouts, honour_areas=honour_areas)
     except Exception as e:                                      # noqa: BLE001
         print(f"  WARNING: design rules not installed ({e})")
 
@@ -2377,6 +2383,11 @@ def min_rule_clearance(board_path: str) -> Optional[float]:
             # the area is routed to
             vals += [r.constraints["clearance"]["min"] for r in rules
                      if r.area_scoped_condition is not None
+                     and "min" in r.constraints.get("clearance", {})]
+            # and a rule scoped by a part's courtyard, routed to the same way
+            from design_rules import courtyard_scope
+            vals += [r.constraints["clearance"]["min"] for r in rules
+                     if courtyard_scope(r.courtyard_condition) is not None
                      and "min" in r.constraints.get("clearance", {})]
         except Exception:                                       # noqa: BLE001
             pass
@@ -2458,7 +2469,7 @@ def pair_gap_rule_floor(layer_map: Dict[str, float], layers,
 
 
 def install_layer_clearances(config, layer_clearances, input_file, pcb_data=None,
-                             net_keepouts=False):
+                             net_keepouts=False, honour_areas=False):
     """Resolve and install the #498 per-layer map on ``config``, engine-side so
     BOTH fronts inherit it (the CLI passes nothing; the GUI passes nothing --
     there is deliberately no flag or control, the .kicad_dru is the single
@@ -2469,10 +2480,11 @@ def install_layer_clearances(config, layer_clearances, input_file, pcb_data=None
     and pinned up to the fab tier's clearance floor. Prints what is honored.
     ``net_keepouts``: the caller stamps net-filtered keep-outs (route.py /
     route_diff.py / repair_planes.py), so the design rules derive them
-    (net_keepouts.py)."""
+    (net_keepouts.py). ``honour_areas``: the rules report names the rule
+    regions as honoured without them (`design_rules.install_design_rules`)."""
     if layer_clearances is not None:
         config.layer_clearances = dict(layer_clearances)
-        _install_rules_quietly(config, input_file, pcb_data, net_keepouts)
+        _install_rules_quietly(config, input_file, pcb_data, net_keepouts, honour_areas)
         _record_board_copper(config, pcb_data)
         _install_area_clearance(config, pcb_data)
         return
@@ -2480,7 +2492,7 @@ def install_layer_clearances(config, layer_clearances, input_file, pcb_data=None
         # Engines whose signatures carry no input path (planes, fanout, oracle
         # sub-configs) discover the board file via PCBData.source_path.
         input_file = getattr(pcb_data, 'source_path', "") or ""
-    _install_rules_quietly(config, input_file, pcb_data, net_keepouts)
+    _install_rules_quietly(config, input_file, pcb_data, net_keepouts, honour_areas)
     lmap, notes, copper = _read_layer_map(input_file, pcb_data, config.layers)
     # The copper list the map is expanded over, for pad_pair_clearance (a
     # `*.Cu` pad's shared layers are the BOARD's, not the routed subset's).
