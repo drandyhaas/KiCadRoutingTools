@@ -2899,7 +2899,14 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    of the dominant rail's layer (`autoroute.shared_rails`; route_planes'
    split, the dominant rail the layer's sheet): a via under each ball joins
    it, where tracks would need ways out of both arrays and across the field
-   between them, the room the signals between the arrays need. Signals are kept off
+   between them, the room the signals between the arrays need. A high-current
+   rail is a region the same way (`autoroute.high_current_rails`): one the
+   board asks 1 mm or wider -- a recorded route-step request, its net class's
+   width, or the width the analyze-power-nets skill's table gives a current it
+   traced (500 mA and up) -- whose pads stand farther apart than the router's
+   short power edge (`routing_defaults.SHORT_POWER_EDGE_MM`, 10 mm), since a
+   blocked wide edge that long is routed at the default width for its whole
+   length, where a pour joins each pad by a via. Signals are kept off
    them until the route step's later passes (`--plane-layer-cost`). GND on B.Cu on 2-layer
    boards, where the pour is an outer layer the signals share. Rails are the nets
    `list_nets.find_power_nets` names, and nets carrying power pins
@@ -3042,12 +3049,21 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    connector's finger row just past the fingers' inner ends and sealed their
    only exits.
 6. **Route**: `route.py` over every net, with the poured nets and rails as
-   power nets, a finer grid around fine-pitch parts and deeper rip-up on
+   power nets, each asked the widest width the board asks of it (a recorded
+   request, its non-Default class's width, a traced current through the
+   analyze-power-nets table) and at least 0.3 mm (`autoroute.rail_widths`),
+   a finer grid around fine-pitch parts and deeper rip-up on
    congested boards; the members of any pair `route_diff.py` could not couple
    are rippable, so the stubs it left do not block their partners. The first
    pass keeps signals off the planes; up to two further passes on the result
    may cross them at 3.0 (`autoroute.PLANE_FALLBACK_COST`), so a plane carries
-   only what could not route without it. After a kept bus step every step
+   only what could not route without it. That first pass runs without the
+   per-net rescue (`KICAD_NET_RESCUE=0`, `autoroute.first_pass_env`) when the
+   second is sure to run (`--effort-factor` 2 or more, not `--finish`): a net
+   that does not fit on the layers left to it is left to the passes that may
+   cross the planes, instead of being tried at fine sizes net by net (on one
+   board the first pass's rescue ran 76 min and joined 2 of 130 such nets; the
+   passes crossing the planes routed all of them in 9 min). After a kept bus step every step
    prices the planes at 3.0, the first pass too (`autoroute.costs_after_bus`):
    the bus step's lanes cross the planes, and it hands on balls whose only way
    out does. While nets stay open, the whole step

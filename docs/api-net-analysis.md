@@ -849,7 +849,13 @@ compute_component_mst_edges(positions, components)
 
 Minimum spanning tree over connected **components** of terminals: joining N
 components takes exactly N−1 edges, each realized by the closest terminal
-pair (Manhattan) between the two components it joins.
+pair (Manhattan) between the two components it joins. The optional `near`
+(`{terminal index: {component id: distance}}`) gives a terminal that reaches a
+component's copper by another way than a terminal of it at that distance: the
+multipoint router passes 0 for a pad standing over a fill region of its net's
+pour that another group owns (`single_ended_routing._pour_anchors`), one via
+from that group, and such an edge is realized by the pad and the group's
+terminal nearest it.
 
 ### Graph/geometry helpers
 
