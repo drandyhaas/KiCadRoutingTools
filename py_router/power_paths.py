@@ -602,8 +602,8 @@ def current_to_width_mm(current_ma: float) -> float:
     table (see docs/power-nets.md) with a 2x safety factor -- manufacturing
     tolerance margin, thermal headroom, trace resistance reduction. That table
     is IPC-2221's, not IPC-2152's as this claimed before #489 Sec. 6. The one
-    table: the skill's recommendations and the planners' high-current test
-    (autoroute.high_current_rails) both read it."""
+    table: the skill's recommendations and the width autoroute asks of a
+    traced power net (autoroute.rail_width_sources) both read it."""
     if current_ma < 50:
         return 0.30   # IPC: 0.15 -> 2x = 0.30
     elif current_ma < 100:
