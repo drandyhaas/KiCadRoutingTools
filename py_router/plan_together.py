@@ -458,6 +458,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     from routing_config import REFERENCE_GRID_STEP
     from connectivity import endpoint_reaches_pad
     from geometry_utils import via_copper_layers
+    from check_drc import point_to_pad_distance
     t0 = time.time()
     log = log or (lambda *_a: None)
     layers = list(config.layers)
@@ -974,9 +975,16 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     def cell(x, y):
         return (G(y) - J0) * W + (G(x) - I0)
 
-    def cells_of(cop, dots):
+    def cells_of(cop, dots, nid):
         """a piece's cells: {cell: the point of the piece's copper it stands for} -- every cell along its tracks, and
-        its pads' and vias' own (a route leaves a piece, or arrives on it, at any of them)"""
+        its pads' and vias' own (a route leaves a piece, or arrives on it, at any of them).
+        A CELL ANOTHER NET'S REACH CLOSES IS NO PLACE TO LEAVE OR REACH THE PIECE, as the router's own search holds it
+        (single_ended_routing._clear_launch_rows): the cell is the point's NEAREST grid point, which for copper off the
+        grid -- a lane's track between two rows of pads -- can lie toward the other net's copper, and the leg's track
+        then begins there, nearer that copper than the clearance though the piece itself stood clear of it. The other
+        corners of the point's grid square are as near a weld (_shape draws the point to the cell): the nearest one
+        open to the net is taken. A point on the net's own pad keeps its cell (a leg may end on its own pad where a
+        neighbour's reach lies over it -- route's held cells); so does one with no open corner."""
         at = {}
         for x1, y1, x2, y2, li in cop:
             if LC[li] > 0:
@@ -986,15 +994,40 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                     at.setdefault(li * N + cell(*pt), pt)
         for pt, li in dots:
             at[li * N + cell(*pt)] = pt
-        return at
+        out, own_pads = {}, None
+        for u, pt in at.items():
+            if OWN[u] in (0, nid):
+                out.setdefault(u, pt)
+                continue
+            if own_pads is None:
+                own_pads = [q for q in (pcb.nets[nid].pads if nid in pcb.nets else ())
+                            if getattr(q, 'pad_type', '') != 'np_thru_hole']
+            if any(point_to_pad_distance(pt[0], pt[1], q) <= 1e-6 for q in own_pads):
+                out.setdefault(u, pt)
+                continue
+            li = u // N
+            x0, y0 = math.floor(pt[0] / h), math.floor(pt[1] / h)
+            corners = sorted(((cx, cy) for cx in (x0, x0 + 1) for cy in (y0, y0 + 1)),
+                             key=lambda c: (math.hypot(c[0] * h - pt[0], c[1] * h - pt[1]), c))
+            for cx, cy in corners:
+                i_, j_ = cx - I0, cy - J0
+                if not (0 <= i_ < W and 0 <= j_ < H):
+                    continue
+                v = li * N + j_ * W + i_
+                if v != u and INZ[j_ * W + i_] and OWN[v] in (0, nid):
+                    out.setdefault(v, pt)
+                    break
+            else:
+                out.setdefault(u, pt)
+        return out
 
     def ready(s):
         """the start `s` made ready for the search: its copper's cells, the cells its legs end on"""
-        srcpt = cells_of(*s['own'])               # (a cell of the net's copper -> the point it stands for)
+        srcpt = cells_of(*s['own'], s['nid'])     # (a cell of the net's copper -> the point it stands for)
         s['src'] = sorted(srcpt)
         s['tparts'] = []
         for cop, dots in s['parts']:
-            at = cells_of(cop, dots)
+            at = cells_of(cop, dots, s['nid'])
             srcpt.update((u, pt) for u, pt in at.items() if u not in srcpt)
             # (the estimate to go: to the piece's pads, vias and track ends -- near enough to its nearest copper)
             ends = {pt for pt, _li in dots} | {(x, y) for x1, y1, x2, y2, _li in cop for x, y in ((x1, y1), (x2, y2))}
@@ -1038,7 +1071,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             if not one:
                 s['src'], s['tparts'] = [], []
                 return
-            at = cells_of(*one[0])
+            at = cells_of(*one[0], s['nid'])
             li0 = next(iter(at)) // N
             kr = max(1, int(round(start_reach / h)))
             tgt = set()
