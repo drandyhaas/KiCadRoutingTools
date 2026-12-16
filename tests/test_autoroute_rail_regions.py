@@ -17,11 +17,6 @@ rail layer, beside the layer's dominant rail (autoroute.shared_rails).
    reaches a real board.
 3. kept_pours: a region's local fill is the region as drawn; a plane's local
    fill still redraws them all.
-4. high_current_rails: a rail asked 1 mm or more (a recorded request, its
-   class's width, or a current the analyze-power-nets skill traced, through
-   its own width table) whose pads stand farther apart than the router's
-   short power edge is a region; the same rail with its pads close, a
-   low-current one, and one the board says nothing about are not.
 """
 import collections
 import contextlib
@@ -161,48 +156,11 @@ def main():
     test_shared_rails()
     test_analyze_fixtures()
     test_kept_pours()
-    test_high_current_rails()
     if FAILS:
         print(f"FAIL: {len(FAILS)} check(s)")
         return 1
     print("PASS: autoroute rail regions")
     return 0
-
-
-def _pad(x, y):
-    return SimpleNamespace(global_x=x, global_y=y, pad_type='smd')
-
-
-def test_high_current_rails():
-    print("high_current_rails")
-    from routing_defaults import SHORT_POWER_EDGE_MM
-    far = SHORT_POWER_EDGE_MM + 5.0
-    nets = {1: ('PWR_FAR', [_pad(0, 0), _pad(far, 0), _pad(far, 2)]),
-            2: ('PWR_NEAR', [_pad(0, 0), _pad(SHORT_POWER_EDGE_MM - 1, 0)]),
-            3: ('LOW', [_pad(0, 0), _pad(far, 0)]),
-            4: ('QUIET', [_pad(0, 0), _pad(far, 0)])}
-    pcb = SimpleNamespace(nets={i: SimpleNamespace(net_id=i, name=n, pads=p)
-                                for i, (n, p) in nets.items()})
-    rails = [(n, len(p)) for n, p in nets.values()]
-    tmp = tempfile.mkdtemp(prefix='hc_rails_')
-    try:
-        board = os.path.join(tmp, 'b.kicad_pcb')
-        open(board, 'w').write('(kicad_pcb (version 20241229))\n')
-        with open(os.path.join(tmp, 'b.kicad_pro'), 'w') as f:
-            json.dump({'kicad_routing_tools': {
-                'net_current_ma': {'PWR_FAR': 1500.0, 'PWR_NEAR': 1500.0, 'LOW': 120.0}}}, f)
-        got = AP.high_current_rails(pcb, rails, board)
-        expect(set(got) == {'PWR_FAR'},
-               f"a traced 1.5 A rail spread past the short power edge is a region, "
-               f"the close one, the 120 mA one and the silent one are not: {sorted(got)}")
-        expect('1500 mA traced' in got.get('PWR_FAR', ''), f"its reason says why: {got}")
-        with open(os.path.join(tmp, 'b.kicad_pro'), 'w') as f:
-            json.dump({'kicad_routing_tools': {'power_widths': {'QUIET': 1.2, 'LOW': 0.5}}}, f)
-        got = AP.high_current_rails(pcb, rails, board)
-        expect(set(got) == {'QUIET'},
-               f"a recorded 1.2 mm request makes a region, a 0.5 mm one does not: {sorted(got)}")
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == '__main__':

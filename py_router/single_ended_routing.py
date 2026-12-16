@@ -4073,13 +4073,12 @@ def assign_waypoints_to_mst_edges(waypoints, pad_grid, mst_edges):
     return buckets
 
 
-# Issue #180: a SHORT power-net connection (span <= SHORT_POWER_EDGE_MM,
-# ~max_search_radius, in routing_defaults since the planners read it too) that
+# Issue #180: a SHORT power-net connection (span <= this, ~max_search_radius) that
 # can't fit the full power width is routed at the widest width that DOES fit --
 # full -> /2 -> /4 -> ... -> fab floor -- instead of failing. This lets a power
 # ball daisy-chain to an adjacent same-net ball with a thin escape, while long
 # trunks keep the full power width (current capacity).
-from routing_defaults import SHORT_POWER_EDGE_MM  # noqa: E402
+SHORT_POWER_EDGE_MM = 10.0
 
 
 # A wide net entering a pad narrower than its class cannot keep its width for
@@ -5816,93 +5815,6 @@ def _with_tap_copper(result, taps):
     return result
 
 
-def _fill_region_owners(m, layer, li, pad_info, pad_components, on_layer,
-                        copper):
-    """The group of the net that owns each fill region of zone model `m`
-    (on `layer`, index `li`), as ``({label: component id}, labels)``.
-
-    A region belongs to the component of the terminals that cover it, by
-    majority -- a terminal covers a region only on a layer it has copper on
-    (#1777). A region no terminal covers is still a component's where that
-    component's copper on the zone's layer lies in it (#2020: the via
-    _tap_bare_pours drops beside a pad, which is no terminal); `copper`
-    gives that copper as ``(component id, layer index, x, y)`` rows."""
-    from collections import Counter
-    cov = {}
-    for idx, info in enumerate(pad_info):
-        if not on_layer(info, layer):
-            continue
-        c = m.query_component(info[3], info[4])
-        if c and c > 0:
-            cov.setdefault(c, []).append(idx)
-    keyed = {lb: Counter(pad_components.get(i, i)
-                         for i in idxs).most_common(1)[0][0]
-             for lb, idxs in cov.items()}
-    labels = set(int(x) for x in np.unique(m.labels) if x > 0)
-    if labels - set(keyed):
-        by_cu = {}
-        for cid, cl, fx, fy in copper:
-            if cl != li:
-                continue
-            c = m.query_component(fx, fy)
-            if c and c > 0 and c not in keyed:
-                by_cu.setdefault(c, Counter())[cid] += 1
-        for lb, cnt in by_cu.items():
-            keyed[lb] = cnt.most_common(1)[0][0]
-    return keyed, labels
-
-
-def _pour_anchors(pcb_data, net_id, pad_info, pad_components, layer_names,
-                  coord, config, segs_by_comp, vias_by_comp):
-    """The terminals that stand over a fill region of their net's pour that
-    another group of the net owns, as ``{terminal index: {owner: 0.0}}`` --
-    compute_component_mst_edges' `near`.
-
-    Such a pad is one via from that group, wherever the group's own
-    terminals are. Measured from terminal to terminal only, an LED pad over
-    its rail's plane was joined to the next LED pad 9.5 mm along the
-    surface, and the pads of a row became one thin chain; the plane tap
-    never saw them, since a chained pad is connected. Anchored, each joins
-    the group once it is routed, from the pour-launch cells the ladder
-    offers under it (`_pour_launch_region_cells`), or by track where the
-    route finds that cheaper. A via span narrower than the stack and a
-    probe route anchor nothing, as `_tap_bare_pours` taps nothing."""
-    if getattr(config, 'plan_probe', False) or getattr(config, 'via_span', None):
-        return {}
-    zones = [z for z in (pcb_data.zones or []) if z.net_id == net_id
-             and z.layer in layer_names]
-    if not zones:
-        return {}
-    from plane_fill_model import get_zone_model
-    on_layer = _terminal_layer_test(pcb_data, net_id, layer_names)
-    copper = [(cid, r[2], r[3], r[4])
-              for cid in sorted(set(segs_by_comp) | set(vias_by_comp))
-              for r in get_all_segment_tap_points(
-                  segs_by_comp.get(cid, []), coord, layer_names,
-                  vias=vias_by_comp.get(cid, []))]
-    out = {}
-    for z in zones:
-        try:
-            m = get_zone_model(pcb_data, z)
-        except Exception:                                   # noqa: BLE001
-            m = None
-        if m is None or not getattr(m, 'ok', True):
-            continue
-        owners, _ = _fill_region_owners(
-            m, z.layer, layer_names.index(z.layer), pad_info, pad_components,
-            on_layer, copper)
-        if not owners:
-            continue
-        for i, info in enumerate(pad_info):
-            if on_layer(info, z.layer):
-                continue
-            lb = m.query_component(info[3], info[4])
-            own = owners.get(lb) if lb and lb > 0 else None
-            if own is not None and own != pad_components.get(i, i):
-                out.setdefault(i, {})[own] = 0.0
-    return out
-
-
 @_queries_copper
 def _pour_launch_region_cells(pcb_data, net_id, pad_info, pad_components,
                               layer_names, coord, island_cells, config):
@@ -6012,10 +5924,34 @@ def _pour_launch_region_cells(pcb_data, net_id, pad_info, pad_components,
                 continue
             _li = layer_names.index(_z.layer)
             _ban_here = _banned if _li not in _forbid else None
-            _keyed, _labels = _fill_region_owners(
-                _m, _z.layer, _li, pad_info, pad_components, _on_layer,
-                ((_cid, _k[2], _fx, _fy) for _cid, _cmap in island_cells.items()
-                 for _k, (_fx, _fy) in _cmap.items()))
+            # region -> covered terminal indices; a terminal covers a region
+            # only on a layer it has copper on (#1777)
+            _cov = {}
+            for _idx, _info in enumerate(pad_info):
+                if not _on_layer(_info, _z.layer):
+                    continue
+                _c = _m.query_component(_info[3], _info[4])
+                if _c and _c > 0:
+                    _cov.setdefault(_c, []).append(_idx)
+            from collections import Counter as _Ctr
+            _keyed = {_lb: _Ctr(pad_components.get(_i, _i)
+                                for _i in _idxs).most_common(1)[0][0]
+                      for _lb, _idxs in _cov.items()}
+            _labels = set(int(x) for x in _np.unique(_m.labels) if x > 0)
+            # A region no terminal covers is still a component's where that
+            # component's copper on the zone's layer lies in it (#2020: the
+            # via _tap_bare_pours drops beside a pad, which is no terminal).
+            if _labels - set(_keyed):
+                _by_cu = {}
+                for _cid, _cmap in island_cells.items():
+                    for _k, (_fx, _fy) in _cmap.items():
+                        if _k[2] != _li:
+                            continue
+                        _c = _m.query_component(_fx, _fy)
+                        if _c and _c > 0 and _c not in _keyed:
+                            _by_cu.setdefault(_c, _Ctr())[_cid] += 1
+                for _lb, _cnt in _by_cu.items():
+                    _keyed[_lb] = _cnt.most_common(1)[0][0]
             # bare-region census (island policy; nodehood deferred)
             for _lb in _labels - set(_keyed):
                 if getattr(_z, 'island_removal_mode', 0) in (1, 2):
@@ -6585,19 +6521,6 @@ def _route_multipoint_main_impl(
     # filter_already_routed skips the net entirely once each outline is
     # internally connected). Run the component MST per outline so every
     # edge stays on one board; cross-board "links" are simply not edges.
-    # A pad over a pour another group of the net owns is one via from that
-    # group (_pour_anchors).
-    _near = (_pour_anchors(pcb_data, net_id, pad_info, pad_components,
-                           layer_names, coord, config, _segs_by_comp,
-                           _vias_by_comp)
-             if num_components > 1 else {})
-    if _near:
-        print(f"  Pour anchors: {len(_near)} terminal(s) stand over a pour of "
-              f"the net another group owns, one via from it")
-
-    def _sub_near(_idxs):
-        return {_j: _near[_i] for _j, _i in enumerate(_idxs) if _i in _near}
-
     _outs = getattr(pcb_data.board_info, 'board_outlines', None) or []
     if len(_outs) >= 2:
         from check_connected import point_in_polygon as _pip
@@ -6619,11 +6542,9 @@ def _route_multipoint_main_impl(
                          for _j in range(len(_idxs))}
             mst_edges.extend(
                 (_idxs[_a], _idxs[_b], _d) for _a, _b, _d in
-                compute_component_mst_edges(_sub_pos, _sub_comp,
-                                            near=_sub_near(_idxs)))
+                compute_component_mst_edges(_sub_pos, _sub_comp))
     else:
-        mst_edges = compute_component_mst_edges(pad_positions, pad_components,
-                                                near=_near)
+        mst_edges = compute_component_mst_edges(pad_positions, pad_components)
 
     # A wide power net's TRUNK first: the pads that carry current are spanned
     # by their own MST and routed at the net's width; a component whose every
@@ -6653,12 +6574,11 @@ def _route_multipoint_main_impl(
                         compute_component_mst_edges(
                             _sub_pos, _sub_comp, deferred=_branch_comps,
                             passive=frozenset(_j for _j in range(len(_idxs))
-                                              if _idxs[_j] in _passive),
-                            near=_sub_near(_idxs)))
+                                              if _idxs[_j] in _passive)))
             else:
                 mst_edges = compute_component_mst_edges(
                     pad_positions, pad_components, deferred=_branch_comps,
-                    passive=_passive, near=_near)
+                    passive=_passive)
 
             def _nm(i):
                 p = pad_info[i][5]

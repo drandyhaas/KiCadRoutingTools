@@ -42,16 +42,6 @@ python3 -X utf8 py_router/list_nets.py path/to/file.kicad_pcb --power
 - **Power rails**: plane-worthy when pad count is high or estimated current is large;
   a rail feeding a handful of pins is better served by wide traces
   (`--power-nets` / `--power-nets-widths`) - say so instead of forcing a plane.
-- **A high-current rail is plane-worthy however few its pads**: asked 1 mm or
-  more (its `/analyze-power-nets` width -- 500 mA and up in that skill's table --
-  or the board's recorded `net_current_ma` / `power_widths` in its `.kicad_pro`
-  `kicad_routing_tools`, or its net class's track width), with pads farther
-  apart than the router's short power edge (`routing_defaults.
-  SHORT_POWER_EDGE_MM`, 10 mm: the MST over its pads has a longer edge). Give it
-  a region of a split layer beside the dominant rail (`'+3V3|+5V'`) rather than
-  wide traces: the router retries a blocked wide edge that long at the default
-  width end to end, so a buck's input feed would ship thin. `autoroute.py`
-  plans the same rule (`high_current_rails`).
 - Multiple low-current rails can share one split layer when their regions don't
   interleave; flag the split seams as return-path hazards for any signals that
   cross them.

@@ -2899,14 +2899,7 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    of the dominant rail's layer (`autoroute.shared_rails`; route_planes'
    split, the dominant rail the layer's sheet): a via under each ball joins
    it, where tracks would need ways out of both arrays and across the field
-   between them, the room the signals between the arrays need. A high-current
-   rail is a region the same way (`autoroute.high_current_rails`): one the
-   board asks 1 mm or wider -- a recorded route-step request, its net class's
-   width, or the width the analyze-power-nets skill's table gives a current it
-   traced (500 mA and up) -- whose pads stand farther apart than the router's
-   short power edge (`routing_defaults.SHORT_POWER_EDGE_MM`, 10 mm), since a
-   blocked wide edge that long is routed at the default width for its whole
-   length, where a pour joins each pad by a via. Signals are kept off
+   between them, the room the signals between the arrays need. Signals are kept off
    them until the route step's later passes (`--plane-layer-cost`). GND on B.Cu on 2-layer
    boards, where the pour is an outer layer the signals share. Rails are the nets
    `list_nets.find_power_nets` names, and nets carrying power pins

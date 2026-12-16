@@ -908,7 +908,6 @@ def compute_component_mst_edges(
     components: Dict[int, int],
     deferred=frozenset(),
     passive=frozenset(),
-    near=None,
 ) -> List[Tuple[int, int, float]]:
     """Minimum spanning tree over connected COMPONENTS of terminals (#317).
 
@@ -935,11 +934,6 @@ def compute_component_mst_edges(
     edge (between two components outside ``deferred``) is realized by a pair
     of the others where a component has one, so the trunk lands on the pads
     that carry the current, not on a pull-up beside them.
-    ``near`` ({terminal index -> {component id: distance}}): a terminal that
-    reaches a component's copper by another way than a terminal of it -- a
-    pad standing over that component's pour, one via above it -- at that
-    distance. Such an edge is realized by the terminal and the component's
-    terminal nearest it.
     """
     n = len(positions)
     comp_terminals: Dict[int, List[int]] = {}
@@ -969,11 +963,6 @@ def compute_component_mst_edges(
             return comp_terminals[c]
         return trunk_terminals[c]
 
-    def nearest(ts, i):
-        xi, yi = positions[i]
-        return min(ts, key=lambda t: (abs(positions[t][0] - xi)
-                                      + abs(positions[t][1] - yi), t))
-
     def relax(from_comp: int) -> None:
         for c, entry in best.items():
             for a in terms(from_comp, c):
@@ -983,16 +972,7 @@ def compute_component_mst_edges(
                     d = abs(ax - bx) + abs(ay - by)
                     if d < entry[0]:
                         entry = (d, a, b)
-            if near:
-                for b in terms(c, from_comp):
-                    d = near.get(b, {}).get(from_comp)
-                    if d is not None and d < entry[0]:
-                        entry = (d, nearest(terms(from_comp, c), b), b)
-                for a in terms(from_comp, c):
-                    d = near.get(a, {}).get(c)
-                    if d is not None and d < entry[0]:
-                        entry = (d, a, nearest(terms(c, from_comp), a))
-            best[c] = entry
+                best[c] = entry
 
     trunk = [c for c in comp_ids if c not in deferred]
     start = trunk[0] if trunk else comp_ids[0]

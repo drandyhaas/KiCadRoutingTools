@@ -631,12 +631,7 @@ Where a part has no part number or no datasheet answer, classify it and estimate
 its current yourself, and say in the report which currents are estimates. A
 power net the analysis could not trace gets the width its IPC-2221 table gives
 for your estimate. Settle the widths here: changing them after the board is
-routed means routing it again. **Then record the analysis** (the skill's Step 7,
-`save_power_analysis`): every route step judges which pads of a power net carry
-current from that record -- the trunk between them is routed at the width first,
-a branch to a pad that carries none (a sense input, a divider, a pull-up, an
-enable) at the default width -- and on a board whose pads carry no pin metadata
-the record is all it has to go on. Step 5 reads its net currents too.
+routed means routing it again.
 
 ### Whose rules does the project hold? (decide once, before the first chain; #1599)
 
@@ -1614,18 +1609,6 @@ property; derive, don't copy):**
 6. **Carry the SAME `--layer-costs` vector into `route_diff`** — the
    diff step is otherwise plane-blind and its pairs squat the priced
    layers.
-
-**High-current rails are poured, on both tiers, however few their pads.** A
-rail asked 1 mm or more (its `/analyze-power-nets` width: 500 mA and up in the
-skill's table, or the board's recorded `net_current_ma` / `power_widths`, or
-its net class's width) whose pads stand farther apart than the router's short
-power edge (`routing_defaults.SHORT_POWER_EDGE_MM`, 10 mm: the MST over its
-pads has a longer edge) becomes a REGION of the rail layer's split, beside the
-dominant rail: `--nets GND '+3V3|+5V|VIN' --plane-layers In1.Cu In2.Cu`. Routed
-as a track instead, a blocked wide edge that long is retried at the default
-width for its whole length, and a buck's input feed ships at 0.2 mm. The
-region joins each pad by a via. It counts toward the six rails a split layer
-holds. `autoroute.py` plans the same rule (`high_current_rails`).
 
 ### Step 5a-tuned-ii: Escape completeness sweep (all interior-pad parts)
 
