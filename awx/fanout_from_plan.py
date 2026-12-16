@@ -1640,6 +1640,9 @@ def fanout_once(out_path, names, choice, dst_pad, dref, byname, board):
         failed += lone_
         print(f'  a pair\'s berths together or not at all: {", ".join(lone_)} left out, its partner not laid')
     if tracks:
+        # (each track at the width the board's rules bind its net to on its layer: route_bus.rule_widths)
+        import route_bus as rb_w
+        tracks = rb_w.rule_widths(pcb, tracks)
         add_tracks_and_vias_to_pcb(
             src_file, out_path, tracks, vias_add, vias_rm,
             net_id_to_name={i: n.name for i, n in pcb.nets.items()})

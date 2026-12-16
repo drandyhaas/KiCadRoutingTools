@@ -191,6 +191,13 @@ class Rules:
     #: board's rules file by py_router): no stage draws a track below it of its own accord -- a rung of the fab
     #: escalation, a lane's necked end stretch, an array's escape a rung down. 0: none
     track_floor: float = 0.0
+    #: the via minimums the board's rules file sets on a via the run lays -- its diameter, its drill and its ring
+    #: (route_bus.region_sizes, read off the board by py_router's DesignRules.via_floors): no stage steps a via below
+    #: them of its own accord -- a rung of the fab escalation, a via in a pad, an array's escape a rung down
+    #: (rung_floors). 0: none
+    via_floor: float = 0.0
+    drill_floor: float = 0.0
+    ring_floor: float = 0.0
     source: str = 'awx/rules.py constants'
     notes: tuple = ()
 
@@ -343,7 +350,16 @@ resolves its own and supplies them to every stage; without it every stage
 has the constants."""
 
 _NUMBERS = ('clearance', 'track', 'via_size', 'via_drill', 'grid', 'hole_to_hole', 'edge_clearance', 'fan_track',
-            'lane_pitch', 'exit_pitch', 'track_floor')
+            'lane_pitch', 'exit_pitch', 'track_floor', 'via_floor', 'drill_floor', 'ring_floor')
+
+
+def rung_floors(rules=None):
+    """The floors a step-down of the fab ladder keeps a via of the run at (`rules`, else the active): {FLOOR_KEYS
+    name: mm} of the rules' via minimums that are set -- passed as fab_tiers.escalation_rungs' `extra_floors`, which
+    raises every rung to them under every policy. {} where the board's rules file sets none: the ladder as it is"""
+    r = rules or active()
+    return {k: v for k, v in (('via_diameter', r.via_floor), ('via_drill', r.drill_floor),
+                              ('annular', r.ring_floor)) if v}
 
 
 def as_setting(rules):

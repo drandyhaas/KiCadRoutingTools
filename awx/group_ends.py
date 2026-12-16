@@ -2567,6 +2567,9 @@ def write_field(board, out, laid, ties_of=(), tie_sites=()):
     if loose:
         raise SystemExit(f'group_ends: write_field: {len(loose)} pad(s) whose only stub runs on a layer the pad has no '
                          f'copper on, no via there: ' + ', '.join(sorted(loose)[:12]))
+    # (each track at the width the board's rules bind its net to on its layer: route_bus.rule_widths)
+    import route_bus as rb_w
+    tracks = rb_w.rule_widths(pcb, tracks)
     with contextlib.redirect_stdout(io.StringIO()):
         add_tracks_and_vias_to_pcb(board, out, tracks, vias, [],
                                    net_id_to_name={i: n.name for i, n in pcb.nets.items()})

@@ -69,7 +69,9 @@ import rules as _rules  # noqa: E402
 import board_rules  # noqa: E402
 import fab_tiers as _ft  # noqa: E402
 _rg = _ft.escalation_rungs(len(cfg.layers))
-NECK_W = min(_rules.active().fan_track, _rg[0]['track_width']) if _rg else None
+# (...never below the track-width minimum the board's rules set the bus, rules.track_floor, as the lay never necks below
+# it: braid.route_lane_necked)
+NECK_W = max(min(_rules.active().fan_track, _rg[0]['track_width']), _rules.active().track_floor) if _rg else None
 if NECK_W is not None and NECK_W >= cfg.track_width - 1e-9:
     NECK_W = None
 g = cfg.grid_step

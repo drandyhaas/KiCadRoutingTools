@@ -740,10 +740,22 @@ def lay_teeth(board, out, before=None, arrays=(), sizes=None, board_rules=False,
     solid = solid_layers(pcb)
     edge_cl = rules.edge_clearance or 0.0
 
+    by = {n.name: n for n in pcb.nets.values() if n.name}
     # (each array's own width and config: a rule region's where the array stands in one -- region_teeth)
     at = region_teeth(pcb, arrays, cfg, rules.clearance, width, log)
+    # (...and no narrower than the board's rules bind its pairs' legs, wherever they stand: the widest of the widths
+    # route_bus.rule_widths gives a leg on a layer -- a custom rule's track_width minimum)
+    import route_bus as rb
+    for ref in arrays:
+        w_ref, cfg_ref = at[ref]
+        legs = [{'start': (0.0, 0.0), 'end': (0.0, 0.0), 'width': w_ref, 'layer': L, 'net_id': by[n_].net_id}
+                for u in units if u[0] == ref for n_ in u[1:] if n_ in by for L in layers]
+        w2 = max([t_['width'] for t_ in rb.rule_widths(pcb, legs)] + [w_ref])
+        if w2 > w_ref + 1e-9:
+            log(f'served_pairs: {ref}\'s pair teeth drawn at the track_width minimum the board\'s rules set their '
+                f'legs, {w_ref:g} -> {w2:g} mm')
+            at[ref] = (w2, cfg_ref)
     grids = {r: analyze_bga_grid(pcb.footprints[r]) for r in arrays}
-    by = {n.name: n for n in pcb.nets.values() if n.name}
     # each unit's escape copper, its starts, its far end
     owners, starts, escapes, fars, skip = {}, {}, {}, {}, {}
     for u in units:

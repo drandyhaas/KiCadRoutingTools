@@ -2912,6 +2912,11 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
         bare2, fld = os.path.join(out, 'bare.kicad_pcb'), os.path.join(out, 'shared_field.kicad_pcb')
         copy_board(board, bare2)
         lost_ = FL.read_back(list(arrays.values()), tracks, vias_) if FL.SUPPLY_DRAWN else []
+        # (EACH TRACK AT THE WIDTH THE BOARD'S RULES BIND ITS NET TO on its layer -- a supply ball's stub, a strap,
+        # another net's way out, drawn wider than the escapes' track where its own net's rule asks it:
+        # route_bus.rule_widths)
+        import route_bus as rb_w
+        tracks = rb_w.rule_widths(Bp, tracks)
         # (A VIA THE BOARD ALREADY CARRIES at a site serves its net there: none is laid on it again -- a bus laid again on
         # a board that keeps the group's other buses found every other ball's via standing, and laid each a second time)
         n_was = len(vias_)

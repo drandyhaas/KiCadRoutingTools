@@ -585,10 +585,13 @@ def on_way(tracks, vs, way, own=None):
 def relay(board, tracks, vs):
     """the copper `tracks`, `vs` (as _pass returns them) laid on `board` in place, as _pass lays what it keeps"""
     import ship_vias
+    import route_bus as rb
     from kicad_writer import add_tracks_and_vias_to_pcb
     a = _load(board)
     names = {i: n.name for i, n in a.nets.items()}
     if tracks or vs:
+        # (each track at the width the board's rules bind its net to on its layer: route_bus.rule_widths)
+        tracks = rb.rule_widths(a, tracks)
         with contextlib.redirect_stdout(io.StringIO()):
             add_tracks_and_vias_to_pcb(board, board, tracks, vs, [], net_id_to_name=names)
         ship_vias.stamp(board, 'group ends')

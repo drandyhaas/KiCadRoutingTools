@@ -913,7 +913,11 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
     if PADVIA:
         from bga_fanout.geometry import clamp_via_to_pad
         from list_nets import escalation_rungs
-        floors_ = escalation_rungs(len(pcb.board_info.copper_layers or ()) or 4)
+        # (...never finer than the via minimums the board's rules set the run's vias: rules.rung_floors, every rung
+        # raised to them)
+        floors_ = escalation_rungs(len(pcb.board_info.copper_layers or ()) or 4, extra_floors={
+            k_: rules[f_] for k_, f_ in (('via_diameter', 'via_floor'), ('via_drill', 'drill_floor'),
+                                         ('annular', 'ring_floor')) if rules.get(f_)} or None)
         # (...and no finer than the board's own declared minimums: nothing here lowers them, as a route step's writeback
         # does for a via it lays below them)
         from list_nets import board_constraint
