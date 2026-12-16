@@ -401,13 +401,15 @@ def _paint(pcb, nets, layers, track, clearance, h, I0, J0, W, H, pads_only=False
                 if p.shape == 'circle':
                     disc(li, p.global_x, p.global_y, p.size_x / 2 + r, nid, held)
                 elif p.shape == 'oval':
+                    # (its long axis turned by the pad's own tilt, as `rect` turns a rect's: an oval laid flat
+                    # whatever its tilt left the ends of a tilted one open, and a route of the plan ran inside its
+                    # clearance)
+                    rot = math.radians(getattr(p, 'rect_rotation', 0.0) or 0.0)
+                    c_, s_ = math.cos(rot), math.sin(rot)
                     d = (p.size_x - p.size_y) / 2
-                    if d >= 0:
-                        capsule(li, p.global_x - d, p.global_y, p.global_x + d, p.global_y, p.size_y / 2 + r, nid,
-                                held)
-                    else:
-                        capsule(li, p.global_x, p.global_y + d, p.global_x, p.global_y - d, p.size_x / 2 + r, nid,
-                                held)
+                    ax, ay = (d * c_, d * s_) if d >= 0 else (d * s_, -d * c_)
+                    capsule(li, p.global_x - ax, p.global_y - ay, p.global_x + ax, p.global_y + ay,
+                            min(p.size_x, p.size_y) / 2 + r, nid, held)
                 else:
                     rect(li, p.global_x, p.global_y, p.size_x, p.size_y, getattr(p, 'rect_rotation', 0.0) or 0.0, r,
                          nid, held)
