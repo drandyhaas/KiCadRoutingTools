@@ -1318,7 +1318,13 @@ alone on its array a group of one:
    (`group_ends.room_on_a_rung`); a lane named so twice, the model's answer
    between -- by the search's own checks of its state or by the checks after
    it -- ends the model there -- nothing laid, its end kept -- and the
-   group is routed a rung down from that end (`--rungs-below`). THE BUSES
+   group is routed a rung down from that end (`--rungs-below`). On the
+   ball lattice a bus net the field gives no end at one of its arrays
+   ends the lattice the same way where a rung is below (`NO_ROOM`), and
+   where none is the field stands with the lanes that have ends and the
+   rest handed on, named, to the step's router (`lattice_group.handed_on`,
+   `bus_leftovers`): no lane without an end routes nothing of its group
+   (`tests/test_622_lattice_no_end_exit.py`). THE BUSES
    THAT FAILED ALONE (`_failed_buses`, `_bus_rung`): where the board that
    stands has nets open by some of the group's buses and nothing else
    amiss, a rung routes those buses alone -- their nets put back as the

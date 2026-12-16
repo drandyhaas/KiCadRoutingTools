@@ -248,10 +248,18 @@ def frame_pads(fp):
     return sp_[0], sp_[-1]
 
 
-def solve(cap_dir, board, out, passes=4):
+def solve(cap_dir, board, out, passes=4, below=False):
     """the group's ends on the lattice: CAP_DIR's captures (DEST.ends.pkl, each bus's ends model's inputs as its own run
     built them), BOARD the board the group's step prepared; written to OUT as the group's model writes its result --
-    OUT/shared_field.kicad_pcb and OUT/group.json. Returns 0, or 1 where a bus net is left with no end.
+    OUT/shared_field.kicad_pcb and OUT/group.json. Returns 0, or group_ends.NO_ROOM (handed_on).
+
+    A LANE THE FIELD GIVES NO END AT THESE SIZES -- a bus net with no end at one of its arrays, named in group.json
+    (a bus's 'without') -- is the group's escalation's to answer where it has a rung below these sizes (`below`: the
+    step's --rungs-below): NO_ROOM, nothing routed at them, the next rung laid from the start -- a finer via leaves a
+    track room between two vias where this one did not. Where no rung is below, the field stands as laid, every lane
+    with ends on it and the bus's nets with none HANDED ON, named: each bus's process refuses them (no ends in the
+    group's model), its grade has them open, and the step's router routes them on the board the group hands on
+    (route_bus.bus_leftovers), the chain after it. Never nothing routed for want of a lane's end.
 
     THE PADS THE FIELD WALLS IN (group_ends.field_walls, the step's own cage test: a decoupling capacitor's pad beneath
     an array, a test point's, caged by the field's copper): each one's lesson is the group's model's own -- the sites
@@ -426,7 +434,29 @@ def solve(cap_dir, board, out, passes=4):
         # (said where the step's console reads it: its own audit of the field failed, and the field is laid all the same)
         print(f'group ends: the field leaves {", ".join(sorted(best["lost"]))} no via and no strap of '
               f'{"its" if len(best["lost"]) == 1 else "their"} own -- no round of it serves every ball', flush=True)
-    return rc
+    return handed_on(out, rc, below)
+
+
+def handed_on(out, rc, below):
+    """solve's exit for the field laid in OUT whose lay returned `rc` (0: every bus net has both ends; else some have
+    none -- group.json's 'without', bus by bus): 0 where every net has its ends; group_ends.NO_ROOM where one has none
+    and the group's escalation has a rung `below` these sizes; else 0, the field standing with the lanes that have ends
+    and the rest handed on, each named on the console"""
+    if not rc:
+        return 0
+    import group_ends as ge
+    try:
+        gb_ = json.load(open(os.path.join(out, 'group.json')))['buses']
+    except (OSError, ValueError, KeyError):
+        gb_ = {}
+    left_ = {b_: v_['without'] for b_, v_ in sorted(gb_.items()) if v_.get('without')}
+    said_ = '; '.join(f'{b_}: {", ".join(v_)}' for b_, v_ in left_.items()) or 'a bus net'
+    if below:
+        print(f'group ends: NO END AT THESE SIZES for {said_} -- a rung below', flush=True)
+        return ge.NO_ROOM
+    print(f'group ends: no end at these sizes, nor a rung below them, for {said_} -- the field laid with the lanes '
+          f'that have ends, these HANDED ON to the router', flush=True)
+    return 0
 
 
 def _measure_starts(cap_dir, board, out, passes, ban, far=()):
@@ -2895,6 +2925,10 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                                    'changes': sum(1 for nm in plan['nets']
                                                   if plan['tooth_layer'][nm] != plan['dest_layer'][nm])}
             nl = [nm for nm in st['launch'] if nm not in plan['ends']]
+            if nl:
+                # (the bus's nets the field gives no end at these sizes, named: solve's to answer -- a rung below, or
+                # handed on to the router)
+                out_g['buses'][bus]['without'] = nl
             print(f'  {bus}: {len(plan["nets"])} of {len(st["launch"])} nets with both ends' + (f'; WITHOUT: {nl[:10]}' if nl else '')
                   + f'; teeth by layer {dict(collections.Counter(plan["tooth_layer"].values()))}, berths {dict(collections.Counter(plan["dest_layer"].values()))}, '
                   f'ends on two layers {sum(1 for nm in plan["nets"] if plan["tooth_layer"][nm] != plan["dest_layer"][nm])}')

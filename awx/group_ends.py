@@ -5189,7 +5189,10 @@ def main():
         # (OUT/shared_field.kicad_pcb, OUT/group.json: each bus's plan, its frame, its cuts) for the same lay
         if awx_settings.group_ends_lattice():
             import lattice_group
-            rc_ = lattice_group.solve(cap_dir, board, out)
+            # (a lane the field gives no end at these sizes is the escalation's where it has a rung below them --
+            # --rungs-below: NO_ROOM -- else handed on, the field laid with the rest: lattice_group.handed_on)
+            rc_ = lattice_group.solve(cap_dir, board, out, below=any(
+                a.startswith('--rungs-below=') and a.split('=', 1)[1] for a in flags))
             log(f'group ends: {time.time() - t_all:.0f} s in all -> {os.path.join(out, "group.json")} (the lattice)')
             sys.exit(rc_)
         with contextlib.redirect_stdout(io.StringIO()):
