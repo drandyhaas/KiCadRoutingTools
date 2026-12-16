@@ -987,6 +987,7 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
         if p.net_id and (R.ref, p.pad_number) not in bus_pads and npads[p.net_id] > 1 and p.pad_number not in R.served \
                 and not pad_is_plated_through(p):
             by[p.net_id].append(p)
+    groups = {}         # (a poured net's item: its balls and the straps that tie them -- hang())
     for net, pads in by.items():
         if net in plane_nets:
             # (a poured net: the balls that can tie -- neighbours along a row or a column -- are one group)
@@ -995,7 +996,7 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
             for b0 in pts:
                 if b0 in seen:
                     continue
-                grp, stack = [], [b0]
+                grp, stack, ties = [], [b0], []
                 seen.add(b0)
                 while stack:
                     b = stack.pop()
@@ -1010,6 +1011,7 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
                                 and not any(st_ in R.cut[R.pad_layer] for st_ in zip(way_, way_[1:])):   # (TIES: every poured ball a site of its own)
                             seen.add(nb)
                             stack.append(nb)
+                            ties.append((b, nb))
                     if R.shares_sites:
                         # (...and, where the array says so, balls of the net with a site in common: one via there
                         # serves them all -- a row part's two pins of a net at a corner)
@@ -1034,6 +1036,7 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
                     R.plane_need.update(grp)
                 on_ = pad_s.get(net, ())
                 R.resv.items[(net, b0)] = sorted(cand_, key=lambda s_: (s_ not in on_, s_ not in own_, s_)) + inp_
+                groups[(net, b0)] = (grp, ties)
         elif OTHERS_VIA:
             # (every ball of another signal net a via site of its own, as a poured ball that ties to none)
             for p in pads:
@@ -1103,6 +1106,11 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
                 if short_of(trial) <= base_:
                     R.resv.items[(net_, key_)] = list(cand_)
     R.unserved0 = [it for it in R.resv.items if not R.resv.aug(it, set(), lambda s: False)]
+    R.valid = valid
+    R.plane_nets = set(plane_nets)
+    sup_ = {R.ball[p.pad_number]: net for net, pads in by.items() if OTHERS_VIA or net in plane_nets or len(pads) > 1 for p in pads}
+    # (...A POURED NET'S BALL THAT HAS NONE, HUNG ON A DIAGONAL STRAP to a ball of its net that the array serves: hang)
+    R.hung, R.hung_straps = hang(R, pcb, rules, sup_, groups) if R.kind == 'bga' else ({}, [])
     # (A BALL OF ANOTHER SIGNAL NET THE BARE ARRAY GIVES NO VIA PLACE -- every place beside it a pad of another part
     # beneath, or another ball's -- GETS OUT ON A LANE OF ITS OWN (R.others): its way out of the array is found first,
     # on the bare array, the bus's lanes give way round it, and it is drawn as its copper with theirs. The step's
@@ -1127,12 +1135,218 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
         if poured_:
             print(f'  {R.ref}: poured nets\' balls the bare array gives no via place, each out on a lane of its own: '
                   f'{", ".join(poured_)}', flush=True)
-    R.valid = valid
-    R.plane_nets = set(plane_nets)
-    R.sup = {R.ball[p.pad_number]: net for net, pads in by.items() if OTHERS_VIA or net in plane_nets or len(pads) > 1 for p in pads}
+    R.sup = {b: net for b, net in sup_.items() if b not in R.hung}
     R.free0 = set(R.free[R.pad_layer]) | set(R.own)        # (FINE: a strap passes its two balls' own pads)
     _give_balls(R)
     R.un0 = unserved(R)
+
+
+def strap_width(pcb, net, rules):
+    """THE WIDTH A HUNG BALL'S STRAP IS DRAWN AT, and the room it is planned in: the field's track, as the board's
+    rules bind its net where the step reads them (route_bus.net_rule_width: the width the field's writer draws every
+    supply track of that net at); the field's own track where the step reads no rules of the board's"""
+    import route_bus as rb
+    of_net = getattr(rb, 'net_rule_width', None)
+    return of_net(pcb, net, rules['fan_track']) if of_net is not None else rules['fan_track']
+
+
+def _strap_clear(R, pcb, net, a, b, w, rules, laid):
+    """a strap of `net`, `w` wide, from lattice point a to b on the pads' layer clears every other net's copper there
+    by the clearance, as check_drc grades it: each pad (by its own clearance where it asks more; a hole with no copper
+    by its drill), each track and via of the board, and each strap hung before it (`laid` [(A, B, net, width)])"""
+    from check_drc import segment_pad_gap
+    pl, clr = R.pad_layer, rules['clearance']
+    A, B = R.xy(a), R.xy(b)
+    for p in R._on.get(pl, ()):
+        if p.net_id and p.net_id == net:
+            continue
+        if seg_dist((p.global_x, p.global_y), A, B) - RE.pad_reach(p) - w / 2 >= clr + R._pad_more(p, clr):
+            continue
+        if p.pad_type == 'np_thru_hole':
+            hx_ = p.global_x if getattr(p, 'hole_x', None) is None else p.hole_x
+            hy_ = p.global_y if getattr(p, 'hole_y', None) is None else p.hole_y
+            if seg_dist((hx_, hy_), A, B) - p.drill / 2 - w / 2 < clr - 1e-6:
+                return False
+        elif segment_pad_gap(A[0], A[1], B[0], B[1], p) - w / 2 < clr + R._pad_more(p, clr) - 1e-6:
+            return False
+    x0, x1, y0, y1 = min(A[0], B[0]), max(A[0], B[0]), min(A[1], B[1]), max(A[1], B[1])
+    out = lambda xa, xb, ya, yb, r: xb < x0 - r or xa > x1 + r or yb < y0 - r or ya > y1 + r     # noqa: E731
+    for s in pcb.segments:
+        if s.layer != pl or s.net_id == net or out(min(s.start_x, s.end_x), max(s.start_x, s.end_x),
+                                                    min(s.start_y, s.end_y), max(s.start_y, s.end_y),
+                                                    s.width / 2 + w / 2 + clr):
+            continue
+        if seg_gap(A, B, (s.start_x, s.start_y), (s.end_x, s.end_y)) - s.width / 2 - w / 2 < clr - 1e-6:
+            return False
+    for v in pcb.vias:
+        if v.net_id == net or out(v.x, v.x, v.y, v.y, v.size / 2 + w / 2 + clr):
+            continue
+        if seg_dist((v.x, v.y), A, B) - v.size / 2 - w / 2 < clr - 1e-6:
+            return False
+    for A2, B2, n2, w2 in laid:
+        if n2 != net and seg_gap(A, B, A2, B2) - w2 / 2 - w / 2 < clr - 1e-6:
+            return False
+    return True
+
+
+def _strap_room(R, a, b, w, rules):
+    """WHAT A STRAP CLOSES -- `w` wide, from lattice point a to b on the pads' layer -- as the board's own track is read
+    onto the lattice (prepare): (the points of the pads' layer a lane's track on would come nearer it than the clearance
+    -- HALF-PITCH: drawn a hair off a via beside it, via_off, toward the strap --, the sites a via on would, the steps
+    between two points a track along would). The strap's two balls and their own points are its own copper's, and a
+    step out of its copper -- a ball's first step to a site beside it -- is not measured against it, as a board
+    track's is not"""
+    pl, m = R.pad_layer, R.m
+    trk, clr, via = rules['fan_track'], rules['clearance'], rules['via_size']
+    A, B = R.xy(a), R.xy(b)
+    more = max(via_off(rules, R.hx, R.hy)[0], via_off(rules, R.hy, R.hx)[0], 0.0) if R.near is None else 0.0
+    bar_t, bar_v = w / 2 + trk / 2 + clr + more, w / 2 + via / 2 + clr
+    reach = max(bar_t, bar_v)
+    i0, i1 = R.span(0, min(A[0], B[0]) - reach, max(A[0], B[0]) + reach)
+    j0, j1 = R.span(1, min(A[1], B[1]) - reach, max(A[1], B[1]) + reach)
+    ends = {a, b} | {q for q, o in R.own.items() if o in (a, b)}
+    free, cut = R.free[pl], R.cut[pl]
+    pts, sites, steps = set(), set(), set()
+    for i in range(i0, i1 + 1):
+        for j in range(j0, j1 + 1):
+            q = (i, j)
+            if q in ends:
+                continue
+            d = seg_dist(R.xy(q), A, B)
+            if q in free and d < bar_t - 1e-6:
+                pts.add(q)
+            if (q in R.site_ok or q in R.site_nets) and d < bar_v - 1e-6:
+                sites.add(q)
+    dirs = ((1, 0), (0, 1), (m, m), (m, -m)) + (((m, 0), (0, m)) if m > 1 else ())
+    for i in range(i0, i1 + 1):
+        for j in range(j0, j1 + 1):
+            for di, dj in dirs:
+                p_, q_ = (i, j), (i + di, j + dj)
+                if not (0 <= q_[0] < R.ni and 0 <= q_[1] < R.nj) or (p_, q_) in cut or p_ in pts or q_ in pts:
+                    continue
+                if min(seg_dist(R.xy(p_), A, B), seg_dist(R.xy(q_), A, B)) <= w / 2 + 1e-9:
+                    continue
+                if seg_gap(R.xy(p_), R.xy(q_), A, B) < bar_t - 1e-6:
+                    steps.add((p_, q_))
+                    steps.add((q_, p_))
+    return pts, sites, steps
+
+
+def hang(R, pcb, rules, sup, groups):
+    """A POURED NET'S BALL THE BARE ARRAY GIVES NO VIA PLACE -- its group of tied balls (`groups` {item: (its balls,
+    the straps along a row or a column that tie them)}) an item of R.unserved0 that the bare plan (unserved) cuts off
+    -- HUNG ON A STRAP TO A BALL OF ITS NET DIAGONALLY BESIDE IT that the array serves: on the pads' layer, ball to
+    ball across the four balls' gap, through the site the four share. Where an array alternates two supplies ball by
+    ball, a ball's own net stands on its diagonals alone, and no strap along a row or a column (serve) reaches it; sent
+    out of the array on a lane of its own, such a ball took a lane's room, or found none and was left with no copper.
+    A strap is laid where:
+      - the ball it hangs on is one of its net's the bare plan serves, or a ball hung so before it;
+      - the site in its middle is a point a track may stand on, on the pads' layer (a pad of another part beneath may
+        bar a via there: the strap is a front track);
+      - at the width it is drawn at (strap_width) it clears the two other balls round that site, and every other
+        net's copper on the pads' layer, by the clearance (_strap_clear) -- and the straps hung before it;
+      - what it closes (_strap_room: the site, no via's and no lane's; the points and steps too near it) costs no
+        other item its kept site -- the bare array's matching, built as prepare builds it, seats every item it
+        seated -- and no other ball its copper: the bare plan cuts off no ball it did not.
+    The group's own straps along its rows and columns, which serve would draw from its via, are drawn with it, by the
+    same tests. One strap a site; the balls are asked again until no more is hung -- a ball hung on a ball hung
+    before it is served all the same. Each item hung leaves the matching (R.resv, R.unserved0) and the pattern
+    (R.pat_of); its balls leave the plan's balls (the caller's R.sup), and are drawn by supply_copper and read back
+    by read_back. Returns ({ball: the ball its group hangs on}, [(point, point, net, width)] the straps to draw)"""
+    pl, m = R.pad_layer, R.m
+    cand = [it for it in R.unserved0 if it in groups and it[0] in R.plane_nets]
+    if not cand:
+        return {}, []
+
+    def bare(sup_):
+        """the balls the plan cuts off on the bare array, `sup_` its balls"""
+        R.sup = sup_
+        R.free0 = set(R.free[pl]) | set(R.own)
+        _give_balls(R)
+        return set(unserved(R))
+    cut = bare(sup)
+    cand = [it for it in cand if all(b in cut for b in groups[it][0])]
+    hung, straps, laid, widths = {}, [], [], {}
+    un_items = set(R.unserved0)
+    grew = bool(cand)
+    while grew:
+        grew = False
+        for it in cand:
+            net, (grp, ties) = it[0], groups[it]
+            if grp[0] in hung:
+                continue
+            if net not in widths:
+                widths[net] = strap_width(pcb, net, rules)
+            w = widths[net]
+            for b in sorted(grp):
+                for a_, c_ in DIAG:
+                    nb = (b[0] + 2 * m * a_, b[1] + 2 * m * c_)
+                    s = (b[0] + m * a_, b[1] + m * c_)
+                    if sup.get(nb) != net or nb in grp or (nb not in hung and nb in cut):
+                        continue
+                    if s not in R.free[pl] or (b, s) in R.cut[pl] or (s, nb) in R.cut[pl]:
+                        continue
+                    segs = [(b, nb)] + list(ties)
+                    if not all(_strap_clear(R, pcb, net, p_, q_, w, rules, laid) for p_, q_ in segs):
+                        continue
+                    shut = _shut(R, [_strap_room(R, p_, q_, w, rules) for p_, q_ in segs])
+                    items_t = {k: [s_ for s_ in v if R.valid(s_, k[0])] for k, v in R.resv.items.items()
+                               if k != it}
+                    rv = Resv()
+                    rv.items = items_t
+                    un_t = [k for k in items_t if not rv.aug(k, set(), lambda s_: False)]
+                    if set(un_t) <= un_items:
+                        keep_ = (R.resv.items, R.resv.match)
+                        R.resv.items, R.resv.match = items_t, rv.match
+                        cut_t = bare({b_: n_ for b_, n_ in sup.items() if b_ not in hung and b_ not in grp})
+                        if cut_t <= cut:
+                            cut = cut_t
+                            for b_ in grp:
+                                hung[b_] = nb
+                            straps += [(p_, q_, net, w) for p_, q_ in segs]
+                            laid += [(R.xy(p_), R.xy(q_), net, w) for p_, q_ in segs]
+                            un_items = set(un_t)
+                            R.unserved0 = un_t
+                            grew = True
+                            break
+                        R.resv.items, R.resv.match = keep_
+                    _open(R, shut)
+                if grp[0] in hung:
+                    break
+    if hung:
+        net_of = {R.ball[p.pad_number]: p.net_id for p in R.pads}
+        R.pat_of = {s_: b_ for s_, b_ in R.pat_of.items() if b_ not in hung and R.valid(s_, net_of.get(b_))}
+        num = {R.ball[p.pad_number]: p.pad_number for p in R.pads}
+        print(f'  {R.ref}: poured nets\' balls the bare array gives no via place, HUNG on a diagonal strap to a ball of '
+              f'their net it serves: {len(hung)} -- ' + ', '.join(f'{R.ref}.{num.get(b_)} on {num.get(t_)}'
+                                                                   for b_, t_ in sorted(hung.items())), flush=True)
+    return hung, straps
+
+
+def _shut(R, rooms):
+    """what the straps' rooms (_strap_room) close, closed on the lattice -- returned, to be opened again (_open)"""
+    pl = R.pad_layer
+    pts = set().union(*(r_[0] for r_ in rooms)) & R.free[pl]
+    sites = set().union(*(r_[1] for r_ in rooms))
+    steps = set().union(*(r_[2] for r_ in rooms)) - R.cut[pl]
+    ok_ = sites & R.site_ok
+    nets_ = {s_: R.site_nets[s_] for s_ in sites if s_ in R.site_nets}
+    R.free[pl] -= pts
+    R.site_ok -= ok_
+    for s_ in nets_:
+        del R.site_nets[s_]
+    R.cut[pl] |= steps
+    return pts, ok_, nets_, steps
+
+
+def _open(R, shut):
+    """the lattice as it stood before _shut"""
+    pts, ok_, nets_, steps = shut
+    pl = R.pad_layer
+    R.free[pl] |= pts
+    R.site_ok |= ok_
+    R.site_nets.update(nets_)
+    R.cut[pl] -= steps
 
 
 def _give_balls(R):
@@ -1656,6 +1870,12 @@ def supply_copper(R, rules, plan=None):
             tracks.append({'start': pm2, 'end': tuple(pb), 'width': rules['fan_track'], 'layer': pl, 'net_id': net})
         else:
             tracks.append({'start': tuple(pa), 'end': tuple(pb), 'width': rules['fan_track'], 'layer': pl, 'net_id': net})
+    # (the hung balls' straps, as prepare planned them -- hang: each ball to ball, at the width planned)
+    for a, t, net, w in R.hung_straps:
+        n_ = max(abs(t[0] - a[0]), abs(t[1] - a[1]))
+        for t_ in range(1, n_):
+            R.occ[pl][(a[0] + t_ * (t[0] - a[0]) // n_, a[1] + t_ * (t[1] - a[1]) // n_)] = mark(net)
+        tracks.append({'start': tuple(R.xy(a)), 'end': tuple(R.xy(t)), 'width': w, 'layer': pl, 'net_id': net})
     R.ver = next(_VER)          # (the vias and straps marked above: the state is no longer the lanes' alone)
     left = [b for b in pending if drawn(b)]
     if left and WHY:
@@ -1742,7 +1962,9 @@ def read_back(Rs, tracks, vias):
     pads, bare, out_, edge_ = [], set(), set(), set()
     for R in Rs:
         num = {R.ball[p.pad_number]: p for p in R.pads}
-        for b, net in sorted(R.sup.items()):
+        # (...and the balls hung on a diagonal strap, hang: joined through the ball they hang on)
+        net_of = {R.ball[p.pad_number]: p.net_id for p in R.pads}
+        for b, net in sorted(list(R.sup.items()) + [(b_, net_of[b_]) for b_ in R.hung]):
             if OTHERS_VIA or net in R.plane_nets:
                 p = num[b]
                 pads.append((R.ref, p.pad_number, p.global_x, p.global_y, min(p.size_x, p.size_y) / 2, R.pad_layer, net))

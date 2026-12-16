@@ -2760,8 +2760,9 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                 t_, v_, left_ = FL.supply_copper(R, rules, plan=plan_)
                 tracks += t_
                 vias_ += v_
-                print(f'  {ref}: {sum(1 for b_, net_ in R.sup.items() if net_ in R.plane_nets)} supply balls -- {len(v_)} vias '
-                      f'({sum(1 for x_ in v_ if x_["size"] < via_s - 1e-6)} finer, in a pad), {len(t_)} stubs and straps, {len(left_)} left unserved')
+                print(f'  {ref}: {sum(1 for b_, net_ in R.sup.items() if net_ in R.plane_nets) + len(R.hung)} supply balls -- {len(v_)} vias '
+                      f'({sum(1 for x_ in v_ if x_["size"] < via_s - 1e-6)} finer, in a pad), {len(t_)} stubs and straps, '
+                      f'{len(R.hung)} hung on a diagonal strap, {len(left_)} left unserved')
             pushes = {}
             # (FINE: no track drawn off a via -- a point too near one was closed while it stood, R.near)
             pbn_ = getattr(R, 'pb_near', None) or {}

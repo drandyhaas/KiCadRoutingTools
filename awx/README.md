@@ -1911,7 +1911,21 @@ python3 tests/stress/bus_boards.py --cases kintex,h616 --set GROUP_ENDS_LATTICE=
   can drop them to the pour beyond the array: left out, a memory's inner ground ball
   shipped walled in and a four-bus group was laid again whole a rung down
   for it (with the rail poured as a region under the arrays, a rail ball
-  beside it too).
+  beside it too). **Before that lane, such a ball is HUNG on a diagonal
+  strap** (`lattice_ends.hang`) to a ball of its net diagonally beside it
+  that the array serves: where an array alternates two supplies ball by ball
+  a ball's own net stands only on its diagonals, and no strap along a row or
+  a column reaches it. The strap runs ball to ball on the pads' layer,
+  through the site the four balls share -- a site a pad of another part
+  beneath bars to a via is still a front track's -- at the width the board's
+  rules bind its net to, clear of the cell's other two balls and every other
+  net's copper there by the clearance; and only where what it closes (that
+  site, no via's and no lane's, and the points and steps too near it) costs
+  no other item its kept site and no other ball its copper on the bare
+  array. A ball hung on a ball hung before it is served all the same; the
+  hung ball leaves the matching and the plan's balls, and is drawn with the
+  supply copper and read back off it like the rest
+  (`tests/test_622_lattice_diagonal_strap.py`).
 - **A ball the board already joins to its net asks the array for nothing**
   (`lattice_array.Array.served`): a via of its net that reaches the ball, or
   a track of it that ends on the ball on the ball's layer
