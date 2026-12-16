@@ -2882,7 +2882,13 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    them is taken as aspirational, as the skill takes a stock class;
    `--board-rules` routes at the board's own rules instead --
    with the working via and the fine via for fine-pitch escapes
-   (`list_nets.read_design_rules`). Every step starts at the first rung, its
+   (`list_nets.read_design_rules`). A board's own `.kicad_dru` holds the first
+   rung -- then named `rules` -- the pair width and gap and the via at what its
+   custom rules hold every net to (`autoroute.custom_rule_floors`): the
+   narrowest `track_width` minimum a custom rule sets for every net on every
+   copper layer, the clearance of the layer rules when they cover every copper
+   layer, and the via rules; the narrower rungs below it stay as they were.
+   Every step starts at the first rung, its
    clearance passed as `--clearance-ceiling`, and each step's own escalation
    (route.py's `--fab-tier auto --escalation fab`) narrows a net that cannot
    complete there and reports it in `design_rules`. A fanout steps down to

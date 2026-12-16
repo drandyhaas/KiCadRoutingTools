@@ -2729,12 +2729,15 @@ class DesignRules:
             by_layer = {}
         return self.draw_size('track_width', net_id), by_layer
 
-    def clamp_track_width(self, net_id: int, layer: str, width: float) -> float:
+    def clamp_track_width(self, net_id: int, layer: str, width: float,
+                          diff_pair: Optional[str] = None) -> float:
         """An explicit track ``width`` (the PNS 'custom size') for ``net_id`` on
         ``layer``, clamped into the window of the rule that binds it there:
-        down to the rule's max, and up only to a CUSTOM rule's min (#2014)."""
+        down to the rule's max, and up only to a CUSTOM rule's min (#2014).
+        ``diff_pair`` as in `draw_size`."""
         c = self.resolve_for_copper(
-            'track_width', self.item_for_net(net_id, 'track', layer), None, layer)
+            'track_width', self.item_for_net(net_id, 'track', layer, diff_pair=diff_pair),
+            None, layer)
         if c.min_rule is not None and c.min is not None and width < c.min:
             width = c.min
         if c.max is not None and width > c.max:

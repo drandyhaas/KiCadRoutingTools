@@ -257,6 +257,8 @@ def _rule_layers(rule, copper_layers, notes) -> Optional[List[str]]:
                 return None  # non-copper / wildcard layer clause: out of subset
         elif item[0] == "condition" and len(item) >= 2:
             expr = item[1]
+            if _distinct_nets_only(expr):
+                continue  # true for every pair a clearance is asked of: no scope
             # Only onLayer terms joined by ||: strip every onLayer term and the
             # join operators; anything left means the expression carries other
             # predicates (netclass, area, ...) we must not guess at.
@@ -272,6 +274,23 @@ def _rule_layers(rule, copper_layers, notes) -> Optional[List[str]]:
     if cond_set is not None:
         return cond_set
     return list(copper_layers)  # unscoped rule: applies everywhere
+
+
+def _distinct_nets_only(expr) -> bool:
+    """The condition reads nothing but `A.Net != B.Net` (`&&`-joined). KiCad
+    tests clearance only between items on different nets, so it is true for
+    every pair a clearance rule is asked about (`strip_distinct_nets`): a rule
+    with no other condition binds every pair, on the layers its clause names."""
+    try:
+        from design_rules import parse_condition
+        node = parse_condition(str(expr))
+    except Exception:                                            # noqa: BLE001
+        return False
+
+    def only(n):
+        return n in _DISTINCT_NETS or (isinstance(n, tuple) and n and n[0] == 'and'
+                                       and all(only(c) for c in n[1:]))
+    return only(node)
 
 
 def _parse_dru(text: str, copper_layers: List[str]

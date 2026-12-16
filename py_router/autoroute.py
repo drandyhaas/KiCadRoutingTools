@@ -17,7 +17,9 @@ congestion before the router starts:
                    and the route step step down to as the plan skill does
                    on aspirational rules (#2021); all from
                    list_nets.read_design_rules. --floor-first starts every
-                   step at the fab floor (#1522)
+                   step at the fab floor (#1522). The first rung, a pair's
+                   width and gap and the via are held at what the board's
+                   own .kicad_dru holds every net to (custom_rule_floors)
   1b. align       a fine-pitch QFN/QFP whose pin rows stand off the 0.1 mm
                    routing grid is nudged onto it (place_pose), so its
                    escapes end on the grid; not under --keep-placement, nor
@@ -878,6 +880,68 @@ def _board_rule_sizes(rules, floor):
                 pair_width=_num(d.get('diff_pair_width') or floor['pair_width']))
 
 
+def custom_rule_floors(board, pcb, layers):
+    """What the board's own rules file (its sibling .kicad_dru) holds every
+    copper the chain lays to: {'track': (mm, rule) -- the narrowest track_width
+    minimum a custom rule sets for a net of two or more pads on a copper layer
+    (design_rules.DesignRules, KiCad's precedence), when such a rule binds
+    every one; 'clearance': (mm, None) -- the smallest clearance of the layer
+    rules every step routes to (kicad_dru.read_board_layer_clearances), when
+    they cover every copper layer; 'via': DesignRules.via_meeting_rules, a via
+    (diameter, drill) raised as far as the board's via rules require}. A kind
+    nothing binds everywhere is left out; {} without a rules file."""
+    if not os.path.isfile(os.path.splitext(board)[0] + '.kicad_dru'):
+        return {}
+    from design_rules import DesignRules
+    from kicad_dru import read_board_layer_clearances
+    out = {}
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            dr = DesignRules.from_project(pcb, board, copper_layers=list(layers))
+        best = None
+        for nid, net in pcb.nets.items():
+            if not nid or len(net.pads) < 2:
+                continue
+            for layer in layers:
+                c = dr.resolve('track_width', dr.item_for_net(nid, 'track', layer), None, layer)
+                if c.min is None or c.min_rule is None:
+                    best = False
+                    break
+                if best is None or c.min < best[0]:
+                    best = (_num(c.min), c.min_rule)
+            if best is False:
+                break
+        if best:
+            out['track'] = best
+        lmap, _ = read_board_layer_clearances(board, list(layers))
+        if layers and all(l in lmap for l in layers):
+            out['clearance'] = (_num(min(lmap[l] for l in layers)), None)
+        if dr.via_floors(0):
+            out['via'] = dr.via_meeting_rules
+    except Exception as e:                                      # noqa: BLE001
+        print(f"AUTOROUTE: the board's .kicad_dru not read for the chain's sizes ({e})",
+              flush=True)
+        return {}
+    return out
+
+
+def _raise_to_rules(sizes, floors):
+    """SIZES (a dict of clearance, track, via, drill, pair_gap, pair_width;
+    any subset) with each raised to the custom-rule floor FLOORS sets for it
+    (custom_rule_floors): a track or a pair's width to its track floor, a
+    clearance or a pair's gap to its clearance floor, the via as far as the
+    via rules require. Never lowered."""
+    out = dict(sizes)
+    pairs = (('track', 'track'), ('pair_width', 'track'),
+             ('clearance', 'clearance'), ('pair_gap', 'clearance'))
+    for key, kind in pairs:
+        if key in out and kind in floors and floors[kind][0] > out[key] + 1e-9:
+            out[key] = floors[kind][0]
+    if 'via' in out and 'drill' in out and floors.get('via'):
+        out['via'], out['drill'] = (_num(x) for x in floors['via'](out['via'], out['drill']))
+    return out
+
+
 def _floor_pair_sizes(eff):
     """(pair_gap, pair_width) at the fab floor EFF (effective_floors): the
     floor's clearance and track, each at least 0.1 mm."""
@@ -889,13 +953,15 @@ def pair_step_sizes(board, board_rules=False):
     """(width, gap): the track and P/N gap the chain's pair step routes a
     differential pair at on BOARD -- analyze's pair_width and pair_gap, read
     the same way: the fab floor's (_floor_pair_sizes), or with BOARD_RULES the
-    board's Default class's diff-pair width and gap (_board_rule_sizes). The
+    board's Default class's diff-pair width and gap (_board_rule_sizes), each
+    raised to the board's custom rules (custom_rule_floors). The
     bus step lays the teeth of a served array's pairs at them, so the pair
     step goes on from a tooth as a pair."""
     from list_nets import read_design_rules, effective_floors
     from kicad_parser import parse_kicad_pcb
     with contextlib.redirect_stdout(sys.stderr):
-        n_layers = len(parse_kicad_pcb(board).board_info.copper_layers)
+        pcb = parse_kicad_pcb(board)
+    n_layers = len(pcb.board_info.copper_layers)
     rules = read_design_rules(board)
     eff = rules.get('effective') or effective_floors(rules.get('constraints') or {}, n_layers)
     gap, width = _floor_pair_sizes(eff)
@@ -904,7 +970,9 @@ def pair_step_sizes(board, board_rules=False):
                                            track=_num(max(eff['fab_track_width'], 0.1)),
                                            via=0.0, drill=0.0, pair_gap=gap, pair_width=width))
         gap, width = br['pair_gap'], br['pair_width']
-    return width, gap
+    up = _raise_to_rules(dict(pair_gap=gap, pair_width=width),
+                         custom_rule_floors(board, pcb, list(pcb.board_info.copper_layers)))
+    return up['pair_width'], up['pair_gap']
 
 
 def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
@@ -960,6 +1028,20 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
         fine_via, fine_drill = via, drill
         pair_gap, pair_width = br['pair_gap'], br['pair_width']
         rungs = [dict(name='board', clearance=clearance, track=track)]
+    # The board's own rules file binds every copper the chain lays: the sizes
+    # every step starts at (the first rung's, the via, a pair's) meet what its
+    # custom rules hold all the nets to; the narrower rungs below stay the
+    # deliberate descents they were.
+    rule_floors = custom_rule_floors(board, pcb, layers)
+    up = _raise_to_rules(dict(clearance=clearance, track=track, via=via, drill=drill,
+                              pair_gap=pair_gap, pair_width=pair_width), rule_floors)
+    if (up['clearance'], up['track']) != (clearance, track):
+        rungs = [dict(rungs[0], name='rules', clearance=up['clearance'], track=up['track'])] + [
+            r for r in rungs[1:] if (r['clearance'], r['track']) != (up['clearance'], up['track'])]
+    if board_rules and (up['via'], up['drill']) != (via, drill):
+        fine_via, fine_drill = up['via'], up['drill']
+    clearance, track, via, drill = up['clearance'], up['track'], up['via'], up['drill']
+    pair_gap, pair_width = up['pair_gap'], up['pair_width']
 
     pairs = []
     for pr in find_differential_pairs(pcb) or []:
@@ -1135,6 +1217,10 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
                 # and the grounds and rails found by name and power pins.
                 rules_source=(os.path.basename(rules['source']) if rules.get('source')
                               else None),
+                # the floors the board's .kicad_dru holds every net to, which
+                # the sizes above were raised to (custom_rule_floors)
+                custom_floors={k: list(v) for k, v in rule_floors.items()
+                               if k in ('track', 'clearance')},
                 fanout_why=fanout_why, not_fanned=not_fanned,
                 grounds=[n for n, _ in gnd], rails=[n for n, _ in rails],
                 unselectable=unnamed, **extra)
@@ -1683,6 +1769,11 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
                                'fine_drill', 'grid', 'pair_gap', 'pair_width')}
     rules['size_rungs'] = rungs
     src = a.get('rules_source') or "the fab defaults (the board has no .kicad_pro)"
+    cf = a.get('custom_floors') or {}
+    if cf:
+        src += ('; the first rung held at what the board\'s .kicad_dru holds every net to ('
+                + ', '.join(f"{k} {v[0]:g} mm" + (f" by '{v[1]}'" if v[1] else '')
+                            for k, v in sorted(cf.items())) + ')')
     extra = {'bus': a['bus']} if 'bus' in a else {}
     return {'mode': 'finish' if finish else 'full', 'rules': rules, **extra,
             'rules_source': a.get('rules_source'),
