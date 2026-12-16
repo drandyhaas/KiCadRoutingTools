@@ -650,9 +650,11 @@ def rule_widths(pcb, tracks):
     path = getattr(pcb, 'source_path', '') or ''
     if not tracks or not path or not os.path.isfile(os.path.splitext(path)[0] + '.kicad_dru'):
         return tracks
-    from design_rules import DesignRules
-    with contextlib.redirect_stdout(io.StringIO()):
-        dr = DesignRules.from_project(pcb, path)
+    dr = pcb.__dict__.get('_rule_widths_dr')
+    if dr is None:
+        from design_rules import DesignRules
+        with contextlib.redirect_stdout(io.StringIO()):
+            dr = pcb.__dict__['_rule_widths_dr'] = DesignRules.from_project(pcb, path)
     if not dr.rules:
         return tracks
     memo, out, changed = {}, [], False
@@ -666,6 +668,19 @@ def rule_widths(pcb, tracks):
             t = dict(t, width=round(w_, 6))
         out.append(t)
     return out if changed else tracks
+
+
+def net_rule_width(pcb, net_id, width):
+    """THE WIDTH ONE NET'S COPPER IS PLANNED AT by a stage that searches its own way for it -- a tie, a dog-bone, a
+    way out of a pocket: `width` raised to the widest the board's rules file binds the net to on any copper layer
+    (rule_widths' reading, layer by layer). Such a stage makes room for that width and draws at it, so that what is
+    drawn is what was planned; where no way holds at it, the pad is left unserved and named, as any pad the stage
+    finds no way for. `width` itself where the board has no rules file, or no rule asks more of the net"""
+    if not net_id:
+        return width
+    got = rule_widths(pcb, [{'start': (0.0, 0.0), 'end': (0.0, 0.0), 'width': width, 'layer': L, 'net_id': net_id}
+                            for L in pcb.board_info.copper_layers or ()])
+    return max([float(t['width']) for t in got] + [width])
 
 
 def route_bus(board, out, src, dest, k=None, rounds=4, inproc=False, log=print, json_out=None, settings=None,

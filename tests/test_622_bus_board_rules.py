@@ -21,7 +21,9 @@ was refused, and each rung of its escalation laid it again narrower and with sma
   6. each track a stage draws for a net -- a supply ball's stub, a strap -- at the width the rules bind ITS net to;
      a net no rule binds, and a board with no rules file, as drawn;
   7. the run's rules carry the via minimums to a stage in its own process, and the ladder a stage steps a via down
-     is raised to them.
+     is raised to them;
+  8. a supply net whose rule asks a width above the lanes': a stage that searches its own way for its copper (a tie)
+     plans it at that width, room and clearance and all, and draws it so -- or finds none and names the pad.
 
     python3 tests/test_622_bus_board_rules.py
 """
@@ -281,6 +283,80 @@ def widths():
         ok(rb.rule_widths(pcb, wide) is wide, 'a track already wider than the rule: the very tracks')
 
 
+def planned():
+    print('8. a supply net\'s copper planned at its rule\'s width')
+    import types
+    import field_ties as ft
+    sys.path.insert(0, TESTS)
+    from kicad_parser import BoardInfo
+    from shapely.geometry import LineString, Point
+    from synth import make_net, make_pad, make_pcb, make_seg, make_via
+    V_, X_ = 1, 2
+    info = BoardInfo(layers={0: 'F.Cu', 1: 'In1.Cu', 31: 'B.Cu'}, copper_layers=['F.Cu', 'In1.Cu', 'B.Cu'])
+
+    def neck(td, gap_vias, dru):
+        """a supply load on the back, a via of its net beside it, across every layer a wall of another net's tracks
+        with one neck in it on the inner layer between two of that net's vias `gap_vias` apart, its fill beyond"""
+        pad = make_pad(V_, 10.02, 10.012, ref='C1', num='2', net_name='V', size_x=0.5, size_y=0.5, layers=('B.Cu',))
+        vias = [make_via(10.9, 10.1, net_id=V_, size=0.45, drill=0.2),
+                make_via(10.9 - gap_vias / 2, 10.5, net_id=X_, size=0.45, drill=0.2),
+                make_via(10.9 + gap_vias / 2, 10.5, net_id=X_, size=0.45, drill=0.2)]
+        segs = [make_seg(8.0, 10.5, 14.0, 10.5, layer=L, net_id=X_, width=0.15) for L in ('F.Cu', 'B.Cu')]
+        segs += [make_seg(8.0, 10.5, 10.9 - gap_vias / 2, 10.5, layer='In1.Cu', net_id=X_, width=0.15),
+                 make_seg(10.9 + gap_vias / 2, 10.5, 14.0, 10.5, layer='In1.Cu', net_id=X_, width=0.15)]
+        pcb = make_pcb(nets={V_: make_net(V_, 'V'), X_: make_net(X_, 'X')}, segments=segs, vias=vias, board_info=info,
+                       footprints={'C1': types.SimpleNamespace(pads=[pad])})
+        stem = os.path.join(td, f'neck{gap_vias}')
+        if dru is not None:
+            with open(stem + '.kicad_dru', 'w', encoding='utf-8') as fh:
+                fh.write('(version 1)\n' + dru)
+        pcb.source_path = stem + '.kicad_pcb'
+        return pcb, pad, (9.0, 9.4, 13.0, 12.4), [('In1.Cu', [(9.5, 10.9), (12.5, 10.9), (12.5, 12.0), (9.5, 12.0)])]
+
+    def way(pcb, pad, bx, fill):
+        saved = _rules.active
+        _rules.active = lambda: types.SimpleNamespace(grid=0.025, fan_track=0.15, clearance=0.1, via_size=0.45,
+                                                      via_drill=0.2, hole_to_hole=0.25, edge_clearance=None)
+        try:
+            return ft.way(pcb, pad, bx, fill)
+        finally:
+            _rules.active = saved
+
+    def shortfall(got, pcb):
+        """the copper of `got` against the other net's, each gap measured apart from the search (<= 0: clear)"""
+        worst = -1.0
+        for L in pcb.board_info.copper_layers:
+            walls = [(LineString([(s.start_x, s.start_y), (s.end_x, s.end_y)]), s.width / 2) for s in pcb.segments
+                     if s.net_id != V_ and s.layer == L] + [(Point(v.x, v.y), v.size / 2) for v in pcb.vias
+                                                            if v.net_id != V_]
+            for t in got['tracks']:
+                if t['layer'] == L:
+                    for b, r in walls:
+                        worst = max(worst, t['width'] / 2 + r + 0.1 - LineString([t['start'], t['end']]).distance(b))
+        return worst
+    rail = '(rule "rail" (constraint track_width (min 0.17mm)) (condition "A.NetName == \'V\'"))\n'
+    with tempfile.TemporaryDirectory() as td:
+        pcb, pad, bx, fill = neck(td, 0.8, None)
+        ok(rb.net_rule_width(pcb, V_, 0.15) == 0.15, 'no rules file: the width as given')
+        got = way(pcb, pad, bx, fill)
+        ok(not got.get('why') and all(t['width'] == 0.15 for t in got['tracks']),
+           f"LIVENESS: a neck that is an exact fit for the lanes' width is taken at it -- {got.get('why')}")
+        pcb, pad, bx, fill = neck(td, 0.8, rail)
+        ok(rb.net_rule_width(pcb, V_, 0.15) == 0.17 and rb.net_rule_width(pcb, X_, 0.15) == 0.15,
+           f'a rule asking more of a net: its copper planned at it, another net\'s as given -- '
+           f'{rb.net_rule_width(pcb, V_, 0.15)}, {rb.net_rule_width(pcb, X_, 0.15)}')
+        got = way(pcb, pad, bx, fill)
+        ok(bool(got.get('why')) and got['tracks'] == [],
+           f'the same neck, too narrow for the rule\'s width: no way -- the pad unserved, the reason named: '
+           f'{got.get("why")}')
+        pcb, pad, bx, fill = neck(td, 0.84, rail)
+        got = way(pcb, pad, bx, fill)
+        ok(not got.get('why') and got['tracks'] and all(abs(t['width'] - 0.17) < 1e-9 for t in got['tracks'])
+           and shortfall(got, pcb) <= 1e-6,
+           f'a neck with room for the rule\'s width: planned and drawn at it, the clearance held -- '
+           f'{got.get("why") or sorted({t["width"] for t in got["tracks"]})}, shortfall {shortfall(got, pcb):.4f}')
+
+
 def stages():
     print('7. a stage in its own process')
     import fab_tiers as ft
@@ -307,6 +383,7 @@ def main():
     no_file()
     named()
     widths()
+    planned()
     stages()
     print()
     if FAILS:
