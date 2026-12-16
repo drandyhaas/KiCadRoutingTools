@@ -1460,9 +1460,15 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     # engine bakes one width per layer per call (#156), so the widths apply
     # only when every member resolves the same width on each layer; when they
     # do not, the run says which layers disagree.
+    # An explicit --track-width is the PNS 'custom size', as on the route
+    # step (#2014): drawn where a layer's rule window allows it, clamped into
+    # the window where the rules binding the members exclude it.
     # Members come from pair detection, which expands the patterns the
     # caller passed; resolve_net_ids above matches exact names only.
-    if impedance is None and not layer_widths and net_names and diff_pair_width_from_class:
+    _rules_file = os.path.splitext(input_file or getattr(pcb_data, 'source_path', '')
+                                   or '')[0] + '.kicad_dru'
+    if impedance is None and not layer_widths and net_names and (
+            diff_pair_width_from_class or os.path.isfile(_rules_file)):
         try:
             from design_rules import DesignRules as _DR
             from list_nets import fab_floors as _ff
@@ -1473,11 +1479,14 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
             _scoped = False     # a layer-scoped rule sizes some member somewhere
             for _pn, _pr in find_differential_pairs(pcb_data, _pair_patterns(pcb_data, net_names)).items():
                 for nid in (_pr.p_net_id, _pr.n_net_id):
-                    _base = _dr.draw_size('track_width', nid, default=track_width,
-                                          diff_pair=_pn)
-                    for l in layers:
-                        _w = _dr.draw_size('track_width', nid, l, default=track_width,
+                    _base = (_dr.draw_size('track_width', nid, default=track_width,
                                            diff_pair=_pn)
+                             if diff_pair_width_from_class else track_width)
+                    for l in layers:
+                        _w = (_dr.draw_size('track_width', nid, l, default=track_width,
+                                            diff_pair=_pn)
+                              if diff_pair_width_from_class else
+                              _dr.clamp_track_width(nid, l, track_width, diff_pair=_pn))
                         _by_layer[l].add(round(_w, 6))
                         _scoped = _scoped or abs(_w - _base) > 1e-9
             _split = {l: sorted(v) for l, v in _by_layer.items() if len(v) > 1}
@@ -1487,10 +1496,15 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
                       + ", ".join(f"{l} ({'/'.join(f'{w:g}' for w in ws)}mm)"
                                   for l, ws in _split.items())
                       + " and the diff engine draws one width per layer per call "
-                        "(#156), so they route at their net-class width. Route each "
-                        "group of pairs in its own call to apply the rules.")
+                        "(#156), so they route at their "
+                      + ("net-class width" if diff_pair_width_from_class else "--track-width")
+                      + ". Route each group of pairs in its own call to apply the rules.")
             elif _scoped:
                 layer_widths = {l: next(iter(v)) for l, v in _by_layer.items()}
+                if not diff_pair_width_from_class:
+                    # and the legs off the coupled run, drawn at the call's
+                    # width: never narrower than every layer's window allows
+                    track_width = max(track_width, min(layer_widths.values()))
                 print("  Design-rule layer widths: " + ", ".join(
                     f"{l}={w:g}mm" for l, w in layer_widths.items()))
         except Exception as _dre:                          # noqa: BLE001
