@@ -19330,7 +19330,7 @@
   },
   "v0.15.15": {
    "assets": {
-    "KiCadRoutingTools-0.15.15.zip": 1637,
+    "KiCadRoutingTools-0.15.15.zip": 1638,
     "grid_router-linux-x86_64.so": 37,
     "grid_router-macos-arm64.so": 20,
     "grid_router-macos-x86_64.so": 4,
@@ -19365,7 +19365,7 @@
   },
   "v0.15.6": {
    "assets": {
-    "KiCadRoutingTools-0.15.6.zip": 1409,
+    "KiCadRoutingTools-0.15.6.zip": 1410,
     "grid_router-linux-x86_64.so": 161,
     "grid_router-macos-arm64.so": 41,
     "grid_router-macos-x86_64.so": 4,
@@ -19376,7 +19376,7 @@
   },
   "v0.15.7": {
    "assets": {
-    "KiCadRoutingTools-0.15.7.zip": 2329,
+    "KiCadRoutingTools-0.15.7.zip": 2330,
     "grid_router-linux-x86_64.so": 49,
     "grid_router-macos-arm64.so": 24,
     "grid_router-macos-x86_64.so": 4,
@@ -19421,7 +19421,7 @@
   "v0.17.0": {
    "assets": {
     "KiCadRoutingTools-0.17.0.zip": 14,
-    "grid_router-linux-x86_64.so": 48,
+    "grid_router-linux-x86_64.so": 50,
     "grid_router-macos-arm64.so": 6,
     "grid_router-macos-x86_64.so": 4,
     "grid_router-windows-x86_64.pyd": 20,
@@ -19442,7 +19442,7 @@
   },
   "v0.17.3": {
    "assets": {
-    "KiCadRoutingTools-0.17.3.zip": 1229,
+    "KiCadRoutingTools-0.17.3.zip": 1230,
     "grid_router-linux-x86_64.so": 52,
     "grid_router-macos-arm64.so": 25,
     "grid_router-macos-x86_64.so": 3,
@@ -19454,7 +19454,7 @@
   "v0.17.4": {
    "assets": {
     "KiCadRoutingTools-0.17.4.zip": 21,
-    "grid_router-linux-x86_64.so": 89,
+    "grid_router-linux-x86_64.so": 90,
     "grid_router-macos-arm64.so": 25,
     "grid_router-macos-x86_64.so": 4,
     "grid_router-windows-x86_64.pyd": 70,
@@ -19475,7 +19475,7 @@
   },
   "v0.17.6": {
    "assets": {
-    "KiCadRoutingTools-0.17.6.zip": 2661,
+    "KiCadRoutingTools-0.17.6.zip": 2662,
     "grid_router-linux-x86_64.so": 19,
     "grid_router-macos-arm64.so": 11,
     "grid_router-macos-x86_64.so": 3,
@@ -19501,7 +19501,7 @@
     "grid_router-linux-x86_64.so": 22,
     "grid_router-macos-arm64.so": 42,
     "grid_router-macos-x86_64.so": 8,
-    "grid_router-windows-x86_64.pyd": 183,
+    "grid_router-windows-x86_64.pyd": 185,
     "metadata.json": 5
    },
    "published_at": "2026-07-15T21:50:54Z"
@@ -19512,7 +19512,7 @@
     "grid_router-linux-x86_64.so": 42,
     "grid_router-macos-arm64.so": 37,
     "grid_router-macos-x86_64.so": 7,
-    "grid_router-windows-x86_64.pyd": 60,
+    "grid_router-windows-x86_64.pyd": 61,
     "metadata.json": 1
    },
    "published_at": "2026-07-17T06:35:46Z"
@@ -19552,19 +19552,19 @@
   },
   "v0.19.1": {
    "assets": {
-    "KiCadRoutingTools-0.19.1.zip": 2325,
-    "grid_router-linux-x86_64.so": 73,
+    "KiCadRoutingTools-0.19.1.zip": 2326,
+    "grid_router-linux-x86_64.so": 76,
     "grid_router-macos-arm64.so": 29,
     "grid_router-macos-x86_64.so": 5,
     "grid_router-windows-x86_64.pyd": 66,
-    "metadata.json": 2
+    "metadata.json": 3
    },
    "published_at": "2026-07-29T00:03:40Z"
   },
   "v0.19.3": {
    "assets": {
     "KiCadRoutingTools-0.19.3.zip": 57,
-    "grid_router-linux-x86_64.so": 60,
+    "grid_router-linux-x86_64.so": 62,
     "grid_router-macos-arm64.so": 49,
     "grid_router-macos-x86_64.so": 9,
     "grid_router-windows-x86_64.pyd": 79,
@@ -19618,7 +19618,7 @@
   },
   "v0.20.4": {
    "assets": {
-    "KiCadRoutingTools-0.20.4.zip": 4694,
+    "KiCadRoutingTools-0.20.4.zip": 4695,
     "grid_router-linux-x86_64.so": 226,
     "grid_router-macos-arm64.so": 37,
     "grid_router-macos-x86_64.so": 6,
@@ -19684,7 +19684,7 @@
   },
   "v0.22.0": {
    "assets": {
-    "KiCadRoutingTools-0.22.0.zip": 1689,
+    "KiCadRoutingTools-0.22.0.zip": 1694,
     "grid_router-linux-x86_64.so": 479,
     "grid_router-macos-arm64.so": 384,
     "grid_router-macos-x86_64.so": 68,
@@ -19695,8 +19695,8 @@
   },
   "v0.22.1": {
    "assets": {
-    "KiCadRoutingTools-0.22.1.zip": 5892,
-    "grid_router-linux-x86_64.so": 2347,
+    "KiCadRoutingTools-0.22.1.zip": 5894,
+    "grid_router-linux-x86_64.so": 2361,
     "grid_router-macos-arm64.so": 396,
     "grid_router-macos-x86_64.so": 123,
     "grid_router-windows-x86_64.pyd": 563,
@@ -19728,7 +19728,7 @@
   },
   "v0.23.7": {
    "assets": {
-    "KiCadRoutingTools-0.23.7.zip": 6345,
+    "KiCadRoutingTools-0.23.7.zip": 6348,
     "grid_router-linux-x86_64.so": 784,
     "grid_router-macos-arm64.so": 390,
     "grid_router-macos-x86_64.so": 153,
@@ -19739,8 +19739,8 @@
   },
   "v0.23.8": {
    "assets": {
-    "KiCadRoutingTools-0.23.8.zip": 664,
-    "grid_router-linux-x86_64.so": 379,
+    "KiCadRoutingTools-0.23.8.zip": 703,
+    "grid_router-linux-x86_64.so": 381,
     "grid_router-macos-arm64.so": 132,
     "grid_router-macos-x86_64.so": 7,
     "grid_router-windows-x86_64.pyd": 274,
@@ -19783,30 +19783,30 @@
   },
   "v0.24.18": {
    "assets": {
-    "KiCadRoutingTools-0.24.18.zip": 464,
-    "grid_router-linux-x86_64.so": 403,
-    "grid_router-macos-arm64.so": 152,
+    "KiCadRoutingTools-0.24.18.zip": 481,
+    "grid_router-linux-x86_64.so": 457,
+    "grid_router-macos-arm64.so": 158,
     "grid_router-macos-x86_64.so": 9,
-    "grid_router-windows-x86_64.pyd": 284,
-    "metadata.json": 26
+    "grid_router-windows-x86_64.pyd": 322,
+    "metadata.json": 27
    },
    "published_at": "2026-12-09T21:46:21Z"
   },
   "v0.24.2": {
    "assets": {
-    "KiCadRoutingTools-0.24.2.zip": 531,
-    "grid_router-linux-x86_64.so": 931,
-    "grid_router-macos-arm64.so": 296,
-    "grid_router-macos-x86_64.so": 101,
-    "grid_router-windows-x86_64.pyd": 567,
+    "KiCadRoutingTools-0.24.2.zip": 538,
+    "grid_router-linux-x86_64.so": 934,
+    "grid_router-macos-arm64.so": 299,
+    "grid_router-macos-x86_64.so": 104,
+    "grid_router-windows-x86_64.pyd": 570,
     "metadata.json": 43
    },
    "published_at": "2026-11-22T14:40:09Z"
   },
   "v0.24.3": {
    "assets": {
-    "KiCadRoutingTools-0.24.3.zip": 2162,
-    "grid_router-linux-x86_64.so": 192,
+    "KiCadRoutingTools-0.24.3.zip": 2219,
+    "grid_router-linux-x86_64.so": 201,
     "grid_router-macos-arm64.so": 79,
     "grid_router-macos-x86_64.so": 8,
     "grid_router-windows-x86_64.pyd": 168,
@@ -19827,8 +19827,8 @@
   },
   "v0.24.5": {
    "assets": {
-    "KiCadRoutingTools-0.24.5.zip": 100,
-    "grid_router-linux-x86_64.so": 110,
+    "KiCadRoutingTools-0.24.5.zip": 101,
+    "grid_router-linux-x86_64.so": 111,
     "grid_router-macos-arm64.so": 32,
     "grid_router-macos-x86_64.so": 3,
     "grid_router-windows-x86_64.pyd": 112,
