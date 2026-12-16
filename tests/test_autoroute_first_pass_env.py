@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """A route step's first pass that keeps the signals off the planes leaves its
-open nets to the passes that may cross them, with no per-net rescue of its own
-(py_router/autoroute.py: FIRST_PASS_ENV, first_pass_env, route_passes).
+open nets to the passes that may cross them, with no per-net rescue of its own;
+a narrower size rung's first pass keeps it (py_router/autoroute.py:
+FIRST_PASS_ENV, first_pass_env, route_passes).
 
   python3 tests/test_autoroute_first_pass_env.py
 
@@ -10,14 +11,23 @@ not fit on the layers left to it at fine sizes, 10-60 s a net; the next pass
 routes it across a plane. On a 4-layer board whose fast lines keep 1 mm from
 its comparator inputs, the first pass's rescue ran 76 min and joined 2 of 130
 such nets, and the passes crossing the planes routed all of them in 9 min.
+Left out of EVERY size rung's first pass, 5 boards shipped a net more open: where
+the rescue is what closes the last nets, the later passes, routing on the first
+pass's copper, cannot. The narrower rung runs only while nets stay open, so its
+first pass keeps the rescue.
 
 1. first_pass_env: KICAD_NET_RESCUE=0 when a layer is forbidden (a negative
    cost) and the effort factor lets the second pass run (2 or more); none with
    every layer open or at a smaller factor;
-2. route_passes: the first pass of every size rung runs with it, every later
-   pass without; with every layer open no pass does; in --finish no pass does
-   (there the first pass must rank above the input board or the passes end).
+2. route_passes: the first size rung's first pass runs with it; every later
+   pass, and the narrower rung's first pass, without; with every layer open no
+   pass does; in --finish no pass does (there the first pass must rank above
+   the input board or the passes end);
+3. the plan says so: the route row names the pass without the rescue, the
+   narrower rung's row says its first pass has it.
 """
+import contextlib
+import io
 import os
 import sys
 
@@ -28,6 +38,7 @@ import autoroute as AP                                        # noqa: E402
 from test_1522_autoroute_fab_floor import OpenChain          # noqa: E402
 
 FAILS = []
+BOARD = os.path.join(ROOT, 'kicad_files', 'glasgow_revC.kicad_pcb')
 RUNGS = [dict(name='standard', clearance=0.1, track=0.1),
          dict(name='floor', clearance=0.09, track=0.09)]
 
@@ -80,14 +91,13 @@ def ladder(costs, finish=False):
 def test_route_passes():
     print("2. route_passes")
     ch = ladder(['1.0', '-1.0', '-1.0', '1.0'])
-    firsts = [t for t in ch.envs if t in ('route', 'route_floor')]
-    later = [t for t in ch.envs if t not in firsts]
-    expect(firsts == ['route', 'route_floor'] and later,
+    expect('route' in ch.envs and 'route_floor' in ch.envs and len(ch.envs) > 2,
            f"both rungs ran, with later passes ({list(ch.envs)})")
-    expect(all(ch.envs[t] == {'KICAD_NET_RESCUE': '0'} for t in firsts),
-           f"each rung's first pass runs without the rescue ({ {t: ch.envs[t] for t in firsts} })")
-    expect(all(not ch.envs[t] for t in later),
-           f"every later pass keeps it ({ {t: ch.envs[t] for t in later} })")
+    expect(ch.envs['route'] == {'KICAD_NET_RESCUE': '0'},
+           f"the first rung's first pass runs without the rescue ({ch.envs['route']})")
+    rest = {t: e for t, e in ch.envs.items() if t != 'route'}
+    expect(not any(rest.values()),
+           f"every other pass keeps it, the narrower rung's first pass too ({rest})")
     ch = ladder(['1.0', '1.0', '1.0', '1.0'])
     expect(not any(ch.envs.values()), f"every layer open: no pass drops it ({ch.envs})")
     ch = ladder(['1.0', '-1.0', '-1.0', '1.0'], finish=True)
@@ -95,9 +105,24 @@ def test_route_passes():
            f"--finish: no pass drops it ({ch.envs})")
 
 
+def test_plan_rows():
+    print("3. the plan")
+    with contextlib.redirect_stdout(io.StringIO()):
+        a = AP.analyze(BOARD)
+    expect(any(c < 0 for c in a['layer_costs']) and len(a['size_rungs']) > 1,
+           f"the board keeps signals off its planes and has a narrower rung "
+           f"({a['layer_costs']}, {[r['name'] for r in a['size_rungs']]})")
+    rows = {s['tag']: s for s in AP.plan_steps(a)['steps']}
+    expect('KICAD_NET_RESCUE=0' in rows['route']['why'],
+           f"the route row names the pass without the rescue ({rows['route']['why'][-120:]})")
+    expect('its first pass with the per-net rescue' in rows['route_floor']['why'],
+           f"the narrower rung's row says its first pass has it ({rows['route_floor']['why']})")
+
+
 def main():
     test_first_pass_env()
     test_route_passes()
+    test_plan_rows()
     if FAILS:
         print(f"FAIL: {len(FAILS)} check(s)")
         return 1

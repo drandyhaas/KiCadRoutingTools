@@ -186,20 +186,26 @@ RAIL_WIDTH = 0.3
 PLANE_LAYER_COST = -1.0      # inner planes stay solid; a positive price lets signals cross
 PLANE_FALLBACK_COST = 3.0    # a later pass's price on a solid plane, the route step's in the plan skill
 ROUTE_PASSES = 3             # the first pass plus up to two on its result
-# The settings of a size rung's first pass when it keeps the signals off the
-# planes and a later pass may cross them: no per-net rescue (net_rescue.py) of
-# its own. Its rescue and the reconciliation laps that run it again try a net
-# that does not fit on the layers left to it at fine sizes, net by net, for
-# 10-60 s each; the next pass routes it across a plane. Measured on a 4-layer
-# board whose fast lines keep 1 mm from its comparator inputs: the first pass's
-# rescue ran 76 min and joined 2 of 130 such nets, and the passes crossing the
-# planes routed all of them in 9 min.
+# The settings of the route step's first pass -- the first size rung's -- when
+# it keeps the signals off the planes and a later pass may cross them: no
+# per-net rescue (net_rescue.py) of its own. Its rescue and the reconciliation
+# laps that run it again try a net that does not fit on the layers left to it
+# at fine sizes, net by net, for 10-60 s each; the next pass routes it across a
+# plane. Measured on a 4-layer board whose fast lines keep 1 mm from its
+# comparator inputs: the first pass's rescue ran 76 min and joined 2 of 130
+# such nets, and the passes crossing the planes routed all of them in 9 min.
+# A narrower rung's first pass keeps its rescue. That rung runs only while
+# nets stay open, and where the rescue is what closes the last of them the
+# later passes cannot: they route on the first pass's copper, which walls a
+# net it left open (measured: 5 boards shipped a net more open when every
+# rung's first pass went without it).
 FIRST_PASS_ENV = {'KICAD_NET_RESCUE': '0'}
 
 
 def first_pass_env(layer_costs, effort_factor):
-    """FIRST_PASS_ENV when a rung's first pass forbids a layer (a negative
-    cost) that its later passes may cross, and the second pass is sure to run
+    """FIRST_PASS_ENV for the first size rung's first pass when it forbids a
+    layer (a negative cost) that its later passes may cross, and the second
+    pass is sure to run
     while nets stay open: route_passes starts it while the two passes' effort
     stays within EFFORT_FACTOR x the first's, so from a factor of 2. Else None:
     the first pass keeps its rescue, as the pass that would route its open
@@ -1761,7 +1767,10 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
                 f"({r['clearance']:g} mm clearance, {r['track']:g} mm track)",
                 'only while nets stay open after the wider sizes; from the board '
                 'the route step started on, and kept only if it ranks above the '
-                'best board so far (#2021)', optional=True)
+                'best board so far (#2021)'
+                + ('; its first pass with the per-net rescue the first one went '
+                   'without' if not finish and first_pass_env(
+                       a['layer_costs'], effort_factor) else ''), optional=True)
         for i, tag in enumerate(tags[1:], start=2):
             row(tag, 'route', f'route pass {i} on the best board so far',
                 f'only while nets stay open, the last pass was kept, and the router '
@@ -2988,8 +2997,9 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
         ch.accept(out)
     start = ch.cur
     crossing = [str(PLANE_FALLBACK_COST) if float(c) < 0 else c for c in costs]
-    # (not in --finish: there the first pass must rank above the input board
-    # or the passes end, so the pass after it is not sure to run)
+    # (the first rung's first pass only, and not in --finish: there the first
+    # pass must rank above the input board or the passes end, so the pass after
+    # it is not sure to run)
     first_env = None if finish else first_pass_env(costs, effort_factor)
     done = False
     for k, r in enumerate(rungs):
@@ -3024,7 +3034,7 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
             args = base + ['--layers', *L, '--layer-costs', *(crossing if i else costs)]
             if i:
                 args = _later_args(args, getattr(ch, 'env', None))
-            out = route_pass(args, passes[i], None if i else first_env)
+            out = route_pass(args, passes[i], None if i or k else first_env)
             if ch.last_iterations is not None:
                 spent = (spent or 0) + ch.last_iterations
                 if first is None:

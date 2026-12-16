@@ -3056,7 +3056,10 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    that does not fit on the layers left to it is left to the passes that may
    cross the planes, instead of being tried at fine sizes net by net (on one
    board the first pass's rescue ran 76 min and joined 2 of 130 such nets; the
-   passes crossing the planes routed all of them in 9 min). After a kept bus step every step
+   passes crossing the planes routed all of them in 9 min). Only the first size
+   rung's first pass goes without it: where the rescue is what closes the last
+   nets, the later passes, routing on the first pass's copper, cannot, so a
+   narrower rung's first pass, which runs only while nets stay open, keeps it. After a kept bus step every step
    prices the planes at 3.0, the first pass too (`autoroute.costs_after_bus`):
    the bus step's lanes cross the planes, and it hands on balls whose only way
    out does. While nets stay open, the whole step
