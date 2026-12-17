@@ -30,7 +30,7 @@ for _p in (HERE, os.path.join(HERE, '..', 'py_router')):
 #: net's pour (lattice_ends.prepare's on_plane, the step's own gate) -- a via beside it or in its pad (via); a strap
 #: along a row or a column to a ball so served (strap); a diagonal strap to one (hung); a lane of its own out of the
 #: array to such a place (lane); its drop -- a way on the pads' layer to a via of its net on its pour, inside the
-#: array or at its edge, which prepare gives a ball the bare array leaves no via place (drop); or the board's own
+#: array or at its edge, which prepare plans for a ball the bare array leaves no via place (drop); or the board's own
 #: copper already joins it (board)
 SERVED = ('via', 'strap', 'hung', 'lane', 'drop', 'board')
 #: ...AND WHY ONE IS NOT: off pour -- its copper ends at a via place, or its group's every place stands, off its net's
@@ -193,7 +193,9 @@ def _array(pcb, ref, refs, names, layers, rules):
     num = {R.ball[p.pad_number]: p for p in R.pads}
     hung = R.hung                       # (prepare's diagonal straps: {ball: the ball it hangs on})
     # (prepare's drops: {ball: its plan}, each to a via on its pour -- and, where no place on its pour can be reached,
-    # the nearest place a via of its net can stand, off its pour)
+    # the nearest place a via of its net can stand, off its pour. Read off the BARE prepared array: there a drop is
+    # planned and none of it laid (the bus step lays it on its lanes as laid), so its balls stay in R.sup and serve()
+    # still leaves them unserved; each such ball is counted here once, as its drop serves it)
     drops = {b: R.drop_plans[k] for b, k in R.dropped.items()}
     drop_off = R.drop_off
     item_of = {b: it for it, (grp, _t) in R.groups.items() for b in grp}
