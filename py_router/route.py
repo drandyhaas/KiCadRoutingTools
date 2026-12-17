@@ -5899,6 +5899,12 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     # Runs BEFORE the summary counts so recovered nets grade as routed, and
     # before the cleanup pipeline so rescue copper is swept like all other
     # copper. KICAD_NET_RESCUE=0 disables it for A/B debugging.
+    # A net the run's plan walled in (KICAD_PLAN_TOGETHER: its routes go first and no lap rips one) is asked with the
+    # planned routes near it taken up, at the run's own sizes and before the rescues narrow anything; the routes taken
+    # up are planned again round its way (net_rescue.plan_gives_way). Inert when the plan kept no route.
+    from net_rescue import plan_gives_way
+    plan_gave_way_summary = None if (_ckpt_stop or quick) else plan_gives_way(
+        state, single_ended_nets, net_clearances=net_clearances, cancel_check=cancel_check)
     # #1618: a net the whole pipeline left failed or open on a call whose
     # routed nets do not all share one clearance requirement gets one
     # whole-net retry with foreign copper priced at ITS OWN requirement (its
