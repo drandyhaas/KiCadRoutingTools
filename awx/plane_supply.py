@@ -31,14 +31,17 @@ for _p in (HERE, os.path.join(HERE, '..', 'py_router')):
 #: net's pour (lattice_ends.prepare's on_plane, the step's own gate) -- a via beside it or in its pad (via); a strap
 #: along a row or a column to a ball so served (strap); a diagonal strap to one (hung); a lane of its own out of the
 #: array to such a place (lane); its drop -- a way on the pads' layer to a via of its net on its pour, inside the
-#: array or at its edge, which prepare plans for a ball the bare array leaves no via place (drop); or the board's own
-#: copper already joins it (board)
+#: array or at its edge, for a ball the bare array leaves no via place -- where the drop is laid, or where it is sure
+#: to be: its net's rule width wider than the room two neighbouring balls leave, and a ball on every side of it, so
+#: every way out of it breaks the rule (drop); or the board's own copper already joins it (board)
 SERVED = ('via', 'strap', 'hung', 'lane', 'drop', 'board')
 #: ...AND WHY ONE IS NOT: off pour -- its copper ends at a via place, or its group's every place stands, off its net's
 #: pour (the step takes it for a signal's ball, a via for a track to reach); no place -- the bare array gives its
 #: group no via place at all (the step sends it out on a lane of its own, which ends at no place on its pour); cut off
-#: -- its group has places on its pour, but the plan gives the ball none (another via too near each)
-NOT_SERVED = ('off pour', 'no place', 'cut off')
+#: -- its group has places on its pour, but the plan gives the ball none (another via too near each); drop planned --
+#: the bare array gives it no via place and prepare plans its drop, which the step lays only where the ball's own
+#: lane, as drawn, breaks a rule: a plan, not a promise, so not counted served (no pour gives such a ball a place)
+NOT_SERVED = ('off pour', 'no place', 'cut off', 'drop planned')
 
 
 def step_groups(pcb, board, sizes, buses=None):
@@ -199,6 +202,20 @@ def _array(pcb, ref, refs, names, layers, rules):
     # still leaves them unserved; each such ball is counted here once, as its drop serves it)
     drops = {b: R.drop_plans[k] for b, k in R.dropped.items()}
     drop_off = R.drop_off
+    import pour_join as pj
+    balls_at = set(R.ball.values())
+    pad_at = {R.ball[p.pad_number]: p for p in R.pads}
+
+    def drop_sure(b, net):
+        """ball b's planned drop is sure to be laid: laid already (R.drop_laid), or every way out of b breaks its rule
+        -- the width the step draws its net at (lattice_ends.strap_width, the board's rules where the step reads them)
+        wider than the room two neighbouring balls leave (pour_join.neck), and a ball at each of the eight places
+        round b, so that any way out runs between two of them"""
+        if b in (R.drop_laid or ()):
+            return True
+        if FL.strap_width(B, net, rules) <= pj.neck(R, pad_at[b], rules) + 1e-9:
+            return False
+        return all((b[0] + di, b[1] + dj) in balls_at for di in (-2, 0, 2) for dj in (-2, 0, 2) if di or dj)
     item_of = {b: it for it, (grp, _t) in R.groups.items() for b in grp}
     no_place = set(R.unserved0)
 
@@ -233,7 +250,7 @@ def _array(pcb, ref, refs, names, layers, rules):
         if p.pad_number in R.served:
             rec['how'] = 'board'
         elif b in drops:
-            rec['how'] = 'drop'
+            rec['how'] = 'drop' if drop_sure(b, net) else 'drop planned'
         elif b in drop_off:
             rec['how'] = 'off pour'             # (its drop's nearest place stands off its pour: a pour's to serve)
             rec['drop_off'] = True
@@ -310,7 +327,8 @@ def seed_places(got, nets, tried=()):
     - no other net's ball's planned via, and not the last of a ball's own places on its pour that a via stands on;
     - not in `tried` ({(net, x, y)}).
     A ball cut off by its neighbours' vias is not a pour's to serve; nor is a ball the array gives no place whose
-    lane's end the step does not plan: the end it plans is the place a pour would serve it at. {'REF.PAD': (net,
+    lane's end the step does not plan: the end it plans is the place a pour would serve it at; nor a ball whose drop
+    is planned (its drop's via is on its pour already: the place it lacks is beside it). {'REF.PAD': (net,
     layer, (x, y), the net that gives way)} -- and {'REF.PAD': why no place} of the rest, the reason at the first rung
     it is not served"""
     seeds, left = {}, {}
@@ -329,6 +347,10 @@ def seed_places(got, nets, tried=()):
             at = f' (at rung {k} of the step\'s escalation)' if k else ''
             if r['how'] == 'cut off':
                 left[key] = 'cut off by via spacing' + at
+                continue
+            if r['how'] == 'drop planned':
+                left[key] = ('a drop to a via on its pour planned, laid only if its own lane breaks a rule -- no pour '
+                             'gives it a via place') + at
                 continue
             got_ = None
             why = 'no admissible place'
