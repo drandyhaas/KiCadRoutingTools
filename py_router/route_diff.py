@@ -3415,6 +3415,15 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
             _ag = disclose_step_rules(_rules1649, pcb_data, results, input_file)
             if _ag:
                 summary.setdefault('design_rules', {}).update(_ag)
+            # the custom rules no descent went below, for the pairs not
+            # routed coupled (left to the route step)
+            from design_rules import held_open_rows
+            _ids_ho = {n.name: i for i, n in pcb_data.nets.items()}
+            _ho = held_open_rows(config, pcb_data, [
+                _ids_ho[n] for n in (summary.get('single_ended_followup_nets') or [])
+                if n in _ids_ho])
+            if _ho:
+                summary.setdefault('design_rules', {})['held_open'] = _ho
         except Exception as _age:                               # noqa: BLE001
             print(f"  (design rule grade skipped: {_age})")
     # #1491: the class/type-scoped rules this call honoured, and each relaxing

@@ -17,9 +17,10 @@ congestion before the router starts:
                    and the route step step down to as the plan skill does
                    on aspirational rules (#2021); all from
                    list_nets.read_design_rules. --floor-first starts every
-                   step at the fab floor (#1522). The first rung, a pair's
-                   width and gap and the via are held at what the board's
-                   own .kicad_dru holds every net to (custom_rule_floors)
+                   step at the fab floor (#1522). Every rung, a pair's
+                   width and gap, the via and the fine via are held at what
+                   the board's own .kicad_dru holds every net to
+                   (custom_rule_floors)
   1b. align       a fine-pitch QFN/QFP whose pin rows stand off the 0.1 mm
                    routing grid is nudged onto it (place_pose), so its
                    escapes end on the grid; not under --keep-placement, nor
@@ -888,8 +889,11 @@ def custom_rule_floors(board, pcb, layers):
     every one; 'clearance': (mm, None) -- the smallest clearance of the layer
     rules every step routes to (kicad_dru.read_board_layer_clearances), when
     they cover every copper layer; 'via': DesignRules.via_meeting_rules, a via
-    (diameter, drill) raised as far as the board's via rules require}. A kind
-    nothing binds everywhere is left out; {} without a rules file."""
+    (diameter, drill) raised as far as the board's via rules require;
+    'fanout_track': (mm, rule) -- the widest of the per-layer floors, each the
+    narrowest minimum a custom rule sets for every net on that layer: the one
+    width a fanout draws on any layer it may use}. A kind nothing binds
+    everywhere is left out; {} without a rules file."""
     if not os.path.isfile(os.path.splitext(board)[0] + '.kicad_dru'):
         return {}
     from design_rules import DesignRules
@@ -898,21 +902,23 @@ def custom_rule_floors(board, pcb, layers):
     try:
         with contextlib.redirect_stdout(sys.stderr):
             dr = DesignRules.from_project(pcb, board, copper_layers=list(layers))
-        best = None
+        per_layer = {layer: None for layer in layers}   # False: a net it leaves unbound
         for nid, net in pcb.nets.items():
             if not nid or len(net.pads) < 2:
                 continue
             for layer in layers:
+                if per_layer[layer] is False:
+                    continue
                 c = dr.resolve('track_width', dr.item_for_net(nid, 'track', layer), None, layer)
                 if c.min is None or c.min_rule is None:
-                    best = False
-                    break
-                if best is None or c.min < best[0]:
-                    best = (_num(c.min), c.min_rule)
-            if best is False:
-                break
-        if best:
-            out['track'] = best
+                    per_layer[layer] = False
+                elif per_layer[layer] is None or c.min < per_layer[layer][0]:
+                    per_layer[layer] = (_num(c.min), c.min_rule)
+        bound = [v for v in per_layer.values() if v]
+        if bound and len(bound) == len(per_layer):
+            out['track'] = min(bound)
+        if bound:
+            out['fanout_track'] = max(bound)
         lmap, _ = read_board_layer_clearances(board, list(layers))
         if layers and all(l in lmap for l in layers):
             out['clearance'] = (_num(min(lmap[l] for l in layers)), None)
@@ -1028,18 +1034,24 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
         fine_via, fine_drill = via, drill
         pair_gap, pair_width = br['pair_gap'], br['pair_width']
         rungs = [dict(name='board', clearance=clearance, track=track)]
-    # The board's own rules file binds every copper the chain lays: the sizes
-    # every step starts at (the first rung's, the via, a pair's) meet what its
-    # custom rules hold all the nets to; the narrower rungs below stay the
-    # deliberate descents they were.
+    # The board's own rules file binds every copper the chain lays: every size
+    # rung -- the first, which every step starts at, and the narrower ones it
+    # descends to -- the via, the fine via and a pair's sizes meet what its
+    # custom rules hold all the nets to. A rung held to the one above it goes.
     rule_floors = custom_rule_floors(board, pcb, layers)
     up = _raise_to_rules(dict(clearance=clearance, track=track, via=via, drill=drill,
                               pair_gap=pair_gap, pair_width=pair_width), rule_floors)
-    if (up['clearance'], up['track']) != (clearance, track):
-        rungs = [dict(rungs[0], name='rules', clearance=up['clearance'], track=up['track'])] + [
-            r for r in rungs[1:] if (r['clearance'], r['track']) != (up['clearance'], up['track'])]
-    if board_rules and (up['via'], up['drill']) != (via, drill):
-        fine_via, fine_drill = up['via'], up['drill']
+    held = []
+    for k, r in enumerate(rungs):
+        h = _raise_to_rules(dict(clearance=r['clearance'], track=r['track']), rule_floors)
+        nr = dict(r, clearance=h['clearance'], track=h['track'])
+        if not k and (nr['clearance'], nr['track']) != (r['clearance'], r['track']):
+            nr['name'] = 'rules'
+        if not held or (nr['clearance'], nr['track']) != (held[-1]['clearance'], held[-1]['track']):
+            held.append(nr)
+    rungs = held
+    fv = _raise_to_rules(dict(via=fine_via, drill=fine_drill), rule_floors)
+    fine_via, fine_drill = fv['via'], fv['drill']
     clearance, track, via, drill = up['clearance'], up['track'], up['via'], up['drill']
     pair_gap, pair_width = up['pair_gap'], up['pair_width']
 
@@ -1220,7 +1232,7 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
                 # the floors the board's .kicad_dru holds every net to, which
                 # the sizes above were raised to (custom_rule_floors)
                 custom_floors={k: list(v) for k, v in rule_floors.items()
-                               if k in ('track', 'clearance')},
+                               if k in ('track', 'clearance', 'fanout_track')},
                 fanout_why=fanout_why, not_fanned=not_fanned,
                 grounds=[n for n, _ in gnd], rails=[n for n, _ in rails],
                 unselectable=unnamed, **extra)
@@ -2126,6 +2138,15 @@ def take_up_laid(ch, before, after, names, tag, parent, said=None, within=None):
     return out
 
 
+def fanout_track(a, r):
+    """The width a fanout draws at size rung R: the rung's track, held at the
+    widest per-layer floor the board's custom rules set for every net
+    (custom_rule_floors 'fanout_track'), since a fanout draws one width on
+    every layer it may use."""
+    f = (a.get('custom_floors') or {}).get('fanout_track')
+    return _num(max(r['track'], f[0])) if f else r['track']
+
+
 def _bga_variants(a, ref, pitch, L, costs, r, nets, extra=(), dogbone=True):
     """REF's escape attempts with bga_fanout at size rung R, as (args, name):
     the working via, then the fine via (one rung when they are the same via),
@@ -2135,7 +2156,7 @@ def _bga_variants(a, ref, pitch, L, costs, r, nets, extra=(), dogbone=True):
     v, d = (a['fine_via'], a['fine_drill']) if fine else (a['via'], a['drill'])
     base = ['{IN}', '--output', '{OUT}', '--component', ref,
             '--nets', *nets, '--layers', *L, '--layer-costs', *costs,
-            '--track-width', str(r['track']), '--grid-step', str(a['grid']),
+            '--track-width', str(fanout_track(a, r)), '--grid-step', str(a['grid']),
             # the ceiling too, as on the route steps: bga_fanout
             # honours and keeps the net classes without one (#1529)
             *_fanout_rules_args(a, r['clearance']), *extra]
@@ -2428,7 +2449,7 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
             """The part's escape attempts at size rung R, as (args, name)."""
             if tool == 'bga':
                 return _bga_variants(a, ref, pitch, L, costs, r, ['*', *excl])
-            tw = str(r['track'])
+            tw = str(fanout_track(a, r))
             base = ['{IN}', '--output', '{OUT}', '--component', ref,
                     '--nets', '*', *excl_, '--width', tw,
                     '--grid-step', str(a['grid']),

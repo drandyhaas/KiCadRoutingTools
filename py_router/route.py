@@ -7528,6 +7528,16 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
             # #1676 / #1678: and the via size and edge clearance rules
             from design_rules import disclose_step_rules
             _dr.update(disclose_step_rules(_rules, pcb_data, results, input_file))
+            # the custom rules no descent went below, for the nets left open
+            from design_rules import held_open_rows
+            _ids_ho = {n.name: i for i, n in pcb_data.nets.items()}
+            _open_ho = (list(summary.get('failed_single') or [])
+                        + list(summary.get('open_single') or [])
+                        + [r.get('net_name') for r in summary.get('failed_multipoint') or []])
+            _ho = held_open_rows(config, pcb_data,
+                                 [_ids_ho[n] for n in _open_ho if n in _ids_ho])
+            if _ho:
+                _dr['held_open'] = _ho
         # #1491: the class/type-scoped rules this call honoured, and each
         # relaxing one another routed net held at its class value
         _sc = getattr(config, 'scoped_clearance', None)
