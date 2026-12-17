@@ -3626,6 +3626,7 @@ def _chain(K, o, R=4, base=None, dest=None, settings=None, F=0):
         # (the two AT ONCE, each a process of its own that reads the board and writes its own files -- route_bus.beside:
         # one after the other they were 7 s of a lay's grade)
         import route_bus as _rbs
+        _rbs.escape_stamp(seq)
         env_g = dict(env)
         ask_cc = _rbs.beside(lambda: run([checker('check_connected.py'), seq_c, '--nets'] + pats, env_g,
                                          log_path=os.path.join(d, f'conn{tag}.log'), own_process=True)[0])

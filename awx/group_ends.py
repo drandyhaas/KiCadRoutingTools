@@ -5601,6 +5601,8 @@ def main():
         jp = os.path.join(out, f'field_drc_{sub_}.json')
         if os.path.exists(jp):
             os.remove(jp)
+        import route_bus as rb_
+        rb_.escape_stamp(path)
         wr.run([os.path.join(HERE, '..', 'py_router', 'check_drc.py'), path, *wr.DRC_TOL,
                 '--max-print', '0', '--json', jp], awx_settings.environ(), log_path=jp[:-len('.json')] + '.log',
                own_process=True)
