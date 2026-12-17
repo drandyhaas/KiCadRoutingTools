@@ -13,6 +13,7 @@ routed, no CP-SAT model is built.
 `read(board, sizes)`; `python3 awx/plane_supply.py BOARD [--via-size V --via-drill D ...]` prints it. It installs
 the step's rules and escalation policy as the step's own process does: a caller that routes afterwards runs it in a
 process of its own (autoroute does). `tally` and `seed_places` read its answer; they import nothing of the step's."""
+KRT_TOOL = {'scope': [], 'kind': 'instrument'}   # #937: a research tool (awx), catalogued, shown at no door; it reads a board and writes none
 import collections
 import contextlib
 import io
