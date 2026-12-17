@@ -1111,6 +1111,7 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
     sup_ = {R.ball[p.pad_number]: net for net, pads in by.items() if OTHERS_VIA or net in plane_nets or len(pads) > 1 for p in pads}
     # (...A POURED NET'S BALL THAT HAS NONE, HUNG ON A DIAGONAL STRAP to a ball of its net that the array serves: hang)
     R.hung, R.hung_straps = hang(R, pcb, rules, sup_, groups) if R.kind == 'bga' else ({}, [])
+    R.groups = groups
     # (A BALL OF ANOTHER SIGNAL NET THE BARE ARRAY GIVES NO VIA PLACE -- every place beside it a pad of another part
     # beneath, or another ball's -- GETS OUT ON A LANE OF ITS OWN (R.others): its way out of the array is found first,
     # on the bare array, the bus's lanes give way round it, and it is drawn as its copper with theirs. The step's
