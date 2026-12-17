@@ -3086,7 +3086,10 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    differ only in their ceiling, which route.py reads as min(class, ceiling),
    so when every net class of the step's starting project, the Default class
    included, is already at or under both rungs' clearance the narrower rung
-   would lay the same copper; its passes are skipped and say why. When the board's `.kicad_dru` keeps groups of nets
+   would lay the same copper; its passes are skipped and say why. It repeats
+   only when each of its passes runs with what the rung before ran with, but
+   the ceiling: where the first rung's first pass went without the per-net
+   rescue, the narrower rung's first pass keeps it, and that rung runs. When the board's `.kicad_dru` keeps groups of nets
    apart (`list_nets.py --route-groups`), each pass is one `route.py` call
    per group, each from the board the one before laid (`route`, `route_g2`,
    ... under the pass's row), its router iterations summed for the effort

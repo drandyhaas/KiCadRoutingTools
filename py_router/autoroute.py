@@ -2927,7 +2927,8 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
     escalation on aspirational rules, standard tier -> fab floor), with passes of its own,
     and a board ships only when it ranks above the best so far: a narrower
     rung that does not complete more ships nothing. A rung that would route
-    exactly as the one before it (rung_repeats) is not run. The REROUTE nets are first
+    exactly as the one before it (rung_repeats, and every pass run with the
+    same arguments but the ceiling and the same settings) is not run. The REROUTE nets are first
     ripped and routed again on their own. Returns (chain, best board or None,
     its grade or None)."""
     rungs = a.get('size_rungs') or [dict(name='floor', clearance=a['clearance'],
@@ -3026,9 +3027,24 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
     # pass must rank above the input board or the passes end, so the pass after
     # it is not sure to run)
     first_env = None if finish else first_pass_env(costs, effort_factor)
+
+    def pass_env(k, i):
+        """the extra settings rung K's pass I runs with: first_env on the first
+        rung's first pass alone"""
+        return None if i or k else first_env
+
+    def runs_as(k):
+        """what rung K's passes run with, but the clearance ceiling's value
+        (rung_repeats reads that): its arguments and each pass's settings"""
+        b = list(base_for(rungs[k]))
+        if '--clearance-ceiling' in b:
+            b[b.index('--clearance-ceiling') + 1] = None
+        return b, [pass_env(k, i) for i in range(ROUTE_PASSES)]
     done = False
     for k, r in enumerate(rungs):
-        if k and rung_repeats(start, rungs[k - 1], r, a):
+        # (a rung that repeats one whose first pass went without the rescue is
+        # no repeat: there its own first pass keeps it)
+        if k and runs_as(k) == runs_as(k - 1) and rung_repeats(start, rungs[k - 1], r, a):
             why = (f"it routes as the {rungs[k - 1]['name']} sizes did: every net "
                    f"class is at or under {r['clearance']:g} mm already")
             print(f"  {r['name']} sizes not routed: {why}", flush=True)
@@ -3066,7 +3082,7 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
             args = base + ['--layers', *L, '--layer-costs', *(crossing if i else costs)]
             if i:
                 args = _later_args(args, getattr(ch, 'env', None))
-            out = route_pass(args, passes[i], None if i or k else first_env)
+            out = route_pass(args, passes[i], pass_env(k, i))
             if ch.last_iterations is not None:
                 spent = (spent or 0) + ch.last_iterations
                 if first is None:
