@@ -370,9 +370,17 @@ def stages():
         ok(got is not None and (got.via_floor, got.drill_floor) == (MIN_V, MIN_D),
            f'the run\'s rules carry the via minimums to it: {got and (got.via_floor, got.drill_floor)}')
         ok(_rules.rung_floors(_rules.DEFAULT) == {}, 'with none set, no floor: the ladder as it is')
-        free = ft.escalation_rungs(4)
-        held = ft.escalation_rungs(4, extra_floors=_rules.rung_floors(run))
-        ok(free and min(f['via_diameter'] for f in free) < MIN_V, 'LIVENESS: the fab ladder steps a via below the rule')
+        # a stage's own process reads no rules file, so the ladder there has no floors of the board's: what holds it
+        # is what the run's rules carry
+        board_floors = ft.get_rule_via_floors()
+        ft.set_rule_via_floors({})
+        try:
+            free = ft.escalation_rungs(4)
+            held = ft.escalation_rungs(4, extra_floors=_rules.rung_floors(run))
+        finally:
+            ft.set_rule_via_floors(board_floors)
+        ok(free and min(f['via_diameter'] for f in free) < MIN_V,
+           'LIVENESS: in a process that read no rules file the fab ladder steps a via below the rule')
         ok(held and all(f['via_diameter'] >= MIN_V - 1e-9 and f['via_drill'] >= MIN_D - 1e-9 for f in held),
            f'the ladder a stage steps its via down is raised to them: {[(f["via_diameter"], f["via_drill"]) for f in held]}')
 
