@@ -5186,6 +5186,12 @@ def main():
         # (OUT/shared_field.kicad_pcb, OUT/group.json: each bus's plan, its frame, its cuts) for the same lay
         if awx_settings.group_ends_lattice():
             import lattice_group
+            # (...and, last, THE BALL-LAYER POUR JOINS: a poured ball with no via place on its pour, no strap or hang to
+            # it, and no track of its net that may leave it, joined by a zone of its net on the pads' layer to a ball of
+            # its net the array serves -- on the board as prepared, read by the lattice as its copper: pour_join)
+            import pour_join
+            with awx_settings.given(genv):
+                board = pour_join.pour_joins(cap_dir, board, out, log)
             rc_ = lattice_group.solve(cap_dir, board, out)
             log(f'group ends: {time.time() - t_all:.0f} s in all -> {os.path.join(out, "group.json")} (the lattice)')
             sys.exit(rc_)
