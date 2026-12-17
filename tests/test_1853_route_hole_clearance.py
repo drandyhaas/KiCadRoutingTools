@@ -209,8 +209,9 @@ def tight(td, name, one_layer):
     _out, routed, failed, log = route(sub, stage(sub, name), 'with', one_layer)
     ok(routed == [] and failed == ['SIG'], f"with the rule SIG is not routed: {routed} / {failed}")
     if not one_layer:
-        ok(('declined' in log or 'refused:' in log) and 'hole_clearance 0.254mm' in log,
-           "and the rescue's escape via is refused by the rule, by name")
+        ok("-HOLE violations" not in drc(_out)
+           and "rule 'holes': hole_clearance min 0.254 mm" in log,
+           "and no via of the rescue's escape stands inside the rule, which the run names")
     sub2 = os.path.join(td, name + '_norule')
     out, routed, failed, _log = route(sub2, stage(sub2, name, dru=NO_RULES), 'without',
                                       one_layer)
