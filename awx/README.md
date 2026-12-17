@@ -1923,10 +1923,17 @@ python3 tests/stress/bus_boards.py --cases kintex,h616 --set GROUP_ENDS_LATTICE=
   site's tests), the group's straps with it; the cheapest way whose copper
   costs no item its kept site, cuts off no ball the plan served, and takes
   from no ball that asks the bare array a way out (each lane of its own,
-  each bus ball) the way it had. A dropped ball leaves the
-  matching and the plan's balls as a hung one does -- serve, and every
-  reader of the prepared array, sees it served -- and is drawn with the
-  supply copper and read back off it. Where the net's rule width is more
+  each bus ball) the way it had. **A DROP IS LOCAL**: prepare plans it and
+  lays none of it (`R.dropped`, `R.drop_plans`: every reader of the
+  prepared array sees the ball served), so the array is prepared and its
+  lanes laid exactly as without it; then `drop_local` lays it on the lanes
+  as laid, in the place of the ball's lane of its own, every other lane and
+  kept site held -- so no other ball's site and no other lane's way moves
+  (two drops in the middle of an array, planned in, once moved the lanes
+  of every byte lane round them). Only where a drop stands nowhere on those
+  lanes are the drops planned INTO the arrays (`DROP_INTO`) and the lanes
+  laid again round them. A laid drop's balls leave the plan's balls as a
+  hung one's do; it is drawn with the supply copper and read back off it. Where the net's rule width is more
   than the room two balls leave (pour_join's trigger), its stretch between
   the balls is a NECK OF POUR of that room's width -- a join zone
   (`drop_plan`) -- and a track at the rule width past it. Each drop is said
