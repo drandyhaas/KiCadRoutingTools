@@ -119,6 +119,7 @@ WALL_ROUNDS = 5         # the field laid again at most this often for the pads i
 FULL_AGAIN = 1          # ...of those, searched again from every start at most this often (a round laid again where it
                         # walls left more that must not be)
 local_ = [None]         # (_solve's `prev`: the names of the routes a round laid again where it walls took off)
+drop_short_ = [{}]      # (the last drawing's drops that come nearer another net's copper than the clearance: lay)
 MORE_ROUNDS = 3         # the arrays laid in turn again at most this often while something that must not be is left
 
 
@@ -132,7 +133,8 @@ def answer_in_place(c_, fld, walls):
     ball's via moved in turn; none of those left, an outer ball of a net with no pour no via, its own layer straight
     off the edge), the field is drawn again from the lanes as laid (lay) and asked again (`walls`:
     (parsed bare board, arrays, bus nets) -> (field_walls' answer, its `every`)). THE MOVE STANDS ONLY WHERE the ball
-    is free, nothing is named that was not -- no other ball rung in, no pad walled in, no island cut: a move that
+    is free, nothing is named that was not -- no other ball rung in, no pad walled in, no island cut, no drop drawn
+    nearer another net's copper than the clearance (drop_short_): a move that
     passes its trouble on is no answer --, each bus's plan is as it was written and no ball is lost to the drawing;
     else that plan is ruled out and the next asked, at most group_ends.WALL_CANDS drawings a ball.
     The field is left drawn with the moves that stand (c_['moved']: what draws them again, c_['got']: what it then
@@ -160,7 +162,7 @@ def answer_in_place(c_, fld, walls):
         with contextlib.redirect_stdout(io.StringIO()):
             rc_, _bn, pl_, ls_ = lay_(moved=got_[0], stood=got_[1])
         on_file[0] = list(steps_)
-        if rc_ != c_['rc'] or json.dumps(pl_, sort_keys=True) != plans0 or not set(ls_) <= lost0:
+        if rc_ != c_['rc'] or json.dumps(pl_, sort_keys=True) != plans0 or not set(ls_) <= lost0 or drop_short_[0]:
             return None, {}, got_[2], got_[3]
         return tuple(walls(c_['Bp'], c_['refs'], c_['bus'])[:2]) + (got_[2], got_[3])
 
@@ -2799,8 +2801,9 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                 tracks += t_
                 vias_ += v_
                 # (...and each poured ball's DROP, planned as the array was prepared (FL.drop): its way on the pads'
-                # layer -- a neck of pour where its rule's track passes no gap, a track at that width past it -- and
-                # its via on its pour)
+                # layer -- a neck of pour where its rule's track passes no gap, a track at that width past it, each
+                # point drawn as a lane's is, a hair off a via beside it (FL.drawn_xy: the supply's vias, just drawn,
+                # among them) -- and its via on its pour)
                 import pour_join as pj_
                 for d_ in getattr(R, 'drop_plans', None) or ():
                     if len(d_['zone']) > 1:
@@ -2809,9 +2812,13 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                         zp_ = [R.xy(p_) for p_ in d_['zone']]
                         virt_.extend({'start': tuple(a_), 'end': tuple(c_), 'width': 0.0, 'layer': R.pad_layer,
                                       'net_id': d_['net']} for a_, c_ in zip(zp_, zp_[1:]))
+                    dv_ = tuple(d_['via'])
+                    xy_ = {p_: (R.xy(p_) if (i_ == 0 or p_ == dv_) else FL.drawn_xy(R, rules, p_, R.pad_layer, own=dv_))
+                           for i_, p_ in enumerate(d_['pts'])}
+                    d_['drawn_now'] = xy_
                     for a_, c_ in d_['tracks']:
-                        tracks.append({'start': tuple(R.xy(a_)), 'end': tuple(R.xy(c_)), 'width': d_['wr'],
-                                       'layer': R.pad_layer, 'net_id': d_['net']})
+                        tracks.append({'start': tuple(xy_.get(a_) or R.xy(a_)), 'end': tuple(xy_.get(c_) or R.xy(c_)),
+                                       'width': d_['wr'], 'layer': R.pad_layer, 'net_id': d_['net']})
                     vq_ = R.xy(d_['via'])
                     vias_.append({'x': vq_[0], 'y': vq_[1], 'size': via_s, 'drill': rules['via_drill'],
                                   'layers': ['F.Cu', 'B.Cu'], 'net_id': d_['net']})
@@ -2973,6 +2980,17 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
         import shutil
         bare2, fld = os.path.join(out, 'bare.kicad_pcb'), os.path.join(out, 'shared_field.kicad_pcb')
         copy_board(board, bare2)
+        # (EVERY DROP MEASURED AS DRAWN against every other net's copper drawn with it, by the clearance
+        # (FL.drop_drawn_short): one that comes nearer is named, R.drop_short, and taken up -- _solve below)
+        drop_short_[0] = {}
+        for ref, R in arrays.items():
+            R.drop_short = {}
+            for d_ in getattr(R, 'drop_plans', None) or ():
+                sh_ = FL.drop_drawn_short(R, Bp, rules, d_, tracks, vias_)
+                if sh_:
+                    R.drop_short[d_['name']] = drop_short_[0][d_['name']] = sh_[0]
+                    print(f'  a drop as drawn comes nearer another net\'s copper than the clearance: {d_["name"]} -- '
+                          f'{sh_[0][0]:.3f} mm short of {sh_[0][1]}', flush=True)
         lost_ = FL.read_back(list(arrays.values()), tracks + virt_, vias_) if FL.SUPPLY_DRAWN else []
         # (A VIA THE BOARD ALREADY CARRIES at a site serves its net there: none is laid on it again -- a bus laid again on
         # a board that keeps the group's other buses found every other ball's via standing, and laid each a second time)
@@ -3066,6 +3084,28 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                                  + (f', ({q_[0]:.2f}, {q_[1]:.2f})' if q_ else ''))
         return {ref: plan[ref] for ref in bar}, dict(bar), how, said_
     rc, bus_names, plans_, lost_0 = lay()
+    # (A DROP LAID ON THE LANES AS LAID THAT, DRAWN, COMES NEARER ANOTHER NET'S COPPER THAN THE CLEARANCE is taken up --
+    # its ball's lane of its own back as it stood (FL.undrop) -- and the field drawn again, until none is: each round
+    # takes one up or ends)
+    while True:
+        short_ = {ref: sorted(n_ for n_, _s in R.drop_short.items()) for ref, R in arrays.items()
+                  if getattr(R, 'drop_short', None)}
+        if not short_:
+            break
+        again_ = False
+        for ref, names_ in short_.items():
+            R = arrays[ref]
+            FL.restore(R, as_laid[ref])
+            gone_ = FL.undrop(R, set(names_))
+            if gone_:
+                print(f'  {ref}: drops taken up, each its lane of its own again: {", ".join(gone_)}', flush=True)
+                as_laid[ref] = FL.state(R)
+                if FL.SUPPLY_DRAWN:
+                    left0[ref] = set(FL.serve(R)[2])
+                again_ = True
+        if not again_:
+            break
+        rc, bus_names, plans_, lost_0 = lay()
     local_[0] = None
     return rc, Bp, list(arrays), bus_names, s_best, list(w_), fin_, (lay, replan, plans_, lost_0)
 

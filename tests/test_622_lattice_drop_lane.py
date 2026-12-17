@@ -27,7 +27,12 @@ stands nowhere so are the drops planned into the array (DROP_INTO), as prepare t
 7. a join zone from a ball to a via of its net on the board reads that ball as one the board already joins;
 8. HELD CLEAR, planned into the array: no point of its way is a via site of another net, and the supply plan puts no
    other net's via on it;
-9. HELD CLEAR of other copper planned: another net's strap across its way, and the way is refused.
+9. HELD CLEAR of other copper planned: another net's strap across its way, and the way is refused;
+10. MEASURED WHERE DRAWN: a lane's via of another net a step from its way, the clearance asking more than the step
+    leaves -- the way drawn a hair off it, as a lane is, and clear of it by the clearance, or refused;
+11. MEASURED AS DRAWN, AFTER: a finer via of another net (as the supply's drawing stands one after the drop was
+    measured) a step from a laid drop's only way -- named short where drawn raw, clear where drawn as the field draws
+    it, and a drop named short taken up exactly: its lane of its own, the plan's balls, every kept site as before.
 """
 import contextlib
 import io
@@ -196,6 +201,7 @@ with tempfile.TemporaryDirectory() as td:
     lane_out(R, other)
     held = {k_: v_ for k_, v_ in R.routes.items() if k_ != key}
     match0, cut0 = dict(R.resv.match), FL.unserved(R)
+    before = (dict(R.routes), {L_: dict(o_) for L_, o_ in R.occ.items()}, dict(R.vias), list(R.sup.items()))
     said, failed = FL.drop_local(R, pcb, RULES, LAYERS)
     r1 = R.routes.get(key)
     check('3. LOCAL: laid on the lanes as laid, the drop in the place of its lane of its own; every other way and '
@@ -266,6 +272,80 @@ with tempfile.TemporaryDirectory() as td:
     check('9. held clear of other copper planned: another net\'s strap across its way, the way refused',
           FL.drop_plan(R0, pcb, RULES, gnd, pad, way, [], across) is None
           and FL.drop_plan(R0, pcb, RULES, gnd, pad, way, [], []) is not None, across)
+
+    # (10: a lane's via of another net one step beside a point of the way, at a clearance the step alone does not
+    # clear)
+    pts_ = plan['pts']
+    via_ = RULES['via_size']
+    rules2 = dict(RULES, clearance=0.13)       # (a track between two balls clears them; one a step from a via, not)
+    spot = None
+    for i_, q_ in enumerate(pts_[1:-1], 1):
+        for a_, c_ in FL.ORTH:
+            v2 = (q_[0] + a_, q_[1] + c_)
+            if v2 not in pts_ and v2 not in R0.ball.values() and v2 not in R0.vias:
+                spot = v2
+                break
+        if spot:
+            break
+    bare_ = FL.drop_plan(R0, pcb, rules2, gnd, pad, way, [], [])
+    R0.vias[spot] = '#beside'
+    try:
+        raw_ = min(FL.seg_dist(R0.xy(spot), R0.xy(a_), R0.xy(b_)) for a_, b_ in zip(pts_, pts_[1:])) - via_ / 2 \
+            - RULES['fan_track'] / 2
+        got_ = FL.drop_plan(R0, pcb, rules2, gnd, pad, way, [], [])
+        gap_ = None if got_ is None else min(
+            FL.seg_dist(R0.xy(spot), got_['drawn'][a_], got_['drawn'][b_]) for a_, b_ in got_['tracks']) - via_ / 2 \
+            - got_['wr'] / 2
+    finally:
+        del R0.vias[spot]
+    check('10. measured where drawn: a lane\'s via of another net a step from its way, closer than the clearance where '
+          'the way stands -- drawn a hair off it and clear by the clearance, or refused',
+          spot is not None and bare_ is not None and raw_ < rules2['clearance'] - 1e-6
+          and (got_ is None or gap_ >= rules2['clearance'] - 1e-6), (spot, bare_ is not None, raw_, gap_))
+
+    # (11: the drop laid on the lanes as laid (3), and a finer via of another net -- as the supply's drawing, after the
+    # drop was measured, stands one -- a step beside a point of its only way, at a clearance the step does not clear)
+    d11 = R.drop_plans[0] if R.drop_plans else None
+    fine, other_net = RULES['via_size'] * 0.6, next(i_ for i_, n_ in pcb.nets.items() if n_.name == 'AUX')
+    spot11, raw11 = None, None
+    if d11 is not None:
+        pts11 = d11['pts']
+        # (a corner of a diagonal step stands between two balls, where no via fits: the lattice puts none there)
+        corners = {q_ for p1, p2 in zip(pts11, pts11[1:]) if p1[0] != p2[0] and p1[1] != p2[1]
+                   for q_ in ((p1[0], p2[1]), (p2[0], p1[1]))}
+        for q_ in pts11[1:-1]:
+            for a_, c_ in FL.ORTH:
+                v2 = (q_[0] + a_, q_[1] + c_)
+                if v2 not in pts11 and v2 not in corners and v2 not in R.ball.values() and v2 not in R.vias \
+                        and not any(o_.get(v2) is not None for o_ in R.occ.values()):
+                    spot11 = v2
+                    break
+            if spot11:
+                break
+    if spot11 is not None:
+        V11 = R.xy(spot11)
+        raw11 = min(FL.seg_dist(V11, d11['drawn'][a_], d11['drawn'][b_]) for a_, b_ in d11['tracks']) - fine / 2 \
+            - d11['wr'] / 2
+        rules3 = dict(RULES, clearance=raw11 + 0.03)
+        fv = [{'x': V11[0], 'y': V11[1], 'size': fine, 'drill': fine / 2, 'net_id': other_net}]
+        named = [w_ for _g, w_ in FL.drop_drawn_short(R, pcb, rules3, d11, [], fv) if 'a via of net' in w_]
+        R.vias[spot11] = '#fine'
+        try:
+            v_ = tuple(d11['via'])
+            now = {p_: (R.xy(p_) if (i_ == 0 or p_ == v_) else FL.drawn_xy(R, rules3, p_, R.pad_layer, own=v_))
+                   for i_, p_ in enumerate(d11['pts'])}
+        finally:
+            del R.vias[spot11]
+        named_now = [w_ for _g, w_ in FL.drop_drawn_short(R, pcb, rules3, dict(d11, drawn_now=now), [], fv)
+                     if 'a via of net' in w_]
+        gone11 = FL.undrop(R, {d11['name']})
+    check('11. a finer via of another net a step from the only way of a drop already laid: measured where drawn raw, '
+          'the drop is named short; drawn as the field draws it (the via standing), clear of it by the clearance -- '
+          'and a drop named short is taken up exactly, its lane of its own, the plan\'s balls and every kept site as '
+          'before it',
+          spot11 is not None and bool(named) and not named_now and gone11 == [d11['name']]
+          and (R.routes, R.occ, R.vias, list(R.sup.items())) == before and not R.dropped and not R.drop_laid
+          and FL.unserved(R) == cut0, (spot11, raw11, named, named_now))
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
 sys.exit(1 if BAD else 0)
