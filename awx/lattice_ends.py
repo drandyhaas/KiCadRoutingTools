@@ -1307,13 +1307,17 @@ def strap_width(pcb, net, rules):
 def _strap_clear(R, pcb, net, a, b, w, rules, laid):
     """a strap of `net`, `w` wide, from lattice point a to b on the pads' layer clears every other net's copper there
     by the clearance, as check_drc grades it: each pad (by its own clearance where it asks more; a hole with no copper
-    by its drill), each track and via of the board, and each strap hung before it (`laid` [(A, B, net, width)])"""
+    by its drill), each track and via of the board, and each strap hung before it (`laid` [(A, B, net, width)]) --
+    the run's clearance, or the pair's where the array keeps a table of them (its _pair_clr)"""
     from check_drc import segment_pad_gap
-    pl, clr = R.pad_layer, rules['clearance']
+    pl, clr0 = R.pad_layer, rules['clearance']
+    pair_ = getattr(R, '_pair_clr', None)
+    clr_of = (lambda n2: max(clr0, pair_(net, n2))) if pair_ is not None else (lambda n2: clr0)    # noqa: E731
     A, B = R.xy(a), R.xy(b)
     for p in R._on.get(pl, ()):
         if p.net_id and p.net_id == net:
             continue
+        clr = clr_of(p.net_id)
         if seg_dist((p.global_x, p.global_y), A, B) - RE.pad_reach(p) - w / 2 >= clr + R._pad_more(p, clr):
             continue
         if p.pad_type == 'np_thru_hole':
@@ -1326,19 +1330,24 @@ def _strap_clear(R, pcb, net, a, b, w, rules, laid):
     x0, x1, y0, y1 = min(A[0], B[0]), max(A[0], B[0]), min(A[1], B[1]), max(A[1], B[1])
     out = lambda xa, xb, ya, yb, r: xb < x0 - r or xa > x1 + r or yb < y0 - r or ya > y1 + r     # noqa: E731
     for s in pcb.segments:
-        if s.layer != pl or s.net_id == net or out(min(s.start_x, s.end_x), max(s.start_x, s.end_x),
-                                                    min(s.start_y, s.end_y), max(s.start_y, s.end_y),
-                                                    s.width / 2 + w / 2 + clr):
+        if s.layer != pl or s.net_id == net:
+            continue
+        clr = clr_of(s.net_id)
+        if out(min(s.start_x, s.end_x), max(s.start_x, s.end_x), min(s.start_y, s.end_y), max(s.start_y, s.end_y),
+               s.width / 2 + w / 2 + clr):
             continue
         if seg_gap(A, B, (s.start_x, s.start_y), (s.end_x, s.end_y)) - s.width / 2 - w / 2 < clr - 1e-6:
             return False
     for v in pcb.vias:
-        if v.net_id == net or out(v.x, v.x, v.y, v.y, v.size / 2 + w / 2 + clr):
+        if v.net_id == net:
+            continue
+        clr = clr_of(v.net_id)
+        if out(v.x, v.x, v.y, v.y, v.size / 2 + w / 2 + clr):
             continue
         if seg_dist((v.x, v.y), A, B) - v.size / 2 - w / 2 < clr - 1e-6:
             return False
     for A2, B2, n2, w2 in laid:
-        if n2 != net and seg_gap(A, B, A2, B2) - w2 / 2 - w / 2 < clr - 1e-6:
+        if n2 != net and seg_gap(A, B, A2, B2) - w2 / 2 - w / 2 < clr_of(n2) - 1e-6:
             return False
     return True
 
@@ -1632,8 +1641,9 @@ def _via_room(R, s, layers, rules):
 
 
 def _shut_drop(R, plan, layers, rules):
-    """what a drop's copper closes (its way's points, the rooms of its stretches at the widths they are drawn at
-    (_strap_room) and of its via (_via_room)), closed on the lattice -- returned, to be opened again (_open_drop)"""
+    """what a drop's copper closes (its way's points, to a track and to another net's via; the rooms of its stretches
+    at the widths they are drawn at (_strap_room) and of its via (_via_room)), closed on the lattice -- returned, to
+    be opened again (_open_drop)"""
     pl = R.pad_layer
     z_ = plan['zone']
     rooms = [_strap_room(R, a, b, plan['w'], rules) for a, b in zip(z_, z_[1:])] \
@@ -1641,7 +1651,10 @@ def _shut_drop(R, plan, layers, rules):
     vp, vs, vst = _via_room(R, plan['via'], layers, rules)
     pts = {L: set(vp.get(L, ())) for L in R.free}
     pts[pl] |= set(plan['pts'][1:]).union(*(r_[0] for r_ in rooms))
-    sites = set(vs).union(*(r_[1] for r_ in rooms))
+    # (...and every point of its way a via site of no other net: a strap's rooms leave its own two balls out, a way's
+    # points are its ends too -- planned into the array with them open, a ground via the supply plan put on such a
+    # point stood on the drop's track)
+    sites = set(vs).union(*(r_[1] for r_ in rooms)) | set(plan['pts'][1:])
     steps = {L: set(vst.get(L, ())) for L in R.cut}
     steps.setdefault(pl, set()).update(*(r_[2] for r_ in rooms))
     shut = ({L: pts[L] & R.free[L] for L in pts}, sites & R.site_ok,
