@@ -3057,7 +3057,10 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    connector's finger row just past the fingers' inner ends and sealed their
    only exits.
 6. **Route**: `route.py` over every net, with the poured nets and rails as
-   power nets, a finer grid around fine-pitch parts and deeper rip-up on
+   power nets, each asked the widest width the board asks of it (a recorded
+   request, its non-Default class's width, a traced current through the
+   analyze-power-nets table) and at least 0.3 mm (`autoroute.rail_widths`),
+   a finer grid around fine-pitch parts and deeper rip-up on
    congested boards; the members of any pair `route_diff.py` could not couple
    are rippable, so the stubs it left do not block their partners. The first
    pass keeps signals off the planes; up to two further passes on the result
@@ -3069,7 +3072,14 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    is routed again from the board it started on at each narrower size rung
    (`route_floor`, with passes of its own), the skill's
    congestion escalation; a narrower rung ships only when it ranks above the
-   best board so far. When the board's `.kicad_dru` keeps groups of nets
+   best board so far. A rung that would route exactly as the one before it
+   is not run (`autoroute.rung_repeats`): with the same track, the rungs
+   differ only in their ceiling, which route.py reads as min(class, ceiling),
+   so when every net class of the step's starting project, the Default class
+   included, is already at or under both rungs' clearance the narrower rung
+   would lay the same copper; its passes are skipped and say why. It repeats
+   only when its passes run with the arguments the rung before ran with, but
+   the ceiling. When the board's `.kicad_dru` keeps groups of nets
    apart (`list_nets.py --route-groups`), each pass is one `route.py` call
    per group, each from the board the one before laid (`route`, `route_g2`,
    ... under the pass's row), its router iterations summed for the effort

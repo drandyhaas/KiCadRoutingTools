@@ -401,13 +401,15 @@ def _paint(pcb, nets, layers, track, clearance, h, I0, J0, W, H, pads_only=False
                 if p.shape == 'circle':
                     disc(li, p.global_x, p.global_y, p.size_x / 2 + r, nid, held)
                 elif p.shape == 'oval':
+                    # (its long axis turned by the pad's own tilt, as `rect` turns a rect's: an oval laid flat
+                    # whatever its tilt left the ends of a tilted one open, and a route of the plan ran inside its
+                    # clearance)
+                    rot = math.radians(getattr(p, 'rect_rotation', 0.0) or 0.0)
+                    c_, s_ = math.cos(rot), math.sin(rot)
                     d = (p.size_x - p.size_y) / 2
-                    if d >= 0:
-                        capsule(li, p.global_x - d, p.global_y, p.global_x + d, p.global_y, p.size_y / 2 + r, nid,
-                                held)
-                    else:
-                        capsule(li, p.global_x, p.global_y + d, p.global_x, p.global_y - d, p.size_x / 2 + r, nid,
-                                held)
+                    ax, ay = (d * c_, d * s_) if d >= 0 else (d * s_, -d * c_)
+                    capsule(li, p.global_x - ax, p.global_y - ay, p.global_x + ax, p.global_y + ay,
+                            min(p.size_x, p.size_y) / 2 + r, nid, held)
                 else:
                     rect(li, p.global_x, p.global_y, p.size_x, p.size_y, getattr(p, 'rect_rotation', 0.0) or 0.0, r,
                          nid, held)
@@ -1531,7 +1533,9 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             while left:
                 k = min(left, key=lambda i: (len(foes[i] & set(left)), len(left[i]['path']), left[i]['nid']))
                 rank[k] = len(rank)
-                for i in foes[k] & set(left):
+                # (the foes in TIED's order: a set of id()s iterates by address, which ranked them differently
+                # from run to run)
+                for i in [j for j in left if j in foes[k]]:
                     rank.setdefault(i, 10 ** 6 + len(rank))
                     left.pop(i)
                 left.pop(k, None)
@@ -1576,18 +1580,26 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             """True where the route (its runs, its vias, their classes) stands nearer a route kept than the two
             keep as drawn: the pitch, a via's reach from a run, two vias' spacing -- a rule region's where either
             piece stands in one"""
+            # (a pair whose boxes stand the distance apart along either axis stands it apart: measured no further --
+            # every pair measured was most of the plan's time on a board of 88 nets)
             if cl is None and ocl is None:
-                return (any(l1 == l2 and _seg_dist(a, b, c, d) < pitch - 1e-6 for a, b, l1 in runs for c, d, l2 in oruns)
-                        or any(_seg_dist(v, v, c, d) < v_t - 1e-6 for v in vs for c, d, _l in oruns)
-                        or any(_seg_dist(v, v, a, b) < v_t - 1e-6 for v in ovs for a, b, _l in runs)
+                return (any(l1 == l2 and not _box_apart(a, b, c, d, pitch - 1e-6)
+                            and _seg_dist(a, b, c, d) < pitch - 1e-6 for a, b, l1 in runs for c, d, l2 in oruns)
+                        or any(not _box_apart(v, v, c, d, v_t - 1e-6) and _seg_dist(v, v, c, d) < v_t - 1e-6
+                               for v in vs for c, d, _l in oruns)
+                        or any(not _box_apart(v, v, a, b, v_t - 1e-6) and _seg_dist(v, v, a, b) < v_t - 1e-6
+                               for v in ovs for a, b, _l in runs)
                         or any(math.dist(v, w) < r_vv - 1e-6 for v in vs for w in ovs))
             rc, vc = cl if cl is not None else ([0] * len(runs), [0] * len(vs))
             orc, ovc = ocl if ocl is not None else ([0] * len(oruns), [0] * len(ovs))
-            return (any(l1 == l2 and _seg_dist(a, b, c, d) < RG.tt(k1, k2) - 1e-6
+            return (any(l1 == l2 and not _box_apart(a, b, c, d, RG.tt(k1, k2) - 1e-6)
+                        and _seg_dist(a, b, c, d) < RG.tt(k1, k2) - 1e-6
                         for (a, b, l1), k1 in zip(runs, rc) for (c, d, l2), k2 in zip(oruns, orc))
-                    or any(_seg_dist(v, v, c, d) < RG.vt(kv_, k2) - 1e-6
+                    or any(not _box_apart(v, v, c, d, RG.vt(kv_, k2) - 1e-6)
+                           and _seg_dist(v, v, c, d) < RG.vt(kv_, k2) - 1e-6
                            for v, kv_ in zip(vs, vc) for (c, d, _l), k2 in zip(oruns, orc))
-                    or any(_seg_dist(v, v, a, b) < RG.vt(kv_, k1) - 1e-6
+                    or any(not _box_apart(v, v, a, b, RG.vt(kv_, k1) - 1e-6)
+                           and _seg_dist(v, v, a, b) < RG.vt(kv_, k1) - 1e-6
                            for v, kv_ in zip(ovs, ovc) for (a, b, _l), k1 in zip(runs, rc))
                     or any(math.dist(v, w) < RG.vv(k1, k2) - 1e-6 for v, k1 in zip(vs, vc) for w, k2 in zip(ovs, ovc)))
 
@@ -1911,6 +1923,14 @@ def _shape(way, e, g, f=None):
     if f is not None and math.hypot(f[0] - pts[-1][0], f[1] - pts[-1][1]) > 1e-6:
         runs.append((pts[-1], (f[0], f[1]), way[-1][2]))
     return runs, vias
+
+
+def _box_apart(a, b, c, d, r):
+    """True where the boxes of the segments a-b and c-d stand `r` or more apart along an axis: so then do the
+    segments (_seg_dist is at least that; a nanometre of margin, so no rounding of the two measures differs)"""
+    r += 1e-9
+    return (min(c[0], d[0]) - max(a[0], b[0]) >= r or min(a[0], b[0]) - max(c[0], d[0]) >= r
+            or min(c[1], d[1]) - max(a[1], b[1]) >= r or min(a[1], b[1]) - max(c[1], d[1]) >= r)
 
 
 def _seg_dist(a, b, c, d):

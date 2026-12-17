@@ -597,6 +597,29 @@ def net_currents_ma(components: Dict[str, ComponentInfo],
     return net_currents
 
 
+def current_to_width_mm(current_ma: float) -> float:
+    """Recommended track width (mm) for a current in mA: the IPC-2221 width
+    table (see docs/power-nets.md) with a 2x safety factor -- manufacturing
+    tolerance margin, thermal headroom, trace resistance reduction. That table
+    is IPC-2221's, not IPC-2152's as this claimed before #489 Sec. 6. The one
+    table: the skill's recommendations and the width autoroute asks of a
+    traced power net (autoroute.rail_width_sources) both read it."""
+    if current_ma < 50:
+        return 0.30   # IPC: 0.15 -> 2x = 0.30
+    elif current_ma < 100:
+        return 0.50   # IPC: 0.25 -> 2x = 0.50
+    elif current_ma < 500:
+        return 0.70   # IPC: 0.35 -> 2x = 0.70
+    elif current_ma < 1000:
+        return 1.00   # IPC: 0.50 -> 2x = 1.00
+    elif current_ma < 2000:
+        return 1.20   # IPC: 0.60 -> 2x = 1.20
+    elif current_ma < 5000:
+        return 2.00   # IPC: 1.00 -> 2x = 2.00
+    else:
+        return 3.00   # IPC: 1.50 -> 2x = 3.00; consider using planes
+
+
 def get_power_net_recommendations(pcb_data: PCBData,
                                   components: Dict[str, ComponentInfo],
                                   paths: List[PowerPath],
@@ -630,33 +653,7 @@ def get_power_net_recommendations(pcb_data: PCBData,
 
     net_currents = net_currents_ma(components, paths)
 
-    # Convert current to track width from the IPC-2221 width table (see
-    # docs/power-nets.md) with a 2x safety factor. That table is IPC-2221's, not
-    # IPC-2152's as this claimed before #489 §6.
-    def current_to_width(current_ma: float) -> float:
-        """Convert current in mA to recommended track width in mm.
-
-        Applies a 2x safety factor beyond the IPC-2221 table for:
-        - Manufacturing tolerance margin
-        - Thermal headroom
-        - Trace resistance reduction
-        """
-        if current_ma < 50:
-            return 0.30   # IPC: 0.15 -> 2x = 0.30
-        elif current_ma < 100:
-            return 0.50   # IPC: 0.25 -> 2x = 0.50
-        elif current_ma < 500:
-            return 0.70   # IPC: 0.35 -> 2x = 0.70
-        elif current_ma < 1000:
-            return 1.00   # IPC: 0.50 -> 2x = 1.00
-        elif current_ma < 2000:
-            return 1.20   # IPC: 0.60 -> 2x = 1.20
-        elif current_ma < 5000:
-            return 2.00   # IPC: 1.00 -> 2x = 2.00
-        else:
-            return 3.00   # IPC: 1.50 -> 2x = 3.00; consider using planes
-
-    return {net_name: current_to_width(current_ma)
+    return {net_name: current_to_width_mm(current_ma)
             for net_name, current_ma in net_currents.items()
             if current_ma >= min_current_ma}
 
