@@ -2850,6 +2850,25 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
             if arr_bus[bus]:
                 x_bus[bus] += len(solve_array(arrays[caps[bus]['st']['dref']], 1, [k for k in lanes if k[0] == bus],
                                               mute_, measure='pairs'))
+    # (A DROP IS LOCAL, FL.drop_local: each drop prepare planned is laid on the lanes as laid -- the arrays prepared
+    # and their lanes laid as without the drops -- every other lane and kept site held. Where one stands nowhere so,
+    # the drops are planned INTO the arrays instead, as prepare lays them (FL.DROP_INTO), and the lanes laid again
+    # round them, every start searched here)
+    if not FL.DROP_INTO[0]:
+        fail_ = []
+        for ref, R in arrays.items():
+            said_, f_ = FL.drop_local(R, Bp, rules, layers)
+            for s_ in said_:
+                print(f'  {ref}: a planned drop -- {s_}', flush=True)
+            fail_ += f_
+        if fail_:
+            print(f'  drops that stand nowhere on the lanes as laid: {", ".join(fail_)} -- the drops planned into the '
+                  f'arrays and the lanes laid again round them', flush=True)
+            FL.DROP_INTO[0] = True
+            try:
+                return _solve(cap_dir, board, out, passes, ban, starts=None, far=far, prev=prev)
+            finally:
+                FL.DROP_INTO[0] = False
     # ---- the ends as copper on the bare board, and each bus's plan in its own frame
     as_laid = {ref: FL.state(R) for ref, R in arrays.items()}       # (the lanes as laid: what every drawing starts from)
     left0 = {ref: set(FL.serve(R)[2]) for ref, R in arrays.items()} if FL.SUPPLY_DRAWN else {}
