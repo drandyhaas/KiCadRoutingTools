@@ -21,6 +21,14 @@ draws it), and a shape touching one net's pads keeps its lift and its accepted r
    one-pad polygon it has;
 3. check_drc: the via beside the two-net polygon is a violation against the polygon, the pads' own contact with it is
    not; beside the one-pad polygon the via is the part's own copper (no violation), as before.
+4. a shape that COVERS a pad of one net and touches a pad of another (a printed antenna: its feed pad under the
+   polygon, its ground pad at the polygon's edge). KiCad reports every connection to the covered pad, so the footprint
+   forces the contact: the pieces of the shape within that pad are lifted for its net and no other piece; the router's
+   map lets the pad's net onto the pad and keeps it off the shape beyond it; check_drc accepts a track landing on the
+   pad, clear of the rest of the shape, as a named, counted row (forced-contact), and still refuses a track or a via
+   of that net on the shape outside the pad, or on the pad within the clearance of the shape beyond it.
+5. leak rows: the checks of 4 run against a lift that leaks past the pad (every piece of the shape lifted, and a
+   checker that accepts any contact of the pad's net) and must fail there.
 """
 import contextlib
 import io
@@ -166,6 +174,147 @@ with tempfile.TemporaryDirectory() as td:
         vs = [v for v in d1.get('items') or [] if not v.get('accepted')]
         check('   ...beside the one-pad polygon the via is the part\'s own copper, no violation, as before',
               not [v for v in vs if 'U1' in str(v.get('item2', ''))], f'{[v for v in vs][:2]}')
+
+
+# ---- 4 and 5: a shape covering one pad and touching another (the antenna case)
+AFX, AFY = 105.0, 105.0                      # the part's place: pad 1 (net F) at its origin, 0.5 x 0.5
+APOLY = (-0.25, -0.25, 2.55, 2.0)            # the shape (part frame): pad 1 under it whole, pad 2 under it in part
+
+
+def antenna(path, tracks=(), vias=()):
+    """a two-layer board: part U2, pad 1 (net F) 0.5 x 0.5 at its origin, pad 2 (net G) 0.9 x 0.5 at (2.1, -0.2),
+    and a filled copper polygon drawn at stroke 0 over the whole of pad 1 and part of pad 2; test points of F and G
+    off the part. `tracks` [((x0, y0), (x1, y1))] and `vias` [(x, y)] of net F."""
+    U = lambda: str(uuid.uuid4())  # noqa: E731
+    x0, y0, x1, y1 = APOLY
+    L = ['(kicad_pcb', '\t(version 20241229)', '\t(generator "pcbnew")', '\t(generator_version "9.0")',
+         '\t(general (thickness 1.6) (legacy_teardrops no))', '\t(paper "A4")',
+         '\t(layers (0 "F.Cu" signal) (2 "B.Cu" signal) (5 "F.SilkS" user) (1 "F.Mask" user) (3 "B.Mask" user)'
+         ' (25 "Edge.Cuts" user))',
+         '\t(setup (pad_to_mask_clearance 0))', '\t(net 0 "")', '\t(net 1 "F")', '\t(net 2 "G")',
+         f'\t(footprint "synth:ANT" (layer "F.Cu") (uuid "{U()}") (at {AFX} {AFY})',
+         f'\t\t(property "Reference" "U2" (at 0 -2 0) (layer "F.SilkS") (uuid "{U()}") '
+         '(effects (font (size 0.5 0.5) (thickness 0.08))))',
+         f'\t\t(fp_poly (pts (xy {x0} {y0}) (xy {x1} {y0}) (xy {x1} {y1}) (xy {x0} {y1})) '
+         f'(stroke (width 0) (type solid)) (fill yes) (layer "F.Cu") (uuid "{U()}"))',
+         f'\t\t(pad "1" smd rect (at 0 0) (size 0.5 0.5) (layers "F.Cu" "F.Mask") (net 1 "F") (uuid "{U()}"))',
+         f'\t\t(pad "2" smd rect (at 2.1 -0.2) (size 0.9 0.5) (layers "F.Cu" "F.Mask") (net 2 "G") (uuid "{U()}"))',
+         '\t)']
+    for ref, x, y, net, nid in (('TP3', 105.0, 101.0, 'F', 1), ('TP4', 109.5, 101.0, 'G', 2)):
+        L += [f'\t(footprint "synth:TP" (layer "F.Cu") (uuid "{U()}") (at {x} {y})',
+              f'\t\t(property "Reference" "{ref}" (at 0 -1 0) (layer "F.SilkS") (uuid "{U()}") '
+              '(effects (font (size 0.5 0.5) (thickness 0.08))))',
+              f'\t\t(pad "1" smd circle (at 0 0) (size 0.6 0.6) (layers "F.Cu" "F.Mask") (net {nid} "{net}") '
+              f'(uuid "{U()}"))', '\t)']
+    for (a, b), (c, d) in tracks:
+        L.append(f'\t(segment (start {a} {b}) (end {c} {d}) (width {TRACK}) (layer "F.Cu") (net 1) (uuid "{U()}"))')
+    for (a, b) in vias:
+        L.append(f'\t(via (at {a} {b}) (size {VIA}) (drill {DRILL}) (layers "F.Cu" "B.Cu") (net 1) (uuid "{U()}"))')
+    for (a, b), (c, d) in (((99, 99), (111, 99)), ((111, 99), (111, 110)), ((111, 110), (99, 110)),
+                           ((99, 110), (99, 99))):
+        L.append(f'\t(gr_line (start {a} {b}) (end {c} {d}) (stroke (width 0.1) (type default)) '
+                 f'(layer "Edge.Cuts") (uuid "{U()}"))')
+    L.append(')')
+    with open(path, 'w') as f:
+        f.write('\n'.join(L) + '\n')
+
+
+LAND = [((AFX, AFY - 3.5), (AFX, AFY))]                     # from the test point down onto pad 1, as KiCad flags
+THROUGH = [((AFX, AFY + 1.8), (AFX, AFY))]                 # onto pad 1 across the shape beyond it
+OFF_PAD_VIA = (AFX + 1.0, AFY + 1.0)                       # on the shape, 0.75 mm off the pad
+ON_PAD_VIA = (AFX, AFY)                                    # on the pad, its ring 0.025 mm from the shape beyond it
+
+
+def antenna_checks(td, tag, leak_lift=False, leak_check=False):
+    """rows 4 (or, leaking, the same checks for 5): {name: passed}"""
+    from kicad_parser import parse_kicad_pcb
+    import check_drc as CD
+    from routing_config import GridRouteConfig
+    from obstacle_map import build_base_obstacle_map, build_layer_map, GridCoord
+    from routing_context import prepare_obstacles_inplace
+    got = {}
+    keep_fw, keep_fc = CD.forced_pad_windows, CD._forced_contact
+    if leak_lift:
+        def leaky(pcb):
+            out = keep_fw(pcb)
+            for ws in out.values():
+                for w in ws:
+                    w.within = [s for s in pcb.segments if getattr(s, 'graphic', False)
+                                and getattr(s, 'owner_ref', '') == w.pad.component_ref]
+                    w.poly = w.shape        # (the window the whole shape: nothing held beyond the pad)
+            return out
+        CD.forced_pad_windows = leaky
+    if leak_check:
+        CD._forced_contact = lambda g, net, geom, need: next(
+            (w.pad for w in CD._FORCED_WINDOWS.get(CD._graphic_shape_key(g) or ('item', id(g)), [])
+             if w.net_id == net), None)
+    try:
+        bare = os.path.join(td, f'{tag}_bare.kicad_pcb')
+        antenna(bare)
+        pcb = quiet(parse_kicad_pcb, bare)
+        own = CD.graphic_own_pad_nets(pcb)
+        gs = [s for s in pcb.segments if getattr(s, 'graphic', False) and getattr(s, 'owner_ref', '') == 'U2']
+        lifted = {id(g): own.get(id(g)) for g in gs if own.get(id(g))}
+        pad1 = next(p for p in pcb.footprints['U2'].pads if p.pad_number == '1')
+        from check_pads import pad_outline_polygon
+        from shapely.geometry import Point, Polygon
+        pp = Polygon(pad_outline_polygon(pad1)).buffer(1e-6)
+        from shapely.geometry import LineString
+        got['lift: only pieces along pad 1, for F alone'] = bool(lifted) and all(
+            v == frozenset({1}) and LineString([(g.start_x, g.start_y), (g.end_x, g.end_y)]).intersection(pp).length
+            > 1e-6 for g in gs for v in [lifted.get(id(g))] if v)
+        got['lift: no piece for G'] = not any(2 in v for v in lifted.values())
+        cfg = GridRouteConfig(layers=list(pcb.board_info.copper_layers), clearance=CLR, track_width=TRACK,
+                              via_size=VIA, via_drill=DRILL, grid_step=0.05)
+        coord = GridCoord(cfg.grid_step)
+        obs = quiet(build_base_obstacle_map, pcb, cfg, [1, 2])
+        quiet(prepare_obstacles_inplace, obs, pcb, cfg, 1, [1, 2], [], {}, build_layer_map(cfg.layers), {})
+        cell = lambda x, y: obs.is_blocked(*coord.to_grid(x, y), 0)       # noqa: E731
+        got['map for F: pad 1 reached from off the shape'] = not cell(AFX, AFY) and not cell(AFX, AFY - 0.3)
+        got['map for F: the shape beyond the pad closed'] = cell(AFX, AFY + 0.4) and cell(AFX + 1.0, AFY + 1.0) \
+            and cell(AFX + 1.0, AFY - 0.25) and obs.is_via_blocked(*coord.to_grid(*OFF_PAD_VIA))
+        got['map for F: no via on the pad, its ring within the clearance of the shape beyond'] = \
+            obs.is_via_blocked(*coord.to_grid(*ON_PAD_VIA))
+
+        def rows(name, **k):
+            path = os.path.join(td, f'{tag}_{name}.kicad_pcb')
+            antenna(path, **k)
+            vs = quiet(CD.run_drc, path, clearance=CLR)
+            bad = [v for v in vs if not v.get('accepted') and 'U2' in str(v.get('item2', ''))]
+            forced = [v for v in vs if v.get('accepted') == 'forced-contact']
+            return bad, forced
+        bad, forced = rows('land', tracks=LAND)
+        got['check: a track landing on pad 1 off the rest of the shape -- accepted, named, counted'] = \
+            not bad and len(forced) == 1 and forced[0].get('pad_ref') == 'U2.1'
+        from pad_contact import forced_contacts
+        said = [forced_contacts(quiet(parse_kicad_pcb, os.path.join(td, f'{tag}_{n}.kicad_pcb')))
+                for n in ('land', )]
+        got['route step: the landing disclosed (forced_contacts)'] = said == [[{'pad': 'U2.1', 'net': 'F'}]]
+        bad, forced = rows('through', tracks=THROUGH)
+        got['check: a track onto pad 1 across the shape beyond it -- refused'] = bool(bad) and not forced
+        bad, forced = rows('offvia', vias=[OFF_PAD_VIA])
+        got['check: a via of F on the shape outside the pad -- refused'] = bool(bad) and not forced
+        got['route step: no forced contact disclosed for a via beside the pad'] = \
+            forced_contacts(quiet(parse_kicad_pcb, os.path.join(td, f'{tag}_offvia.kicad_pcb'))) == []
+        bad, forced = rows('onvia', vias=[ON_PAD_VIA])
+        got['check: a via on pad 1 within the clearance of the shape beyond -- refused'] = bool(bad) and not forced
+    finally:
+        CD.forced_pad_windows, CD._forced_contact = keep_fw, keep_fc
+    return got
+
+
+with tempfile.TemporaryDirectory() as td:
+    for name, ok in antenna_checks(td, 'ant').items():
+        check('4. ' + name, ok)
+    # 5: each leak must fail a check of 4 that guards it
+    leak = antenna_checks(td, 'leaklift', leak_lift=True)
+    check('5. a lift leaking past the pad fails a check of the map (the shape beyond the pad open to F)',
+          not (leak['map for F: the shape beyond the pad closed']
+               and leak['map for F: no via on the pad, its ring within the clearance of the shape beyond']), f'{leak}')
+    leak = antenna_checks(td, 'leakcheck', leak_check=True)
+    check('5. a checker accepting any contact of F fails the refusal checks',
+          not (leak['check: a track onto pad 1 across the shape beyond it -- refused']
+               and leak['check: a via of F on the shape outside the pad -- refused']), f'{leak}')
 
 print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)
