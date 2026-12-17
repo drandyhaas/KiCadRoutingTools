@@ -900,7 +900,14 @@ def close_soft_joints(results, pcb_data: PCBData, scope_net_ids, config,
                         break
                 if served:
                     continue
-                w2 = min(_vp_tw, p.size_x, p.size_y, 2 * vr)
+                # A custom rule's track_width minimum on this net and layer
+                # holds the connector: drawn at it, or not drawn where the pad
+                # or barrel is narrower (the graze then stays for DRC).
+                _cm = (config.custom_track_min(vp_net, vp_layer)[0] or 0.0
+                       if hasattr(config, 'custom_track_min') else 0.0)
+                w2 = min(max(_vp_tw, _cm), p.size_x, p.size_y, 2 * vr)
+                if w2 < _cm - 1e-9:
+                    continue
                 if not clears(vp_net, vx, vy, p.global_x, p.global_y,
                               vp_layer, w2):
                     continue  # bridge would graze foreign copper: leave for DRC
@@ -5704,6 +5711,9 @@ def prune_grazing_segments(results, pcb_data: PCBData, scope_net_ids=None,
                             d = dd
                 allowed = 2.0 * (d - eff - 1e-4)
                 floor = _fab_track_floor(pcb_data)
+                if config is not None and hasattr(config, 'custom_track_min'):
+                    # never below a custom rule's minimum
+                    floor = max(floor, config.custom_track_min(s.net_id, s.layer)[0] or 0.0)
                 if (allowed >= floor - 1e-9 and allowed < s.width - 1e-9
                         and id(s) in routed_seg_ids):
                     # Necking mutates width in place, which only the writer's

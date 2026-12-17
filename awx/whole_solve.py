@@ -1782,6 +1782,25 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
         BAR_ = TRK / 2 + CLR + g2_                     # a lane's centreline off copper (whole_geo's LANE_ST)
         PMIN_ = max(PITCH, TRK + CLR + 2 * g2_)        # two lanes' centrelines apart (whole_geo's P_MIN)
         wid_ = {n: PMIN_ + (_pairs.pitch(TRK) if n in prs else 0.0) for n in M}
+        # (THE BOARD'S RULES THAT SPACE TWO KINDS OF NETS APART, pair_rules.pair_view -- the conservative room: where lanes
+        # of two kinds pass a gap together, the gap's room less the rule's extra once for each change of kind in the
+        # bus's order, the lanes' order across it -- None: every gap's room as it was)
+        import pair_rules as _pr_pv
+        PV_ = _pr_pv.pair_view()
+        if PV_ is not None:
+            def legs_(n):
+                return tuple(prs.get(n) or (n,))
+            KIND_ = {n: frozenset(PV_.kind.get(x) for x in legs_(n)) for n in M}
+            CHANGES_ = sum(1 for a_, b_ in zip(M, M[1:]) if KIND_[a_] != KIND_[b_])
+
+            TT_ = PV_.values.get('track/track')
+
+            def kinds_less(pres_):
+                ks_ = {KIND_[n] for n, _u in pres_}
+                if len(ks_) < 2 or TT_ is None:
+                    return 0.0
+                return CHANGES_ * max([max(0.0, TT_[x][y] - PV_.base) for a_ in ks_ for b_ in ks_ for x in a_
+                                       for y in b_ if x is not None and y is not None] or [0.0])
         LIDX_ = {L_: i_ for i_, L_ in enumerate(LAYN)}
         ALL_ = frozenset(range(NL))
         ISLB = {}                                      # (island, its layers) -> its box
@@ -1884,6 +1903,8 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
                             continue
                         seen_.add((fk_, lab_, L_, s_))
                         room_ = rooms_[L_]
+                        if PV_ is not None:
+                            room_ = room_ - kinds_less(pres_)
                         if need_ <= room_:
                             continue                        # (it cannot bind: no row)
                         terms_ = []

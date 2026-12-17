@@ -2445,6 +2445,7 @@ def generate_qfn_fanout(footprint: Footprint, pcb_data: PCBData, *args,
     the CLI's --method, the knob and the GUI meet here.
     Returns (tracks, vias, failed_nets)."""
     from qfn_fanout import lattice_method
+    args, kwargs, held = _hold_rule_nets(footprint, pcb_data, args, kwargs)
     m = lattice_method.resolve_method(method)
     # A run starts with none of the last run's records: the GUI fans many
     # parts in one process and declares LAST_RUNGS after each, so a rung kept
@@ -2464,12 +2465,41 @@ def generate_qfn_fanout(footprint: Footprint, pcb_data: PCBData, *args,
             return stub_fanout(footprint, pcb_data, *args, via_span=via_span,
                                via_span_type=via_span_type, **kwargs)
     if m == 'lattice':
-        return lattice_method.lattice_fanout(
+        got = lattice_method.lattice_fanout(
             footprint, pcb_data, args, dict(kwargs, via_span=via_span,
                                             via_span_type=via_span_type))
+        if held and got:
+            # the lattice lays every lane of the part, the net filter unread:
+            # a held net's lanes are taken out, the route step's to join
+            tracks, vias, *rest = got
+            got = ([t for t in tracks if t.get('net_id') not in held],
+                   [v for v in vias if v.get('net_id') not in held], *rest)
+        return got
     lattice_method.note_path(footprint.reference, 'stubs', 'the stub fanout (--method stubs)')
     return stub_fanout(footprint, pcb_data, *args, via_span=via_span,
                        via_span_type=via_span_type, **kwargs)
+
+
+def _hold_rule_nets(footprint, pcb_data, args, kwargs):
+    """(args, kwargs, held net ids): the nets of the part's pads a custom rule
+    holds above the call's track width (design_rules.hold_fanout_nets) left
+    out of its net filter, for the stub fanout, and their ids, whose copper
+    the lattice (which reads no filter) leaves out; all unchanged, and no
+    ids, when there are none."""
+    import inspect
+    from design_rules import hold_fanout_nets
+    bound = inspect.signature(_generate_qfn_fanout_all).bind(footprint, pcb_data, *args, **kwargs)
+    bound.apply_defaults()
+    _nf, held = hold_fanout_nets(pcb_data, footprint, None,
+                                 bound.arguments.get('track_width'), tool='qfn_fanout')
+    if not held:
+        return args, kwargs, set()
+    esc = lambda n: n.replace('[', '[[]').replace('*', '[*]').replace('?', '[?]')
+    bound.arguments['net_filter'] = (list(bound.arguments.get('net_filter') or ['*'])
+                                     + ['!' + esc(n) for n in sorted(held)])
+    ids = {p.net_id for p in footprint.pads if p.net_name in held}
+    return (), {k: v for k, v in bound.arguments.items()
+                if k not in ('footprint', 'pcb_data')}, ids
 
 
 def stub_fanout(footprint: Footprint, pcb_data: PCBData, *args,

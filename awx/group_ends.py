@@ -2567,6 +2567,9 @@ def write_field(board, out, laid, ties_of=(), tie_sites=()):
     if loose:
         raise SystemExit(f'group_ends: write_field: {len(loose)} pad(s) whose only stub runs on a layer the pad has no '
                          f'copper on, no via there: ' + ', '.join(sorted(loose)[:12]))
+    # (each track at the width the board's rules bind its net to on its layer: route_bus.rule_widths)
+    import route_bus as rb_w
+    tracks = rb_w.rule_widths(pcb, tracks)
     with contextlib.redirect_stdout(io.StringIO()):
         add_tracks_and_vias_to_pcb(board, out, tracks, vias, [],
                                    net_id_to_name={i: n.name for i, n in pcb.nets.items()})
@@ -5186,7 +5189,16 @@ def main():
         # (OUT/shared_field.kicad_pcb, OUT/group.json: each bus's plan, its frame, its cuts) for the same lay
         if awx_settings.group_ends_lattice():
             import lattice_group
-            rc_ = lattice_group.solve(cap_dir, board, out)
+            # (...and, last, THE BALL-LAYER POUR JOINS: a poured ball with no via place on its pour, no strap or hang to
+            # it, and no track of its net that may leave it, joined by a zone of its net on the pads' layer to a ball of
+            # its net the array serves -- on the board as prepared, read by the lattice as its copper: pour_join)
+            import pour_join
+            with awx_settings.given(genv):
+                board = pour_join.pour_joins(cap_dir, board, out, log)
+            # (a lane the field gives no end at these sizes is the escalation's where it has a rung below them --
+            # --rungs-below: NO_ROOM -- else handed on, the field laid with the rest: lattice_group.handed_on)
+            rc_ = lattice_group.solve(cap_dir, board, out, below=any(
+                a.startswith('--rungs-below=') and a.split('=', 1)[1] for a in flags))
             log(f'group ends: {time.time() - t_all:.0f} s in all -> {os.path.join(out, "group.json")} (the lattice)')
             sys.exit(rc_)
         with contextlib.redirect_stdout(io.StringIO()):
@@ -5595,6 +5607,8 @@ def main():
         jp = os.path.join(out, f'field_drc_{sub_}.json')
         if os.path.exists(jp):
             os.remove(jp)
+        import route_bus as rb_
+        rb_.escape_stamp(path)
         wr.run([os.path.join(HERE, '..', 'py_router', 'check_drc.py'), path, *wr.DRC_TOL,
                 '--max-print', '0', '--json', jp], awx_settings.environ(), log_path=jp[:-len('.json')] + '.log',
                own_process=True)

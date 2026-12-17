@@ -554,6 +554,14 @@ def _bound_tap_neck(segments, net_id, pad_layer, config):
         return segments
     if not segments or net_w <= config.track_width + 1e-9:
         return segments
+    # a custom rule (.kicad_dru) holds the tap as every descent: the pad is
+    # reported unconnected rather than tapped below it
+    rule_min, rule = (config.custom_track_min(net_id, pad_layer)
+                      if hasattr(config, 'custom_track_min') else (None, None))
+    if rule_min and config.track_width < rule_min - 1e-9:
+        print(f"    {YELLOW}plane tap for net {net_id} refused: .kicad_dru rule '{rule}' "
+              f"holds it at {rule_min:g}mm, above the {config.track_width:g}mm tap{RESET}")
+        return None
     from fab_tiers import may_narrow, note_narrowing
     allowance = defaults.PAD_ENTRY_NECK_MM
     length = sum(math.hypot(s['end'][0] - s['start'][0], s['end'][1] - s['start'][1])
@@ -1379,6 +1387,26 @@ def _reach_and_sheet(dom, raw_cells, anchors_by_net, routes, zone_polygon, min_t
     return out
 
 
+def _via_places_on(via_places, layer):
+    """create_plane's via_places [(net, layer, x, y)] on `layer`: {net: [(x, y)]}"""
+    out = {}
+    for net, lyr, x, y in via_places or ():
+        if lyr == layer:
+            out.setdefault(net, []).append((float(x), float(y)))
+    return out
+
+
+def parse_via_place(spec):
+    """`--via-place` NET:LAYER:X,Y as create_plane's via_places entry (net, layer, x, y). The net is everything before
+    the last two fields: a net's name may hold a colon, a layer's never does"""
+    try:
+        net, layer, xy = spec.rsplit(':', 2)
+        x, y = (float(v) for v in xy.split(','))
+    except ValueError:
+        raise SystemExit(f"--via-place {spec!r}: expected NET:LAYER:X,Y")
+    return net, layer, x, y
+
+
 def _generate_multinet_layer_zones(
     layer: str,
     nets_on_layer: List[str],
@@ -1397,7 +1425,8 @@ def _generate_multinet_layer_zones(
     thermal_relief: bool = False,
     priority_offset: int = 0,
     served_elsewhere: frozenset = frozenset(),
-    background_from: frozenset = frozenset()
+    background_from: frozenset = frozenset(),
+    via_places: Optional[Dict[str, List[Tuple[float, float]]]] = None
 ) -> Tuple[List[str], List[str], List[Dict]]:
     """
     Split a plane layer several nets share: the SPINE SPLIT. Every net's vias, virtual vias (the pads
@@ -1426,6 +1455,10 @@ def _generate_multinet_layer_zones(
             is KEPT, so a newly poured net is a region above the kept pours,
             never a whole-layer sheet that buries them). Empty: every net
             with seeds is a candidate.
+        via_places: {net name: [(x, y)]} on this layer -- places where a via of
+            the net is to stand (create_plane's via_places): each joins its
+            net's spines and seeds as a virtual via does, so the net's share
+            and reach take it in.
 
     Returns:
         Tuple of (zone_sexprs, debug_line_sexprs, zone_data_list)
@@ -1587,18 +1620,24 @@ def _generate_multinet_layer_zones(
     # virtual vias -- the pads whose drop the route step lays (create_plane) -- and pads with copper on this layer
     # join the spine
     _dv = getattr(pcb_data, '_deferred_pad_seeds', None) or {}
+    # (...and the places a caller says a via of the net is to stand, via_places: virtual vias of the same kind)
+    _vp = {net_name_to_id[n]: [tuple(q) for q in pts] for n, pts in (via_places or {}).items()
+           if n in net_name_to_id and n in nets_with_seeds}
+    for _nid, _pts in _vp.items():
+        print(f"  Net '{pcb_data.nets[_nid].name}': {len(_pts)} via place(s) on {layer} join its spines as virtual vias: "
+              + ', '.join(f'({x:.3f}, {y:.3f})' for x, y in _pts))
     for net_name in nets_with_seeds:
         _nid = net_name_to_id[net_name]
         _have = vias_by_net_set.setdefault(_nid, set())
-        _add = [p for p in list(_dv.get(_nid, ())) + list(pads_on_layer_by_net.get(_nid, ())) if p not in _have
-                and not (_off_board_test is not None and _off_board_test(*p))]
+        _add = [p for p in list(_dv.get(_nid, ())) + list(_vp.get(_nid, ())) + list(pads_on_layer_by_net.get(_nid, ()))
+                if p not in _have and not (_off_board_test is not None and _off_board_test(*p))]
         _add = list(dict.fromkeys(_add))
         if _add:
             vias_by_net.setdefault(_nid, []).extend(_add)
             _have.update(_add)
             if net_name not in nets_with_vias:
                 nets_with_vias.append(net_name)
-            _virt = set(_dv.get(_nid, ()))
+            _virt = set(_dv.get(_nid, ())) | set(_vp.get(_nid, ()))
             _nv = sum(1 for p in _add if p in _virt)
             print(f"  Net '{net_name}': {_nv} virtual via(s) and {len(_add) - _nv} pad(s) on {layer} join its "
                   f"spines")
@@ -2116,7 +2155,7 @@ def _finalize_plane_copper(all_new_segments, all_new_vias, pcb_data, clearance,
                            all_layers, track_width, grid_step, via_size,
                            via_drill, hole_to_hole_clearance,
                            net_clearances=None, strip_sink=None,
-                           same_net_pad_clearance=None):  # #581
+                           same_net_pad_clearance=None, bridge_joints=True):  # #581
     """Run the full pre-write cleanup pipeline on plane tap copper and return the
     resulting all_new_segments.
 
@@ -2175,7 +2214,10 @@ def _finalize_plane_copper(all_new_segments, all_new_vias, pcb_data, clearance,
             print(f"  Graze/sweep passes removed {len(gz_input_strips)} "
                   f"input-board segment(s); forwarded to the strip channel")
 
-    # 3. close soft joints (#334) -- last, appends bridges (from_restore=True)
+    # 3. close soft joints (#334) -- last, appends bridges (from_restore=True); not where the board's copper is kept as
+    #    it is (create_plane's keep_copper): a bridge joins copper the board already carried
+    if not bridge_joints:
+        return all_new_segments
     try:
         from pcb_modification import close_soft_joints
         bridge_results = []
@@ -3326,6 +3368,8 @@ def create_plane(
     stitch_fence_pitch: Optional[float] = None,
     stitch_inset: Optional[float] = None,
     stitch_max_freq: Optional[float] = None,
+    via_places: Optional[List[Tuple[str, str, float, float]]] = None,
+    keep_copper: bool = False,
 ) -> Union[Tuple[int, int, int],
            Tuple[int, int, int, list, list, list, int, list]]:
     """
@@ -3359,6 +3403,19 @@ def create_plane(
             net and pad boundaries; on cancel the function returns early with
             the work done so far -- a cancelling caller should DISCARD the
             partial results (the GUI does).
+        via_places: [(net name, layer, x, y)]: places where a via of the net
+            is to stand on a layer several nets share -- each a virtual via of
+            the net in that layer's split (a point of its spines and a
+            partition seed, as a deferred pad is), so the net's region reaches
+            it. A caller that knows where the consumer of the pour will drop
+            its vias (autoroute: the bus step's supply test) says so here.
+        keep_copper: the board's copper is another step's: pour round it and
+            lay, bridge, clean or move none -- no thermal via array, no stitch
+            via, no teardrop, no soft-joint bridge (and, in main, no plane-copper
+            cleanup, castellated retract or GND return via). The pours are
+            split round that copper as the split reads any board's: its vias
+            seed their nets, its tracks keep the spines off. autoroute pours
+            again so after its bus step.
 
     Returns:
         return_results=False (CLI): the 3-tuple
@@ -3372,6 +3429,9 @@ def create_plane(
         _empty_plane_results (never a short tuple).
     """
     _dump_engine_config('create_plane', dict(locals()))
+    if keep_copper and add_teardrops:
+        print("Teardrops: not drawn -- the run keeps the board's copper as it is (keep_copper)")
+        add_teardrops = False
     if all_layers is None:
         all_layers = ['F.Cu', 'B.Cu']
 
@@ -3803,7 +3863,7 @@ def create_plane(
         # pads are the ONE exception -- their via ARRAY (#487) stamps vias
         # without drawing traces and nothing else in the chain places one.
         _therm = [pd for pd in target_pads
-                  if pd['type'] == 'via_needed' and thermal_vias
+                  if pd['type'] == 'via_needed' and thermal_vias and not keep_copper
                   and is_thermal_pad(pd['pad'], pcb_data)]
         _skip = [pd for pd in target_pads
                  if pd['type'] == 'via_needed' and pd not in _therm]
@@ -4123,6 +4183,10 @@ def create_plane(
     # emitted: regions above the kept pours (priority_offset), never a second
     # pour of a kept net and never a whole-layer sheet over a kept one.
     _created_pairs = {(n, l) for n, l, c in zip(net_names, plane_layers, should_create_zones) if c}
+    for _vn, _vl, _vx, _vy in via_places or ():
+        if len((layer_nets or {}).get(_vl, ())) < 2 or _vn not in layer_nets[_vl]:
+            print(f"  Warning: via place {_vn} on {_vl} ({_vx:.3f}, {_vy:.3f}): not a net of a layer several nets "
+                  f"share in this run -- no split to seed, ignored")
     if layer_nets:
         for layer, nets_on_layer in layer_nets.items():
             _kept_here = [n for n in nets_on_layer if (n, layer) not in _created_pairs]
@@ -4171,7 +4235,8 @@ def create_plane(
                         n for n in nets_on_layer
                         if any(n in ns for lyr, ns in layer_nets.items() if lyr != layer)
                         or any(z.net_name == n and z.layer != layer for z in (pcb_data.zones or []))),
-                    background_from=frozenset(_kept_here)
+                    background_from=frozenset(_kept_here),
+                    via_places=_via_places_on(via_places, layer)
                 )
                 if _kept_here:
                     # zone_sexprs and zone_data are parallel, one entry per pour
@@ -4205,7 +4270,9 @@ def create_plane(
     if add_teardrops and _bare:
         print("\nTeardrops: the board has no signal copper yet -- they reach only the vias "
               "on it now; run them after routing for the rest")
-    if (stitch_vias or stitch_edge_fence) and not _bare and \
+    if (stitch_vias or stitch_edge_fence) and keep_copper:
+        print("\nVia stitching: SKIPPED -- the run keeps the board's copper as it is (keep_copper)")
+    if (stitch_vias or stitch_edge_fence) and not _bare and not keep_copper and \
             not (cancel_check and cancel_check()):
         # Frequency-derived pitch: lambda/20 at the maximum frequency of
         # interest, from the stackup's own dielectric. Overrides
@@ -4288,7 +4355,8 @@ def create_plane(
         all_new_segments, all_new_vias, pcb_data, clearance, all_layers,
         track_width, grid_step, via_size, via_drill, hole_to_hole_clearance,
         net_clearances=net_clearances, strip_sink=_finalize_strips,
-        same_net_pad_clearance=same_net_pad_clearance)  # #581
+        same_net_pad_clearance=same_net_pad_clearance,  # #581
+        bridge_joints=not keep_copper)
 
     # Via-in-pad / via-in-paste is a FAB requirement this run may just have
     # created (#489 §8, #962). It is DECLARED on the via itself, as
@@ -4633,6 +4701,18 @@ Examples:
              "the board's stackup (FR-4 4.5 if the board has none), "
              "overriding --stitch-pitch. The fence pitch follows unless "
              "--stitch-fence-pitch is given.")
+    parser.add_argument("--via-place", action="append", default=[], metavar="NET:LAYER:X,Y",
+        help="A place where a via of NET is to stand, on a LAYER several nets "
+             "share (repeatable): a virtual via of NET in that layer's split -- "
+             "a point of its spines and a partition seed, as a deferred pad "
+             "is -- so its region reaches the place. autoroute passes the "
+             "places its bus step's supply test names.")
+    parser.add_argument("--keep-copper", action="store_true",
+        help="The board's copper is another step's: pour round it and lay, "
+             "bridge, clean or move none -- no thermal via array, stitch via, "
+             "teardrop, soft-joint bridge, plane-copper cleanup, castellated "
+             "retract or GND return via. autoroute pours so again after its "
+             "bus step.")
     parser.add_argument("--stitch-edge-fence", action="store_true",
         help="Board-edge via fence: a row of stitching vias tracking the "
              "board outline(s) (EMI guard ring). Same net rule and site "
@@ -4857,6 +4937,8 @@ Examples:
         stitch_fence_pitch=args.stitch_fence_pitch,
         stitch_inset=args.stitch_inset,
         stitch_max_freq=args.stitch_max_freq,
+        via_places=[parse_via_place(v) for v in args.via_place],
+        keep_copper=args.keep_copper,
         grid_step=args.grid_step,
         hole_to_hole_clearance=args.hole_to_hole_clearance,
         all_layers=args.layers,
@@ -4887,7 +4969,9 @@ Examples:
               "DRC-floor writeback.")
 
     # Add GND return vias if requested
-    if args.add_gnd_vias and not args.dry_run and _wrote_output:
+    if args.add_gnd_vias and args.keep_copper:
+        print("GND return vias: not laid -- the run keeps the board's copper as it is (--keep-copper)")
+    if args.add_gnd_vias and not args.keep_copper and not args.dry_run and _wrote_output:
         from kicad_parser import parse_kicad_pcb
         from routing_config import GridRouteConfig, GridCoord
         from obstacle_map import build_base_obstacle_map
@@ -5017,7 +5101,7 @@ Examples:
     # Dead-end sweep + gap-snap on the plane copper (issue #84): plane routing
     # writes outside route.py's write-list, so its dead-end stubs are not cleaned
     # otherwise. Gated against connectivity + pours, so it never breaks a net.
-    if not args.dry_run and _wrote_output:
+    if not args.dry_run and _wrote_output and not args.keep_copper:
         from fix_kicad_drc_settings import effective_board_edge_clearance
         from pcb_modification import clean_plane_copper
         _snapped, _removed = clean_plane_copper(

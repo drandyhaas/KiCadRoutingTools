@@ -287,6 +287,8 @@ def conflicts(out, bus_of, path, log=print):
     from kicad_parser import parse_kicad_pcb
     jp = path[:-len('.json')] + '.drc.json'
     import whole_route as wr
+    import route_bus as rb_
+    rb_.escape_stamp(out)
     subprocess.run([sys.executable, os.path.join(HERE, '..', 'py_router', 'check_drc.py'), out, *wr.DRC_TOL,
                     '--max-print', '0', '--json', jp], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
@@ -571,6 +573,8 @@ def route_grouped(board, out, buses, k=None, rounds=4, inproc=False, log=print, 
         code, grades = route_on_field(board, os.path.join(group, 'shared_field.kicad_pcb'), r_out, buses, k, 1, inproc,
                                       log, r_json, feedback_rounds, t0=t0,
                                       settings={'GROUP_ENDS': group, **of_group}, **sizes)
+        # (the joins the group's ends laid by pour on the pads' layer, each with its neck: in the round's summary)
+        _pour_joins(group, r_json)
         if R == 1:
             return code, grades
         try:
@@ -600,6 +604,22 @@ def route_grouped(board, out, buses, k=None, rounds=4, inproc=False, log=print, 
         json.dump(j_, f, indent=1)
     log(f'route_bus: the group\'s round {r} of {len(done)} routed is the board -- {os.path.basename(out)}')
     return code, grades
+
+
+def _pour_joins(group, summary):
+    """the record of the joins the group's ends laid by pour on the pads' layer (GROUP/pour_joins.json, pour_join) put
+    in the round's summary (`summary`, a path) as `pour_joins` -- where there is one of each"""
+    pj = os.path.join(group, 'pour_joins.json')
+    if not (summary and os.path.isfile(pj) and os.path.isfile(summary)):
+        return
+    try:
+        rec, sj = json.load(open(pj)), json.load(open(summary))
+    except (OSError, ValueError):
+        return
+    if rec.get('joined') or rec.get('kept_back'):
+        sj['pour_joins'] = rec
+        with open(summary, 'w', encoding='utf-8') as f:
+            json.dump(sj, f, indent=1)
 
 
 def _env0():

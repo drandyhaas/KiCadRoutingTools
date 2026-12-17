@@ -589,6 +589,8 @@ def relay(board, tracks, vs):
     a = _load(board)
     names = {i: n.name for i, n in a.nets.items()}
     if tracks or vs:
+        # (as planned: every stage that hands copper here planned it at the width its net's rule asks --
+        # route_bus.net_rule_width, route.py's own for _pass -- and nothing is drawn wider than its room)
         with contextlib.redirect_stdout(io.StringIO()):
             add_tracks_and_vias_to_pcb(board, board, tracks, vs, [], net_id_to_name=names)
         ship_vias.stamp(board, 'group ends')
@@ -661,10 +663,13 @@ def way(pcb, pad, box, fills, joined=(), pours=()):
     if os.path.join(HERE, '..', 'py_placer') not in sys.path:
         sys.path.insert(0, os.path.join(HERE, '..', 'py_placer'))
     from placement.reachability import outline_edges, rule_area_keepouts
+    import route_bus as rb
     R = _rules.active()
     none = lambda why: {'tracks': [], 'vs': [], 'why': why}      # noqa: E731
     net, cu = pad.net_id, list(pcb.board_info.copper_layers)
-    h, clr, vsz, vdr, h2h = R.fan_track / 2, R.clearance, R.via_size, R.via_drill, R.hole_to_hole or 0.0
+    # (the track at the width the board's rules ask of its net, room made for it: route_bus.net_rule_width)
+    tw_ = rb.net_rule_width(pcb, net, R.fan_track)
+    h, clr, vsz, vdr, h2h = tw_ / 2, R.clearance, R.via_size, R.via_drill, R.hole_to_hole or 0.0
     EPS = 1e-6
     x0, y0, x1, y1 = box
     g = R.grid
@@ -871,7 +876,7 @@ def way(pcb, pad, box, fills, joined=(), pours=()):
                 if k2 != k and Dl[k2][j][i] >= h - EPS:
                     push(cost + VIA, bends, k2, n, -1, (k, n))
     if end is None:
-        return none(f'no way in its box at track {R.fan_track} via {vsz}/{vdr} clearance {clr}: of '
+        return none(f'no way in its box at track {tw_:g} via {vsz}/{vdr} clearance {clr}: of '
                     f'{int(tgt.sum()) + len(ends)} point(s) to end at the search from the pad reached none '
                     f'({len(best)} point(s) reached on {len({k for k, _n in best})} layer(s))')
 
@@ -898,7 +903,7 @@ def way(pcb, pad, box, fills, joined=(), pours=()):
             if abs(ux * wy - uy * wx) < 1e-9 and ux * wx + uy * wy > 0:
                 t['end'] = b
                 continue
-        tracks.append({'start': a, 'end': b, 'width': R.fan_track, 'layer': cu[ka], 'net_id': net})
+        tracks.append({'start': a, 'end': b, 'width': tw_, 'layer': cu[ka], 'net_id': net})
     return {'tracks': tracks, 'vs': vs, 'length': round(best[end][0] % ACROSS * 1e-6, 4),
             'across': round(best[end][0] // ACROSS * 1e-6, 4), 'why': None}
 
@@ -1040,24 +1045,31 @@ def lay_beneath(board, arrays, skip=(), log=None):
     nets = beneath_nets(a, arrays, skip)
     if not nets:
         return None
+    import route_bus as rb
     R = _rules.active()
-    tw, cl, vsz, vdr = R.fan_track, R.clearance, R.via_size, R.via_drill
+    cl, vsz, vdr = R.clearance, R.via_size, R.via_drill
     layers = list(a.board_info.copper_layers)
     gates = copper_gates.Gates(a)
     ids = {n.name: i for i, n in a.nets.items()}
-    cache = {}
+    cache, tws = {}, {}
+
+    def tw(nid):
+        """the net's track, at the width the board's rules ask of it (route_bus.net_rule_width): room made for it"""
+        if nid not in tws:
+            tws[nid] = rb.net_rule_width(a, nid, R.fan_track)
+        return tws[nid]
 
     def obs(nid, layer):
         if (nid, layer) not in cache:
-            cache[nid, layer] = te.build_obstacles(a, nid, {nid}, layer, margin=cl + tw / 2)
+            cache[nid, layer] = te.build_obstacles(a, nid, {nid}, layer, margin=cl + tw(nid) / 2)
         return cache[nid, layer]
 
     def track_ok(nid, layer, p, q):
-        return obs(nid, layer).seg_clear(p, q) and gates.track_ok(p, q, layer, tw, nid, cl)
+        return obs(nid, layer).seg_clear(p, q) and gates.track_ok(p, q, layer, tw(nid), nid, cl)
 
     def via_ok(nid, q):
         return gates.via_ok(q, vsz, nid, cl) and all(
-            not (obs(nid, L).point_violation(q, pad=vsz / 2 - tw / 2) or [0])[0] for L in layers)
+            not (obs(nid, L).point_violation(q, pad=vsz / 2 - tw(nid) / 2) or [0])[0] for L in layers)
 
     def on_pad(p, q, grow=0.0):
         return abs(q[0] - p.global_x) <= p.size_x / 2 + grow and abs(q[1] - p.global_y) <= p.size_y / 2 + grow
@@ -1087,15 +1099,15 @@ def lay_beneath(board, arrays, skip=(), log=None):
                     break
         return sorted(out, key=lambda o: (o[0], o[2]))
 
-    def clash(o1, o2):
-        """two nets' joins nearer than the board's rules let them stand"""
+    def clash(o1, n1, o2, n2):
+        """two nets' joins nearer than the board's rules let them stand, each track at its own net's width"""
         if math.hypot(o1[2][0] - o2[2][0], o1[2][1] - o2[2][1]) < max(vsz + cl, vdr + (R.hole_to_hole or 0.0)) - 1e-9:
             return True
-        for x, y in ((o1, o2), (o2, o1)):
+        for x, y, ny in ((o1, o2, n2), (o2, o1, n1)):
             if any(_on(x[2], types.SimpleNamespace(start_x=u[0], start_y=u[1], end_x=v[0], end_y=v[1]),
-                       vsz / 2 + cl + tw / 2 - 1e-9) for u, v, _L in y[1]):
+                       vsz / 2 + cl + tw(ny) / 2 - 1e-9) for u, v, _L in y[1]):
                 return True
-        return any(L1 == L2 and _seg_gap(u1, v1, u2, v2) < tw + cl - 1e-9
+        return any(L1 == L2 and _seg_gap(u1, v1, u2, v2) < (tw(n1) + tw(n2)) / 2 + cl - 1e-9
                    for u1, v1, L1 in o1[1] for u2, v2, L2 in o2[1])
 
     import types
@@ -1126,11 +1138,11 @@ def lay_beneath(board, arrays, skip=(), log=None):
         if k == len(order) or len(got) + len(order) - k < len(best[0]):
             return
         for o in menu[order[k]]:
-            if not any(clash(o, o2) for _n, o2 in got):
+            if not any(clash(o, ids[order[k]], o2, ids[n2]) for n2, o2 in got):
                 choose(k + 1, got + [(order[k], o)], cost + o[0])
         choose(k + 1, got, cost)
     choose(0, [], 0.0)
-    tracks = [{'start': u, 'end': v, 'width': tw, 'layer': L, 'net_id': ids[name]}
+    tracks = [{'start': u, 'end': v, 'width': tw(ids[name]), 'layer': L, 'net_id': ids[name]}
               for name, o in best[0] for u, v, L in o[1]]
     vs = [{'x': o[2][0], 'y': o[2][1], 'size': vsz, 'drill': vdr, 'layers': [layers[0], layers[-1]],
            'net_id': ids[name]} for name, o in best[0]]
@@ -1205,8 +1217,16 @@ def lay_rails(board, parts, lanes, log=None, first=()):
     pads = rails_before(a, parts, lanes, first)
     if not pads:
         return None
+    import route_bus as rb
     R = _rules.active()
-    tw, cl, vsz, vdr = R.fan_track, R.clearance, R.via_size, R.via_drill
+    cl, vsz, vdr = R.clearance, R.via_size, R.via_drill
+    tws = {}
+
+    def tw(nid):
+        """the net's track, at the width the board's rules ask of it (route_bus.net_rule_width): room made for it"""
+        if nid not in tws:
+            tws[nid] = rb.net_rule_width(a, nid, R.fan_track)
+        return tws[nid]
     h2h = R.hole_to_hole or 0.0
     layers = list(a.board_info.copper_layers)
     gates = copper_gates.Gates(a)
@@ -1222,7 +1242,7 @@ def lay_rails(board, parts, lanes, log=None, first=()):
 
     def obs(nid, layer):
         if (nid, layer) not in cache:
-            cache[nid, layer] = te.build_obstacles(a, nid, {nid}, layer, margin=cl + tw / 2)
+            cache[nid, layer] = te.build_obstacles(a, nid, {nid}, layer, margin=cl + tw(nid) / 2)
         return cache[nid, layer]
 
     def via_ok(nid, q):
@@ -1231,7 +1251,7 @@ def lay_rails(board, parts, lanes, log=None, first=()):
         if any(math.hypot(q[0] - x, q[1] - y) < (vdr + d) / 2 + h2h - 1e-9 for x, y, d in holes):
             return False
         return gates.via_ok(q, vsz, nid, cl) and all(
-            not (obs(nid, L).point_violation(q, pad=vsz / 2 - tw / 2) or [0])[0] for L in layers)
+            not (obs(nid, L).point_violation(q, pad=vsz / 2 - tw(nid) / 2) or [0])[0] for L in layers)
 
     def menu(p):
         """the pad's dog-bones, the cheapest first: (cost, [(a, b, layer)], the via's site)"""
@@ -1251,7 +1271,7 @@ def lay_rails(board, parts, lanes, log=None, first=()):
             for i in range(13):
                 d = edge + vsz / 2 + 0.05 * i
                 q = (round(c[0] + dx * d, 4), round(c[1] + dy * d, 4))
-                if via_ok(nid, q) and obs(nid, L).seg_clear(c, q) and gates.track_ok(c, q, L, tw, nid, cl):
+                if via_ok(nid, q) and obs(nid, L).seg_clear(c, q) and gates.track_ok(c, q, L, tw(nid), nid, cl):
                     out.append((d + 0.1 * min(k, 16 - k), [(c, q, L)], q))
                     break
         return sorted(out, key=lambda o_: (o_[0], o_[2]))
@@ -1262,11 +1282,11 @@ def lay_rails(board, parts, lanes, log=None, first=()):
             return True
         if n1 == n2:
             return False
-        for x, y in ((o1, o2), (o2, o1)):
+        for x, y, ny in ((o1, o2, n2), (o2, o1, n1)):
             if any(_on(x[2], types.SimpleNamespace(start_x=u[0], start_y=u[1], end_x=v[0], end_y=v[1]),
-                       vsz / 2 + cl + tw / 2 - 1e-9) for u, v, _L in y[1]):
+                       vsz / 2 + cl + tw(ny) / 2 - 1e-9) for u, v, _L in y[1]):
                 return True
-        return any(L1 == L2 and _seg_gap(u1, v1, u2, v2) < tw + cl - 1e-9
+        return any(L1 == L2 and _seg_gap(u1, v1, u2, v2) < (tw(n1) + tw(n2)) / 2 + cl - 1e-9
                    for u1, v1, L1 in o1[1] for u2, v2, L2 in o2[1])
 
     menus = {id(p): menu(p) for p in pads}
@@ -1275,7 +1295,7 @@ def lay_rails(board, parts, lanes, log=None, first=()):
         o = next((o for o in menus[id(p)] if not any(clash(o, p.net_id, o2, n2) for o2, n2, _p in got)), None)
         if o is not None:
             got.append((o, p.net_id, p))
-    tracks = [{'start': u, 'end': v, 'width': tw, 'layer': L, 'net_id': n} for o, n, _p in got for u, v, L in o[1]]
+    tracks = [{'start': u, 'end': v, 'width': tw(n), 'layer': L, 'net_id': n} for o, n, _p in got for u, v, L in o[1]]
     vs = [{'x': o[2][0], 'y': o[2][1], 'size': vsz, 'drill': vdr, 'layers': [layers[0], layers[-1]], 'net_id': n}
           for o, n, _p in got]
     relay(board, tracks, vs)
