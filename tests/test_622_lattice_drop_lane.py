@@ -1,26 +1,30 @@
 #!/usr/bin/env python3
-"""A poured net's ball the bare array gives no via place is given its drop: a way to a via on its pour
-(awx/lattice_ends.py drop, drop_route, drop_plan, joined_by_joins; awx/lattice_group.py draws it).
+"""A poured net's ball the bare array gives no via place is given its drop: a way to a via on its pour --
+and A DROP IS LOCAL (awx/lattice_ends.py drop, drop_local, drop_route, drop_plan, joined_by_joins;
+awx/lattice_group.py lays and draws it).
 
   python3 tests/test_622_lattice_drop_lane.py
 
 Such a ball used to get a lane of its own out of the array (CUT_OUT), found to the array's edge; nothing after the
 step dropped it to its pour there, so it shipped on no pour. prepare now plans its drop on the bare array -- the
-route's own search to the nearest via of its net on its pour -- so serve and every reader of the prepared array see
-the ball served:
+route's own search to the nearest via of its net on its pour -- and lays none of it, so the array is prepared as
+without the drop; drop_local lays it on the lanes as laid, every other lane and kept site held. Only where a drop
+stands nowhere so are the drops planned into the array (DROP_INTO), as prepare then lays them:
 
 1. the fixture, the drop off: the poured ball's group is a lane of its own;
-2. the drop on: the group is dropped, no lane of its own, its item out of the matching; its way runs on the pads'
-   layer from a ball of the group to its via;
-3. that via stands on its net's pour, on a site the step's own via test passes, on no kept site and none too near one;
-4. the array serves it: its balls are not among the plan's or the balls it cuts off, and no item seated or ball
-   served without the drop is lost;
-5. its copper is closed to the rest: its way's points to any lane's track, its via's site to another net's via;
-6. a ball whose net has no pour within its reach keeps its lane of its own, and its end off its pour is reported: the
-   nearest place a via of its net stands, not on its pour;
-7. NECK: where the net's rule width is more than the room two balls leave, the way's stretch from the ball is a neck
+2. PLANNED: prepare plans the group's drop (R.dropped, R.drop_plans: every reader sees the ball served) -- its way on
+   the pads' layer from a ball of the group to a via on its net's pour, on a site the step's via test passes, on no
+   kept site and none too near one -- lays none of it, and the prepared array is exactly the array without the drop;
+3. LOCAL: laid on the lanes as laid (another lane of its own laid beside it), the drop takes the place of the group's
+   lane of its own; every other lane's way and every item's kept site is as it was, and no ball the plan served is
+   cut off; its balls leave the plan's balls;
+4. PLANNED INTO the array (DROP_INTO): the group dropped as the array is prepared -- no lane of its own, its item out
+   of the matching, its copper closed to the rest;
+5. a ball whose net has no pour within its reach is planned no drop and keeps its lane of its own, and its end off
+   its pour is reported: the nearest place a via of its net stands, not on its pour;
+6. NECK: where the net's rule width is more than the room two balls leave, the way's stretch from the ball is a neck
    of pour of that room's width and the rest a track at the rule width; where the rule width passes the gap, no neck;
-8. a join zone from a ball to a via of its net on the board reads that ball as one the board already joins.
+7. a join zone from a ball to a via of its net on the board reads that ball as one the board already joins.
 """
 import contextlib
 import io
@@ -141,6 +145,24 @@ def gnd_of(pcb):
     return next(i for i, n in pcb.nets.items() if n.name == 'GND')
 
 
+def snapshot(R):
+    """the prepared array's state, as a reader of it sees it"""
+    return (sorted((L, sorted(v)) for L, v in R.free.items()), sorted((L, sorted(v)) for L, v in R.cut.items()),
+            sorted(R.site_ok), sorted(R.site_nets.items()), sorted((str(k), v) for k, v in R.resv.items.items()),
+            sorted((k, str(v)) for k, v in R.resv.match.items()), sorted(map(str, R.unserved0)), sorted(R.sup.items()),
+            sorted(R.cutout.items()), sorted(R.pat_of.items()))
+
+
+def lane_out(R, key):
+    """lane of its own `key` laid out of the array on its own, as the lattice's escape lays it"""
+    net, pds = R.others[key]
+    pl = R.pad_layer
+    r = FL.route(R, key, pds[0], net, LAYERS, pl, [l_ for l_ in LAYERS if l_ != pl], lambda L, p: 0.0, set())
+    if r is not None:
+        FL.put(R, key, r)
+    return r
+
+
 with tempfile.TemporaryDirectory() as td:
     pcb = parsed(td, board(), 'b.kicad_pcb')
     gnd = gnd_of(pcb)
@@ -151,41 +173,53 @@ with tempfile.TemporaryDirectory() as td:
         FL.DROP = True
     it0 = [it for it in R0.unserved0 if it[0] == gnd]
     grp = R0.groups[it0[0]][0] if it0 else []
+    key = next((k_ for k_ in R0.cutout if R0.others[k_][0] == gnd), None)
     check('1. the fixture, the drop off: the poured ball\'s group is a lane of its own',
-          len(it0) == 1 and any(R0.others[k_][0] == gnd for k_ in R0.cutout) and not R0.dropped, (it0, R0.cutout))
+          len(it0) == 1 and key is not None and not R0.dropped, (it0, R0.cutout))
 
     R = prepared(pcb)
     pl = R.pad_layer
-    plan = R.drop_plans[0] if R.drop_plans else None
-    check('2. the drop on: the group dropped, no lane of its own, its item out of the matching; its way on the pads\' '
-          'layer from a ball of the group to its via',
-          plan is not None and set(R.dropped) == set(grp) and not any(R.others[k_][0] == gnd for k_ in R.cutout)
-          and not any(it[0] == gnd for it in R.unserved0) and it0 and it0[0] not in R.resv.items
-          and plan['pts'][0] in grp and plan['pts'][-1] == plan['via'], (R.dropped, plan))
+    plan = R.drop_plans[R.dropped[grp[0]]] if grp and grp[0] in R.dropped else None
     s = plan['via'] if plan else None
-    kept = set(R.resv.match)
-    near = kept | {(q[0] + a_, q[1] + c_) for q in kept for a_, c_ in R.vnear}
-    check('3. its via on its net\'s pour, on a site the step\'s via test passes, on no kept site and none too near one',
-          s is not None and R.on_plane(s, gnd) and R0.valid(s, gnd) and s not in near, s)
-    seated0 = {it for it in R0.resv.items if it not in set(R0.unserved0)}
-    seated = {it for it in R.resv.items if it not in set(R.unserved0)}
-    _v, _o, left = FL.serve(R)
-    check('4. the array serves it: its balls not among the plan\'s or the balls it cuts off; no item seated or ball '
-          'served without the drop lost',
-          not set(grp) & set(R.sup) and not set(grp) & FL.unserved(R) and not set(grp) & set(left)
-          and seated0 - set(it0) <= seated and FL.unserved(R) <= FL.unserved(R0), (sorted(seated0 - seated),
-                                                                                  sorted(FL.unserved(R) - FL.unserved(R0))))
-    other = next(n for n in pcb.nets if n not in (0, gnd))
-    check('5. its copper closed: its way\'s points to any lane\'s track, its via\'s site to another net\'s via',
-          plan is not None and not set(plan['pts'][1:]) & R.free[pl] and not R.valid(s, other), plan and sorted(
-              set(plan['pts'][1:]) & R.free[pl]))
+    near = set(R.resv.match) | {(q[0] + a_, q[1] + c_) for q in R.resv.match for a_, c_ in R.vnear}
+    check('2. PLANNED: the group\'s drop planned -- from a ball of the group on the pads\' layer to a via on its pour, '
+          'on a site the via test passes, on no kept site and none too near one -- and the array as without it',
+          plan is not None and set(R.dropped) == set(grp) and plan['pts'][0] in grp and plan['pts'][-1] == s
+          and R.on_plane(s, gnd) and R.valid(s, gnd) and s not in near and not R.drop_laid
+          and snapshot(R) == snapshot(R0), (plan, R.drop_laid))
+
+    other = next(k_ for k_ in R.cutout if k_ != key)
+    lane_out(R, key)
+    lane_out(R, other)
+    held = {k_: v_ for k_, v_ in R.routes.items() if k_ != key}
+    match0, cut0 = dict(R.resv.match), FL.unserved(R)
+    said, failed = FL.drop_local(R, pcb, RULES, LAYERS)
+    r1 = R.routes.get(key)
+    check('3. LOCAL: laid on the lanes as laid, the drop in the place of its lane of its own; every other way and '
+          'every kept site as it was, no ball the plan served cut off, its balls out of the plan\'s balls',
+          not failed and set(R.dropped) == set(R.drop_laid) == set(grp) and r1 is not None and r1.get('drop') and r1['via'] is not None
+          and R.on_plane(r1['via'], gnd) and {k_: v_ for k_, v_ in R.routes.items() if k_ != key} == held
+          and R.resv.match == match0 and not (FL.unserved(R) - cut0) and not set(grp) & set(R.sup), (said, failed))
+
+    FL.DROP_INTO[0] = True
+    try:
+        Ri = prepared(pcb)
+    finally:
+        FL.DROP_INTO[0] = False
+    pi = Ri.drop_plans[0] if Ri.drop_plans else None
+    check('4. PLANNED INTO the array: the group dropped as the array is prepared -- no lane of its own, its item out of '
+          'the matching, its way closed to any lane\'s track and its via\'s site to another net\'s via',
+          pi is not None and set(Ri.dropped) == set(Ri.drop_laid) == set(grp) and key not in Ri.cutout and it0[0] not in Ri.resv.items
+          and not set(pi['pts'][1:]) & Ri.free[pl] and not Ri.valid(pi['via'], next(n for n in pcb.nets if n not in (0, gnd))),
+          (Ri.dropped, sorted(Ri.cutout)))
 
     Rf = prepared(parsed(td, board(pour=False), 'far.kicad_pcb'))
-    off = [v_ for v_ in Rf.drop_off.values()]
-    check('6. a ball whose net has no pour within its reach keeps its lane of its own, its end off its pour reported',
-          not Rf.dropped and any(Rf.others[k_][0] == gnd for k_ in Rf.cutout) and set(Rf.drop_off) == set(grp)
-          and all(not v_['on_pour'] and not Rf.on_plane(v_['via'], gnd) and Rf.valid(v_['via'], gnd)
-                  and v_['pts'][0] in grp and v_['pts'][-1] == v_['via'] for v_ in off), (Rf.dropped, Rf.drop_off))
+    off = list(Rf.drop_off.values())
+    check('5. no pour within its reach: no drop planned, its lane of its own kept, its end off its pour reported',
+          not Rf.dropped and not Rf.drop_laid and any(Rf.others[k_][0] == gnd for k_ in Rf.cutout)
+          and set(Rf.drop_off) == set(grp) and all(not v_['on_pour'] and not Rf.on_plane(v_['via'], gnd)
+                                                    and Rf.valid(v_['via'], gnd) and v_['pts'][-1] == v_['via'] for v_ in off),
+          (Rf.dropped, Rf.drop_off))
 
     pad = next(p_ for p_ in pcb.footprints['U1'].pads if R.ball[p_.pad_number] == plan['pts'][0])
     room = min(2 * R.hx - pad.size_x, 2 * R.hy - pad.size_y) - 2 * RULES['clearance']
@@ -197,20 +231,20 @@ with tempfile.TemporaryDirectory() as td:
     finally:
         FL.strap_width = w0
     nk_off = FL.drop_plan(R0, pcb, RULES, gnd, pad, way, [], [])
-    check('7. NECK: past the room, the way\'s stretch from the ball a neck of the room\'s width, the rest track at the '
+    check('6. NECK: past the room, the way\'s stretch from the ball a neck of the room\'s width, the rest track at the '
           'rule width; within it, no neck',
           nk is not None and abs(nk['w'] - room) < 1e-9 and abs(nk['wr'] - room * 1.5) < 1e-9 and len(nk['zone']) >= 2
           and nk['zone'][0] == plan['pts'][0] and nk['zone'] + [b_ for _a, b_ in nk['tracks']] == plan['pts']
           and nk_off is not None and not nk_off['zone'], (nk, nk_off))
 
-    # (8: the drop written as a join zone to its via, the board read again)
+    # (7: the drop written as a join zone to its via, the board read again)
     import pour_join as pj
     outline = pj._outline(R, plan['pts'], room)
     vx, vy = R.xy(s)
     zt = pj._zone_text(pcb, gnd, pl, outline, RULES, room)
     vt = f'  (via (at {vx:.4f} {vy:.4f}) (size 0.45) (drill 0.3) (layers "F.Cu" "B.Cu") (net {gnd}))'
     Rj = prepared(parsed(td, board(join=zt + '\n' + vt), 'j.kicad_pcb'))
-    check('8. a join zone from a ball to a via of its net reads that ball as one the board already joins',
+    check('7. a join zone from a ball to a via of its net reads that ball as one the board already joins',
           pad.pad_number in Rj.served, sorted(Rj.served))
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')

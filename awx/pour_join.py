@@ -65,12 +65,13 @@ def neck(R, pad, rules):
 
 
 def _starving(R, plane_nets):
-    """the poured nets' balls the bare array gives no via place on their own pour and no strap or hang reaches:
-    [(ball, net)] -- with no copper at all (R.un0), or served by a via off their pour"""
+    """the poured nets' balls the bare array gives no via place on their own pour and no strap, hang or drop reaches
+    (a drop planned or laid, lattice_ends.drop): [(ball, net)] -- with no copper at all (R.un0), or served by a via
+    off their pour"""
     net_of = {R.ball[p.pad_number]: p.net_id for p in R.pads}
     out = []
     for b, net in sorted(net_of.items()):
-        if net not in plane_nets or b in R.hung or b in R.pour_joined:
+        if net not in plane_nets or b in R.hung or b in R.pour_joined or b in (getattr(R, 'dropped', None) or ()):
             continue
         if b in R.un0 or (b in R.sup and b not in R.plane_need):
             out.append((b, net))
