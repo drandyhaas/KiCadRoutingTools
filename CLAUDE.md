@@ -991,7 +991,9 @@ pcb = parse_kicad_pcb('path/to/file.kicad_pcb')
   logo (relocated, as #146 has always done, and therefore not modelled). NPTH
   pads do not count. The perimeter is the segments; a FILLED shape's interior
   (`segment.graphic_ring`, #1181) is stamped by the obstacle map and graded by
-  check_drc, lifted only for the shape's one own-pad net (or a declared tie
+  check_drc (against the hole of its own part's pad as an accepted
+  `own-part-hole` row, a pair no pose can create or remove), lifted only for
+  the shape's one own-pad net (or a declared tie
   group), and a touching track or via grants net-tie copper its net but no
   other footprint's (KiCad gives that copper none). A generator that does not
   route on the map asks `check_drc.FilledCopperGate` (`filled_graphic_refusal`
