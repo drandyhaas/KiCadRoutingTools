@@ -366,8 +366,12 @@ def region_sizes(board, pcb, refs, sizes, log=print):
         m_ = part_rule_width_minimum(pcb, fp, None, run_rules.clearance, low)
         if m_ is not None and (floor is None or m_ > floor):
             floor = m_
+    # (THE RULES THAT ASK TWO KINDS OF NETS APART: held pair by pair, a table of the kinds' clearances -- pair_rules --
+    # and not by the group's one clearance, which a lane of one kind next to a lane of the other alone needs)
+    import pair_rules
+    pt = pair_rules.table(board, pcb, c)
     # (THE RULES THAT BIND THE GROUP'S NETS wherever they stand: the same sizes raised to them, net_rules)
-    nr = net_rules(board, pcb, refs, run_rules, c)
+    nr = net_rules(board, pcb, refs, run_rules, c, pairs=pt)
     raised = {}
     if nr['track'][0] > w + 1e-9:
         said.append(f".kicad_dru rule '{nr['track'][1]}': the bus's lanes and escapes are drawn at its track_width "
@@ -391,12 +395,21 @@ def region_sizes(board, pcb, refs, sizes, log=print):
             said.append(f".kicad_dru rule '{r_}': the bus's copper is {what_} at it, {cur_ or 0.0:g} -> {v_:g} mm")
             raised[key_] = v_
     via_floor = nr['via_floor']
+    pairs_path = None
+    if pt is not None:
+        pt = pair_rules.table(board, pcb, c)            # (at the group's clearance, as raised)
+    if pt is not None:
+        pairs_path = pair_rules.save(pt)
+        for ln in pt.describe():
+            said.append(f'.kicad_dru: two kinds of nets spaced pair by pair -- {ln}')
+        nr['not_obeyed'] += pair_rules.field_unheld(board, pcb, refs, pt, run_rules)
     for ln in nr['not_obeyed']:
         said.append(f".kicad_dru rule '{ln['rule']}': NOT obeyed by the bus step -- {ln['why']}")
     # (a track raised stands at the rule's minimum, the fab floor's where that is the higher)
     if w > narrow + 1e-9:
         floor = max(floor or 0.0, w)
-    if floor is None and c <= run_rules.clearance + 1e-9 and not raised and not via_floor and not nr['not_obeyed']:
+    if floor is None and c <= run_rules.clearance + 1e-9 and not raised and not via_floor and not nr['not_obeyed'] \
+            and pairs_path is None:
         for ln in said:             # (a region that could not be read: said, the sizes as they came)
             log(f'route_bus: {ln}')
         return sizes
@@ -410,7 +423,7 @@ def region_sizes(board, pcb, refs, sizes, log=print):
         if sizes.get('clearance_ceiling') is not None and sizes['clearance_ceiling'] < c:
             out['clearance_ceiling'] = c
     out[REGION] = dict(track_width=floor, asked=dict(sizes), rules=said, via=via_floor or None,
-                       not_obeyed=nr['not_obeyed'])
+                       not_obeyed=nr['not_obeyed'], **({'pairs': pairs_path} if pairs_path else {}))
     for ln in said:
         log(f'route_bus: {ln}')
     if step_sizes(out) != step_sizes(sizes) or floor is not None or via_floor:
@@ -466,7 +479,7 @@ def _sig_nets(dr, net_ids, names):
     return out
 
 
-def net_rules(board, pcb, refs, run_rules, clearance=0.0):
+def net_rules(board, pcb, refs, run_rules, clearance=0.0, pairs=None):
     """THE BOARD'S RULES FILE READ FOR A GROUP whose parts are `refs` (its source first) -- the rules that bind its
     nets wherever they stand, as py_router's resolver reads them (design_rules.DesignRules: KiCad's precedence, the
     last rule that matches the winner, an explicit custom rule below the board's minimum winning over it). Only a
@@ -486,6 +499,9 @@ def net_rules(board, pcb, refs, run_rules, clearance=0.0):
                   clearance (the largest of the run's, the bus nets' rule's and `clearance`, a rule region's); a
                   kind the step does not hold (HELD_KINDS) -- a via count, a track angle, a length; a `disallow` of
                   a track or a through via; a condition the resolver cannot read and no rule region holds}.
+    `pairs` (pair_rules.PairTable): the rules that ask two KINDS of nets apart are its, held pair by pair -- the
+    group's one clearance is the largest a rule sets between two bus nets of ONE kind, and such a rule is not named
+    for what the one clearance cannot hold.
     The nets on the parts are read by signature (_sig_nets: nets no rule tells apart, two of each)"""
     import itertools
     from design_rules import DesignRules, rule_may_match
@@ -536,6 +552,8 @@ def net_rules(board, pcb, refs, run_rules, clearance=0.0):
     c_best, h_best = (0.0, None), (0.0, None)
     reps = [n for ns in sig_bus.values() for n in ns]
     for a, b in itertools.combinations(reps, 2):
+        if pairs is not None and pairs.kind(names.get(a)) != pairs.kind(names.get(b)):
+            continue        # (two kinds: the pair table's, pair_rules)
         for L in layered('clearance'):
             for ta, tb in pair_items:
                 c_ = dr.resolve_for_copper('clearance', dr.item_for_net(a, ta, L), dr.item_for_net(b, tb, L), L)
@@ -627,7 +645,9 @@ def net_rules(board, pcb, refs, run_rules, clearance=0.0):
                                + ([f'disallow {"/".join(dis)}: the step lays them'] if dis else [])))
             continue
         cmin = (r_.constraints.get('clearance') or {}).get('min')
-        if cmin is not None and float(cmin) > C + 1e-9:
+        held_ = pairs is not None and any(r_.name == rn_ for t_ in pairs.rules.values() for row_ in t_
+                                          for rn_ in row_)
+        if cmin is not None and float(cmin) > C + 1e-9 and not held_:
             # (a clearance above the group's one: named where it binds the group's copper against another's, the
             # resolver agreeing that it is the rule that wins there)
             hit = pair_of(r_, lambda a, b, L: (lambda c_: c_.min_rule == r_.name and c_.min > C + 1e-9)(
@@ -1413,6 +1433,9 @@ def held_rules(run_rules, sizes):
     for k_, f_ in (('via_diameter', 'via_floor'), ('via_drill', 'drill_floor'), ('annular', 'ring_floor')):
         if (reg.get('via') or {}).get(k_):
             held[f_] = float(reg['via'][k_])
+    if reg.get('pairs'):
+        # (the kinds of nets the board's rules space apart, pair by pair: pair_rules, rules.pair_view)
+        held['pairs'] = reg['pairs']
     return dataclasses.replace(run_rules, **held) if held else run_rules
 
 

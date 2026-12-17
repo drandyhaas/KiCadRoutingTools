@@ -517,6 +517,27 @@ def _claim(cd, start):
         return False
 
 
+def kinds_priced(opts, copper_of, rivals, kinds_clash, no_end):
+    """AN END'S OPTIONS PRICED FOR THE CLASH OF TWO KINDS OF NETS IT WOULD CAUSE (choose_berths): `opts` [(price, ...)]
+    the end's options, cheapest first; `copper_of(opt)` an option's copper; `rivals` [(end, [(price, copper)])] each end
+    of the other kind with its options clear of the board, cheapest first; `kinds_clash(copper, end, copper_j)` whether
+    the pair's extra alone makes the two clash. Each option dearer by what it costs every rival: the price of the
+    rival's cheapest option it leaves clear, less the price of its cheapest -- so the end that causes a clash pays for
+    it, as any end pays for its own way, and not the ends it would meet. Never past an end at all (`no_end`): a lane with
+    ends to take takes one. Returns the options so priced, cheapest first (the order kept among equals)"""
+    out = []
+    for o in opts:
+        cu = copper_of(o)
+        pen = 0.0
+        for j, cj in rivals:
+            if not cj:
+                continue
+            free = next((c_j for c_j, cu_j in cj if not kinds_clash(cu, j, cu_j)), no_end)
+            pen += free - cj[0][0]
+        out.append((min(o[0] + pen, max(o[0], no_end - 1.0)),) + tuple(o[1:]))
+    return sorted(out, key=lambda t_: t_[0])
+
+
 def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, laid=None, keep=None, far=(), prev=None,
            claim=None):
     """one laying of the group's ends (solve): `ban` {(x, y): net} the points no via of another net may stand on;
@@ -546,7 +567,22 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
     Bp = parse_kicad_pcb(board)
     caps = {f[:-9]: pickle.load(open(os.path.join(cap_dir, f), 'rb')) for f in sorted(os.listdir(cap_dir)) if f.endswith('.ends.pkl')}
     env = next(iter(caps.values()))['env']
-    rules = {k_: float(v) for k_, v in (kv.split('=') for kv in env['AWX_RULES'].split())}
+    # (the run's numbers; the pair table's file, rules.Rules.pairs, is the lanes' and not the lattice's: the field is laid
+    # at one clearance, pair_rules.field_boxes)
+    rules = {k_: float(v) for k_, v in (kv.split('=', 1) for kv in env['AWX_RULES'].split()) if k_ != 'pairs'}
+    # (...and the pair table, where the board's rules space two kinds of nets apart: two row-part ends of two kinds
+    # held its extra farther apart, choose_berths -- a row part stands in no ball field. None: every pair at `clr`)
+    from urllib.parse import unquote
+    import types as _types
+    import pair_rules as _pr
+    PAIRS_ = _pr.pair_view(_types.SimpleNamespace(pairs=next((unquote(kv.split('=', 1)[1]) for kv in
+                                                                env['AWX_RULES'].split() if kv.startswith('pairs=')),
+                                                               None)))
+    NET_NAME_ = {i_: n_.name for i_, n_ in Bp.nets.items()} if PAIRS_ is not None else {}
+
+    def pair_extra(n1, n2, t1='track', t2='track'):
+        """what the board's rules ask between copper of nets n1 and n2 (ids) over the run's clearance"""
+        return PAIRS_.delta(NET_NAME_.get(n1, ''), NET_NAME_.get(n2, ''), t1, t2) if PAIRS_ is not None else 0.0
     layers = env['ROUTE_LAYERS'].split(',')
     t0 = time.time()
     same = lambda pad: next(q for q in Bp.footprints[pad.component_ref].pads if q.pad_number == pad.pad_number)
@@ -2066,6 +2102,8 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
         # (the widest bar _clash2 holds two ends' copper to: two ends whose boxes stand farther apart than it are clear
         # of each other, and are not measured track by track)
         far_ = max(via_s + clr, via_s / 2 + clr + trk_l / 2 + hug_, trk_l + clr + hug_) + 1e-6
+        if PAIRS_ is not None:
+            far_ += PAIRS_.largest()
 
         def box(tr, via):
             """the box an end's copper stands in -- its tracks' ends, its via; () where it has none"""
@@ -2088,23 +2126,28 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                 bx2 = box(tr2, via2)
                 if not bx or not bx2 or bx2[0] - bx[2] > far_ or bx[0] - bx2[2] > far_ or bx2[1] - bx[3] > far_ or bx[1] - bx2[3] > far_:
                     continue
-                if _clash2(tr, via, tr2, via2):
+                if _clash2(tr, via, tr2, via2, net, net2):
                     hit.append(k2)
             return hit
 
-        def _clash2(tr, via, tr2, via2):
+        def _clash2(tr, via, tr2, via2, net=None, net2=None):
             # (at the bar the lanes' route's own audit holds an end to -- the hug clearance and half a grid step
             # off the grid, plan_audit's static and pitch bars -- not the bare rule: a stub 9 um short of it between
             # two neighbours' vias was "ends crowded", no solve's to move)
             # (...two vias at the rule itself: a row of pads 0.4 mm apart takes a 0.3 via each at 0.09, and held
             # wider every second pad of a connector's far row lost its escape and took the stub turned away)
-            if via is not None and via2 is not None and math.hypot(via[0] - via2[0], via[1] - via2[1]) < via_s + clr - 1e-6:
+            # (two kinds of nets the board's rules space apart: each bar the rule's extra over the clearance, pair_extra)
+            xvv = xtv = xvt = xtt = 0.0
+            if PAIRS_ is not None and net is not None and net2 is not None:
+                xvv, xtv = pair_extra(net, net2, 'via', 'via'), pair_extra(net2, net, 'track', 'via')
+                xvt, xtt = pair_extra(net, net2, 'track', 'via'), pair_extra(net, net2)
+            if via is not None and via2 is not None and math.hypot(via[0] - via2[0], via[1] - via2[1]) < via_s + clr + xvv - 1e-6:
                 return True
-            if via is not None and any(FL.seg_dist(via, a_, b_) < via_s / 2 + clr + trk_l / 2 + hug_ - 1e-6 for a_, b_, _L in tr2):
+            if via is not None and any(FL.seg_dist(via, a_, b_) < via_s / 2 + clr + trk_l / 2 + hug_ + xtv - 1e-6 for a_, b_, _L in tr2):
                 return True
-            if via2 is not None and any(FL.seg_dist(via2, a_, b_) < via_s / 2 + clr + trk_l / 2 + hug_ - 1e-6 for a_, b_, _L in tr):
+            if via2 is not None and any(FL.seg_dist(via2, a_, b_) < via_s / 2 + clr + trk_l / 2 + hug_ + xvt - 1e-6 for a_, b_, _L in tr):
                 return True
-            if any(L1 == L2 and seg_seg(a_, b_, c_, d_) < trk_l + clr + hug_ - 1e-6 for a_, b_, L1 in tr for c_, d_, L2 in tr2):
+            if any(L1 == L2 and seg_seg(a_, b_, c_, d_) < trk_l + clr + hug_ + xtt - 1e-6 for a_, b_, L1 in tr for c_, d_, L2 in tr2):
                 return True
             return False
 
@@ -2262,6 +2305,33 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                 cu_ = copper(k, i_, m, L)
                 berth_ok[(k, id(m), L)] = not static_clash(*cu_, nid[k]) and not place_clash(*cu_, nid[k])
             return berth_ok[(k, id(m), L)]
+
+        # (TWO KINDS OF NETS THE BOARD'S RULES SPACE APART -- PAIRS_ -- AT A ROW PART: a clash the pair's extra alone
+        # makes, two ends clear of each other at the run's own clearance, is a matter between BOTH ends, answered at the
+        # least cost. Each end is priced dearer by what it costs the lanes of the other kind: for each, the price of
+        # its cheapest end clear of this one less the price of its cheapest end. So the end that keeps the other kind's
+        # ends off their cheapest pays for it, as any end pays for its own way, and not the ends it would meet -- one
+        # ordinary lane's run along a row is priced at every end of the other kind it would turn away)
+        def kind_clash(k, tr, via, j, trj, vj):
+            return (nid[k] != nid[j] and _clash2(tr, via, trj, vj, nid[k], nid[j])
+                    and not _clash2(tr, via, trj, vj))
+
+        def kind_priced(k, opts):
+            if PAIRS_ is None or not opts:
+                return opts
+            others = [j for j in mine if j != k and j in raw_of and (
+                pair_extra(nid[k], nid[j]) or pair_extra(nid[k], nid[j], 'via', 'via')
+                or pair_extra(nid[k], nid[j], 'track', 'via') or pair_extra(nid[j], nid[k], 'track', 'via'))]
+            if not others:
+                return opts
+            rivals = [(j, [(c_j, copper(j, i_j, m_j, L_j)) for c_j, i_j, m_j, L_j in raw_of[j][1]
+                           if static_ok(j, i_j, m_j, L_j)]) for j in others]
+            return kinds_priced(opts, lambda o_: copper(k, *o_[1:]), rivals,
+                                lambda cu_, j, cu_j: kind_clash(k, cu_[0], cu_[1], j, cu_j[0], cu_j[1]), NO_END)
+
+        if PAIRS_ is not None:
+            raw_of = dict(opt_of)
+            opt_of = {k: (opt_of[k][0], kind_priced(k, opt_of[k][1])) for k in order}
 
         def put(k, c_, m, L, tr, via):
             berth[k] = {'move': m, 'layer': L, 'tracks': tr, 'via': via, 'exit': to_board(bus, m.exit_pt)}
@@ -2458,6 +2528,10 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
             for k_ in ks:
                 drop(k_)
                 opt_of[k_] = options(k_)
+            if PAIRS_ is not None:
+                raw_of.update({k_: opt_of[k_] for k_ in ks})
+                for k_ in ks:
+                    opt_of[k_] = (opt_of[k_][0], kind_priced(k_, opt_of[k_][1]))
             for k_ in sorted(ks, key=order.index):
                 take(k_)
             pairs_by_via(among=ks)

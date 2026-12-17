@@ -198,6 +198,10 @@ class Rules:
     via_floor: float = 0.0
     drill_floor: float = 0.0
     ring_floor: float = 0.0
+    #: THE PAIR TABLE's file (pair_rules.PairTable as JSON: route_bus.region_sizes writes it), where the board's rules
+    #: ask a pair of kinds of nets' copper more than `clearance` -- pair_rules.pair_view reads it. None: every pair of
+    #: nets at `clearance`, the chain as it was
+    pairs: str = None
     source: str = 'awx/rules.py constants'
     notes: tuple = ()
 
@@ -363,9 +367,10 @@ def rung_floors(rules=None):
 
 
 def as_setting(rules):
-    """``rules`` as the value of SETTING."""
+    """``rules`` as the value of SETTING (and the pair table's file, where there is one: `pairs`)."""
+    from urllib.parse import quote
     return ' '.join(f'{k}={"none" if getattr(rules, k) is None else repr(float(getattr(rules, k)))}'
-                    for k in _NUMBERS)
+                    for k in _NUMBERS) + (f' pairs={quote(rules.pairs)}' if getattr(rules, 'pairs', None) else '')
 
 
 def supplied():
@@ -376,6 +381,10 @@ def supplied():
     d = {}
     for tok in raw.split():
         k, v = tok.split('=', 1)
+        if k == 'pairs':
+            from urllib.parse import unquote
+            d[k] = unquote(v)
+            continue
         if k not in _NUMBERS:
             raise ValueError(f'{SETTING}: no rule {k!r}')
         d[k] = None if v == 'none' else float(v)
