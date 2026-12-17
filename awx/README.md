@@ -4582,6 +4582,46 @@ all (`region_sizes` returns the very sizes before it parses anything, and
 `rule_widths` the very tracks), so it is routed exactly as before
 (`tests/test_622_bus_board_rules.py`).
 
+**A rule that asks two KINDS of nets apart is held pair by pair**
+(`pair_rules.py`). A rules file may keep one net class's tracks a larger
+distance off the other classes' tracks; the group's one clearance at that
+distance spaced every lane of the group at it, about 2.8 times the room.
+The step reads, by py_router's own resolver, a PAIR TABLE (`pair_rules.table`):
+the clearance between a track or via of one kind and one of another, the
+kinds the classes of nets no clearance rule tells apart, each entry the larger
+of the step's clearance and the custom rule's value. None where no pair is
+asked more -- every board whose rules bind no pair differently runs as before,
+its rules setting the same string. The group's one clearance is then the
+largest a rule sets between two bus nets of ONE kind (`net_rules`'
+`pairs`), and the table rides in the run's rules to every stage
+(`Rules.pairs`, `pair_rules.pair_view`): the geometry's pitch rows
+(`whole_geo`, `whole_embed`, `whole_polish`) stand two neighbouring lanes of
+two kinds the rule's extra farther apart past their ends' terminal zones,
+the snap keeps a placed lane and a static track of another kind that much
+farther off a lane's track cells (`whole_snap`), the coupled solve between
+buses couples two kinds' lanes within the rule's reach (`whole_joint`), and
+the crossing solve takes the extra off a gap's room once for each change of
+kind in the bus's order wherever lanes of two kinds pass it together
+(`whole_solve`'s part gates: the conservative form). Each of these holds the
+pair outside the ball fields' boxes only (`pair_rules.field_boxes`).
+
+At a row part the two kinds meet at the ends. A clash the pair's extra alone
+makes -- two ends clear of each other at the run's own clearance -- is a
+matter between both ends, answered at the least cost: each end of the
+chooser (`lattice_group.choose_berths`) is priced dearer by what it costs
+the ends of the other kind, for each the price of its cheapest end clear of
+this one less the price of its cheapest (`kinds_priced`), never past an end
+at all. So one ordinary lane whose run along a two-row part's strip would
+keep the other row's stubs off their ends pays for it, and takes its other
+way, rather than every one of those ends turning from the source. Where the
+lanes must still share the strip, the menu offers lines placed from the rule
+values (`fanout_from_plan.row_pair_lines`, `escape_moves.Inward.pair_lines`):
+off the other row's stub ends by a track, the pair's clearance and the hair
+the chooser holds every end to (the hug over the clearance and half a grid
+step), each next line a track, the run's clearance and that hair on, none
+past the lane's own row's edge less a clearance and half a track. Without a
+pair table no line is offered and the menus are what they were.
+
 **Inside a ball field, the board's own exemption** (`pair_rules.escape_plan`,
 `stamp_text`). Two neighbouring balls' escapes cannot stand a larger
 clearance apart at a fine pitch. Where the board's rules lift it for tracks
@@ -4600,7 +4640,9 @@ the members counted in the step's summary (`escape_group`: the group, its
 rule, the tracks, the pieces split at an edge, per array). The gate is
 check_drc, which grades a grouped track with its groups as KiCad does
 (py_router's `PCBData.copper_groups`), so a lane that has not stepped apart
-by the box's edge is a violation and refused, never exempted further
+by the box's edge is a violation and refused, never exempted further. Where
+no group lifts such a rule, the field is laid at the one clearance and the
+rule is named, by its name, as not obeyed there (`pair_rules.field_unheld`)
 (`tests/test_622_bus_pair_clearance.py`).
 
 With nothing supplied, as on the benches:

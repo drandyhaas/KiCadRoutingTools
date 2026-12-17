@@ -16,8 +16,8 @@ was refused, and each rung of its escalation laid it again narrower and with sma
      own process is given them as the flags it already takes, and holds the minimums in its run's rules;
   3. a rule that binds none of the bus's nets raises nothing: the very sizes;
   4. no rules file: the very sizes, the board not read at all;
-  5. a rule the sizes cannot hold is named: a via count on the bus's nets, a clearance one pair of nets asks above
-     the group's one clearance;
+  5. a rule the sizes cannot hold is named: a via count on the bus's nets (a clearance one pair of nets asks above
+     the group's one clearance is held pair by pair instead, pair_rules: tests/test_622_bus_pair_clearance.py);
   6. each track a stage draws for a net -- a supply ball's stub, a strap -- at the width the rules bind ITS net to;
      a net no rule binds, and a board with no rules file, as drawn;
   7. the run's rules carry the via minimums to a stage in its own process, and the ladder a stage steps a via down
@@ -260,8 +260,9 @@ def named():
         g = rb.region_sizes(board, None, ['U1', 'U2'], SIZES, lambda *a_: said.append(' '.join(map(str, a_))))
         got = {x['rule']: x for x in (g.get(rb.REGION) or {}).get('not_obeyed') or ()}
         ok('vias' in got and got['vias']['kind'] == 'via_count', f'a via count on the bus\'s nets: {sorted(got)}')
-        ok('apart' in got and got['apart']['kind'] == 'clearance',
-           f'a clearance one pair of nets asks above the group\'s one: {got.get("apart")}')
+        ok('apart' not in got and bool((g.get(rb.REGION) or {}).get('pairs')),
+           f'a clearance one pair of nets asks above the group\'s one: held pair by pair, the pair table\'s '
+           f'(pair_rules), not named: {got.get("apart")}')
         ok('far' not in got, 'a rule that binds none of the group\'s copper is not named')
         ok(_resolved(board, g).clearance == MIN_C, f'the pair\'s clearance does not raise the group\'s: '
                                                    f'{_resolved(board, g).clearance}')

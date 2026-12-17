@@ -90,6 +90,48 @@ DST_STREET = 2
 from escape_moves import DIRS, LAYERS  # noqa: E402,F401  -- ONE source
 
 
+# THE BOARD'S RULES THAT SPACE TWO KINDS OF NETS APART (pair_rules.pair_view, read when a menu is built: None, the
+# menus as they were)
+import pair_rules as _pr  # noqa: E402
+
+
+def row_pair_lines(fp, pad, name, pv):
+    """THE LINES ALONG A TWO-ROW PART'S STRIP the board's rules place for the lane of net `name` from `pad` (escape_moves.
+    Inward.pair_lines): where the other row holds pins of nets the rules space wider from this one's (PAIRS_), its stubs
+    into the strip end where its vias stand (their inner ends, a via's half and the clearance in: Inward's reach), and
+    a run of this lane is held off those ends by a track and the pair's clearance -- and the hair the ends' chooser
+    holds every end to over the rule (lattice_group.choose_berths' bar: the hug over the clearance and half a grid step
+    off the grid). The first line there; each next a track, the run's own clearance and that hair beyond it; none
+    nearer this pad's own row than its inner end less a clearance and half a track. () where the part is not two rows across its strip or no pin of the other row asks more. `pv`: the
+    run's pair table"""
+    pads = [q for q in fp.pads if q.pad_type != 'np_thru_hole']
+    for ax in (0, 1):
+        across = sorted({round((q.global_x, q.global_y)[ax], 3) for q in pads})
+        if len(across) == 2:
+            break
+    else:
+        return ()
+    me = round((pad.global_x, pad.global_y)[ax], 3)
+    other = [q for q in pads if round((q.global_x, q.global_y)[ax], 3) != me]
+    if not other:
+        return ()
+    extra = max([pv.delta(name, q.net_name) for q in other if q.net_id and q.net_name] or [0.0])
+    if extra <= 0.0:
+        return ()
+    sign = 1.0 if me > (other[0].global_x, other[0].global_y)[ax] else -1.0      # (toward this pad's row)
+    half = lambda q: (q.size_x, q.size_y)[ax] / 2                                           # noqa: E731
+    o_edge = (max if sign > 0 else min)((q.global_x, q.global_y)[ax] + sign * half(q) for q in other)
+    stub_end = o_edge + sign * (te.VIA_SIZE / 2 + sr.FAN_CLEAR)
+    own_edge = (pad.global_x, pad.global_y)[ax] - sign * half(pad)
+    bound = own_edge - sign * (sr.FAN_TRACK / 2 + sr.FAN_CLEAR)
+    hair = _rules.HUG_OVER + _rules.active().grid / 2
+    out, line = [], stub_end + sign * (sr.FAN_TRACK + sr.FAN_CLEAR + extra + hair)
+    while (bound - line) * sign >= -1e-9:
+        out.append(round(line, 6))
+        line += sign * (sr.FAN_TRACK + sr.FAN_CLEAR + hair)
+    return tuple(out)
+
+
 def copy_pro(src_board, dst_board):
     # every sibling: the project, and the .kicad_dru's per-layer rules (#498) a bus step on inner layers must keep
     from copy_board import copy_siblings
@@ -300,7 +342,9 @@ def plan_state(pcb, names, banned=frozenset(), pair_room=None):
         # (the ends: a row part's pad also berths on a via inside the part, its lane out by the face toward the
         # source)
         iw_ = em.Inward(toward, te.VIA_SIZE, sr.FAN_CLEAR, sr.FAN_TRACK, inner_runs, along=DST_ALONG,
-                        along_pitch=te.MINP, turned=em.turned_from(fp, _sc, pcb)) \
+                        along_pitch=te.MINP, turned=em.turned_from(fp, _sc, pcb),
+                        **({'pair_lines': row_pair_lines(fp, pad, net.name, _pr.pair_view())}
+                           if _pr.pair_view() is not None else {})) \
             if em.row_part(fp) else None
         # (a plated through-hole pin stands on every layer: its escapes on the inner signal layers too)
         def dst_moves(run_layers=inner_runs if em.through_pin(pad) else ()):

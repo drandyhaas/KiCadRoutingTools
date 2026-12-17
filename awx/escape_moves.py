@@ -230,6 +230,9 @@ class Inward:
     along_pitch: float = 0.0        # ...their pitch: the exits' (the route plans lanes no closer at their ends)
     turned: bool = False            # a ONE-ROW part turned from the source (turned_from): its strip runs into its body,
                                     # and a pad a via fits in takes one
+    pair_lines: Sequence[float] = ()  # further lines ALONG the strip, each a coordinate across the rows, placed from the
+                                    # board's rules where a lane of one kind passes the other row's stubs of another
+                                    # (fanout_from_plan.row_pair_lines): offered beside the lanes `along` lays
 
 
 TURNED_COS = -0.3              # a one-row part is TURNED FROM a point past this cosine (the point clearly behind it)
@@ -548,6 +551,19 @@ def _row_inward(pad, grid: Grid, d: str, home: str, others: Sequence[str], clear
             j = (tin[0] + di[0] * depth, tin[1] + di[1] * depth)
             if mid is not None and (j[ax] - mid) * di[ax] > 1e-9:
                 break
+            e = (j[0], fe[1]) if ax == 0 else (fe[0], j[1])
+            if clear(tin, j, home) and clear(j, e, home):
+                out.append(Move(net, 'surface', f, home, e, 0, [((px, py), j, home), (j, e, home)], inner=1))
+        # (...and the lines the board's rules place where this pad's lane passes the other row's stubs of another kind:
+        # pair_lines, each in the pad's own half of the strip and a lane's room off its inner end)
+        laid_ = [lane + k * pitch_l for k in range(iw.along)]
+        for line in iw.pair_lines:
+            depth = (line - tin[ax]) * di[ax]
+            if depth < lane - 1e-9 or any(abs(depth - d_) < 1e-6 for d_ in laid_):
+                continue
+            j = (tin[0] + di[0] * depth, tin[1] + di[1] * depth)
+            if mid is not None and (j[ax] - mid) * di[ax] > 1e-9:
+                continue
             e = (j[0], fe[1]) if ax == 0 else (fe[0], j[1])
             if clear(tin, j, home) and clear(j, e, home):
                 out.append(Move(net, 'surface', f, home, e, 0, [((px, py), j, home), (j, e, home)], inner=1))
