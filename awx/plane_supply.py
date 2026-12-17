@@ -5,11 +5,14 @@ beside the ball that stands on the net's pour, a strap along a row or a column t
 diagonal strap (hang) -- planned ONCE on the bare array (lattice_ends.prepare, then serve), before any lane is laid.
 A poured ball that plan leaves without a via on its pour ships on no pour, or is cut off, whatever the lanes do.
 This module asks that plan of a board whose pours are drawn and nothing routed -- the planes step's board -- at the
-sizes the bus step will route at, and returns what it answers, ball by ball, and the places a via of the ball's net
-can stand near it with the net whose pour lies over each. It is the step's own reading (the same Array, prepare and
-serve the group's lattice runs), not a model of it: no lane is routed, no CP-SAT model is built.
+sizes the bus step will route at and at each rung of its escalation below them, and returns what it answers, ball
+by ball, and the places a via of the ball's net can stand near it with the net whose pour lies over each. It is the
+step's own reading (the same Array, prepare and serve the group's lattice runs), not a model of it: no lane is
+routed, no CP-SAT model is built.
 
-`read(board, sizes)`; `python3 awx/plane_supply.py BOARD [--via-size V --via-drill D ...]` prints it."""
+`read(board, sizes)`; `python3 awx/plane_supply.py BOARD [--via-size V --via-drill D ...]` prints it. It installs
+the step's rules and escalation policy as the step's own process does: a caller that routes afterwards runs it in a
+process of its own (autoroute does). `tally` and `seed_places` read its answer; they import nothing of the step's."""
 import collections
 import contextlib
 import io
@@ -23,15 +26,17 @@ for _p in (HERE, os.path.join(HERE, '..', 'py_router')):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-#: HOW A BALL IS SERVED, as the step's plan reads it. The first four are a ball dropped to its own pour; the rest are
-#: not, each for the reason it names
-SERVED = ('via', 'strap', 'hung', 'board')
-#: (via: a via on a place beside it, or in its pad, on its net's pour; strap: a strap along a row or a column to a ball
-#: of its net served so; hung: a diagonal strap to one; board: copper the board already carries joins it)
-#: off pour: every place a via of its net can stand beside its group stands on no pour of its net -- the step takes it
-#: for a signal's ball, a via for a track to reach; no place: the bare array gives its group no via place at all --
-#: the step sends it out on a lane of its own; cut off: its group has places, but the plan gives none of them a via
-#: (another via too near each)
+#: HOW A BALL IS SERVED, as the step's plan reads it: its planned copper ends at a via place that stands on its
+#: net's pour (lattice_ends.prepare's on_plane, the step's own gate) -- a via beside it or in its pad (via); a strap
+#: along a row or a column to a ball so served (strap); a diagonal strap to one (hung); a lane of its own out of the
+#: array to such a place (lane); its drop -- a way on the pads' layer to a via of its net on its pour, inside the
+#: array or at its edge, which prepare gives a ball the bare array leaves no via place (drop); or the board's own
+#: copper already joins it (board)
+SERVED = ('via', 'strap', 'hung', 'lane', 'drop', 'board')
+#: ...AND WHY ONE IS NOT: off pour -- its copper ends at a via place, or its group's every place stands, off its net's
+#: pour (the step takes it for a signal's ball, a via for a track to reach); no place -- the bare array gives its
+#: group no via place at all (the step sends it out on a lane of its own, which ends at no place on its pour); cut off
+#: -- its group has places on its pour, but the plan gives the ball none (another via too near each)
 NOT_SERVED = ('off pour', 'no place', 'cut off')
 
 
@@ -69,17 +74,19 @@ def _centre(fp):
 
 def read(board, sizes, buses=None, log=None):
     """WHAT THE BUS STEP'S SUPPLY PLAN ANSWERS on `board` -- its pours drawn, nothing routed -- at the step's `sizes`
-    (route_bus.SIZE_ARGS: what the chain passes it). Each group of buses (step_groups: the step's own, or of `buses`)
-    at its own sizes (route_bus.region_sizes, as _route_buses takes them), each ball array of the group prepared as
-    the group's lattice prepares it (lattice_group._solve: the tie vias' sites stood in on a destination array, the
-    bus nets' balls its lanes') and its supply planned on the bare array (lattice_ends.serve).
-    {'arrays': {ref: {'pitch', 'rules': the sizes it was read at, 'secs', 'said': what prepare printed, 'balls':
-    {pad number: {'net', 'how' (SERVED or NOT_SERVED), 'via': (x, y) of the via that serves it or None, 'on': the
-    ball a strap or a hang reaches, 'places': [(x, y, kind, stands, {layer: the net whose pour fills there})]}}}},
-    'secs'} -- every ball of a net with a pour on the board. A place is one of the ball's own (kind 'site' beside it,
-    'edge' straight off an outer ball, 'pad' in its pad) or, for a ball not served, one of the nearest on the
-    lattice's ring outside the balls ('ring'); `stands`: a via of its net may stand there (the step's own test), and
-    the layers are those its net pours on."""
+    (route_bus.SIZE_ARGS: what the chain passes it) and at each rung of its escalation below them. Each group of
+    buses (step_groups: the step's own, or of `buses`) at its own sizes (route_bus.region_sizes) and its own ladder
+    (route_bus._ladder), each ball array of the group prepared as the group's lattice prepares it (lattice_group._solve:
+    the tie vias' sites stood in on a destination array, the bus nets' balls its lanes') and its supply planned on the
+    bare array (lattice_ends.serve).
+    {'arrays': {ref: {'pitch', 'ladder': [one reading a rung, the step's sizes first: {'rung', 'rules', 'secs',
+    'said': what prepare printed, 'balls': {pad number: {'net', 'xy', 'how' (SERVED or NOT_SERVED), 'end': (x, y) where its
+    planned copper ends at a via place, or None, and 'end_by' the nets whose pour fills there, as a place's are; 'on':
+    the ball a strap or a hang reaches, 'places': [(x, y, kind,
+    stands, {layer: the net whose pour fills there})]}}}]}}, 'secs'} -- every ball of a net with a pour on the board. A
+    place is one of the ball's own (kind 'site' beside it, 'edge' straight off an outer ball, 'pad' in its pad) or, for a
+    ball not served, one of the nearest on the lattice's ring outside the balls ('ring'); `stands`: a via of its net may
+    stand there (the step's own test); the layers are those its net pours on (None: no pour, or a keep-out)."""
     import route_bus as rb
     import rules as _rules
     import awx_settings
@@ -91,28 +98,34 @@ def read(board, sizes, buses=None, log=None):
     groups = step_groups(pcb, board, sizes, buses)
     layers = (awx_settings.get('ROUTE_LAYERS') or rb.all_layers(pcb)).split(',')
     out = {'arrays': {}}
-    # (the rules the caller's process had, put back after: a group's are installed in the modules it reads, as the
+    # (the rules the caller's process had, put back after: each rung's are installed in the modules it reads, as the
     # step's own process installs its run's)
     had, had_active = _rules.ACTIVE, _rules.active()
     try:
         for refs, names in groups:
             with contextlib.redirect_stdout(io.StringIO()):
                 gs = rb.region_sizes(board, pcb, refs, sizes, log=lambda *a, **k: None)
-                run_rules = rb.resolve_rules(board, log=lambda *a, **k: None, **rb.step_sizes(gs))
-            rules = _rules_dict(run_rules)
-            with rb.step_policy(run_rules, settings={'ROUTE_LAYERS': ','.join(layers)}):
-                _rules.install(run_rules)
-                for ref in refs:
-                    if ref in out['arrays'] or ref not in pcb.footprints or not rb.is_array(pcb.footprints[ref]):
-                        continue
-                    t1 = time.time()
-                    said = io.StringIO()
-                    with contextlib.redirect_stdout(said):
-                        got = _array(pcb, ref, refs, names, layers, rules)
-                    got.update(rules={k: rules[k] for k in ('clearance', 'fan_track', 'via_size', 'via_drill')},
-                               secs=round(time.time() - t1, 2), said=said.getvalue().splitlines())
-                    out['arrays'][ref] = got
-                    say(f'  {ref}: {summary_line(got, pcb)} ({got["secs"]} s)')
+                run_rules, _policy, rungs = rb._ladder(board, gs)
+            for k, r_ in enumerate([run_rules] + list(rungs)):
+                rules = _rules_dict(r_)
+                with rb.step_policy(r_, settings={'ROUTE_LAYERS': ','.join(layers)}):
+                    _rules.install(r_)
+                    for ref in refs:
+                        if ref not in pcb.footprints or not rb.is_array(pcb.footprints[ref]):
+                            continue
+                        lad = out['arrays'].setdefault(ref, {'ladder': []})['ladder']
+                        if len(lad) > k:
+                            continue                # (an array of an earlier group)
+                        t1 = time.time()
+                        said = io.StringIO()
+                        with contextlib.redirect_stdout(said):
+                            got = _array(pcb, ref, refs, names, layers, rules)
+                        out['arrays'][ref]['pitch'] = got.pop('pitch')
+                        got.update(rung=k, rules={q: rules[q] for q in ('clearance', 'fan_track', 'via_size', 'via_drill')},
+                                   secs=round(time.time() - t1, 2), said=said.getvalue().splitlines())
+                        lad.append(got)
+                        say(f'  {ref}, rung {k} (via {rules["via_size"]:g}/{rules["via_drill"]:g}): '
+                            f'{summary_line(got)} ({got["secs"]} s)')
     finally:
         _rules.install(had_active)
         _rules.ACTIVE = had
@@ -121,13 +134,14 @@ def read(board, sizes, buses=None, log=None):
 
 
 def _array(pcb, ref, refs, names, layers, rules):
-    """one array's reading (read): prepared and planned as the group's lattice prepares and plans it"""
+    """one array's reading at one rung (read): prepared and planned as the group's lattice prepares and plans it"""
     import copy
     import lattice_array as RE
     import lattice_ends as FL
     import joint_escape as je
     import fanout_from_plan as ffp
     from coherent_nets import by_key
+    from obstacle_map import point_in_polygon
     fp = pcb.footprints[ref]
     src = refs[0]
     # (THE TIE VIAS' SITES on a destination array, stood in as its nets' vias -- lattice_group._solve: a bus net's ball
@@ -157,11 +171,10 @@ def _array(pcb, ref, refs, names, layers, rules):
     for L, zs in regions.items():
         for n, _pr, _poly in zs:
             poured[n].add(L)
-    from obstacle_map import point_in_polygon
 
     def owner(L, q, net):
         """the net whose pour fills at q on layer L, as on_own_plane reads it: the highest priority outline there --
-        its own where no other net's fills before it"""
+        its own where no other net's fills before it; None where none, or a keep-out forbids a pour"""
         best = None
         for n, pr, poly in regions.get(L, ()):
             if point_in_polygon(q[0], q[1], poly):
@@ -178,42 +191,58 @@ def _array(pcb, ref, refs, names, layers, rules):
     ring = [(i, j) for i in range(R.ni) for j in range(R.nj)
             if i < 2 * m or j < 2 * m or i > R.ni - 1 - 2 * m or j > R.nj - 1 - 2 * m]
     num = {R.ball[p.pad_number]: p for p in R.pads}
+    hung = R.hung                       # (prepare's diagonal straps: {ball: the ball it hangs on})
+    # (prepare's drops: {ball: its plan}, each to a via on its pour -- and, where no place on its pour can be reached,
+    # the nearest place a via of its net can stand, off its pour)
+    drops = {b: R.drop_plans[k] for b, k in R.dropped.items()}
+    drop_off = R.drop_off
     item_of = {b: it for it, (grp, _t) in R.groups.items() for b in grp}
     no_place = set(R.unserved0)
 
-    def served_on(b, seen=()):
-        """ball b's copper ends at a via on its pour: its own (its group's place on its pour, plane_need), a strap to a
-        ball whose does, or a hang on one"""
+    def end_of(b, seen=()):
+        """where ball b's planned copper ends: the via place its own, its strap's or its hang's chain reaches -- None
+        where the plan gives it none"""
         if b in seen:
-            return False
-        if b in R.hung:
-            return served_on(R.hung[b], seen + (b,))
-        if b not in own or b not in R.plane_need:
-            return False
-        t = own[b]
-        return R.is_site(b, t) or served_on(t, seen + (b,))
+            return None
+        if b in hung:
+            return end_of(hung[b], seen + (b,))
+        t = own.get(b)
+        if t is None:
+            return None
+        if t != b and t in num:
+            return end_of(t, seen + (b,))
+        return t
     balls = {}
     for b, p in sorted(num.items()):
         net = p.net_id
-        if not net or net not in plane_nets or (b not in R.sup and b not in R.hung and p.pad_number not in R.served):
+        if not net or net not in plane_nets or (b not in R.sup and b not in hung and b not in drops
+                                                 and b not in drop_off and p.pad_number not in R.served):
             continue
-        rec = {'net': name.get(net), 'via': None, 'on': None}
-        t = own.get(b)
+        rec = {'net': name.get(net), 'xy': (round(p.global_x, 4), round(p.global_y, 4)), 'end': None, 'on': None}
+        t = drops[b]['via'] if b in drops else drop_off[b]['via'] if b in drop_off else end_of(b)
+        if t is not None:
+            rec['end'] = tuple(round(v, 4) for v in R.xy(t))
+            rec['end_by'] = place(t, 'end', net)[4]
+        if b in hung:
+            rec['on'] = num[hung[b]].pad_number
+        elif own.get(b) is not None and own[b] != b and own[b] in num:
+            rec['on'] = num[own[b]].pad_number
         if p.pad_number in R.served:
             rec['how'] = 'board'
-        elif b in R.hung:
-            rec['how'], rec['on'] = ('hung' if served_on(b) else 'cut off'), num[R.hung[b]].pad_number
-        elif item_of.get(b) in no_place:
-            rec['how'] = 'no place'
-        elif b not in R.plane_need:
+        elif b in drops:
+            rec['how'] = 'drop'
+        elif b in drop_off:
+            rec['how'] = 'off pour'             # (its drop's nearest place stands off its pour: a pour's to serve)
+            rec['drop_off'] = True
+        elif t is not None and R.on_plane(t, net):
+            rec['how'] = ('hung' if b in hung else 'strap' if rec['on'] else
+                          'via' if t == b or R.is_site(b, t) else 'lane')
+        elif t is not None or b not in R.plane_need and item_of.get(b) not in no_place:
             rec['how'] = 'off pour'
-            rec['via'] = R.xy(t) if t is not None and R.is_site(b, t) else None
-        elif t is None or not served_on(b):
-            rec['how'] = 'cut off'
-        elif R.is_site(b, t):
-            rec['how'], rec['via'] = 'via', R.xy(t)
+        elif item_of.get(b) in no_place and b not in hung:
+            rec['how'] = 'no place'
         else:
-            rec['how'], rec['on'] = 'strap', num[t].pad_number
+            rec['how'] = 'cut off'
         kinds = [(s, 'site') for s in FL.sites_of(R, b)[:4]] + [(s, 'edge') for s in FL.sites_of(R, b)[4:]] \
             + ([(b, 'pad')] if b in R.inpad else [])
         rec['places'] = [place(s, k, net) for s, k in kinds]
@@ -230,13 +259,101 @@ def _array(pcb, ref, refs, names, layers, rules):
     return {'pitch': R.pt, 'balls': balls}
 
 
-def summary_line(got, pcb=None):
-    """one array's reading in a line: how its poured balls are served, and those that are not"""
+def summary_line(got):
+    """one array's reading at one rung in a line: how its poured balls are served, and those that are not"""
     c = collections.Counter(r['how'] for r in got['balls'].values())
     bad = [f'{k} ({r["net"]}, {r["how"]})' for k, r in sorted(got['balls'].items()) if r['how'] in NOT_SERVED]
     return (f'{sum(c[k] for k in SERVED)} of {len(got["balls"])} poured balls served ('
             + ', '.join(f'{c[k]} {k}' for k in SERVED + NOT_SERVED if c[k]) + ')'
             + (': not ' + ', '.join(bad) if bad else ''))
+
+
+def rungs_of(got):
+    """how many rungs `got` (read's) was read at: its longest array's ladder"""
+    return max((len(a['ladder']) for a in got['arrays'].values()), default=0)
+
+
+def at_rung(got, k):
+    """{'REF.PAD': ball record} of every array at rung k -- an array whose ladder is shorter at its last rung"""
+    return {f'{ref}.{n}': r for ref, a in got['arrays'].items() if a['ladder']
+            for n, r in a['ladder'][min(k, len(a['ladder']) - 1)]['balls'].items()}
+
+
+def _own_on(r):
+    """ball record r's own places a via of its net stands on, on its net's pour"""
+    return [(x, y) for x, y, kind, st, by in r['places'] if kind != 'ring' and st and r['net'] in by.values()]
+
+
+def tally(got, nets):
+    """THE STEP'S ANSWER AS A COUNT, for the balls of `nets` (names): per rung, the step's sizes first, (served, balls,
+    places -- each served ball's own places a via stands on on its pour, summed --, [('REF.PAD', net, how)] not
+    served)"""
+    out = []
+    for k in range(rungs_of(got)):
+        bs = {key: r for key, r in at_rung(got, k).items() if r['net'] in nets}
+        ok = [r for r in bs.values() if r['how'] in SERVED]
+        out.append((len(ok), len(bs), sum(len(_own_on(r)) for r in ok),
+                    sorted((key, r['net'], r['how']) for key, r in bs.items() if r['how'] not in SERVED)))
+    return out
+
+
+def seed_places(got, nets, tried=()):
+    """WHERE A POUR WOULD SERVE A BALL THE STEP LEAVES OFF IT: for each ball of `nets` the step's plan does not serve at
+    some rung (the step's sizes first), its first place that is
+    - the place its planned copper ends at (an off-pour ball's via, a strap's or a hang's, a lane of its own's end),
+      else a place of its own beside it that a via of its net stands on;
+    - off its net's pour on a layer its net pours on, where ANOTHER net's pour fills (the net to give way there; never
+      a keep-out, never no pour);
+    - no other net's ball's planned via, and not the last of a ball's own places on its pour that a via stands on;
+    - not in `tried` ({(net, x, y)}).
+    A ball cut off by its neighbours' vias is not a pour's to serve; nor is a ball the array gives no place whose
+    lane's end the step does not plan: the end it plans is the place a pour would serve it at. {'REF.PAD': (net,
+    layer, (x, y), the net that gives way)} -- and {'REF.PAD': why no place} of the rest, the reason at the first rung
+    it is not served"""
+    seeds, left = {}, {}
+    for k in range(rungs_of(got)):
+        bs = at_rung(got, k)
+        taken_by = {tuple(r['end']): r['net'] for r in bs.values() if r['how'] in SERVED and r['end']}
+        last = collections.Counter()
+        for r in bs.values():
+            if r['how'] in SERVED:
+                on = _own_on(r)
+                if len(on) == 1:
+                    last[on[0]] += 1
+        for key, r in sorted(bs.items()):
+            if r['net'] not in nets or r['how'] in SERVED or key in seeds or key in left:
+                continue
+            at = f' (at rung {k} of the step\'s escalation)' if k else ''
+            if r['how'] == 'cut off':
+                left[key] = 'cut off by via spacing' + at
+                continue
+            got_ = None
+            why = 'no admissible place'
+            cand = ([(r['end'][0], r['end'][1], 'end', True, r.get('end_by') or {})] if r['end'] else []) \
+                + [q for q in r['places'] if q[2] != 'ring']
+            for x, y, kind, st, by in cand:
+                if not st or r['net'] in by.values():
+                    continue
+                if (r['net'], x, y) in tried:
+                    why = 'its places tried'
+                    continue
+                if taken_by.get((x, y), r['net']) != r['net'] or last[(x, y)]:
+                    continue
+                layer, giver = next(((L, n) for L, n in sorted(by.items()) if n), (None, None))
+                if layer is None:
+                    continue
+                got_ = (r['net'], layer, (x, y), giver)
+                break
+            if got_:
+                seeds[key] = got_
+                continue
+            if r['how'] == 'no place' and not r['end']:
+                ring = any(q[2] == 'ring' and q[3] and r['net'] in q[4].values() for q in r['places'])
+                why = ('the step plans no end for its lane of its own'
+                       + (' (a place on its pour stands on the ring)' if ring else
+                          ' (no place on its pour stands on the ring)'))
+            left[key] = f'{r["how"]}, {why}' + at
+    return seeds, left
 
 
 def main():
@@ -246,10 +363,14 @@ def main():
     ap.add_argument('board')
     for a in ('clearance', 'clearance-ceiling', 'track-width', 'fanout-track-width', 'via-size', 'via-drill'):
         ap.add_argument('--' + a, type=float)
+    ap.add_argument('--escalation', help='the step\'s --escalation, as route_bus.py takes it')
     ap.add_argument('--bus', action='append', help='SRC:DEST, as route_bus.py takes it; default the step\'s plan')
     ap.add_argument('--json-out')
     args = ap.parse_args()
-    sizes = {k: v for k, v in vars(args).items() if k not in ('board', 'json_out', 'bus') and v is not None}
+    if args.escalation:
+        import route_bus as rb
+        os.environ[rb.ESCALATION_SETTING] = args.escalation
+    sizes = {k: v for k, v in vars(args).items() if k not in ('board', 'json_out', 'bus', 'escalation') and v is not None}
     got = read(args.board, sizes, [tuple(b.split(':', 1)) for b in args.bus] if args.bus else None, log=print)
     print(f'plane_supply: {got["secs"]} s')
     if args.json_out:
