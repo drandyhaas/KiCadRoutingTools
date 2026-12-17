@@ -66,9 +66,11 @@ def step_groups(pcb, board, sizes, buses=None):
 
 
 def _rules_dict(run_rules):
-    """`run_rules` as the lattice reads its rules (lattice_group: the run's AWX_RULES, name=value)"""
+    """`run_rules` as the lattice reads its rules (lattice_group: the run's AWX_RULES, name=value -- its numbers; the
+    table of pair clearances, `pairs`, a file the installed rules carry, is no number of it)"""
     import rules as _rules
-    return {k: float(v) for k, v in (kv.split('=') for kv in _rules.as_setting(run_rules).split()) if v != 'none'}
+    return {k: float(v) for k, v in (kv.split('=', 1) for kv in _rules.as_setting(run_rules).split())
+            if k != 'pairs' and v != 'none'}
 
 
 def _centre(fp):
