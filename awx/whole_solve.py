@@ -75,7 +75,8 @@ CHECK_WORK_BATCHES = 8                  # ...the same check on the solve's worke
 #                                         reach on a 9k-variable model (a first batch 0.5 of work, each after it 4); a
 #                                         large model's first is 11 and each after it 5 to 7, so 30 of work is 4 batches
 CHECK_BATCHES = 60                    # ...and, with no verdict from it, the batches of the same question on the solve's own workers
-CHECK_RULES_MAX = 80                    # (rules=True) the core's rules dropped in turn to minimize it, at most
+CHECK_RULES_MAX = 80                    # (rules=True) the core's rules dropped in turn to minimize it, at most --
+#                                         and in all no more work than the verdict's own (core_minimal)
 CHECK_RULES_CORES = 4                   # (rules=True) the small cores sought after the first, at most
 CHECK_RULES_SMALL = 2                   # ...a small core: this many rules or fewer
 # ...running these: two LP workers (the default and the strongest relaxation), core-based search and the objective's
@@ -85,6 +86,85 @@ SUBSOLVERS = ['default_lp', 'max_lp', 'core', 'objective_lb_search']
 # ...and when they cannot prove it, the PLAN-FINDING workers the first four leave out, with core-based search to close
 # the proof from their plan (the finders alone found K51-on-the-human's-fanout's plan and left its bound where it was)
 FALLBACK = ['quick_restart', 'no_lp', 'core']
+
+
+def det_work(s):
+    """the DETERMINISTIC work a CP-SAT solver's last solve took (its response's deterministic_time): CP-SAT's own
+    measure of the search, the same on every run of one model and parameters, where its wall seconds are the machine's"""
+    return float(s.response_proto.deterministic_time)
+
+
+def core_minimal(m, keep, lits, held, budget):
+    """THE RULES CORE MINIMIZED, IN NO MORE WORK THAN `budget` (solve's check, rules=True): `keep` the core's rules as
+    CP-SAT's verdict named them (its sufficient assumptions -- a core as it stands), `lits` each rule's assumption
+    literal, `held` the literals held throughout (every crossing's window). Each rule dropped in turn -- its literal set
+    free -- and kept out when the rest still has no plan; each such probe on one worker, at most CHECK_WORK / 6 of
+    deterministic work and never more than the budget leaves. The budget is the verdict's own work: a check no slower
+    than the search it checks, its minimization included. The rules it does not get to, and those a probe could not
+    decide, are KEPT -- the verdict's core holds without them dropped. Returns (the rules kept, the probes' statuses as a
+    Counter, the work spent, the rules left unasked)"""
+    keep = list(keep)
+    st, spent = collections.Counter(), 0.0
+    todo = list(keep)[:CHECK_RULES_MAX]
+    for i_, k_ in enumerate(todo):
+        left = budget - spent
+        if left <= 0:
+            return keep, st, spent, len(todo) - i_
+        m.ClearAssumptions()
+        m.AddAssumptions(held + [lits[k2_] for k2_ in keep if k2_ != k_])
+        s2_ = cp_seed.solver()
+        s2_.parameters.num_workers = 1
+        s2_.parameters.max_deterministic_time = min(CHECK_WORK / 6, left)
+        r_ = s2_.Solve(m)
+        spent += det_work(s2_)
+        st[s2_.StatusName(r_)] += 1
+        if r_ == cp_model.INFEASIBLE:
+            keep.remove(k_)
+    return keep, st, spent, 0
+
+
+def cores_after(m, core, lits, inv, held, budget):
+    """THE SMALL CORES AFTER THE FIRST, IN NO MORE WORK THAN `budget` (solve's check, rules=True, after core_minimal --
+    the two share the verdict's work): `core` the first core's rules, set free; the rest asked again with every other
+    rule held (`lits` each rule's literal, `inv` a literal's index to its rule, `held` the literals held throughout),
+    and while it still has no plan the core that ask names, made minimal as core_minimal does, taken when it is small
+    (CHECK_RULES_SMALL rules or fewer, a lane's own rule or two) and set free in turn -- at most CHECK_RULES_CORES of
+    them. Each ask at most CHECK_WORK of work (a probe CHECK_WORK / 6) and never more than the budget leaves; a probe
+    the budget does not reach keeps its rule, an ask it does not reach finds no core. Returns (every core's rules, the
+    first's first, the work spent)"""
+    all_, free_, spent = list(core), set(core), 0.0
+    for _it in range(CHECK_RULES_CORES):
+        if budget - spent <= 0:
+            break
+        m.ClearAssumptions()
+        m.AddAssumptions(held + [v_ for k_, v_ in lits.items() if k_ not in free_])
+        s3_ = cp_seed.solver()
+        s3_.parameters.num_workers = 1
+        s3_.parameters.max_deterministic_time = min(CHECK_WORK, budget - spent)
+        r3_ = s3_.Solve(m)
+        spent += det_work(s3_)
+        if r3_ != cp_model.INFEASIBLE:
+            break
+        nxt_ = [inv[i_] for i_ in s3_.SufficientAssumptionsForInfeasibility() if i_ in inv]
+        if not nxt_ or len(nxt_) > 2 * CHECK_RULES_SMALL:
+            break
+        for k_ in list(nxt_):
+            if budget - spent <= 0:
+                break
+            m.ClearAssumptions()
+            m.AddAssumptions(held + [lits[k2_] for k2_ in nxt_ if k2_ != k_])
+            s4_ = cp_seed.solver()
+            s4_.parameters.num_workers = 1
+            s4_.parameters.max_deterministic_time = min(CHECK_WORK / 6, budget - spent)
+            r4_ = s4_.Solve(m)
+            spent += det_work(s4_)
+            if r4_ == cp_model.INFEASIBLE:
+                nxt_.remove(k_)
+        if len(nxt_) > CHECK_RULES_SMALL:
+            break
+        all_ += nxt_
+        free_ |= set(nxt_)
+    return all_, spent
 
 
 def finders_alone(subs, layers):
@@ -2844,50 +2924,25 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
             if RLIT:
                 # (the rules of the core, minimal: each dropped in turn -- its rule set free -- and kept out when the
                 # rest, with every window held, still has no plan; a core as CP-SAT returns it is sufficient, not
-                # minimal: the zynq LVDS at K47, 59 rules where 44 held the clique)
+                # minimal: the zynq LVDS at K47, 59 rules where 44 held the clique. In no more work than the verdict's
+                # own, the solve s_ whose sufficient assumptions these are -- core_minimal: a 62-lane bus's check gave
+                # its verdict in 19 s and minimized for 795 s, 29 of its 41 probes undecided)
                 inv_ = {v_.Index(): k_ for k_, v_ in RLIT.items()}
                 keep_ = [inv_[i_] for i_ in suff_ if i_ in inv_]
                 wl_ = [m.GetBoolVarFromProtoIndex(i_) for i_ in sorted(WLIT)]
-                t_r, n_r0, st_r = time.time(), len(keep_), collections.Counter()
-                for k_ in list(keep_)[:CHECK_RULES_MAX]:
-                    m.ClearAssumptions()
-                    m.AddAssumptions(wl_ + [RLIT[k2_] for k2_ in keep_ if k2_ != k_])
-                    s2_ = cp_seed.solver()
-                    s2_.parameters.num_workers = 1
-                    s2_.parameters.max_deterministic_time = CHECK_WORK / 6
-                    st2_ = s2_.Solve(m)
-                    st_r[s2_.StatusName(st2_)] += 1
-                    if st2_ == cp_model.INFEASIBLE:
-                        keep_.remove(k_)
+                t_r, n_r0, w_v = time.time(), len(keep_), det_work(s_)
+                keep_, st_r, w_r, unasked_ = core_minimal(m, keep_, RLIT, wl_, w_v)
                 print(f'   check: the rules core {n_r0} -> {len(keep_)} by {sum(st_r.values())} solves {dict(st_r)} '
-                      f'{time.time() - t_r:.0f}s')
+                      f'{time.time() - t_r:.0f}s, work {w_r:.2f} of the verdict\'s {w_v:.2f}'
+                      + (f', {unasked_} rule(s) kept unasked' if unasked_ else ''))
                 # ...and the cores after it while each is small (a lane's own rule or two: a crossed pair's HANDS with
                 # no place to cross over): set free in turn, as many as there are -- the zynq LVDS K47's RX_D1 and RX_D4
-                # each a core of its hands alone, and a sweep that settled one left the model as infeasible as before
-                all_, free_ = list(keep_), set(keep_)
-                for _it in range(CHECK_RULES_CORES):
-                    m.ClearAssumptions()
-                    m.AddAssumptions(wl_ + [v_ for k_, v_ in RLIT.items() if k_ not in free_])
-                    s3_ = cp_seed.solver()
-                    s3_.parameters.num_workers = 1
-                    s3_.parameters.max_deterministic_time = CHECK_WORK
-                    if s3_.Solve(m) != cp_model.INFEASIBLE:
-                        break
-                    nxt_ = [inv_[i_] for i_ in s3_.SufficientAssumptionsForInfeasibility() if i_ in inv_]
-                    if not nxt_ or len(nxt_) > 2 * CHECK_RULES_SMALL:
-                        break
-                    for k_ in list(nxt_):
-                        m.ClearAssumptions()
-                        m.AddAssumptions(wl_ + [RLIT[k2_] for k2_ in nxt_ if k2_ != k_])
-                        s4_ = cp_seed.solver()
-                        s4_.parameters.num_workers = 1
-                        s4_.parameters.max_deterministic_time = CHECK_WORK / 6
-                        if s4_.Solve(m) == cp_model.INFEASIBLE:
-                            nxt_.remove(k_)
-                    if len(nxt_) > CHECK_RULES_SMALL:
-                        break
-                    all_ += nxt_
-                    free_ |= set(nxt_)
+                # each a core of its hands alone, and a sweep that settled one left the model as infeasible as before.
+                # In what the minimization left of the verdict's work: all the check's work after its verdict no more
+                # than the verdict's own -- cores_after
+                all_, w_a = cores_after(m, keep_, RLIT, inv_, wl_, w_v - w_r)
+                if w_a or len(all_) > len(keep_):
+                    print(f'   check: the small cores after it: {len(all_) - len(keep_)} rule(s) in {w_a:.2f} of work')
                 out_['rules'] = sorted([list(k_) for k_ in all_])
         return out_
     # ...and STOPPED when it STALLS: once it has a plan, SOLVE_STALL of the search's own model reductions in a row with
