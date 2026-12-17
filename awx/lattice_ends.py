@@ -1304,16 +1304,17 @@ def strap_width(pcb, net, rules):
     return of_net(pcb, net, rules['fan_track']) if of_net is not None else rules['fan_track']
 
 
-def _strap_clear(R, pcb, net, a, b, w, rules, laid):
+def _strap_clear(R, pcb, net, a, b, w, rules, laid, xy=None):
     """a strap of `net`, `w` wide, from lattice point a to b on the pads' layer clears every other net's copper there
     by the clearance, as check_drc grades it: each pad (by its own clearance where it asks more; a hole with no copper
     by its drill), each track and via of the board, and each strap hung before it (`laid` [(A, B, net, width)]) --
-    the run's clearance, or the pair's where the array keeps a table of them (its _pair_clr)"""
+    the run's clearance, or the pair's where the array keeps a table of them (its _pair_clr). `xy`: where a and b are
+    drawn, where that is not where they stand"""
     from check_drc import segment_pad_gap
     pl, clr0 = R.pad_layer, rules['clearance']
     pair_ = getattr(R, '_pair_clr', None)
     clr_of = (lambda n2: max(clr0, pair_(net, n2))) if pair_ is not None else (lambda n2: clr0)    # noqa: E731
-    A, B = R.xy(a), R.xy(b)
+    A, B = (xy or {}).get(a) or R.xy(a), (xy or {}).get(b) or R.xy(b)
     for p in R._on.get(pl, ()):
         if p.net_id and p.net_id == net:
             continue
@@ -1521,6 +1522,11 @@ DROP_EXIT = 1e6          # (an end on the pads' layer: no drop -- priced past ev
 # one of them does not stand so are the drops PLANNED INTO the array, as prepare closes them (lattice_group._solve's
 # second laying): DROP_INTO[0])
 DROP_INTO = [False]
+# (A DROP ONLY WHERE A RULE IS BROKEN: a ball's planned drop is laid only where its own lane, as drawn and written,
+# breaks the run's rules -- lattice_group._solve judges the lanes, judge_lanes, and keeps the drops of those balls
+# alone, drops_where_broken. On the second laying, prepare plans a drop into the array only for the balls named here,
+# 'REF.PAD'; None, every ball as before)
+DROP_FOR = [None]
 
 
 def drop_route(R, leg, pad, net, layers, pour=True):
@@ -1573,6 +1579,43 @@ def drop_route(R, leg, pad, net, layers, pour=True):
     return sorted(ways, key=lambda r_: r_['cost'])
 
 
+def drawn_xy(R, rules, p, L=None, own=None):
+    """lattice point p as a lane's track on layer L stands DRAWN: a hair off each lane's via a step beside it but `own`
+    (lattice_group's lay(), its off_: the lattice lays a track beside a via only so drawn) -- on the half-pitch
+    lattice; FINE closes such a point instead, and draws it where it stands"""
+    q = R.xy(p)
+    if R.near is not None or not R.vias:
+        return q
+    pl, pbn = R.pad_layer, getattr(R, 'pb_near', None) or {}
+    dx = dy = 0.0
+    for b_, (a_, c_) in enumerate(ORTH):
+        vp = (p[0] - a_, p[1] - c_)
+        if vp == own or vp not in R.vias:
+            continue
+        dl, dl2 = via_off(rules, R.hx if a_ else R.hy, R.hy if a_ else R.hx)
+        if dl <= 0 and dl2 <= 0:
+            continue
+        near_ = L is not None and L != pl and bool(pbn.get(L, {}).get(p, 0) >> b_ & 1)
+        d = max(dl, 0.0) if (L is None or L == pl or near_) else max(dl2, 0.0)
+        dx += a_ * d
+        dy += c_ * d
+    return (q[0] + dx, q[1] + dy)
+
+
+def _lane_vias_clear(R, rules, net, A, B, w, own=None):
+    """the segment A-B (mm), `w` wide, of `net` clears every lane's via of another net by the clearance, measured: each
+    at its own size (a via in a ball's pad, R.inpad, at the size it is drawn there)"""
+    clr = rules['clearance']
+    balls_ = set(R.ball.values())
+    for vs, owner in R.vias.items():
+        if vs == own or (owner in R.others and R.others[owner][0] == net):
+            continue
+        size = R.inpad[vs][0] if vs in balls_ and vs in R.inpad else rules['via_size']
+        if seg_dist(R.xy(vs), A, B) - size / 2 - w / 2 < clr - 1e-6:
+            return False
+    return True
+
+
 def drop_plan(R, pcb, rules, net, pad, r, ties, laid):
     """BALL `pad`'s DROP AS DRAWN, its way `r` (drop_route): its points on the pads' layer at the width the board's
     rules bind its net to (strap_width) -- WHERE THAT WIDTH IS MORE THAN THE ROOM TWO NEIGHBOURING BALLS LEAVE (the
@@ -1588,20 +1631,37 @@ def drop_plan(R, pcb, rules, net, pad, r, ties, laid):
     room = min(2 * R.hx - pad.size_x, 2 * R.hy - pad.size_y) - 2 * clr
     pts = [p for L_, p in r['pts'] if L_ == pl]
     segs = [(a, b) for a, b in zip(pts, pts[1:]) if a != b]
-    ok_ = [_strap_clear(R, pcb, net, a, b, wr, rules, laid) for a, b in segs]
+    # (EVERY POINT WHERE IT WILL BE DRAWN -- a hair off a lane's via a step beside it, as the lanes are drawn
+    # (drawn_xy); its ball and its own via where they stand -- and every stretch MEASURED there against every other
+    # net's copper that stands with it: the board's, the copper planned before it (`laid`), and the lanes' vias)
+    v_ = tuple(r['via'])
+    xy = {p: (R.xy(p) if (i_ == 0 or p == v_) else drawn_xy(R, rules, p, pl, own=v_)) for i_, p in enumerate(pts)}
+    xy.update((p, xy.get(p, R.xy(p))) for t_ in ties for p in t_)
+
+    def clear(a, b, w):
+        return _strap_clear(R, pcb, net, a, b, w, rules, laid, xy=xy) \
+            and _lane_vias_clear(R, rules, net, xy[a], xy[b], w, own=v_)
+    ok_ = [clear(a, b, wr) for a, b in segs]
     k = 0
     if wr > room + 1e-9 and room >= rules['fan_track'] - 1e-9:
         bad = [i_ for i_, o_ in enumerate(ok_) if not o_]
         k = bad[-1] + 1 if bad else 0
-        if not all(_strap_clear(R, pcb, net, a, b, room, rules, laid) for a, b in segs[:k]):
+        if not all(clear(a, b, room) for a, b in segs[:k]):
             return None
     elif not all(ok_):
         return None
-    if not all(_strap_clear(R, pcb, net, a, b, wr, rules, laid) for a, b in ties):
+    if not all(clear(a, b, wr) for a, b in ties):
         return None
-    mm = lambda ss_: sum(math.hypot(R.xy(b)[0] - R.xy(a)[0], R.xy(b)[1] - R.xy(a)[1]) for a, b in ss_)  # noqa: E731
+    # (...and its via measured against the tracks planned before it and the lanes' vias of other nets)
+    V = R.xy(v_)
+    via = rules['via_size']
+    if any(n2 != net and seg_dist(V, A2, B2) - w2 / 2 - via / 2 < clr - 1e-6 for A2, B2, n2, w2 in laid):
+        return None
+    if not _lane_vias_clear(R, rules, net, V, V, via, own=v_):
+        return None
+    mm = lambda ss_: sum(math.hypot(xy[b][0] - xy[a][0], xy[b][1] - xy[a][1]) for a, b in ss_)  # noqa: E731
     return {'net': net, 'name': f'{R.ref}.{pad.pad_number}', 'w': room, 'wr': wr, 'zone': pts[:k + 1] if k else [],
-            'tracks': segs[k:] + list(ties), 'via': r['via'], 'xy': tuple(R.xy(r['via'])), 'pts': pts,
+            'tracks': segs[k:] + list(ties), 'via': r['via'], 'xy': tuple(V), 'pts': pts, 'drawn': xy,
             'on_pour': bool(R.on_plane(r['via'], net)), 'zone_mm': mm(segs[:k]), 'track_mm': mm(segs[k:])}
 
 
@@ -1692,9 +1752,11 @@ def drop(R, pcb, rules, layers, sup, groups, bus_pads):
     matching, built as prepare builds it, seats every item it seated; the bare plan cuts off no ball it did not; and
     every ball that asks the bare array a way out -- each lane of its own and each bus ball -- that had one has one
     still (trial). Where none does, the ball keeps its lane of its own.
-    A DROP IS LOCAL: the drop is PLANNED and nothing of it laid -- in R.dropped and R.drop_plans, every reader of the
-    prepared array seeing the ball served by it -- so the array is prepared, and its lanes laid, exactly as without it;
-    drop_local lays it on the lanes as laid. Only PLANNED INTO the array (DROP_INTO: where a drop stood nowhere on those lanes) is it laid here: the balls
+    A DROP IS LOCAL, AND ONLY WHERE A RULE IS BROKEN: the drop is PLANNED and nothing of it laid -- in R.dropped and
+    R.drop_plans, a plan and no promise: it is laid only where the ball's own lane, drawn on the lanes as laid, breaks
+    the run's rules (lattice_group._solve: set_aside_drops, judge_lanes, drops_where_broken) -- so the array is
+    prepared, and its lanes laid, exactly as without it; drop_local lays it on the lanes as laid. Only PLANNED INTO the
+    array (DROP_INTO, for the balls DROP_FOR names: where such a drop stood nowhere on those lanes) is it laid here: the balls
     one at a time, each with the drops before it standing; each item dropped leaves the matching (R.resv,
     R.unserved0) and the pattern (R.pat_of), its balls the plan's balls (the caller's R.sup) -- the array serves them,
     as it serves a hung ball. A laid drop is drawn by lattice_group's lay() and read back by read_back.
@@ -1790,6 +1852,9 @@ def drop(R, pcb, rules, layers, sup, groups, bus_pads):
     for it in cand:
         net, (grp, ties) = it[0], groups[it]
         name = f'{R.ref}.{pad_of[grp[0]].pad_number}'
+        if DROP_INTO[0] and DROP_FOR[0] is not None and name not in DROP_FOR[0]:
+            said.append(f'{name}: its own lane is legal -- kept, no drop planned into the array for it')
+            continue
         plan, got, why = nearest(it, grp, ties, True)
         if why is not None:
             # (ITS END OFF ITS POUR, REPORTED and nothing laid: the nearest place a via of its net stands, by the same
@@ -1820,9 +1885,10 @@ def drop(R, pcb, rules, layers, sup, groups, bus_pads):
         for b_ in grp:
             R.dropped[b_] = len(R.drop_plans)
         R.drop_laid |= set(grp)
-        R.drop_plans.append(plan)
-        laid += [(R.xy(a), R.xy(b), net, plan['wr']) for a, b in plan['tracks']] \
-            + [(R.xy(a), R.xy(b), net, plan['w']) for a, b in zip(plan['zone'], plan['zone'][1:])]
+        R.drop_plans.append(dict(plan, grp=list(grp)))
+        xy_ = plan['drawn']
+        laid += [(xy_[a], xy_[b], net, plan['wr']) for a, b in plan['tracks']] \
+            + [(xy_[a], xy_[b], net, plan['w']) for a, b in zip(plan['zone'], plan['zone'][1:])]
         said.append(f'{name}: DROPPED to a via on its pour at ({vx:.2f}, {vy:.2f}), {len(plan["pts"]) - 1} step(s) on the '
                     f'pads\' layer' + (f', a neck of pour {plan["w"]:.3f} mm wide for {plan["zone_mm"]:.2f} mm of them'
                                        if plan['zone'] else ''))
@@ -1855,7 +1921,10 @@ def drop_local(R, pcb, rules, layers):
     for k_, r_ in R.routes.items():
         n_ = R.others[k_][0] if k_ in R.others else -1
         w_ = strap_width(pcb, n_, rules) if n_ != -1 else rules['fan_track']
-        laid += [(R.xy(p1), R.xy(p2), n_, w_) for (L1, p1), (L2, p2) in zip(r_['pts'], r_['pts'][1:]) if L1 == L2 == pl]
+        own_ = r_['via']
+        dr_ = lambda i_, p_: R.xy(p_) if (i_ == 0 or p_ == own_) else drawn_xy(R, rules, p_, pl, own=own_)  # noqa: E731
+        laid += [(dr_(i_, p1), dr_(i_ + 1, p2), n_, w_) for i_, ((L1, p1), (L2, p2)) in enumerate(zip(r_['pts'], r_['pts'][1:]))
+                 if L1 == L2 == pl]
     R.dropped, R.drop_plans = {}, []
     cut0, bad0 = unserved(R), set(audit(R))
     for plan0 in planned:
@@ -1888,17 +1957,225 @@ def drop_local(R, pcb, rules, layers):
         for b_ in grp:
             R.dropped[b_] = len(R.drop_plans)
         R.drop_laid |= set(grp)
-        R.drop_plans.append(got)
-        laid += [(R.xy(a), R.xy(b), net, got['wr']) for a, b in got['tracks']] \
-            + [(R.xy(a), R.xy(b), net, got['w']) for a, b in zip(got['zone'], got['zone'][1:])]
+        R.drop_plans.append(dict(got, key=key, was=sn[0].get(key), grp=list(grp)))
+        xy_ = got['drawn']
+        laid += [(xy_[a], xy_[b], net, got['wr']) for a, b in got['tracks']] \
+            + [(xy_[a], xy_[b], net, got['w']) for a, b in zip(got['zone'], got['zone'][1:])]
         vx, vy = got['xy']
         said.append(f'{plan0["name"]}: DROPPED on the lanes as laid, to a via on its pour at ({vx:.2f}, {vy:.2f}), '
                     f'{len(got["pts"]) - 1} step(s) on the pads\' layer'
                     + (f', a neck of pour {got["w"]:.3f} mm wide for {got["zone_mm"]:.2f} mm of them' if got['zone'] else ''))
     if R.dropped:
+        R.sup_undropped = dict(R.sup)       # (the plan's balls as they were, in their order: undrop)
         R.sup = {b: n for b, n in R.sup.items() if b not in R.dropped}
         _give_balls(R)
     return said, failed
+
+
+def undrop(R, names):
+    """the drops laid on the lanes as laid (drop_local) of the balls `names` ('REF.PAD') taken up again: each ball's
+    lane of its own put back as it stood, its balls back among the plan's balls (R.sup). [the names taken up]"""
+    gone, keep = [], []
+    for d_ in getattr(R, 'drop_plans', None) or ():
+        if d_['name'] in names and 'key' in d_:
+            rip(R, d_['key'])
+            if d_.get('was') is not None:
+                put(R, d_['key'], d_['was'])
+            gone.append(d_['name'])
+        else:
+            keep.append(d_)
+    if gone:
+        R.drop_plans = keep
+        R.dropped = {b_: i_ for i_, d_ in enumerate(keep) for b_ in d_['grp']}
+        R.drop_laid = set(R.dropped)
+        R.sup = {b_: n_ for b_, n_ in R.sup_undropped.items() if b_ not in R.dropped}
+        _give_balls(R)
+    return gone
+
+
+def as_written(pcb, tracks):
+    """`tracks` (lay()'s) as the field's writer writes them: each at the width the board's rules bind its net to on
+    its layer, where the step reads them (route_bus.rule_widths); as they are where it does not"""
+    import route_bus as rb
+    f_ = getattr(rb, 'rule_widths', None)
+    return f_(pcb, tracks) if f_ is not None else tracks
+
+
+def board_rules(pcb):
+    """the board's rules file, read once a board (design_rules.DesignRules -- where route_bus.rule_widths keeps it
+    too); None where the board has none, or it sets no rule"""
+    import contextlib
+    import io
+    path = getattr(pcb, 'source_path', '') or ''
+    if not path or not os.path.isfile(os.path.splitext(path)[0] + '.kicad_dru'):
+        return None
+    dr = pcb.__dict__.get('_rule_widths_dr')
+    if dr is None:
+        from design_rules import DesignRules
+        with contextlib.redirect_stdout(io.StringIO()):
+            dr = pcb.__dict__['_rule_widths_dr'] = DesignRules.from_project(pcb, path)
+    return dr if dr.rules else None
+
+
+def drawn_breach(R, pcb, rules, net, segs, own_vias, tracks, vias):
+    """COPPER OF `net` AS DRAWN, JUDGED AS THE STEP'S GRADE JUDGES IT (check_drc): its tracks `segs` [(A, B, width,
+    layer)] and its vias `own_vias` [(x, y, size, drill)] against every other net's copper drawn with it -- `tracks`
+    and `vias`, lay()'s, as written (as_written) -- and the board's own tracks, vias and pads, each by the clearance
+    of its pair of nets (the run's, or the pair's where the array keeps a table of them; a pad's own where it asks
+    more); and its own sizes by the board's rules (board_rules): each track inside the width window its rule sets
+    its net on its layer (up to a custom rule's minimum, the narrowest it may neck to; down to its maximum), each via
+    at the sizes the via rules ask of its net. [(how far short (mm), what)], the most first; [] where it breaks none"""
+    from check_drc import segment_pad_gap
+    clr0 = rules['clearance']
+    pair_ = getattr(R, '_pair_clr', None)
+    dr = board_rules(pcb)
+
+    def clr_of(n2):
+        """the clearance `net`'s copper keeps from n2's: the run's, or the pair's where the array keeps a table of
+        them -- the clearance the step lays and grades the field at"""
+        return max(clr0, pair_(net, n2)) if pair_ is not None else clr0
+    nm = lambda n_: pcb.nets[n_].name if n_ in pcb.nets else str(n_)      # noqa: E731
+    pts = [q for A, B, _w, _L in segs for q in (A, B)] + [(x, y) for x, y, _s, _d in own_vias]
+    if not pts:
+        return []
+    reach = 2.0
+    x0, x1 = min(q[0] for q in pts) - reach, max(q[0] for q in pts) + reach
+    y0, y1 = min(q[1] for q in pts) - reach, max(q[1] for q in pts) + reach
+    near = lambda x, y: x0 <= x <= x1 and y0 <= y <= y1     # noqa: E731
+    o_t = [(tuple(t['start']), tuple(t['end']), t['width'], t['layer'], t['net_id']) for t in tracks
+           if t['net_id'] != net and (near(*t['start']) or near(*t['end']))] \
+        + [((s_.start_x, s_.start_y), (s_.end_x, s_.end_y), s_.width, s_.layer, s_.net_id) for s_ in pcb.segments
+           if s_.net_id != net and (near(s_.start_x, s_.start_y) or near(s_.end_x, s_.end_y))]
+    o_v = [(v['x'], v['y'], v['size'], v['net_id']) for v in vias if v['net_id'] != net and near(v['x'], v['y'])] \
+        + [(v.x, v.y, v.size, v.net_id) for v in pcb.vias if v.net_id != net and near(v.x, v.y)]
+    pads_ = {}
+    for L_, ps_ in R._on.items():
+        for p in ps_:
+            if not (p.net_id and p.net_id == net) and near(p.global_x, p.global_y):
+                pads_.setdefault(id(p), (p, set()))[1].add(L_)
+    out = []
+
+    def pad_gap(p, A, B, w):
+        """(how far short, what) of a piece A-B `w` wide by pad p, or None"""
+        clr = clr_of(p.net_id)
+        more = R._pad_more(p, clr)
+        if seg_dist((p.global_x, p.global_y), A, B) - RE.pad_reach(p) - w / 2 >= clr + more:
+            return None
+        if p.pad_type == 'np_thru_hole':
+            hx_ = p.global_x if getattr(p, 'hole_x', None) is None else p.hole_x
+            hy_ = p.global_y if getattr(p, 'hole_y', None) is None else p.hole_y
+            g_ = seg_dist((hx_, hy_), A, B) - p.drill / 2 - w / 2
+            return (clr - g_, f'clearance {clr:.3f} mm to the hole of {p.component_ref}.{p.pad_number}') \
+                if g_ < clr - 1e-6 else None
+        g_ = segment_pad_gap(A[0], A[1], B[0], B[1], p) - w / 2
+        if g_ < clr + more - 1e-6:
+            return (clr + more - g_, f'clearance {clr + more:.3f} mm to pad {p.component_ref}.{p.pad_number} '
+                                     f'({nm(p.net_id)})')
+        return None
+    for A, B, w, L in segs:
+        if dr is not None:
+            w2 = dr.clamp_track_width(net, L, w)
+            if abs(w2 - w) > 1e-6:
+                out.append((abs(w2 - w), f'its track {w:.3f} mm wide on {L}, outside the width its rule sets its net '
+                                         f'there ({w2:.3f} mm)'))
+        for p, on_ in pads_.values():
+            if L in on_:
+                g_ = pad_gap(p, A, B, w)
+                if g_ is not None:
+                    out.append(g_)
+        for a2, b2, w2, L2, n2 in o_t:
+            if L2 == L:
+                g_, c_ = seg_gap(A, B, a2, b2) - w / 2 - w2 / 2, clr_of(n2)
+                if g_ < c_ - 1e-6:
+                    out.append((c_ - g_, f'clearance {c_:.3f} mm to a track of net {nm(n2)} on {L}'))
+        for x2, y2, s2, n2 in o_v:
+            g_, c_ = seg_dist((x2, y2), A, B) - s2 / 2 - w / 2, clr_of(n2)
+            if g_ < c_ - 1e-6:
+                out.append((c_ - g_, f'clearance {c_:.3f} mm to a via of net {nm(n2)} at ({x2:.2f}, {y2:.2f})'))
+    for x, y, size, drill in own_vias:
+        if dr is not None:
+            fl_ = dr.via_floors(net)
+            for k_, v_, what_ in (('via_diameter', size, 'diameter'), ('via_drill', drill, 'drill'),
+                                  ('annular', (size - drill) / 2, 'annular ring')):
+                if k_ in fl_ and v_ < fl_[k_] - 1e-6:
+                    out.append((fl_[k_] - v_, f'its via\'s {what_} {v_:.3f} mm, below its rule\'s {fl_[k_]:.3f} mm'))
+        for p, _on in pads_.values():
+            g_ = pad_gap(p, (x, y), (x, y), size)
+            if g_ is not None:
+                out.append((g_[0], f'its via: {g_[1]}'))
+        for a2, b2, w2, L2, n2 in o_t:
+            g_, c_ = seg_dist((x, y), a2, b2) - size / 2 - w2 / 2, clr_of(n2)
+            if g_ < c_ - 1e-6:
+                out.append((c_ - g_, f'its via: clearance {c_:.3f} mm to a track of net {nm(n2)} on {L2}'))
+        for x2, y2, s2, n2 in o_v:
+            g_, c_ = math.hypot(x2 - x, y2 - y) - size / 2 - s2 / 2, clr_of(n2)
+            if g_ < c_ - 1e-6:
+                out.append((c_ - g_, f'its via: clearance {c_:.3f} mm to a via of net {nm(n2)} at ({x2:.2f}, {y2:.2f})'))
+    return sorted(out, key=lambda o_: -o_[0])
+
+
+def set_aside_drops(R):
+    """THE DROPS PREPARE PLANNED (R.dropped, R.drop_plans) SET ASIDE, the array as without them: R.planned_drops
+    the plans, R.lanes_asked {name: its ball's lane of its own, or None} the lanes judge_lanes is to judge; R.dropped
+    and R.drop_plans emptied, so the field is drawn as without the drops. True where any was planned"""
+    planned = [p_ for p_ in getattr(R, 'drop_plans', None) or () if 'item' in p_]
+    R.planned_drops, R.lanes_asked = None, {}
+    if not planned or getattr(R, 'drop_laid', None):
+        return False
+    key_of = {b_: k_ for k_, b_ in (getattr(R, 'cutout', None) or {}).items()}
+    R.planned_drops = planned
+    R.lanes_asked = {p_['name']: key_of.get(p_['item'][1]) for p_ in planned}
+    R.dropped, R.drop_plans = {}, []
+    return True
+
+
+def judge_lanes(R, pcb, rules, tracks, vias):
+    """EACH BALL R.lanes_asked NAMES ({name: its lane of its own, or None}: set_aside_drops), THAT LANE AS DRAWN, judged
+    as the step's grade judges it (drawn_breach) against every other net's copper drawn with it -- `tracks` (as
+    written, as_written) and `vias`, lattice_group's lay(), the lane's own copper among them where R.lane_drawn says
+    ({lane: (its first track, past its last, its first via, past its last)}). Sets R.lane_broken {name: (how far
+    short (mm), what)}: a lane that breaks a rule, or none laid at all; a lane the supply plan made needless (its ball
+    served, nothing drawn) breaks nothing"""
+    R.lane_broken = {}
+    for name, key in sorted((getattr(R, 'lanes_asked', None) or {}).items()):
+        if key is None or key not in R.routes:
+            R.lane_broken[name] = (float('inf'), 'no lane of its own laid')
+            continue
+        at = (getattr(R, 'lane_drawn', None) or {}).get(key)
+        if at is None:
+            continue
+        n0, n1, v0, v1 = at
+        got = drawn_breach(R, pcb, rules, R.others[key][0],
+                           [(tuple(t['start']), tuple(t['end']), t['width'], t['layer']) for t in tracks[n0:n1]],
+                           [(v['x'], v['y'], v['size'], v['drill']) for v in vias[v0:v1]],
+                           tracks[:n0] + tracks[n1:], vias[:v0] + vias[v1:])
+        if got:
+            R.lane_broken[name] = got[0]
+    return R.lane_broken
+
+
+def drops_where_broken(R):
+    """THE DROPS SET ASIDE (set_aside_drops) PUT BACK ONLY FOR THE BALLS WHOSE OWN LANE BREAKS A RULE (R.lane_broken,
+    judge_lanes): R.drop_plans and R.dropped those plans alone, the rest given up -- each such ball keeps its own lane,
+    whatever place its drop would have. ({name: (how far short, what)} the balls given back their drop, [the names
+    whose own lane is legal])"""
+    planned = getattr(R, 'planned_drops', None) or []
+    broken = {p_['name']: R.lane_broken[p_['name']] for p_ in planned if p_['name'] in (getattr(R, 'lane_broken', None) or {})}
+    R.drop_plans = [p_ for p_ in planned if p_['name'] in broken]
+    R.dropped = {b_: i_ for i_, p_ in enumerate(R.drop_plans) for b_ in p_['grp']}
+    R.planned_drops, R.lanes_asked = None, {}
+    return broken, [p_['name'] for p_ in planned if p_['name'] not in broken]
+
+
+def drop_drawn_short(R, pcb, rules, d, tracks, vias):
+    """drop `d` (a drop_plan) MEASURED AS DRAWN against every other net's copper drawn with it -- `tracks` and `vias`
+    (lattice_group's lay(): the lanes, the supply copper, the other drops) and the board's -- by the step's grade
+    (drawn_breach): [(how far short, what)] where it breaks a rule"""
+    xy = d.get('drawn_now') or d.get('drawn') or {}
+    segs = [(xy.get(a) or R.xy(a), xy.get(b) or R.xy(b), d['wr'], R.pad_layer) for a, b in d['tracks']]
+    V = R.xy(d['via'])
+    return drawn_breach(R, pcb, rules, d['net'], segs, [(V[0], V[1], rules['via_size'], rules['via_drill'])],
+                        tracks, vias)
 
 
 def _give_balls(R):
