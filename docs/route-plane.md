@@ -92,6 +92,7 @@ When specifying multiple nets, each net is paired with its corresponding plane l
 | `--board-edge-clearance` | board `min_copper_edge_clearance`, else 0.5 | Zone inset from the board edge in mm |
 | `--thermal-vias` / `--no-thermal-vias` | on | Via array over exposed/thermal pads (#487): an SMD plane-net pad at least 2.0 mm on both axes that is the exposed pad or tab of an active part (U/Q/D/T/VR/IC/PS/LED), not a large passive or connector pad |
 | `--thermal-relief` | off | Connect pads to the pour with thermal-relief spokes instead of solid copper |
+| `--keep-copper` | off | The board's copper is another step's: pour round it and lay, bridge, clean or move none -- no thermal via array, stitch via, teardrop, soft-joint bridge, plane-copper cleanup, castellated retract or GND return via; the pours are split round that copper as any board's are (its vias seed their nets, its tracks keep the spines off). autoroute pours the planes again so straight after its bus step. GUI: set by a plan step, no control |
 | `--skip-existing-zones` | off | Keep an existing same-net zone on the target layer instead of replacing it (place stitching vias only). When off (the CLI default), an existing same-net zone on the target layer is replaced, and the run lists every setting the replacement changes (pad connection, clearance, width, outline, ...). Use it to keep a designer's pour as drawn. On a layer several nets share (`"A\|B"`) the keep holds per net too (#2065): a layer whose every net already has a pour there is not split again, so its pours stay as they are and `--stitch-vias` is laid on them; where only some do, only the others are poured, as regions of a split that counts the kept nets as peers, takes a kept net for its background, and fills above the kept pours. **Other nets' pours on the layer are tolerated either way** — see below |
 
 ### Algorithm Options
@@ -112,6 +113,7 @@ These options control the spines routed on a layer several nets share (see [Mult
 |--------|---------|-------------|
 | `--voronoi-seed-interval` | 2.0 | Longest gap between a spine's Voronoi seeds (mm); nearer another net's point they run closer |
 | `--plane-max-iterations` | 200000 | Maximum A* iterations for routing a spine |
+| `--via-place NET:LAYER:X,Y` | none | A place where a via of NET is to stand, on a LAYER several nets share (repeatable): a virtual via of NET in that layer's split -- a point of its spines and a partition seed, as a deferred pad is -- so NET's region reaches the place, and the net that held it gives way round it. A place naming no net of a shared layer in the run is ignored, and the run says so. autoroute passes the places its bus step's supply test names. GUI: set by a plan step, no control |
 
 The GUI planes tab exposes these two and `--min-thickness` in its "Zone Width &
 Shared Layers (advanced)" box, each starting at the CLI default above.
