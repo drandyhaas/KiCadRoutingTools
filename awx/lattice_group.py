@@ -2765,6 +2765,9 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
         drawn_.append(1)
         NRM = {'N': (0, -1), 'S': (0, 1), 'W': (-1, 0), 'E': (1, 0)}
         tracks, vias_, ends = [], [], {}
+        # (A POURED BALL'S DROP, FL.drop: its neck of pour on the pads' layer written with the field as a zone, read back
+        # as its copper, and each drop said)
+        zones_, virt_, drops_ = [], [], []
         nearer = {}             # (lane, end) -> how far (mm) its tip stands in from its exit on the edge
         need = via_s / 2 + clr + trk / 2
         for ref, R in arrays.items():
@@ -2776,10 +2779,32 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                 t_, v_, left_ = FL.supply_copper(R, rules, plan=plan_)
                 tracks += t_
                 vias_ += v_
-                print(f'  {ref}: {sum(1 for b_, net_ in R.sup.items() if net_ in R.plane_nets) + len(R.hung) + len(R.pour_joined)} supply balls -- {len(v_)} vias '
+                # (...and each poured ball's DROP, planned as the array was prepared (FL.drop): its way on the pads'
+                # layer -- a neck of pour where its rule's track passes no gap, a track at that width past it -- and
+                # its via on its pour)
+                import pour_join as pj_
+                for d_ in getattr(R, 'drop_plans', None) or ():
+                    if len(d_['zone']) > 1:
+                        zones_.append(pj_._zone_text(Bp, d_['net'], R.pad_layer, pj_._outline(R, d_['zone'], d_['w']),
+                                                     rules, d_['w']))
+                        zp_ = [R.xy(p_) for p_ in d_['zone']]
+                        virt_.extend({'start': tuple(a_), 'end': tuple(c_), 'width': 0.0, 'layer': R.pad_layer,
+                                      'net_id': d_['net']} for a_, c_ in zip(zp_, zp_[1:]))
+                    for a_, c_ in d_['tracks']:
+                        tracks.append({'start': tuple(R.xy(a_)), 'end': tuple(R.xy(c_)), 'width': d_['wr'],
+                                       'layer': R.pad_layer, 'net_id': d_['net']})
+                    vq_ = R.xy(d_['via'])
+                    vias_.append({'x': vq_[0], 'y': vq_[1], 'size': via_s, 'drill': rules['via_drill'],
+                                  'layers': ['F.Cu', 'B.Cu'], 'net_id': d_['net']})
+                    drops_.append(dict(ball=d_['name'], net=Bp.nets[d_['net']].name, via=[round(vq_[0], 4), round(vq_[1], 4)],
+                                       neck_mm=round(d_['w'], 4) if len(d_['zone']) > 1 else None,
+                                       neck_length_mm=round(d_['zone_mm'], 3), rule_width_mm=round(d_['wr'], 4),
+                                       track_mm=round(d_['track_mm'], 3)))
+                n_drop = len(getattr(R, 'dropped', None) or ())
+                print(f'  {ref}: {sum(1 for b_, net_ in R.sup.items() if net_ in R.plane_nets) + len(R.hung) + len(R.pour_joined) + n_drop} supply balls -- {len(v_)} vias '
                       f'({sum(1 for x_ in v_ if x_["size"] < via_s - 1e-6)} finer, in a pad), {len(t_)} stubs and straps, '
                       f'{len(R.hung)} hung on a diagonal strap, {len(R.pour_joined)} joined by pour on the pads\' layer, '
-                      f'{len(left_)} left unserved')
+                      f'{n_drop} dropped to a via on their pour, {len(left_)} left unserved')
             pushes = {}
             # (FINE: no track drawn off a via -- a point too near one was closed while it stood, R.near)
             pbn_ = getattr(R, 'pb_near', None) or {}
@@ -2929,7 +2954,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
         import shutil
         bare2, fld = os.path.join(out, 'bare.kicad_pcb'), os.path.join(out, 'shared_field.kicad_pcb')
         copy_board(board, bare2)
-        lost_ = FL.read_back(list(arrays.values()), tracks, vias_) if FL.SUPPLY_DRAWN else []
+        lost_ = FL.read_back(list(arrays.values()), tracks + virt_, vias_) if FL.SUPPLY_DRAWN else []
         # (A VIA THE BOARD ALREADY CARRIES at a site serves its net there: none is laid on it again -- a bus laid again on
         # a board that keeps the group's other buses found every other ball's via standing, and laid each a second time)
         n_was = len(vias_)
@@ -2938,6 +2963,17 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
         if len(vias_) < n_was:
             print(f'  vias the board already carries at their sites, not laid again: {n_was - len(vias_)}')
         add_tracks_and_vias_to_pcb(bare2, fld, tracks, vias_, [], net_id_to_name={i: n.name for i, n in Bp.nets.items()})
+        if zones_:
+            txt_ = open(fld, encoding='utf-8').read()
+            e_ = txt_.rstrip().rfind(')')
+            with open(fld, 'w', encoding='utf-8') as f_:
+                f_.write(txt_[:e_].rstrip() + '\n' + ''.join(z_ + '\n' for z_ in zones_) + txt_[e_:])
+        for d_ in drops_:
+            print(f'  dropped: {d_["ball"]} ({d_["net"]}) to its via at ({d_["via"][0]:.2f}, {d_["via"][1]:.2f})'
+                  + (f' -- its rule\'s track {d_["rule_width_mm"]:g} mm passes no gap: a neck of pour {d_["neck_mm"]:g} mm '
+                     f'wide, {d_["neck_length_mm"]:.2f} mm long' if d_['neck_mm'] else '')
+                  + f', {d_["track_mm"]:.2f} mm of track at {d_["rule_width_mm"]:g} mm', flush=True)
+        out_g['drops'] = drops_
         FL.declare_under_solder(fld, Bp)
         said_t = []
         n_tie = len(ge.lay_ties(fld, ties_of, said_t))

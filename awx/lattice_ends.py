@@ -108,6 +108,7 @@ EDGEVIA = True         # an outer-row ball's via straight off the edge, as the s
 FARPAD = True          # a pad beneath an array that the field walled in keeps a via site of its own net (prepare)
 OTHERS_VIA = True    # every other signal ball a via of its own, as a supply ball's
 CUT_OUT = True       # ...and one the bare array gives no via place a lane of its own out of the array, drawn
+DROP = True          # ...a poured net's such ball given its drop instead: a way to a via on its pour, where one is in reach (drop)
 SUPPLY_DRAWN = True     # the supply balls' (and the other balls') copper drawn with the lanes'
 SURF = True               # the lanes on the pads' layer at both ends chosen exactly first
 TIES, FENCE = 0, 0
@@ -892,6 +893,11 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
     R.joins = [z for z in (pcb.zones or ()) if z.layer == R.pad_layer and is_join_zone(z)]
     for z in R.joins:
         _shut_join(R, z, rules)
+    # (...and ITS BALLS ARE ONES THE BOARD ALREADY JOINS where the join reaches copper of its net the board carries --
+    # a ball of it so joined (R.served), or a via or a track of its net it touches: a ball's drop to a via on its pour,
+    # its stretch between the balls poured (drop) -- as a ball its own track reaches is (R.served): such a ball asks
+    # the array for nothing)
+    R.served = frozenset(R.served) | joined_by_joins(R, pcb)
     # (where round the array a point of its edge stands: the arc from the point facing the other array, signed to
     # one side of the trunk for both arrays alike)
     W, H = x1 - x0, y1 - y0
@@ -1127,6 +1133,14 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
     # hung ball does, the ball its join reaches serving it)
     R.groups = groups
     R.pour_joined = pour_joined(R)
+    # (...AND A POURED NET'S BALL STILL WITH NONE GIVEN ITS DROP: a way on the pads' layer to the nearest via of its net
+    # on its pour, inside the array or on its ring, planned here on the bare array -- drop: it leaves the matching and
+    # the plan as a hung ball does, the array serving it)
+    if R.kind == 'bga':
+        for s_ in drop(R, pcb, rules, layers, sup_, groups, bus_pads):
+            print(f'  {R.ref}: a poured net\'s ball the bare array gives no via place, its drop: {s_}', flush=True)
+    else:
+        R.dropped, R.drop_plans, R.drop_off = {}, [], {}
     # (A BALL OF ANOTHER SIGNAL NET THE BARE ARRAY GIVES NO VIA PLACE -- every place beside it a pad of another part
     # beneath, or another ball's -- GETS OUT ON A LANE OF ITS OWN (R.others): its way out of the array is found first,
     # on the bare array, the bus's lanes give way round it, and it is drawn as its copper with theirs. The step's
@@ -1151,7 +1165,7 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
         if poured_:
             print(f'  {R.ref}: poured nets\' balls the bare array gives no via place, each out on a lane of its own: '
                   f'{", ".join(poured_)}', flush=True)
-    R.sup = {b: net for b, net in sup_.items() if b not in R.hung and b not in R.pour_joined}
+    R.sup = {b: net for b, net in sup_.items() if b not in R.hung and b not in R.pour_joined and b not in R.dropped}
     R.free0 = set(R.free[R.pad_layer]) | set(R.own)        # (FINE: a strap passes its two balls' own pads)
     _give_balls(R)
     R.un0 = unserved(R)
@@ -1217,6 +1231,26 @@ def _shut_join(R, z, rules):
                 if (p_, q_) not in cut and LineString([R.xy(p_), R.xy(q_)]).distance(P) < bar_t - 1e-6:
                     cut.add((p_, q_))
                     cut.add((q_, p_))
+
+
+def joined_by_joins(R, pcb):
+    """the pad numbers of array R's balls a join zone of R.joins joins to copper of its net the board carries: each
+    ball of the join's net inside its outline, where a ball of them is one the board already joins (R.served) or the
+    outline touches a via or a track of that net (on the pads' layer)"""
+    from shapely.geometry import LineString, Point, Polygon
+    out = set()
+    for z in R.joins:
+        P = Polygon(z.polygon).buffer(0)
+        ins = {p.pad_number for p in R.pads if p.net_id == z.net_id and P.contains(Point(p.global_x, p.global_y))}
+        if not ins:
+            continue
+        if ins & set(R.served) \
+                or any(v.net_id == z.net_id and P.distance(Point(v.x, v.y)) <= v.size / 2 + 1e-6 for v in pcb.vias) \
+                or any(s.net_id == z.net_id and s.layer == R.pad_layer and not getattr(s, 'graphic', False)
+                       and P.distance(LineString([(s.start_x, s.start_y), (s.end_x, s.end_y)])) <= s.width / 2 + 1e-6
+                       for s in pcb.segments):
+            out |= ins
+    return out
 
 
 def joinable(R, out=()):
@@ -1467,6 +1501,303 @@ def _open(R, shut):
     R.site_ok |= ok_
     R.site_nets.update(nets_)
     R.cut[pl] -= steps
+
+
+# (A POURED NET'S BALL STILL WITH NO VIA PLACE GETS ITS DROP PLANNED, drop: out on a lane of its own (CUT_OUT) it was
+# found to the array's edge and drawn there, its drop to its pour left to the chain's route step -- whose own plan,
+# asked on the group's board, found no place for those vias among the lanes' ends: such balls shipped on no pour)
+DROP_EXIT = 1e6          # (an end on the pads' layer: no drop -- priced past every end that has one)
+
+
+def drop_route(R, leg, pad, net, layers, pour=True):
+    """THE WAY OF `leg` FROM ITS BALL `pad` TO A VIA OF ITS NET `net` ON ITS POUR, on the array as it stands: the
+    route's own search (route) -- its steps, what stands in its way, and its via's place tested as every via of the
+    step is -- with the via only on a site on the net's pour (on_plane) that no kept site stands on or too near
+    (R.vnear), every kept site closed to its track, and its end on a layer past the via. The steps past the via are
+    priced at nothing: they are not drawn, and the way is to the nearest such via by the lane's own price. Not
+    `pour`: the via on any such site, on the net's pour or not.
+    ...AND ON THE ARRAY'S EDGE, on the bare array (no lane laid): the compiled route ends a lane at a point of the
+    edge and asks no via there, so the lane's own end on the pads' layer is priced as a via place too, by the same
+    site's tests (R.valid, no kept site on it or too near it, its pour) -- the via there and the lane to it, at the
+    lane's price and a via's.
+    [{'cost', 'pts' to the via (and its landing), 'via'}] the two ways, the cheaper first; [] where no such via is
+    within its reach"""
+    pl = R.pad_layer
+    inner = [L_ for L_ in layers if L_ != pl]
+    if not inner:
+        return []
+    lay = [pl] + inner
+    lr = _route_static(R, list(dict.fromkeys(list(layers) + lay)))
+    kept = set(R.resv.match)
+    near_kept = kept | {(s_[0] + a_, s_[1] + c_) for s_ in kept for a_, c_ in R.vnear}
+    vc = np.zeros(R.ni * R.nj, np.uint8)
+    for i in range(R.ni):
+        for j in range(R.nj):
+            if (i, j) in near_kept or (pour and not R.on_plane((i, j), net)):
+                vc[i * R.nj + j] = 2
+    keep = tuple(sorted(k_ for k_ in R.routes if k_ != leg))
+    dear = getattr(R, 'dear', None) or {}
+    ball = R.ball[pad.pad_number]
+    got = R.lat.route(R.ver, R.occ, R.vias, ball, lay, list(layers), lr['free'], lr['cut'], lr['pat'], vc, R.valid, net,
+                      R.resv.match, kept, keep, leg, False, R.step, [dear.get(pl, 0.0) / R.m] + [-R.step] * len(inner),
+                      RING / R.m, SOFT, RIP, SITEC, VIA, INPAD, PAT, pat_site(R, ball), VIA_BESIDE,
+                      lambda L, p: DROP_EXIT if L == pl else 0.0)
+    ways = []
+    if got is not None:
+        cost, pts, via, (xl, _xi, _xj) = got
+        if via is not None and lay[xl] != pl and cost < DROP_EXIT:
+            pts = [(lay[li], (i, j)) for li, i, j in pts]
+            k = next(i_ for i_, (L_, _p) in enumerate(pts) if L_ != pl)
+            if pts[k][1] == tuple(via):
+                ways.append({'cost': cost, 'pts': pts[:k + 1], 'via': tuple(via)})
+    if not R.routes:
+        def end_ok(L, p):
+            return L == pl and R.valid(p, net) and p not in near_kept and (not pour or R.on_plane(p, net))
+        r2 = route(R, leg, pad, net, layers, pl, inner, lambda L, p: 0.0 if end_ok(L, p) else DROP_EXIT, kept)
+        if r2 is not None and r2['via'] is None and r2['cost'] < DROP_EXIT and end_ok(*r2['exit']):
+            ways.append({'cost': r2['cost'] + VIA, 'pts': list(r2['pts']), 'via': tuple(r2['exit'][1])})
+    return sorted(ways, key=lambda r_: r_['cost'])
+
+
+def drop_plan(R, pcb, rules, net, pad, r, ties, laid):
+    """BALL `pad`'s DROP AS DRAWN, its way `r` (drop_route): its points on the pads' layer at the width the board's
+    rules bind its net to (strap_width) -- WHERE THAT WIDTH IS MORE THAN THE ROOM TWO NEIGHBOURING BALLS LEAVE (the
+    pitch less the pad and two clearances, where that room holds the step's own track: pour_join's trigger), its
+    stretch from the ball a NECK OF POUR of that room's width as far as the last step a track at the rule width would
+    come nearer another net's copper than the clearance (_strap_clear: each pad, the board's tracks and vias, `laid`
+    [(A, B, net, width)] the copper planned before it), and a track at the rule width past it -- with the group's own
+    straps (`ties`) at that width, and its via. None where a stretch clears no gap at the width it is drawn at.
+    {'net', 'name', 'w': the neck, 'wr': the rule width, 'zone': its points from the ball ([] for none), 'tracks':
+    [(a, b)], 'via', 'pts', 'zone_mm', 'track_mm'}"""
+    pl, clr = R.pad_layer, rules['clearance']
+    wr = strap_width(pcb, net, rules)
+    room = min(2 * R.hx - pad.size_x, 2 * R.hy - pad.size_y) - 2 * clr
+    pts = [p for L_, p in r['pts'] if L_ == pl]
+    segs = [(a, b) for a, b in zip(pts, pts[1:]) if a != b]
+    ok_ = [_strap_clear(R, pcb, net, a, b, wr, rules, laid) for a, b in segs]
+    k = 0
+    if wr > room + 1e-9 and room >= rules['fan_track'] - 1e-9:
+        bad = [i_ for i_, o_ in enumerate(ok_) if not o_]
+        k = bad[-1] + 1 if bad else 0
+        if not all(_strap_clear(R, pcb, net, a, b, room, rules, laid) for a, b in segs[:k]):
+            return None
+    elif not all(ok_):
+        return None
+    if not all(_strap_clear(R, pcb, net, a, b, wr, rules, laid) for a, b in ties):
+        return None
+    mm = lambda ss_: sum(math.hypot(R.xy(b)[0] - R.xy(a)[0], R.xy(b)[1] - R.xy(a)[1]) for a, b in ss_)  # noqa: E731
+    return {'net': net, 'name': f'{R.ref}.{pad.pad_number}', 'w': room, 'wr': wr, 'zone': pts[:k + 1] if k else [],
+            'tracks': segs[k:] + list(ties), 'via': r['via'], 'xy': tuple(R.xy(r['via'])), 'pts': pts,
+            'on_pour': bool(R.on_plane(r['via'], net)), 'zone_mm': mm(segs[:k]), 'track_mm': mm(segs[k:])}
+
+
+def _via_room(R, s, layers, rules):
+    """WHAT A VIA ON s CLOSES, on every layer it goes through: (the points a lane's track on would come nearer it than
+    the clearance -- HALF-PITCH: drawn a hair off a via toward it, via_off --, a layer; the sites too near it for
+    another via (R.vnear) and its own; the steps that would pass nearer, a layer)"""
+    m, pl = R.m, R.pad_layer
+    trk, clr, via = rules['fan_track'], rules['clearance'], rules['via_size']
+    q = R.xy(s)
+    pts, steps = {}, {}
+    dirs = ((1, 0), (0, 1), (m, m), (m, -m)) + (((m, 0), (0, m)) if m > 1 else ())
+    for L in layers:
+        if L not in R.free:
+            continue
+        k_ = 0 if L == pl else 1
+        more = max(via_off(rules, R.hx, R.hy)[k_], via_off(rules, R.hy, R.hx)[k_], 0.0) if R.near is None else 0.0
+        bar = via / 2 + trk / 2 + clr + more
+        i0, i1 = R.span(0, q[0] - bar, q[0] + bar)
+        j0, j1 = R.span(1, q[1] - bar, q[1] + bar)
+        P, S = set(), set()
+        for i in range(i0, i1 + 1):
+            for j in range(j0, j1 + 1):
+                x_, y_ = R.xy((i, j))
+                if math.hypot(x_ - q[0], y_ - q[1]) < bar - 1e-6:
+                    P.add((i, j))
+        for i in range(i0, i1 + 1):
+            for j in range(j0, j1 + 1):
+                for di, dj in dirs:
+                    p_, q_ = (i, j), (i + di, j + dj)
+                    if not (0 <= q_[0] < R.ni and 0 <= q_[1] < R.nj) or p_ in P or q_ in P:
+                        continue
+                    if seg_dist(q, R.xy(p_), R.xy(q_)) < bar - 1e-6:
+                        S |= {(p_, q_), (q_, p_)}
+        pts[L], steps[L] = P, S
+    return pts, {s} | {(s[0] + a_, s[1] + c_) for a_, c_ in R.vnear}, steps
+
+
+def _shut_drop(R, plan, layers, rules):
+    """what a drop's copper closes (its way's points, the rooms of its stretches at the widths they are drawn at
+    (_strap_room) and of its via (_via_room)), closed on the lattice -- returned, to be opened again (_open_drop)"""
+    pl = R.pad_layer
+    z_ = plan['zone']
+    rooms = [_strap_room(R, a, b, plan['w'], rules) for a, b in zip(z_, z_[1:])] \
+        + [_strap_room(R, a, b, plan['wr'], rules) for a, b in plan['tracks']]
+    vp, vs, vst = _via_room(R, plan['via'], layers, rules)
+    pts = {L: set(vp.get(L, ())) for L in R.free}
+    pts[pl] |= set(plan['pts'][1:]).union(*(r_[0] for r_ in rooms))
+    sites = set(vs).union(*(r_[1] for r_ in rooms))
+    steps = {L: set(vst.get(L, ())) for L in R.cut}
+    steps.setdefault(pl, set()).update(*(r_[2] for r_ in rooms))
+    shut = ({L: pts[L] & R.free[L] for L in pts}, sites & R.site_ok,
+            {s_: R.site_nets[s_] for s_ in sites if s_ in R.site_nets}, {L: steps[L] - R.cut.get(L, set()) for L in steps})
+    for L, P in shut[0].items():
+        R.free[L] -= P
+    R.site_ok -= shut[1]
+    for s_ in shut[2]:
+        del R.site_nets[s_]
+    for L, S in shut[3].items():
+        R.cut.setdefault(L, set()).update(S)
+    R._route_static = None
+    return shut
+
+
+def _open_drop(R, shut):
+    """the lattice as it stood before _shut_drop"""
+    for L, P in shut[0].items():
+        R.free[L] |= P
+    R.site_ok |= shut[1]
+    R.site_nets.update(shut[2])
+    for L, S in shut[3].items():
+        R.cut[L] -= S
+    R._route_static = None
+
+
+def drop(R, pcb, rules, layers, sup, groups, bus_pads):
+    """A POURED NET'S BALL STILL WITH NO VIA PLACE -- its group of tied balls (`groups`) an item of R.unserved0 that the
+    bare plan (unserved) cuts off, neither hung (hang) nor joined by pour (pour_joined) -- GIVEN ITS DROP: a way on the
+    pads' layer from a ball of the group to the nearest via of its net on its pour by the route's own price, inside
+    the array or on its ring (drop_route: the via's place tested as every via of the step is, on no kept site and
+    none too near one), drawn as drop_plan draws it (a neck of pour where its rule's track passes no gap), the
+    group's own straps with it. Planned on the bare array, as the array is prepared: of the ways drop_route finds from
+    each of the group's balls, the cheapest whose copper closes (_shut_drop) nothing it may not -- the bare array's
+    matching, built as prepare builds it, seats every item it seated; the bare plan cuts off no ball it did not; and
+    every ball that asks the bare array a way out -- each lane of its own and each bus ball -- that had one has one
+    still (trial). Where none does, the ball keeps its lane of its own. The
+    balls one at a time, each with the drops before it standing. Each item dropped leaves the matching (R.resv,
+    R.unserved0) and the pattern (R.pat_of); its balls leave the plan's balls (the caller's R.sup) -- the array serves
+    them, as it serves a hung ball -- and are drawn by lattice_group's lay() and read back by read_back.
+    A ball given no drop has ITS END OFF ITS POUR REPORTED, nothing laid: the nearest place a via of its net stands
+    by the same tests, its copper passing the same checks, where that place is on no pour of its net -- where a pour
+    of its net made to reach it would give the ball its drop there.
+    Sets R.dropped {ball: its plan's index}, R.drop_plans [drop_plan's], R.drop_off {ball: {'net', 'name', 'via': the
+    place (a lattice point), 'xy': it in mm, 'pts': the way's points on the pads' layer from the ball, 'on_pour':
+    False}} -- every ball of a group under the group's one plan; [what was said]"""
+    R.dropped, R.drop_plans, R.drop_off = {}, [], {}
+    held = set(R.hung) | set(R.pour_joined)
+    cand = [it for it in R.unserved0 if it in groups and it[0] in R.plane_nets and not set(groups[it][0]) & held]
+    if not DROP or not cand:
+        return []
+    pl = R.pad_layer
+    pad_of = {R.ball[p.pad_number]: p for p in R.pads}
+    inner = [L_ for L_ in layers if L_ != pl]
+
+    def bare(sup_):
+        """the balls the plan cuts off on the bare array, `sup_` its balls"""
+        R.sup = sup_
+        R.free0 = set(R.free[pl]) | set(R.own)
+        _give_balls(R)
+        return set(unserved(R))
+    sup0 = {b: n for b, n in sup.items() if b not in held}
+    cut = bare(sup0)
+    cand = [it for it in cand if all(b in cut for b in groups[it][0])]
+    if not cand:
+        return []
+    bus_b = sorted(R.ball[pn] for r_, pn in bus_pads if r_ == R.ref and pn in R.ball)
+
+    def ways(gone):
+        """the balls that ask the bare array a way out and have one: each lane of its own (the items its matching
+        leaves unseated, but those `gone`) and each bus ball"""
+        got = set()
+        for it in R.unserved0:
+            if it not in gone and it[1] in pad_of and route(R, '#way', pad_of[it[1]], it[0], layers, pl, inner,
+                                                           lambda L, p: 0.0, set()) is not None:
+                got.add(it[1])
+        for b in bus_b:
+            if route(R, 'way', pad_of[b], pad_of[b].net_id, layers, pl, inner, lambda L, p: 0.0, set()) is not None:
+                got.add(b)
+        return got
+    out0 = ways(set())
+    laid = [(R.xy(a), R.xy(b), n, w) for a, b, n, w in getattr(R, 'hung_straps', None) or ()]
+    un_items, gone, said = set(R.unserved0), set(), []
+
+    def trial(it, grp, plan):
+        """(why `plan`'s copper may not stand, or None; what keeping it sets: the matching's items, its match, the
+        items it leaves unseated, the balls the bare plan then cuts off) -- the checks run with its copper closed, the
+        lattice and the matching left as they were"""
+        shut = _shut_drop(R, plan, layers, rules)
+        items_t = {k: [s_ for s_ in v if R.valid(s_, k[0])] for k, v in R.resv.items.items() if k != it}
+        rv = Resv()
+        rv.items = items_t
+        un_t = [k for k in items_t if not rv.aug(k, set(), lambda s_: False)]
+        why, cut_t = None, None
+        if not set(un_t) <= un_items:
+            why = f'its copper would cost {len(set(un_t) - un_items)} item(s) their kept site'
+        else:
+            keep_ = (R.resv.items, R.resv.match, R.unserved0)
+            R.resv.items, R.resv.match, R.unserved0 = items_t, rv.match, un_t
+            cut_t = bare({b_: n_ for b_, n_ in sup0.items() if b_ not in R.dropped and b_ not in grp})
+            lost = (out0 - set(grp) - set(R.dropped)) - ways(gone | {it})
+            if not cut_t <= cut:
+                why = f'its copper would cut off {len(cut_t - cut)} ball(s) the plan served'
+            elif lost:
+                why = (f'{len(lost)} ball(s) would lose their way out of the array ('
+                       + ', '.join(f'{R.ref}.{pad_of[b_].pad_number}' for b_ in sorted(lost)[:4]) + ')')
+            R.resv.items, R.resv.match, R.unserved0 = keep_
+        _open_drop(R, shut)
+        return why, (items_t, rv.match, un_t, cut_t)
+
+    def nearest(it, grp, ties, pour):
+        """the group's drop as drop_plan draws it: from each of its balls each way drop_route finds -- to a via of its
+        net on its pour (`pour`), or wherever a via of its net stands --, the cheapest whose copper passes the checks
+        (trial). (the plan, what keeping it sets, None); (None, None, why the cheapest was not) where none does"""
+        net = it[0]
+        ways = sorted(((r, b) for b in sorted(grp)
+                       for r in drop_route(R, '#%d.%s' % (net, pad_of[b].pad_number), pad_of[b], net, layers, pour=pour)),
+                      key=lambda rb_: rb_[0]['cost'])
+        why0 = None
+        for r, b in ways:
+            plan = drop_plan(R, pcb, rules, net, pad_of[b], r, ties, laid)
+            why, got = trial(it, grp, plan) if plan is not None else \
+                ('its way clears no gap at the width it is drawn at', None)
+            if why is None:
+                return plan, got, None
+            why0 = why0 or why
+        return None, None, why0 or ('no via on its pour within its reach' if pour else 'no via within its reach')
+    for it in cand:
+        net, (grp, ties) = it[0], groups[it]
+        name = f'{R.ref}.{pad_of[grp[0]].pad_number}'
+        plan, got, why = nearest(it, grp, ties, True)
+        if why is not None:
+            # (ITS END OFF ITS POUR, REPORTED and nothing laid: the nearest place a via of its net stands, by the same
+            # tests and checks, where it is on no pour of its net -- R.drop_off, where a pour of its net may be made
+            # to reach, after which the ball drops there)
+            off, _g, _w = nearest(it, grp, ties, False)
+            if off is not None and not off['on_pour']:
+                x_, y_ = R.xy(off['via'])
+                for b_ in grp:
+                    R.drop_off[b_] = {'net': net, 'name': name, 'via': off['via'], 'xy': (x_, y_), 'pts': off['pts'],
+                                      'on_pour': False}
+                why += f'; its end NOT ON ITS POUR at ({x_:.2f}, {y_:.2f}), {len(off["pts"]) - 1} step(s)'
+            said.append(f'{name}: {why} -- its lane of its own as it had')
+            continue
+        _shut_drop(R, plan, layers, rules)
+        R.resv.items, R.resv.match, R.unserved0, cut = got
+        un_items = set(R.unserved0)
+        gone.add(it)
+        for b_ in grp:
+            R.dropped[b_] = len(R.drop_plans)
+        R.drop_plans.append(plan)
+        laid += [(R.xy(a), R.xy(b), net, plan['wr']) for a, b in plan['tracks']] \
+            + [(R.xy(a), R.xy(b), net, plan['w']) for a, b in zip(plan['zone'], plan['zone'][1:])]
+        vx, vy = plan['xy']
+        said.append(f'{name}: DROPPED to a via on its pour at ({vx:.2f}, {vy:.2f}), {len(plan["pts"]) - 1} step(s) on the '
+                    f'pads\' layer' + (f', a neck of pour {plan["w"]:.3f} mm wide for {plan["zone_mm"]:.2f} mm of them'
+                                       if plan['zone'] else ''))
+    if R.dropped:
+        net_of = {R.ball[p.pad_number]: p.net_id for p in R.pads}
+        R.pat_of = {s_: b_ for s_, b_ in R.pat_of.items() if b_ not in R.dropped and R.valid(s_, net_of.get(b_))}
+    return said
 
 
 def _give_balls(R):
@@ -2086,13 +2417,15 @@ def read_back(Rs, tracks, vias):
         num = {R.ball[p.pad_number]: p for p in R.pads}
         # (...and the balls hung on a diagonal strap, hang: joined through the ball they hang on; and the balls joined by
         # pour on the pads' layer, pour_joined: a join zone joins every pad of its net inside its outline, read here as
-        # copper from each such pad to the next)
+        # copper from each such pad to the next; and the balls dropped to a via on their pour, drop: through the copper
+        # drawn for it, its neck of pour read as tracks by the caller)
         net_of = {R.ball[p.pad_number]: p.net_id for p in R.pads}
         for z in R.joins:
             P = Polygon(z.polygon).buffer(0)
             ins = [(p.global_x, p.global_y) for p in R.pads if p.net_id == z.net_id and P.contains(Point(p.global_x, p.global_y))]
             tracks += [{'start': a, 'end': b, 'width': 0.0, 'layer': R.pad_layer, 'net_id': z.net_id} for a, b in zip(ins, ins[1:])]
-        for b, net in sorted(list(R.sup.items()) + [(b_, net_of[b_]) for b_ in list(R.hung) + list(R.pour_joined)]):
+        for b, net in sorted(list(R.sup.items()) + [(b_, net_of[b_]) for b_ in list(R.hung) + list(R.pour_joined)
+                                                    + list(getattr(R, 'dropped', None) or ())]):
             if OTHERS_VIA or net in R.plane_nets:
                 p = num[b]
                 pads.append((R.ref, p.pad_number, p.global_x, p.global_y, min(p.size_x, p.size_y) / 2, R.pad_layer, net))

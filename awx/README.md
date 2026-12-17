@@ -1907,11 +1907,35 @@ python3 tests/stress/bus_boards.py --cases kintex,h616 --set GROUP_ENDS_LATTICE=
   open net, and with its way drawn that board routes to 0 open
   (`tests/test_622_lattice_cut_out.py`). A POURED net's balls the bare
   array gives no via place get the same lane -- no drop to the pour stands
-  beside them and no strap reaches them, so their lane leads to where a via
-  can drop them to the pour beyond the array: left out, a memory's inner ground ball
-  shipped walled in and a four-bus group was laid again whole a rung down
-  for it (with the rail poured as a region under the arrays, a rail ball
-  beside it too). **Before that lane, such a ball is HUNG on a diagonal
+  beside them and no strap reaches them: left out, a memory's inner ground
+  ball shipped walled in and a four-bus group was laid again whole a rung
+  down for it (with the rail poured as a region under the arrays, a rail
+  ball beside it too). **Before that lane, such a ball is GIVEN ITS DROP**
+  (`lattice_ends.drop`, as the array is prepared): found to the array's
+  edge, its lane was drawn there and its drop to the pour left to the
+  chain's route step, whose own plan found no place for those vias among
+  the lanes' ends -- the balls shipped on no pour. Its way runs on the pads'
+  layer to the nearest via of its net on its pour by the route's own price,
+  inside the array or on its ring (`drop_route`: the via on a site on the
+  net's pour that the step's own via test passes, on no kept site and none
+  too near one; on the array's edge, where the compiled route ends a lane
+  and asks no via, the lane's own end priced as a via place by the same
+  site's tests), the group's straps with it; the cheapest way whose copper
+  costs no item its kept site, cuts off no ball the plan served, and takes
+  from no ball that asks the bare array a way out (each lane of its own,
+  each bus ball) the way it had. A dropped ball leaves the
+  matching and the plan's balls as a hung one does -- serve, and every
+  reader of the prepared array, sees it served -- and is drawn with the
+  supply copper and read back off it. Where the net's rule width is more
+  than the room two balls leave (pour_join's trigger), its stretch between
+  the balls is a NECK OF POUR of that room's width -- a join zone
+  (`drop_plan`) -- and a track at the rule width past it. Each drop is said
+  on the step's console and kept in the group's plans (`drops`). A ball
+  given no drop has its END OFF ITS POUR reported, nothing laid
+  (`R.drop_off`): the nearest place a via of its net stands by the same
+  tests and checks, on no pour of its net -- where a pour of its net made to
+  reach it would give the ball its drop there
+  (`tests/test_622_lattice_drop_lane.py`). **Before that lane, such a ball is HUNG on a diagonal
   strap** (`lattice_ends.hang`) to a ball of its net diagonally beside it
   that the array serves: where an array alternates two supplies ball by ball
   a ball's own net stands only on its diagonals, and no strap along a row or
@@ -1954,8 +1978,10 @@ python3 tests/stress/bus_boards.py --cases kintex,h616 --set GROUP_ENDS_LATTICE=
 - **A ball the board already joins to its net asks the array for nothing**
   (`lattice_array.Array.served`): a via of its net that reaches the ball, or
   a track of it that ends on the ball on the ball's layer
-  (`bga_fanout.ball_has_copper`, the test the menus drop such a ball by).
-  It has no item in that plan, so no via site is kept for it and it is given
+  (`bga_fanout.ball_has_copper`, the test the menus drop such a ball by);
+  or a ball inside a join zone of its net that reaches a via or a track of
+  that net, or a ball so joined (`lattice_ends.joined_by_joins`: a drop's
+  neck of pour to its via). It has no item in that plan, so no via site is kept for it and it is given
   no way out of the array; no site of the pattern's is its own; it is not
   among the balls read back. Its copper stays in the way, as any other on
   the board. A ball joined to its pad beneath the array is one: the join

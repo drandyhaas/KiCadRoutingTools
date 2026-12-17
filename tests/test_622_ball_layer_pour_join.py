@@ -42,6 +42,11 @@ _rules.install(_rules.Rules(clearance=0.09, track=0.15, via_size=0.45, via_drill
                             source='test'))
 import lattice_array as RE  # noqa: E402
 import lattice_ends as FL  # noqa: E402
+
+# (a poured ball with no via place is first given its drop to a via on its pour where one is in reach, as one is
+# under this fixture's pour: the drop is tests/test_622_lattice_drop_lane.py's; held off here, the stage tested here
+# meets the balls it met)
+FL.DROP = False
 import pour_join as PJ  # noqa: E402
 from kicad_parser import parse_kicad_pcb  # noqa: E402
 
