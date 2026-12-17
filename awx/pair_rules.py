@@ -26,7 +26,6 @@ rule that matches wins), as the route step reads it -- never a second reader:
   there. Every check of the step reads the board with it (route_bus, whole_route, group_ends, negotiated_buses),
   and the board it hands on carries it; the gate is check_drc, which grades a grouped track with its groups.
 """
-KRT_TOOL = {'scope': [], 'kind': 'utility'}   # #937: a research tool (awx), catalogued, shown at no door
 import collections
 import contextlib
 import io
