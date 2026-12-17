@@ -1129,6 +1129,9 @@ def _build_graphic_unification(pcb_data):
     _GRAPHIC_OWN_PAD_NETS = graphic_own_pad_nets(pcb_data)
     _FOOTPRINT_OWN_COPPER_NETS = footprint_own_copper_nets(pcb_data)
     _GRAPHIC_BRIDGES = graphic_bridges(pcb_data)
+    global _FORCED_WINDOWS
+    _FORCED_WINDOWS = forced_pad_windows(pcb_data)
+    _FORCED_SEEN.clear()
 
 
 def graphic_effective_nets(pcb_data, include_mutable=True):
@@ -1402,7 +1405,26 @@ def graphic_own_pad_nets(pcb_data):
         nets |= tie
         if nets:
             out[id(g)] = frozenset(nets)
+    # ...BUT A PAD SUCH A SHAPE COVERS is reached only through it (forced_pad_windows): the shape's pieces that run
+    # along that pad are lifted for the pad's net, and no other piece -- the shape outside the pad stays closed to
+    # both nets (a via beside a jumper's bridge is still refused) -- and the pad's edges inside the shape and those
+    # pieces' stretches beyond the pad are held by forced_window_edges, so the map is no more permissive than the
+    # checker
+    windowed = set()
+    for wins in forced_pad_windows(pcb_data).values():
+        for w in wins:
+            for g in w.within:
+                out[id(g)] = frozenset({w.net_id})
+                windowed.add(id(g))
+    out = _OwnPadLift(out)
+    out.windowed = frozenset(windowed)
     return out
+
+
+class _OwnPadLift(dict):
+    """graphic_own_pad_nets' answer: a dict, and `windowed` the ids of the pieces lifted only inside a pad their
+    shape covers (forced_pad_windows) -- a filled shape's interior is never lifted for those"""
+    windowed = frozenset()
 
 
 def _own_pad_touches(pcb_data):
@@ -1590,7 +1612,10 @@ def filled_graphic_lift_nets(shape: FilledGraphic, own_pad_nets, footprints):
     whole point, kept at region scale.
     """
     nets = set()
+    windowed = getattr(own_pad_nets, 'windowed', frozenset())
     for sg in shape.members:
+        if id(sg) in windowed:
+            continue        # (lifted inside a pad the shape covers, forced_pad_windows: never the interior)
         nets |= own_pad_nets.get(id(sg), frozenset())
     if len(nets) <= 1:
         return frozenset(nets)
@@ -2259,6 +2284,191 @@ def graphic_bridges(pcb_data):
             if not (tie and sn <= tie):
                 out.add(id(g))
     return out
+
+
+class ForcedWindow:
+    """One pad a bridging shape of its own part COVERS (forced_pad_windows): `pad`, `net_id` its net, `poly` its
+    outline (shapely), `shape` the whole shape (shapely), `key` the shape's (_graphic_shape_key), `within` the shape's
+    pieces that run along the pad's outline (a stretch of them inside it, its edge included)"""
+    __slots__ = ('pad', 'net_id', 'poly', 'shape', 'key', 'within')
+
+    def __init__(self, pad, poly, shape, key, within):
+        self.pad, self.net_id, self.poly, self.shape, self.key, self.within = pad, pad.net_id, poly, shape, key, within
+
+
+def _shape_polygon(members):
+    """One drawn shape's copper (shapely): a filled one its outline grown by half its stroke as drawn, else its
+    strokes"""
+    from shapely.geometry import LineString, Polygon
+    from shapely.ops import unary_union
+    ring = next((getattr(m, 'graphic_ring', None) for m in members
+                 if getattr(m, 'graphic_filled', False) and getattr(m, 'graphic_ring', None)), None)
+    if ring and len(ring) >= 3:
+        hw = max([(getattr(m, 'drawn_width', None) or 0.0) for m in members] + [0.0]) / 2.0
+        poly = Polygon(ring)
+        if not poly.is_valid:
+            poly = poly.buffer(0)
+        return poly.buffer(hw) if hw > 0 else poly
+    return unary_union([LineString([(m.start_x, m.start_y), (m.end_x, m.end_y)]).buffer(max(m.width, 1e-6) / 2.0)
+                        for m in members])
+
+
+def forced_pad_windows(pcb_data):
+    """`{shape key: [ForcedWindow]}` -- the pads a BRIDGING shape (`graphic_bridges`: a part's copper touching pads
+    of two of its nets that no declared tie groups) COVERS: a pad of the part, of a net, on the shape's layer, whose
+    whole outline lies under the shape. No copper reaches such a pad without touching the shape, and KiCad reports
+    every connection to it (shorting items, `Polygon [<no net>]` against the track) -- a printed antenna's feed pad
+    under its own polygon. The contact is forced by the footprint: the part of the shape inside that pad's outline is
+    reached as the pad's copper, for the pad's net alone, and the rest of the shape stays closed to both nets
+    (graphic_own_pad_nets lifts only the pieces within the window; check_drc accepts a contact there as a named,
+    counted row, `forced_contact`). A pad the shape only partly covers has a landing clear of it, and stays as it was.
+    Read once per board."""
+    cache = pcb_data.__dict__.get('_forced_pad_windows')
+    if cache is not None:
+        return cache
+    out = {}
+    try:
+        from shapely.geometry import LineString, Polygon
+        from check_pads import pad_outline_polygon
+        from net_queries import expand_pad_layers
+    except ImportError:                                        # (no shapely: no window -- the shape stays closed)
+        pcb_data.__dict__['_forced_pad_windows'] = out
+        return out
+    touched = _own_pad_touches(pcb_data)
+    shape_nets = bridging_shape_nets(touched)
+    shapes = {}
+    for g, fp, _nets in touched:
+        if g.net_id:
+            continue
+        sn = shape_nets.get(id(g), frozenset())
+        if len(sn) < 2:
+            continue
+        tie = _net_tie_group_nets(fp, set(sn))
+        if tie and sn <= tie:
+            continue
+        k = _graphic_shape_key(g) or ('item', id(g))
+        shapes.setdefault(k, (fp, sn, []))[2].append(g)
+    for k, (fp, sn, members) in shapes.items():
+        layer = members[0].layer
+        shape = None
+        for pad in fp.pads:
+            if pad.net_id not in sn or pad.pad_type == 'np_thru_hole':
+                continue
+            if layer not in expand_pad_layers(pad.layers or [], [layer]):
+                continue
+            if shape is None:
+                shape = _shape_polygon(members)
+            polys = getattr(pad, 'polygons', None) or [pad_outline_polygon(pad)]
+            for pts in polys:
+                if len(pts) < 3:
+                    continue
+                poly = Polygon(pts)
+                if not poly.is_valid:
+                    poly = poly.buffer(0)
+                if poly.area <= 0 or poly.difference(shape).area > 1e-6 * poly.area:
+                    continue
+                grown = poly.buffer(1e-6)
+                within = [m for m in members
+                          if LineString([(m.start_x, m.start_y), (m.end_x, m.end_y)]).intersection(grown).length
+                          > 1e-6]
+                out.setdefault(k, []).append(ForcedWindow(pad, poly, shape, k, within))
+    pcb_data.__dict__['_forced_pad_windows'] = out
+    return out
+
+
+def forced_window_edges(pcb_data):
+    """The router's map's half of a forced pad (forced_pad_windows), as net-less part-copper segments stamped as
+    any part copper is and never lifted: the edges of each such pad's outline that run INSIDE its shape -- where the
+    shape goes on past the pad -- and the stretches beyond the pad of each piece lifted along it (a piece is lifted
+    whole for the pad's net; these hold the rest of it). Copper of the pad's net comes into the pad through the
+    lifted pieces and keeps its clearance from these, which is the checker's measure: the shape outside the pad, by
+    the clearance."""
+    out = []
+    wins = [w for ws in forced_pad_windows(pcb_data).values() for w in ws]
+    if not wins:
+        return out
+    from shapely.geometry import LineString
+    from kicad_parser import Segment
+    for w in wins:
+        layer = w.within[0].layer if w.within else None
+        if layer is None:
+            owner = w.pad.component_ref
+            layer = next((s.layer for s in pcb_data.segments
+                          if getattr(s, 'owner_ref', '') == owner and getattr(s, 'graphic', False)), None)
+        if layer is None:
+            continue
+        inner = LineString(list(w.poly.exterior.coords)).difference(w.shape.exterior.buffer(1e-4))
+        parts = list(getattr(inner, 'geoms', [inner]))
+        for m in w.within:
+            beyond = LineString([(m.start_x, m.start_y), (m.end_x, m.end_y)]).difference(w.poly)
+            parts += list(getattr(beyond, 'geoms', [beyond]))
+        for part in parts:
+            pts = list(getattr(part, 'coords', []))
+            for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+                if math.hypot(x1 - x0, y1 - y0) < 1e-6:
+                    continue
+                out.append(Segment(start_x=x0, start_y=y0, end_x=x1, end_y=y1, width=1e-3, layer=layer,
+                                   net_id=0, graphic=True, owner_ref=w.pad.component_ref))
+    return out
+
+
+_FORCED_WINDOWS = {}  # set per check run beside _GRAPHIC_BRIDGES; see forced_pad_windows
+_FORCED_SEEN = set()  # (id(copper), pad) of the forced contacts already accepted this run
+
+
+def _forced_contact(g, net, geom, need):
+    """The pad (forced_pad_windows) that makes this contact the footprint's own, or None: `g` a piece of a bridging
+    shape, `net` and `geom` (shapely) the copper laid against it, `need` the pair's clearance less its grading
+    tolerance. The copper stands on a pad of its net the shape covers, and off the rest of the shape -- the shape
+    outside the pads of that net it covers -- by `need`."""
+    wins = _FORCED_WINDOWS.get(_graphic_shape_key(g) or ('item', id(g)))
+    if not wins:
+        return None
+    mine = [w for w in wins if w.net_id == net]
+    if not mine:
+        return None
+    rest = mine[0].shape
+    for w in mine:
+        rest = rest.difference(w.poly)
+    if not rest.is_empty and geom.distance(rest) < need:
+        return None
+    return next((w.pad for w in mine if geom.intersects(w.poly.buffer(need))), None)
+
+
+def _forced_contact_row(pcb_data, pad, net, layer, loc, contact, copper):
+    """The accepted row of a forced contact (`_forced_contact`), once per copper item and pad. KiCad reports it:
+    where the copper overlaps the shape as `shorting_items`, or as `clearance` at actual 0 when it tests the net's
+    copper first (measured, both on one board); short of the shape as `clearance`."""
+    k = (id(copper), id(pad))
+    if k in _FORCED_SEEN:
+        return None
+    _FORCED_SEEN.add(k)
+    n = pcb_data.nets.get(net)
+    return {'type': 'forced-contact',
+            'net1': n.name if n else f'net_{net}',
+            'pad_ref': f"{pad.component_ref}.{pad.pad_number}",
+            'layer': layer, 'loc1': loc,
+            'kicad_class': 'shorting_items' if contact else 'clearance',
+            'accepted': 'forced-contact'}
+
+
+def _forced_accept(pcb_data, g, copper, net, layer, loc, eff, clearance_margin, gap):
+    """`_forced_contact` for a pair the checker flags -- `g` a piece of part copper, `copper` a track or a via of
+    `net` against it, `gap` the copper gap the pair's test measured (<= 0: contact). None when the footprint does
+    not force it (the pair stays a violation), else its accepted row, or {} when this copper's row at this pad is
+    already in"""
+    if not _FORCED_WINDOWS or g is None or id(g) not in _GRAPHIC_BRIDGES or getattr(copper, 'graphic', False):
+        return None
+    from shapely.geometry import LineString, Point
+    if hasattr(copper, 'start_x'):
+        geom = LineString([(copper.start_x, copper.start_y), (copper.end_x, copper.end_y)]).buffer(
+            max(copper.width, 1e-6) / 2.0)
+    else:
+        geom = Point(copper.x, copper.y).buffer(copper.size / 2.0)
+    pad = _forced_contact(g, net, geom, eff - _grade_tol(eff, clearance_margin))
+    if pad is None:
+        return None
+    return _forced_contact_row(pcb_data, pad, net, layer, loc, gap <= 0.0, copper) or {}
 
 
 def footprint_own_copper_nets(pcb_data):
@@ -3269,6 +3479,23 @@ def pad_via_hole_required(pad, via, via_hole_clearance, board_copper, binder=Non
     return board if board > 0.0 else None
 
 
+#: how kicad-cli 10.0.6 reports a part's net-less copper against a hole (measured): as hole_clearance, in its
+#: default report only where the same pair's copper passes; behind a failing copper row of the pair, only under
+#: --all-track-errors
+_OWN_HOLE_KICAD_REPORT = ('hole_clearance; behind a failing copper row of the same pair, '
+                          'only under --all-track-errors')
+
+
+def own_part_hole(copper, hole_part_key) -> bool:
+    """Is `copper` a part's own net-less graphic copper and the hole one of a pad of that SAME part
+    (`hole_part_key`, the key of the hole pad's part)? The pair is then the part's drawing, which no pose can create
+    or remove: hole_rule_grade publishes it accepted ('own-part-hole') rather than as a violation, whatever nets the
+    shape touches. Board-level art (no owner), another part's copper and routed copper are not."""
+    owner = getattr(copper, 'owner_ref', '') or ''
+    return bool(getattr(copper, 'graphic', False) and not copper.net_id and owner
+                and hole_part_key is not None and owner == hole_part_key)
+
+
 def hole_rule_grade(pcb_data, dr, board_copper, clearance: float = 0.0,
                     clearance_margin: float = 0.05, matching_net_ids=None,
                     board_min=None, no_copper_floor=None, pad_pair_clearance=None,
@@ -3316,6 +3543,20 @@ def hole_rule_grade(pcb_data, dr, board_copper, clearance: float = 0.0,
     (`HoleRuleBinder`); ``area_board`` is the board whose rule areas are
     measured when ``pcb_data`` is a view of it that carries none (a gate's
     copper near its candidates), else ``pcb_data``.
+
+    A part's own net-less copper graphic against the hole of a pad of the
+    SAME part, whatever nets the shape touches, is the part's drawing: its row
+    is published `accepted: 'own-part-hole'` rather than as a violation.
+    kicad-cli reports it as hole_clearance (behind a failing copper row of the
+    same pair only under ``--all-track-errors``), and no pose can create or
+    remove it (both items move with the part), so it needs no baseline.
+    Otherwise a part's net-less copper touching the pads of ONE net (#995) is
+    that net's copper against a hole of that net -- a via, another part's pad:
+    its row is published `accepted: 'footprint-own-copper'`, beside the same
+    pair's copper row, where KiCad reports both. Another part's copper,
+    board-level art and routed copper beside a hole stay graded. Only a
+    grading call reads graphic copper, so a generator's gate never sees such a
+    row.
 
     Returns (rows, unread): unread maps a rule whose condition is not read
     here, and that may bind a pair close enough to be flagged, to why. A pair
@@ -3464,9 +3705,11 @@ def hole_rule_grade(pcb_data, dr, board_copper, clearance: float = 0.0,
         if (via.drill or 0.0) > 0.0:
             holes.append(('via', via, (via.x, via.y), (via.x, via.y),
                           via.drill / 2.0, via.net_id, 'via', via_layers[id(via)], None))
-    for fp in pcb_data.footprints.values():
+    hole_part = {}      # id(pad) -> the key of the part whose pad it is
+    for fp_key, fp in pcb_data.footprints.items():
         for pad in fp.pads:
             if (pad.drill or 0.0) > 0.0:
+                hole_part[id(pad)] = fp_key
                 p1, p2, hr = pad_drill_capsule(pad)
                 if _pad_has_no_copper(pad) or plated_drill_exposed(pad):
                     bare = 'bare'
@@ -3543,11 +3786,21 @@ def hole_rule_grade(pcb_data, dr, board_copper, clearance: float = 0.0,
             gap = _gap(ckind, cobj, h1x, h1y, h2x, h2y, hr)
             if gap >= reach:
                 continue
-            if ckind == 'track' and getattr(cobj, 'graphic', False) and (
-                    (not cobj.net_id and hnet and own_copper.get(
-                        getattr(cobj, 'owner_ref', '') or '') == frozenset((hnet,)))
-                    or _tie_excluded(hnet, cobj, h1x, h1y, h2x, h2y)):
+            if ckind == 'track' and getattr(cobj, 'graphic', False) and _tie_excluded(
+                    hnet, cobj, h1x, h1y, h2x, h2y):
                 continue
+            # the part's own drawing: its net-less copper against its own pad's
+            # hole, whatever nets the copper touches (published accepted below,
+            # graded as KiCad grades it)
+            own_part = (ckind == 'track' and hkind == 'pad'
+                        and own_part_hole(cobj, hole_part.get(id(hobj))))
+            # #995: a part's net-less copper against a hole of the one net its
+            # own pads give it -- a via, another part's pad -- is that net's
+            # copper; KiCad, which gives it no net, reports the pair, and it is
+            # published accepted below beside the same pair's copper row
+            own_net = (not own_part and ckind == 'track' and getattr(cobj, 'graphic', False)
+                       and not cobj.net_id and bool(hnet) and own_copper.get(
+                           getattr(cobj, 'owner_ref', '') or '') == frozenset((hnet,)))
             # KiCad's value for the pair: an override, a rule, the minimum
             rule = None
             by_rule = False
@@ -3635,6 +3888,22 @@ def hole_rule_grade(pcb_data, dr, board_copper, clearance: float = 0.0,
             if ckind == 'track':
                 v['layer'] = cobj.layer
                 v['seg_loc'] = (cobj.start_x, cobj.start_y, cobj.end_x, cobj.end_y)
+                if own_part:
+                    v.update({'accepted': 'own-part-hole', 'owner_ref': cobj.owner_ref,
+                              'item2': graphic_item_label(cobj),
+                              'kicad_class': 'hole_clearance',
+                              'kicad_report': _OWN_HOLE_KICAD_REPORT,
+                              'why': "the part's own copper against its own pad's hole: "
+                                     "no pose can create or remove it"})
+                elif own_net:
+                    _ofp = _fps.get(cobj.owner_ref)
+                    v.update({'accepted': 'footprint-own-copper',
+                              'owner': getattr(_ofp, 'reference', '') or cobj.owner_ref,
+                              'item2': graphic_item_label(cobj),
+                              'kicad_class': 'hole_clearance',
+                              'kicad_report': _OWN_HOLE_KICAD_REPORT,
+                              'why': "the part's copper is the net its own pads give it (#995); "
+                                     "KiCad gives it none"})
             elif ckind == 'via':
                 v['via_loc'] = (cobj.x, cobj.y)
             else:
@@ -8626,6 +8895,16 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
                         pcb_data, _own,
                         net2 if getattr(seg1, 'graphic', False) else net1,
                         seg1.layer, _eff - overlap, pt1))
+            if has_violation and _FORCED_WINDOWS:
+                # a track on a pad its part's bridging shape covers, clear of the rest of the shape: the contact the
+                # footprint forces (forced_pad_windows), accepted and counted
+                _gq, _cq, _nq = ((seg1, seg2, net2) if getattr(seg1, 'graphic', False) else (seg2, seg1, net1))
+                _fr = _forced_accept(pcb_data, _gq, _cq, _nq, seg1.layer, pt1, _eff, clearance_margin,
+                                     _eff - overlap)
+                if _fr is not None:
+                    has_violation = False
+                    if _fr:
+                        _accepted_edge.append(_fr)
             if has_violation:
                 net1_name = pcb_data.nets.get(net1, None)
                 net2_name = pcb_data.nets.get(net2, None)
@@ -8872,6 +9151,14 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
                         _accepted_edge.append(_footprint_own_copper_row(
                             pcb_data, _own, via_net, seg.layer,
                             _eff - overlap, (via.x, via.y)))
+                if has_violation and _FORCED_WINDOWS:
+                    # (a via on a pad its part's bridging shape covers, clear of the rest: forced_pad_windows)
+                    _fr = _forced_accept(pcb_data, seg, via, via_net, seg.layer, (via.x, via.y), _eff,
+                                         clearance_margin, _eff - overlap)
+                    if _fr is not None:
+                        has_violation = False
+                        if _fr:
+                            _accepted_edge.append(_fr)
                 if has_violation:
                     via_net_name = pcb_data.nets.get(via_net, None)
                     seg_net_name = pcb_data.nets.get(seg_net, None)
@@ -8947,6 +9234,12 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
                             _accepted_edge.append(_footprint_own_copper_row(
                                 pcb_data, _own, _v.net_id, _sh.layer, 0.0, (_v.x, _v.y)))
                         continue
+                    _fr = _forced_accept(pcb_data, _g0, _v, _v.net_id, _sh.layer, (_v.x, _v.y), _eff,
+                                         clearance_margin, -1.0)
+                    if _fr is not None:
+                        if _fr:
+                            _accepted_edge.append(_fr)
+                        continue    # (on a pad the shape covers: forced_pad_windows)
                     violations.append(_mark_required({
                         'type': 'via-segment',
                         'item2': graphic_item_label(_g0),
@@ -9037,6 +9330,11 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
                         _accepted_edge.append(_footprint_own_copper_row(
                             pcb_data, _own, _t.net_id, _sh.layer, 0.0, _pin))
                     continue
+                _fr = _forced_accept(pcb_data, _g0, _t, _t.net_id, _sh.layer, _pin, _eff, clearance_margin, -1.0)
+                if _fr is not None:
+                    if _fr:
+                        _accepted_edge.append(_fr)
+                    continue        # (on a pad the shape covers: forced_pad_windows)
                 violations.append(_mark_required({
                     'type': 'segment-segment',
                     'net1': _name(_t.net_id), 'net2': _name(_sh.net_id),
@@ -9573,7 +9871,8 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
                                        board_min=float(_via_hc or 0.0),
                                        no_copper_floor=float(hole_clearance or 0.0),
                                        pad_pair_clearance=_hole_pad_pair_cl)
-    violations.extend(_hrows)
+    violations.extend(r for r in _hrows if not r.get('accepted'))
+    _accepted_edge.extend(r for r in _hrows if r.get('accepted'))
     for _nm, _why in _hunread.items():
         if _nm in _hole_named:
             continue
@@ -10422,12 +10721,32 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
     own_copper = [a for a in _accepted_edge
                   if a.get('accepted') == 'footprint-own-copper']
     tie_order = [a for a in _accepted_edge if a.get('accepted') == 'net-tie-order']
+    forced = [a for a in _accepted_edge if a.get('accepted') == 'forced-contact']
+    own_hole = [a for a in _accepted_edge if a.get('accepted') == 'own-part-hole']
 
     def _warn_note():
         _nw = (len(warnings) + len(own_copper) + len(_sev_warn) + len(_own_gap_rows)
-               + len(tie_order))
+               + len(tie_order) + len(forced) + len(own_hole))
         if _nw:
             print(f"\nWARNINGS ({_nw}, not DRC failures):")
+            if own_hole:
+                # hole_rule_grade: a part's own copper against its own pad's hole
+                from collections import Counter as _Coh
+                _by = _Coh(a['hole_ref'] for a in own_hole)
+                print(f"  THE PART'S OWN DRAWING: {len(own_hole)} copper-to-hole pair(s) of a part's own copper "
+                      f"against the hole of its own pad ({', '.join(f'{r} x{c}' for r, c in sorted(_by.items()))}). "
+                      f"Both move with the part, so no pose can create or remove it; KiCad reports each as "
+                      f"hole_clearance (behind a failing copper row of the same pair, only under "
+                      f"--all-track-errors)")
+            if forced:
+                # forced_pad_windows: what KiCad reports at a pad the part's own copper covers
+                from collections import Counter as _Cfc
+                _by = _Cfc(a['pad_ref'] for a in forced)
+                print(f"  FORCED BY THE FOOTPRINT: {len(forced)} contact(s) at a pad its part's own copper covers "
+                      f"while touching another of the part's nets ({', '.join(f'{r} x{c}' for r, c in sorted(_by.items()))}). "
+                      f"No copper reaches such a pad without touching that copper, so the footprint, not the route, "
+                      f"makes the contact; the copper stands off the rest of the shape by the clearance. KiCad "
+                      f"reports each, as shorting_items or as clearance at actual 0")
             if tie_order:
                 # #1737: what KiCad 10 reports that check_drc accepts
                 from collections import Counter as _C1737
@@ -10500,12 +10819,16 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
                 # raises each of these in the user's own DRC run.
                 from collections import Counter as _C995
                 _by995 = _C995((a['owner'], a['net1']) for a in own_copper)
+                _holes995 = sum(1 for a in own_copper if a.get('kicad_class') == 'hole_clearance')
                 print(f"  footprint own copper: {len(own_copper)} contact(s) "
                       f"between a part's net-less copper and its own pad's net "
                       f"({', '.join(f'{o} {n} x{c}' for (o, n), c in sorted(_by995.items()))}). "
                       f"Not a short -- the copper is that pad's -- but KiCad's DRC "
                       f"reports them as shorting_items (clearance short of "
-                      f"contact) against <no net>, one per pair of items")
+                      f"contact) against <no net>, one per pair of items"
+                      + (f"; {_holes995} of them a hole of that net, which KiCad reports as "
+                         f"hole_clearance (behind a failing copper row of the same pair, only "
+                         f"under --all-track-errors)" if _holes995 else ''))
             if subcoinc_warns:
                 print(f"  sub-coincidence endpoint gap: {len(subcoinc_warns)} "
                       f"(<= {_COINC_TOL}mm -- quantization-level; treated as "
@@ -11300,6 +11623,14 @@ if __name__ == "__main__":
             # at a net-tie pad nested in its partner, reported by item order)
             'net_tie_order': sum(
                 1 for v in violations if v.get('accepted') == 'net-tie-order'),
+            # forced_pad_windows: accepted, each one an error in KiCad's own DRC (copper on a pad its part's own
+            # copper covers while touching another of the part's nets; no copper reaches the pad without it)
+            'forced_contact': sum(
+                1 for v in violations if v.get('accepted') == 'forced-contact'),
+            # hole_rule_grade: accepted, each one a hole_clearance error in KiCad's own DRC under
+            # --all-track-errors (a part's own copper against its own pad's hole: no pose creates or removes it)
+            'own_part_hole': sum(
+                1 for v in violations if v.get('accepted') == 'own-part-hole'),
             # #1626: accepted, each one a WARNING in KiCad's own DRC at the
             # board's severity (a rule's own, or the project's); the items
             # carry `kicad_severity` and `severity_source`
