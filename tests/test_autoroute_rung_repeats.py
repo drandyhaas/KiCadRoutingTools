@@ -19,11 +19,8 @@ again for nothing.
    repeats, the narrower rung's passes do not run, each is skipped with the
    reason, and the wider rung's best board is the chain's board; on a project
    with a class above the narrower clearance the narrower rung runs;
-3. a rung runs with what the one before it ran with but its ceiling, or it is
-   no repeat: where the wider rung's first pass went without the per-net
-   rescue (a forbidden layer, FIRST_PASS_ENV), the narrower rung's first pass
-   keeps it, so on a project that repeats the narrower rung runs all the same,
-   its first pass with no extra settings.
+3. with a layer kept off the signals (a negative cost) the rungs' passes run
+   alike too: on a project that repeats, the narrower rung is not run.
 """
 import json
 import os
@@ -115,41 +112,25 @@ def test_route_passes(at, wide_cls):
            f"a class above the narrower clearance: the narrower rung runs ({tags})")
 
 
-class EnvChain(OpenChain):
-    """OpenChain that records each pass's extra settings"""
-
-    def __init__(self, open_counts):
-        super().__init__(open_counts)
-        self.envs = {}
-
-    def run(self, kind, args, tag, **kw):
-        self.envs[tag] = kw.get('extra_env')
-        return super().run(kind, args, tag, **kw)
-
-
-def test_first_pass_env(at):
-    print("3. a rung whose first pass runs with other settings is no repeat")
+def test_forbidden_layer(at):
+    print("3. a layer kept off the signals: the rung still repeats")
     a = dict(layers=['F.Cu', 'B.Cu'], clearance=0.1, track=0.1, via=0.45, drill=0.2,
              fine_via=0.25, fine_drill=0.15, size_rungs=[WIDE, NARROW], planes=[],
              plane_nets=[], power_nets=[], layer_costs=[1.0, -1.0], grid=0.05,
              congested=False, n_nets=10, pair_nets=[], globs={}, parts=[])
-    ch = EnvChain([5, 4, 3, 2, 2, 2])
+    ch = OpenChain([5, 4, 3, 2, 2, 2])
     ch.cur = at
     AP.route_passes(ch, a, a['layers'], ['1.0', '-1.0'], effort_factor=100.0)
     tags = [t for t, _ in ch.inputs]
-    expect(ch.envs.get('route') == AP.FIRST_PASS_ENV,
-           f"the wider rung's first pass went without the rescue ({ch.envs.get('route')})")
-    expect('route_floor' in tags and not any('routes as the' in ch.skipped[t] for t in ch.skipped),
-           f"so the narrower rung runs, though every class repeats ({tags})")
-    expect(ch.envs.get('route_floor') is None,
-           f"its first pass with no extra settings ({ch.envs.get('route_floor')})")
+    expect(tags == ['route', 'route_p2', 'route_p3'],
+           f"only the wider rung's passes ran ({tags})")
 
 
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         at, wide_cls = test_predicate(tmp)
         test_route_passes(at, wide_cls)
-        test_first_pass_env(at)
+        test_forbidden_layer(at)
     if FAILS:
         print(f"FAIL: {len(FAILS)} check(s)")
         return 1

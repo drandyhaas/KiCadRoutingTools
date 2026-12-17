@@ -3065,16 +3065,7 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    are rippable, so the stubs it left do not block their partners. The first
    pass keeps signals off the planes; up to two further passes on the result
    may cross them at 3.0 (`autoroute.PLANE_FALLBACK_COST`), so a plane carries
-   only what could not route without it. That first pass runs without the
-   per-net rescue (`KICAD_NET_RESCUE=0`, `autoroute.first_pass_env`) when the
-   second is sure to run (`--effort-factor` 2 or more, not `--finish`): a net
-   that does not fit on the layers left to it is left to the passes that may
-   cross the planes, instead of being tried at fine sizes net by net (on one
-   board the first pass's rescue ran 76 min and joined 2 of 130 such nets; the
-   passes crossing the planes routed all of them in 9 min). Only the first size
-   rung's first pass goes without it: where the rescue is what closes the last
-   nets, the later passes, routing on the first pass's copper, cannot, so a
-   narrower rung's first pass, which runs only while nets stay open, keeps it. After a kept bus step every step
+   only what could not route without it. After a kept bus step every step
    prices the planes at 3.0, the first pass too (`autoroute.costs_after_bus`):
    the bus step's lanes cross the planes, and it hands on balls whose only way
    out does. While nets stay open, the whole step
@@ -3087,9 +3078,8 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    so when every net class of the step's starting project, the Default class
    included, is already at or under both rungs' clearance the narrower rung
    would lay the same copper; its passes are skipped and say why. It repeats
-   only when each of its passes runs with what the rung before ran with, but
-   the ceiling: where the first rung's first pass went without the per-net
-   rescue, the narrower rung's first pass keeps it, and that rung runs. When the board's `.kicad_dru` keeps groups of nets
+   only when its passes run with the arguments the rung before ran with, but
+   the ceiling. When the board's `.kicad_dru` keeps groups of nets
    apart (`list_nets.py --route-groups`), each pass is one `route.py` call
    per group, each from the board the one before laid (`route`, `route_g2`,
    ... under the pass's row), its router iterations summed for the effort
