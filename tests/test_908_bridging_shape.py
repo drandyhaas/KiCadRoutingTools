@@ -35,6 +35,9 @@ draws it), and a shape touching one net's pads keeps its lift and its accepted r
    shape there, and a routed track of another net inside the hole clearance are each still a violation.
 7. leak rows: the checks of 6 run against a waiver that leaks to another part's copper, to board-level art, and to
    any copper, and must fail there.
+8. a part whose copper touches the pads of ONE net (#995): against the hole of its own plated pad of that net, the
+   'own-part-hole' row; against another part's plated pad hole of that net, 0.15 mm off, an accepted, counted
+   'footprint-own-copper' row (KiCad reports it as hole_clearance); the same hole on another net, a violation.
 """
 import contextlib
 import io
@@ -425,6 +428,70 @@ with tempfile.TemporaryDirectory() as td:
     check('7. a waiver leaking to any copper fails the routed-track check',
           not leak["a routed track of another net inside the hole clearance: still a violation, the part's own row kept"],
           f'{leak}')
+
+
+def one_net(path, case):
+    """a two-layer board: part U7 draws a filled stroke-0 copper tab over its own pad 1 (net G), so its copper touches
+    one net; 0.15 mm off the tab's edge, the hole of a plated pad (drill 0.5, ring 0.05): U7's own pad 2 on G
+    (`case` 'ownpad'), another part J7's pad on G ('other'), or J7's pad on another net H ('othernet')."""
+    U = lambda: str(uuid.uuid4())  # noqa: E731
+    pin = '(size 0.6 0.6) (drill 0.5) (layers "*.Cu" "*.Mask")'
+    L = ['(kicad_pcb', '\t(version 20241229)', '\t(generator "pcbnew")', '\t(generator_version "9.0")',
+         '\t(general (thickness 1.6) (legacy_teardrops no))', '\t(paper "A4")',
+         '\t(layers (0 "F.Cu" signal) (2 "B.Cu" signal) (5 "F.SilkS" user) (1 "F.Mask" user) (3 "B.Mask" user)'
+         ' (25 "Edge.Cuts" user))',
+         '\t(setup (pad_to_mask_clearance 0))', '\t(net 0 "")', '\t(net 1 "G")', '\t(net 2 "H")',
+         f'\t(footprint "synth:TAB" (layer "F.Cu") (uuid "{U()}") (at {HX} {HY})',
+         f'\t\t(property "Reference" "U7" (at 0 -2 0) (layer "F.SilkS") (uuid "{U()}") '
+         '(effects (font (size 0.5 0.5) (thickness 0.08))))',
+         f'\t\t(fp_poly (pts (xy -0.5 -0.5) (xy 1.5 -0.5) (xy 1.5 0.5) (xy -0.5 0.5)) (stroke (width 0) (type solid)) '
+         f'(fill yes) (layer "F.Cu") (uuid "{U()}"))',
+         f'\t\t(pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 1 "G") (uuid "{U()}"))']
+    if case == 'ownpad':
+        L.append(f'\t\t(pad "2" thru_hole circle (at 1.9 0) {pin} (net 1 "G") (uuid "{U()}"))')
+    L.append('\t)')
+    if case in ('other', 'othernet'):
+        nid, net = (1, 'G') if case == 'other' else (2, 'H')
+        L += [f'\t(footprint "synth:PIN" (layer "F.Cu") (uuid "{U()}") (at {HX + 1.9} {HY})',
+              f'\t\t(property "Reference" "J7" (at 0 -2 0) (layer "F.SilkS") (uuid "{U()}") '
+              '(effects (font (size 0.5 0.5) (thickness 0.08))))',
+              f'\t\t(pad "1" thru_hole circle (at 0 0) {pin} (net {nid} "{net}") (uuid "{U()}"))', '\t)']
+    for (a, b), (c, d) in (((99, 99), (111, 99)), ((111, 99), (111, 110)), ((111, 110), (99, 110)),
+                           ((99, 110), (99, 99))):
+        L.append(f'\t(gr_line (start {a} {b}) (end {c} {d}) (stroke (width 0.1) (type default)) '
+                 f'(layer "Edge.Cuts") (uuid "{U()}"))')
+    L.append(')')
+    with open(path, 'w') as f:
+        f.write('\n'.join(L) + '\n')
+
+
+with tempfile.TemporaryDirectory() as td:
+    import check_drc as CD
+    got = {}
+    for case in ('ownpad', 'other', 'othernet'):
+        path = os.path.join(td, f'one_{case}.kicad_pcb')
+        one_net(path, case)
+        out = os.path.join(td, f'one_{case}.json')
+        r = subprocess.run([sys.executable, os.path.join(ROOT, 'py_router', 'check_drc.py'), path, '--clearance',
+                            str(CLR), '--hole-clearance', str(HCL), '--json', out],
+                           capture_output=True, text=True, timeout=600)
+        summ = json.load(open(out)) if os.path.isfile(out) else {}
+        hole = [v for v in summ.get('items', []) if v.get('type') == 'track-hole']
+        got[case] = (summ, hole, r.stdout)
+    summ, hole, _o = got['ownpad']
+    check("8. a one-net part's copper against its own pad's hole: the own-part-hole row, counted",
+          [(v.get('accepted'), v.get('hole_ref')) for v in hole] == [('own-part-hole', 'U7.2')]
+          and summ.get('own_part_hole') == 1 and summ.get('violations') == 0, f'{hole}')
+    summ, hole, o = got['other']
+    check("8. ... against another part's hole of its net: an accepted footprint-own-copper row, named and counted",
+          [(v.get('accepted'), v.get('hole_ref'), v.get('owner'), v.get('kicad_class')) for v in hole]
+          == [('footprint-own-copper', 'J7.1', 'U7', 'hole_clearance')]
+          and summ.get('violations') == 0 and summ.get('own_part_hole') == 0
+          and summ.get('footprint_own_copper', 0) >= 1 and 'a hole of that net' in o, f'{hole}')
+    summ, hole, _o = got['othernet']
+    check('8. ... the same hole on another net: a violation',
+          [(v.get('accepted'), v.get('hole_ref'), v.get('net1')) for v in hole] == [(None, 'J7.1', 'H')]
+          and summ.get('violations', 0) >= 1, f'{hole}')
 
 print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)
