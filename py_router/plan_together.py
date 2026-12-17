@@ -135,6 +135,7 @@ search's too, and the repairs', which a plan cannot foresee (the chain does it: 
 """
 import math
 import heapq
+import itertools
 import time
 import collections
 import contextlib
@@ -431,13 +432,21 @@ def _base_blocked(base, layers_on, nL, I0, J0, W, H):
     blk = np.ones((nL, H, W), dtype=bool)
     vblk = np.ones((H, W), dtype=bool)
     is_b, is_v = base.is_blocked, base.is_via_blocked
+    # (a row at a time; a run of a row of a layer that the map says holds no blocked cell is read as such at once)
+    free = getattr(base, 'rect_surely_free', None)
+    xs = range(I0, I0 + W)
+    runs = [(c, min(W, c + 64)) for c in range(0, W, 64)]
     for j in range(H):
         gy = J0 + j
-        for i in range(W):
-            gx = I0 + i
-            vblk[j, i] = is_v(gx, gy)
-            for li in layers_on:
-                blk[li, j, i] = is_b(gx, gy, li)
+        vblk[j] = list(map(is_v, xs, itertools.repeat(gy, W)))
+        for li in layers_on:
+            row = blk[li, j]
+            for c0, c1 in runs:
+                if free is not None and free(I0 + c0, I0 + c1 - 1, gy, gy, li):
+                    row[c0:c1] = False
+                else:
+                    row[c0:c1] = list(map(is_b, xs[c0:c1], itertools.repeat(gy, c1 - c0),
+                                          itertools.repeat(li, c1 - c0)))
     return blk, vblk
 
 
@@ -1358,42 +1367,61 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             u = par.get(u)
         return path[::-1]
 
+    # (the reaches as arrays: a route's cells are stamped a leg at a time, every cell's reach in one step -- the same
+    # cells, and the same sets, as one cell at a time, which spent seconds of a plan in Python's set updates)
+    tr_a, vs_a, vv_a = (np.asarray(o_, dtype=np.int64) for o_ in (tr_off, vs_off, vv_off))
+    vs_all = (np.arange(nL, dtype=np.int64)[:, None] * N + vs_a[None, :]).reshape(-1)    # (a via: on every layer)
+
+    def _within(parts, extra, hi):
+        a_ = np.concatenate(parts + [np.asarray(extra, dtype=np.int64)]) if parts else \
+            np.asarray(extra, dtype=np.int64)
+        return set(np.unique(a_[(a_ >= 0) & (a_ < hi)]).tolist())
+
     def stamp(s, sign):
         if sign > 0:
-            st, core, vst, vat, tn = set(), set(), set(), set(), set()
+            st, core, vst, tn = [], [], [], []
+            st_x, vst_x, tn_x, vat = [], [], [], set()
             for p in _legs(s['path']):
-                for k, u in enumerate(p):
-                    idx = u % N
-                    if (k > 0 and p[k - 1] % N == idx and p[k - 1] != u) or (k + 1 < len(p) and p[k + 1] % N == idx):
-                        st.update(q * N + idx + o for q in range(nL) for o in vs_off)   # (a via: on every layer)
-                        core.add(u)
-                        if idx not in vat:
-                            vat.add(idx)
-                            vst.update(idx + o for o in vv_off)
-                            if RG is not None and NEAR_RG[idx]:
-                                # (...and what a rule region's pairs take past those: the module's text)
-                                a_ = int(VF[idx])
-                                for q in range(nL):
-                                    st.update(past(X_VT[a_], q * N + idx, CF, q * N, q * N + N))
-                                vst.update(past(X_VV[a_], idx, VF, 0, N))
-                    else:
-                        st.update(u + o for o in tr_off)
-                        tn.update(idx + o for o in vs_off)
+                P = np.asarray(p, dtype=np.int64)
+                I = P % N
+                # (a cell of a via: its place that of the cell before it, on another layer, or that of the cell after)
+                isv = np.zeros(len(P), dtype=bool)
+                isv[1:] = (I[:-1] == I[1:]) & (P[:-1] != P[1:])
+                isv[:-1] |= I[1:] == I[:-1]
+                for idx in I[isv].tolist():
+                    if idx not in vat:
+                        vat.add(idx)
                         if RG is not None and NEAR_RG[idx]:
+                            # (...and what a rule region's pairs take past those: the module's text)
+                            a_ = int(VF[idx])
+                            for q in range(nL):
+                                st_x += past(X_VT[a_], q * N + idx, CF, q * N, q * N + N)
+                            vst_x += past(X_VV[a_], idx, VF, 0, N)
+                T, TI = P[~isv], I[~isv]
+                st.append((T[:, None] + tr_a[None, :]).reshape(-1))
+                tn.append((TI[:, None] + vs_a[None, :]).reshape(-1))
+                if RG is not None:
+                    for u, idx in zip(T.tolist(), TI.tolist()):
+                        if NEAR_RG[idx]:
                             a_, q0 = int(CF[u]), u - idx
-                            st.update(past(X_TT[a_], u, CF, q0, q0 + N))
-                            tn.update(past(X_TV[a_], idx, VF, 0, N))
-                        # (the route's LINE: its cells, and the two beside a diagonal step, so that no route steps
-                        # across it but onto it)
-                        core.add(u)
-                        d = u - p[k - 1] if k > 0 and p[k - 1] // N == u // N else 0
-                        if abs(d) in (W + 1, W - 1):
-                            core.add(p[k - 1] + (1 if d in (W + 1, 1 - W) else -1))
-                            core.add(p[k - 1] + (W if d > 0 else -W))
-            s['stamp'] = {u for u in st if 0 <= u < nL * N}
-            s['core'] = {u for u in core if 0 <= u < nL * N}
-            s['vstamp'] = {i for i in vst if 0 <= i < N}
-            s['tn'] = {i for i in tn if 0 <= i < N}
+                            st_x += past(X_TT[a_], u, CF, q0, q0 + N)
+                            tn_x += past(X_TV[a_], idx, VF, 0, N)
+                # (the route's LINE: its cells, and the two beside a diagonal step, so that no route steps across it
+                # but onto it)
+                core.append(P)
+                d = P[1:] - P[:-1]
+                m = ~isv[1:] & (P[:-1] // N == P[1:] // N) & ((np.abs(d) == W + 1) | (np.abs(d) == W - 1))
+                pr, dm = P[:-1][m], d[m]
+                core.append(pr + np.where((dm == W + 1) | (dm == 1 - W), 1, -1))
+                core.append(pr + np.where(dm > 0, W, -W))
+            if vat:
+                V = np.fromiter(vat, dtype=np.int64, count=len(vat))
+                st.append((V[:, None] + vs_all[None, :]).reshape(-1))
+                vst.append((V[:, None] + vv_a[None, :]).reshape(-1))
+            s['stamp'] = _within(st, st_x, nL * N)
+            s['core'] = _within(core, (), nL * N)
+            s['vstamp'] = _within(vst, vst_x, N)
+            s['tn'] = _within(tn, tn_x, N)
             s['vat'] = vat
         for u in s['stamp']:
             REACH[u] += sign
