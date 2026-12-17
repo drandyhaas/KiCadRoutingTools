@@ -19,6 +19,7 @@ import math
 import os
 import sys
 import time
+import uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 for _p in (HERE, os.path.join(HERE, '..', 'py_router')):
@@ -884,6 +885,13 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
                             elif R.site_nets.get((i, j)) != p.net_id:
                                 R.site_ok.discard((i, j))
                                 R.site_nets.pop((i, j), None)
+    # (A BALL-LAYER POUR JOIN the step laid -- pour_join: a zone of a poured net on the pads' layer, from a ball no
+    # track of its net may leave to a ball of its net the array serves -- is the board's copper here as a track is: no
+    # lane's point on the pads' layer within its reach, no via of another net within a via's, no step past it; its
+    # balls are joined below)
+    R.joins = [z for z in (pcb.zones or ()) if z.layer == R.pad_layer and is_join_zone(z)]
+    for z in R.joins:
+        _shut_join(R, z, rules)
     # (where round the array a point of its edge stands: the arc from the point facing the other array, signed to
     # one side of the trunk for both arrays alike)
     W, H = x1 - x0, y1 - y0
@@ -969,6 +977,10 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
                     pad_s[p.net_id].update(cand_)
     import joint_escape as je
     regions_ = je.zone_regions(pcb)
+    if R.joins:
+        # (a join is the ball's copper on the pads' layer, no plane a via drops to)
+        ids_ = {id(z.polygon) for z in R.joins}
+        regions_ = {L_: [r_ for r_ in v_ if id(r_[2]) not in ids_] for L_, v_ in regions_.items()}
     onp_ = {}
 
     def on_plane(s_, net):
@@ -1111,6 +1123,10 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
     sup_ = {R.ball[p.pad_number]: net for net, pads in by.items() if OTHERS_VIA or net in plane_nets or len(pads) > 1 for p in pads}
     # (...A POURED NET'S BALL THAT HAS NONE, HUNG ON A DIAGONAL STRAP to a ball of its net that the array serves: hang)
     R.hung, R.hung_straps = hang(R, pcb, rules, sup_, groups) if R.kind == 'bga' else ({}, [])
+    # (...AND A BALL JOINED BY POUR COPPER ON THE PADS' LAYER, one of R.joins: it leaves the matching and the plan, as a
+    # hung ball does, the ball its join reaches serving it)
+    R.groups = groups
+    R.pour_joined = pour_joined(R)
     # (A BALL OF ANOTHER SIGNAL NET THE BARE ARRAY GIVES NO VIA PLACE -- every place beside it a pad of another part
     # beneath, or another ball's -- GETS OUT ON A LANE OF ITS OWN (R.others): its way out of the array is found first,
     # on the bare array, the bus's lanes give way round it, and it is drawn as its copper with theirs. The step's
@@ -1135,10 +1151,114 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
         if poured_:
             print(f'  {R.ref}: poured nets\' balls the bare array gives no via place, each out on a lane of its own: '
                   f'{", ".join(poured_)}', flush=True)
-    R.sup = {b: net for b, net in sup_.items() if b not in R.hung}
+    R.sup = {b: net for b, net in sup_.items() if b not in R.hung and b not in R.pour_joined}
     R.free0 = set(R.free[R.pad_layer]) | set(R.own)        # (FINE: a strap passes its two balls' own pads)
     _give_balls(R)
     R.un0 = unserved(R)
+
+
+# (A JOIN ZONE IS KNOWN BY ITS OWN UUID: the name-based uuid of its net and its outline, written with it -- read back,
+# a zone whose uuid is that of its net and outline is one; a zone rewritten in any of them is not)
+JOIN_SPACE = uuid.UUID('6f1d1c52-8a43-4d7e-9a58-2b4c1f0e7d31')
+
+
+def join_zone_uuid(net_name, outline):
+    """the uuid a ball-layer pour join of net `net_name` with outline `outline` [(x, y)] is written with"""
+    return str(uuid.uuid5(JOIN_SPACE, (net_name or '') + ':' + ';'.join(f'{x:.4f},{y:.4f}' for x, y in outline)))
+
+
+def is_join_zone(z):
+    """zone z is a ball-layer pour join the step laid (pour_join)"""
+    return bool(z.uuid) and len(z.polygon) >= 3 and z.uuid == join_zone_uuid(z.net_name, z.polygon)
+
+
+def _shut_join(R, z, rules):
+    """the lattice closed round join zone z's outline, as round the board's own copper: on the pads' layer each point a
+    lane's track on would come nearer it than the clearance (HALF-PITCH: drawn a hair off a via toward it, via_off),
+    each step that passes nearer, and each site a via of another net would; a site its net alone may take stays its
+    net's. Its own balls -- of its net, their pads inside the outline -- and their own points are its copper"""
+    from shapely.geometry import LineString, Point, Polygon
+    pl, m = R.pad_layer, R.m
+    trk, clr, via = rules['fan_track'], rules['clearance'], rules['via_size']
+    P = Polygon(z.polygon).buffer(0)
+    more = max(via_off(rules, R.hx, R.hy)[0], via_off(rules, R.hy, R.hx)[0], 0.0) if R.near is None else 0.0
+    bar_t, bar_v = trk / 2 + clr + more, via / 2 + clr
+    reach = max(bar_t, bar_v)
+    bx = P.bounds
+    i0, i1 = R.span(0, bx[0] - reach, bx[2] + reach)
+    j0, j1 = R.span(1, bx[1] - reach, bx[3] + reach)
+    mine = {R.ball[p.pad_number] for p in R.pads if p.net_id == z.net_id and P.contains(Point(p.global_x, p.global_y))}
+    ends = mine | {q for q, o in R.own.items() if o in mine}
+    free, cut = R.free[pl], R.cut[pl]
+    shut = set()
+    for i in range(i0, i1 + 1):
+        for j in range(j0, j1 + 1):
+            q = (i, j)
+            if q in ends:
+                continue
+            d = P.distance(Point(R.xy(q)))
+            if q in free and d < bar_t - 1e-6:
+                free.discard(q)
+                shut.add(q)
+            if d < bar_v - 1e-6 and (q in R.site_ok or q in R.site_nets):
+                was = q in R.site_ok or R.site_nets.get(q) == z.net_id
+                R.site_ok.discard(q)
+                if was:
+                    R.site_nets[q] = z.net_id
+                else:
+                    R.site_nets.pop(q, None)
+    dirs = ((1, 0), (0, 1), (m, m), (m, -m)) + (((m, 0), (0, m)) if m > 1 else ())
+    for i in range(i0, i1 + 1):
+        for j in range(j0, j1 + 1):
+            for di, dj in dirs:
+                p_, q_ = (i, j), (i + di, j + dj)
+                if not (0 <= q_[0] < R.ni and 0 <= q_[1] < R.nj) or p_ in ends or q_ in ends or p_ in shut or q_ in shut:
+                    continue
+                if (p_, q_) not in cut and LineString([R.xy(p_), R.xy(q_)]).distance(P) < bar_t - 1e-6:
+                    cut.add((p_, q_))
+                    cut.add((q_, p_))
+
+
+def joinable(R, out=()):
+    """the poured balls a ball-layer join may reach on array R as prepared: hung, joined so before (`out`), or of a
+    group the bare array's matching seats on its pour"""
+    item_of = {b: it for it, (grp, _t) in R.groups.items() for b in grp}
+    un = set(R.unserved0)
+    return {b for b, it in item_of.items() if b in R.hung or b in out
+            or (it in R.resv.items and it not in un and b in R.plane_need)}
+
+
+def pour_joined(R):
+    """{ball: the ball its join reaches} of R's join zones (R.joins): each poured ball of a join's net inside its outline
+    that the bare array does not seat on its pour, where a ball of that net inside it may be reached (joinable) -- a
+    join reaching a ball joined by another counts once that one is. Each such ball's item (its group's, every ball of
+    it joined) leaves the matching (R.resv, R.unserved0), matched again as prepare matches it"""
+    from shapely.geometry import Point, Polygon
+    out = {}
+    if not R.joins:
+        return out
+    item_of = {b: it for it, (grp, _t) in R.groups.items() for b in grp}
+    inside = []
+    for z in R.joins:
+        P = Polygon(z.polygon).buffer(0)
+        inside.append(sorted(R.ball[p.pad_number] for p in R.pads if p.net_id == z.net_id
+                             and P.contains(Point(p.global_x, p.global_y))))
+    grew = True
+    while grew:
+        grew = False
+        ok = joinable(R, out)
+        for balls in inside:
+            served = [b for b in balls if b in ok]
+            for b in balls:
+                if served and b not in ok and b not in out and b in item_of:
+                    out[b] = served[0]
+                    grew = True
+    gone = {it for it, (grp, _t) in R.groups.items() if grp and all(b in out for b in grp)}
+    if gone:
+        R.resv.items = {k: v for k, v in R.resv.items.items() if k not in gone}
+        R.resv.match = {}
+        R.unserved0 = [it for it in R.resv.items if not R.resv.aug(it, set(), lambda s: False)]
+    return out
 
 
 def strap_width(pcb, net, rules):
@@ -1959,12 +2079,20 @@ def read_back(Rs, tracks, vias):
     """the poured nets' balls of the arrays `Rs`, read back off the copper as it goes to the board (joined): said
     aloud, with each ball the bare array itself cuts off named apart from one the lanes cost its copper -- and from
     an outer ball the plan left no via, its own layer straight off the edge its way out (R.no_via: serve's `again`)"""
+    from shapely.geometry import Point, Polygon
     pads, bare, out_, edge_ = [], set(), set(), set()
+    tracks = list(tracks)
     for R in Rs:
         num = {R.ball[p.pad_number]: p for p in R.pads}
-        # (...and the balls hung on a diagonal strap, hang: joined through the ball they hang on)
+        # (...and the balls hung on a diagonal strap, hang: joined through the ball they hang on; and the balls joined by
+        # pour on the pads' layer, pour_joined: a join zone joins every pad of its net inside its outline, read here as
+        # copper from each such pad to the next)
         net_of = {R.ball[p.pad_number]: p.net_id for p in R.pads}
-        for b, net in sorted(list(R.sup.items()) + [(b_, net_of[b_]) for b_ in R.hung]):
+        for z in R.joins:
+            P = Polygon(z.polygon).buffer(0)
+            ins = [(p.global_x, p.global_y) for p in R.pads if p.net_id == z.net_id and P.contains(Point(p.global_x, p.global_y))]
+            tracks += [{'start': a, 'end': b, 'width': 0.0, 'layer': R.pad_layer, 'net_id': z.net_id} for a, b in zip(ins, ins[1:])]
+        for b, net in sorted(list(R.sup.items()) + [(b_, net_of[b_]) for b_ in list(R.hung) + list(R.pour_joined)]):
             if OTHERS_VIA or net in R.plane_nets:
                 p = num[b]
                 pads.append((R.ref, p.pad_number, p.global_x, p.global_y, min(p.size_x, p.size_y) / 2, R.pad_layer, net))
@@ -2736,7 +2864,7 @@ def rivers(st):
     return {n_: i_ for i_, n_ in enumerate(lad)}
 
 
-def solve_pair(cap, Bp, rules, layers, passes=6, ban=None, start=0, laid=None, far=(), prev=None):
+def solve_pair(cap, Bp, rules, layers, passes=6, ban=None, start=0, laid=None, far=(), prev=None, walled_only=False):
     """ONE BUS BETWEEN TWO BALL ARRAYS: the bus of capture `cap` on the board `Bp` (parsed), its lanes LINED UP -- a
     lane's cost at an array is how far its place round it is from its place round the other, each in its array's own
     spread, so the lanes keep one order at both -- routed one at a time and again, in passes, until none moves; the
@@ -3305,6 +3433,9 @@ def solve_pair(cap, Bp, rules, layers, passes=6, ban=None, start=0, laid=None, f
             print(f'  {R.ref}: other nets with NO way out on the bare array ({len(walled0[R.ref])} of {len(R.others)}): '
                   + ', '.join(f'{pcb.nets[R.others[k_][0]].name} ({"/".join(p_.pad_number for p_ in R.others[k_][1])})'
                               for k_ in walled0[R.ref][:12]), flush=True)
+    if walled_only:
+        # (the other nets' balls with no way out on the bare arrays, nothing searched: pour_join's check)
+        return walled0
     if laid is not None:
         restore(A, laid[0])
         restore(B, laid[1])

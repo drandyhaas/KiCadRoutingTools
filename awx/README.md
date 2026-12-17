@@ -1926,6 +1926,31 @@ python3 tests/stress/bus_boards.py --cases kintex,h616 --set GROUP_ENDS_LATTICE=
   hung ball leaves the matching and the plan's balls, and is drawn with the
   supply copper and read back off it like the rest
   (`tests/test_622_lattice_diagonal_strap.py`).
+- **A ball no track of its net may leave is joined by pour on the pads'
+  layer** (`pour_join`, run by `group_ends.main` on the group's board as
+  prepared, the last thing before the lattice, at each rung): a poured net's
+  ball the bare array gives no via place on its pour, that no strap or hang
+  reaches, and whose net the board's rules bind to a track wider than the
+  room two neighbouring balls leave (the pitch less the pad and two
+  clearances) -- where that room still holds the step's own track -- is
+  joined by a zone of its net on the pads' layer to the nearest ball of its
+  net the array serves on its pour (or hangs, or joined so before). A
+  track-width rule binds tracks, not zones. The zone's outline is the
+  shortest path through the gaps, every segment clear of every other net's
+  copper at the room's width, grown by half that room; its minimum width the
+  room, its pads joined solid, at the clearance the board is routed at,
+  filled before every other zone of its layer. It is known again by its own
+  uuid (`lattice_ends.is_join_zone`): every prepare of the lattice reads it as
+  the board's copper -- no lane's point on the pads' layer within its reach,
+  no via of another net within a via's -- and its ball leaves the matching
+  and the plan (`lattice_ends.pour_joined`), the drawn copper read back
+  through it. A join is kept only where nothing is worse for any other ball
+  (every item seated, no ball newly cut off or off its pour, no ball of
+  another net losing its way out of the array on the bare array) and KiCad's
+  own fill joins the two pads in one piece; else the zone is taken off and
+  the ball keeps its lane of its own. Each join is said on the step's
+  console with its neck and length and kept in the group's summary
+  (`pour_joins`) (`tests/test_622_ball_layer_pour_join.py`).
 - **A ball the board already joins to its net asks the array for nothing**
   (`lattice_array.Array.served`): a via of its net that reaches the ball, or
   a track of it that ends on the ball on the ball's layer

@@ -488,7 +488,7 @@ def _claim(cd, start):
 
 
 def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, laid=None, keep=None, far=(), prev=None,
-           claim=None):
+           claim=None, arrays_only=False, walled_only=False):
     """one laying of the group's ends (solve): `ban` {(x, y): net} the points no via of another net may stand on;
     `starts` the starts searched (START_NAMES; all where None), the best by its worth laid. Returns (0 or 1, the board
     parsed, the arrays' references, the bus nets' full names, the start laid, its worth, its state as `laid` takes it)
@@ -501,6 +501,9 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
     otherwise as it runs, its passes over the lanes taken off alone).
     `claim` (measure_only): asked of each start before it is searched -- False, another process has taken it
     (_measure_starts' queue) and it is passed over here.
+    `arrays_only`: the arrays prepared and returned, nothing searched -- (the board parsed, {ref: its array}, the
+    rules, the poured nets). `walled_only`: {ref: the other nets' balls (R.others' keys) the lattice's own escape test
+    finds no way out for on the bare array}, nothing searched.
     The last returned is the field's own drawing, for solve's local answer to a ball it rings in: (lay, replan, the
     plans as written, the balls read back unjoined) -- lay() draws the field again from the lanes as laid with the
     supply's plan replan() gives, a few of its vias moved"""
@@ -642,6 +645,9 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
         R.at = {n: i_ for i_, n in enumerate(R.s)}  # (...and the edge's points in a row, their places round it beside them)
         R.s_row = np.array([R.s[n] for n in R.s])
         arrays[ref] = R
+    if arrays_only:
+        # (the arrays as prepared, nothing searched: pour_join's reading of the bare arrays)
+        return Bp, arrays, rules, plane_nets
     # (WHICH WAY ROUND THE SOURCE each bus's lanes go: the cut on the face turned from the bus's part -- a lane that
     # leaves by that face on one side of it goes round the source by that side. A y of the bus's own frame, the plan's
     # `src_cut` -- the face's middle, the one side every reader of a far-face tooth takes -- and its place round the
@@ -2443,6 +2449,8 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
         for start_ in starts_:
             if claim is not None and not claim(start_):
                 continue
+            if walled_only:
+                return FL.solve_pair(caps[one_], Bp, rules, layers, ban=ban, start=start_, far=far, walled_only=True)
             A_, B_, w_ = FL.solve_pair(caps[one_], Bp, rules, layers, ban=ban, start=start_, laid=laid, far=far,
                                         prev=prev if laid is None else None)
             seen_[start_] = list(w_)
@@ -2471,6 +2479,14 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
             for ref, R in arrays.items():
                 FL.restore(R, base_[ref])
             berth.clear()
+            if walled_only:
+                # (each array read bare, as a search reads it first: the other nets' balls with no way out there)
+                solve_array(S0, 0, src_l, log, start_, measure=True)
+                for bus in caps:
+                    if arr_bus[bus]:
+                        ref = caps[bus]['st']['dref']
+                        solve_array(arrays[ref], 1, [k for k in lanes if k[0] == bus], log, start_, measure=True)
+                return {ref: list(getattr(R, 'walled0', None) or ()) for ref, R in arrays.items()}
             if prev is not None and laid is None:
                 # (A ROUND LAID AGAIN WHERE IT WALLS: each array read bare first, as a search reads it; then the field
                 # the round before laid put on it, the kept sites it matched carried where they still stand, the
@@ -2760,9 +2776,10 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                 t_, v_, left_ = FL.supply_copper(R, rules, plan=plan_)
                 tracks += t_
                 vias_ += v_
-                print(f'  {ref}: {sum(1 for b_, net_ in R.sup.items() if net_ in R.plane_nets) + len(R.hung)} supply balls -- {len(v_)} vias '
+                print(f'  {ref}: {sum(1 for b_, net_ in R.sup.items() if net_ in R.plane_nets) + len(R.hung) + len(R.pour_joined)} supply balls -- {len(v_)} vias '
                       f'({sum(1 for x_ in v_ if x_["size"] < via_s - 1e-6)} finer, in a pad), {len(t_)} stubs and straps, '
-                      f'{len(R.hung)} hung on a diagonal strap, {len(left_)} left unserved')
+                      f'{len(R.hung)} hung on a diagonal strap, {len(R.pour_joined)} joined by pour on the pads\' layer, '
+                      f'{len(left_)} left unserved')
             pushes = {}
             # (FINE: no track drawn off a via -- a point too near one was closed while it stood, R.near)
             pbn_ = getattr(R, 'pb_near', None) or {}
