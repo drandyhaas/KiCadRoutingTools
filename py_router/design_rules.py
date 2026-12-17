@@ -1746,7 +1746,11 @@ def _call(node, a, b, layer, ctx=None):
         return (len(args) == 1 and it.footprint_ref is not None
                 and _footprint_named(args[0], it.footprint_ref, it.footprint_lib))
     if fn == 'memberofgroup':
-        return bool(args) and args[0] in it.groups
+        # the group's name by wxString::Matches, an enclosing group's too
+        # (measured on kicad-cli 10.0.6: 'E*' binds a track of group 'ESC',
+        # and a track of a group nested in 'ESC'; RuleItem.groups holds the
+        # enclosing groups' names, kicad_parser.extract_copper_groups)
+        return bool(args) and any(_wx_matches(args[0], g) for g in it.groups)
     if fn == 'indiffpair':
         return bool(args) and _in_diff_pair(it, args[0], ctx)
     raise Unsupported(f"predicate {fn}()")
@@ -2086,6 +2090,9 @@ class DesignRules:
     fab_floor: Dict[str, float] = field(default_factory=dict)      # fab_tiers FLOOR_KEYS dict, or {}
     cli: Dict[str, float] = field(default_factory=dict)           # explicit CLI sizes by kind
     groups: Dict[str, FrozenSet[str]] = field(default_factory=dict)  # footprint ref -> group names
+    # a track's or a via's uuid -> the groups it belongs to (kicad_parser.
+    # extract_copper_groups: its own group's name and every enclosing one's)
+    copper_groups: Dict[str, FrozenSet[str]] = field(default_factory=dict)
     source: str = ''
     dru_path: str = ''
     notes: List[str] = field(default_factory=list)
@@ -2127,6 +2134,7 @@ class DesignRules:
         dr.net_names = {nid: n.name for nid, n in (getattr(pcb_data, 'nets', None) or {}).items()
                         if getattr(n, 'name', None)}
         dr.groups = _groups_by_ref(pcb_data)
+        dr.copper_groups = dict(getattr(pcb_data, 'copper_groups', None) or {})
         dr.footprint_ids = _footprint_ids(pcb_data)
         if path:
             dr._load_project_file(os.path.splitext(path)[0] + '.kicad_pro', path)
@@ -2818,12 +2826,23 @@ class DesignRules:
             from geometry_utils import via_copper_layers
             facts['other_layers'] = frozenset(
                 via_copper_layers(via, self.copper_layers))
+        g = self._groups_of(via)
+        if g:
+            facts['groups'] = g
         item = self.item_for_net(int(getattr(via, 'net_id', 0) or 0), 'via', **facts)
         item = self._in_areas(item, lambda idx: idx.of_via(via, self.copper_layers))
         if courtyards is None:
             return item
         return replace(item, courtyards=courtyards.of_disc(
             float(via.x), float(via.y), float(via.size) / 2.0))
+
+    def _groups_of(self, item) -> FrozenSet[str]:
+        """The KiCad groups a track or a via of the board is a member of, by
+        its uuid (`copper_groups`): what memberOfGroup() reads of it."""
+        if not self.copper_groups:
+            return frozenset()
+        u = getattr(item, 'uuid', '') or ''
+        return self.copper_groups.get(u.lower(), frozenset()) if u else frozenset()
 
     def via_laser_drilled(self, via) -> bool:
         """#1844: the via is typed micro and joins two adjacent copper
@@ -2838,9 +2857,10 @@ class DesignRules:
         """#1832: `via_item`'s twin for a track segment on its own layer
         (a footprint's graphic copper is typed 'graphic'); with
         ``courtyards``, the courtyards its capsule overlaps measured."""
+        g = self._groups_of(seg)
         item = self.item_for_net(int(getattr(seg, 'net_id', 0) or 0),
                                  'graphic' if getattr(seg, 'graphic', False) else 'track',
-                                 getattr(seg, 'layer', None))
+                                 getattr(seg, 'layer', None), **({'groups': g} if g else {}))
         item = self._in_areas(item, lambda idx: idx.of_track(seg))
         if courtyards is None:
             return item
