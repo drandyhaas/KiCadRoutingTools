@@ -53,6 +53,10 @@ TOOL_ACTIONS = {
 # only bumps a `skipped` counter -- a number, not a name -- so the converted
 # plan looks complete when it is not.
 REFUSED_TOOLS = {
+    'headless_place.py': (
+        'runs an AI placement actor that may write several boards; the plan '
+        'format has no placement step. Run it BEFORE the plan and start the '
+        'plan from the placed board'),
     'place_simple.py': (
         'places the board by its groups and one annealed objective; the plan '
         'format has no placement step. Run it BEFORE the plan and start the '
