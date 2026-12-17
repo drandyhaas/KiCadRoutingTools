@@ -2257,6 +2257,29 @@ def plan_base(pcb_data, config, planned, net_clearances=None):
                                    net_clearances=net_clearances, via_exact=True)
 
 
+def plannable_ids(pcb_data, config, nids, net_clearances):
+    """THE NETS OF `nids` THE PLAN CAN ROUTE, in their order: its routes are found at the run's own track and clearance
+    and drawn at the net's own width (route_results), so a net with a pour, a width or a clearance of its own is the
+    router's -- as is a net with a rule of its own the plan's search does not hold: a layer the board's rules close to
+    its tracks (the router forbids the layer in the net's own layer costs), a keep-away rule that prices ground near
+    another net's copper for it (on the router's own cost map). plan_run plans these and no other net; a re-plan
+    (net_rescue.plan_gives_way) takes up these and no other. Measured: a supply net whose way the plan was asked to
+    find again was drawn at its own 0.3 mm on room found for the run's 0.1 mm track -- 20 clearance violations."""
+    poured = {z.net_id for z in (getattr(pcb_data, 'zones', None) or ())}
+    own_w = set(getattr(config, 'power_net_widths', None) or ()) | set(getattr(config, 'net_layer_widths', None) or ())
+    ids = [nid for nid in nids
+           if nid in pcb_data.nets and nid not in poured and nid not in own_w
+           and net_clearances.get(nid, config.clearance) <= config.clearance + 1e-9
+           and len(pcb_data.nets[nid].pads) >= 2]
+    if getattr(pcb_data, '_net_keepouts', None):
+        from net_keepouts import banned_layers
+        ids = [nid for nid in ids if not banned_layers(pcb_data, (nid,))]
+    if getattr(config, 'keep_away', None):
+        from keep_away import keep_away_rows
+        ids = [nid for nid in ids if keep_away_rows(config, pcb_data, nid) is None]
+    return ids
+
+
 def plan_run(pcb_data, config, net_ids, net_clearances=None, tap_ids=()):
     """A ROUTE RUN'S PLAN (KICAD_PLAN_TOGETHER=1): whole routes for its nets `net_ids` [(name, id)], left on
     `config._planned_routes` for the run's loop to take (the module's text). Made on a base obstacle map of its own,
@@ -2265,25 +2288,12 @@ def plan_run(pcb_data, config, net_ids, net_clearances=None, tap_ids=()):
     if not env_knobs.PLAN_TOGETHER or not net_ids:
         return
     t0 = time.time()
-    # The routes are laid at the run's own track and clearance: a net with a pour, a width or a clearance of its own
-    # is left to the router. A net of more than MAX_PADS pads is asked once the other routes stand (`late`, the
-    # module's text) -- but where KICAD_PLAN_MAX_PADS sets the count (a step that runs the plan for its own ends)
-    # or the plan's verdict alone is asked (KICAD_PLAN_ONLY: the first passes' answer)
-    poured = {z.net_id for z in (getattr(pcb_data, 'zones', None) or ())}
-    own_w = set(getattr(config, 'power_net_widths', None) or ()) | set(getattr(config, 'net_layer_widths', None) or ())
+    # A net of more than MAX_PADS pads is asked once the other routes stand (`late`, the module's text) -- but where
+    # KICAD_PLAN_MAX_PADS sets the count (a step that runs the plan for its own ends) or the plan's verdict alone is
+    # asked (KICAD_PLAN_ONLY: the first passes' answer)
     ncl = net_clearances if net_clearances is not None else (config.net_clearances or {})
-    ids = [nid for _name, nid in net_ids
-           if nid in pcb_data.nets and nid not in poured and nid not in own_w
-           and ncl.get(nid, config.clearance) <= config.clearance + 1e-9 and len(pcb_data.nets[nid].pads) >= 2]
-    # ...and so is a net with a rule of its own the plan's search does not hold: a layer the board's rules close to
-    # its tracks (the router forbids the layer in the net's own layer costs), a keep-away rule that prices ground
-    # near another net's copper for it (on the router's own cost map)
-    if getattr(pcb_data, '_net_keepouts', None):
-        from net_keepouts import banned_layers
-        ids = [nid for nid in ids if not banned_layers(pcb_data, (nid,))]
-    if getattr(config, 'keep_away', None):
-        from keep_away import keep_away_rows
-        ids = [nid for nid in ids if keep_away_rows(config, pcb_data, nid) is None]
+    ids = plannable_ids(pcb_data, config, [nid for _name, nid in net_ids], ncl)
+    poured = {z.net_id for z in (getattr(pcb_data, 'zones', None) or ())}
     late = [] if env_knobs.PLAN_MAX_PADS or env_knobs.PLAN_ONLY else \
         [nid for nid in ids if len(pcb_data.nets[nid].pads) > MAX_PADS]
     ids = [nid for nid in ids if len(pcb_data.nets[nid].pads) <= (env_knobs.PLAN_MAX_PADS or MAX_PADS)]
