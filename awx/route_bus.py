@@ -738,6 +738,13 @@ def route_bus(board, out, src, dest, k=None, rounds=4, inproc=False, log=print, 
         s_['rules_not_obeyed'] = own_[REGION]['not_obeyed']
         with open(sj_, 'w', encoding='utf-8') as f:
             json.dump(s_, f, indent=1)
+    if os.path.isfile(out) and s_.get('routed'):
+        # (OUT's package escapes in the group its board's rules lift a clearance for, counted: escape_stamp)
+        esc_ = escape_stamp(out, log=lambda t_: log('route_bus: ' + t_))
+        if esc_:
+            s_['escape_group'] = esc_
+            with open(sj_, 'w', encoding='utf-8') as f:
+                json.dump(s_, f, indent=1)
     if not s_.get('ends_only') and os.path.isfile(out) and s_.get('routed'):
         # (...where a net was routed: a bus handed on as it came leaves its board's project as it came)
         try:
@@ -1322,6 +1329,8 @@ def _route_buses(board, out, work, buses, k, rounds, inproc, log, json_out, feed
     with contextlib.redirect_stdout(sys.stderr):
         copy_board(cur, out)
     HANDED_ON.add(out)
+    # (OUT's package escapes in the group its board's rules lift a clearance for, counted: pair_rules)
+    escaped = escape_stamp(out, log=lambda s_: log('route_bus: ' + s_)) if runs else None
     code = 1 if not runs else max(codes)
     # (OUT as it ships, as route.py's main ships its own: its project's floor lowered to the copper it carries -- an
     # escalated group's narrower tracks and vias graded at their sizes -- and the design rules' ledger of what it
@@ -1356,7 +1365,8 @@ def _route_buses(board, out, work, buses, k, rounds, inproc, log, json_out, feed
     with open(json_out or os.path.join(work, 'summary.json'), 'w', encoding='utf-8') as f:
         json.dump(dict(board=board, out=out, buses=runs, plan=plan, exit=code, design_rules=design, router=routers,
                        pair_teeth=(teeth or {}).get('teeth') or [], pair_teeth_left=(teeth or {}).get('left') or [],
-                       **({'rules_not_obeyed': unheld} if unheld else {})),
+                       **({'rules_not_obeyed': unheld} if unheld else {}),
+                       **({'escape_group': escaped} if escaped else {})),
                   f, indent=1)
     if not runs:
         log('route_bus: no bus found -- OUT is the board as it came')
@@ -3838,6 +3848,10 @@ def _route(board, out, src, dest, k, rounds, inproc, log, run_rules, json_out=No
             os.remove(jp)
         # (the routed board graded AS IT IS: the pull pads the step reads off their nets back on them -- a via of a
         # net standing in its own pull pad is no violation, and read off its net was two on a net put back whole)
+        if path != board:
+            # (the step's package escapes in the group its board's rules lift a clearance for, as the board it hands
+            # on carries them: pair_rules.stamp_file -- the board as it came graded as it came)
+            escape_stamp(routed_pcb if path == routed_pcb else path)
         if path == routed_pcb:
             path = true_view(path, held, os.path.join(work, f'routed_true_{tag}.kicad_pcb'))
         env_ = awx_settings.environ()
@@ -3984,6 +3998,7 @@ def _route(board, out, src, dest, k, rounds, inproc, log, run_rules, json_out=No
     # ...and LOCKED: KiCad's (locked yes) on every track and via of the lanes handed on. The project's protection is
     # lifted by a later step naming the net exactly (#521: a route.py --nets finishing a pull's stub names it), a lock
     # by nothing (#1261): the rest of the chain routes round the lanes and connects to them, never strips them
+    escape_stamp(out)
     with open(out, encoding='utf-8') as f:
         txt_o = f.read()
     ids_ = {i for i, n_ in pcb.nets.items() if n_.name in {full[n] for n in nets}}
@@ -4809,6 +4824,8 @@ def board_grade(board, routed, buses, work, log=print, tag='board', field=None, 
         return beside(run)
     # (the checks AT ONCE, each a process of its own that reads its board and writes its own files: one after
     # another they were 3.7 s of a four-bus board's 12.5 s grade)
+    if routed != board:
+        escape_stamp(routed)
     asked = [drc(routed, 'bus', '--nets', *pats), drc(routed, 'board'), drc(board, 'input')]
     ask_r = drc(routed, 'router', '--nets', *net_patterns(rnames, keys)) if rnames else None
     # (...and THE GRADE'S OWN WORK BESIDE THEM: the walls, the plane balls and the supply cuts read nothing of the
@@ -8152,6 +8169,14 @@ def repull(txt, held):
         txt = txt[:at] + tok + txt[at:]
         _fp_moved(blocks, i, len(tok))
     return txt, missed
+
+
+def escape_stamp(path, log=None):
+    """THE STEP'S PACKAGE ESCAPES IN THE GROUP ITS BOARD'S RULES LIFT A CLEARANCE FOR (pair_rules.stamp_file): the
+    board at `path` rewritten with them, in place, before every check of the step reads it and on the board it hands
+    on. Its counts, or None -- a board whose rules name no such group untouched, read no further than its rules file"""
+    import pair_rules
+    return pair_rules.stamp_file(path, log=log)
 
 
 def lock_lanes(txt, net_ids, net_names=()):

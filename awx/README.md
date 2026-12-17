@@ -4531,6 +4531,27 @@ all (`region_sizes` returns the very sizes before it parses anything, and
 `rule_widths` the very tracks), so it is routed exactly as before
 (`tests/test_622_bus_board_rules.py`).
 
+**Inside a ball field, the board's own exemption** (`pair_rules.escape_plan`,
+`stamp_text`). Two neighbouring balls' escapes cannot stand a larger
+clearance apart at a fine pitch. Where the board's rules lift it for tracks
+that are members of a named KiCad group (`memberOfGroup()`; the name read off
+the rules file, never written in code, a pattern not used and named), the
+step makes its PACKAGE ESCAPES members of that group: every track of a net
+with a pad on a ball array lying in the array's escape box -- its balls' box
+grown by one pitch (the extent of its lattice) and by the run two neighbouring
+lanes at the step's clearance need to step apart, at 45 degrees, to the
+largest clearance the group lifts -- a track with one end inside split at the
+box's edge, its inner piece the member. One group block, in the board file's
+own dialect, a uuid derived from the group's name, rewritten from scratch
+before every check of the step reads the board and on the board it hands on
+(`route_bus.escape_stamp`); an item already in another group is left there;
+the members counted in the step's summary (`escape_group`: the group, its
+rule, the tracks, the pieces split at an edge, per array). The gate is
+check_drc, which grades a grouped track with its groups as KiCad does
+(py_router's `PCBData.copper_groups`), so a lane that has not stepped apart
+by the box's edge is a violation and refused, never exempted further
+(`tests/test_622_bus_pair_clearance.py`).
+
 With nothing supplied, as on the benches:
 
 | quantity | source | value |
