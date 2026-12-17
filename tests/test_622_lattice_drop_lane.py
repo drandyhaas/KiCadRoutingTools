@@ -24,7 +24,10 @@ stands nowhere so are the drops planned into the array (DROP_INTO), as prepare t
    its pour is reported: the nearest place a via of its net stands, not on its pour;
 6. NECK: where the net's rule width is more than the room two balls leave, the way's stretch from the ball is a neck
    of pour of that room's width and the rest a track at the rule width; where the rule width passes the gap, no neck;
-7. a join zone from a ball to a via of its net on the board reads that ball as one the board already joins.
+7. a join zone from a ball to a via of its net on the board reads that ball as one the board already joins;
+8. HELD CLEAR, planned into the array: no point of its way is a via site of another net, and the supply plan puts no
+   other net's via on it;
+9. HELD CLEAR of other copper planned: another net's strap across its way, and the way is refused.
 """
 import contextlib
 import io
@@ -246,6 +249,23 @@ with tempfile.TemporaryDirectory() as td:
     Rj = prepared(parsed(td, board(join=zt + '\n' + vt), 'j.kicad_pcb'))
     check('7. a join zone from a ball to a via of its net reads that ball as one the board already joins',
           pad.pad_number in Rj.served, sorted(Rj.served))
+
+    others_ = [n for n in pcb.nets if n not in (0, gnd)]
+    vnet_i, _own_i, _left_i = FL.serve(Ri)
+    on_ = [q for q in pi['pts'][1:] if vnet_i.get(q, gnd) != gnd]
+    check('8. held clear, planned into the array: no point of its way a via site of another net, no other net\'s via '
+          'of the supply plan on it',
+          pi is not None and not on_ and not any(Ri.valid(q, n) for q in pi['pts'][1:] for n in others_),
+          (on_, [q for q in pi['pts'][1:] if any(Ri.valid(q, n) for n in others_)]))
+
+    a_, b_ = plan['pts'][0], plan['pts'][1]
+    xa, ya = R.xy(a_)
+    xb, yb = R.xy(b_)
+    xm, ym = (xa + xb) / 2, (ya + yb) / 2
+    across = [((xm - (yb - ya), ym + (xb - xa)), (xm + (yb - ya), ym - (xb - xa)), others_[0], RULES['fan_track'])]
+    check('9. held clear of other copper planned: another net\'s strap across its way, the way refused',
+          FL.drop_plan(R0, pcb, RULES, gnd, pad, way, [], across) is None
+          and FL.drop_plan(R0, pcb, RULES, gnd, pad, way, [], []) is not None, across)
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
 sys.exit(1 if BAD else 0)
