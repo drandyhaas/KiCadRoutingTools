@@ -1078,9 +1078,37 @@ def _region_floors(pcb_data, ref, a):
         print(f"  {ln}", flush=True)
     if w > w0 + 1e-9:
         floor = max(floor, w)
+    # and a custom rule binding the part's nets wherever they stand: no rung
+    # narrows a lane below it (a net whose minimum is above the step's track
+    # is the route step's, design_rules.hold_fanout_nets)
+    floor = max(floor, _part_custom_track_floor(pcb_data, ref, w0))
     if c <= c0 + 1e-9 and w <= w0 + 1e-9:
         return a, floor
     return dict(a, clearance=c, track_width=w), floor
+
+
+def _part_custom_track_floor(pcb_data, ref, width):
+    """The largest track_width minimum a custom rule (the board's .kicad_dru)
+    sets for a net of part `ref`'s pads on a copper layer, at most `width`
+    (a net above it is not laid here), 0.0 without one."""
+    from design_rules import DesignRules
+    fp = pcb_data.footprints.get(ref)
+    copper = list(getattr(pcb_data.board_info, 'copper_layers', None) or ())
+    if fp is None or not copper:
+        return 0.0
+    try:
+        dr = DesignRules.from_project(pcb_data, getattr(pcb_data, 'source_path', '') or None,
+                                      copper_layers=copper)
+    except Exception:                                           # noqa: BLE001
+        return 0.0
+    out = 0.0
+    for nid in {p.net_id for p in fp.pads if p.net_id}:
+        for layer in copper:
+            c = dr.resolve('track_width', dr.item_for_net(nid, 'track', layer), None, layer)
+            v = c.kicad_min if c.fab_bound else c.min
+            if c.min_rule is not None and v and v <= width + 1e-9:
+                out = max(out, float(v))
+    return out
 
 
 @contextlib.contextmanager

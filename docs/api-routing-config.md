@@ -1003,10 +1003,12 @@ config.track_floor(net_id, layer, fab_value) -> float
 ```
 The size floors a descent (rescue, terminal escalation) may not cross on this
 net. `rule_floors` always carries the net's own non-Default class clearance
-(KiCad grades the net at it whatever the run narrowed to), and, except under
-`--escalation fab` (which may go below them), the `.kicad_dru` / Board Setup
-minimums that bind the net (`track_width`, `via_diameter`, `via_drill`, in `fab_tiers` floor
-keys). `track_floor` is the fab floor raised to the net's `track_width` floor.
+(KiCad grades the net at it whatever the run narrowed to), and the minimums
+that bind the net (`track_width`, `via_diameter`, `via_drill`, in `fab_tiers` floor
+keys): under `--escalation fab` the `.kicad_dru` rules' only (a Board Setup
+minimum stays soft there; the via rules ride as `rule_*` keys), under `board`
+the `.kicad_dru` and Board Setup ones. `track_floor` is the fab floor raised to
+the net's `track_width` floor.
 
 ```python
 config.get_net_clearance(net_id) -> float
