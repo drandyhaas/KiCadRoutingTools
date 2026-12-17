@@ -1200,6 +1200,21 @@ give way to one another before either is laid. `1` asks it of the pads on no lay
 net poured on an inner layer and an outer one, its inner layers alone. The run prints `Plan: N of M supply pad(s)
 with no via given one by the same plan`; the vias it keeps are laid before the run routes.
 
+**The plan gives way to a net it walls in.** The planned routes are laid first and no lap of the run rips one, so a
+net searched after them whose only way one of them takes has none -- a supply net above all, since a net with a
+pour, a width or a clearance of its own is never planned. Once the run's loop is done, and before the rescue
+narrows anything, each net still open (but a net with a pour, which the plane finalize joins by its pour) is asked
+with the planned routes near each of its gaps taken off the board (`net_rescue.plan_gives_way`). Where every gap
+then has a way at the run's own grid and sizes -- the net's own width -- the planned nets those ways cross are taken
+up whole, the ways laid, and the nets taken up planned again together round them, once, as the run's plan made them
+(only nets the plan itself routes are taken up: never a supply net, nor a net this pass gave a way). The exchange is
+kept only if no net taken up ends in more parts and no pour the new copper reaches has a pad more off it. A net is
+joined whole or not at all: one whose gaps cannot all be joined is left exactly as it was, since planned routes moved
+for a net that stays open only cost the later steps ground. A net joined keeps its ways as a route of the plan, which
+no lap rips. The run prints `Plan gives way to NET: ...` for each net asked and `Plan gives way: N open net(s) asked
+... K joined whole`. The plan's own time is counted in the run's `[setup] base obstacle map` line, which the plan
+runs inside.
+
 `KICAD_PLAN_TAPS_CUT` (opt-in, default 0, with `KICAD_PLAN_TAPS`) adds the supply pads the plan's own routes
 strand. A pad on a layer its net pours on is left to that pour, and the routes laid across the pour can part the
 pad's ground from the rest; the plane step then finds the pad on an island when every route stands, and a via for
