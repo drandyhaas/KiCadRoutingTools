@@ -1974,5 +1974,57 @@
    "referrer": "hackaday.io",
    "uniques": 10
   }
+ ],
+ "2026-12-17": [
+  {
+   "count": 484,
+   "referrer": "Google",
+   "uniques": 352
+  },
+  {
+   "count": 206,
+   "referrer": "github.com",
+   "uniques": 145
+  },
+  {
+   "count": 197,
+   "referrer": "linkedin.com",
+   "uniques": 142
+  },
+  {
+   "count": 103,
+   "referrer": "forum.kicad.info",
+   "uniques": 72
+  },
+  {
+   "count": 48,
+   "referrer": "chatgpt.com",
+   "uniques": 35
+  },
+  {
+   "count": 42,
+   "referrer": "Bing",
+   "uniques": 31
+  },
+  {
+   "count": 39,
+   "referrer": "DuckDuckGo",
+   "uniques": 22
+  },
+  {
+   "count": 38,
+   "referrer": "com.linkedin.android",
+   "uniques": 29
+  },
+  {
+   "count": 27,
+   "referrer": "hackaday.io",
+   "uniques": 10
+  },
+  {
+   "count": 25,
+   "referrer": "l.facebook.com",
+   "uniques": 13
+  }
  ]
 }
