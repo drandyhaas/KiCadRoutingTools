@@ -57,6 +57,9 @@ REFUSED_TOOLS = {
         'places the board by its groups and one annealed objective; the plan '
         'format has no placement step. Run it BEFORE the plan and start the '
         'plan from the placed board'),
+    'trial_pair_series.py': (
+        'compares placements on scratch boards. Run it before the plan '
+        'and start the plan from the selected placement'),
     'judge_seeds.py': (
         "fast-routes and scores place_simple's judged seeds (the placement "
         "skill's judging step); the plan format has no placement step. Run "
@@ -157,6 +160,9 @@ REFUSED_TOOLS = {
         'seeds the board once per seed and ranks them; the plan format has no '
         'placement step, and adopting a seed is a decision. Run it on the CLI '
         'and start the plan from the adopted board'),
+    'trial_power_crossing.py': (
+        'compares signal routes on copies using a load model. Review the '
+        'report and use the selected route before replaying later steps'),
     'converge.py': (
         'the placement convergence driver (ledger, ranked poses, stepping '
         'back); its moves are decisions and the plan format has no placement '
@@ -281,6 +287,9 @@ NOOP_TOOLS = {
         'writes a FILLED copy of the board for delivery (#910); KiCad fills '
         'the live board itself (every GUI step refills its zones), as for '
         'route.py\'s --write-fill'),
+    'check_reachability.py': (
+        'measures escape capacity and tests optional moves on temporary '
+        'copies. The input placement stays unchanged'),
     'plane_score.py': (
         'scores plane fragility on a scratch copy; nothing the chain reads is '
         'written'),
@@ -336,6 +345,7 @@ FLAG_PARAMS = {
     '--min-thickness': 'min_thickness',
     '--plane-max-iterations': 'plane_max_iterations',
     '--voronoi-seed-interval': 'voronoi_seed_interval',
+    '--thermal-pad-min': 'thermal_pad_min',
     '--exit-margin': 'exit_margin',
     '--extension': 'extension',
     # #860 follow-up: bga_fanout/qfn_fanout's escape selector. It was in
@@ -435,6 +445,9 @@ LIST_FLAGS = {
     # executor space-joins the list into the Advanced tab's one-line
     # `keep_away` text control, whose parser splits on whitespace again.
     '--keep-away': 'keep_away',
+    # route.py --net-priority (GLOB:N specs): space-joined into the Advanced
+    # tab's `net_priority` text control, which the engine splits again.
+    '--net-priority': 'net_priority',
     '--nets': None,  # handled per action
     '--pairs': None,
     '--plane-layers': None,
@@ -500,6 +513,9 @@ BOOL_FLAGS = {
     # disclosure-only end-of-run passes to the chain's last route step. The
     # Route tab's checkbox has the engine param's name.
     '--defer-audits': 'defer_audits',
+    # route.py --class-track-widths: non-Default classes at their own width
+    # with an explicit --track-width. The Route tab's box has the param's name.
+    '--class-track-widths': 'class_track_widths',
     # #860 follow-up: qfn_fanout's under-pad via-in-pad opt-in. #846 made
     # this flag consequential (a via that OVERLAPS its pad is now
     # classified and clamped as one), and it reached the GUI through
@@ -626,8 +642,15 @@ TOOL_FLAG_PARAMS = {
     # resolves the board's Default class exactly as the CLI does; a
     # --clearance-ceiling maps to the global clearance_ceiling row, which the
     # panel's resolver caps at.
+    # --method (auto | stubs | lattice): qfn_fanout's own method, carried as
+    # qfn_method. The Fanout tab has no control for it (its "Lattice fanout"
+    # option runs awx/qfn_lattice.py, which has no stub backup), so the
+    # parity gate lists it as a known gap. An omitted --method emits no
+    # param, and both fronts then take the engine's default
+    # (lattice_method.DEFAULT_METHOD, 'auto'); the engine also reads the
+    # KICAD_QFN_METHOD knob on both fronts.
     'qfn_fanout.py': {'--width': 'qfn_track_width', '--clearance': 'qfn_clearance',
-                      '--layer': 'qfn_layer'},
+                      '--layer': 'qfn_layer', '--method': 'qfn_method'},
     # bga_fanout's coupled-pair gap is the BGA panel's OWN control, never the
     # diff tab's diff_pair_gap that the global row targets (#493: that one
     # resolves to the net-class gap).
@@ -657,6 +680,9 @@ TOOL_APPEND_FLAGS = {
 
 # Per-tool flags whose presence makes the command no plan step, with why.
 TOOL_REFUSED_FLAGS = {
+    'route_diff.py': {
+        '--preserve-passing': 'selects between two saved projects after DRC, CLI files only',
+    },
     'route_bus.py': {
         '--find': ('prints the buses the step would route and stops; it routes '
                    'nothing, and converting it would ROUTE them'),
@@ -982,7 +1008,7 @@ def parse_command(argv, cwd=None):
     for k in ('--power-nets', '--power-nets-widths', '--layer-costs',
               '--layers', '--via-span', '--polarity-swap-nets', '--coplanar-nets',
               '--rip-existing-nets', '--plane-net-layers', '--keep-away',
-              '--diff-pair-intra-lane'):
+              '--net-priority', '--diff-pair-intra-lane'):
         if k in lists:
             step['params'][LIST_FLAGS[k]] = lists[k]
     return step

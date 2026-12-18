@@ -166,6 +166,7 @@ python3 py_router/route_diff.py in.kicad_pcb out.kicad_pcb --nets "/DQS_P" "/DQS
 | Option | Default | Description |
 |--------|---------|-------------|
 | `--track-width` | Default net-class track width (else 0.3) | Track width in mm. `route.py` ignores it when `--impedance` is given. `route_diff.py`: the pair's leg width, defaulting to the Default class's `diff_pair_width` (else 0.3); with `--impedance` it is the minimum width and the fallback when the board has no stackup |
+| `--class-track-widths` | off | `route.py`: with an explicit `--track-width` (which then sizes the Default class only), every net of a non-Default net class still routes at its OWN class width (`.kicad_pro` class, `.kicad_dru` `track_width` rule), as it does when `--track-width` is omitted, through rip-up and reroute, with clearance priced at that width. A power net with a class width of its own routes at the wider of it and `--power-nets-widths`. No effect with `--impedance`. GUI: the Route tab's *Net-class widths with a set track width* box. `autoroute.py --board-rules` passes it |
 | `--impedance` | - | Target single-ended impedance in ohms (calculates width per layer from stackup) |
 | `--impedance-declare-only` | off | With `--impedance`: record the target ohms (a `declare_only` net_impedance record) and change nothing else -- the nets route as without `--impedance`, at their own widths, and `check_impedance.py` grades the shipped copper against the ohms. No later step recomputes widths from such a record. For a net class the project sized itself (#1630); the GUI's "declare only" box beside Impedance |
 | `--coplanar-gap` | 0.0 (off) | Declare that the impedance-controlled traces run through a ground pour on their own layer, this far (mm, trace edge to pour edge) from it: outer layers then use the coplanar-waveguide-over-ground model, which gives a narrower trace for the same ohms. Requires `--impedance`. The pour does not exist yet, so pour with a matching `route_planes.py --zone-clearance` and verify with `check_impedance.py --coplanar-gap` (see [Impedance API](api-impedance.md)). `route.py` and `route_diff.py` (where it applies to every pair in the call) |
@@ -223,8 +224,11 @@ orthogonal to the tier and bounds every place the engine narrows a track, shrink
 via or tightens a clearance to complete a net: the per-net rescue, the terminal
 escalation, the terminal graze neck, fine-pitch plane taps, plane region joins,
 the KiCad oracle's plane links, via-in-pad clamps and last-resort vias. Under the default `fab`, a descent may go down to the fab tier
-floor, below the board's own declared minimums (the writeback then lowers the
-project's `rules.min_*` to match, as before); this is the completion-first setting.
+floor, below the board's Board Setup minimums and net classes (the writeback then
+lowers the project's `rules.min_*` to match, as before); this is the
+completion-first setting. No descent goes below a custom rule of the board's
+`.kicad_dru` under any policy: a net that cannot complete above one is left
+open, and the step names the rule (`JSON_SUMMARY.design_rules.held_open`).
 Under `board`, a descent stops at the board's own `rules.min_*` (Board Setup >
 Constraints); a minimum the board leaves unset (KiCad writes 0) falls back to the
 fab tier floor for that key, except `min_clearance`, which falls back to the
@@ -422,6 +426,64 @@ the whole of every layer the room is drawn on, not only inside the room.
 Rules on one area are read together, so one room can set both a clearance
 and a width; a room's width is not routed to when a later `track_width` rule
 asks for a wider track.
+
+**A part's courtyard as a rule area.** A clearance or `track_width` rule
+whose condition is one courtyard predicate on A, or an OR of them --
+`(rule "bga" (layer outer) (constraint track_width (min 0.1016mm)) (constraint clearance (min 0.1016mm)) (condition "A.insideCourtyard('U1')"))`,
+the usual way a board states its fan-out sizes under one part -- is routed
+to the same way: each courtyard the rule names is a region of the reader
+above, on every copper layer the rule's `(layer ...)` clause leaves (KiCad
+binds an item whose copper overlaps the courtyard whatever layer it is on).
+`insideCourtyard()` / `intersectsCourtyard()` read both of the part's
+courtyards, `insideFrontCourtyard()` the one on its own side,
+`insideBackCourtyard()` the other. Everything said of a rule area holds:
+the composed keep-outs, the ring and the track split of a tightened region,
+the pair plan, the passes that price a pair, the neck to a narrower width.
+The outlines are read from the board file's courtyard drawings. Courtyard
+regions that read alike -- the same layers and values, and no other clearance
+or `track_width` rule between their rules in the file, as with one "fan-out"
+rule per part -- are composed as ONE region of all their outlines, so each
+keep-out is stamped once for them rather than once per part. A condition
+with any other term, or a negated one, is not routed to and is reported.
+
+**A track_width minimum above the run's width.** Where a region's
+`track_width` rule sets a `min` above a width the run draws -- the rule above
+under a chain routing at 0.1 mm -- a track of the run is drawn AT that
+minimum inside the region and at its own width outside: the region's
+keep-outs reserve the wider track (out to the ring a tightened region
+keeps), the track is split where it leaves the region's split zone, and
+each piece inside is widened. The per-route width pass does it for a
+single-ended route; the cleanup pipeline and the end-of-run pass do it for
+whatever else the run laid (a tap, a rescue, a pair's connector), and the
+smoothing pass checks a shortcut there at the width it will be drawn at.
+That copper was laid with no wider track reserved, so a piece of it is
+widened only where it keeps its clearance from every other net's copper at
+the minimum, as KiCad grades it (a shortfall inside KiCad's DRC epsilon is
+no reason to ship the piece narrow); one that would not stays at its width, as the console says. A track
+already narrower than the width the run draws its net at was necked to keep
+a clearance and stays as it is, as does locked and input copper. Every
+track the run ships below a region's minimum (rule, net, layer, count) is
+listed in JSON_SUMMARY `area_width_shortfalls`: KiCad grades each as a
+track_width error. This
+holds for a rule area's rule as for a courtyard's. A coupled pair is laid
+at one width as at one gap, so a pair that has to pass such a region is
+built at the minimum for the run (`area_pair_gaps` rows carry `width` /
+`built_width`), and one that need not is kept out of it. A minimum is not
+routed to when a later `track_width` rule caps a track below it.
+
+**Fan-outs.** `bga_fanout.py` and `qfn_fanout.py` space an escape at one
+clearance and draw it at one width, so they compose over a rule region as
+over a layer rule, tighten-only: where the part's pads stand in a region on
+an escape layer -- its own courtyard, under such a rule -- the escape (and a
+BGA's plane drops) is spaced at the region's clearance where that is above
+the run's and drawn at its `track_width` minimum, said per rule on the
+console. The QFN lattice (`--method lattice`, and `auto` on a board with
+inner layers) lays a part's lanes on every copper layer at one clearance and
+one width too: it reads the regions the pads of the part and of the partners
+it lays with it stand in, on any copper layer, and no rung of its ladder
+draws a track below the minimum. A region that relaxes the clearance leaves a fan-out at the class
+values (the wider side), unless it is a rule area holding the whole ball
+field on every layer (above).
 
 A neck is the board's own rule, so it is allowed under every
 `--escalation` policy (`off` included) and is not a narrowing below a
@@ -623,12 +685,9 @@ The working via `list_nets.py --design-rules` and `autoroute.py` hand a step is
 sized the same way, and a rule's minimum replaces the Board Setup minimum of its
 kind there, as it does in KiCad. An explicit via is drawn as asked.
 
-Descents read the same rules. Under `--escalation fab` (the default) the
-ladder's first rung is raised to meet them and the tier's own rungs follow it,
-so going below a rule is the last thing a net tries, and completion first still
-stands: a via below a rule ships when nothing else connected the net. Under
-`--escalation board` no rung is below them. The fanouts, plane taps and rescue
-paths walk the same ladder. A via-in-pad the clamp shrinks to fit its pad is
+Descents read the same rules. No rung of the ladder is below them, under any
+policy: a net that no via meeting them connects is left open, and the step
+names the rule. The fanouts, plane taps and rescue paths walk the same ladder. A via-in-pad the clamp shrinks to fit its pad is
 held to the same rules (#1727): where a via of the pad's size can meet them, it
 takes the drill that leaves the rule's ring and meets the hole minimum, rather
 than keeping the requested drill round the rung's own ring. Where none can (the
@@ -690,9 +749,12 @@ measured on kicad-cli 10.0.6. Such a rule is then not NOT GRADED. A rule whose
 condition is not read otherwise, or whose courtyard terms do not confine it to
 the part (`!A.insideCourtyard('U1')` binds a via outside that part,
 `A.insideCourtyard('U1') || A.NetName == 'X'` X's via anywhere), is listed as one
-that MAY relax, with the nets its other terms do not rule out. No routing step
-applies a courtyard-scoped rule: the router routes that copper at the class
-value. The end-of-step via grades (the per-rule lines above and
+that MAY relax, with the nets its other terms do not rule out. A clearance or
+`track_width` rule whose condition is courtyard predicates on A alone is routed
+to by position (see "A part's courtyard as a rule area" above); no routing step
+applies a courtyard-scoped rule of another kind (a via size, a ring) or with
+another term: the router routes that copper at the class value. The end-of-step
+via grades (the per-rule lines above and
 `board_setup_vias`) and the DRC writeback do read such a rule by position, as
 check_drc does (#1972). A via inside the courtyard is graded at the rule and is
 not named under the Board Setup minimum. The writeback lowers
@@ -776,15 +838,8 @@ pad around the hole plus the copper clearance:
   via with the rule folded in (`single_ended_routing._hole_via_excess`), so they
   cannot move copper back inside the distance the router held.
 
-Completion first, disclosed: a net that every rung holding the rule leaves open
-gets one more terminal-escalation rung, at the most permissive size the ladder
-reached and the copper clearance alone (`net_rescue._escalation_ladder`). It runs
-only in the run's last recovery tier (the final reconciliation, so a net a later
-lap joins within the rule is not joined below it first) and only under
-`--escalation fab`, the default; `board` and `off` hold the rule and ship the net
-open. The net's `terminal_escalations` entry says `below the hole_clearance
-rule(s)`, and the rows its copper stands inside are named per rule on the console
-and in that step's `JSON_SUMMARY.design_rules.hole_rules`.
+Every rung of the terminal escalation holds the rule (`net_rescue._escalation_ladder`),
+as every policy holds a custom rule: a net no rung joins within it ships open.
 
 The value is the last rule in the file whose condition and `(layer ...)` clause
 match the pair, read either way round, as KiCad decides it, for the copper as it
@@ -1045,6 +1100,7 @@ See [Rip-Up and Reroute](rip-up-reroute.md) for how failed routes trigger rip-up
 | Option | Default | Description |
 |--------|---------|-------------|
 | `--ordering` / `-o` | mps | Net ordering: `mps`, `inside_out`, or `original`; `route.py` also takes `bus` (detected bus groups first, members middle-out, the rest by mps; ordering only, corridor attraction still needs `--bus`). See [Net Ordering](net-ordering.md) |
+| `--net-priority` | - | `route.py`: per-net priority, `NET_GLOB:N` specs (N an integer, default 0; the highest matching glob wins). A higher N routes earlier (stable over the ordering strategy) and is ripped later (blockers ranked lowest priority first); rip-up stays on for every net. GUI: *Net Priority* on the Advanced tab. See [Net Ordering](net-ordering.md#after-the-strategy) |
 | `--direction` / `-d` | forward | Direction: `forward` or `backward` |
 | `--layers` / `-l` | all copper layers | Routing layers. For `route.py` the default is all of the board's copper layers; `route_diff.py` and `bga_fanout.py` default to `F.Cu B.Cu` |
 | `--layer-costs` | (see below) | Per-layer cost multipliers (1.0-1000; a negative value forbids track on that layer, which stays an obstacle vias may span), one per `--layers` entry (any other count is refused, see [Layer Costs](#layer-costs)). `route.py` default: all 1.0 when routing 4+ layers, else F.Cu=1.0 and the others 3.0; `route_diff.py` default: all 1.0 |
@@ -1094,7 +1150,10 @@ that is best for it alone, and on a crowded board the ways close regions on one 
 together some stay open whatever the order. With the variable set, `route.py` first finds whole routes for the run's
 signal nets with one another in view (`py_router/plan_together.py`): every net's route is priced for the ground it
 shares with the others' and found again while it shares any, the price of sharing rising round by round, until the
-routes stand clear of one another. The plan reads a via's keep-out one way, whichever net the via is of: a place at
+routes stand clear of one another. Where the board has a rule region -- a `.kicad_dru` clearance or track_width rule
+scoped by a rule area or by a part's courtyard, above -- the plan spaces its routes at the region's values inside it
+and within its ring, as the search does: the planned nets' own copper, the ground two routes dispute and the judge of
+what is kept all read the region. The plan reads a via's keep-out one way, whichever net the via is of: a place at
 exactly the reach -- a track there stands exactly the clearance off the via -- is open, so a track takes the way
 between two vias two reaches apart (the router's own search reads a via a quarter of a grid step wider, for its
 diagonal steps). Copper standing off the grid -- a via, a track's end, a pad's corner -- also closes both places of
@@ -1135,6 +1194,21 @@ piece to a layer its net pours on within 1 mm of its pad (or to a via of the net
 give way to one another before either is laid. `1` asks it of the pads on no layer their net pours on; `2` too of a
 net poured on an inner layer and an outer one, its inner layers alone. The run prints `Plan: N of M supply pad(s)
 with no via given one by the same plan`; the vias it keeps are laid before the run routes.
+
+**The plan gives way to a net it walls in.** The planned routes are laid first and no lap of the run rips one, so a
+net searched after them whose only way one of them takes has none -- a supply net above all, since a net with a
+pour, a width or a clearance of its own is never planned. Once the run's loop is done, and before the rescue
+narrows anything, each net still open (but a net with a pour, which the plane finalize joins by its pour) is asked
+with the planned routes near each of its gaps taken off the board (`net_rescue.plan_gives_way`). Where every gap
+then has a way at the run's own grid and sizes -- the net's own width -- the planned nets those ways cross are taken
+up whole, the ways laid, and the nets taken up planned again together round them, once, as the run's plan made them
+(only nets the plan itself routes are taken up: never a supply net, nor a net this pass gave a way). The exchange is
+kept only if no net taken up ends in more parts and no pour the new copper reaches has a pad more off it. A net is
+joined whole or not at all: one whose gaps cannot all be joined is left exactly as it was, since planned routes moved
+for a net that stays open only cost the later steps ground. A net joined keeps its ways as a route of the plan, which
+no lap rips. The run prints `Plan gives way to NET: ...` for each net asked and `Plan gives way: N open net(s) asked
+... K joined whole`. The plan's own time is counted in the run's `[setup] base obstacle map` line, which the plan
+runs inside.
 
 `KICAD_PLAN_TAPS_CUT` (opt-in, default 0, with `KICAD_PLAN_TAPS`) adds the supply pads the plan's own routes
 strand. A pad on a layer its net pours on is left to that pour, and the routes laid across the pour can part the
