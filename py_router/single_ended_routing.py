@@ -4376,8 +4376,8 @@ def _edge_span_min(sources, targets):
     math.hypot, and the smallest of those is the answer. hypot is accurate to
     an ulp, so a pair outside that band cannot round below a pair inside it,
     and ties between different pairs (3,4 vs 5,0) all reach the scalar. Pour
-    terminal sets made the loop quadratic: g474_power_charger spent 22% of its
-    route here."""
+    terminal sets made the loop quadratic: on one board of many pour terminals
+    it was 22% of the route."""
     if not isinstance(sources, (list, tuple)):
         sources = list(sources)
     if not isinstance(targets, (list, tuple)):
