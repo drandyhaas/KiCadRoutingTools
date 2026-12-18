@@ -15,6 +15,7 @@ KiCadRoutingTools/
 ├── py_router/                     # Python engine + CLI entry points (#522)
 │   ├── route.py                   # Main CLI + batch_route() - single-ended routing, ends with the plane finalize (#562)
 │   ├── route_diff.py              # Main CLI + batch_route_diff_pairs() - differential pair routing
+│   ├── route_rf.py                # RF_* nets at RF_<freq> class geometry, then via fence
 │   ├── route_planes.py            # Main CLI - plane pours (#562 bare pour), stitching, GND return vias
 │   ├── repair_planes.py           # Plane repair engine (the finalize's) + standalone CLI
 │   │

@@ -16,6 +16,7 @@ complete signatures and runnable examples:
 | [Routing Configuration](api-routing-config.md) | `routing_config`, `routing_utils` | `GridRouteConfig` (every parameter), grid coordinate conversion, shared helpers |
 | [Net Analysis](api-net-analysis.md) | `net_queries`, `connectivity` | Net filtering, differential pair detection, power net detection, MPS ordering, stub/connectivity queries |
 | [Impedance](api-impedance.md) | `impedance` | Microstrip/stripline impedance formulas, width-for-impedance solving, propagation delay |
+| [RF nets](api-rf.md) | `rf_nets`, `rf_materials`, `route_rf` | `RF_*` nets, laminate Dk overlay, `route_rf.py` |
 
 All examples run from the repository root against boards shipped in
 `kicad_files/`, with the engine directory on the import path (the modules
