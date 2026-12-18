@@ -115,3 +115,19 @@ The plugin **RF** tab drives the same engine and stores settings in
 `rf_rules.toml` beside the board when **Route RF nets** runs. Shield-can
 controls are a follow-up. This CLI/tab is **opt-in** and not wired into
 `autoroute.py` here.
+
+## Shield cans (`rf_cans`, `suggest_rf_cans`)
+
+Shield-can footprints (name hint such as `Shield` / `RF_Shielding` / `BMI-S`,
+or a one-net fence pad ring) get a suggested design-brief `cans[]` row.
+`python3 py_router/suggest_rf_cans.py board.kicad_pcb` writes the brief only.
+With `--place` / `auto_place_cans = true`, unlocked RF-stage members are seated
+into can zones. Locked footprints are never moved. The RF tab exposes the same
+actions when cans UI is enabled.
+
+```bash
+python3 py_router/suggest_rf_cans.py board.kicad_pcb \
+  --interior-height 2.5 --source "datasheet: 2.5 mm under the lid"
+python3 py_router/suggest_rf_cans.py board.kicad_pcb out.kicad_pcb \
+  --interior-height 2.5 --source "datasheet" --place
+```

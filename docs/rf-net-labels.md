@@ -22,3 +22,8 @@ Routing also requires a KiCad net-class named `RF_<freq>` in RF notation
 (unit letter = decimal point), for example `RF_145M`, `RF_435M`, `RF_2G4`,
 `RF_10G`, or dual-band `RF_145_435M`. An `RF_*` net with no such class is
 an error; there is no default frequency. See [RF nets](api-rf.md).
+
+## Broader RF-stage nets (can membership only)
+
+`is_rf_stage_net_name` (in `rf_cans`) includes strict `RF_*` routing nets plus
+common front-end path names used when suggesting / seating shield-can members.

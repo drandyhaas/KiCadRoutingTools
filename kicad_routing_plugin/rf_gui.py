@@ -35,7 +35,7 @@ LINE_VALUES = ('cpwg', 'microstrip', 'stripline')
 
 # Can / remaining controls are omitted in this PR (follow-up). Keep the
 # route / apply / material path only.
-_RF_TAB_INCLUDE_CANS = False
+_RF_TAB_INCLUDE_CANS = True
 _RF_TAB_INCLUDE_REMAINING = False
 
 

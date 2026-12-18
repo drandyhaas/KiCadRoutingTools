@@ -427,6 +427,7 @@ python3 package_pcm.py --binary-dir ./path/to/release/artifacts
 - **Apply RF copper to board** / **Route RF nets** applies to the open board
 - Pour the adjacent GND reference plane and fill before routing
 - CLI: `python3 py_router/route_rf.py board.kicad_pcb out.kicad_pcb`
+- **Suggest RF cans** / autoplace: `suggest_rf_cans.py` (see [RF nets](docs/api-rf.md#shield-cans-rf_cans-suggest_rf_cans))
 
 **Fanout Tab:**
 - BGA fanout with exit margin, escape direction, differential pair support, and plane-net ball drops
@@ -843,6 +844,7 @@ KiCadRoutingTools/
 │   ├── route_diff.py             # Main CLI - differential pair routing
 │   ├── route_rf.py               # Main CLI - RF_* nets from RF_<freq> classes + via fence
 │   ├── rf_nets.py / rf_materials.py / rf_fence.py  # RF class parse, laminate presets, fence
+│   ├── suggest_rf_cans.py / rf_cans.py            # Shield-can brief + autoplace into cans
 │   ├── route_planes.py           # Main CLI - power/ground plane pours
 │   ├── repair_planes.py          # Standalone utility - repair disconnected plane regions (the chain step is absorbed into route.py's finalize, #562)
 │   ├── route_render.py           # PNG still of a board from its geometry
