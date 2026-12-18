@@ -18,7 +18,8 @@ from kicad_parser import PCBData, Segment, Via, Pad, pad_drill_circles, pad_dril
 from routing_config import GridRouteConfig, GridCoord, extra_on_layer, extra_layer_groups
 import routing_defaults as defaults
 from routing_utils import build_layer_map, iter_pad_blocked_cells, pad_blocked_cells_array, \
-    circle_offsets, segment_blocked_cells_array, segment_blocked_spans, GRID_TIE_EPS
+    circle_offsets, segment_blocked_cells_array, segment_blocked_spans, GRID_TIE_EPS, \
+    capsule_axis_gap_cells
 from net_queries import expand_pad_layers
 
 # Import Rust router
@@ -338,7 +339,11 @@ def incremental_net_eligible(pcb_data, config, extra_clearance=0.0,
     (`incremental_net_map`); the per-net checks raise DeltaIneligible."""
     if extra_clearance or not stamp_pads:
         return False
-    if getattr(config, 'via_span', None) or getattr(config, 'area_clearance', None):
+    # (A rule area's or a courtyard's clearance rule, `config.area_clearance`,
+    # is no bar: a composed stamp is a row filter with fixed masks, additive
+    # per piece of copper, and the delta builds run the regions' passes too
+    # -- `_area_delta_passes`.)
+    if getattr(config, 'via_span', None):
         return False
     # #1491 scoped .kicad_dru rules: a stamp is read off the config's install
     # (the routed groups it was made for), never off the build's own net list,
@@ -539,7 +544,11 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
             a track's capsule is stamped (`_add_via_obstacle`'s `exact`) --
             instead of the disc of whole cells with its diagonal margin. For
             a map read by a search that tests a diagonal step's two side
-            cells itself (plan_together's). The router's own maps keep the
+            cells itself (plan_together's). Such a search takes an AXIS step
+            on its two ends alone, so on this map a via's and a track's
+            keep-out also close both ends of an axis step that passes inside
+            the reach between two centres it leaves open (a round end off the
+            grid: routing_utils.axis_gap_cells). The router's own maps keep the
             default: its search tests a diagonal on its two end cells alone,
             which is what the margin is for.
     """
@@ -737,6 +746,11 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
         # printed. Losing it silently reinstates the seal it exists to prevent,
         # indistinguishable from a routing failure.
         _own_pad_nets = graphic_own_pad_nets(pcb_data)
+        # ...and where a part's bridging shape COVERS one of its pads, the edges of that pad that run inside the
+        # shape, never lifted: the pad's net comes in through the pieces lifted within the pad and keeps its
+        # clearance from the shape beyond it, as check_drc measures it (check_drc.forced_pad_windows)
+        from check_drc import forced_window_edges
+        _segments = list(_segments) + forced_window_edges(pcb_data)
     # What the own-pad lift may NOT lift on a NET TIE: the via's DRILL off
     # the bridge. The bridge has no net, and KiCad's net-tie exemption covers
     # the tied nets' COPPER touching it, not a via's hole: it grades the hole
@@ -828,6 +842,15 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
         cells_arr = segment_blocked_spans(
             seg.start_x, seg.start_y, seg.end_x, seg.end_y,
             expansion_mm, coord.grid_step)
+        if via_exact:
+            # the map of a search that takes an axis step on its two ends
+            # alone (the module's `via_exact`): an end cap off the grid closes
+            # both ends of a step that passes inside it, as the via's does
+            _gap = capsule_axis_gap_cells(seg.start_x, seg.start_y, seg.end_x, seg.end_y,
+                                          expansion_mm, coord.grid_step)
+            if len(_gap):
+                cells_arr = np.vstack([cells_arr, np.column_stack(
+                    [_gap[:, 0], _gap[:, 1], _gap[:, 1]])]).astype(np.int32)
         if len(cells_arr):
             (_lift_cell_batch if _lift_nets else _seg_cell_batch
              ).setdefault(layer_idx, []).append(cells_arr)
@@ -996,6 +1019,10 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
         if config.hole_to_hole_clearance > 0 and _drills:
             block_via_cells_near_drills(obstacles, _drills, config.via_drill,
                                         config.hole_to_hole_clearance, config.grid_step)
+        if _area is not None:
+            _area_delta_passes(_area, _area_config, _stamp_target, pcb_data,
+                               extra_clearance, stamp_pads, _real_obstacles, via_exact,
+                               _only_copper=_only_copper)
         return _real_obstacles
 
     # Add pads as obstacles (excluding nets we'll route - their pads added per-net)
@@ -1040,9 +1067,20 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
         # ... and what a build for `_only` adds that one for no net does not:
         # their protected sense branches (#1279), stamped as foreign copper.
         from sense_branch import stamp_base_obstacles as _sense_stamp
+        if _area is not None or _area_pass is not None:
+            # `_plus` is a map of its own, which no rule region's filter
+            # composes: a net with a protected branch is built in full
+            from sense_branch import protected_branches as _branches
+            if any(_b.net_id in _only for _b in _branches(pcb_data)):
+                raise DeltaIneligible('a net with a protected sense branch, on a board '
+                                      'with a rule region')
         _plus = GridObstacleMap(num_layers)
         _sense_stamp(_plus, pcb_data, config, set(_only), coord, layer_map,
                      _obstacle_clearance, extra_clearance)
+        if _area is not None:
+            _area_delta_passes(_area, _area_config, _stamp_target, pcb_data,
+                               extra_clearance, stamp_pads, _real_obstacles, via_exact,
+                               _only_nets=_only_nets)
         return _real_obstacles, _plus
 
     # #1279: a protected Kelvin sense branch of a net this map is built to
@@ -1142,7 +1180,7 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
     # Add hole-to-hole clearance blocking for existing drills
     _report("drill holes", 0, 0, force=True)
     add_drill_hole_obstacles(obstacles, pcb_data, config, nets_to_route_set,
-                             extra_clearance)
+                             extra_clearance, axis_steps=via_exact)
     _report.finish()
 
     # #422: return the real map (never the stamp proxy) so downstream clone/
@@ -1227,6 +1265,21 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
 
 _LIFT_RECORDS = (('_net_tie_lift', 'cells'), ('_graphic_own_pad_lift', 'cell_spans'),
                  ('_graphic_own_pad_via_lift', 'via_spans'))
+
+
+def _area_delta_passes(area, config, target, pcb_data, extra_clearance, stamp_pads,
+                       real, via_exact, _only_nets=None, _only_copper=None) -> None:
+    """The rule regions' half of a DELTA build (`_only_nets` / `_only_copper`):
+    the same copper stamped inside each region at the region's values, through
+    the region's filter, exactly as `_compose_area_passes` stamps it for a
+    whole build -- so a derived map subtracts (or adds) what the whole build
+    holds for that copper, region by region. A delta build writes no lift
+    record, so there is none to compose."""
+    for i in range(len(area.regions)):
+        build_base_obstacle_map(
+            pcb_data, area.region_config(config, i), [], extra_clearance, {},
+            stamp_pads=stamp_pads, _area_pass=(area, i, target, config, real),
+            via_exact=via_exact, _only_nets=_only_nets, _only_copper=_only_copper)
 
 
 def _compose_area_passes(area, config, target, pcb_data, nets_to_route,
@@ -1563,6 +1616,157 @@ def _rasterize_polygon_box(poly_points, coord: GridCoord, margin: float, clip_bo
         if old_res[4] is not None:
             _POLY_RASTER_BYTES -= old_res[4].size * _POLY_CELL_BYTES
     return result
+
+
+def _polygon_convex_corners(poly) -> "np.ndarray":
+    """(K, 2) float64: the vertices where a closed polygon's outline turns
+    OUTWARD -- its convex corners. A repeated point is no corner, nor is a
+    point on a straight run; a degenerate polygon (no area) is all corners."""
+    P = np.asarray(poly, dtype=np.float64).reshape(-1, 2)
+    if len(P) == 0:
+        return P
+    P = P[np.any(P != np.roll(P, 1, axis=0), axis=1)]
+    if len(P) < 3:
+        return P
+    x, y = P[:, 0], P[:, 1]
+    area2 = float(np.sum(x * np.roll(y, -1) - np.roll(x, -1) * y))
+    if area2 == 0.0:
+        return P
+    e_in = P - np.roll(P, 1, axis=0)
+    e_out = np.roll(P, -1, axis=0) - P
+    turn = e_in[:, 0] * e_out[:, 1] - e_in[:, 1] * e_out[:, 0]
+    return P[turn * area2 > 0.0]
+
+
+def _steps_to_polygon_distance(ax, ay, bx, by, poly) -> "np.ndarray":
+    """(K,) the least distance from each segment (ax, ay)-(bx, by) to the
+    closed polygon's outline: 0 where a segment crosses it."""
+    P = np.asarray(poly, dtype=np.float64).reshape(-1, 2)
+    px, py = P[:, 0][None, :], P[:, 1][None, :]
+    qx, qy = np.roll(P[:, 0], -1)[None, :], np.roll(P[:, 1], -1)[None, :]
+    ax, ay, bx, by = ax[:, None], ay[:, None], bx[:, None], by[:, None]
+
+    def _pt_seg(x, y, x1, y1, x2, y2):
+        dx, dy = x2 - x1, y2 - y1
+        ll = dx * dx + dy * dy
+        t = ((x - x1) * dx + (y - y1) * dy) / np.where(ll > 0.0, ll, 1.0)
+        t = np.clip(np.where(ll > 0.0, t, 0.0), 0.0, 1.0)
+        return np.hypot(x - (x1 + t * dx), y - (y1 + t * dy))
+
+    d = np.minimum(np.minimum(_pt_seg(ax, ay, px, py, qx, qy), _pt_seg(bx, by, px, py, qx, qy)),
+                   np.minimum(_pt_seg(px, py, ax, ay, bx, by), _pt_seg(qx, qy, ax, ay, bx, by)))
+
+    def _orient(x1, y1, x2, y2, x3, y3):
+        return (x2 - x1) * (y3 - y1) - (y2 - y1) * (x3 - x1)
+    crosses = ((_orient(ax, ay, bx, by, px, py) * _orient(ax, ay, bx, by, qx, qy) < 0.0)
+               & (_orient(px, py, qx, qy, ax, ay) * _orient(px, py, qx, qy, bx, by) < 0.0))
+    return np.where(crosses, 0.0, d).min(axis=1)
+
+
+#: The router's moves: a step to each of the 8 neighbouring cells.
+_GRID_STEPS = ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1))
+
+
+#: polygon_pad_track_mask's cells closed past the exact keep-out, per (polygon, grid, reach, buffer): a route asks
+#: for the same few keys thousands of times (one call per pad per map build), and they are few cells or none. LRU.
+_POLY_TRACK_MORE: "OrderedDict[tuple, np.ndarray]" = OrderedDict()
+_POLY_TRACK_MORE_CAP = 16384
+
+
+def _polygon_track_more(poly, g, margin, extra, band, gx_lo, gy_lo, nx, ny, mask, edist) -> "np.ndarray":
+    """The raster indices polygon_pad_track_mask closes past the exact keep-out `mask`: round each convex corner by
+    `extra`, then the nearer end of every step between two open cells that passes inside `margin`."""
+    more = np.zeros(mask.size, dtype=bool)
+    if extra > 0.0:
+        ring = np.flatnonzero(~mask & (edist < margin + extra - GRID_TIE_EPS))
+        corners = _polygon_convex_corners(poly) if ring.size else ()
+        if len(corners):
+            gy_off, gx_off = np.divmod(ring, nx)
+            cx = (gx_off + gx_lo).astype(np.float64) * g
+            cy = (gy_off + gy_lo).astype(np.float64) * g
+            r2 = (margin + extra - GRID_TIE_EPS) ** 2
+            near = np.zeros(ring.size, dtype=bool)
+            for k in range(0, len(corners), 256):
+                V = corners[k:k + 256]
+                d2 = (cx[:, None] - V[None, :, 0]) ** 2 + (cy[:, None] - V[None, :, 1]) ** 2
+                near |= (d2 < r2).any(axis=1)
+            more[ring[near]] = True
+    shut = mask | more
+    cand = np.flatnonzero(~shut & (edist < band))
+    if cand.size:
+        cy_off, cx_off = np.divmod(cand, nx)
+        for dx, dy in _GRID_STEPS:
+            jx, jy = cx_off + dx, cy_off + dy
+            ok = (jx >= 0) & (jx < nx) & (jy >= 0) & (jy < ny)
+            i, j = cand[ok], jy[ok] * nx + jx[ok]
+            ok = ~shut[j]
+            i, j = i[ok], j[ok]
+            if not i.size:
+                continue
+            iy, ix = np.divmod(i, nx)
+            ax = (ix + gx_lo).astype(np.float64) * g
+            ay = (iy + gy_lo).astype(np.float64) * g
+            d = _steps_to_polygon_distance(ax, ay, ax + dx * g, ay + dy * g, poly)
+            bad = d < margin - GRID_TIE_EPS
+            # the end nearer the outline (both on a tie) -- every intruding
+            # step is met from that end, which lies in `cand`
+            more[i[bad & (edist[i] <= edist[j])]] = True
+            more[j[bad & (edist[j] <= edist[i])]] = True
+    idx = np.flatnonzero(more)
+    idx.setflags(write=False)
+    return idx
+
+
+def polygon_pad_track_mask(poly, coord: GridCoord, margin: float, corner_buffer: float):
+    """A custom pad polygon's TRACK keep-out on the grid: ``(gx_lo, gy_lo,
+    nx, mask)`` in `_rasterize_polygon_box`'s layout (read the cells with
+    `_box_masked_cells`), or None for an empty raster.
+
+    A cell is closed where its centre is inside the polygon or nearer its
+    outline than `margin` -- and where a STEP the router can take from it, to
+    a neighbouring cell that is open, passes nearer the outline than `margin`
+    (the step's end nearer the polygon is closed). The router's search takes a
+    base-width track's step on its end cells alone, so a diagonal step between
+    two centres the exact keep-out leaves open can pass nearer a corner than
+    either centre -- 1.8 um inside a 0.09 mm clearance at a 0.1 mm grid,
+    measured, and KiCad grades it. Every step is measured, so the one row of
+    cells a track runs along between two fine-pitch pads, whose every step
+    clears both, stays open.
+
+    `corner_buffer` is the buffer the other pad shapes carry on this map: half
+    a cell is the step's own reach, measured here; what it holds beyond that
+    (a diff-pair centreline map's allowance for its legs' sub-grid offset) is
+    kept as a buffer round each CONVEX corner. Along a straight edge the
+    distance changes linearly over a step and a concave corner pulls no outline
+    toward it, so a comb's finger channels (#188) keep their exact width."""
+    g = coord.grid_step
+    if corner_buffer <= 0.0:
+        gx_lo, gy_lo, nx, _ny, inside, edist = _rasterize_polygon_box(poly, coord, margin)
+        if inside is None:
+            return None
+        return gx_lo, gy_lo, nx, inside | (edist <= margin - GRID_TIE_EPS)
+    extra = max(corner_buffer - 0.5 * g, 0.0)
+    # The end of an intruding step nearer the outline lies within half a
+    # diagonal step (0.71 cell) of its closest approach; its other end one
+    # step further.
+    band = margin + extra + 0.75 * g
+    reach = band + 1.5 * g
+    gx_lo, gy_lo, nx, ny, inside, edist = _rasterize_polygon_box(poly, coord, reach)
+    if inside is None:
+        return None
+    mask = inside | (edist <= margin - GRID_TIE_EPS)
+    key = (np.asarray(poly, dtype=np.float64).tobytes(), g, margin, corner_buffer)
+    more = _POLY_TRACK_MORE.get(key)
+    if more is None:
+        more = _polygon_track_more(poly, g, margin, extra, band, gx_lo, gy_lo, nx, ny, mask, edist)
+        _POLY_TRACK_MORE[key] = more
+        while len(_POLY_TRACK_MORE) > _POLY_TRACK_MORE_CAP:
+            _POLY_TRACK_MORE.popitem(last=False)
+    else:
+        _POLY_TRACK_MORE.move_to_end(key)
+    if more.size:
+        mask[more] = True
+    return gx_lo, gy_lo, nx, mask
 
 
 def _rasterize_polygon(poly_points, coord: GridCoord, margin: float, clip_bounds=None):
@@ -2848,7 +3052,7 @@ def _pad_has_copper(pad) -> bool:
 
 def block_track_cells_near_drills(obstacles: GridObstacleMap, drill_holes,
                                   track_width: float, clearance: float,
-                                  grid_step: float, layer_idxs):
+                                  grid_step: float, layer_idxs, axis_steps: bool = False):
     """Block TRACK cells on each layer in ``layer_idxs`` within
     ``drill/2 + track/2 + clearance`` of every drill hole, so a routed track
     cannot cross an NPTH mounting hole or a foreign PTH barrel (issue #233).
@@ -2861,7 +3065,10 @@ def block_track_cells_near_drills(obstacles: GridObstacleMap, drill_holes,
     stamps track cells on copper layers and uses the copper-to-hole ``clearance``
     rather than the hole-to-hole drill minimum. A drill goes through every layer,
     so the multi-layer signal map passes all copper layer indices; the single-layer
-    plane map passes just its own.
+    plane map passes just its own. ``axis_steps`` (the map of a search that takes
+    an axis step on its two ends alone, build_base_obstacle_map's `via_exact`):
+    a hole off the grid also closes both ends of an axis step that passes inside
+    its disc (routing_utils.capsule_axis_gap_cells).
     """
     if clearance < 0 or not layer_idxs:
         return
@@ -2883,6 +3090,10 @@ def block_track_cells_near_drills(obstacles: GridObstacleMap, drill_holes,
         ii, jj = np.nonzero(mask)
         if ii.size:
             chunks.append(np.column_stack([exs[ii], eys[jj]]).astype(np.int32))
+        if axis_steps:
+            _gap = capsule_axis_gap_cells(hx, hy, hx, hy, required_dist, grid_step)
+            if len(_gap):
+                chunks.append(_gap)
     if not chunks:
         return
     arr = np.vstack(chunks)
@@ -3361,7 +3572,7 @@ def stamp_hole_rule_pad_holes(obstacles, pads, config: GridRouteConfig,
 
 def add_drill_hole_obstacles(obstacles: GridObstacleMap, pcb_data: PCBData,
                               config: GridRouteConfig, nets_to_route_set: set,
-                              extra_clearance: float = 0.0):
+                              extra_clearance: float = 0.0, axis_steps: bool = False):
     """Keep routed copper off existing drill holes -- vias, PTH pad barrels, and
     NPTH mounting holes alike (excluding the net(s) being routed, which must still
     reach their own through-holes).
@@ -3380,6 +3591,8 @@ def add_drill_hole_obstacles(obstacles: GridObstacleMap, pcb_data: PCBData,
         pcb_data: PCB data containing vias and pads with drills
         config: Routing configuration
         nets_to_route_set: Set of net IDs being routed (excluded from blocking)
+        axis_steps: the holes' track keep-outs also close an axis step that
+            passes inside them (block_track_cells_near_drills)
     """
     # The board's own copper-to-hole floor, once per call (cached per board).
     _hole_clr = resolve_hole_clearance(pcb_data, config)
@@ -3454,7 +3667,7 @@ def add_drill_hole_obstacles(obstacles: GridObstacleMap, pcb_data: PCBData,
             npth_clr = (max(config.clearance, defaults.NPTH_TO_TRACK_CLEARANCE,
                             _hole_clr) + _stamp_ex)
             block_track_cells_near_drills(obstacles, npth_holes, _stamp_w,
-                                          npth_clr, config.grid_step, _stamp_layers)
+                                          npth_clr, config.grid_step, _stamp_layers, axis_steps=axis_steps)
 
     # #1853: a .kicad_dru hole_clearance rule holds copper off the HOLE of
     # another net's pad (`stamp_hole_rule_pad_holes`). The pads of the nets
@@ -3477,7 +3690,7 @@ def add_drill_hole_obstacles(obstacles: GridObstacleMap, pcb_data: PCBData,
         for (_stamp_w, _stamp_ex), _stamp_layers in _hole_widths.items():
             block_track_cells_near_drills(obstacles, peg_holes, _stamp_w,
                                           _hole_clr + _stamp_ex,
-                                          config.grid_step, _stamp_layers)
+                                          config.grid_step, _stamp_layers, axis_steps=axis_steps)
 
     # Milled NPTH SLOTS are board edge to KiCad (#448): its DRC grades copper
     # proximity to the slot wall at copper_edge_clearance (sofle_pico SW25),
@@ -3493,7 +3706,7 @@ def add_drill_hole_obstacles(obstacles: GridObstacleMap, pcb_data: PCBData,
             for (_stamp_w, _stamp_ex), _stamp_layers in _hole_widths.items():
                 block_track_cells_near_drills(obstacles, npth_slot_holes, _stamp_w,
                                               edge_eff + _stamp_ex, config.grid_step,
-                                              _stamp_layers)
+                                              _stamp_layers, axis_steps=axis_steps)
         # Via-copper edge band: block_via_cells_near_drills builds its radius as
         # hole_r + clearance + via_drill/2, so passing
         # edge_eff + (via_size - via_drill)/2 yields hole_r + edge_eff + via_size/2
@@ -5246,7 +5459,11 @@ def _add_via_obstacle(obstacles: GridObstacleMap, via, coord: GridCoord,
                cells, carries no diagonal margin and is not grown for a centre off the grid:
                those three belong to a search that tests a diagonal step on its two end cells
                alone, and the exact stamp is for one that tests the two side cells as well.
-               The other three arguments of the stamp are not read then.
+               The track keep-out also closes both cells of an axis step whose two ends the
+               disc leaves open and which passes inside it (capsule_axis_gap_cells: a via off
+               the grid, its chord along a grid line between two centres) -- such a search
+               takes an axis step on its two ends alone. The other three arguments of the
+               stamp are not read then.
     """
     if exact is not None:
         track_mm, via_mm = exact
@@ -5255,6 +5472,10 @@ def _add_via_obstacle(obstacles: GridObstacleMap, via, coord: GridCoord,
             for layer_idx in span:
                 _batch_cells_one_layer(obstacles, segment_blocked_cells_array(
                     via.x, via.y, via.x, via.y, track_mm[layer_idx], coord.grid_step), layer_idx, blocked_cells)
+                _gap = capsule_axis_gap_cells(via.x, via.y, via.x, via.y, track_mm[layer_idx],
+                                              coord.grid_step)
+                if len(_gap):
+                    _batch_cells_one_layer(obstacles, _gap, layer_idx, blocked_cells)
         _batch_vias(obstacles, segment_blocked_cells_array(via.x, via.y, via.x, via.y, via_mm, coord.grid_step),
                     blocked_vias)
         return
@@ -5793,12 +6014,21 @@ def _add_pad_obstacle(obstacles: GridObstacleMap, pad, coord: GridCoord,
         on_copper = any(l.endswith('.Cu') for l in expanded_layers)
         via_margin = (config.via_size / 2 + _via_clr(expanded_layers) + extra_clearance
                       + config.via_hole_extra(_via_clr(expanded_layers), pad=pad))
+        # the track keep-out's corner buffer, as the other pad shapes' below
+        # (a via stands at a cell centre, so the via keep-out needs none)
+        poly_corner_buffer = config.grid_step * (0.75 if extra_clearance > 0 else 0.5)
 
         def _emit(poly, m, via_pass, layer_idxs=None):
-            gx_lo, gy_lo, nx, ny, inside, edist = _rasterize_polygon_box(poly, coord, m)
-            if inside is None:
-                return
-            mask = inside | (edist <= m - GRID_TIE_EPS)
+            if via_pass:
+                gx_lo, gy_lo, nx, ny, inside, edist = _rasterize_polygon_box(poly, coord, m)
+                if inside is None:
+                    return
+                mask = inside | (edist <= m - GRID_TIE_EPS)
+            else:
+                _raster = polygon_pad_track_mask(poly, coord, m, poly_corner_buffer)
+                if _raster is None:
+                    return
+                gx_lo, gy_lo, nx, mask = _raster
             if not mask.any():
                 return
             gxs, gys = _box_masked_cells(gx_lo, gy_lo, nx, mask)

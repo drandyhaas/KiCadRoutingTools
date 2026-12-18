@@ -184,6 +184,29 @@ Provide the user with:
 3. Recommended power nets and track widths
 4. Ready-to-use `--power-nets` command line arguments
 
+## Step 7: Record the Analysis for the Route Step
+
+```python
+from analyze_power_paths import save_power_analysis
+save_power_analysis("path/to/file.kicad_pcb", components, paths)
+```
+
+This writes the parts you classified and the current each net carries into
+the board's records (`power_roles` and `net_current_ma` in the sibling
+`.kicad_pro`'s `kicad_routing_tools`), and every later route step reads them
+with the same code (`py_router/power_paths.py`): a power net's trunk between
+the pads that carry current is routed at its width first, and a branch to a
+pad that carries none -- a sense input, a divider, a pull-up, an enable --
+takes the default width and is not counted under width. So classify the
+parts whose pins say nothing with the nets they really draw on: an INA-style
+current monitor `classify_component(components, 'U10', ComponentRole.
+CURRENT_SINK, current_rating_ma=1, supply_nets=['+3V3'])` makes its sense pins
+on the monitored rail branches; a series sense resistor in the power path is
+`PASS_THROUGH`, or its rail's load stops at it. When unsure, leave a part
+unclassified: unread pads carry current. The record also keeps
+`net_current_ma`, the current each net carries. In a session that may not write files, skip
+this step: the route step then reads the automatic classification alone.
+
 ## Example Analysis Session
 
 When analyzing a board like kit-dev-coldfire-xilinx_5213:

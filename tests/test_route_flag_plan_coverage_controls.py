@@ -22,6 +22,13 @@ traceback or an import failure as a broken test rather than a held guard:
   * --no-bga-zones refs, and --plane-net-layers, dropped by the converter;
   * a reset line removed: bus_enabled, fix_drc_check, and each of the five
     keepout / guide-corridor lines, one at a time.
+
+Each control is its own gate run on its own restored copy, so `run_all` runs
+the file as RUN_ALL_PARTS units: `--part I/N` runs one of N disjoint slices of
+the controls, balanced on the gate runs each makes, and every slice runs the
+precondition (test_0) on its own copy first.
+
+    python3 tests/test_route_flag_plan_coverage_controls.py [--part I/N]
 """
 from __future__ import annotations
 
@@ -38,6 +45,9 @@ if _TESTS not in sys.path:
     sys.path.insert(0, _TESTS)
 
 import run_utils                                              # noqa: E402
+
+#: About 25 gate runs of ~6 s (local) each; four slices of ~7 runs.
+RUN_ALL_PARTS = 4
 
 # The tools the gate enumerates; the precondition checks each one.
 TOOLS = ('route.py', 'route_diff.py', 'route_planes.py', 'bga_fanout.py',
@@ -313,5 +323,50 @@ class NegativeControls(unittest.TestCase):
                     restore()
 
 
+#: The precondition, run first in every slice (each slice has its own copy).
+PRECONDITION = 'test_0_the_unmutated_copy_passes'
+
+#: Gate runs a control makes, where it is more than one (its subTests); used
+#: only to balance the slices -- a name missing here weighs 1, and every
+#: control runs in exactly one slice whatever it weighs.
+GATE_RUNS = {'test_a_made_up_flag_on_each_other_tool': 6,
+             'test_each_keepout_and_corridor_reset_line_is_load_bearing': 5}
+
+
+def part_names(i, n):
+    """The controls of slice I of N: the precondition, then the I-th share of
+    the rest, dealt heaviest first to the lightest slice (ties by order)."""
+    names = unittest.TestLoader().getTestCaseNames(NegativeControls)
+    rest = [t for t in names if t != PRECONDITION]
+    load, share = [0] * n, [[] for _ in range(n)]
+    for t in sorted(rest, key=lambda t: (-GATE_RUNS.get(t, 1), t)):
+        k = min(range(n), key=lambda j: (load[j], j))
+        load[k] += GATE_RUNS.get(t, 1)
+        share[k].append(t)
+    return [PRECONDITION] + sorted(share[i])
+
+
+def _part(text):
+    i, _, n = text.partition('/')
+    try:
+        i, n = int(i), int(n)
+    except ValueError:
+        raise SystemExit(f'--part wants I/N, got {text!r}')
+    if not 0 <= i < n:
+        raise SystemExit(f'--part {text}: need 0 <= I < N')
+    return i, n
+
+
 if __name__ == '__main__':
+    if '--part' in sys.argv:
+        k = sys.argv.index('--part')
+        i, n = _part(sys.argv[k + 1])
+        del sys.argv[k:k + 2]
+        names = part_names(i, n)
+        print(f'part {i}/{n}: {len(names)} of '
+              f'{len(unittest.TestLoader().getTestCaseNames(NegativeControls))} '
+              f'test methods')
+        suite = unittest.TestSuite(NegativeControls(t) for t in names)
+        ok = unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful()
+        sys.exit(0 if ok else 1)
     unittest.main(verbosity=2)

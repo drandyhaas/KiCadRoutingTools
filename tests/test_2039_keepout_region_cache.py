@@ -21,7 +21,12 @@ Checks (a synthetic strip of N nets off-origin, two geometries):
      geometry (not once per net that binds it);
   3. a second pass hits the cache: no rasterisation at all;
   4. the packed unique equals np.unique(axis=0) on rows with negative
-     coordinates and on a span too wide to pack.
+     coordinates and on a span too wide to pack;
+  5. the binding sets' unions are kept UNIONS_KEPT at a time (most recently
+     used), and a set dropped and asked again is rebuilt from its regions'
+     cells: the same rows, no rasterisation. Kept for every set, at every
+     geometry, the unions of a card edge's finger nets held each a near copy
+     of the whole strip.
 
     python3 tests/test_2039_keepout_region_cache.py
 """
@@ -149,6 +154,35 @@ def main():
             np.unique(rows[:, :2], axis=0)]
     ok('4. packed unique equals np.unique(axis=0)',
        all(same(g, w) for g, w in zip(got, want)))
+
+    kept = getattr(nk, 'UNIONS_KEPT', None)
+    unions = pcb.__dict__.get('_net_keepout_unions')
+    keys = len(nets) * len(cfgs)
+    nk.UNIONS_KEPT = 4
+    if unions is not None:
+        unions.clear()
+    obstacle_map.add_rule_area_keepout_obstacles = counting
+    try:
+        before = count[0]
+        diff, sizes = [], []
+        for _ in range(2):
+            for n in nets:
+                for c, cfg in enumerate(cfgs):
+                    got = nk._cells_for(pcb, nk._binding(pcb, (n,)), cfg)
+                    want = ref[(n, c)]
+                    if not (same(got[0], want[0]) and same(got[1], want[1])):
+                        diff.append((n, c))
+                    sizes.append(len(pcb.__dict__.get('_net_keepout_unions') or ()))
+        again = count[0] - before
+    finally:
+        obstacle_map.add_rule_area_keepout_obstacles = real
+        if kept is not None:
+            nk.UNIONS_KEPT = kept
+    ok('5. the unions kept are bounded, and a dropped one is rebuilt the same from its regions',
+       kept is not None and unions is not None and keys > 4 and max(sizes) <= 4 and not diff
+       and again == 0,
+       f'UNIONS_KEPT {kept}, kept at most {max(sizes) if sizes else None} of {keys} sets, '
+       f'differ {diff}, rasterised {again}')
     print('\n' + ('ALL PASS' if not fails else f'{len(fails)} FAILED: {fails}'))
     return 1 if fails else 0
 

@@ -1939,6 +1939,21 @@ python3 py_router/route_movie.py step1.kicad_pcb step2.kicad_pcb final.kicad_pcb
 - `--size` (default 1000 px), `--fps` (default 12), `--theme` (default `dark`).
 - `--max-frames` (default 2400) — past that many router events, several share
   a frame.
+- `--sound` — the movie with a sound track (`awx/film_sound.py`, over
+  `awx/whole_movie_sound.py`, the whole-route film's sound): each step announced
+  (its name and, from its trace, its router events), a tick for each track laid,
+  a blip for a restore, a snap for a rip, a pluck as each net of an untraced step
+  lands, a bell at each new stage, and the whole-route film's music under it,
+  ducked under the voice and brought to -16 LUFS. Each step holds its last frame
+  until its line is spoken. Needs ffmpeg, numpy and scipy and an `.mp4` output;
+  `--voice` picks the voice (default Kokoro-82M's `kokoro:am_puck`, installed into
+  the cache on first use and run offline, or a macOS `say` voice).
+
+`awx/film_sound.py`'s `SoundFilm` gives any film drawn frame by frame the same
+treatment: set `film.caption` to start a scene (its line, from a
+`{caption: words}` dict, spoken from its start, the previous scene's last frame
+held until its own line is done), `film.cue(kind, x)` for an effect at the
+present frame, `film.add(img)` for frames, and `close()` for the mix.
 
 ## Placement Movie (`place_movie.py`)
 
@@ -2683,7 +2698,10 @@ See [bga_fanout/README.md](../py_router/bga_fanout/README.md) for detailed docum
 
 ## QFN/QFP Fanout Generator (`qfn_fanout.py`)
 
-Generates stub tracks for QFN/QFP package fanout.
+Generates the escape copper for a QFN/QFP part: by default (`--method auto`)
+the part's lattice on a board with inner copper layers and the stub fanout on
+a board without one -- see
+[QFN Fanout](../py_router/qfn_fanout/README.md#the-lattice-method---method-lattice).
 
 ### Usage
 
@@ -2692,6 +2710,10 @@ python3 py_router/qfn_fanout.py input.kicad_pcb --output output.kicad_pcb --comp
 
 Options:
   --component, -c     Component reference (auto-detected if not specified)
+  --method            auto (default: the lattice on a board with a copper layer
+                      between its outer two, the stub fanout on a board without
+                      one), stubs or lattice (force one); default the
+                      KICAD_QFN_METHOD knob, else auto
   --output, -o        Output PCB file (default: kicad_files/qfn_fanout_test.kicad_pcb)
   --layer, -l         Routing layer (default: the layer the component is mounted on)
   --width, --track-width, -w  Track width in mm (default: 0.1)
@@ -2875,7 +2897,16 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    them is taken as aspirational, as the skill takes a stock class;
    `--board-rules` routes at the board's own rules instead --
    with the working via and the fine via for fine-pitch escapes
-   (`list_nets.read_design_rules`). Every step starts at the first rung, its
+   (`list_nets.read_design_rules`). A board's own `.kicad_dru` holds every
+   rung -- the first then named `rules` -- the pair width and gap, the via and
+   the fine via at what its custom rules hold every net to
+   (`autoroute.custom_rule_floors`): the narrowest `track_width` minimum a
+   custom rule sets for every net on every copper layer, the clearance of the
+   layer rules when they cover every copper layer, and the via rules; a rung
+   held to the one above it goes. A fanout draws at the widest per-layer floor
+   (`fanout_track`), and leaves to the route step a net whose own rule is above
+   the width it draws (`design_rules.hold_fanout_nets`).
+   Every step starts at the first rung, its
    clearance passed as `--clearance-ceiling`, and each step's own escalation
    (route.py's `--fab-tier auto --escalation fab`) narrows a net that cannot
    complete there and reports it in `design_rules`. A fanout steps down to
@@ -2885,7 +2916,14 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    plane next to every signal layer, so each signal layer has a reference:
    In1+In2 on 4 layers, In1+In4 on 6, In1+In3+In6 on 8
    (`autoroute.plane_layers`). The first is GND, the second the dominant rail
-   (when one reaches 10 pads), any others GND again. Signals are kept off
+   (when one reaches 10 pads), any others GND again. A rail with balls on two
+   ball arrays, 5 of them or more (`SHARED_RAIL_BALLS`, one more than the
+   four a reference has at most there) -- the supply of what runs between the
+   arrays, a memory's and its controller's I/O bank -- is poured as a REGION
+   of the dominant rail's layer (`autoroute.shared_rails`; route_planes'
+   split, the dominant rail the layer's sheet): a via under each ball joins
+   it, where tracks would need ways out of both arrays and across the field
+   between them, the room the signals between the arrays need. Signals are kept off
    them until the route step's later passes (`--plane-layer-cost`). GND on B.Cu on 2-layer
    boards, where the pour is an outer layer the signals share. Rails are the nets
    `list_nets.find_power_nets` names, and nets carrying power pins
@@ -2939,6 +2977,31 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    under (`awx/chain_after_bus.py` runs that same chain on a board a bus step
    already routed). The bus step itself runs without them, and a setting the
    environment already gives is kept as it is.
+2b. **The frame** (`autoroute.field_frame`, the `frame` row and decision): the
+   fanouts and every step after them route on the board shifted -- rigidly, to
+   the nanometre, by `py_router/board_frame.py` -- so the ball rows and columns
+   of the arrays the chain routes through (those the bus step serves, and
+   every other it fans out) stand on the grid, and the board ships shifted
+   back. The bus step and a fanout escape every ball to a via a half pitch off
+   it on each axis, so the channel between two neighbouring vias runs along a
+   ball row or column with a spare of (pitch - via - track - 2 x clearance) / 2
+   either side of its middle (0.025 mm for 0.45 mm vias at 0.8 mm, 0.1/0.1 mm),
+   and a grid passes it only where one of its lines lies inside that spare.
+   Every channel of an array lies as far off the grid as its balls, so an
+   array placed a few hundredths of a millimetre off the 0.1 mm grid closed its
+   whole field to that grid and the route step found the way only at 0.05 mm
+   (four times the cells). The shift, per axis, is the one that puts the most
+   of the arrays' balls on a row or column inside its spare (an array with no
+   spare has no say), the smaller one on a tie; none when they stand on the
+   grid already. After a bus step it is the 0.1 mm grid's frame. Without one it
+   is the frame of the grid the board routes on, never at the cost of the
+   0.1 mm grid: a board whose fine-pitch parts can go onto the 0.1 mm grid in
+   its own frame but not in the arrays' routes on 0.1 mm in its own, and a
+   board on 0.05 mm routes in the arrays' frame of that grid (none where every
+   row and column lies inside its spare of it already). The fine-pitch parts
+   the align step moves are put on the grid of that frame, the grid decision
+   after the fanouts reads their escapes in it, and the chain's DRC baseline
+   is shifted with the board.
 3. **Fanout**: the part's shape is read from its copper pads, in its own
    frame, one land per pin, with each exposed pad set aside together with the
    pads under it, and each marker (a net-less pad unlike the part's commonest
@@ -3003,7 +3066,10 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    connector's finger row just past the fingers' inner ends and sealed their
    only exits.
 6. **Route**: `route.py` over every net, with the poured nets and rails as
-   power nets, a finer grid around fine-pitch parts and deeper rip-up on
+   power nets, each asked the widest width the board asks of it (a recorded
+   request, its non-Default class's width, a traced current through the
+   analyze-power-nets table) and at least 0.3 mm (`autoroute.rail_widths`),
+   a finer grid around fine-pitch parts and deeper rip-up on
    congested boards; the members of any pair `route_diff.py` could not couple
    are rippable, so the stubs it left do not block their partners. The first
    pass keeps signals off the planes; up to two further passes on the result
@@ -3015,7 +3081,14 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    is routed again from the board it started on at each narrower size rung
    (`route_floor`, with passes of its own), the skill's
    congestion escalation; a narrower rung ships only when it ranks above the
-   best board so far. When the board's `.kicad_dru` keeps groups of nets
+   best board so far. A rung that would route exactly as the one before it
+   is not run (`autoroute.rung_repeats`): with the same track, the rungs
+   differ only in their ceiling, which route.py reads as min(class, ceiling),
+   so when every net class of the step's starting project, the Default class
+   included, is already at or under both rungs' clearance the narrower rung
+   would lay the same copper; its passes are skipped and say why. It repeats
+   only when its passes run with the arguments the rung before ran with, but
+   the ceiling. When the board's `.kicad_dru` keeps groups of nets
    apart (`list_nets.py --route-groups`), each pass is one `route.py` call
    per group, each from the board the one before laid (`route`, `route_g2`,
    ... under the pass's row), its router iterations summed for the effort
@@ -3418,7 +3491,9 @@ Read-only scan for **weird copper** a routed board should not have. One
 category each:
 
 - `dangling-end` -- trace ends and tails anchored on no same-net pad, via,
-  T-junction or zone outline. A track that runs on past a tee or a via on its
+  T-junction or zone outline, nor inside a filled copper shape of the net
+  that the track enters (a track lying wholly inside one is named, as KiCad
+  names it). A track that runs on past a tee or a via on its
   body is named once no anchor's copper touches its end (half the track's
   width plus half the anchor's), where KiCad's DRC reports `track_dangling`
   (#1870; it used to be allowed 3 track widths). `--tolerance` still drops

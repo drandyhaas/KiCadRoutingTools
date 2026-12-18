@@ -65,7 +65,7 @@ def main():
     tracks, _vias, dropped = generate_qfn_fanout(
         u3, pcb, net_filter=nets, layer="F.Cu",
         track_width=TRACK_W, clearance=CLEARANCE, grid_step=0.05,
-        escape_method="stub")
+        escape_method="stub", method="stubs")
     if dropped:
         fails.append(f"clean fanout dropped nets: {dropped}")
     grazes = _own_pad_grazes(tracks, u3.pads, "F.Cu")
@@ -88,7 +88,7 @@ def main():
         return generate_qfn_fanout(
             u3v, pcb_v, net_filter=[victim_net], layer="F.Cu",
             track_width=TRACK_W, clearance=CLEARANCE, grid_step=0.05,
-            escape_method="stub")[0], u3v
+            escape_method="stub", method="stubs")[0], u3v
 
     free, u3b = victim_fanout()
     ends = {tuple(t["end"]) for t in free}
