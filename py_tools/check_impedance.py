@@ -794,26 +794,26 @@ def _facing(axis, width, mates, limit):
 def _merge_ohms_runs(rows):
     """Coalesce adjacent collinear spans with identical measured geometry."""
     from collections import Counter
-    degree = Counter((r['layer'], r[k]) for r in rows for k in ('start', 'end'))
+    degree = Counter((r['layer'], r[k]) for r in rows for k in ('start_mm', 'end_mm'))
     by_end = {}
     runs = []
-    for row in sorted(rows, key=lambda r: (r['layer'], r['start'], r['end'])):
+    for row in sorted(rows, key=lambda r: (r['layer'], r['start_mm'], r['end_mm'])):
         key = tuple(row[k] for k in ('layer', 'width_mm', 'gap_mm', 'status', 'ohms'))
-        prev = by_end.get((key, row['start']))
-        if prev is not None and degree[row['layer'], row['start']] == 2:
-            x, y = prev['start']
-            a, b = prev['end']
-            u, v = row['end']
+        prev = by_end.get((key, row['start_mm']))
+        if prev is not None and degree[row['layer'], row['start_mm']] == 2:
+            x, y = prev['start_mm']
+            a, b = prev['end_mm']
+            u, v = row['end_mm']
             if abs((a-x)*(v-b) - (b-y)*(u-a)) <= 1e-5 * prev['length_mm'] * row['length_mm']:
-                prev['end'] = row['end']
+                prev['end_mm'] = row['end_mm']
                 prev['length_mm'] += row['length_mm']
-                del by_end[key, row['start']]
+                del by_end[key, row['start_mm']]
                 row = prev
             else:
                 runs.append(row)
         else:
             runs.append(row)
-        by_end[key, row['end']] = row
+        by_end[key, row['end_mm']] = row
     return runs
 
 
@@ -867,8 +867,8 @@ def shipped_impedance(pcb, segs, partner_segs, spec: dict,
                     status, z = 'no model', None
             if runs is not None:
                 rows.append(dict(layer=seg.layer, width_mm=seg.width, gap_mm=gap,
-                                 start=(round(x + a*tx, 9), round(y + a*ty, 9)),
-                                 end=(round(x + b*tx, 9), round(y + b*ty, 9)),
+                                 start_mm=(round(x + a*tx, 9), round(y + a*ty, 9)),
+                                 end_mm=(round(x + b*tx, 9), round(y + b*ty, 9)),
                                  length_mm=b-a, status=status, ohms=z))
     if runs is not None:
         runs.extend(_merge_ohms_runs(rows))
@@ -1567,7 +1567,7 @@ def format_report(report: BoardImpedanceReport, verbose: bool = False,
                          f" ({len(long_runs)} runs, advisory, all spans in JSON)")
             for name, run in sorted(long_runs, key=lambda t: -t[1]['length_mm'])[:top]:
                 z = 'unread' if run['ohms'] is None else f"{run['ohms']:.2f} ohm"
-                lines.append(f"  {name} {run['layer']} {run['start']} to {run['end']}"
+                lines.append(f"  {name} {run['layer']} {run['start_mm']} to {run['end_mm']}"
                              f" {run['length_mm']:.3f} mm {z} ({run['status']})")
 
     # --- side gap / CPW ---

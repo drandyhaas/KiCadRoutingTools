@@ -155,7 +155,7 @@ class Spans(unittest.TestCase):
         self.assertEqual(length, 20)
         self.assertEqual([r['status'] for r in rows], ['high', 'low'])
         self.assertEqual([r['length_mm'] for r in rows], [10, 10])
-        self.assertEqual(rows[1]['start'], (10., 0.))
+        self.assertEqual(rows[1]['start_mm'], (10., 0.))
         report = BoardImpedanceReport(board='sample')
         report.nets.append(NetImpedance(net_name='P', net_id=1, declared_ohms=90,
                           shipped_ohms=z, ohms_length_mm=length, ohms_runs=rows))
@@ -164,6 +164,8 @@ class Spans(unittest.TestCase):
         obj = json.loads(json.dumps(report_to_dict(report)))['nets'][0]
         self.assertEqual(obj['ohms_outside_mm'], 20)
         self.assertEqual(len(obj['ohms_runs']), 2)
+        self.assertEqual([obj['ohms_runs'][1][k] for k in ('start_mm', 'end_mm')],
+                         [[10., 0.], [20., 0.]])
 
 
 if __name__ == '__main__':
