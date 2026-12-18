@@ -643,6 +643,12 @@ def _pair_patterns(pcb_data, net_names):
     return literal_net_patterns(list(net_names), board_net_names(pcb_data))
 
 
+def _retry_members(pcb_data, net_names):
+    """Match the router's selection when a pattern named only one leg or the base."""
+    pairs = find_differential_pairs(pcb_data, _pair_patterns(pcb_data, net_names))
+    return set(net_names) | {name for p in pairs.values() for name in (p.p_net_name, p.n_net_name)}
+
+
 def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[str],
                 layers: List[str] = None,
                 # #1676: no explicit via was asked for (the CLI's omitted
@@ -4038,6 +4044,11 @@ Examples:
                         help="Skip actual routing, only do swaps and write debug info")
     parser.add_argument("--debug-memory", action="store_true",
                         help="Print memory usage statistics at key points during routing")
+    parser.add_argument("--preserve-passing", action="store_true",
+                        help="Stage a --force-reroute in separate files. Reuse the input on "
+                             "loss of a recorded pass, a new open, a DRC or reference-plane regression. "
+                             "Recorded coplanar gaps require fresh KiCad fills. "
+                             "See improvement_gate in --json-out. CLI file workflow only.")
     parser.add_argument("--force-reroute", action="store_true",
                         help="Rip and re-route AS PAIRS every differential pair "
                              "selected by --nets, even if already fully connected "
@@ -4332,6 +4343,10 @@ Examples:
                   f"(mm: {_classes}); diff-pair routing respects cross-class max(A,B). "
                   f"Override with --net-clearances.")
 
+    if args.preserve_passing:
+        from pair_retry import stage_retry
+        retry = stage_retry(args, _retry_members(pcb_data, net_names), parser)
+
     from progress_stages import line_callback
     batch_route_diff_pairs(args.input_file, args.output_file, net_names,
                 net_clearances=_net_clearances_map,
@@ -4511,5 +4526,9 @@ Examples:
     # and never acted on it).
     from fab_tiers import finish_design_rules
     _rc857 = finish_design_rules(args, 0)
+    # The guarded retry publishes its selection before --strict-sizes' exit 3,
+    # as an unguarded run has already written its board by then.
+    if args.preserve_passing:
+        retry.finish()
     if _rc857:
         sys.exit(_rc857)

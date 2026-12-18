@@ -3832,6 +3832,17 @@ already connected and ships unchanged (the run warns "will NOT be re-routed").
 Otherwise, route the whole board. Run 20 spent a lap discovering this — a targeted via fix produced
 vias at identical coordinates in both boards.
 
+For a file-based pair retry, use `route_diff.py INPUT OUTPUT --nets P N
+--force-reroute --preserve-passing --json-out decision.json` with the
+original matching options. Use separate input and output paths. The
+`improvement_gate` report names the protected records, both measurements
+and the selected output. Check `plane_regressions` for added reference
+crossings or void length on selected and impedance-controlled signals.
+The guard measures existing coplanar declarations on two fresh KiCad fills.
+If either fill cannot be verified, it refuses the retry. A rejection copies the original board and siblings
+to OUTPUT. The routing tallies describe the attempted route. This file
+comparison cannot be replayed as a live GUI step.
+
 **When the hint names a rail or a protected pair, rip THAT ONE, alone** (#1039),
 with its `--power-nets` / `--power-nets-widths` in the same call and a
 protected pair named exactly. It is a rung of its own between "rip set" and
