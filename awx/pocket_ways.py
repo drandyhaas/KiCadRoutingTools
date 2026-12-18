@@ -44,8 +44,11 @@ no way out, and the pads a round of ties leaves are asked again with the tied pa
 pad's that has no pour, and its way through it is laid too (way_out): a track to the first place past the gap a via
 of the chain's fits. At the sizes the board stands at there is by the question's own answer no via inside; the
 caller asks again a rung of the fab ladder at a time, for those ties alone (route_bus._pocket_ties, as the supply
-cuts' ties are). A pocket whose poured pads have no tie inside it at any rung has them tied BEFORE the lanes, a via
-beside each (field_ties.lay_rails), and its group laid again round them (route_bus.route_buses)."""
+cuts' ties are). A poured pad its pour gives no tie place inside the pocket at any rung -- its pour not over the
+pocket, or over it only as a strip no via fits -- is answered as a pad with no pour is: the pocket's other poured
+pads tied inside it, and its way out laid (the pocket's `out`). A pocket that neither answers has its poured pads
+tied BEFORE the lanes, a via beside each (field_ties.lay_rails), and its group laid again round them
+(route_bus.route_buses)."""
 import collections
 import copy
 import itertools
@@ -479,6 +482,10 @@ def tie(a, pocket, filled, track, via, drill):
     via's place beside its pad, and the ground's -- that one place still held for a pad already tied -- had none at
     any rung, and the whole group was laid again.
 
+    The pads of the pocket's `out` ['REF.PAD'] (route_bus._pocket_ties': poured pads whose pour gave them no tie
+    place inside the pocket at any rung) are not tied: their ways out are held as an unpoured net's are, and laid by
+    way_out.
+
     Returns {'tracks', 'vs' (as field_ties._pass returns them), 'tied': {'REF.PAD': mm}, 'none': {'REF.PAD': why it
     has no tie}, 'board': `a` with the ties on it}"""
     import field_ties
@@ -492,7 +499,8 @@ def tie(a, pocket, filled, track, via, drill):
     board.segments, board.vias = list(a.segments), list(a.vias)
     mains = {nm: [(L, max(ps, key=area)) for (n_, L), ps in sorted(filled.items())
                   if n_ == nm and L != pocket['layer'] and ps] for nm in pocket['poured']}
-    todo = [(nm, key) for nm in pocket['poured'] for key in pocket['nets'][nm]]
+    out = set(pocket.get('out') or ())      # (the poured pads answered by a way out instead: way_out)
+    todo = [(nm, key) for nm in pocket['poured'] for key in pocket['nets'][nm] if key not in out]
     again = False
     while todo:
         left = []
@@ -560,18 +568,21 @@ def way_out(board, pocket, filled, grow):
     (route_bus._on_route_grid) and names the pad walled in the moment the poured pad's via stands on the one via
     site the pocket had, so the ties' gate takes that via out again; and left to the plan, the pad's way is one of a
     rail's many legs, dropped with every leg after the first that crosses a route. Laid here, the pad starts the
-    route step past the gap, as a fanned-out ball does past its escape. Returns {'tracks', 'vs', 'joined':
-    {'REF.PAD': mm}, 'none': {'REF.PAD': why}, 'board': `board` with the ways on it}"""
+    route step past the gap, as a fanned-out ball does past its escape. A pad of the pocket's `out` (a poured net's
+    pad its pour gave no tie place inside the pocket at any rung: route_bus._pocket_ties) is given its way out the
+    same. Returns {'tracks', 'vs', 'joined': {'REF.PAD': mm}, 'none': {'REF.PAD': why}, 'board': `board` with the ways
+    on it}"""
     import field_ties
     from kicad_parser import Segment
     from routing_defaults import FINE_TAP_GRID_STEP as TAP
     tracks, vs, joined, none = [], [], {}, {}
     b = copy.copy(board)
     b.segments, b.vias = list(board.segments), list(board.vias)
+    out = set(pocket.get('out') or ())
     for nm in sorted(pocket['nets']):
-        if nm in pocket['poured']:
-            continue
         for key in pocket['nets'][nm]:
+            if nm in pocket['poured'] and key not in out:
+                continue
             to = pocket['site'].get(key)
             ref, num = key.rsplit('.', 1)
             pad = next((p for p in b.footprints[ref].pads if str(p.pad_number) == num), None)
