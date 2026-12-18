@@ -1406,9 +1406,17 @@ python3 -X utf8 py_placer/place_simple.py wk/<run>/fixed.kicad_pcb 'wk/<run>/s{s
    more are close, the NOTE and the confirming run name the seeds it leaves
    out and print the `--seeds <the close seeds> --confirm K` that confirms
    every one. Run that when a left-out seed could be the one to keep.
+   For declared length budgets, add `--length-groups FILE` to `--confirm`
+   or `--full` using the same JSON as `board_score`. This keeps the fast
+   shortlist unchanged and grades full routes only, including a lone
+   finalist with `--confirm close`. Inspect `JSON_SUMMARY.length` and
+   `s<S>_full_route/length.json` for failures and unmeasured groups.
 3. **Keep the best** by the placement's own defects first (floorplan errors
    plus the assembly count), then blocking, then `joins_needed`, then vias,
-   copper_mm, segments (`quick_score.judge_key`): every seed whose floorplan
+   copper_mm, segments (`quick_score.judge_key`). With `--length-groups`,
+   use the full ranking, which considers fewer unmeasured groups and then
+   fewer failures between joins and vias. Check any
+   unmeasured groups before sign-off. Every seed whose floorplan
    grades clean and whose assembly is buildable ranks above every seed that
    is not, since a route can clear neither. Copy its placement (`s<S>.kicad_pcb`, never the
    `--quick` board) to `wk/<run>/final.kicad_pcb` with `copy_board.py`. A
