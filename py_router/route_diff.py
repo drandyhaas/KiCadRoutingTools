@@ -643,6 +643,12 @@ def _pair_patterns(pcb_data, net_names):
     return literal_net_patterns(list(net_names), board_net_names(pcb_data))
 
 
+def _retry_members(pcb_data, net_names):
+    """Match the router's selection when a pattern named only one leg or the base."""
+    pairs = find_differential_pairs(pcb_data, _pair_patterns(pcb_data, net_names))
+    return set(net_names) | {name for p in pairs.values() for name in (p.p_net_name, p.n_net_name)}
+
+
 def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[str],
                 layers: List[str] = None,
                 # #1676: no explicit via was asked for (the CLI's omitted
@@ -2095,6 +2101,20 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         from intra_pair_lane import resolve as _resolve_lanes, settle as _settle_lanes
         config.intra_pair_lanes = _resolve_lanes(diff_pair_intra_lane,
                                                  diff_pair_ids_to_route, pcb_data)
+        for _xn in ac_xnets:
+            _ids = _xn.p_net_ids + _xn.n_net_ids
+            _lanes = config.intra_pair_lanes or {}
+            # A polarity swap relabels the very endpoints the user pinned.
+            # Auto lanes settle on the actual terminals after routing.
+            for _m in _xn.members:
+                if (_m.polarity_swap_allowed and _m.p_net_id in _lanes
+                        and _lanes[_m.p_net_id] != 'auto'):
+                    raise ValueError(f"--polarity-swap-nets overlaps the named AC lane "
+                                     f"on {_m.base_name}. Exclude it from polarity swaps.")
+            if any(i in _lanes for i in _ids) and not all(i in _lanes for i in _ids):
+                _missing = ', '.join(pcb_data.nets[i].name for i in _ids if i not in _lanes)
+                raise ValueError(f"--ac-couple-match needs lanes for the whole chain. "
+                                 f"Missing --diff-pair-intra-lane for {_missing}")
     except ValueError as _lane_err:
         if return_results:
             raise
@@ -2114,6 +2134,24 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
               f"this step does not intra-match ({', '.join(_lane_unmatched[:6])}"
               f"{' ...' if len(_lane_unmatched) > 6 else ''}); a lane takes "
               f"--diff-pair-intra-match")
+    # A binding rule on one half keeps the whole AC sum on total copper.
+    # This includes a skew group without within_diff_pairs. Read authored
+    # rules only, excluding tolerances from any previous route.
+    if ac_xnets and diff_pair_intra_lane:
+        from check_drc import skew_rule_groups
+        from kicad_dru import read_board_length_rules
+        _path = input_file or getattr(pcb_data, 'source_path', '')
+        _rules, _notes = read_board_length_rules(_path, kinds=('skew',)) if _path else ([], [])
+        _groups, _undecided = skew_rule_groups(_path, pcb_data, _rules)
+        _bound = {i for _rule, ids in _groups for i in ids}
+        for _xn in ac_xnets:
+            _ids = _xn.p_net_ids + _xn.n_net_ids
+            if _bound.intersection(_ids) or any(i in _lane_ignored for i in _ids):
+                for _id in _ids:
+                    if config.intra_pair_lanes:
+                        config.intra_pair_lanes.pop(_id, None)
+                print(f"AC-couple {'+'.join(_xn.base_names)}: a member has a skew rule, "
+                      "using total copper for the chain")
     if config.intra_pair_lanes:
         print(f"Intra-pair lane (#1869): {len(config.intra_pair_lanes) // 2} pair(s) "
               f"are matched, recorded and graded on the path between two pads "
@@ -2725,9 +2763,20 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         print("End-to-end AC-coupled diff-pair length matching (#196)")
         print("=" * 60)
         for _xn in ac_xnets:
+            from intra_pair_lane import lane_pins
+            _pins = {pcb_data.nets[i].name: lane_pins(config, pcb_data, i)
+                     for i in _xn.p_net_ids + _xn.n_net_ids}
+            if not all(_pins.values()):
+                if any(_pins.values()):
+                    print("  AC-couple: no auto lane for "
+                          + ', '.join(k for k, v in _pins.items() if not v)
+                          + ". Using total copper for the whole chain.")
+                _pins = None
             _acr = apply_ac_coupled_length_matching(
                 _xn, routed_results, config, pcb_data,
-                pair_diagnostics=state.pair_diagnostics)
+                pair_diagnostics=state.pair_diagnostics, pads=_pins,
+                original_segment_ids=original_segment_ids,
+                original_via_ids=original_via_ids | {id(v) for v in all_swap_vias})
             # #1799: the pass's own verdict; re-read off the shipped copper
             # below (regrade_ac_chains), as the per-pair records are.
             ac_coupled_summary.append({
@@ -2736,6 +2785,7 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
                 'tolerance_mm': _acr['tolerance_mm'],
                 'status': _acr['status'], 'reason': _acr['reason'],
                 'bridges': _xn.bridge_refs,
+                **({'pads': _pins} if _pins else {}),
                 'p_nets': [pcb_data.nets[i].name for i in _xn.p_net_ids],
                 'n_nets': [pcb_data.nets[i].name for i in _xn.n_net_ids],
             })
@@ -2765,6 +2815,11 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
 
     # #521's protection noting moved below the copper measure (#1303): a pair
     # is protected only when the copper it ships is coupled.
+
+    if ac_coupled_summary:
+        from ac_rematch import reading
+        for row in ac_coupled_summary:
+            row['after_match'] = reading(pcb_data, row)
 
     # ----- --force-reroute custody (#1399) ---------------------------------
     # A stripped pair whose re-route landed NO copper gets its ORIGINAL back
@@ -2866,6 +2921,18 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         rematch_intra_pairs_on_shipped_copper(
             intra_pair_reports, diff_pair_ids_to_route, routed_results,
             config, pcb_data, pair_geom=getattr(state, 'pair_diff_geom', None))
+
+    if ac_coupled_summary:
+        from ac_rematch import retry_chain
+        for row, chain in zip(ac_coupled_summary, ac_xnets):
+            retry_chain(row, chain, routed_results, pcb_data, config,
+                        getattr(state, 'pair_diff_geom', None), input_file,
+                        diff_pair_ids_to_route, original_segment_ids)
+            if 'rematch' in row:
+                retry = row['rematch']
+                print(f"  AC re-match {row['nets']} "
+                      f"{row['after_cleanup']['skew_mm']} -> {retry['final']['skew_mm']} mm "
+                      f"({retry.get('reason', 'kept')})")
 
     # Build summary data
     import json
@@ -3077,6 +3144,7 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
             AC_CHAIN_PREFIX + r['nets']: {
                 'p_nets': r['p_nets'], 'n_nets': r['n_nets'],
                 'bridges': r['bridges'], 'tolerance_mm': r['tolerance_mm'],
+                **({'pads': r['pads']} if 'pads' in r else {}),
                 'source': 'cli' if intra_pair_tolerance is not None else 'default'}
             for r in ac_coupled_summary if r.get('tolerance_mm') is not None})
         _ctol = sorted({r['tolerance_mm'] for r in ac_coupled_summary})
@@ -3921,7 +3989,10 @@ Examples:
                              "N member's pads are its pads on the same two parts, unless "
                              "it is named too: name both members, P_NET=... N_NET=..., "
                              "of a pair whose members end on different parts, such as a "
-                             "series resistor or capacitor per member). Takes "
+                             "series resistor or capacitor per member). For --ac-couple-match "
+                             "give lanes for the entire chain. Exclude named AC lanes "
+                             "from --polarity-swap-nets. A binding skew rule keeps "
+                             "the entire chain on total copper. Takes "
                              "--diff-pair-intra-match; a pair a .kicad_dru skew rule binds "
                              "is matched on total copper, as KiCad grades the rule. "
                              "Default: total copper, as KiCad's skew DRC measures.")
@@ -3990,6 +4061,11 @@ Examples:
                         help="Skip actual routing, only do swaps and write debug info")
     parser.add_argument("--debug-memory", action="store_true",
                         help="Print memory usage statistics at key points during routing")
+    parser.add_argument("--preserve-passing", action="store_true",
+                        help="Stage a --force-reroute in separate files. Reuse the input on "
+                             "loss of a recorded pass, a new open, a DRC or reference-plane regression. "
+                             "Recorded coplanar gaps require fresh KiCad fills. "
+                             "See improvement_gate in --json-out. CLI file workflow only.")
     parser.add_argument("--force-reroute", action="store_true",
                         help="Rip and re-route AS PAIRS every differential pair "
                              "selected by --nets, even if already fully connected "
@@ -4284,6 +4360,10 @@ Examples:
                   f"(mm: {_classes}); diff-pair routing respects cross-class max(A,B). "
                   f"Override with --net-clearances.")
 
+    if args.preserve_passing:
+        from pair_retry import stage_retry
+        retry = stage_retry(args, _retry_members(pcb_data, net_names), parser)
+
     from progress_stages import line_callback
     batch_route_diff_pairs(args.input_file, args.output_file, net_names,
                 net_clearances=_net_clearances_map,
@@ -4463,5 +4543,9 @@ Examples:
     # and never acted on it).
     from fab_tiers import finish_design_rules
     _rc857 = finish_design_rules(args, 0)
+    # The guarded retry publishes its selection before --strict-sizes' exit 3,
+    # as an unguarded run has already written its board by then.
+    if args.preserve_passing:
+        retry.finish()
     if _rc857:
         sys.exit(_rc857)

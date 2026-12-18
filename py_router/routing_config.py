@@ -251,6 +251,10 @@ class GridRouteConfig:
     # blocking_analysis.rank_blockers / mincut_probe_order):
     # count | near-target | bidir | mincut
     ripup_blocker_select: str = 'count'
+    # --net-priority: {net_id: priority}. A higher priority routes earlier
+    # (net_ordering.order_by_priority) and is ripped later
+    # (blocking_analysis.rank_blockers); absent = 0. Rip-up stays on.
+    net_priorities: Dict[int, int] = field(default_factory=dict)
     max_setback_angle: float = 45.0  # Maximum angle (degrees) for setback position search
     track_proximity_distance: float = 2.0  # mm - radius around routed tracks to penalize (same layer)
     stub_layer_swap: bool = True  # Enable stub layer switching optimization
@@ -1255,7 +1259,8 @@ class GridRouteConfig:
            does not list falls through to the next rung.
         3. Per-net netclass width (net_track_widths) -- the net's OWN class width,
            EXACTLY (may be narrower than the global track_width); floored at the fab
-           minimum by the caller. Only populated when --track-width was omitted.
+           minimum by the caller. Only populated when --track-width was omitted,
+           or with --class-track-widths.
         4. Per-net COPLANAR impedance width (coplanar_layer_widths, #486) -- the
            net was declared to run through a ground pour, so its width comes
            from the CPW-over-ground model rather than microstrip.

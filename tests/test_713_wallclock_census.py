@@ -182,6 +182,9 @@ REGISTRY = {
         "check_reachability --part line (#1817); the flow reads no clock"),
     'py_tools/board_score.py': ('reporting', "per-tool wall seconds, SCORE_JSON "
                                 "tool_seconds (#1202)"),
+    'py_tools/trial_power_crossing.py': (
+        'reporting', "a trial's solve_seconds and elapsed_seconds in its "
+        "report.json rows (#2186); no clock decides a trial"),
     'py_router/route_diff.py': ('reporting', 'phase timing prints'),
     'py_router/cli_banner.py': (
         'reporting', "the CLI's whole-run `Wall time:` line before EXIT="),

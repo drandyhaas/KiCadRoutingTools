@@ -633,6 +633,15 @@ power net the analysis could not trace gets the width its IPC-2221 table gives
 for your estimate. Settle the widths here: changing them after the board is
 routed means routing it again.
 
+With explicit source and load pads and a millivolt budget on solid pours,
+use `py_tools/trial_power_crossing.py --help` on the power-routed finalist
+before routing a suspected signal crossing. A custom `zone_connection solid`
+rule is compatible with already solid pours and pads. Other connection
+overrides leave the result unresolved. Give each rail in the
+`check_power_drop` loads file a `max_drop_mv`. Compare the direct and
+alternate route reports, including the fill mesh and overloads, before
+choosing a board. This estimate cannot certify physical power delivery.
+
 ### Whose rules does the project hold? (decide once, before the first chain; #1599)
 
 The floors in the board's `.kicad_pro` / `.kicad_dru` (Board Setup >
@@ -3831,6 +3840,17 @@ a connected net named in both `--nets` and `--rip-existing-nets` is dropped as
 already connected and ships unchanged (the run warns "will NOT be re-routed").
 Otherwise, route the whole board. Run 20 spent a lap discovering this — a targeted via fix produced
 vias at identical coordinates in both boards.
+
+For a file-based pair retry, use `route_diff.py INPUT OUTPUT --nets P N
+--force-reroute --preserve-passing --json-out decision.json` with the
+original matching options. Use separate input and output paths. The
+`improvement_gate` report names the protected records, both measurements
+and the selected output. Check `plane_regressions` for added reference
+crossings or void length on selected and impedance-controlled signals.
+The guard measures existing coplanar declarations on two fresh KiCad fills.
+If either fill cannot be verified, it refuses the retry. A rejection copies the original board and siblings
+to OUTPUT. The routing tallies describe the attempted route. This file
+comparison cannot be replayed as a live GUI step.
 
 **When the hint names a rail or a protected pair, rip THAT ONE, alone** (#1039),
 with its `--power-nets` / `--power-nets-widths` in the same call and a

@@ -6,6 +6,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::types::{pack_xy, unpack_xy};
 use crate::count_grid::CountGrid;
+use crate::prox_grid::ProxGrid;
 
 /// Per-layer bitmap of blocked cells (S2, issue #384). A PURE CACHE of
 /// "refcount > 0" for `GridObstacleMap.blocked_cells`: the refcount hashmaps
@@ -37,6 +38,31 @@ const BITMAP_GROW_MARGIN: i32 = 128;
 /// layer; a realistic board at 0.02-0.1 mm grid is a few thousand cells across,
 /// far below this. Beyond the cap, cells go to the overflow sets.
 const BITMAP_MAX_CELLS: i64 = 1 << 26;
+
+/// The `n` bits of `src` starting at bit `s`, OR-ed into `dst` starting at bit
+/// `d` (bit i of a slice = bit i & 63 of word i >> 6). The same result as
+/// testing and setting each of the `n` bits in turn, a destination word at a
+/// time.
+#[inline]
+fn copy_bit_run(src: &[u64], s: usize, dst: &mut [u64], d: usize, n: usize) {
+    let mut done = 0;
+    while done < n {
+        let (di, si) = (d + done, s + done);
+        let doff = di & 63;
+        let take = (64 - doff).min(n - done);
+        // `take` source bits from bit si, low-aligned; they may straddle two words.
+        let (sw, soff) = (si >> 6, si & 63);
+        let mut v = src[sw] >> soff;
+        if soff + take > 64 {
+            v |= src[sw + 1] << (64 - soff);
+        }
+        if take < 64 {
+            v &= (1u64 << take) - 1;
+        }
+        dst[di >> 6] |= v << doff;
+        done += take;
+    }
+}
 
 impl BlockedBitmap {
     fn new(num_layers: usize) -> Self {
@@ -230,6 +256,56 @@ impl BlockedBitmap {
         }
     }
 
+    /// The bits of every layer laid out in the window (new_min_x, new_min_y,
+    /// new_w, new_h), which must hold the current window. Each old row is one
+    /// contiguous bit run that lands as one contiguous run in the new window,
+    /// copied a 64-bit word at a time. Growth runs on every map build (many
+    /// rescue-map builds per board), where the old bit-at-a-time loop
+    /// (`remap_bitwise`, kept as the test reference) was the top grid_router
+    /// function.
+    fn remap(&self, new_min_x: i32, new_min_y: i32, new_w: i32, new_h: i32) -> Vec<u64> {
+        let new_words = ((new_w as usize * new_h as usize) + 63) / 64;
+        let mut new_bits = vec![0u64; self.num_layers * new_words];
+        if self.width > 0 {
+            let (w, nw) = (self.width as usize, new_w as usize);
+            let nx0 = (self.min_x - new_min_x) as usize;
+            let ny0 = (self.min_y - new_min_y) as usize;
+            for layer in 0..self.num_layers {
+                let old = &self.bits[layer * self.words_per_layer..(layer + 1) * self.words_per_layer];
+                let new = &mut new_bits[layer * new_words..(layer + 1) * new_words];
+                for dy in 0..self.height as usize {
+                    copy_bit_run(old, dy * w, new, (ny0 + dy) * nw + nx0, w);
+                }
+            }
+        }
+        new_bits
+    }
+
+    /// The original bit-at-a-time remap: the reference `remap` must match.
+    #[cfg(test)]
+    fn remap_bitwise(&self, new_min_x: i32, new_min_y: i32, new_w: i32, new_h: i32) -> Vec<u64> {
+        let new_words = ((new_w as usize * new_h as usize) + 63) / 64;
+        let mut new_bits = vec![0u64; self.num_layers * new_words];
+        if self.width > 0 {
+            for layer in 0..self.num_layers {
+                let old_base = layer * self.words_per_layer;
+                let new_base = layer * new_words;
+                for dy in 0..self.height {
+                    let ny = (self.min_y + dy) - new_min_y;
+                    for dx in 0..self.width {
+                        let i = dy as usize * self.width as usize + dx as usize;
+                        if (self.bits[old_base + (i >> 6)] >> (i & 63)) & 1 != 0 {
+                            let nx = (self.min_x + dx) - new_min_x;
+                            let ni = ny as usize * new_w as usize + nx as usize;
+                            new_bits[new_base + (ni >> 6)] |= 1u64 << (ni & 63);
+                        }
+                    }
+                }
+            }
+        }
+        new_bits
+    }
+
     /// Grow the window to include (gx, gy) plus margin, remapping existing bits
     /// and migrating any overflow cells that fall inside the new window (they
     /// would otherwise be invisible to the in-window test path). Refuses to
@@ -252,27 +328,7 @@ impl BlockedBitmap {
         let new_w = new_w as i32;
         let new_h = new_h as i32;
         let new_words = ((new_w as usize * new_h as usize) + 63) / 64;
-        let mut new_bits = vec![0u64; self.num_layers * new_words];
-
-        // Remap old window bits (word-at-a-time is not worth it: growth is rare
-        // and rows are short; bit-at-a-time keeps this obviously correct).
-        if self.width > 0 {
-            for layer in 0..self.num_layers {
-                let old_base = layer * self.words_per_layer;
-                let new_base = layer * new_words;
-                for dy in 0..self.height {
-                    let ny = (self.min_y + dy) - new_min_y;
-                    for dx in 0..self.width {
-                        let i = dy as usize * self.width as usize + dx as usize;
-                        if (self.bits[old_base + (i >> 6)] >> (i & 63)) & 1 != 0 {
-                            let nx = (self.min_x + dx) - new_min_x;
-                            let ni = ny as usize * new_w as usize + nx as usize;
-                            new_bits[new_base + (ni >> 6)] |= 1u64 << (ni & 63);
-                        }
-                    }
-                }
-            }
-        }
+        let new_bits = self.remap(new_min_x, new_min_y, new_w, new_h);
 
         self.min_x = new_min_x;
         self.min_y = new_min_y;
@@ -348,7 +404,7 @@ pub struct GridObstacleMap {
     /// Stub proximity costs: (gx, gy) -> cost
     pub stub_proximity: FxHashMap<u64, i32>,
     /// Layer-specific proximity costs (for track proximity on same layer)
-    pub layer_proximity_costs: Vec<FxHashMap<u64, i32>>,
+    pub layer_proximity_costs: Vec<ProxGrid>,
     /// Number of layers
     #[pyo3(get)]
     pub num_layers: usize,
@@ -392,7 +448,7 @@ impl GridObstacleMap {
             blocked_vias: CountGrid::default(),
             blocked_vias_rungs: Vec::new(),
             stub_proximity: FxHashMap::default(),
-            layer_proximity_costs: (0..num_layers).map(|_| FxHashMap::default()).collect(),
+            layer_proximity_costs: (0..num_layers).map(|_| ProxGrid::default()).collect(),
             num_layers,
             bga_zones: Vec::new(),
             bga_proximity_radius: 0,
@@ -1052,7 +1108,7 @@ impl GridObstacleMap {
         h = h.wrapping_add(item(8, self.bga_proximity_radius as u32 as u64, self.num_layers as u64));
         for (&k, &v) in self.stub_proximity.iter() { h = h.wrapping_add(item(9, k, v as u32 as u64)); }
         for (layer, m) in self.layer_proximity_costs.iter().enumerate() {
-            for (&k, &v) in m.iter() { h = h.wrapping_add(item(10 + (layer as u64) * 16, k, v as u32 as u64)); }
+            m.for_each(|k, v| { h = h.wrapping_add(item(10 + (layer as u64) * 16, k, v as u32 as u64)); });
         }
         for &k in self.allowed_cells.iter() { h = h.wrapping_add(item(11, k, 0)); }
         for &k in self.free_via_positions.iter() { h = h.wrapping_add(item(12, k, 0)); }
@@ -1516,9 +1572,7 @@ impl GridObstacleMap {
     /// Set layer-specific proximity cost (for track proximity on same layer)
     pub fn set_layer_proximity(&mut self, gx: i32, gy: i32, layer: usize, cost: i32) {
         if layer < self.num_layers && cost > 0 {
-            let key = pack_xy(gx, gy);
-            let entry = self.layer_proximity_costs[layer].entry(key).or_insert(0);
-            *entry = (*entry).max(cost);
+            self.layer_proximity_costs[layer].set_max(gx, gy, cost);
         }
     }
 
@@ -1526,15 +1580,27 @@ impl GridObstacleMap {
     /// Array should have shape (N, 4) with columns [layer, gx, gy, cost]
     pub fn set_layer_proximity_batch(&mut self, costs: PyReadonlyArray2<i32>) {
         let arr = costs.as_array();
+        // Bounding box per layer first, so each grid grows at most once.
+        let mut bbox = vec![(i32::MAX, i32::MAX, i32::MIN, i32::MIN); self.num_layers];
+        for row in arr.rows() {
+            let layer = row[0] as usize;
+            if layer < self.num_layers && row[3] > 0 {
+                let b = &mut bbox[layer];
+                *b = (b.0.min(row[1]), b.1.min(row[2]), b.2.max(row[1]), b.3.max(row[2]));
+            }
+        }
+        for (layer, b) in bbox.iter().enumerate() {
+            if b.0 <= b.2 {
+                self.layer_proximity_costs[layer].reserve_cells(b.0, b.1, b.2, b.3);
+            }
+        }
         for row in arr.rows() {
             let layer = row[0] as usize;
             let gx = row[1];
             let gy = row[2];
             let cost = row[3];
             if layer < self.num_layers && cost > 0 {
-                let key = pack_xy(gx, gy);
-                let entry = self.layer_proximity_costs[layer].entry(key).or_insert(0);
-                *entry = (*entry).max(cost);
+                self.layer_proximity_costs[layer].set_max(gx, gy, cost);
             }
         }
     }
@@ -1545,10 +1611,7 @@ impl GridObstacleMap {
         if layer >= self.num_layers || self.layer_proximity_costs[layer].is_empty() {
             return 0;
         }
-        self.layer_proximity_costs[layer]
-            .get(&pack_xy(gx, gy))
-            .copied()
-            .unwrap_or(0)
+        self.layer_proximity_costs[layer].get(gx, gy)
     }
 
     /// Clear layer-specific proximity costs
@@ -2009,5 +2072,218 @@ mod rect_tests {
         }
         assert!(fast > 1000, "the box test should still answer off the zones ({fast} fast answers)");
         assert!(zone_boxes > 100, "the cases should cover the zones ({zone_boxes})");
+    }
+    /// copy_bit_run equals testing and setting each bit in turn, for runs
+    /// shorter than, equal to and longer than a word at every alignment.
+    #[test]
+    fn copy_bit_run_matches_bit_by_bit() {
+        let mut seed: u64 = 0x2545_F491_4F6C_DD1D;
+        let mut next = move || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed };
+        for case in 0..20000 {
+            let src: Vec<u64> = (0..8).map(|_| next()).collect();
+            let mut dst: Vec<u64> = (0..8).map(|_| if case % 3 == 0 { next() } else { 0 }).collect();
+            let n = match case % 7 { 0 => 0, 1 => 1, 2 => 63, 3 => 64, 4 => 65, _ => (next() % 200) as usize };
+            let s = (next() % (512 - n as u64 + 1)) as usize;
+            let d = (next() % (512 - n as u64 + 1)) as usize;
+            let mut want = dst.clone();
+            for i in 0..n {
+                if (src[(s + i) >> 6] >> ((s + i) & 63)) & 1 != 0 {
+                    want[(d + i) >> 6] |= 1u64 << ((d + i) & 63);
+                }
+            }
+            copy_bit_run(&src, s, &mut dst, d, n);
+            assert_eq!(dst, want, "case {case} s {s} d {d} n {n}");
+        }
+    }
+
+    /// The word-wise remap gives the same bits as the bit-at-a-time one for
+    /// random windows (negative origins, widths and shifts off word
+    /// boundaries) grown into random holding windows.
+    #[test]
+    fn remap_matches_bitwise() {
+        let mut seed: u64 = 0xA076_1D64_78BD_642F;
+        let mut next = move || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed };
+        for case in 0..3000 {
+            let layers = 1 + (next() % 3) as usize;
+            let mut bm = BlockedBitmap::new(layers);
+            bm.min_x = (next() % 2000) as i32 - 1000;
+            bm.min_y = (next() % 2000) as i32 - 1000;
+            bm.width = 1 + (next() % 150) as i32;
+            bm.height = 1 + (next() % 40) as i32;
+            bm.words_per_layer = (bm.width as usize * bm.height as usize + 63) / 64;
+            bm.bits = (0..layers * bm.words_per_layer).map(|_| next() & next()).collect();
+            // Bits past the last cell stay zero, as set() leaves them.
+            let tail = bm.width as usize * bm.height as usize;
+            for l in 0..layers {
+                for i in tail..bm.words_per_layer * 64 {
+                    bm.bits[l * bm.words_per_layer + (i >> 6)] &= !(1u64 << (i & 63));
+                }
+            }
+            let (gl, gr) = ((next() % 140) as i32, (next() % 140) as i32);
+            let (gt, gb) = ((next() % 9) as i32, (next() % 9) as i32);
+            let (nx, ny) = (bm.min_x - gl, bm.min_y - gt);
+            let (nw, nh) = (bm.width + gl + gr, bm.height + gt + gb);
+            assert_eq!(bm.remap(nx, ny, nw, nh), bm.remap_bitwise(nx, ny, nw, nh),
+                       "case {case} {}x{} at ({},{}) grown by l{gl} r{gr} t{gt} b{gb}",
+                       bm.width, bm.height, bm.min_x, bm.min_y);
+        }
+    }
+
+    /// Random set/clear sequences that keep growing the window (and spill far
+    /// cells into overflow) answer test() exactly like a plain cell set.
+    #[test]
+    fn grow_sequences_match_cell_set() {
+        let mut seed: u64 = 0x8EBC_6AF0_9C88_C6E3;
+        let mut next = move || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed };
+        for round in 0..20 {
+            let layers = 1 + round % 3;
+            let mut bm = BlockedBitmap::new(layers);
+            let mut want: FxHashSet<(i32, i32, usize)> = FxHashSet::default();
+            let spread = 200 + 400 * (round as i32 % 5);
+            for step in 0..3000 {
+                let (x, y) = ((next() % (2 * spread as u64)) as i32 - spread,
+                              (next() % (2 * spread as u64)) as i32 - spread);
+                let (x, y) = if step % 997 == 0 { (x + (1 << 21), y - (1 << 21)) } else { (x, y) };
+                let layer = (next() % layers as u64) as usize;
+                if next() % 4 == 0 {
+                    bm.clear(x, y, layer);
+                    want.remove(&(x, y, layer));
+                } else {
+                    bm.set(x, y, layer);
+                    want.insert((x, y, layer));
+                }
+            }
+            for &(x, y, layer) in &want {
+                assert!(bm.test(x, y, layer), "round {round} lost ({x},{y},{layer})");
+            }
+            for _ in 0..20000 {
+                let (x, y) = ((next() % (2 * spread as u64 + 300)) as i32 - spread - 150,
+                              (next() % (2 * spread as u64 + 300)) as i32 - spread - 150);
+                let layer = (next() % layers as u64) as usize;
+                assert_eq!(bm.test(x, y, layer), want.contains(&(x, y, layer)),
+                           "round {round} ({x},{y},{layer})");
+            }
+        }
+    }
+
+    /// A bitmap with the given window and random cell bits (tail bits zero).
+    fn random_bitmap(next: &mut impl FnMut() -> u64, layers: usize, min_x: i32, min_y: i32,
+                     width: i32, height: i32) -> BlockedBitmap {
+        let mut bm = BlockedBitmap::new(layers);
+        bm.min_x = min_x;
+        bm.min_y = min_y;
+        bm.width = width;
+        bm.height = height;
+        bm.words_per_layer = (width as usize * height as usize + 63) / 64;
+        bm.bits = (0..layers * bm.words_per_layer).map(|_| next()).collect();
+        let tail = width as usize * height as usize;
+        for l in 0..layers {
+            for i in tail..bm.words_per_layer * 64 {
+                bm.bits[l * bm.words_per_layer + (i >> 6)] &= !(1u64 << (i & 63));
+            }
+        }
+        bm
+    }
+
+    /// Widths and shifts on word boundaries (0, 64, 128) and just off them,
+    /// and the zero-growth remap, which must return the old bits unchanged.
+    #[test]
+    fn remap_word_aligned_and_zero_shifts() {
+        let mut seed: u64 = 0x1234_5678_9ABC_DEF1;
+        let mut next = move || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed };
+        for &w in &[1, 63, 64, 65, 127, 128, 129, 192] {
+            for &h in &[1, 2, 3, 7] {
+                for &gl in &[0, 1, 63, 64, 65, 128] {
+                    for &gr in &[0, 64, 3] {
+                        for &gt in &[0, 1, 2] {
+                            let bm = random_bitmap(&mut next, 2, -64, -1, w, h);
+                            let (nx, ny, nw, nh) = (bm.min_x - gl, bm.min_y - gt, w + gl + gr, h + gt + 1);
+                            assert_eq!(bm.remap(nx, ny, nw, nh), bm.remap_bitwise(nx, ny, nw, nh),
+                                       "w{w} h{h} gl{gl} gr{gr} gt{gt}");
+                        }
+                    }
+                }
+                let bm = random_bitmap(&mut next, 3, 5, -7, w, h);
+                assert_eq!(bm.remap(bm.min_x, bm.min_y, w, h), bm.bits, "zero growth w{w} h{h}");
+            }
+        }
+    }
+
+    /// Stray bits past the last cell of the old window (never written by
+    /// set(), but possible in principle) are dropped by both remaps alike, and
+    /// the new window's tail stays zero.
+    #[test]
+    fn remap_ignores_old_tail_bits() {
+        let mut seed: u64 = 0x0F0F_1357_2468_ACE1;
+        let mut next = move || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed };
+        for case in 0..2000 {
+            let (w, h) = (1 + (next() % 130) as i32, 1 + (next() % 9) as i32);
+            let mut bm = random_bitmap(&mut next, 2, -300, 40, w, h);
+            for wd in bm.bits.iter_mut() { *wd |= next(); } // garbage everywhere incl. tail
+            let (gl, gr, gb) = ((next() % 70) as i32, (next() % 70) as i32, (next() % 3) as i32);
+            let (nx, ny, nw, nh) = (bm.min_x - gl, bm.min_y, w + gl + gr, h + gb);
+            let got = bm.remap(nx, ny, nw, nh);
+            assert_eq!(got, bm.remap_bitwise(nx, ny, nw, nh), "case {case}");
+            let words = (nw as usize * nh as usize + 63) / 64;
+            for l in 0..2 {
+                for i in (nw as usize * nh as usize)..words * 64 {
+                    assert_eq!((got[l * words + (i >> 6)] >> (i & 63)) & 1, 0, "case {case} tail bit {i}");
+                }
+            }
+        }
+    }
+
+    /// grow_to_include end to end (no overflow): the new bits equal the
+    /// upstream bit loop over the window grow chose, including calls for a
+    /// cell already inside the window (margin-only growth) and calls whose
+    /// growth the cap refuses (no change at all).
+    #[test]
+    fn grow_to_include_matches_bitwise_reference() {
+        let mut seed: u64 = 0xDEAD_BEEF_CAFE_F00D;
+        let mut next = move || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed };
+        for case in 0..2000 {
+            let layers = 1 + (next() % 3) as usize;
+            let (w, h) = (1 + (next() % 300) as i32, 1 + (next() % 300) as i32);
+            let (mx, my) = ((next() % 4000) as i32 - 2000, (next() % 4000) as i32 - 2000);
+            let mut bm = random_bitmap(&mut next, layers, mx, my, w, h);
+            let before = bm.clone();
+            let (gx, gy) = match case % 4 {
+                0 => (mx + (next() % w as u64) as i32, my + (next() % h as u64) as i32), // inside
+                3 => (mx + 9000, my - 9000), // far: the cap refuses it
+                _ => ((next() % 1200) as i32 - 600 + mx, (next() % 1200) as i32 - 600 + my),
+            };
+            bm.grow_to_include(gx, gy);
+            assert!(bm.min_x <= before.min_x && bm.min_y <= before.min_y, "case {case}");
+            let want = before.remap_bitwise(bm.min_x, bm.min_y, bm.width, bm.height);
+            assert_eq!(bm.bits, want, "case {case} grow to ({gx},{gy})");
+        }
+        // Refused by the cap: window and bits untouched.
+        let mut bm = random_bitmap(&mut next, 1, 0, 0, 100, 100);
+        let before = bm.clone();
+        bm.grow_to_include(1 << 20, 1 << 20);
+        assert_eq!((bm.min_x, bm.min_y, bm.width, bm.height), (0, 0, 100, 100));
+        assert_eq!(bm.bits, before.bits);
+    }
+
+    /// Large windows near the cell cap and windows at the far ends of the
+    /// i32 range remap like the bit loop (index arithmetic stays in range).
+    #[test]
+    fn remap_large_and_extreme_windows() {
+        let mut seed: u64 = 0x5555_AAAA_3333_CCCC;
+        let mut next = move || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed };
+        // ~2/3 of the cap per layer, grown to just under it.
+        let mut bm = random_bitmap(&mut next, 1, -3000, -2500, 6000, 7000);
+        let before = bm.clone();
+        bm.grow_to_include(-3000 - 1500, 4500 + 129);
+        assert!((bm.width as i64) * (bm.height as i64) <= BITMAP_MAX_CELLS);
+        assert!(bm.width > before.width && bm.height > before.height, "grew");
+        assert_eq!(bm.bits, before.remap_bitwise(bm.min_x, bm.min_y, bm.width, bm.height));
+        // Origins near i32::MIN and windows ending near i32::MAX.
+        for &(mx, my) in &[(i32::MIN + 200, i32::MIN + 300), (i32::MAX - 500, i32::MAX - 400),
+                           (i32::MIN + 130, i32::MAX - 600)] {
+            let bm = random_bitmap(&mut next, 2, mx, my, 200, 50);
+            let (nx, ny, nw, nh) = (mx - 67, my - 64, 200 + 67 + 100, 50 + 64 + 100);
+            assert_eq!(bm.remap(nx, ny, nw, nh), bm.remap_bitwise(nx, ny, nw, nh), "({mx},{my})");
+        }
     }
 }

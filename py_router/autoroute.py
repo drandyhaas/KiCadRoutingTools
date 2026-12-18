@@ -1836,6 +1836,8 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
            + (' ...' if len(a['power_nets']) > 6 else '')
            + f' (the width the board asks of each, at least {RAIL_WIDTH:g})'
            if a['power_nets'] else '')
+        + ('; every non-Default net class at its own track width'
+           if a.get('board_rules') else '')
         + (', deeper rip-up (congested)' if a['congested'] else '')
         + ('; signals kept off the inner planes' if any(
             float(c) < 0 for c in a['layer_costs']) else '')
@@ -3012,10 +3014,20 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
              '--track-width', str(r['track']),
              '--via-size', str(a['via']), '--via-drill', str(a['drill']),
              '--grid-step', str(a['grid'])]
+        if a.get('board_rules'):
+            # the board's own rules: --track-width sizes the Default class,
+            # every other class routes at its own width, and a power net of
+            # such a class at its rail width (rail_width, which counts the
+            # class width already)
+            b.append('--class-track-widths')
         if a['power_nets']:
             b += ['--power-nets', *[a['globs'][n] for n in a['power_nets']],
                   '--power-nets-widths',
                   *[f"{rail_width(a, n):g}" for n in a['power_nets']]]
+        if a.get('net_priority'):
+            # --net-priority: the nets it names route earlier and are ripped
+            # later, in every route pass, rip-up on for all
+            b += ['--net-priority', *a['net_priority']]
         if a['congested']:
             b += ['--max-ripup', '5']
         if rip:
@@ -3286,10 +3298,14 @@ def main():
                     help='route to the board\'s own declared rules: its Default net '
                          'class\'s clearance, track width, via and diff-pair gap/width, '
                          'held at its Board Setup minimums, every other class at its '
-                         'own, and a net that cannot complete there narrowed only down '
+                         'own clearance and track width, and a net that cannot complete there narrowed only down '
                          'to those minimums (--escalation board); such a net lowers '
                          'its class in the output project, and the grade says it is '
                          'at relaxed rules')
+    ap.add_argument('--net-priority', nargs='+', default=None, metavar='GLOB:N',
+                    help="every route step's route.py --net-priority: NET_GLOB:N "
+                         "specs, a higher N routed earlier and ripped later "
+                         "(default 0); rip-up stays on for every net")
     ap.add_argument('--floor-first', action='store_true',
                     help='start every step at the fab floor (the deepest tier: 0.09 mm '
                          'clearance on 4+ layers, 0.10 on 2) instead of the standard '
@@ -3317,9 +3333,17 @@ def main():
     if args.board_rules and args.floor_first:
         ap.error('--board-rules and --floor-first pick different starting sizes; '
                  'pass one')
+    if args.net_priority:
+        from net_ordering import parse_net_priorities
+        try:
+            parse_net_priorities(args.net_priority)
+        except ValueError as e:
+            ap.error(f"--net-priority: {e}")
     a = analyze(args.input_file, finish=args.finish, plane_cost=args.plane_layer_cost,
                 board_rules=args.board_rules, floor_first=args.floor_first,
                 keep_placement=args.keep_placement, bus_step=args.bus_step)
+    if args.net_priority:
+        a['net_priority'] = list(args.net_priority)
     print("AUTOROUTE_ANALYSIS: " + json.dumps(a, sort_keys=True), flush=True)
     plan = plan_steps(a, finish=args.finish, effort_factor=args.effort_factor,
                       keep_placement=args.keep_placement)

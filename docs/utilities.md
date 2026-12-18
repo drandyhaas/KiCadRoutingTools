@@ -3162,11 +3162,17 @@ Options:
                      net class's clearance, track width, via and diff-pair
                      gap/width, each held at its Board Setup minimums (the via
                      grown to the minimum annular ring), every other class at
-                     its own clearance, and a net that cannot complete there
+                     its own clearance and track width (route.py
+                     --class-track-widths), and a net that cannot complete there
                      narrowed only down to those minimums (--escalation
                      board), as the skill routes the user's own rules. Such
                      a net lowers its class in the output project, and the
                      grade says it is at relaxed rules.
+  --net-priority GLOB:N [GLOB:N ...]
+                     Every route step's route.py --net-priority: the nets
+                     a glob names (priority N, default 0) are routed earlier
+                     and ripped later the higher N is; rip-up stays on for
+                     every net (see net-ordering.md).
   --floor-first      Start every step at the fab floor (the deepest tier)
                      instead of the standard tier with the floor below it
                      (#1522). Not with --board-rules.

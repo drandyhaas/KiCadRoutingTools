@@ -12,7 +12,7 @@ from typing import Dict, List, NamedTuple, Optional, Tuple
 
 from kicad_parser import PCBData, Segment, Via, is_immutable_copper
 from routing_utils import pos_key, POSITION_DECIMALS
-from geometry_utils import point_to_segment_distance, segments_intersect
+from geometry_utils import point_to_segment_distance, segments_intersect, via_on_layer
 from via_span import HELD_OUTSIDE_SPAN
 
 # Read once at import: both are checked inside per-segment cleanup loops (hot).
@@ -643,6 +643,47 @@ def length_graded_net_ids(pcb_data: PCBData, config) -> set:
     return ids
 
 
+def _via_pad_track_served(segs, layer, vx, vy, vr, pad, pad_dist, rk,
+                          max_steps: int = 2000) -> bool:
+    """Is the via at (vx, vy) already joined to `pad` by a track on `layer`?
+
+    A track from the via to the pad counts whether the router wrote it as one
+    segment or as a run of pieces: from each segment end inside the via's
+    barrel, the run is followed through plain joints (exactly two of the
+    net's segments meeting on this layer) until an end lands on the pad. A
+    branch or a free end stops the walk. Laid over such a run, the via->pad
+    bridge is a second copy of the track; and the collinear merge, which
+    runs after it, then leaves the run in its grid-step pieces under the
+    bridge (one 4-layer board: 24 bridges, 317 pieces covered).
+    """
+    from collections import defaultdict
+    ends = defaultdict(list)
+    for s in segs:
+        if s.layer == layer:
+            ends[rk(s.start_x, s.start_y)].append((s, 0))
+            ends[rk(s.end_x, s.end_y)].append((s, 1))
+    for s in segs:
+        if s.layer != layer:
+            continue
+        for e in (0, 1):
+            ax, ay = (s.start_x, s.start_y) if e == 0 else (s.end_x, s.end_y)
+            if math.hypot(ax - vx, ay - vy) > vr + 1e-6:
+                continue
+            cur, far = s, 1 - e
+            for _ in range(max_steps):
+                fx, fy = ((cur.start_x, cur.start_y) if far == 0
+                          else (cur.end_x, cur.end_y))
+                if pad_dist(fx, fy, pad) <= 1e-3:
+                    return True
+                if math.hypot(fx - vx, fy - vy) <= vr + 1e-6:
+                    break  # back inside the via: a loop, not a run to the pad
+                nxt = [(t, k) for t, k in ends[rk(fx, fy)] if t is not cur]
+                if len(nxt) != 1:
+                    break  # a branch or a free end
+                cur, far = nxt[0][0], 1 - nxt[0][1]
+    return False
+
+
 def close_soft_joints(results, pcb_data: PCBData, scope_net_ids, config,
                       clearance: float = None) -> int:
     """Bridge same-net SOFT JOINTS with a TINY coincident segment (#soft-joint).
@@ -885,20 +926,8 @@ def close_soft_joints(results, pcb_data: PCBData, scope_net_ids, config,
                 if not vp_layers:
                     continue
                 vp_layer = vp_layers[0]
-                served = False
-                for s2 in vp_segs:
-                    if s2.layer != vp_layer:
-                        continue
-                    for (ax, ay, bx2, by2) in (
-                            (s2.start_x, s2.start_y, s2.end_x, s2.end_y),
-                            (s2.end_x, s2.end_y, s2.start_x, s2.start_y)):
-                        if (math.hypot(ax - vx, ay - vy) <= vr + 1e-6 and
-                                point_to_pad_distance(bx2, by2, p) <= 1e-3):
-                            served = True
-                            break
-                    if served:
-                        break
-                if served:
+                if _via_pad_track_served(vp_segs, vp_layer, vx, vy, vr, p,
+                                         point_to_pad_distance, rk):
                     continue
                 # A custom rule's track_width minimum on this net and layer
                 # holds the connector: drawn at it, or not drawn where the pad
@@ -1396,6 +1425,14 @@ def snap_stub_gaps(results, pcb_data: PCBData, scope_net_ids, config,
                     continue  # #1279: sense member copper is never extended
                 for (px, py) in ((s.start_x, s.start_y), (s.end_x, s.end_y)):
                     if deg[(px, py)] != 1:
+                        continue
+                    # An end inside a same-net via's copper on this layer is
+                    # joined by the via, not short of copper. Snapping it to
+                    # the nearest pad stacks copper beside a run that already
+                    # reaches that pad (#470's via->pad bridge used to hide
+                    # this by giving the end a second segment).
+                    if any(via_on_layer(v, lyr) and math.hypot(px - v.x, py - v.y)
+                           <= getattr(v, 'size', 0.0) / 2 + 1e-6 for v in net_vias):
                         continue
                     w = s.width
                     limit = max_gap_factor * w
@@ -2303,7 +2340,7 @@ def _via_support_layers(v, segs, pads, zones, copper_layers):
 
 
 def trim_net_stub_debris(pcb_data: PCBData, net_id: int, result, config,
-                         swap_vias=None, vias_only=False):
+                         swap_vias=None, vias_only=False, swap_segments=None):
     """In-loop stub-debris trim: the moment a net's route COMMITS, prune
     the branches of its own pre-existing stub tree the route left unused
     -- and any via those branches leave DANGLING (same-net copper on <=1
@@ -2365,6 +2402,13 @@ def trim_net_stub_debris(pcb_data: PCBData, net_id: int, result, config,
     verbatim copy of the INPUT file, so it never reaches copper this run
     appended. The list is filtered IN PLACE because the writer holds the same
     list object.
+
+    `swap_segments` is the run's `all_swap_segments` (swap reuse-connectors
+    and fine-escape stubs), the writer's second SEGMENT source, and the same
+    ghost applies: a stub dropped from `pcb_data.segments` alone frees its
+    cells while the writer still emits it, and a neighbour net routes onto
+    the still-written end (shorts and clearance violations in the file).
+    Filtered in place for the same reason as `swap_vias`.
     """
     pads = pcb_data.pads_by_net.get(net_id, [])
     if not pads:
@@ -2446,6 +2490,13 @@ def trim_net_stub_debris(pcb_data: PCBData, net_id: int, result, config,
         if segs:
             result['new_segments'] = [s for s in segs
                                       if id(s) not in rm_seg_ids]
+        if swap_segments:
+            _n0 = len(swap_segments)
+            swap_segments[:] = [s for s in swap_segments
+                                if id(s) not in rm_seg_ids]
+            if len(swap_segments) < _n0:
+                print(f"    stub-debris trim: {_n0 - len(swap_segments)} "
+                      f"swap segment(s) stripped (no ghost)")
     if rm_via_ids:
         pcb_data.vias = [v for v in pcb_data.vias if id(v) not in rm_via_ids]
         vias = result.get('new_vias')

@@ -414,6 +414,27 @@ def ungraded_set(score):
     return out if seen else None
 
 
+def _measured_length_groups(score):
+    """Names with a length verdict, or None for scores without group evidence."""
+    parts = score.get('components') if isinstance(score, dict) else None
+    length = parts.get('length') if isinstance(parts, dict) else None
+    groups = length.get('groups') if isinstance(length, dict) else None
+    if not isinstance(groups, dict):
+        return None
+    measured = set()
+    for name, row in groups.items():
+        if not isinstance(row, dict):
+            return None
+        # A partial net list can still have a real spread and count as
+        # a failure. Only a skipped row lacks a verdict in that case.
+        if row.get('skipped'):
+            continue
+        if not isinstance(row.get('pass'), bool):
+            return None
+        measured.add(name)  # both passes and measured failures
+    return measured
+
+
 def commensurability(old, new):
     """(differ, hint, false_improvement) -- or None when the two are comparable.
 
@@ -432,12 +453,24 @@ def commensurability(old, new):
     """
     a_ung, b_ung = ungraded_set(old), ungraded_set(new)
     if a_ung is None or b_ung is None:
-        return None                     # nothing to compare against
+        # Without whole-component metadata compare only shared evidence.
+        a_ung, b_ung = set(), set()
+    # #2181: one open track can hide several length failures while another
+    # group keeps length.ran true. Include the missing names on each side
+    # so the existing strict subset test also handles gains and swaps.
+    before, after = _measured_length_groups(old), _measured_length_groups(new)
+    if before is not None and after is not None:
+        a_ung.update(f'length.groups[{name}]' for name in after - before)
+        b_ung.update(f'length.groups[{name}]' for name in before - after)
     differ = sorted(a_ung ^ b_ung)
     if not differ:
         return None
     bits = []
     for k in differ:
+        if k.startswith('length.groups['):
+            change = 'lost' if k in b_ung else 'gained'
+            bits.append(f'{k} ({change} measurement, check the path and --length-groups)')
+            continue
         why = ''
         for side in (old, new):
             comp = ((side or {}).get('components') or {}).get(k) \
@@ -1018,28 +1051,17 @@ def cmd_record(a):
             _differ, _hint, _false = _cm
             if _false and not a.rejected:
                 print(
-                    f"record: this lap looks like an IMPROVEMENT only because "
-                    f"it graded FEWER components.\n"
+                    f"record: cannot verify this IMPROVEMENT because the lap "
+                    f"graded FEWER components or length groups.\n"
                     f"  blocking {(_pacc.get('score') or {}).get('blocking')} "
-                    f"-> {_score_doc.get('blocking')}, but the components that "
-                    f"differ are: {_hint}\n\n"
-                    + ("Routing accepts a lap on STRICT improvement of "
-                       "`blocking`, so " if _half == 'routing' else
-                       "This half's laps are ranked by `blocking` and the "
-                       "plateau test compares them, so ") +
-                    f"a lap that quietly measures one component "
-                    f"less enters the ledger as progress and the history "
-                    f"acquires a false monotone trend. Measured (run 17): two "
-                    f"cycles compared as 78 vs 79 were 92 vs 92 once both were "
-                    f"graded with --impedance-nets, and the board called worse "
-                    f"was one impedance crossing better.\n\n"
-                    f"Re-score this board with the SAME flags as iteration "
-                    f"{_pacc.get('iteration')}, or record it --rejected. "
-                    f"Nothing was written.", file=sys.stderr)
+                    f"-> {_score_doc.get('blocking')}. Coverage changed for {_hint}.\n"
+                    f"Restore any lost paths and re-score with the SAME flags as "
+                    f"iteration {_pacc.get('iteration')}, or record it --rejected. "
+                    f"No ledger row was written.", file=sys.stderr)
                 return 2
             print(f"record WARNING: INCOMMENSURABLE with iteration "
                   f"{_pacc.get('iteration')}, the last accepted {_half} lap: "
-                  f"the two scores did not grade the same components "
+                  f"the two scores did not grade the same components or length groups "
                   f"({_hint}). `blocking` is a total, so the difference "
                   f"between these two rows is partly a difference in what was "
                   f"MEASURED, not in the board.", file=sys.stderr)

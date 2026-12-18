@@ -19,8 +19,9 @@ Rows:
   2. repair_planes.py on tests/fixtures/1842/plane_under (8 VDD pads on F.Cu,
      a VDD pour on In1.Cu, no through-via site under the BGA): the repair taps
      J1.16 and J1.21 and the join gate runs a surface track from the four
-     balls to J1.21's via, so VDD is complete with 2 vias. JSON_SUMMARY.tap_vias
-     counts exactly the board's 2 VDD vias, with the four balls on J1.21's;
+     balls to one of those vias, so VDD is complete with 2 vias.
+     JSON_SUMMARY.tap_vias counts exactly the board's 2 VDD vias, with the four
+     balls on the one the track reaches;
   3. route.py's finalize on the same board: `--json-out` keeps the record (its
      reconciliation sub-run does not clear it) and so does the log
      (`merge_route_summaries`); it counts the vias the board has (J1.22's
@@ -152,9 +153,18 @@ def repair_row(td):
        f"the record counts the board's VDD vias: {tv.get('vias')} vs {vias}")
     balls = {'U1.E5', 'U1.E6', 'U1.F5', 'U1.F6'}
     on = [r_ for r_ in tv.get('shared') or [] if balls <= set(r_['pads'])]
-    ok(tv.get('pads') == 8 and on and on[0]['pads'][:2] == ['J1.21', 'J1.22'],
-       "the four balls the join gate's track joins to J1.21's via are counted on "
-       f"that via, with J1.22's tap: {tv.get('shared')}")
+    # Which tap the join gate's track reaches is the router's choice (#2228
+    # moved it from J1.21's to J1.16's: the old track overshot the via and
+    # folded back); the census must put the four balls on that via, a via
+    # the board has, with every pad counted once.
+    rows = tv.get('shared') or []
+    ok(tv.get('pads') == 8 and len(on) == 1
+       and any(abs(on[0]['at'][0] - v[0]) < 1e-3 and abs(on[0]['at'][1] - v[1]) < 1e-3
+               for v in vias)
+       and sorted(p_ for r_ in rows for p_ in r_['pads']) == sorted(set(
+           p_ for r_ in rows for p_ in r_['pads'])) and sum(len(r_['pads']) for r_ in rows) == 8,
+       "the four balls the join gate's track joins to a tap via are counted on "
+       f"that via, every pad once: {rows}")
     ok(not doc.get('unconnected_pads'),
        f"and VDD ships complete: {doc.get('unconnected_pads')}")
     ok('Tap vias: 2 tap via(s) serve 8 plane-net pad(s)' in log,

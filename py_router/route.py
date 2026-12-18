@@ -3289,7 +3289,17 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                 # step of a chain leaves its disclosure-only end-of-run passes
                 # to the next route step that runs without it. Outermost run
                 # only; both fronts (the Route tab's "Defer audits" box).
-                defer_audits: bool = False) -> Tuple[int, int, float]:
+                defer_audits: bool = False,
+                # --class-track-widths: with an explicit --track-width (the
+                # Default class's width this run), a net of another class
+                # still routes at its OWN class width, as it does when
+                # --track-width is omitted. Both fronts (the Route tab's box).
+                class_track_widths: bool = False,
+                # --net-priority: GLOB:N specs (a list, or one string of
+                # them). A higher N routes earlier and is ripped later; rip-up
+                # stays on for every net. Both fronts (the Advanced tab's
+                # Net Priority field).
+                net_priority=None) -> Tuple[int, int, float]:
     """
     Route single-ended nets using the Rust router.
 
@@ -3725,7 +3735,9 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
             # (#610: this guard lives HERE now, so track_width_from_class
             # itself purely means "--track-width omitted" and can drive the
             # impedance width floor below).
-            if track_width_from_class and impedance is None:
+            # --class-track-widths: the same per-net class widths with an
+            # explicit --track-width, which then sizes the Default class only.
+            if (track_width_from_class or class_track_widths) and impedance is None:
                 net_track_widths = dict(netclass_width_floors)
             if net_track_widths:
                 print(f"Auto-read netclass track widths for {len(net_track_widths)} "
@@ -4168,15 +4180,18 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     # outer and 0.11 on inner layers) ride the same per-net per-layer channel,
     # only when the operator gave no --track-width and no --impedance (both
     # outrank a draw default) and #521 did not already pin the net.
-    if track_width_from_class and impedance is None:
+    if (track_width_from_class or class_track_widths) and impedance is None:
         for _nid, _bl in (_per_layer or {}).items():
             if _nid not in net_layer_widths_map:
                 net_layer_widths_map[_nid] = dict(_bl)
     # ...and an explicit --track-width a layer's rule window excludes is
     # clamped into it on that layer (the rule outranks the operator's flag
     # where they disagree, as KiCad's DRC grades it).
+    # Under --class-track-widths that is only the nets it sizes: a net with
+    # a class width of its own routes at it, as with --track-width omitted.
     for _nid, _bl in _per_layer_explicit.items():
-        if _nid not in net_layer_widths_map:
+        if _nid not in net_layer_widths_map and not (
+                class_track_widths and _nid in net_track_widths):
             net_layer_widths_map[_nid] = dict(_bl)
     if net_layer_widths_map:
         config_kwargs['net_layer_widths'] = net_layer_widths_map
@@ -4244,6 +4259,14 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     config.final_reconcile = final_reconcile
     if config.ripup_blocker_select != 'count':
         print(f"Rip-up blocker-select algorithm: {config.ripup_blocker_select}")
+    if net_priority:
+        from net_ordering import resolve_net_priorities
+        config.net_priorities = resolve_net_priorities(pcb_data, net_priority)
+        _np = sorted(config.net_priorities.items(), key=lambda kv: -kv[1])
+        print(f"Net priority: {len(_np)} net(s) prioritised (routed earlier and "
+              f"ripped later the higher they are): "
+              + ', '.join(f"{pcb_data.nets[n].name}={v}" for n, v in _np[:8])
+              + (' ...' if len(_np) > 8 else ''))
 
     # Build guide-corridor waypoints once (issue #7). These steer the per-segment
     # A* through a user-drawn polyline; empty when the feature is off / no guide.
@@ -4304,6 +4327,21 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         if len(power_nets) != len(power_nets_widths):
             raise ValueError(f"--power-nets ({len(power_nets)}) and --power-nets-widths ({len(power_nets_widths)}) must have same length")
         power_net_widths = identify_power_nets(pcb_data, power_nets, power_nets_widths)
+        if class_track_widths and power_net_widths and net_track_widths:
+            # --class-track-widths: a power net that has a class width of
+            # its own routes at the wider of it and its --power-nets-widths
+            # width. A power width is never narrowed (the power rung floors
+            # it at --track-width too): autoroute asks each rail the widest
+            # width the board asks of it, its class width among them.
+            _cls = sorted(n for n in power_net_widths if n in net_track_widths
+                          and net_track_widths[n] > power_net_widths[n] + 1e-9)
+            if _cls:
+                for _n in _cls:
+                    power_net_widths[_n] = net_track_widths[_n]
+                print(f"--class-track-widths: {len(_cls)} power net(s) route at their "
+                      f"own net-class width, wider than --power-nets-widths: "
+                      + ', '.join(pcb_data.nets[_n].name for _n in _cls
+                                  if _n in pcb_data.nets))
         if power_net_widths:
             config.power_net_widths = power_net_widths
             # #1379: the widths asked of this step are recorded so board_score
@@ -4824,6 +4862,9 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                   f"{', ...' if len(_names) > 6 else ''})")
 
     net_ids = order_pin_joins_last(net_ids)
+    # --net-priority: highest first, the strategy's order kept within a level
+    from net_ordering import order_by_priority
+    net_ids = order_by_priority(net_ids, config.net_priorities)
 
     # All nets are single-ended in this tool
     single_ended_nets = net_ids
@@ -4890,9 +4931,9 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     if _gplan is not None:
         config._global_plan = _gplan
         _gp_nets_in = list(single_ended_nets)
-        single_ended_nets = order_pin_joins_last(
+        single_ended_nets = order_by_priority(order_pin_joins_last(
             apply_plan_order(single_ended_nets, _gplan,
-                             front_ids=_direct_front_ids))
+                             front_ids=_direct_front_ids)), config.net_priorities)
         # #589 scorer dump: plan state as JSON for offline order/layer
         # evaluation; _DUMP_EXIT stops here (before swaps mutate copper)
         # so a dump run costs probe-time only.
@@ -5445,6 +5486,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         single_ended_target_swap_info=single_ended_target_swap_info,
         all_segment_modifications=all_segment_modifications,
         all_swap_vias=all_swap_vias,
+        all_swap_segments=all_swap_segments,
         total_layer_swaps=total_layer_swaps,
         net_obstacles_cache=net_obstacles_cache,
         working_obstacles=working_obstacles,
@@ -11914,6 +11956,14 @@ For differential pair routing, use route_diff.py:
                         help="Track width in mm. Default: the board's Default net-class "
                              f"track_width (sibling .kicad_pro), else {defaults.TRACK_WIDTH}. "
                              "Ignored if --impedance is specified.")
+    parser.add_argument("--class-track-widths", action="store_true",
+                        help="With --track-width: route each net of a non-Default net "
+                             "class (.kicad_pro, .kicad_dru track_width rules) at its "
+                             "OWN class width, as when --track-width is omitted; "
+                             "--track-width then sizes the Default class only, and a "
+                             "power net with a class width of its own routes at the "
+                             "wider of it and --power-nets-widths. Kept through rip-up "
+                             "and reroute. No effect with --impedance.")
     parser.add_argument("--impedance", type=float, default=None,
                         help="Target single-ended impedance in ohms (e.g., 50). Calculates track width per layer from board stackup.")
     parser.add_argument("--impedance-declare-only", action="store_true",
@@ -12191,6 +12241,14 @@ For differential pair routing, use route_diff.py:
                              "reads the actual crossing set (names the true "
                              "joint cut; falls back to count order when the "
                              "wall is static copper). Default: count.")
+    parser.add_argument("--net-priority", nargs='+', default=None, metavar='GLOB:N',
+                        help="Per-net routing priority, NET_GLOB:N with N an integer "
+                             "(default 0; a net several globs match takes the highest). "
+                             "A higher N routes earlier (the ordering strategy's order "
+                             "is kept within a level) and is ripped later: when a "
+                             "failing net's blockers are ranked, lower-priority nets "
+                             "are ripped first. Rip-up stays on for every net; "
+                             "nothing is frozen. E.g. --net-priority 'CLK*:10' 'USB_*:5'")
     parser.add_argument("--routing-clearance-margin", type=float, default=defaults.ROUTING_CLEARANCE_MARGIN,
                         help=f"Diff pairs only (a pair this run routes or restores): "
                              f"multiplier on the track-to-via distance that sets the "
@@ -12507,6 +12565,12 @@ For differential pair routing, use route_diff.py:
             parse_keep_away_rules(args.keep_away)
         except ValueError as _kae:
             parser.error(f"--keep-away: {_kae}")
+    if args.net_priority:
+        from net_ordering import parse_net_priorities
+        try:
+            parse_net_priorities(args.net_priority)
+        except ValueError as _npe:
+            parser.error(f"--net-priority: {_npe}")
     # #1253: a malformed keep_away in the board's design brief is refused
     # here too, as a usage error, before the board is parsed (the engine,
     # which reads it, would otherwise refuse it mid-run with a traceback).
@@ -12875,7 +12939,9 @@ For differential pair routing, use route_diff.py:
                 add_teardrops=args.add_teardrops,
                 collect_stats=args.stats,
                 fix_drc_settings=not args.no_fix_drc_settings,
-                defer_audits=args.defer_audits)
+                defer_audits=args.defer_audits,
+                class_track_widths=args.class_track_widths,
+                net_priority=args.net_priority)
 
     if args.preview:
         _ok, _fail, _t, _data = _preview_out

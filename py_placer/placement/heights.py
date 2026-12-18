@@ -325,7 +325,7 @@ class Cover:
             hit &= ~((p[:, 0] >= r[0]) & (p[:, 0] <= r[2]) & (p[:, 1] >= r[1]) & (p[:, 1] <= r[3]))
         return int(hit.sum()) * CELL_MM * CELL_MM
 
-    def declared_area(self, box, top, body=None) -> float:
+    def declared_area(self, box, top, body=None, angle=0.) -> float:
         """The declared body (`covers[]`) against a part: 0.0 when the part
         fits under it (its top `MARGIN_MM` under the declared underside), else
         mm^2 of the part under it -- its model cell by cell where it has one
@@ -341,20 +341,64 @@ class Cover:
             pts, hv = body
             if not len(pts):
                 return 0.0
-            inside = cells_in_rect(pts, r) & (hv + MARGIN_MM > under)
-            return int(inside.sum()) * CELL_MM * CELL_MM
+            return float(cell_overlap(pts[hv + MARGIN_MM > under], r, angle).sum())
         w = min(box[2], r[2]) - max(box[0], r[0])
         h = min(box[3], r[3]) - max(box[1], r[1])
         return w * h if w > 0 and h > 0 else 0.0
 
 
-def cells_in_rect(pts, r):
-    """Which of a body's cell centres `pts` (n, 2) lie in the local rect `r`:
-    the one test of a model being under a declared body, shared by the
-    verdict (`Cover.declared_area`) and the report (`Heights.under_declared`,
-    #1539)."""
-    return ((pts[:, 0] >= r[0]) & (pts[:, 0] <= r[2]) & (pts[:, 1] >= r[1])
-            & (pts[:, 1] <= r[3]))
+def cell_overlap(pts, r, angle=0.):
+    """Intersection areas of square height cells with a local cover rectangle.
+
+    Angle is the body cell orientation in the cover frame. A centre-only
+    test misses a tall cell straddling a cover edge (#2212). Handle grid
+    rotations analytically. Only clip boundary cells at other angles.
+    """
+    import numpy as np
+    half = CELL_MM / 2.
+    x, y = pts[:, 0], pts[:, 1]
+    theta = math.radians(angle % 90)
+    c, s = math.cos(theta), math.sin(theta)
+    extent = half * (c + s)
+    dx = np.minimum(x + extent, r[2]) - np.maximum(x - extent, r[0])
+    dy = np.minimum(y + extent, r[3]) - np.maximum(y - extent, r[1])
+    hit = (dx > 1e-10) & (dy > 1e-10)
+    if abs(c * s) < 1e-12:
+        return np.where(hit, dx * dy, 0.)
+    area = np.zeros(len(pts))
+    full = hit & (dx >= 2*extent - 1e-10) & (dy >= 2*extent - 1e-10)
+    area[full] = CELL_MM ** 2
+    corners = [((a*c-b*s)*half, (a*s+b*c)*half)
+               for a, b in ((-1,-1), (1,-1), (1,1), (-1,1))]
+    for i in np.flatnonzero(hit & ~full):
+        # Clip in cell-relative coordinates to avoid area cancellation.
+        poly = corners
+        for axis, edge, sign in ((0, r[0]-x[i], 1), (1, r[1]-y[i], 1),
+                                 (0, r[2]-x[i], -1), (1, r[3]-y[i], -1)):
+            if not poly:
+                break
+            out = []
+            prev = poly[-1]
+            for pt in poly:
+                a = (prev[axis] - edge) * sign
+                b = (pt[axis] - edge) * sign
+                if (a < 0) != (b < 0):
+                    f = a / (a - b)
+                    out.append(tuple(u + f*(v-u) for u, v in zip(prev, pt)))
+                if b >= 0:
+                    out.append(pt)
+                prev = pt
+            poly = out
+        overlap = abs(sum(a[0]*b[1] - b[0]*a[1]
+                          for a, b in zip(poly, poly[1:] + poly[:1]))) / 2
+        if overlap > 1e-12:
+            area[i] = overlap
+    return area
+
+
+def cells_in_rect(pts, r, angle=0.):
+    """Cells with positive area inside the cover, also used for least room."""
+    return cell_overlap(pts, r, angle) > 0
 
 
 def to_local(box, pose):
@@ -483,7 +527,8 @@ class Heights:
                     td = self.height(y) if y in cov.decl[3] else ty
                     meet += cov.declared_area(
                         box, math.inf if td is None else td,
-                        self._body_in(y, py, px) if bb is not None else None)
+                        self._body_in(y, py, px) if bb is not None else None,
+                        angle=px[2] - py[2])
                 # #1504: past the body's far end, the path the card goes in
                 # by passes over the part, and must clear it too
                 sw = getattr(cov.decl, 'sweep', None)
@@ -537,7 +582,7 @@ class Heights:
         top = self.height(b) if b in decl[3] else self.under_height(b)
         if b in self.bodies and top is not None and math.isfinite(top):
             pts, hv = self._body_in(b, pose_b, pose_a)
-            inside = cells_in_rect(pts, r) if len(pts) else None
+            inside = cells_in_rect(pts, r, pose_a[2] - pose_b[2]) if len(pts) else None
             if inside is None or not inside.any():
                 return None
             tall = float(hv[inside].max())

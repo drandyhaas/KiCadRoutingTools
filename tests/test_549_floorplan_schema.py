@@ -214,8 +214,9 @@ KEY_SETS = {
     # #902: one declared claim -- these two named parts, no further apart
     # than `max_mm`. `ref` is a single ref here; the brief's list form is
     # sugar that `compile_brief` expands before it reaches this schema.
+    # `weight`: a row's own multiplier on what the placer prices for it.
     '_PROXIMITY_KEYS': {'ref', 'near', 'max_mm', 'basis', 'pads',
-                        'source', 'context'} | FREE,
+                        'source', 'context', 'weight'} | FREE,
     # #959 (#997): one map per kind of question P1 refuses on.
     '_DISPOSITION_KEYS': {'rules', 'withheld', 'refs', 'contradictions'},
     # #1051: one declared row. `members` is ordered and literal.
@@ -229,7 +230,9 @@ KEY_SETS = {
     '_KEEP_AWAY_KEYS': {'rule', 'source', 'context'} | FREE,
     # #1477: two sets of parts within max_mm; a chain of such links.
     # #1819: a link's `pads`, the pads a linked part is measured from.
-    '_LINK_KEYS': {'name', 'a', 'b', 'max_mm', 'pads', 'context'} | FREE,
+    # `weight`: a link's own multiplier on its priced term.
+    '_LINK_KEYS': {'name', 'a', 'b', 'max_mm', 'pads', 'context',
+                   'weight'} | FREE,
     '_CHAIN_KEYS': {'name', 'stages', 'max_mm', 'context'} | FREE,
     # #1478: supply nets priced as rails whatever their fan-out.
     '_RAILS_KEYS': {'nets', 'context'} | FREE,
@@ -399,7 +402,7 @@ def test_an_intent_using_every_known_key_loads():
         # prose slots, and `pads` names only refs this claim mentions.
         'proximity': [{'ref': 'Y1', 'near': 'U1', 'max_mm': 2.0,
                        'basis': 'body', 'pads': {'Y1': ['1']},
-                       'note': 'n', 'source': 'brief',
+                       'note': 'n', 'source': 'brief', 'weight': 2.0,
                        'context': {'why': 'w'}}],
         # #1051. Every key on one row; `order: "pin"` needs `serves`.
         'arrays': [{'name': 'bank', 'members': ['R1', 'R2'], 'serves': 'U1',
@@ -418,7 +421,7 @@ def test_an_intent_using_every_known_key_loads():
                        'source': 'brief', 'context': {'why': 'w'}}],
         # #1477. A link and a chain of them.
         'links': [{'name': 'l', 'a': ['U3'], 'b': ['C*'], 'max_mm': 8,
-                   'pads': {'U3': ['1']},
+                   'pads': {'U3': ['1']}, 'weight': 2.0,
                    'why': 'w', 'context': {'why': 'w'}}],
         'chains': [{'name': 'c', 'stages': [['J1'], ['U3'], ['U1']],
                     'max_mm': [5, 10], 'why': 'w', 'context': {'why': 'w'}}],
