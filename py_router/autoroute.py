@@ -3017,7 +3017,8 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
         if a.get('board_rules'):
             # the board's own rules: --track-width sizes the Default class,
             # every other class routes at its own width, and a power net of
-            # such a class at its class width rather than RAIL_WIDTH
+            # such a class at its rail width (rail_width, which counts the
+            # class width already)
             b.append('--class-track-widths')
         if a['power_nets']:
             b += ['--power-nets', *[a['globs'][n] for n in a['power_nets']],

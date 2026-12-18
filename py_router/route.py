@@ -4182,8 +4182,11 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     # ...and an explicit --track-width a layer's rule window excludes is
     # clamped into it on that layer (the rule outranks the operator's flag
     # where they disagree, as KiCad's DRC grades it).
+    # Under --class-track-widths that is only the nets it sizes: a net with
+    # a class width of its own routes at it, as with --track-width omitted.
     for _nid, _bl in _per_layer_explicit.items():
-        if _nid not in net_layer_widths_map:
+        if _nid not in net_layer_widths_map and not (
+                class_track_widths and _nid in net_track_widths):
             net_layer_widths_map[_nid] = dict(_bl)
     if net_layer_widths_map:
         config_kwargs['net_layer_widths'] = net_layer_widths_map
@@ -4313,13 +4316,17 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         power_net_widths = identify_power_nets(pcb_data, power_nets, power_nets_widths)
         if class_track_widths and power_net_widths and net_track_widths:
             # --class-track-widths: a power net that has a class width of
-            # its own routes at it; --power-nets-widths sizes the rest.
-            _cls = sorted(n for n in power_net_widths if n in net_track_widths)
+            # its own routes at the wider of it and its --power-nets-widths
+            # width. A power width is never narrowed (the power rung floors
+            # it at --track-width too): autoroute asks each rail the widest
+            # width the board asks of it, its class width among them.
+            _cls = sorted(n for n in power_net_widths if n in net_track_widths
+                          and net_track_widths[n] > power_net_widths[n] + 1e-9)
             if _cls:
                 for _n in _cls:
-                    del power_net_widths[_n]
+                    power_net_widths[_n] = net_track_widths[_n]
                 print(f"--class-track-widths: {len(_cls)} power net(s) route at their "
-                      f"own net-class width, not --power-nets-widths: "
+                      f"own net-class width, wider than --power-nets-widths: "
                       + ', '.join(pcb_data.nets[_n].name for _n in _cls
                                   if _n in pcb_data.nets))
         if power_net_widths:
@@ -11937,8 +11944,8 @@ For differential pair routing, use route_diff.py:
                              "class (.kicad_pro, .kicad_dru track_width rules) at its "
                              "OWN class width, as when --track-width is omitted; "
                              "--track-width then sizes the Default class only, and a "
-                             "power net with a class width of its own routes at it "
-                             "rather than at --power-nets-widths. Kept through rip-up "
+                             "power net with a class width of its own routes at the "
+                             "wider of it and --power-nets-widths. Kept through rip-up "
                              "and reroute. No effect with --impedance.")
     parser.add_argument("--impedance", type=float, default=None,
                         help="Target single-ended impedance in ohms (e.g., 50). Calculates track width per layer from board stackup.")

@@ -1729,8 +1729,8 @@ class RoutingDialog(wx.Dialog):
             "With the Track Width override checked: every net of a non-Default "
             "net class still routes at its OWN class width (the override then "
             "sizes the Default class only), as when the override is unchecked; "
-            "a power net with a class width of its own routes at it rather than "
-            "at its power width. Kept through rip-up and reroute. "
+            "a power net with a class width of its own routes at the wider of "
+            "it and its power width. Kept through rip-up and reroute. "
             "(--class-track-widths)")
         options_inner.Add(self.class_track_widths, 0, wx.ALL, 3)
 

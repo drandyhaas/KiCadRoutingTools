@@ -18,8 +18,12 @@ WIDE has to go round SIG's lower pad.
      routes SIG straight, and routes WIDE again round SIG's lower pad -- at 0.5 mm with the flag (and SIG at 0.2), at the flag-less
      --track-width without it.
   2. A power net (--power-nets/--power-nets-widths) of the Wide class routes
-     at its class width with the flag; without it at --power-nets-widths.
+     at its class width with the flag; without it at --power-nets-widths;
+     and with the flag at --power-nets-widths where that is the wider.
   3. Both flagged boards pass check_drc and check_connected.
+  4. A .kicad_dru track_width window on the Wide class (0.4-0.6) that
+     excludes the explicit --track-width: WIDE still routes at its 0.5 mm
+     class width, as with --track-width omitted.
 
     python3 tests/test_class_track_widths_flag.py
 """
@@ -153,6 +157,30 @@ def main():
               set(w0.get('WIDE', {})) == {0.3}, str(w0))
         for tool, rc, tail in _clean(on):
             check(f'3. {tool} passes on the flagged power board', rc == 0, tail)
+        # ...and a power width wider than the class width is not narrowed
+        # (autoroute asks a rail the widest width the board asks of it,
+        # its class width among them)
+        pw = ['--power-nets', 'WIDE', '--power-nets-widths', '0.8']
+        on = os.path.join(tmp, 'pwr_wide_on.kicad_pcb')
+        _route(src, on, '--class-track-widths', *pw)
+        w = _widths(on)
+        check('...and at --power-nets-widths where that is the wider',
+              set(w.get('WIDE', {})) == {0.8}, str(w))
+
+        # 4. a .kicad_dru track_width window on the class that excludes the
+        # explicit --track-width: the class net still routes at its own
+        # class width, as with --track-width omitted (not at --track-width
+        # clamped into the window)
+        src = _write(tmp, 'dru', wide_preexisting=False)
+        with open(os.path.join(tmp, 'dru.kicad_dru'), 'w', encoding='utf-8') as fh:
+            fh.write("(version 1)\n(rule \"wide_window\" "
+                     "(condition \"A.NetClass == 'Wide'\")\n"
+                     "  (constraint track_width (min 0.4mm) (max 0.6mm)))\n")
+        on = os.path.join(tmp, 'dru_on.kicad_pcb')
+        _route(src, on, '--class-track-widths')
+        w = _widths(on)
+        check('4. a class net under a track_width rule window: its class width',
+              set(w.get('WIDE', {})) == {0.5} and set(w.get('SIG', {})) == {0.2}, str(w))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     if FAILS:
