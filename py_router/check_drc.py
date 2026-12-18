@@ -199,6 +199,25 @@ def _seg_rule_type(seg) -> str:
     return 'graphic' if getattr(seg, 'graphic', False) else 'track'
 
 
+def _grouped_types(types, groups_a, groups_b):
+    """`types` ((type_a, pad_type_a), (type_b, pad_type_b)) with each item's
+    KiCad groups (`kicad_parser.copper_groups_of`) as a third member, for the
+    scoped channel's memberOfGroup() rules; `types` itself when neither item
+    is a member of a group, so a board with no grouped copper prices every
+    pair as before."""
+    if not groups_a and not groups_b:
+        return types
+    (ta, pta), (tb, ptb) = types
+    return ((ta, pta, frozenset(groups_a)), (tb, ptb, frozenset(groups_b)))
+
+
+def _track_track(types) -> bool:
+    """Are both items of `types` tracks (`_TRACK_TRACK`, or the same with
+    their groups, `_grouped_types`)?"""
+    return types is _TRACK_TRACK or (
+        types is not None and all(t[0] == 'track' and t[1] is None for t in types))
+
+
 def _seg_pair_types(a, b):
     """Two segments' rule types for `PairRuleChannels.pair`; the shared
     `_TRACK_TRACK` when both are tracks, which a track rule (#735) tests by
@@ -294,10 +313,17 @@ class PairRuleChannels:
         still replace it, the scoped rule that set the value or None): the
         class value `base` and every layer rule, or -- where a scoped rule
         binds the two items (`types` = ((type_a, pad_type_a), (type_b,
-        pad_type_b))) -- that rule's value and only the layer rules after
-        it, by `ScopedClearanceRules.resolve_pair`."""
+        pad_type_b)), each with a third member, the item's KiCad groups, for
+        a track or a via that is a member of one: `_grouped_types`) -- that
+        rule's value and only the layer rules after it, by
+        `ScopedClearanceRules.resolve_pair`."""
         if self.scoped is not None and types is not None and net_a != net_b:
-            (ta, pta), (tb, ptb) = types
+            (ta, pta, *ga), (tb, ptb, *gb) = types
+            if ga or gb:
+                return self.scoped.resolve_pair_with_rule(
+                    net_a, ta, net_b, tb, pta, ptb, base, layer_map,
+                    groups_a=ga[0] if ga else frozenset(),
+                    groups_b=gb[0] if gb else frozenset())
             return self.scoped.resolve_pair_with_rule(net_a, ta, net_b, tb,
                                                       pta, ptb, base, layer_map)
         return base, layer_map, None
@@ -332,7 +358,8 @@ class PairRuleChannels:
 
     def pair(self, base: float, layer_map, net_a: int, type_a, pad_type_a,
              layers_a, net_b: int, type_b, pad_type_b, layers_b,
-             layer: Optional[str] = None, class_ceiling: Optional[float] = None):
+             layer: Optional[str] = None, class_ceiling: Optional[float] = None,
+             groups_a=frozenset(), groups_b=frozenset()):
         """(value, source) for two items, before a pad override: the class
         value `base`, replaced by a binding scoped rule, then by the layer
         rules standing after it -- on `layer`, else over the two items'
@@ -347,7 +374,7 @@ class PairRuleChannels:
         the clamped class carries it only below the ceiling."""
         eff, lm, rule = self.pair_rules(
             base, layer_map, net_a, net_b,
-            ((type_a, pad_type_a), (type_b, pad_type_b))
+            _grouped_types(((type_a, pad_type_a), (type_b, pad_type_b)), groups_a, groups_b)
             if type_a is not None and type_b is not None else None)
         src = None if rule is None else f"rule '{rule}'"
         if lm:
@@ -7860,7 +7887,7 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
         copper graphic is a Graphic to KiCad, so a scoped rule reads it so
         and a track rule never binds it (#1931)."""
         eff = _pair_cl(net_a, net_b, layer=layer, types=types)
-        if not _track_rules or types is not _TRACK_TRACK:
+        if not _track_rules or not _track_track(types):
             return eff, None
         coupled = (_track_names is not None
                    and nets_coupled(_track_names.get(net_a), _track_names.get(net_b)))
@@ -7934,6 +7961,17 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
     # PadClearanceModel builds and prices pad pairs through too.
     _chan, _chan_errors = PairRuleChannels.for_board(pcb_data, pcb_file, _board_copper)
     _coupled_dr, _scoped = _chan.coupled_dr, _chan.scoped
+    # a track's or a via's KiCad groups, which a scoped rule's memberOfGroup()
+    # reads (kicad_parser.copper_groups_of): asked only where the board has a
+    # group and a scoped rule to read it, so every other board prices its
+    # pairs exactly as before
+    from kicad_parser import copper_groups_of as _cg_of
+    _grp_live = bool(getattr(pcb_data, 'copper_groups', None)) and _scoped is not None
+
+    def _gt(types, item_a, item_b):
+        if not _grp_live:
+            return types
+        return _grouped_types(types, _cg_of(pcb_data, item_a), _cg_of(pcb_data, item_b))
     if not quiet:
         if 'coupled' in _chan_errors:
             print(f"  .kicad_dru: coupled-pair rules not read ({_chan_errors['coupled']})")
@@ -8167,7 +8205,9 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
             other_net, _ot,
             (getattr(other_pad, 'pad_type', None) or 'smd') if _ot == 'pad' else None,
             _pad_copper(other_pad) if (_need and other_pad is not None) else None,
-            layer=layer)
+            layer=layer,
+            groups_b=(_cg_of(pcb_data, other) if _grp_live and other is not None
+                      and other_pad is None else frozenset()))
         _cyr = None
         _o = other_pad if other_pad is not None else other
         if _cy_clr and _o is not None:
@@ -8501,7 +8541,7 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
                 continue
             checked_pairs.add(pair_key)
 
-            _types = _seg_pair_types(seg1, seg2)
+            _types = _gt(_seg_pair_types(seg1, seg2), seg1, seg2)
             _eff, _trule = _track_pair_cl(net1, net2, layer=seg1.layer, types=_types)
             _cv = _coupled_cl(net1, net2, 'track', 'track', (seg1.layer,))
             if _cv is not None:
@@ -8752,7 +8792,8 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
                     continue
 
                 _eff = _pair_cl(via_net, seg_net, layer=seg.layer,
-                                types=(('via', None), (_seg_rule_type(seg), None)))
+                                types=_gt((('via', None), (_seg_rule_type(seg), None)),
+                                          via, seg))
                 _cv = _coupled_cl(via_net, seg_net, 'via', 'track', (seg.layer,))
                 if _cv is not None:
                     _eff = _cv
@@ -8832,7 +8873,7 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
                     if not _sh.contains(_v.x, _v.y):
                         continue
                     _eff = _pair_cl(_v.net_id, _sh.net_id, layer=_sh.layer,
-                                    types=(('via', None), ('graphic', None)))
+                                    types=_gt((('via', None), ('graphic', None)), _v, None))
                     _r = (_v.size or 0.0) / 2.0
                     _bd = _sh.boundary_distance(_v.x, _v.y)
                     if _bd < _r + _hw + _eff - clearance_margin:
@@ -8922,7 +8963,8 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
                 if _pin is None:
                     continue
                 _eff, _trule = _track_pair_cl(_t.net_id, _sh.net_id, layer=_sh.layer,
-                                              types=(('track', None), ('graphic', None)))
+                                              types=_gt((('track', None), ('graphic', None)),
+                                                        _t, None))
                 if any(check_segment_overlap(_t, _m, _eff, clearance_margin)[0]
                        for _m in _sh.members):
                     continue        # the stroke test reached it (flagged or waived)
@@ -8974,7 +9016,8 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
             if _l1 and _l2 and not (_l1 & _l2):
                 continue
 
-            _eff = (apply_layer_rules(*_pair_rules(net1, net2, (('via', None), ('via', None))),
+            _eff = (apply_layer_rules(*_pair_rules(net1, net2, _gt((('via', None), ('via', None)),
+                                                                   via1, via2)),
                                       stack=True)
                     if net1 != net2 else _stack_cl(clearance))
             _cv = _coupled_cl(net1, net2, 'via', 'via', _board_copper)
