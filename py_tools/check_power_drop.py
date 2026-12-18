@@ -144,6 +144,11 @@ def main(argv=None) -> int:
         for pour in r['pours']:
             print(f"    pour {pour['layer']}: solved on {pour['cells']} cell(s) of "
                   f"{pour['mesh_mm']:g} mm, {pour['sheet_mohm_per_sq']:g} mOhm/sq")
+            if pour['sheet_index'] in r['unrated_pour_sheets']:
+                print(f"    UNRATED sheet {pour['sheet_index']} on {pour['layer']}, "
+                      f"mesh origin {pour['mesh_origin_mm']} mm, "
+                      f"{pour['terminal_inflow_a']:.6g} A terminal inflow. "
+                      "Overloads count tracks and vias only.")
         for note in r['not_modelled']:
             print(f"    NOT IN THE SOLVE: {note}")
     if not rep['complete']:
