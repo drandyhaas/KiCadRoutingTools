@@ -120,6 +120,10 @@ def _dedup_max(out: np.ndarray) -> np.ndarray:
     return out[keep]
 
 
+#: Coordinate types the batched carve evaluates in float64 arrays: their
+#: arithmetic is IEEE double, as numpy's is.
+_PLAIN = frozenset((float, int, np.float64))
+
 #: One fragility row (layer, gx, gy, cost: four int32) as a single item.
 _ROW16 = np.dtype((np.void, 16))
 
@@ -398,26 +402,100 @@ class FragilityField:
                 vias[k].append(v)
         return segs, vias
 
+    def _carve_centres(self, cand_s, cand_v):
+        """Disc centres (radius, grid j, grid i) of every stamp the per-step
+        carve makes: one per grid step along each segment, one per via.
+
+        The step points are the per-step loop's own expressions, evaluated in
+        float64 arrays: `start + (end - start) * t / n`, then
+        `round(x * inv_step)` as `np.rint` (both round half to even). numpy
+        performs the same IEEE operations in the same order, so every centre
+        is bit-identical to the loop's `to_grid`. A segment whose coordinates
+        are not plain floats/ints, a non-finite point, or a coord whose
+        `to_grid` is not GridCoord's takes the loop itself."""
+        step = self.coord.grid_step
+        carve_r = self.carve_r_mm
+        rs, js, iis = [], [], []
+        vec = type(self.coord).to_grid is GridCoord.to_grid
+        sx_l, dx_l, sy_l, dy_l, n_l, r_l = [], [], [], [], [], []
+        for s in cand_s:
+            r = max(1, int(round((s.width / 2.0 + carve_r) / step)))
+            n = max(1, int(math.hypot(s.end_x - s.start_x,
+                                      s.end_y - s.start_y) / step))
+            sx, ex, sy, ey = s.start_x, s.end_x, s.start_y, s.end_y
+            if vec and (type(sx) in _PLAIN and type(ex) in _PLAIN
+                        and type(sy) in _PLAIN and type(ey) in _PLAIN):
+                sx_l.append(sx); dx_l.append(ex - sx)
+                sy_l.append(sy); dy_l.append(ey - sy)
+                n_l.append(n); r_l.append(r)
+                continue
+            for t in range(n + 1):
+                x = sx + (ex - sx) * t / n
+                y = sy + (ey - sy) * t / n
+                gi, gj = self.coord.to_grid(x, y)
+                rs.append(r); js.append(gj); iis.append(gi)
+        for v in cand_v:
+            r = max(1, int(round((v.size / 2.0 + carve_r) / step)))
+            gi, gj = self.coord.to_grid(v.x, v.y)
+            rs.append(r); js.append(gj); iis.append(gi)
+        R = np.array(rs, dtype=np.int64)
+        J = np.array(js, dtype=np.int64)
+        I = np.array(iis, dtype=np.int64)
+        if n_l:
+            n_a = np.array(n_l, dtype=np.int64)
+            cnt = n_a + 1
+            seg = np.repeat(np.arange(len(n_l)), cnt)
+            first = np.cumsum(cnt) - cnt
+            t = np.arange(int(cnt.sum()), dtype=np.int64) - first[seg]
+            na = n_a[seg]
+            x = np.array(sx_l, dtype=np.float64)[seg] + np.array(
+                dx_l, dtype=np.float64)[seg] * t / na
+            y = np.array(sy_l, dtype=np.float64)[seg] + np.array(
+                dy_l, dtype=np.float64)[seg] * t / na
+            gx = np.rint(x * self.coord.inv_step)
+            gy = np.rint(y * self.coord.inv_step)
+            if not (np.isfinite(gx).all() and np.isfinite(gy).all()):
+                raise ValueError('non-finite carve point')
+            R = np.concatenate([R, np.array(r_l, dtype=np.int64)[seg]])
+            J = np.concatenate([J, gy.astype(np.int64)])
+            I = np.concatenate([I, gx.astype(np.int64)])
+        return R, J, I
+
     def _carve_window(self, st, wj0, wj1, wi0, wi1, cand_s, cand_v):
         """Rebuild st.mask in the window from orig minus ALL foreign copper
         (segments on the pour's layer + via barrels) intersecting it: the
         segments `cand_s` and vias `cand_v` `_carve_candidates` found for it.
-        Idempotent: pre-existing copper is already a hole in orig."""
-        step = self.coord.grid_step
+        Idempotent: pre-existing copper is already a hole in orig.
+
+        Every disc (`_carve_centres`) clears cells, and clearing commutes and
+        is idempotent, so the discs are stamped in one batch: centres deduped
+        per radius, those whose disc misses the window dropped, and every
+        covered cell set in one hole raster padded by the largest diameter;
+        the window then keeps orig AND NOT hole -- the cells the
+        disc-by-disc `win &= ~disc` stamps would have kept."""
         win = st.orig[wj0:wj1, wi0:wi1].copy()
-        for s in cand_s:
-            r = max(1, int(round((s.width / 2.0 + self.carve_r_mm) / step)))
-            n = max(1, int(math.hypot(s.end_x - s.start_x,
-                                      s.end_y - s.start_y) / step))
-            for t in range(n + 1):
-                x = s.start_x + (s.end_x - s.start_x) * t / n
-                y = s.start_y + (s.end_y - s.start_y) * t / n
-                gi, gj = self.coord.to_grid(x, y)
-                self._stamp_disc(win, gj - st.gy0 - wj0, gi - st.gx0 - wi0, r)
-        for v in cand_v:
-            r = max(1, int(round((v.size / 2.0 + self.carve_r_mm) / step)))
-            gi, gj = self.coord.to_grid(v.x, v.y)
-            self._stamp_disc(win, gj - st.gy0 - wj0, gi - st.gx0 - wi0, r)
+        if cand_s or cand_v:
+            R, J, I = self._carve_centres(cand_s, cand_v)
+            J -= st.gy0 + wj0
+            I -= st.gx0 + wi0
+            H, W = win.shape
+            # a disc reaches the window only from centres within r of it
+            hit = (J >= -R) & (J < H + R) & (I >= -R) & (I < W + R)
+            if hit.any():
+                R, J, I = R[hit], J[hit], I[hit]
+                pad = 2 * int(R.max())
+                Wp = W + 2 * pad
+                hole = np.zeros((H + 2 * pad, Wp), dtype=bool)
+                flat = hole.reshape(-1)
+                for r in np.unique(R).tolist():
+                    sel = R == r
+                    base = np.unique((J[sel] + pad) * Wp + (I[sel] + pad))
+                    dj, di = np.nonzero(self._disc(r))
+                    off = (dj - r) * Wp + (di - r)
+                    chunk = max(1, (1 << 21) // len(off))
+                    for c in range(0, len(base), chunk):
+                        flat[(base[c:c + chunk, None] + off[None, :]).reshape(-1)] = True
+                win &= ~hole[pad:pad + H, pad:pad + W]
         st.mask[wj0:wj1, wi0:wi1] = win
 
     def _regen_rows(self, st):
@@ -446,39 +524,44 @@ class FragilityField:
         its window and refresh writes st.dist only inside the write window, so
         nothing outside moved. `_regen_rows` reads st.dist, so the caller
         passes the COMPUTE window (mask window plus the erosion depth margin).
-        """
+
+        The result is the kept old rows, then the window's rows in row-major
+        order, written straight into one array (no column stack, no
+        concatenate). Rows are always the (N, 4) int32 quads `_regen_rows`
+        and the batch-start build make."""
         sub_mask = st.mask[wj0:wj1, wi0:wi1]
         sub_dist = st.dist[wj0:wj1, wi0:wi1]
         emitted = sub_mask & (sub_dist > 0)
         jj, ii = np.nonzero(emitted)
-        if len(jj):
-            frag = 1.0 - (sub_dist[jj, ii].astype(np.float64) - 1) / self.depth
-            costs = np.maximum(1, (frag * self.cell_cost
-                                    * fragility_layer_scale(
-                                        st.layer, st.net_name)).astype(np.int32))
-            new = np.column_stack([
-                np.full(len(jj), st.li, dtype=np.int32),
-                (ii + wi0 + st.gx0).astype(np.int32),
-                (jj + wj0 + st.gy0).astype(np.int32),
-                costs,
-            ])
-        else:
-            new = None
+        nn = len(jj)
         old = st.rows
         if old is None or len(old) == 0:
-            st.rows = new
-            return
-        gx_lo, gx_hi = st.gx0 + wi0, st.gx0 + wi1
-        gy_lo, gy_hi = st.gy0 + wj0, st.gy0 + wj1
-        keep = ~((old[:, 2] >= gy_lo) & (old[:, 2] < gy_hi)
-                 & (old[:, 1] >= gx_lo) & (old[:, 1] < gx_hi))
-        kept = _rows_kept(old, keep)
-        if new is None:
-            st.rows = kept
-        elif len(kept):
-            st.rows = np.concatenate([kept, new])
+            keep, nk = None, 0
+            if nn == 0:
+                st.rows = None
+                return
         else:
-            st.rows = new
+            gx_lo, gy_lo = st.gx0 + wi0, st.gy0 + wj0
+            # lo <= v < hi as one unsigned compare: v - lo wraps past hi
+            # when v < lo (grid values are far inside int32)
+            keep = ~(((old[:, 2] - np.int32(gy_lo)).view(np.uint32)
+                      < np.uint32(wj1 - wj0))
+                     & ((old[:, 1] - np.int32(gx_lo)).view(np.uint32)
+                        < np.uint32(wi1 - wi0)))
+            nk = int(np.count_nonzero(keep))
+        out = np.empty((nk + nn, 4), dtype=np.int32)
+        if nk:
+            out[:nk] = _rows_kept(old, keep)
+        if nn:
+            frag = 1.0 - (sub_dist[jj, ii].astype(np.float64) - 1) / self.depth
+            new = out[nk:]
+            new[:, 0] = st.li
+            np.add(ii, wi0 + st.gx0, out=new[:, 1], casting='unsafe')
+            np.add(jj, wj0 + st.gy0, out=new[:, 2], casting='unsafe')
+            new[:, 3] = np.maximum(1, (frag * self.cell_cost
+                                       * fragility_layer_scale(
+                                           st.layer, st.net_name)).astype(np.int32))
+        st.rows = out
 
     def refresh(self, pcb_data, segments, vias):
         """Copper changed (commit, rip, or restore): re-carve + re-erode the

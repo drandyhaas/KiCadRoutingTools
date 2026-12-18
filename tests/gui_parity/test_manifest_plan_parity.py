@@ -89,6 +89,7 @@ BOOL_FLAGS = {
     '--no-gnd-vias': 'no_gnd_vias', '--rip-blocker-nets': 'rip_blocker_nets',
     '--keep-input-copper': 'keep_input_copper',
     '--defer-audits': 'defer_audits',
+    '--class-track-widths': 'class_track_widths',
     # #860 follow-up: qfn_fanout's under-pad via-in-pad opt-in, which #846 made
     # consequential and which reached the GUI through nothing -- unregistered in
     # manifest_to_plan, so a recorded manifest replayed the step without it.
@@ -889,6 +890,8 @@ _SAME_AS_ROUTE = ('--debug-lines', '--debug-memory', '--enable-used-layers',
                   '--schematic-dir', '--strict-sizes', '--verbose')
 
 DIFF_CLI_ONLY = {f: ROUTE_CLI_ONLY[f] for f in _SAME_AS_ROUTE}
+DIFF_CLI_ONLY['--preserve-passing'] = (
+    "compares two saved projects and publishes a file set. The converter refuses it.")
 # KNOWN GAPS (route_diff.py). EMPTY: --diff-pair-centerline-setback left when
 # it got its converter row, its alias and its reset line.
 DIFF_KNOWN_GAPS = {}
@@ -947,6 +950,16 @@ LATTICE_CLI_ONLY = {
 QFN_CLI_ONLY = {f: ROUTE_CLI_ONLY[f] for f in ('--enable-used-layers',
                                                '--keep-thermal', '--output',
                                                '--strict-sizes')}
+QFN_KNOWN_GAPS = {
+    '--method': "qfn_fanout's method (auto | stubs | lattice: the part's "
+                "lattice with the stub fanout as its backup part by part) "
+                "converts to qfn_method, which no Fanout-tab control reads: the "
+                "QFN panel's 'Lattice fanout' option runs awx/qfn_lattice.py "
+                "instead, with no stub backup. A GUI run takes the engine's "
+                "default (lattice_method.DEFAULT_METHOD, auto, as the CLI's "
+                "omitted --method does), or the KICAD_QFN_METHOD knob, which "
+                "the engine reads on both fronts",
+}
 # (--layer left this list when the QFN panel got its escape-layer choice: item
 # 0 is the part's mounted layer, the CLI's omitted flag, which is all the
 # panel could route on before.)
@@ -981,7 +994,7 @@ FLAG_COVERAGE = {
         action='fanout',
         probe=['python3', 'py_router/qfn_fanout.py', 'in.kicad_pcb',
                'out.kicad_pcb', '--component', 'U1', '--nets', 'PROBE_NET'],
-        cli_only=QFN_CLI_ONLY, known_gaps={}, reset_gaps={}),
+        cli_only=QFN_CLI_ONLY, known_gaps=QFN_KNOWN_GAPS, reset_gaps={}),
     'route_bus.py': dict(
         action='bus',
         probe=['python3', 'awx/route_bus.py', 'in.kicad_pcb', 'out.kicad_pcb',
@@ -1990,6 +2003,10 @@ _POST_PARSE_WITNESSES = (
      '--force-reroute --nets X_P X_N', None),
     ('_keep_away', 'route.py a.kicad_pcb b.kicad_pcb --nets X --keep-away A:B:x',
      '--keep-away'),
+    ('_net_priority', 'route.py a.kicad_pcb b.kicad_pcb --nets X --net-priority CLK',
+     '--net-priority'),
+    ('_net_priority', 'route.py a.kicad_pcb b.kicad_pcb --nets X --net-priority CLK*:3',
+     None),
     ('_route_force_reroute_unscoped', 'route.py a.kicad_pcb b.kicad_pcb '
      '--force-reroute', 'explicit net scope'),
     ('_route_force_reroute_unscoped', 'route.py a.kicad_pcb b.kicad_pcb '

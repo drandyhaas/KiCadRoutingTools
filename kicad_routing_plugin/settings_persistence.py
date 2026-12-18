@@ -109,6 +109,7 @@ def get_dialog_settings(dialog):
         'track_proximity_distance': dialog.track_proximity_distance.GetValue(),
         'track_proximity_cost': dialog.track_proximity_cost.GetValue(),
         'keep_away': dialog.keep_away.GetValue(),
+        'net_priority': dialog.net_priority.GetValue(),
         'net_clearances_path': dialog.net_clearances_path.GetValue(),
         'keep_away_free': dialog.keep_away_free.GetValue(),
         'keep_away_cost': dialog.keep_away_cost.GetValue(),
@@ -136,6 +137,7 @@ def get_dialog_settings(dialog):
         'mps_reverse_rounds': dialog.mps_reverse_rounds.GetValue(),
         'mps_layer_swap': dialog.mps_layer_swap.GetValue(),
         'keep_input_copper': dialog.keep_input_copper.GetValue(),
+        'class_track_widths': dialog.class_track_widths.GetValue(),
         'smoothing': dialog.smoothing.GetValue(),
         'force_reroute': dialog.force_reroute.GetValue(),
         'mps_segment_intersection': dialog.mps_segment_intersection.GetValue(),
@@ -287,6 +289,7 @@ def get_dialog_settings(dialog):
         'planes_min_thickness': dialog.planes_tab.create_options.min_thickness.GetValue(),
         'planes_plane_max_iterations': dialog.planes_tab.create_options.plane_max_iterations.GetValue(),
         'planes_voronoi_seed_interval': dialog.planes_tab.create_options.voronoi_seed_interval.GetValue(),
+        'planes_thermal_pad_min': dialog.planes_tab.create_options.thermal_pad_min.GetValue(),
         # Repair mode options
 
         # AI tab settings (issue #40; backend selection #503). Model/effort
@@ -487,6 +490,8 @@ def restore_dialog_settings(dialog, settings):
         dialog.track_proximity_cost.SetValue(settings['track_proximity_cost'])
     if 'keep_away' in settings:
         dialog.keep_away.SetValue(settings['keep_away'])
+    if 'net_priority' in settings:
+        dialog.net_priority.SetValue(settings['net_priority'])
     if 'net_clearances_path' in settings:
         dialog.net_clearances_path.SetValue(settings['net_clearances_path'])
     if 'keep_away_free' in settings:
@@ -542,6 +547,8 @@ def restore_dialog_settings(dialog, settings):
         dialog.mps_layer_swap.SetValue(settings['mps_layer_swap'])
     if 'keep_input_copper' in settings:
         dialog.keep_input_copper.SetValue(settings['keep_input_copper'])
+    if 'class_track_widths' in settings:
+        dialog.class_track_widths.SetValue(settings['class_track_widths'])
     if 'smoothing' in settings:
         dialog.smoothing.SetValue(settings['smoothing'])
     if 'force_reroute' in settings:
@@ -876,6 +883,9 @@ def restore_dialog_settings(dialog, settings):
     if 'planes_voronoi_seed_interval' in settings:
         dialog.planes_tab.create_options.voronoi_seed_interval.SetValue(
             settings['planes_voronoi_seed_interval'])
+    if 'planes_thermal_pad_min' in settings:
+        dialog.planes_tab.create_options.thermal_pad_min.SetValue(
+            settings['planes_thermal_pad_min'])
     # Repair mode options
 
     # Restore AI tab backend/model/effort (issue #40; #503). Per-backend

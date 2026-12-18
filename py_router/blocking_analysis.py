@@ -584,6 +584,14 @@ def rank_blockers(results, algo: str = 'count',
         results.sort(key=key, reverse=True)
     else:
         results.sort(key=_count_sort_key, reverse=True)
+    # --net-priority: a lower-priority blocker is ripped before a higher one
+    # (a stable sort, so the algorithm's order holds within a priority, and
+    # a validator-named blocker still leads). Every candidate stays a
+    # candidate: priority biases the rip, it never forbids one.
+    prio = getattr(config, 'net_priorities', None)
+    if prio:
+        results.sort(key=lambda x: (0 if getattr(x, 'validator_named', False) else 1,
+                                    prio.get(x.net_id, 0)))
 
 
 def mincut_probe_order(pcb_data, config, working_obstacles, net_id,

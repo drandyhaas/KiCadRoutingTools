@@ -354,10 +354,15 @@ Either way the router tries the other direction when the first fails; the option
 
 ## After the Strategy
 
-On `route.py`, two reorders are applied on top of every strategy, in this order:
+On `route.py`, up to three reorders are applied on top of every strategy, in this order:
 
 1. **Direct-first (#472).** Nets with a bare BGA ball (a ball of the net with no stub or via on it, the fanout-deferred direct-route class) move to the front, keeping their relative order, so their short surface lanes are claimed before long nets and bus corridors contend for the space. Inert on a board whose balls all carry escape copper. `KICAD_DIRECT_FIRST=0` disables it.
 2. **Bus-first.** Under `--bus` or `--ordering bus`, detected bus groups move to the very front, each middle-out ([Bus Routing](bus-routing.md#routing-order-bus-groups-first-middle-out)).
+3. **Net priority.** `--net-priority GLOB:N ...` (GUI: *Net Priority* on the Advanced tab) gives the nets a glob names an integer priority (default 0; a net several globs match takes the highest). The order is stable-sorted highest first, so within one priority the order above is kept, and it is applied again after the `KICAD_GLOBAL_PLAN` reorder. The same priority biases rip-up: a failing net's blockers are ranked lower priority first ([Rip-Up and Reroute](rip-up-reroute.md#blocker-selection-algorithms)). It is a bias inside the one flow, not a stage: every net stays rippable and nothing is frozen.
+
+```bash
+python3 py_router/route.py in.kicad_pcb out.kicad_pcb --nets '*' --net-priority 'CLK*:10' 'USB_*:5'
+```
 
 ## Performance Notes
 

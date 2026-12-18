@@ -18,7 +18,8 @@ it stays out. Every routed pair the record leaves out is a row of
 Rows:
   1. end to end, the haasoscope test chain's fanned-out board
      (`routed_output`), its 13 `*lvds_rx1_*` pairs on three of its layers
-     (F.Cu, In1.Cu, In2.Cu): the fallback really ran
+     (F.Cu, In1.Cu, In2.Cu), its copy's solder masks left out (#2163
+     narrows the widths until the bank couples cleanly): the fallback really ran
      (`[least self-graze; no clean layer]`, on two of them), both members
      of every such pair that shipped are recorded `diff-pair` (one that took
      it and then failed has nothing to record), and
@@ -174,6 +175,21 @@ def end_to_end():
                           ('in.kicad_pcb', 'hs.kicad_pcb', 'hs.json'))
         check(PY + [tool('copy_board.py'), evidence(BOARD, 'the bundled board'), board],
               accept=True)
+        # #2163: the stackup's solder mask narrows the 100-ohm pair widths
+        # enough that this bank couples cleanly on its three layers and the
+        # fallback never runs. The witness is the bank crowded at the widths of
+        # a stackup with no mask, so the copy's masks lose their thickness
+        # (a mask with none is left out of the impedance model).
+        with open(board, encoding='utf-8', newline='') as fh:
+            text = fh.read()
+        bare, n_masks = re.subn(r'(\(layer "[FB]\.Mask"\s*\(type "[^"]*"\)\s*)'
+                                r'\(thickness [0-9.]+\)', r'\1', text)
+        if n_masks != 2:
+            print(f"  [BROKEN TEST] expected the bundled board's two solder masks, "
+                  f"found {n_masks}: the witness's widths are not the ones it was built at")
+            return False
+        with open(board, 'w', encoding='utf-8', newline='') as fh:
+            fh.write(bare)
         r = check(PY + [tool('route_diff.py'), board, out,
                         '--nets', '*lvds_rx1_*', '--swappable-nets', '*lvds_rx1_*',
                         '--impedance', '100', '--proximity-heuristic-factor', '0.0',

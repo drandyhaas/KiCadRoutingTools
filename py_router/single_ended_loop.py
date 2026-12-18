@@ -677,8 +677,10 @@ def route_single_ended_nets(
 
             # #1405: a reversible part's doubled pins can read as a bus;
             # their joins still route after every named net
-            from net_ordering import order_pin_joins_last
-            single_ended_nets = order_pin_joins_last(reordered_nets)
+            from net_ordering import order_pin_joins_last, order_by_priority
+            single_ended_nets = order_by_priority(
+                order_pin_joins_last(reordered_nets),
+                getattr(config, 'net_priorities', None))
             print()
 
             # Reroute-attraction transport: the reroute loop runs far from
@@ -933,7 +935,8 @@ def route_single_ended_nets(
                 from pcb_modification import trim_net_stub_debris
                 _td_s, _td_v = trim_net_stub_debris(
                     pcb_data, net_id, result, config,
-                    swap_vias=getattr(state, 'all_swap_vias', None))
+                    swap_vias=getattr(state, 'all_swap_vias', None),
+                    swap_segments=getattr(state, 'all_swap_segments', None))
                 if _td_s or _td_v:
                     print(f"    stub-debris trim: {_td_s} unused stub "
                           f"segment(s), {_td_v} dangling via(s) freed")
@@ -1455,7 +1458,9 @@ def route_single_ended_nets(
                                 _td_s, _td_v = trim_net_stub_debris(
                                     pcb_data, net_id, retry_result, config,
                                     swap_vias=getattr(state, 'all_swap_vias',
-                                                      None))
+                                                      None),
+                                    swap_segments=getattr(
+                                        state, 'all_swap_segments', None))
                                 if _td_s or _td_v:
                                     print(f"    stub-debris trim: {_td_s} unused "
                                           f"stub segment(s), {_td_v} dangling "

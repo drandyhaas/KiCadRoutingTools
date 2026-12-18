@@ -21,6 +21,12 @@ if _PY_ROUTER not in sys.path:
     sys.path.insert(0, _PY_ROUTER)
 from headless_plan import exit_main_loop  # noqa: E402
 
+# A headless gate's wx app has no window to be visible, so macOS App-Naps it and
+# its engine runs at a fraction of its speed (kicad_routing_plugin/app_nap.py:
+# 113 s against 45 s measured): one activity for the gate's whole process.
+from headless_plan import hold_app_awake  # noqa: E402
+hold_app_awake()
+
 
 def run_until(pred, timeout_s, poll_ms=50):
     """Run wx's MainLoop until `pred()` holds or `timeout_s` passes.
