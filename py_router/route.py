@@ -411,6 +411,7 @@ def _emit_summary_min(gate_report: Optional[dict] = None,
                       pour_cuts: Optional[list] = None,
                       pad_contacts: Optional[list] = None,
                       pad_grazes: Optional[list] = None,
+                      forced_contacts: Optional[list] = None,
                       deferred_audits: Optional[list] = None,
                       deferred_owed: Optional[list] = None) -> None:
     """Print the ONE compact verdict line for an outermost run.
@@ -462,6 +463,10 @@ def _emit_summary_min(gate_report: Optional[dict] = None,
         if pad_grazes:
             # #1681: the pads it ships foreign copper inside the clearance of.
             _min['pad_grazes'] = sorted({c['pad'] for c in pad_grazes})
+        if forced_contacts:
+            # the pads it reaches through part copper that covers them (check_drc.forced_pad_windows): KiCad
+            # reports each, the footprint forces it
+            _min['forced_contacts'] = sorted({c['pad'] for c in forced_contacts})
         if deferred_audits:
             # --defer-audits: NOT run on this step's board; a later step's.
             _min['deferred_audits'] = list(deferred_audits)
@@ -11106,8 +11111,9 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     # pass laid after the rip. Measured at the floor the writeback stores.
     # Report-only; keys absent when there is none.
     _pad_contacts_left = _pad_grazes_left = _shipped_pcl = None
+    _forced_left = None
     if final_reconcile and not _ckpt_stop and not _deferring:
-        from pad_contact import audit_shipped
+        from pad_contact import audit_shipped, audit_forced
         _rd_pcl = locals().get('results_data')
         _pcl_floor = __import__('clearance_ledger').effective(clearance)
         if return_results and _rd_pcl is not None:
@@ -11118,12 +11124,17 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                 area=getattr(config, 'area_clearance', None))
             _rd_pcl['pad_contacts'] = _pad_contacts_left
             _rd_pcl['pad_grazes'] = _pad_grazes_left
+            # (the contacts a part's own copper forces, check_drc.forced_pad_windows: disclosed, both fronts)
+            _forced_left = audit_forced(pcb_data, [s for _l in _pcl_s.values() for s in _l],
+                                        [v for _l in _pcl_v.values() for v in _l])
+            _rd_pcl['forced_contacts'] = _forced_left
         elif output_file and os.path.isfile(output_file):
             from kicad_parser import parse_kicad_pcb as _pk_pcl
             _shipped_pcl = _pk_pcl(output_file)
             _pad_contacts_left, _pad_grazes_left = audit_shipped(
                 _shipped_pcl, clearance=_pcl_floor,
                 area=getattr(config, 'area_clearance', None))
+            _forced_left = audit_forced(_shipped_pcl)
 
     # #1896: how many plane-net pads each tap via serves, on the board this
     # run ships -- every via a pad of a net the plane finalize served reaches
@@ -11242,6 +11253,9 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                 _merged['pad_contacts'] = _pad_contacts_left
             if _merged is not None and _pad_grazes_left:
                 _merged['pad_grazes'] = _pad_grazes_left
+            # ...and the contacts a part's own copper forces (check_drc.forced_pad_windows)
+            if _merged is not None and _forced_left:
+                _merged['forced_contacts'] = _forced_left
             # Likewise the net-filtered keep-out audit of the shipped board.
             if _merged is not None and _nk_shipped is not None:
                 _merged['net_keepouts'] = _nk_shipped
@@ -11727,6 +11741,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         _emit_summary_min(_gate_report, pour_cuts=_pour_cuts,
                           pad_contacts=_pad_contacts_left,
                           pad_grazes=_pad_grazes_left,
+                          forced_contacts=_forced_left,
                           deferred_audits=_deferred,
                           deferred_owed=(_owed_doc or {}).get('still_owed'))
 
