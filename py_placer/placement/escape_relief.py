@@ -174,7 +174,8 @@ def _probe(args, board, f, before, rules, offset, folder):
                    for ext in ('.kicad_pcb', *SIBLING_EXTS)):
             break
         suffix += 1
-    replay = shlex.join(['python3', 'py_placer/place_pose.py', str(src), str(dest), *flags])
+    replay = shlex.join(['python3', str(ROOT / 'py_placer/place_pose.py'), str(src), str(dest),
+                         *flags])
     return dict(row, eligible=True, replay=replay)
 
 

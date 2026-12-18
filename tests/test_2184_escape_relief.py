@@ -54,7 +54,8 @@ def test_recovery():
         cmd = shlex.split(good['replay'])
         out = Path(cmd[3])
         assert out == Path(tmp).absolute() / 'grid-relief-2.kicad_pcb' and not out.exists()
-        check([sys.executable, *cmd[1:]], accept=True)
+        # The replay must not depend on the caller's working directory.
+        check([sys.executable, *cmd[1:]], accept=True, cwd=tmp)
         assert grid_test.parse_kicad_pcb(str(out)).footprints['C1'].x == 10.8
         assert src.read_bytes() == before
 
