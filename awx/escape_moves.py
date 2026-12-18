@@ -53,6 +53,8 @@ class Grid:
     row: bool = False               # a ROW PART (row_part): its pads in rows round its edge
     out: Optional[str] = None       # a ONE-ROW part's face: away from its body (grid_of)
     outs: Optional[dict] = None     # a SERIES PART's way out, per pad number: away from its other pad (grid_of)
+    pins: Optional[dict] = None     # a ROW PART's pins by the face their row stands on (row_face): {face: their places
+                                    # along it, sorted} -- the lines a run on another layer passes that row on
 
 
 @dataclass
@@ -228,6 +230,9 @@ class Inward:
     along_pitch: float = 0.0        # ...their pitch: the exits' (the route plans lanes no closer at their ends)
     turned: bool = False            # a ONE-ROW part turned from the source (turned_from): its strip runs into its body,
                                     # and a pad a via fits in takes one
+    pair_lines: Sequence[float] = ()  # further lines ALONG the strip, each a coordinate across the rows, placed from the
+                                    # board's rules where a lane of one kind passes the other row's stubs of another
+                                    # (fanout_from_plan.row_pair_lines): offered beside the lanes `along` lays
 
 
 TURNED_COS = -0.3              # a one-row part is TURNED FROM a point past this cosine (the point clearly behind it)
@@ -386,10 +391,16 @@ def grid_of(footprint, pcb=None) -> Grid:
                 out = (('left', 'right'), ('up', 'down'))[ax][0 if body > line else 1]
             else:
                 out = _edge_out(footprint, pcb, ax)
-        return Grid(xs, ys, pitch, pitch, (min(p.global_x - p.size_x / 2 for p in rows),
-                                           min(p.global_y - p.size_y / 2 for p in rows),
-                                           max(p.global_x + p.size_x / 2 for p in rows),
-                                           max(p.global_y + p.size_y / 2 for p in rows)), row=True, out=out)
+        g = Grid(xs, ys, pitch, pitch, (min(p.global_x - p.size_x / 2 for p in rows),
+                                        min(p.global_y - p.size_y / 2 for p in rows),
+                                        max(p.global_x + p.size_x / 2 for p in rows),
+                                        max(p.global_y + p.size_y / 2 for p in rows)), row=True, out=out)
+        pins = {}
+        for p in rows:
+            f = row_face(p, g)
+            pins.setdefault(f, []).append(p.global_y if DIRS[f][0] else p.global_x)
+        g.pins = {f: sorted(v) for f, v in pins.items()}
+        return g
     two = _series_pads(footprint)
     if two is not None:
         # a SERIES PART (a coupling capacitor of a row of them, route_bus.small_rows): each pad a one-pad row whose
@@ -428,15 +439,39 @@ LAYERS = ('F.Cu', 'B.Cu')
 # can take them from here instead of keeping its own copy
 
 
+def row_face(pad, grid: Grid) -> str:
+    """the face a ROW PART's pad leaves by: straight along its own length, out of the face its row stands on -- a
+    series part's pad away from its other pad (grid.outs), a one-row part's away from its body (grid.out)"""
+    if grid.outs and pad.pad_number in grid.outs:
+        return grid.outs[pad.pad_number]
+    if grid.out:
+        return grid.out
+    x0, y0, x1, y1 = grid.bbox
+    if pad.size_x >= pad.size_y:
+        return 'left' if pad.global_x - x0 <= x1 - pad.global_x else 'right'
+    return 'up' if pad.global_y - y0 <= y1 - pad.global_y else 'down'
+
+
 def _row_inward(pad, grid: Grid, d: str, home: str, others: Sequence[str], clear, via_clear, net: str,
                 iw: Inward, edge) -> List[Move]:
     """A ROW PART pad's berths with a via INSIDE the part (Inward): the via in the strip behind the pad's row, its
     own half of the strip (to the part's middle across the rows), in `iw.columns` columns a via's room apart and up to
-    `iw.spread` pin pitches to either side of the pad's line -- a pad pitch apart, the lanes out of the next row's
-    vias pass between them. The stub runs on the pad's layer straight in from the pad, and to a via off its line along
-    the row a lane's room past the row's inner ends first, so its legs are axis-aligned lanes the conflict test reads
-    (Move.inner); the run leaves the via on the first of `others`, then `iw.run_layers`, clear to the face
-    `iw.face`, straight along the via's line -- under the rows, which stand on the pad's layer"""
+    `iw.spread` pin pitches to either side of the pad's line. The stub runs on the pad's layer straight in from the
+    pad, and to a via off its line along the row a lane's room past the row's inner ends first, so its legs are
+    axis-aligned lanes the conflict test reads (Move.inner); the run leaves the via on the first of `others`, then
+    `iw.run_layers`, clear to the face `iw.face`, straight along the via's line -- under the rows, which stand on
+    the pad's layer.
+
+    THE LINES A RUN PASSES A ROW ON: where the run crosses the rows -- out by the face of a row standing as the
+    pad's own does -- it passes the row on that face on a layer its pins do not stand on. What it must clear there
+    is that row's VIAS, not its pads: a pin's own line is one to run on, a whole pitch from the pins either side of
+    it. So the via stands on the lines a pin pitch from the pad's own, as it did, and on the lines of that row's
+    PINS, read off them (grid.pins). Which of them stands -- clear of a via place a pin keeps, of an end already
+    taken -- the caller's tests decide. Where the two rows stand in line the two are the same lines. Where they
+    stand half a pitch apart, the lines a pitch from the pad's own are the gaps of the row in front, each a via's
+    bar from the pins either side of it: with those alone every pin of that row that keeps a via place shut both
+    gaps beside it, and the far row's lanes left the part turned away. A run out by a side face passes that face's
+    row on its via's depth, whatever its place along its own row"""
     px, py = pad.global_x, pad.global_y
     x0, y0, x1, y1 = grid.bbox
     di = (-DIRS[d][0], -DIRS[d][1])                     # into the part
@@ -457,8 +492,16 @@ def _row_inward(pad, grid: Grid, d: str, home: str, others: Sequence[str], clear
     fx = DIRS[iw.face][0]
     vlayers = list(others) + [L for L in iw.run_layers if L not in others and L != home]
     out: List[Move] = []
-    for k in sorted(range(-iw.spread, iw.spread + 1), key=lambda k: (abs(k), k)):
-        dl = k * grid.pitch_x
+    # (the vias' places along the row, off the pad's own line: a pin pitch apart -- and, where the run crosses the rows,
+    # the lines of the pins of the row it passes under, within the same `iw.spread` pin pitches)
+    offs = [k * grid.pitch_x for k in range(-iw.spread, iw.spread + 1)]
+    row = (grid.pins or {}).get(iw.face) if (fx != 0) == (ax == 0) else None
+    for v in row or ():
+        o = v - (px, py)[1 - ax]
+        if abs(o) <= iw.spread * grid.pitch_x + 1e-9 and all(abs(o - o2) > 1e-6 for o2 in offs):
+            offs.append(o)
+    for dl in sorted(offs, key=lambda v: (abs(v), v)):
+        k = abs(dl) > 1e-9                              # (off the pad's own line)
         n_k, c = 0, -1
         while True:
             c += 1
@@ -466,7 +509,7 @@ def _row_inward(pad, grid: Grid, d: str, home: str, others: Sequence[str], clear
             # face stands over them -- is offered the next ones along that line, to the part's middle: two pads side
             # by side under a capacitor had only their neighbours' places, an end too few for the row, and one lane
             # took the stub turned away from the source)
-            if c >= iw.columns and not (k == 0 and n_k == 0 and mid is not None):
+            if c >= iw.columns and not (not k and n_k == 0 and mid is not None):
                 break
             depth = reach + c * step
             site = (tin[0] + di[0] * depth + lat[0] * dl, tin[1] + di[1] * depth + lat[1] * dl)
@@ -508,6 +551,19 @@ def _row_inward(pad, grid: Grid, d: str, home: str, others: Sequence[str], clear
             j = (tin[0] + di[0] * depth, tin[1] + di[1] * depth)
             if mid is not None and (j[ax] - mid) * di[ax] > 1e-9:
                 break
+            e = (j[0], fe[1]) if ax == 0 else (fe[0], j[1])
+            if clear(tin, j, home) and clear(j, e, home):
+                out.append(Move(net, 'surface', f, home, e, 0, [((px, py), j, home), (j, e, home)], inner=1))
+        # (...and the lines the board's rules place where this pad's lane passes the other row's stubs of another kind:
+        # pair_lines, each in the pad's own half of the strip and a lane's room off its inner end)
+        laid_ = [lane + k * pitch_l for k in range(iw.along)]
+        for line in iw.pair_lines:
+            depth = (line - tin[ax]) * di[ax]
+            if depth < lane - 1e-9 or any(abs(depth - d_) < 1e-6 for d_ in laid_):
+                continue
+            j = (tin[0] + di[0] * depth, tin[1] + di[1] * depth)
+            if mid is not None and (j[ax] - mid) * di[ax] > 1e-9:
+                continue
             e = (j[0], fe[1]) if ax == 0 else (fe[0], j[1])
             if clear(tin, j, home) and clear(j, e, home):
                 out.append(Move(net, 'surface', f, home, e, 0, [((px, py), j, home), (j, e, home)], inner=1))
@@ -578,14 +634,7 @@ def enumerate_moves(pad, grid: Grid, layers: Sequence[str],
         # its neighbours'. The lane changes layer beyond the face, where
         # the whole route places its vias -- or at the stub's end, a via
         # there: a via end, its layer the whole route's (below)
-        if grid.outs and pad.pad_number in grid.outs:
-            d = grid.outs[pad.pad_number]
-        elif grid.out:
-            d = grid.out
-        elif pad.size_x >= pad.size_y:
-            d = 'left' if px - x0 <= x1 - px else 'right'
-        else:
-            d = 'up' if py - y0 <= y1 - py else 'down'
+        d = row_face(pad, grid)
         e = edge(d)
         # (checked from the pad's OUTER end: over its own copper the stub
         # meets nothing, and a model's circumscribed disc of the exposed

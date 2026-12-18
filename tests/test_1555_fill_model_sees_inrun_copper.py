@@ -34,6 +34,9 @@ Checks:
   C. the zone's OWN copper does not rebuild the model (cost), a rip of the
      foreign track does (and the pour is whole again)
   D. a model handed KiCad's own fill (install_kicad_fill) is kept as it is
+  E. a foreign track or via moved or resized IN PLACE (the same object, the
+     copper epoch bumped, as a nudge does) is new copper to the cache: the
+     model a reader gets is the fill of where the copper is now
 
     python3 tests/test_1555_fill_model_sees_inrun_copper.py
 """
@@ -217,6 +220,59 @@ def t_kicad_fill_kept(pcb, gnd, sig):
           get_zone_model(pcb, zone) is m_kicad)
 
 
+def t_moved_in_place(pcb, gnd, sig):
+    print('E. copper moved or resized in place is new copper to the cache')
+    from kicad_parser import Via
+    from pcb_modification import add_route_to_pcb_data, bump_copper_epoch
+    from plane_fill_model import get_zone_model
+    zone = _zone(pcb, gnd)
+    seg = _cut_track(pcb, sig)
+    add_route_to_pcb_data(pcb, {'new_segments': [seg], 'new_vias': []})
+    m_cut = get_zone_model(pcb, zone)
+    check('precondition: the track cuts the pour',
+          m_cut is not None and not m_cut.query_component(CUT_X, 101.0))
+    # The track moved off the strip in place, as a nudge moves one.
+    seg.start_x = seg.end_x = 165.0
+    bump_copper_epoch(pcb)
+    m_moved = get_zone_model(pcb, zone)
+    check('a track moved in place gives a new model', m_moved is not m_cut)
+    check('the moved track no longer cuts the pour where it was',
+          m_moved is not None and m_moved.query_component(CUT_X, 101.0) > 0,
+          f'component {m_moved.query_component(CUT_X, 101.0) if m_moved else None}')
+    # A via laid on the strip, then moved off it in place.
+    via = Via(x=153.0, y=101.0, size=0.6, drill=0.3, layers=['F.Cu', 'B.Cu'],
+              net_id=sig)
+    add_route_to_pcb_data(pcb, {'new_segments': [], 'new_vias': [via]})
+    m_via = get_zone_model(pcb, zone)
+    check('precondition: the via knocks the pour out under it',
+          m_via is not None and not m_via.query_component(153.0, 101.0))
+    via.x = 166.0
+    bump_copper_epoch(pcb)
+    m_via_moved = get_zone_model(pcb, zone)
+    check('a via moved in place gives a new model', m_via_moved is not m_via)
+    check('the pour fills where the via was',
+          m_via_moved is not None and m_via_moved.query_component(153.0, 101.0) > 0)
+    # The moved track brought back across the strip, then widened in place.
+    seg.start_x = seg.end_x = CUT_X
+    bump_copper_epoch(pcb)
+    m_back = get_zone_model(pcb, zone)
+    check('the track moved back cuts the pour again',
+          m_back is not None and not m_back.query_component(CUT_X, 101.0))
+    probe = CUT_X + 0.55        # clear of a 0.2 track, inside a 0.8 one
+    check('precondition: the pour reaches the probe beside the narrow track',
+          m_back.query_component(probe, 101.0) > 0)
+    seg.width = 0.8
+    bump_copper_epoch(pcb)
+    m_wide = get_zone_model(pcb, zone)
+    check('a track widened in place gives a new model', m_wide is not m_back)
+    check('the widened track keeps the pour off the probe',
+          m_wide is not None and not m_wide.query_component(probe, 101.0))
+    # Nothing moved: the epoch alone does not cost a model.
+    bump_copper_epoch(pcb)
+    check('an epoch bump with no copper changed keeps the model',
+          get_zone_model(pcb, zone) is m_wide)
+
+
 if __name__ == '__main__':
     from kicad_parser import parse_kicad_pcb
     with tempfile.TemporaryDirectory(prefix='t1555_') as d:
@@ -229,6 +285,8 @@ if __name__ == '__main__':
         t_grouping_and_ladder(pcb, gnd, sig)
         pcb2 = quiet(parse_kicad_pcb, board)
         t_kicad_fill_kept(pcb2, gnd, sig)
+        pcb3 = quiet(parse_kicad_pcb, board)
+        t_moved_in_place(pcb3, gnd, sig)
     print()
     if FAILS:
         print(f'FAILED: {len(FAILS)} check(s)')

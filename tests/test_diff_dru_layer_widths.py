@@ -22,7 +22,11 @@ Fixture: cap_chain's two pairs (DPA_*, DPB_*, coupled on F.Cu), Default class
     keeps the 0.25 pair width (KiCad's inDiffPair implicit rule), not 0.3;
   - DPB in a class of its own (diff_pair_width 0.2): the pairs disagree on
     B.Cu, the engine carries one width per layer, so the rule is NOT applied
-    and the run says which layer disagrees.
+    and the run says which layer disagrees;
+  - an explicit --track-width 0.25 is the route step's custom size (#2014):
+    under a rule `track_width (min 0.3mm)` every layer is drawn at 0.3, DRC
+    clean and connected; under `(min 0.2mm)`, which allows it, and with no
+    rules file, it is drawn at 0.25 and no widths line is printed.
 
     python3 tests/test_diff_dru_layer_widths.py
 """
@@ -73,7 +77,9 @@ def _seg_dist(a, b):
                pt((b.start_x, b.start_y), a), pt((b.end_x, b.end_y), a))
 
 
-def _route(td, dru, label=None, pro=None, layer_costs=None):
+def _route(td, dru, label=None, pro=None, layer_costs=None, rule=RULE, width=None):
+    """WIDTH: an explicit track width (and the class gap), as the CLI's
+    --track-width / --diff-pair-gap pass them; None reads the class."""
     import route_diff
     from kicad_parser import parse_kicad_pcb
     from check_drc import run_drc
@@ -85,15 +91,17 @@ def _route(td, dru, label=None, pro=None, layer_costs=None):
     for stem in ('cc', 'o'):
         if dru:
             with open(os.path.join(sub, stem + '.kicad_dru'), 'w', encoding='utf-8') as fh:
-                fh.write(RULE)
+                fh.write(rule)
         with open(os.path.join(sub, stem + '.kicad_pro'), 'w', encoding='utf-8') as fh:
             json.dump(pro or PRO, fh)
     out = os.path.join(sub, 'o.kicad_pcb')
     log = io.StringIO()
+    sizes = (dict(diff_pair_width_from_class=True) if width is None else
+             dict(track_width=width, diff_pair_gap=0.25))
     with contextlib.redirect_stdout(log):
         route_diff.batch_route_diff_pairs(evidence(dst), out, ['DPA_*', 'DPB_*'],
-                                          diff_pair_width_from_class=True,
-                                          layers=['F.Cu', 'B.Cu'], layer_costs=layer_costs)
+                                          layers=['F.Cu', 'B.Cu'], layer_costs=layer_costs,
+                                          **sizes)
     pcb = parse_kicad_pcb(evidence(out))
     with contextlib.redirect_stdout(io.StringIO()):
         drc = run_drc(out, clearance=0.25, quiet=True, print_summary=False,
@@ -162,6 +170,31 @@ def main():
               next((l.strip() for l in log2.splitlines() if 'NOT applied' in l), log2[-300:]))
         check('split classes: DRC clean at 0.25', list(drc2) == [], str(drc2)[:200])
         check('split classes: every pair net connected', list(conn2) == [], str(conn2)[:200])
+
+        # an explicit --track-width (#2014's custom size): clamped into the
+        # window of a minimum rule that excludes it, drawn as asked where the
+        # rule allows it, and as asked with no rules file
+        floor_rule = '(version 1)\n(rule floor (constraint track_width (min 0.3mm)))\n'
+        log3, pcb3, drc3, conn3 = _route(td, dru=True, label='explicit_raised',
+                                         rule=floor_rule, width=0.25)
+        check('explicit 0.25 under a 0.3 minimum: the widths line names 0.3',
+              'Design-rule layer widths: F.Cu=0.3mm, B.Cu=0.3mm' in log3,
+              next((l.strip() for l in log3.splitlines() if 'layer widths' in l), ''))
+        w3 = sorted({round(s.width, 4) for s in pcb3.segments})
+        check('explicit 0.25 under a 0.3 minimum: no leg below 0.3', w3 and min(w3) >= 0.2995, str(w3))
+        check('explicit 0.25 under a 0.3 minimum: DRC clean at 0.25', list(drc3) == [], str(drc3)[:200])
+        check('explicit 0.25 under a 0.3 minimum: every pair net connected', list(conn3) == [],
+              str(conn3)[:200])
+        allow_rule = '(version 1)\n(rule floor (constraint track_width (min 0.2mm)))\n'
+        log4, pcb4, _drc4, _conn4 = _route(td, dru=True, label='explicit_allowed',
+                                           rule=allow_rule, width=0.25)
+        w4 = sorted({round(s.width, 4) for s in pcb4.segments})
+        check('explicit 0.25 the rule allows: no widths line, drawn at 0.25',
+              'Design-rule layer widths' not in log4 and w4 == [0.25], str(w4))
+        log5, pcb5, _drc5, _conn5 = _route(td, dru=False, label='explicit_plain', width=0.25)
+        w5 = sorted({round(s.width, 4) for s in pcb5.segments})
+        check('explicit 0.25, no rules file: no widths line, drawn at 0.25',
+              'Design-rule layer widths' not in log5 and w5 == [0.25], str(w5))
     if FAILS:
         print(f'\nFAIL: {len(FAILS)} check(s): ' + '; '.join(FAILS))
         return 1

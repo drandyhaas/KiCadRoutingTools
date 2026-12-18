@@ -1128,7 +1128,7 @@ class ZoneFillModel:
         # The objects are HELD, not just their ids: a freed object's id can be
         # reused by a new one, which would read as "still stamped".
         self._stamped = f_vias + f_segs
-        self._stamped_ids = frozenset(map(id, self._stamped))
+        self._stamped_geo = _geo
         self._copper_key = _copper_key(pcb_data)
         from kicad_parser import pad_joins_zone
         for plist in pcb_data.pads_by_net.values():
@@ -1828,7 +1828,7 @@ class ZoneFillModel:
         m.__dict__.pop('_kept_memo', None)
         m.labels = self.labels.copy()
         m._stamped = now
-        m._stamped_ids = frozenset(geo)
+        m._stamped_geo = geo
         m._copper_key = _copper_key(pcb_data)
         inc.geo = geo
         local = True
@@ -2330,21 +2330,30 @@ def _model_is_current(pcb_data, zone, m):
     nothing was committed or ripped since the build. A changed key (the zone
     net's OWN commits bump it too, and those never carve its fill) compares
     the foreign copper the model would be stamped from now with what it was
-    stamped from. A model handed KiCad's own fill (IslandFillModel) or one
+    stamped from, value for value (_copper_geo): a via or track moved or
+    resized in place is the same object but no longer the copper the model
+    was carved by. A model handed KiCad's own fill (IslandFillModel) or one
     that could not be built carries no stamp and is kept as it is."""
-    stamped = getattr(m, '_stamped_ids', None)
+    stamped = getattr(m, '_stamped_geo', None)
     if stamped is None:
         return True
     key = _copper_key(pcb_data)
     if _same_key(m._copper_key, key):
         return True
     vias, segs = _foreign_copper(pcb_data, zone.net_id, zone.layer)
-    if (len(vias) + len(segs) == len(stamped)
-            and stamped.issuperset(map(id, vias))
-            and stamped.issuperset(map(id, segs))):
-        m._copper_key = key
-        return True
-    return False
+    if len(vias) + len(segs) != len(stamped):
+        return False
+    # (The stamped objects are held in `_stamped`, so no id here can be a
+    # freed object's reused by new copper.)
+    get = stamped.get
+    for it in vias:
+        if get(id(it)) != _copper_geo(it):
+            return False
+    for it in segs:
+        if get(id(it)) != _copper_geo(it):
+            return False
+    m._copper_key = key
+    return True
 
 
 # The newest default models of each (net, layer) with the boards they were
@@ -2597,6 +2606,28 @@ def trusted_zone_model(pcb_data, zone, cache, net_clearances=None):
         m = c if c.ok else std
     cache[id(zone)] = m
     return m
+
+
+def channel_fill_model(pcb_data, zone, margin):
+    """`zone`'s fill as it would be with one more route beside every foreign
+    item: each foreign net carved `margin` wider than its rule (a removal
+    pass gives the route's half-width plus its clearance), so a neck between
+    two foreign items a single later track could sever reads as cut. Built
+    for `pcb_data`'s copper, never cached on the board. None when no model
+    can be built (the caller then has no such reading)."""
+    if not margin or margin <= 0:
+        return None
+    base = dict(getattr(pcb_data, _NC_ATTR, None) or {})
+    zc = zone.clearance if zone.clearance is not None \
+        else defaults.PLANE_ZONE_CLEARANCE
+    own = zone.net_id
+    nc = {nid: max(zc, base.get(nid, 0.0)) + margin
+          for nid in list((getattr(pcb_data, 'nets', None) or {}).keys()) + [0]
+          if nid != own}
+    if own in base:
+        nc[own] = base[own]
+    m = ZoneFillModel(pcb_data, zone, net_clearances=nc)
+    return m if m.ok else None
 
 
 def lookup_zone_model(zone):

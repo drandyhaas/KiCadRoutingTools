@@ -302,6 +302,24 @@ class Model:
         self._adopt()
         self._fixed = {}
         self.EMPTY = _ld(3, b'')
+        # (A CALL'S MODEL PUT TOGETHER BY MASKS: each variable's bytes and each constraint's, every variable's
+        # constraints flat, the scheduling constraints and the intervals as arrays -- read here once. Put together one
+        # variable and one constraint at a time in Python, a call's model of a coupled solve of four buses -- 10^5
+        # variables, 5 x 10^5 constraints -- cost its search 9 s of 650, the solver's threads waiting; the bytes are
+        # the same)
+        self.vb_arr = np.empty(self.nv, dtype=object)
+        self.vb_arr[:] = self.vbytes
+        self.cb_arr = np.empty(self.nc, dtype=object)
+        self.cb_arr[:] = self.cbytes
+        self.vc_n = np.array([len(x) for x in vc], dtype=np.int64)
+        self.vc_v = np.array([c for x in vc for c in x], dtype=np.int64)
+        self.sched_c = np.array(sorted(self.civ), dtype=np.int64)
+        self.iv_c = np.array(sorted(self.iv_users), dtype=np.int64)
+        # (every constraint left out, EMPTY -- filled, never np.full: that reads a bytes value as a fixed-width string
+        # and drops its trailing zero bytes, and EMPTY ends in one)
+        self.empty_c = np.empty(self.nc, dtype=object)
+        self.empty_c.fill(self.EMPTY)
+        self._held = None               # (the plan the held variables' bytes were put together for, and those bytes)
 
     def _adopt(self):
         """an aux variable whose small constraints (ADOPT variables at most, not scheduling ones) reach ONE owner
@@ -394,17 +412,15 @@ class Model:
     def kept(self, free):
         """the constraints a neighbourhood's model keeps (a mask): every one with a free variable, the intervals its
         scheduling ones name, the scheduling ones that name its intervals"""
-        fv = np.nonzero(free)[0]
         inc = np.zeros(self.nc, dtype=bool)
-        for v in fv.tolist():
-            inc[self.vc[v]] = True
-        for c in np.nonzero(inc)[0].tolist():
-            for j in self.civ.get(c, ()):
-                inc[j] = True
-            for u in self.iv_users.get(c, ()):
+        inc[self.vc_v[np.repeat(free, self.vc_n)]] = True
+        with_free = inc.copy()
+        for c in self.sched_c[with_free[self.sched_c]].tolist():
+            inc[self.civ[c]] = True
+        for c in self.iv_c[with_free[self.iv_c]].tolist():
+            for u in self.iv_users[c]:
                 inc[u] = True
-                for j in self.civ[u]:
-                    inc[j] = True
+                inc[self.civ[u]] = True
         return inc
 
     def reads(self, free, inc):
@@ -421,10 +437,20 @@ class Model:
         if inc is None:
             inc = self.kept(free)
         vl = val.tolist()
-        fl = free.tolist()
-        parts = [self.vbytes[i] if fl[i] else self._fx(vl[i]) for i in range(self.nv)]
-        il = inc.tolist()
-        parts += [self.cbytes[i] if il[i] else self.EMPTY for i in range(self.nc)]
+        # (each variable held: its bytes at the plan's value -- put together again only where the plan moved since)
+        if self._held is None:
+            held = np.empty(self.nv, dtype=object)
+            held[:] = [self._fx(x) for x in vl]
+        else:
+            was, held = self._held
+            for i in np.nonzero(val != was)[0].tolist():
+                held[i] = self._fx(vl[i])
+        self._held = (val.copy(), held)
+        vp = held.copy()
+        vp[free] = self.vb_arr[free]
+        cp = self.empty_c.copy()
+        cp[inc] = self.cb_arr[inc]
+        parts = vp.tolist() + cp.tolist()
         om = free[self.obj_v]
         V = _enc()
         off = self.obj_off + float(np.dot(self.obj_c[~om], val[self.obj_v[~om]]))

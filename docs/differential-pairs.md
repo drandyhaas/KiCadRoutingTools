@@ -401,7 +401,11 @@ therefore keeps the class pair width, not the class's single-ended track width. 
 run prints `Design-rule layer widths: ...`. The engine draws one width per layer per
 call, so when the targeted pairs resolve different widths on a layer (pairs in
 different classes, a rule scoped to some of them) the rules are not applied and the
-run prints a NOTE naming the layer; route each group of pairs in its own call.
+run prints a NOTE naming the layer; route each group of pairs in its own call. An
+explicit `--track-width` is `route.py`'s custom size (#2014): drawn as asked where
+the rules binding the members allow it, and clamped into their window on a layer
+where they exclude it (the legs off the coupled run held at the narrowest layer's),
+on the same one-width-per-layer terms.
 
 ### Corner Handling (Miters)
 
