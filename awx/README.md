@@ -1297,9 +1297,10 @@ alone on its array a group of one:
    routed again a rung down the fab ladder (`escalation_ladder`): the
    lanes' track, the escapes' track and the via step down together, two or
    three rungs to the policy's floor, and the clearance never -- it is the
-   DRC floor's. Nor does a track go below the `track_width` minimum of a
-   rule region the group's parts stand in (`region_sizes`): there the vias
-   step down alone. A rung is not the search again. It starts from the end the
+   DRC floor's. Nor does a track go below the `track_width` minimum the
+   board's rules set the group (`region_sizes`), nor a via below the via
+   rules' minimums: there the rest steps down alone. A rung is not the
+   search again. It starts from the end the
    run before it kept (`group_ends --from --feedback --at-end`): the
    findings that run's lay left at its ends are answered by the model's
    repair -- every lane held on its ends but those the findings name and
@@ -1317,7 +1318,13 @@ alone on its array a group of one:
    (`group_ends.room_on_a_rung`); a lane named so twice, the model's answer
    between -- by the search's own checks of its state or by the checks after
    it -- ends the model there -- nothing laid, its end kept -- and the
-   group is routed a rung down from that end (`--rungs-below`). THE BUSES
+   group is routed a rung down from that end (`--rungs-below`). On the
+   ball lattice a bus net the field gives no end at one of its arrays
+   ends the lattice the same way where a rung is below (`NO_ROOM`), and
+   where none is the field stands with the lanes that have ends and the
+   rest handed on, named, to the step's router (`lattice_group.handed_on`,
+   `bus_leftovers`): no lane without an end routes nothing of its group
+   (`tests/test_622_lattice_no_end_exit.py`). THE BUSES
    THAT FAILED ALONE (`_failed_buses`, `_bus_rung`): where the board that
    stands has nets open by some of the group's buses and nothing else
    amiss, a rung routes those buses alone -- their nets put back as the
@@ -4487,6 +4494,98 @@ such a region. There is no flag: the rules file is the one source, a board
 without one is not read, and a group whose parts stand in no region is
 routed at the sizes asked for, its rungs as they were
 (`tests/test_dru_region_bus_sizes.py`).
+
+**A rule that binds the group's nets raises its sizes too, wherever they
+stand** (`route_bus.net_rules`, read in `region_sizes`). The board's rules
+file is read by `py_router`'s own resolver (`design_rules.DesignRules`, KiCad's
+precedence), and only a custom rule's value counts -- a net class and a Board
+Setup minimum stay the chain's sizes' to say. Tighten only, the whole group at
+the largest value a rule asks of it: the lanes' and escapes' tracks raised to
+the largest `track_width` minimum a rule sets the group's bus nets on any
+copper layer, the clearance to the largest a rule sets between two of them
+(over a `--clearance-ceiling`), the via and its drill to what the via rules
+ask of a via of a net on the group's parts (`DesignRules.via_meeting_rules`),
+the edge clearance and the holes' spacing to a rule's where it asks more. The
+minimums ride in the rules (`Rules.track_floor`, `via_floor`, `drill_floor`,
+`ring_floor`), and no rung of the group's escalation, no via in a pad and no
+array's escape a rung down steps below them (`rules.rung_floors`, which raises
+every rung of `fab_tiers.escalation_rungs` to them under every policy). Each
+track a stage draws for another net -- a supply ball's stub, a strap, a tie,
+another net's way out of the array, a pair's tooth -- is drawn at the width the
+rules bind ITS net to on its layer (`route_bus.rule_widths`:
+`DesignRules.clamp_track_width`, the route step's reading of an explicit
+width). What the group's one clearance and its sizes cannot hold is named in
+the log and in the step's summary (`rules_not_obeyed`): a clearance a rule
+asks between some of its copper and other copper above that one clearance, a
+kind the step does not hold (a via count, a track angle, a length or skew
+window, a hole clearance), a `disallow` of a track or a through via, a
+condition the resolver cannot read. A board with no rules file is not read at
+all (`region_sizes` returns the very sizes before it parses anything, and
+`rule_widths` the very tracks), so it is routed exactly as before
+(`tests/test_622_bus_board_rules.py`).
+
+**A rule that asks two KINDS of nets apart is held pair by pair**
+(`pair_rules.py`). A rules file may keep one net class's tracks a larger
+distance off the other classes' tracks; the group's one clearance at that
+distance spaced every lane of the group at it, about 2.8 times the room.
+The step reads, by py_router's own resolver, a PAIR TABLE (`pair_rules.table`):
+the clearance between a track or via of one kind and one of another, the
+kinds the classes of nets no clearance rule tells apart, each entry the larger
+of the step's clearance and the custom rule's value. None where no pair is
+asked more -- every board whose rules bind no pair differently runs as before,
+its rules setting the same string. The group's one clearance is then the
+largest a rule sets between two bus nets of ONE kind (`net_rules`'
+`pairs`), and the table rides in the run's rules to every stage
+(`Rules.pairs`, `pair_rules.pair_view`): the geometry's pitch rows
+(`whole_geo`, `whole_embed`, `whole_polish`) stand two neighbouring lanes of
+two kinds the rule's extra farther apart past their ends' terminal zones,
+the snap keeps a placed lane and a static track of another kind that much
+farther off a lane's track cells (`whole_snap`), the coupled solve between
+buses couples two kinds' lanes within the rule's reach (`whole_joint`), and
+the crossing solve takes the extra off a gap's room once for each change of
+kind in the bus's order wherever lanes of two kinds pass it together
+(`whole_solve`'s part gates: the conservative form). Each of these holds the
+pair outside the ball fields' boxes only (`pair_rules.field_boxes`).
+
+At a row part the two kinds meet at the ends. A clash the pair's extra alone
+makes -- two ends clear of each other at the run's own clearance -- is a
+matter between both ends, answered at the least cost: each end of the
+chooser (`lattice_group.choose_berths`) is priced dearer by what it costs
+the ends of the other kind, for each the price of its cheapest end clear of
+this one less the price of its cheapest (`kinds_priced`), never past an end
+at all. So one ordinary lane whose run along a two-row part's strip would
+keep the other row's stubs off their ends pays for it, and takes its other
+way, rather than every one of those ends turning from the source. Where the
+lanes must still share the strip, the menu offers lines placed from the rule
+values (`fanout_from_plan.row_pair_lines`, `escape_moves.Inward.pair_lines`):
+off the other row's stub ends by a track, the pair's clearance and the hair
+the chooser holds every end to (the hug over the clearance and half a grid
+step), each next line a track, the run's clearance and that hair on, none
+past the lane's own row's edge less a clearance and half a track. Without a
+pair table no line is offered and the menus are what they were.
+
+**Inside a ball field, the board's own exemption** (`pair_rules.escape_plan`,
+`stamp_text`). Two neighbouring balls' escapes cannot stand a larger
+clearance apart at a fine pitch. Where the board's rules lift it for tracks
+that are members of a named KiCad group (`memberOfGroup()`; the name read off
+the rules file, never written in code, a pattern not used and named), the
+step makes its PACKAGE ESCAPES members of that group: every track of a net
+with a pad on a ball array lying in the array's escape box -- its balls' box
+grown by one pitch (the extent of its lattice) and by the run two neighbouring
+lanes at the step's clearance need to step apart, at 45 degrees, to the
+largest clearance the group lifts -- a track with one end inside split at the
+box's edge, its inner piece the member. One group block, in the board file's
+own dialect, a uuid derived from the group's name, rewritten from scratch
+before every check of the step reads the board and on the board it hands on
+(`route_bus.escape_stamp`); an item already in another group is left there;
+the members counted in the step's summary (`escape_group`: the group, its
+rule, the tracks, the pieces split at an edge, per array). The gate is
+check_drc, which grades a grouped track with its groups as KiCad does
+(py_router's `PCBData.copper_groups`), so a lane that has not stepped apart
+by the box's edge is a violation and refused, never exempted further. Where
+no group lifts such a rule, the field is laid at the one clearance and the
+rule is named, by its name, as not obeyed there (`pair_rules.field_unheld`)
+(`tests/test_622_bus_pair_clearance.py`).
 
 With nothing supplied, as on the benches:
 

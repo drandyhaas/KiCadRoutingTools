@@ -108,6 +108,28 @@ LNAME = route_layers.layers()
 NL = len(LNAME)
 LI = {L: i for i, L in enumerate(LNAME)}
 prs = getattr(ctx, 'pairs', {}) or {}
+# THE BOARD'S RULES THAT SPACE TWO KINDS OF NETS APART (pair_rules.pair_view; None: every pair at one pitch, the embed as it
+# was): two lanes of two kinds held the rule's extra farther apart outside the ball fields' boxes
+# (pair_rules.field_boxes), where the field is laid at one clearance
+import pair_rules as _pr_pv
+PV = _pr_pv.pair_view()
+if PV is not None:
+    import pair_rules
+    FIELD_BOXES = pair_rules.field_boxes(getattr(ctx.pcb, 'source_path', '') or '', ctx.pcb)
+    PV_MAX = PV.largest()
+else:
+    PV_MAX = 0.0
+
+
+def pair_delta(a, b, *pts):
+    """the most the board's rules ask between lanes a and b (a pair by its legs) over the one pitch, where every
+    point of `pts` stands outside the ball fields' boxes; 0.0 for every pair a rule asks no more of"""
+    if PV is None:
+        return 0.0
+    for x_, y_ in pts:
+        if any(bx0 <= x_ <= bx1 and by0 <= y_ <= by1 for bx0, by0, bx1, by1 in FIELD_BOXES):
+            return 0.0
+    return max([PV.delta(x, y) for x in (prs.get(a) or (a,)) for y in (prs.get(b) or (b,))] or [0.0])
 
 # ---------------------------------------------------------------- the rules' bars (as whole_geo reads them)
 TW, CL = bd.TRACK, bd.CLEAR
@@ -3001,7 +3023,7 @@ def round_of(it):
             continue
         PT = shapely.points(np.array(pxy))
         plane = np.array([li[k_[0]] for k_ in pk])
-        qp, qs = tree.query(PT, predicate='dwithin', distance=P_COMF + hwm + TRUST)
+        qp, qs = tree.query(PT, predicate='dwithin', distance=P_COMF + hwm + TRUST + PV_MAX)
         ok = plane[qp] != lane_[qs]
         qp, qs = qp[ok], qs[ok]
         ncand += len(qp)
@@ -3036,6 +3058,10 @@ def round_of(it):
                 continue
             gap = P_MIN + hw[ka[0]] + hw[kb[0]]
             comf = max(P_COMF + hw[ka[0]] + hw[kb[0]], slk(gap))
+            if PV is not None:
+                dk_ = pair_delta(ka[0], kb[0], tuple(cc[q, 0]), tuple(cc[q, 1]))
+                if dk_:
+                    gap, comf = gap + dk_, comf + dk_
             dd = float(dd_[q])
             B0, B1 = cur[kb][i], cur[kb][i + 1]
             bl = math.hypot(B1[0] - B0[0], B1[1] - B0[1])

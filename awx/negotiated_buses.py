@@ -287,6 +287,8 @@ def conflicts(out, bus_of, path, log=print):
     from kicad_parser import parse_kicad_pcb
     jp = path[:-len('.json')] + '.drc.json'
     import whole_route as wr
+    import route_bus as rb_
+    rb_.escape_stamp(out)
     subprocess.run([sys.executable, os.path.join(HERE, '..', 'py_router', 'check_drc.py'), out, *wr.DRC_TOL,
                     '--max-print', '0', '--json', jp], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:

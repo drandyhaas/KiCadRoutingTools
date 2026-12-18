@@ -265,6 +265,24 @@ def main():
     # layers: coupled for their changes alone, each kept a via's room off the place (the joint loop's audits found a
     # lane run through another bus's via at 0.25 mm, beyond the pitch: no coupling had held the via off it)
     NEAR_V = te.VIA_SIZE / 2 + te.TRACK / 2 + te.CLEAR - 1e-3
+    # (THE BOARD'S RULES THAT SPACE TWO KINDS OF NETS APART, pair_rules.pair_view: two lanes of two kinds coupled within
+    # the rule's extra more, outside the ball fields' boxes, where the field is laid at one clearance -- None: every
+    # two lanes within NEAR, as it was)
+    import pair_rules as _pr_pv
+    PV = _pr_pv.pair_view()
+    REACH = max(NEAR, NEAR_V)
+    if PV is not None:
+        import pair_rules
+        import route_bus as _rb
+        import whole_ctx as _wc
+        bb_ = _wc.bench()[0]
+        FB = pair_rules.field_boxes(bb_, _rb.parse_kicad_pcb_quiet(bb_))
+        REACH += PV.largest()
+
+    def near_of(a, b, X):
+        if PV is None or any(x0 <= X[0] <= x1 and y0 <= X[1] <= y1 for x0, y0, x1, y1 in FB):
+            return NEAR
+        return NEAR + PV.delta(a, b)
     brk, cpl, lits = [], [], []
     brk_run = []                # (the broken couplings of a run: W_RUN_CROSS)
     nvia = 0
@@ -297,8 +315,11 @@ def main():
             pa, pb = parts[A], parts[B]
             for a, ra, run_a in ways(pa):
                 for b, rb, run_b in ways(pb):
-                    for Xa, Xb, d_ in near_points(ra, rb, max(NEAR, NEAR_V)):
-                        if d_ >= NEAR and run_a and run_b:
+                    for Xa, Xb, d_ in near_points(ra, rb, REACH):
+                        nab = near_of(a, b, Xa)
+                        if d_ >= max(nab, NEAR_V):
+                            continue                # (two kinds' lanes past their rule's reach)
+                        if d_ >= nab and run_a and run_b:
                             continue                # (two runs within a via's reach: neither places a via there)
                         X = Xa
                         ua = pa.u_of(a, pa.mir(*turn(Xa, pa.q, pa.cx, pa.cy)))
@@ -314,7 +335,7 @@ def main():
                         # its last)
                         ba_ = bits_at(pa, a, ua, free if run_a else k_)
                         bb_ = bits_at(pb, b, ub, free if run_b else k_)
-                        if d_ >= NEAR:
+                        if d_ >= nab:
                             # (within a via's reach alone: the changes kept off, the layers free)
                             nvia += 1
                             brk.append(k_)
