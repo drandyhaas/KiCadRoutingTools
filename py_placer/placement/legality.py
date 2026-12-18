@@ -6595,7 +6595,7 @@ class EdgeCopperContext:
 
     Construction does every board-level read the grader did per call, in the
     same order and with the same exceptions: the requirement is validated
-    before anything is read, the outline is certified rectangular from the
+    before anything is read, the outline is checked for exact measurement from the
     source file, the `.kicad_dru` edge rules and the `.kicad_pro` edge floor
     are checked. After that `grade` and `pad_copper` read no
     file. Footprints and pads are read LIVE on every call, so a caller that
@@ -6606,7 +6606,7 @@ class EdgeCopperContext:
     board object instead (`edge_copper_for`).
     """
     __slots__ = ('pcb_data', 'path', 'required', 'bounds', 'rings', 'outer',
-                 'cutouts', 'rectangular', 'inset', 'bounds_measured',
+                 'cutouts', 'rectangular', 'polygon', 'inset', 'bounds_measured',
                  'rules_unmeasured', 'clearance', 'argument_mm', 'knobs',
                  'source', '_check_pad_board_edge', 'edge_rules')
 
@@ -6622,6 +6622,7 @@ class EdgeCopperContext:
         # even when a rectangular ring survived parsing; a ring/bbox alone cannot
         # certify the outline. A live caller must supply its current saved board.
         rectangular = False
+        self.polygon = None
         inset = 0.0
         bounds_measured = bounds
         source = pcb_file or getattr(pcb_data, 'source_path', None)
@@ -6629,7 +6630,8 @@ class EdgeCopperContext:
             from kicad_parser import _collect_edge_cuts_segments
             try:
                 with open(source, encoding='utf-8') as stream:
-                    segments = _collect_edge_cuts_segments(stream.read())
+                    text = stream.read()
+                    segments = _collect_edge_cuts_segments(text)
                 rectangular = _segments_cover_rectangle(segments, bounds)
                 if not rectangular and not cutouts:
                     inset = _near_rectangle_inset(segments, bounds)
@@ -6639,6 +6641,12 @@ class EdgeCopperContext:
                         rectangular = True
                         bounds_measured = (bounds[0] + inset, bounds[1] + inset,
                                            bounds[2] - inset, bounds[3] - inset)
+                if not rectangular:
+                    from .polygon_edge import line_outline
+                    from check_drc import npth_slot_capsules
+                    # A milled NPTH slot is itself an additional curved edge.
+                    if not npth_slot_capsules(pcb_data):
+                        self.polygon = line_outline(text, segments)
             except (OSError, ValueError):
                 pass
         rules_unmeasured = []
@@ -6774,6 +6782,16 @@ class EdgeCopperContext:
                        if approximations else [])
             if pad.shape == 'circle' and abs(pad.size_x - pad.size_y) > EPS:
                 reasons.append('unequal-axis circle uses unsupported native geometry')
+            if self.polygon is not None and not polygons and not reasons:
+                from .polygon_edge import pad_gap
+                gap, edge = pad_gap(self.polygon, pad)
+                if gap is not None:
+                    if undecided and gap < hi - EPS:
+                        reasons.append(undecided)
+                    yield PadCopper(index, pad, required - gap, gap, edge,
+                                    'polygon', '; '.join(reasons), required, rule)
+                    continue
+                reasons.append('pad core unsupported or outside the outline')
             if not self.rectangular:
                 hit, amount, edge = self._check_pad_board_edge(
                     pad, self.rings, self.outer, self.cutouts, required, bounds, 0.0)
@@ -6830,7 +6848,7 @@ class EdgeCopperContext:
             footprints = self.pcb_data.footprints
         findings, unmeasured = [], []
         measured = 0
-        minimum = None
+        minimum = closest = None
         # #961: the same minimum per part, so a consumer reporting ONE part's
         # copper (an edge connector's evidence row) reads it rather than running
         # this whole function once per part.
@@ -6864,6 +6882,9 @@ class EdgeCopperContext:
                     continue
                 gap = reading.gap_mm
                 measured += 1
+                if self.polygon is not None and (closest is None or gap < closest['gap_mm']):
+                    closest = dict(identity, gap_mm=gap, edge=reading.edge,
+                                   required_mm=reading.required_mm, margin_mm=gap - reading.required_mm)
                 minimum = gap if minimum is None else min(minimum, gap)
                 minimum_by_ref[ref] = min(minimum_by_ref.get(ref, gap), gap)
                 amount = reading.amount_mm
@@ -6874,12 +6895,16 @@ class EdgeCopperContext:
         return {'required_mm': required, 'tolerance_mm': EPS, 'units': 'mm',
                 'minimum_gap_mm': minimum, 'measured_pads': measured,
                 'minimum_gap_by_ref_mm': minimum_by_ref,
-                'complete': self.rectangular and not unmeasured and not rules_unmeasured,
+                'complete': (self.rectangular or self.polygon is not None)
+                            and not unmeasured and not rules_unmeasured,
+                **({'closest': closest} if self.polygon is not None else {}),
                 'outline_inset_mm': self.inset,
                 'rules_unmeasured': rules_unmeasured,
                 'rules_applied': [by_rule[k] for k in sorted(by_rule)],
                 'unmeasured': unmeasured, 'findings': findings,
-                'basis': ('analytic pad copper extrema (custom pads: parsed polygons) '
+                'basis': ('analytic pad core and radius vs straight Edge.Cuts segments'
+                          if self.polygon is not None else
+                          'analytic pad copper extrema (custom pads: parsed polygons) '
                           'vs rectangular Edge.Cuts centreline (within '
                           f'{NEAR_RECTANGLE_MM:g} mm of one: its bbox shrunk by the '
                           'outline_inset_mm it strays); edge-straddling castellated '
@@ -7015,6 +7040,9 @@ def grade_pad_legality(pcb_data, clearance: float, exact: bool = True,
     # increasing an edge floor must not invent whole-part AABB phantoms.
     edge_ctx = EdgeCopperContext.for_board(pcb_data, pcb_file, clearance, edge_margin)
     edge_grade = edge_ctx.grade()
+    if edge_ctx.polygon is not None and edge_grade['complete']:
+        from .polygon_edge import drills_clear
+        edge_grade['drills_clear'] = drills_clear(edge_ctx.polygon, pcb_data.footprints, clearance)
     edge_grade['source'] = edge_ctx.source
     edge_grade['argument_mm'] = edge_margin
     fps = pcb_data.footprints

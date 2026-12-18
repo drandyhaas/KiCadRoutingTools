@@ -623,6 +623,16 @@ def grade(pcb_data, board_path: str, clearance: float,
     g = grade_pad_legality(pcb_data, clearance, pcb_file=board_path,
                            edge_margin=board_edge_clearance,
                            declared_keepouts=declared_keepouts)
+    # #2198: a part box can clip a chamfer that every pad clears.
+    # Retain the box in the evidence. Only a complete, passing exact
+    # measurement of copper AND drills can displace this coarse check.
+    edge = g['pad_edge']
+    if edge.get('drills_clear') is False:
+        edge['complete'] = False
+    if edge.get('drills_clear') and edge['complete'] and not edge['findings']:
+        edge['coarse_outline'] = dict(count=g['oob_pad_count'], amount_mm=g['oob_pad_amount'],
+                                      refs=g['oob_pad_refs'])
+        g.update(oob_pad_count=0, oob_pad_amount=0.0, oob_pad_refs=[])
     g.update(pad_stack_census(pcb_data, clearance))
     g['courtyard_error_pairs'] = courtyard_error_pairs(pcb_data, board_path,
                                                        waivers, declared_heights)
