@@ -23,7 +23,8 @@ runnable tool in the clone with a one-line purpose.
   [power drop](#power-drop-report-check_power_droppy) ·
   [reachability](#reachability-check-check_reachabilitypy) ·
   [net forensics](#net-forensics-net_forensicspy) ·
-  [hand-join verifier](#hand-join-verifier-check_joinpy)
+  [hand-join verifier](#hand-join-verifier-check_joinpy) ·
+  [recorded skew tuner](#recorded-skew-tuner-tune_recorded_pairpy)
 - Placement: [placer](#placer-place_simplepy) ·
   [groups checker](#groups-checker-check_groupspy) ·
   [pose setter](#pose-setter-place_posepy) ·
@@ -300,6 +301,57 @@ anchor, so a near miss connects yet is measured longer -- 0.12 mm through a
 `near-miss-endpoint` violation. The net's length as KiCad measures it is
 printed before and after the join.
 Exit 0 clean, 1 violations, 2 usage errors.
+
+## Recorded Skew Tuner (`tune_recorded_pair.py`)
+
+Puts one 45-degree jog on one straight track of a saved, connected board, so
+that a pair or an AC-coupled chain meets the skew tolerance a `route_diff.py`
+step recorded for it (the `intra_pair_tolerance` records, #2207). Nothing is
+ripped: the endpoints, the layers, the vias and the mate stay as they are.
+
+```bash
+python3 py_tools/tune_recorded_pair.py in.kicad_pcb new_dir --pair ac-chain:DPA+DPB
+```
+
+`--pair` takes a record's key, a pair's P net or `ac-chain:<name>`, and can
+be given more than once. The jog goes on the shorter side and adds the
+record's skew to the path between its pins; where that would take another
+record of the same net out of its own tolerance, the chain's other member is
+tried. The corrected board is written into `new_dir`, which must not exist
+yet, with the input's project and rules files; the input is not changed. It
+is a candidate for review: returns, impedance and coupling are not checked.
+
+Each position of the jog is graded before it is kept. It may add no row to
+the input's `check_drc` findings, none to KiCad's errors, no open connection
+to any net in KiCad's report, and it must leave `check_connected`'s result as
+it was. A position that adds a row leaves the next one to try. A finding the
+input already has stays the input's unless the jog changes its row: a length
+or skew row of a net that takes the jog reads as new. The board to publish,
+refilled when it has pours, is graded the same way once more.
+
+Nothing is written, the reason is printed after `No candidate published:` and
+the exit code is 1 when:
+
+- the record cannot be measured, or already passes;
+- no position passes. A net with locked or held copper is left as it is, and
+  so are a track in a group or with a mask opening and a track that one of
+  the input's own `check_drc` findings names. At most the 80 positions of
+  each eligible straight track are graded, so a refusal costs at most that
+  many runs of the three checks for each such track;
+- the board to publish fails its grading.
+
+It needs `kicad-cli`, and KiCad's Python for a board with pours.
+
+What it adds to the routing step's own retry: `route_diff.py` retries, before
+it writes, a chain it had matched and its cleanup then moved out of tolerance
+(#2196). Issue #2207's own commands therefore end inside tolerance now
+(0.0005 mm at 0.05 mm), and this tool refuses that board as already passing.
+A chain the matcher never brought inside its tolerance gets no retry there:
+the same commands with `--length-match-tolerance 0.01` end `unmatched` at
+0.4533 mm with no `rematch` in the record, and this tool then corrects the
+saved board to 0.0000 mm. Run again on a saved, connected board,
+`route_diff.py` skips the nets as already connected and writes an unchanged
+copy.
 
 ## Placer (`place_simple.py`)
 
