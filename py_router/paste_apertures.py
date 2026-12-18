@@ -732,90 +732,12 @@ def apertures_by_net(pcb_data) -> Dict[int, List[PasteAperture]]:
     ok, val = _memo_get(pcb_data, '_paste_net_index', objs)
     if ok:
         return val
-    key = _content_key(objs)
-    hit = _CONTENT_INDEX.get(key) if key is not None else None
-    aps = objs[0]
-    if hit is not None:
-        index = {nid: [aps[i] for i in pos] for nid, pos in hit}
-    else:
-        index = {}
-        pos_index: Dict[int, List[int]] = {}
-        for i, ap in enumerate(aps):
-            for nid in aperture_nets(pcb_data, ap):
-                index.setdefault(nid, []).append(ap)
-                pos_index.setdefault(nid, []).append(i)
-        if key is not None:
-            if len(_CONTENT_INDEX) >= 8:
-                _CONTENT_INDEX.pop(next(iter(_CONTENT_INDEX)))
-            _CONTENT_INDEX[key] = tuple((nid, tuple(pos)) for nid, pos in pos_index.items())
+    index: Dict[int, List[PasteAperture]] = {}
+    for ap in objs[0]:
+        for nid in aperture_nets(pcb_data, ap):
+            index.setdefault(nid, []).append(ap)
     _memo_put(pcb_data, '_paste_net_index', objs, index)
     return index
-
-
-#: {content key: ((net_id, (aperture positions...)), ...)}. The identity memo
-#: on `pcb_data` misses whenever a step replaces one of the containers
-#: (via snapshots, fanout clearance, plane creation) or loads a fresh board
-#: object, though the geometry is unchanged. This one is keyed on what the
-#: association reads, so such a miss costs one key build instead of a rebuild.
-_CONTENT_INDEX: Dict[tuple, tuple] = {}
-
-
-class _Unkeyable(Exception):
-    pass
-
-
-def _freeze(v, depth=0):
-    """A hashable, exact image of `v` (floats by bit pattern, so -0.0 != 0.0)."""
-    if v is None or isinstance(v, (bool, int, str)):
-        return v
-    if isinstance(v, float):
-        return ('f', v.hex())
-    if depth > 6:
-        raise _Unkeyable()
-    if isinstance(v, (list, tuple)):
-        return (type(v).__name__,) + tuple(_freeze(x, depth + 1) for x in v)
-    if isinstance(v, (set, frozenset)):
-        return ('set',) + tuple(sorted((_freeze(x, depth + 1) for x in v), key=repr))
-    if isinstance(v, dict):
-        return ('dict',) + tuple((_freeze(k, depth + 1), _freeze(x, depth + 1))
-                                 for k, x in v.items())
-    d = getattr(v, '__dict__', None)
-    if d is None:
-        raise _Unkeyable()
-    return (type(v).__name__,) + tuple((k, _freeze(x, depth + 1)) for k, x in d.items())
-
-
-def _content_key(objs):
-    """Everything `aperture_nets` reads, by value, or None when some field
-    cannot be imaged exactly (then there is no content memo, only a rebuild).
-
-    - every aperture, whole (shape pad included);
-    - every footprint's pads, whole, and its net-tie pad groups, by
-      footprint key (`check_drc.graphic_own_pad_nets` lifts a footprint's
-      own copper for every net of a tie group it touches);
-    - the graphic segments, whole and in order, with a marker wherever a
-      non-graphic segment interrupts them: `graphic_copper_shapes` ends a
-      chain there, so the run structure is part of the geometry.
-    """
-    aps, segs, fps = objs
-    try:
-        k_aps = tuple(_freeze(ap) for ap in aps)
-        k_fps = tuple((ref, _freeze(getattr(fp, 'pads', None) or []),
-                       _freeze(getattr(fp, 'net_tie_groups', None) or []))
-                      for ref, fp in fps.items())
-        k_segs = []
-        gap = False
-        for sg in segs:
-            if getattr(sg, 'graphic', False):
-                if gap:
-                    k_segs.append(None)
-                k_segs.append(_freeze(sg))
-                gap = False
-            else:
-                gap = True
-        return (k_aps, k_fps, tuple(k_segs))
-    except _Unkeyable:
-        return None
 
 
 def apertures_for_net(pcb_data, net_id: int) -> List[PasteAperture]:
