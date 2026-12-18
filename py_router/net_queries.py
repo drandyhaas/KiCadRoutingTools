@@ -1384,9 +1384,18 @@ def pin_pair_path_length(pcb_data: PCBData, net_id: int,
     meet: a track end inside the pad or whose round end touches it, the
     centre of a via whose copper overlaps it, or -- for two passed pads whose
     copper touches -- the other pad's centre. Changing layer in a drilled
-    pad's barrel costs nothing, as in an end pad. The two end pads stay
-    free, and so does a pad whose copper touches one of them (#1629: one
-    terminal with it, such as a module's overlapping twin of that pad). A
+    pad's barrel costs nothing, as in an end pad. The two end pads, and a
+    pad whose copper touches one of them (#1629: one terminal with it, such
+    as a module's overlapping twin of that pad), are joined free where a
+    run of track ENDS in or on them -- a track end, or a branch point where
+    three or more pieces meet -- the run measured as drawn, as KiCad
+    measures a run to its end. A node where a run only goes on (two pieces:
+    a joint or a bend) is charged its straight distance to the pad's
+    centre, and a run is cut where it crosses their outline: the hop KiCad
+    measures for a run that ends at the pad's anchor (#2224). So where a
+    run's segments are split does not change its length; a joint on an end
+    pad's edge or inside it used to be joined free, and one straight lane
+    read 10, 9 or 8 mm. A
     length the track copper alone gives is returned as it was: the other
     pads are not attached then, so a pad's centre is never a short cut for
     it.
@@ -1412,7 +1421,8 @@ def _pin_pair_walk(pcb_data: PCBData, net_id: int, pad_a: Pad, pad_b: Pad,
     with the pads in `passed` attached as pads a walk only passes; None when
     nothing joins the two."""
     graph = _net_track_graph(pcb_data, net_id, [pad_a, pad_b] + list(passed),
-                             tolerance, through=frozenset(id(p) for p in passed))
+                             tolerance, through=frozenset(id(p) for p in passed),
+                             charge_end_joints=True)
     if graph is None:
         return None
     adjacency, pad_nodes = graph
@@ -2003,7 +2013,7 @@ def _segment_crossings(segments) -> Dict[int, List[Tuple[float, float]]]:
 
 def _net_track_graph(pcb_data: PCBData, net_id: int, pads,
                      tolerance: float = 0.02, detail: Optional[dict] = None,
-                     through=frozenset()):
+                     through=frozenset(), charge_end_joints: bool = False):
     """(adjacency, pad_nodes) over ONE net's track copper, with `pads` attached.
 
     The weighted graph `pin_pair_path_length` walks (see its docstring for the
@@ -2024,7 +2034,12 @@ def _net_track_graph(pcb_data: PCBData, net_id: int, pads,
     pad -- is charged its straight distance to the pad's centre, as a via's
     is; a pad a walk starts or ends on joins at no cost, and so does a
     passed pad whose copper touches one (directly or through other passed
-    pads: one terminal, #1629).
+    pads: one terminal, #1629). With `charge_end_joints` (#2224, the
+    pin-pair walk) a node where a run only goes on (two track pieces: a
+    joint or a bend) is charged its straight distance to such a pad's
+    centre, and a track is cut where it crosses its outline; a track end or
+    a branch point still joins it at no cost. Splitting a run makes only
+    such two-piece nodes, so it cannot shorten the walk.
 
     `detail`, when given, is filled with what each edge IS, for a measure
     that reads the copper a walk selected (`_selected_copper_mm`):
@@ -2176,10 +2191,12 @@ def _net_track_graph(pcb_data: PCBData, net_id: int, pads,
                                            if kind == 'via' else tolerance))
             if t is not None:
                 cuts.append(t)
-            if kind == 'pad' and id(_obj) in through:
+            if kind == 'pad' and (charge_end_joints or id(_obj) in through):
                 # #1867: a passed pad is cut where the track crosses its
                 # outline, as a via is at its edge, so a walk across it is
-                # charged from that edge straight to the centre
+                # charged from that edge straight to the centre (#2224: and
+                # with charge_end_joints an end pad, for a run that goes on
+                # to its centre)
                 cuts.extend(_pad_outline_crossings(s, ux, uy, length, _obj,
                                                    tolerance))
             if kind == 'via':
@@ -2245,6 +2262,10 @@ def _net_track_graph(pcb_data: PCBData, net_id: int, pads,
                 via_contact_layers.setdefault(id(via), set()).update(common)
 
     track_nodes = list(adjacency.keys())
+    # #2224: a node where a run only goes on -- a joint or a bend -- has two
+    # neighbours on the track copper; a track end has one, a branch more
+    track_joints = {n for n, nbrs in adjacency.items()
+                    if len({m for m, _w in nbrs}) == 2}
     pad_nodes: Dict[int, List[int]] = {}
     hubs_by_obj: Dict[int, Dict[str, int]] = {}
     _half_inner = _release_key(length_measure_release()) >= (10, 0, 2)
@@ -2264,8 +2285,10 @@ def _net_track_graph(pcb_data: PCBData, net_id: int, pads,
                                  ('via_join', obj, node))
                         joined = True
                 elif hit(nx, ny, half_w.get(node, 0.0)):
+                    charged = (id(obj) in through
+                               or (charge_end_joints and node in track_joints))
                     add_edge(hub, node, math.hypot(nx - cx, ny - cy)
-                             if id(obj) in through else 0.0, ('pad', obj))
+                             if charged else 0.0, ('pad', obj))
                     hub_joins.setdefault(hub, []).append(node)
                     joined = True
             if joined or kind == 'pad' \

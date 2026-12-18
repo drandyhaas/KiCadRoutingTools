@@ -176,7 +176,10 @@ def test_routed_control(tmp):
     rid = ids_by_name(pcb)
     check(all(net_pads_joined(pcb, rid[n]) for n in USB_RP),
           'rp2350 USB_D+/USB_D- pads are joined by track copper')
-    want = {False: 0.0366, True: 0.0873}
+    # pin_pair: R4.2 -> U6.52 2.5095 mm, R5.2 -> U6.51 2.4545 mm. It read
+    # 0.0873 while USB_D- started free at a bend inside R5.2 and skipped
+    # the run on from it (#2224)
+    want = {False: 0.0366, True: 0.0549}
     for pin_pair in (False, True):
         mode = 'pin_pair' if pin_pair else 'total'
         r = board_score.score_length(RP, write_groups(
