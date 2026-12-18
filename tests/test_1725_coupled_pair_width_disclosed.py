@@ -21,12 +21,13 @@ land on the pads are delivered as asked and are not a row.
     fallback members, nets outside the pairs and via rows are untouched;
   * routed: an in-repo board with a 2-layer stackup, --impedance 80 over a
     0.25 --track-width and a wall of another net's pads the pair routes
-    around, so it arrives at the 2.54 mm-pitch header J1 at the layer width
-    and one member necks against its partner's connector there: exit 3 under
-    --strict-sizes, one row for that member whose length and width match the
-    WRITTEN board, and none for the partner, which ships nothing under width.
-    (The launch-bend neck this case used to stand on was a leg doubling back
-    on itself, #1441, which no longer ships.)
+    around, so it arrives at the 2.54 mm-pitch header J1 at the layer width:
+    exit 0 under --strict-sizes, no row, and the WRITTEN board agrees -- both
+    members ship at the layer width, connectors at the track width. (The
+    necks this case used to stand on were both a leg doubling back on itself:
+    the launch bend, #1441, and then DPA_P's terminal leg overshooting J1's
+    pad centre and folding back, #2228, which crowded DPA_N into a 0.28 mm
+    neck. Neither ships now; t_rule holds the row itself.)
 
     python3 tests/test_1725_coupled_pair_width_disclosed.py
 """
@@ -164,48 +165,36 @@ def t_routed(td):
                     '--diff-pair-gap', '0.25', '--clearance', '0.25',
                     '--via-size', '0.6', '--via-drill', '0.3',
                     '--layers', 'F.Cu', 'B.Cu', '--strict-sizes'],
-              code=3, refuse=SITE)
+              accept=True)
     js = [l for l in r.stdout.splitlines() if l.startswith('JSON_SUMMARY: ')]
     assert js, r.stdout[-1500:]
     s = json.loads(js[-1].split(': ', 1)[1])
     assert s['routed_diff_pairs'] == ['DPA'], s['routed_diff_pairs']
-    rows = [x for x in s['design_rules']['narrowed']
+    # no narrowing to disclose: no design_rules block, or one with no row
+    # for the pair's members
+    rows = [x for x in (s.get('design_rules') or {}).get('narrowed', [])
             if x['kind'] == 'track_width' and x['net_name'] in ('DPA_P', 'DPA_N')
             or x['site'] in ATTEMPT_SITES]
-    assert len(rows) == 1 and rows[0]['site'] == SITE, rows
-    row = rows[0]
-    # the written board, measured independently
+    assert rows == [], rows
+    # the written board, measured independently: every routed piece of both
+    # members is a connector at the track width or the pair's layer width
     inp = parse_kicad_pcb(evidence(src, 'the staged board'))
     keys = {segment_identity(g, inp.nets[g.net_id].name)
             for g in inp.segments if g.net_id in inp.nets}
     b = parse_kicad_pcb(evidence(out, 'the routed board'))
     nm = {n: v.name for n, v in b.nets.items()}
-    meas = {}
-    for g in b.segments:
-        n = nm.get(g.net_id)
-        if n not in ('DPA_P', 'DPA_N') or segment_identity(g, n) in keys:
-            continue
-        m = meas.setdefault(n, {'under': 0.0, 'min': None, 'drawn': 0.0, 'full': 0.0})
-        L = math.hypot(g.end_x - g.start_x, g.end_y - g.start_y)
-        if abs(g.width - TW) <= 1e-4:
-            m['drawn'] += L
-        elif g.width < row['requested'] - 1e-3:
-            m['under'] += L
-            m['min'] = g.width if m['min'] is None else min(m['min'], g.width)
-        else:
-            m['full'] += L
-    nar = row['net_name']
-    other = 'DPA_N' if nar == 'DPA_P' else 'DPA_P'
-    assert abs(row['length_mm'] - meas[nar]['under']) <= 0.02, (row, meas)
-    assert abs(row['delivered'] - round(meas[nar]['min'], 4)) <= 1e-4, (row, meas)
-    assert row['delivered'] < row['requested'] and row['requested'] > TW, row
-    # the partner: nothing under width (its connectors, if drawn at the track
-    # width, are delivered as asked: t_rule holds that), the rest full width
-    assert meas[other]['under'] == 0 and meas[other]['full'] > 0, meas
-    print(f"  ok  routed: exit 3, one row for {nar}: {row['length_mm']} mm at "
-          f"{row['delivered']:g} of {row['requested']:g} (the written board: "
-          f"{meas[nar]['under']:.2f} mm); {other} ships nothing under width: "
-          f"no row")
+    new = [(nm.get(g.net_id), g) for g in b.segments
+           if nm.get(g.net_id) in ('DPA_P', 'DPA_N')
+           and segment_identity(g, nm[g.net_id]) not in keys]
+    layer_w = max(g.width for _, g in new)
+    assert layer_w > TW + 1e-3, layer_w
+    under = [(n, g.width) for n, g in new
+             if abs(g.width - TW) > 1e-4 and abs(g.width - layer_w) > 1e-3]
+    assert under == [], (layer_w, under)
+    full = {n for n, g in new if abs(g.width - layer_w) <= 1e-3}
+    assert full == {'DPA_P', 'DPA_N'}, full
+    print(f"  ok  routed: exit 0 under --strict-sizes, no row; both members "
+          f"ship at the layer width {layer_w:.4f} (connectors at {TW})")
 
 
 CASES = [t_rule, t_routed]
