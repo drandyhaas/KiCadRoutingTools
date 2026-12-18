@@ -1289,6 +1289,17 @@ def _grade(a, doc):
     return code_out
 
 
+def _pair_shares_file(path):
+    """`path` made absolute, once board_score accepts it: a malformed
+    --pair-min-shares file is refused here with board_score's reason
+    (exit 2), where handing it on would read "board_score produced no
+    score". Absolute because board_score runs from the repository root, and
+    would read a relative path there."""
+    from board_score import _read_pair_shares
+    _read_pair_shares(path)
+    return os.path.abspath(path)
+
+
 def build_parser():
     ap = argparse.ArgumentParser(
         description=__doc__,
@@ -1307,7 +1318,7 @@ def build_parser():
     ap.add_argument('--impedance-nets', nargs='+', action='extend', default=None)
     ap.add_argument('--length-groups', default=None)
     ap.add_argument('--net-min-widths', default=None)
-    ap.add_argument('--pair-min-shares', default=None)
+    ap.add_argument('--pair-min-shares', default=None, type=_pair_shares_file)
     ap.add_argument('--min-track-width', type=float, default=None)
     ap.add_argument('--min-via-diameter', type=float, default=None)
     ap.add_argument('--min-via-drill', type=float, default=None)

@@ -1003,39 +1003,21 @@ def declared_pair_classes(board: str, names: dict, pairs, member=None) -> dict:
     return {c: sorted(v) for c, v in out.items()}
 
 
-def _read_pair_shares(path):
-    def unique(items):
-        if len(dict(items)) != len(items):
-            raise ValueError('repeated field in a pair requirement')
-        return dict(items)
-
-    try:
-        with open(path, encoding='utf-8') as f:
-            spec = json.load(f, object_pairs_hook=unique)
-        if spec is None:
-            raise ValueError('expected a nonempty array of pair requirements')
-        return spec
-    except (OSError, ValueError) as exc:
-        raise argparse.ArgumentTypeError(str(exc)) from exc
-
-
-def _check_pair_shares(pcb, names, spec, index):
-    """Measure explicit P/N names under the requested gap window (#2199).
-
-    Keep these independent of the KiCad rule window. The ordinary pair
-    table rounds lengths for display, so never use it to decide a budget.
-    """
+def _validate_pair_shares(spec):
+    """Raise ValueError unless `spec` is a well-formed list of pair
+    requirements. Everything here is read off the file alone, so a bad file
+    is refused before any board is measured."""
     import math
-    from diff_pair_custody import coupled_share, pair_length_mm
-    from net_queries import CopperIndex, diff_pair_coupling, net_pads_joined
 
     def valid(value):
-        return type(value) in (int, float) and math.isfinite(value) and value >= 0
+        try:
+            return type(value) in (int, float) and math.isfinite(value) and value >= 0
+        except OverflowError:                  # an integer no float can hold
+            return False
 
     if not isinstance(spec, list) or not spec:
         raise ValueError('expected a nonempty array of pair requirements')
     seen = set()
-    rows = []
     for i, req in enumerate(spec, 1):
         if not isinstance(req, dict) or set(req) != {
                 'p_net', 'n_net', 'min_share', 'gap_window_mm'}:
@@ -1046,23 +1028,75 @@ def _check_pair_shares(pcb, names, spec, index):
         if not (isinstance(window, list) and len(window) == 2 and valid(window[1])
                 and (window[0] is None or valid(window[0]) and window[0] <= window[1])):
             raise ValueError(f'pair {i} needs gap_window_mm [min or null, max] in mm')
-        row = dict(req, status='incomplete')
-        rows.append(row)
-        ids = []
         for name in (req['p_net'], req['n_net']):
             if not isinstance(name, str) or not name.strip() or name in seen:
                 raise ValueError(f'pair {i} has a missing or repeated net name {name!r}')
             seen.add(name)
+
+
+def _read_pair_shares(path):
+    def unique(items):
+        if len(dict(items)) != len(items):
+            raise ValueError('repeated field in a pair requirement')
+        return dict(items)
+
+    try:
+        with open(path, encoding='utf-8') as f:
+            spec = json.load(f, object_pairs_hook=unique)
+        _validate_pair_shares(spec)
+        return spec
+    except (OSError, ValueError, RecursionError) as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
+
+
+def _check_pair_shares(pcb, names, spec, index, open_nets=None):
+    """Measure explicit P/N names under the requested gap window (#2199).
+
+    Keep these independent of the KiCad rule window. The ordinary pair
+    table rounds lengths for display, so never use it to decide a budget.
+
+    A row's `status` is `pass` or `fail` when both members are measured.
+    `unmeasured`: a member's pads are not joined yet and connectivity lists
+    it in `open_nets` (unrouted or broken), which already charges it, so the
+    row adds nothing (#1246, #1814). `incomplete`: the requirement cannot be
+    measured and no open net accounts for it -- a name that matches no
+    single net, a net with fewer than two pads, a member connectivity passes
+    whose pads its track copper does not join (#1629), or joined members
+    with no track length to divide by. Only `incomplete` makes the component
+    unknown.
+    """
+    from diff_pair_custody import coupled_share, pair_length_mm
+    from net_queries import CopperIndex, diff_pair_coupling, net_pads_joined
+
+    _validate_pair_shares(spec)
+    rows = []
+    for req in spec:
+        target, window = req['min_share'], req['gap_window_mm']
+        row = dict(req, status='incomplete')
+        rows.append(row)
+        ids, unknown, not_routed = [], [], []
+        for name in (req['p_net'], req['n_net']):
             matches = [nid for nid, net in names.items() if net == name]
             if len(matches) != 1:
-                row['reason'] = f'{name} identifies {len(matches)} nets'
+                unknown.append(f'{name} identifies {len(matches)} nets')
                 continue
             nid, = matches
-            if len(pcb.pads_by_net.get(nid, ())) < 2 or not net_pads_joined(pcb, nid):
-                row['reason'] = f'{name} lacks two connected pads'
-                continue
-            ids.append(nid)
-        if len(ids) != 2:
+            if len(pcb.pads_by_net.get(nid, ())) < 2:
+                unknown.append(f'{name} lacks two pads')
+            elif net_pads_joined(pcb, nid):
+                ids.append(nid)
+            elif open_nets is not None and name in open_nets:
+                not_routed.append(name)
+            else:
+                unknown.append(f'{name} has pads its track copper does not join, '
+                               f'and connectivity does not list it as open')
+        if unknown:
+            row['reason'] = '; '.join(unknown)
+            continue
+        if not_routed:
+            row.update(status='unmeasured', open_nets=not_routed,
+                       reason=f"{', '.join(not_routed)} not routed yet: "
+                              f"counted by unrouted or broken")
             continue
         if index is None:
             index = CopperIndex(pcb)
@@ -1081,7 +1115,8 @@ def _check_pair_shares(pcb, names, spec, index):
     return rows
 
 
-def score_diff_pairs(board: str, drc: dict, pcb=None, shares=None) -> dict:
+def score_diff_pairs(board: str, drc: dict, pcb=None, shares=None,
+                     open_nets=None) -> dict:
     """Every differential pair on the board, graded on its copper (#1303).
 
     The pairs are KiCad's (`kicad_dru.coupled_net_pairs`: a MatchDpSuffix
@@ -1094,14 +1129,18 @@ def score_diff_pairs(board: str, drc: dict, pcb=None, shares=None) -> dict:
     (imx6ulz, gp14 H10) route_diff reported DQS0 'coupled' while P ran on
     In2.Cu, N on B.Cu -- 0 mm coupled, 4.5 mm skew -- and no grader said so.
 
-    Optional explicit shares (#2199) add a minimum coupled fraction per
-    named pair, using the supplied window. Otherwise GRADED only against
-    what the board DECLARES: its `.kicad_dru` skew and
+    GRADED only against what the board DECLARES, and against the optional
+    explicit shares (#2199): a minimum coupled fraction per named pair,
+    using the supplied window. A required pair with a member that is not
+    routed yet is `unmeasured` and adds nothing: `open_nets`, the nets
+    connectivity lists as unrouted or broken, already charge it
+    (`_check_pair_shares`). What the board declares is its `.kicad_dru` skew and
     diff_pair_uncoupled rules -- and, for a pair a route_diff step length-
     matched where no such rule binds it, the tolerance that step matched it
     to, recorded on the board (#1503) -- which check_drc's pair-rule pass grades and
     this component counts (`count`; the rows leave `drc`, so nothing is
-    counted twice). A board that declares neither is measured, not graded:
+    counted twice). A board that declares neither, scored with no shares
+    that could be measured, is measured, not graded:
     `ran` False with the measurements attached, listed in UNGRADED -- KiCad
     itself grades no pair without a rule, and an invented threshold would
     fail every pair a design never asked to couple (a `+`/`-` named analog
@@ -1151,7 +1190,8 @@ def score_diff_pairs(board: str, drc: dict, pcb=None, shares=None) -> dict:
                 rec['lane_skew_mm'] = (None if _lp is None or _ln is None
                                        else round(abs(_lp - _ln), 4))
             measured[names[p]] = rec
-        checks = _check_pair_shares(pcb, names, shares, index) if shares is not None else []
+        checks = (_check_pair_shares(pcb, names, shares, index, open_nets)
+                  if shares is not None else [])
     except Exception as exc:                                 # noqa: BLE001
         return {'ran': True, 'count': None,
                 'reason': f'diff-pair measurement failed: {type(exc).__name__}: {exc}'}
@@ -1184,17 +1224,26 @@ def score_diff_pairs(board: str, drc: dict, pcb=None, shares=None) -> dict:
         chains = []
     if chains:
         detail['ac_coupled_chains'] = chains
+    unmeasured = sum(row['status'] == 'unmeasured' for row in checks)
+    if unmeasured:
+        detail['unmeasured_shares'] = unmeasured
     if checks:
         detail['share_checks'] = checks
         if any(row['status'] == 'incomplete' for row in checks):
             return {'ran': True, 'count': None, 'rules': len(live), **detail,
                     'reason': 'required pair share could not be measured'}
-    if not live and not chains and not checks:
+    # A required pair that is not routed yet grades nothing: with no other
+    # declaration the component is ungraded, as `length` is for a group with
+    # an unjoined member (#1246), rather than a clean 0 nobody measured.
+    if not live and not chains and unmeasured == len(checks):
         why = ('no .kicad_dru skew / diff_pair_uncoupled rule declares what '
                'the pairs must meet' if not rules else
                f"the .kicad_dru rule(s) {', '.join(repr(r.name) for r in unbound)} "
                f"bind no net on this board, so nothing declares what the pairs "
                f"must meet")
+        if checks:
+            why += (f'; the {len(checks)} required pair share(s) have a member '
+                    f'not routed yet')
         # A declared pair class is a declaration the board makes: it is named
         # (`declared`) so the completion check can refuse to call the board
         # done on pairs nothing grades.
@@ -2201,7 +2250,12 @@ def build_parser():
                    help='File of explicit coupled fractions, e.g. [{"p_net":"D_P", '
                         '"n_net":"D_N", "min_share":0.5, "gap_window_mm":[null,0.375]}]. '
                         'The denominator is the longer member track length. '
-                        'A missing or disconnected member makes the score unknown.')
+                        'A pair with a member not routed yet is unmeasured: '
+                        'unrouted and broken already count it. A name that is '
+                        'no single net, a net with fewer than two pads, or a '
+                        'member joined by other than its track copper, makes '
+                        'the score unknown. A malformed file is refused '
+                        '(exit 2).')
     p.add_argument('--net-min-widths', metavar='JSON',
                    help='JSON FILE of {"<net glob>": <min mm>} -- per-net width '
                         'requirements. `undersized` only sees BOARD-WIDE floors, '
@@ -2311,7 +2365,9 @@ def main():
     # `blocking` below is unchanged by construction.
     shape = unrouted_shape(args.board, conn.get('unrouted_net_names', []),
                            pcb=_pcb)
-    diff_pairs = score_diff_pairs(args.board, drc, pcb=_pcb, shares=args.pair_min_shares)
+    diff_pairs = score_diff_pairs(
+        args.board, drc, pcb=_pcb, shares=args.pair_min_shares,
+        open_nets=set(conn.get('nets') or ()) if conn.get('ran') else None)
     # #1629: an unjoined pair whose members connectivity does not list as
     # unrouted or broken is connected some other way (through a pour, say) --
     # its skew is measured by nothing here, and `count` cannot see it.
