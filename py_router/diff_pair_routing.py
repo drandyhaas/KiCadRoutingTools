@@ -1831,7 +1831,11 @@ def _neck_pair_partner_grazes(p_segs, n_segs, config, pcb_data,
                 # it down. The margin belongs to the neck TARGET only.
                 if clr - (d - o.width / 2.0 - s.width / 2.0) <= NECK_GRAZE_TOL:
                     continue
-                new_w = max(floor, 2.0 * (d - o.width / 2.0 - clr - 2e-4))
+                # never below a custom rule's minimum: a neck that would be
+                # stays a graze, and the caller fails the pair
+                _fl = max(floor, (config.custom_track_min(s.net_id, s.layer)[0] or 0.0)
+                          if hasattr(config, 'custom_track_min') else 0.0)
+                new_w = max(_fl, 2.0 * (d - o.width / 2.0 - clr - 2e-4))
                 if new_w < s.width - 1e-9:
                     requested.setdefault(id(s), (s, s.width))
                     s.width = round(new_w, 4)

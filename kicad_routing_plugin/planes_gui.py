@@ -843,6 +843,9 @@ class PlanesTab(wx.Panel):
 
         # Run in thread
         import threading
+        # (no App Nap while it runs: app_nap; ended in _on_operation_complete)
+        from . import app_nap
+        app_nap.hold(self, 'KiCad Routing Tools: planes')
         self._routing_thread = threading.Thread(
             target=self._run_planes_operation,
             args=(config,),
@@ -909,9 +912,11 @@ class PlanesTab(wx.Panel):
     def _update_progress(self, current, total, label):
         """Update progress bar and status text (must run on the UI thread)."""
         if total > 0:
+            from .gui_utils import progress_view
+            pct, text = progress_view(current, total, label)
             self.progress_bar.SetRange(100)
-            self.progress_bar.SetValue(min(100, int(100 * current / total)))
-            self.status_text.SetLabel(f"{label} ({current}/{total})")
+            self.progress_bar.SetValue(pct)
+            self.status_text.SetLabel(text)
         else:
             self.progress_bar.Pulse()  # Indeterminate phase
             self.status_text.SetLabel(label)
@@ -1346,6 +1351,9 @@ class PlanesTab(wx.Panel):
         if self._routing_thread and self._routing_thread.is_alive():
             if self._cancel_requested:
                 self.status_text.SetLabel("Cancelling...")
+            else:
+                from .gui_utils import tick_stage_clock
+                tick_stage_clock(self, self.status_text)
             wx.CallLater(100, self._poll_operation)
         else:
             self._on_operation_complete()
@@ -1358,6 +1366,8 @@ class PlanesTab(wx.Panel):
         try:
             self._on_operation_complete_body()
         finally:
+            from . import app_nap
+            app_nap.release(self)
             self.action_btn.Enable()
             self.cancel_btn.SetLabel("Close")
 

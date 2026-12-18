@@ -2403,6 +2403,15 @@ def _selected_copper_mm(pcb_data: PCBData, net_id: int, picked, detail,
 KICAD_DRC_EPSILON_MM = 0.0005
 
 
+def kicad_grades_shortfall(shortfall_mm: float) -> bool:
+    """Whether KiCad's DRC reports a clearance ``shortfall_mm`` short (the
+    clearance asked minus the gap there is): it measures in whole nm, as
+    check_drc reads a shortfall (``round(req - gap, 6)``), and reports one
+    only beyond its absolute epsilon, KICAD_DRC_EPSILON_MM -- check_drc's
+    grade at ``--clearance-margin-mm`` set to it."""
+    return round(shortfall_mm, 6) > KICAD_DRC_EPSILON_MM
+
+
 class CopperIndex:
     """Every copper item of a board by layer, on a coarse grid, for the
     coupling test's "is anything between P and N" question. Build one per

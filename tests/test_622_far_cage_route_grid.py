@@ -222,7 +222,7 @@ import route_lanes as rl  # noqa: E402
 import group_ends as ge  # noqa: E402
 src_kw = inspect.getsource(kw.find)
 check('8. kept_ways.find selects on the raster',
-      'rb.walls_made(pcb, board, refs, full, full, project=bench, pads=True, grid=False)' in src_kw)
+      'rb.walls_made(pcb, board, refs, full, full, project=bench, pads=True, grid=False' in src_kw)
 src_lw = inspect.getsource(rl.lift_walls)
 sel = src_lw[src_lw.index('    walls = rb.walls_made('):]
 sel = sel[:sel.index('\n    rung =')]

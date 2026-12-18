@@ -787,10 +787,14 @@ class BusTab(wx.Panel):
 
     def _start(self, job, argv, cwd, log_path, status):
         python = argv[0]
+        # (no App Nap while it runs: app_nap; ended in _finished)
+        from . import app_nap
+        app_nap.hold(self, 'KiCad Routing Tools: bus step')
         try:
             self._child = ChildProcess(argv, cwd, env=self._child_env(python), log_path=log_path).start()
         except OSError as e:
             self._child = None
+            app_nap.release(self)
             self.set_status(f"Could not start {python}: {e}")
             return False
         self._job = job
@@ -941,6 +945,8 @@ class BusTab(wx.Panel):
                         f"{len(listing.get('left') or [])} not taken, at the shared sizes")
 
     def _finished(self, child):
+        from . import app_nap
+        app_nap.release(self)
         self._read_events()
         self.model.close(time.time(), 'stopped' if child.stopped else
                          f'the step ended (exit {child.returncode}) while it ran')

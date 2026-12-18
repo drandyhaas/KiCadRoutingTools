@@ -13,8 +13,9 @@ F.Cu. Further south a wall of foreign copper crosses the board with ONE gap a si
 have a pad above it and one below.
 
 1. the plan reports X with no way of its own, and one of Y and E on ground the other's route keeps;
-2. route_boxed_first asks only X: the net of the two with a way at the run's grid on the board alone is left to the
-   search, said by name;
+2. the net of the two with a way at the run's grid on the board alone is asked at that grid first, among the plan's
+   routes: the way it has there the other's planned route took, so that route gives way, and it is routed first at
+   the run's grid (the gap passes one track: one of the two is left open either way);
 3. X is routed first at the fine grid, before the run lays a route, and joined in the board the run writes;
 4. ...necked down only where it must: the floor rungs keep X's width wherever it fits (as a power net is necked), so
    its track out of the pocket is below its width and most of its length keeps it;
@@ -131,10 +132,15 @@ with tempfile.TemporaryDirectory() as td:
     shared = [n for n in ('Y', 'E') if f'on ground another route keeps ({n})' in plan]
     check('1. the plan reports X with no way of its own, and one of Y and E on ground the other\'s route keeps',
           'with no way (X)' in plan and len(shared) == 1, plan or '(no plan line)')
-    left = f"1 of 2 net(s) with a way at the run's grid on the board alone, left to the search: {''.join(shared)}"
-    check('2. route_boxed_first asks only X: the other, with a way at the run\'s grid on the board alone, is left to '
-          'the search', left in log and "Plan: 1 of 1 net(s) with no way of their own at the run's grid routed first"
-          in log, next((ln for ln in log.splitlines() if 'left to the search: ' in ln and 'board alone' in ln), ''))
+    other = ''.join(sorted({'Y', 'E'} - set(shared)))
+    asked = (f"1 of 2 net(s) with a way at the run's grid on the board alone, asked at that grid first among the "
+             f"plan's routes: {''.join(shared)}")
+    check('2. the other, with a way at the run\'s grid on the board alone, is asked at that grid among the plan\'s '
+          'routes: the planned route that took its way gives way, and it is routed first at the run\'s grid',
+          asked in log and f'planned route(s) giving way ({other})' in log
+          and f"Routed first at grid {STEP:g}: {''.join(shared)} (" in log,
+          ' | '.join(ln.strip() for ln in log.splitlines() if 'board alone' in ln or 'giving way' in ln
+                     or 'Routed first at grid' in ln))
     first, laid = log.find('Routed first at grid 0.025: X ('), log.find('] Routing ')
     out = quiet(parse_kicad_pcb, evidence(b_out, 'the routed board'))
     check('3. X is routed first at the fine grid, before the run lays a route, and joined in the board written',

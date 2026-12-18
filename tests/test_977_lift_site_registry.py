@@ -102,6 +102,12 @@ REGISTRY = {
                     "into the parent's map as it stamps, its own map is "
                     'dropped, and its lift records are composed with the '
                     "parent's so the lifters above read rows the map holds"),
+    ('py_router/obstacle_map.py', '_area_delta_passes'): (
+        NOT_ROUTED, "a delta build's sub-build of a rule region (one net's "
+                    'copper, or the copper routed since a base was built): '
+                    "its rows are written into the delta map as it stamps, "
+                    'its own map is dropped, and a delta build writes no '
+                    'lift record'),
     ('py_router/obstacle_cache.py', 'run_obstacle_audit'): (
         NOT_ROUTED, 'audit clone, measured not routed'),
     ('py_router/obstacle_cache.py', 'run_obstacle_content_audit'): (
