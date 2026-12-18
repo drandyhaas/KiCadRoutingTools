@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""autoroute asks each power net the width the board asks of it
+(py_router/autoroute.py: rail_width_sources, rail_widths, rail_width).
+
+  python3 tests/test_autoroute_rail_widths.py
+
+Every power net used to be routed at one RAIL_WIDTH (0.3 mm) whatever the board
+said: a 1.5 mm rail a route step had been asked for, a power class drawing
+0.8 mm, a rail the analyze-power-nets skill traced at half an amp.
+
+1. rail_widths: each power net at the widest width the board asks of it -- a
+   recorded route-step request, its non-Default net class's track width, the
+   width the skill's table gives the current it traced -- and never under
+   RAIL_WIDTH; a net the board says nothing about at RAIL_WIDTH;
+2. rail_width reads the plan's widths, and RAIL_WIDTH for a plan that carries
+   none (one read back from an older JSON);
+3. route_passes asks each power net its own width (--power-nets-widths, in the
+   order of --power-nets).
+"""
+import json
+import os
+import shutil
+import sys
+import tempfile
+from types import SimpleNamespace
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, 'py_router'))
+sys.path.insert(0, os.path.join(ROOT, 'tests'))
+import autoroute as AP                                        # noqa: E402
+from power_paths import current_to_width_mm                  # noqa: E402
+from test_1522_autoroute_fab_floor import OpenChain          # noqa: E402
+
+FAILS = []
+NETS = ['VMOT', 'VBAT', 'V3', 'VQ', 'VSMALL']
+
+
+def expect(cond, what):
+    print(('  ok   ' if cond else '  FAIL ') + what)
+    if not cond:
+        FAILS.append(what)
+
+
+def test_rail_widths(tmp):
+    print("1. rail_widths")
+    board = os.path.join(tmp, 'b.kicad_pcb')
+    with open(board, 'w') as f:
+        f.write('(kicad_pcb (version 20241229))\n')
+    with open(os.path.join(tmp, 'b.kicad_pro'), 'w') as f:
+        json.dump({'net_settings': {
+            'classes': [{'name': 'Default', 'track_width': 0.2, 'clearance': 0.2},
+                        {'name': 'Pwr', 'track_width': 0.8, 'clearance': 0.2}],
+            'netclass_patterns': [{'netclass': 'Pwr', 'pattern': 'VMOT'}]},
+            'kicad_routing_tools': {
+                'power_widths': {'VBAT': 1.5, 'V3': 0.4, 'VSMALL': 0.2},
+                'net_current_ma': {'V3': 500.0}}}, f)
+    pcb = SimpleNamespace(nets={i: SimpleNamespace(net_id=i, name=n, pads=[])
+                                for i, n in enumerate(NETS, 1)})
+    got = AP.rail_widths(pcb, NETS, board)
+    want = {'VMOT': 0.8, 'VBAT': 1.5, 'V3': max(0.4, current_to_width_mm(500.0)),
+            'VQ': AP.RAIL_WIDTH, 'VSMALL': AP.RAIL_WIDTH}
+    for n in NETS:
+        expect(abs(got.get(n, -1) - want[n]) < 1e-9, f"{n}: {got.get(n)} mm (want {want[n]})")
+    src = AP.rail_width_sources(pcb, NETS, board)
+    expect('VQ' not in src, f"a net the board says nothing about has no source ({src.get('VQ')})")
+    expect(any('mA traced' in why for why, _w in src.get('V3', ())),
+           f"V3's traced current is a source ({src.get('V3')})")
+    return got
+
+
+def test_rail_width(widths):
+    print("2. rail_width")
+    expect(AP.rail_width({'power_widths': widths}, 'VBAT') == 1.5, "the plan's width")
+    expect(AP.rail_width({}, 'VBAT') == AP.RAIL_WIDTH,
+           "RAIL_WIDTH for a plan that carries no widths")
+
+
+def test_route_passes(widths):
+    print("3. route_passes asks each power net its own width")
+    a = dict(layers=['F.Cu', 'B.Cu'], clearance=0.1, track=0.1, via=0.45, drill=0.2,
+             fine_via=0.25, fine_drill=0.15, planes=[], plane_nets=[], power_nets=NETS,
+             power_widths=widths, layer_costs=[1.0, 1.0], grid=0.05, congested=False,
+             n_nets=10, pair_nets=[], globs={n: n for n in NETS}, parts=[])
+    ch = OpenChain([0])
+    ch.cur = 'start'
+    AP.route_passes(ch, a, a['layers'], ['1.0'] * 2)
+    args = ch.runs[0][2]
+    i, j = args.index('--power-nets'), args.index('--power-nets-widths')
+    names, ws = args[i + 1:i + 1 + len(NETS)], args[j + 1:j + 1 + len(NETS)]
+    expect(names == NETS, f"--power-nets {names}")
+    expect([float(w) for w in ws] == [widths[n] for n in NETS],
+           f"--power-nets-widths {ws}, each net's own")
+
+
+def main():
+    tmp = tempfile.mkdtemp(prefix='rail_widths_')
+    try:
+        widths = test_rail_widths(tmp)
+        test_rail_width(widths)
+        test_route_passes(widths)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    if FAILS:
+        print(f"FAIL: {len(FAILS)} check(s)")
+        return 1
+    print("PASS: test_autoroute_rail_widths")
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

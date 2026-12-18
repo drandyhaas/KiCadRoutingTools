@@ -29,6 +29,7 @@ for _sib in ('py_placer', 'py_tools'):
 
 import routing_defaults as defaults
 from kicad_parser import mm_to_iu
+from .app_nap import keep_awake as _keep_awake
 
 #: #742: `bga_fanout.constants.DEFAULT_VIA_SIZE`, the value
 #: `place_fanout_clearance.py --default-via-size` defaults to and
@@ -1502,17 +1503,21 @@ class QFNOptionsPanel(wx.ScrolledWindow):
 
         # The QFN lattice fanout (awx/qfn_lattice.py), experimental and OFF by
         # default. Ticked, Fanout runs the lattice for the selected part in
-        # place of the stub fanout above: as a child process on a snapshot of
-        # the board, with the CLI's own command line (qfn_lattice_run), its
-        # sizes from the shared panel's override boxes as the Bus tab takes
-        # them. Each control is named after its plan param.
+        # place of the panel's own fanout above (qfn_fanout's default method,
+        # auto: its lattice, with the stub fanout as backup, on a board with
+        # inner copper layers, the stub fanout on one without): as a child
+        # process on a snapshot of the board, with the CLI's own command line
+        # (qfn_lattice_run), its sizes from the shared panel's override boxes
+        # as the Bus tab takes them. Each control is named after its plan param.
         lat_box = wx.StaticBox(self, label="QFN lattice (experimental)")
         lat_sizer = wx.StaticBoxSizer(lat_box, wx.VERTICAL)
         self.qfn_lattice = wx.CheckBox(self, label="Lattice fanout (experimental)")
         self.qfn_lattice.SetValue(False)
         self.qfn_lattice.SetToolTip(
             "Run the QFN lattice fanout (awx/qfn_lattice.py) for the selected "
-            "part instead of the stub fanout: every signal pin's lane is laid on "
+            "part instead of the panel's own fanout (unticked, the part's lattice "
+            "with the stub fanout as backup on a board with inner copper layers, "
+            "the stub fanout on one without): every signal pin's lane is laid on "
             "the part's lattice out to a boundary past its pads, in the order and "
             "on the layer its destination asks, and the supply pins are served. "
             "It lays every lane of the part (the net selection is not used) and "
@@ -1817,10 +1822,15 @@ class FanoutTab(wx.Panel):
         self.close_btn.SetLabel("Cancel")
         self.status_text.SetLabel(label)
         self.progress_bar.Pulse()
+        # (no App Nap while it runs: app_nap; ended in _end_run)
+        from . import app_nap
+        app_nap.hold(self, 'KiCad Routing Tools: fanout')
         wx.Yield()
 
     def _end_run(self):
         """Leave the running state, whatever the outcome."""
+        from . import app_nap
+        app_nap.release(self)
         self._running = False
         self._fanout_thread = None
         self.fanout_btn.Enable()
@@ -1858,6 +1868,7 @@ class FanoutTab(wx.Panel):
                     h2h_said = list(bga_fanout.LAST_HOLE_TO_HOLE)       # #2106
                     underpad_pads = {}
                     stub_pads = {}
+                    lattice_rungs = {}
                 else:
                     import qfn_fanout
                     tracks, vias, failed = qfn_fanout.generate_qfn_fanout(
@@ -1875,6 +1886,10 @@ class FanoutTab(wx.Panel):
                         footprint.reference)
                     # #1834: the surface fan's pads, the same ledger
                     stub_pads = qfn_fanout.stub_pad_counts(footprint.reference)
+                    # a rung the lattice method kept: its net class, declared
+                    # at this tab's floor writeback as qfn_fanout.py declares it
+                    from qfn_fanout import lattice_method as _lm_r
+                    lattice_rungs = {k: dict(v) for k, v in _lm_r.LAST_RUNGS.items()}
                 # #2106: the drill floor the vias were spaced at, as the
                 # engine resolved it, for the writeback (fanout_fix_kwargs)
                 from list_nets import hole_floor_used
@@ -1889,7 +1904,8 @@ class FanoutTab(wx.Panel):
                     'power_stubs_at_width': power_stubs,
                     'board_setup_vias': setup_vias, 'hole_rules': hole_rules,
                     'underpad_pads': underpad_pads, 'stub_pads': stub_pads,
-                    'hole_to_hole_used': hole_floor_used(h2h_said)}
+                    'hole_to_hole_used': hole_floor_used(h2h_said),
+                    'lattice_rungs': lattice_rungs}
         except Exception as exc:                                # noqa: BLE001
             import traceback
             traceback.print_exc()
@@ -1900,6 +1916,9 @@ class FanoutTab(wx.Panel):
         if self._fanout_thread is not None and self._fanout_thread.is_alive():
             if self._cancel_requested:
                 self.status_text.SetLabel("Cancelling...")
+            else:
+                from .gui_utils import tick_stage_clock
+                tick_stage_clock(self, self.status_text)
             wx.CallLater(100, self._poll_operation, apply_kw, kind)
         else:
             self._on_operation_complete(apply_kw, kind)
@@ -1938,6 +1957,7 @@ class FanoutTab(wx.Panel):
                     hole_to_hole_used=res.get('hole_to_hole_used'),
                     underpad_pads=res.get('underpad_pads'),
                     stub_pads=res.get('stub_pads'),
+                    lattice_rungs=res.get('lattice_rungs'),
                     **apply_kw)
             # The plan executor's "this step produced its result" (gui_utils);
             # the error and cancel returns above produce none.
@@ -2016,6 +2036,20 @@ class FanoutTab(wx.Panel):
         from .gui_utils import ui_thread_status
         ui_thread_status(getattr(self, 'status_text', None),
                          getattr(self, 'progress_bar', None), message)
+
+    def _fanout_progress(self, current, total, message):
+        """An escape engine's progress report, progress_callback(current,
+        total, label): the status line, and the bar at the report's fraction
+        (gui_utils.progress_view: a counted x/N, or the lattice's whole-run
+        fraction). Only counted reports reach the status feed -- the uncounted
+        phase chatter (gridding, staging, ...) is log-only. Safe from the
+        worker: ui_thread_status marshals off-thread callers with CallAfter."""
+        from .gui_utils import progress_view, ui_thread_status
+        pct, text = progress_view(current, total, message)
+        if pct is not None:
+            ui_thread_status(getattr(self, 'status_text', None),
+                             getattr(self, 'progress_bar', None), text,
+                             percent=pct)
 
     def _on_fanout(self, event):
         """Handle fanout button click."""
@@ -2200,13 +2234,10 @@ class FanoutTab(wx.Panel):
             # ceiling (bga_fanout.py reads the file's, under --clearance-ceiling).
             net_clearances=live_net_clearances(self.pcb_data),
             clearance_ceiling=shared.get('clearance_ceiling'),
-            # Per-ball progress into the status line. Safe from the worker:
-            # ui_thread_status marshals off-thread callers with CallAfter.
-            # Only the counted x/N lines reach the status feed -- the
-            # uncounted phase chatter (gridding, staging, ...) is log-only.
-            progress_callback=(lambda c, t, m:
-                               self._fanout_status(f"{m} ({c}/{t})")
-                               if t else None),
+            # Per-ball progress into the status line and the bar
+            # (_fanout_progress). Safe from the worker: ui_thread_status
+            # marshals off-thread callers with CallAfter.
+            progress_callback=self._fanout_progress,
         )
         apply_kw = dict(
             fanout_config={
@@ -2337,6 +2368,13 @@ class FanoutTab(wx.Panel):
 
         engine_kw = dict(
             cancel_check=self._make_cancel_check(),
+            # qfn_fanout.py --method: the panel has no control for it (its
+            # "Lattice fanout" option runs awx/qfn_lattice.py as a child
+            # instead), so None -- the engine then reads the KICAD_QFN_METHOD
+            # knob, else lattice_method.DEFAULT_METHOD ('auto': the lattice on
+            # a board with inner copper layers, the stub fanout on one
+            # without), the very default the CLI's omitted --method takes
+            method=config.get('qfn_method'),
             net_filter=net_patterns,
             layer=escape_layer,
             track_width=track_width,
@@ -2365,12 +2403,10 @@ class FanoutTab(wx.Panel):
             # #2106: the Basic tab's hole-to-hole floor, as the BGA path
             # (qfn_fanout.py --hole-to-hole-clearance)
             hole_to_hole_clearance=shared.get('hole_to_hole_clearance'),
-            # See the BGA path: safe from the worker via ui_thread_status.
-            # Only the counted x/N lines reach the status feed -- the
-            # uncounted phase chatter (gridding, staging, ...) is log-only.
-            progress_callback=(lambda c, t, m:
-                               self._fanout_status(f"{m} ({c}/{t})")
-                               if t else None),
+            # See the BGA path (_fanout_progress). The lattice method
+            # reports its whole run as one rising fraction, its label saying
+            # where it is (lattice_method's PROGRESS).
+            progress_callback=self._fanout_progress,
         )
         apply_kw = dict(
             fanout_config={
@@ -2486,7 +2522,7 @@ class FanoutTab(wx.Panel):
         import shlex
         import tempfile
         from .autoroute_gui import _prune_workdirs, python_for_subprocess
-        from .child_run import ChildProcess, child_env, snapshot_board
+        from .child_run import ChildProcess, child_env, progress_env, snapshot_board
         from .qfn_lattice_run import QFN_LATTICE_SCRIPT
         python, ok, what = self.lattice_python()
         if not ok:
@@ -2513,9 +2549,10 @@ class FanoutTab(wx.Panel):
                                                      json_out=self._lattice_json)
             self.lattice_output = out
             self._lattice_log("QFN lattice: " + " ".join(shlex.quote(a) for a in self.lattice_argv))
+            # (progress_env: its progress as KRT_PROGRESS lines, _poll_lattice)
             self._lattice_child = ChildProcess(
                 self.lattice_argv, self.lattice_workdir,
-                env=child_env(python, python_for_subprocess()),
+                env=progress_env(child_env(python, python_for_subprocess())),
                 log_path=os.path.join(self.lattice_workdir, 'lattice.log')).start()
         except Exception as e:                                  # noqa: BLE001
             self._lattice_child = None
@@ -2539,12 +2576,21 @@ class FanoutTab(wx.Panel):
             self.status_text.SetLabel("Cancelling...")
         child.tick()
         lines, done = child.drain()
+        from progress_stages import parse_line
         for ln in lines:
+            pr = parse_line(ln)
+            if pr is not None:
+                # (a progress report: the status line and the bar, not the Log)
+                self._fanout_progress(*pr)
+                continue
             self._lattice_log(ln)
             if ln.lstrip().startswith(('round ', 'QFN_LATTICE ')):
                 self._fanout_status(ln.strip())
-        self._lattice_lines.extend(lines)
+        self._lattice_lines.extend(ln for ln in lines if parse_line(ln) is None)
         if not done:
+            if not self._cancel_requested:
+                from .gui_utils import tick_stage_clock
+                tick_stage_clock(self, self.status_text)
             wx.CallLater(self.LATTICE_POLL_MS, self._poll_lattice)
             return
         self._lattice_child = None
@@ -2660,7 +2706,7 @@ class FanoutTab(wx.Panel):
                               filter_misses=None, skipped_interior=None,
                               power_stubs_at_width=None, board_setup_vias=None,
                               underpad_pads=None, stub_pads=None, hole_rules=None,
-                              hole_to_hole_used=None):
+                              hole_to_hole_used=None, lattice_rungs=None):
         """Apply fanout results to the pcbnew board.
 
         Args:
@@ -2709,6 +2755,11 @@ class FanoutTab(wx.Panel):
                 spaced its vias at (`list_nets.hole_floor_used` of its
                 LAST_HOLE_TO_HOLE, #2106), written back when the step placed
                 a via, as the CLI writes it.
+            lattice_rungs: the rungs the QFN lattice method kept
+                (`qfn_fanout.lattice_method.LAST_RUNGS`): the net class each
+                declares on the part's lanes' nets at the floor writeback
+                (`result_apply.declare_lattice_rungs_live`), as qfn_fanout.py
+                declares it in its project.
         """
         import pcbnew
         from .swig_gui import _build_layer_mappings
@@ -2853,16 +2904,22 @@ class FanoutTab(wx.Panel):
         import clearance_ledger as _cl
         from fix_kicad_drc_settings import fanout_fix_kwargs
         _fclr = _fcfg.get('clearance')
+        # qfn_fanout's lattice method: the smallest track and via its copper
+        # was laid at, as qfn_fanout's main writes them (lattice_method)
+        _w_tw, _w_vs, _w_vd = _fcfg.get('track_width'), _fcfg.get('via_size'), _fcfg.get('via_drill')
+        if fanout_kind == 'qfn':
+            from qfn_fanout.lattice_method import written_sizes
+            _w_tw, _w_vs, _w_vd = written_sizes(tracks, vias, _w_tw, _w_vs, _w_vd)
         _fix_kw = fanout_fix_kwargs(
             fanout_kind, tracks, vias,
             clearance=_cl.effective(_fclr) if _fclr is not None else None,
-            track_width=_fcfg.get('track_width'),
+            track_width=_w_tw,
             # #1842: under a micro span the via floors are left alone, as
             # bga_fanout's / qfn_fanout's mains pass None there: the step's
             # via is the class's MICRO via, held by the micro via rule
             # (live_micro_via_rule_dicts below), not the through-via floors.
-            via_size=None if _fcfg.get('micro_span') else _fcfg.get('via_size'),
-            via_drill=None if _fcfg.get('micro_span') else _fcfg.get('via_drill'),
+            via_size=None if _fcfg.get('micro_span') else _w_vs,
+            via_drill=None if _fcfg.get('micro_span') else _w_vd,
             # #1529: the classes kept, or capped at the routing ceiling
             clearance_ceiling=_fcfg.get('class_ceiling'),
             # #2106: the drill floor the engine spaced its vias at
@@ -2887,6 +2944,11 @@ class FanoutTab(wx.Panel):
                                           _fix_kw['clearance'])
                 apply_fix_to_board(board, minima=board_minima_from_live(board),
                                    **_fix_kw)
+                # a rung the QFN lattice method kept: its net class on the
+                # part's lanes' nets, as qfn_fanout.py declares it
+                if lattice_rungs:
+                    from .result_apply import declare_lattice_rungs_live
+                    declare_lattice_rungs_live(board, lattice_rungs, pcbnew)
                 # The step's last live writer: the protected / pour-served
                 # records (#521, #678), the cap pass's class clamp below and
                 # the FAB FLOOR disclosure. Its floors are already written.
@@ -3177,12 +3239,10 @@ class FanoutTab(wx.Panel):
                 allow_rotations=fanout_config.get('cap_allow_rotation', True),
                 beneath_only=bool(fanout_config.get('cap_beneath_only', False)),
                 intent=_cap_intent,
-                # Runs ON the UI thread; _fanout_status forces the repaint so
-                # the label moves per cap visit instead of freezing (#130).
-                # x/N lines only (see the fanout call sites).
-                progress_callback=(lambda c, t, m:
-                                   self._fanout_status(f"{m} ({c}/{t})")
-                                   if t else None),
+                # Runs ON the UI thread; ui_thread_status forces the repaint so
+                # the label and the bar move per cap visit instead of freezing
+                # (#130). x/N lines only (_fanout_progress).
+                progress_callback=self._fanout_progress,
             )
 
             # #726: a placement names a PCBData key, which for a duplicated
@@ -3358,6 +3418,7 @@ class FanoutTab(wx.Panel):
             traceback.print_exc()
             return f"{CAP_FAILED}: {e})"
 
+    @_keep_awake('KiCad Routing Tools: decoupling caps')
     def run_cap_optimization(self, log=None):
         """Standalone decoupling-cap optimization on the live board (#130).
 
@@ -3366,6 +3427,7 @@ class FanoutTab(wx.Panel):
         clearance/grid/via from the Basic tab and the advanced cap knobs from
         the BGA options panel, runs the shared engine, and applies the moves.
         Synchronous, no modal dialog. Returns a one-line summary or None.
+        No App Nap while it runs (app_nap).
         """
         import pcbnew
         board = pcbnew.GetBoard()

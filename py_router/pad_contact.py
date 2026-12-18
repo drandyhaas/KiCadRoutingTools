@@ -353,3 +353,46 @@ def audit_shipped(pcb, segments=None, vias=None, clearance=0.0, area=None):
         print(f"  {', '.join(nets[:4])}{' ...' if len(nets) > 4 else ''}: "
               f"{protection_remedy(why)}")
     return shorts, grazes
+
+
+def forced_contacts(pcb, segments=None, vias=None) -> List[dict]:
+    """The contacts the board makes with part copper its footprint forces (check_drc.forced_pad_windows): a pad its
+    own part's copper covers while touching another of the part's nets -- a printed antenna's feed pad under its
+    polygon -- reached by a track or a via of the pad's net. KiCad reports each (`shorting_items`, or `clearance` at
+    actual 0); no copper reaches such a pad without it, and check_drc accepts it as a counted `forced-contact` row.
+    [{'pad', 'net'}], one per pad. `segments`/`vias`: the copper to read, else the board's."""
+    from check_drc import forced_pad_windows
+    wins = [w for ws in forced_pad_windows(pcb).values() for w in ws]
+    if not wins:
+        return []
+    from shapely.geometry import LineString, Point
+    segs = pcb.segments if segments is None else segments
+    vs = pcb.vias if vias is None else vias
+    out = []
+    for w in wins:
+        hit = any(not getattr(t, 'graphic', False) and t.net_id == w.net_id
+                  and LineString([(t.start_x, t.start_y), (t.end_x, t.end_y)]).buffer(
+                      max(t.width, 1e-6) / 2.0).intersects(w.poly) for t in segs) \
+            or any(v.net_id == w.net_id and Point(v.x, v.y).buffer(v.size / 2.0).intersects(w.poly) for v in vs)
+        if hit:
+            n = pcb.nets.get(w.net_id)
+            out.append({'pad': f'{w.pad.component_ref}.{w.pad.pad_number}',
+                        'net': n.name if n else f'net_{w.net_id}'})
+    return out
+
+
+def audit_forced(pcb, segments=None, vias=None) -> List[dict]:
+    """The end of a route run's disclosure of `forced_contacts`: said, and returned ([] when none or when it cannot
+    run, since it only reports)."""
+    try:
+        rows = forced_contacts(pcb, segments, vias)
+    except Exception as exc:                                    # noqa: BLE001
+        print(f"  WARNING: forced-contact disclosure skipped ({type(exc).__name__}: {exc})")
+        return []
+    if rows:
+        print(f"\n  FORCED BY THE FOOTPRINT on the board this run ships: {len(rows)} pad(s) reached through part "
+              f"copper that covers them and touches another of the part's nets -- "
+              + ', '.join(f"{r['pad']} [{r['net']}]" for r in rows)
+              + ". No copper reaches such a pad without touching it; KiCad reports each (shorting_items, or "
+                "clearance at actual 0), check_drc accepts and counts it (forced-contact)")
+    return rows

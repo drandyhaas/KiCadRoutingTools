@@ -10,6 +10,11 @@ ARM, the escape before the route:
   vfan     py_router/qfn_fanout.py's stubs for the QFN's nets that are not poured
   lattice  awx/qfn_lattice.py: the QFN's lattice (U1), with every other row part on the board (a connector the
            destinations stand on) as its partner, each a lattice of its own
+  stubs    py_router/qfn_fanout.py --method stubs, a step for each fanned part (spec fan_refs) in turn as a recorded
+           chain runs it: every net but the supply nets, the class via unless the spec gives the step one (fan_via)
+  mlattice the same steps with --method lattice
+  witness  (planned benches) no fan-out: the FLAT nets alone routed on the pads' layer alone -- does the crossing-free
+           way the construction claims exist (a sequential router's evidence, not a proof)
 
 A bench is FAMILY/ORDER/SEED (benches.txt: one a line; synth_qfn.py says what the families and orders are). Its
 board is built once into OUT/boards (synth_qfn.py, then its pours by route_planes.py), and every arm starts from that
@@ -24,8 +29,14 @@ is graded twice: AT THE LATTICE (the lattice arm: pair_exits -- at each part lai
 other lane's exit on that layer between them, in the order its destination asks), and AFTER THE ROUTE (route_diff's
 own report: coupled, or a coupled trunk with a short single-ended leg).
 
+A bench line may carry a fourth field, the real-board dials of a planned order: FAMILY/planned:X/SEED/near+row2+...
+(benches_real.txt). A PLANNED bench's line adds: lanev (vias on its lane nets), min (its min_vias), above (lanev less
+min), flat (flat nets routed with no via and not open / flat nets: the FLAT SHARE), drc (check_drc.py at the route's
+escalation; in brackets its clearance violations, the rest being sizes below the board's own minimums -- the route's
+disclosed descents) and, for a fanned arm, dive (lanes the fan-out took off the pads' layer: a via on the net / lanes).
+
 One line a bench (open nets, vias, the route's narrowings below the board's rules, seconds; and the pairs) and the
-totals.
+totals (and the planned benches' totals).
 """
 import argparse
 import concurrent.futures as cf
@@ -44,9 +55,23 @@ PY = [sys.executable, '-X', 'utf8']
 FILL = 0.5
 
 
+DIALS = {'near': 'n', 'row2': 'r', 'multipad': 'm', 'class-via': 'v', 'kinds': 'k'}
+
+
+def split_bench(b):
+    """FAMILY/ORDER/SEED[/DIAL+DIAL..]: the real-board dials (synth_qfn.py's --near, --row2, ...) in a fourth field"""
+    fam, order, seed, *rest = b.split('/')
+    dials = [d for d in (rest[0].split('+') if rest and rest[0] else []) if d]
+    bad = [d for d in dials if d not in DIALS]
+    if bad:
+        raise SystemExit(f'{b}: unknown dial(s) {bad}')
+    return fam, order, seed, dials
+
+
 def bench_name(b):
-    fam, order, seed = b.split('/')
-    return f'{fam}_{order.replace(":", "")}' + (f'_s{seed}' if seed != '0' else '')
+    fam, order, seed, dials = split_bench(b)
+    return f'{fam}_{order.replace(":", "")}' + (f'_s{seed}' if seed != '0' else '') + (
+        '_' + ''.join(DIALS[d] for d in dials) if dials else '')
 
 
 def run(cmd, log, env=None):
@@ -58,15 +83,15 @@ def run(cmd, log, env=None):
 
 def build(b, out):
     """bench b's board (pours laid) and its spec, built once"""
-    fam, order, seed = b.split('/')
+    fam, order, seed, dials = split_bench(b)
     d = os.path.join(out, 'boards')
     os.makedirs(d, exist_ok=True)
     base = os.path.join(d, bench_name(b))
     raw = base + '_raw.kicad_pcb'
     if not os.path.exists(raw):
         pre = base + '_nopour.kicad_pcb'
-        subprocess.run(PY + [os.path.join(HERE, 'synth_qfn.py'), pre, '--family', fam, '--order', order, '--seed', seed, '--fill', str(FILL)],
-                       check=True, capture_output=True, text=True)
+        subprocess.run(PY + [os.path.join(HERE, 'synth_qfn.py'), pre, '--family', fam, '--order', order, '--seed', seed, '--fill', str(FILL)]
+                       + ['--' + d_ for d_ in dials], check=True, capture_output=True, text=True)
         spec = json.load(open(pre[:-len('.kicad_pcb')] + '.json'))
         if spec['pours']:
             rc = run(PY + ['py_router/route_planes.py', pre, raw, '--nets', *[n for n, _ in spec['pours']], '--plane-layers',
@@ -268,6 +293,24 @@ def one(b, a, od):
                      '--width', str(spec['track'])] + sizes + ['--escalation', a.escalation, '--no-fix-drc-settings', '--grid-step', grid],
                os.path.join(od, name + '_fan.log')):
             return f'{name:<24} the fanout failed'
+    elif a.arm in ('stubs', 'mlattice'):
+        # (qfn_fanout.py's own --method, a step for each fanned part in turn, as a recorded chain runs it: every net
+        # but the supply ones, the class via unless the bench gives the step one)
+        cur = raw
+        refs = spec.get('fan_refs') or [spec['ref']]
+        for i, ref in enumerate(refs):
+            nxt = src if i == len(refs) - 1 else os.path.join(od, f'{name}_fan{i}.kicad_pcb')
+            cmd = PY + ['py_router/qfn_fanout.py', cur, '--output', nxt, '--component', ref, '--method',
+                        'stubs' if a.arm == 'stubs' else 'lattice', '--nets', '*', *['!' + n for n in spec['supply_nets']],
+                        '--width', str(spec['track'])] + sizes + ['--escalation', a.escalation, '--no-fix-drc-settings', '--grid-step', grid] + (
+                ['--via-size', str(spec['via']), '--via-drill', str(spec['drill'])] if spec.get('fan_via', True) else [])
+            if run(cmd, os.path.join(od, f'{name}_fan{i}.log'), env=dict(os.environ, PYTHONHASHSEED='0')):
+                return f'{name:<24} the fanout failed ({ref})'
+            cur = nxt
+    elif a.arm == 'witness':
+        if not spec.get('flat_nets'):
+            return f'{name:<24} no flat nets (not a planned bench)'
+        subprocess.run(PY + ['py_router/copy_board.py', raw, src], check=True, capture_output=True, cwd=ROOT)
     else:
         sys.path[:0] = [os.path.join(ROOT, 'awx'), os.path.join(ROOT, 'py_router')]
         import contextlib
@@ -317,7 +360,10 @@ def one(b, a, od):
         tail += f' pair_vias {nv} coupled {cpl}/{len(spec["pairs"])}' + (f' {dict((k, v[0]) for k, v in prs.items() if v[0] not in ("coupled", "partial"))}' if cpl < len(spec['pairs']) else '')
     sup = spec['supply_nets']
     lay = spec['layers']
-    cmd = PY + ['py_router/route.py', src, out, '--nets', '*', '--no-bga-zones', '--max-ripup', '5'] + sizes + [
+    if a.arm == 'witness':
+        # (the FLAT nets alone, on the pads' layer alone: does the way the construction claims exist?)
+        sup, lay = [], spec['layers'][:1]
+    cmd = PY + ['py_router/route.py', src, out, '--nets', *(spec['flat_nets'] if a.arm == 'witness' else ['*']), '--no-bga-zones', '--max-ripup', '5'] + sizes + [
         '--escalation', a.escalation, '--no-fix-drc-settings', '--grid-step', grid] + (
         ['--power-nets', *sup, '--power-nets-widths', *[str(max(spec['track'], 0.3)) for _ in sup]] if sup else []) + [
         '--track-width', str(spec['track']), '--via-size', str(spec['via']), '--via-drill', str(spec['drill']),
@@ -330,13 +376,55 @@ def one(b, a, od):
     opn = sorted(set(d.get('failed_single') or []) | set(d.get('open_single') or []) | {m['net_name'] for m in d.get('failed_multipoint') or []}
                  | set(d.get('ripped_open') or []))
     narrow = (d.get('design_rules') or {}).get('count', 0)
+    if spec.get('flat_nets') is not None:
+        tail += planned_grade(spec, raw, src, out, opn, od, name, fanned=a.arm in ('stubs', 'mlattice', 'vfan', 'lattice'), escalation=a.escalation)
     return (f'{name:<24} open {len(opn):>2} (signal {sum(1 for n in opn if n not in sup):>2}) vias {d.get("total_vias")!s:>4} '
             f'narrowed {narrow:>3} {time.time() - t0:6.0f}s {opn if opn else ""}' + tail)
 
 
+SIZE_DRC = ('track-width', 'via-size', 'via-drill-size', 'via-annular')
+
+
+def planned_grade(spec, raw, fan, out, opn, od, name, fanned, escalation):
+    """a PLANNED bench's grade (synth_qfn.py's spec: lane_nets, flat_nets, min_vias): the vias on the lane nets and those
+    above min_vias, the FLAT SHARE (flat nets routed with no via and not open / flat nets), the board's DRC
+    (check_drc.py, at the route's own escalation), and -- for a fanned arm -- the lanes the fan-out took off the pads' layer (a via on the net)"""
+    import contextlib
+    import io
+    sys.path[:0] = [os.path.join(ROOT, 'py_router')]
+    from kicad_parser import parse_kicad_pcb
+
+    def vias_by_net(path):
+        with contextlib.redirect_stdout(io.StringIO()):
+            pcb = parse_kicad_pcb(path)
+        c = {}
+        for v in pcb.vias:
+            n = pcb.nets[v.net_id].name if v.net_id in pcb.nets else ''
+            c[n] = c.get(n, 0) + 1
+        return c
+    vb = vias_by_net(out)
+    lane, flat, op = spec['lane_nets'], spec['flat_nets'], set(opn)
+    lv = sum(vb.get(n, 0) for n in lane)
+    fr = sum(1 for n in flat if not vb.get(n) and n not in op)
+    js = os.path.join(od, name + '_drc.json')
+    run(PY + ['py_router/check_drc.py', out, '--quiet', '--escalation', escalation, '--json', js], os.path.join(od, name + '_drc.log'))
+    try:
+        dj = json.load(open(js))
+        drc = int(dj['violations'])
+        # (of them, the clearances: the rest are sizes -- the route's own disclosed descents below the board's minimums)
+        dclr = sum(v for k, v in (dj.get('by_type') or {}).items() if k not in SIZE_DRC)
+    except (OSError, ValueError, KeyError, TypeError):
+        drc = dclr = '?'
+    s = f' lanev {lv:>3} min {spec["min_vias"]:>2} above {lv - spec["min_vias"]:>3} flat {fr:>2}/{len(flat):<2} drc {drc} (clr {dclr})'
+    if fanned:
+        vf, vr = vias_by_net(fan), vias_by_net(raw)
+        s += f' dive {sum(1 for n in lane if vf.get(n, 0) > vr.get(n, 0)):>2}/{len(lane)}'
+    return s
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    ap.add_argument('arm', choices=['nofan', 'vfan', 'lattice'])
+    ap.add_argument('arm', choices=['nofan', 'vfan', 'lattice', 'stubs', 'mlattice', 'witness'])
     ap.add_argument('--benches', default=os.path.join(HERE, 'benches.txt'))
     ap.add_argument('--only', help='bench names (or parts of them), comma separated')
     ap.add_argument('--jobs', type=int, default=2)
@@ -355,12 +443,22 @@ def main(argv=None):
     with cf.ThreadPoolExecutor(a.jobs) as ex:
         rows = list(ex.map(lambda b: one(b, a, od), bs))
     tot = [0, 0, 0]
+    ptot = [0] * 8          # (planned benches: lane vias, min_vias, flat routed, flat, drc, its clearances, dived, lanes)
+    npl = 0
     for r in rows:
         print(r, flush=True)
         m = re.search(r'open\s+(\d+) .*vias\s+(\d+) narrowed\s+(\d+)', r)
         if m:
             tot = [t + int(v) for t, v in zip(tot, m.groups())]
+        m = re.search(r'lanev\s+(\d+) min\s+(\d+) above\s+-?\d+ flat\s+(\d+)/(\d+)\s+drc (\d+) \(clr (\d+)\)(?: dive\s+(\d+)/(\d+))?', r)
+        if m:
+            npl += 1
+            ptot = [t + int(v or 0) for t, v in zip(ptot, m.groups())]
     print(f'{a.arm}: {len(rows)} benches, open {tot[0]}, vias {tot[1]}, narrowings {tot[2]} -> {od}', flush=True)
+    if npl:
+        print(f'{a.arm}: {npl} planned benches, lane vias {ptot[0]}, min_vias {ptot[1]}, above {ptot[0] - ptot[1]}, '
+              f'flat share {ptot[2]}/{ptot[3]} = {100 * ptot[2] / max(1, ptot[3]):.0f}%, drc {ptot[4]} (clearances {ptot[5]})'
+              + (f', lanes dived at the fan-out {ptot[6]}/{ptot[7]} = {100 * ptot[6] / max(1, ptot[7]):.0f}%' if ptot[7] else ''), flush=True)
     return 0
 
 
