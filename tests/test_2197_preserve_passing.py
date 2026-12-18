@@ -103,8 +103,30 @@ def test_precision_and_failing_records():
         assert changed['reason'] == 'requirement changed'
 
 
+def test_strict_sizes_publishes():
+    """--strict-sizes exits 3 on a narrowed run AFTER the board is written.
+    The guarded retry must publish its selection before that exit too."""
+    # A narrowed run, on a board too small to narrow: the child answers
+    # exit 3 from finish_design_rules, as a narrowed run does.
+    child = ("import runpy, sys; sys.path.insert(0, sys.argv[1]); import fab_tiers; "
+             "fab_tiers.finish_design_rules = lambda args, rc=0, **kw: 3; "
+             "sys.argv = sys.argv[2:]; runpy.run_path(sys.argv[0], run_name='__main__')")
+    with tempfile.TemporaryDirectory() as d:
+        src = _first(d)
+        out, js = Path(d) / 'strict.kicad_pcb', Path(d) / 'strict.json'
+        run_check([sys.executable, '-c', child, Path(ROOT) / 'py_router', tool('route_diff.py'),
+                   src, out, '--nets', 'DPA_P', 'DPA_N', 'DPB_P', 'DPB_N', '--layers', 'F.Cu', 'B.Cu',
+                   '--diff-pair-intra-match', *FLAGS, '--force-reroute', '--grid-step', '0.05',
+                   '--preserve-passing', '--strict-sizes', '--json-out', js],
+                  code=3, refuse='Guarded pair retry reject')
+        assert out.is_file(), 'the guarded retry published no board'
+        gate = json.loads(js.read_text(encoding='utf-8'))['improvement_gate']
+        assert gate['verdict'] == 'reject' and gate['selected'] == str(out)
+
+
 if __name__ == '__main__':
     test_precision_and_failing_records()
     test_records()
     test_retry()
+    test_strict_sizes_publishes()
     print('ALL PASS')

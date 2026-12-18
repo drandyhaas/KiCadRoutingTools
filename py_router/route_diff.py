@@ -4478,8 +4478,9 @@ Examples:
     # and never acted on it).
     from fab_tiers import finish_design_rules
     _rc857 = finish_design_rules(args, 0)
-    if _rc857:
-        sys.exit(_rc857)
-
+    # The guarded retry publishes its selection before --strict-sizes' exit 3,
+    # as an unguarded run has already written its board by then.
     if args.preserve_passing:
         retry.finish()
+    if _rc857:
+        sys.exit(_rc857)
