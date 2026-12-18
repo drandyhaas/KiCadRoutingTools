@@ -83,6 +83,7 @@ Fast, grid-based A\* routing with a native Rust core (~10× faster than pure Pyt
 **Signal integrity**
 - [Length matching](docs/length-matching.md) — trombone meanders, auto DQ/DQS grouping, via-barrel aware
 - [Time matching](docs/length-matching.md#time-matching) — propagation delay, microstrip vs stripline
+- [RF nets](docs/api-rf.md) — `RF_*` nets whose class is `RF_<freq>` (e.g. `RF_144M`, `RF_450M`, dual-band `RF_145_435M`), routed at CPWG/microstrip/stripline geometry from the stackup or a laminate preset (FR-4, Rogers, Taconic, Isola, RT/duroid, AlN), then locked and via-fenced
 - [Bus routing](docs/bus-routing.md), plus [guide corridors and keep-out zones](docs/configuration.md) drawn on a User layer
 
 **Placement, fanout & optimization**
@@ -420,6 +421,14 @@ python3 package_pcm.py --binary-dir ./path/to/release/artifacts
 - Options: polarity fix, GND vias, intra-pair length matching, AC-coupled end-to-end matching
 - **Ask AI** confirms pairs by pin function
 
+**RF Tab** — see [RF nets](docs/api-rf.md):
+- Routes nets matching the **Net pattern** (default `RF_*`) whose KiCad net class is named `RF_<freq>`
+- **Material** overlays a laminate Dk/Df for geometry only; via fence, return vias, lock-after-route
+- **Apply RF copper to board** / **Route RF nets** applies to the open board
+- Pour the adjacent GND reference plane and fill before routing
+- CLI: `python3 py_router/route_rf.py board.kicad_pcb out.kicad_pcb`
+- **Suggest RF cans** / autoplace: `suggest_rf_cans.py` (see [RF nets](docs/api-rf.md#shield-cans-rf_cans-suggest_rf_cans))
+
 **Fanout Tab:**
 - BGA fanout with exit margin, escape direction, differential pair support, and plane-net ball drops
 - Escape method: auto (channel router, under-pad retry), channel, under-pad for dense fully-populated BGAs (issue #122), or dog-bone — see [BGA Fanout](py_router/bga_fanout/README.md#escape-methods)
@@ -551,6 +560,42 @@ python3 py_router/route.py kicad_files/input.kicad_pcb kicad_files/output.kicad_
 # Typical workflow: create GND plane first, then route all signals
 python3 py_router/route_planes.py kicad_files/flat_hierarchy.kicad_pcb --nets GND --plane-layers B.Cu
 python3 py_router/route.py kicad_files/flat_hierarchy_routed.kicad_pcb --overwrite
+
+# RF nets (class RF_<freq> required; see docs/api-rf.md)
+python3 py_router/route_rf.py kicad_files/rf_test_board/rf_test_board.kicad_pcb rf_out.kicad_pcb
+python3 py_router/route_rf.py board.kicad_pcb out.kicad_pcb --material fr4
+python3 py_router/route_rf.py board.kicad_pcb out.kicad_pcb --material ro4350b --force-material
+```
+
+### Route RF nets
+
+Nets named `RF_*` are routed only when their net class is `RF_<freq>`
+(`RF_144M`, `RF_450M`, `RF_2G4`, `RF_145_435M`, …). Frequency comes from that
+class name (dual-band lists several; design rules use the highest);
+`rf_rules.toml` beside the board may set impedance, line type, harmonic,
+max vias, and a laminate `material`. Width and CPWG gap come from the
+stackup, or from `--material` (FR-4, Rogers RO4350B, Taconic TLX, Isola
+FR408HR, RT/duroid 5880, RO3003, RO4003C, Aluminum Nitride). A non-`board`
+material that conflicts with the stackup's declared laminate needs
+`--force-material`.
+
+**Before routing:** pour **GND on the layer below the RF components** (the
+copper layer adjacent in the stack to the face that carries the RF pads —
+typically In1.Cu under F.Cu parts). Fill the zone. A pour only on the same
+layer as the tracks does not satisfy the reference-plane check.
+
+After routing, the step grades the RF rules, locks the nets, and places
+return vias and a ground via fence. Full reference: [RF nets](docs/api-rf.md).
+`autoroute.py` runs this after planes/fanout; if `route_rf` fails, RF nets fall back to normal `route.py` instead of staying excluded.
+The example board is `kicad_files/rf_test_board/`.
+
+```bash
+# Dry-run: print geometry for every RF_<freq> class (no board write)
+python3 py_router/route_rf.py board.kicad_pcb out.kicad_pcb --dry-run --material fr4
+
+# Route with Rogers RO4350B Dk overlay (stackup thicknesses unchanged)
+python3 py_router/route_rf.py board.kicad_pcb out.kicad_pcb \
+  --material ro4350b --force-material
 ```
 
 ### Create Power/Ground Planes
@@ -771,6 +816,7 @@ The [documentation index](docs/README.md) is organised by task (install, route, 
 | [Python API](docs/python-api.md) | Using the modules as a library: parser, writer, modification, config, net analysis, impedance — with runnable examples |
 | [Configuration](docs/configuration.md) | Command-line options, GridRouteConfig parameters |
 | [Differential Pairs](docs/differential-pairs.md) | P/N pairing, polarity swaps, via handling |
+| [RF nets](docs/api-rf.md) | `RF_*` nets, `RF_<freq>` classes, laminate Dk overlay, `route_rf.py` |
 | [Net Ordering](docs/net-ordering.md) | MPS algorithm, inside-out ordering, strategy comparison |
 | [Rip-Up and Reroute](docs/rip-up-reroute.md) | Blocking analysis, progressive N+1 escalation, reroute loop |
 | [Length Matching](docs/length-matching.md) | Trombone meanders, via barrel lengths, DDR auto-grouping, time matching |
@@ -796,6 +842,9 @@ KiCadRoutingTools/
 ├── py_router/                # Routing engine + CLI entry points (~130 modules)
 │   ├── route.py                  # Main CLI - single-ended routing (ends with the in-run plane finalize, #562)
 │   ├── route_diff.py             # Main CLI - differential pair routing
+│   ├── route_rf.py               # Main CLI - RF_* nets from RF_<freq> classes + via fence
+│   ├── rf_nets.py / rf_materials.py / rf_fence.py  # RF class parse, laminate presets, fence
+│   ├── suggest_rf_cans.py / rf_cans.py            # Shield-can brief + autoplace into cans
 │   ├── route_planes.py           # Main CLI - power/ground plane pours
 │   ├── repair_planes.py          # Standalone utility - repair disconnected plane regions (the chain step is absorbed into route.py's finalize, #562)
 │   ├── route_render.py           # PNG still of a board from its geometry

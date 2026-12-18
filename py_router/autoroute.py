@@ -79,13 +79,16 @@ congestion before the router starts:
                    ladder, every later fanout replayed at its accepted rung),
                    then place_fanout_clearance again, keeping the board with
                    fewer shorts, then fewer dropped escapes
-  5. diff pairs    name-detected pairs routed first with route_diff, but for
+  5. RF nets       nets named RF_* with class RF_<freq>, routed with route_rf
+                   (geometry from the stackup, then locked and via-fenced)
+                   before differential pairs and the rest
+  6. diff pairs    name-detected pairs routed first with route_diff, but for
                    a pair the bus step handed on routed; a pair net it leaves
                    in a DRC violation is ripped and routed again
                    single-ended; what its single-ended fallback laid for a
                    pair it could not couple is taken up, and the route step
                    routes those members with every other net
-  6. route         route.py over every net with the poured nets and rails as
+  7. route         route.py over every net with the poured nets and rails as
                    power nets, a first pass that keeps signals off the planes,
                    on the 0.1 mm grid when every fine-pitch part's escapes
                    end on it (read off the board each fanout wrote, whatever
@@ -177,6 +180,7 @@ TOOLS = {
     'decap': os.path.join(REPO, 'py_placer', 'place_fanout_clearance.py'),
     'pose': os.path.join(REPO, 'py_placer', 'place_pose.py'),
     'diff': os.path.join(HERE, 'route_diff.py'),
+    'rf': os.path.join(HERE, 'route_rf.py'),
     'route': os.path.join(HERE, 'route.py'),
     'frame': os.path.join(HERE, 'board_frame.py'),
 }
@@ -1242,9 +1246,17 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
     # Every net the chain names by pattern, with the pattern that selects it
     # alone on this board. A net no pattern isolates is left out of the
     # lists that name it (a diff pair goes as a pair) and reported.
+    from rf_nets import collect_rf_nets
+    rf_census = collect_rf_nets(pcb, board)
+    rf_nets = [n.name for n in rf_census.nets]
+    if rf_census.errors:
+        print("AUTOROUTE: RF net-class errors:", flush=True)
+        for e in rf_census.errors:
+            print(f"  {e}", flush=True)
+
     names = sorted({n.name for n in pcb.nets.values() if n.name})
     globs, unnamed = {}, []
-    for n in dict.fromkeys(plane_nets + power_nets + pairs):
+    for n in dict.fromkeys(plane_nets + power_nets + pairs + rf_nets):
         g = _glob(n)
         if _selects_exactly(g, n, names):
             globs[n] = g
@@ -1275,6 +1287,8 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
                 moves=posed(moves),
                 fine_why=fine_why,
                 congested=congested, n_nets=n_nets, pair_nets=pairs,
+                rf_nets=[n for n in rf_nets if n in globs],
+                rf_errors=list(rf_census.errors),
                 globs=globs,
                 # a .kicad_dru rule keeping groups of nets apart: each route
                 # pass routes them in these steps, in this order ([] = one call)
@@ -1819,6 +1833,14 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
                 'once, after the fanouts, when one escaped a ball; a part it leaves '
                 'shorted to a BGA\'s copper re-fans that BGA holding the part',
                 optional=True)
+        if a.get('rf_nets') or a.get('rf_errors'):
+            nrf = len(a.get('rf_nets') or [])
+            row('rf', 'rf',
+                f"route {nrf} RF net(s) with route_rf" if nrf else
+                "RF net class is incomplete; route_rf will refuse",
+                'nets named RF_* at the RF_<freq> class geometry, then locked '
+                'and via-fenced, before differential pairs and the rest'
+                + ('; ' + '; '.join(a['rf_errors'][:3]) if a.get('rf_errors') else ''))
         if a['pair_nets']:
             row('diffpairs', 'diff',
                 f"route {len(a['pair_nets']) // 2} differential pair(s) with route_diff",
@@ -1896,6 +1918,7 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
             'layer_costs': a['layer_costs'], 'planes': a['planes'],
             'power_nets': a['power_nets'], 'pair_nets': a['pair_nets'],
             'power_widths': {n: rail_width(a, n) for n in a['power_nets']},
+            'rf_nets': a.get('rf_nets') or [],
             'parts': a['parts'], 'not_fanned': a.get('not_fanned', []),
             'unselectable': a.get('unselectable', []),
             'congested': a['congested'], 'n_nets': a['n_nets'],
@@ -2625,7 +2648,28 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
                 if served else 'no fanout escaped a ball, so there is no fanout '
                                'copper to clear the caps off')
 
-    # 5. diff pairs first, but for a pair the bus step handed on routed
+    # 5. RF nets first among signals, then locked so later steps do not rip them.
+    # If route_rf fails (grade or refuse), clear rf_nets so the later route.py
+    # pass does NOT exclude them — normal routing is the fallback.
+    if a.get('rf_nets') or a.get('rf_errors'):
+        out, _, _ = ch.run('rf', [
+            '{IN}', '{OUT}',
+            '--clearance', str(a['clearance']),
+            '--via-size', str(a['via']), '--via-drill', str(a['drill']),
+            '--grid-step', str(a['grid'])], 'rf')
+        if out:
+            ch.accept(out)
+            ch.decide('rf', True,
+                      f"routed {len(a.get('rf_nets') or [])} RF net(s); "
+                      f"excluded from later route.py")
+        else:
+            nrf = len(a.get('rf_nets') or [])
+            a['rf_nets'] = []
+            ch.decide('rf', False,
+                      f"route_rf failed; {nrf} RF net(s) fall back to route.py "
+                      f"(not excluded from later passes)")
+
+    # 6. diff pairs first, but for a pair the bus step handed on routed
     rip, reroute = [], []
     bus_nets = set(h['nets']) if h else set()
     pairs = [n for i in range(0, len(a['pair_nets']) - 1, 2) for n in a['pair_nets'][i:i + 2]
@@ -3009,7 +3053,8 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
     tags = route_tags(a)
 
     def base_for(r):
-        b = ['{IN}', '{OUT}', '--nets', '*', '--no-bga-zones',
+        rf_excl = [f'!{a["globs"][n]}' for n in a.get('rf_nets') or () if n in a['globs']]
+        b = ['{IN}', '{OUT}', '--nets', '*', *rf_excl, '--no-bga-zones',
              *_rules_args(a, r['clearance']),
              '--track-width', str(r['track']),
              '--via-size', str(a['via']), '--via-drill', str(a['drill']),

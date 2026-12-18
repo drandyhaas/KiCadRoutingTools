@@ -39,6 +39,23 @@ def mark_plan_step_produced(owner):
     setattr(owner, PLAN_STEP_PRODUCED, True)
 
 
+def wx_widget_alive(widget) -> bool:
+    """True when a wx control's C++ object still exists."""
+    if widget is None:
+        return False
+    try:
+        import wx
+        if not bool(widget):
+            return False
+        if hasattr(widget, 'IsBeingDeleted') and widget.IsBeingDeleted():
+            return False
+        return True
+    except RuntimeError:
+        return False
+    except Exception:
+        return False
+
+
 # Timestamp of the last UI-category event-loop pump (see ui_thread_status):
 # throttles the YieldFor so a fast message burst stays cheap.
 _LAST_UI_YIELD = 0.0

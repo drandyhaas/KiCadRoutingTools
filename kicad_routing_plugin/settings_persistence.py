@@ -324,6 +324,10 @@ def get_dialog_settings(dialog):
         # Bus tab: its options, keyed by route_bus.py's param names, and the
         # python the step runs under.
         'bus_options': dialog.bus_tab.get_config(),
+        # RF tab: session copy of rf_rules.toml knobs. The board sidecar is
+        # written on Route RF nets, not here (a round-trip must not dirty
+        # the board directory).
+        'rf_options': dialog.rf_tab.get_config(),
 
         # Log content
         'log_content': dialog.log_text.GetValue(),
@@ -931,6 +935,8 @@ def restore_dialog_settings(dialog, settings):
         dialog.autoroute_tab.set_config(settings['autoroute_options'])
     if isinstance(settings.get('bus_options'), dict):
         dialog.bus_tab.set_config(settings['bus_options'])
+    if isinstance(settings.get('rf_options'), dict):
+        dialog.rf_tab.set_config(settings['rf_options'])
     if 'placement_last_workdir' in settings and settings['placement_last_workdir']:
         dialog.placement_tab.restore_last_workdir(
             settings['placement_last_workdir'])
