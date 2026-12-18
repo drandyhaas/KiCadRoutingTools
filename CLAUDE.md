@@ -167,8 +167,10 @@ Validate routed boards against the *real* spec, with the right checker — most
     reads either spelling.
   - **Sizes and escalation (#857/#530):** `--fab-tier` / `--escalation` default to
     `auto` / `fab` — the standard floor escalating to advanced when a fan-out, plane
-    tap or last-resort via cannot fit, and descents allowed below the board's own
-    declared minimums to the tier floor. Completion first, DISCLOSED: every
+    tap or last-resort via cannot fit, and descents allowed below the board's Board
+    Setup minimums and net classes to the tier floor, never below a custom rule
+    of its `.kicad_dru`: a net that cannot complete above one is left open and
+    the rule named (`JSON_SUMMARY.design_rules.held_open`). Completion first, DISCLOSED: every
     narrowing is in `JSON_SUMMARY.design_rules`, the end-of-run `Design rules [...]`
     line and `--strict-sizes` (exit 3). `standard` / `advanced` are HARD tiers and
     `board` / `off` the bounded policies, opt-in. **The two defaults live in
@@ -428,11 +430,12 @@ Validate routed boards against the *real* spec, with the right checker — most
   **Via rules (#1676) are read at the same place.** `DesignRules.via_floors` is
   what binds a via (condition, and the project's `rule_severities`); a step given
   no explicit via starts there (`via_from_class`), and `fab_tiers.escalation_rungs`
-  raises its first rung to them under `fab` and every rung under `board`; the
+  raises every rung to them under every policy; the
   via-in-pad clamp holds a shrunk via to them wherever a via of its size can
-  meet them (`fab_tiers.drill_meeting_rules`, #1727). A descent
-  below a rule stays legal and last, and `design_rules.disclose_step_rules` names
-  every rule a step broke, per rule, in `JSON_SUMMARY.design_rules`.
+  meet them (`fab_tiers.drill_meeting_rules`, #1727). No descent goes below a
+  rule: a net that cannot complete above it is left open, and
+  `design_rules.held_open_rows` names the rule in `JSON_SUMMARY.design_rules`;
+  `design_rules.disclose_step_rules` names every rule a step's copper breaks.
   **Why clamp on a ceiling:** stock net classes are largely *aspirational* — corpus and
   real boards route below them, and even the human-routed references violate their own
   class (zynq: 499 clearance violations at its 0.2 class, routed ~0.1), so keeping the

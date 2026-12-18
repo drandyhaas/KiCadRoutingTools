@@ -5324,9 +5324,19 @@ def generate_bga_fanout(footprint: Footprint, pcb_data: PCBData, *args,
     sites off the board, so for the call the board carries only the copper
     the span has (`via_span.only_span_copper`): a pad or track on another
     layer blocks no site, drilled pads still do."""
+    import inspect
+    from design_rules import hold_fanout_nets
+    _b = inspect.signature(_generate_bga_fanout_all).bind(footprint, pcb_data, *args, **kwargs)
+    _b.apply_defaults()
+    _nf, _held = hold_fanout_nets(pcb_data, footprint, _b.arguments.get('net_filter'),
+                                  _b.arguments.get('track_width'), tool='bga_fanout')
+    if _held:
+        # the nets a custom rule holds above this call's width are the route step's
+        _b.arguments['net_filter'] = _nf
+        args, kwargs = (), {k: v for k, v in _b.arguments.items()
+                            if k not in ('footprint', 'pcb_data')}
     if not via_span:
         return _generate_bga_fanout_all(footprint, pcb_data, *args, **kwargs)
-    import inspect
     from types import SimpleNamespace
     from via_span import apply_span, step_span, only_span_copper
     bound = inspect.signature(_generate_bga_fanout_all).bind(

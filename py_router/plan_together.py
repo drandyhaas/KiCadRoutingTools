@@ -2367,7 +2367,11 @@ def plan_run(pcb_data, config, net_ids, net_clearances=None, tap_ids=()):
                 json.dump(dict(nets=0, planned=0, boxed=[], shared=[], close=[], partial=[], rounds=0), f)
             raise SystemExit(0)
         return
-    taps = tap_nets(pcb_data, [n for n in tap_ids if n not in ids], env_knobs.PLAN_TAPS,
+    # (a supply pad's tap is laid at the run's track: a net a custom rule holds above it is the router's, which
+    # taps it at its own width)
+    held = {n for n in tap_ids if hasattr(config, 'custom_track_min')
+            and (config.custom_track_min(n)[0] or 0.0) > config.track_width + 1e-9}
+    taps = tap_nets(pcb_data, [n for n in tap_ids if n not in ids and n not in held], env_knobs.PLAN_TAPS,
                     pieces=env_knobs.PLAN_TAPS_CUT >= 3) if env_knobs.PLAN_TAPS else {}
     base = plan_base(pcb_data, config, ids + sorted(taps), ncl)
     late_base = plan_base(pcb_data, config, ids + late + sorted(taps), ncl) if late else None

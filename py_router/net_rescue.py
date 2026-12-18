@@ -3534,38 +3534,10 @@ def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
 
 def _escalation_ladder(config, pcb_data, net_id):
     """The terminal escalation rungs for one net: the size rungs
-    (`_size_escalation_ladder`), then, on a board with `.kicad_dru`
-    hole_clearance rules, one rung more at the most permissive geometry the
-    size rungs reached that routes at the copper clearance alone (#1853,
-    completion first): `hole_rules` off, so the map, the via taps and the
-    distance helpers hold the copper clearance and nothing more. Every rung
-    before it holds the rules; it is reached only by a net that would
-    otherwise ship open, only in the run's last recovery tier
-    (`config.final_reconcile` False: the final reconciliation sub-run, or a
-    run with none after it), so a net a later lap can join within the rules
-    is not joined below them first, and only under `--escalation fab` (the
-    default), the policy that lets a step go below the board's own declared
-    rules; `board` and `off` hold them. The rows its copper stands inside are
-    named per rule by `design_rules.disclose_step_rules` (JSON_SUMMARY
-    design_rules.hole_rules) and the net's terminal_escalations entry says
-    it. [] when there is nothing to try."""
-    from fab_tiers import get_escalation_policy
-    rungs = _size_escalation_ladder(config, pcb_data, net_id)
-    if (getattr(config, 'hole_rules', None) is not None
-            and not getattr(config, 'final_reconcile', False)
-            and get_escalation_policy()[0] == 'fab'):
-        base = rungs[-1] if rungs else replace(
-            config, max_iterations=max(config.max_iterations,
-                                       defaults.RESCUE_MAX_ITERATIONS))
-        rungs.append(replace(base, hole_rules=None))
-    return rungs
-
-
-def _below_hole_rules(config, cfg) -> bool:
-    """Whether escalation rung `cfg` is the #1853 last rung: the step holds
-    hole_clearance rules and the rung does not."""
-    return (getattr(config, 'hole_rules', None) is not None
-            and getattr(cfg, 'hole_rules', None) is None)
+    (`_size_escalation_ladder`). Every rung holds the board's `.kicad_dru`
+    hole_clearance rules (#1853): a custom rule is a floor no descent goes
+    below, so a net no rung joins within them is left open."""
+    return _size_escalation_ladder(config, pcb_data, net_id)
 
 
 def _size_escalation_ladder(config, pcb_data, net_id):
@@ -4021,12 +3993,9 @@ def terminal_geometry_escalation(state, single_ended_nets, net_clearances=None,
         for k, cfg in enumerate(rungs, 1):
             if cancel_check and cancel_check():
                 break
-            _below = _below_hole_rules(config, cfg)
             print(f"  terminal escalation: {net_name} at track "
                   f"{_rung_width_label(cfg, net_id)} via {cfg.via_size:.4g}/"
-                  f"{cfg.via_drill:.4g} (rung {k}/{n_rungs})"
-                  + (", at the copper clearance alone: below the board's "
-                     "hole_clearance rule(s)" if _below else ""))
+                  f"{cfg.via_drill:.4g} (rung {k}/{n_rungs})")
             _prog = ((lambda m, _i=_idx, _n=net_name, _k=k: progress_callback(
                 _i + 1, len(candidates),
                 f"Terminal escalation: {_n} rung {_k}/{n_rungs} {m}"))
@@ -4071,19 +4040,14 @@ def terminal_geometry_escalation(state, single_ended_nets, net_clearances=None,
             pass
         _commit_whole_net(state, net_name, net_id, edge_results,
                           'is_terminal_escalation')
-        _below = _below_hole_rules(config, accepted_cfg)
         record_net_event(state, net_id, "terminal_escalation_succeeded",
                          {"geometry": geom, "edges_routed": len(edge_results),
                           "components_before": num0,
-                          "below_hole_rules": _below,
                           "time_s": round(elapsed, 2)})
-        outcomes[net_name] = (f"recovered at {geom}"
-                              + (" below the hole_clearance rule(s)" if _below else ""))
+        outcomes[net_name] = f"recovered at {geom}"
         print(f"    {GREEN}terminal escalation: {net_name} recovered at "
               f"{geom}{RESET} ({num0} -> 1 parts, {elapsed:.1f}s, "
-              f"{net_stats.get('iterations', 0)} iterations)"
-              + ("; its copper may stand inside a hole_clearance rule, each "
-                 "row named under design_rules.hole_rules" if _below else ""))
+              f"{net_stats.get('iterations', 0)} iterations)")
 
     summary['time'] = round(time.time() - pass_start, 2)
     if summary['attempted']:
