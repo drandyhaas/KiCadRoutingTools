@@ -1830,7 +1830,27 @@ def relay_ends(d, bench, J, say, name='fo_layers', env=None):
                 json.dump(rows_, fh_w_)
             if env is not None:
                 env['VBAN_WALLS'] = vb_
+    keep_frame_cut(out, bench, J)
     return out
+
+
+def keep_frame_cut(out, bench, J):
+    """the bench `out` relayed from the plan J carries that plan's FRAME: a group's ring cut (J['dcut'], the s on the
+    destination's walk) with the plan's lanes, as `frame_cut` in its sidecar, for every stage that frames the bench
+    (whole_frame.build). The cut is chosen by the rings' room, and the room is read off where the lanes' via ends
+    stand and on which layers: on the fanout's bench for the solve, on the relayed one -- its ends moved onto the
+    plan's layers, the vias that join nothing dropped -- for the layout, the polish, the snap and the lay. Measured
+    again there a 74-lane bus's frame took another cut, two lanes round the other side: its plan had no layout (the
+    geometry's LP unbounded), no loop reached a plan, and two partial plans left 21 lanes to the router"""
+    if out == bench or J.get('dcut') is None:
+        return
+    sc_ = os.path.splitext(out)[0] + '.plan.json'
+    if not os.path.isfile(sc_):
+        return
+    sc = json.load(open(sc_))
+    sc['frame_cut'] = {'lanes': sorted(J['launch']), 's': float(J['dcut'])}
+    with open(sc_, 'w', encoding='utf-8') as fh_w_:
+        json.dump(sc, fh_w_, indent=1, sort_keys=True)
 
 
 def relayed(d, bench, J, env, say, name='fo_layers'):
@@ -3594,12 +3614,19 @@ def _chain(K, o, R=4, base=None, dest=None, settings=None, F=0):
         if env.get('ENDS_SHORT'):
             import route_bus as _rb
             seq_c = _rb.short_view(seq, json.loads(env['ENDS_SHORT']), os.path.join(d, f'conn{tag}_short.kicad_pcb'))
+        # (PULLED, the bus step's: a pull pad that carries copper of its own -- a ball of another array of the group,
+        # with the way out the group's field gave it -- has that piece left out of the lanes' connectivity, as a row
+        # of it against its own pad is left out of their violations below: route_bus.lane_view)
+        if env.get('PULLED'):
+            import route_bus as _rb
+            seq_c = _rb.lane_view(seq_c, json.loads(env['PULLED']), os.path.join(d, f'conn{tag}_lanes.kicad_pcb'))
         dj = os.path.join(d, f'drc{tag}.json')
         if os.path.exists(dj):
             os.remove(dj)
         # (the two AT ONCE, each a process of its own that reads the board and writes its own files -- route_bus.beside:
         # one after the other they were 7 s of a lay's grade)
         import route_bus as _rbs
+        _rbs.escape_stamp(seq)
         env_g = dict(env)
         ask_cc = _rbs.beside(lambda: run([checker('check_connected.py'), seq_c, '--nets'] + pats, env_g,
                                          log_path=os.path.join(d, f'conn{tag}.log'), own_process=True)[0])

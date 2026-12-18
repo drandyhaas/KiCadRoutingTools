@@ -536,15 +536,21 @@ def build_via_obstacle_map(
     # max(run clearance, their netclass clearance) -- so tap vias honor KiCad's
     # pairwise max(classA, classB); same-net vias keep the run clearance.
     # Group by (size, clearance); all-Default boards collapse to the old groups.
-    centers_by_size: Dict[Tuple[float, float], List[Tuple[int, int]]] = {}
+    # #1853: a .kicad_dru hole_clearance rule grows the keep-out by
+    # config.via_hole_extra, as the per-net mirror a rip takes the stamps off
+    # with (obstacle_cache.precompute_via_placement_obstacles) grows it: built
+    # without it, a rip took off cells the map never held and opened via sites
+    # on the copper still there. 0.0 without such a rule.
+    centers_by_size: Dict[Tuple[float, float, float], List[Tuple[int, int]]] = {}
     for via in pcb_data.vias:
         _clr = (config.clearance if via.net_id == exclude_net_id
                 else config.obstacle_clearance(via.net_id))
         _clr = config.stack_clearance(  # #498: barrels meet on every layer
             _clr, None if via.net_id == exclude_net_id else via.net_id)
-        centers_by_size.setdefault((via.size, _clr), []).append(coord.to_grid(via.x, via.y))
-    for (vsize, _clr), via_centers in centers_by_size.items():
-        via_via_expansion_mm = vsize / 2 + config.via_size / 2 + _clr + grid_cushion
+        centers_by_size.setdefault((via.size, _clr, config.via_hole_extra(_clr, via)),
+                                   []).append(coord.to_grid(via.x, via.y))
+    for (vsize, _clr, _hole), via_centers in centers_by_size.items():
+        via_via_expansion_mm = vsize / 2 + config.via_size / 2 + _clr + grid_cushion + _hole
         circle_offsets = _precompute_circle_offsets((via_via_expansion_mm / config.grid_step) ** 2)
         _batch_block_circles_via(obstacles, via_centers, circle_offsets)
     if verbose:
@@ -565,11 +571,11 @@ def build_via_obstacle_map(
         # Include grid cushion for discretization; price the segment's net at its
         # netclass clearance (#434 cross-class).
         _gr = getattr(seg, 'graphic', False)    # #1931: a Graphic to a scoped rule
-        seg_expansion_mm = (config.via_size / 2 + seg.width / 2
-                            + config.layer_clearance(  # #498: meet on seg.layer
-                                seg.layer, config.obstacle_clearance(seg.net_id, graphic=_gr),
-                                seg.net_id, graphic=_gr)
-                            + grid_cushion)
+        _seg_clr = config.layer_clearance(  # #498: meet on seg.layer
+            seg.layer, config.obstacle_clearance(seg.net_id, graphic=_gr),
+            seg.net_id, graphic=_gr)
+        seg_expansion_mm = (config.via_size / 2 + seg.width / 2 + _seg_clr + grid_cushion
+                            + (0.0 if _gr else config.via_hole_extra(_seg_clr)))  # #1853
         # FFI batching (2026-08-14): accumulate the memoized capsule arrays
         # and stamp once after the loop -- concatenation preserves the exact
         # row multiset/order and the batch inserts commute, so the map state

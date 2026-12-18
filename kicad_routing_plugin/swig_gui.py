@@ -1278,6 +1278,17 @@ class RoutingDialog(wx.Dialog):
                     "one side route against each other at the normal clearance. The "
                     "log reports per net the length left inside a band. Empty = off.")
                 grid.Add(self.keep_away, 0, wx.EXPAND)
+                # route.py --net-priority, named after the engine param.
+                grid.Add(wx.StaticText(parent, label="Net Priority:"), 0,
+                         wx.ALIGN_CENTER_VERTICAL)
+                self.net_priority = wx.TextCtrl(parent)
+                self.net_priority.SetToolTip(
+                    "Per-net routing priority, NET_GLOB:N specs separated by "
+                    "spaces, e.g. 'CLK*:10 USB_*:5' (default 0; a net several "
+                    "globs match takes the highest). A higher N routes earlier "
+                    "and is ripped later; rip-up stays on for every net. "
+                    "Empty = off. (--net-priority)")
+                grid.Add(self.net_priority, 0, wx.EXPAND)
                 # route.py / route_diff.py / route_planes.py --net-clearances
                 # FILE, named after the plan param: an explicit per-net
                 # clearance map that replaces the one the Route, Differential
@@ -1720,6 +1731,19 @@ class RoutingDialog(wx.Dialog):
             "passes and the improvement gate still run. Leave it clear for the "
             "last route step")
         options_inner.Add(self.defer_audits, 0, wx.ALL, 3)
+
+        # --class-track-widths: named after the engine param, so a plan step
+        # sets it by name.
+        self.class_track_widths = wx.CheckBox(
+            options_scroll, label="Net-class widths with a set track width")
+        self.class_track_widths.SetToolTip(
+            "With the Track Width override checked: every net of a non-Default "
+            "net class still routes at its OWN class width (the override then "
+            "sizes the Default class only), as when the override is unchecked; "
+            "a power net with a class width of its own routes at the wider of "
+            "it and its power width. Kept through rip-up and reroute. "
+            "(--class-track-widths)")
+        options_inner.Add(self.class_track_widths, 0, wx.ALL, 3)
 
         # #536 octolinear smoothing, ON by default (the brief OFF default was
         # refuted by a 147-board A/B: ON 129 incomplete nets vs OFF 149). Named
@@ -3020,6 +3044,8 @@ class RoutingDialog(wx.Dialog):
                 _po.plane_max_iterations.SetValue(defaults.MAX_ITERATIONS)
             if hasattr(_po, 'voronoi_seed_interval'):
                 _po.voronoi_seed_interval.SetValue(defaults.VORONOI_SEED_INTERVAL)
+            if hasattr(_po, 'thermal_pad_min'):           # --thermal-pad-min (#1975)
+                _po.thermal_pad_min.SetValue(defaults.THERMAL_PAD_MIN_MM)
             # --skip-existing-zones is a store_true switch: off, so a step
             # without it REPLACES a net's existing pour, as route_planes does.
             if hasattr(_po, 'skip_existing_zones'):
@@ -3240,6 +3266,7 @@ class RoutingDialog(wx.Dialog):
         self.track_proximity_distance.SetValue(defaults.TRACK_PROXIMITY_DISTANCE)
         self.track_proximity_cost.SetValue(defaults.TRACK_PROXIMITY_COST)
         self.keep_away.SetValue("")
+        self.net_priority.SetValue("")
         # Empty = route.py with no --net-clearances: the net classes' map.
         self.net_clearances_path.SetValue("")
         self.keep_away_free.SetValue(defaults.KEEP_AWAY_FREE)
@@ -3269,6 +3296,7 @@ class RoutingDialog(wx.Dialog):
         self.mps_layer_swap.SetValue(False)
         self.keep_input_copper.SetValue(False)
         self.defer_audits.SetValue(False)
+        self.class_track_widths.SetValue(False)
         self.smoothing.SetValue(True)
         self.mps_segment_intersection.SetValue(False)
         self.bus_enabled.SetValue(False)
@@ -3552,6 +3580,13 @@ class RoutingDialog(wx.Dialog):
             wx.MessageBox(str(e), "Invalid Keep-away Rule",
                           wx.OK | wx.ICON_WARNING)
             return None, None
+        try:
+            from net_ordering import parse_net_priorities
+            parse_net_priorities(self.net_priority.GetValue())
+        except ValueError as e:
+            wx.MessageBox(str(e), "Invalid Net Priority",
+                          wx.OK | wx.ICON_WARNING)
+            return None, None
 
         # A Net Clearances File route.py would fail to read is refused before
         # routing starts, not routed at the net classes instead.
@@ -3640,6 +3675,7 @@ class RoutingDialog(wx.Dialog):
             'track_proximity_distance': self.track_proximity_distance.GetValue(),
             'track_proximity_cost': self.track_proximity_cost.GetValue(),
             'keep_away': self.keep_away.GetValue().strip(),
+            'net_priority': self.net_priority.GetValue().strip(),
             'keep_away_free': self.keep_away_free.GetValue(),
             'keep_away_cost': self.keep_away_cost.GetValue(),
             'bga_proximity_radius': self.bga_proximity_radius.GetValue(),
@@ -3683,6 +3719,7 @@ class RoutingDialog(wx.Dialog):
             'mps_layer_swap': self.mps_layer_swap.GetValue(),
             'keep_input_copper': self.keep_input_copper.GetValue(),
             'defer_audits': self.defer_audits.GetValue(),
+            'class_track_widths': self.class_track_widths.GetValue(),
             'smoothing': self.smoothing.GetValue(),
             'force_reroute': self.force_reroute.GetValue(),
             'mps_segment_intersection': self.mps_segment_intersection.GetValue(),
@@ -3916,6 +3953,9 @@ class RoutingDialog(wx.Dialog):
         # executor start the NEXT step before this one's tracks landed
         # (Andy's 'tracks don't all appear, rerun fixes it').
         self._apply_pending = True
+        # (no App Nap while it runs: app_nap; ended in _poll_routing)
+        from . import app_nap
+        app_nap.hold(self, 'KiCad Routing Tools: routing')
         self._routing_thread = threading.Thread(
             target=self._run_routing,
             args=(config,),
@@ -4218,6 +4258,7 @@ class RoutingDialog(wx.Dialog):
                     track_proximity_distance=config['track_proximity_distance'],
                     track_proximity_cost=config['track_proximity_cost'],
                     keep_away=split_keep_away_specs(config.get('keep_away')) or None,
+                    net_priority=config.get('net_priority') or None,
                     keep_away_free=config.get('keep_away_free', defaults.KEEP_AWAY_FREE),
                     keep_away_cost=config.get('keep_away_cost', defaults.KEEP_AWAY_COST),
                     bga_proximity_radius=config.get('bga_proximity_radius', 7.0),
@@ -4239,6 +4280,7 @@ class RoutingDialog(wx.Dialog):
                     mps_layer_swap=config.get('mps_layer_swap', False),
                     keep_input_copper=config.get('keep_input_copper', False),
                     defer_audits=config.get('defer_audits', False),
+                    class_track_widths=config.get('class_track_widths', False),
                     smoothing=config.get('smoothing', True),
                     mps_segment_intersection=config.get('mps_segment_intersection', False),
                     bus_enabled=config.get('bus_enabled', False),
@@ -4339,8 +4381,14 @@ class RoutingDialog(wx.Dialog):
         """Poll for routing thread completion AND results application."""
         if (self._routing_thread and self._routing_thread.is_alive()) \
                 or getattr(self, '_apply_pending', False):
+            if self._routing_thread and self._routing_thread.is_alive() \
+                    and not self._cancel_requested:
+                from .gui_utils import tick_stage_clock
+                tick_stage_clock(self, self.status_text)
             wx.CallLater(100, self._poll_routing)
         else:
+            from . import app_nap
+            app_nap.release(self)
             self.route_btn.Enable()
             self.cancel_btn.SetLabel("Close")
 
@@ -4350,10 +4398,11 @@ class RoutingDialog(wx.Dialog):
             # Range first, then a clamped value (#1751): wx asserts on a
             # position past the range, and this bar's range is the net count
             # after a cache pass.
+            from .gui_utils import progress_view
+            pct, text = progress_view(current, total, step_name)
             self.progress_bar.SetRange(100)
-            self.progress_bar.SetValue(
-                max(0, min(100, int(100 * current / total))))
-            self.status_text.SetLabel(f"{step_name} ({current}/{total})")
+            self.progress_bar.SetValue(pct)
+            self.status_text.SetLabel(text)
         else:
             # Setup phase - no count, just show the step name
             self.progress_bar.Pulse()  # Indeterminate progress

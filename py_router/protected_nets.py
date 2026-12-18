@@ -47,6 +47,14 @@ PRO_KEY = "protected_nets"
 IMPEDANCE_KEY = "net_impedance"
 SNPC_KEY = "same_net_pad_clearance"
 POWER_WIDTHS_KEY = "power_widths"
+#: The analyze-power-nets skill's classification (power_paths.
+#: save_power_analysis): {ref: {'role', 'current_ma'?, 'supply_nets'?,
+#: 'input_nets'?, 'notes'?}} for the parts the agent classified, and
+#: {net: mA} for the current each net carries. The route step judges which
+#: pads of a power net carry current from the roles (power_paths.
+#: pads_without_current).
+POWER_ROLES_KEY = "power_roles"
+NET_CURRENT_KEY = "net_current_ma"
 #: #1503: the pairs a route_diff step length-matched P to N, keyed by the P
 #: net: {'n': N net, 'tolerance_mm': the skew it matched to, 'source': 'cli'
 #: | 'dru' | 'default'} -- what the graders hold a pair to when no
@@ -307,6 +315,78 @@ def persist_lap_history(pro_path: str, history: Optional[list],
         return False
 
 
+def persist_power_analysis(pro_path: Optional[str], roles: Dict[str, dict],
+                           currents: Dict[str, float], verbose: bool = True,
+                           board=None) -> bool:
+    """Store the power analysis (power_paths.save_power_analysis): the
+    classified parts under POWER_ROLES_KEY and the net currents under
+    NET_CURRENT_KEY, each REPLACING the previous record -- an analysis is
+    whole, and a part the agent no longer classifies must not keep an old
+    role. FILE (``board`` None) into the project, LIVE into the live board's
+    records, as persist_lap_history."""
+    value = {POWER_ROLES_KEY: json.loads(json.dumps(roles or {})),
+             NET_CURRENT_KEY: json.loads(json.dumps(currents or {}))}
+
+    def _apply(ns):
+        changed = False
+        for k, v in value.items():
+            if ns.get(k) != v:
+                ns[k] = v
+                changed = True
+        return changed
+    try:
+        if board is not None:
+            changed = tool_records.update_live_namespace(board, _apply)
+        else:
+            if not pro_path or not os.path.isfile(pro_path):
+                if verbose:
+                    print(f"  (power analysis not recorded: no project file "
+                          f"{pro_path!r} beside the board)")
+                return False
+            proj = tool_records.load_project(pro_path)
+            ns = proj.setdefault(PRO_NAMESPACE, {})
+            changed = _apply(ns)
+            if changed:
+                tool_records.stamp_revision(proj)
+                with open(pro_path, 'w', encoding='utf-8') as f:
+                    json.dump(proj, f, indent=2)
+        if changed and verbose:
+            print(f"  Power analysis recorded: {len(value[POWER_ROLES_KEY])} "
+                  f"classified part(s), {len(value[NET_CURRENT_KEY])} net "
+                  f"current(s) (every route step reads them)")
+        return changed
+    except Exception as e:
+        if verbose:
+            print(f"  (skipped power analysis record: {e})")
+        return False
+
+
+def _power_analysis_from(ns: dict):
+    roles = (ns or {}).get(POWER_ROLES_KEY) or {}
+    cur = (ns or {}).get(NET_CURRENT_KEY) or {}
+    roles = ({str(k): dict(v) for k, v in roles.items() if isinstance(v, dict)}
+             if isinstance(roles, dict) else {})
+    currents = {}
+    if isinstance(cur, dict):
+        for k, v in cur.items():
+            try:
+                currents[str(k)] = float(v)
+            except (TypeError, ValueError):
+                pass
+    return roles, currents
+
+
+def read_power_analysis(pro_path: str):
+    """(roles, net currents) recorded beside a .kicad_pro, ({}, {}) when none."""
+    return _power_analysis_from(_namespace(pro_path))
+
+
+def read_power_analysis_for_pcb_data(pcb_data, input_file: Optional[str] = None):
+    """(roles, net currents) for the board an engine is working on (the same
+    discovery rule as read_impedance_for_pcb_data)."""
+    return _power_analysis_from(_pcb_data_namespace(pcb_data, input_file))
+
+
 def persist_deferred_audits(pro_path: str, record: Optional[dict],
                             verbose: bool = True, board=None) -> bool:
     """The audits route steps deferred to the chain's last route step
@@ -537,6 +617,65 @@ def read_pour_served_for_pcb_data(pcb_data, input_file: Optional[str] = None
     rule as read_for_pcb_data: input_file, else PCBData.source_path)."""
     return _dict_map_from(_pcb_data_namespace(pcb_data, input_file),
                           POUR_SERVED_KEY)
+
+
+# --- the parts qfn_fanout's lattice method laid, carried down the chain --------
+#
+# A chain fans one part out more than once (a second qfn_fanout step with other
+# --nets). The lattice lays every lane of a part at once, so a later step on a
+# part it laid must lay nothing: the record is the part's reference, with what
+# its lattice laid:
+#
+#     {"kicad_routing_tools": {"qfn_lattice_parts":
+#         {"U1": {"lanes": 28, "out": 28, "stubbed": [], "open": [], "sizes": {...}}}}}
+#
+# Noted by the engine (qfn_fanout.lattice_method), persisted by each front at
+# its step boundary (qfn_fanout's main into the output project; the GUI's
+# floor writeback onto the live board), read back through the board's records.
+QFN_LATTICE_KEY = "qfn_lattice_parts"
+
+
+def note_qfn_lattice_parts(mapping: Dict[str, dict]) -> None:
+    """Record parts this step's lattice laid ({ref: {...}})."""
+    _note(QFN_LATTICE_KEY, mapping)
+
+
+def consume_qfn_lattice_parts() -> Dict[str, dict]:
+    return _consume(QFN_LATTICE_KEY)
+
+
+def persist_qfn_lattice_parts(pro_path: str, mapping: Dict[str, dict],
+                              verbose: bool = True, board=None) -> bool:
+    return _persist_map(pro_path, QFN_LATTICE_KEY, mapping,
+                        "QFN lattice parts (a later fanout step lays them no more)",
+                        verbose, board=board)
+
+
+def read_qfn_lattice_parts(pro_path: str) -> Dict[str, dict]:
+    """The parts the lattice laid, for the board beside a .kicad_pro ({} when none)."""
+    return _dict_map_from(_namespace(pro_path), QFN_LATTICE_KEY)
+
+
+def read_qfn_lattice_parts_for_pcb_data(pcb_data, input_file: Optional[str] = None
+                                        ) -> Dict[str, dict]:
+    """The parts the lattice laid, for the board an engine is working on (the
+    live board's records in the GUI, else input_file / PCBData.source_path)."""
+    return _dict_map_from(_pcb_data_namespace(pcb_data, input_file),
+                          QFN_LATTICE_KEY)
+
+
+def qfn_lattice_rung_nets(parts: Dict[str, dict]) -> Set[str]:
+    """The nets a QFN lattice's kept rungs put in a net class where they had
+    none of their own (each part's qfn_lattice_parts entry: its 'rungs', each
+    with its 'members'). A lane already in a class of the board's is not one:
+    that class is the board's own. A record written before the members were
+    kept names none."""
+    out = set()
+    for ent in (parts or {}).values():
+        for r in (ent or {}).get('rungs') or [] if isinstance(ent, dict) else []:
+            if isinstance(r, dict):
+                out.update(n for n in r.get('members') or [] if isinstance(n, str))
+    return out
 
 
 def locked_net_names(pcb_data) -> Set[str]:

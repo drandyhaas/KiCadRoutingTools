@@ -69,7 +69,9 @@ import rules as _rules  # noqa: E402
 import board_rules  # noqa: E402
 import fab_tiers as _ft  # noqa: E402
 _rg = _ft.escalation_rungs(len(cfg.layers))
-NECK_W = min(_rules.active().fan_track, _rg[0]['track_width']) if _rg else None
+# (...never below the track-width minimum the board's rules set the bus, rules.track_floor, as the lay never necks below
+# it: braid.route_lane_necked)
+NECK_W = max(min(_rules.active().fan_track, _rg[0]['track_width']), _rules.active().track_floor) if _rg else None
 if NECK_W is not None and NECK_W >= cfg.track_width - 1e-9:
     NECK_W = None
 g = cfg.grid_step
@@ -115,6 +117,21 @@ for n in M:
 
 # ------------------------------------------------------------------ static copper of other nets
 OWN = {n: {ctx.byname[n][0]} | {ctx.byname[leg][0] for leg in prs.get(n, ()) if leg in ctx.byname} for n in M}
+# THE BOARD'S RULES THAT SPACE TWO KINDS OF NETS APART (pair_rules.pair_view; None: every pair at CL, the snap as it was):
+# a placed lane and a static track of another kind kept the rule's extra off a lane's track cells, outside the ball
+# fields' boxes (pair_rules.field_boxes), where the field is laid at one clearance
+import pair_rules as _pr_pv  # noqa: E402
+PV = _pr_pv.pair_view()
+if PV is not None:
+    import pair_rules
+    FIELD_BOXES = pair_rules.field_boxes(getattr(ctx.pcb, 'source_path', '') or '', ctx.pcb)
+    NET_NAME = {nid: net_.name for nid, net_ in ctx.pcb.nets.items()}
+
+
+def pair_delta(nets_a, nets_b, ta='track', tb='track'):
+    """the most the board's rules ask between copper of `nets_a` and of `nets_b` (net ids) over CL: 0.0 for every
+    pair a rule asks no more of"""
+    return max([PV.delta(NET_NAME.get(a, ''), NET_NAME.get(b, ''), ta, tb) for a in nets_a for b in nets_b] or [0.0])
 SPC = _pairs.pose_via_cells(cfg, HALF)                    # a pair's barrels, in cells across its heading
 LIDX = {L: k for k, L in enumerate(cfg.layers)}
 STATIC = {}
@@ -670,6 +687,32 @@ def build(n, neck=False):
     # pair's centreline by the pair's) -- the flat clearance left 0.300 where the router blocks to 0.306 (8 singles
     # refused) and 0.450 where it blocks a pair to 0.456 (SDQS0 behind SDQ4's via)
     snap_('placed')
+    if PV is not None:
+        # (two kinds of nets spaced pair by pair: the placed lanes and the board's static tracks of another kind a
+        # rule keeps farther off n, outside the ball fields' boxes)
+        outside = np.ones(X.shape, bool)
+        for bx0, by0, bx1, by1 in FIELD_BOXES:
+            outside &= ~((X >= bx0) & (X <= bx1) & (Y >= by0) & (Y <= by1))
+
+        def mark_out(arr, bb, bar, dfun):
+            w = window(bb, bar)
+            if w is not None:
+                arr[w] |= (dfun(X[w], Y[w]) < bar + EPS) & outside[w]
+        for (m, L, p_, q_, hm, om) in placed:
+            d_ = pair_delta(OWN[n], OWN[m])
+            if d_ > 0:
+                mark_out(bad[L], box(p_, q_), TW + CL + hw[n] + hm + g / 2 * (OFFG[n] + om) + d_, seg_d(p_, q_))
+        wx0, wy0, wx1, wy1 = xs[0], ys[0], xs[-1], ys[-1]
+        for s_ in ctx.pcb.segments:
+            if s_.net_id in OWN[n] or s_.layer not in bad or max(s_.start_x, s_.end_x) < wx0 - 2 \
+                    or min(s_.start_x, s_.end_x) > wx1 + 2 or max(s_.start_y, s_.end_y) < wy0 - 2 \
+                    or min(s_.start_y, s_.end_y) > wy1 + 2:
+                continue
+            d_ = pair_delta(OWN[n], (s_.net_id,))
+            if d_ > 0:
+                p_, q_ = (s_.start_x, s_.start_y), (s_.end_x, s_.end_y)
+                mark_out(bad[s_.layer], box(p_, q_), TW / 2 + s_.width / 2 + CL + hw[n] + g / 2 + d_, seg_d(p_, q_))
+        snap_('pairs')
     ring_n = RING_PAIR if n in prs else RING
     # ...and a lane keeps its track off the cells the pair router TESTS a placed pair's dive at (the dive's centre and
     # SPC cells either side across its heading), on every layer, as that test prices a line: a via's half, a track's
