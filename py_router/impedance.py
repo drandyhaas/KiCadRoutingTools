@@ -56,7 +56,7 @@ def microstrip_z0(w: float, h: float, t: float, er: float) -> float:
     widening over the square root of er_eff at that same width. Hammerstad-
     Jensen's thickness reduction of er_eff, er_eff * (Z01(u1) / Z01(ur))^2, is
     for the propagation constant only: divided into Z01(ur) it read Z0 1-5%
-    high against a 2-D field solve (worst on thin prepreg), and narrowed every
+    high against a 2-D field solve (worst on thin prepreg), and widened every
     width solved from it. That is also how Qucs's msline computes it
     (z = zr / sqrt(e); e = e * sqr(z1 / zr)). At t=0 this function is
     bit-identical to the pre-#486 one; the whole correction lives in the t>0
@@ -1330,11 +1330,11 @@ def print_stackup_impedance_table(pcb: PCBData, trace_width: float = 0.15, spaci
 # over-widened the trace electrically (see its note) and so under-reported Z0;
 # the bisection solver compensated by returning a trace ~12% too NARROW on a
 # 0.1mm dielectric. Scaling by 0.90 pushed it the same way, not the opposite --
-# the two compounded to ~20% too narrow (0.144mm where 0.181mm is the
-# reference 50-ohm width), i.e. ~57 ohms on a nominally 50-ohm trace.
+# the two compounded to ~15% too narrow (0.144mm where a 2-D field solve
+# puts 50 ohm at 0.1695mm), i.e. ~54 ohms on a nominally 50-ohm trace.
 #
-# With the thickness correction fixed, solved widths land within ~1% of the
-# Hammerstad-Jensen reference across h = 0.1..1.6mm, so no empirical fudge is
+# With the thickness correction fixed (#486, then #2157), solved widths land
+# within ~1% of a 2-D field solve across h = 0.1..1.6mm, so no empirical fudge is
 # warranted and this is 1.0. It is kept as a named constant (rather than
 # deleted) because it is the documented knob for anyone who needs to bias
 # widths to a specific fab's measured coupon data.

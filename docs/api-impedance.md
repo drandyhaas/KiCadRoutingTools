@@ -169,12 +169,13 @@ backwards: `microstrip_z0`'s thickness correction applied the full *air-medium*
 width widening inside the dielectric, which under-reported Z0 and made the
 solver return traces ~12% too narrow on a 0.1 mm dielectric — and the 0.90
 scale then narrowed them another 10% in the **same** direction. Combined, a
-nominal 50 Ω trace came out at 0.144 mm where 0.181 mm is right (≈57 Ω).
+nominal 50 Ω trace came out at 0.144 mm (≈54 Ω), where a 2-D field solve puts
+50 Ω at 0.1695 mm.
 
-With the Hammerstad–Jensen correction in place, solved widths land within ~1%
-of the reference across h = 0.1–1.6 mm, so no fudge is warranted. The constant
-is kept as the documented knob for biasing widths to a fab's measured coupon
-data.
+With the Hammerstad–Jensen correction in place (#486, then #2157), solved
+widths land within ~1% of a 2-D field solve across h = 0.1–1.6 mm, so no fudge
+is warranted. The constant is kept as the documented knob for biasing widths to
+a fab's measured coupon data.
 
 ## Stackup-aware calculations
 
