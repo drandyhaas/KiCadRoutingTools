@@ -3020,6 +3020,8 @@ class RoutingDialog(wx.Dialog):
                 _po.plane_max_iterations.SetValue(defaults.MAX_ITERATIONS)
             if hasattr(_po, 'voronoi_seed_interval'):
                 _po.voronoi_seed_interval.SetValue(defaults.VORONOI_SEED_INTERVAL)
+            if hasattr(_po, 'thermal_pad_min'):           # --thermal-pad-min (#1975)
+                _po.thermal_pad_min.SetValue(defaults.THERMAL_PAD_MIN_MM)
             # --skip-existing-zones is a store_true switch: off, so a step
             # without it REPLACES a net's existing pour, as route_planes does.
             if hasattr(_po, 'skip_existing_zones'):

@@ -307,6 +307,8 @@ PLANE_MAX_SEARCH_RADIUS = 10.0  # mm - max radius to search for via position
 # #487: an SMD plane-net pad at least this wide in BOTH axes is a thermal/
 # exposed pad and gets a via ARRAY instead of one shared via. ON by default
 # (Andy 2026-07-29); --no-thermal-vias / the planes-tab checkbox disable it.
+# #1975: route_planes.py --thermal-pad-min / the planes-tab control set the
+# size; an exposed pad below it is named in the step's output.
 THERMAL_PAD_MIN_MM = 2.0
 THERMAL_VIAS = True
 PLANE_PAD_STRAP_RADIUS = 1.5  # mm - max distance to strap a plane pad to an
@@ -454,6 +456,8 @@ PARAM_RANGES = {
     # CLI is handed (a fab-floor width like 0.0762), not a rounding of it.
     'plane_min_thickness': {'min': 0.01, 'max': 2.0, 'inc': 0.05, 'digits': 4},
     'voronoi_seed_interval': {'min': 0.05, 'max': 50.0, 'inc': 0.5, 'digits': 3},
+    # route_planes.py --thermal-pad-min (#1975); digits 3 for the same reason.
+    'thermal_pad_min': {'min': 0.1, 'max': 20.0, 'inc': 0.1, 'digits': 3},
     'plane_edge_clearance': {'min': 0.0, 'max': 5.0, 'inc': 0.1, 'digits': 1},
     'plane_max_search_radius': {'min': 1.0, 'max': 50.0, 'inc': 1.0, 'digits': 1},
     'plane_max_via_reuse_radius': {'min': 0.0, 'max': 10.0, 'inc': 0.5, 'digits': 1},

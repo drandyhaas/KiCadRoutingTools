@@ -287,6 +287,7 @@ def get_dialog_settings(dialog):
         'planes_min_thickness': dialog.planes_tab.create_options.min_thickness.GetValue(),
         'planes_plane_max_iterations': dialog.planes_tab.create_options.plane_max_iterations.GetValue(),
         'planes_voronoi_seed_interval': dialog.planes_tab.create_options.voronoi_seed_interval.GetValue(),
+        'planes_thermal_pad_min': dialog.planes_tab.create_options.thermal_pad_min.GetValue(),
         # Repair mode options
 
         # AI tab settings (issue #40; backend selection #503). Model/effort
@@ -876,6 +877,9 @@ def restore_dialog_settings(dialog, settings):
     if 'planes_voronoi_seed_interval' in settings:
         dialog.planes_tab.create_options.voronoi_seed_interval.SetValue(
             settings['planes_voronoi_seed_interval'])
+    if 'planes_thermal_pad_min' in settings:
+        dialog.planes_tab.create_options.thermal_pad_min.SetValue(
+            settings['planes_thermal_pad_min'])
     # Repair mode options
 
     # Restore AI tab backend/model/effort (issue #40; #503). Per-backend
