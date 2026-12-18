@@ -39,7 +39,8 @@ shortage is its own, named and answered as it was. A part whose bare pads are of
 
 THE ANSWER (tie, way_out): the pad of a POURED net of such a pocket -- its pour on another layer, one via away -- is
 tied INSIDE the pocket, by field_ties.way: a stub and a via to its pour's main body, the other nets' ways out held
-as copper while it is searched, in the box of the ground the pad reaches with those ways held. The gap is then the
+as copper while it is searched, in the box of the ground the pad reaches with those ways held -- a pad tied needs
+no way out, and the pads a round of ties leaves are asked again with the tied pads' ways released. The gap is then the
 pad's that has no pour, and its way through it is laid too (way_out): a track to the first place past the gap a via
 of the chain's fits. At the sizes the board stands at there is by the question's own answer no via inside; the
 caller asks again a rung of the fab ladder at a time, for those ties alone (route_bus._pocket_ties, as the supply
