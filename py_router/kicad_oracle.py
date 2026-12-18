@@ -2254,6 +2254,30 @@ def oracle_via_rungs(config, pcb_data, net_id):
     return out
 
 
+def oracle_custom_rules(config, pcb, rules_src) -> bool:
+    """Install on ``config`` the custom rules of the .kicad_dru beside
+    ``rules_src`` (the board the caller routed) for the board ``pcb`` just
+    parsed, and its hole_clearance rules (hole_rule_routing.install): the
+    floors every descent of the oracle's copper is held at. Without a rules
+    file nothing is installed and ``config`` is unchanged. True when
+    installed. Never raises into the recheck."""
+    if not rules_src or not os.path.isfile(os.path.splitext(rules_src)[0] + '.kicad_dru'):
+        return False
+    try:
+        from design_rules import DesignRules
+        from hole_rule_routing import install as install_hole_rules
+        config.rules = DesignRules.from_project(
+            pcb, rules_src,
+            copper_layers=list(getattr(pcb.board_info, 'copper_layers', None) or ()) or None)
+        install_hole_rules(config, pcb)
+        return True
+    except Exception as e:                                      # noqa: BLE001
+        print(f"  KiCad-oracle recheck: the board's custom rules not installed ({e})")
+        config.rules = None
+        config.hole_rules = None
+        return False
+
+
 def oracle_reconnect(board_file: str, net_names, config,
                      track_via_clearance: float,
                      hole_to_hole_clearance: float,
@@ -2391,6 +2415,13 @@ def oracle_reconnect(board_file: str, net_names, config,
     # so a board whose .kicad_dru has only those installs it too -- the
     # callers' configs are fresh, and their welds used to route blind to it.
     _track_src = project_from or board_file
+    # The board's custom rules hold the oracle's copper as they hold the route
+    # step's: its welds, straps, stitching vias and their escalation descend
+    # through `config.rule_floors` / `rule_width_bounds` and grade vias by the
+    # hole rules (check_drc.new_copper_refusal), all of which read
+    # `config.rules`. The callers build fresh configs without one, so the
+    # oracle installs the rules file's on each parse (oracle_custom_rules).
+    _own_rules = getattr(config, 'rules', None) is None
     try:
         from kicad_dru import (read_board_track_clearances,
                                board_has_scoped_clearance_rules)
@@ -2423,6 +2454,8 @@ def oracle_reconnect(board_file: str, net_names, config,
                       f"derived ({_ke})")
                 _net_keepouts = []
         attach(pcb, _net_keepouts)
+        if _own_rules:
+            oracle_custom_rules(config, pcb, _track_src)
         # #1133: the weld's power-layer discipline and width ladder read
         # these by net id, so they follow the parse too
         for _f, _m in _w_by_name.items():

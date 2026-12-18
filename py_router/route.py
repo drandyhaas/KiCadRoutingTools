@@ -411,6 +411,7 @@ def _emit_summary_min(gate_report: Optional[dict] = None,
                       pour_cuts: Optional[list] = None,
                       pad_contacts: Optional[list] = None,
                       pad_grazes: Optional[list] = None,
+                      forced_contacts: Optional[list] = None,
                       deferred_audits: Optional[list] = None,
                       deferred_owed: Optional[list] = None) -> None:
     """Print the ONE compact verdict line for an outermost run.
@@ -462,6 +463,10 @@ def _emit_summary_min(gate_report: Optional[dict] = None,
         if pad_grazes:
             # #1681: the pads it ships foreign copper inside the clearance of.
             _min['pad_grazes'] = sorted({c['pad'] for c in pad_grazes})
+        if forced_contacts:
+            # the pads it reaches through part copper that covers them (check_drc.forced_pad_windows): KiCad
+            # reports each, the footprint forces it
+            _min['forced_contacts'] = sorted({c['pad'] for c in forced_contacts})
         if deferred_audits:
             # --defer-audits: NOT run on this step's board; a later step's.
             _min['deferred_audits'] = list(deferred_audits)
@@ -5899,6 +5904,12 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     # Runs BEFORE the summary counts so recovered nets grade as routed, and
     # before the cleanup pipeline so rescue copper is swept like all other
     # copper. KICAD_NET_RESCUE=0 disables it for A/B debugging.
+    # A net the run's plan walled in (KICAD_PLAN_TOGETHER: its routes go first and no lap rips one) is asked with the
+    # planned routes near it taken up, at the run's own sizes and before the rescues narrow anything; the routes taken
+    # up are planned again round its way (net_rescue.plan_gives_way). Inert when the plan kept no route.
+    from net_rescue import plan_gives_way
+    plan_gave_way_summary = None if (_ckpt_stop or quick) else plan_gives_way(
+        state, single_ended_nets, net_clearances=net_clearances, cancel_check=cancel_check)
     # #1618: a net the whole pipeline left failed or open on a call whose
     # routed nets do not all share one clearance requirement gets one
     # whole-net retry with foreign copper priced at ITS OWN requirement (its
@@ -7528,6 +7539,16 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
             # #1676 / #1678: and the via size and edge clearance rules
             from design_rules import disclose_step_rules
             _dr.update(disclose_step_rules(_rules, pcb_data, results, input_file))
+            # the custom rules no descent went below, for the nets left open
+            from design_rules import held_open_rows
+            _ids_ho = {n.name: i for i, n in pcb_data.nets.items()}
+            _open_ho = (list(summary.get('failed_single') or [])
+                        + list(summary.get('open_single') or [])
+                        + [r.get('net_name') for r in summary.get('failed_multipoint') or []])
+            _ho = held_open_rows(config, pcb_data,
+                                 [_ids_ho[n] for n in _open_ho if n in _ids_ho])
+            if _ho:
+                _dr['held_open'] = _ho
         # #1491: the class/type-scoped rules this call honoured, and each
         # relaxing one another routed net held at its class value
         _sc = getattr(config, 'scoped_clearance', None)
@@ -11090,8 +11111,9 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     # pass laid after the rip. Measured at the floor the writeback stores.
     # Report-only; keys absent when there is none.
     _pad_contacts_left = _pad_grazes_left = _shipped_pcl = None
+    _forced_left = None
     if final_reconcile and not _ckpt_stop and not _deferring:
-        from pad_contact import audit_shipped
+        from pad_contact import audit_shipped, audit_forced
         _rd_pcl = locals().get('results_data')
         _pcl_floor = __import__('clearance_ledger').effective(clearance)
         if return_results and _rd_pcl is not None:
@@ -11102,12 +11124,17 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                 area=getattr(config, 'area_clearance', None))
             _rd_pcl['pad_contacts'] = _pad_contacts_left
             _rd_pcl['pad_grazes'] = _pad_grazes_left
+            # (the contacts a part's own copper forces, check_drc.forced_pad_windows: disclosed, both fronts)
+            _forced_left = audit_forced(pcb_data, [s for _l in _pcl_s.values() for s in _l],
+                                        [v for _l in _pcl_v.values() for v in _l])
+            _rd_pcl['forced_contacts'] = _forced_left
         elif output_file and os.path.isfile(output_file):
             from kicad_parser import parse_kicad_pcb as _pk_pcl
             _shipped_pcl = _pk_pcl(output_file)
             _pad_contacts_left, _pad_grazes_left = audit_shipped(
                 _shipped_pcl, clearance=_pcl_floor,
                 area=getattr(config, 'area_clearance', None))
+            _forced_left = audit_forced(_shipped_pcl)
 
     # #1896: how many plane-net pads each tap via serves, on the board this
     # run ships -- every via a pad of a net the plane finalize served reaches
@@ -11226,6 +11253,9 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                 _merged['pad_contacts'] = _pad_contacts_left
             if _merged is not None and _pad_grazes_left:
                 _merged['pad_grazes'] = _pad_grazes_left
+            # ...and the contacts a part's own copper forces (check_drc.forced_pad_windows)
+            if _merged is not None and _forced_left:
+                _merged['forced_contacts'] = _forced_left
             # Likewise the net-filtered keep-out audit of the shipped board.
             if _merged is not None and _nk_shipped is not None:
                 _merged['net_keepouts'] = _nk_shipped
@@ -11711,6 +11741,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         _emit_summary_min(_gate_report, pour_cuts=_pour_cuts,
                           pad_contacts=_pad_contacts_left,
                           pad_grazes=_pad_grazes_left,
+                          forced_contacts=_forced_left,
                           deferred_audits=_deferred,
                           deferred_owed=(_owed_doc or {}).get('still_owed'))
 

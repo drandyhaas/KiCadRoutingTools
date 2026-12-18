@@ -11,7 +11,7 @@ every reach, so a route whose box stands that far from a kept route's is clear o
 
 On two layers, four nets each from one pad to another 20 mm off, their routes 8 mm apart:
 1. every route is kept, none left close;
-2. the judge (_seg_dist) is never asked of two of those routes;
+2. the judge (_box_apart, then _seg_dist) is never asked of two of those routes;
 3. two nets whose routes run side by side are still judged against each other.
 """
 import contextlib
@@ -78,16 +78,21 @@ def plan(td, name, rows):
     nets = sorted(i for i, n in pcb.nets.items() if n.name)
     base = quiet(build_base_obstacle_map, pcb, cfg, nets)
     asked = []
-    judge = pt._seg_dist
+    # the judge: the two segments' boxes, where the plan reads them first, then their distance
+    judges = {n: getattr(pt, n) for n in ('_box_apart', '_seg_dist') if hasattr(pt, n)}
 
-    def counted(a, b, c, d):
-        asked.append((a, b, c, d))
-        return judge(a, b, c, d)
-    pt._seg_dist = counted
+    def counted(fn):
+        def judged(*a):
+            asked.append(a)
+            return fn(*a)
+        return judged
+    for n, fn in judges.items():
+        setattr(pt, n, counted(fn))
     try:
         routes, rep = pt.plan_routes(pcb, cfg, nets, base, rounds=1)
     finally:
-        pt._seg_dist = judge
+        for n, fn in judges.items():
+            setattr(pt, n, fn)
     return routes, rep, asked
 
 

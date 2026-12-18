@@ -9183,10 +9183,10 @@ def _neck_rule_min(config: GridRouteConfig, net_id: int, layer: str) -> float:
     """The track_width minimum KiCad's DRC holds this net to on `layer` (its
     .kicad_dru rule / Board Setup minimum, `kicad_min`: not the fab tier's
     floor, which the run's own nominal width may already sit under), 0.0 when
-    none binds it. A neck-down never narrows below it, except under
-    --escalation fab, which may go below rule minimums (as
-    config.rule_floors). Cached per (net, layer): the neck pass asks once per
-    segment."""
+    none binds it. A neck-down never narrows below it; under --escalation fab
+    only a custom (.kicad_dru) minimum binds, a Board Setup minimum staying
+    soft (as config.rule_floors). Cached per (net, layer): the neck pass asks
+    once per segment."""
     from fab_tiers import get_escalation_policy
     rules = config.rules
     policy = get_escalation_policy()[0]
@@ -9206,6 +9206,8 @@ def _neck_rule_min(config: GridRouteConfig, net_id: int, layer: str) -> float:
                         'track_width', rules.item_for_net(net_id, 'track', layer),
                         None, layer)
                     v = float(getattr(c, 'kicad_min', None) or 0.0)
+                else:
+                    v = float(config.custom_track_min(net_id, layer)[0] or 0.0)
             except Exception:                                  # noqa: BLE001
                 v = 0.0
         cache[key] = v

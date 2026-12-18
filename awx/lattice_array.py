@@ -599,21 +599,44 @@ class Array:
         i1 = np.minimum(np.searchsorted(X, F_.gx + rc_k, side='right') + m, ni - 1)
         j0 = np.maximum(np.searchsorted(Y, F_.gy - rc_k, side='left') - m - 1, 0)
         j1 = np.minimum(np.searchsorted(Y, F_.gy + rc_k, side='right') + m, nj - 1)
+        # (A DRAWN PAD's points: its reach is a circle round its centre, and a pad drawn as a frame or long strips -- a
+        # shield's -- reaches every point of the lattice while its copper crosses a few of them; every step of the
+        # lattice was then measured against it, sample by sample, vertex by vertex. Its copper is its polygons and
+        # nothing else (point_to_pad_distance), so a step any of whose samples stands within the bar (and a hair) of
+        # it starts within m points of one polygon's box so widened: its points are those boxes' (drawn), within its
+        # span, and a step left out is one no reading cuts)
+        drawn = {}
+        for k in np.nonzero(F_.poly)[0].tolist():
+            w_ = thr_k[k] + 1e-6
+            mk = np.zeros((ni, nj), bool)
+            for poly in P[k].polygons:
+                if not len(poly):
+                    continue
+                px_, py_ = [x for x, _y in poly], [y for _x, y in poly]
+                a0 = max(i0[k], np.searchsorted(X, min(px_) - w_, side='left') - m - 1)
+                a1 = min(i1[k], np.searchsorted(X, max(px_) + w_, side='right') + m)
+                b0 = max(j0[k], np.searchsorted(Y, min(py_) - w_, side='left') - m - 1)
+                b1 = min(j1[k], np.searchsorted(Y, max(py_) + w_, side='right') + m)
+                if a0 <= a1 and b0 <= b1:
+                    mk[a0:a1 + 1, b0:b1 + 1] = True
+            drawn[k] = tuple(q.astype(np.int64) for q in np.nonzero(mk))
+            i1[k] = i0[k] - 1                       # (its points are drawn[k]'s, not its span's whole box)
         Eany = np.zeros((ni, nj), bool)
         for l_ in layers:
             Eany |= E[l_]
 
         def pairs(ks):
-            """(k, i, j): pads ks' spans' points, a pad's i then j ascending"""
+            """(k, i, j): pads ks' spans' points, a pad's i then j ascending, the drawn pads' (drawn) after the rest --
+            the steps cut are kept in (pad, point, step) order, whatever order they are read in"""
             ks = np.asarray(ks, np.int64)
             wi, wj = np.maximum(i1[ks] - i0[ks] + 1, 0), np.maximum(j1[ks] - j0[ks] + 1, 0)
             cnt = wi * wj
-            if not cnt.sum():
-                return (np.zeros(0, np.int64),) * 3
             Kp = np.repeat(ks, cnt)
             t = np.arange(int(cnt.sum())) - np.repeat(np.cumsum(cnt) - cnt, cnt)
             wj_ = np.repeat(wj, cnt)
-            return Kp, i0[Kp] + t // wj_, j0[Kp] + t % wj_
+            out = [(Kp, i0[Kp] + t // wj_, j0[Kp] + t % wj_)]
+            out += [(np.full(len(drawn[k][0]), k, np.int64),) + drawn[k] for k in ks.tolist() if k in drawn]
+            return tuple(np.concatenate([o[q] for o in out]) for q in range(3))
 
         def read(Kc, ai, aj, bi, bj):
             """whether each step a -> b is cut by pad Kc (arrays), as one() answers"""

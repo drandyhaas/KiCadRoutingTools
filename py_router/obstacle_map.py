@@ -746,6 +746,11 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
         # printed. Losing it silently reinstates the seal it exists to prevent,
         # indistinguishable from a routing failure.
         _own_pad_nets = graphic_own_pad_nets(pcb_data)
+        # ...and where a part's bridging shape COVERS one of its pads, the edges of that pad that run inside the
+        # shape, never lifted: the pad's net comes in through the pieces lifted within the pad and keeps its
+        # clearance from the shape beyond it, as check_drc measures it (check_drc.forced_pad_windows)
+        from check_drc import forced_window_edges
+        _segments = list(_segments) + forced_window_edges(pcb_data)
     # What the own-pad lift may NOT lift on a NET TIE: the via's DRILL off
     # the bridge. The bridge has no net, and KiCad's net-tie exemption covers
     # the tied nets' COPPER touching it, not a via's hole: it grades the hole

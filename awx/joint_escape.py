@@ -215,7 +215,8 @@ def _sizes(pcb, foot):
     if h2h is None and getattr(pcb, 'source_path', ''):
         h2h = board_constraint(pcb.source_path, 'min_hole_to_hole')
     h2h = max(h2h or 0.0, HOLE_TO_HOLE_CLEARANCE)
-    floors = escalation_rungs(len(pcb.board_info.copper_layers or ()) or 4)
+    floors = escalation_rungs(len(pcb.board_info.copper_layers or ()) or 4,
+                              extra_floors=_rules.rung_floors() or None)     # (the rules' via minimums held)
     memo = {}
 
     def inpad(p):
@@ -2401,6 +2402,7 @@ def lay(board, out, ref, bus, others, other_layers, hints, plane_drop='auto'):
     import fanout_from_plan as fp
     import ship_vias
     import source_realize as sr
+    import route_bus as rb_w
     stubs = {at: h for at, h in hints.items() if h.get('kind') == 'stub'}
     if stubs:
         # (the plan's DOG-BONES ALONE, laid first as the plan proved them: the engine has no such move, and leaves a
@@ -2411,8 +2413,8 @@ def lay(board, out, ref, bus, others, other_layers, hints, plane_drop='auto'):
         pre = (out[:-len('.kicad_pcb')] if out.endswith('.kicad_pcb') else out) + '.stubs.kicad_pcb'
         add_tracks_and_vias_to_pcb(
             board, pre,
-            [{'start': (p.global_x, p.global_y), 'end': tuple(h['site']), 'width': sr.FAN_TRACK, 'layer': h['layer'],
-              'net_id': p.net_id} for p, h in got],
+            rb_w.rule_widths(pcb0, [{'start': (p.global_x, p.global_y), 'end': tuple(h['site']), 'width': sr.FAN_TRACK,
+                                     'layer': h['layer'], 'net_id': p.net_id} for p, h in got]),
             [{'x': h['site'][0], 'y': h['site'][1], 'size': (h.get('via') or (te.VIA_SIZE, te.VIA_DRILL))[0],
               'drill': (h.get('via') or (te.VIA_SIZE, te.VIA_DRILL))[1],
               'layers': ['F.Cu', 'B.Cu'], 'net_id': p.net_id} for p, h in got], [],
@@ -2436,6 +2438,8 @@ def lay(board, out, ref, bus, others, other_layers, hints, plane_drop='auto'):
         print(f'  whole-array escape of {ref}: left out, an escape through a planned pair\'s gate: '
               + ', '.join(sorted(namer(pcb)(pcb.nets[i].name) for i in gated)))
     if tracks or vias_add:
+        # (each track at the width the board's rules bind its net to on its layer: route_bus.rule_widths)
+        tracks = rb_w.rule_widths(pcb, tracks)
         add_tracks_and_vias_to_pcb(board, out, tracks, vias_add, vias_rm,
                                    net_id_to_name={i: n.name for i, n in pcb.nets.items()})
         ship_vias.stamp(out, 'joint escape', print)
@@ -2546,7 +2550,8 @@ def fan_array(board, out, ref, bus, others, other_layers, far=None, drops=(), lo
     base = _rules.active()
     with contextlib.redirect_stdout(io.StringIO()):
         ncu = len(parse_kicad_pcb(board).board_info.copper_layers or ()) or 4
-    ladder = list(rungs) if rungs else escape_ladder(base, escalation_rungs(ncu))
+    ladder = list(rungs) if rungs else escape_ladder(base, escalation_rungs(ncu, extra_floors=_rules.rung_floors(base)
+                                                                            or None))
     stem = out[:-len('.kicad_pcb')] if out.endswith('.kicad_pcb') else out
     reports, best = [], None
     try:
