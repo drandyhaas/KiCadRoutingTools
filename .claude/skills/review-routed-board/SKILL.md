@@ -314,6 +314,19 @@ How to read it:
   along each track segment. Read the net's `declared_gap_mm` and the report's
   `gap_source` and `sample_step_mm` before reviewing the fill. The measured
   gap range is null for missing ground.
+- **A declared impedance is read stretch by stretch.** The net's row in the
+  text report is the length-weighted mean. `--verbose` adds the stretches
+  that are not in range or have no reading, longest first, from
+  `--min-run-mm` (default 1 mm) up. All of them are in `nets[].ohms_runs` in
+  the JSON report: `layer`, `width_mm`, `gap_mm`, `start_mm`, `end_mm`,
+  `length_mm`, `ohms` and `status` (`in range`, `low`, `high`, or why a
+  stretch is unread: `no facing mate`, `ambiguous`, `overlap`,
+  `unequal widths`, `no model`). `ohms_unmeasured_mm` totals the unread rows
+  and `ohms_outside_mm` the `low` and `high` ones. A pair is read where its
+  partner faces the leg within 4 degrees of parallel. A row is one piece of
+  facing copper, so an arc gives a row for every pair of facing chords, and
+  rows shorter than `--min-run-mm` (an arc's, usually) are not in the verbose
+  list: read the two totals.
 
 ## Step 4: Differential Pair Review
 

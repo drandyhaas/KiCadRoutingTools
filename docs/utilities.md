@@ -3669,6 +3669,30 @@ gap -- no ground beside it, or a gap off the declaration -- over more than
 (`--exit-zero`: always 0). The model and every option are in
 [Impedance API](api-impedance.md).
 
+The JSON locates the declared-impedance reading. A net with a declaration has
+`ohms_runs`, a row per stretch of its copper: `layer`, `width_mm`, `gap_mm`,
+`start_mm` and `end_mm` (each `[x, y]`), `length_mm`, `ohms` and `status`.
+`gap_mm` is the P/N edge gap on the stretch, 0 for a single-ended net, and
+null on a row where no gap is read (`no facing mate`, `ambiguous`,
+`overlap`). The status is `in range`, `low` or `high` against the declared
+ohms at the same 10%, or the reason a stretch has no reading (`ohms` null):
+`no facing mate`, `ambiguous` (more than one partner track faces it),
+`overlap`, `unequal widths`, `no model`. `ohms_unmeasured_mm` totals the rows
+with no reading and `ohms_outside_mm` the `low` and `high` ones. A pair is
+read where a partner track of the same width, on the same layer, faces the
+leg within 4 degrees of parallel (`FACING_TILT_DEG`) and no further than
+twice the declared pair gap (0.5 mm when the record has none); a partner
+tilted more than that is not read as facing. Where the partner is tilted the
+gap changes along the leg, and the stretch is read in pieces of at most
+0.015 mm of gap change (`FACING_GAP_STEP`), a row each. Rows merge only where
+they are collinear and read alike, so a bend drawn as a KiCad arc, which is
+read as chords, gives one row for every pair of facing chords (49 rows for
+the 25 chords of a 90 degree arc at r = 10 mm, none longer than its 0.63 mm
+chord). `--verbose` lists the rows that are not `in range`, longest first and
+at most `--top` of them, each on its own and only from `--min-run-mm` up
+(default 1 mm): a stretch made of shorter rows, such as that arc's, is in the
+JSON and in the two totals but not in the list.
+
 ## Reference Plane Check (`check_reference_plane.py`)
 
 Where does a signal track leave its reference plane (#595)? It reports, per
