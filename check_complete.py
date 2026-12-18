@@ -3,7 +3,7 @@
 
     python3 -X utf8 check_complete.py BOARD [--authored-from ORIGINAL] \
         [--intent J] [--impedance-nets G...] [--length-groups J] \
-        [--net-min-widths J] [--min-track-width MM] [--min-via-diameter MM] \
+        [--net-min-widths J] [--pair-min-shares J] [--min-track-width MM] [--min-via-diameter MM] \
         [--clearance MM] [--kicad-rules] [--json PATH]
 
 `board_score` is the authority on `blocking`, and it is honest about being
@@ -953,6 +953,7 @@ def _grade(a, doc):
                           ('--baseline', a.baseline),
                           ('--length-groups', a.length_groups),
                           ('--net-min-widths', a.net_min_widths),
+                          ('--pair-min-shares', getattr(a, 'pair_min_shares', None)),
                           ('--min-track-width', a.min_track_width),
                           ('--min-via-diameter', a.min_via_diameter),
                           ('--min-via-drill', a.min_via_drill)):
@@ -1288,6 +1289,17 @@ def _grade(a, doc):
     return code_out
 
 
+def _pair_shares_file(path):
+    """`path` made absolute, once board_score accepts it: a malformed
+    --pair-min-shares file is refused here with board_score's reason
+    (exit 2), where handing it on would read "board_score produced no
+    score". Absolute because board_score runs from the repository root, and
+    would read a relative path there."""
+    from board_score import _read_pair_shares
+    _read_pair_shares(path)
+    return os.path.abspath(path)
+
+
 def build_parser():
     ap = argparse.ArgumentParser(
         description=__doc__,
@@ -1306,6 +1318,7 @@ def build_parser():
     ap.add_argument('--impedance-nets', nargs='+', action='extend', default=None)
     ap.add_argument('--length-groups', default=None)
     ap.add_argument('--net-min-widths', default=None)
+    ap.add_argument('--pair-min-shares', default=None, type=_pair_shares_file)
     ap.add_argument('--min-track-width', type=float, default=None)
     ap.add_argument('--min-via-diameter', type=float, default=None)
     ap.add_argument('--min-via-drill', type=float, default=None)

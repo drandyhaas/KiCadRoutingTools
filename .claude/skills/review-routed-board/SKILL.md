@@ -317,6 +317,20 @@ How to read it:
 
 ## Step 4: Differential Pair Review
 
+When a minimum coupled fraction is specified, pass `--pair-min-shares FILE`
+to `board_score.py`. Use a JSON array such as
+`[{"p_net":"D_P","n_net":"D_N","min_share":0.5,"gap_window_mm":[null,0.375]}]`.
+Supply the actual net names, requested fraction and gap window in mm. A null
+lower bound imposes only the maximum. The denominator is the longer track
+length. Review `components.diff_pairs.share_checks`: each row's `status` is
+`pass`, `fail`, `unmeasured` or `incomplete`. A pair with a member that is
+not routed yet is `unmeasured` and adds nothing, because `unrouted` and
+`broken` already count that net. A name that is no single net of the board,
+a net with fewer than two pads, or a member connectivity passes whose pads
+its track copper does not join (they meet through a pour), is `incomplete`
+and leaves the score unknown. A malformed file is refused before the board
+is read (exit 2). Keep this file the same across all comparisons.
+
 Read each pair off its **copper**, never off the router's word for it (#1303).
 `board_score.py` (Step 5's run) carries a `diff_pairs` component that measures
 every pair KiCad recognises as KiCad's DRC does: coupled and uncoupled length
