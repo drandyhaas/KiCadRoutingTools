@@ -29,6 +29,15 @@ draws it), and a shape touching one net's pads keeps its lift and its accepted r
    of that net on the shape outside the pad, or on the pad within the clearance of the shape beyond it.
 5. leak rows: the checks of 4 run against a lift that leaks past the pad (every piece of the shape lifted, and a
    checker that accepts any contact of the pad's net) and must fail there.
+6. the copper-to-hole grade of a part's own copper against the hole of its own plated pad (the shape touching pads of
+   two nets and reaching into that pad's drill): an accepted, counted row ('own-part-hole', KiCad's hole_clearance
+   only under --all-track-errors), no violation; the same polygon drawn by ANOTHER part beside that hole, a board-level
+   shape there, and a routed track of another net inside the hole clearance are each still a violation.
+7. leak rows: the checks of 6 run against a waiver that leaks to another part's copper, to board-level art, and to
+   any copper, and must fail there.
+8. a part whose copper touches the pads of ONE net (#995): against the hole of its own plated pad of that net, the
+   'own-part-hole' row; against another part's plated pad hole of that net, 0.15 mm off, an accepted, counted
+   'footprint-own-copper' row (KiCad reports it as hole_clearance); the same hole on another net, a violation.
 """
 import contextlib
 import io
@@ -315,6 +324,174 @@ with tempfile.TemporaryDirectory() as td:
     check('5. a checker accepting any contact of F fails the refusal checks',
           not (leak['check: a track onto pad 1 across the shape beyond it -- refused']
                and leak['check: a via of F on the shape outside the pad -- refused']), f'{leak}')
+
+
+HX, HY, HCL = 104.0, 105.0, 0.2                 # the part's place; the board's copper-to-hole clearance
+HPOLY = ((0.0, -0.2), (2.1, -0.2), (2.1, 0.2), (0.0, 0.2))   # (part frame) from pad 1 to pad 2's drill centre
+
+
+def part_hole(path, owner='part', track=False):
+    """a two-layer board: part U5, pad 1 (net F) 0.5 x 0.5 at its origin, pad 2 (net G) a plated 0.9 x 0.5 pad,
+    drill 0.3, at (2.1, 0), and a filled stroke-0 polygon on the front from pad 1 to the centre of pad 2's drill --
+    drawn by U5 (`owner` 'part'), by another part U6 at the same place whose one pad (net H) is off the polygon
+    ('other'), or by the board ('board'). `track`: a back-layer track of net H passing 0.12 mm from that drill."""
+    U = lambda: str(uuid.uuid4())  # noqa: E731
+    pts = ' '.join(f'(xy {x} {y})' for x, y in HPOLY)
+    poly = f'(pts {pts}) (stroke (width 0) (type solid)) (fill yes) (layer "F.Cu") (uuid "{U()}")'
+    L = ['(kicad_pcb', '\t(version 20241229)', '\t(generator "pcbnew")', '\t(generator_version "9.0")',
+         '\t(general (thickness 1.6) (legacy_teardrops no))', '\t(paper "A4")',
+         '\t(layers (0 "F.Cu" signal) (2 "B.Cu" signal) (5 "F.SilkS" user) (1 "F.Mask" user) (3 "B.Mask" user)'
+         ' (25 "Edge.Cuts" user))',
+         '\t(setup (pad_to_mask_clearance 0))', '\t(net 0 "")', '\t(net 1 "F")', '\t(net 2 "G")', '\t(net 3 "H")',
+         f'\t(footprint "synth:ANT" (layer "F.Cu") (uuid "{U()}") (at {HX} {HY})',
+         f'\t\t(property "Reference" "U5" (at 0 -2 0) (layer "F.SilkS") (uuid "{U()}") '
+         '(effects (font (size 0.5 0.5) (thickness 0.08))))']
+    if owner == 'part':
+        L.append(f'\t\t(fp_poly {poly})')
+    L += [f'\t\t(pad "1" smd rect (at 0 0) (size 0.5 0.5) (layers "F.Cu" "F.Mask") (net 1 "F") (uuid "{U()}"))',
+          f'\t\t(pad "2" thru_hole rect (at 2.1 0) (size 0.9 0.5) (drill 0.3) (layers "*.Cu" "*.Mask") '
+          f'(net 2 "G") (uuid "{U()}"))', '\t)']
+    if owner == 'other':
+        L += [f'\t(footprint "synth:ART" (layer "F.Cu") (uuid "{U()}") (at {HX} {HY})',
+              f'\t\t(property "Reference" "U6" (at 0 2 0) (layer "F.SilkS") (uuid "{U()}") '
+              '(effects (font (size 0.5 0.5) (thickness 0.08))))',
+              f'\t\t(fp_poly {poly})',
+              f'\t\t(pad "1" smd rect (at -2 1.5) (size 0.5 0.5) (layers "F.Cu" "F.Mask") (net 3 "H") (uuid "{U()}"))',
+              '\t)']
+    if owner == 'board':
+        bpts = ' '.join(f'(xy {HX + x} {HY + y})' for x, y in HPOLY)
+        L.append(f'\t(gr_poly (pts {bpts}) (stroke (width 0) (type solid)) (fill yes) (layer "F.Cu") (uuid "{U()}"))')
+    if track:
+        L.append(f'\t(segment (start {HX + 1.4} {HY + 0.32}) (end {HX + 2.8} {HY + 0.32}) (width {TRACK}) '
+                 f'(layer "B.Cu") (net 3) (uuid "{U()}"))')
+    for (a, b), (c, d) in (((99, 99), (111, 99)), ((111, 99), (111, 110)), ((111, 110), (99, 110)),
+                           ((99, 110), (99, 99))):
+        L.append(f'\t(gr_line (start {a} {b}) (end {c} {d}) (stroke (width 0.1) (type default)) '
+                 f'(layer "Edge.Cuts") (uuid "{U()}"))')
+    L.append(')')
+    with open(path, 'w') as f:
+        f.write('\n'.join(L) + '\n')
+
+
+def part_hole_checks(td, tag, waiver=None):
+    """rows 6 (or, with a leaking `waiver` for check_drc.own_part_hole, the same checks for 7): {name: passed}"""
+    import check_drc as CD
+    keep = CD.own_part_hole
+    if waiver is not None:
+        CD.own_part_hole = waiver
+    got = {}
+    try:
+        def rows(name, **k):
+            path = os.path.join(td, f'{tag}_{name}.kicad_pcb')
+            part_hole(path, **k)
+            vs = quiet(CD.run_drc, path, clearance=CLR, hole_clearance=HCL)
+            hole = [v for v in vs if v.get('type') == 'track-hole' and v.get('hole_ref') == 'U5.2']
+            return [v for v in hole if not v.get('accepted')], [v for v in hole if v.get('accepted') == 'own-part-hole']
+        bad, own = rows('own')
+        got["own part: the polygon against its own pad's hole accepted and named, no violation"] = (
+            not bad and len(own) == 1 and own[0].get('owner_ref') == 'U5'
+            and own[0].get('kicad_class') == 'hole_clearance'
+            and '--all-track-errors' in own[0].get('kicad_report', '') and 'no pose' in own[0].get('why', ''))
+        bad, own = rows('other', owner='other')
+        got["another part's polygon beside that hole: still a violation"] = bool(bad) and not own
+        bad, own = rows('board', owner='board')
+        got['a board-level shape there: still a violation'] = bool(bad) and not own
+        bad, own = rows('track', track=True)
+        got["a routed track of another net inside the hole clearance: still a violation, the part's own row kept"] = (
+            any(v.get('net2') == 'H' for v in bad) and len(own) == 1)
+    finally:
+        CD.own_part_hole = keep
+    return got
+
+
+with tempfile.TemporaryDirectory() as td:
+    for name, ok in part_hole_checks(td, 'ph').items():
+        check('6. ' + name, ok)
+    # counted: the CLI's JSON summary
+    path = os.path.join(td, 'ph_own.kicad_pcb')
+    out = os.path.join(td, 'ph_own.json')
+    r = subprocess.run([sys.executable, os.path.join(ROOT, 'py_router', 'check_drc.py'), path, '--clearance', str(CLR),
+                        '--hole-clearance', str(HCL), '--json', out], capture_output=True, text=True, timeout=600)
+    summ = json.load(open(out)) if os.path.isfile(out) else {}
+    check('6. own part: counted in the JSON summary (own_part_hole 1, violations 0) and named in the warnings',
+          summ.get('own_part_hole') == 1 and summ.get('violations') == 0 and "PART'S OWN DRAWING" in r.stdout,
+          f"{ {k: summ.get(k) for k in ('own_part_hole', 'violations')} } rc {r.returncode}")
+    # 7: each leak must fail a check of 6 that guards it
+    leak = part_hole_checks(td, 'leakpart', waiver=lambda c, k: bool(
+        getattr(c, 'graphic', False) and not c.net_id and (getattr(c, 'owner_ref', '') or '')))
+    check("7. a waiver leaking to another part's copper fails its check",
+          not leak["another part's polygon beside that hole: still a violation"], f'{leak}')
+    leak = part_hole_checks(td, 'leakboard', waiver=lambda c, k: bool(getattr(c, 'graphic', False) and not c.net_id))
+    check('7. a waiver leaking to board-level art fails its check',
+          not leak['a board-level shape there: still a violation'], f'{leak}')
+    leak = part_hole_checks(td, 'leakany', waiver=lambda c, k: True)
+    check('7. a waiver leaking to any copper fails the routed-track check',
+          not leak["a routed track of another net inside the hole clearance: still a violation, the part's own row kept"],
+          f'{leak}')
+
+
+def one_net(path, case):
+    """a two-layer board: part U7 draws a filled stroke-0 copper tab over its own pad 1 (net G), so its copper touches
+    one net; 0.15 mm off the tab's edge, the hole of a plated pad (drill 0.5, ring 0.05): U7's own pad 2 on G
+    (`case` 'ownpad'), another part J7's pad on G ('other'), or J7's pad on another net H ('othernet')."""
+    U = lambda: str(uuid.uuid4())  # noqa: E731
+    pin = '(size 0.6 0.6) (drill 0.5) (layers "*.Cu" "*.Mask")'
+    L = ['(kicad_pcb', '\t(version 20241229)', '\t(generator "pcbnew")', '\t(generator_version "9.0")',
+         '\t(general (thickness 1.6) (legacy_teardrops no))', '\t(paper "A4")',
+         '\t(layers (0 "F.Cu" signal) (2 "B.Cu" signal) (5 "F.SilkS" user) (1 "F.Mask" user) (3 "B.Mask" user)'
+         ' (25 "Edge.Cuts" user))',
+         '\t(setup (pad_to_mask_clearance 0))', '\t(net 0 "")', '\t(net 1 "G")', '\t(net 2 "H")',
+         f'\t(footprint "synth:TAB" (layer "F.Cu") (uuid "{U()}") (at {HX} {HY})',
+         f'\t\t(property "Reference" "U7" (at 0 -2 0) (layer "F.SilkS") (uuid "{U()}") '
+         '(effects (font (size 0.5 0.5) (thickness 0.08))))',
+         f'\t\t(fp_poly (pts (xy -0.5 -0.5) (xy 1.5 -0.5) (xy 1.5 0.5) (xy -0.5 0.5)) (stroke (width 0) (type solid)) '
+         f'(fill yes) (layer "F.Cu") (uuid "{U()}"))',
+         f'\t\t(pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 1 "G") (uuid "{U()}"))']
+    if case == 'ownpad':
+        L.append(f'\t\t(pad "2" thru_hole circle (at 1.9 0) {pin} (net 1 "G") (uuid "{U()}"))')
+    L.append('\t)')
+    if case in ('other', 'othernet'):
+        nid, net = (1, 'G') if case == 'other' else (2, 'H')
+        L += [f'\t(footprint "synth:PIN" (layer "F.Cu") (uuid "{U()}") (at {HX + 1.9} {HY})',
+              f'\t\t(property "Reference" "J7" (at 0 -2 0) (layer "F.SilkS") (uuid "{U()}") '
+              '(effects (font (size 0.5 0.5) (thickness 0.08))))',
+              f'\t\t(pad "1" thru_hole circle (at 0 0) {pin} (net {nid} "{net}") (uuid "{U()}"))', '\t)']
+    for (a, b), (c, d) in (((99, 99), (111, 99)), ((111, 99), (111, 110)), ((111, 110), (99, 110)),
+                           ((99, 110), (99, 99))):
+        L.append(f'\t(gr_line (start {a} {b}) (end {c} {d}) (stroke (width 0.1) (type default)) '
+                 f'(layer "Edge.Cuts") (uuid "{U()}"))')
+    L.append(')')
+    with open(path, 'w') as f:
+        f.write('\n'.join(L) + '\n')
+
+
+with tempfile.TemporaryDirectory() as td:
+    import check_drc as CD
+    got = {}
+    for case in ('ownpad', 'other', 'othernet'):
+        path = os.path.join(td, f'one_{case}.kicad_pcb')
+        one_net(path, case)
+        out = os.path.join(td, f'one_{case}.json')
+        r = subprocess.run([sys.executable, os.path.join(ROOT, 'py_router', 'check_drc.py'), path, '--clearance',
+                            str(CLR), '--hole-clearance', str(HCL), '--json', out],
+                           capture_output=True, text=True, timeout=600)
+        summ = json.load(open(out)) if os.path.isfile(out) else {}
+        hole = [v for v in summ.get('items', []) if v.get('type') == 'track-hole']
+        got[case] = (summ, hole, r.stdout)
+    summ, hole, _o = got['ownpad']
+    check("8. a one-net part's copper against its own pad's hole: the own-part-hole row, counted",
+          [(v.get('accepted'), v.get('hole_ref')) for v in hole] == [('own-part-hole', 'U7.2')]
+          and summ.get('own_part_hole') == 1 and summ.get('violations') == 0, f'{hole}')
+    summ, hole, o = got['other']
+    check("8. ... against another part's hole of its net: an accepted footprint-own-copper row, named and counted",
+          [(v.get('accepted'), v.get('hole_ref'), v.get('owner'), v.get('kicad_class')) for v in hole]
+          == [('footprint-own-copper', 'J7.1', 'U7', 'hole_clearance')]
+          and summ.get('violations') == 0 and summ.get('own_part_hole') == 0
+          and summ.get('footprint_own_copper', 0) >= 1 and 'a hole of that net' in o, f'{hole}')
+    summ, hole, _o = got['othernet']
+    check('8. ... the same hole on another net: a violation',
+          [(v.get('accepted'), v.get('hole_ref'), v.get('net1')) for v in hole] == [(None, 'J7.1', 'H')]
+          and summ.get('violations', 0) >= 1, f'{hole}')
 
 print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)

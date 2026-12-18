@@ -3479,6 +3479,23 @@ def pad_via_hole_required(pad, via, via_hole_clearance, board_copper, binder=Non
     return board if board > 0.0 else None
 
 
+#: how kicad-cli 10.0.6 reports a part's net-less copper against a hole (measured): as hole_clearance, in its
+#: default report only where the same pair's copper passes; behind a failing copper row of the pair, only under
+#: --all-track-errors
+_OWN_HOLE_KICAD_REPORT = ('hole_clearance; behind a failing copper row of the same pair, '
+                          'only under --all-track-errors')
+
+
+def own_part_hole(copper, hole_part_key) -> bool:
+    """Is `copper` a part's own net-less graphic copper and the hole one of a pad of that SAME part
+    (`hole_part_key`, the key of the hole pad's part)? The pair is then the part's drawing, which no pose can create
+    or remove: hole_rule_grade publishes it accepted ('own-part-hole') rather than as a violation, whatever nets the
+    shape touches. Board-level art (no owner), another part's copper and routed copper are not."""
+    owner = getattr(copper, 'owner_ref', '') or ''
+    return bool(getattr(copper, 'graphic', False) and not copper.net_id and owner
+                and hole_part_key is not None and owner == hole_part_key)
+
+
 def hole_rule_grade(pcb_data, dr, board_copper, clearance: float = 0.0,
                     clearance_margin: float = 0.05, matching_net_ids=None,
                     board_min=None, no_copper_floor=None, pad_pair_clearance=None,
@@ -3526,6 +3543,20 @@ def hole_rule_grade(pcb_data, dr, board_copper, clearance: float = 0.0,
     (`HoleRuleBinder`); ``area_board`` is the board whose rule areas are
     measured when ``pcb_data`` is a view of it that carries none (a gate's
     copper near its candidates), else ``pcb_data``.
+
+    A part's own net-less copper graphic against the hole of a pad of the
+    SAME part, whatever nets the shape touches, is the part's drawing: its row
+    is published `accepted: 'own-part-hole'` rather than as a violation.
+    kicad-cli reports it as hole_clearance (behind a failing copper row of the
+    same pair only under ``--all-track-errors``), and no pose can create or
+    remove it (both items move with the part), so it needs no baseline.
+    Otherwise a part's net-less copper touching the pads of ONE net (#995) is
+    that net's copper against a hole of that net -- a via, another part's pad:
+    its row is published `accepted: 'footprint-own-copper'`, beside the same
+    pair's copper row, where KiCad reports both. Another part's copper,
+    board-level art and routed copper beside a hole stay graded. Only a
+    grading call reads graphic copper, so a generator's gate never sees such a
+    row.
 
     Returns (rows, unread): unread maps a rule whose condition is not read
     here, and that may bind a pair close enough to be flagged, to why. A pair
@@ -3674,9 +3705,11 @@ def hole_rule_grade(pcb_data, dr, board_copper, clearance: float = 0.0,
         if (via.drill or 0.0) > 0.0:
             holes.append(('via', via, (via.x, via.y), (via.x, via.y),
                           via.drill / 2.0, via.net_id, 'via', via_layers[id(via)], None))
-    for fp in pcb_data.footprints.values():
+    hole_part = {}      # id(pad) -> the key of the part whose pad it is
+    for fp_key, fp in pcb_data.footprints.items():
         for pad in fp.pads:
             if (pad.drill or 0.0) > 0.0:
+                hole_part[id(pad)] = fp_key
                 p1, p2, hr = pad_drill_capsule(pad)
                 if _pad_has_no_copper(pad) or plated_drill_exposed(pad):
                     bare = 'bare'
@@ -3753,11 +3786,21 @@ def hole_rule_grade(pcb_data, dr, board_copper, clearance: float = 0.0,
             gap = _gap(ckind, cobj, h1x, h1y, h2x, h2y, hr)
             if gap >= reach:
                 continue
-            if ckind == 'track' and getattr(cobj, 'graphic', False) and (
-                    (not cobj.net_id and hnet and own_copper.get(
-                        getattr(cobj, 'owner_ref', '') or '') == frozenset((hnet,)))
-                    or _tie_excluded(hnet, cobj, h1x, h1y, h2x, h2y)):
+            if ckind == 'track' and getattr(cobj, 'graphic', False) and _tie_excluded(
+                    hnet, cobj, h1x, h1y, h2x, h2y):
                 continue
+            # the part's own drawing: its net-less copper against its own pad's
+            # hole, whatever nets the copper touches (published accepted below,
+            # graded as KiCad grades it)
+            own_part = (ckind == 'track' and hkind == 'pad'
+                        and own_part_hole(cobj, hole_part.get(id(hobj))))
+            # #995: a part's net-less copper against a hole of the one net its
+            # own pads give it -- a via, another part's pad -- is that net's
+            # copper; KiCad, which gives it no net, reports the pair, and it is
+            # published accepted below beside the same pair's copper row
+            own_net = (not own_part and ckind == 'track' and getattr(cobj, 'graphic', False)
+                       and not cobj.net_id and bool(hnet) and own_copper.get(
+                           getattr(cobj, 'owner_ref', '') or '') == frozenset((hnet,)))
             # KiCad's value for the pair: an override, a rule, the minimum
             rule = None
             by_rule = False
@@ -3845,6 +3888,22 @@ def hole_rule_grade(pcb_data, dr, board_copper, clearance: float = 0.0,
             if ckind == 'track':
                 v['layer'] = cobj.layer
                 v['seg_loc'] = (cobj.start_x, cobj.start_y, cobj.end_x, cobj.end_y)
+                if own_part:
+                    v.update({'accepted': 'own-part-hole', 'owner_ref': cobj.owner_ref,
+                              'item2': graphic_item_label(cobj),
+                              'kicad_class': 'hole_clearance',
+                              'kicad_report': _OWN_HOLE_KICAD_REPORT,
+                              'why': "the part's own copper against its own pad's hole: "
+                                     "no pose can create or remove it"})
+                elif own_net:
+                    _ofp = _fps.get(cobj.owner_ref)
+                    v.update({'accepted': 'footprint-own-copper',
+                              'owner': getattr(_ofp, 'reference', '') or cobj.owner_ref,
+                              'item2': graphic_item_label(cobj),
+                              'kicad_class': 'hole_clearance',
+                              'kicad_report': _OWN_HOLE_KICAD_REPORT,
+                              'why': "the part's copper is the net its own pads give it (#995); "
+                                     "KiCad gives it none"})
             elif ckind == 'via':
                 v['via_loc'] = (cobj.x, cobj.y)
             else:
@@ -9812,7 +9871,8 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
                                        board_min=float(_via_hc or 0.0),
                                        no_copper_floor=float(hole_clearance or 0.0),
                                        pad_pair_clearance=_hole_pad_pair_cl)
-    violations.extend(_hrows)
+    violations.extend(r for r in _hrows if not r.get('accepted'))
+    _accepted_edge.extend(r for r in _hrows if r.get('accepted'))
     for _nm, _why in _hunread.items():
         if _nm in _hole_named:
             continue
@@ -10662,12 +10722,22 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
                   if a.get('accepted') == 'footprint-own-copper']
     tie_order = [a for a in _accepted_edge if a.get('accepted') == 'net-tie-order']
     forced = [a for a in _accepted_edge if a.get('accepted') == 'forced-contact']
+    own_hole = [a for a in _accepted_edge if a.get('accepted') == 'own-part-hole']
 
     def _warn_note():
         _nw = (len(warnings) + len(own_copper) + len(_sev_warn) + len(_own_gap_rows)
-               + len(tie_order) + len(forced))
+               + len(tie_order) + len(forced) + len(own_hole))
         if _nw:
             print(f"\nWARNINGS ({_nw}, not DRC failures):")
+            if own_hole:
+                # hole_rule_grade: a part's own copper against its own pad's hole
+                from collections import Counter as _Coh
+                _by = _Coh(a['hole_ref'] for a in own_hole)
+                print(f"  THE PART'S OWN DRAWING: {len(own_hole)} copper-to-hole pair(s) of a part's own copper "
+                      f"against the hole of its own pad ({', '.join(f'{r} x{c}' for r, c in sorted(_by.items()))}). "
+                      f"Both move with the part, so no pose can create or remove it; KiCad reports each as "
+                      f"hole_clearance (behind a failing copper row of the same pair, only under "
+                      f"--all-track-errors)")
             if forced:
                 # forced_pad_windows: what KiCad reports at a pad the part's own copper covers
                 from collections import Counter as _Cfc
@@ -10749,12 +10819,16 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
                 # raises each of these in the user's own DRC run.
                 from collections import Counter as _C995
                 _by995 = _C995((a['owner'], a['net1']) for a in own_copper)
+                _holes995 = sum(1 for a in own_copper if a.get('kicad_class') == 'hole_clearance')
                 print(f"  footprint own copper: {len(own_copper)} contact(s) "
                       f"between a part's net-less copper and its own pad's net "
                       f"({', '.join(f'{o} {n} x{c}' for (o, n), c in sorted(_by995.items()))}). "
                       f"Not a short -- the copper is that pad's -- but KiCad's DRC "
                       f"reports them as shorting_items (clearance short of "
-                      f"contact) against <no net>, one per pair of items")
+                      f"contact) against <no net>, one per pair of items"
+                      + (f"; {_holes995} of them a hole of that net, which KiCad reports as "
+                         f"hole_clearance (behind a failing copper row of the same pair, only "
+                         f"under --all-track-errors)" if _holes995 else ''))
             if subcoinc_warns:
                 print(f"  sub-coincidence endpoint gap: {len(subcoinc_warns)} "
                       f"(<= {_COINC_TOL}mm -- quantization-level; treated as "
@@ -11553,6 +11627,10 @@ if __name__ == "__main__":
             # copper covers while touching another of the part's nets; no copper reaches the pad without it)
             'forced_contact': sum(
                 1 for v in violations if v.get('accepted') == 'forced-contact'),
+            # hole_rule_grade: accepted, each one a hole_clearance error in KiCad's own DRC under
+            # --all-track-errors (a part's own copper against its own pad's hole: no pose creates or removes it)
+            'own_part_hole': sum(
+                1 for v in violations if v.get('accepted') == 'own-part-hole'),
             # #1626: accepted, each one a WARNING in KiCad's own DRC at the
             # board's severity (a rule's own, or the project's); the items
             # carry `kicad_severity` and `severity_source`
