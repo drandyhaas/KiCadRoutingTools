@@ -113,8 +113,9 @@ python3 py_router/route_rf.py board.kicad_pcb out.kicad_pcb \
 
 The plugin **RF** tab drives the same engine and stores settings in
 `rf_rules.toml` beside the board when **Route RF nets** runs. Shield-can
-controls are a follow-up. This CLI/tab is **opt-in** and not wired into
-`autoroute.py` here.
+controls are a follow-up. `autoroute.py` runs `route_rf` after planes/
+fanout and before differential pairs; if that step fails, RF nets fall
+back to the normal `route.py` pass instead of staying excluded.
 
 ## Shield cans (`rf_cans`, `suggest_rf_cans`)
 

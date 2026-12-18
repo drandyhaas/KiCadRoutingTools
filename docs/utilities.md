@@ -2889,8 +2889,8 @@ conflicts with the stackup's declared laminate is refused unless
 `--force-material`. Optional `rf_rules.toml` beside the board may override
 impedance, line type, harmonic and max vias. After routing it grades the RF
 rules, locks the nets, places return vias and a ground via fence. A net that
-cannot meet the rules is named and left unrouted. Opt-in CLI — not wired into
-`autoroute.py` here. See [RF nets](api-rf.md).
+cannot meet the rules is named and left unrouted. Wired into `autoroute.py` after planes/fanout; on failure RF nets fall back
+to normal routing. See [RF nets](api-rf.md).
 
     python3 py_router/route_rf.py board.kicad_pcb out.kicad_pcb
     python3 py_router/route_rf.py board.kicad_pcb out.kicad_pcb \

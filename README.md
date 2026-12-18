@@ -586,7 +586,7 @@ layer as the tracks does not satisfy the reference-plane check.
 
 After routing, the step grades the RF rules, locks the nets, and places
 return vias and a ground via fence. Full reference: [RF nets](docs/api-rf.md).
-This step is opt-in (`route_rf.py`); it is not wired into `autoroute.py` yet.
+`autoroute.py` runs this after planes/fanout; if `route_rf` fails, RF nets fall back to normal `route.py` instead of staying excluded.
 The example board is `kicad_files/rf_test_board/`.
 
 ```bash
