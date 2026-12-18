@@ -1247,7 +1247,7 @@ def _shape_grid_cells(kind, shp, coord):
 
 
 def _reach_and_sheet(dom, raw_cells, anchors_by_net, routes, zone_polygon, min_thickness, name_of, geom,
-                     must_hold=True):
+                     must_hold=True, local=False):
     """The background rail (_background_net: board-wide reach x consumers) becomes the whole layer's sheet; every
     other net keeps its Voronoi share only within its REACH -- islands round its anchors (vias, virtual vias, pads:
     clusters SPLIT_LINK_MM apart, each the chamfered octagon round them grown SPLIT_INFLATE_MM) joined by its spines
@@ -1258,11 +1258,16 @@ def _reach_and_sheet(dom, raw_cells, anchors_by_net, routes, zone_polygon, min_t
     background's own cells inside another net's reach stay its pockets, so its balls there keep their plane (a
     background out of the split has none). The sheet is judged as the fill will pour it, on the layer model `geom` (_layer_geometry): inside the
     board's real shape -- its cutouts out -- less the edge clearance, and round what no fill crosses (other nets'
-    pads and vias, holes and slots): a gap only the bare outline leaves is no connection"""
+    pads and vias, holes and slots): a gap only the bare outline leaves is no connection.
+
+    LOCAL (a layer of local pours, create_plane's local_layers): no net is the layer's sheet -- the background too keeps
+    its share only within its reach, as every other net does, and the rest of the layer is left bare for the tracks;
+    with no sheet to keep whole, no piece is refused for cutting one"""
     from shapely.geometry import LineString, Point as _Pt, Polygon as _P
     from shapely.ops import unary_union
     from shapely.prepared import prep
     zone_clearance, edge_clearance = geom['zc'], max(geom['edge'], 0.0)
+    must_hold = must_hold and not local
     share = {nid: unary_union([_P(c).buffer(0) for c in cells]) for nid, cells in raw_cells.items() if cells}
     carve_mm = zone_clearance + min_thickness / 2.0          # the fill's clearance band
     dom_pts = list(dict.fromkeys(anchors_by_net.get(dom, ())))
@@ -1305,10 +1310,12 @@ def _reach_and_sheet(dom, raw_cells, anchors_by_net, routes, zone_polygon, min_t
         carved[0] = u
         return True
     others = [nid for nid in share if nid != dom]
-    region = {nid: [] for nid in others}
+    # (LOCAL: the background's reach too, as the others' -- what of the layer it may keep)
+    reaching = others + ([dom] if local and dom in share else [])
+    region = {nid: [] for nid in reaching}
     shrunk = demoted = refused = 0
     import plane_split_raster as _psr
-    for nid in others:
+    for nid in reaching:
         for cl in _clusters(list(dict.fromkeys(anchors_by_net.get(nid, ()))), link=SPLIT_LINK_MM):
             for r in (SPLIT_INFLATE_MM, SPLIT_INFLATE_MM / 2.0, 0.0):
                 # (the cluster's octagon -- the chamfered rectangle a human draws round a group of parts; never
@@ -1322,7 +1329,7 @@ def _reach_and_sheet(dom, raw_cells, anchors_by_net, routes, zone_polygon, min_t
             else:
                 demoted += 1
     half = 1.5 * SPLIT_INFLATE_MM / 2.0
-    bands = {nid: [] for nid in others}
+    bands = {nid: [] for nid in reaching}
     for nid, path in sorted(((n, p) for n, p in routes if n in region and len(p) >= 2),
                             key=lambda t: LineString(t[1]).length):
         tube = _psr.mitred_band(path, half)
@@ -1338,7 +1345,7 @@ def _reach_and_sheet(dom, raw_cells, anchors_by_net, routes, zone_polygon, min_t
     # band: the gap between them is filled where it is the net's own share (never another net's, nor the
     # background's round its own pads) and the background stays one region
     merged = 0
-    for nid in others:
+    for nid in reaching:
         if len(bands[nid]) < 2:
             continue
         closed = unary_union(bands[nid]).buffer(half, join_style=2, mitre_limit=2.0) \
@@ -1369,11 +1376,26 @@ def _reach_and_sheet(dom, raw_cells, anchors_by_net, routes, zone_polygon, min_t
     # there to keep a background pad or ball on its plane: one holding none of its anchors is no pocket -- on a
     # panel the frame rails and tabs are such pieces -- and would ship as a zone of copper nothing feeds)
     out = {nid: [ring(p) for p in ps] for nid, ps in polys.items() if nid != dom}
-    out[dom] = [list(zone_polygon)] + [ring(p) for p in sorted(polys.get(dom, []), key=lambda p: -p.area)[1:]
-                                       if holds(p, dom_pts)]
+    if local:
+        # (no sheet: the background's raster pieces within its reach, each a pour of its own)
+        reach = unary_union(region.get(dom) or []) if region.get(dom) else None
+        # (each piece snapped to the 0.1 um grid its outline is written at, as a valid polygon: rounding the
+        # raster's many corners afterwards can make an outline cross itself, which the route step's geometry
+        # refuses)
+        import shapely as _shp
+        out[dom] = [] if reach is None or reach.is_empty else \
+            [ring(q) for p in sorted(polys.get(dom, []), key=lambda p: -p.area)
+             for q in parts(_shp.set_precision(p.intersection(reach), 1e-4))
+             if q.area >= min_thickness * min_thickness]
+    else:
+        out[dom] = [list(zone_polygon)] + [ring(p) for p in sorted(polys.get(dom, []), key=lambda p: -p.area)[1:]
+                                           if holds(p, dom_pts)]
     kept = sum(p.area for nid, ps in polys.items() if nid != dom for p in ps)
     cut = sum(share[nid].area for nid in others)
-    print(f"  Spine split: '{name_of.get(dom, dom)}' = background; the other {len(whole)} net(s) keep {kept:.0f} "
+    print(f"  Spine split: " + (f"local pours, no sheet; '{name_of.get(dom, dom)}' keeps "
+                               f"{sum(_P(r).area for r in out[dom]):.0f} mm^2 round its own; " if local else
+                               f"'{name_of.get(dom, dom)}' = background; ")
+          + f"the other {len(whole)} net(s) keep {kept:.0f} "
           f"of their {cut:.0f} mm^2 Voronoi share inside their islands and spines"
           + (f"; to keep the background one region {shrunk} island(s) shrunk" if shrunk else "")
           + (f", {demoted} left to the route step" if demoted else "")
@@ -1426,7 +1448,8 @@ def _generate_multinet_layer_zones(
     priority_offset: int = 0,
     served_elsewhere: frozenset = frozenset(),
     background_from: frozenset = frozenset(),
-    via_places: Optional[Dict[str, List[Tuple[float, float]]]] = None
+    via_places: Optional[Dict[str, List[Tuple[float, float]]]] = None,
+    local: bool = False
 ) -> Tuple[List[str], List[str], List[Dict]]:
     """
     Split a plane layer several nets share: the SPINE SPLIT. Every net's vias, virtual vias (the pads
@@ -1459,6 +1482,11 @@ def _generate_multinet_layer_zones(
             the net is to stand (create_plane's via_places): each joins its
             net's spines and seeds as a virtual via does, so the net's share
             and reach take it in.
+        local: a layer of LOCAL pours (create_plane's local_layers): no net is
+            the layer's sheet, each keeps only its reach -- the octagons round
+            its groups of seeds and the corridors of its spines -- and the
+            rest of the layer stays bare (_reach_and_sheet); a net alone on
+            the layer keeps the octagons round its groups.
 
     Returns:
         Tuple of (zone_sexprs, debug_line_sexprs, zone_data_list)
@@ -1571,6 +1599,33 @@ def _generate_multinet_layer_zones(
         else:
             print(f"  Net '{net_name}': no copper on {layer} yet, partition seeded "
                   f"from {proj_count} projected pad(s) (#598)")
+
+    if len(nets_with_seeds) < 2 and local and nets_with_seeds:
+        # A net alone on a layer of local pours: the octagons round its groups of seeds, the rest bare
+        import plane_split_raster as _psr
+        from shapely.geometry import Polygon as _P
+        from shapely.ops import unary_union
+        net_name = nets_with_seeds[0]
+        net_id = net_name_to_id[net_name]
+        pts = list(dict.fromkeys(list(vias_by_net.get(net_id, ())) + list(pads_on_layer_by_net.get(net_id, ()))
+                                 + list(projected_pads_by_net.get(net_id, ()))
+                                 + [tuple(q) for q in (via_places or {}).get(net_name, ())]))
+        reach = unary_union([_psr.octagon(cl, SPLIT_INFLATE_MM) for cl in _clusters(pts, link=SPLIT_LINK_MM)])
+        import shapely as _shp
+        reach = _shp.set_precision(reach.intersection(_P(zone_polygon).buffer(0)), 1e-4)
+        rings = [[(round(x, 4), round(y, 4)) for x, y in list(h.exterior.coords)[:-1]]
+                 for h in getattr(reach, 'geoms', [reach]) if h.geom_type == 'Polygon' and not h.is_empty]
+        print(f"  Only '{net_name}' has connections; a layer of local pours: {len(rings)} region(s) round its "
+              f"{len(pts)} seed(s), {reach.area:.0f} mm^2, the rest of the layer bare")
+        for poly in rings:
+            zone_sexprs.append(generate_zone_sexpr(
+                net_id=net_id, net_name=net_name, layer=layer, polygon_points=poly, clearance=zone_clearance,
+                min_thickness=min_thickness, direct_connect=not thermal_relief,
+                use_net_name=pcb_uses_name_nets(pcb_data)))
+            zone_data_list.append({'thermal_relief': thermal_relief, 'net_id': net_id, 'net_name': net_name,
+                                   'layer': layer, 'polygon_points': poly, 'clearance': zone_clearance,
+                                   'min_thickness': min_thickness})
+        return zone_sexprs, debug_line_sexprs, zone_data_list
 
     if len(nets_with_seeds) < 2:
         # Only one net has connections on this layer: use full board rectangle.
@@ -1861,7 +1916,7 @@ def _generate_multinet_layer_zones(
         [(nid, path) for nid, lyr, path in connection_routes if lyr == layer],
         zone_polygon, min_thickness,
         {nid: (pcb_data.nets[nid].name if nid in pcb_data.nets else str(nid)) for nid in augmented_vias_by_net},
-        _geom, must_hold=not _bg_elsewhere)
+        _geom, must_hold=not _bg_elsewhere, local=local)
 
     # Voronoi cells are NOT guaranteed disjoint -- usp_obc_v7's In1.Cu came out
     # with the whole Net-(U5-GND) pour nested inside the GND cell. Overlapping
@@ -3370,6 +3425,7 @@ def create_plane(
     stitch_max_freq: Optional[float] = None,
     via_places: Optional[List[Tuple[str, str, float, float]]] = None,
     keep_copper: bool = False,
+    local_layers: Optional[List[str]] = None,
 ) -> Union[Tuple[int, int, int],
            Tuple[int, int, int, list, list, list, int, list]]:
     """
@@ -4065,7 +4121,8 @@ def create_plane(
         # Step 10: Generate zone for this net (if needed)
         # For multi-net layers, defer zone generation until all nets are processed
         zone_sexpr = None
-        is_multi_net_layer = layer_nets and len(layer_nets.get(plane_layer, [])) > 1
+        is_multi_net_layer = layer_nets and (len(layer_nets.get(plane_layer, [])) > 1
+                                             or plane_layer in (local_layers or ()))
         if should_create_zone and not is_multi_net_layer:
             # Single-net layer: use full board rectangle. When another net's pour
             # already shares this layer, fill ABOVE it so the overlap resolves to
@@ -4194,9 +4251,10 @@ def create_plane(
                 print(f"\nMulti-net layer {layer}: every net's zone already exists and is kept "
                       f"({', '.join(nets_on_layer)}; skip existing zones) -- the layer is not split again")
                 continue
-            if len(nets_on_layer) > 1:
+            if len(nets_on_layer) > 1 or layer in (local_layers or ()):
                 print(f"\n{'='*60}")
-                print(f"Computing zone boundaries for multi-net layer {layer}")
+                print(f"Computing zone boundaries for multi-net layer {layer}"
+                      + (" (local pours: no sheet)" if layer in (local_layers or ()) else ""))
                 print(f"Nets: {', '.join(nets_on_layer)}")
                 print(f"{'='*60}")
                 if _kept_here:
@@ -4236,7 +4294,8 @@ def create_plane(
                         if any(n in ns for lyr, ns in layer_nets.items() if lyr != layer)
                         or any(z.net_name == n and z.layer != layer for z in (pcb_data.zones or []))),
                     background_from=frozenset(_kept_here),
-                    via_places=_via_places_on(via_places, layer)
+                    via_places=_via_places_on(via_places, layer),
+                    local=layer in (local_layers or ())
                 )
                 if _kept_here:
                     # zone_sexprs and zone_data are parallel, one entry per pour
@@ -4707,6 +4766,9 @@ Examples:
              "a point of its spines and a partition seed, as a deferred pad "
              "is -- so its region reaches the place. autoroute passes the "
              "places its bus step's supply test names.")
+    parser.add_argument("--local-layers", nargs="+", default=[], metavar="LAYER",
+                        help="Layers of LOCAL pours: no net is the layer's sheet; each net is poured only round its "
+                             "own pads, vias and spines (its reach), and the rest of the layer is left bare")
     parser.add_argument("--keep-copper", action="store_true",
         help="The board's copper is another step's: pour round it and lay, "
              "bridge, clean or move none -- no thermal via array, stitch via, "
@@ -4939,6 +5001,7 @@ Examples:
         stitch_max_freq=args.stitch_max_freq,
         via_places=[parse_via_place(v) for v in args.via_place],
         keep_copper=args.keep_copper,
+        local_layers=args.local_layers,
         grid_step=args.grid_step,
         hole_to_hole_clearance=args.hole_to_hole_clearance,
         all_layers=args.layers,

@@ -2026,6 +2026,9 @@ def spread_pours(ch, a, out, pour):
     seen = {None: (cov, out)}
     if cov['balls'] - cov['served'] < CLUSTER_BALLS:
         return out
+    # (a spare layer's pours are LOCAL: no net its sheet, each round its own pads and spines, the rest of the layer
+    # left to the tracks -- route_planes' --local-layers, on every pour of the plan from here on)
+    a['local_layers'] = list(on)
     said = [f"without them {cov['served']} of {cov['balls']} ball(s) have their net's pour beneath"]
 
     def measure(assign):
@@ -2077,6 +2080,7 @@ def spread_pours(ch, a, out, pour):
         if seen[kept][0]['served'] == cov['balls']:
             break
     if kept is None:
+        a.pop('local_layers', None)
         ch.decide('planes', False,
                   f"the nets with many balls on the ball arrays ({', '.join(fresh)}) left unpoured: no spare "
                   f"inner layer served {CLUSTER_BALLS} balls more -- " + '; '.join(said),
@@ -2088,9 +2092,10 @@ def spread_pours(ch, a, out, pour):
     a['regions'] = [list(p) for p in (a.get('regions') or ())] + [list(p) for p in added]
     a['plane_nets'] = list(dict.fromkeys(list(a.get('plane_nets') or ()) + fresh))
     a['power_nets'] = list(dict.fromkeys(list(a.get('power_nets') or ()) + fresh))
-    cost = a['layer_costs'][at[1]] if len(at) > 1 else a['layer_costs'][at[0]]
     used = {l for _n, l in added}
-    a['layer_costs'] = [cost if l in used else c for l, c in zip(layers, a['layer_costs'])]
+    # (a layer of local pours stays a signal layer for the route steps: its pours are round their own pads, the rest of
+    # it the tracks')
+    a['local_layers'] = [l for l in on if l in used]
     left = cov['balls'] - cov['served']
     ch.decide('planes', True,
               f"the nets with many balls on the ball arrays poured on {len(used)} spare inner layer(s): "
@@ -3101,6 +3106,7 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
             '--clearance', str(a['clearance']),
             *(['--escalation', 'board'] if a.get('board_rules') else []),
             *[v for n, l, (x, y) in seeds for v in ('--via-place', f'{n}:{l}:{x:.4f},{y:.4f}')],
+            *(['--local-layers', *a['local_layers']] if a.get('local_layers') else []),
             *(['--keep-copper'] if keep_copper else [])],
             tag, parent=parent)[0]
     if a['planes']:
