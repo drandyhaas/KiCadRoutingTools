@@ -2916,18 +2916,31 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    plane next to every signal layer, so each signal layer has a reference:
    In1+In2 on 4 layers, In1+In4 on 6, In1+In3+In6 on 8
    (`autoroute.plane_layers`). The first is GND, the second the dominant rail
-   (when one reaches 10 pads), any others GND again. A rail with balls on two
-   ball arrays, 5 of them or more (`SHARED_RAIL_BALLS`, one more than the
-   four a reference has at most there) -- the supply of what runs between the
-   arrays, a memory's and its controller's I/O bank -- is poured as a REGION
-   of the dominant rail's layer (`autoroute.shared_rails`; route_planes'
-   split, the dominant rail the layer's sheet): a via under each ball joins
-   it, where tracks would need ways out of both arrays and across the field
-   between them, the room the signals between the arrays need. Signals are kept off
+   (when one reaches 10 pads), any others GND again. Any other net that is
+   not a ground with 5 balls or more on the board's ball arrays, on one array
+   or several (`CLUSTER_BALLS`, one more than the four a reference has at
+   most) -- an I/O bank's supply, a memory's and its controller's, a core's
+   second rail, whatever its name -- is poured as a REGION of the dominant
+   rail's layer (`autoroute.clustered_nets`; route_planes' split, the
+   dominant rail the layer's sheet): a via under each ball joins it, where
+   tracks would need a way out of the array for each ball, the room the
+   signal balls need. Where the rail layer alone leaves 5 balls or more of
+   the poured nets with none of their own net's pour beneath them, the
+   planes step spreads the poured nets over the inner layers no plane takes
+   (`autoroute.spread_pours`; all of them but one, kept for signals,
+   `spare_pour_layers`): first the poured nets on two layers, those that
+   interleave least under the arrays together (`pour_layering`), the
+   dominant rail keeping its layer; then one net moved at a time while the
+   balls served rise. A layer more is taken only when it serves 5 balls more
+   than the layers before it. Each layering is judged by the pours' outlines
+   as drawn, a rule area that forbids pours read as no pour
+   (`autoroute.pour_coverage`), and the decision names the layering kept and
+   the balls still unserved. Signals are kept off
    them until the route step's later passes (`--plane-layer-cost`). GND on B.Cu on 2-layer
    boards, where the pour is an outer layer the signals share. Rails are the nets
-   `list_nets.find_power_nets` names, and nets carrying power pins
-   (`power_in`/`power_out`) of two or more parts that are not a diff pair.
+   `list_nets.find_power_nets` names, nets carrying power pins
+   (`power_in`/`power_out`) of two or more parts that are not a diff pair,
+   and nets three or more capacitors hold to a ground (`list_nets.decoupled_nets`).
 2a. **Buses (experimental, with `--bus-step`)**: the default is
    `routing_defaults.BUS_STEP`, which main ships off and the Autorouter tab's
    *Bus step* box reads too. Off, every array is fanned out as in step 3. On,
@@ -3736,7 +3749,8 @@ python3 py_tools/check_return_vias.py routed.kicad_pcb [--nets GLOB ...] \
 
 A signal via is a via on a net that is neither ground (every ground domain) nor
 power (`list_nets.power_net_evidence`: a rail name, power pins on two or more
-parts, or a pour the board draws for the net). The test is
+parts, three or more capacitors holding it to a ground, or a pour the board
+draws for the net). The test is
 `return_vias.ReturnViaModel`, the one `route_planes.py --add-gnd-vias` and the
 Planes tab skip a covered via with, so the check and the step cannot disagree.
 The JSON carries `signal_vias`, `uncovered`, `power_vias` (left out),

@@ -253,7 +253,8 @@ counts, as does one in this call.
 The algorithm:
 1. Finds all signal vias: nets that are neither a ground net nor a power net
    (`list_nets.power_net_evidence`: a rail name, power pins on two or more
-   parts, or a pour the board draws for the net). A supply rail's via needs no
+   parts, three or more capacitors holding it to a ground, or a pour the
+   board draws for the net). A supply rail's via needs no
    return via of its own (#1816)
 2. Skips signal vias that already have a **same-domain** GND via or drilled GND pad within the distance threshold
 

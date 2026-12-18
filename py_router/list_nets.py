@@ -1493,11 +1493,45 @@ def power_pin_parts(net):
             if p.pintype in ('power_in', 'power_out')}
 
 
+#: A net is a supply from this many capacitors to ground (decoupled_nets).
+#: One or two is a filter, a crystal's load or a reference's bypass; a net
+#: that three or more capacitors hold to ground is held steady on purpose.
+DECOUPLED_CAPS = 3
+
+
+def decoupled_nets(pcb_data, grounds):
+    """{net name: capacitors} for each net that DECOUPLED_CAPS or more
+    capacitors join to a ground net (GROUNDS, names): a supply by what is
+    built round it, whatever its name and its pins' declared types say. A
+    capacitor is a part with two netted pads on two nets whose reference
+    reads as one (C and a number); one pad on a ground, the other is the
+    net it decouples."""
+    from kicad_parser import non_aperture_pads
+    count = {}
+    for ref, fp in pcb_data.footprints.items():
+        leaf = ref.rsplit('/', 1)[-1].upper()
+        if not (leaf.startswith('C') and len(leaf) > 1 and leaf[1].isdigit()):
+            continue
+        # two terminals by its pins: a small part's split paste windows are
+        # not terminals
+        pads = [p for p in non_aperture_pads(fp) if p.net_id]
+        if len(pads) != 2:
+            continue
+        a, b = pads[0].net_name, pads[1].net_name
+        if (a in grounds) == (b in grounds):
+            continue
+        net = b if a in grounds else a
+        count[net] = count.get(net, 0) + 1
+    return {n: c for n, c in count.items()
+            if c >= DECOUPLED_CAPS and not n.lower().startswith('unconnected')}
+
+
 def power_net_evidence(pcb_data, zones=None):
     """{net_id: why} for each net the general rules read as power or ground,
     the rules autoroute builds a chain's --power-nets from: a ground or rail
     NAME (`find_power_nets`, not its pad-count candidates), power pins on two
-    or more parts (`power_pin_parts`), and a pour the board draws for it.
+    or more parts (`power_pin_parts`), capacitors to ground
+    (`decoupled_nets`), and a pour the board draws for it.
     A disclosure input (#1743): it decides no width. ZONES stands in for
     `pcb_data.zones` when the caller's board does not hold its pours yet
     (the Planes tab's, before they are applied)."""
@@ -1518,6 +1552,9 @@ def power_net_evidence(pcb_data, zones=None):
             parts = power_pin_parts(net)
             if len(parts) >= 2:
                 why[nid] = f"power pins on {len(parts)} parts"
+    for name, caps in decoupled_nets(pcb_data, {n for n, _ in gnd}).items():
+        if name in by_name:
+            why.setdefault(by_name[name], f"{caps} capacitors hold it to ground")
     for z in pour_zones(zones if zones is not None
                         else getattr(pcb_data, 'zones', None)):
         nid = getattr(z, 'net_id', 0)
