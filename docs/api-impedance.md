@@ -54,7 +54,7 @@ print(f"Zdiff = {zdiff:.1f} ohms (Zodd = {zodd:.1f})")
 
 A trace running *through a ground pour on its own layer* is not a microstrip.
 The side copper adds capacitance and pulls Z0 down — hard. On a 0.2 mm
-dielectric a 0.36 mm trace is ~51 Ω as a microstrip but only ~34 Ω with ground
+dielectric a 0.36 mm trace is ~50 Ω as a microstrip but only ~34 Ω with ground
 0.1 mm away on each side. Routing a microstrip-derived width through a pour is
 the error #486 describes.
 
@@ -169,12 +169,13 @@ backwards: `microstrip_z0`'s thickness correction applied the full *air-medium*
 width widening inside the dielectric, which under-reported Z0 and made the
 solver return traces ~12% too narrow on a 0.1 mm dielectric — and the 0.90
 scale then narrowed them another 10% in the **same** direction. Combined, a
-nominal 50 Ω trace came out at 0.144 mm where 0.181 mm is right (≈57 Ω).
+nominal 50 Ω trace came out at 0.144 mm (≈54 Ω), where a 2-D field solve puts
+50 Ω at 0.1695 mm.
 
-With the Hammerstad–Jensen correction in place, solved widths land within ~1%
-of the reference across h = 0.1–1.6 mm, so no fudge is warranted. The constant
-is kept as the documented knob for biasing widths to a fab's measured coupon
-data.
+With the Hammerstad–Jensen correction in place (#486, then #2157), solved
+widths land within ~1% of a 2-D field solve across h = 0.1–1.6 mm, so no fudge
+is warranted. The constant is kept as the documented knob for biasing widths to
+a fab's measured coupon data.
 
 ## Stackup-aware calculations
 

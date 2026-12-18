@@ -179,9 +179,9 @@ def _hammerstad_jensen(w, h, t, er):
         du1 = (t / h / math.pi) * math.log(
             1.0 + 4 * math.e / ((t / h) / (math.tanh(math.sqrt(6.517 * u)) ** 2)))
         dur = 0.5 * (1.0 + 1.0 / math.cosh(math.sqrt(er - 1))) * du1
-        u1, ur = u + du1, u + dur
+        ur = u + dur
     else:
-        u1 = ur = u
+        ur = u
 
     def z01(uu):
         fu = 6 + (2 * math.pi - 6) * math.exp(-((30.666 / uu) ** 0.7528))
@@ -193,8 +193,11 @@ def _hammerstad_jensen(w, h, t, er):
         b = 0.564 * ((e - 0.9) / (e + 3)) ** 0.053
         return (e + 1) / 2 + (e - 1) / 2 * (1 + 10 / uu) ** (-a * b)
 
-    ee = ereff(ur, er)
-    return z01(ur) / math.sqrt(ee * (z01(u1) / z01(ur)) ** 2)
+    # Z0 from er_eff at ur; the (z01(u1) / z01(ur))^2 thickness reduction of
+    # er_eff is for the propagation constant only (Qucs msline:
+    # z = zr / sqrt(e); e = e * sqr(z1 / zr)). Divided into z01(ur) it read
+    # 1-5% high against a 2-D field solve.
+    return z01(ur) / math.sqrt(ereff(ur, er))
 
 
 def test_microstrip_thickness():
@@ -220,9 +223,9 @@ def test_microstrip_thickness():
           f"worst={100*worst:.2f}% (was ~20% before #486)")
 
     # The specific regression: on a 0.1mm dielectric the old chain produced
-    # 0.144mm where ~0.18mm is right.
+    # 0.144mm. A 2-D field solve puts 50 ohm at 0.1695mm.
     w = I.microstrip_width_for_z0(50.0, 0.1, t, er) * I.IMPEDANCE_WIDTH_SCALE
-    check(0.17 <= w <= 0.195, "0.1mm dielectric 50-ohm width is ~0.18mm",
+    check(0.163 <= w <= 0.176, "0.1mm dielectric 50-ohm width is ~0.17mm",
           f"got {w:.4f}mm")
 
     # t == 0 must be bit-identical to the pre-#486 formula (the fix is confined
@@ -245,8 +248,8 @@ def test_microstrip_thickness():
     z_t0 = I.microstrip_z0(0.18, 0.1, 0.0, er)
     z_t = I.microstrip_z0(0.18, 0.1, 0.035, er)
     drop = (z_t0 - z_t) / z_t0
-    check(0.02 < drop < 0.07, "35um copper drops Z0 by a few percent",
-          f"{100*drop:.1f}% (was 10.5%)")
+    check(0.05 < drop < 0.09, "35um copper drops Z0 by a few percent",
+          f"{100*drop:.1f}% (field solve 7.2%; 10.5% before #486)")
 
 
 def test_width_scale_is_neutral():

@@ -32,22 +32,6 @@ class LayerImpedanceParams:
     er_below: Optional[float] = None
 
 
-def _microstrip_z0_air(u: float) -> float:
-    """Microstrip impedance of the SAME geometry in a homogeneous air medium.
-
-    This is the IPC-2141 / Hammerstad shape function with er_eff factored out:
-    the published Z0 expressions are exactly ``_microstrip_z0_air(u) /
-    sqrt(er_eff)``. Isolating it lets the thickness correction below use the
-    Hammerstad-Jensen er_eff reduction, which is expressed as a ratio of two
-    air-medium impedances.
-    """
-    if u <= 0:
-        return 0.0
-    if u <= 1:
-        return 60.0 * math.log(8.0 / u + 0.25 * u)
-    return (120.0 * math.pi) / (u + 1.393 + 0.667 * math.log(u + 1.444))
-
-
 def microstrip_z0(w: float, h: float, t: float, er: float) -> float:
     """
     Calculate single-ended microstrip characteristic impedance.
@@ -68,13 +52,15 @@ def microstrip_z0(w: float, h: float, t: float, er: float) -> float:
     ELECTRICALLY, and the widening is not the same in air as in the dielectric.
     Hammerstad-Jensen give an air-medium widening dw1 and a smaller
     dielectric-medium widening dwr = 0.5*(1 + 1/cosh(sqrt(er-1))) * dw1 -- for
-    FR4 a factor of ~0.66. The previous implementation applied the FULL air
-    widening in the dielectric and skipped the er_eff thickness reduction
-    entirely, which depressed Z0 by ~10% on a 0.1mm dielectric (vs ~4% real).
-    The width solver then handed back traces ~12% too narrow, and
-    IMPEDANCE_WIDTH_SCALE narrowed them another 10% in the SAME direction --
-    see that constant's note. At t=0 this function is bit-identical to the old
-    one; the whole change lives in the t>0 branch.
+    FR4 a factor of ~0.66. Z0 is the air-medium impedance at the dielectric
+    widening over the square root of er_eff at that same width. Hammerstad-
+    Jensen's thickness reduction of er_eff, er_eff * (Z01(u1) / Z01(ur))^2, is
+    for the propagation constant only: divided into Z01(ur) it read Z0 1-5%
+    high against a 2-D field solve (worst on thin prepreg), and widened every
+    width solved from it. That is also how Qucs's msline computes it
+    (z = zr / sqrt(e); e = e * sqr(z1 / zr)). At t=0 this function is
+    bit-identical to the pre-#486 one; the whole correction lives in the t>0
+    branch.
     """
     if w <= 0 or h <= 0 or er <= 0:
         return 0.0
@@ -88,29 +74,19 @@ def microstrip_z0(w: float, h: float, t: float, er: float) -> float:
         du1 = (t / math.pi) * math.log(1.0 + (4.0 * math.e * h / t) * th * th)
         # ...reduced for the inhomogeneous (dielectric) medium.
         du_r = 0.5 * (1.0 + 1.0 / math.cosh(math.sqrt(max(er - 1.0, 0.0)))) * du1
-        u1 = (w + du1) / h
         ur = (w + du_r) / h
     else:
-        u1 = ur = u
+        ur = u
 
     # Effective dielectric constant (frequency-independent approximation)
     er_eff = (er + 1) / 2 + (er - 1) / 2 * (1 / math.sqrt(1 + 12 / ur))
 
-    # Thickness reduction of er_eff: a thicker trace puts proportionally more
-    # field in the air above it. Unity when t == 0.
-    if t > 0:
-        z_air_1 = _microstrip_z0_air(u1)
-        z_air_r = _microstrip_z0_air(ur)
-        if z_air_r > 0:
-            er_eff *= (z_air_1 / z_air_r) ** 2
-
     if er_eff <= 0:
         return 0.0
 
-    # Written in the original two-branch form (rather than reusing
-    # _microstrip_z0_air) so that at t == 0 this is bit-identical to the
-    # pre-#486 function -- the only behavioural delta is the t > 0 thickness
-    # handling above. Float ordering matters here: solved widths become track
+    # Written in the original two-branch form so that at t == 0 this is
+    # bit-identical to the pre-#486 function -- the only behavioural delta is the t > 0 widening
+    # above. Float ordering matters here: solved widths become track
     # widths, and a ULP is enough to flip an A* tie-break.
     if ur <= 1:
         z0 = (60 / math.sqrt(er_eff)) * math.log(8 / ur + 0.25 * ur)
@@ -1354,11 +1330,11 @@ def print_stackup_impedance_table(pcb: PCBData, trace_width: float = 0.15, spaci
 # over-widened the trace electrically (see its note) and so under-reported Z0;
 # the bisection solver compensated by returning a trace ~12% too NARROW on a
 # 0.1mm dielectric. Scaling by 0.90 pushed it the same way, not the opposite --
-# the two compounded to ~20% too narrow (0.144mm where 0.181mm is the
-# reference 50-ohm width), i.e. ~57 ohms on a nominally 50-ohm trace.
+# the two compounded to ~15% too narrow (0.144mm where a 2-D field solve
+# puts 50 ohm at 0.1695mm), i.e. ~54 ohms on a nominally 50-ohm trace.
 #
-# With the thickness correction fixed, solved widths land within ~1% of the
-# Hammerstad-Jensen reference across h = 0.1..1.6mm, so no empirical fudge is
+# With the thickness correction fixed (#486, then #2157), solved widths land
+# within ~1% of a 2-D field solve across h = 0.1..1.6mm, so no empirical fudge is
 # warranted and this is 1.0. It is kept as a named constant (rather than
 # deleted) because it is the documented knob for anyone who needs to bias
 # widths to a specific fab's measured coupon data.
