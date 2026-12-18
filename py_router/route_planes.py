@@ -554,6 +554,14 @@ def _bound_tap_neck(segments, net_id, pad_layer, config):
         return segments
     if not segments or net_w <= config.track_width + 1e-9:
         return segments
+    # a custom rule (.kicad_dru) holds the tap as every descent: the pad is
+    # reported unconnected rather than tapped below it
+    rule_min, rule = (config.custom_track_min(net_id, pad_layer)
+                      if hasattr(config, 'custom_track_min') else (None, None))
+    if rule_min and config.track_width < rule_min - 1e-9:
+        print(f"    {YELLOW}plane tap for net {net_id} refused: .kicad_dru rule '{rule}' "
+              f"holds it at {rule_min:g}mm, above the {config.track_width:g}mm tap{RESET}")
+        return None
     from fab_tiers import may_narrow, note_narrowing
     allowance = defaults.PAD_ENTRY_NECK_MM
     length = sum(math.hypot(s['end'][0] - s['start'][0], s['end'][1] - s['start'][1])
@@ -4829,13 +4837,16 @@ Examples:
         print(f"Loaded per-net clearances for {len(_explicit_nc)}/{len(_nc_nets)} nets "
               f"from {args.net_clearances}")
 
-    # The engine's cooperative `cancel_check` / `progress_callback` are the
-    # GUI's (the planes tab's Cancel button); the CLI passes neither. There is
-    # deliberately no wall-clock budget -- no result this tool produces may
-    # depend on timing.
+    # The engine's cooperative `cancel_check` is the GUI's (the planes tab's
+    # Cancel button); the CLI passes none, and its `progress_callback` only
+    # under KICAD_PROGRESS_LINES (KRT_PROGRESS lines for a front-end running
+    # this as a child). There is deliberately no wall-clock budget -- no
+    # result this tool produces may depend on timing.
+    from progress_stages import line_callback
     create_plane(
         input_file=args.input_file,
         output_file=args.output_file,
+        progress_callback=line_callback(),
         ripup_blocker_select=args.ripup_blocker_select,
         net_names=net_names,
         plane_layers=plane_layers,

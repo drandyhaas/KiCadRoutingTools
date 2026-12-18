@@ -1,0 +1,32 @@
+# REAL-BOARD benches (qfn_bench.py --benches benches_real.txt): planned pinouts (synth_qfn.py planned:X) with the real-
+# board dials -- near parts in front of the faces, a second row part and a row part in front of a face, nets of more
+# than two pads, the class via larger than the room, destination kinds by the corpus's shares. Mostly planned (X 0 to
+# 0.1), as real boards are; a few less so (0.3); 2-layer and 4-layer boards.
+q56p4/planned:0/0/near+multipad+kinds
+q56p4/planned:0.1/1/near+row2+multipad+kinds
+q56p4/planned:0.3/2/near+multipad+kinds
+q32p5/planned:0/0/near+multipad+kinds
+q32p5/planned:0.1/1/near+row2+multipad+kinds+class-via
+q32p5L4/planned:0/0/near+row2+multipad+kinds
+q48p4/planned:0/0/near+multipad+kinds
+q48p4/planned:0.05/1/near+row2+multipad+kinds
+q48p4/planned:0/2/near
+q64p5/planned:0/0/near+row2+multipad+kinds
+q64p5/planned:0.1/1/near+multipad+kinds+class-via
+q64p5/planned:0.3/2/near+row2+multipad+kinds
+q38rect/planned:0.05/0/near+multipad+kinds
+q38rect/planned:0/1/near+row2+multipad+kinds
+q40p4/planned:0/0/near+multipad+kinds+class-via
+q40p4/planned:0.1/1/near+row2+multipad+kinds
+q76p4/planned:0/0/near+row2+multipad+kinds
+q76p4/planned:0.05/1/near+multipad+kinds
+q76p4/planned:0.1/2/near+row2+multipad+kinds+class-via
+q48p5bigep/planned:0/0/near+multipad+kinds
+q48epnc/planned:0.1/0/near+row2+multipad+kinds
+q20noep/planned:0/0/near+multipad+kinds
+q36p5L4/planned:0/0/near+row2+multipad+kinds
+q32p65/planned:0.05/0/near+multipad+kinds+class-via
+q68p4L4/planned:0/0/near+multipad+kinds
+q32p5/planned:0/2/kinds
+q48p5hole/planned:0.2/7/near+multipad+kinds
+q32p5hole/planned:0.3/5/near+multipad+kinds

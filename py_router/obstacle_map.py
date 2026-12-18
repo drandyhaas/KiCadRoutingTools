@@ -339,7 +339,11 @@ def incremental_net_eligible(pcb_data, config, extra_clearance=0.0,
     (`incremental_net_map`); the per-net checks raise DeltaIneligible."""
     if extra_clearance or not stamp_pads:
         return False
-    if getattr(config, 'via_span', None) or getattr(config, 'area_clearance', None):
+    # (A rule area's or a courtyard's clearance rule, `config.area_clearance`,
+    # is no bar: a composed stamp is a row filter with fixed masks, additive
+    # per piece of copper, and the delta builds run the regions' passes too
+    # -- `_area_delta_passes`.)
+    if getattr(config, 'via_span', None):
         return False
     # #1491 scoped .kicad_dru rules: a stamp is read off the config's install
     # (the routed groups it was made for), never off the build's own net list,
@@ -742,6 +746,11 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
         # printed. Losing it silently reinstates the seal it exists to prevent,
         # indistinguishable from a routing failure.
         _own_pad_nets = graphic_own_pad_nets(pcb_data)
+        # ...and where a part's bridging shape COVERS one of its pads, the edges of that pad that run inside the
+        # shape, never lifted: the pad's net comes in through the pieces lifted within the pad and keeps its
+        # clearance from the shape beyond it, as check_drc measures it (check_drc.forced_pad_windows)
+        from check_drc import forced_window_edges
+        _segments = list(_segments) + forced_window_edges(pcb_data)
     # What the own-pad lift may NOT lift on a NET TIE: the via's DRILL off
     # the bridge. The bridge has no net, and KiCad's net-tie exemption covers
     # the tied nets' COPPER touching it, not a via's hole: it grades the hole
@@ -1010,6 +1019,10 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
         if config.hole_to_hole_clearance > 0 and _drills:
             block_via_cells_near_drills(obstacles, _drills, config.via_drill,
                                         config.hole_to_hole_clearance, config.grid_step)
+        if _area is not None:
+            _area_delta_passes(_area, _area_config, _stamp_target, pcb_data,
+                               extra_clearance, stamp_pads, _real_obstacles, via_exact,
+                               _only_copper=_only_copper)
         return _real_obstacles
 
     # Add pads as obstacles (excluding nets we'll route - their pads added per-net)
@@ -1054,9 +1067,20 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
         # ... and what a build for `_only` adds that one for no net does not:
         # their protected sense branches (#1279), stamped as foreign copper.
         from sense_branch import stamp_base_obstacles as _sense_stamp
+        if _area is not None or _area_pass is not None:
+            # `_plus` is a map of its own, which no rule region's filter
+            # composes: a net with a protected branch is built in full
+            from sense_branch import protected_branches as _branches
+            if any(_b.net_id in _only for _b in _branches(pcb_data)):
+                raise DeltaIneligible('a net with a protected sense branch, on a board '
+                                      'with a rule region')
         _plus = GridObstacleMap(num_layers)
         _sense_stamp(_plus, pcb_data, config, set(_only), coord, layer_map,
                      _obstacle_clearance, extra_clearance)
+        if _area is not None:
+            _area_delta_passes(_area, _area_config, _stamp_target, pcb_data,
+                               extra_clearance, stamp_pads, _real_obstacles, via_exact,
+                               _only_nets=_only_nets)
         return _real_obstacles, _plus
 
     # #1279: a protected Kelvin sense branch of a net this map is built to
@@ -1241,6 +1265,21 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
 
 _LIFT_RECORDS = (('_net_tie_lift', 'cells'), ('_graphic_own_pad_lift', 'cell_spans'),
                  ('_graphic_own_pad_via_lift', 'via_spans'))
+
+
+def _area_delta_passes(area, config, target, pcb_data, extra_clearance, stamp_pads,
+                       real, via_exact, _only_nets=None, _only_copper=None) -> None:
+    """The rule regions' half of a DELTA build (`_only_nets` / `_only_copper`):
+    the same copper stamped inside each region at the region's values, through
+    the region's filter, exactly as `_compose_area_passes` stamps it for a
+    whole build -- so a derived map subtracts (or adds) what the whole build
+    holds for that copper, region by region. A delta build writes no lift
+    record, so there is none to compose."""
+    for i in range(len(area.regions)):
+        build_base_obstacle_map(
+            pcb_data, area.region_config(config, i), [], extra_clearance, {},
+            stamp_pads=stamp_pads, _area_pass=(area, i, target, config, real),
+            via_exact=via_exact, _only_nets=_only_nets, _only_copper=_only_copper)
 
 
 def _compose_area_passes(area, config, target, pcb_data, nets_to_route,

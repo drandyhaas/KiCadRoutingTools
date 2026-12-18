@@ -92,7 +92,7 @@ def fanout(pcb):
     nets = sorted({p.net_name for p in u3.pads if p.net_name and 'GND' not in p.net_name})
     tracks, _v, dropped = generate_qfn_fanout(
         u3, pcb, net_filter=nets, layer='F.Cu', track_width=TW, clearance=CLR,
-        grid_step=0.05, escape_method='stub')
+        grid_step=0.05, escape_method='stub', method='stubs')
     nid = next(i for i, n in pcb.nets.items() if n.name == NET)
     legs = [t for t in tracks if t['net_id'] == nid]
     starts = {tuple(t['start']) for t in legs}

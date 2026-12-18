@@ -7,8 +7,11 @@ graded it without the length windows its rules declare -- and its design brief.
 
 Two rows:
   * flow_frame.turn_file carries every copy_board.SIBLING_EXTS file (fast).
-  * the step end to end (about 3 minutes, one routing process): OUT.kicad_dru is
-    beside OUT, and check_drc on OUT reads the length rule's rows.
+  * the step end to end on a small generated bus (awx/synth_bus.py, about a
+    minute, one routing process): OUT.kicad_dru is beside OUT, the step laid
+    tracks on nets the length rule names, and check_drc on OUT reads the length
+    rule's rows. The tracks are asserted because rows measured on nets the step
+    left unrouted would pass the check without testing it.
 """
 import os
 import shutil
@@ -23,8 +26,8 @@ for d in ('', 'py_router', 'py_tools', 'awx'):
     sys.path.insert(0, os.path.join(ROOT, d) if d else ROOT)
 from run_utils import evidence
 
-BOARD = os.path.join(ROOT, 'kicad_files', 'orangecrab_ext_pll.kicad_pcb')
-DRU = '(version 1)\n(rule "ram"\n  (condition "A.NetName == \'RAM_*\'")\n  (constraint length (max 1mm)))\n'
+SYNTH = os.path.join(ROOT, 'awx', 'synth_bus.py')
+DRU = '(version 1)\n(rule "bus"\n  (condition "A.NetName == \'SYN*\'")\n  (constraint length (max 1mm)))\n'
 
 
 def test_turn_file_carries_every_sibling():
@@ -45,19 +48,18 @@ def test_turn_file_carries_every_sibling():
 
 def test_route_bus_out_keeps_the_rules_file():
     with tempfile.TemporaryDirectory() as tmp:
-        oc = os.path.join(tmp, 'oc.kicad_pcb')
-        evidence(BOARD, 'the input board')
-        subprocess.run([sys.executable, '-B', '-X', 'utf8',
-                        os.path.join(ROOT, 'tests', 'stress', 'strip_copper_only.py'), BOARD, oc],
+        src = os.path.join(tmp, 'syn.kicad_pcb')
+        subprocess.run([sys.executable, '-B', '-X', 'utf8', SYNTH, src, '--pattern', 'sorted', '--k', '12',
+                        '--cols', '7', '--depth', '4', '--copper', '4'],
                        check=True, capture_output=True, cwd=ROOT)
-        evidence(oc, 'the stripped board')
-        with open(os.path.join(tmp, 'oc.kicad_dru'), 'w', encoding='utf-8') as f:
+        evidence(src, 'the generated bus board')
+        with open(os.path.join(tmp, 'syn.kicad_dru'), 'w', encoding='utf-8') as f:
             f.write(DRU)
-        out = os.path.join(tmp, 'bus', 'oc_bus.kicad_pcb')
+        out = os.path.join(tmp, 'bus', 'syn_bus.kicad_pcb')
         r = subprocess.run([sys.executable, '-B', '-X', 'utf8', os.path.join(ROOT, 'awx', 'route_bus.py'),
-                            oc, out, '--rounds', '1', '--inproc', '--bus', 'U3:U4',
+                            src, out, '--rounds', '1', '--inproc', '--bus', 'SU1:SD1',
                             '--clearance-ceiling', '0.1', '--track-width', '0.1',
-                            '--via-size', '0.4', '--via-drill', '0.2'],
+                            '--via-size', '0.35', '--via-drill', '0.15'],
                            capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=ROOT)
         assert r.returncode == 0, (r.returncode, (r.stdout + r.stderr)[-1500:])
         evidence(out, 'the bus step output')
@@ -65,6 +67,14 @@ def test_route_bus_out_keeps_the_rules_file():
         assert os.path.isfile(dru), 'OUT.kicad_dru is not beside OUT'
         with open(dru, encoding='utf-8') as f:
             assert f.read() == DRU
+        import contextlib
+        import io
+        from kicad_parser import parse_kicad_pcb
+        with contextlib.redirect_stdout(io.StringIO()):
+            pcb = parse_kicad_pcb(out)
+        named = {s_.net_id for s_ in pcb.segments
+                 if pcb.nets.get(s_.net_id) and pcb.nets[s_.net_id].name.startswith('SYN')}
+        assert named, 'the step laid no track on a net the length rule names'
         g = subprocess.run([sys.executable, '-B', '-X', 'utf8',
                             os.path.join(ROOT, 'py_router', 'check_drc.py'), out, '--clearance-margin', '0.1'],
                            capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=ROOT)
