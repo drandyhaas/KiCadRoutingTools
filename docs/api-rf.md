@@ -111,5 +111,7 @@ python3 py_router/route_rf.py board.kicad_pcb out.kicad_pcb \
   --material ro4350b --force-material
 ```
 
-This CLI is **opt-in**. It is not wired into `autoroute.py` here; call
-`route_rf.py` explicitly (or from a later autoroute integration).
+The plugin **RF** tab drives the same engine and stores settings in
+`rf_rules.toml` beside the board when **Route RF nets** runs. Shield-can
+controls are a follow-up. This CLI/tab is **opt-in** and not wired into
+`autoroute.py` here.

@@ -421,12 +421,12 @@ python3 package_pcm.py --binary-dir ./path/to/release/artifacts
 - Options: polarity fix, GND vias, intra-pair length matching, AC-coupled end-to-end matching
 - **Ask AI** confirms pairs by pin function
 
-**RF routing (CLI):** nets named `RF_*` with an `RF_<freq>` net class are
-routed by `python3 py_router/route_rf.py` (geometry from the stackup /
-`--material`, via fence, return vias, lock-after-route). See
-[RF nets](docs/api-rf.md). Pour the adjacent GND reference plane and fill
-before routing. How to set this up in KiCad: **Board Setup → Net Classes** —
-add a class named e.g. `RF_144M` or `RF_450M`, set a pattern such as `RF_*`.
+**RF Tab** — see [RF nets](docs/api-rf.md):
+- Routes nets matching the **Net pattern** (default `RF_*`) whose KiCad net class is named `RF_<freq>`
+- **Material** overlays a laminate Dk/Df for geometry only; via fence, return vias, lock-after-route
+- **Apply RF copper to board** / **Route RF nets** applies to the open board
+- Pour the adjacent GND reference plane and fill before routing
+- CLI: `python3 py_router/route_rf.py board.kicad_pcb out.kicad_pcb`
 
 **Fanout Tab:**
 - BGA fanout with exit margin, escape direction, differential pair support, and plane-net ball drops
