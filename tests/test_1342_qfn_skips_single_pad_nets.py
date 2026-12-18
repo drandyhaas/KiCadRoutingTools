@@ -87,7 +87,8 @@ def main():
         out = os.path.join(tmp, 'u8.kicad_pcb')
         r = run_check([sys.executable, '-X', 'utf8', 'py_router/qfn_fanout.py',
                        ULX3S, '--component', 'U8', '--nets', '*',
-                       '--width', '0.15', '--clearance', '0.15', '-o', out],
+                       '--width', '0.15', '--clearance', '0.15', '--method', 'stubs',
+                       '-o', out],
                       accept=True)
         evidence(out, 'qfn_fanout output')
         line = next((l for l in r.stdout.splitlines() if 'JSON_SUMMARY' in l), '')

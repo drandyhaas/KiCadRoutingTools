@@ -59,6 +59,7 @@ the rule stays the authority.
 from __future__ import annotations
 
 import contextlib
+from collections import OrderedDict
 import os
 from itertools import combinations
 from types import SimpleNamespace
@@ -665,6 +666,24 @@ FINGER_EDGE_REACH = 2.0
 #: (a keying notch, a split connector) ends a run: the band does not bridge it.
 FINGER_RUN_BREAK = 2.0
 
+#: How far inward from a finger's inner end its EXIT runs (KICAD_FINGER_EXITS):
+#: room for the finger's own track to leave on its own layer and turn before
+#: any other net's via stands in its way -- two via pitches of the standard
+#: tier's 0.45 mm via at 0.1 mm clearance.
+FINGER_EXIT_MM = 1.0
+
+#: ...and how far past its exit a finger's VIA PLACE runs (KICAD_FINGER_EXITS): room for one via of that tier and
+#: its clearance at the pitch the fingers stand at -- a place in the finger's own column for the via of the finger,
+#: or of the finger facing it, which the two exits keep out of their first millimetre.
+FINGER_VIA_PLACE_MM = 0.6
+
+#: ...and the narrowest column in which a finger another net faces keeps its WAY IN (KICAD_FINGER_EXITS): a via of
+#: that tier (0.45 mm) of the facing finger's net standing in the finger's via place, and the finger's own track of
+#: that tier (0.1 mm) running on past it, with the 0.1 mm clearance between them and on each side. In a narrower
+#: column that via closes the column: the finger has to step into a neighbour's column on its way in, so no finger of
+#: its run may close its column to it.
+FINGER_WAY_MIN_COLUMN_MM = 0.45 + 0.1 + 3 * 0.1
+
 
 def derive_finger_bands(pcb_data) -> List[dict]:
     """The strip a mating edge connector's fingers occupy, from each finger's
@@ -683,6 +702,47 @@ def derive_finger_bands(pcb_data) -> List[dict]:
     * and the finger's own strip past its outer end, which its own net may
       not enter either (`finger_band` 'tail'): a finger is entered from its
       inner end.
+    * with KICAD_FINGER_EXITS on (the default; env_knobs FINGER_EXITS),
+      each finger's EXIT (`finger_band` 'exit'): its column carried on from
+      its inner end FINGER_EXIT_MM inward, that no OTHER net's via may enter,
+      on every layer -- a via anywhere across the column stands in the way
+      of the finger's track down its middle. The fingers of a card's two faces stand in line, and a
+      via dropped at one face's finger tip stands in front of the finger on
+      the other face, whose only way off is straight inward: a board's pairs
+      to the connector dropped their vias at their fingers and left the
+      facing fingers of six nets walled in, while the human board runs every
+      finger's track straight in on its own layer and drops a via only at a
+      finger facing one of its own net. An exit is a routing preference, no
+      rule KiCad grades: check_drc and the keep-out audit leave it out.
+    * ...and each finger's VIA PLACE (`finger_band` 'place'): its column
+      carried on FINGER_VIA_PLACE_MM past its exit, that no via may enter
+      but one of the finger's own net or of the finger facing it. Past the
+      exits a via of a neighbour's net stood across two columns: on an
+      8-layer board one finger's via, placed off its own column, took the
+      one place the finger beside it had for its own, and that net shipped
+      open, where the human board runs every finger in its own column. A
+      preference too, not graded.
+    * ...and a finger of a net poured on no layer the finger stands on --
+      a ground finger, whose net it joins by a via alone -- keeps its WAY TO
+      THAT VIA (`finger_band` 'place' too): its column on its own layer,
+      from its inner end to the end of its via place, closed to other nets'
+      tracks. A pair from the fingers beside it ran across the ground
+      finger's column just past its tip, the other face's exit kept its via
+      off the first millimetre, and the finger shipped open; the human board
+      drops a blind via at such a finger's tip, which a through via cannot.
+      So does a finger another net faces, whose net leads anywhere, where
+      its column is at least FINGER_WAY_MIN_COLUMN_MM wide: the facing
+      finger's exit keeps its via off the first millimetre too, so its one
+      way off is the same, straight in on its own layer, past a via of the
+      facing finger's net in its via place. On a 1 mm pitch a ground
+      finger's track and a supply finger's turned across the columns beside
+      them just past their tips, and three signals and a pair's leg there
+      shipped open, where the human board runs every finger straight in its
+      own column. In a narrower column that via closes the column and the
+      finger has to step into a neighbour's: on a 0.6 mm pitch the fingers
+      facing a pair's step aside past the pair's vias, one column over, and
+      the fingers beside them with them. A finger alone on its net leads
+      nowhere and keeps none.
 
     Regions carry clearance 0: they forbid copper overlap, the way KiCad
     grades a rule area, and a finger's own net reaches its finger down the
@@ -698,7 +758,17 @@ def derive_finger_bands(pcb_data) -> List[dict]:
     if not rings:
         return []
     names = frozenset(n.name for nid, n in pcb_data.nets.items() if nid and n.name)
+    # (the poured nets and the layers they pour on: a finger of a net poured on no layer the finger is on reaches its
+    # pour by a via alone)
+    pour_layers = {}
+    for z in getattr(pcb_data, 'zones', None) or ():
+        if getattr(z, 'net_name', None) and not getattr(z, 'in_footprint', False):
+            pour_layers.setdefault(z.net_name, set()).add(z.layer)
+    # (how many pads each net joins: a finger alone on a net with no pour goes nowhere)
+    pad_count = {nid: len(getattr(n, 'pads', None) or ()) for nid, n in pcb_data.nets.items()}
     out: List[dict] = []
+    import env_knobs
+    exits = bool(env_knobs.FINGER_EXITS)
     for ref, fp in mating:
         fingers = [p for p in fp.pads if pad_has_copper(p) and p.size_x > 0
                    and p.size_y > 0 and abs(getattr(p, 'rect_rotation', 0.0) or 0.0) < 1e-6
@@ -755,6 +825,12 @@ def derive_finger_bands(pcb_data) -> List[dict]:
         reach = max(edge_gap(p) for p in fingers) + 1.0
         layers = sorted({l for p in fingers for l in p.layers if l in copper},
                         key=copper.index)
+
+        def facing(p):
+            """the nets of the fingers of the other faces in line with `p` (their extents along the edge overlap)"""
+            u0, u1 = uv(p)[0], uv(p)[1]
+            return {q.net_name for q in fingers if q is not p and q.net_id and q.net_name
+                    and not (set(q.layers) & set(p.layers)) and uv(q)[0] < u1 and uv(q)[1] > u0}
         for layer in layers:
             row = sorted((p for p in fingers if layer in p.layers),
                          key=lambda p: uv(p)[0])
@@ -774,6 +850,8 @@ def derive_finger_bands(pcb_data) -> List[dict]:
                 lefts = [ext[0][0] - med / 2.0] + [
                     (ext[i - 1][1] + ext[i][0]) / 2.0 for i in range(1, len(run))]
                 rights = lefts[1:] + [ext[-1][1] + med / 2.0]
+                # (whether the run's columns leave a finger room to pass a via of the facing finger's net)
+                wide = min(r - l for l, r in zip(lefts, rights)) >= FINGER_WAY_MIN_COLUMN_MM - 1e-9
                 # inner = the end away from the edge; edge = past the edge
                 inner = [(e[2] if sign > 0 else e[3]) for e in ext]
                 outer = [(e[3] if sign > 0 else e[2]) for e in ext]
@@ -800,6 +878,42 @@ def derive_finger_bands(pcb_data) -> List[dict]:
                                 'nets': names - {own}, 'clearance': 0.0,
                                 'finger_band': 'column', 'ref': ref,
                                 'pad': p.pad_number})
+                    if exits:
+                        out.append({'name': f"finger exit {ref}.{p.pad_number} {layer}",
+                                    'rule': None,
+                                    'polygon': rect(lefts[i], rights[i],
+                                                    inner[i] - sign * FINGER_EXIT_MM, inner[i]),
+                                    'holes': [], 'layers': set(copper),
+                                    'tracks_allowed': True, 'vias_allowed': False,
+                                    'nets': names - {own}, 'clearance': 0.0,
+                                    'finger_band': 'exit', 'ref': ref,
+                                    'pad': p.pad_number})
+                        out.append({'name': f"finger via place {ref}.{p.pad_number} {layer}",
+                                    'rule': None,
+                                    'polygon': rect(lefts[i], rights[i],
+                                                    inner[i] - sign * (FINGER_EXIT_MM + FINGER_VIA_PLACE_MM),
+                                                    inner[i] - sign * FINGER_EXIT_MM),
+                                    'holes': [], 'layers': set(copper),
+                                    'tracks_allowed': True, 'vias_allowed': False,
+                                    'nets': names - {own} - facing(p), 'clearance': 0.0,
+                                    'finger_band': 'place', 'ref': ref,
+                                    'pad': p.pad_number})
+                        # (a finger another net faces may drop no via in its exit, and a ground finger reaches its
+                        # net by a via alone: each has one way off, straight in on its own layer to its via place --
+                        # the first where its column leaves it room past the facing finger's via)
+                        leaves = bool(own) and (pad_count.get(p.net_id, 0) > 1 or own in pour_layers)
+                        if leaves and ((wide and (facing(p) - {own}))
+                                       or (own in pour_layers and not (pour_layers[own] & set(p.layers)))):
+                            out.append({'name': f"finger way to its via {ref}.{p.pad_number} {layer}",
+                                        'rule': None,
+                                        'polygon': rect(lefts[i], rights[i],
+                                                        inner[i] - sign * (FINGER_EXIT_MM + FINGER_VIA_PLACE_MM),
+                                                        inner[i]),
+                                        'holes': [], 'layers': {layer},
+                                        'tracks_allowed': False, 'vias_allowed': True,
+                                        'nets': names - {own}, 'clearance': 0.0,
+                                        'finger_band': 'place', 'ref': ref,
+                                        'pad': p.pad_number})
                     if own:
                         out.append({'name': f"finger tail {ref}.{p.pad_number} {layer}",
                                     'rule': None,
@@ -836,9 +950,11 @@ def attach(pcb_data, keepouts: Optional[List[dict]]) -> None:
     if not keepouts:
         pcb_data.__dict__.pop('_net_keepouts', None)
         pcb_data.__dict__.pop('_net_keepout_cells', None)
+        pcb_data.__dict__.pop('_net_keepout_unions', None)
         return
     pcb_data._net_keepouts = list(keepouts)
     pcb_data._net_keepout_cells = {}
+    pcb_data._net_keepout_unions = OrderedDict()
 
 
 class _EdgeBandSink:
@@ -977,15 +1093,24 @@ def _unique_rows(parts, width):
     return (out + lo).astype(arr.dtype)
 
 
+#: How many binding sets' unions `_cells_for` keeps, the most recently used: a
+#: finger strip gives each finger net its own set (every column but its own),
+#: and kept for every set, at every geometry, the unions held each a near copy
+#: of the whole strip -- on a 1 mm card edge 0.7 GB of a route step's 1.8 GB of
+#: cells. A union is rebuilt from its regions' cells, which stay cached.
+UNIONS_KEPT = 16
+
+
 def _cells_for(pcb_data, idx: Tuple[int, ...], config) -> Tuple[np.ndarray, np.ndarray]:
     """(track cells (N, 3), via cells (M, 2)) keep-outs `idx` stamp at the
-    run's geometry. Cached per (binding set, geometry, clip) on pcb_data.
+    run's geometry. Cached per (binding set, geometry, clip) on pcb_data: the
+    regions' cells for good, the binding sets' unions UNIONS_KEPT at a time.
 
     The clip (board_bounds) is part of the key because the rasteriser clips
-    to it and a rescue window (plane_pad_tap.make_local_window) is a SHALLOW
-    copy that shares this cache dict with the whole board: keyed on geometry
-    alone, a window's clipped cells would be handed to a whole-board route
-    at the same geometry, which would then see only part of the region.
+    to it: keyed on geometry alone, a window's clipped cells would be handed
+    to a whole-board route at the same geometry, which would then see only
+    part of the region. A rescue window (plane_pad_tap.make_local_window)
+    keeps its own cache, so its clipped cells go with it.
 
     Each REGION is rasterised once per geometry and a binding set is the
     union of its regions' cells: the native pass stamps every keep-out on its
@@ -998,21 +1123,27 @@ def _cells_for(pcb_data, idx: Tuple[int, ...], config) -> Tuple[np.ndarray, np.n
            getattr(pcb_data.board_info, 'board_bounds', None))
     key = (idx,) + geo
     cache: Dict = pcb_data.__dict__.setdefault('_net_keepout_cells', {})
-    if key not in cache:
-        cells, vias = [], []
-        for i in idx:
-            one = ('region', i) + geo
-            if one not in cache:
-                rec = _Recorder()
-                _stamper(pcb_data, (i,))(rec, config)
-                cache[one] = (_unique_rows(rec.cells, 3), _unique_rows(rec.vias, 2))
-            c, v = cache[one]
-            if len(c):
-                cells.append(c)
-            if len(v):
-                vias.append(v)
-        cache[key] = (_unique_rows(cells, 3), _unique_rows(vias, 2))
-    return cache[key]
+    unions: OrderedDict = pcb_data.__dict__.setdefault('_net_keepout_unions', OrderedDict())
+    got = unions.get(key)
+    if got is not None:
+        unions.move_to_end(key)
+        return got
+    cells, vias = [], []
+    for i in idx:
+        one = ('region', i) + geo
+        if one not in cache:
+            rec = _Recorder()
+            _stamper(pcb_data, (i,))(rec, config)
+            cache[one] = (_unique_rows(rec.cells, 3), _unique_rows(rec.vias, 2))
+        c, v = cache[one]
+        if len(c):
+            cells.append(c)
+        if len(v):
+            vias.append(v)
+    got = unions[key] = (_unique_rows(cells, 3), _unique_rows(vias, 2))
+    while len(unions) > UNIONS_KEPT:
+        unions.popitem(last=False)
+    return got
 
 
 def block(obstacles, pcb_data, net_ids: Iterable[int], config):
@@ -1164,8 +1295,10 @@ def audit_items(pcb_data, segments, vias, keepouts):
         return bool(name) and binds(ko, name)
 
     for ko in keepouts:
-        if ko.get('edge_band'):
-            continue    # edge_rule_grade's, and KiCad reports it under another name
+        if ko.get('edge_band') or ko.get('finger_band') in ('exit', 'place'):
+            # (edge_rule_grade's, and KiCad reports it under another name; a finger's exit is a routing
+            # preference, no rule KiCad grades)
+            continue
         if ko.get('layer_ban'):
             # a track ban covers the board: every bound-net track on one of
             # its layers is an item KiCad does not allow

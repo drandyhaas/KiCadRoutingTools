@@ -18,8 +18,12 @@ the part heights, which kicad-cli reads from 3D models and a host without it
 guesses from IPC names -- so a seed passes when it ran to the end and
 reported its reason, J6 sits at the seat it announced, and H3 is on the line.
 
-    python3 tests/test_1507_cover_fixed_standoff.py
+The three rows each place their own pile, so `run_all` runs them as
+RUN_ALL_PARTS units: `--part I/N` runs every N-th of ROWS from the I-th.
+
+    python3 tests/test_1507_cover_fixed_standoff.py [--part I/N]
 """
+import argparse
 import json
 import os
 import re
@@ -34,6 +38,10 @@ sys.path.insert(0, TESTS)
 import run_utils  # noqa: E402
 
 RUN_ALL_TIMEOUT = 900
+#: rows 1, 2 and 3 below are independent (each sets up and places its own pile);
+#: ROWS is ordered so the two parts are row 2 (two seeds placed) with row 3 (a
+#: refusal, before placing), and row 1
+RUN_ALL_PARTS = 2
 PY = [sys.executable, '-X', 'utf8']
 failures = []
 
@@ -134,43 +142,74 @@ def j6_pose(path):
     return round(f.x, 2), round(f.y, 2), round((f.rotation or 0.0) % 360, 1)
 
 
+def corner(td):
+    print('1. a standoff in the corner: one turn is legal')
+    d, pile, intent = setup(td, 'corner', brief())
+    r, out = place(d, pile, intent, 0)
+    seat = placed('seed 0', r, out)
+    check('...at the one turn that reaches H3', seat == (48.95, 70.51, 270.0, 1, 1),
+          f'{seat}')
+    check('...and that H3 is held, not carried',
+          'template J6: H3 cannot move: the anchor is held where they are' in r.stdout
+          and 'H3 seated as drawn' not in r.stdout)
+    g = graded(out, intent)
+    check('the grade finds H3 at its length, on the line',
+          bool(ON_LINE.search(g)), g[-600:])
+
+
+def middle(td):
+    print('2. a standoff in the middle: the seeds take the turns in turn')
+    d, pile, intent = setup(td, 'middle', brief(h3=(53.0, 53.0)))
+    seats = []
+    for s in (0, 1):
+        r, out = place(d, pile, intent, s)
+        seats.append(placed(f'seed {s}', r, out))
+        g = graded(out, intent)
+        check(f'seed {s}: H3 at its length, on the line',
+              bool(ON_LINE.search(g)), g[-600:])
+    check('the two seeds seat J6 at two different turns, the next legal one each',
+          None not in seats and seats[0][2] != seats[1][2] and seats[0][4] > 1
+          and [t[3] for t in seats] == [1, 2], f'{seats}')
+
+
+def disagree(td):
+    print('3. two fixed standoffs the cover cannot both reach: refused')
+    d, pile, intent = setup(td, 'disagree', brief(standoffs=(
+        {'ref': 'H3', 'length_mm': 15.95}, {'ref': 'H4', 'length_mm': 15.95})))
+    r, _out = place(d, pile, intent, 0)
+    check('place_simple refuses before placing, naming the cover',
+          r.returncode == 2 and 'the cover on J6 holds it to H3, H4' in r.stderr
+          and 'its standoffs disagree at every quarter turn' in r.stderr,
+          f'rc {r.returncode}: {r.stderr[-400:]}')
+
+
+ROWS = [middle, corner, disagree]
+
+
+def _part(text):
+    i, _, n = text.partition('/')
+    try:
+        i, n = int(i), int(n)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f'--part wants I/N, got {text!r}')
+    if not 0 <= i < n:
+        raise argparse.ArgumentTypeError(f'--part {text}: need 0 <= I < N')
+    return i, n
+
+
 def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--part', type=_part, default=None, metavar='I/N',
+                    help='run every N-th row from the I-th (0-based)')
+    i, n = ap.parse_args().part or (0, 1)
+    rows = ROWS[i::n]
+    if not rows:
+        print('part is EMPTY -- nothing to run, asserting nothing')
+        return 0
     td = tempfile.mkdtemp(prefix='krt1507_')
     try:
-        print('1. a standoff in the corner: one turn is legal')
-        d, pile, intent = setup(td, 'corner', brief())
-        r, out = place(d, pile, intent, 0)
-        seat = placed('seed 0', r, out)
-        check('...at the one turn that reaches H3', seat == (48.95, 70.51, 270.0, 1, 1),
-              f'{seat}')
-        check('...and that H3 is held, not carried',
-              'template J6: H3 cannot move: the anchor is held where they are' in r.stdout
-              and 'H3 seated as drawn' not in r.stdout)
-        g = graded(out, intent)
-        check('the grade finds H3 at its length, on the line',
-              bool(ON_LINE.search(g)), g[-600:])
-
-        print('2. a standoff in the middle: the seeds take the turns in turn')
-        d, pile, intent = setup(td, 'middle', brief(h3=(53.0, 53.0)))
-        seats = []
-        for s in (0, 1):
-            r, out = place(d, pile, intent, s)
-            seats.append(placed(f'seed {s}', r, out))
-            g = graded(out, intent)
-            check(f'seed {s}: H3 at its length, on the line',
-                  bool(ON_LINE.search(g)), g[-600:])
-        check('the two seeds seat J6 at two different turns, the next legal one each',
-              None not in seats and seats[0][2] != seats[1][2] and seats[0][4] > 1
-              and [t[3] for t in seats] == [1, 2], f'{seats}')
-
-        print('3. two fixed standoffs the cover cannot both reach: refused')
-        d, pile, intent = setup(td, 'disagree', brief(standoffs=(
-            {'ref': 'H3', 'length_mm': 15.95}, {'ref': 'H4', 'length_mm': 15.95})))
-        r, _out = place(d, pile, intent, 0)
-        check('place_simple refuses before placing, naming the cover',
-              r.returncode == 2 and 'the cover on J6 holds it to H3, H4' in r.stderr
-              and 'its standoffs disagree at every quarter turn' in r.stderr,
-              f'rc {r.returncode}: {r.stderr[-400:]}')
+        for row in rows:
+            row(td)
     finally:
         shutil.rmtree(td, ignore_errors=True)
     if failures:

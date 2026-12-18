@@ -385,7 +385,9 @@ class Rule:
     # (parse_condition(courtyards=True)) when they are all it does not read.
     # `unsupported` stays set: only an item whose `courtyards` were measured
     # (check_drc's vias, and #1832 its tracks and pads) is resolved against
-    # it, by position. No routing step measures one, so none reads the rule.
+    # it, by position. The routing steps read a clearance / track_width rule
+    # of this kind as a region (`area_clearance.courtyard_eligible`), which
+    # sets `honoured`; they read no other kind.
     courtyard_condition: object = None
     # #1843: a clearance / track_width / hole_clearance rule's condition
     # parsed WITH its rule-area predicates (parse_condition(areas=True)) when
@@ -1744,7 +1746,11 @@ def _call(node, a, b, layer, ctx=None):
         return (len(args) == 1 and it.footprint_ref is not None
                 and _footprint_named(args[0], it.footprint_ref, it.footprint_lib))
     if fn == 'memberofgroup':
-        return bool(args) and args[0] in it.groups
+        # the group's name by wxString::Matches, an enclosing group's too
+        # (measured on kicad-cli 10.0.6: 'E*' binds a track of group 'ESC',
+        # and a track of a group nested in 'ESC'; RuleItem.groups holds the
+        # enclosing groups' names, kicad_parser.extract_copper_groups)
+        return bool(args) and any(_wx_matches(args[0], g) for g in it.groups)
     if fn == 'indiffpair':
         return bool(args) and _in_diff_pair(it, args[0], ctx)
     raise Unsupported(f"predicate {fn}()")
@@ -2084,6 +2090,9 @@ class DesignRules:
     fab_floor: Dict[str, float] = field(default_factory=dict)      # fab_tiers FLOOR_KEYS dict, or {}
     cli: Dict[str, float] = field(default_factory=dict)           # explicit CLI sizes by kind
     groups: Dict[str, FrozenSet[str]] = field(default_factory=dict)  # footprint ref -> group names
+    # a track's or a via's uuid -> the groups it belongs to (kicad_parser.
+    # extract_copper_groups: its own group's name and every enclosing one's)
+    copper_groups: Dict[str, FrozenSet[str]] = field(default_factory=dict)
     source: str = ''
     dru_path: str = ''
     notes: List[str] = field(default_factory=list)
@@ -2125,6 +2134,7 @@ class DesignRules:
         dr.net_names = {nid: n.name for nid, n in (getattr(pcb_data, 'nets', None) or {}).items()
                         if getattr(n, 'name', None)}
         dr.groups = _groups_by_ref(pcb_data)
+        dr.copper_groups = dict(getattr(pcb_data, 'copper_groups', None) or {})
         dr.footprint_ids = _footprint_ids(pcb_data)
         if path:
             dr._load_project_file(os.path.splitext(path)[0] + '.kicad_pro', path)
@@ -2727,12 +2737,15 @@ class DesignRules:
             by_layer = {}
         return self.draw_size('track_width', net_id), by_layer
 
-    def clamp_track_width(self, net_id: int, layer: str, width: float) -> float:
+    def clamp_track_width(self, net_id: int, layer: str, width: float,
+                          diff_pair: Optional[str] = None) -> float:
         """An explicit track ``width`` (the PNS 'custom size') for ``net_id`` on
         ``layer``, clamped into the window of the rule that binds it there:
-        down to the rule's max, and up only to a CUSTOM rule's min (#2014)."""
+        down to the rule's max, and up only to a CUSTOM rule's min (#2014).
+        ``diff_pair`` as in `draw_size`."""
         c = self.resolve_for_copper(
-            'track_width', self.item_for_net(net_id, 'track', layer), None, layer)
+            'track_width', self.item_for_net(net_id, 'track', layer, diff_pair=diff_pair),
+            None, layer)
         if c.min_rule is not None and c.min is not None and width < c.min:
             width = c.min
         if c.max is not None and width > c.max:
@@ -2816,12 +2829,23 @@ class DesignRules:
             from geometry_utils import via_copper_layers
             facts['other_layers'] = frozenset(
                 via_copper_layers(via, self.copper_layers))
+        g = self._groups_of(via)
+        if g:
+            facts['groups'] = g
         item = self.item_for_net(int(getattr(via, 'net_id', 0) or 0), 'via', **facts)
         item = self._in_areas(item, lambda idx: idx.of_via(via, self.copper_layers))
         if courtyards is None:
             return item
         return replace(item, courtyards=courtyards.of_disc(
             float(via.x), float(via.y), float(via.size) / 2.0))
+
+    def _groups_of(self, item) -> FrozenSet[str]:
+        """The KiCad groups a track or a via of the board is a member of, by
+        its uuid (`copper_groups`): what memberOfGroup() reads of it."""
+        if not self.copper_groups:
+            return frozenset()
+        u = getattr(item, 'uuid', '') or ''
+        return self.copper_groups.get(u.lower(), frozenset()) if u else frozenset()
 
     def via_laser_drilled(self, via) -> bool:
         """#1844: the via is typed micro and joins two adjacent copper
@@ -2836,9 +2860,10 @@ class DesignRules:
         """#1832: `via_item`'s twin for a track segment on its own layer
         (a footprint's graphic copper is typed 'graphic'); with
         ``courtyards``, the courtyards its capsule overlaps measured."""
+        g = self._groups_of(seg)
         item = self.item_for_net(int(getattr(seg, 'net_id', 0) or 0),
                                  'graphic' if getattr(seg, 'graphic', False) else 'track',
-                                 getattr(seg, 'layer', None))
+                                 getattr(seg, 'layer', None), **({'groups': g} if g else {}))
         item = self._in_areas(item, lambda idx: idx.of_track(seg))
         if courtyards is None:
             return item
@@ -3539,6 +3564,104 @@ def edge_rule_grade_lines(rows) -> List[str]:
     return out
 
 
+_HOLD_SAID = set()
+
+
+def hold_fanout_nets(pcb_data, footprint, net_filter, width, tool='fanout'):
+    """A fanout draws every escape at one ``width``: the fan-out's net filter
+    ``net_filter`` with each net of ``footprint``'s pads left out whose custom
+    rule (the board's .kicad_dru) sets a track_width minimum above it on a
+    copper layer -- the route step joins those pads at the net's own width --
+    and {net name: (minimum, rule)} of the nets left out, printed. The filter
+    comes back unchanged on a board with no rules file."""
+    path = getattr(pcb_data, 'source_path', '') or ''
+    if not path or not os.path.isfile(os.path.splitext(path)[0] + '.kicad_dru'):
+        return net_filter, {}
+    from net_queries import matches_net_filter, board_net_names
+    copper = list(getattr(pcb_data.board_info, 'copper_layers', None) or ())
+    try:
+        dr = DesignRules.from_project(pcb_data, path, copper_layers=copper)
+    except Exception:                                           # noqa: BLE001
+        return net_filter, {}
+    names = board_net_names(pcb_data)
+    held = {}
+    for pad in footprint.pads:
+        nid, name = getattr(pad, 'net_id', 0) or 0, getattr(pad, 'net_name', '') or ''
+        if not nid or not name or name in held or name.startswith('!'):
+            continue
+        if net_filter and not matches_net_filter(name, net_filter, names):
+            continue
+        best = None
+        for layer in copper:
+            c = dr.resolve('track_width', dr.item_for_net(nid, 'track', layer), None, layer)
+            v = c.kicad_min if c.fab_bound else c.min
+            if c.min_rule is not None and v and v > width + 1e-9 and (best is None or v > best[0]):
+                best = (float(v), c.min_rule)
+        if best:
+            held[name] = best
+    if not held:
+        return net_filter, {}
+    esc = lambda n: n.replace('[', '[[]').replace('*', '[*]').replace('?', '[?]')
+    by_rule = {}
+    for n, (v, r) in held.items():
+        by_rule.setdefault((r, v), []).append(n)
+    for (r, v), nets in sorted(by_rule.items()):
+        said = (tool, r, round(v, 4), round(width, 4), tuple(sorted(nets)))
+        if said in _HOLD_SAID:
+            continue                  # (a rescue re-fans the part per net: said once)
+        _HOLD_SAID.add(said)
+        print(f"  {tool}: .kicad_dru rule '{r}' (track_width min {v:g} mm) is above the "
+              f"{width:g} mm this fanout draws: {len(nets)} net(s) left to the route step, "
+              f"which joins them at their own width: {', '.join(sorted(nets)[:8])}"
+              + (' ...' if len(nets) > 8 else ''))
+    return list(net_filter or ['*']) + ['!' + esc(n) for n in sorted(held)], held
+
+
+def held_open_rows(config, pcb_data, net_ids, echo: bool = True) -> List[dict]:
+    """The custom rules (the board's .kicad_dru) a step held its descents at,
+    for the nets it left open (``net_ids``): one row per rule, ``{rule,
+    kind, min, nets}`` -- a track_width minimum above the fab tier's
+    narrowest track, a via_diameter / hole_size minimum above its smallest
+    via -- printed one line per set of open nets. A Board Setup minimum or a
+    net class is not a custom rule and is not named. [] without one."""
+    rules = getattr(config, 'rules', None)
+    if rules is None or not getattr(rules, 'rules', None) or not net_ids:
+        return []
+    try:
+        from fab_tiers import fab_floor_min
+        deep = fab_floor_min(len(getattr(pcb_data.board_info, 'copper_layers', None) or ()) or 2)
+    except Exception:                                           # noqa: BLE001
+        return []
+    names = {i: n.name for i, n in pcb_data.nets.items()}
+    rows = {}
+    for nid in sorted(set(net_ids)):
+        tw, rule = config.custom_track_min(nid) if hasattr(config, 'custom_track_min') else (None, None)
+        if tw and tw > deep.get('track_width', 0.0) + 1e-9:
+            rows.setdefault((rule, 'track_width', round(tw, 4)), []).append(names.get(nid, str(nid)))
+        item = rules.item_for_net(nid, 'via')
+        for kind, deep_key in (('via_diameter', 'via_diameter'), ('hole_size', 'via_drill')):
+            c = rules.resolve_for_copper(kind, item, None, None)
+            v = c.kicad_min if c.fab_bound else c.min
+            if c.min_rule is not None and v and v > deep.get(deep_key, 0.0) + 1e-9:
+                rows.setdefault((c.min_rule, kind, round(v, 4)), []).append(names.get(nid, str(nid)))
+        # #1853: the hole_clearance rules every via and track of the step held
+        for r, _ast, mn in (getattr(getattr(config, 'hole_rules', None), 'walk', None) or ()):
+            rows.setdefault((r.name, 'hole_clearance', round(mn, 4)), []).append(
+                names.get(nid, str(nid)))
+    out = [{'rule': r, 'kind': k, 'min': v, 'nets': sorted(n)}
+           for (r, k, v), n in sorted(rows.items(), key=lambda kv: (str(kv[0][0]), kv[0][1]))]
+    by_nets = {}                      # one line per set of open nets
+    for row in out:
+        by_nets.setdefault(tuple(row['nets']), []).append(
+            f"'{row['rule']}' ({row['kind']} min {row['min']:g} mm)")
+    for nets, said in (by_nets.items() if echo else ()):
+        one = len(said) == 1
+        print(f"  .kicad_dru rule{'' if one else 's'} {', '.join(said)} held: "
+              f"{len(nets)} open net(s) not taken below {'it' if one else 'them'}: "
+              + ', '.join(nets[:8]) + (' ...' if len(nets) > 8 else ''))
+    return out
+
+
 def disclose_step_rules(rules, pcb_data, results, board_path: Optional[str] = None,
                         echo: bool = True) -> dict:
     """The rule grades of one routing step's own copper, printed per rule and
@@ -3713,6 +3836,27 @@ def _courtyard_confines(node) -> bool:
             return false_without(n[1])
         return False
     return false_without(node)
+
+
+def courtyard_scope(node) -> Optional[List[Tuple[str, Optional[str]]]]:
+    """The (footprint pattern, side) of each term of a `courtyard_condition`
+    that is one courtyard predicate on A or an OR of them, in order; None for
+    any other condition. ``side`` is the predicate's (`_COURTYARD_FUNCS`):
+    None, 'front' or 'back'. Such a rule binds an item by where it stands and
+    by nothing else, so it is a region: the courtyards it names."""
+    if not isinstance(node, tuple) or not node:
+        return None
+    if node[0] == 'courtyard':
+        return [(node[3], node[2])] if node[1] == 'A' else None
+    if node[0] == 'or':
+        out: List[Tuple[str, Optional[str]]] = []
+        for part in node[1:]:
+            got = courtyard_scope(part)
+            if got is None:
+                return None
+            out += [g for g in got if g not in out]
+        return out or None
+    return None
 
 
 def _courtyard_negated(node, odd: bool = False) -> bool:
@@ -3909,6 +4053,14 @@ class CourtyardIndex:
                 g = geom if abs(rot) < 0.01 else affinity.rotate(geom, -rot, origin=(0, 0))
                 g = affinity.translate(g, fp.x, fp.y)
                 self.parts.append((ref, lib, 'front' if side == own else 'back', g, g.bounds))
+
+    def outlines(self, pattern: str, side: Optional[str] = None) -> List[tuple]:
+        """(reference, side, outline) of each courtyard a predicate on
+        ``pattern`` reads (``side`` None: both of the part's), in board
+        coordinates, in a stable order (a part's own-side courtyard first)."""
+        return sorted(((ref, s, g) for ref, lib, s, g, _b in self.parts
+                       if (side is None or side == s) and _footprint_named(pattern, ref, lib)),
+                      key=lambda t: (str(t[0]), t[1] != 'front'))
 
     def of_disc(self, x: float, y: float, r: float) -> FrozenSet[Tuple[str, Optional[str], str]]:
         """The courtyards a disc of radius ``r`` at (x, y) overlaps (a
@@ -4333,12 +4485,16 @@ def _install_rule_floors(config, rules, pcb_data) -> None:
 
 
 def install_design_rules(config, input_file, pcb_data=None, *, fab_floor=None,
-                         cli=None, board=None, net_keepouts=False):
+                         cli=None, board=None, net_keepouts=False, honour_areas=False):
     """Build the board's DesignRules and attach it as ``config.rules``. The
     .kicad_dru / .kicad_pro are discovered beside ``input_file`` (else
     ``pcb_data.source_path``), the same way install_layer_clearances does.
     Prints the unsupported-rule report once per (board, rules). Never raises
-    into the engine: a failure leaves ``config.rules`` at None with a note."""
+    into the engine: a failure leaves ``config.rules`` at None with a note.
+    ``honour_areas``: the caller holds the rule regions without stamping the
+    net-filtered keep-outs (the QFN lattice, which floors its one clearance
+    and width at them), so the report names the area rules as the route
+    steps do (`area_clearance.mark_honoured`). It changes the report only."""
     try:
         path = input_file or getattr(pcb_data, 'source_path', '') or ''
         if board is not None:
@@ -4386,10 +4542,11 @@ def install_design_rules(config, input_file, pcb_data=None, *, fab_floor=None,
                 config.edge_floors, pcb_data)
         except Exception as e:                                 # noqa: BLE001
             rules.notes.append(f"per-net edge bands not derived ({e})")
-    if net_keepouts and pcb_data is not None:
+    if (net_keepouts or honour_areas) and pcb_data is not None:
         # #1843: and the clearance rules scoped by a rule area
         from area_clearance import mark_honoured
         mark_honoured(rules, pcb_data, config)
+    if net_keepouts and pcb_data is not None:
         # #1116: no via in an edge connector's contact finger, and #2022:
         # no copper in its finger strip but a finger's own entry
         try:

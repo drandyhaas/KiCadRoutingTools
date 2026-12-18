@@ -374,17 +374,26 @@ def test_attach_none_clears_a_previous_run():
 
 
 def test_window_cells_do_not_leak_to_the_whole_board():
-    """A rescue window is a shallow copy sharing the whole board's cell cache;
-    its clipped raster must not be served to a whole-board route."""
+    """A rescue window is a shallow copy of the whole board; its clipped raster
+    must not be served to a whole-board route, and it is kept in the window's
+    own cache, so it goes with the window rather than staying on the board
+    for every window the run opens."""
     from plane_pad_tap import make_local_window
     pcb, _, _ = _board_ids()
     nk.attach(pcb, [_region(D8_BOX, {"Net-(D8-A)"})])
-    window = make_local_window(pcb, 150.6, 77.45, 0.6)
-    assert window.__dict__.get('_net_keepout_cells') is pcb._net_keepout_cells, (
-        "precondition: the window shares the board's cache dict")
-    w_cells, _ = nk._cells_for(window, (0,), _cfg())
     b_cells, _ = nk._cells_for(pcb, (0,), _cfg())
+    on_board = set(pcb._net_keepout_cells)
+    window = make_local_window(pcb, 150.6, 77.45, 0.6)
+    w_cells, _ = nk._cells_for(window, (0,), _cfg())
     assert 0 < len(w_cells) < len(b_cells), (len(w_cells), len(b_cells))
+    assert window.__dict__.get('_net_keepout_cells') is not pcb._net_keepout_cells, (
+        "the window keeps its own cell cache")
+    assert set(pcb._net_keepout_cells) == on_board, (
+        "the window's clipped cells stay off the board's cache",
+        set(pcb._net_keepout_cells) - on_board)
+    again, _ = nk._cells_for(pcb, (0,), _cfg())
+    assert (again == b_cells).all() and again.shape == b_cells.shape, (
+        "the board still gets its whole raster")
 
 
 def test_diff_pair_paths_stamp_their_maps():

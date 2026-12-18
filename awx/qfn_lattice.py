@@ -23,9 +23,17 @@ Setup minimums no higher. --cap-room: each decoupling cap's pad (a poured net's,
 lattice) keeps its nearest via site and the way to it from every lane (lattice_qfn.CAP_ROOM; off by default).
 
 A differential pair whose two pins stand side by side on a face is laid as one unit (lattice_qfn.PAIRS): its legs
-together, out side by side on one layer in the order its destination asks, at its net class's width and gap; between
+together, out side by side on one layer in the order its destination asks -- the layer of its two destination pads
+where they stand on one, of a part with no lattice of its own --, at the step's track and clearance; between
 two parts, the first keeps round after round whether the pair's legs cross there, as the round before made the two
-agree. Each part's pairs are reported (`pairs`), with why where one is not laid as a pair.
+agree. Each part's pairs are reported (`pairs`), with why where one is not laid as a pair. That is the pair's PLAN --
+every other lane is laid round it --, and the pair is LEFT TO THE ROUTE (leave_pairs_to_route): its copper is each
+leg's stub alone, out of its pad on the pads' layer along its pin's way out, no via, the legs in their pins' order,
+the two cut FLUSH -- at one depth, the shorter leg's straight start (each leg cut at its first bend), never inside the
+pads (_flush) -- but a pair whose legs must cross, each leg cut at its own first bend; and the route after couples it
+from there, its hand and its destination's layer included (its record: 'drawn' 'stubs', 'stub_mm' the depth past the
+pads' middle). The one pair kept as laid is one dived with its vias side by side, its legs not crossing, its
+destination not standing in front of it on the pads' layer (lattice_qfn.PAIR_FRONT_FLAT: such a pair is held flat).
 
 The output carries every lane's copper and the supply copper (the supply pins' vias and straps, the rails' ways). A
 via the lattice lays in a pad or a paste opening of its net is declared filled and capped (IPC-4761 Type VII,
@@ -37,9 +45,11 @@ Opt-in: no chain step runs it.
 """
 KRT_TOOL = {'scope': [], 'kind': 'actor'}   # a research tool (awx), catalogued, shown at no door
 import argparse
+import collections
 import contextlib
 import io
 import json
+import math
 import os
 import sys
 import tempfile
@@ -109,6 +119,8 @@ def draw(Q, rules, cu):
         r = R.routes.get(nm_)
         if r is None:
             continue
+        if Q.rail_stops(nm_):
+            continue            # (a power rail's way with no via, short of its net's pads, stops at its pad: RAIL_VIA)
         st = R.pad_stub(pad_)
         if st is not None:
             tracks.append({'start': st[0], 'end': st[1], 'width': w_, 'layer': R.pad_layer, 'net_id': net})
@@ -128,22 +140,32 @@ def draw(Q, rules, cu):
         if r['via'] is not None:
             q = R.xy(r['via'])
             vias.append({'x': q[0], 'y': q[1], 'size': rules['via_size'], 'drill': rules['via_drill'], 'layers': [cu[0], cu[-1]], 'net_id': net})
+    # (a pin served on the pads' layer -- lattice_qfn.FRONT_FLAT: its straight start alone, out of its pad, as far as
+    # the pin's start runs (QfnArray's keep_seg) and the board leaves a track room on the pads' layer)
+    for k in getattr(Q, 'flat', ()):
+        for seg in Q.flat_stub(k):
+            tracks.append({'start': seg[0], 'end': seg[1], 'width': rules['fan_track'], 'layer': R.pad_layer, 'net_id': Q.nid[k]})
     st_, sv_, _left = FL.supply_copper(R, rules)
     return {'tracks': tracks + st_, 'vias': vias + sv_}
 
 
-def lay_part(board, ref, rules, partners=None, ends=None, plan=False, cap_room=False, log=print, cross=None):
-    """part `ref`'s lattice laid on `board` (a file): (its report, its copper). `cross` {(P net, N net): whether the
-    pair's legs cross here} (lattice_qfn.QfnLanes')"""
+def lay_part(board, ref, rules, partners=None, ends=None, plan=False, cap_room=False, log=print, cross=None, only=None, box=None,
+             held_tracks=(), progress=None):
+    """part `ref`'s lattice laid on `board` (a file, or the board parsed -- read, never changed): (its report, its
+    copper). `cross` {(P net, N net): whether the pair's legs cross here} (lattice_qfn.QfnLanes'). `only` (pad numbers)
+    and `box`: those pins' lanes alone, the board carrying the part's other copper laid by an earlier lattice inside
+    `box` (its report's) -- QfnLanes' HELD; that copper's tracks `held_tracks` (Segments, not on the board).
+    `progress`: progress(fraction done, stage, detail) as it lays (QfnLanes' PROGRESS), or None"""
     import lattice_qfn as LQ
-    pcb = _quiet_parse(board)
+    pcb = _quiet_parse(board) if isinstance(board, str) else board
     cu = list(pcb.board_info.copper_layers)
     t0 = time.time()
     was = (LQ.PLAN_TARGETS, LQ.CAP_ROOM)
     LQ.PLAN_TARGETS, LQ.CAP_ROOM = (1 if plan else 0), (1 if cap_room else 0)
     try:
         Q = LQ.QfnLanes(pcb, ref, cu, rules, partners=set(partners) if partners else None,
-                        ends={k: tuple(v) for k, v in ends.items()} if ends else None, log=log, cross=cross)
+                        ends={k: tuple(v) for k, v in ends.items()} if ends else None, log=log, cross=cross, only=only, box=box,
+                        held_tracks=held_tracks, progress=progress)
         worth = Q.solve()
         g = Q.grade()
     finally:
@@ -152,13 +174,153 @@ def lay_part(board, ref, rules, partners=None, ends=None, plan=False, cap_room=F
     rep = dict(lanes=len(Q.lanes), no_way=g['no_way'], vias=g['vias'], changes=g['changes'], cross=g['cross'],
                keepers=len(Q.keepers), planned=len(Q.place), start=Q.start, worth=list(worth), secs=round(time.time() - t0, 1),
                supply=dict(vias=g['supply']['vias'], served_by=g['supply']['served_by'], left=g['supply']['left']),
-               rails=dict(ways=len(R.others), laid=sum(1 for k_ in R.others if k_ in R.routes)), audit=len(g['audit']),
+               rails=dict(ways=len(R.others), laid=sum(1 for k_ in R.others if k_ in R.routes),
+                          stopped=sorted(R.others[k_][1][0].pad_number for k_ in R.others if Q.rail_stops(k_))),
+               flat=sorted(Q.pad[k].pad_number for k in Q.flat), audit=len(g['audit']),
                exits={k: [R.routes[Q.name[k]]['exit'][0], *R.xy(R.routes[Q.name[k]]['exit'][1]), R.routes[Q.name[k]]['via'] is not None,
                           R.face_of[R.routes[Q.name[k]]['exit'][1]]] for k in Q.lanes if Q.name[k] in R.routes},
-               box=[*R.xy((0, 0)), *R.xy((R.ni - 1, R.nj - 1))])
+               box=[*R.xy((0, 0)), *R.xy((R.ni - 1, R.nj - 1))], pins={k: Q.pad[k].pad_number for k in Q.lanes})
     if g.get('pairs'):
         rep['pairs'] = g['pairs']
+        rep['legs'] = Q.legs()
+    if R.exits:
+        # (the pins of other parts whose exits the lattice kept clear: lattice_array.facing_exits)
+        rep['facing'] = sorted(f'{e_[2]}.{e_[3]}' for e_ in R.exits)
+    if getattr(R, 'room_faces', None):
+        # (the faces whose boundary stands at the room in front, not at their fan's depth: {face: [fan, boundary] mm})
+        rep['room_faces'] = {f: list(v) for f, v in R.room_faces.items()}
     return rep, draw(Q, rules, cu)
+
+
+def kept_as_laid(v):
+    """a pair (its lay_part record `v`) whose copper is kept as the lattice laid it: laid together, both legs diving by
+    vias side by side, its legs not crossing, its destination not in front of it on the pads' layer (lattice_qfn
+    PAIR_FRONT_FLAT: the route reaches that with no via) -- every other pair is left to the route (leave_pairs_to_route)"""
+    return bool(v.get('together') and v.get('vias') == 'side by side' and not v.get('crossed') and not v.get('legs_cross')
+                and not v.get('dest_in_front'))
+
+
+def leave_pairs_to_route(rep, cop):
+    """A PAIR LEFT TO THE ROUTE: the lattice lays each pair's whole way -- every other lane laid round it -- but its
+    copper is each leg's STUB alone: from its pad straight out along its pin's way out of the part, on the pads' layer,
+    as far as its straight start reaches (lattice_qfn.QfnLanes.legs) and no further than the leg's first bend
+    (_stub_of), the two then cut flush, at one depth (_flush; a pair whose legs must cross keeps each leg's own first
+    bend), no via, so the two leave the part in their pins' order, side by side, their ends abreast, and the route
+    after couples them from there, the hand and the layer its destination asks included. The one pair kept as laid is
+    one the lattice took down with its vias side by side, its legs not crossing (kept_as_laid). `rep`, `cop`: a part's
+    lay_part report and copper. Returns (copper, the pairs left to the route); each such pair's record says so ('drawn':
+    'stubs', its left_to_route, and 'stub_mm' the stubs' common depth past the pads' middle)."""
+    legs = rep.get('legs') or {}
+    pairs = rep.get('pairs') or {}
+    cut, left = {}, []
+    for nm_, v in sorted(pairs.items()):
+        nets = v.get('nets') or []
+        if len(nets) != 2 or any(k not in legs for k in nets) or kept_as_laid(v):
+            continue
+        cut[nm_] = [legs[k] for k in nets]
+        left.append(nm_)
+        v['drawn'] = 'stubs'
+        v['left_to_route'] = list(dict.fromkeys(list(v.get('left_to_route') or []) + ['the coupled route from its pins']))
+    if not cut:
+        return cop, left
+    gone = {leg['net_id'] for two in cut.values() for leg in two}
+    tracks = [t_ for t_ in cop['tracks'] if t_['net_id'] not in gone]
+    vias = [v_ for v_ in cop['vias'] if v_['net_id'] not in gone]
+    flush = {}
+    for nm_, two in cut.items():
+        straight = [_stub_of([t_ for t_ in cop['tracks'] if t_['net_id'] == leg['net_id']], leg) for leg in two]
+        if pairs[nm_].get('crossed') or pairs[nm_].get('legs_cross'):
+            # (A PAIR WHOSE LEGS MUST CROSS -- its pins stand the other way round from its destination -- keeps each
+            # leg cut at its own first bend: there the lattice began the crossing the route after must make)
+            flush[nm_] = (straight, None)
+            continue
+        flush[nm_] = _flush(straight, two)
+    for nm_, (stubs, depth) in flush.items():
+        for st in stubs:
+            tracks += st
+        if depth is not None:
+            pairs[nm_]['stub_mm'] = depth
+    return {'tracks': tracks, 'vias': vias}, left
+
+
+def _flush(stubs, two):
+    """THE TWO STUBS OF A PAIR LEFT TO THE ROUTE, FLUSH: `stubs` the two legs' straight starts (_stub_of), `two` their
+    legs (lattice_qfn.QfnLanes.legs). Each leg is cut at its own first bend, and the two bend at different depths --
+    kept so, the two ends stood staggered, the line between them slanted off square to the pins' way out, and the
+    route after, which reads the pair's hand and launches its legs from the two ends, read a hand the pins do not have
+    or laid one leg across the tip of the other's longer stub. So both are cut at ONE depth along the pins' way out:
+    the shorter of the two straight starts' reach -- each is the lattice's own copper, cleared, cut shorter --, but
+    never inside the pads: where that depth falls short of the pads' own copper (a leg bending at its pad), both run on
+    to the pads' outer edge, a track there lying wholly in its own pad, so cleared by it. Two legs on different faces
+    (a corner pair) are cut at one length along their own ways out. Returns (the two stubs, each one straight track
+    from its pad's middle, none where its length is nought; the common depth past the pads' middle, mm, or None where
+    a leg has no stub and no width to give it one)"""
+    a, b = two
+    da, db = a['dir'], b['dir']
+    same = abs(da[0] * db[0] + da[1] * db[1] - 1.0) < 1e-6
+    widths = [st[0]['width'] for st in stubs if st]
+    if not widths:
+        return stubs, None
+    w = min(widths)
+
+    def run(st):
+        return sum(math.hypot(t_['end'][0] - t_['start'][0], t_['end'][1] - t_['start'][1]) for t_ in st)
+
+    def base(leg):
+        # (where the leg's pad's middle stands along the pins' way out -- along its own where the two ways differ)
+        return leg['pad'][0] * da[0] + leg['pad'][1] * da[1] if same else 0.0
+    depth = min(base(leg) + run(st) for leg, st in zip(two, stubs))
+    if all(leg.get('pad_out') is not None and (leg.get('pad_across') or 0.0) >= w - 1e-9 for leg in two):
+        # (the pads' outer edge, a track's half width in: no shorter than it, the stub a track inside its own pad)
+        depth = max(depth, min(base(leg) + leg["pad_out"] - w / 2 for leg in two))
+    out = []
+    for leg, st in zip(two, stubs):
+        ln = depth - base(leg)
+        if ln <= 1e-6:
+            out.append([])
+            continue
+        tpl = dict(st[0]) if st else dict(net_id=leg['net_id'], layer=leg['layer'], width=w)
+        px, py = leg['pad']
+        dx, dy = leg['dir']
+        out.append([dict(tpl, start=(px, py), end=(round(px + ln * dx, 6), round(py + ln * dy, 6)))])
+    return out, round(depth - min(base(leg) for leg in two), 6)
+
+
+def _stub_of(tracks, leg):
+    """leg `leg`'s stub out of its tracks: from its pad's middle along the tracks on the pads' layer, `reach` of them,
+    the track that passes it cut there -- and none past the first that leaves the pin's way out (`dir`): the stub is the
+    leg's straight start, cut at its first bend. A leg laid apart from its mate, or one that turns to cross it, bends
+    inside its stub's reach: kept past the bend, the two ends stood mid-turn, the one leg heading across the other's
+    line, and the route after read the pair's hand from those ends and could not attach its legs to them"""
+    def key(q):
+        return (round(q[0], 6), round(q[1], 6))
+    at = collections.defaultdict(list)
+    for t_ in tracks:
+        if t_['layer'] == leg['layer']:
+            at[key(t_['start'])].append(t_)
+            at[key(t_['end'])].append(t_)
+    out, seen, cur, run = [], set(), tuple(leg['pad']), 0.0
+    while run < leg['reach'] - 1e-9:
+        nxt = [t_ for t_ in at[key(cur)] if id(t_) not in seen]
+        if not nxt:
+            break
+        t_ = nxt[0]
+        seen.add(id(t_))
+        far = t_['end'] if key(t_['start']) == key(cur) else t_['start']
+        ln = math.hypot(far[0] - cur[0], far[1] - cur[1])
+        dx, dy = leg.get('dir') or (0.0, 0.0)
+        if ln > 1e-9 and (dx or dy) and (abs((far[0] - cur[0]) * dy - (far[1] - cur[1]) * dx) > 1e-6 * ln
+                                        or (far[0] - cur[0]) * dx + (far[1] - cur[1]) * dy <= 0.0):
+            # (the leg's first bend: off its pin's way out of the part)
+            break
+        if run + ln > leg['reach'] + 1e-9:
+            f = (leg['reach'] - run) / ln
+            far = (cur[0] + f * (far[0] - cur[0]), cur[1] + f * (far[1] - cur[1]))
+            ln = leg['reach'] - run
+        out.append(dict(t_, start=tuple(cur), end=tuple(far)))
+        run += ln
+        cur = tuple(far)
+    return out
 
 
 def compose(board, out, coppers, net_names):
@@ -262,6 +424,10 @@ def main(argv=None):
     print(f'QFN lattice: {", ".join(parts)} -- clearance {sizes["clearance"]} track {sizes["track_width"]} via {sizes["via_diameter"]}/'
           f'{sizes["via_drill"]} grid {grid}; {rounds} round(s); escalation {a.escalation}' + (f' ({len(rungs)} rung(s))' if rungs else ''), flush=True)
     rep, cop, used = {}, {}, {}
+    # (PROGRESS: with the KICAD_PROGRESS_LINES knob -- the Fanout tab's lattice child sets it -- the run as KRT_PROGRESS
+    # lines, one rising fraction, a share each round of each part: progress_stages)
+    from progress_stages import Stages, line_callback
+    prog = Stages(line_callback(), prefix='QFN lattice: ')
     # (A PAIR BETWEEN PARTS, WHERE ITS LEGS CROSS: a pair whose pins stand the other way round at its two parts crosses
     # in one of them. The first part keeps, round after round, what the round before made agree -- its legs crossing
     # there or not, as the partner laid after it took them; else it reads the order off the partner's exits again)
@@ -276,14 +442,18 @@ def main(argv=None):
                 partners = [r for r in parts if r != ref] or None
                 ends = {k: [r, e[1], e[2], e[0], e[4]] for r in others for k, e in rep[r]['exits'].items()} or None
                 cross = held if ref == parts[0] else None
+                j_ = rnd * len(parts) + parts.index(ref)
+                sp = prog.span(j_ / (rounds * len(parts)), (j_ + 1) / (rounds * len(parts)), f'round {rnd + 1}/{rounds}, {ref}: ')
                 got = lay_part(inp, ref, lattice_rules(sizes, grid, board_rules), partners, ends, plan=ref == parts[0],
-                               cap_room=a.cap_room, log=lambda *_a, **_k: None, cross=cross)
+                               cap_room=a.cap_room, log=lambda *_a, **_k: None, cross=cross,
+                               progress=sp.span(0.0, 0.8 if rungs else 1.0, 'lattice ').report)
                 used.pop(ref, None)
                 if rungs and got[0]['no_way']:
-                    for r_ in rungs:
+                    for i_, r_ in enumerate(rungs):
                         sz = {q: min(sizes[q], r_[q]) for q in SIZE_KEYS}
                         g2 = lay_part(inp, ref, lattice_rules(sz, grid, board_rules, handoff=sizes['clearance'] + sizes['track_width']),
-                                      partners, ends, plan=ref == parts[0], cap_room=a.cap_room, log=lambda *_a, **_k: None, cross=cross)
+                                      partners, ends, plan=ref == parts[0], cap_room=a.cap_room, log=lambda *_a, **_k: None, cross=cross,
+                                      progress=sp.span(0.8, 1.0).creep(f'rung {i_ + 1}/{len(rungs)}: ').report)
                         if len(g2[0]['no_way']) < len(got[0]['no_way']):
                             got, used[ref] = g2, sz
                         if not got[0]['no_way']:
@@ -299,6 +469,9 @@ def main(argv=None):
                     oth = [rep[o]['pairs'][nm_] for o in parts[1:] if nm_ in (rep[o].get('pairs') or {})]
                     if 'legs_cross' in v and oth and all(o_.get('ok') and 'legs_cross' in o_ for o_ in oth):
                         held[tuple(v['nets'])] = v['legs_cross']
+        # ---- the pairs left to the route: each part's pair copper its legs' stubs (leave_pairs_to_route)
+        for ref in parts:
+            cop[ref], _left = leave_pairs_to_route(rep[ref], cop[ref])
         # ---- the output: every part's copper on the input board, the vias in solder declared, the siblings carried
         tr, vi = [], []
         for ref in parts:
@@ -315,7 +488,8 @@ def main(argv=None):
         print(f'QFN_LATTICE {ref}: lanes {r_["lanes"]} out {r_["lanes"] - len(r_["no_way"])} no_way {len(r_["no_way"])} vias {r_["vias"]} '
               f'changes {r_["changes"]} cross {r_["cross"]} supply_vias {r_["supply"]["vias"]} rails {r_["rails"]["laid"]}/{r_["rails"]["ways"]} '
               f'audit {r_["audit"]}' + (f' escalated {used[ref]}' if ref in used else '') + (f' NO WAY {r_["no_way"]}' if r_['no_way'] else '')
-              + (f' pairs {sum(1 for v in r_["pairs"].values() if v.get("ok") and v.get("together"))}/{len(r_["pairs"])} as pairs' if r_.get('pairs') else ''),
+              + (f' pairs {sum(1 for v in r_["pairs"].values() if v.get("ok") and v.get("together"))}/{len(r_["pairs"])} as pairs' if r_.get('pairs') else '')
+              + (f' left to the route {sum(1 for v in r_["pairs"].values() if v.get("drawn") == "stubs")}' if r_.get('pairs') else ''),
               flush=True)
         for nm_, v in sorted((r_.get('pairs') or {}).items()):
             if not (v.get('ok') and v.get('together')):

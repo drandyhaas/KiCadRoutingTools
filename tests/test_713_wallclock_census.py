@@ -116,7 +116,13 @@ REGISTRY = {
     'kicad_routing_plugin/gui_utils.py': (
         'throttle',
         'a 0.05 s UI repaint throttle so a fast per-ball burst costs a '
-        'bounded number of event-loop turns.'),
+        'bounded number of event-loop turns, and the stage clock: the seconds '
+        'a running tab\'s status line has been unchanged, shown after it.'),
+    'py_router/progress_stages.py': (
+        'throttle',
+        'a 0.25 s progress throttle: a clock decides only how often a stage\'s '
+        'report reaches the callback, or prints as a KRT_PROGRESS line; '
+        'nothing it reads reaches a routing decision.'),
 
     # --- records: a timestamp stored as data --------------------------------
     'py_placer/board_store.py': ('record', 'ledger row timestamp'),
@@ -183,6 +189,9 @@ REGISTRY = {
     'py_router/plan_together.py': (
         'reporting', "the plan's elapsed seconds in its round and summary lines and its "
         "record's `seconds`, which nothing compares"),
+    'py_router/qfn_fanout/lattice_method.py': (
+        'reporting', "a part's `secs` and `lattice_secs` on its QFN_FANOUT_PATH line and in "
+        "JSON_SUMMARY's fanout_paths; nothing compares them"),
     'py_router/leg_rip.py': ('reporting', 'per-rip ms print'),
     'py_router/net_rescue.py': ('reporting', "per-net timing and summary['time']"),
     'py_router/pour_guard.py': (

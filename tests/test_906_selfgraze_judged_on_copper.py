@@ -17,14 +17,17 @@ it stays out. Every routed pair the record leaves out is a row of
 
 Rows:
   1. end to end, the haasoscope test chain's fanned-out board
-     (`routed_output`), all 56 `*lvds*` pairs: the fallback really ran
-     (`[least self-graze; no clean layer]`, on three of them), both members
+     (`routed_output`), its 13 `*lvds_rx1_*` pairs on three of its layers
+     (F.Cu, In1.Cu, In2.Cu): the fallback really ran
+     (`[least self-graze; no clean layer]`, on two of them), both members
      of every such pair that shipped are recorded `diff-pair` (one that took
      it and then failed has nothing to record), and
      `unprotected_pairs` is []. (orangecrab_ext_pll's USB pair was the witness
      until #1441 corrected the coupled middle's search, which then finds that
-     pair a layer it couples on cleanly; the 13 `*lvds_rx1_*` pairs were,
-     until the #1055 polarity crossover routed most of them coupled.)
+     pair a layer it couples on cleanly; the 13 `*lvds_rx1_*` pairs on five
+     layers were, until the #1055 polarity crossover routed most of them
+     coupled; then all 56 `*lvds*` pairs on five layers, a 240 s route. On
+     three layers the bank alone is crowded enough, in 25 s.)
   2. unit: a pair result carrying `selfgraze` whose P and N tracks stand
      0.1 mm apart under a 0.25 mm clearance stays out, and is listed with
      the reason `self-graze fallback` and its shortfall count;
@@ -163,7 +166,7 @@ def units():
 
 
 def end_to_end():
-    print("1. haasoscope's lvds pairs through the self-graze fallback")
+    print("1. haasoscope's lvds_rx1 pairs through the self-graze fallback")
     import re
     from protected_nets import read_protected_nets, pro_path_for_board
     with tempfile.TemporaryDirectory() as td:
@@ -172,11 +175,11 @@ def end_to_end():
         check(PY + [tool('copy_board.py'), evidence(BOARD, 'the bundled board'), board],
               accept=True)
         r = check(PY + [tool('route_diff.py'), board, out,
-                        '--nets', '*lvds*', '--swappable-nets', '*lvds*',
+                        '--nets', '*lvds_rx1_*', '--swappable-nets', '*lvds_rx1_*',
                         '--impedance', '100', '--proximity-heuristic-factor', '0.0',
                         '--clearance', '0.1', '--via-size', '0.3', '--via-drill', '0.2',
                         '--track-width', '0.1',
-                        '--layers', 'F.Cu', 'In1.Cu', 'In2.Cu', 'In3.Cu', 'B.Cu',
+                        '--layers', 'F.Cu', 'In1.Cu', 'In2.Cu',
                         '--json-out', js], accept=True, timeout=1800)
         log = (r.stdout or '') + (r.stderr or '')
         fell, pair = [], None

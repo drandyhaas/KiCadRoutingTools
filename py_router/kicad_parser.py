@@ -24,7 +24,7 @@ from swig_compat import patch_swig_iterators as _patch_swig_iterators
 # only inside its functions), so importing it here cannot cycle.
 from paste_apertures import PasteAperture, build_paste_apertures, pad_has_copper
 from dataclasses import dataclass, field
-from typing import Dict, List, Sequence, Tuple, Optional
+from typing import Dict, FrozenSet, List, Sequence, Tuple, Optional
 from pathlib import Path
 
 # #795: KiCad's own `__iter__` for GetTracks()/GetDrawings() calls the py2
@@ -1238,6 +1238,14 @@ class PCBData:
     #: tracks and vias by uuid on BOTH parse paths; a branch that cannot be
     #: protected carries its `reason`.
     sense_branches: list = field(default_factory=list)
+    #: The KiCad groups each member item belongs to, by the item's uuid:
+    #: {uuid: frozenset of the names of its group and of every group that
+    #: group is nested in} (`extract_copper_groups`). What a rule's
+    #: `memberOfGroup()` reads of a track or a via, measured on kicad-cli
+    #: 10.0.6: the name matched as a wildcard pattern, an enclosing group's
+    #: name too. Read on BOTH parse paths from the board file's text; empty on
+    #: a board with no group.
+    copper_groups: Dict[str, FrozenSet[str]] = field(default_factory=dict)
 
     def net_tie_exempt_pad_ids(self, net_id: int):
         """id()s of pads whose keep-out copper of `net_id` may IGNORE.
@@ -5837,6 +5845,68 @@ def extract_groups(content: str, footprints: Dict[str, 'Footprint']) -> Dict[str
     return out
 
 
+_GROUP_HEAD_RE = re.compile(r'\(group\s+"((?:[^"\\]|\\.)*)"')
+_GROUP_ID_RE = re.compile(r'\((?:uuid|id)\s+"?([0-9a-fA-F-]{36})"?\s*\)')
+_UUID_RE = re.compile(r'"?([0-9a-fA-F-]{36})"?')
+
+
+def extract_copper_groups(content: str) -> Dict[str, FrozenSet[str]]:
+    """KiCad ``(group "name" (uuid ...) (members <uuid> ...))`` blocks as
+    {member uuid: frozenset of group names}: the name of the group that lists
+    the uuid and of every group that group is nested in -- what a rule's
+    `memberOfGroup()` reads of an item, measured on kicad-cli 10.0.6 (a track
+    in a group nested in group X is a member of X). Both dialects: the group's
+    own ``(uuid "...")`` or KiCad 6/7's ``(id ...)``, members quoted or bare.
+
+    Every member is kept, whatever it is (a track, a via, a part, a group);
+    `PCBData.copper_groups` is read by a track's or a via's uuid. {} when the
+    board has no group, the corpus norm."""
+    if '(group' not in content:
+        return {}
+    own: Dict[str, str] = {}             # group uuid -> its name
+    parent: Dict[str, str] = {}          # group uuid -> the group listing it
+    direct: Dict[str, List[str]] = {}    # member uuid -> the groups listing it
+    for m in _GROUP_HEAD_RE.finditer(content):
+        block = content[m.start():find_matching_paren(content, m.start())]
+        mem = re.search(r'\(members\b', block)
+        head = block if mem is None else block[:mem.start()]
+        gid = _GROUP_ID_RE.search(head)
+        if gid is None:
+            continue
+        gid = gid.group(1).lower()
+        own[gid] = m.group(1)
+        if mem is None:
+            continue
+        for u in _UUID_RE.findall(block[mem.start():find_matching_paren(block, mem.start())]):
+            direct.setdefault(u.lower(), []).append(gid)
+    for u, gs in direct.items():
+        for g in gs:
+            if u in own:
+                parent[u] = g
+    out: Dict[str, FrozenSet[str]] = {}
+    for u, gs in direct.items():
+        names = set()
+        for g in gs:
+            seen = set()
+            while g is not None and g not in seen:
+                seen.add(g)
+                names.add(own[g])
+                g = parent.get(g)
+        out[u] = frozenset(names)
+    return out
+
+
+def copper_groups_of(pcb_data, item) -> FrozenSet[str]:
+    """The groups `item` (a Segment or a Via of `pcb_data`) is a member of, by
+    its uuid (`PCBData.copper_groups`); empty for an item of no group, and for
+    copper a run lays (a fresh uuid no group lists)."""
+    cg = getattr(pcb_data, 'copper_groups', None)
+    if not cg:
+        return frozenset()
+    u = getattr(item, 'uuid', '') or ''
+    return cg.get(u.lower(), frozenset()) if u else frozenset()
+
+
 # Every child KiCad's teardrop reader knows (parseTEARDROP_PARAMETERS).
 _TEARDROP_KEYS = frozenset((
     'best_length_ratio', 'max_length', 'best_width_ratio', 'max_width',
@@ -8559,6 +8629,7 @@ def _parse_kicad_pcb(filepath: str, guide_layer: str,
     drop_pad_containing_cutouts(board_info, pads_by_net)
 
     groups = extract_groups(content, footprints)
+    copper_groups = extract_copper_groups(content)
 
     # #962: the paste stencil. The board setup provides the last rung of the
     # margin precedence and the via-protection policy; the apertures come from
@@ -8583,6 +8654,7 @@ def _parse_kicad_pcb(filepath: str, guide_layer: str,
         guide_paths=guide_paths,
         keepout_zones=keepout_zones,
         groups=groups,
+        copper_groups=copper_groups,
         duplicate_references=_dups,
         source_path=os.path.abspath(filepath) if filepath else "",
         paste_apertures=paste_apertures,
@@ -10445,14 +10517,18 @@ def build_pcb_data_from_board(board, guide_layer: str = "User.1",
     # member resolution instead of maintaining a second uuid-walk against a SWIG
     # API whose accessors move between KiCad versions. Best-effort -- an unsaved
     # or missing file simply yields no groups, which is also the corpus norm.
-    groups = {}
+    groups, copper_groups = {}, {}
     try:
         _bf = board.GetFileName()
         if _bf:
             with open(_bf, 'r', encoding='utf-8') as f:
-                groups = extract_groups(f.read(), footprints)
+                _btext = f.read()
+            groups = extract_groups(_btext, footprints)
+            # (the groups a track or a via belongs to, from the same text as
+            # parse_kicad_pcb reads them: extract_copper_groups)
+            copper_groups = extract_copper_groups(_btext)
     except Exception:
-        groups = {}
+        groups, copper_groups = {}, {}
 
     # Drop Edge.Cuts contours mis-classified as cutouts (they enclose pads).
     drop_pad_containing_cutouts(board_info, pads_by_net)
@@ -10643,6 +10719,7 @@ def build_pcb_data_from_board(board, guide_layer: str = "User.1",
         pads_by_net=pads_by_net,
         zones=zones,
         groups=groups,
+        copper_groups=copper_groups,
         paste_apertures=_paste_apertures,
         graphic_copper_unmeasured=_unmeasured_cu,
         duplicate_references=_dups_live,
