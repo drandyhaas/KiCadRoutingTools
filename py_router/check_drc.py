@@ -3979,7 +3979,18 @@ def hole_rule_refusal(pcb_data, dr, segments=(), vias=()):
 
 
 def _hole_rule_reach(dr) -> float:
-    """The widest hole_clearance a reporting rule of `dr` asks, 0.0 with none."""
+    """The widest hole_clearance a reporting rule of `dr` asks, 0.0 with none.
+
+    This is the on/off switch and search window of the hole-rule gates
+    (`HoleRuleGate`, `hole_rule_refusal`, `hole_rule_step_rows`, and
+    `bga_fanout`'s #1853 pass), so it must stay a blind max over every rule
+    carrying the constraint: a board whose only hole rule is a PTH-pad rule
+    still has to gate a via beside a through-hole pin, because KiCad
+    evaluates the pair both ways round and that rule does bind the via. It is
+    NOT the figure a re-escape is priced at -- `fanout_hole_rule.hole_reescape`
+    prices itself at the rows that actually failed (the largest
+    ``required_mm`` among them), which is the rule that bound the copper.
+    """
     if dr is None:
         return 0.0
     return max([(r.constraints['hole_clearance'].get('min') or 0.0) for r in dr.rules
