@@ -247,10 +247,8 @@ def test_analyze():
 
     b = AP.analyze(os.path.join(ROOT, 'kicad_files', 'orangecrab_ext_pll.kicad_pcb'))
     L = b['layers']
-    expect(len(L) == 6 and list(dict.fromkeys(l for _, l in b['planes'])) == [L[1], L[4]],
+    expect(len(L) == 6 and [l for _, l in b['planes']] == [L[1], L[4]],
            f"orangecrab: 6 layers, planes on In1 and In4, next to every signal layer ({b['planes']})")
-    expect(all(l == L[4] for n, l in b['regions']) and len(b['planes']) == 2 + len(b['regions']),
-           f"...every other plane a region of the dominant rail's layer ({b['regions']})")
     expect(b['planes'][0][0] == 'GND' and b['planes'][1][0] != 'GND',
            f"orangecrab: GND, then the dominant rail ({b['planes']})")
     expect(b['layer_costs'] == [1.0, -1.0, 1.0, 1.0, -1.0, 1.0],

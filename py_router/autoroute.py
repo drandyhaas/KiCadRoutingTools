@@ -29,17 +29,14 @@ congestion before the router starts:
   2. planes        on 4+ layer boards the fewest inner layers that put a
                    plane next to every signal layer (In1+In2 on 4 layers,
                    In1+In4 on 6, In1+In3+In6 on 8): GND, then the dominant
-                   rail, then GND again; any other net not a ground with five
-                   balls or more on the ball arrays a region of that rail's
-                   layer (clustered_nets); a net three capacitors or more hold
-                   to a ground counts as a rail (decoupled_nets). Where the
-                   rail layer alone leaves five balls or more of the poured
-                   nets with none of their pour beneath, the poured nets are
-                   spread over the inner layers no plane takes but one: those
-                   that interleave least together, one net moved at a time
-                   while the balls served rise, a layer more only for five
-                   balls more, judged by outlines that read rule areas
-                   (spread_pours);
+                   rail, then GND again; a rail with balls on two ball arrays
+                   a region of the dominant rail's layer (shared_rails). Any
+                   other net not a ground with five balls or more on the ball
+                   arrays (clustered_nets) is poured on the inner layers no
+                   plane takes but one, never on a plane's layer: those that
+                   interleave least together, one net moved at a time while
+                   the balls served rise, a layer only for five balls more,
+                   judged by outlines that read rule areas (spread_pours);
                    GND on B.Cu on 2-layer boards;
                    poured first, and signals kept off the inner planes
                    until the route step's later passes. A pour the board
@@ -595,28 +592,61 @@ def plane_layers(n):
 #: layer's plane.
 RAIL_PLANE_PADS = 10
 
-#: A net with this many balls on the board's ball arrays is poured as a region
-#: of the rail layer (clustered_nets): one more than a reference can have. A
-#: reference has one or two balls on a chip (a memory's command and data
-#: references, a bank's), four at most on two arrays, and is joined by a
-#: track or two; a net with more balls on the arrays than that is one whose
-#: balls tracks would have to join through the arrays.
-CLUSTER_BALLS = 5
+#: A rail with balls on two ball arrays or more is poured as a region of the
+#: rail layer from this many balls on them in all (shared_rails): one more
+#: than a reference can have. A reference has one or two balls on a chip (a
+#: memory's command and data references, a bank's), four at most on two
+#: arrays, and is joined by a track or two; a net with more balls on the
+#: arrays than that is a supply, whose balls tracks would have to join
+#: through both arrays.
+SHARED_RAIL_BALLS = 5
+
+
+def shared_rails(pcb, rails, census):
+    """The rails of RAILS ([(name, pads)], the dominant rail's left out) poured
+    as REGIONS of the rail layer, beside its dominant rail: each with balls on
+    two ball arrays or more (CENSUS's 'bga' parts), SHARED_RAIL_BALLS of them
+    in all. Such a rail is the supply of what runs between the arrays -- a
+    memory's and its controller's I/O bank -- and its balls stand among the
+    signal balls at both ends. Joined by tracks, its balls each need a way out
+    of their array and on across the field between the arrays: the room the
+    signals between them need, taken twice. A region of the rail layer joins
+    them all, each by the via under it, with no track; the dominant rail keeps
+    the rest of the layer. A net of one or two balls on each array (a
+    reference) is joined by a track or two, and is not one."""
+    from collections import Counter
+    arrays = {ref for ref, (tool, _p, _w) in census.items() if tool == 'bga'}
+    by_name = {n.name: n for n in pcb.nets.values() if n.name}
+    out = []
+    for name, _n in rails:
+        net = by_name.get(name)
+        on = Counter(p.component_ref for p in (net.pads if net else ())
+                     if p.component_ref in arrays)
+        if len(on) >= 2 and sum(on.values()) >= SHARED_RAIL_BALLS:
+            out.append(name)
+    return out
+
+
+#: A net with this many balls on the board's ball arrays is one whose balls
+#: tracks would have to join through the arrays, on one array or several:
+#: the count shared_rails asks of a rail on two (clustered_nets). The same
+#: count of balls more makes a spare layer worth giving to pours
+#: (spread_pours).
+CLUSTER_BALLS = SHARED_RAIL_BALLS
 
 
 def clustered_nets(pcb, census, skip=()):
-    """The nets poured as REGIONS of the rail layer, beside its dominant
-    rail: each with CLUSTER_BALLS or more balls on the board's ball arrays
-    (CENSUS's 'bga' parts), on one array or several, the largest first. A
-    pour is for where many pads of one net stand close together, whatever the
-    net is called: joined by tracks, such a net's balls each need a way out
-    of their array, among the signal balls that need the same room; a region
-    of the rail layer joins them all, each by the via under it, with no
-    track, and the dominant rail keeps the rest of the layer. An I/O bank's
-    supply, a memory's and its controller's, a core's second rail are such
-    nets. SKIP names the nets already planes (the grounds, the dominant
-    rail); a net of a ball or two on each array is joined by a track, and is
-    not one."""
+    """The nets the planes step may pour on the inner layers no plane takes
+    (spread_pours): each with CLUSTER_BALLS or more balls on the board's
+    ball arrays (CENSUS's 'bga' parts), on one array or several, the largest
+    first. A pour is for where many pads of one net stand close together,
+    whatever the net is called: joined by tracks, such a net's balls each
+    need a way out of their array, among the signal balls that need the same
+    room; a pour beneath them joins them all, each by the via under it, with
+    no track. A core's second rail, an I/O bank's supply, a supply no name
+    or pin type reads are such nets. SKIP names the nets already poured on a
+    plane's layer (the grounds, the dominant rail, shared_rails'); a net of a
+    ball or two on each array is joined by a track, and is not one."""
     from collections import Counter
     from list_nets import power_net_order
     arrays = {ref for ref, (tool, _p, _w) in census.items() if tool == 'bga'}
@@ -737,8 +767,8 @@ def pour_interleave(pcb, census, nets):
 
 def spare_pour_layers(n_layers, at):
     """Indices of the inner layers that carry no plane (AT: plane_layers')
-    and may be given to pours when the rail layer cannot hold every poured
-    net, in the order they are given. All of them but one: a board keeps an
+    and may be given to the pours of clustered_nets (spread_pours), in the
+    order they are given. All of them but one: a board keeps an
     inner signal layer, since the balls deep in an array have no way out on
     the outer layers alone. First a layer with another such layer beside it:
     two signal layers side by side share one pair of planes, and giving one
@@ -759,38 +789,37 @@ def spare_pour_layers(n_layers, at):
 POUR_PARTITIONS_MAX = 20000
 
 
-def pour_layering(dominant, others, n_use, interleave):
-    """The poured nets on N_USE layers: [layer index, 0 the rail layer] for
-    each of OTHERS (names, the largest first), DOMINANT on the rail layer.
-    The assignment whose nets sharing a layer interleave least in all
+def pour_layering(nets, n_use, interleave):
+    """NETS (names, the largest first) on N_USE layers: [layer index] for
+    each. The assignment whose nets sharing a layer interleave least in all
     (INTERLEAVE: pour_interleave's), every layer holding a net; among equals
-    the one that moves the fewest nets off the rail layer, then the first in
+    the one that puts the fewest nets off the first layer, then the first in
     order -- so the same board always gets the same layering."""
     from itertools import product
 
     def cost(assign):
         on = {}
-        for net, k in zip([dominant] + list(others), (0,) + tuple(assign)):
+        for net, k in zip(nets, assign):
             on.setdefault(k, []).append(net)
         return sum(interleave.get(frozenset((a, b)), 0)
-                   for nets in on.values() for i, a in enumerate(nets) for b in nets[i + 1:])
-    n_use = max(1, min(n_use, len(others) + 1))
-    if n_use == 1 or not others:
-        return [0] * len(others)
-    if n_use ** len(others) <= POUR_PARTITIONS_MAX:
+                   for group in on.values() for i, a in enumerate(group) for b in group[i + 1:])
+    n_use = max(1, min(n_use, len(nets)))
+    if n_use == 1:
+        return [0] * len(nets)
+    if n_use ** len(nets) <= POUR_PARTITIONS_MAX:
         best = None
-        for assign in product(range(n_use), repeat=len(others)):
-            if len(set(assign) | {0}) < n_use:
+        for assign in product(range(n_use), repeat=len(nets)):
+            if len(set(assign)) < n_use:
                 continue
             key = (cost(assign), sum(1 for k in assign if k), assign)
             if best is None or key < best:
                 best = key
         return list(best[2])
     assign = []
-    for i, _net in enumerate(others):
-        left = len(others) - i - 1
-        need = [k for k in range(1, n_use) if k not in assign]
-        pick = need if len(need) > left else range(n_use)
+    for i, _net in enumerate(nets):
+        left = len(nets) - i
+        need = [k for k in range(n_use) if k not in assign]
+        pick = need if len(need) >= left else range(n_use)
         assign.append(min(pick, key=lambda k: (cost(assign + [k]), k)))
     return assign
 
@@ -1254,8 +1283,7 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
     from kicad_parser import parse_kicad_pcb, pour_zones
     from list_nets import (read_design_rules, effective_floors,
                            find_power_nets, find_differential_pairs,
-                           power_pin_parts, power_net_order, route_group_steps,
-                           decoupled_nets)
+                           power_pin_parts, power_net_order, route_group_steps)
 
     pcb = parse_kicad_pcb(board)
     layers = list(pcb.board_info.copper_layers)
@@ -1331,37 +1359,36 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
     # pins of two or more parts; power pins of one part are that part's own
     # supply tap, an enable or a connector's misdeclared pins, and a diff
     # pair is a pair whatever its pins say.
-    # So does a net three or more capacitors hold to ground: on a board with
-    # no pin types and rail names no pattern reads, the capacitors are what
-    # says which nets are its supplies.
     named = {n for n, _ in gnd + vcc} | set(pairs)
-    held = decoupled_nets(pcb, {n for n, _ in gnd})
     vcc = vcc + [(n.name, len(n.pads)) for n in pcb.nets.values()
                  if n.name and n.name not in named
-                 and (len(power_pin_parts(n)) >= 2 or n.name in held)]
+                 and len(power_pin_parts(n)) >= 2]
     real = lambda t: t[1] >= 3 and not t[0].lower().startswith('unconnected-')
     # ties by name, never by board file order (#1755)
     gnd = sorted(filter(real, gnd), key=power_net_order)
     rails = sorted(filter(real, vcc), key=power_net_order)
     census = fanout_census(pcb)
     planes = []                         # [(net, layer)]
-    regions = []                        # the nets poured as regions of the rail layer
+    regions = []                        # the rails poured as regions of the rail layer
+    spare = []                          # the nets the planes step may pour on the spare inner layers
     if gnd:
         if n_layers >= 4:
             at = plane_layers(n_layers)
             nets = [gnd[0][0]] * len(at)
             if rails and rails[0][1] >= RAIL_PLANE_PADS and len(nets) > 1:
                 nets[1] = rails[0][0]
-                regions = clustered_nets(pcb, census,
-                                         skip={n for n, _ in gnd} | {rails[0][0]})
+                regions = shared_rails(pcb, rails[1:], census)
             planes = [(n, layers[i]) for n, i in zip(nets, at)]
             planes += [(n, layers[at[1]]) for n in regions]
+            if spare_pour_layers(n_layers, at):
+                spare = clustered_nets(pcb, census, skip={n for n, _ in gnd} | set(nets) | set(regions))
         else:
             planes.append((gnd[0][0], layers[-1]))
     # route_planes takes EXACT names: a name argparse cannot carry stays a
     # power net (passed as a pattern) instead of a plane.
     planes = [(n, l) for n, l in planes if _exact_ok(n)]
     regions = [(n, l) for n, l in planes if n in regions]
+    spare = [n for n in spare if _exact_ok(n)]
     keep = kept_pours(planes, [z for z in pour_zones(pcb.zones)
                                if not z.in_footprint and z.net_name],
                       _board_area(pcb.board_info), regions=regions)
@@ -1460,7 +1487,7 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
     # lists that name it (a diff pair goes as a pair) and reported.
     names = sorted({n.name for n in pcb.nets.values() if n.name})
     globs, unnamed = {}, []
-    for n in dict.fromkeys(plane_nets + power_nets + pairs):
+    for n in dict.fromkeys(plane_nets + power_nets + pairs + spare):
         g = _glob(n)
         if _selects_exactly(g, n, names):
             globs[n] = g
@@ -1470,8 +1497,10 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
         print(f"AUTOROUTE: no pattern selects only {', '.join(unnamed)} on this "
               f"board; left out of the power, exclusion and pair lists", flush=True)
     power_nets = [n for n in power_nets if n in globs]
+    spare = [n for n in spare if n in globs]
     # the width each route step asks of a power net: what the board asks of it
-    widths = rail_widths(pcb, power_nets, board)
+    # (a net poured on a spare layer, should the planes step pour it, too)
+    widths = rail_widths(pcb, list(dict.fromkeys(power_nets + spare)), board)
     pairs = [n for i in range(0, len(pairs) - 1, 2) for n in pairs[i:i + 2]
              if pairs[i] in globs and pairs[i + 1] in globs]
 
@@ -1481,6 +1510,7 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
                 floor_first=bool(floor_first), bus_step=bool(bus_step), size_rungs=rungs,
                 planes=planes, kept_pours=[] if finish else keep,
                 regions=[] if finish else regions,
+                spare_nets=[] if finish else spare,
                 plane_nets=plane_nets, power_nets=power_nets, power_widths=widths,
                 layer_costs=layer_costs, parts=parts, grid=grid,
                 # the fine-pitch parts whose fanout must end every escape on
@@ -1954,83 +1984,82 @@ def _seed_fed(pcb, net, layer, xy, balls):
 
 def spread_pours(ch, a, out, pour):
     """The planes step's board to go on from. OUT is the board the plan's own
-    layering gave: the grounds' planes, the dominant rail's, and every other
-    poured net a region of that rail's layer (analyze). Where balls of the
-    poured nets on the ball arrays have none of their own copper beneath
-    them there (pour_coverage) and the stack has an inner layer to give
-    (spare_pour_layers), other layerings are poured from the same input by
-    POUR (planes, tag, parent) and measured the same way, a layer more at a
-    time:
+    layering gave: the grounds' planes, the dominant rail's and the regions
+    of its layer (analyze). The nets of A's 'spare_nets' (clustered_nets:
+    many balls on the ball arrays, none poured on a plane's layer) are poured
+    only on the inner layers no plane takes (spare_pour_layers), never on a
+    plane's: other layerings are poured from the same input by POUR (planes,
+    tag, parent) and measured by how many of their balls have their own
+    net's copper beneath (pour_coverage), a layer more at a time:
 
-    - first the poured nets on that many layers, those that interleave least
-      together (pour_layering), the dominant rail keeping the rail layer;
+    - first those nets on that many layers, those that interleave least
+      together (pour_layering);
     - then one net moved at a time among those layers: a net with a ball
       unserved, or the net whose pour lies over that ball -- the move kept
       when it serves more balls (as many with more places for their vias),
       and the search going on from it, until every ball is served or no move
       of such a net is better. A layering is poured once.
 
-    A layer more is taken only when it serves CLUSTER_BALLS balls more than
-    the layers before it: the count that makes a net worth a pour makes a
-    layer worth giving to pours -- fewer balls than that tracks can join, as
-    they join a small net. A's planes, regions and layer costs are set to
-    the layering kept, since every later step reads them."""
-    regions = [n for n, _ in a.get('regions') or ()]
-    if not out or not regions or a.get('kept_pours'):
+    A layer is taken only when it serves CLUSTER_BALLS balls more than the
+    layers before it (the first, more than none): the count that makes a net
+    worth a pour makes a layer worth giving to pours -- fewer balls than that
+    tracks can join, as they join a small net. When no layer is worth it OUT
+    is kept as it is. A's planes, regions, plane and power nets and layer
+    costs are set to the layering kept, since every later step reads them."""
+    fresh = list(a.get('spare_nets') or ())
+    if not out or not fresh or a.get('kept_pours'):
+        return out
+    layers = a['layers']
+    at = plane_layers(len(layers))
+    on = [layers[i] for i in spare_pour_layers(len(layers), at)]
+    if not on:
         return out
     from kicad_parser import parse_kicad_pcb
     with contextlib.redirect_stdout(sys.stderr):
         pcb = parse_kicad_pcb(ch.cur)
     census = fanout_census(pcb)
-    layers = a['layers']
-    at = plane_layers(len(layers))
-    rail = layers[at[1]]
-    dominant = next(n for n, l in a['planes'] if l == rail and n not in regions)
-    grounds = [(n, l) for n, l in a['planes'] if l != rail]
-    poured = [dominant] + regions
-    on = [rail] + [layers[i] for i in spare_pour_layers(len(layers), at)]
+    base = [tuple(p) for p in a['planes']]
 
     def planes_of(assign):
-        return grounds[:1] + [(dominant, rail)] + grounds[1:] + [(n, on[k]) for n, k in zip(regions, assign)]
-    start = tuple([0] * len(regions))
-    cov = pour_coverage(out, census, poured)
-    seen = {start: (cov, out)}
-    if cov['balls'] - cov['served'] < CLUSTER_BALLS or len(on) < 2:
+        return base + [(n, on[k]) for n, k in zip(fresh, assign)]
+    cov = pour_coverage(out, census, fresh)
+    seen = {None: (cov, out)}
+    if cov['balls'] - cov['served'] < CLUSTER_BALLS:
         return out
-    said = [f"on the rail layer alone {cov['served']} of {cov['balls']} ball(s) have their net's pour beneath"]
+    said = [f"without them {cov['served']} of {cov['balls']} ball(s) have their net's pour beneath"]
 
     def measure(assign):
         if assign not in seen:
             got = pour(planes_of(assign), f'planes_{len(seen) + 1}', parent='planes')
-            c = pour_coverage(got, census, poured) if got else dict(balls=cov['balls'], served=-1, places=0,
-                                                                    unserved=[])
+            c = pour_coverage(got, census, fresh) if got else dict(balls=cov['balls'], served=-1, places=0,
+                                                                   unserved=[])
             seen[assign] = (c, got)
             if got:
-                said.append(f"{', '.join(f'{n} on {on[k]}' for n, k in zip(regions, assign) if k)}: "
+                said.append(f"{', '.join(f'{n} on {on[k]}' for n, k in zip(fresh, assign))}: "
                             f"{c['served']} of {c['balls']}")
         return seen[assign][0]
 
     def key(assign):
         c = seen[assign][0]
         return (c['served'], c['places'])
-    mix = pour_interleave(pcb, census, poured)
-    kept = start
-    for n_use in range(2, min(len(on), len(regions) + 1) + 1):
-        cur = tuple(pour_layering(dominant, regions, n_use, mix))
+    mix = pour_interleave(pcb, census, fresh)
+    kept = None
+    for n_use in range(1, min(len(on), len(fresh)) + 1):
+        cur = tuple(pour_layering(fresh, n_use, mix))
         measure(cur)
-        tries = len(regions) * n_use
-        while seen[cur][0]['served'] < cov['balls'] and tries > 0:
+        tries = len(fresh) * n_use
+        while seen[cur][0]['served'] < cov['balls'] and tries > 0 and n_use > 1:
             short = {}
             for _pad, net, over in seen[cur][0]['unserved']:
                 for n in (net, over):
-                    if n in regions:
+                    if n in fresh:
                         short[n] = short.get(n, 0) + 1
             better = None
-            for net in sorted(short, key=lambda n: (-short[n], regions.index(n))):
-                i = regions.index(net)
+            for net in sorted(short, key=lambda n: (-short[n], fresh.index(n))):
+                i = fresh.index(net)
                 for k in range(n_use):
                     cand = cur[:i] + (k,) + cur[i + 1:]
-                    if k == cur[i] or cand in seen or tries <= 0:
+                    if k == cur[i] or cand in seen or tries <= 0 or len(set(cand)) < n_use:
                         continue
                     tries -= 1
                     measure(cand)
@@ -2047,25 +2076,29 @@ def spread_pours(ch, a, out, pour):
         kept = cur
         if seen[kept][0]['served'] == cov['balls']:
             break
+    if kept is None:
+        ch.decide('planes', False,
+                  f"the nets with many balls on the ball arrays ({', '.join(fresh)}) left unpoured: no spare "
+                  f"inner layer served {CLUSTER_BALLS} balls more -- " + '; '.join(said),
+                  board=out, served=cov['served'], balls=cov['balls'], tried=len(seen) - 1)
+        return out
     cov, out = seen[kept]
-    planes = planes_of(kept)
-    if any(kept):
-        a['planes'] = planes
-        a['regions'] = [(n, l) for n, l in planes if n in regions]
-        cost = a['layer_costs'][at[1]]
-        solid = {l for _, l in planes if l not in (layers[0], layers[-1])}
-        a['layer_costs'] = [cost if l in solid else c for l, c in zip(layers, a['layer_costs'])]
+    added = [(n, on[k]) for n, k in zip(fresh, kept)]
+    a['planes'] = [list(p) for p in base] + [list(p) for p in added]
+    a['regions'] = [list(p) for p in (a.get('regions') or ())] + [list(p) for p in added]
+    a['plane_nets'] = list(dict.fromkeys(list(a.get('plane_nets') or ()) + fresh))
+    a['power_nets'] = list(dict.fromkeys(list(a.get('power_nets') or ()) + fresh))
+    cost = a['layer_costs'][at[1]] if len(at) > 1 else a['layer_costs'][at[0]]
+    used = {l for _n, l in added}
+    a['layer_costs'] = [cost if l in used else c for l, c in zip(layers, a['layer_costs'])]
     left = cov['balls'] - cov['served']
     ch.decide('planes', True,
-              ('the poured nets spread over ' + str(len(set(kept) | {0})) + ' layers: '
-               + ', '.join(f'{n} on {l}' for n, l in planes if n in poured)
-               if any(kept) else f'the poured nets kept on the rail layer: no layer more served {CLUSTER_BALLS} '
-                                 f'balls more')
-              + ' -- ' + '; '.join(said)
+              f"the nets with many balls on the ball arrays poured on {len(used)} spare inner layer(s): "
+              + ', '.join(f'{n} on {l}' for n, l in added) + ' -- ' + '; '.join(said)
               + (f"; {left} ball(s) still with none of their net's copper beneath: "
                  + ', '.join(u[0] for u in cov['unserved'][:12]) if left else ''),
-              board=out, planes=[list(p) for p in planes], served=cov['served'], balls=cov['balls'],
-              tried=len(seen))
+              board=out, planes=[list(p) for p in a['planes']], served=cov['served'], balls=cov['balls'],
+              tried=len(seen) - 1)
     return out
 
 

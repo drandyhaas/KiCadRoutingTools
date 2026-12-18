@@ -1,32 +1,37 @@
 #!/usr/bin/env python3
-"""autoroute's plane plan pours a net whose balls cluster on the board's ball arrays as a REGION of the rail layer,
-beside the layer's dominant rail (autoroute.clustered_nets), and the planes step spreads the poured nets over the
-spare inner layers where the rail layer alone leaves balls without their own copper beneath (spread_pours).
+"""autoroute's plane plan pours a rail two ball arrays share as a REGION of the rail layer, beside the layer's dominant
+rail (autoroute.shared_rails); any other net whose balls cluster on the board's ball arrays (clustered_nets) the
+planes step may pour on the inner layers no plane takes, never on a plane's layer, where a layer serves enough balls
+(spread_pours).
 
-1. clustered_nets on stub boards: a net with CLUSTER_BALLS balls or more on the board's ball arrays, on one array or
-   several, is a region -- at the bar, not one ball short of it: the supply of two arrays, one array's own rail and a
-   net no rule reads as a supply all are; a reference net (two balls on each array), a net whose pads stand on parts
-   that are not ball arrays, and the nets SKIP names (the grounds, the dominant rail) are not. The largest first.
-2. list_nets.decoupled_nets and analyze on a synthetic 4-layer board: a net DECOUPLED_CAPS capacitors hold to a
-   ground is a rail -- the dominant rail's plane, a power net, said in power_net_evidence -- with one capacitor fewer
-   it is none of these; a capacitor between two other nets and a two-pad part that is not a capacitor count for no
-   net.
+1. shared_rails on stub boards: a rail with balls on two ball arrays, SHARED_RAIL_BALLS of them in all, is a region
+   -- at the bar, not one ball short of it; a reference net (two balls on each array), a rail on one array however
+   many balls it has there, and a rail whose pads stand on parts that are not ball arrays are not.
+2. clustered_nets on stub boards: a net with CLUSTER_BALLS balls or more on the board's ball arrays, on one array or
+   several, is one -- at the bar, not one ball short of it: the supply of two arrays, one array's own rail and a net
+   no rule reads as a supply all are; a reference net, a net whose pads stand on parts that are not ball arrays, and
+   the nets SKIP names (already poured on a plane's layer) are not. The largest first.
 3. spare_pour_layers: no inner layer to give on a stack whose planes take them all; every free inner layer but one
    otherwise, the one kept for signals the last in order (a free layer beside another free one goes first).
-4. spread_pours, its pours and its measure answered by stand-ins (the pours by a table): a second layer is taken
-   when it serves CLUSTER_BALLS balls more than the rail layer alone (at the bar), and the plan's planes, regions and
-   layer costs follow it; with one ball fewer the nets stay on the rail layer and the decision says why; a stack with
-   no spare inner layer pours nothing more; nor does a board whose rail layer leaves fewer than CLUSTER_BALLS balls
-   unserved.
+4. spread_pours, its pours and its measure answered by stand-ins (the pours by a table): the spare nets go on one
+   spare layer when it serves CLUSTER_BALLS balls more than none (at the bar), and the plan's planes, regions, plane
+   and power nets and layer costs follow it; a second spare layer is taken when it serves CLUSTER_BALLS more than
+   one; with one ball fewer nothing is poured more and the decision says why; no layering asked ever puts a spare net
+   on a plane's layer; a stack with no spare inner layer, a plan with no spare net, and a board where fewer than
+   CLUSTER_BALLS of their balls lack a pour pour nothing more.
 5. pour_coverage on outlines (a synthetic board with pours drawn): a ball whose net's pour fills at it and at a place
    a via can stand beside it is served; one under another net's pour is not, the other net named; a rule area that
    forbids pours over a ball leaves it unserved, whatever outline covers it.
-6. analyze on every bus fixture (boards with ball arrays and a memory bus between two of them, their planes already
-   poured): each region planned is a net other than the grounds and the dominant rail, with CLUSTER_BALLS or more
-   balls on the ball arrays, on the dominant rail's layer, a planned plane, a plane net and a power net; the board's
-   own plane-sized pours stay kept as drawn (a region asks for no board-sized pour); --finish reads the pours and
-   plans none. At least one fixture plans a region: the witness that the rule reaches a real board.
-7. kept_pours: a region's local fill is the region as drawn; a plane's local fill still redraws them all.
+6. analyze on synthetic boards with one ball array: a net of many balls on that one array is no region of the rail
+   layer and no plane on a 4-layer board, nor a spare net there (no spare layer: the plan is the one without it); on
+   6 layers it is a spare net, still no plane of analyze's.
+7. analyze on every bus fixture (boards with ball arrays and a memory bus between two of them, their planes already
+   poured): each region planned is a rail other than the grounds and the dominant rail, with balls on two ball arrays
+   and SHARED_RAIL_BALLS of them, on the dominant rail's layer, a planned plane, a plane net and a power net; each
+   spare net has CLUSTER_BALLS balls on the arrays, is no plane, and is named only on a stack with a spare layer; the
+   board's own plane-sized pours stay kept as drawn (a region asks for no board-sized pour); --finish reads the pours
+   and plans none. At least one fixture plans a region: the witness that the rule reaches a real board.
+8. kept_pours: a region's local fill is the region as drawn; a plane's local fill still redraws them all.
 """
 import collections
 import contextlib
@@ -43,7 +48,6 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))
 sys.path.insert(0, os.path.join(ROOT, 'tests'))
 import autoroute as AP                                        # noqa: E402
-import list_nets as LN                                        # noqa: E402
 from run_utils import evidence                               # noqa: E402
 from synth import RoutingBoard                               # noqa: E402
 
@@ -67,7 +71,8 @@ def _board(nets):
 
 
 class Board(RoutingBoard):
-    """RoutingBoard with parts of several pads, a ball grid, and pours drawn"""
+    """RoutingBoard with parts of several pads, a ball grid, and pours drawn; up to six inner layers"""
+    _IDS = dict(RoutingBoard._IDS, **{'In%d.Cu' % i: i for i in range(1, 7)})
 
     def part(self, ref, x, y, pads, size=0.5):
         """PADS: [(number, dx, dy, net)]"""
@@ -115,10 +120,32 @@ def _parse(path):
         return parse_kicad_pcb(path)
 
 
+def _census():
+    return {'U1': ('bga', 0.8, ''), 'U2': ('bga', 0.8, ''), 'U3': ('qfn', 0.5, ''),
+            'C1': (None, None, ''), 'J1': (None, None, '')}
+
+
+def test_shared_rails():
+    print("shared_rails")
+    pcb = _board({
+        'MEM': [('U1', 6), ('U2', 18), ('C1', 20)],      # the supply of both arrays
+        'REF': [('U1', 2), ('U2', 2), ('C1', 7)],        # a reference: two balls each
+        'CORE': [('U1', 30), ('C1', 30)],                # one array's own rail
+        'IO': [('U3', 12), ('J1', 12)],                  # no ball array at all
+        'BAR': [('U1', 2), ('U2', 3), ('C1', 4)],        # on both, at the bar: one more than a reference
+        'FEW': [('U1', 1), ('U2', 3), ('C1', 4)],        # on both, one ball short of it
+    })
+    rails = [(n.name, len(n.pads)) for n in pcb.nets.values()]
+    got = AP.shared_rails(pcb, rails, _census())
+    bar = getattr(AP, 'SHARED_RAIL_BALLS', None)
+    expect(bar == 5, f"the bar: 5 balls on the arrays in all, one more than a reference's four ({bar})")
+    expect(got == ['MEM', 'BAR'], f"only the rails with {bar}+ balls on two ball arrays ({got})")
+    expect(AP.shared_rails(pcb, [r for r in rails if r[0] not in ('MEM', 'BAR')], _census()) == [],
+           "none when no rail stands on two ball arrays")
+
+
 def test_clustered_nets():
     print("clustered_nets")
-    census = {'U1': ('bga', 0.8, ''), 'U2': ('bga', 0.8, ''), 'U3': ('qfn', 0.5, ''),
-              'C1': (None, None, ''), 'J1': (None, None, '')}
     pcb = _board({
         'MEM': [('U1', 6), ('U2', 18), ('C1', 20)],      # the supply of both arrays
         'REF': [('U1', 2), ('U2', 2), ('C1', 7)],        # a reference: two balls each
@@ -131,51 +158,13 @@ def test_clustered_nets():
         'DOM': [('U1', 20), ('U2', 20), ('C1', 40)],     # the dominant rail, already a plane
     })
     bar = getattr(AP, 'CLUSTER_BALLS', None)
-    expect(bar == 5, f"the bar: 5 balls on the arrays, one more than a reference's four ({bar})")
-    got = AP.clustered_nets(pcb, census, skip={'G', 'DOM'})
+    expect(bar == AP.SHARED_RAIL_BALLS, f"the bar: shared_rails' count ({bar})")
+    got = AP.clustered_nets(pcb, _census(), skip={'G', 'DOM'})
     expect(got == ['CORE', 'MEM', 'BAR', 'N9'],
            f"the nets with {bar}+ balls on the ball arrays, one array or two, the largest first ({got})")
     expect('N9' in got, "...a net no rule reads as a supply among them")
     expect(not {'REF', 'FEW', 'IO'} & set(got), "...a reference, one ball short, no ball array: not")
-    expect(not {'G', 'DOM'} & set(got), "...nor the nets already planes")
-
-
-def _decoupled_board(path, caps, other_cap=False, resistor=False):
-    """a 4-layer synthetic board: a ground (G) on a dozen pads, a net N7 on a dozen, CAPS capacitors N7 to G -- and
-    a capacitor N7 to another net, a two-pad part that is not a capacitor N7 to G"""
-    b = Board(w=60, h=40, layers=('F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu'))
-    for i in range(12):
-        b.pad('TP%d' % (i + 1), 4 + 4 * i, 5, 'GND')
-        b.pad('TP%d' % (i + 21), 4 + 4 * i, 35, 'N7')
-    for i in range(caps):
-        b.part('C%d' % (i + 1), 10 + 5 * i, 20, [('1', 0, 0, 'N7'), ('2', 1, 0, 'GND')])
-    if other_cap:
-        b.part('C9', 40, 20, [('1', 0, 0, 'N7'), ('2', 1, 0, 'N8')])
-        b.pad('TP40', 50, 25, 'N8')
-    if resistor:
-        b.part('R1', 45, 15, [('1', 0, 0, 'N7'), ('2', 1, 0, 'GND')])
-    return _write(b, path)
-
-
-def test_decoupled(tmp):
-    print("decoupled nets")
-    n = LN.DECOUPLED_CAPS
-    held = _decoupled_board(os.path.join(tmp, 'held.kicad_pcb'), n)
-    short = _decoupled_board(os.path.join(tmp, 'short.kicad_pcb'), n - 1, other_cap=True, resistor=True)
-    pcb = _parse(held)
-    got = LN.decoupled_nets(pcb, {'GND'})
-    expect(got == {'N7': n}, f"a net {n} capacitors hold to the ground is decoupled ({got})")
-    ev = LN.power_net_evidence(pcb)
-    nid = next(i for i, x in pcb.nets.items() if x.name == 'N7')
-    expect(ev.get(nid) == f"{n} capacitors hold it to ground", f"...said as its power evidence ({ev.get(nid)!r})")
-    got = LN.decoupled_nets(_parse(short), {'GND'})
-    expect(got == {}, f"with {n - 1} to the ground, one to another net and a resistor to the ground: none ({got})")
-    a = _analyze(held)
-    expect(a['planes'][1:2] == [('N7', 'In2.Cu')] and 'N7' in a['power_nets'],
-           f"analyze: the decoupled net is the dominant rail's plane and a power net ({a['planes']})")
-    a = _analyze(short)
-    expect('N7' not in [p for p, _ in a['planes']] and 'N7' not in a['power_nets'],
-           f"...and with one capacitor fewer it is neither ({a['planes']})")
+    expect(not {'G', 'DOM'} & set(got), "...nor the nets SKIP names")
 
 
 def test_spare_layers():
@@ -194,19 +183,21 @@ def test_spare_layers():
         expect(not lone or kept[0] in lone, f"...the one kept a free layer with none free beside it ({kept}, {lone})")
 
 
-def _spread_case(tmp, gain, layers, rest=6, base=25):
-    """spread_pours on a synthetic ball array with the poured nets R (the dominant rail) and A, B, C (regions): the
-    pours answered by a table -- the rail layer alone serves BASE balls, moving A off it GAIN more, REST never -- and
-    the measure by it. -> (the board it returns, the plan a, the pours asked, the decisions)"""
+def _spread_case(tmp, layers, served, unserved=30, spare_nets=('A', 'B', 'C')):
+    """spread_pours on a synthetic ball array with the plan's planes G (ground) and R (the dominant rail) and the spare
+    nets SPARE_NETS: the pours answered by a table -- SERVED(n layers the spare nets stand on, or 0 without them) balls
+    of theirs served, of UNSERVED + SERVED(0) -- and the measure by it. -> (the board it returns, the plan a, the
+    pours asked, the decisions, the rail layer)"""
     b = Board(w=30, h=30, layers=('F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu'))
     rows = [['R', 'A', 'S1', 'B', 'R', 'C'], ['A', 'R', 'C', 'S2', 'B', 'R'], ['S3', 'B', 'R', 'A', 'C', 'S4'],
             ['R', 'C', 'A', 'R', 'S5', 'B'], ['B', 'S6', 'R', 'C', 'A', 'R'], ['C', 'R', 'B', 'S7', 'R', 'A']]
     b.grid('U1', 10, 10, rows)
     board = _write(b, os.path.join(tmp, 'spread.kicad_pcb'))
-    rail = layers[AP.plane_layers(len(layers))[1]]
-    a = dict(layers=list(layers), kept_pours=False, layer_costs=[1.0] * len(layers),
-             planes=[('G', layers[1]), ('R', rail), ('A', rail), ('B', rail), ('C', rail)],
-             regions=[('A', rail), ('B', rail), ('C', rail)])
+    at = AP.plane_layers(len(layers))
+    rail = layers[at[1]] if len(at) > 1 else layers[at[0]]
+    a = dict(layers=list(layers), kept_pours=False, layer_costs=[-1.0 if i in at else 1.0 for i in range(len(layers))],
+             planes=[('G', layers[at[0]]), ('R', rail)] + [('G', layers[i]) for i in at[2:]], regions=[],
+             plane_nets=['G', 'R'], power_nets=['G', 'R'], spare_nets=list(spare_nets))
     tokens = {'start': list(a['planes'])}
     asked, decided = [], []
 
@@ -216,12 +207,13 @@ def _spread_case(tmp, gain, layers, rest=6, base=25):
         return tag
 
     def coverage(token, census, nets):
-        moved = {n for n, l in tokens[token] if n == 'A' and l != rail}
-        served = base + (gain if moved else 0)
-        un = [(f'U1.A{i}', 'A', 'R') for i in range(0 if moved else gain)] + \
-             [(f'U1.Z{i}', 'R', None) for i in range(rest)]
-        return dict(balls=base + gain + rest, served=served, places=served, unserved=un)
-    ch = SimpleNamespace(cur=board, decide=lambda tag, kept, why, **kw: decided.append(dict(kw, tag=tag, why=why)))
+        n = len({l for m, l in tokens[token] if m in spare_nets})
+        got = served(n)
+        total = unserved + served(0)
+        un = [(f'U1.Z{i}', 'A', None) for i in range(total - got)]
+        return dict(balls=total, served=got, places=got, unserved=un)
+    ch = SimpleNamespace(cur=board, decide=lambda tag, kept, why, **kw: decided.append(dict(kw, tag=tag, kept=kept,
+                                                                                           why=why)))
     real = AP.pour_coverage
     AP.pour_coverage = coverage
     try:
@@ -235,26 +227,51 @@ def _spread_case(tmp, gain, layers, rest=6, base=25):
 def test_spread(tmp):
     print("spread_pours")
     six = ('F.Cu', 'In1.Cu', 'In2.Cu', 'In3.Cu', 'In4.Cu', 'B.Cu')
+    eight = ('F.Cu', 'In1.Cu', 'In2.Cu', 'In3.Cu', 'In4.Cu', 'In5.Cu', 'In6.Cu', 'B.Cu')
     bar = AP.CLUSTER_BALLS
-    out, a, asked, decided, rail = _spread_case(tmp, bar, six)
-    spare = six[AP.spare_pour_layers(6, AP.plane_layers(6))[0]]
-    expect(out != 'start' and ('A', spare) in a['planes'] and ('A', spare) in a['regions'],
-           f"a second layer that serves {bar} balls more is taken: A moved to it ({a['planes']})")
-    expect(a['layer_costs'][six.index(spare)] == a['layer_costs'][six.index(rail)],
-           "...the layer priced as the rail layer is, as every later step reads it")
-    expect(decided and 'spread over 2 layers' in decided[-1]['why'] and decided[-1]['served'] == 25 + bar,
-           f"...and the decision says so ({decided[-1]['why'][:160] if decided else None})")
-    out, a, asked, decided, rail = _spread_case(tmp, bar - 1, six)
-    expect(out == 'start' and all(l == rail for n, l in a['planes'] if n in 'ABC') and asked,
-           f"one ball fewer: tried, the poured nets kept on the rail layer ({a['planes']}, {len(asked)} pour(s))")
-    expect(decided and 'kept on the rail layer' in decided[-1]['why'],
+    planes6 = {six[i] for i in AP.plane_layers(6)}
+    spare6 = six[AP.spare_pour_layers(6, AP.plane_layers(6))[0]]
+
+    out, a, asked, decided, rail = _spread_case(tmp, six, lambda n: bar if n else 0)
+    pl, rg = {tuple(p) for p in a['planes']}, {tuple(p) for p in a['regions']}
+    expect(out != 'start' and all((n, spare6) in pl and (n, spare6) in rg for n in 'ABC'),
+           f"a spare layer that serves {bar} balls more than none is taken: the spare nets on it ({a['planes']})")
+    expect(all(n in a['plane_nets'] and n in a['power_nets'] for n in 'ABC'),
+           "...each a plane net and a power net, as every later step reads them")
+    expect(a['layer_costs'][six.index(spare6)] == a['layer_costs'][six.index(rail)],
+           "...the layer priced as the rail layer is")
+    expect(('R', rail) in pl and not [n for n, l in a['planes'] if l in planes6 and n in 'ABC'],
+           f"...the plane layers as they were, no spare net on one ({a['planes']})")
+    expect(decided and decided[-1]['kept'] and 'poured on 1 spare inner layer' in decided[-1]['why']
+           and decided[-1]['served'] == bar, f"...and the decision says so ({decided[-1]['why'][:160] if decided else None})")
+
+    out, a, asked, decided, rail = _spread_case(tmp, six, lambda n: bar - 1 if n else 0)
+    expect(out == 'start' and not [n for n, _l in a['planes'] if n in 'ABC'] and asked
+           and not [n for n in a['plane_nets'] if n in 'ABC'],
+           f"one ball fewer: tried, nothing poured more ({a['planes']}, {len(asked)} pour(s))")
+    expect(decided and not decided[-1]['kept'] and 'left unpoured' in decided[-1]['why'],
            f"...said why ({decided[-1]['why'][:120] if decided else None})")
+
+    planes8 = {eight[i] for i in AP.plane_layers(8)}
+    spare8 = [eight[i] for i in AP.spare_pour_layers(8, AP.plane_layers(8))]
+    out, a, asked, decided, rail = _spread_case(tmp, eight, lambda n: {0: 0, 1: 20, 2: 20 + bar}.get(n, 0))
+    used = {l for n, l in a['planes'] if n in 'ABC'}
+    expect(len(spare8) == 2 and used == set(spare8),
+           f"8 layers: a second spare layer that serves {bar} more than one is taken ({a['planes']})")
+    out, a, asked, decided, rail = _spread_case(tmp, eight, lambda n: {0: 0, 1: 20, 2: 20 + bar - 1}.get(n, 0))
+    used = {l for n, l in a['planes'] if n in 'ABC'}
+    expect(len(used) == 1 and used < set(spare8), f"...one fewer: the one layer kept ({a['planes']})")
+    expect(asked and not [p for planes in asked for p in planes if p[0] in 'ABC' and p[1] in planes8],
+           "no layering asked puts a spare net on a plane's layer")
+
     for layers in (('F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu'), ('F.Cu', 'In1.Cu', 'In2.Cu', 'In3.Cu', 'B.Cu')):
-        out, a, asked, decided, rail = _spread_case(tmp, bar + 3, layers)
+        out, a, asked, decided, rail = _spread_case(tmp, layers, lambda n: bar + 3 if n else 0)
         expect(out == 'start' and not asked and not decided,
-               f"{len(layers)} layers, no spare inner layer: one layer, nothing poured more")
-    out, a, asked, decided, rail = _spread_case(tmp, 2, six, rest=2)
-    expect(out == 'start' and not asked, f"fewer than {bar} balls unserved: nothing to spread, nothing poured more")
+               f"{len(layers)} layers, no spare inner layer: nothing poured more")
+    out, a, asked, decided, rail = _spread_case(tmp, six, lambda n: bar + 3 if n else 0, spare_nets=())
+    expect(out == 'start' and not asked, "no spare net: nothing poured more")
+    out, a, asked, decided, rail = _spread_case(tmp, six, lambda n: 2 if n else 0, unserved=bar - 1)
+    expect(out == 'start' and not asked, f"fewer than {bar} of their balls with no pour: nothing poured more")
 
 
 def test_coverage(tmp):
@@ -286,6 +303,33 @@ def _analyze(board, **kw):
         return AP.analyze(board, bus_step=False, **kw)
 
 
+def _one_array_board(path, layers):
+    """a synthetic board with one ball array: a ground and a named rail (the dominant one, a dozen pads more off the
+    array), N1 -- a net no rule reads as a supply -- on ten balls of the array, and six signals of a ball each"""
+    b = Board(w=40, h=40, layers=layers)
+    name = lambda k: ['GND', '+3V3', 'N1'][k % 3] if k < 30 else 'S%d' % k
+    b.grid('U1', 12, 12, [[name(r * 6 + c) for c in range(6)] for r in range(6)])
+    for i in range(12):
+        b.pad('TP%d' % (i + 1), 3 + 3 * i, 36, '+3V3')
+        b.pad('TP%d' % (i + 21), 3 + 3 * i, 3, 'GND')
+    return _write(b, path)
+
+
+def test_analyze_one_array(tmp):
+    print("analyze: a net of many balls on one array")
+    four = _analyze(_one_array_board(os.path.join(tmp, 'one4.kicad_pcb'), ('F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu')))
+    expect(four['planes'] and four['planes'][1][0] == '+3V3',
+           f"4 layers: the named rail the rail layer's plane ({four['planes']})")
+    expect('N1' not in [n for n, _l in four['planes']] and not four.get('regions') and four.get('spare_nets') == [],
+           f"...the one-array net no region, no plane, no spare net: no spare layer ({four.get('spare_nets')})")
+    six = _analyze(_one_array_board(os.path.join(tmp, 'one6.kicad_pcb'),
+                                    ('F.Cu', 'In1.Cu', 'In2.Cu', 'In3.Cu', 'In4.Cu', 'B.Cu')))
+    expect(six.get('spare_nets') == ['N1'] and 'N1' not in [n for n, _l in six['planes']],
+           f"6 layers: a spare net, for the planes step to pour on the spare layer, no plane of the plan's "
+           f"({six.get('spare_nets')}, {six['planes']})")
+    expect('N1' in six['globs'], "...with the pattern that selects it, as the later steps name it")
+
+
 def test_analyze_fixtures():
     print("analyze on the bus fixtures")
     from kicad_parser import parse_kicad_pcb
@@ -305,8 +349,8 @@ def test_analyze_fixtures():
                     shutil.copyfile(os.path.join(FIXTURES, stem + ext), os.path.join(tmp, stem + ext))
             evidence(board)
             a = _analyze(board)
-            if 'regions' not in a:
-                expect(False, f"{case['board']}: the analysis names no regions")
+            if 'regions' not in a or 'spare_nets' not in a:
+                expect(False, f"{case['board']}: the analysis names no regions or spare nets")
                 continue
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 pcb = parse_kicad_pcb(board)
@@ -314,16 +358,24 @@ def test_analyze_fixtures():
             L = a['layers']
             rail = a['planes'][1] if len(L) >= 4 and len(a['planes']) > 1 else None
             grounds = {n for n, l in a['planes'] if rail and l != rail[1]}
+
+            def on(net):
+                pads = next(n.pads for n in pcb.nets.values() if n.name == net)
+                return collections.Counter(p.component_ref for p in pads if p.component_ref in arrays)
             for net, layer in a['regions']:
                 planned += 1
-                pads = next(n.pads for n in pcb.nets.values() if n.name == net)
-                on = collections.Counter(p.component_ref for p in pads if p.component_ref in arrays)
+                c = on(net)
                 expect(rail is not None and net not in grounds and net != rail[0] and layer == rail[1],
                        f"a region on the dominant rail's layer, beside it ({net} on {layer}; rail {rail})")
-                expect(sum(on.values()) >= AP.CLUSTER_BALLS,
-                       f"its balls on the ball arrays, {AP.CLUSTER_BALLS}+ of them ({dict(on)})")
+                expect(len(c) >= 2 and sum(c.values()) >= AP.SHARED_RAIL_BALLS,
+                       f"its balls on two ball arrays, {AP.SHARED_RAIL_BALLS}+ of them ({dict(c)})")
                 expect((net, layer) in a['planes'] and net in a['plane_nets'] and net in a['power_nets'],
                        "the region a planned plane, a plane net and a power net")
+            spare = AP.spare_pour_layers(len(L), AP.plane_layers(len(L))) if len(L) >= 4 else []
+            for net in a['spare_nets']:
+                expect(sum(on(net).values()) >= AP.CLUSTER_BALLS and net not in a['plane_nets'] and spare,
+                       f"{stem}: a spare net with {AP.CLUSTER_BALLS}+ balls on the arrays, no plane of the plan's, on "
+                       f"a stack with a spare layer ({net}: {dict(on(net))}, {len(spare)} spare)")
             from kicad_parser import pour_zones
             zones = [z for z in pour_zones(pcb.zones) if not z.in_footprint and z.net_name]
             planes_ = [p for p in a['planes'] if p not in a['regions']]
@@ -332,7 +384,8 @@ def test_analyze_fixtures():
                    f"the board's own pours of the planned planes kept as drawn beside {len(a['regions'])} "
                    f"region(s) ({len(a['kept_pours'])} kept, {len(alone)} without the regions)")
             f_ = _analyze(board, finish=True)
-            expect(not f_.get('regions'), "--finish plans no region: it reads the board's pours")
+            expect(not f_.get('regions') and not f_.get('spare_nets'),
+                   "--finish plans no region and no spare net: it reads the board's pours")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     expect(planned >= 1, f"{planned} region(s) planned over the fixtures: the rule reaches a real board")
@@ -358,11 +411,12 @@ def test_kept_pours():
 def main():
     tmp = tempfile.mkdtemp(prefix='rail_regions_synth_')
     try:
+        test_shared_rails()
         test_clustered_nets()
-        test_decoupled(tmp)
         test_spare_layers()
         test_spread(tmp)
         test_coverage(tmp)
+        test_analyze_one_array(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     test_analyze_fixtures()
