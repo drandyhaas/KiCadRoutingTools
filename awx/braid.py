@@ -1473,6 +1473,10 @@ def setup(board, names, dest, log, plan=None, pairs=False):
         # nets -- joint_lanes.foreign)
         import joint_lanes
         joint_lanes.foreign(pcb)
+    # (a group's ends: what its row parts' supply pins keep -- the place in each and its way into the strip -- copper of
+    # their own nets the lanes keep off: joint_lanes.kept)
+    import joint_lanes
+    joint_lanes.kept(pcb)
     byname = by_key(pcb)
     # (a bus step's pull pads, read off their nets for the step: each its lane's own copper -- own_pulls)
     own_pulls(pcb, byname)
@@ -1596,6 +1600,9 @@ def setup(board, names, dest, log, plan=None, pairs=False):
     ctx.src_cut = None
     if plan and plan.get('src_cut') is not None:
         ctx.src_cut = (2.0 * CY - float(plan['src_cut'])) if chi < 0 else float(plan['src_cut'])
+    # ...and the frame of the plan the bench was RELAYED from (whole_route.keep_frame_cut: a group's ring cut, the s
+    # on the destination's walk in this frame, with that plan's lanes) -- whole_frame.build takes it for those lanes
+    ctx.frame_cut = (plan or {}).get('frame_cut')
     # (the nets whose ends' layers are HELD -- a group's model's, group_ends: the lanes that cross another bus's)
     ctx.held_layers = frozenset((plan or {}).get('held_layers') or ())
     # (...and the layers each end has room on, where that model read them: a via end's layer is chosen among them)
@@ -1795,7 +1802,9 @@ def route_lane_necked(self, nm, nid, virt, virt_vias, band, margin):
     rg_ = _ft.escalation_rungs(len(ctx.cfg.layers))
     if not rg_ or not getattr(self, '_geo', None) or nm not in self._geo.get('lanes', {}):
         return None
-    w_n = min(_rules.active().fan_track, rg_[0]['track_width'])
+    # (...and never below the track-width minimum of a rule region the bus stands in, rules.track_floor: the end
+    # stretches are where its arrays' courtyards are)
+    w_n = max(min(_rules.active().fan_track, rg_[0]['track_width']), _rules.active().track_floor)
     if w_n >= ctx.cfg.track_width - 1e-9:
         return None
     R_ = _ws.FACE_ROOM

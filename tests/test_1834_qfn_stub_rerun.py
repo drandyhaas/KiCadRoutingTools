@@ -48,7 +48,7 @@ TIGARD = os.path.join(ROOT, 'kicad_files', 'tigard.kicad_pcb')
 QFN = os.path.join(ROOT, 'py_router', 'qfn_fanout.py')
 COPY = os.path.join(ROOT, 'py_router', 'copy_board.py')
 REF = 'U3'
-ARGS = ['--component', REF, '--width', '0.1', '--clearance', '0.1']
+ARGS = ['--component', REF, '--width', '0.1', '--clearance', '0.1', '--method', 'stubs']
 failures = []
 
 
@@ -131,7 +131,7 @@ def controls():
         check("qfn_fanout.stub_pad_counts exists", False)
         return
     kw = dict(layer='F.Cu', track_width=0.1, clearance=0.1, grid_step=0.1,
-              extension=0.05)
+              extension=0.05, method='stubs')
 
     def run(extra_segments):
         pcb = load(TIGARD)

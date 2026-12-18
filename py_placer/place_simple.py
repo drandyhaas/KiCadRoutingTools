@@ -235,7 +235,8 @@ def hints(doc, state, movable, args, intent=None):
             # `pads` (#1819): a named part is measured from those pads
             pads = {r: tuple(v) for r, v in (ln.get('pads') or {}).items() if r in a + b}
             out.append({'key': f"link:{ln['name']}", 'kind': 'within', 'a': a, 'b': b,
-                        'edge': None, 'weight': LINK_WEIGHT,
+                        'edge': None,
+                        'weight': LINK_WEIGHT * float(ln.get('weight', 1.0)),
                         'max_mm': float(ln['max_mm']), 'link': ln['name'],
                         **({'pads': pads} if pads else {})})
     return out
@@ -292,7 +293,7 @@ def build(pcb, board, doc, base, args, intent=None, blocks=None, fixed=(),
         members = [r for r in g['refs'] if r in state.parts]
         if len(members) >= 2 and any(r in movable for r in members):
             groups.append((g['name'], members))
-    claims, limits, padless = [], [], []
+    claims, limits, padless, weights = [], [], [], []
     for c in rows:
         s, p = str(c['ref']), str(c['near'])
         if s not in pcb.footprints or p not in pcb.footprints:
@@ -310,6 +311,7 @@ def build(pcb, board, doc, base, args, intent=None, blocks=None, fixed=(),
             claims.append((s, p, legs))
             m = c.get('max_mm')
             limits.append(float(m) if isinstance(m, (int, float)) else None)
+            weights.append(float(c.get('weight', 1.0)))
             if isinstance(m, (int, float)) and not pads.get(s) and len(legs) > 1:
                 padless.append((s, p, float(m), legs))
     # decaps: each cap from a supply rail to ground, matched to that rail's
@@ -399,6 +401,7 @@ def build(pcb, board, doc, base, args, intent=None, blocks=None, fixed=(),
                   hints=hints(doc, state, movable, args, intent),
                   halo_coef=args.halo_coef, halo_weight=args.halo_weight,
                   claim_limits=limits, claim_limit_weight=args.claim_limit_weight,
+                  claim_weights=weights,
                   templates=tmpls, template_weight=args.template_weight,
                   keep_away=ka_rules)
     if model.ka:

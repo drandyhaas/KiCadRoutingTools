@@ -341,6 +341,15 @@ Write `wk/<run>/groups.json` (the format is in `py_placer/placement/grouping.py`
   one face with their pads parallel -- split, `route_diff` may route that
   side single-ended. `place_simple` does not read the row, so put such a
   pair's two parts in one group, and read the `pair_series` warnings.
+  For an aligned pair with a declared chain budget, try
+  `py_placer/trial_pair_series.py --help` on the placement before routing
+  those four nets. With `mode: pin_pair`, name both pads on all four nets,
+  including the respective series pad. The trial passes these lanes to the
+  router and grades the saved paths independently of the AC matcher.
+  It tests both parts together, records actual routed
+  margins and suggests a pose only after assembly, DRC, connectivity and
+  length checks. Supply the placement intent and use `--require-reference`
+  when plane continuity is required. Review the saved trial before reuse.
 - **Hints, each a soft term of the objective:** `near` (a list of groups to
   sit against), `apart` (groups to keep 3 mm from), `edge` (`N`/`S`/`E`/`W`,
   a group that belongs on a board side; a group holding an edge connector
@@ -1389,6 +1398,15 @@ python3 -X utf8 py_placer/place_simple.py wk/<run>/fixed.kicad_pcb 'wk/<run>/s{s
    which say nothing about the placement.) It ends by ranking the seeds
    and naming the best. `--jobs N` routes N seeds at once: a judging route
    takes up to about 1.3 GB on a small board and 5 GB on a 350-part one.
+   To find the step that lost a passing length or skew budget, add
+   `--watch-length-groups <board_score-groups.json>`. Read
+   `JSON_SUMMARY.length_history` for the step, any recovery and a command
+   to copy the last board that passed every watched group together.
+   `measurement_gaps` also records loss of a previously measured failure.
+   `measured_again_at` can still be a failure. Compare the archived
+   `last_passing_by_group` boards to diagnose an individual lane even when
+   no single step passed every budget. Only a joint pass gets a retry command.
+   This diagnostic archives each step and leaves the ranking unchanged.
    Never ship a `--quick` board. Level 2 is a screen, not a verdict: its
    copper reads -2% to +8% off the full route's per seed, and when every seed
    routes its blocking is decided by one open net. Seeds that lie within that
@@ -1406,9 +1424,17 @@ python3 -X utf8 py_placer/place_simple.py wk/<run>/fixed.kicad_pcb 'wk/<run>/s{s
    more are close, the NOTE and the confirming run name the seeds it leaves
    out and print the `--seeds <the close seeds> --confirm K` that confirms
    every one. Run that when a left-out seed could be the one to keep.
+   For declared length budgets, add `--length-groups FILE` to `--confirm`
+   or `--full` using the same JSON as `board_score`. This keeps the fast
+   shortlist unchanged and grades full routes only, including a lone
+   finalist with `--confirm close`. Inspect `JSON_SUMMARY.length` and
+   `s<S>_full_route/length.json` for failures and unmeasured groups.
 3. **Keep the best** by the placement's own defects first (floorplan errors
    plus the assembly count), then blocking, then `joins_needed`, then vias,
-   copper_mm, segments (`quick_score.judge_key`): every seed whose floorplan
+   copper_mm, segments (`quick_score.judge_key`). With `--length-groups`,
+   use the full ranking, which considers fewer unmeasured groups and then
+   fewer failures between joins and vias. Check any
+   unmeasured groups before sign-off. Every seed whose floorplan
    grades clean and whose assembly is buildable ranks above every seed that
    is not, since a route can clear neither. Copy its placement (`s<S>.kicad_pcb`, never the
    `--quick` board) to `wk/<run>/final.kicad_pcb` with `copy_board.py`. A

@@ -1559,8 +1559,11 @@ def score_return_vias(pcb, nets) -> dict:
     return {'ran': True, 'count': rep['uncovered'], **rep}
 
 
-def score_length(board: str, groups_file: str) -> dict:
+def score_length(board: str, groups_file: str, *, include_lengths=False) -> dict:
     """Length-match spread per declared group, via net_queries (no new geometry).
+
+    `include_lengths` retains each measured net's length for the step history
+    even for a spread-only group. Chains always carry their track lengths.
 
     `--length-groups` is a JSON file::
 
@@ -1722,9 +1725,9 @@ def score_length(board: str, groups_file: str) -> dict:
             if ambiguous:
                 detail[gname]['ambiguous_pair'] = ambiguous
         if lo is not None or hi is not None:
-            detail[gname].update(min_mm=lo, max_mm=hi, out_of_bounds=bounds,
-                                 lengths_mm={n: round(v, 4)
-                                             for n, v in lengths.items()})
+            detail[gname].update(min_mm=lo, max_mm=hi, out_of_bounds=bounds)
+        if include_lengths or lo is not None or hi is not None:
+            detail[gname]['lengths_mm'] = {n: round(v, 4) for n, v in lengths.items()}
         if unknown:
             detail[gname]['unknown_keys'] = unknown
         # #1248: the lengths include each member's pad-to-die term, as KiCad's
@@ -1781,7 +1784,11 @@ def score_net_widths(board: str, spec_file: str) -> dict:
     covers and reported as `requested_under`, without counting: the router
     narrows a power route where its width does not fit and discloses it
     (neck-down), so a request is what it aimed for, not what the board owes.
-    To hold a net to a width, put it in `spec_file`.
+    To hold a net to a width, put it in `spec_file`. Copper that runs only to
+    pads carrying no current (a sense input, a pull-up: the route step's own
+    judgement, routing_common.branch_segment_ids) is no shortfall of a
+    request and is disclosed apart (`requested_branch_mm`), as route.py's
+    power_widths does.
 
     A segment under its requirement is still excused where it is a PAD NECK
     (#1318): within the router's pad-entry zone of a pad of its own net that is
@@ -1854,6 +1861,40 @@ def score_net_widths(board: str, spec_file: str) -> dict:
                  if short < req - 1e-9 and seg.width >= short - 1e-3]
         return _union_length(s for s in spans if s)
 
+    # A recorded request is for the current: copper that runs only to pads
+    # carrying none (a sense input, a divider, a pull-up -- the route step's
+    # own judgement, power_paths.pads_without_current over the board's records)
+    # is no shortfall of it, and is disclosed apart (branch_mm). A graded
+    # --net-min-widths requirement holds for all of a net's copper.
+    branch = set()
+    branch_mm = {}
+    asked = [n for n in seen if required(n) == (recorded.get(n), False)
+             and recorded.get(n) is not None]
+    if asked:
+        try:
+            from power_paths import pads_without_current
+            from routing_common import branch_segment_ids
+            judged = pads_without_current(pcb, list(recorded), list(recorded),
+                                          input_file=board)
+            ids = {v: k for k, v in by_id.items()}
+            for name in asked:
+                nc = judged.get(name)
+                if not nc:
+                    continue
+                nid = ids[name]
+                b = branch_segment_ids(
+                    nid, [s for _w, _L, s in seen[name]],
+                    [v for v in pcb.vias if v.net_id == nid],
+                    pcb.pads_by_net.get(nid, ()) or (),
+                    [z for z in pcb.zones if z.net_id == nid], set(nc),
+                    copper_layers=pcb.board_info.copper_layers)
+                if b:
+                    branch |= b
+                    branch_mm[name] = round(sum(L for _w, L, s in seen[name]
+                                                if id(s) in b), 2)
+        except Exception:                                       # noqa: BLE001
+            branch, branch_mm = set(), {}
+
     failures, detail, allowed, requested_under = 0, {}, {}, {}
     for name, widths in sorted(seen.items()):
         req, graded = required(name)
@@ -1861,6 +1902,8 @@ def score_net_widths(board: str, spec_file: str) -> dict:
             continue
         under, excused = [], 0.0
         for w, L, seg in widths:
+            if not graded and id(seg) in branch:
+                continue
             if w < float(req) - 1e-9:
                 neck = min(L, neck_length(name, seg, float(req)))
                 excused += neck
@@ -1890,7 +1933,8 @@ def score_net_widths(board: str, spec_file: str) -> dict:
                  if not any(fnmatch.fnmatchcase(n, p) for n in seen)]
     extra = {'requested_under': requested_under,
              'requirements_from': {'file': len(want), 'recorded': len(recorded)},
-             'pad_neck_allowed_mm': allowed}
+             'pad_neck_allowed_mm': allowed,
+             'requested_branch_mm': branch_mm}
     if not want:
         return dict(skipped('no --net-min-widths given; per-net widths are '
                             'ungraded (the requested power widths are measured '

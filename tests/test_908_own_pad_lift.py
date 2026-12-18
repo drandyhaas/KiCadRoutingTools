@@ -15,7 +15,8 @@ antenna -- graded clean by that same reasoning, and a destroyed part.
 
 Invariants gated here:
   1. The subset chain own-pad <= pads-only <= checker, on synthetic data and
-     on every affected corpus board. This is the safety direction: a
+     on every affected corpus board; no piece of a shape touching two nets'
+     pads is lifted. This is the safety direction: a
      GENERATOR that is never more permissive than the CHECKER cannot lay
      copper the checker will flag.
   2. `include_mutable=False` really does drop the track/via arms (a track
@@ -51,7 +52,7 @@ sys.path.insert(0, os.path.join(ROOT_DIR, 'py_tools'))  # #522
 
 from kicad_parser import parse_kicad_pcb, Segment, Pad, Net, PCBData, Footprint
 from check_drc import (graphic_effective_nets, graphic_own_pad_nets,
-                       graphic_item_label)
+                       graphic_item_label, graphic_bridges)
 
 RUN_ALL_TIMEOUT = 900
 
@@ -115,7 +116,7 @@ def main():
 
     # --- 1 again, on the real boards --------------------------------------
     boards = ['esp_prog', 'tigard', 'watchy', 'ulx3s']
-    seen = 0
+    seen = lifted_all = 0
     for b in boards:
         path = os.path.join(ROOT_DIR, 'kicad_files', f'{b}.kicad_pcb')
         if not os.path.isfile(path):
@@ -127,9 +128,14 @@ def main():
         po = graphic_effective_nets(rp, include_mutable=False)
         ck = graphic_effective_nets(rp, include_mutable=True)
         seen += 1
+        lifted_all += len(o)
         check(f'{b}: subset chain holds for every lifted segment',
-              bool(o) and all(o[k] <= po[k] <= ck[k] for k in o),
-              f'{len(o)} lifted')
+              all(o[k] <= po[k] <= ck[k] for k in o), f'{len(o)} lifted')
+        # (a board whose every piece of part copper belongs to a shape
+        # touching two nets' pads lifts none of it: the two-net rule is per
+        # shape, so the chain may be vacuous on one board -- not on them all)
+        check(f'{b}: no piece of a shape touching two nets\' pads is lifted',
+              not (set(o) & graphic_bridges(rp)))
         # 3: the lift is LOCAL, not the whole shape
         n_graphic = len([s for s in rp.segments
                          if getattr(s, 'graphic', False)])
@@ -138,6 +144,8 @@ def main():
                   0 < len(o) < n_graphic / 2, f'{len(o)}/{n_graphic}')
     check('the corpus section actually ran', seen == len(boards),
           f'{seen}/{len(boards)}')
+    check('the subset chain was asked of lifted segments', lifted_all > 0,
+          f'{lifted_all} lifted')
 
     # --- 4/5: the obstacle map ---------------------------------------------
     from routing_config import GridRouteConfig

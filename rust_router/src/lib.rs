@@ -13,8 +13,10 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;  // v0.17.3: return free
 
 mod types;
 mod count_grid;
+mod prox_grid;
 mod obstacle_map;
 mod router;
+mod open_set;
 mod dubins;
 mod pose_router;
 mod lane_search;

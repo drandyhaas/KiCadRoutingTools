@@ -4,6 +4,7 @@
 
     python3 py_router/route_movie.py RUNDIR [--final KEPT.kicad_pcb] [-o RUNDIR/routing.mp4]
     python3 py_router/route_movie.py a.kicad_pcb b.kicad_pcb ... -o out.mp4
+    python3 py_router/route_movie.py RUNDIR --sound              # narrated, with sound (awx/film_sound.py)
 
 A run dir plays the LINEAGE of its final board, in the order its
 redo_commands.sh writes it (#1638): the boards a replay of the chain would
@@ -247,6 +248,19 @@ def chain_input(run_dir):
     return None
 
 
+def _cue(movie, kind, x=0.5):
+    """an effect at the present frame, where the movie has a sound track (--sound: awx/film_sound.SoundFilm)"""
+    if hasattr(movie, 'cue'):
+        movie.cue(kind, x)
+
+
+def _scene(movie, key, stage):
+    """a new scene (its line spoken, the last one's held till done), where the movie has a sound track"""
+    if hasattr(movie, 'cue'):
+        movie.stage = stage
+        movie.caption = key
+
+
 def shoot(movie, r, live_s, live_v, label, hl_s=(), hl_v=(), role='event_new', rips=(),
           times=1):
     """One frame: `live_*` copper on `r`'s board, `hl_*` lit in the theme's
@@ -281,9 +295,11 @@ def play_chain(movie, boards, first=None, *, size=SIZE, theme='dark', max_frames
     live_s, live_v = _board_copper(pcb0) if first else ({}, {})
     r = BoardRenderer(pcb0, size=size, supersample=1, theme=theme, show_zones=bool(first),
                       zone_tint=zone_tint)
+    _scene(movie, 'input', 'input')
     draw(r, live_s, live_v, prefix + first_label)
     for board in boards:
         step = prefix + os.path.splitext(os.path.basename(board))[0]
+        _scene(movie, os.path.splitext(os.path.basename(board))[0], 'step')
         pcb = parse_kicad_pcb(board)
         r = BoardRenderer(pcb, size=size, supersample=1, theme=theme, zone_tint=zone_tint)
         layers = list(pcb.board_info.copper_layers)
@@ -310,6 +326,12 @@ def play_chain(movie, boards, first=None, *, size=SIZE, theme='dark', max_frames
                     live_s[_skey(s)] = added[_skey(s)] = s
                 for v in a_v:
                     live_v[_vkey(v)] = added[_vkey(v)] = v
+            if ripped:
+                _cue(movie, 'snap', 0.5)
+            elif all(e.get('event') == 'restore' for e in batch):
+                _cue(movie, 'blip', 0.5)
+            else:
+                _cue(movie, 'tick', 0.3 + 0.5 * (i / max(1, len(events))))
             hl_s = [o for k, o in added.items() if isinstance(o, _S) and k in live_s]
             hl_v = [o for k, o in added.items() if isinstance(o, _V) and k in live_v]
             if hl_s or hl_v or len(batch) > 1:
@@ -344,6 +366,7 @@ def play_chain(movie, boards, first=None, *, size=SIZE, theme='dark', max_frames
                 live_s[_skey(s)] = s
             for v in hv:
                 live_v[_vkey(v)] = v
+            _cue(movie, 'pluck', 0.2 + 0.6 * j / max(1, len(nets)))
             names = [pcb.nets[n].name for n in part if n in pcb.nets and pcb.nets[n].name]
             label = f"{step}: {j // chunk + 1}/{math.ceil(len(nets) / chunk)} " + (
                 ', '.join(names[:3]) + (f" +{len(names) - 3}" if len(names) > 3 else ''))
@@ -351,11 +374,28 @@ def play_chain(movie, boards, first=None, *, size=SIZE, theme='dark', max_frames
     return r, live_s, live_v
 
 
+def step_lines(boards):
+    """{scene: its spoken line} for a --sound movie: the input, each step by its name and its router events (from
+    its trace, where it left one), and the result"""
+    def said(name):
+        name = re.sub(r'^step0*(\d+)_', r'step \1, ', name)
+        return name.replace('_', ' ')
+    lines = {'input': 'The board before this run.', 'final': 'The board the run kept.'}
+    for b in boards:
+        key = os.path.splitext(os.path.basename(b))[0]
+        tr = os.path.splitext(b)[0] + '_routetrace.json'
+        n = len(json.load(open(tr)).get('events', ())) if os.path.isfile(tr) else 0
+        lines[key] = said(key).capitalize() + (f': {n} router events.' if n else '.')
+    return lines
+
+
 def make_movie(inputs, out=None, size=SIZE, fps=FPS, theme='dark', max_frames=MAX_FRAMES,
-               quiet=False, final=None):
+               quiet=False, final=None, sound=False, voice=None):
     """Write the movie of a run dir (one entry) or of a board sequence; returns
     its path, or None when there is no board. `final` names a run dir's kept
-    board (see `chain_order`)."""
+    board (see `chain_order`). `sound`: the steps narrated and the router's
+    events heard (awx/film_sound.py), in `voice` (whole_movie_sound's default:
+    Kokoro-82M's am_puck, installed into the cache on first use)."""
     say = (lambda *a: None) if quiet else print
     if len(inputs) == 1 and os.path.isdir(inputs[0]):
         run_dir = inputs[0]
@@ -367,12 +407,22 @@ def make_movie(inputs, out=None, size=SIZE, fps=FPS, theme='dark', max_frames=MA
     if not boards:
         say(f"route_movie: no boards in {inputs[0]}")
         return None
-    movie = MovieWriter(out, fps)
+    if sound:
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'awx'))
+        from film_sound import SoundFilm
+        import whole_movie_sound
+        if not out.lower().endswith('.mp4'):
+            raise ValueError('--sound writes an .mp4 (with ffmpeg)')
+        movie = SoundFilm(out, fps, step_lines(boards), voice=voice or whole_movie_sound.DEFAULT_VOICE)
+    else:
+        movie = MovieWriter(out, fps)
     r, live_s, live_v = play_chain(movie, boards, first, size=size, theme=theme,
                                    max_frames=max_frames)
+    _scene(movie, 'final', 'final')
+    _cue(movie, 'chord', 1.0)
     shoot(movie, r, live_s, live_v, os.path.splitext(os.path.basename(boards[-1]))[0])
-    path = movie.close()
-    say(f"route_movie: {path} ({movie.n} frames, {movie.n / fps:.0f} s)")
+    path = movie.close(hold=END_HOLD)
+    say(f"route_movie: {path} ({movie.n} frames, {movie.n / fps:.0f} s{', with sound' if sound else ''})")
     return path
 
 
@@ -392,12 +442,17 @@ def main(argv=None):
                     help='a run dir\'s KEPT board (a name or path): the movie plays its '
                          'lineage and ends on it. Default: the last board the chain '
                          'writes whose name says final, else the last board it writes')
+    ap.add_argument('--sound', action='store_true',
+                    help='narrate the steps and give the router\'s events a sound (awx/film_sound.py): needs '
+                         'ffmpeg, numpy and scipy, and an .mp4 output')
+    ap.add_argument('--voice', help='the narration\'s voice (default whole_movie_sound.DEFAULT_VOICE, '
+                                    'kokoro:am_puck, installed into the cache on first use; or a macOS say voice)')
     a = ap.parse_args(argv)
     if a.final and not (len(a.inputs) == 1 and os.path.isdir(a.inputs[0])):
         ap.error('--final names a board of a run dir; give the run dir')
     try:
         path = make_movie(a.inputs, out=a.output, size=a.size, fps=a.fps, theme=a.theme,
-                          max_frames=a.max_frames, final=a.final)
+                          max_frames=a.max_frames, final=a.final, sound=a.sound, voice=a.voice)
     except ValueError as e:
         ap.error(str(e))
     return 0 if path else 1

@@ -18,7 +18,8 @@ fab floor alone on demand (#1522), the board's own rules with --board-rules.
    track the rung's, judged on its own passes; a narrower rung that grades no
    better ships nothing, and no rung runs once nothing is open.
 4. --board-rules: every routing step is told the board's own Default class
-   as --clearance with --escalation board, never the ceiling.
+   as --clearance with --escalation board, never the ceiling, and every
+   route step --class-track-widths (each other class at its own width).
 """
 import os
 import sys
@@ -137,6 +138,8 @@ def test_run_plan():
             want_here = {want}
         expect(got and set(got) <= want_here,
                f"{tag}: clearance {got} is the floor {sorted(want_here)}")
+        expect(kind != 'route' or '--class-track-widths' not in args,
+               f"{tag}: no --class-track-widths without --board-rules")
 
     by_part = {}
     for kind, tag, args in runs:
@@ -203,6 +206,9 @@ def test_board_rules_and_keep_placement():
             expect(_values(args, '--diff-pair-gap') == ['0.15']
                    and _values(args, '--track-width') == ['0.18'],
                    f"{tag}: the board's pair gap / width")
+        if kind == 'route':
+            expect('--class-track-widths' in args,
+                   f"{tag}: every other net class at its own track width")
 
 
 class OpenChain(RecordingChain):

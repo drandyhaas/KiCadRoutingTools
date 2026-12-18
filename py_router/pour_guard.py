@@ -59,6 +59,7 @@ from __future__ import annotations
 
 import math
 import os
+import struct
 from typing import Dict, Iterable, List, Optional, Tuple
 
 import numpy as np
@@ -840,6 +841,7 @@ class PourSplitCheck:
         self._copper: Dict[int, _NetCopper] = {}
         self._clr: Dict[tuple, float] = {}
         self._outline: Dict[tuple, object] = {}
+        self._shapes: Dict[bytes, object] = {}
         self.secs = 0.0
         self.checked = 0
 
@@ -915,6 +917,21 @@ class PourSplitCheck:
                     self._index[s.layer]['extra'].append(s)
         self._copper.pop(net_id, None)
 
+    #: _seg_shape results kept at most, then the cache starts over
+    SHAPE_CACHE = 200000
+
+    def _seg_shape(self, s, grow):
+        """`_seg_shape(s, grow)`, kept by the exact bits of every value it
+        reads (a track moved or widened in place is a new key)."""
+        key = struct.pack('<6d', s.start_x, s.start_y, s.end_x, s.end_y,
+                          s.width, grow)
+        g = self._shapes.get(key)
+        if g is None:
+            if len(self._shapes) >= self.SHAPE_CACHE:
+                self._shapes.clear()
+            g = self._shapes[key] = _seg_shape(s, grow)
+        return g
+
     def _clearance(self, net_id, layer):
         key = (net_id, layer)
         if key not in self._clr:
@@ -946,7 +963,7 @@ class PourSplitCheck:
                         or min(s.start_y, s.end_y) - s.width / 2 - c > y1
                         or max(s.start_y, s.end_y) + s.width / 2 + c < y0):
                     continue
-                out.append(_seg_shape(s, c))
+                out.append(self._seg_shape(s, c))
         from shapely.geometry import Point
         if row is not None:
             pad = 2.0
@@ -1118,11 +1135,22 @@ class PourSplitCheck:
                 tree is not None and len(tree.query(
                     g, predicate='dwithin', distance=half)) > 0))
         kept = [g for g in after if matters(g)]
+        # Two shapes whose bounds do not meet share no area, so only the
+        # kept pieces whose bounds meet b's are intersected with it, and the
+        # count stops at two (the answer is then False either way).
+        kb = shapely.bounds(np.asarray(kept, dtype=object)).reshape(-1, 4)
         for b in before:
             if not matters(b):
                 continue
-            if sum(1 for a in kept
-                   if shapely.intersection(a, b).area > 1e-9) != 1:
+            x0, y0, x1, y1 = b.bounds
+            n = 0
+            for i in np.flatnonzero((kb[:, 0] <= x1) & (kb[:, 2] >= x0)
+                                    & (kb[:, 1] <= y1) & (kb[:, 3] >= y0)).tolist():
+                if shapely.intersection(kept[i], b).area > 1e-9:
+                    n += 1
+                    if n > 1:
+                        break
+            if n != 1:
                 return False
         return True
 

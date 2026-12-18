@@ -2,7 +2,7 @@
 
 use pyo3::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::collections::BinaryHeap;
+use crate::open_set::OpenSet;
 
 use crate::obstacle_map::GridObstacleMap;
 use crate::types::{GridState, OpenEntry, RouteStats, SearchSink, StatsSink, FrontierSink, DIRECTIONS, ORTHO_COST, DIAG_COST, DEFAULT_TURN_COST};
@@ -67,11 +67,17 @@ pub(crate) struct NodeStore {
     tiles: Vec<Tile>,
     index: FxHashMap<u64, u32>, // tile key -> index into tiles
     closed_count: u32,
+    // One-entry cache of the last tile ensure_index resolved: consecutive pops
+    // mostly land in the same tile. Exact: the index map is append-only, so a
+    // cached (key, tile) pair stays true for the whole search.
+    last_key: u64,
+    last_tile: u32, // u32::MAX = empty
 }
 
 impl NodeStore {
     fn new() -> Self {
-        Self { tiles: Vec::new(), index: FxHashMap::default(), closed_count: 0 }
+        Self { tiles: Vec::new(), index: FxHashMap::default(), closed_count: 0,
+               last_key: 0, last_tile: u32::MAX }
     }
 
     /// Tile hash key: the tile coordinates reuse GridState's 20/20/8 packing
@@ -93,6 +99,9 @@ impl NodeStore {
     #[inline]
     fn ensure_index(&mut self, gx: i32, gy: i32, layer: u8) -> u32 {
         let key = Self::tile_key(gx, gy, layer);
+        if self.last_tile != u32::MAX && self.last_key == key {
+            return self.last_tile * TILE_CELLS + Self::slot_of(gx, gy);
+        }
         let tile_idx = match self.index.get(&key) {
             Some(&t) => t,
             None => {
@@ -107,6 +116,8 @@ impl NodeStore {
                 t
             }
         };
+        self.last_key = key;
+        self.last_tile = tile_idx;
         tile_idx * TILE_CELLS + Self::slot_of(gx, gy)
     }
 
@@ -124,6 +135,24 @@ impl NodeStore {
             }
             None => (i32::MAX, false, None),
         }
+    }
+
+    /// `g_closed_idx_at` for a same-layer neighbour of the node `cur_idx` at
+    /// (cur_gx, cur_gy). With 64x64 tiles almost every neighbour lies in the
+    /// current node's tile, whose index is `cur_idx / TILE_CELLS`: no hash
+    /// probe. Exact: the index map is a pure function of the tile key, so the
+    /// shortcut returns the same tuple as `g_closed_idx_at(gx, gy, layer)`
+    /// whenever `layer` is the current node's layer.
+    #[inline]
+    fn g_closed_idx_near(&self, gx: i32, gy: i32, layer: u8,
+                         cur_gx: i32, cur_gy: i32, cur_idx: u32) -> (i32, bool, Option<u32>) {
+        if (gx >> TILE_BITS) == (cur_gx >> TILE_BITS) && (gy >> TILE_BITS) == (cur_gy >> TILE_BITS) {
+            let t = cur_idx / TILE_CELLS;
+            let i = t * TILE_CELLS + Self::slot_of(gx, gy);
+            let s = &self.tiles[t as usize].slots[Self::slot_of(gx, gy) as usize];
+            return (s.g, s.parent & CLOSED_BIT32 != 0, Some(i));
+        }
+        self.g_closed_idx_at(gx, gy, layer)
     }
 
     #[inline]
@@ -380,7 +409,7 @@ impl TargetHint {
 }
 
 pub(crate) struct GridSearch {
-    pub(crate) open_set: BinaryHeap<OpenEntry>,
+    pub(crate) open_set: OpenSet,
     pub(crate) store: NodeStore,
     path_vias: FxHashMap<u64, Vec<(i32, i32)>>,
     counter: u32,
@@ -450,7 +479,7 @@ impl GridSearch {
             Some(target_states[0].as_key())
         } else { None };
 
-        let mut open_set = BinaryHeap::new();
+        let mut open_set = OpenSet::new();
         let mut store = NodeStore::new();
         // Track via positions for each node's path (only if via_exclusion_radius > 0):
         // node key -> list of (gx, gy) via positions on the path to that node
@@ -739,7 +768,8 @@ impl GridSearch {
                 let neighbor_key = neighbor.as_key();
 
                 let (existing_g, neighbor_closed, neighbor_idx) =
-                    self.store.g_closed_idx_at(ngx, ngy, current.layer);
+                    self.store.g_closed_idx_near(ngx, ngy, current.layer,
+                                                 current.gx, current.gy, current_idx);
                 if neighbor_closed {
                     continue;
                 }
@@ -1517,5 +1547,128 @@ impl GridRouter {
         }
 
         dict
+    }
+}
+
+#[cfg(test)]
+mod node_store_tests {
+    use super::*;
+    use std::collections::BinaryHeap;
+
+    /// The pre-shortcut lookups: cache emptied before every ensure_index and
+    /// every neighbour read through the tile hash map.
+    fn ensure_old(s: &mut NodeStore, gx: i32, gy: i32, layer: u8) -> u32 {
+        s.last_tile = u32::MAX;
+        s.ensure_index(gx, gy, layer)
+    }
+
+    fn rng(mut seed: u64) -> impl FnMut() -> u64 {
+        move || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed }
+    }
+
+    fn same_store(a: &NodeStore, b: &NodeStore) {
+        assert_eq!(a.tiles.len(), b.tiles.len());
+        assert_eq!(a.closed_count, b.closed_count);
+        for (ta, tb) in a.tiles.iter().zip(&b.tiles) {
+            assert_eq!((ta.base_x, ta.base_y, ta.layer), (tb.base_x, tb.base_y, tb.layer));
+            for (sa, sb) in ta.slots.iter().zip(tb.slots.iter()) {
+                assert_eq!((sa.g, sa.parent, sa.steps), (sb.g, sb.parent, sb.steps));
+            }
+        }
+        assert_eq!(a.index, b.index);
+    }
+
+    /// Random access: walks and jumps across tile borders, negative coords,
+    /// layer changes; every index and (g, closed, idx) read matches the old path.
+    #[test]
+    fn shortcut_matches_hash_lookup_random() {
+        let mut next = rng(0x9E37_79B9_7F4A_7C15);
+        let (mut a, mut b) = (NodeStore::new(), NodeStore::new());
+        let (mut x, mut y, mut l) = (-3i32, 62i32, 0u8);
+        for _ in 0..200_000 {
+            match next() % 20 {
+                0 => { x = (next() % 400) as i32 - 200; y = (next() % 400) as i32 - 200; }
+                1 => { l = (next() % 4) as u8; }
+                _ => { x += (next() % 3) as i32 - 1; y += (next() % 3) as i32 - 1; }
+            }
+            let ia = a.ensure_index(x, y, l);
+            let ib = ensure_old(&mut b, x, y, l);
+            assert_eq!(ia, ib);
+            for (dx, dy) in DIRECTIONS.iter().copied() {
+                let (nx, ny) = (x + dx, y + dy);
+                let ra = a.g_closed_idx_near(nx, ny, l, x, y, ia);
+                let rb = b.g_closed_idx_at(nx, ny, l);
+                assert_eq!(ra, rb);
+                if next() % 3 == 0 {
+                    let g = (next() % 1000) as i32;
+                    a.relax_idx(ra.2, nx, ny, l, g, ia, 1);
+                    b.relax_idx(rb.2, nx, ny, l, g, ib, 1);
+                }
+            }
+            if next() % 4 == 0 && !a.is_closed(ia) {
+                a.set_closed(ia);
+                b.set_closed(ib);
+            }
+        }
+        same_store(&a, &b);
+    }
+
+    /// A real access pattern: an 8-connected, 2-layer Dijkstra over a grid with
+    /// obstacles spanning several tiles (negative origin), the step loop's
+    /// pop / closed-skip / neighbour read / relax order. Both stores give the
+    /// same pops, the same path and the same final state.
+    #[test]
+    fn shortcut_matches_hash_lookup_search() {
+        let mut next = rng(0x2545_F491_4F6C_DD1D);
+        let (lo, hi) = (-150i32, 170i32);
+        let blocked: FxHashSet<(i32, i32, u8)> = (0..9000)
+            .map(|_| ((next() % 320) as i32 - 150, (next() % 320) as i32 - 150, (next() % 2) as u8))
+            .collect();
+        let run = |old: bool| {
+            let mut s = NodeStore::new();
+            let mut open = BinaryHeap::new();
+            let mut counter = 0u32;
+            let (sx, sy) = (lo + 3, lo + 5);
+            s.set_source(sx, sy, 0, 0);
+            open.push(std::cmp::Reverse((0i32, counter, sx, sy, 0u8)));
+            let mut pops = Vec::new();
+            let mut goal = None;
+            while let Some(std::cmp::Reverse((g, _, x, y, l))) = open.pop() {
+                let ci = if old { ensure_old(&mut s, x, y, l) } else { s.ensure_index(x, y, l) };
+                if s.is_closed(ci) { continue; }
+                s.set_closed(ci);
+                pops.push(ci);
+                if (x, y) == (hi - 4, hi - 9) { goal = Some(ci); break; }
+                let mut moves: Vec<(i32, i32, u8, i32)> = DIRECTIONS.iter()
+                    .map(|&(dx, dy)| (x + dx, y + dy, l, if dx != 0 && dy != 0 { DIAG_COST } else { ORTHO_COST }))
+                    .collect();
+                moves.push((x, y, 1 - l, 4000));
+                for (nx, ny, nl, c) in moves {
+                    if nx < lo || ny < lo || nx > hi || ny > hi || blocked.contains(&(nx, ny, nl)) { continue; }
+                    let (eg, closed, idx) = if old || nl != l {
+                        s.g_closed_idx_at(nx, ny, nl)
+                    } else {
+                        s.g_closed_idx_near(nx, ny, nl, x, y, ci)
+                    };
+                    if closed { continue; }
+                    let ng = g + c;
+                    if ng < eg {
+                        s.relax_idx(idx, nx, ny, nl, ng, ci, 0);
+                        counter += 1;
+                        open.push(std::cmp::Reverse((ng, counter, nx, ny, nl)));
+                    }
+                }
+            }
+            let path = goal.map(|gi| s.reconstruct_path(gi)).unwrap_or_default();
+            (s, pops, path)
+        };
+        let (a, pa, patha) = run(false);
+        let (b, pb, pathb) = run(true);
+        assert!(pa.len() > 10_000, "search too small: {}", pa.len());
+        assert!(a.tiles.len() > 20, "too few tiles: {}", a.tiles.len());
+        assert!(!patha.is_empty());
+        assert_eq!(pa, pb);
+        assert_eq!(patha, pathb);
+        same_store(&a, &b);
     }
 }

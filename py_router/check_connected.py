@@ -1183,7 +1183,8 @@ def check_net_connectivity(net_id: int, segments: List[Segment], vias: List[Via]
                            strict_fragments: bool = False,
                            via_in_pad_margin: Optional[float] = None,
                            unflashed_hole_only: bool = False,
-                           fill_model_for=None) -> Dict:
+                           fill_model_for=None,
+                           stable_zone_hubs: bool = False) -> Dict:
     """Check connectivity for a single net.
 
     Args:
@@ -1225,6 +1226,13 @@ def check_net_connectivity(net_id: int, segments: List[Segment], vias: List[Via]
             legacy blob). Default None reads the cached model. The graze
             prune passes plane_fill_model.trusted_zone_model (#1581) to grade
             a removal that leaves copper joined only by the pour.
+        stable_zone_hubs: join a pour's points through its LAST point (a pad's
+            or a via's whenever the fill component holds one) instead of its
+            first (a track end). The verdict is the same; a return_graph caller
+            that grades REMOVALS with analyze_conn_excluding needs it, because
+            excluding a track drops every edge of its end points, and with a
+            track end as the hub that takes the pour's joins between the pads
+            along with it (pcb_modification.prune_pour_redundant_tracks).
 
     Returns dict with:
         - connected: bool - whether all pads are connected
@@ -1500,6 +1508,10 @@ def check_net_connectivity(net_id: int, segments: List[Segment], vias: List[Via]
                 # _c == 0: fill provably does not touch this point -> no credit
 
         # Connect points that share a fill component
+        if stable_zone_hubs:
+            for _pids in points_by_comp.values():
+                _pids.sort(reverse=True)    # the hub: a pad's or via's point
+            points_in_zone.sort(reverse=True)
         for _pids in points_by_comp.values():
             for pid in _pids[1:]:
                 _union(_pids[0], pid)
