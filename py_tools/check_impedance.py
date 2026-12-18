@@ -186,6 +186,13 @@ class NetImpedance:
         return 100.0 * (self.shipped_ohms - self.declared_ohms) / self.declared_ohms
 
     @property
+    def ohms_off_target(self) -> bool:
+        """A declared impedance outside tolerance or without a reading."""
+        pct = self.ohms_off_pct
+        return self.declared_ohms > 0 and (
+            pct is None or abs(pct) > DECLARED_OHMS_TOLERANCE_PCT)
+
+    @property
     def promise_broken(self) -> bool:
         """Did any of this net's declared-coplanar length miss its gap?"""
         return promise_broken(self.length_no_ground_mm, self.length_gap_wrong_mm)
@@ -1365,7 +1372,8 @@ def format_report(report: BoardImpedanceReport, verbose: bool = False,
                      f"{DECLARED_OHMS_TOLERANCE_PCT:g}%) --")
         lines.append(f"  {'net':<28} {'declared':>9} {'shipped':>9} {'off':>8} "
                      f"{'read over mm':>13}")
-        off = 0
+        # --top limits detail rows only. A declare-only label is not a failure.
+        off = sum(n.ohms_off_target for n in held)
         for n in sorted(held, key=lambda n: (-(abs(n.ohms_off_pct)
                                                if n.ohms_off_pct is not None
                                                else 1e9), n.net_name))[:top]:
@@ -1375,12 +1383,10 @@ def format_report(report: BoardImpedanceReport, verbose: bool = False,
                 lines.append(f"  {n.net_name[:28]:<28} {n.declared_ohms:>7.1f}{unit[:1]:<2}"
                              f" {'-':>9} {'-':>8} {0.0:>13.1f}  (nothing to read: "
                              f"{'no coupled length' if n.declared_differential else 'no stackup'})")
-                off += 1
                 continue
-            flag = '  OFF TARGET' if abs(pct) > DECLARED_OHMS_TOLERANCE_PCT else ''
+            flag = '  OFF TARGET' if n.ohms_off_target else ''
             if n.declare_only:
                 flag += '  (declare-only: the project sized it)'
-            off += bool(flag)
             lines.append(f"  {n.net_name[:28]:<28} {n.declared_ohms:>7.1f}{unit[:1]:<2}"
                          f" {n.shipped_ohms:>9.1f} {pct:>+7.1f}% {n.ohms_length_mm:>13.1f}{flag}")
         lines.append(f"  {off} of {len(held)} declared net(s) off target or unread "
@@ -1454,9 +1460,7 @@ def report_to_dict(report: BoardImpedanceReport) -> dict:
             # #1630: disclosure, not in the exit code
             'declared_ohms_tolerance_pct': DECLARED_OHMS_TOLERANCE_PCT,
             'nets_ohms_off_target': sorted(
-                n.net_name for n in report.nets if n.declared_ohms > 0 and (
-                    n.ohms_off_pct is None
-                    or abs(n.ohms_off_pct) > DECLARED_OHMS_TOLERANCE_PCT)),
+                n.net_name for n in report.nets if n.ohms_off_target),
         },
         'nets': [
             {
