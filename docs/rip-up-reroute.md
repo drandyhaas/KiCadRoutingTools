@@ -52,6 +52,8 @@ Two refinements sharpen the signal before ranking:
 
 Validator-named blockers — identities proved by geometry validators such as via placement (the exact copper that vetoes a pad via) — sort ahead of every frontier-inferred tier under every algorithm.
 
+With `--net-priority` ([Net Ordering](net-ordering.md#after-the-strategy)), the ranked candidates are then stable-sorted by priority, lowest first: a lower-priority blocker is ripped before a higher-priority one, and within one priority the algorithm's order holds. It only reorders the candidates (`mincut`'s probe order excepted), so a high-priority net is still ripped when the ladder needs it.
+
 ## Ripping Pre-Existing Routes
 
 Copper already committed on the input board can be ripped in two ways.

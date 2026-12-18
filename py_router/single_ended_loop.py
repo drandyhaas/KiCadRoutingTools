@@ -677,8 +677,10 @@ def route_single_ended_nets(
 
             # #1405: a reversible part's doubled pins can read as a bus;
             # their joins still route after every named net
-            from net_ordering import order_pin_joins_last
-            single_ended_nets = order_pin_joins_last(reordered_nets)
+            from net_ordering import order_pin_joins_last, order_by_priority
+            single_ended_nets = order_by_priority(
+                order_pin_joins_last(reordered_nets),
+                getattr(config, 'net_priorities', None))
             print()
 
             # Reroute-attraction transport: the reroute loop runs far from
