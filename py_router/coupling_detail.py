@@ -5,6 +5,13 @@ count separately. The projection between the *edges* excludes tangencies.
 Approximate rounds by polygons. Test tracks, pads and holes on this layer,
 including approaches on either partner. As with CopperIndex, omit pours.
 This is geometry, not an electrical model.
+
+KiCad's own count is reported on the same basis, a union along each P
+parent: the copper a counted candidate covers, and the copper only rejected
+candidates cover. KiCad sums every (P track, N track) candidate, so copper
+that faces two N tracks is counted or rejected once per track; a rejected
+candidate costs coupled length only where no counted one covers its copper,
+and how much of that is clear is read in its own gap.
 """
 import math
 from collections import defaultdict
@@ -22,6 +29,22 @@ def _merge(intervals):
     return merged
 
 
+def _minus(lo, hi, cover):
+    """The parts of [lo, hi] outside `cover`, a merged list."""
+    left = []
+    for a, b in cover:
+        if b <= lo:
+            continue
+        if a >= hi:
+            break
+        if a - lo > 1e-9:
+            left.append((lo, a))
+        lo = b
+    if hi - lo > 1e-9:
+        left.append((lo, hi))
+    return left
+
+
 def _obstacle(kind, obj, p, n):
     net = getattr(obj, 'net_id', None)
     same = net is not None and net in (p.net_id, n.net_id)
@@ -31,7 +54,8 @@ def _obstacle(kind, obj, p, n):
         adjoining = any(math.hypot(x - u, y - v) < 1e-6
                         for x, y in _ends(parent) for u, v in _ends(obj))
     return dict(kind=kind, net_id=net, uuid=getattr(obj, 'uuid', None),
-                same_pair=same, shares_endpoint=adjoining)
+                same_pair=same, shares_endpoint=adjoining,
+                ref=f"{obj.component_ref}.{obj.pad_number}" if kind == 'pad' else None)
 
 
 def _ends(seg):
@@ -70,6 +94,7 @@ class CouplingDetail:
         self.rows = []
         self.projected = defaultdict(list)
         self.clear = defaultdict(list)
+        self.facing = defaultdict(list)
 
     def add(self, index, p, n, ends, chk, hits, gap, length):
         from shapely.geometry import Polygon
@@ -87,8 +112,10 @@ class CouplingDetail:
                    n_uuid=getattr(n, 'uuid', None), gap_mm=gap, ends=ends,
                    cross_section=chk, kicad_candidate_mm=length,
                    kicad_hits=[_obstacle(k, o, p, n) for k, o in hits],
-                   blocked_intervals=[])
+                   blocked_intervals=[], uncounted_intervals=[])
         self.rows.append(row)
+        own = []
+        self.facing[id(p)].append((lo, hi, row, own, lambda t: (x + t*tx, y + t*ty)))
         s = 1 if tx*(u[1]-a[1]) - ty*(u[0]-a[0]) >= 0 else -1
         # KiCad's integer parallelism can admit slightly convergent
         # lines. Match the separation independently at both clipped ends.
@@ -118,16 +145,37 @@ class CouplingDetail:
                         _obstacle(kind, obj, p, n), from_p_start_mm=[left, right]))
         cursor = lo
         for left, right in _merge(spans):
-            self.clear[id(p)].append((cursor, left))
+            own.append((cursor, left))
             cursor = right
-        self.clear[id(p)].append((cursor, hi))
+        own.append((cursor, hi))
+        self.clear[id(p)] += own
 
     def report(self):
         def total(by_parent):
             return math.fsum(b - a for spans in by_parent.values() for a, b in _merge(spans))
         projected = total(self.projected)
         clear = total(self.clear)
+        counted = uncounted = uncounted_clear = 0.
+        for facing in self.facing.values():
+            done = _merge((lo, hi) for lo, hi, row, *_ in facing if not row['kicad_hits'])
+            counted += math.fsum(b - a for a, b in done)
+            # A rejected candidate loses the copper no counted one covers; where
+            # two rejected candidates cover the same copper, the nearer N's does,
+            # and its clear part is measured in that candidate's own gap.
+            for lo, hi, row, own, on_p in sorted((f for f in facing if f[2]['kicad_hits']),
+                                                 key=lambda f: (f[2]['gap_mm'], f[0], f[1])):
+                lost = _minus(lo, hi, done)
+                row['uncounted_intervals'] = [dict(from_p_start_mm=[a, b],
+                                                   at=[on_p(a), on_p(b)]) for a, b in lost]
+                uncounted += math.fsum(b - a for a, b in lost)
+                uncounted_clear += math.fsum(max(0., min(b, d) - max(a, c))
+                                             for a, b in lost for c, d in own)
+                done = _merge(done + [[lo, hi]])
         return dict(projected_p_mm=projected, clear_p_mm=clear,
                     blocked_p_mm=projected - clear,
                     rejected_kicad_mm=math.fsum(r['kicad_candidate_mm'] for r in self.rows
-                                               if r['kicad_hits']), spans=self.rows)
+                                               if r['kicad_hits']),
+                    counted_kicad_mm=math.fsum(r['kicad_candidate_mm'] for r in self.rows
+                                               if not r['kicad_hits']),
+                    counted_p_mm=counted, uncounted_p_mm=uncounted,
+                    uncounted_clear_p_mm=uncounted_clear, spans=self.rows)
