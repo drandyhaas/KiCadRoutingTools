@@ -654,7 +654,7 @@ def _via_pad_track_served(segs, layer, vx, vy, vr, pad, pad_dist, rk,
     branch or a free end stops the walk. Laid over such a run, the via->pad
     bridge is a second copy of the track; and the collinear merge, which
     runs after it, then leaves the run in its grid-step pieces under the
-    bridge (pulley: 24 bridges, 317 pieces covered).
+    bridge (one 4-layer board: 24 bridges, 317 pieces covered).
     """
     from collections import defaultdict
     ends = defaultdict(list)

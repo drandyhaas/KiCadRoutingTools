@@ -9,12 +9,12 @@ segment doing it, but a plane weld's via->pad track comes out of the router as
 a run of 0.05 mm grid steps, so no single segment qualifies and a second copy
 of the track, a straight bridge from via centre to pad centre, is laid on top.
 The collinear merge (#811), which runs after the bridge, then leaves the run
-in its pieces under the bridge. On a 4-layer board (pulley, GND/+3V3 planes on
+in its pieces under the bridge. On a 4-layer board (GND/+3V3 planes on
 In1/In2, route.py --nets GND +3V3 after route_planes) 24 bridges of 0.77-1.76
 mm were laid this way and 317 of the 512 segments ended up inside another
 same-net segment; KiCad's DRC and connectivity are the same without them.
 
-Geometry (pulley's GND via and C10.2, moved to the origin): via 0.6/0.3 at
+Geometry (that board's GND via and its pad, moved to the origin): via 0.6/0.3 at
 (10, 10); 0.6 mm square pad centred 0.77 mm away, so the barrel edge is 0.17
 mm from the pad copper (inside the 0.2 graze band at track width 0.2).
 
