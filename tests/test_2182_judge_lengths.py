@@ -97,13 +97,23 @@ def test_ranking_tiers():
     bad = seed(2, failed=['pair'])
     assert order(seed(0, assembly=1), seed(1, joins=1), bad) == [2, 1, 0]
     assert order(seed(0, skipped=['pair']), bad) == [2, 0]
-    # At equal coverage, the failed group breaks the tie. For different
-    # names, the failure counts do not compare and vias break the tie.
+    # At an equal number of unmeasured groups the measured failures break
+    # the tie, whichever groups are unmeasured: partial fails 1 or 2 groups
+    # in the end, the others 0 or 1.
     partial = seed(0, failed=['data'], skipped=['pair'])
     assert order(partial, seed(1, skipped=['pair'])) == [1, 0]
-    assert order(partial, seed(1, skipped=['data'])) == [0, 1]
-    # A third coverage set must not reverse the two comparable candidates.
-    assert order(partial, seed(1, skipped=['pair']), seed(2, skipped=['data'])) == [1, 0, 2]
+    assert order(partial, seed(1, skipped=['data'])) == [1, 0]
+    assert order(partial, seed(1, skipped=['pair']), seed(2, skipped=['data'])) == [1, 2, 0]
+    # The order of two seeds never depends on a third (it once did: with
+    # failures compared only between seeds missing the same groups, x beat z,
+    # y beat x and z beat y, so adding y turned the best from x to z).
+    x = seed(1, failed=['data'], skipped=['pair'])
+    y = seed(9, skipped=['pair'])
+    z = seed(5, skipped=['data'])
+    trio = order(x, y, z)
+    for a, b in ((x, y), (x, z), (y, z)):
+        pair = order(a, b)
+        assert [s for s in trio if s in pair] == pair, (pair, trio)
 
 
 def test_partial_and_precision():

@@ -121,7 +121,7 @@ boards, `chain.log` and the route's own `redo_commands.sh` in
 OPTIONAL LENGTH GROUPS (#2182). Add --length-groups FILE to --full or
 --confirm with the same JSON as board_score. The fast shortlist is unchanged.
 On full routes, after placement, blocking and joins, prefer fewer unmeasured
-groups, then fewer failures under matching coverage, then vias and copper.
+groups, then fewer failures, then vias and copper.
 A lone --confirm close finalist also gets a full route. JSON_SUMMARY.length
 gives each full seed's failures, unmeasured names and first reason. The input
 and detailed grade are saved as length-groups.json and length.json beside
@@ -423,37 +423,25 @@ def _margin(delta):
 
 
 def _rank(results):
-    """Compare failures within each coverage set, then merge by the quick key."""
+    """The quick key with the unmeasured groups, then the failures, between
+    joins and vias: one sort key, so the order of two seeds never depends on
+    a third.
+
+    Failures compare even where the unmeasured groups differ by name: at an
+    equal number of them, each seed's total failures lie in [failed,
+    failed + unmeasured], intervals of the same width, so fewer measured
+    failures is better however the unmeasured groups turn out."""
     from quick_score import judge_key
     scored = [r for r in results if 'score' in r]
     if not scored or 'length' not in scored[0]:
         return sorted(scored, key=lambda r: judge_key(r['score']))
 
-    # Order each set independently. Adding an unrelated partial measurement
-    # must never reverse two seeds which can be compared on their failures.
-    groups = {}
-    for r in scored:
-        length = r['length']
-        missing = length.get('missing_nets', {})
-        coverage = frozenset((g, tuple(missing.get(g, ()))) for g in length['unmeasured'])
-        groups.setdefault(coverage, []).append(r)
-
-    def key(r, compare_failures):
+    def key(r):
         base = judge_key(r['score'])
         length = r['length']
-        failures = len(length['failed']) if compare_failures else 0
-        return base[:3] + (len(length['unmeasured']), failures) + base[3:]
+        return base[:3] + (len(length['unmeasured']), len(length['failed'])) + base[3:]
 
-    # Between sets consider only the best remaining seed from each. At
-    # equal coverage counts but different names, use economy to break ties.
-    queues = [sorted(group, key=lambda r: key(r, True)) for group in groups.values()]
-    ranked = []
-    while queues:
-        i = min(range(len(queues)), key=lambda i: key(queues[i][0], False))
-        ranked.append(queues[i].pop(0))
-        if not queues[i]:
-            queues.pop(i)
-    return ranked
+    return sorted(scored, key=key)
 
 
 def judge_seed(run, s, steps, intent, lock, baseline=None, full=False, length_spec=None):

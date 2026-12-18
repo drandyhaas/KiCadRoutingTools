@@ -1415,7 +1415,7 @@ python3 -X utf8 py_placer/place_simple.py wk/<run>/fixed.kicad_pcb 'wk/<run>/s{s
    plus the assembly count), then blocking, then `joins_needed`, then vias,
    copper_mm, segments (`quick_score.judge_key`). With `--length-groups`,
    use the full ranking, which considers fewer unmeasured groups and then
-   fewer failures at equal coverage between joins and vias. Check any
+   fewer failures between joins and vias. Check any
    unmeasured groups before sign-off. Every seed whose floorplan
    grades clean and whose assembly is buildable ranks above every seed that
    is not, since a route can clear neither. Copy its placement (`s<S>.kicad_pcb`, never the
