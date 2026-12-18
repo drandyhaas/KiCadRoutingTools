@@ -592,7 +592,8 @@ print(DelayModel(board, pcb).net_delay(nid))
 
 ```python
 diff_pair_coupling(pcb_data, p_net_id, n_net_id, gap_min=None, gap_max=None,
-                   epsilon=KICAD_DRC_EPSILON_MM, index=None) -> dict
+                   epsilon=KICAD_DRC_EPSILON_MM, index=None,
+                   diagnostics=False) -> dict
 diff_pair_skew(pcb_data, p_net_id, n_net_id, tolerance=0.02) -> dict
 diff_pair_copper(pcb_data, p_net_id, n_net_id, gap_min=None, gap_max=None,
                  index=None) -> dict        # both, rounded to 0.1 um
@@ -613,6 +614,13 @@ parent track leaves, does not block) and, given a window, the gap is in
 `max(P, N) - coupled`, KiCad's `diff_pair_uncoupled` actual), `coupled_by_layer`,
 `layers_p` / `layers_n`, and `arc_chords` (tracks parsed from `(arc ...)`, which
 the parser linearises -- nonzero means the figures are approximate).
+`diagnostics=True` adds `obstruction_detail` and changes none of those (#2214):
+per facing stretch, the copper on the line KiCad checks and, by geometry, the
+part of the strip between the two facing edges each obstacle covers, with the
+facing, clear, blocked and KiCad-rejected lengths summed, and KiCad's count
+taken as P copper too (what a counted stretch covers, and what only rejected
+ones do). `check_drc.py --coupling-detail` reports it on its uncoupled rows;
+the keys are listed with check 18 in [utilities](utilities.md#checks-performed).
 `diff_pair_skew` is each member's `net_match_length(mode='total')` and their
 difference, `None` while a member's pads are not joined; the lengths are
 measured as `length_measure_release()` (above). On a routed board and a
