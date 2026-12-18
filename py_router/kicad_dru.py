@@ -887,7 +887,8 @@ RECORDED_AC_CHAIN_RULE = 'route_diff AC-coupled chain (recorded)'
 def recorded_ac_chains(board_path: str) -> List[dict]:
     """The AC-coupled chains the board's records hold (#1799): one per chain
     a route_diff step matched end to end with --ac-couple-match, as
-    {'name', 'p_nets', 'n_nets', 'bridges', 'tolerance_mm', 'source'}. KiCad
+    {'name', 'p_nets', 'n_nets', 'bridges', 'tolerance_mm', 'source'} with
+    optional 'pads' mapping each net to two lane endpoints (#2177). KiCad
     has no rule that sums a polarity across nets, so check_drc alone grades
     them (`chain_length.pair_chain_skew`)."""
     if not board_path:
@@ -911,6 +912,7 @@ def recorded_ac_chains(board_path: str) -> List[dict]:
             continue
         out.append({'name': key[len(AC_CHAIN_PREFIX):], 'p_nets': p,
                     'n_nets': n, 'bridges': list(r.get('bridges') or ()),
+                    **({'pads': r['pads'] or {}} if 'pads' in r else {}),
                     'tolerance_mm': tol, 'source': r.get('source')})
     return out
 

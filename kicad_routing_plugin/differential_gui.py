@@ -660,6 +660,9 @@ class DifferentialTab(wx.Panel):
             "the N member's pads are its pads on the same two parts, unless it "
             "is named too (N_NET=REF.PAD:REF.PAD), as a pair whose members end "
             "on different parts must be. "
+            "With AC-coupled end-to-end matching, give lanes for the entire "
+            "chain, keep a named AC lane out of Polarity swap nets, and a "
+            "binding skew rule keeps the entire chain on total copper. "
             "Needs intra-pair matching; a pair a .kicad_dru skew rule binds is "
             "matched on total copper, as KiCad grades the rule. "
             "Empty: total copper, as KiCad's skew DRC measures.")
