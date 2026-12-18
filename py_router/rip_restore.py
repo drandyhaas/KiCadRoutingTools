@@ -105,24 +105,86 @@ def _conflict_sweep(pcb_data: PCBData, config: GridRouteConfig,
     from rip_up_reroute import input_pair_unmoved
     held = input_pair_unmoved(pcb_data) or (lambda a, b: False)
 
+    # THE PIECES MEASURED are those that can stand within a pair's clearance: a piece of the board whose box is
+    # further from a candidate's box than the most the pair could need -- the two half widths and the largest
+    # clearance the candidate's net keeps from a net the board has there -- is further from every point of the
+    # candidate, so it conflicts with nothing and is not measured; the rest are measured each as before, in the
+    # board's order. The same pairs conflict, so the answer is the same. Measured: the run's loop asks this for each
+    # route of a plan as it lays it (single_ended_loop), and every piece measured against every candidate point was
+    # 125 of a 180 s route step on an 88-net board.
+    import numpy as np
+    memo: dict = {}
+
+    def clr(fn, a, b, layer=None):
+        k = (fn, a, b, layer)
+        v = memo.get(k)
+        if v is None:
+            v = memo[k] = fn(a, b, layer)
+        return v
+
+    slack = max(0.0, -tol) + 1e-6
+    ns, nv = len(board_segs), len(board_vias)
+    sx1 = np.fromiter((s.start_x for s in board_segs), float, ns)
+    sy1 = np.fromiter((s.start_y for s in board_segs), float, ns)
+    sx2 = np.fromiter((s.end_x for s in board_segs), float, ns)
+    sy2 = np.fromiter((s.end_y for s in board_segs), float, ns)
+    s_lox, s_hix = np.minimum(sx1, sx2), np.maximum(sx1, sx2)
+    s_loy, s_hiy = np.minimum(sy1, sy2), np.maximum(sy1, sy2)
+    s_hw = np.fromiter((s.width / 2 for s in board_segs), float, ns)
+    s_own = np.fromiter((s.net_id in own_ids for s in board_segs), bool, ns)
+    lay_of: dict = {}
+    s_lay = np.fromiter((lay_of.setdefault(s.layer, len(lay_of)) for s in board_segs), np.int64, ns)
+    s_nets_on: dict = {}
+    for s in board_segs:
+        if s.net_id not in own_ids:
+            s_nets_on.setdefault(s.layer, set()).add(s.net_id)
+    vx = np.fromiter((v.x for v in board_vias), float, nv)
+    vy = np.fromiter((v.y for v in board_vias), float, nv)
+    v_r = np.fromiter((v.size / 2 for v in board_vias), float, nv)
+    v_d = np.fromiter(((v.drill or 0.0) / 2 for v in board_vias), float, nv)
+    v_own = np.fromiter((v.net_id in own_ids for v in board_vias), bool, nv)
+    v_nets = {v.net_id for v in board_vias if v.net_id not in own_ids}
+
+    def box_gap2(lox, loy, hix, hiy, blox, bloy, bhix, bhiy):
+        gx = np.maximum(np.maximum(blox - hix, lox - bhix), 0.0)
+        gy = np.maximum(np.maximum(bloy - hiy, loy - bhiy), 0.0)
+        return gx * gx + gy * gy
+
     owners: set = set()
     for cand in segments:
         c_clr_half = cand.width / 2
-        for s in board_segs:
+        c_lox, c_hix = min(cand.start_x, cand.end_x), max(cand.start_x, cand.end_x)
+        c_loy, c_hiy = min(cand.start_y, cand.end_y), max(cand.start_y, cand.end_y)
+        near_s = ()
+        if cand.layer in lay_of and s_nets_on.get(cand.layer):
+            most = max(clr(_track_pair_clr, cand.net_id, n, cand.layer) for n in s_nets_on[cand.layer])
+            reach = c_clr_half + s_hw + most + slack
+            near_s = np.flatnonzero((s_lay == lay_of[cand.layer]) & ~s_own
+                                    & (box_gap2(c_lox, c_loy, c_hix, c_hiy, s_lox, s_loy, s_hix, s_hiy)
+                                       < reach * reach)).tolist()
+        for k in near_s:
+            s = board_segs[k]
             if s.net_id in own_ids or s.layer != cand.layer \
                     or s.net_id in owners:
                 continue
-            need = c_clr_half + s.width / 2 + _track_pair_clr(cand.net_id, s.net_id, cand.layer)
+            need = c_clr_half + s.width / 2 + clr(_track_pair_clr, cand.net_id, s.net_id, cand.layer)
             if any(point_to_segment_distance(px, py, s.start_x, s.start_y,
                                              s.end_x, s.end_y) < need - tol
                    for px, py in _seg_points(cand)) and not held(cand, s):
                 owners.add(s.net_id)
                 if not collect:
                     return owners
-        for v in board_vias:
+        near_v = ()
+        if v_nets:
+            most = max(clr(_pair_clr, cand.net_id, n, cand.layer) for n in v_nets)
+            reach = c_clr_half + v_r + most + slack
+            near_v = np.flatnonzero(~v_own & (box_gap2(c_lox, c_loy, c_hix, c_hiy, vx, vy, vx, vy)
+                                              < reach * reach)).tolist()
+        for k in near_v:
+            v = board_vias[k]
             if v.net_id in own_ids or v.net_id in owners:
                 continue
-            need = c_clr_half + v.size / 2 + _pair_clr(cand.net_id, v.net_id, cand.layer)
+            need = c_clr_half + v.size / 2 + clr(_pair_clr, cand.net_id, v.net_id, cand.layer)
             if any(math.hypot(px - v.x, py - v.y) < need - tol
                    for px, py in _seg_points(cand)) and not held(cand, v):
                 owners.add(v.net_id)
@@ -137,11 +199,19 @@ def _conflict_sweep(pcb_data: PCBData, config: GridRouteConfig,
     h2h = getattr(config, 'hole_to_hole_clearance', 0.0) or 0.0
     _inp = getattr(pcb_data, '_input_copper', None)
     inp_ids = _inp[0] if _inp else frozenset()
+    s_pairs = {(s.net_id, s.layer) for s in board_segs if s.net_id not in own_ids}
     for cv in vias:
-        for v in board_vias:
+        near_v = ()
+        if v_nets:
+            most = max(clr(_pair_clr, cv.net_id, n) for n in v_nets)
+            reach = np.maximum(cv.size / 2 + v_r + most, (cv.drill or 0.0) / 2 + v_d + h2h) + slack
+            near_v = np.flatnonzero(~v_own & (box_gap2(cv.x, cv.y, cv.x, cv.y, vx, vy, vx, vy)
+                                              < reach * reach)).tolist()
+        for k in near_v:
+            v = board_vias[k]
             if v.net_id in own_ids or v.net_id in owners:
                 continue
-            need = cv.size / 2 + v.size / 2 + _pair_clr(cv.net_id, v.net_id)
+            need = cv.size / 2 + v.size / 2 + clr(_pair_clr, cv.net_id, v.net_id)
             if h2h > 0 and cv.drill > 0 and v.drill > 0 \
                     and not (id(cv) in inp_ids and id(v) in inp_ids):
                 need = max(need, cv.drill / 2 + v.drill / 2 + h2h)
@@ -149,10 +219,17 @@ def _conflict_sweep(pcb_data: PCBData, config: GridRouteConfig,
                 owners.add(v.net_id)
                 if not collect:
                     return owners
-        for s in board_segs:
+        near_s = ()
+        if s_pairs:
+            most = max(clr(_pair_clr, cv.net_id, n, layer) for n, layer in s_pairs)
+            reach = cv.size / 2 + s_hw + most + slack
+            near_s = np.flatnonzero(~s_own & (box_gap2(cv.x, cv.y, cv.x, cv.y, s_lox, s_loy, s_hix, s_hiy)
+                                              < reach * reach)).tolist()
+        for k in near_s:
+            s = board_segs[k]
             if s.net_id in own_ids or s.net_id in owners:
                 continue
-            need = cv.size / 2 + s.width / 2 + _pair_clr(cv.net_id, s.net_id, s.layer)
+            need = cv.size / 2 + s.width / 2 + clr(_pair_clr, cv.net_id, s.net_id, s.layer)
             if point_to_segment_distance(cv.x, cv.y, s.start_x, s.start_y,
                                          s.end_x, s.end_y) < need - tol and not held(cv, s):
                 owners.add(s.net_id)

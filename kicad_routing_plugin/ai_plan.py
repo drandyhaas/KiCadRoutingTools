@@ -1476,6 +1476,9 @@ class PlanExecutor:
         self._fix_drc_pref = None
 
     def start(self):
+        # (no App Nap while the plan runs: app_nap; ended in _finish)
+        from . import app_nap
+        app_nap.hold(self, 'KiCad Routing Tools: AI plan')
         # The plan sequences its own route_planes steps, so the route step's
         # "create planes first?" offer (which jumps to the Planes tab and
         # aborts routing) must not fire during an automated run.
@@ -1615,6 +1618,8 @@ class PlanExecutor:
             self._finish_run(aborted_reason)
         finally:
             restore_fix_drc_preference(self.dialog, self._fix_drc_pref)
+            from . import app_nap
+            app_nap.release(self)
         self.on_finished(self._completed, aborted_reason)
 
     def _finish_run(self, aborted_reason):
@@ -1910,6 +1915,11 @@ class PlanExecutor:
                 # #678: the plan's fanout steps' pour-served balls.
                 persist_pour_served_pads(_pro, consume_pour_served_pads(),
                                          board=_live)
+                # the parts the plan's lattice-method fanout steps laid
+                from protected_nets import (consume_qfn_lattice_parts,
+                                            persist_qfn_lattice_parts)
+                persist_qfn_lattice_parts(_pro, consume_qfn_lattice_parts(),
+                                          board=_live)
                 # #1807: the improvement gate's record of the last trade.
                 from improvement_gate import consume_lap_history
                 from protected_nets import persist_lap_history

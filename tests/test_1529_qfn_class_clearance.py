@@ -10,7 +10,8 @@ found 21 segment-segment violations at 0.2 (KiCad 26). The default writeback
 then lowered EVERY non-Default class to 0.1 -- including a class whose nets
 have no pad on the part -- which hid that copper from every later grade.
 
-Checks (each a qfn_fanout.py run, graded by check_drc.py):
+Checks (each a qfn_fanout.py run of the stub fanout, --method stubs, graded
+by check_drc.py):
   1. classes 0.2 over Default 0.1, --no-fix-drc-settings: every pad still
      escapes and the output grades CLEAN at the classes (was 21 violations).
   2. the same with the default writeback: the classes are KEPT at 0.2 (were
@@ -98,9 +99,12 @@ def classes(board):
 
 
 def fan(inp, out, component, *extra):
+    # (the stub fanout's method named: the default, auto, lays the part's
+    # lattice on a board with inner copper layers, which escapes every pad
+    # the step's --nets leaves out too)
     r = run_check([sys.executable, '-X', 'utf8', 'py_router/qfn_fanout.py', inp,
-                   '--output', out, '--component', component] + list(extra),
-                  accept=True)
+                   '--output', out, '--component', component, '--method', 'stubs']
+                  + list(extra), accept=True)
     evidence(out, 'qfn_fanout output')
     m = re.search(r'^JSON_SUMMARY: (\{.*\})$', r.stdout, re.M)
     return json.loads(m.group(1)) if m else {}
