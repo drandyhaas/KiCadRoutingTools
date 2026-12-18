@@ -3312,6 +3312,18 @@ def _generate_bga_fanout_core(footprint: Footprint,
         print(f"  .kicad_dru: fanout clearance floored {clearance} -> {_mx_498} "
               f"(largest per-layer rule on the escape layers, #498)")
         clearance = _mx_498
+    # A rule region the ball field stands in -- the part's own courtyard a
+    # rule is conditioned on, a rule area on some of the layers -- floors
+    # the scalars the same way: the clearance at the region's where it is
+    # above the run's, the track width at its track_width minimum.
+    from area_clearance import part_region_floors
+    _rc, _rw, _rlines = part_region_floors(pcb_data, footprint, layers, clearance,
+                                           track_width)
+    for _l in _rlines:
+        print(f"  {_l}")
+    if _rc > clearance:
+        _clearance_floor = max(_clearance_floor, _rc)
+    clearance, track_width = _rc, _rw
 
     from bga_fanout.flip_frame import (is_back_side, to_front_frame, flip_hints,
                                        flip_results, other_layer)
@@ -3326,6 +3338,12 @@ def _generate_bga_fanout_core(footprint: Footprint,
         _args = dict(_entry_args)
         _args['footprint'] = rp.footprints[footprint.reference]
         _args['pcb_data'] = rp
+        # the rule floors above were read on the board as it is drawn (a
+        # region's layers and outline are the real board's): the turned run
+        # takes them as its own, and can only raise them again
+        _args['clearance'] = clearance
+        _args['track_width'] = track_width
+        _args['_clearance_floor'] = _clearance_floor
         _args['escape_dir_hints'] = flip_hints(escape_dir_hints, footprint, rp, back)
         from bga_fanout.flip_frame import _FLIP_FACE
         _args['bus'] = _bus_frame(bus, layer_map=other_layer)
@@ -5306,9 +5324,19 @@ def generate_bga_fanout(footprint: Footprint, pcb_data: PCBData, *args,
     sites off the board, so for the call the board carries only the copper
     the span has (`via_span.only_span_copper`): a pad or track on another
     layer blocks no site, drilled pads still do."""
+    import inspect
+    from design_rules import hold_fanout_nets
+    _b = inspect.signature(_generate_bga_fanout_all).bind(footprint, pcb_data, *args, **kwargs)
+    _b.apply_defaults()
+    _nf, _held = hold_fanout_nets(pcb_data, footprint, _b.arguments.get('net_filter'),
+                                  _b.arguments.get('track_width'), tool='bga_fanout')
+    if _held:
+        # the nets a custom rule holds above this call's width are the route step's
+        _b.arguments['net_filter'] = _nf
+        args, kwargs = (), {k: v for k, v in _b.arguments.items()
+                            if k not in ('footprint', 'pcb_data')}
     if not via_span:
         return _generate_bga_fanout_all(footprint, pcb_data, *args, **kwargs)
-    import inspect
     from types import SimpleNamespace
     from via_span import apply_span, step_span, only_span_copper
     bound = inspect.signature(_generate_bga_fanout_all).bind(
@@ -5425,7 +5453,13 @@ def _generate_bga_fanout_all(footprint: Footprint,
     its class, and a ball whose escape falls short of its own class is
     re-escaped at it (bga_fanout.class_clearance). Plane drops are laid one
     class at a time, lowest first, each at its class.
+
+    Progress: its passes each count their balls from 1, so the callback hears
+    them as one rising fraction (progress_stages.loops), each report's label
+    still `label (i/N)`.
     """
+    from progress_stages import loops
+    progress_callback = loops(progress_callback)
     # #1676: the rungs below start at the board's own via rules
     from design_rules import install_board_via_rule_floors
     install_board_via_rule_floors(pcb_data)
@@ -5633,10 +5667,21 @@ def _generate_bga_fanout_all(footprint: Footprint,
                 net_filter and matches_net_filter(p.net_name, net_filter,
                                                   board_net_names(pcb_data)))}))
 
+        from area_clearance import part_region_floors
+        _drop_cl, _drop_tw, _drop_lines = part_region_floors(
+            pcb_data, footprint, layers, clearance, track_width)
+
         def _drops_at(cl_run, net_ok, cl_floor, have_t, have_v):
             """One drop pass at clearance `cl_run` over the drop nets
             `net_ok` admits (None: all), against the copper laid so far, with
             its fab-floor retry -- whose clearance stops at `cl_floor`."""
+            # a rule region the ball field stands in floors a drop as it
+            # floors an escape (`part_region_floors`)
+            if _drop_cl > cl_run + 1e-9:
+                cl_run = _drop_cl
+            if _drop_cl > clearance + 1e-9:
+                cl_floor = max(cl_floor, _drop_cl)
+            track_width = _drop_tw
             d_tracks, d_vias, rep = _plane_drop_pass(
                 footprint, pcb_data, have_t, have_v, net_filter,
                 layers, track_width, cl_run, via_size, via_drill, grid_step,
@@ -6060,9 +6105,12 @@ def main():
         print(f"Error: --via-span {args.via_span[0]} {args.via_span[1]}: {args.component} "
               f"is on {footprint.layer}, which is not an end of the span")
         return 1
+    from progress_stages import line_callback
     tracks, vias_to_add, vias_to_remove, _failed_nets = generate_bga_fanout(
         footprint,
         pcb_data,
+        # (KRT_PROGRESS lines for a front-end running this as a child)
+        progress_callback=line_callback(),
         via_span=args.via_span, via_span_type=args.via_span_type,   # #1842
         same_net_pad_clearance=args.same_net_pad_clearance,  # #581
         net_filter=args.nets,

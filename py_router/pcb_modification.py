@@ -929,7 +929,14 @@ def close_soft_joints(results, pcb_data: PCBData, scope_net_ids, config,
                 if _via_pad_track_served(vp_segs, vp_layer, vx, vy, vr, p,
                                          point_to_pad_distance, rk):
                     continue
-                w2 = min(_vp_tw, p.size_x, p.size_y, 2 * vr)
+                # A custom rule's track_width minimum on this net and layer
+                # holds the connector: drawn at it, or not drawn where the pad
+                # or barrel is narrower (the graze then stays for DRC).
+                _cm = (config.custom_track_min(vp_net, vp_layer)[0] or 0.0
+                       if hasattr(config, 'custom_track_min') else 0.0)
+                w2 = min(max(_vp_tw, _cm), p.size_x, p.size_y, 2 * vr)
+                if w2 < _cm - 1e-9:
+                    continue
                 if not clears(vp_net, vx, vy, p.global_x, p.global_y,
                               vp_layer, w2):
                     continue  # bridge would graze foreign copper: leave for DRC
@@ -5741,6 +5748,9 @@ def prune_grazing_segments(results, pcb_data: PCBData, scope_net_ids=None,
                             d = dd
                 allowed = 2.0 * (d - eff - 1e-4)
                 floor = _fab_track_floor(pcb_data)
+                if config is not None and hasattr(config, 'custom_track_min'):
+                    # never below a custom rule's minimum
+                    floor = max(floor, config.custom_track_min(s.net_id, s.layer)[0] or 0.0)
                 if (allowed >= floor - 1e-9 and allowed < s.width - 1e-9
                         and id(s) in routed_seg_ids):
                     # Necking mutates width in place, which only the writer's
@@ -5806,7 +5816,8 @@ def prune_grazing_segments(results, pcb_data: PCBData, scope_net_ids=None,
 
 
 def prune_pour_redundant_tracks(pcb_data: PCBData, scope_net_ids=None,
-                                removable_ids=None, net_clearances=None
+                                removable_ids=None, net_clearances=None,
+                                channel_margin=None
                                 ) -> Tuple[List[Segment], int]:
     """Drop the tracks a poured net's own pour makes redundant: a run of
     track laid on a layer where its net pours, inside that pour, whose
@@ -5828,6 +5839,27 @@ def prune_pour_redundant_tracks(pcb_data: PCBData, scope_net_ids=None,
     pour that is not really there. A removal that would open a soft joint is
     refused too.
 
+    Every model is the fill of the board WITHOUT the copper the removal takes
+    -- the fill the plane finalize reads when it finds a pad on a pinched
+    island and ties it by track -- never the fill of the board that still
+    has it. A track of a lower pour's net carves a higher pour of another
+    net around itself, and that carved corridor is fill of the lower pour
+    along the track: on the board with the track, the track's own corridor
+    joins its ends, and the removal opened the pad KiCad's refill then finds
+    off. So the groups are tested on models of the board with every
+    candidate of the net gone (removing less only lets the lower pour keep
+    more), and the set kept is graded once more on models of the board
+    without exactly that set, and dropped if the two disagree.
+    ``net_clearances`` is published on the board as the finalize publishes
+    it (plane_fill_model.set_board_net_clearances), so every model carves a
+    foreign item at its class.
+
+    ``channel_margin`` (route.py: its clearance + half its track width) adds
+    one more model, plane_fill_model.channel_fill_model: the fill with one
+    more route beside every foreign item. Necks don't count: in a via field
+    the pour joins through necks between the vias, and a later step's route
+    through the corridor a removed track leaves severs them.
+
     Returns (segments removed, nets pruned). The caller removes them from its
     own channels; ``pcb_data.segments`` is left as it was."""
     from collections import defaultdict
@@ -5835,8 +5867,10 @@ def prune_pour_redundant_tracks(pcb_data: PCBData, scope_net_ids=None,
                                  make_real_fill_validator, point_in_polygon,
                                  _point_in_pad)
     from kicad_parser import is_immutable_copper, pour_zones
-    from plane_fill_model import trusted_zone_model
-    _trusted = {}
+    from plane_fill_model import (trusted_zone_model, CopperView,
+                                  set_board_net_clearances, channel_fill_model)
+    if net_clearances:
+        set_board_net_clearances(pcb_data, net_clearances)
 
     zones_by_net = defaultdict(list)
     for z in pour_zones(getattr(pcb_data, 'zones', None) or ()):
@@ -5929,23 +5963,58 @@ def prune_pour_redundant_tracks(pcb_data: PCBData, scope_net_ids=None,
         order = sorted(chains.values(), key=lambda c: (-length(c), min(c)))
         zcv = make_real_fill_validator(pcb_data, net_id)
 
-        def trusted(z):
-            return trusted_zone_model(pcb_data, z, _trusted,
-                                      net_clearances=net_clearances)
+        def without(excl):
+            """The board with this net's tracks `excl` gone, with fill
+            models of its own (built for that copper)."""
+            gone = {id(net_segs[i]) for i in excl}
+            return CopperView(pcb_data, [x for x in pcb_data.segments
+                                         if id(x) not in gone], pcb_data.vias)
+
+        def models_on(board):
+            cache = {}
+            narrowed = {}
+
+            def trusted(z):
+                return trusted_zone_model(board, z, cache,
+                                          net_clearances=net_clearances)
+
+            def channel(z):
+                m = narrowed.get(id(z))
+                if m is None:
+                    m = channel_fill_model(board, z, channel_margin)
+                    narrowed[id(z)] = m
+                return m
+            out = (dict(zone_credit_validator=zcv, fill_model_for=trusted),
+                   dict(zone_credit_validator=zcv), {})
+            if channel_margin:
+                out += (dict(fill_model_for=channel),)
+            return out
         # Each model's graph is built once with its pour joins hubbed on a pad
         # or via (stable_zone_hubs), so a removal is graded by dropping the
-        # tracks' edges (analyze_conn_excluding); the set kept is then graded
-        # again on the copper left, rebuilt, and reverted if that disagrees.
-        models = (dict(zone_credit_validator=zcv, fill_model_for=trusted),
-                  dict(zone_credit_validator=zcv), {})
+        # tracks' edges (analyze_conn_excluding) -- on the fill of the board
+        # with every candidate of the net gone; the set kept is then graded
+        # again on the copper left, rebuilt with its own fill, and reverted if
+        # that disagrees.
+        cand_all = {i for c in order for i in c}
+        pess = without(cand_all)
 
-        def grade(excl, kw):
-            return check_net_connectivity(
+        def grade(excl):
+            board = without(excl)
+            return [check_net_connectivity(
                 net_id, [s for i, s in enumerate(net_segs) if i not in excl],
-                net_vias, net_pads, zones, pcb_data=pcb_data, **kw)
+                net_vias, net_pads, zones, pcb_data=board, **kw)
+                for kw in models_on(board)]
+        # The board as it is, on models of its own too: a model the board
+        # cached can predate this net's own copper, which a lower pour's fill
+        # reads through the higher pours carved round it.
+        now = without(set())
+        here = [check_net_connectivity(net_id, net_segs, net_vias, net_pads, zones,
+                                       pcb_data=now, **kw)
+                for kw in models_on(now)]
         full = [check_net_connectivity(net_id, net_segs, net_vias, net_pads, zones,
-                                       pcb_data=pcb_data, return_graph=True,
-                                       stable_zone_hubs=True, **kw) for kw in models]
+                                       pcb_data=pess, return_graph=True,
+                                       stable_zone_hubs=True, **kw)
+                for kw in models_on(pess)]
         if not all(f.get('graph') for f in full):
             continue
         base = full
@@ -5977,7 +6046,8 @@ def prune_pour_redundant_tracks(pcb_data: PCBData, scope_net_ids=None,
 
         def holds(extra):
             trial = dropped | extra
-            if any(worse(b, analyze_conn_excluding(b['graph'], trial)) for b in base):
+            if any(worse(h, analyze_conn_excluding(b['graph'], trial))
+                   for h, b in zip(here, base)):
                 return False
             local, items = around(extra)
             lv = [v for v in items if not hasattr(v, 'pad_number')]
@@ -5998,7 +6068,7 @@ def prune_pour_redundant_tracks(pcb_data: PCBData, scope_net_ids=None,
                 mid = len(group) // 2
                 stack.append(group[mid:])
                 stack.append(group[:mid])
-        if dropped and any(worse(b, grade(dropped, kw)) for b, kw in zip(base, models)):
+        if dropped and any(worse(h, g) for h, g in zip(here, grade(dropped))):
             dropped = set()     # the shortcut and the rebuilt grade disagree: keep all
         if dropped:
             nets_pruned += 1
@@ -6674,8 +6744,17 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
     import os as _665os
     _665trace = bool(_665os.environ.get('KICAD_665_TRACE'))
 
+    # A rule region whose track_width rule sets a minimum above the run's
+    # width (#1843: a rule area, a part's courtyard) draws a track at that
+    # minimum inside it once this pass has run. A shortcut there is checked at
+    # the width it will be drawn at: checked at the run's, one that cleared
+    # its neighbours stood closer than the clearance once it was widened.
+    _area = getattr(config, 'area_clearance', None) if config is not None else None
+
     def clears(x1, y1, x2, y2, layer, net_id, w):
         eff = pair_base(net_id, layer)
+        if _area is not None:
+            eff, w = _area.drawn_sizes(x1, y1, x2, y2, layer, eff, w)
         # `config`: the class/type-scoped .kicad_dru rules (#1491, #1561, #1630) the router held
         # every copper distance >= need, the hole floor, the edge and the keepouts: cheapest test first, stop at
         # the first failure; the pad and segment helpers sweep only the copper that can decide `>= need` (value

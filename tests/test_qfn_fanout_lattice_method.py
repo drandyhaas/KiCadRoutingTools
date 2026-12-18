@@ -229,7 +229,7 @@ def unmodelled(td, raw, spec):
     ok('...laying what --method stubs lays', a[1:] == b[1:] and a[1], (len(a[1]), len(b[1])))
 
 
-def in_process(raw, spec, patch):
+def in_process(raw, spec, patch, grid_step=0.1):
     """qfn_fanout's engine in this process, --method lattice, with qfn_lattice.lay_part patched by `patch`"""
     import qfn_fanout
     from qfn_fanout import lattice_method as LM
@@ -241,7 +241,7 @@ def in_process(raw, spec, patch):
         with contextlib.redirect_stdout(io.StringIO()):
             got = qfn_fanout.generate_qfn_fanout(
                 pcb.footprints[spec['ref']], pcb, method='lattice', clearance=spec['clearance'],
-                track_width=spec['track'], via_size=spec['via'], via_drill=spec['drill'], grid_step=0.1)
+                track_width=spec['track'], via_size=spec['via'], via_drill=spec['drill'], grid_step=grid_step)
     finally:
         QL.lay_part = was
     return pcb, got, dict(LM.LAST_PARTS.get(spec['ref']) or {})
@@ -664,7 +664,8 @@ def neighbour_class(td, raw, spec):
 
 def recorded(board, spec):
     """the engine in this process on `board` with every lattice it lays recorded: (board parsed, the engine's copper,
-    the part's path, [(rules, the pins it was given or None, (report, copper))])"""
+    the part's path, [(rules, the pins it was given or None, (report, copper))]) -- with no grid step, so the copper
+    shipped is the ladder's as laid (the lanes' ends moved onto a grid are lattice_method._grid_tips', after it)"""
     calls = []
 
     def patch(lay):
@@ -673,7 +674,7 @@ def recorded(board, spec):
             calls.append((dict(rules), kw.get('only'), got))
             return got
         return rec
-    pcb, got, r = in_process(board, spec, patch)
+    pcb, got, r = in_process(board, spec, patch, grid_step=0.0)
     return pcb, got, r, calls
 
 

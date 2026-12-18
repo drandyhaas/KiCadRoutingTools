@@ -872,14 +872,15 @@ def auto_detect_zones(
 
 
 def plane_join_widths(policy: str, min_w: float, max_w: float, default_w: float,
-                      requested_w: float, floor_w: float = 0.0
+                      requested_w: float, floor_w: float = 0.0, rule_w: float = 0.0
                       ) -> Tuple[float, float, float]:
     """The ``(min, max, last_resort)`` region-join widths for ONE plane net.
 
     ``min_w``/``max_w`` are the run's join range (--min/--max-track-width),
     ``default_w`` the run's --track-width, ``requested_w`` the width this net
     routes at (power width, net class, .kicad_dru opt, impedance), ``floor_w``
-    the narrowest track the board's rules accept on this net.
+    the narrowest track the board's rules accept on this net, ``rule_w`` the
+    narrowest a CUSTOM rule (the board's .kicad_dru) accepts on it.
 
     * ``off``: nothing narrower than the net's own width -- the joins start at
       max(min_w, requested_w), and the last-resort narrow bridge (#217) is the
@@ -887,14 +888,17 @@ def plane_join_widths(policy: str, min_w: float, max_w: float, default_w: float,
       and y mm each get theirs.
     * ``board``: down to the net's rule floor, never below it: the joins start
       at max(min_w, floor_w), the last resort at max(default_w, floor_w).
-    * ``fab``: unchanged (min_w .. max_w, last resort default_w).
-    Under ``off`` and ``board`` the max never drops under the min."""
+    * ``fab``: min_w .. max_w, last resort default_w, each held at the
+      custom rule's ``rule_w`` (a Board Setup minimum stays soft).
+    The max never drops under the min."""
     if policy == 'off':
         lo, narrow = max(min_w, requested_w), requested_w
     elif policy == 'board':
         lo, narrow = max(min_w, floor_w), max(default_w, floor_w)
     else:
-        return min_w, max_w, default_w
+        if not rule_w:
+            return min_w, max_w, default_w
+        lo, narrow = max(min_w, rule_w), max(default_w, rule_w)
     return lo, max(max_w, lo), narrow
 
 
@@ -920,8 +924,26 @@ def _plane_join_width_resolver(config, pcb_data, input_file, net_ids,
     policy, floors = get_escalation_policy()
     default_w = config.track_width
     if policy not in ('off', 'board'):
+        # the custom rules (.kicad_dru) hold every join under every policy
+        rules = design_rules if design_rules is not None else getattr(config, 'rules', None)
+        _path = input_file or getattr(pcb_data, 'source_path', '') or ''
+        if rules is None and _path and os.path.isfile(os.path.splitext(_path)[0] + '.kicad_dru'):
+            try:
+                from design_rules import DesignRules
+                rules = DesignRules.from_project(pcb_data, _path, copper_layers=list(config.layers))
+            except Exception:                                  # noqa: BLE001
+                rules = None
+
+        def rule_w(nid, layers):
+            out = 0.0
+            for l in (layers if rules is not None and getattr(rules, 'rules', None) else ()):
+                c = rules.resolve('track_width', rules.item_for_net(nid, 'track', l), None, l)
+                v = c.kicad_min if c.fab_bound else c.min
+                if c.min_rule is not None and v:
+                    out = max(out, float(v))
+            return out
         return lambda nid, layers: plane_join_widths(
-            policy, min_w, max_w, default_w, default_w)
+            policy, min_w, max_w, default_w, default_w, rule_w=rule_w(nid, layers))
 
     rules = design_rules
     if rules is None:

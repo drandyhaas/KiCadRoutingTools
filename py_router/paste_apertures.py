@@ -474,15 +474,81 @@ def _pad_overlaps(ap: PasteAperture, pad) -> bool:
             aperture_distance(pad.global_x, pad.global_y, ap) <= 1e-9:
         return True
     n = max(8, int(max(pad.size_x, pad.size_y) / 0.05) + 1)
-    for (px, py) in _pad_perimeter_points(pad, n):
-        if _in_bounds(px, py, ab) and aperture_distance(px, py, ap) <= 1e-9:
+    pts = [(px, py) for (px, py) in _pad_perimeter_points(pad, n) if _in_bounds(px, py, ab)]
+    if ap.shape_pad is not None and _many_edges(ap.shape_pad):
+        # (a polygon opening of many sides: the samples asked together, as
+        # point_to_pad_distance answers each -- _pad_points_within)
+        if _pad_points_within(pts, ap.shape_pad, 1e-9):
             return True
+    else:
+        for (px, py) in pts:
+            if aperture_distance(px, py, ap) <= 1e-9:
+                return True
     reach = ap.width / 2.0 if ap.shape_pad is None else 0.0
     pb = _pad_copper_bounds(pad)
-    for (vx, vy) in _boundary_samples(ap):
-        if _in_bounds(vx, vy, pb, reach) and \
-                point_to_pad_distance(vx, vy, pad) <= reach + 1e-9:
+    pts = [(vx, vy) for (vx, vy) in _boundary_samples(ap) if _in_bounds(vx, vy, pb, reach)]
+    if _many_edges(pad):
+        return _pad_points_within(pts, pad, reach + 1e-9)
+    for (vx, vy) in pts:
+        if point_to_pad_distance(vx, vy, pad) <= reach + 1e-9:
             return True
+    return False
+
+
+#: A custom pad of at least this many polygon sides has its samples measured
+#: together (`_pad_points_within`); below it, one at a time.
+_MANY_EDGES = 64
+
+
+def _many_edges(pad) -> bool:
+    polys = getattr(pad, 'polygons', None)
+    return bool(polys) and sum(len(p) for p in polys) >= _MANY_EDGES
+
+
+def _pad_points_within(pts, pad, thr: float, chunk: int = 512) -> bool:
+    """Is any of the points within `thr` (> 0) of custom pad `pad`'s copper --
+    `check_drc.point_to_pad_distance(x, y, pad) <= thr` for some point -- with
+    exactly that function's answer?
+
+    The pad's polygons are read with numpy, a chunk of points at once: inside
+    one (the even-odd test `check_drc._point_in_poly` makes, step by step) is
+    distance 0; else the least distance to a side, by the formula of
+    `geometry_utils.point_to_segment_distance`. Where that reading stands
+    within a hair (1e-7 mm, ten million times the rounding either can carry)
+    of `thr`, the point is asked of point_to_pad_distance itself, so no answer
+    turns on how the two round."""
+    if not pts:
+        return False
+    import numpy as np
+    from check_drc import point_to_pad_distance
+    polys = [np.asarray(p, dtype=float) for p in pad.polygons if len(p)]
+    band = 1e-7
+    for k in range(0, len(pts), chunk):
+        P = np.asarray(pts[k:k + chunk], dtype=float)
+        x, y = P[:, :1], P[:, 1:]
+        inside = np.zeros(len(P), dtype=bool)
+        best = np.full(len(P), np.inf)
+        with np.errstate(divide='ignore', invalid='ignore'):
+            for poly in polys:
+                xi, yi = poly[:, 0][None, :], poly[:, 1][None, :]
+                xj, yj = np.roll(poly[:, 0], 1)[None, :], np.roll(poly[:, 1], 1)[None, :]
+                cross = ((yi > y) != (yj > y)) & (x < (xj - xi) * (y - yi) / (yj - yi) + xi)
+                inside |= (cross.sum(axis=1) % 2) == 1
+                x2, y2 = np.roll(poly[:, 0], -1)[None, :], np.roll(poly[:, 1], -1)[None, :]
+                dx, dy = x2 - xi, y2 - yi
+                l2 = dx * dx + dy * dy
+                t = ((x - xi) * dx + (y - yi) * dy) / l2
+                t = np.where(t < 1, t, 1.0)
+                t = np.where(t > 0, t, 0.0)
+                d = np.sqrt((x - (xi + t * dx)) ** 2 + (y - (yi + t * dy)) ** 2)
+                # (a side of no length: its end's distance)
+                d = np.where(l2 < 1e-10, np.sqrt((x - xi) ** 2 + (y - yi) ** 2), d)
+                best = np.minimum(best, d.min(axis=1))
+        if (inside | (best <= thr - band)).any():
+            return True
+        for i in np.nonzero(~inside & (best <= thr + band))[0].tolist():
+            if point_to_pad_distance(float(P[i, 0]), float(P[i, 1]), pad) <= thr:
+                return True
     return False
 
 

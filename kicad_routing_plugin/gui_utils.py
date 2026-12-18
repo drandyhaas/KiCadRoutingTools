@@ -131,7 +131,58 @@ def remove_listed_vias(board, pcbnew, vias) -> int:
     return removed
 
 
-def ui_thread_status(status_text, progress_bar, message):
+def progress_view(current, total, label):
+    """(percent 0..100 or None, text) of an engine progress report
+    ``progress_callback(current, total, label)``, the one way every tab shows
+    one: a counted report is ``label (current/total)`` at current/total; a
+    FRACTION report (``progress_stages.WHOLE``: a step of many stages, the QFN
+    lattice's) is its label as it says it -- it carries its own counts -- at
+    its fraction; an uncounted one (total 0) is its label with no percent.
+    wx-free."""
+    label = str(label or '')
+    if not total:
+        return None, label
+    pct = max(0, min(100, int(100 * current / total)))
+    try:
+        from progress_stages import is_fraction
+        if is_fraction(total):
+            return pct, label
+    except Exception:                                       # noqa: BLE001
+        pass
+    return pct, f"{label} ({current}/{total})"
+
+
+#: A worker's status line unchanged this long (seconds) shows how long it has
+#: been unchanged (tick_stage_clock).
+STAGE_CLOCK_AFTER = 2.0
+
+
+def tick_stage_clock(owner, status_text):
+    """A running worker's status line, from the tab's poll: where it has said
+    the same thing for STAGE_CLOCK_AFTER seconds or more -- one search, a zone
+    refill, a board read, work no engine counts -- the seconds it has, after
+    it ('... - 12 s'), so the line shows the run alive and how long this stage
+    has run. The engine's next report replaces it. State on OWNER (the tab).
+    Guarded: it never breaks the poll."""
+    try:
+        import time
+        cur = status_text.GetLabel()
+        now = time.monotonic()
+        st = getattr(owner, '_stage_clock', None)
+        if st is None or cur != st[2]:
+            owner._stage_clock = [cur, now, cur]
+            return
+        n = int(now - st[1])
+        if n >= STAGE_CLOCK_AFTER:
+            text = f"{st[0]} - {n} s"
+            if text != st[2]:
+                status_text.SetLabel(text)
+                st[2] = text
+    except Exception:                                       # noqa: BLE001
+        pass
+
+
+def ui_thread_status(status_text, progress_bar, message, percent=None):
     """Show `message` for work running ON the wx main thread.
 
     Engine-thread progress reaches the UI through wx.CallAfter, so the main
@@ -166,6 +217,10 @@ def ui_thread_status(status_text, progress_bar, message):
     re-enter a handler mid-run. This is deliberately narrower than the plain
     wx.Yield() the tabs use once at run start.
 
+    PERCENT (0..100), where given, puts `progress_bar` at that value -- a
+    determinate SetValue, which starts no animation (the bar of a worker's
+    run: the fanout tab's engines report through here, marshalled).
+
     Escape hatch: KICAD_NO_UI_STATUS_REPAINT=1 sets the label but never forces
     the paint or pumps the loop. The status then lags on blocking phases (the
     pre-fix behaviour), which is strictly cosmetic -- so if a repaint from
@@ -180,12 +235,20 @@ def ui_thread_status(status_text, progress_bar, message):
         import time
         import wx
         if not wx.IsMainThread():
-            wx.CallAfter(ui_thread_status, status_text, progress_bar, message)
+            wx.CallAfter(ui_thread_status, status_text, progress_bar, message,
+                         percent)
             return
         _IN_UI_STATUS = True
         try:
             no_repaint = os.environ.get('KICAD_NO_UI_STATUS_REPAINT', '') in \
                 ('1', 'yes', 'true')
+            if percent is not None and progress_bar:
+                try:
+                    if progress_bar.GetRange() != 100:
+                        progress_bar.SetRange(100)
+                    progress_bar.SetValue(max(0, min(100, int(percent))))
+                except Exception:                           # noqa: BLE001
+                    pass
             if status_text:
                 status_text.SetLabel(message)
                 if not no_repaint:

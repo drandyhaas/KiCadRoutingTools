@@ -697,7 +697,11 @@ manifest routes.
     that part's under-pad escape (its fanout step), not for the nets' whole
     route, whose vias elsewhere are held to the board minimum. `check_drc`
     grades such a rule's tracks, pads and clearances by position as well
-    (#1832); no routing step applies it, so its copper routes at the class. A rule marked
+    (#1832), and every routing step routes a `clearance` / `track_width` rule
+    whose condition is courtyard predicates alone by position too: inside that
+    courtyard its copper is spaced at the rule's clearance and drawn inside the
+    rule's width window, with no flag (the step names the rule as routed to).
+    No step applies a via-size rule of that kind. A rule marked
     "condition not read" may relax: check its condition by hand. Leave
     `--clearance` / `--clearance-ceiling` (and the cap pass's `--clearance`)
     OMITTED so each class routes at its own clearance, as the project grades

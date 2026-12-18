@@ -116,7 +116,13 @@ REGISTRY = {
     'kicad_routing_plugin/gui_utils.py': (
         'throttle',
         'a 0.05 s UI repaint throttle so a fast per-ball burst costs a '
-        'bounded number of event-loop turns.'),
+        'bounded number of event-loop turns, and the stage clock: the seconds '
+        'a running tab\'s status line has been unchanged, shown after it.'),
+    'py_router/progress_stages.py': (
+        'throttle',
+        'a 0.25 s progress throttle: a clock decides only how often a stage\'s '
+        'report reaches the callback, or prints as a KRT_PROGRESS line; '
+        'nothing it reads reaches a routing decision.'),
 
     # --- records: a timestamp stored as data --------------------------------
     'py_placer/board_store.py': ('record', 'ledger row timestamp'),

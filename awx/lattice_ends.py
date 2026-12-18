@@ -140,14 +140,53 @@ def balls_by(R, s):
     return R.balls_by(s, EDGEVIA)
 
 
-def via_off(rules, h):
-    """how far a track a lattice step h from a via's centre is drawn off it: (on the pads' layer, on another layer).
-    On the pads' layer what the fan-out's own rule lacks, and a hair -- pads stand either side of it. On another layer
-    what the lanes' route's audit asks of a lane beside a via: half its track, the hug clearance, half a grid step
-    (plan_audit's static bar)"""
+HAIR = 0.002        # mm: what a point of a track drawn off a via keeps from it past the via's bar
+
+
+def drawn_off_by(d0, bar, h, along, k=2.0, c=0.0):
+    """THE LEAST A POINT A LATTICE STEP `h` BESIDE A VIA IS DRAWN OFF IT, `d0` or more, for the PIECE of its track to
+    its next point to keep `bar` from the via's centre. That point, a step `along` on, may be drawn off a via on ITS
+    other side -- by as much (k 2, c 0), or by `c` where this one is drawn by d (k 1) -- and the piece between the two
+    then leans toward this via by k d + c over the step: its nearest place to the via is inside the piece, nearer
+    than the point. (h + d) along >= bar hypot(along, k d + c): `d0` where that holds, else the root where it comes
+    to hold. Drawn off for the point alone, a piece between two points drawn off opposite ways stood inside the bar
+    by more than the point's hair (a half pitch 0.375 beside a via of 0.5: the points 0.402 off its centre, the piece
+    0.3979, the bar 0.4). None where no d does: the two vias leave no track a way between them"""
+    short = lambda d: (h + d) * along < bar * math.hypot(along, k * d + c)      # noqa: E731
+    if not short(d0):
+        return d0
+    # ((along^2 - bar^2 k^2) d^2 + 2 (h along^2 - bar^2 k c) d + along^2 (h^2 - bar^2) - bar^2 c^2 = 0)
+    qa = along * along - bar * bar * k * k
+    qb = 2 * (h * along * along - bar * bar * k * c)
+    qc = along * along * (h * h - bar * bar) - bar * bar * c * c
+    if abs(qa) < 1e-12:
+        d = -qc / qb if qb > 0 else None
+    else:
+        disc = qb * qb - 4 * qa * qc
+        d = (-qb + math.sqrt(disc)) / (2 * qa) if disc >= 0 else None
+    return d if d is not None and d >= d0 else None
+
+
+def via_off(rules, h, along):
+    """how far a track a lattice step h from a via's centre is drawn off it, its next point a step `along` on: (on the
+    pads' layer, on another layer). THE POINT a hair past its bar: on the pads' layer the fan-out's own -- pads stand
+    either side of it --, on another layer what the lanes' route's audit asks of a lane beside a via: half its track,
+    the hug clearance, half a grid step (plan_audit's static bar). THE PIECE to its next point at the fan-out's bar
+    or past it, whichever way that point is drawn (drawn_off_by): by as much, or -- the pads' layer's offset, which a
+    point of another layer takes where the wider would draw it into a pad -- by the other layer's. Where two vias
+    leave a track no way between them, the point's own offset"""
     fan = rules['via_size'] / 2 + rules['clearance'] + rules['fan_track'] / 2
     lane = rules['via_size'] / 2 + rules['clearance'] + 0.005 + rules['track'] / 2 + rules.get('grid', 0.025) / 2
-    return (fan - h + 0.002) if fan - h + 0.002 > 0 else 0.0, max(fan, lane) - h + 0.002
+    point = max(fan + HAIR - h, 0.0)
+    wide = max(max(fan, lane) + HAIR - h, 0.0)
+    other = drawn_off_by(wide, fan, h, along)
+    if other is None:
+        other = wide
+    on_pads = drawn_off_by(point, fan, h, along)
+    if on_pads is None:
+        return point, other
+    mixed = drawn_off_by(on_pads, fan, h, along, 1.0, other)
+    return (on_pads if mixed is None else mixed), other
 
 
 def behind(R, p, ball_xy, to_xy):
@@ -165,6 +204,285 @@ def short_len(rules, pair=False):
     vneed = rules['via_size'] / 2 + rules['clearance'] + 0.005 + rules['track'] / 2 + 0.03
     pitch = rules['track'] + rules['clearance'] + 0.005 + 0.02
     return SHORT * (8 * vneed + 2 * pitch + (pitch if pair else 0.0))
+
+
+SWEEP = 4.0         # (whole_solve.K_SWEEP: the steepest a lane sweeps across the lanes it crosses)
+
+
+def gap_sizes(rules):
+    """what a crossing takes in the gap between a bus's two arrays -- the lanes' route's own sizes (whole_solve): (the
+    lane pitch a lane that holds its place keeps between its crossers of one layer, braid.LANE_MIN; a sweep's step, the
+    same along a lane that runs across them; the margin a crossing keeps from both lanes' ends; the solve's step), mm"""
+    clear = rules['clearance'] + 0.005
+    pitch = rules['track'] + clear + 0.02
+    return pitch, pitch / math.sqrt(1 + SWEEP * SWEEP), clear, pitch / 5
+
+
+# THE GAP'S ROOM. Two lanes of a bus that leave one array in one order and arrive round the other in the other cross on
+# the way -- whatever their layers. Two that arrive on one side of the destination cross on its ring, which has its
+# length for them. Any other two cross in the gap between the arrays, and there a lane has only its own stretch of the
+# gap for all its crossings, as the lanes' route lays them (whole_solve, read here as it reads them): each crossing
+# inside the stretch the two lanes share; the lanes it must cross on one side of it met in turn, the nearer first, each
+# a step of the solve after the one before; its crossings by the lanes of one layer a slot apart -- a lane pitch where
+# it holds its place and they pass it side by side, a sweep's step where it runs across them. And two lanes on ONE
+# layer are on two where they cross, so one of them changes layer before it: where neither has room for a change (a
+# lane too short for one, short_len) that crossing has no place at all. A lane with more crossings than its gap holds
+# so is what must not be: no plan of the route lays it.
+def ring_face(R, s):
+    """the face of array R ('N', 'E', 'S', 'W') the place s round its edge stands on, s measured from its first
+    corner along its north face and on round (lattice_group.ring's s_of, read back)"""
+    (x0, y0), (x1, y1) = R.xy((0, 0)), R.xy((R.ni - 1, R.nj - 1))
+    W, H = x1 - x0, y1 - y0
+    s = s % (2 * (W + H))
+    return 'N' if s < W else 'E' if s < W + H else 'S' if s < 2 * W + H else 'W'
+
+
+def ring_xy(R, s):
+    """the point of array R's edge at the place s round it (lattice_group.ring's s_of, read back)"""
+    (x0, y0), (x1, y1) = R.xy((0, 0)), R.xy((R.ni - 1, R.nj - 1))
+    W, H = x1 - x0, y1 - y0
+    s = s % (2 * (W + H))
+    if s < W:
+        return (x0 + s, y0)
+    if s < W + H:
+        return (x1, y0 + s - W)
+    if s < 2 * W + H:
+        return (x1 - (s - W - H), y1)
+    return (x0, y1 - (s - 2 * W - H))
+
+
+class Gap:
+    """A BUS'S GAP BETWEEN ITS TWO ARRAYS, as the lanes' route's frame reads it (whole_frame): the line through the two
+    parts' middles a lane's stretch is measured along (`u`); the face of the destination turned to the source (the
+    near face: a lane that arrives there ends in the gap); its two side faces, each a ring's, whose lanes leave the
+    gap at the arrival line; and its far face, a lane there on the ring of its side of the far face's cut. `sbox`,
+    `dbox`: the two parts' pad boxes on the board"""
+    NORMAL = {'N': (0.0, -1.0), 'E': (1.0, 0.0), 'S': (0.0, 1.0), 'W': (-1.0, 0.0)}
+    ROUND = 'NESW'          # (the faces in the order a place round an array runs through them: ring_face)
+
+    def __init__(self, sbox, dbox):
+        cs = ((sbox[0] + sbox[2]) / 2, (sbox[1] + sbox[3]) / 2)
+        cd = ((dbox[0] + dbox[2]) / 2, (dbox[1] + dbox[3]) / 2)
+        n_ = math.hypot(cd[0] - cs[0], cd[1] - cs[1]) or 1.0
+        self.d = ((cd[0] - cs[0]) / n_, (cd[1] - cs[1]) / n_)
+        self.near = min(self.ROUND, key=lambda f: self.NORMAL[f][0] * self.d[0] + self.NORMAL[f][1] * self.d[1])
+        i_ = self.ROUND.index(self.near)
+        self.far = self.ROUND[(i_ + 2) % 4]
+        self.pre = self.ROUND[(i_ + 1) % 4]         # (the side face a place round the array passes before the far face)
+        x0, y0, x1, y1 = dbox
+        # (with no lane on the near face, the ring lanes leave the gap where its line meets that face)
+        self.hbox = self.u({'N': ((x0 + x1) / 2, y0), 'E': (x1, (y0 + y1) / 2), 'S': ((x0 + x1) / 2, y1),
+                            'W': (x0, (y0 + y1) / 2)}[self.near])
+
+    def u(self, q):
+        """where the point q stands along the gap's line, mm"""
+        return q[0] * self.d[0] + q[1] * self.d[1]
+
+    def side(self, face, before):
+        """the side of the destination a lane arrives on, its end there on the face `face`: 0 the near face, 1 or 2
+        a ring -- a side face's own; on the far face the ring of its side of that face's cut (`before`: whether its
+        place round the array stands before the cut)"""
+        if face == self.near:
+            return 0
+        if face == self.far:
+            return 1 if before else 2
+        return 1 if face == self.pre else 2
+
+
+def gap_roomy(G, sbox, dbox, n, fixed, sizes):
+    """whether the gap G of a bus of n lanes holds whatever its lanes ask of it, wherever they leave the source's ring
+    (the box `sbox`) and arrive at the destination's (`dbox`): the shortest stretch two of its lanes can share --
+    from the farthest a lane can enter the gap to the nearest one can leave it -- has room for the n - 1 lanes one
+    lane can cross, each a lane pitch after the one before (the most _unplaced asks between two), and none of them is
+    held to its layer (`fixed`). Such a gap is not counted: gap_over is 0 of every lane in every state"""
+    stay, _move, marg, g = sizes
+    ws = max(1, int(math.ceil(stay / g - 1e-9)))
+    us = [G.u((x, y)) for x in (sbox[0], sbox[2]) for y in (sbox[1], sbox[3])]
+    ud = [G.u((x, y)) for x in (dbox[0], dbox[2]) for y in (dbox[1], dbox[3])]
+    room = min(min(ud), G.hbox) - max(us) - 2 * marg
+    return not fixed and math.floor(room / g) - 1 >= max(n - 2, 0) * ws
+
+
+def _unplaced(items):
+    """how many of a lane's crossings in the gap find no place along it. `items`: one a crossing -- (whether the lane
+    it crosses leaves the source after this one, how far from it, its window's last step, its first, the slot it
+    takes, the crosser's layer). On each side the nearer lane is met first, each crossing a step after the one before;
+    a layer's crossers a slot apart; of the two sides' next, the one whose window ends first is placed first"""
+    q = {sd: sorted((x_ for x_ in items if x_[0] == sd), key=lambda x_: x_[1:3]) for sd in (False, True)}
+    cur, free, n = {False: None, True: None}, {}, 0
+    while q[False] or q[True]:
+        sd = min((sd_ for sd_ in (False, True) if q[sd_]), key=lambda sd_: q[sd_][0][2])
+        _a, _d, hi, lo, w, lay = q[sd].pop(0)
+        t = max(lo, free.get(lay, lo), lo if cur[sd] is None else cur[sd] + 1)
+        if t > hi:
+            n += 1
+        else:
+            cur[sd], free[lay] = t, t + w
+    return n
+
+
+def gap_over(src, dst, side, entry, tend, layer, fixed, sizes, only=None):
+    """THE CROSSINGS EACH LANE OF A BUS MUST MAKE IN THE GAP BETWEEN ITS TWO ARRAYS THAT ITS GAP DOES NOT HOLD (an array
+    of counts, a lane each; with `only` that one lane's count). One entry a lane, in arrays: `src` and `dst` its
+    places in the bus's order at the source and at the destination (two lanes are out of order where the two orders
+    disagree); `side` the side of the destination it arrives on (Gap.side: 0 the near face, else a ring -- two lanes
+    of one ring cross on it, not in the gap); `entry` and `tend` where its stretch of the gap starts and ends, mm along
+    the gap's line; `layer` its layer, a number; `fixed` whether it has no room for a change of layer (two such
+    lanes on one layer have no place to cross). `sizes`: gap_sizes.
+    Of two lanes that cross, the one that crosses more lanes of the other's layer runs across them and the other
+    holds its place (as many each: the one with the shorter stretch runs across; then the later in the arrays)."""
+    n = len(src)
+    out = np.zeros(n, dtype=int)
+    if n < 2:
+        return 0 if only is not None else out
+    stay, move, marg, g = sizes
+    ws, wm = max(1, int(math.ceil(stay / g - 1e-9))), max(1, int(math.ceil(move / g - 1e-9)))
+    gap = ((src[:, None] - src[None, :]) * (dst[:, None] - dst[None, :]) < 0) \
+        & ((side[:, None] != side[None, :]) | (side[:, None] == 0))
+    if not gap.any() or (only is not None and not gap[only].any()):
+        return 0 if only is not None else out
+    lays = np.unique(layer)
+    lix = np.searchsorted(lays, layer)
+    cnt = np.stack([(gap & (lix[None, :] == l_)).sum(axis=1) for l_ in range(len(lays))], axis=1)
+    mine_, theirs = cnt[:, lix], cnt[:, lix].T      # (lane i's crossers on j's layer; j's on i's)
+    span = tend - entry
+    rank = np.arange(n)
+    runs = (mine_ > theirs) | ((mine_ == theirs) & ((span[:, None] < span[None, :])
+                                                   | ((span[:, None] == span[None, :]) & (rank[:, None] > rank[None, :]))))
+    stuck = gap & (lix[:, None] == lix[None, :]) & fixed[:, None] & fixed[None, :]
+    for i in ([only] if only is not None else np.nonzero(gap.any(axis=1))[0].tolist()):
+        out[i] = int(stuck[i].sum())
+        js = np.nonzero(gap[i] & ~stuck[i])[0]
+        if not len(js):
+            continue
+        lo = np.maximum(entry[i], entry[js]) + marg
+        hi = np.maximum(np.minimum(tend[i], tend[js]) - marg, lo + g)
+        lo, hi = np.rint(lo / g).astype(int), np.rint(hi / g).astype(int)
+        if int(hi.min()) - int(lo.max()) >= (len(js) - 1) * ws:
+            continue        # (room for them all a lane pitch apart, the most they take: none read one by one)
+        out[i] += _unplaced(list(zip((src[js] > src[i]).tolist(), np.abs(src[js] - src[i]).tolist(), hi.tolist(), lo.tolist(),
+                                    np.where(runs[i, js], wm, ws).tolist(), lix[js].tolist())))
+    return int(out[only]) if only is not None else out
+
+
+def gap_others(src, dst, side, entry, end, lix, nlay, fixed, later):
+    """the other lanes of a bus as gap_one reads them, while one lane's place is chosen: gap_over's arrays of them
+    (`end`: where a near-face lane's stretch ends; a ring's lane's ends at the arrival line, given with the lane),
+    `lix` their layers as numbers below `nlay`, `later` whether the lane being placed stands after each in the
+    arrays' order -- and each one's crossers among them, by layer"""
+    gap = ((src[:, None] - src[None, :]) * (dst[:, None] - dst[None, :]) < 0) \
+        & ((side[:, None] != side[None, :]) | (side[:, None] == 0))
+    cnt = np.stack([(gap & (lix[None, :] == l_)).sum(axis=1) for l_ in range(nlay)], axis=1) if len(src) else \
+        np.zeros((0, nlay), dtype=int)
+    return dict(src=src, dst=dst, side=side, entry=entry, end=end, lix=lix, cnt=cnt, fixed=fixed, later=later)
+
+
+def gap_one(o, src, dst, side, entry, tend, lk, fixed, h, sizes):
+    """gap_over's count for ONE lane, the others standing as `o` has them (gap_others): the lane's two places in the
+    bus's order, the side it arrives on, its stretch of the gap (`entry`, `tend`), its layer's number `lk`, and the
+    arrival line `h` the ring lanes leave the gap at with this lane where it is"""
+    if not len(o['src']):
+        return 0
+    gap = ((src - o['src']) * (dst - o['dst']) < 0) & ((o['side'] != side) | (side == 0))
+    if not gap.any():
+        return 0
+    stay, move, marg, g = sizes
+    ws, wm = max(1, int(math.ceil(stay / g - 1e-9))), max(1, int(math.ceil(move / g - 1e-9)))
+    stuck = gap & (o['lix'] == lk) & o['fixed'] if fixed else np.zeros(len(gap), dtype=bool)
+    n0 = int(stuck.sum())
+    js = np.nonzero(gap & ~stuck)[0]
+    if not len(js):
+        return n0
+    en, lj = o['entry'][js], o['lix'][js]
+    te = np.where(o['side'][js] == 0, o['end'][js], h)
+    lo = np.maximum(entry, en) + marg
+    hi = np.maximum(np.minimum(tend, te) - marg, lo + g)
+    lo, hi = np.rint(lo / g).astype(int), np.rint(hi / g).astype(int)
+    if int(hi.min()) - int(lo.max()) >= (len(js) - 1) * ws:
+        return n0           # (room for them all a lane pitch apart, the most they take: none read one by one)
+    mine_ = np.bincount(o['lix'][gap], minlength=o['cnt'].shape[1])[lj]
+    theirs = o['cnt'][js, lk] + 1
+    sk, sj = tend - entry, te - en
+    runs = (mine_ > theirs) | ((mine_ == theirs) & ((sk < sj) | ((sk == sj) & o['later'][js])))
+    return n0 + _unplaced(list(zip((o['src'][js] > src).tolist(), np.abs(o['src'][js] - src).tolist(), hi.tolist(), lo.tolist(),
+                              np.where(runs, wm, ws).tolist(), lj.tolist())))
+
+
+# THE ENDS NEARER THEIR ARRAY WHERE A BUS'S GAP IS SHORT. Every end stands on its array's lattice rim, two points past
+# the outer row of balls, so between two arrays that face each other the two rims take four points out of the gap: a
+# gap of 3.2 mm between the outer rows left 1.6 mm between the tips, and the bus's lanes' route had no plan for its
+# crossings there at the standard sizes. The ends are searched on the rim, as ever; where they are HANDED to a bus's
+# own route (lattice_group's field and plan) and the gap between the bus's two arrays is SHORT at the rim -- under the
+# length that leaves a single lane's change of layer a place (short_len, the lanes' route's own sizes) -- its single
+# lanes' ends on the stretch of each array's face that looks onto the other array stand NEAR points nearer their outer
+# row: on the lane's own line straight in from the rim, nothing drawn past the balls. The rest of that face, the other
+# faces, a pair's legs and every bus whose gap is longer keep the rim: there the rims' four points are a small part of
+# the gap, and nothing is asked of them.
+NEAR = 1        # (one point, and none where the lanes' route would not see the board in front of the end: near_points)
+
+
+def near_face(R, R2):
+    """(the face of array R turned to array R2, and the stretch of it that looks onto R2 -- from, to along the face):
+    R2's own box (box_of) across the face"""
+    a, b = box_of(R), box_of(R2)
+    d = ((b[0] + b[2]) - (a[0] + a[2]), (b[1] + b[3]) - (a[1] + a[3]))
+    f = max(Gap.ROUND, key=lambda f_: Gap.NORMAL[f_][0] * d[0] + Gap.NORMAL[f_][1] * d[1])
+    return (f, b[1], b[3]) if f in 'EW' else (f, b[0], b[2])
+
+
+def near_points(R, face, rules):
+    """how many lattice points nearer its outer row an end on `face` of array R may stand: NEAR, fewer where the lanes'
+    route would not see the board in front of it from there. The route's walls (whole_cells.walls, mouth) look for the
+    free board straight out of an end within three of a lane's bars -- half its track, the clearance and half a grid
+    step -- in steps of 0.4 of a grid step, and its array's box is copper to them out to the line its ends stand on:
+    an end farther in than that is read shut in on every layer"""
+    h = R.hx if face in 'EW' else R.hy
+    g = rules.get('grid', 0.025)
+    bar = rules['track'] / 2 + rules['clearance'] + g / 2
+    d = NEAR
+    while d and d * h + rules['track'] / 2 + 0.4 * g > 3 * bar + 1e-9:
+        d -= 1
+    return d
+
+
+def short_gap_ends(R, R2, rules):
+    """{array's ref: (face, from, to, points) or None}: where the ends of a bus between arrays R (its source) and R2
+    stand -- None at both where the gap between their rims (box_gap) leaves a single lane's change of layer a place
+    (short_len), the bus as it always was; else at each array the face turned to the other, the stretch of it that looks
+    onto the other (near_face) and the points nearer (near_points; None where none)"""
+    out = {R.ref: None, R2.ref: None}
+    if not SHORT or box_gap(box_of(R), box_of(R2)) >= short_len(rules):
+        return out
+    for A, B in ((R, R2), (R2, R)):
+        f, lo, hi = near_face(A, B)
+        d = near_points(A, f, rules)
+        out[A.ref] = (f, lo, hi, d) if d else None
+    return out
+
+
+def on_stretch(R, p, near):
+    """the edge point p of array R stands on the stretch `near` names (short_gap_ends': its face, from, to)"""
+    if near is None or R.face(p) != near[0]:
+        return False
+    q = R.xy(p)
+    c = q[1] if near[0] in 'EW' else q[0]
+    return near[1] - 1e-6 <= c <= near[2] + 1e-6
+
+
+def near_trim(R, r, face, steps):
+    """route r (route's: its points [(layer, point)], the ball first) with its last `steps` lattice steps taken off
+    where its own copper allows: each a step straight back along the face's normal on one layer -- never past its via
+    (an end whose via stands in the ring stands on it), never onto its ball. (its points, the steps taken off)"""
+    pts = list(r['pts'])
+    nrm = NRMV[face]
+    got = 0
+    while got < steps and len(pts) >= 3:
+        (L1, p1), (L0, p0) = pts[-1], pts[-2]
+        if L0 != L1 or (p1[0] - p0[0], p1[1] - p0[1]) != nrm:
+            break
+        pts.pop()
+        got += 1
+    return pts, got
 
 
 def box_of(R):
@@ -462,9 +780,10 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
     # that does, the point and the via behind it are kept apart as two lanes' copper too near each other are (R.pb))
     R.pb, R.pb_near = {}, {}
     if R.near is None:
-        far_ = R.pushed_into_pad({L: tuple(max(via_off(rules, h_)[0 if L == R.pad_layer else 1], 0.0) for h_ in (R.hx, R.hy))
-                                  for L in layers})
-        R.pb = R.pushed_into_pad({L: tuple(max(via_off(rules, h_)[0], 0.0) for h_ in (R.hx, R.hy)) for L in far_})
+        steps_ = ((R.hx, R.hy), (R.hy, R.hx))       # (a step across a row and the step along it; across a column)
+        far_ = R.pushed_into_pad({L: tuple(max(via_off(rules, h_, al_)[0 if L == R.pad_layer else 1], 0.0)
+                                           for h_, al_ in steps_) for L in layers})
+        R.pb = R.pushed_into_pad({L: tuple(max(via_off(rules, h_, al_)[0], 0.0) for h_, al_ in steps_) for L in far_})
         R.pb_near = {L: {p_: b_ & ~R.pb.get(L, {}).get(p_, 0) for p_, b_ in v_.items() if b_ & ~R.pb.get(L, {}).get(p_, 0)}
                      for L, v_ in far_.items()}
         R.pb_near = {L: v_ for L, v_ in R.pb_near.items() if v_}
@@ -594,7 +913,11 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
     if PADVIA:
         from bga_fanout.geometry import clamp_via_to_pad
         from list_nets import escalation_rungs
-        floors_ = escalation_rungs(len(pcb.board_info.copper_layers or ()) or 4)
+        # (...never finer than the via minimums the board's rules set the run's vias: rules.rung_floors, every rung
+        # raised to them)
+        floors_ = escalation_rungs(len(pcb.board_info.copper_layers or ()) or 4, extra_floors={
+            k_: rules[f_] for k_, f_ in (('via_diameter', 'via_floor'), ('via_drill', 'drill_floor'),
+                                         ('annular', 'ring_floor')) if rules.get(f_)} or None)
         # (...and no finer than the board's own declared minimums: nothing here lowers them, as a route step's writeback
         # does for a via it lays below them)
         from list_nets import board_constraint
@@ -663,7 +986,8 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
     for p in R.pads:
         # (a net of one pad on the whole board joins nothing: a ball left unconnected wants no way out. A THROUGH-HOLE
         # PIN is its own via -- its barrel on every layer, its plane's and the router's alike: no copper of the plan's.
-        # Given one, a connector's every pin took a via beside it or in its drill)
+        # Given one, a connector's every pin took a via beside it or in its drill. A BALL THE BOARD ALREADY JOINS
+        # (R.served) wants none either: no site kept below, so no way out of the array where none is left)
         if p.net_id and (R.ref, p.pad_number) not in bus_pads and npads[p.net_id] > 1 and p.pad_number not in R.served \
                 and not pad_is_plated_through(p):
             by[p.net_id].append(p)
@@ -731,11 +1055,15 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
             tg = [(q.global_x, q.global_y) for fp in pcb.footprints.values() if fp.reference != R.ref for q in fp.pads if q.net_id == net]
             near_ = [g for g in tg if max(x0 - g[0], g[0] - x1, y0 - g[1], g[1] - y1, 0.0) <= 3.0]
             R.local['#' + str(net)] = near_
-    # (THE PATTERN's sites, each its ball's: of every ball that joins something, where a via fits for its net)
+    # (THE PATTERN's sites, each its ball's: of every ball that joins something, where a via fits for its net -- none of
+    # a ball array's ball the board already joins (R.served: no item above), which asks for no place of any kind. A
+    # row part's pin with a via in its pad keeps its pattern's site, as it did)
+    done_ = {p.pad_number for p in R.pads if p.pad_number in R.served and (R.ref, p.pad_number) not in bus_pads} \
+        if R.kind == 'bga' else set()
     R.pat_of = {}
     if PAT:
         for p in R.pads:
-            if p.net_id and npads[p.net_id] > 1:
+            if p.net_id and npads[p.net_id] > 1 and p.pad_number not in done_:
                 b_ = R.ball[p.pad_number]
                 s_ = pat_site(R, b_)
                 if valid(s_, p.net_id):
@@ -745,7 +1073,7 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
         # straight off the edge of an outer ball. A track on another layer along a ROW OF BALLS stands on them, ball
         # after ball; along the gap beside the row it stands on none)
         for p in R.pads:
-            if p.net_id and npads[p.net_id] > 1:
+            if p.net_id and npads[p.net_id] > 1 and p.pad_number not in done_:
                 b_ = R.ball[p.pad_number]
                 for s_ in R.edge_sites(b_, EDGEVIA) + ([b_] if b_ in R.inpad else []):
                     if valid(s_, p.net_id):
@@ -1183,9 +1511,42 @@ def carry_over(R, sn, ban, mate=None):
             rip(R, m_)
             gone.add(m_)
     for it_ in new:
-        R.resv.aug(it_, set(), lambda s_: taken(R, s_))
+        rematch(R, it_)
     matched = set(R.resv.match.values())
     return new, gone, [it_ for it_ in new if it_ not in matched]
+
+
+def rematch(R, it):
+    """AN ITEM GIVEN A KEPT SITE ON THE LATTICE AS IT STANDS (carry_over: its site of the round before is no longer
+    its own): one of its sites no lane's copper keeps a via off, THE FEWEST OTHER ITEMS MOVED FIRST -- each moved
+    in turn to another site of its own, MOVE_ROOM of them at most -- and ONLY SO THAT EVERY SUPPLY BALL KEEPS ITS
+    COPPER (unserved, against what the bare array itself cuts off: the gate every other change passes, settle).
+    True where it has one; else the kept sites as they were and False.
+    Matched by the first chain of moves that ends on a free site, whatever it did to the balls (Resv.aug), an item
+    whose own pad was free took a neighbour's site and nine more were moved in turn: two of them to places a via's
+    spacing apart, where the supply's plan can stand one via only -- a ball was left no copper, and the field laid
+    with it"""
+    match, items = R.resv.match, R.resv.items
+
+    def place(i_, more, seen):
+        # (each way of giving i_ a site: a free one, or -- `more` moves left -- one whose item moves on in turn)
+        for s_ in items[i_]:
+            if s_ in seen or taken(R, s_):
+                continue
+            j_ = match.get(s_)
+            if j_ is None:
+                match[s_] = i_
+                yield
+                del match[s_]
+            elif more:
+                match[s_] = i_
+                yield from place(j_, more - 1, seen | {s_})
+                match[s_] = j_
+    for more in range(MOVE_ROOM + 1):
+        for _ in place(it, more, frozenset()):
+            if not unserved(R) - R.un0:
+                return True
+    return False
 
 
 def settle(R, hold=()):
@@ -1257,7 +1618,6 @@ def supply_copper(R, rules, plan=None):
     pl = R.pad_layer
     mark = lambda net: '+%d' % net
     tracks, vias = [], []
-    need = rules['via_size'] / 2 + rules['clearance'] + rules['fan_track'] / 2
     vnet, own, pending = plan if plan is not None else serve(R)
     drawn = lambda b: OTHERS_VIA or R.sup[b] in R.plane_nets
     is_site = R.is_site
@@ -1291,7 +1651,7 @@ def supply_copper(R, rules, plan=None):
         for t_ in range(1, 2 * R.m):
             R.occ[pl][(b[0] + t_ * a_, b[1] + t_ * c_)] = mark(net)
         pa, pb, pm = R.xy(b), R.xy(t), R.xy(mid)
-        dl = need - (R.hy if a_ else R.hx) + 0.002
+        dl = via_off(rules, R.hy if a_ else R.hx, R.hx if a_ else R.hy)[0]
         if R.tight and side and dl > 0:
             vq = R.xy(side[0])
             n_ = math.hypot(pm[0] - vq[0], pm[1] - vq[1]) or 1.0
@@ -1782,6 +2142,27 @@ def couple(R, lp, ln, bp, bn, netp, netn, pl, inner, exit_p, exit_n):
              ln: {'cost': half, 'pts': ptsn, 'via': vn, 'exit': ptsn[-1]}}, moved)
 
 
+def run_takes(R, leg, L, holds=None):
+    """whether lane `leg`'s end at array R can take layer L at its own via: its route has a via, and no point of its run
+    past that via -- the run on its exit layer, which the lanes' route moves onto another layer with the via end
+    (relayer.clashes) -- stands where another lane HOLDS L (`holds(lane, L)`: every lane on L there, where not given).
+    A run lying over a lane held on L has no room for the change there: the two runs would lie on one another, and
+    neither can leave"""
+    r = R.routes.get(leg)
+    if r is None or r['via'] is None:
+        return False
+    xl = r['exit'][0]
+    if xl == L:
+        return True
+    occ = R.occ.get(L) or {}
+    for L_, p in r['pts'][1:]:
+        if L_ == xl:
+            o = occ.get(p)
+            if o is not None and o != leg and (holds is None or holds(o, L)):
+                return False
+    return True
+
+
 def held_by(R, r):
     """the reserved sites a route stands on, or beside where the rules forbid a via there"""
     used = {p for _L, p in r['pts']} | ({r['via']} if r['via'] is not None else set())
@@ -1824,7 +2205,7 @@ def nb_rules(R, layers, rules):
     along a row, along a column) -- where two tracks a step apart can stand nearer than that once drawn off their vias;
     else {} (nothing asked)"""
     need = rules['fan_track'] + rules['clearance']          # (every track of the lattice is drawn at the fan-out's width)
-    (dx1, dx2), (dy1, dy2) = via_off(rules, R.hx), via_off(rules, R.hy)
+    (dx1, dx2), (dy1, dy2) = via_off(rules, R.hx, R.hy), via_off(rules, R.hy, R.hx)
     out = {L: (need, max(dx1 if L == R.pad_layer else dx2, 0.0), max(dy1 if L == R.pad_layer else dy2, 0.0)) for L in layers}
     short = any(R.hx - 2 * px < need - 1e-9 or R.hy - 2 * py < need - 1e-9 for _n, px, py in out.values())
     return out if short else {}

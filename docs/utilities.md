@@ -1939,6 +1939,21 @@ python3 py_router/route_movie.py step1.kicad_pcb step2.kicad_pcb final.kicad_pcb
 - `--size` (default 1000 px), `--fps` (default 12), `--theme` (default `dark`).
 - `--max-frames` (default 2400) — past that many router events, several share
   a frame.
+- `--sound` — the movie with a sound track (`awx/film_sound.py`, over
+  `awx/whole_movie_sound.py`, the whole-route film's sound): each step announced
+  (its name and, from its trace, its router events), a tick for each track laid,
+  a blip for a restore, a snap for a rip, a pluck as each net of an untraced step
+  lands, a bell at each new stage, and the whole-route film's music under it,
+  ducked under the voice and brought to -16 LUFS. Each step holds its last frame
+  until its line is spoken. Needs ffmpeg, numpy and scipy and an `.mp4` output;
+  `--voice` picks the voice (default Kokoro-82M's `kokoro:am_puck`, installed into
+  the cache on first use and run offline, or a macOS `say` voice).
+
+`awx/film_sound.py`'s `SoundFilm` gives any film drawn frame by frame the same
+treatment: set `film.caption` to start a scene (its line, from a
+`{caption: words}` dict, spoken from its start, the previous scene's last frame
+held until its own line is done), `film.cue(kind, x)` for an effect at the
+present frame, `film.add(img)` for frames, and `close()` for the mix.
 
 ## Placement Movie (`place_movie.py`)
 
@@ -2882,7 +2897,16 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    them is taken as aspirational, as the skill takes a stock class;
    `--board-rules` routes at the board's own rules instead --
    with the working via and the fine via for fine-pitch escapes
-   (`list_nets.read_design_rules`). Every step starts at the first rung, its
+   (`list_nets.read_design_rules`). A board's own `.kicad_dru` holds every
+   rung -- the first then named `rules` -- the pair width and gap, the via and
+   the fine via at what its custom rules hold every net to
+   (`autoroute.custom_rule_floors`): the narrowest `track_width` minimum a
+   custom rule sets for every net on every copper layer, the clearance of the
+   layer rules when they cover every copper layer, and the via rules; a rung
+   held to the one above it goes. A fanout draws at the widest per-layer floor
+   (`fanout_track`), and leaves to the route step a net whose own rule is above
+   the width it draws (`design_rules.hold_fanout_nets`).
+   Every step starts at the first rung, its
    clearance passed as `--clearance-ceiling`, and each step's own escalation
    (route.py's `--fab-tier auto --escalation fab`) narrows a net that cannot
    complete there and reports it in `design_rules`. A fanout steps down to
@@ -3042,7 +3066,10 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    connector's finger row just past the fingers' inner ends and sealed their
    only exits.
 6. **Route**: `route.py` over every net, with the poured nets and rails as
-   power nets, a finer grid around fine-pitch parts and deeper rip-up on
+   power nets, each asked the widest width the board asks of it (a recorded
+   request, its non-Default class's width, a traced current through the
+   analyze-power-nets table) and at least 0.3 mm (`autoroute.rail_widths`),
+   a finer grid around fine-pitch parts and deeper rip-up on
    congested boards; the members of any pair `route_diff.py` could not couple
    are rippable, so the stubs it left do not block their partners. The first
    pass keeps signals off the planes; up to two further passes on the result
@@ -3054,7 +3081,14 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    is routed again from the board it started on at each narrower size rung
    (`route_floor`, with passes of its own), the skill's
    congestion escalation; a narrower rung ships only when it ranks above the
-   best board so far. When the board's `.kicad_dru` keeps groups of nets
+   best board so far. A rung that would route exactly as the one before it
+   is not run (`autoroute.rung_repeats`): with the same track, the rungs
+   differ only in their ceiling, which route.py reads as min(class, ceiling),
+   so when every net class of the step's starting project, the Default class
+   included, is already at or under both rungs' clearance the narrower rung
+   would lay the same copper; its passes are skipped and say why. It repeats
+   only when its passes run with the arguments the rung before ran with, but
+   the ceiling. When the board's `.kicad_dru` keeps groups of nets
    apart (`list_nets.py --route-groups`), each pass is one `route.py` call
    per group, each from the board the one before laid (`route`, `route_g2`,
    ... under the pass's row), its router iterations summed for the effort
