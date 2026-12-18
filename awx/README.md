@@ -2636,7 +2636,14 @@ with no plan names, in its rules core, the lanes and rules it could not hold
 together; a tooth's fixed layer is its own rule there (`toothlay`, a berth's
 `berthlay`). Each such lane alone is escaped again off that layer
 (`whole_route.repair_layers`, `ends_reescape.py --avoid`) and the round's
-solve asked again on the repaired bench. An escape clears when its first
+solve asked again on the repaired bench. The core is CP-SAT's own for the
+check's verdict, made smaller in no more of CP-SAT's deterministic work than
+the verdict took (`whole_solve.core_minimal`; the small cores sought after it,
+`cores_after`, share that work): a check no slower than the search it checks.
+A rule the minimization does not reach, or cannot decide, is kept -- the
+verdict's core holds as it stands -- so a tooth it would have proved needless
+may be escaped again all the same, a via the round spends for the time the
+proof would have taken. An escape clears when its first
 stretch past the exit is clear on its layer and its via, where it has one, on
 every layer; one the engine lays back on the layer to avoid (its ladder falls
 to a surface stub when the asked via cannot stand) is refused and the next
