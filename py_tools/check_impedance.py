@@ -96,6 +96,21 @@ DECLARED_OHMS_TOLERANCE_PCT = 10.0
 # partner is not a coupled line, and the formula does not apply there.
 COUPLED_GAP_FACTOR = 2.0
 
+# A partner track faces a leg while it is within this angle of parallel to it.
+# A KiCad track arc is read as chords, and the two arcs of one bend can get
+# different chord counts (25 and 26 for 90 degrees at r = 10 and 10.27 mm), so
+# the chords that face each other are tilted, by up to 3.4 degrees there.
+FACING_TILT_DEG = 4.0
+
+# Along a tilted mate the gap changes. A facing interval is read in equal
+# pieces, each at its own midpoint gap, so that the gap changes by no more than
+# this within one piece (mm): one gap for the whole interval made the reading
+# depend on where a track is split, and hid a stretch that is out of tolerance.
+# It is three times the 5 um sag of an arc's chords: between two facing chords
+# of an arc pair the gap changes by about twice that sag, up to 0.012 mm at a
+# 1 mm pitch, so a pair of facing chords stays one piece.
+FACING_GAP_STEP = 0.015
+
 # A net's coplanar promise is broken when more than this length of it has no
 # ground beside it or misses the declared gap (mm). board_score reads the same
 # predicate off the JSON rows (#1389).
@@ -712,17 +727,21 @@ def _axis(seg):
 
 
 def _facing(axis, width, mates, limit):
-    """Partition a leg at each parallel mate endpoint. No round-cap credit.
-    Permit 10 microradians of angular rounding, use the normal separation
-    at the overlap midpoint. Ambiguous cross sections are left unmeasured.
+    """Partition a leg at each facing mate endpoint. No round-cap credit.
+    A mate within FACING_TILT_DEG of parallel faces the leg. Its normal
+    separation varies linearly along the leg: clip it at the gap cutoff,
+    and read the interval in pieces of at most FACING_GAP_STEP of gap
+    change, each at its midpoint. Ambiguous cross sections are left
+    unmeasured.
     """
     x, y, tx, ty, length = axis
     spans = []
     cuts = {0., length}
+    tilt = math.sin(math.radians(FACING_TILT_DEG))
     for p, other in mates:
         u, v, dx, dy, size = other
         sine = tx * dy - ty * dx
-        if abs(sine) > 1e-5:
+        if abs(sine) > tilt:
             continue
         t = (u - x) * tx + (v - y) * ty
         dot = tx * dx + ty * dy
@@ -730,9 +749,9 @@ def _facing(axis, width, mates, limit):
         lo, hi = max(0., lo), min(length, hi)
         if hi - lo <= 1e-9:
             continue
-        # Normal distance varies linearly over very slightly tilted
-        # traces. Clip the coupling window before integration so splitting
-        # a mate at a cutoff does not change the measured length.
+        # Normal distance varies linearly over tilted traces. Clip the
+        # coupling window before integration so splitting a mate at a
+        # cutoff does not change the measured length.
         slope = sine / dot
         zero = (v - y) * tx - (u - x) * ty - t * slope
         radii = (width + p.width) / 2
@@ -752,19 +771,24 @@ def _facing(axis, width, mates, limit):
             if lo <= a and b <= hi:
                 gap = round(abs(zero + slope * (a + b) / 2) - radii, 9)
                 if gap <= limit + 1e-9:
-                    here.append((gap, w))
+                    here.append((gap, w, zero, slope, radii))
         if not here:
             yield a, b, None, 'no facing mate'
         elif len(here) != 1:
             yield a, b, None, 'ambiguous'
         else:
-            gap, w = here[0]
+            gap, w, zero, slope, radii = here[0]
             if gap <= 0:
                 yield a, b, None, 'overlap'
             elif abs(w - width) > 1e-9:
                 yield a, b, gap, 'unequal widths'
             else:
-                yield a, b, gap, ''
+                # A gap change of a whole number of steps is that many pieces,
+                # whichever way the pair lies: not one more by rounding.
+                n = max(1, math.ceil(abs(slope) * (b - a) / FACING_GAP_STEP - 1e-9))
+                ends = [a] + [a + (b - a) * i / n for i in range(1, n)] + [b]
+                for c, e in zip(ends, ends[1:]):
+                    yield c, e, round(abs(zero + slope * (c + e) / 2) - radii, 9), ''
 
 
 def _merge_ohms_runs(rows):
@@ -797,8 +821,9 @@ def shipped_impedance(pcb, segs, partner_segs, spec: dict,
                       sample_step: float = DEFAULT_SAMPLE_STEP, *, runs=None
                       ) -> Tuple[float, float]:
     """Return modeled ohms and measured mm. On differential declarations
-    integrate only facing, equal-width, same-layer parallel intervals.
-    No point sampling here. Retain sample_step for existing callers.
+    integrate only facing, equal-width, same-layer intervals, parallel
+    within FACING_TILT_DEG. No point sampling here. Retain sample_step for
+    existing callers.
     This geometric model does not check intervening conductors or solve
     fields. Optional runs include all uncovered or unsupported spans.
     """
