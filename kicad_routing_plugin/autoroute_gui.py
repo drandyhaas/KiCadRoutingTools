@@ -474,12 +474,18 @@ class AutorouteTab(wx.Panel):
         self.output = os.path.join(self.workdir, 'routed.kicad_pcb')
         self.argv = [python_for_subprocess(), '-u', '-X', 'utf8', AUTOROUTE_SCRIPT,
                      staged, self.output] + extra
-        env = dict(os.environ, PYTHONUNBUFFERED='1')
+        # (progress_env: each step prints its engine's progress as KRT_PROGRESS
+        # lines into its log, which _poll_tails follows for the running row)
+        from .child_run import progress_env
+        env = progress_env(dict(os.environ, PYTHONUNBUFFERED='1'))
         kw = {}
         if os.name == 'nt':
             kw['creationflags'] = subprocess.CREATE_NEW_PROCESS_GROUP
         else:
             kw['start_new_session'] = True
+        # (no App Nap while it runs -- its polls and the tab's own work: app_nap; ended in _finished)
+        from . import app_nap
+        app_nap.hold(self, 'KiCad Routing Tools: autorouter')
         try:
             self._proc = subprocess.Popen(
                 self.argv, cwd=self.workdir, env=env, stdout=subprocess.PIPE,
@@ -487,6 +493,7 @@ class AutorouteTab(wx.Panel):
                 errors='replace', bufsize=1, **kw)
         except OSError as e:
             self._proc = None
+            app_nap.release(self)
             self.set_status(f"Could not start the autorouter: {e}")
             return
         self._stopped = False
@@ -581,6 +588,12 @@ class AutorouteTab(wx.Panel):
             if tail is not None and row.get('state') == 'running' and tail.poll():
                 row['live'] = tail.live(now)
                 changed = True
+            pt = row.get('ptail')
+            if pt is not None and row.get('state') == 'running' and pt.poll():
+                from .gui_utils import progress_view
+                pct, row['live'] = progress_view(*pt.report)
+                row['frac'] = None if pct is None else pct / 100.0
+                changed = True
         return changed
 
     # ------------------------------------------------------------ events
@@ -636,9 +649,17 @@ class AutorouteTab(wx.Panel):
         if p.get('events') and row.get('tail') is None:
             # (the bus step: its progress events, followed while it runs)
             row['tail'] = bp.EventsTail(p['events'])
+        elif state == 'running' and p.get('log') and row.get('tail') is None:
+            # (any other step: its engine's progress lines in its log)
+            from .child_run import ProgressTail
+            row['ptail'] = ProgressTail(p['log'])
         if state != 'running' and row.get('tail') is not None:
             row['tail'].finish(time.time(), 'the step ended')
             row['live'] = None
+        if state != 'running' and row.get('ptail') is not None:
+            row['ptail'] = None
+            row['live'] = None
+            row['frac'] = None
         for k in ('n', 'cmd', 'log', 'board', 'input', 'rc', 'seconds', 'summary',
                   'result', 'error_tail', 'grade', 'kept', 'reason', 'iterations'):
             if k in p:
@@ -761,12 +782,17 @@ class AutorouteTab(wx.Panel):
             return
         c = self._counts()
         total = len(self.rows) or 1
-        self.progress_bar.SetValue(int(100 * (c['done'] + c['failed'] + c['skipped']) / total))
         running = [r for r in self.rows if r.get('state') == 'running']
+        # (the running step's own fraction, where its progress lines give one)
+        part = sum(r.get('frac') or 0.0 for r in running)
+        self.progress_bar.SetValue(
+            min(100, int(100 * (c['done'] + c['failed'] + c['skipped'] + part) / total)))
         el = _fmt_secs(time.time() - (self.t_start or time.time()))
         if running:
             r = running[0]
             what = f"running {r['tag']} ({_fmt_secs(self._elapsed(r))})"
+            if r.get('ptail') is not None and r.get('live'):
+                what += f": {r['live']}"
         elif self.plan is None:
             what = "analysing the board"
         else:
@@ -850,6 +876,8 @@ class AutorouteTab(wx.Panel):
     # ------------------------------------------------------------ finish
 
     def _finished(self):
+        from . import app_nap
+        app_nap.release(self)
         self._timer.Stop()
         proc, self._proc = self._proc, None
         self.returncode = proc.returncode if proc is not None else None

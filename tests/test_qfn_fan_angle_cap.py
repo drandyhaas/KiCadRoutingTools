@@ -104,7 +104,7 @@ def fanout(grid, width):
         out = os.path.join(td, 'out.kicad_pcb')
         r = subprocess.run([sys.executable, '-X', 'utf8', os.path.join(ROOT, 'py_router', 'qfn_fanout.py'),
                             BOARD, '--component', 'U2', '--output', out, '--width', str(width),
-                            '--clearance', '0.15', '--grid-step', str(grid)],
+                            '--clearance', '0.15', '--grid-step', str(grid), '--method', 'stubs'],
                            capture_output=True, text=True)
     m = re.search(r'^JSON_SUMMARY: (\{.*\})$', r.stdout, re.M)
     return r, (json.loads(m.group(1)) if m else None)

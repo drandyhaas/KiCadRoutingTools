@@ -327,7 +327,7 @@ step, confirm the geometry actually has that problem:
 | BGA (SMD grid) | `bga_fanout.py` | Escape routing for ball grid arrays |
 | PGA (through-hole grid) | `bga_fanout.py` | Same tool works for PGA |
 | LGA / WLCSP / CGA (land/chip-scale grid) | `bga_fanout.py` | Grid escape; interior lands strand without it (issue #144) |
-| QFN/QFP/DFN (perimeter SMD) | `qfn_fanout.py` | Stub routing for quad/dual no-lead and flat packages |
+| QFN/QFP/DFN (perimeter SMD) | `qfn_fanout.py` | Quad/dual no-lead and flat packages. Its default `--method auto` lays the part's lattice on a board with inner copper layers and the stub fanout on a two-layer board; leave it unset (`--method stubs` / `--method lattice` force one) |
 | **AQFN / staggered multi-row no-lead** | `qfn_fanout.py` **`--escape-method underpad --allow-via-in-pad`** | Inner rows the surface fan cannot reach - see below. **Never `bga_fanout.py`** |
 | DIP/SOIC (through-hole/SMD rows) | None needed | Standard routing handles these |
 | PLCC (SMD J-lead or THT socket) | None needed | Perimeter part; the THT socket's pins reach every layer. Never a BGA (#513 item 16) |
@@ -706,7 +706,11 @@ manifest routes.
     that part's under-pad escape (its fanout step), not for the nets' whole
     route, whose vias elsewhere are held to the board minimum. `check_drc`
     grades such a rule's tracks, pads and clearances by position as well
-    (#1832); no routing step applies it, so its copper routes at the class. A rule marked
+    (#1832), and every routing step routes a `clearance` / `track_width` rule
+    whose condition is courtyard predicates alone by position too: inside that
+    courtyard its copper is spaced at the rule's clearance and drawn inside the
+    rule's width window, with no flag (the step names the rule as routed to).
+    No step applies a via-size rule of that kind. A rule marked
     "condition not read" may relax: check its condition by hand. Leave
     `--clearance` / `--clearance-ceiling` (and the cap pass's `--clearance`)
     OMITTED so each class routes at its own clearance, as the project grades

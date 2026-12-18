@@ -956,6 +956,9 @@ class DifferentialTab(wx.Panel):
 
         # Run routing in a thread
         import threading
+        # (no App Nap while it runs: app_nap; ended in _on_routing_complete)
+        from . import app_nap
+        app_nap.hold(self, 'KiCad Routing Tools: differential pairs')
         self._routing_thread = threading.Thread(
             target=self._run_diff_routing,
             args=(config, net_names),
@@ -971,10 +974,11 @@ class DifferentialTab(wx.Panel):
         if total > 0:
             # Range first, then a clamped value (#1751): wx asserts on a
             # position past the range.
+            from .gui_utils import progress_view
+            pct, text = progress_view(current, total, step_name)
             self.progress_bar.SetRange(100)
-            self.progress_bar.SetValue(
-                max(0, min(100, int(100 * current / total))))
-            self.status_text.SetLabel(f"{step_name} ({current}/{total})")
+            self.progress_bar.SetValue(pct)
+            self.status_text.SetLabel(text)
         else:
             # Setup phase - no count, just show the step name
             self.progress_bar.Pulse()
@@ -1230,6 +1234,9 @@ class DifferentialTab(wx.Panel):
             # Check if cancel was requested
             if self._cancel_requested:
                 self.status_text.SetLabel("Cancelling... (waiting for current operation)")
+            else:
+                from .gui_utils import tick_stage_clock
+                tick_stage_clock(self, self.status_text)
             # Still running, poll again
             wx.CallLater(100, self._poll_routing)
         else:
@@ -1250,6 +1257,8 @@ class DifferentialTab(wx.Panel):
             with redirect_prints_to_log(self.append_log):
                 self._on_routing_complete_body()
         finally:
+            from . import app_nap
+            app_nap.release(self)
             self.route_btn.Enable()
             self.cancel_btn.SetLabel("Close")
 
