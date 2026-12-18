@@ -170,6 +170,11 @@ REFUSED_TOOLS = {
     'run_plan.py': (
         'runs a whole GUI plan on the CLI (#507); a plan step cannot hold a '
         'plan. Load that plan in the AI tab instead'),
+    'board_frame.py': (
+        'shifts the whole board rigidly so a chain routes in the frame of its '
+        'ball arrays, and the chain\'s board is shifted back after its last '
+        'step (autoroute\'s frame step); the plan format has no step that moves '
+        'the board and moves it back. Run it on the CLI'),
     # The awx bus router's stages and benches. route_bus.py, the one that sits
     # in a board's chain (the bus step), converts to a `bus` step; these build
     # or replay research benches, or are a stage of it.
@@ -229,6 +234,10 @@ REFUSED_TOOLS = {
         'the coupled solve of the awx buses off one array, a stage of '
         'route_bus; the plan\'s bus step is route_bus.py, not this. Run it on '
         'the CLI'),
+    'served_pairs.py': (
+        'lays the teeth by which a served array\'s differential pairs leave '
+        'it, a stage of route_bus; the plan\'s bus step is route_bus.py, not '
+        'this. Run it on the CLI'),
     'chain_after_bus.py': (
         'runs the rest of a board\'s chain after an awx bus step, as the bus '
         'development grades it (autoroute\'s chain from its bus step on); the '
@@ -617,8 +626,15 @@ TOOL_FLAG_PARAMS = {
     # resolves the board's Default class exactly as the CLI does; a
     # --clearance-ceiling maps to the global clearance_ceiling row, which the
     # panel's resolver caps at.
+    # --method (auto | stubs | lattice): qfn_fanout's own method, carried as
+    # qfn_method. The Fanout tab has no control for it (its "Lattice fanout"
+    # option runs awx/qfn_lattice.py, which has no stub backup), so the
+    # parity gate lists it as a known gap. An omitted --method emits no
+    # param, and both fronts then take the engine's default
+    # (lattice_method.DEFAULT_METHOD, 'auto'); the engine also reads the
+    # KICAD_QFN_METHOD knob on both fronts.
     'qfn_fanout.py': {'--width': 'qfn_track_width', '--clearance': 'qfn_clearance',
-                      '--layer': 'qfn_layer'},
+                      '--layer': 'qfn_layer', '--method': 'qfn_method'},
     # bga_fanout's coupled-pair gap is the BGA panel's OWN control, never the
     # diff tab's diff_pair_gap that the global row targets (#493: that one
     # resolves to the net-class gap).

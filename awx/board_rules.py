@@ -45,11 +45,13 @@ def fan_via_at(pcb, fp, rules=None):
     one -- the teeth as laid kept, two pairs' legs on two layers and no pair body between them"""
     rules = rules or _rules.active()
     memo = pcb.__dict__.setdefault('_fan_via_at', {})
-    key = (getattr(fp, 'reference', None), rules.via_size, rules.via_drill, rules.clearance)
+    key = (getattr(fp, 'reference', None), rules.via_size, rules.via_drill, rules.clearance,
+           tuple(sorted(_rules.rung_floors(rules).items())))
     if key not in memo:
         from list_nets import escalation_rungs
         from plane_lattice import plane_web_via
         w = plane_web_via(fp, pcb, rules.via_size, rules.via_drill, rules.clearance,
-                          escalation_rungs(len(pcb.board_info.copper_layers or ()) or 4))
+                          escalation_rungs(len(pcb.board_info.copper_layers or ()) or 4,
+                                           extra_floors=_rules.rung_floors(rules) or None))
         memo[key] = (w['via'], w['drill']) if w is not None and w['threads'] else (rules.via_size, rules.via_drill)
     return memo[key]

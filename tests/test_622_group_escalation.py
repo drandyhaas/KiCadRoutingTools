@@ -43,9 +43,9 @@ not the search again.
     that the group's input has not;
 18. ...and that copper is named for each bus's view of the board all the same (group_ends.kept_copper);
 19. THE ROUTER BEFORE THE ESCALATION (router_first): a group whose every open net is one its lay left at a small
-    part (bus_leftovers), nothing walled and no violation, is the router's first -- not a clean group, not one with
-    a violation or a ball walled in, not one with an open net of a bus into a ball array or of no bus, even where a
-    bus's short nets make up the count;
+    part, or a single net between ball arrays (bus_leftovers), nothing walled and no violation, is the router's
+    first -- not a clean group, not one with a violation or a ball walled in, not one with a pair's leg open on a
+    bus into a ball array or an open net of no bus, even where a bus's short nets make up the count;
 20. ...route_buses runs the router's first round alone on such a group before any rung: left clean, it stands and
     no rung runs; not clean, it is thrown away and the escalation runs as before; a group not the router's goes
     straight to the escalation.
@@ -559,7 +559,13 @@ with tempfile.TemporaryDirectory() as td:
     rb.is_array = lambda fp: fp.reference == 'U1'
     try:
         sj = group_sj(td, {'U1': ['DP2_N'], 'C': ['INT1']}, {'DP2_N', 'INT1'})
-        check('19. ...not one with an open net of a bus into a ball array', first(sj) is None)
+        check('19. ...not one with a pair\'s leg open on a bus into a ball array (route.py lays a net, not a pair)',
+              first(sj) is None)
+        sj = group_sj(td, {'U1': ['INT2', 'DP2_N'], 'C': ['INT1']}, {'INT2', 'INT1'})
+        got = first(sj)
+        check('19. a single net open on a bus into a ball array: the router\'s as well -- the fix local, at that net',
+              got and sorted(n for r_ in got for n in r_['names']) == ['INT1', 'INT2']
+              and [r_['dest'] for r_ in got] == ['U1', 'C'], got)
     finally:
         rb.is_array = real_arr
 

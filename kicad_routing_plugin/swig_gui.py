@@ -3931,6 +3931,9 @@ class RoutingDialog(wx.Dialog):
         # executor start the NEXT step before this one's tracks landed
         # (Andy's 'tracks don't all appear, rerun fixes it').
         self._apply_pending = True
+        # (no App Nap while it runs: app_nap; ended in _poll_routing)
+        from . import app_nap
+        app_nap.hold(self, 'KiCad Routing Tools: routing')
         self._routing_thread = threading.Thread(
             target=self._run_routing,
             args=(config,),
@@ -4355,8 +4358,14 @@ class RoutingDialog(wx.Dialog):
         """Poll for routing thread completion AND results application."""
         if (self._routing_thread and self._routing_thread.is_alive()) \
                 or getattr(self, '_apply_pending', False):
+            if self._routing_thread and self._routing_thread.is_alive() \
+                    and not self._cancel_requested:
+                from .gui_utils import tick_stage_clock
+                tick_stage_clock(self, self.status_text)
             wx.CallLater(100, self._poll_routing)
         else:
+            from . import app_nap
+            app_nap.release(self)
             self.route_btn.Enable()
             self.cancel_btn.SetLabel("Close")
 
@@ -4366,10 +4375,11 @@ class RoutingDialog(wx.Dialog):
             # Range first, then a clamped value (#1751): wx asserts on a
             # position past the range, and this bar's range is the net count
             # after a cache pass.
+            from .gui_utils import progress_view
+            pct, text = progress_view(current, total, step_name)
             self.progress_bar.SetRange(100)
-            self.progress_bar.SetValue(
-                max(0, min(100, int(100 * current / total))))
-            self.status_text.SetLabel(f"{step_name} ({current}/{total})")
+            self.progress_bar.SetValue(pct)
+            self.status_text.SetLabel(text)
         else:
             # Setup phase - no count, just show the step name
             self.progress_bar.Pulse()  # Indeterminate progress

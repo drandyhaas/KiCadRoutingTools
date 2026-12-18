@@ -17,6 +17,9 @@ too large for its pins (0.3 mm clearance and track) so the lattice's escalation 
   off      with the option off, Fanout runs the stub fanout (qfn_fanout's engine) and never the lattice
   run      on, the tab's command is the CLI's, argument for argument (but the python and the work-folder paths); with
            REDO_MANIFEST in KiCad's environment the child records that command, as the CLI does; it exits 0
+  progress while it runs, the child's KRT_PROGRESS lines (the tab sets KICAD_PROGRESS_LINES: child_run.progress_env)
+           move the tab's status line -- the round, the part, the lattice's start and lanes -- and its bar, rising;
+           none of them lands in the Log
   apply    the live board, saved, carries the CLI output's copper exactly (tracks and vias to the nm, each via's
            protection spec), the net class the escalation declared (lattice_rung: its sizes, every net of it), and
            Board Setup minimums no higher than the CLI's project
@@ -297,11 +300,16 @@ def main():
         man = os.path.join(tmp, 'gui', 'redo_commands.sh')
         os.environ.update(REDO_MANIFEST=man, REDO_RUNDIR=os.path.dirname(man))
         t0 = time.time()
+        shown = []                                  # ('label'|'value', what) the tab showed while the child ran
+        _lbl, _val = tab.status_text.SetLabel, tab.progress_bar.SetValue
+        tab.status_text.SetLabel = lambda s_, _f=_lbl: (shown.append(('label', str(s_))), _f(s_))[1]
+        tab.progress_bar.SetValue = lambda v_, _f=_val: (shown.append(('value', int(v_))), _f(v_))[1]
         try:
             drive()
         finally:
             os.environ.pop('REDO_MANIFEST', None)
             os.environ.pop('REDO_RUNDIR', None)
+            tab.status_text.SetLabel, tab.progress_bar.SetValue = _lbl, _val
         gui_secs = time.time() - t0
         argv = tab.lattice_argv or []
         check("the tab's command is the CLI's, argument for argument",
@@ -318,6 +326,16 @@ def main():
         check("the tab's output carries the CLI's copper", copper(tab.lattice_output) == cli_cu)
         check("...and the CLI's lattice_rung", rung_class(project(tab.lattice_output)) == cli_cls,
               f"{rung_class(project(tab.lattice_output))} vs {cli_cls}")
+
+        print("progress", flush=True)
+        lat = [w for k, w in shown if k == 'label' and w.startswith('QFN lattice: ')]
+        check("the child's progress lines move the status line", len(set(lat)) >= 5, len(set(lat)))
+        check("...naming the round, the part and the lattice's start",
+              any(f'round 1/' in w and f'{PART}: lattice start 1/5' in w for w in lat), sorted(set(lat))[:6])
+        vals = [w for k, w in shown if k == 'value' and 0 < w < 100]
+        check("...and the bar, rising", len(set(vals)) >= 3 and all(b >= a for a, b in zip(vals, vals[1:])), vals[:30])
+        check("no progress line lands in the Log", not any(ln.lstrip().startswith('KRT_PROGRESS')
+                                                           for ln in tab._lattice_lines))
 
         print("apply", flush=True)
         stats = tab.last_lattice_apply or {}

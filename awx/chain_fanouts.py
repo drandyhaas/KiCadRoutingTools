@@ -71,8 +71,10 @@ def main(argv=None):
         said.append(dict(tag=tag, kept=kept, board=extra.get('board')))
         return decide0(self, tag, kept, why, **extra)
 
-    def handoff(before, after, arrays):
-        h = handoff0(before, after, arrays)
+    def handoff(before, after, arrays, *more):
+        # (whatever more the hand-off takes, passed on as the chain passes it: a wrapper that pins the hand-off's
+        # arguments crashes the asks the day the hand-off takes one more)
+        h = handoff0(before, after, arrays, *more)
         h['served'] = sorted(set(h['served']) | (set(args.served) & set(arrays)))
         return h
     ar.Chain.run, ar.Chain.decide, ar.bus_handoff = run, decide, handoff

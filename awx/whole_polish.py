@@ -54,6 +54,27 @@ TRUST = 2 * cfg.grid_step          # the most a vertex moves in one round
 TW, CL, VR, g2 = cfg.track_width, cfg.clearance, cfg.via_size / 2, cfg.grid_step / 2
 h2h = getattr(cfg, 'hole_to_hole_clearance', 0.0) or 0.0
 prs = getattr(ctx, 'pairs', {}) or {}
+# THE BOARD'S RULES THAT SPACE TWO KINDS OF NETS APART (pair_rules.pair_view; None: every pair at one bar, the polish as it
+# was): two lanes' segments of two kinds held the rule's extra farther apart outside the ball fields' boxes
+# (pair_rules.field_boxes), where the field is laid at one clearance
+import pair_rules as _pr_pv
+PV = _pr_pv.pair_view()
+if PV is not None:
+    import pair_rules
+    FIELD_BOXES = pair_rules.field_boxes(getattr(ctx.pcb, 'source_path', '') or '', ctx.pcb)
+
+
+def pair_delta(a, b):
+    """the most the board's rules ask between lanes a and b (a pair by its legs) over the one bar"""
+    return max([PV.delta(x, y) for x in (prs.get(a) or (a,)) for y in (prs.get(b) or (b,))] or [0.0])
+
+
+def outside_boxes(P):
+    """for each point of P (k x 2): outside every ball field's box"""
+    out = np.ones(len(P), bool)
+    for bx0, by0, bx1, by1 in FIELD_BOXES:
+        out &= ~((P[:, 0] >= bx0) & (P[:, 0] <= bx1) & (P[:, 1] >= by0) & (P[:, 1] <= by1))
+    return out
 HALF = _pairs.pitch(TW) / 2
 OFF = _pairs.dive_offset(cfg, HALF) if prs else 0.0
 # how far off its grid point a barrel of a dive not yet laid can stand, once the snap lays the dive on the grid: OFF
@@ -709,6 +730,12 @@ def gather():
     LY = np.array([_LC[LANES[nm[l_]]['L'][i]] for l_, i in zip(SL.tolist(), SI.tolist())], np.int64)
     PR = np.array([n in prs for n in nm], bool)[SL]
     RK = np.array([rank_[n] for n in nm], np.int64)[SL]
+    # (two kinds of nets a rule spaces apart: each two lanes' extra, and each segment outside the fields' boxes)
+    DPM, DMAX = None, 0.0
+    if PV is not None:
+        DPM = np.array([[pair_delta(x, y) for y in nm] for x in nm], float).reshape(len(nm), len(nm))
+        DMAX = float(DPM.max()) if DPM.size else 0.0
+        OUTB = outside_boxes((P0 + P1) / 2) if K else np.zeros(0, bool)
     NK = np.empty(K, np.int64)                       # each segment's place in (lane name, index) order
     NK[np.lexsort((SI, RK))] = np.arange(K)
     LO, HI = np.minimum(P0, P1), np.maximum(P0, P1)
@@ -759,7 +786,7 @@ def gather():
     # name), first by a bar that takes every sand (an upper bound), then by its own
     D_ = P1 - P0
     a, b = near_pairs(np.arange(K), np.sqrt(D_[:, 0] * D_[:, 0] + D_[:, 1] * D_[:, 1]) / 2 + BLOCK + 2 * (HALF_SNAP + g2)
-                      + STAIR_MAX + MARGIN)
+                      + STAIR_MAX + MARGIN + DMAX)
     u_ = np.unique((a * K + b)[RK[b] > RK[a]])
     a, b = u_ // K, u_ % K
     o_ = np.lexsort((NK[b], a))
@@ -770,12 +797,14 @@ def gather():
         gx = np.maximum(np.maximum(0.0, LO[b, 0] - HI[a, 0]), LO[a, 0] - HI[b, 0])
         gy = np.maximum(np.maximum(0.0, LO[b, 1] - HI[a, 1]), LO[a, 1] - HI[b, 1])
         return ~(gx * gx + gy * gy > (need + MARGIN + 1e-9) * (need + MARGIN + 1e-9))
-    k_ = boxed(BLOCK + MT[a] + MT[b] + np.where(sa_, SD[a], 0.0) + np.where(sb_, SD[b], 0.0))
+    k_ = boxed(BLOCK + MT[a] + MT[b] + np.where(sa_, SD[a], 0.0) + np.where(sb_, SD[b], 0.0) + DMAX)
     a, b, sa_, sb_ = a[k_], b[k_], sa_[k_], sb_[k_]
     SA = np.zeros(K, bool)
     q_ = np.unique(np.concatenate([b[sa_], a[sb_]]))
     SA[q_] = sand(q_)[q_] if len(q_) else False
     need = BLOCK + MT[a] + MT[b] + np.where(sa_ & SA[b], SD[a], 0.0) + np.where(sb_ & SA[a], SD[b], 0.0)
+    if DPM is not None:
+        need = need + np.where(OUTB[a] & OUTB[b], DPM[SL[a], SL[b]], 0.0)
     k_ = boxed(need)
     a, b, need = a[k_], b[k_], need[k_]
     d, s, t = seg_seg_rows(P0[a], P1[a], P0[b], P1[b])

@@ -424,7 +424,7 @@ python3 package_pcm.py --binary-dir ./path/to/release/artifacts
 - BGA fanout with exit margin, escape direction, differential pair support, and plane-net ball drops
 - Escape method: auto (channel router, under-pad retry), channel, under-pad for dense fully-populated BGAs (issue #122), or dog-bone — see [BGA Fanout](py_router/bga_fanout/README.md#escape-methods)
 - "Optimize decoupling cap placement" option (off by default) — after fanout, nudges decoupling caps off foreign-net fanout vias and toward same-net balls — see [Decap Clearance Repair](docs/utilities.md#decap-clearance-repair-place_fanout_clearancepy)
-- QFN fanout with extension length, escape layer, and an under-pad (via-drop) escape
+- QFN fanout with extension length, escape layer, and an under-pad (via-drop) escape; it fans the part out by `qfn_fanout`'s default method, `auto` -- the part's lattice on a board with inner copper layers, the stub fanout on one without (see [QFN Fanout](py_router/qfn_fanout/README.md#the-lattice-method---method-lattice))
 - **Lattice fanout** (experimental, off by default): ticked on the QFN panel, Fanout runs the [QFN lattice](awx/README.md#a-row-parts-lattice-qfn_latticepy-opt-in) (`awx/qfn_lattice.py`) for the selected part instead -- every lane of the part (the net selection is not used), with its *Partner parts* (a connector or another row part its nets go to, `--component` each), its own *Lattice escalation* (`off` by default, not the shared Escalation) and *Keep each decap's via room* (`--cap-room`), its sizes from the shared panel's override boxes (an unticked one is the board's Default net class). It runs as a **child process** on a snapshot of the open board with the CLI's own command line, so a GUI run and a terminal run of the same arguments are the same run (and, with `REDO_MANIFEST` set, the same `redo_commands.sh` line). It runs under KiCad's own Python, or the Bus tab's *Python* when that is set, probed first, and says why when that one cannot load it. When it ends the open board is made to match its output, as the Bus tab applies its step's: its tracks and vias (a via in solder declared Type VII), the net class `lattice_rung` its escalation declares, the design rules and records; the zones are refilled
 - Net selection for fanout operations
 
@@ -977,7 +977,7 @@ One-line summaries below (all of these modules live in `py_router/`); the
 | `obstacle_costs.py` | Stub and track proximity cost calculations |
 | `sense_branch.py` | Protected Kelvin sense branches (#1279), declared by a KiCad group named `sense:<REF>.<PAD>` (the join pad): the member copper and its sense pads are foreign to their own net except on the join pad, so new copper joins the branch only there |
 | `net_keepouts.py` | Net-filtered copper keep-outs from the board's `.kicad_dru` (`disallow` rules on a named rule area): the regions, stamped into the obstacle map only while a net a rule binds routes, and the audit of bound-net copper the shipped board has inside one |
-| `area_clearance.py` | Clearance and track-width rules scoped by a rule area (`A.insideArea('ROOM')`), routed to as KiCad binds them, per item: the regions, the composition of every keep-out stamp over them (class values outside an area, the rule's value inside), the pair reading the post-route passes share, the split of a track where it leaves a tightened area, and the necking of a track where it needs a room's width |
+| `area_clearance.py` | Clearance and track-width rules scoped by a rule area (`A.insideArea('ROOM')`) or by a part's courtyard (`A.insideCourtyard('U1')`), routed to as KiCad binds them, per item: the regions, the composition of every keep-out stamp over them (class values outside an area, the rule's value inside), the pair reading the post-route passes share, the split of a track where it leaves a tightened area, the necking of a track where it needs a room's width, and the widening of one below a room's track-width minimum where it keeps its clearance |
 | `keep_away.py` | Pairwise keep-away between net groups (#1146): the per-net band cost and the in-band report; the design brief's `keep_away` rules, read for the router and the placement grade alike (#1253) |
 | `bresenham_utils.py` | Bresenham line-walking utilities for grid-based segment operations |
 | `geometry_utils.py` | Shared geometry calculations (point-to-segment distance, segment intersection, UnionFind) |
@@ -1018,6 +1018,7 @@ Key functions in `py_tools/analyze_power_paths.py` (used by `/analyze-power-nets
 - `classify_component(components, ref, role, current_rating_ma, notes, supply_nets, input_nets)` - Set component classification (`supply_nets` names the rails of a part whose pads carry no pintype and whose nets are not rail-named, a source's outputs; `input_nets` names a source's inputs and replaces what its pins say)
 - `trace_power_paths(pcb, components)` - Trace each load upstream (regulators entered output to input only) to the source feeding it
 - `get_power_net_recommendations(pcb, components, paths)` - Get recommended track widths (a sink's rating is charged once per net; a source's rating is a limit, never a load)
+- `save_power_analysis(board, components, paths)` - Record the classification and net currents in the board's records, which every route step reads to judge which pads of a power net carry current (`pads_without_current`; the trunk is routed at width first, a branch to a pad that carries none at the default width). The core lives in `py_router/power_paths.py`; this module re-exports it
 
 ### Optimization
 
@@ -1044,7 +1045,8 @@ Key functions in `py_tools/analyze_power_paths.py` (used by `/analyze-power-nets
 | `cleanup_pipeline.py` | The one ordered post-route cleanup pipeline both routing fronts run |
 | `improvement_gate.py` | Never ship a board a run made worse (#600): reverts the step when connectivity regressed |
 | `fix_kicad_drc_settings.py` | Write the routed floors into the output's `.kicad_pro` so KiCad's DRC grades what was routed |
-| `protected_nets.py` / `tool_records.py` | Records later steps must honour (matched groups, routed pairs, impedance, pour promises), kept on the board and in the `.kicad_pro` |
+| `protected_nets.py` / `tool_records.py` | Records later steps must honour (matched groups, routed pairs, impedance, pour promises, the power analysis), kept on the board and in the `.kicad_pro` |
+| `power_paths.py` | The power analysis core: part roles, current tracing, and which pads of a power net carry current (`pads_without_current`), read by the route step (trunk first, branches at the default width) and re-exported by `py_tools/analyze_power_paths.py` for the `/analyze-power-nets` skill |
 
 ### I/O and Utilities
 
@@ -1139,7 +1141,7 @@ The shared option groups — geometry, power-net widths, algorithm/strategy, pro
 - No push-and-shove (routes around obstacles, doesn't move them)
 - Micro, blind and buried vias one span per route step: `route.py --via-span TOP BOTTOM` lays vias that join only that run of copper layers and routes on those layers ([Configuration](docs/configuration.md#via-span)); `route_diff.py`, `bga_fanout.py` and `qfn_fanout.py` take the same flag; `repair_planes.py` and the route step's plane finalize lay their taps as vias of the span; one search does not choose between via types, and `route_planes.py`'s stitch and thermal vias are through vias
 - No coarse grid assignment before detailed routing to plan overall topology
-- Area-scoped design rules in part: a `.kicad_dru` rule conditioned on a rule area is honoured as a (net-filtered) `disallow` keep-out, and a clearance or track-width rule whose condition is one area predicate, or an OR of them, is routed to inside the area (see [Configuration](docs/configuration.md)); a rule with further condition terms is not routed to (the run reports it), and a diff pair that has to pass an area raising the clearance above its gap is built at the area's value for the run (disclosed per pair; one that need not pass it is kept out of it); `check_drc.py` grades them by where each track, via and pad stands
+- Area-scoped design rules in part: a `.kicad_dru` rule conditioned on a rule area is honoured as a (net-filtered) `disallow` keep-out, and a clearance or track-width rule whose condition is one area predicate or one courtyard predicate (`A.insideCourtyard('U1')`), or an OR of them, is routed to inside the area or the part's courtyard (see [Configuration](docs/configuration.md)); a rule with further condition terms is not routed to (the run reports it), and a diff pair that has to pass an area raising the clearance above its gap is built at the area's value for the run (disclosed per pair; one that need not pass it is kept out of it); `check_drc.py` grades them by where each track, via and pad stands
 
 ## Contributing
 

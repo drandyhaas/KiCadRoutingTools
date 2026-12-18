@@ -75,7 +75,8 @@ CHECK_WORK_BATCHES = 8                  # ...the same check on the solve's worke
 #                                         reach on a 9k-variable model (a first batch 0.5 of work, each after it 4); a
 #                                         large model's first is 11 and each after it 5 to 7, so 30 of work is 4 batches
 CHECK_BATCHES = 60                    # ...and, with no verdict from it, the batches of the same question on the solve's own workers
-CHECK_RULES_MAX = 80                    # (rules=True) the core's rules dropped in turn to minimize it, at most
+CHECK_RULES_MAX = 80                    # (rules=True) the core's rules dropped in turn to minimize it, at most --
+#                                         and in all no more work than the verdict's own (core_minimal)
 CHECK_RULES_CORES = 4                   # (rules=True) the small cores sought after the first, at most
 CHECK_RULES_SMALL = 2                   # ...a small core: this many rules or fewer
 # ...running these: two LP workers (the default and the strongest relaxation), core-based search and the objective's
@@ -85,6 +86,85 @@ SUBSOLVERS = ['default_lp', 'max_lp', 'core', 'objective_lb_search']
 # ...and when they cannot prove it, the PLAN-FINDING workers the first four leave out, with core-based search to close
 # the proof from their plan (the finders alone found K51-on-the-human's-fanout's plan and left its bound where it was)
 FALLBACK = ['quick_restart', 'no_lp', 'core']
+
+
+def det_work(s):
+    """the DETERMINISTIC work a CP-SAT solver's last solve took (its response's deterministic_time): CP-SAT's own
+    measure of the search, the same on every run of one model and parameters, where its wall seconds are the machine's"""
+    return float(s.response_proto.deterministic_time)
+
+
+def core_minimal(m, keep, lits, held, budget):
+    """THE RULES CORE MINIMIZED, IN NO MORE WORK THAN `budget` (solve's check, rules=True): `keep` the core's rules as
+    CP-SAT's verdict named them (its sufficient assumptions -- a core as it stands), `lits` each rule's assumption
+    literal, `held` the literals held throughout (every crossing's window). Each rule dropped in turn -- its literal set
+    free -- and kept out when the rest still has no plan; each such probe on one worker, at most CHECK_WORK / 6 of
+    deterministic work and never more than the budget leaves. The budget is the verdict's own work: a check no slower
+    than the search it checks, its minimization included. The rules it does not get to, and those a probe could not
+    decide, are KEPT -- the verdict's core holds without them dropped. Returns (the rules kept, the probes' statuses as a
+    Counter, the work spent, the rules left unasked)"""
+    keep = list(keep)
+    st, spent = collections.Counter(), 0.0
+    todo = list(keep)[:CHECK_RULES_MAX]
+    for i_, k_ in enumerate(todo):
+        left = budget - spent
+        if left <= 0:
+            return keep, st, spent, len(todo) - i_
+        m.ClearAssumptions()
+        m.AddAssumptions(held + [lits[k2_] for k2_ in keep if k2_ != k_])
+        s2_ = cp_seed.solver()
+        s2_.parameters.num_workers = 1
+        s2_.parameters.max_deterministic_time = min(CHECK_WORK / 6, left)
+        r_ = s2_.Solve(m)
+        spent += det_work(s2_)
+        st[s2_.StatusName(r_)] += 1
+        if r_ == cp_model.INFEASIBLE:
+            keep.remove(k_)
+    return keep, st, spent, 0
+
+
+def cores_after(m, core, lits, inv, held, budget):
+    """THE SMALL CORES AFTER THE FIRST, IN NO MORE WORK THAN `budget` (solve's check, rules=True, after core_minimal --
+    the two share the verdict's work): `core` the first core's rules, set free; the rest asked again with every other
+    rule held (`lits` each rule's literal, `inv` a literal's index to its rule, `held` the literals held throughout),
+    and while it still has no plan the core that ask names, made minimal as core_minimal does, taken when it is small
+    (CHECK_RULES_SMALL rules or fewer, a lane's own rule or two) and set free in turn -- at most CHECK_RULES_CORES of
+    them. Each ask at most CHECK_WORK of work (a probe CHECK_WORK / 6) and never more than the budget leaves; a probe
+    the budget does not reach keeps its rule, an ask it does not reach finds no core. Returns (every core's rules, the
+    first's first, the work spent)"""
+    all_, free_, spent = list(core), set(core), 0.0
+    for _it in range(CHECK_RULES_CORES):
+        if budget - spent <= 0:
+            break
+        m.ClearAssumptions()
+        m.AddAssumptions(held + [v_ for k_, v_ in lits.items() if k_ not in free_])
+        s3_ = cp_seed.solver()
+        s3_.parameters.num_workers = 1
+        s3_.parameters.max_deterministic_time = min(CHECK_WORK, budget - spent)
+        r3_ = s3_.Solve(m)
+        spent += det_work(s3_)
+        if r3_ != cp_model.INFEASIBLE:
+            break
+        nxt_ = [inv[i_] for i_ in s3_.SufficientAssumptionsForInfeasibility() if i_ in inv]
+        if not nxt_ or len(nxt_) > 2 * CHECK_RULES_SMALL:
+            break
+        for k_ in list(nxt_):
+            if budget - spent <= 0:
+                break
+            m.ClearAssumptions()
+            m.AddAssumptions(held + [lits[k2_] for k2_ in nxt_ if k2_ != k_])
+            s4_ = cp_seed.solver()
+            s4_.parameters.num_workers = 1
+            s4_.parameters.max_deterministic_time = min(CHECK_WORK / 6, budget - spent)
+            r4_ = s4_.Solve(m)
+            spent += det_work(s4_)
+            if r4_ == cp_model.INFEASIBLE:
+                nxt_.remove(k_)
+        if len(nxt_) > CHECK_RULES_SMALL:
+            break
+        all_ += nxt_
+        free_ |= set(nxt_)
+    return all_, spent
 
 
 def finders_alone(subs, layers):
@@ -340,6 +420,18 @@ def blocked_spans(blocked, step):
     return spans
 
 
+def as_laid(vban, vsep, on, whole):
+    """the via ends' bans and separations (relayer.clashes': {end: the layers its run would stand beside copper on},
+    [two ends whose runs come within the rule of each other]) less what stands as the fanout laid it: never the layer a
+    run is laid on, nor two runs laid on one layer. `on(end)`: the layer the end's run is laid on -- a pair's, its
+    first leg's; `whole(end)`: all of it is. A PAIR's end whose legs stand on two layers is laid on neither: whichever
+    of them the end takes, the relayer moves a leg's run onto it, beside the copper of that layer and beside another
+    end's run laid there -- so that end keeps every ban and every separation. Returns (the bans, the separations)"""
+    ban = {k: v - ({on(k)} if whole(k) else set()) for k, v in vban.items()}
+    return ({k: v for k, v in ban.items() if v},
+            [(a, b) for a, b in vsep if not (whole(a) and whole(b) and on(a) == on(b))])
+
+
 def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, front=None, check=False,
           core=False, rules=False, lanecore=False, joint=None, cores=False, measure=False):
     """the solve of the bench ctx (whole_ctx.plan()) round the destination part `dest`: the JSON
@@ -492,10 +584,9 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
                 VBAN[(n, k_)] = (VBAN.get((n, k_)) or set()) | ban_
         if n_el:
             print(f'   via ends\' fronts: {n_el} end(s) kept off the layers their exits have no room on (the group\'s ends)')
-        # (never the layer a run is laid on, nor two already laid on one: the fanout's own, as it stands)
+        # (never the layer a run is laid on, nor two already laid on one: the fanout's own, as it stands -- as_laid)
         on_ = lambda key: (ctx.tooth_layer, ctx.dest_layer)[key[1]][key[0]]
-        VBAN = {k_: v_ - {on_(k_)} for k_, v_ in VBAN.items() if v_ - {on_(k_)}}
-        VSEP = [(a_, b_) for a_, b_ in VSEP if on_(a_) != on_(b_)]
+        VBAN, VSEP = as_laid(VBAN, VSEP, on_, lambda key: key[0] not in prs or ctx.pair_layers[key[0]][key[1]] == on_(key))
         # ...and a GROUP lane's LEG in its pocket (whole_frame.Group: from its landing at the pocket's mouth along the
         # strip to its berth's via): its last run lies there, beside whatever stands in the strip -- every layer whose
         # copper comes within the rule of it banned, its berth's own too (the leg is no laid stub: a part's decaps
@@ -1056,10 +1147,7 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
     # beside it, turned 75 degrees at the via)
     NVC1 = len(VCUTS)
     off_ = {n: (_pairs.dive_offset(ctx.cfg, _pairs.pitch(TRK) / 2) if n in prs else 0.0) for n in M}
-    items = [((pd_.global_x, pd_.global_y), max(pd_.size_x, pd_.size_y) / 2)
-             for ref_, fp_ in ctx.pcb.footprints.items() if ref_ not in (Fr.src, *Fr.dests) for pd_ in fp_.pads
-             if pd_.pad_type != 'np_thru_hole' and any(L.endswith('.Cu') for L in pd_.layers)]
-    items += [((x_, y_), r_) for (x_, y_, r_, _L, _nm) in whole_ctx.foreign_teeth(ctx, M, (Fr.SB, *Fr.DBs.values()))]
+    items = whole_frame.via_cut_items(ctx, Fr)
     for (px_, py_), rp_ in items:
         sp_, op_ = (float(v_) for v_ in spine.project_pt((px_, py_)))
         for n in M:
@@ -1076,39 +1164,7 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
     # ring's stack (its lanes' pitches and a standoff out) cuts each lane by that lane's own place in the stack)
     NVC2 = len(VCUTS)
     if ring_of:
-        _dcp = Fr.dpads
-        _dcen = (sum(x_ for x_, _y in _dcp) / len(_dcp), sum(y_ for _x, y_ in _dcp) / len(_dcp))
-        for k_, sp_ in sorted(ring_of.items()):
-            mem_ = [n for n in M if bname.get(n) == k_]
-            if not mem_:
-                continue
-            band_ = sum(PITCH + (_pairs.pitch(TRK) if n in prs else 0.0) for n in mem_) + 2 * PITCH
-            wid_ = {n: PITCH + (_pairs.pitch(TRK) if n in prs else 0.0) for n in mem_}
-            sbe_ = {n: end[n] - Hn[n] + rs[k_] for n in mem_}             # where on the ring each lane berths
-            for (px_, py_), rp_ in items:
-                sb_, ob_ = (float(v_) for v_ in sp_.project_pt((px_, py_)))
-                if not (1e-6 < sb_ < float(sp_.S[-1]) - 1e-6):
-                    # (a pad past the ring's ends projects onto them, its offset read off the end leg's line: parts
-                    # 15-50 mm west of the source stood 'beside' the S ring and cut its lanes at its start, K47)
-                    continue
-                oc_ = float(sp_.project_pt(_dcen)[1])
-                out_ = (ob_ - 0.0) * (1.0 if 0.0 >= oc_ else -1.0)      # (its distance OUT from the ring spine)
-                for n in mem_:
-                    w_ = rp_ + VIA / 2 + CLR + (LD(n) if n in prs else 0.0)
-                    reach_ = rp_ + VIA / 2 + CLR + off_[n]
-                    if not (-reach_ < out_ < band_ + reach_):
-                        continue
-                    # (by the lane's own place in the stack -- a ring's lanes peel off to their berths in order, so
-                    # where the pad stands the lanes still on the ring that berth before this one run inside it: its
-                    # offset their widths and half its own, a lane pitch either way for the geometry, as a trunk
-                    # lane's reference. The whole stack cut every lane of the ring: the zynq LVDS at K47, six S-face
-                    # pairs with no change position left in their windows)
-                    o_n = sum(wid_[m_] for m_ in mem_ if m_ != n and sb_ < sbe_[m_] < sbe_[n]) + wid_[n] / 2
-                    if abs(out_ - o_n) >= reach_ + PITCH:
-                        continue
-                    u_ = u_ring(n, sb_)
-                    if Hn[n] < u_ + w_ and u_ - w_ < end[n]:
-                        VCUTS.append({'lane': n, 'u': u_, 'w': w_, 'built': 1})
+        VCUTS += whole_frame.ring_via_cuts(ctx, Fr, items, Hn, rs, end, u_ring, LD, off_)
         if len(VCUTS) > NVC2:
             print(f'   built-in via cuts on the rings at other parts\' pads: {len(VCUTS) - NVC2}')
     # ...and where a PAIR's DIVE meets the copper in front of its tooth: a pair whose tooth is a surface stub may change
@@ -1806,6 +1862,25 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
         BAR_ = TRK / 2 + CLR + g2_                     # a lane's centreline off copper (whole_geo's LANE_ST)
         PMIN_ = max(PITCH, TRK + CLR + 2 * g2_)        # two lanes' centrelines apart (whole_geo's P_MIN)
         wid_ = {n: PMIN_ + (_pairs.pitch(TRK) if n in prs else 0.0) for n in M}
+        # (THE BOARD'S RULES THAT SPACE TWO KINDS OF NETS APART, pair_rules.pair_view -- the conservative room: where lanes
+        # of two kinds pass a gap together, the gap's room less the rule's extra once for each change of kind in the
+        # bus's order, the lanes' order across it -- None: every gap's room as it was)
+        import pair_rules as _pr_pv
+        PV_ = _pr_pv.pair_view()
+        if PV_ is not None:
+            def legs_(n):
+                return tuple(prs.get(n) or (n,))
+            KIND_ = {n: frozenset(PV_.kind.get(x) for x in legs_(n)) for n in M}
+            CHANGES_ = sum(1 for a_, b_ in zip(M, M[1:]) if KIND_[a_] != KIND_[b_])
+
+            TT_ = PV_.values.get('track/track')
+
+            def kinds_less(pres_):
+                ks_ = {KIND_[n] for n, _u in pres_}
+                if len(ks_) < 2 or TT_ is None:
+                    return 0.0
+                return CHANGES_ * max([max(0.0, TT_[x][y] - PV_.base) for a_ in ks_ for b_ in ks_ for x in a_
+                                       for y in b_ if x is not None and y is not None] or [0.0])
         LIDX_ = {L_: i_ for i_, L_ in enumerate(LAYN)}
         ALL_ = frozenset(range(NL))
         ISLB = {}                                      # (island, its layers) -> its box
@@ -1908,6 +1983,8 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
                             continue
                         seen_.add((fk_, lab_, L_, s_))
                         room_ = rooms_[L_]
+                        if PV_ is not None:
+                            room_ = room_ - kinds_less(pres_)
                         if need_ <= room_:
                             continue                        # (it cannot bind: no row)
                         terms_ = []
@@ -2538,6 +2615,10 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
         print(f'   check: crossings on one layer {len(bad)}, lanes off their berth layer {len(badb)}')
         J = {'H0': H0, 'Hk': Hk, 'rs': rs, 'cross': {}, 'changes': {}, 'entry': entry, 'end': end, 'tend': tend, 'branch': bname,
              'final': Fn, 'launch': Ln}
+        if Fr.group is not None and Fr.dcut is not None:
+            # (a GROUP's ring cut, the frame this plan is of: every bench relayed from the plan carries it --
+            # whole_route.keep_frame_cut)
+            J['dcut'] = float(Fr.dcut)
         for (a, b), v in t.items():
             J['cross'][f'{a}|{b}'] = {'u': sv.Value(v) * G, 'ring': same(a, b) and sv.Value(v) * G > Hn[a] + 1e-9}
         for n in M:
@@ -2843,50 +2924,25 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
             if RLIT:
                 # (the rules of the core, minimal: each dropped in turn -- its rule set free -- and kept out when the
                 # rest, with every window held, still has no plan; a core as CP-SAT returns it is sufficient, not
-                # minimal: the zynq LVDS at K47, 59 rules where 44 held the clique)
+                # minimal: the zynq LVDS at K47, 59 rules where 44 held the clique. In no more work than the verdict's
+                # own, the solve s_ whose sufficient assumptions these are -- core_minimal: a 62-lane bus's check gave
+                # its verdict in 19 s and minimized for 795 s, 29 of its 41 probes undecided)
                 inv_ = {v_.Index(): k_ for k_, v_ in RLIT.items()}
                 keep_ = [inv_[i_] for i_ in suff_ if i_ in inv_]
                 wl_ = [m.GetBoolVarFromProtoIndex(i_) for i_ in sorted(WLIT)]
-                t_r, n_r0, st_r = time.time(), len(keep_), collections.Counter()
-                for k_ in list(keep_)[:CHECK_RULES_MAX]:
-                    m.ClearAssumptions()
-                    m.AddAssumptions(wl_ + [RLIT[k2_] for k2_ in keep_ if k2_ != k_])
-                    s2_ = cp_seed.solver()
-                    s2_.parameters.num_workers = 1
-                    s2_.parameters.max_deterministic_time = CHECK_WORK / 6
-                    st2_ = s2_.Solve(m)
-                    st_r[s2_.StatusName(st2_)] += 1
-                    if st2_ == cp_model.INFEASIBLE:
-                        keep_.remove(k_)
+                t_r, n_r0, w_v = time.time(), len(keep_), det_work(s_)
+                keep_, st_r, w_r, unasked_ = core_minimal(m, keep_, RLIT, wl_, w_v)
                 print(f'   check: the rules core {n_r0} -> {len(keep_)} by {sum(st_r.values())} solves {dict(st_r)} '
-                      f'{time.time() - t_r:.0f}s')
+                      f'{time.time() - t_r:.0f}s, work {w_r:.2f} of the verdict\'s {w_v:.2f}'
+                      + (f', {unasked_} rule(s) kept unasked' if unasked_ else ''))
                 # ...and the cores after it while each is small (a lane's own rule or two: a crossed pair's HANDS with
                 # no place to cross over): set free in turn, as many as there are -- the zynq LVDS K47's RX_D1 and RX_D4
-                # each a core of its hands alone, and a sweep that settled one left the model as infeasible as before
-                all_, free_ = list(keep_), set(keep_)
-                for _it in range(CHECK_RULES_CORES):
-                    m.ClearAssumptions()
-                    m.AddAssumptions(wl_ + [v_ for k_, v_ in RLIT.items() if k_ not in free_])
-                    s3_ = cp_seed.solver()
-                    s3_.parameters.num_workers = 1
-                    s3_.parameters.max_deterministic_time = CHECK_WORK
-                    if s3_.Solve(m) != cp_model.INFEASIBLE:
-                        break
-                    nxt_ = [inv_[i_] for i_ in s3_.SufficientAssumptionsForInfeasibility() if i_ in inv_]
-                    if not nxt_ or len(nxt_) > 2 * CHECK_RULES_SMALL:
-                        break
-                    for k_ in list(nxt_):
-                        m.ClearAssumptions()
-                        m.AddAssumptions(wl_ + [RLIT[k2_] for k2_ in nxt_ if k2_ != k_])
-                        s4_ = cp_seed.solver()
-                        s4_.parameters.num_workers = 1
-                        s4_.parameters.max_deterministic_time = CHECK_WORK / 6
-                        if s4_.Solve(m) == cp_model.INFEASIBLE:
-                            nxt_.remove(k_)
-                    if len(nxt_) > CHECK_RULES_SMALL:
-                        break
-                    all_ += nxt_
-                    free_ |= set(nxt_)
+                # each a core of its hands alone, and a sweep that settled one left the model as infeasible as before.
+                # In what the minimization left of the verdict's work: all the check's work after its verdict no more
+                # than the verdict's own -- cores_after
+                all_, w_a = cores_after(m, keep_, RLIT, inv_, wl_, w_v - w_r)
+                if w_a or len(all_) > len(keep_):
+                    print(f'   check: the small cores after it: {len(all_) - len(keep_)} rule(s) in {w_a:.2f} of work')
                 out_['rules'] = sorted([list(k_) for k_ in all_])
         return out_
     # ...and STOPPED when it STALLS: once it has a plan, SOLVE_STALL of the search's own model reductions in a row with

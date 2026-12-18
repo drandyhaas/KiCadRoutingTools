@@ -1,3 +1,125 @@
+5cbbb00150f44ea3709f2e3f56b3755643df4713 2026-12-14 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Audit of cb6face40..5cbbb0015: origin/main through 4b1aeb931 (the QFN lattice
+merges, the bus step's stub berths, the lattice's .kicad_dru rules) and the
+gui-progress branch (edf7c001c..5cbbb0015): GUI progress feedback for every
+long GUI process, and no App Nap while one runs. macOS, KiCad 10.0.6.
+(A) Flags: none added, removed or re-defaulted. A new env knob,
+  KICAD_PROGRESS_LINES (display only, env_knobs._NOT_REPLAYED_NAMES so a
+  redo manifest never carries it): the routing CLIs (route, route_diff,
+  route_planes, bga_fanout, qfn_fanout, place_fanout_clearance,
+  awx/qfn_lattice.py) print their engine's progress as KRT_PROGRESS lines;
+  the Autorouter tab and the Fanout tab's lattice child set it and read them.
+(B) Engine params: lay_part / QfnLanes / QfnArray gain progress=None (the
+  lattice's ticks); lattice_method's _ladder / _first_lay / _group_fanout /
+  _stub_no_way gain prog (a progress_stages.Stages). The public engines keep
+  their signatures; every CLI main now passes progress_callback (None unless
+  the knob is on). The BGA and QFN stub engines wrap their callback in
+  progress_stages.loops (one rising fraction across their passes) on both
+  fronts.
+(C) Post-passes: none.
+(D) Results data: none. Progress reports change no copper: the q32/q64/
+  q64-pairs/q76 QFN benches lay identical tracks and vias with and without a
+  callback, and qfn_fanout.py's board is identical with the knob on and off.
+(E) GUI: gui_utils.progress_view is the one formatter (route, diff, planes,
+  fanout); the Fanout tab's bar follows every counted report (it pulsed once
+  before); tick_stage_clock shows how long a worker's status line has stood
+  after 2 s; app_nap holds an NSActivityUserInitiated activity while any
+  long job runs (route, diff, planes, fanout and its cap pass, labels,
+  autorouter, bus, placement, the AI plan) and for headless runs
+  (headless_plan, wx_pump). No control added or removed (settings unchanged).
+(F) Gates: run_gui_parity.py 100/101 on c502d2b5d (21 min, none skipped);
+  the one failure, test_wx_log_no_modal (headless_plan held the App Nap
+  activity between wx.App and its log target), fixed in 5cbbb0015 and
+  passing, with test_fix_drc_preference_plan, test_plan_refused_step_stops
+  and test_1698_plan_clearance_parity_gui re-run on it (PASS).
+  test_gui_engine_parity PARITY; test_manifest_plan_parity,
+  test_cli_postpass_coverage, test_settings_roundtrip PASS.
+  Extended: test_qfn_lattice_method_gui (arm 6: the real Fanout tab's status
+  line and bar while the lattice lays), test_qfn_lattice_tab_gui (progress
+  arm: the child's lines move status and bar, none in the Log),
+  test_autoroute_tab_gui (progress arm: a step's engine progress in its row,
+  the status line and the bar inside the step). Modal suite on 5b5fb75b8
+  (5cbbb0015 less its one-line reorder in headless_plan) 1731 passed, 0
+  failed (+46 self-skipped).
+
+---- previous audit ----
+cb6face40c4f35b61a32bd7b7b59386d93d89fdc 2026-12-13 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Audit of 92bfbe76e..cb6face40: local main since v0.24.18 (aef23fcfc: #1394
+rip-ladder naming, the pour-redundant prune, power branches, power-widths F2
+power trunks first and F5 no track beside its own pour) and the QFN lattice
+branch qfn-lattice-switch (the lattice fan-out, qfn_fanout --method, the
+round-2 fixes) through 133ba7acf, which makes --method auto the default, and
+cb6face40, its gates (174 commits before the flip, merges included). macOS,
+KiCad 10.0.6.
+(A) Flags: qfn_fanout.py adds --method auto|stubs|lattice, default None:
+  the engine resolves an omitted one (lattice_method.resolve_method: the
+  KICAD_QFN_METHOD knob, else DEFAULT_METHOD, the one source -- 'auto' from
+  133ba7acf, 'stubs' before). manifest_to_plan carries an explicit one as
+  qfn_method and an omitted one as nothing; no Fanout-tab control reads it
+  (QFN_KNOWN_GAPS) and the tab passes config.get('qfn_method'), always None,
+  so both fronts take the engine's default (pinned by
+  tests/test_qfn_fanout_auto_method.py, section 5: engine, argparse, the
+  GUI call, manifest_to_plan). awx/qfn_lattice.py (flags unchanged) is
+  reached by the QFN panel's "Lattice fanout (experimental)" box, off by
+  default: a child on a snapshot with the CLI's command line
+  (qfn_lattice_run.build_argv); manifest_to_plan maps it to a fanout step
+  with qfn_lattice (--rounds and --grid refused); ai_plan sets the box from
+  the step, reset_params_to_defaults resets its controls,
+  settings_persistence keeps them (fanout_qfn_lattice). New CLIs
+  board_frame.py and awx/served_pairs.py are refused by name and run inside
+  CLIs the GUI runs as children. The new env knobs (KICAD_FINGER_EXITS,
+  KICAD_QFN_METHOD, KICAD_PLAN_BOXED_ONLY) are read by the engine or by a
+  child CLI. No other flag added, removed or re-defaulted.
+(B) Engine params: generate_qfn_fanout gains method (a dispatcher; the old
+  body is stub_fanout): the CLI passes args.method, the GUI None. Internal
+  only: power_width_report branch_ids, compute_component_mst_edges deferred
+  / passive, prune_pour_redundant_tracks. FanoutTab gains get_lattice_sizes
+  / get_awx_python; result_apply.plan_apply gains declare_classes (only the
+  lattice Apply asks). batch_route, batch_route_diff_pairs, create_plane,
+  generate_bga_fanout and GridRouteConfig keep their signatures.
+  FIXED in 133ba7acf: lattice_method.LAST_RUNGS (the rung classes a lattice
+  kept, which the Fanout tab declares after each QFN run) was never emptied
+  between runs, so in KiCad's process a later fanout declared an earlier
+  part's lattice_rung classes again; the CLI runs one part a process.
+  generate_qfn_fanout now empties LAST_RUNGS and LAST_IGNORED as it starts
+  (test_qfn_fanout_auto_method.py section 6 fails before).
+(C) Post-passes: qfn_fanout's main adds written_sizes before
+  fanout_fix_kwargs (the tab's writeback calls it), persist_qfn_lattice_parts
+  (gui_utils.persist_live_tool_records per step, ai_plan at plan end) and
+  declare_rung_classes (result_apply.declare_lattice_rungs_live), both
+  registered in test_cli_postpass_coverage. The pour-redundant prune and the
+  power-branch measurement run inside batch_route on both fronts.
+  route_bus's pair teeth run in the CLI the Bus tab runs.
+(D) Results data: qfn_fanout's JSON summary adds fanout_method,
+  fanout_paths, lattice_ignored, lattice_rung_classes (CLI only; the engine
+  prints each part's QFN_FANOUT_PATH line on both fronts). power_widths rows
+  add branch_mm, printed by batch_route on both. route_bus's summary adds
+  pair_teeth / pair_teeth_left (autoroute.bus_handoff reads them). Records:
+  qfn_lattice_parts is noted by the engine and persisted by both fronts;
+  power_roles / net_current_ma are written by the analyze-power-nets skill
+  and read by the route engine on both fronts. Known, not fixed (low):
+  power_paths.pads_without_current caches its answer on the PCBData, keyed
+  without the power_roles record, so a GUI dialog that keeps its PCBData
+  across steps may not see a power analysis recorded meanwhile.
+(E) Gates: run_gui_parity.py 99/100 on 133ba7acf + the gate changes of
+  cb6face40 but test_1834's (27 min, none skipped); the one failure,
+  test_1834_fanout_stub_rerun_gui (the default laid the lattice on its
+  four-layer board, so its stub re-run found the part already laid), fixed
+  in cb6face40 and passing. Then --filter 1834_fanout qfn_lattice_method
+  fanout_rotated fanout_threaded qfn_lattice_tab 5/5 on cb6face40: the new
+  test_qfn_lattice_method_gui (the default on both fronts: the tab passes no
+  method; on a four-layer QFN-64 bench both lay the lattice, every lane out,
+  identical tracks, vias and failed nets) PASS in 11 s. Before the pin,
+  test_fanout_rotated_gui ran the lattice on haasoscope U2 for about 18 min a
+  front in KiCad's python and graded an empty GUI leg (6/10); pinned to the
+  stub fanout it is 12/12. test_manifest_plan_parity PASS (9189 flag-checks
+  across 540 manifests, 0 mismatches); test_cli_postpass_coverage PASS (24
+  registered, 43 in active CLI use, 8 CLI-only, 0 failures);
+  test_settings_roundtrip clean; test_gui_engine_parity PARITY, copper sets
+  identical. Modal suite on 133ba7acf 1727 passed, 0 failed (+46
+  self-skipped).
+
+---- previous audit ----
 92bfbe76e621f25c89904974773ee9cdd9eb7079 2026-12-09 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
 Audit of d1783bc74..92bfbe76e: the 1208-1209 rounds for v0.24.18 (51
 commits in d1783bc74..205905207, 22 first-parent, merges included; plus the
