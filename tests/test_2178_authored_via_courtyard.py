@@ -50,7 +50,35 @@ def test_via_sizes_share_membership():
             assert row['rules'] == ['local'], (key, row)
 
 
+TRACK_RULE = """(rule "local_tw" (condition "A.Type == 'Track' && A.insideCourtyard('A1')")
+    (constraint track_width (min 0.08mm)))"""
+
+
+def test_track_width_by_courtyard():
+    # A 0.1 mm track: below the 0.15 Board Setup minimum, above the 0.08 a
+    # courtyard rule allows. Inside A1's courtyard it is held by the rule (as
+    # check_drc and KiCad grade it); outside it is below.
+    with tempfile.TemporaryDirectory() as d:
+        authored = _board(d, 'original', 110, [], TRACK_RULE)
+        for x0, covered in ((112, True), (124, False)):
+            routed = _board(d, 'routed', 110, [])
+            text = Path(routed).read_text(encoding='utf-8').rstrip()
+            assert text.endswith(')')
+            seg = (f'  (segment (start {x0} 106) (end {x0 + 4} 106) (width 0.1) '
+                   '(layer "F.Cu") (net 1) '
+                   '(uuid "00000000-0000-0000-0000-0000000000aa"))\n')
+            Path(routed).write_text(text[:-1] + seg + ')\n', encoding='utf-8')
+            row = size_values_below_authored(
+                routed, {'min_track_width': 0.15}, authored)['min_track_width']
+            if covered:
+                assert row['below'] == [] and row['held_by_rule'] == 1, row
+                assert row['rules'] == ['local_tw'], row
+            else:
+                assert row['below'] == [0.1] and row['held_by_rule'] == 0, row
+
+
 if __name__ == '__main__':
     test_moved_courtyard()
     test_via_sizes_share_membership()
+    test_track_width_by_courtyard()
     print('ALL PASS')

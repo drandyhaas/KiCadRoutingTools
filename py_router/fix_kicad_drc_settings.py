@@ -1471,8 +1471,12 @@ def size_values_below_authored(pcb_path: str, floors: dict, rules_from: str) -> 
         # by where it stands, as check_drc resolves it
         dr.area_index(pcb)
         # #2178: rules come from the authored project, but the courtyards
-        # and via discs must be those of the board being measured.
-        courtyards = dr.courtyard_index(pcb, pcb_path)
+        # and via discs must be those of the board being measured. A
+        # track_width rule bound by a courtyard is read by position too, as
+        # check_drc reads it (#1832).
+        from design_rules import VIA_SIZE_KINDS
+        courtyards = dr.courtyard_index(pcb, pcb_path,
+                                        kinds=VIA_SIZE_KINDS + ('track_width',))
     except Exception as e:  # pragma: no cover - parser is robust, but stay safe
         print(f"warning: could not resolve authored size floors ({e})", file=sys.stderr)
         return {}
@@ -1494,7 +1498,7 @@ def size_values_below_authored(pcb_path: str, floors: dict, rules_from: str) -> 
     objs["min_through_hole_diameter"] = holes
     # #1843: each track as itself, so a track_width rule conditioned on a
     # rule area binds it by where it stands, as check_drc resolves it
-    objs["min_track_width"] = [(s.width, dr.track_item(s), s.layer)
+    objs["min_track_width"] = [(s.width, dr.track_item(s, courtyards), s.layer)
                                for s in pcb.segments if s.width and s.width > 0
                                and not getattr(s, "graphic", False)]
     out = {}
