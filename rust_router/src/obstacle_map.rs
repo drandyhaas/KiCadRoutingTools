@@ -148,6 +148,67 @@ impl BlockedBitmap {
         Some(false)
     }
 
+    /// Can any_in_rect / any_set_in_rect answer for this rectangle from the
+    /// window alone (not None)?
+    #[inline]
+    fn rect_answerable(&self, lo_x: i32, hi_x: i32, lo_y: i32, hi_y: i32, layer: usize) -> bool {
+        self.overflow[layer].is_empty()
+            || (self.width > 0 && lo_x >= self.min_x && hi_x < self.min_x + self.width
+                && lo_y >= self.min_y && hi_y < self.min_y + self.height)
+    }
+
+    /// Calls `hit(x, y)` for every set cell of the rectangle [lo_x..=hi_x] x
+    /// [lo_y..=hi_y] on `layer`, read a 64-bit word at a time, and stops at the
+    /// first call that returns true. Some(true) when one did, Some(false) when
+    /// none did (or no cell is set). None, before any call, when the window
+    /// alone cannot answer: the same condition as any_in_rect (the rectangle
+    /// leaves the window while this layer holds overflow cells).
+    #[inline]
+    fn any_set_in_rect<F: FnMut(i32, i32) -> bool>(&self, lo_x: i32, hi_x: i32, lo_y: i32,
+                                                    hi_y: i32, layer: usize,
+                                                    mut hit: F) -> Option<bool> {
+        let no_overflow = self.overflow[layer].is_empty();
+        if self.width == 0 {
+            return if no_overflow { Some(false) } else { None };
+        }
+        let (wx1, wy1) = (self.min_x + self.width - 1, self.min_y + self.height - 1);
+        if !no_overflow
+            && (lo_x < self.min_x || hi_x > wx1 || lo_y < self.min_y || hi_y > wy1) {
+            return None;
+        }
+        let (cx0, cx1) = (lo_x.max(self.min_x), hi_x.min(wx1));
+        let (cy0, cy1) = (lo_y.max(self.min_y), hi_y.min(wy1));
+        if cx0 > cx1 || cy0 > cy1 {
+            return Some(false);
+        }
+        let base = layer * self.words_per_layer;
+        let w = self.width as usize;
+        let (dx0, dx1) = ((cx0 - self.min_x) as usize, (cx1 - self.min_x) as usize);
+        for y in cy0..=cy1 {
+            let row = (y - self.min_y) as usize * w;
+            let (i0, i1) = (row + dx0, row + dx1);
+            let (w0, w1) = (i0 >> 6, i1 >> 6);
+            for k in w0..=w1 {
+                let mut word = self.bits[base + k];
+                if k == w0 {
+                    word &= !0u64 << (i0 & 63);
+                }
+                if k == w1 {
+                    word &= !0u64 >> (63 - (i1 & 63));
+                }
+                while word != 0 {
+                    let i = (k << 6) + word.trailing_zeros() as usize;
+                    word &= word - 1;
+                    let x = self.min_x + (i - row) as i32;
+                    if hit(x, y) {
+                        return Some(true);
+                    }
+                }
+            }
+        }
+        Some(false)
+    }
+
     /// Any bit set in the inclusive bit range [i0, i1] of the layer at `base`?
     #[inline]
     fn range_any(&self, base: usize, i0: usize, i1: usize) -> bool {
@@ -1353,25 +1414,47 @@ impl GridObstacleMap {
         let dx = (gx2 - gx1) as f64;
         let dy = (gy2 - gy1) as f64;
         let len2 = dx * dx + dy * dy;
+        let within = |cx: i32, cy: i32| -> bool {
+            let px = cx as f64;
+            let py = cy as f64;
+            let d2 = if len2 <= 0.0 {
+                let ex = px - ax;
+                let ey = py - ay;
+                ex * ex + ey * ey
+            } else {
+                let mut t = ((px - ax) * dx + (py - ay) * dy) / len2;
+                if t < 0.0 { t = 0.0; } else if t > 1.0 { t = 1.0; }
+                let ex = px - (ax + t * dx);
+                let ey = py - (ay + t * dy);
+                ex * ex + ey * ey
+            };
+            d2 <= r2
+        };
+        // Off the BGA zones a cell is blocked exactly when a bitmap holds it and
+        // the source/target override does not free it (is_blocked), so visiting
+        // only the set bits of the box, a word at a time, gives the per-cell
+        // scan's answer. A wide track's box is mostly empty, so this skips most
+        // of the per-cell work. A box touching a BGA zone, or one that a bitmap
+        // cannot answer for (overflow beyond its window), keeps the per-cell scan.
+        if layer < self.num_layers
+            && !self.bga_zones.iter().any(|&(zx0, zy0, zx1, zy1)| {
+                lo_x <= zx1 && hi_x >= zx0 && lo_y <= zy1 && hi_y >= zy0
+            })
+            && self.blocked_bitmap.rect_answerable(lo_x, hi_x, lo_y, hi_y, layer)
+            && self.static_blocked_bitmap.rect_answerable(lo_x, hi_x, lo_y, hi_y, layer)
+        {
+            let st = &self.source_target_cells[layer];
+            let mut hit = |cx: i32, cy: i32| {
+                within(cx, cy) && (st.is_empty() || !st.contains(&pack_xy(cx, cy)))
+            };
+            return self.blocked_bitmap.any_set_in_rect(lo_x, hi_x, lo_y, hi_y, layer, &mut hit)
+                == Some(true)
+                || self.static_blocked_bitmap.any_set_in_rect(lo_x, hi_x, lo_y, hi_y, layer,
+                                                              &mut hit) == Some(true);
+        }
         for cx in lo_x..=hi_x {
             for cy in lo_y..=hi_y {
-                if !self.is_blocked(cx, cy, layer) {
-                    continue;
-                }
-                let px = cx as f64;
-                let py = cy as f64;
-                let d2 = if len2 <= 0.0 {
-                    let ex = px - ax;
-                    let ey = py - ay;
-                    ex * ex + ey * ey
-                } else {
-                    let mut t = ((px - ax) * dx + (py - ay) * dy) / len2;
-                    if t < 0.0 { t = 0.0; } else if t > 1.0 { t = 1.0; }
-                    let ex = px - (ax + t * dx);
-                    let ey = py - (ay + t * dy);
-                    ex * ex + ey * ey
-                };
-                if d2 <= r2 {
+                if self.is_blocked(cx, cy, layer) && within(cx, cy) {
                     return true;
                 }
             }
@@ -1712,6 +1795,220 @@ impl GridObstacleMap {
 #[cfg(test)]
 mod rect_tests {
     use super::*;
+
+    /// segment_blocked's per-cell reference: the scan before the word-level
+    /// path, every cell of the box through is_blocked plus the capsule test.
+    fn segment_blocked_ref(m: &GridObstacleMap, gx1: i32, gy1: i32, gx2: i32, gy2: i32,
+                           layer: usize, r: f64) -> bool {
+        if r <= 0.0 {
+            return m.is_blocked(gx2, gy2, layer);
+        }
+        let r2 = r * r;
+        let rc = r.ceil() as i32;
+        let (ax, ay) = (gx1 as f64, gy1 as f64);
+        let (dx, dy) = ((gx2 - gx1) as f64, (gy2 - gy1) as f64);
+        let len2 = dx * dx + dy * dy;
+        for cx in (gx1.min(gx2) - rc)..=(gx1.max(gx2) + rc) {
+            for cy in (gy1.min(gy2) - rc)..=(gy1.max(gy2) + rc) {
+                if !m.is_blocked(cx, cy, layer) {
+                    continue;
+                }
+                let (px, py) = (cx as f64, cy as f64);
+                let d2 = if len2 <= 0.0 {
+                    (px - ax) * (px - ax) + (py - ay) * (py - ay)
+                } else {
+                    let mut t = ((px - ax) * dx + (py - ay) * dy) / len2;
+                    if t < 0.0 { t = 0.0; } else if t > 1.0 { t = 1.0; }
+                    let (ex, ey) = (px - (ax + t * dx), py - (ay + t * dy));
+                    ex * ex + ey * ey
+                };
+                if d2 <= r2 {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// The word-level segment_blocked answers what the per-cell scan does:
+    /// both bitmaps (dynamic and static), source/target overrides, BGA zones
+    /// with allowed cells, an overflow cell beyond the window, degenerate
+    /// (via) segments, fractional and whole radii, boxes across word and
+    /// window edges, and cells removed again.
+    #[test]
+    fn segment_blocked_word_scan_matches_cell_scan() {
+        let mut seed: u64 = 0x2545_F491_4F6C_DD1D;
+        let mut next = move || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed };
+        let (mut trues, mut falses) = (0, 0);
+        for map_case in 0..6 {
+            let mut m = GridObstacleMap::new(3);
+            let density = [40u64, 400, 1500, 4000, 400, 400][map_case];
+            let mut added = Vec::new();
+            for _ in 0..density {
+                let (x, y) = ((next() % 260) as i32 - 130, (next() % 260) as i32 - 130);
+                let layer = (next() % 3) as usize;
+                m.add_blocked_cell(x, y, layer);
+                added.push((x, y, layer));
+            }
+            for &(x, y, layer) in added.iter().step_by(7) {
+                m.blocked_bitmap.clear(x, y, layer);
+            }
+            let mut st = Vec::new();
+            for _ in 0..150 {
+                let (x, y) = ((next() % 260) as i32 - 130, (next() % 260) as i32 - 130);
+                let layer = (next() % 3) as usize;
+                m.add_source_target_cell(x, y, layer);
+                st.push((x, y, layer));
+            }
+            for &(x, y, layer) in added.iter().take(60) {
+                m.add_source_target_cell(x, y, layer);   // overrides on blocked cells
+            }
+            if map_case == 4 {
+                m.set_bga_zone(-40, -30, 10, 20);
+                for x in -40..=10 {
+                    if x % 3 == 0 {
+                        m.add_allowed_cell(x, 0);
+                    }
+                }
+            }
+            if map_case == 5 {
+                m.add_blocked_cell(1 << 20, 1 << 20, 1);   // overflow on layer 1
+            }
+            if map_case >= 2 {
+                for _ in 0..300 {
+                    let (x, y) = ((next() % 300) as i32 - 150, (next() % 300) as i32 - 150);
+                    m.add_static_blocked_cell(x, y, (next() % 3) as usize);
+                }
+            }
+            for case in 0..20000 {
+                let layer = (next() % 3) as usize;
+                let (x1, y1) = ((next() % 320) as i32 - 160, (next() % 320) as i32 - 160);
+                let (x2, y2) = match next() % 4 {
+                    0 => (x1, y1),
+                    _ => (x1 + (next() % 5) as i32 - 2, y1 + (next() % 5) as i32 - 2),
+                };
+                let r = match next() % 4 {
+                    0 => 0.0,
+                    1 => (next() % 15) as f64,
+                    _ => (next() % 1500) as f64 / 100.0,
+                };
+                let want = segment_blocked_ref(&m, x1, y1, x2, y2, layer, r);
+                let got = m.segment_blocked(x1, y1, x2, y2, layer, r);
+                assert_eq!(got, want, "map {map_case} case {case}: ({x1},{y1})->({x2},{y2}) layer {layer} r {r}");
+                if want { trues += 1 } else { falses += 1 }
+            }
+        }
+        assert!(trues > 10000 && falses > 10000, "both answers exercised: {trues} {falses}");
+    }
+
+    /// any_set_in_rect visits exactly the set cells of the rectangle, and
+    /// stops at the first hit.
+    #[test]
+    fn any_set_in_rect_visits_set_cells() {
+        let mut bm = BlockedBitmap::new(2);
+        let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = move || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed };
+        for _ in 0..600 {
+            let (x, y) = ((next() % 300) as i32 - 150, (next() % 300) as i32 - 150);
+            bm.set(x, y, (next() % 2) as usize);
+        }
+        bm.set(1 << 20, 1 << 20, 1);
+        for case in 0..5000 {
+            let layer = (next() % 2) as usize;
+            let lo_x = (next() % 420) as i32 - 210;
+            let lo_y = (next() % 420) as i32 - 210;
+            let (hi_x, hi_y) = (lo_x + (next() % 140) as i32, lo_y + (next() % 30) as i32);
+            let mut want: Vec<(i32, i32)> = (lo_y..=hi_y)
+                .flat_map(|y| (lo_x..=hi_x).map(move |x| (x, y)))
+                .filter(|&(x, y)| bm.test(x, y, layer)).collect();
+            let mut got = Vec::new();
+            let res = bm.any_set_in_rect(lo_x, hi_x, lo_y, hi_y, layer, |x, y| { got.push((x, y)); false });
+            assert_eq!(res.is_some(), bm.rect_answerable(lo_x, hi_x, lo_y, hi_y, layer), "case {case}");
+            if res.is_none() {
+                assert_eq!(layer, 1);
+                assert!(got.is_empty());
+                continue;
+            }
+            assert_eq!(res, Some(false));
+            want.sort();
+            got.sort();
+            assert_eq!(got, want, "case {case}");
+            if let Some(&first) = want.first() {
+                let mut n = 0;
+                assert_eq!(bm.any_set_in_rect(lo_x, hi_x, lo_y, hi_y, layer, |x, y| { n += 1; (x, y) == first }),
+                           Some(true));
+                assert!(n <= want.len());
+            }
+        }
+    }
+
+    /// The word-level segment_blocked stays equal to the per-cell scan while
+    /// the window grows between queries (row strides off word multiples,
+    /// negative origins), for boxes that leave the window on any side, on a
+    /// layer past the map's layers, and with static and dynamic windows of
+    /// different extents.
+    #[test]
+    fn segment_blocked_word_scan_matches_while_window_grows() {
+        let mut seed: u64 = 0xD1B5_4A32_D192_ED03;
+        let mut next = move || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed };
+        let (mut trues, mut falses) = (0, 0);
+        let mut m = GridObstacleMap::new(2);
+        let mut span = 40i64;
+        for round in 0..40 {
+            // Each round may push the window out by an odd amount in a random direction.
+            span += (next() % 37) as i64;
+            for _ in 0..60 {
+                let x = (next() % (2 * span as u64 + 1)) as i64 - span;
+                let y = (next() % (2 * span as u64 + 1)) as i64 - span - 17;
+                let layer = (next() % 2) as usize;
+                if next() % 3 == 0 {
+                    m.add_static_blocked_cell(x as i32 + 23, y as i32, layer);
+                } else {
+                    m.add_blocked_cell(x as i32, y as i32, layer);
+                }
+                if next() % 5 == 0 {
+                    m.add_source_target_cell(x as i32, y as i32, layer);
+                }
+            }
+            // Cells on the windows' own edges (inside, so they do not grow them):
+            // a scan that strays past a row's end or the window's side meets them.
+            for _ in 0..12 {
+                let layer = (next() % 2) as usize;
+                let stat = next() % 2 == 0;
+                let b = if stat { &m.static_blocked_bitmap } else { &m.blocked_bitmap };
+                let (x0, y0) = (b.min_x, b.min_y);
+                let (x1, y1) = (x0 + b.width - 1, y0 + b.height - 1);
+                let (x, y) = match next() % 4 {
+                    0 => (x0, y0 + (next() % b.height as u64) as i32),
+                    1 => (x1, y0 + (next() % b.height as u64) as i32),
+                    2 => (x0 + (next() % b.width as u64) as i32, y0),
+                    _ => (x0 + (next() % b.width as u64) as i32, y1),
+                };
+                if stat {
+                    m.add_static_blocked_cell(x, y, layer);
+                } else {
+                    m.add_blocked_cell(x, y, layer);
+                }
+            }
+            for case in 0..1500 {
+                let layer = (next() % 3) as usize;   // 2 = past the map's layers
+                let reach = span + 300;
+                let x1 = (next() % (2 * reach as u64 + 1)) as i64 - reach;
+                let y1 = (next() % (2 * reach as u64 + 1)) as i64 - reach;
+                let (x1, y1) = (x1 as i32, y1 as i32);
+                let (x2, y2) = (x1 + (next() % 7) as i32 - 3, y1 + (next() % 7) as i32 - 3);
+                let r = match next() % 3 {
+                    0 => (next() % 9) as f64,
+                    _ => (next() % 2000) as f64 / 100.0,
+                };
+                let want = segment_blocked_ref(&m, x1, y1, x2, y2, layer, r);
+                let got = m.segment_blocked(x1, y1, x2, y2, layer, r);
+                assert_eq!(got, want, "round {round} case {case}: ({x1},{y1})->({x2},{y2}) layer {layer} r {r}");
+                if want { trues += 1 } else { falses += 1 }
+            }
+        }
+        assert!(trues > 5000 && falses > 5000, "both answers exercised: {trues} {falses}");
+    }
 
     /// any_in_rect answers exactly what OR-ing test() over the rectangle does,
     /// across word boundaries, a grown window, and overflow cells.
