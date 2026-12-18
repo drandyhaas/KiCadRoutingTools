@@ -3620,83 +3620,23 @@ def hole_rule_refusal(pcb_data, dr, segments=(), vias=()):
 
 
 def _hole_rule_reach(dr) -> float:
-    """The widest hole_clearance a reporting rule of `dr` asks **of a via**,
-    0.0 with none.
+    """The widest hole_clearance a reporting rule of `dr` asks, 0.0 with none.
 
-    The reach prices a VIA escape's copper-to-hole spacing (fanout_hole_rule
-    re-escapes at ``reach - ring``), so a rule that cannot bind a via must not
-    count. Before, this was a blind max over every rule carrying the
-    constraint, conditions unread: on a board with a PTH-pad inner-layer rule
-    (IN-PTH-CU, 0.30 mm, scoped ``A.Pad_Type == 'Through-hole'``) the via
-    escapes were held to that pad figure instead of the via rule's
-    (IN-VIA-CU / VIA-HOLE-TRK, 0.20 mm). Measured on boards fanout:
-    balls whose nearest foreign copper sat 0.67 mm away -- four times the
-    clearance -- were declared unescapable by the over-strict reach and
-    dropped. The rule's own `(layer ...)` clause is not read here either: the
-    span of a via is the whole stack, so every inner-layer value is still one
-    the via must hold on its own layers.
+    This is the on/off switch and search window of the hole-rule gates
+    (`HoleRuleGate`, `hole_rule_refusal`, `hole_rule_step_rows`, and
+    `bga_fanout`'s #1853 pass), so it must stay a blind max over every rule
+    carrying the constraint: a board whose only hole rule is a PTH-pad rule
+    still has to gate a via beside a through-hole pin, because KiCad
+    evaluates the pair both ways round and that rule does bind the via. It is
+    NOT the figure a re-escape is priced at -- `fanout_hole_rule.hole_reescape`
+    prices itself at the rows that actually failed (the largest
+    ``required_mm`` among them), which is the rule that bound the copper.
     """
     if dr is None:
         return 0.0
-    from design_rules import RuleItem, parse_condition_maybe
-    # The A side is a via escaping. Its netclass matters: a rule may scope A by
-    # class, and a bare RuleItem reads as classless and silently drops out.
-    via = RuleItem(type='via', net_id=0, net_name='',
-                   netclasses=frozenset({'Default'}), effective_class='Default',
-                   via_type='through')
-    vals = []
-    # The binder's own context, so `B.inDiffPair('D')` sees the board's nets.
-    ctx = ('hole_clearance', dr._net_name_set())
-    for r in dr.rules:
-        spec = r.constraints.get('hole_clearance')
-        if spec is None or r.severity in ('ignore', 'exclusion'):
-            continue
-        ast = (None if str(r.unsupported or '').startswith('constraint')
-               else parse_condition_maybe(r.condition_src))
-        if _reach_may_bind(r, ast, via, dr.copper_layers, ctx):
-            vals.append(spec.get('min') or 0.0)
-    return max(vals or [0.0])
-
-
-def _reach_b_samples():
-    """The copper an escaping via meets, in the terms a B condition can name.
-
-    A named item is a TRACK: `B.Type == 'Zone'` asks the type first, but a net
-    predicate (`B.NetName != 'X'`) holds whatever the kind, so naming a kind
-    the other way would drop rules like `via_hs`. A pour is offered separately
-    for `Type == 'Zone'`, and a pad for a via-in-pad escape.
-
-    A diff pair is offered BOTH sides: `inDiffPair` also wants the complement
-    net to exist on the board (`ctx`), which is why the caller passes the
-    binder's own context. Names are KiCad's `MatchDpSuffix` shape, so both
-    `D_P`/`D_N` and `DQ0_P`/`DQ0_N` bases are covered.
-    """
-    from design_rules import RuleItem
-    pairs = [RuleItem(type='track', net_id=10 + i, net_name=f'{base}{pol}')
-             for i, base in enumerate(('D_', 'CLK_', 'USB_', 'HDMI_', 'DQ0_'))
-             for pol in ('P', 'N')]
-    return ((None,),
-            (RuleItem(type='track', net_id=1, net_name='B'),),
-            (RuleItem(type='zone', net_id=1, net_name='B'),),
-            (RuleItem(type='pad', net_id=1, net_name='B'),),
-            tuple(pairs))
-
-
-def _reach_may_bind(r, ast, via, copper_layers, ctx) -> bool:
-    """Whether `r` could hold a via's hole_clearance against copper it meets.
-
-    A rule whose condition names B is priced against each kind of copper -- a
-    track, a pour, a pad, a diff pair -- because an escaping via meets all of
-    them. `None` (an unmodelled term decides it) counts, so an unreadable
-    condition stays priced and the reach stays conservative.
-    """
-    from design_rules import rule_may_match
-    for others in _reach_b_samples():
-        for b in others:
-            if rule_may_match(r, ast, via, b, None, copper_layers,
-                              layer_clause=False, ctx=ctx) is not False:
-                return True
-    return False
+    return max([(r.constraints['hole_clearance'].get('min') or 0.0) for r in dr.rules
+                if 'hole_clearance' in r.constraints
+                and r.severity not in ('ignore', 'exclusion')] or [0.0])
 
 
 def _hole_gate_verdict(board, pcb_data, dr, segments, vias) -> str:
