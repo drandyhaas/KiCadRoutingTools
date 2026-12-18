@@ -248,7 +248,8 @@ def ask(pcb, crop, home, pads, fixed, rung, poured=()):
     line [(x, y)], its kind 'via' | 'net' | 'edge')}} and, where full, served: {'REF.PAD': the kind of its way}, left:
     ['REF.PAD' with none], ways: {'REF.PAD': (its way ALONE as a line, its kind) -- None with none}, site: the same
     to the nearest via site or copper of its net (the view's edge no way), box: {'REF.PAD': the box of the ground it
-    reaches with the other nets' ways standing}, view}"""
+    reaches with the other nets' ways standing}, room: {'REF.PAD': the same with the ways of the other nets that
+    have no pour alone standing}, view}"""
     import numpy as np
     from scipy import ndimage
     import route_bus as rb
@@ -286,26 +287,40 @@ def ask(pcb, crop, home, pads, fixed, rung, poured=()):
     if len(got) == len(ids):
         return dict(full=False, lines=lines)
     alone = {k: _nearest(rooms[k], True) for k in ids}
-    box = {}
-    for k in ids:
-        # (the ground the pad reaches with the other nets' ways out standing: where its tie is searched)
+
+    def ground(k, standing):
+        """the box of the ground pad `k` reaches with the ways out of the pads `standing` standing (None: none)"""
         tb = None
-        for m in ids:
-            if net_of[m] != net_of[k] and alone[m] is not None:
+        for m in standing:
+            if alone[m] is not None:
                 t2, _v2 = _standing(alone[m], shape, rung, step)
                 tb = t2 if tb is None else tb | t2
         free = rooms[k]['free'] if tb is None else rooms[k]['free'] & (~tb | rooms[k]['own'])
         lab, _k = ndimage.label(free, structure=np.ones((3, 3), dtype=bool))
         here = np.isin(lab, [c for c in np.unique(lab.ravel()[rooms[k]['start']]) if c])
         jj, ii = np.nonzero(here)
-        if len(jj):
-            box[k] = (view[0] + ii.min() * step, view[1] + jj.min() * step, view[0] + (ii.max() + 1) * step,
-                      view[1] + (jj.max() + 1) * step)
+        if not len(jj):
+            return None
+        return (view[0] + ii.min() * step, view[1] + jj.min() * step, view[0] + (ii.max() + 1) * step,
+                view[1] + (jj.max() + 1) * step)
+    box, room = {}, {}
+    for k in ids:
+        # (the ground the pad reaches with the other nets' ways out standing: where its tie is searched -- and, once
+        # the other poured nets' pads stand tied, with the ways of the nets with no pour alone: a pad tied has its
+        # way to its pour and needs no way out of the pocket, tie)
+        others = [m for m in ids if net_of[m] != net_of[k]]
+        got_ = ground(k, others)
+        if got_ is not None:
+            box[k] = got_
+        got_ = ground(k, [m for m in others if net_of[m] not in poured])
+        if got_ is not None:
+            room[k] = got_
     # (...and each pad's way ALONE to the nearest place a via of the chain's fits, or copper of its net: where a way
     # out laid for it ends -- way_out)
     site = {k: _nearest(rooms[k], False) for k in ids}
     return dict(full=True, lines=lines, served={k: got[k][1] for k in got}, left=[k for k in ids if k not in got],
-                ways={k: as_line(alone[k]) for k in ids}, site={k: as_line(site[k]) for k in ids}, box=box, view=view)
+                ways={k: as_line(alone[k]) for k in ids}, site={k: as_line(site[k]) for k in ids}, box=box, room=room,
+                view=view)
 
 
 def _off(p, a, b):
@@ -358,7 +373,8 @@ def full(pcb, path, refs, names, rung, only=None, of=None):
     pads test (which asks the pads by the bus's copper) names none.
     [{ref: its parts ('A+B'), refs: [its parts], layer, nets: {net name: ['REF.PAD']}, net_of: {'REF.PAD': net name},
     served: {'REF.PAD': 'via' | 'net' | 'edge'}, left: [the names of the nets with a pad left], pads: the pads left
-    ['REF.PAD'], poured: [net names poured on another layer], ways, site, box (ask's, by pad), ids: {net name: id}}]"""
+    ['REF.PAD'], poured: [net names poured on another layer], ways, site, box, room (ask's, by pad), ids: {net name:
+    id}}]"""
     import types
     import route_bus as rb
     bus = set(names)
@@ -440,7 +456,7 @@ def full(pcb, path, refs, names, rung, only=None, of=None):
             nets={n: sorted(set(ks)) for n, ks in nets.items()}, net_of=net_of, served=got['served'],
             left=sorted({net_of[k] for k in got['left']}), pads=sorted(got['left']),
             poured=sorted(n for i, n in nm.items() if pours.get(i)), ids={n: i for i, n in nm.items()},
-            ways=got['ways'], site=got['site'], box=got['box'], view=got['view']))
+            ways=got['ways'], site=got['site'], box=got['box'], room=got['room'], view=got['view']))
     return out
 
 
@@ -450,36 +466,53 @@ def tie(a, pocket, filled, track, via, drill):
     of a pour of its net on another layer (`filled` {(net name, layer): [polygon]}: field_ties._pours), searched in
     the box of the ground the pad reaches with the pocket's other nets' ways out held as copper (`track` wide; a way
     that ends in a via, that via `via` / `drill`) -- so the tie takes no way out another net of the pocket has. A
-    tie laid is copper to the next. Returns {'tracks', 'vs' (as field_ties._pass returns them), 'tied': {'REF.PAD':
-    mm}, 'none': {'REF.PAD': why it has no tie}, 'board': `a` with the ties on it}"""
+    tie laid is copper to the next.
+
+    A PAD TIED NEEDS NO WAY OUT: its way is to its pour, and that stands. So the pads a round leaves with no tie are
+    asked again, while a round ties one more, with the ways of the pads tied no longer held -- searched then in the
+    box of the ground they reach with the ways of the nets with no pour alone standing (ask's `room`; the ways of the
+    poured pads not yet tied held as copper all the same). The first round is asked as before, every other net's way
+    held: where it ties every pad, its ties stand as they were. Measured: a capacitor of two poured nets, a rail's and
+    the ground's, in a strip between two lanes of its layer with one place a via of the chain's fits, each pad's way
+    out the same one: each pad's tie was searched with the other's way to that place held, the rail's found a finer
+    via's place beside its pad, and the ground's -- that one place still held for a pad already tied -- had none at
+    any rung, and the whole group was laid again.
+
+    Returns {'tracks', 'vs' (as field_ties._pass returns them), 'tied': {'REF.PAD': mm}, 'none': {'REF.PAD': why it
+    has no tie}, 'board': `a` with the ties on it}"""
     import field_ties
     import route_bus as rb
     from kicad_parser import Segment, Via
     cu = list(a.board_info.copper_layers)
-    name = {i: n.name for i, n in a.nets.items()}
     area = lambda P: abs(sum(P[k][0] * P[(k + 1) % len(P)][1] - P[(k + 1) % len(P)][0] * P[k][1]  # noqa: E731
                              for k in range(len(P)))) / 2.0
     tracks, vs, tied, none = [], [], {}, {}
     board = copy.copy(a)
     board.segments, board.vias = list(a.segments), list(a.vias)
-    for nm in pocket['poured']:
-        mains = [(L, max(ps, key=area)) for (n_, L), ps in sorted(filled.items())
-                 if n_ == nm and L != pocket['layer'] and ps]
-        for key in pocket['nets'][nm]:
-            box = pocket['box'].get(key)
+    mains = {nm: [(L, max(ps, key=area)) for (n_, L), ps in sorted(filled.items())
+                  if n_ == nm and L != pocket['layer'] and ps] for nm in pocket['poured']}
+    todo = [(nm, key) for nm in pocket['poured'] for key in pocket['nets'][nm]]
+    again = False
+    while todo:
+        left = []
+        for nm, key in todo:
+            # (asked again, a pad of another net tied: its way out released, the ground the unpoured nets' ways leave)
+            freed = again and any(pocket['net_of'][m] != nm for m in tied)
+            box = pocket['room'].get(key) if freed else pocket['box'].get(key)
             ref, num = key.rsplit('.', 1)
             pad = next((p for p in a.footprints[ref].pads if str(p.pad_number) == num), None)
-            if pad is None or box is None or not mains:
+            if pad is None or box is None or not mains[nm]:
                 none[key] = 'no such pad on the board' if pad is None else \
                     'no ground of its own in the pocket' if box is None else \
                     'no pour of its net filled on another layer'
+                left.append((nm, key))
                 continue
             # (the box of its ground and a track's width more: the grid points at the ground's edge are in it)
             bx = (box[0] - track, box[1] - track, box[2] + track, box[3] + track)
             held = copy.copy(board)
             held.segments, held.vias = list(board.segments), list(board.vias)
             for m, way in sorted(pocket['ways'].items()):
-                if pocket['net_of'][m] == nm or not way:
+                if pocket['net_of'][m] == nm or not way or (again and m in tied):
                     continue
                 pts, kind = way
                 mid = pocket['ids'][pocket['net_of'][m]]
@@ -487,15 +520,18 @@ def tie(a, pocket, filled, track, via, drill):
                                   for p, q in zip(pts, pts[1:])]
                 if kind == 'via':
                     held.vias.append(Via(pts[-1][0], pts[-1][1], via, drill, [cu[0], cu[-1]], mid))
-            fills = [(L, c) for L, c in ((L, rb._clip_box(P, bx)) for L, P in mains) if c]
+            fills = [(L, c) for L, c in ((L, rb._clip_box(P, bx)) for L, P in mains[nm]) if c]
             if not fills:
                 none[key] = 'no pour of its net over the pocket'
+                left.append((nm, key))
                 continue
             got = field_ties.way(held, pad, bx, fills,
                                  pours=[(L, P) for (n_, L), ps in filled.items() if n_ != nm for P in ps])
             if got.get('why'):
                 none[key] = got['why']
+                left.append((nm, key))
                 continue
+            none.pop(key, None)
             tied[key] = got['length']
             tracks += got['tracks']
             vs += got['vs']
@@ -503,6 +539,9 @@ def tie(a, pocket, filled, track, via, drill):
                                        t['layer'], t['net_id']) for t in got['tracks']]
             board.vias += [Via(v['x'], v['y'], v['size'], v['drill'], list(v['layers']), v['net_id'])
                            for v in got['vs']]
+        if len(left) == len(todo):
+            break
+        todo, again = left, True
     return {'tracks': tracks, 'vs': vs, 'tied': tied, 'none': none, 'board': board}
 
 
