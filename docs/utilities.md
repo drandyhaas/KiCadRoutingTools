@@ -3796,7 +3796,8 @@ feed and an exposed pad split into several pads of one number all draw.
   whose disc meets a track or a pad, two track ends whose copper overlaps
   without meeting, a tee within the trunk's half-width, two same-net tracks
   that cross, two overlapping pads. A contact part-way along a track cuts the
-  track there.
+  track there. A straight track drawn in several pieces of one width is solved
+  as one, so where it is split does not change what its ends reach (#2219).
 - A copper pour is a sheet of `rho / thickness` ohms per square: its fill is
   read from the fill model (`plane_fill_model.get_fill_models`, the copper the
   pour lays around foreign items) and solved on a square mesh, each cell
@@ -3824,7 +3825,10 @@ to a source is `NOT SOLVED` and gets no number, and its net's line, the
 `INCOMPLETE:` lines under it and the closing `REPORT INCOMPLETE` say so. The
 other loads are then solved as if it drew nothing, so their drops and the
 worst drop read low. The same holds for a reference that is not a pad of its
-net, a net with no source, and a net the board lacks. In `--json` each net
+net, a net with no source, and a net the board lacks. A net is also
+`INCOMPLETE` when one track end reaches both a source pad and a load pad that
+do not touch: the copper between them is not solved, and the line names the
+two pads. In `--json` each net
 carries `complete` and `incomplete` (the reasons), `stated_current_a` next to
 `total_current_a`, and the report a top-level `complete`. **Thermal-relief spokes are
 not modelled** (a pad's contact with a pour is taken as solid, so its drop
