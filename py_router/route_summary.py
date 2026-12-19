@@ -883,6 +883,20 @@ def _discard(path: str) -> None:
         pass
 
 
+def publish_text_file(path: str, text: str) -> None:
+    """Write ``text`` at ``path`` all-or-nothing (temp sibling + ``os.replace``)."""
+    tmp = f'{path}.{os.getpid()}.tmp'
+    try:
+        os.makedirs(os.path.dirname(os.path.abspath(path)) or '.', exist_ok=True)
+        with open(tmp, 'w', encoding='utf-8', newline='\n') as fh:
+            fh.write(text)
+        os.replace(tmp, path)
+    except Exception as exc:
+        _discard(tmp)
+        raise OSError(
+            f'could not publish {path}: {type(exc).__name__}: {exc}') from exc
+
+
 def write_summary_file(path: str, merged: Optional[Dict]) -> None:
     """Publish `merged` at `path` ALL-OR-NOTHING. Raises if it cannot.
 
