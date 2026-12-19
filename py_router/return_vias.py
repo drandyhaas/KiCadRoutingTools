@@ -101,6 +101,12 @@ class ReturnViaModel:
         return min((math.hypot(via.x - x, via.y - y)
                     for x, y in (*pts, *extra)), default=math.inf)
 
+    def count_returns(self, via, distance: float, extra: Iterable = ()) -> int:
+        """How many return points of this via's ground net sit within DISTANCE mm."""
+        pts = self.existing_by_net.get(self.return_net_for(via), [])
+        return sum(1 for x, y in (*pts, *extra)
+                   if math.hypot(via.x - x, via.y - y) <= distance)
+
 
 def return_via_coverage(pcb_data, distance: float, net_ids=None,
                         gnd_net_name: Optional[str] = None) -> dict:

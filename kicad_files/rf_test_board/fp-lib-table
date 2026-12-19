@@ -1,0 +1,4 @@
+(fp_lib_table
+  (version 7)
+  (lib (name "rf_test_board")(type "KiCad")(uri "${KIPRJMOD}/rf_test_board.pretty")(options "")(descr "Project-local footprints"))
+)

@@ -33,6 +33,7 @@ Use this index to find instructions for the current checkout. Start with the
 | Chains of route steps | [Deferred audits](deferred-audits.md) |
 | Length and delay | [Length matching](length-matching.md) |
 | Power traces and planes | [Power nets](power-nets.md), [Plane routing](route-plane.md) |
+| RF nets | [RF nets](api-rf.md) |
 | Package escape routing | [BGA fanout](../py_router/bga_fanout/README.md), [QFN fanout](../py_router/qfn_fanout/README.md) |
 | Standalone bus solver | [AWX](../awx/README.md) |
 
