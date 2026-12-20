@@ -17,6 +17,10 @@ builder's numbering.
   2. The REAL builder (`build_pcb_data_from_board`) on a stand-in board whose
      `get_nets()` answers by name, as KiCad 11 does: its nets, pads and
      net_id_to_name carry the text parse's ids.
+  3. The fake-board harness (`build_pcb_data_like_ipc`) serves the builder's
+     numbering: with the numbering function patched to the server's order,
+     the harness's ids follow it (so a gate's GUI leg would diverge); with
+     the real one they are the text parse's.
 
 Needs kipy (the adapter's layer maps, the fake board's kipy objects); exits
 77 with SKIP: without it -- there is no IPC front to test then, which is not
@@ -28,7 +32,8 @@ import os
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path[:0] = [ROOT, os.path.join(ROOT, 'py_router')]
+sys.path[:0] = [ROOT, os.path.join(ROOT, 'py_router'),
+                os.path.join(ROOT, 'tests', 'gui_parity')]
 
 BOARD = os.path.join(ROOT, 'kicad_files', 'splitflap_driver.kicad_pcb')
 
@@ -122,6 +127,38 @@ def main():
           sorted((k, got.get(k), v) for k, v in want.items() if got.get(k) != v)[:4])
     check('net_id_to_name the same map',
           {v: k for k, v in want.items()} == {i: nm for i, nm in live.net_id_to_name.items() if nm})
+
+    print('3. the fake-board harness serves the builder\'s numbering')
+    import fake_ipc_board as F
+    with contextlib.redirect_stdout(io.StringIO()):
+        board = F.install(BOARD)
+        served = KP.build_pcb_data_from_board(board)
+    got = {n.name: i for i, n in served.nets.items() if n.name}
+    check('with the builder right: the text parse ids', got == want)
+    real = KP.kipy_net_numbering
+
+    def server_order(live_names, board_path=''):
+        ids = {'': 0}
+        for nm in live_names:
+            if nm and nm not in ids:
+                ids[nm] = len(ids)
+        return ids
+    KP.kipy_net_numbering = server_order
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            stray = KP.build_pcb_data_from_board(board)
+    finally:
+        KP.kipy_net_numbering = real
+    got = {n.name: i for i, n in stray.nets.items() if n.name}
+    check('with a numbering in the server\'s order: the harness serves it too',
+          got == {nm: i + 1 for i, nm in enumerate(by_name)})
+    pads_ok = all(p.net_id == stray.nets[p.net_id].net_id and
+                  stray.nets[p.net_id].name == p.net_name
+                  for fp in stray.footprints.values() for p in fp.pads if p.net_id)
+    segs_ok = all(stray.net_id_to_name.get(s.net_id) is not None
+                  for s in stray.segments if s.net_id)
+    check('... renumbered whole: every pad names its net, every segment\'s id is a net',
+          pads_ok and segs_ok)
 
     print()
     print('ALL OK' if not FAILS else f'{len(FAILS)} FAILED: {FAILS}')

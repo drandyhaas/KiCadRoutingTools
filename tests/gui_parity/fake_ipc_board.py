@@ -623,6 +623,11 @@ class FakeIpcBoard:
         return list(self._vias)
 
     def get_nets(self):
+        """The board's nets in a real server's order: KiCad 11 hands them
+        back sorted by NAME, not in the file's order (measured on
+        11.0.0-rc1). The builder must number them as the file does
+        (`kicad_parser.kipy_net_numbering`); `build_pcb_data_like_ipc` serves
+        its parse through that same numbering, fed this order."""
         return [self.net_map.resolve(n) for n in sorted(
             {n.name for n in self.pcb_data.nets.values() if n.name})]
 
@@ -1149,7 +1154,7 @@ def install(board_path):
 
     def _build(b, *a, **k):
         if isinstance(b, FakeIpcBoard):
-            return build_pcb_data_like_ipc(b.path)
+            return build_pcb_data_like_ipc(b.path, board=b)
         return _real_build(b, *a, **k)
 
     kicad_parser.build_pcb_data_from_board = _build
@@ -1220,8 +1225,55 @@ def _save_unsaved_document(board):
         print(f"FakeIpcBoard: saved the unsaved document to {doc}")
 
 
-def build_pcb_data_like_ipc(path):
+def _number_like_live_build(pcb, board=None):
+    """Give the parse's nets the ids the REAL kipy builder gives them: its own
+    numbering function (`kicad_parser.kipy_net_numbering`), fed the net names
+    in a real server's order (`FakeIpcBoard.get_nets`: KiCad 11 sorts them by
+    name) and the document's path, as the builder passes them.
+
+    The builder once numbered nets in the server's order while the CLI's parse
+    numbers them by the file -- so a real KiCad 11 routed differently from the
+    CLI on the same board -- and this harness served the bare parse, so no
+    gate could see it. Numbered here through the builder's function, a
+    numbering that strays from the file's renumbers every net of the GUI leg
+    and the gates' GUI-v-CLI comparisons diverge. With the builder right it is
+    the identity, and the parse is returned untouched."""
+    from kicad_parser import kipy_net_numbering, _ipc_board_path
+    if board is None:
+        live = sorted({n.name for n in pcb.nets.values() if n.name})
+    else:
+        live = [getattr(n, 'name', '') or '' for n in board.get_nets()]
+    doc = _ipc_board_path() if board is not None else ''
+    want = kipy_net_numbering(live, doc or pcb.source_path or '')
+    old_to_new = {nid: want.get(n.name, nid) for nid, n in pcb.nets.items()}
+    if all(o == n for o, n in old_to_new.items()):
+        return pcb
+    seen = set()
+    carriers = list(pcb.nets.values())
+    carriers += [p for fp in pcb.footprints.values() for p in fp.pads]
+    carriers += [p for ps in pcb.pads_by_net.values() for p in ps]
+    carriers += [p for n in pcb.nets.values() for p in n.pads]
+    carriers += list(pcb.segments) + list(pcb.vias) + list(pcb.zones)
+    carriers += list(getattr(pcb, 'sense_branches', None) or [])
+    for obj in carriers:
+        if id(obj) in seen or not isinstance(getattr(obj, 'net_id', None), int):
+            continue
+        seen.add(id(obj))
+        obj.net_id = old_to_new.get(obj.net_id, obj.net_id)
+    pcb.nets = {old_to_new[i]: n for i, n in sorted(
+        pcb.nets.items(), key=lambda kv: old_to_new[kv[0]])}
+    pcb.pads_by_net = {old_to_new.get(i, i): ps for i, ps in pcb.pads_by_net.items()}
+    pcb.net_id_to_name = {old_to_new.get(i, i): nm
+                          for i, nm in pcb.net_id_to_name.items()}
+    return pcb
+
+
+def build_pcb_data_like_ipc(path, board=None):
     """parse_kicad_pcb + the extras the REAL kipy builder adds.
+
+    Its nets are numbered as the real builder numbers them
+    (`_number_like_live_build`), BOARD's server order fed to the builder's
+    own numbering function.
 
     The kipy builder does not only translate board objects: net-class settings
     are not exposed over IPC at all, so it reads them out of the sibling
@@ -1236,6 +1288,7 @@ def build_pcb_data_like_ipc(path):
     mirror the builder here.
     """
     pcb = parse_kicad_pcb(path)
+    _number_like_live_build(pcb, board)
     try:
         from kicad_parser import (read_netclasses_from_kicad_pro,
                                   _resolve_net_to_class)
