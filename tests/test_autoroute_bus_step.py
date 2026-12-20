@@ -511,26 +511,29 @@ def test_run_plan():
         # the planes step fed by the bus step: the poured board handed to the reshape; poured again round the bus
         # step's copper after a kept bus step, from the board the step was handed, and not after a failed one
         fed = []
-        saved_fed = (AP.spread_pours, AP.seed_pours, AP.repour_after_bus)
+        saved_fed = (AP.spread_pours, AP.seed_pours, AP.repour_after_bus, AP.repour_after_ends)
         AP.spread_pours = lambda ch_, a_, out_, pour_: (fed.append(('spread', out_)), out_)[1]
         AP.seed_pours = lambda ch_, a_, out_, pour_, supply=None: (fed.append(('reshape', out_)), out_)[1]
         AP.repour_after_bus = lambda ch_, a_, pour_, pre_: fed.append(('again', pre_))
+        AP.repour_after_ends = lambda ch_, a_, pour_, pre_: fed.append(('ends', ch_.cur, pre_))
         try:
             a['planes'] = planes
             expect(planes, f"the bus board plans planes ({planes})")
             made_fail = set()
             _quiet(AP.run_plan, 'in', 'out', a, '.', effort_factor=2.0)
             expect(fed == [('spread', 'planes.kicad_pcb'), ('reshape', 'planes.kicad_pcb'),
-                           ('again', 'planes.kicad_pcb')],
-                   f"the poured board spread, then reshaped, and poured again after the kept bus step from the board "
-                   f"it was handed ({fed})")
+                           ('ends', 'planes.kicad_pcb', 'in'), ('again', 'planes.kicad_pcb')],
+                   f"the poured board spread, then reshaped, poured again round the bus step's ends (from the board "
+                   f"the planes were poured from) before it, and again after the kept bus step from the board it was "
+                   f"handed ({fed})")
             fed.clear()
             made_fail = {'bus'}
             _quiet(AP.run_plan, 'in', 'out', a, '.', effort_factor=2.0)
-            expect(fed == [('spread', 'planes.kicad_pcb'), ('reshape', 'planes.kicad_pcb')],
+            expect(fed == [('spread', 'planes.kicad_pcb'), ('reshape', 'planes.kicad_pcb'),
+                           ('ends', 'planes.kicad_pcb', 'in')],
                    f"...and after a failed bus step nothing poured again ({fed})")
         finally:
-            AP.spread_pours, AP.seed_pours, AP.repour_after_bus = saved_fed
+            AP.spread_pours, AP.seed_pours, AP.repour_after_bus, AP.repour_after_ends = saved_fed
             a['planes'] = []
     finally:
         AP.Chain, AP.bus_handoff, AP.route_passes, AP._bus_net_key = saved

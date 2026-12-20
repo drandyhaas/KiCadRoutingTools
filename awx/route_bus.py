@@ -1254,7 +1254,7 @@ def _lay_taught(lay, work, name, env, log):
 
 
 def route_buses(board, out, buses=None, k=None, rounds=4, inproc=False, log=print, json_out=None, feedback_rounds=0,
-                pack=False, **sizes):
+                pack=False, ends_only=False, group_from=None, **sizes):
     """Every bus on `board` routed, `out` the board handed on: `buses` [(src, dest)] (parse_bus), else bus_plan's.
     Returns (status, grade lines): 0 when every bus was handed on routed, 1 when one or more left as it came (or none
     was found), 2 on a usage error -- the step's status, which the summary keeps; the process exits 0 whenever OUT is
@@ -1266,17 +1266,26 @@ def route_buses(board, out, buses=None, k=None, rounds=4, inproc=False, log=prin
     same time -- a bus alone on its array a group of one. The groups in turn, each on the board the one before handed
     on; the lanes on every copper layer (all_layers). The step's progress goes to its events file (bus_events:
     BUS_EVENTS, else <OUT stem>.bus/events.jsonl), which every stage's process writes to as well. `pack` (--pack):
-    every bus's whole route packs each round's laid lanes -- the setting BUS_PACK, given to every bus's process."""
+    every bus's whole route packs each round's laid lanes -- the setting BUS_PACK, given to every bus's process.
+    `ends_only` (--ends-only): each group's ENDS alone (negotiated_buses.group_ends_only), each on the field the one
+    before left, and nothing laid past them: OUT is the field, the summary's `ends` each group's directory and its
+    worth. `group_from` (--group-from) {a group's source: such a directory, found on this very board}: that group's
+    first lay takes its ends as found (negotiated_buses.GROUP_FROM)."""
     board, out = os.path.abspath(board), os.path.abspath(out)
     if not out.endswith('.kicad_pcb'):
         out += '.kicad_pcb'
     work = out[:-len('.kicad_pcb')] + '.bus'
     os.makedirs(work, exist_ok=True)
+    import negotiated_buses
+    negotiated_buses.GROUP_FROM.clear()
+    negotiated_buses.GROUP_FROM.update({s_: os.path.abspath(d_) for s_, d_ in (group_from or {}).items()})
     with unrecorded(), bus_events.run(work):
-        return _route_buses(board, out, work, buses, k, rounds, inproc, log, json_out, feedback_rounds, pack, **sizes)
+        return _route_buses(board, out, work, buses, k, rounds, inproc, log, json_out, feedback_rounds, pack,
+                            ends_only=ends_only, **sizes)
 
 
-def _route_buses(board, out, work, buses, k, rounds, inproc, log, json_out, feedback_rounds, pack=False, **sizes):
+def _route_buses(board, out, work, buses, k, rounds, inproc, log, json_out, feedback_rounds, pack=False,
+                 ends_only=False, **sizes):
     from kicad_parser import parse_kicad_pcb
     from copy_board import copy_board
     import awx_settings
@@ -1319,6 +1328,20 @@ def _route_buses(board, out, work, buses, k, rounds, inproc, log, json_out, feed
             sizes = region_sizes(board, pcb, [s] + [r_ for _s, d_ in grp for r_ in d_.split('+')], run_sizes, log)
             # (...and the rules those sizes cannot hold, each named in the summary: net_rules)
             unheld += [dict(x_, group=s) for x_ in (sizes.get(REGION) or {}).get('not_obeyed') or ()]
+            if ends_only:
+                # THE ENDS ALONE (--ends-only): the group's ends found as its first lay finds them -- the rungs below
+                # its sizes told, as _lay_group tells them -- on the field the groups before left
+                e_out = os.path.join(work, f'{name}.ends.kicad_pcb')
+                _fresh(e_out)
+                rules0_, _pol0, rungs0_ = _ladder(cur, sizes)
+                with _installed(rules0_):
+                    code_e, gdir_, worth_ = negotiated_buses.group_ends_only(cur, e_out, grp, k, inproc, log,
+                                                                            rungs_below=_below(rungs0_), **sizes)
+                codes.append(code_e)
+                runs.append(dict(src=s, dests=[d_ for _s, d_ in grp], exit=code_e, group=gdir_, worth=worth_))
+                if not code_e and os.path.isfile(e_out):
+                    cur = e_out
+                continue
 
             def lay(tag):
                 return _lay_group(work, tag, s, grp, cur, sizes, router, board, groups, k, rounds, inproc, log,
@@ -1333,6 +1356,19 @@ def _route_buses(board, out, work, buses, k, rounds, inproc, log, json_out, feed
             if os.path.isfile(step_out):
                 cur = step_out
     sizes = run_sizes       # (the step's own again: a group's sizes were its group's)
+    if ends_only:
+        # (the field handed on, and each group's ends with their worth: what the planes step's pour after the ends
+        # reads -- autoroute.repour_after_ends)
+        with contextlib.redirect_stdout(sys.stderr):
+            copy_board(cur, out)
+        HANDED_ON.add(out)
+        code = 1 if not runs else max(codes)
+        with open(json_out or os.path.join(work, 'summary.json'), 'w', encoding='utf-8') as f:
+            json.dump(dict(board=board, out=out, ends_only=True, ends=runs, plan=plan, exit=code), f, indent=1)
+        log(f'route_bus: the ends alone of {len(runs)} group(s) -- ' + '; '.join(
+            f"{r_['src']}: exit {r_['exit']}" + (f", {r_['worth']}" if r_.get('worth') else '') for r_ in runs))
+        bus_events.emit('step', 'end', status=code, out=out, summary=json_out or os.path.join(work, 'summary.json'))
+        return code, []
     # THE TEETH of the served arrays' differential pairs (served_pairs), laid last, on the board every group, router
     # round and supply tie has finished: a pair no bus routes leaves its array as a pair, where it fits, and the chain's
     # pair step goes on from it -- the chain's re-fan leaves such a pair alone (autoroute.bus_handoff reads the record)
@@ -8379,6 +8415,15 @@ def main():
                          'open and no more violations, else the lay stands. A pair, and a lane the lay necked, stay '
                          'as laid')
     ap.add_argument('--inproc', action='store_true', help='every stage in this process rather than each in its own')
+    ap.add_argument('--ends-only', action='store_true',
+                    help='each group\'s ENDS alone -- its buses\' ends models captured and the group\'s ends found in '
+                         'one model, as its first lay finds them -- and nothing laid past them: OUT is the field (the '
+                         'board and the ends\' copper), the summary\'s `ends` each group\'s directory and its worth '
+                         '(autoroute\'s planes step pours again round them before the bus step)')
+    ap.add_argument('--group-from', action='append', metavar='SRC=DIR', default=[],
+                    help='the ends a --ends-only run found on this very board for the group off SRC (its group '
+                         'directory): that group\'s first lay takes them as found, no capture and no model made again; '
+                         'repeated, one a group')
     ap.add_argument('--json-out', help='the summary: the nets routed and refused (and why), the rules, the grade '
                                      '(default: <OUT>.bus/summary.json). With --find: the buses found and not, as '
                                      'JSON -- {buses, left, step, arrays}: each bus {src, dest, nets, why}, the --bus '
@@ -8464,9 +8509,18 @@ def main():
         for why in bad:
             print(f'route_bus: {why}', file=sys.stderr)
         sys.exit(2)
+    group_from = {}
+    for g_ in a.group_from:
+        s_, sep_, d_ = g_.partition('=')
+        if not sep_ or not s_ or not os.path.isdir(d_):
+            ap.error(f'--group-from {g_}: SRC=DIR, DIR an existing group directory')
+        group_from[s_] = d_
+    if (a.ends_only or group_from) and a.src is not None:
+        ap.error('--ends-only and --group-from are the group path\'s: not with --src')
     if a.src is None:
         sys.exit(cli_exit(route_buses(a.board, a.out, buses, a.k, a.rounds, a.inproc, json_out=a.json_out,
-                                      feedback_rounds=a.feedback_rounds, pack=a.pack, **sizes)[0], a.out))
+                                      feedback_rounds=a.feedback_rounds, pack=a.pack, ends_only=a.ends_only,
+                                      group_from=group_from, **sizes)[0], a.out))
     sys.exit(cli_exit(route_bus(a.board, a.out, a.src, a.dest, a.k, a.rounds, a.inproc, json_out=a.json_out,
                                 feedback_rounds=a.feedback_rounds, pack=a.pack, **sizes)[0], a.out))
 

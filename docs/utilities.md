@@ -2947,6 +2947,20 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    boards, where the pour is an outer layer the signals share. Rails are the nets
    `list_nets.find_power_nets` names, and nets carrying power pins
    (`power_in`/`power_out`) of two or more parts that are not a diff pair.
+2''. **The planes round the bus step's ends** (with the bus step): the step's ENDS
+   are found alone on the poured board (`route_bus --ends-only`: each group's
+   teeth, vias at the balls, ways out of the arrays and berths, nothing laid past
+   them; the summary names each group's directory and the ends' own worth) and
+   graded by the step's real-fill audit (`route_bus.plane_balls_grade`). The
+   planes are then poured again round that copper (`--keep-copper`), in turn: as
+   they are; seeded (`--via-place`) at the ends' via of each ball still off its
+   pour; and the nets of the balls still off their pour poured LOCAL on a spare
+   layer -- each kept only where it joins more balls. A kept pour is made on the
+   board the planes step started from and the ends found again there, at most
+   twice; the best round (what must not be, balls lost plus supply balls left
+   unserved, balls not joined, the ends' cost) is kept and its ends handed to the
+   bus step as found (`route_bus --group-from SRC=DIR`), which lays them without
+   capturing or solving them again (`autoroute.repour_after_ends`).
 2a. **Buses (experimental, with `--bus-step`)**: the default is
    `routing_defaults.BUS_STEP`, which main ships off and the Autorouter tab's
    *Bus step* box reads too. Off, every array is fanned out as in step 3. On,

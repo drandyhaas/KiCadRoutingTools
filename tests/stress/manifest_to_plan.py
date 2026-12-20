@@ -607,7 +607,11 @@ IGNORE_FLAGS = {'--output', '--summary-json', '--schematic-dir', '--report',
                 # route_bus.py's: it changes only --find's printed line (which
                 # buses the plan skill plans the step for); a route of the
                 # buses reads nothing from it.
-                '--bus-step', '--no-bus-step'}
+                '--bus-step', '--no-bus-step',
+                # route_bus.py's --group-from SRC=DIR: the ends autoroute's
+                # planes step found on this very board, laid as found -- a GUI
+                # bus step finds the same ends itself, on the same board.
+                '--group-from'}
 
 # Per-tool flag renames: bga_fanout calls the trace width --width (routed to the
 # Basic-tab track_width, which BGA fanout reads). qfn_fanout also uses --width
@@ -695,6 +699,9 @@ TOOL_REFUSED_FLAGS = {
                   'a chain\'s bus step names its buses with --bus'),
         '--dest': ('goes with --src: one bus by itself (a debugging aid); a '
                    'chain\'s bus step names its buses with --bus'),
+        '--ends-only': ('finds each group\'s ends alone and routes nothing (autoroute\'s '
+                        'planes step reads them before its bus step); converting it would ROUTE '
+                        'the buses'),
     },
     # The QFN panel's lattice option has no control for these (its partners,
     # escalation and cap room are the ones it shows): a step without them
