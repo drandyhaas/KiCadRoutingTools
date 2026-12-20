@@ -47,6 +47,19 @@ if _ROOT_DIR not in sys.path:
     sys.path.insert(0, _ROOT_DIR)
 if _PLUGIN_DIR not in sys.path:
     sys.path.insert(0, _PLUGIN_DIR)
+# ...and the #522 layout's engine and its siblings, as routing_dialog adds
+# them: the entry reads the board (`kicad_parser`, in py_router/) BEFORE it
+# imports the dialog, so without them a plugin KiCad launched died on
+# `No module named 'kicad_parser'` before any window opened (measured in
+# KiCad 11.0.0-rc1's GUI; the gates never saw it, as they set their own
+# path). The isdir() guards keep a flat layout working.
+_ENGINE_DIR = os.path.join(_ROOT_DIR, "py_router")
+if os.path.isdir(_ENGINE_DIR) and _ENGINE_DIR not in sys.path:
+    sys.path.insert(0, _ENGINE_DIR)
+for _sib in ("py_placer", "py_tools"):
+    _d = os.path.join(_ROOT_DIR, _sib)
+    if os.path.isdir(_d) and _d not in sys.path:
+        sys.path.append(_d)
 
 
 _LOG_PATH = os.path.expanduser("~/.kicad_routing_tools.log")
