@@ -14,8 +14,13 @@ the same step as a plan through the REAL headless dialog and plan executor
 (widths included: 0.3 mm inside the courtyard, 0.2 mm outside) must be the
 same, and check_drc must be clean.
 
-Needs KiCad's python (pcbnew + wx); re-execs into it automatically, and
-exits 77 when no interpreter on this machine has both.
+ipc-migration: the dialog reaches the board through kicad_ipc_adapter, and
+run_plan.py (headless_plan) points it at tests/gui_parity/fake_ipc_board (the
+board FILE, commits flushed back), so the GUI leg's "board file beside the
+live board" is that file itself, and the leg needs wx + kipy, not pcbnew.
+Main's gate re-exec'd into a python with pcbnew + wx; here it re-execs into
+one with wx + kipy (headless_plan.reexec_into_kicad, the one run_plan.py
+uses), and exits 77 when there is none.
 
     python3 tests/gui_parity/test_dru_courtyard_rule_gui.py
 """
@@ -32,25 +37,6 @@ REPO = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(REPO, 'py_router'))
 sys.path.insert(0, os.path.join(REPO, 'tests'))
 FAILS = []
-
-
-def _reexec_into_kicad():
-    """Run this gate under KiCad's own python (pcbnew + wx), found the way
-    the other gates find it (`kicad_exact_fill.kicad_python_candidates`);
-    exit 77 when there is none."""
-    from kicad_exact_fill import kicad_python_candidates
-    for cand in kicad_python_candidates():
-        if cand == sys.executable or not os.path.exists(cand):
-            continue
-        if subprocess.run([cand, '-c', 'import pcbnew, wx'],
-                          capture_output=True).returncode == 0:
-            argv = [cand, os.path.abspath(__file__)] + sys.argv[1:]
-            if os.name == 'nt':
-                # os.execv re-splits argv on spaces on Windows ("Program Files")
-                sys.exit(subprocess.run(argv).returncode)
-            os.execv(cand, argv)
-    print("SKIP: needs KiCad's python (pcbnew + wx); none found")
-    sys.exit(77)
 
 
 def ok(cond, msg):
@@ -86,11 +72,11 @@ def copper(path):
 
 
 def main():
-    try:
-        import pcbnew  # noqa: F401
-        import wx      # noqa: F401
-    except ImportError:
-        _reexec_into_kicad()
+    import headless_plan
+    if not headless_plan.have_kicad_python():
+        headless_plan.reexec_into_kicad(__file__)
+        print(f"SKIP: needs a python with wx + kipy ({headless_plan.PLUGIN_IMPORTS})")
+        return 77
     import test_dru_courtyard_rule_routing as synth
     py = [sys.executable, '-X', 'utf8']
     with tempfile.TemporaryDirectory() as td:

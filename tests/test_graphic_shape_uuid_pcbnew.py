@@ -15,9 +15,9 @@ between two pads of different nets, each edge touching one, was lifted edge by
 edge for each pad's net, and the GUI's router could lay a via of one of them
 beside the polygon where the CLI's could not.
 
-In KiCad's bundled python, one board -- a polygon bridging two pads of two nets,
-a polygon over one pad's edge, a polygon covering one pad and touching another,
-and a board-level polygon -- is read by both paths, and:
+One board -- a polygon bridging two pads of two nets, a polygon over one pad's
+edge, a polygon covering one pad and touching another, and a board-level
+polygon -- is read by both paths, and:
 
   1. both paths read the same copper pieces;
   2. every live piece carries its shape's uuid, the text path's;
@@ -27,14 +27,25 @@ and a board-level polygon -- is read by both paths, and:
   5. the bridging pieces (graphic_bridges) and the forced pad windows
      (forced_pad_windows, with the pieces along each) are the same.
 
-Exits 77 (SKIP) only when KiCad's bundled python cannot be found.
+ipc-migration: the live path here is the KIPY builder
+(`kicad_parser.build_pcb_data_from_board` over a kipy board, whose copper
+graphics come from `kipy_graphic_copper`), not main's pcbnew one, so the
+live board is the same board built by hand from REAL kipy objects
+(tests/gui_parity/kipy_hand_board.py, as tests/test_1279_kipy_builder_parity.py
+builds its own), each polygon carrying the uuid its text block carries, and
+the builder runs with the adapter naming the text file as the open document.
+It runs in-process under any python with kipy, else re-execs into KiCad's
+(headless_plan.reexec_into_kicad), and exits 77 (SKIP) only when there is
+none. NOT COVERED: that a live KiCad hands a footprint's shape over IPC with
+the uuid its file carries (nothing here talks to KiCad).
 
     python3 tests/test_graphic_shape_uuid_pcbnew.py
 """
+import contextlib
+import io
 import json
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 import uuid
@@ -43,66 +54,82 @@ TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TESTS_DIR)
 sys.path.insert(0, TESTS_DIR)
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))
+sys.path.insert(0, os.path.join(TESTS_DIR, 'gui_parity'))
 
 from run_utils import evidence  # noqa: E402
-from kicad_exact_fill import find_kicad_python  # noqa: E402
 
 RUN_ALL_TIMEOUT = 300
 SKIP_EXIT = 77
 
+TWO_PADS = (('1', (-2, 0), (2.5, 1.8), 1, 'A'), ('2', (2, 0), (2.5, 1.8), 2, 'B'))
+#: (ref, x, y, polygon (x0, y0, x1, y1) in the part's frame, pads, stroke)
+PARTS = (('U1', 105, 105, (-0.9, -0.5, 0.9, 0.5), TWO_PADS, 0.1),
+         ('U2', 115, 105, (-0.9, -0.5, 0.6, 0.5), TWO_PADS, 0.1),
+         ('U3', 105, 115, (-0.25, -0.25, 2.55, 2.0),
+          (('1', (0, 0), (0.5, 0.5), 1, 'A'), ('2', (2.1, -0.2), (0.9, 0.5), 2, 'B')), 0))
+BOARD_POLY = ((120, 112), (124, 112), (124, 116), (120, 116))
+EDGE = (((98, 100), (128, 100)), ((128, 100), (128, 120)),
+        ((128, 120), (98, 120)), ((98, 120), (98, 100)))
 
-def board_text():
+
+def _rect(x0, y0, x1, y1):
+    return ((x0, y0), (x1, y0), (x1, y1), (x0, y1))
+
+
+def board_text(shape_uuid):
     """Three parts and a board-level polygon on F.Cu. U1: pads 1 (net A) and 2
     (net B) 4 mm apart, a filled polygon over both pads' inner edges, no one
     edge touching both. U2: the same pads, the polygon over pad 1's edge alone.
     U3: pad 1 (net A) wholly under a filled polygon that also covers part of
-    pad 2 (net B)."""
+    pad 2 (net B). `shape_uuid`: {ref or 'board': the polygon's uuid}, shared
+    with the kipy board."""
     U = lambda: str(uuid.uuid4())  # noqa: E731
 
     def part(ref, x, y, poly, pads, stroke):
-        x0, y0, x1, y1 = poly
+        pts = ' '.join(f'(xy {px} {py})' for px, py in _rect(*poly))
         out = [f'\t(footprint "synth:P" (layer "F.Cu") (uuid "{U()}") (at {x} {y})',
                f'\t\t(property "Reference" "{ref}" (at 0 -2.5 0) (layer "F.SilkS") (uuid "{U()}") '
                '(effects (font (size 0.5 0.5) (thickness 0.08))))',
-               f'\t\t(fp_poly (pts (xy {x0} {y0}) (xy {x1} {y0}) (xy {x1} {y1}) (xy {x0} {y1})) '
-               f'(stroke (width {stroke}) (type solid)) (fill yes) (layer "F.Cu") (uuid "{U()}"))']
+               f'\t\t(fp_poly (pts {pts}) '
+               f'(stroke (width {stroke}) (type solid)) (fill yes) (layer "F.Cu") (uuid "{shape_uuid[ref]}"))']
         for num, (px, py), (sx, sy), nid, net in pads:
             out.append(f'\t\t(pad "{num}" smd rect (at {px} {py}) (size {sx} {sy}) '
                        f'(layers "F.Cu" "F.Mask") (net {nid} "{net}") (uuid "{U()}"))')
         return out + ['\t)']
 
-    two_pads = (('1', (-2, 0), (2.5, 1.8), 1, 'A'), ('2', (2, 0), (2.5, 1.8), 2, 'B'))
     L = ['(kicad_pcb', '\t(version 20241229)', '\t(generator "pcbnew")', '\t(generator_version "9.0")',
          '\t(general (thickness 1.6) (legacy_teardrops no))', '\t(paper "A4")',
          '\t(layers (0 "F.Cu" signal) (2 "B.Cu" signal) (5 "F.SilkS" user) (1 "F.Mask" user) '
          '(3 "B.Mask" user) (25 "Edge.Cuts" user))',
          '\t(setup (pad_to_mask_clearance 0))', '\t(net 0 "")', '\t(net 1 "A")', '\t(net 2 "B")']
-    L += part('U1', 105, 105, (-0.9, -0.5, 0.9, 0.5), two_pads, 0.1)
-    L += part('U2', 115, 105, (-0.9, -0.5, 0.6, 0.5), two_pads, 0.1)
-    L += part('U3', 105, 115, (-0.25, -0.25, 2.55, 2.0),
-              (('1', (0, 0), (0.5, 0.5), 1, 'A'), ('2', (2.1, -0.2), (0.9, 0.5), 2, 'B')), 0)
-    L.append(f'\t(gr_poly (pts (xy 120 112) (xy 124 112) (xy 124 116) (xy 120 116)) '
-             f'(stroke (width 0.1) (type solid)) (fill yes) (layer "F.Cu") (uuid "{U()}"))')
-    for (a, b), (c, d) in (((98, 100), (128, 100)), ((128, 100), (128, 120)),
-                           ((128, 120), (98, 120)), ((98, 120), (98, 100))):
+    for spec in PARTS:
+        L += part(*spec)
+    pts = ' '.join(f'(xy {x} {y})' for x, y in BOARD_POLY)
+    L.append(f'\t(gr_poly (pts {pts}) '
+             f'(stroke (width 0.1) (type solid)) (fill yes) (layer "F.Cu") (uuid "{shape_uuid["board"]}"))')
+    for (a, b), (c, d) in EDGE:
         L.append(f'\t(gr_line (start {a} {b}) (end {c} {d}) (stroke (width 0.1) (type default)) '
                  f'(layer "Edge.Cuts") (uuid "{U()}"))')
     L.append(')')
     return '\n'.join(L) + '\n'
 
 
-#: Runs in KiCad's python: reads the board both ways, prints one RESULT line.
-PROBE = r'''
-import contextlib, io, json, sys
-sys.path.insert(0, sys.argv[1])
-import pcbnew
-import check_drc as CD
-from kicad_parser import parse_kicad_pcb, build_pcb_data_from_board
-
-path = sys.argv[2]
-with contextlib.redirect_stdout(io.StringIO()):
-    text = parse_kicad_pcb(path)
-    live = build_pcb_data_from_board(pcbnew.LoadBoard(path))
+def kipy_board(shape_uuid):
+    """The same board as REAL kipy objects, in the board frame."""
+    import kipy_hand_board as kh
+    bt = kh.bt
+    b = kh.HandBoard(('A', 'B'))
+    for ref, x, y, (x0, y0, x1, y1), pads, stroke in PARTS:
+        fp = b.footprint(ref, (x, y))
+        items = [kh.polygon([(x + px, y + py) for px, py in _rect(x0, y0, x1, y1)],
+                            bt.BL_F_Cu, stroke, True, shape_uuid[ref])]
+        for num, (px, py), size, _nid, net in pads:
+            items.append(kh.smd_pad(num, (x + px, y + py), b.nets[net], bt.PSS_RECTANGLE, size))
+        kh.add_items(fp, items)
+    b.shapes.append(kh.polygon(BOARD_POLY, bt.BL_F_Cu, 0.1, True, shape_uuid['board']))
+    for a, c in EDGE:
+        b.edge_line(a, c)
+    return b
 
 
 def sig(s):
@@ -111,8 +138,9 @@ def sig(s):
 
 
 def read(p):
+    import check_drc as CD
     gs = [s for s in p.segments if getattr(s, 'graphic', False)]
-    name = lambda n: p.nets[n].name if n in p.nets else str(n)
+    name = lambda n: p.nets[n].name if n in p.nets else str(n)  # noqa: E731
     shapes = {}
     for g in gs:
         shapes.setdefault(CD._graphic_shape_key(g) or ('item', id(g)), []).append(sig(g))
@@ -129,32 +157,28 @@ def read(p):
             'windows': windows}
 
 
-print('RESULT ' + json.dumps({'text': read(text), 'live': read(live)}))
-'''
-
-
 def main():
-    kpy = find_kicad_python()
-    if kpy is None:
-        print("SKIP: KiCad's bundled python not found")
+    try:
+        import kipy_hand_board  # noqa: F401
+    except Exception as e:                                       # noqa: BLE001
+        import headless_plan
+        headless_plan.reexec_into_kicad(os.path.abspath(__file__))
+        print(f"SKIP: kipy is not importable ({type(e).__name__}: {e}) and no KiCad python "
+              f"with it was found; install kicad-python, which requirements.txt lists on this branch")
         return SKIP_EXIT
+    from kicad_parser import parse_kicad_pcb
+    import kipy_hand_board as kh
     d = tempfile.mkdtemp(prefix='tgsu_')
     try:
+        shape_uuid = {k: str(uuid.uuid4()) for k in ('U1', 'U2', 'U3', 'board')}
         src = os.path.join(d, 'shapes.kicad_pcb')
         with open(src, 'w', encoding='utf-8', newline='\n') as f:
-            f.write(board_text())
+            f.write(board_text(shape_uuid))
         evidence(src, 'the shapes board')
-        r = subprocess.run([kpy, '-c', PROBE, os.path.join(ROOT, 'py_router'), src],
-                           capture_output=True, text=True, timeout=240)
-        got = None
-        for line in r.stdout.splitlines():
-            if line.startswith('RESULT '):
-                got = json.loads(line[len('RESULT '):])
-        if r.returncode != 0 or not got:
-            print(f'BROKEN TEST: the pcbnew probe gave no result (exit {r.returncode}):\n'
-                  f'{r.stdout[-2000:]}\n{r.stderr[-3000:]}')
-            return 2
-        t, lv = got['text'], got['live']
+        with contextlib.redirect_stdout(io.StringIO()):
+            text = parse_kicad_pcb(src)
+            live = kh.build(kipy_board(shape_uuid), src)
+        t, lv = read(text), read(live)
         fails = []
 
         def ck(name, cond, detail=''):

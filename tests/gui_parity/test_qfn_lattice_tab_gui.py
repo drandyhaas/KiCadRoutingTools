@@ -21,19 +21,37 @@ too large for its pins (0.3 mm clearance and track) so the lattice's escalation 
            move the tab's status line -- the round, the part, the lattice's start and lanes -- and its bar, rising;
            none of them lands in the Log
   apply    the live board, saved, carries the CLI output's copper exactly (tracks and vias to the nm, each via's
-           protection spec), the net class the escalation declared (lattice_rung: its sizes, every net of it), and
-           Board Setup minimums no higher than the CLI's project
+           protection spec), the net class the escalation declared (lattice_rung: its sizes, every net of it) -- in
+           the project and in the dialog's own net classes after the apply's re-sync --, and Board Setup minimums no
+           higher than the CLI's project
   plan     a one-step AI plan -- {"action": "fanout", "kind": "qfn", "params": {"qfn_lattice": true, ...}} -- run by the
            real PlanExecutor: the same command, the step done, the same board
   reset    reset_params_to_defaults turns the option off and its options back to the CLI's omitted flags
 
-Needs KiCad python (wx + pcbnew) for the dialog, and a python the lattice runs under (--python, else
-$KRT_BUS_PYTHON, else KiCad's, else the first python3 on PATH that loads it). Re-execs into KiCad's python like its
-siblings; exits 77 with a SKIP: reason when either is missing -- never 0.
+ipc-migration: the dialog is routing_dialog.RoutingDialog (main's swig_gui), and its live board is
+tests/gui_parity/fake_ipc_board installed on a copy of the bench (kicad_ipc_adapter's board is that file, every commit
+flushed back to it), where main loaded the bench with pcbnew and set pcbnew.GetBoard. So:
+  * "the live board, saved" is the fake board's save_as (the board file with its .kicad_pro), where main called
+    pcbnew.SaveBoard;
+  * the apply goes through result_apply's kipy twin (plan_apply(..., declare_classes=True) / run_apply): the declared
+    lattice_rung class and its patterns are written into the open board's .kicad_pro, not into a live NETCLASS. Main's
+    "live" check read pcbnew's effective net class of each net; its IPC twin here is the dialog's own net classes
+    (PCBData.net_to_class / netclass_params), which the apply's re-sync (_sync_pcb_data_from_board) re-reads from that
+    project -- what the dialog's next step routes the nets at;
+  * the plan arm re-opens the pristine bench at the live board's path (main: pcbnew.LoadBoard of the bench), so the
+    dialog's board file and the adapter's board stay one file;
+  * the bench is still saved once by pcbnew, as on main: not to read it (both fronts here read the text file) but
+    to have it in the format KiCad itself writes -- what a live KiCad's board is -- since only a board of that format
+    can declare a via's Type VII stamps, which the apply arm grades (the synth's own file cannot: the CLI then stamps
+    no via and the gate stops BROKEN). pcbnew is the bench's writer here and nothing else.
+
+Needs a python with wx + kipy for the dialog (KiCad's, with kicad-python) and pcbnew for the bench, and a python the
+lattice runs under (--python, else $KRT_BUS_PYTHON, else this one, else the first python3 on PATH that loads it).
+Re-execs into one with wx + kipy (headless_plan.reexec_into_kicad); exits 77 with a SKIP: reason when any is missing
+-- never 0.
 
     python3 tests/gui_parity/test_qfn_lattice_tab_gui.py [--keep DIR] [--python PY]
 """
-import glob
 import json
 import os
 import shlex
@@ -46,14 +64,6 @@ import time
 os.environ.setdefault('WXSUPPRESS_SIZER_FLAGS_CHECK', '1')
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, os.path.join(REPO, 'py_router'))
-from kicad_locate import path_version_key  # noqa: E402
-del sys.path[0]
-KICAD_PYTHONS = [
-    "/Applications/KiCad/KiCad.app/Contents/Frameworks/Python.framework/Versions/Current/bin/python3",
-    "/usr/bin/python3",
-    *sorted(glob.glob(r"C:\Program Files\KiCad\*\bin\python.exe"), key=path_version_key, reverse=True),
-]
 SCRIPT = os.path.join(REPO, 'awx', 'qfn_lattice.py')
 SYNTH = os.path.join(REPO, 'tests', 'stress', 'qfn_synth', 'synth_qfn.py')
 PART, PARTNER = 'U1', 'J1'
@@ -67,16 +77,6 @@ def check(name, ok, detail=''):
     print(f"  {'PASS' if ok else 'FAIL'}: {name}" + (f" -- {detail}" if detail and not ok else ''), flush=True)
     if not ok:
         FAILS.append(name)
-
-
-def _reexec_into_kicad():
-    for cand in KICAD_PYTHONS:
-        if cand == sys.executable or not os.path.exists(cand):
-            continue
-        if subprocess.run([cand, '-c', 'import pcbnew, wx'], capture_output=True).returncode == 0:
-            sys.exit(subprocess.run([cand, os.path.abspath(__file__)] + sys.argv[1:]).returncode)
-    print("SKIP: no python with pcbnew + wx found (this gate needs KiCad's)")
-    sys.exit(77)
 
 
 def _arg(flag):
@@ -153,15 +153,32 @@ def rules(pro):
     return ((pro.get('board') or {}).get('design_settings') or {}).get('rules') or {}
 
 
+def reopen(src, live):
+    """The bench opened afresh at LIVE: its board file and project siblings copied over whatever LIVE's are (a
+    sibling the bench has not is removed), as a KiCad that re-opens the pristine bench there would hold it."""
+    from copy_board import SIBLING_EXTS
+    shutil.copyfile(src, live)
+    for ext in SIBLING_EXTS:
+        a, b = src[:-len('.kicad_pcb')] + ext, live[:-len('.kicad_pcb')] + ext
+        if os.path.isfile(a):
+            shutil.copyfile(a, b)
+        elif os.path.isfile(b):
+            os.remove(b)
+
+
 def main():
-    try:
-        import wx  # noqa: F401
-        import pcbnew  # noqa: F401
-    except ImportError:
-        _reexec_into_kicad()
-    import pcbnew
-    import wx
     sys.path[:0] = [REPO, os.path.join(REPO, 'py_router'), os.path.join(REPO, 'tests', 'gui_parity')]
+    import headless_plan
+    if not headless_plan.have_kicad_python():
+        headless_plan.reexec_into_kicad(__file__)
+        print(f"SKIP: needs a python with wx + kipy ({headless_plan.PLUGIN_IMPORTS}) for the dialog; none found")
+        return 77
+    import wx
+    try:
+        import pcbnew                               # (the bench's writer only; see the docstring)
+    except ImportError as e:
+        print(f"SKIP: pcbnew writes the bench in KiCad's own format, and this python has none ({e})")
+        return 77
     py = lattice_python()
     if py is None:
         print("SKIP: no python here runs the lattice (its modules must load under it: numpy, shapely, "
@@ -170,10 +187,10 @@ def main():
     print(f"the lattice's python: {py}", flush=True)
     keep = _arg('--keep')
     tmp = keep or tempfile.mkdtemp(prefix='krt_qfn_lattice_gate_')
-    for d in ('in', 'cli', 'gui', 'plan'):
+    for d in ('in', 'cli', 'gui', 'plan', 'live'):
         os.makedirs(os.path.join(tmp, d), exist_ok=True)
 
-    # ---- the bench, saved once by pcbnew: the file the dialog opens and the CLI reads, in one format
+    # ---- the bench, saved once by pcbnew: the file the dialog opens (a copy of it) and the CLI reads
     raw = os.path.join(tmp, 'in', 'raw.kicad_pcb')
     r = subprocess.run([py, SYNTH, raw, '--family', 'q32p5', '--order', 'conn:1', '--seed', '0'],
                        capture_output=True, text=True)
@@ -214,13 +231,16 @@ def main():
     app = wx.App(False)  # noqa: F841
     wx.Log.SetActiveTarget(wx.LogStderr())
     wx.MessageBox = lambda *a, **k: wx.OK
-    board = pcbnew.LoadBoard(src)
-    pcbnew.GetBoard = lambda: board
-    from kicad_parser import build_pcb_data_from_board
-    from kicad_routing_plugin.swig_gui import RoutingDialog
+    # the open board: the bench at its own path, the fake IPC board's file (kicad_ipc_adapter's board)
+    import kicad_parser
+    from fake_ipc_board import install
+    live = os.path.join(tmp, 'live', 'board.kicad_pcb')
+    reopen(src, live)
+    board = install(live)
+    from kicad_routing_plugin.routing_dialog import RoutingDialog
     from kicad_routing_plugin.ai_plan import _select_component
     from wx_pump import run_until
-    dlg = RoutingDialog(None, build_pcb_data_from_board(board), src)
+    dlg = RoutingDialog(None, kicad_parser.build_pcb_data_from_board(board), live)
     try:
         tab = dlg.fanout_tab
         qo = tab.qfn_options
@@ -316,7 +336,8 @@ def main():
               len(argv) > 7 and shape(argv) == shape(cli_argv) and argv[4] == SCRIPT,
               f"tab {argv} cli {cli_argv}")
         check("...on a snapshot in its own work folder, never the open board's file",
-              len(argv) > 7 and os.path.dirname(argv[5]) == tab.lattice_workdir and argv[5] != src, argv[5:7])
+              len(argv) > 7 and os.path.dirname(argv[5]) == tab.lattice_workdir and argv[5] not in (src, live),
+              argv[5:7])
         check("the run exits 0 with its output", tab.lattice_returncode == 0 and os.path.isfile(tab.lattice_output or ''),
               tab.status_text.GetLabel())
         rec = [ln for ln in (open(man, encoding='utf-8').read().splitlines() if os.path.isfile(man) else [])
@@ -342,7 +363,7 @@ def main():
         check("the tab applied its output", bool(stats.get('copper')), tab.status_text.GetLabel())
         check("...removing nothing", (stats.get('copper') or {}).get('removed') == 0, stats.get('copper'))
         saved = os.path.join(tmp, 'gui', 'applied.kicad_pcb')
-        pcbnew.SaveBoard(saved, board)
+        board.save_as(saved)                        # the board file with its project (kipy's save_as)
         s_cu = copper(saved)
         check("the live board, saved, carries the CLI output's copper (tracks, vias, each via's protection)",
               s_cu == cli_cu, f"tracks {sum(s_cu[0].values())}/{sum(cli_cu[0].values())} vias "
@@ -351,17 +372,20 @@ def main():
         s_pro = project(saved)
         check("...the net class the escalation declared, its sizes and every net of it",
               rung_class(s_pro) == cli_cls, f"{rung_class(s_pro)} vs {cli_cls}")
-        ns = board.GetDesignSettings().m_NetSettings
-        eff = {pcbnew.ToMM(ns.GetEffectiveNetClass(n).GetClearance()) for n in sorted(cli_cls[1])[:5]}
-        check("...live: its nets take the class's clearance", eff == {cli_cls[0]['clearance']}, eff)
+        # (IPC: no live NETCLASS -- the dialog's own classes, re-read from the project by the apply's re-sync)
+        pd = dlg.pcb_data
+        eff = {((pd.netclass_params or {}).get((pd.net_to_class or {}).get(n)) or {}).get('clearance')
+               for n in sorted(cli_cls[1])[:5]}
+        check("...the dialog's net classes after the apply: its nets take the class's clearance",
+              eff == {cli_cls[0]['clearance']}, eff)
         high = {k: (rules(s_pro).get(k), v) for k, v in rules(cli_pro).items()
                 if k.startswith('min_') and isinstance(v, (int, float))
                 and isinstance(rules(s_pro).get(k), (int, float)) and rules(s_pro)[k] > v + 1e-6}
         check("...Board Setup minimums no higher than the CLI's project", not high, high)
 
         print("plan", flush=True)
-        board2 = pcbnew.LoadBoard(src)
-        pcbnew.GetBoard = lambda: board2
+        reopen(src, live)                           # the bench re-opened at the open board's path
+        board2 = install(live)
         dlg._sync_pcb_data_from_board()
         from kicad_routing_plugin.ai_plan import PlanExecutor, parse_plan_result, step_label
         steps, errs = parse_plan_result(json.dumps({'steps': [{
@@ -384,7 +408,7 @@ def main():
         check("...it ran the CLI's command", tab.lattice_argv and shape(tab.lattice_argv) == shape(cli_argv),
               f"{tab.lattice_argv}")
         plan_saved = os.path.join(tmp, 'plan', 'applied.kicad_pcb')
-        pcbnew.SaveBoard(plan_saved, board2)
+        board2.save_as(plan_saved)
         check("...and the live board after it carries the CLI output's copper and class",
               copper(plan_saved) == cli_cu and rung_class(project(plan_saved)) == cli_cls)
 

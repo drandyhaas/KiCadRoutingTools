@@ -5,7 +5,7 @@ qfn_fanout's default method is `auto` (qfn_fanout/lattice_method.py, DEFAULT_MET
 with a copper layer between its outer two, the stub fanout on a board without one. The QFN panel has no method
 control, so the tab passes method=None and the engine resolves it, as it resolves the CLI's omitted --method. This gate
 drives the REAL FanoutTab (a headless RoutingDialog; only the apply to the live board is stopped) on a generated
-four-layer QFN bench (tests/stress/qfn_synth/synth_qfn.py, a 0.5 mm QFN-64, saved once by pcbnew so both fronts read
+four-layer QFN bench (tests/stress/qfn_synth/synth_qfn.py, a 0.5 mm QFN-64, copied with its project so both fronts read
 one file) and replays the tab's own captured kwargs through the text-parsed engine:
 
   1. the tab hands the engine no method and the KICAD_QFN_METHOD knob is unset: both fronts take the default
@@ -23,8 +23,15 @@ one file) and replays the tab's own captured kwargs through the text-parsed engi
 
 Its stub-fanout sibling is test_fanout_rotated_gui.py (the stub fanout's local frame on a rotated part).
 
-Needs KiCad python (wx + pcbnew); re-execs into it like its siblings and exits 77 with a SKIP: reason without one.
-About a minute.
+ipc-migration: the dialog is routing_dialog.RoutingDialog (main's swig_gui), and its "live board" is
+tests/gui_parity/fake_ipc_board installed on the bench file (kicad_ipc_adapter's board is that file; PCBData comes
+from the fake board's builder), where main loaded the bench with pcbnew and set pcbnew.GetBoard. Main saved the bench
+once with pcbnew so its two fronts (pcbnew's read, the text parser's) read one file; here both fronts read the text
+file itself, so the bench is copied with its project (copy_board) and no pcbnew is needed. The apply is stopped at
+the engine boundary on both branches, so nothing here depends on the live board's writes.
+
+Needs a python with wx + kipy (KiCad's, with kicad-python); re-execs into it (headless_plan.reexec_into_kicad) and
+exits 77 with a SKIP: reason without one. About a minute.
 
 Run:  python3 tests/gui_parity/test_qfn_lattice_method_gui.py [--keep DIR]
 """
@@ -52,18 +59,6 @@ def check(name, ok, detail=''):
     return bool(ok)
 
 
-def _reexec_into_kicad():
-    sys.path.insert(0, os.path.join(REPO, 'py_router'))
-    from kicad_locate import kicad_python_candidates
-    for cand in kicad_python_candidates():
-        if not cand or cand == sys.executable or not os.path.exists(cand):
-            continue
-        if subprocess.run([cand, '-c', 'import pcbnew, wx'], capture_output=True).returncode == 0:
-            sys.exit(subprocess.run([cand, os.path.abspath(__file__)] + sys.argv[1:]).returncode)
-    print("SKIP: no python with pcbnew + wx found (this gate needs KiCad's)")
-    sys.exit(77)
-
-
 def _arg(flag):
     return sys.argv[sys.argv.index(flag) + 1] if flag in sys.argv else None
 
@@ -78,19 +73,19 @@ def _vias_key(vias):
                    round(v.get('drill') or 0.0, 6)) for v in vias)
 
 
-def run_gui(pcbnew, src, ref):
-    """The GUI front: pcbnew-built PCBData through the REAL FanoutTab; (result, the engine kwargs the tab passed, the
-    part's LAST_PARTS row, whether the worker finished)."""
+def run_gui(src, ref):
+    """The GUI front: the fake IPC board's PCBData through the REAL FanoutTab; (result, the engine kwargs the tab
+    passed, the part's LAST_PARTS row, whether the worker finished)."""
     import qfn_fanout
     from qfn_fanout import lattice_method
-    from kicad_parser import build_pcb_data_from_board
-    from kicad_routing_plugin import swig_gui
+    import kicad_parser
+    from kicad_routing_plugin import routing_dialog
+    from fake_ipc_board import install
     from wx_pump import run_until
 
-    board = pcbnew.LoadBoard(src)
-    pcbnew.GetBoard = lambda: board
-    pcb_data = build_pcb_data_from_board(board)
-    dialog = swig_gui.RoutingDialog(None, pcb_data, src)
+    board = install(src)                            # kicad_ipc_adapter's board is now the bench file
+    pcb_data = kicad_parser.build_pcb_data_from_board(board)
+    dialog = routing_dialog.RoutingDialog(None, pcb_data, src)
     real_engine = qfn_fanout.generate_qfn_fanout
     seen, captured = {}, {}
 
@@ -139,14 +134,14 @@ def run_cli(src, ref, kwargs):
 
 
 def main():
-    try:
-        import wx  # noqa: F401
-        import pcbnew  # noqa: F401
-    except ImportError:
-        _reexec_into_kicad()
-    import pcbnew
-    import wx
     sys.path[:0] = [REPO, os.path.join(REPO, 'py_router'), os.path.join(REPO, 'tests', 'gui_parity')]
+    import headless_plan
+    if not headless_plan.have_kicad_python():
+        headless_plan.reexec_into_kicad(__file__)
+        print(f"SKIP: needs a python with wx + kipy ({headless_plan.PLUGIN_IMPORTS}); none found")
+        return 77
+    import wx
+    from copy_board import copy_board
     import env_knobs
     from qfn_fanout import lattice_method
 
@@ -154,7 +149,7 @@ def main():
     tmp = keep or tempfile.mkdtemp(prefix='krt_qfn_method_gate_')
     os.makedirs(tmp, exist_ok=True)
     try:
-        # ---- the bench, saved once by pcbnew: the file the dialog opens and the CLI reads
+        # ---- the bench, copied with its project: the file the dialog opens and the CLI reads
         raw = os.path.join(tmp, 'raw.kicad_pcb')
         r = subprocess.run([sys.executable, SYNTH, raw, '--family', 'q64p5', '--order', 'shuffle', '--seed', '0',
                             '--fill', '0.5'], capture_output=True, text=True)
@@ -164,9 +159,9 @@ def main():
             spec = json.load(fh)
         ref = spec['ref']
         src = os.path.join(tmp, 'board.kicad_pcb')
-        pcbnew.SaveBoard(src, pcbnew.LoadBoard(raw))
+        copy_board(raw, src)
         if not (os.path.isfile(src) and os.path.isfile(src[:-len('.kicad_pcb')] + '.kicad_pro')):
-            raise AssertionError("BROKEN TEST: the bench was not saved with its project")
+            raise AssertionError("BROKEN TEST: the bench was not copied with its project")
 
         print("1. the default method", flush=True)
         check("the KICAD_QFN_METHOD knob is unset (the gate grades the default)", not env_knobs.QFN_METHOD,
@@ -178,7 +173,7 @@ def main():
         wx.MessageBox = lambda *a, **k: wx.OK
 
         print(f"GUI front: real FanoutTab on the bench's {ref}", flush=True)
-        gui, kwargs, gui_row, done = run_gui(pcbnew, src, ref)
+        gui, kwargs, gui_row, done = run_gui(src, ref)
         check("the tab's worker finished", done, f"not within {RUN_TIMEOUT} s")
         if not check("captured the tab's engine kwargs", bool(kwargs)):
             print(f"\nFAILED: {len(FAILS)} check(s): " + '; '.join(FAILS))
@@ -225,12 +220,12 @@ def main():
 
         print("5. a .kicad_dru clearance rule: both fronts hold it", flush=True)
         src_r = os.path.join(tmp, 'ruled.kicad_pcb')
-        pcbnew.SaveBoard(src_r, pcbnew.LoadBoard(src))
+        copy_board(src, src_r)
         c_ = round(float(spec['clearance']) + float(spec['track']) / 2, 4)
         with open(src_r[:-len('.kicad_pcb')] + '.kicad_dru', 'w') as fh:
             fh.write(f'(version 1)\n(rule "R" (constraint clearance (min {c_}mm)) '
                      f'(condition "A.Type == \'Via\' && B.Type == \'Track\'"))\n')
-        gui_r, kwargs_r, gui_row_r, done_r = run_gui(pcbnew, src_r, ref)
+        gui_r, kwargs_r, gui_row_r, done_r = run_gui(src_r, ref)
         check("the tab's worker finished (ruled board)", done_r, f"not within {RUN_TIMEOUT} s")
         cli_r, cli_row_r, _l = run_cli(src_r, ref, kwargs_r or kwargs)
         for name, row in (('GUI', gui_row_r), ('CLI', cli_row_r)):
