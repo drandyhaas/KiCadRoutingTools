@@ -1,3 +1,111 @@
+b1d8a286b3b2214cc67a2c664742a4547e29fe6a 2026-12-20 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Audit of 5cbbb0015..9416327d7, the v0.24.19 release candidate (origin/main
+9aac81066 + the merges of #2247, #2246, #2248; 258 commits, 168 non-merge),
+and the three fixes it made, to b1d8a286b. macOS, KiCad 10.0.6. Most of the
+range is the bus step (awx/, opt-in, BUS_STEP False), which the GUI reaches
+only as CLI children (Bus tab, Autoroute tab, the lattice child); no awx/ flag
+was added, removed or re-defaulted.
+(A) Flags: route.py --class-track-widths (Route tab box class_track_widths;
+  BOOL_FLAGS; reset False; settings) and --net-priority (Advanced tab Net
+  Priority text, validated with net_ordering.parse_net_priorities before
+  routing as Keep-away is; LIST_FLAGS, space-joined; reset ''; settings);
+  autoroute.py --net-priority (Autoroute tab field -> cli_args, get/set
+  _config, defaults; autoroute is refused by manifest_to_plan); route_planes
+  --thermal-pad-min (Planes tab SpinCtrlDouble thermal_pad_min from
+  PARAM_RANGES; FLAG_PARAMS; reset; settings planes_thermal_pad_min).
+  route_diff --preserve-passing is CLI-only ON PURPOSE (below). route_movie
+  --sound/--voice, judge_seeds --watch-length-groups/--length-groups and the
+  new trial_pair_series.py, trial_power_crossing.py, check_reachability.py
+  are placement/movie tools, refused or no-ops in manifest_to_plan. No
+  default changed (test_cli_defaults_parity: 98 checked, 0 disagree).
+(B) Engine params: batch_route class_track_widths, net_priority (->
+  GridRouteConfig.net_priorities, net_ordering.resolve_net_priorities; read
+  by order_by_priority and rank_blockers); create_plane thermal_pad_min;
+  compute_targets override_floor (#2244): every live writer passes
+  live_min_clearance(board) (Route, Differential and Planes tabs,
+  apply_fix_to_board for the Fanout tab and ai_plan's plan end, and
+  update_live_drc_floors), fix_project_for_output the input
+  project's rules.min_clearance. batch_route_diff_pairs, generate_bga_fanout
+  and generate_qfn_fanout keep their signatures: the custom-rule holds
+  (hold_fanout_nets, custom_track_min, part_region_floors), the AC re-match
+  (ac_rematch.retry_chain, which edits the results both fronts apply) and the
+  oracle's own rules install (oracle_custom_rules; the GUI passes the live
+  board's file as project_from) run inside the engines. Internal only:
+  honour_areas, plane_join_widths rule_w, prune_pour_redundant_tracks
+  channel_margin, trim_net_stub_debris swap_segments, impedance mask_t/
+  mask_er.
+(C) Post-passes: route.py's new end-of-run passes (the plan gives way, the
+  held_open rows, the forced-contact disclosure, area width shortfalls, the
+  finalize-laid snapshots that spare the plane finalize's copper from the
+  pour prune) run inside batch_route, each with its return_results branch
+  on the write model. The one new CLI main() pass is route_diff's
+  --preserve-passing (pair_retry.stage_retry / retry.finish).
+  test_cli_postpass_coverage: 24 registered, 43 in CLI use, 8 CLI-only, 0
+  failures.
+(D) Results data: batch_route adds forced_contacts and area_width_shortfalls
+  to results_data and design_rules.held_open to its summary, each printed by
+  the engine on both fronts (forced_contacts in JSON_SUMMARY_MIN on the
+  CLI). route_diff adds the same shortfalls and held_open, and ac_coupled
+  rows after_match / rematch / pads (the AC chain record carries pads,
+  noted by the engine, persisted by both fronts). qfn_fanout's JSON
+  off_grid_ends now comes from the lattice too (CLI, report only).
+(E) Parse paths: BoardInfo.solder_masks (both paths; on KiCad 10.0.6 the
+  SWIG stackup list is not exposed and both read the file text: identical on
+  five in-repo boards; compare_pcb_data compares it since #2163) and
+  PCBData.copper_groups (both from the file text; test_copper_groups_pcbnew
+  _parity PASS).
+(F) Gaps FIXED (one commit each, each with a test that fails without it):
+  619c1d553: pcbnew_graphic_copper (the live build and the GUI's pre-step
+    re-sync) gave a part's copper pieces no uuid, so check_drc.
+    _graphic_shape_key -- which the router's own-pad lift reads since the
+    two-net shape rule and the forced pad windows -- made every edge of a
+    polygon its own shape on the GUI only: a polygon between two pads of two
+    nets was lifted edge by edge for each net on the GUI and for neither on
+    the CLI. tests/test_graphic_shape_uuid_pcbnew.py 4/10 -> 10/10; four
+    in-repo boards with part copper: uuids and lift equal on both paths.
+  a62247813: area_clearance.part_region_floors cached its answer per (board,
+    part, layers, sizes); the GUI moves a part in its one PCBData in place,
+    so a part fanned out, moved and fanned out again on the Fanout tab read
+    the floors of where it had stood, and a .kicad_dru edited between runs
+    was not read. The key carries the part's pose and the rules file's mtime
+    and size. tests/test_part_region_floors_fresh.py 2/4 -> 4/4.
+  b1d8a286b: forced_pad_windows' memo on the PCBData (holding the pieces it
+    lifts) was not in LIVE_COPPER_MEMOS, so after resync_live_copper the
+    GUI's second step lifted pieces no longer on the board and a covered pad
+    was sealed on the GUI only. Added (via_span's set-aside and the in-run
+    cap move, which drop the same list, now drop it too).
+    tests/test_forced_windows_resync_pcbnew.py 2/4 -> 4/4.
+(G) CLI-only on purpose / known, not fixed:
+  - route_diff --preserve-passing: a CLI file workflow (stages a
+    --force-reroute in separate files, keeps the input on a lost pass, a new
+    open, a DRC or reference-plane regression); refused by manifest_to_plan
+    (TOOL_REFUSED_FLAGS). Its main()-only pass is outside
+    test_cli_postpass_coverage's discovery (pair_retry is not a
+    POSTPASS_MODULES module) and is board-SELECTING, so it fits neither of
+    that gate's lists as written; recommend a one-line entry there if the
+    gate grows a "file workflow" class.
+  - compare_pcb_data does not compare a graphic piece's uuid; adding it would
+    make every pcbnew parse gate guard the shape identity behind F1
+    (recommended after the release, not in it: it grades every existing gate
+    on a new field).
+  - On the live path copper_groups and courtyard outlines are read from the
+    saved file (a courtyard follows the live pose): a group or a side change
+    made in the session and not saved is not seen. oracle_custom_rules reads
+    the saved project beside the live board, so under --escalation board an
+    unsaved in-session floor change is not seen by the oracle's descents.
+    Both low.
+  - Still open from 2026-12-13: power_paths.pads_without_current's cache.
+(H) Gates (this machine): test_manifest_plan_parity PASS (9189 flag-checks,
+  540 manifests, 0 mismatches), test_cli_postpass_coverage PASS,
+  test_cli_defaults_parity PASS, test_copper_groups_pcbnew_parity PASS; the
+  three new tests above; test_908_bridging_shape 31/31,
+  test_1952_drawn_width_graphic, test_dru_region_qfn_lattice,
+  test_dru_region_bus_sizes, test_2078_incremental_rescue_maps,
+  test_1842_via_span_fanout, test_666_cap_move_recheck,
+  test_via_span_consumers PASS. The full run_gui_parity.py sweep was run on
+  another machine on 9416327d7 (before these fixes), not here.
+
+---- previous audit ----
 5cbbb00150f44ea3709f2e3f56b3755643df4713 2026-12-14 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
 Audit of cb6face40..5cbbb0015: origin/main through 4b1aeb931 (the QFN lattice
 merges, the bus step's stub berths, the lattice's .kicad_dru rules) and the
