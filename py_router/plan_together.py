@@ -2139,12 +2139,22 @@ def tap_nets(pcb, tap_ids, mode=1, model_of=None, pieces=False):
         n = np.bincount(f.labels[i[inb], j[inb]].astype(np.int64).reshape(-1))
         return [int(c) for c in np.flatnonzero(n >= 2) if c]
     from plane_fill_model import get_zone_model
+    from geometry_utils import areal_parts
+
+    def outline(ring, holes=()):
+        """a zone's outline as one valid area. A self-crossing outline (a ring through itself, or two lobes meeting
+        at a point) is invalid to shapely: the difference below raised a topology error on it and ended the route
+        step, and buffer(0) keeps only one of its lobes. make_valid keeps every lobe, as KiCad fills them"""
+        g_ = Polygon(ring, [h_ for h_ in holes if len(h_) >= 3])
+        if g_.is_valid:
+            return g_
+        return unary_union(areal_parts(shapely.make_valid(g_)))
     out = collections.defaultdict(list)
     for z in zones:
         if z.net_id not in set(tap_ids):
             continue
-        g = Polygon(z.polygon, [h_ for h_ in (z.holes or ()) if len(h_) >= 3])
-        over = [Polygon(o.polygon) for o in zones if o is not z and o.layer == z.layer and o.net_id != z.net_id
+        g = outline(z.polygon, z.holes or ())
+        over = [outline(o.polygon) for o in zones if o is not z and o.layer == z.layer and o.net_id != z.net_id
                 and (o.priority or 0) > (z.priority or 0)]
         if over:
             g = g.difference(unary_union(over))
