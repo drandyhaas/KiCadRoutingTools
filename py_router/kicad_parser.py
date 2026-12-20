@@ -10851,9 +10851,11 @@ def _item_uuid(item) -> str:
 #: Most self-invalidate on the copper lists' identity, but not all:
 #: `_protection_map_memo` is not keyed at all (KiCad locks and `sense:` holds
 #: decide it), and `_foreign_via_arr_cache` is keyed on the via count and the
-#: TAIL via only, so a via moved in the editor kept its old position. Dropped
-#: like plane_pad_tap's rescue window drops its parent's (#665); each is
-#: rebuilt on first use.
+#: TAIL via only, so a via moved in the editor kept its old position.
+#: `_forced_pad_windows` (check_drc.forced_pad_windows) is not keyed either,
+#: and holds the very part-copper pieces it lifts, which a re-sync replaces.
+#: Dropped like plane_pad_tap's rescue window drops its parent's (#665); each
+#: is rebuilt on first use.
 LIVE_COPPER_MEMOS = (
     '_protection_map_memo', '_locked_net_ids_memo',
     '_foreign_seg_arr_cache', '_foreign_seg_arr_trust', '_foreign_seg_arr_fixed',
@@ -10861,7 +10863,7 @@ LIVE_COPPER_MEMOS = (
     '_foreign_via_arr_cache', '_gopn_cache', '_net_graph_cache',
     '_pourable_anchor_cache', '_tap_spatial_index_cache', '_attach_pts_memo',
     '_blockid_geom_memo', '_via_place_fail_memo', '_rescue_base_cache',
-    '_foreign_art_cols_cache')
+    '_foreign_art_cols_cache', '_forced_pad_windows')
 
 
 def _pcbnew_paste_setup(board, board_info, to_mm) -> None:
