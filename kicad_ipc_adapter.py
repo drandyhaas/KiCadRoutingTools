@@ -62,11 +62,11 @@ def _ensure_kipy():
         from kipy import geometry as geom
     except ImportError as e:
         raise ImportError(
-            "kicad-python (kipy) is not installed. This plugin runs as a "
-            "KiCad 10 IPC plugin and requires the `kicad-python` package. "
-            "If you're running the plugin from KiCad's PCM, KiCad should "
-            "provision a venv automatically. If you're running standalone, "
-            "`pip install kicad-python>=0.7.0`."
+            f"kicad-python (kipy) could not be imported ({e}). This plugin "
+            "runs as a KiCad IPC plugin (KiCad 10 and later) and requires "
+            "the `kicad-python` package. If you're running the plugin from "
+            "KiCad's PCM, KiCad should provision a venv automatically. If "
+            "you're running standalone, `pip install kicad-python>=0.7.0`."
         ) from e
 
     class _Cache:
