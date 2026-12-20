@@ -34,7 +34,7 @@ def _run(board, out, width):
     r = subprocess.run([sys.executable, '-X', 'utf8',
                         os.path.join(ROOT, 'py_router', 'qfn_fanout.py'), board,
                         '-o', out, '-c', 'U2', '-w', str(width),
-                        '--escalation', 'board'],
+                        '--escalation', 'board', '--method', 'stubs'],
                        capture_output=True, text=True, encoding='utf-8',
                        errors='replace', cwd=ROOT)
     widths = sorted({float(w) for w in SEG_W.findall(open(out).read())}) \

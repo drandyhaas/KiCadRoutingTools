@@ -99,11 +99,16 @@ Planes tab: `test_plane_all_layers_parity.py`, `test_plane_layer_costs_gui.py`,
 described below).
 
 Fanout tab and cap placement:
-- `test_fanout_rotated_gui.py` — QFN fanout on a rotated footprint: the only
-  routing consumer of the pad locals the GUI computes.
+- `test_qfn_lattice_method_gui.py` — the QFN fanout's default method (`auto`)
+  on both fronts: the tab passes no method, and on a generated four-layer QFN
+  bench both fronts lay the part's lattice with identical tracks and vias.
+- `test_fanout_rotated_gui.py` — QFN stub fanout on a rotated footprint: the
+  only routing consumer of the pad locals the GUI computes (both legs name the
+  stub fanout through the `KICAD_QFN_METHOD` knob in-process; the lattice reads
+  no local frame).
 - `test_fanout_backside_gui.py` — BGA fanout on a part flipped to B.Cu.
 - `test_fanout_threaded_gui.py` — the escape runs on a worker thread and still
-  applies (#621).
+  applies (#621); run with the stub fanout, seconds on its board.
 - `test_1641_fanout_filter_misses_gui.py` — a selected net with no pad to fan
   out (an interior pad, stub escape) is named in the completion message, and
   a net named with a bus index (`D[3]`) is fanned out by its name.
@@ -188,6 +193,20 @@ step's summary, check_connected, check_drc, the bus copper and locks to the
 nm); Apply, a one-step AI plan `bus` step through the real PlanExecutor, and
 Stop. Needs a python with OR-Tools for the step (`--python`, else
 `$KRT_BUS_PYTHON`, else python3 on PATH); exits 77 without one. About 90 s.
+
+Fanout tab, QFN lattice option (experimental): `test_qfn_lattice_tab_gui.py`
+-- the REAL tab on a generated 32-pin QFN bench with one connector
+(`tests/stress/qfn_synth/synth_qfn.py`), at sizes that make the lattice
+escalate: the option OFF by default (and off, Fanout runs the stub fanout and
+never the lattice); the lattice's python is the Bus tab's Python (KiCad's own
+reported with why it is not ready, where it is not); on, the tab's command
+equals the CLI's argument for argument and is recorded as one REDO_MANIFEST
+line; the live board after Apply carries the CLI output's tracks and vias to
+the nm (each via's Type VII stamp too) and the `lattice_rung` net class its
+escalation declared; a one-step AI plan `fanout` step with `qfn_lattice`
+through the real PlanExecutor; the per-step reset. Needs a python the lattice
+loads under (`--python`, else `$KRT_BUS_PYTHON`, else KiCad's, else python3 on
+PATH); exits 77 without one. About 40 s.
 
 AI Placement tab: `test_placement_apply_locks.py` (below),
 `test_placement_apply_graphics.py` (Apply lays tracks, never the result's

@@ -253,6 +253,8 @@ def step_label(index, step):
     action = step["action"]
     if action == "fanout":
         kind = step.get("kind", "bga").upper()
+        if kind != "BGA" and (step.get("params") or {}).get("qfn_lattice"):
+            kind += " lattice"      # the QFN panel's lattice option (experimental)
         return f"{index}. Fanout {step.get('component')} ({kind})"
     if action == "optimize_caps":
         return f"{index}. Optimize decoupling cap placement"
@@ -982,6 +984,12 @@ def apply_step_params(step, dialog):
                     notes.append(f"ignored non-numeric diff_pair_gap={params['diff_pair_gap']!r}")
         else:
             opts = dialog.fanout_tab.qfn_options
+            # The lattice option is a feature toggle: absent means OFF, so a
+            # stub QFN step (qfn_fanout.py's) never runs as the lattice
+            # whatever an earlier step left ticked.
+            if hasattr(opts, "qfn_lattice"):
+                opts.qfn_lattice.SetValue(bool(params.get("qfn_lattice")))
+                opts.sync_lattice_enables()
             if "extension" in params:
                 try:
                     opts.extension.SetValue(float(params["extension"]))
@@ -1468,6 +1476,9 @@ class PlanExecutor:
         self._fix_drc_pref = None
 
     def start(self):
+        # (no App Nap while the plan runs: app_nap; ended in _finish)
+        from . import app_nap
+        app_nap.hold(self, 'KiCad Routing Tools: AI plan')
         # The plan sequences its own route_planes steps, so the route step's
         # "create planes first?" offer (which jumps to the Planes tab and
         # aborts routing) must not fire during an automated run.
@@ -1607,6 +1618,8 @@ class PlanExecutor:
             self._finish_run(aborted_reason)
         finally:
             restore_fix_drc_preference(self.dialog, self._fix_drc_pref)
+            from . import app_nap
+            app_nap.release(self)
         self.on_finished(self._completed, aborted_reason)
 
     def _finish_run(self, aborted_reason):
@@ -1683,6 +1696,12 @@ class PlanExecutor:
             for index in self.indices[:self._completed]:
                 step = self.steps[index]
                 p = step.get('params') or {}
+                if step.get('action') == 'fanout' and p.get('qfn_lattice'):
+                    # The QFN lattice (awx/qfn_lattice.py) writes no floor of
+                    # its sizes: its output's project is its input's, but for
+                    # the net class an escalation declares, which the tab's
+                    # apply carries onto the board itself.
+                    continue
                 _keys = _FLOOR_KEYS
                 if step.get('action') == 'optimize_caps':
                     # #772: place_fanout_clearance's --board-edge-clearance
@@ -1818,6 +1837,10 @@ class PlanExecutor:
                     persist_power_widths(_pro, consume_power_widths())
                     # #678: the plan's fanout steps' pour-served balls.
                     persist_pour_served_pads(_pro, consume_pour_served_pads())
+                    # the parts the plan's lattice-method fanout steps laid
+                    from protected_nets import (consume_qfn_lattice_parts,
+                                                persist_qfn_lattice_parts)
+                    persist_qfn_lattice_parts(_pro, consume_qfn_lattice_parts())
                     # #1807: the improvement gate's record of the last trade.
                     from improvement_gate import consume_lap_history
                     from protected_nets import persist_lap_history

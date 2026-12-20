@@ -194,6 +194,37 @@ _DEFAULT_NETCLASS = {
 }
 
 
+def live_min_clearance(board):
+    """#2244: the live ``m_MinClearance`` in mm -- the rule
+    ``DesignRules.from_pcbnew`` floors pad/class overrides at, so the
+    ``override_floor`` every live writer hands :func:`compute_targets`.
+    None when it cannot be read or is not positive."""
+    try:
+        v = board.GetDesignSettings().m_MinClearance / 1e6
+    except Exception:                                           # noqa: BLE001
+        return None
+    return float(v) if v > 0 else None
+
+
+def _routed_min_clearance(input_pcb, proj):
+    """#2244: ``rules.min_clearance`` as the step that wrote ``proj`` read it
+    -- its INPUT's project, the one its rule resolver loaded (a routing
+    engine's in-run floor sync may already have lowered the output's copy) --
+    or ``proj``'s own when the input has none. None when undeclared."""
+    src = proj
+    if input_pcb:
+        try:
+            ip = find_project(input_pcb)
+            if os.path.isfile(ip):
+                with open(ip, encoding="utf-8") as f:
+                    src = json.load(f)
+        except (OSError, ValueError):
+            src = proj
+    v = (((src or {}).get("board") or {}).get("design_settings") or {}) \
+        .get("rules", {}).get("min_clearance")
+    return float(v) if isinstance(v, (int, float)) and v > 0 else None
+
+
 def find_project(path: str) -> str:
     """Return the .kicad_pro path for a .kicad_pcb / .kicad_pro / base path."""
     base, ext = os.path.splitext(path)
@@ -1470,27 +1501,26 @@ def size_values_below_authored(pcb_path: str, floors: dict, rules_from: str) -> 
         # #1843: a track_width rule conditioned on a rule area binds a track
         # by where it stands, as check_drc resolves it
         dr.area_index(pcb)
+        # #2178: rules come from the authored project, but the courtyards
+        # and via discs must be those of the board being measured. A
+        # track_width rule bound by a courtyard is read by position too, as
+        # check_drc reads it (#1832).
+        from design_rules import VIA_SIZE_KINDS
+        courtyards = dr.courtyard_index(pcb, pcb_path,
+                                        kinds=VIA_SIZE_KINDS + ('track_width',))
     except Exception as e:  # pragma: no cover - parser is robust, but stay safe
         print(f"warning: could not resolve authored size floors ({e})", file=sys.stderr)
         return {}
+    vias = [(v, dr.via_item(v, courtyards)) for v in pcb.vias]
     objs = {
-        "min_track_width": [(s.width, dr.item_for_net(s.net_id, "track", s.layer), s.layer)
-                            for s in pcb.segments if s.width and s.width > 0
-                            and not getattr(s, "graphic", False)],
-        # #1842: each via as itself, so a micro via is held to the micro via
-        # minimums (#1844) and not counted under the through via's
-        "min_via_diameter": [(v.size, dr.via_item(v), None)
-                             for v in pcb.vias if v.size],
-        "min_via_drill": [(v.drill, dr.via_item(v), None)
-                          for v in pcb.vias if v.drill],
-        # ... and a micro via's ring as itself, so the micro via rule binds it
-        "min_via_annular_width": [((v.size - v.drill) / 2.0,
-                                   dr.via_item(v) if getattr(v, 'via_type', None) == 'micro'
-                                   else dr.item_for_net(v.net_id, "via"), None)
-                                  for v in pcb.vias
+        "min_via_diameter": [(v.size, item, None) for v, item in vias if v.size],
+        "min_via_drill": [(v.drill, item, None) for v, item in vias if v.drill],
+        "min_via_annular_width": [((v.size - v.drill) / 2.0, item, None)
+                                  for v, item in vias
                                   if v.size and v.drill and v.size > v.drill],
     }
-    holes = [(v.drill, dr.item_for_net(v.net_id, "via"), None) for v in pcb.vias
+    # #1842: a micro via has its own drill floor.
+    holes = [(v.drill, item, None) for v, item in vias
              if v.drill and getattr(v, 'via_type', None) != 'micro']
     for fp in pcb.footprints.values():
         for pad in fp.pads:
@@ -1499,7 +1529,7 @@ def size_values_below_authored(pcb_path: str, floors: dict, rules_from: str) -> 
     objs["min_through_hole_diameter"] = holes
     # #1843: each track as itself, so a track_width rule conditioned on a
     # rule area binds it by where it stands, as check_drc resolves it
-    objs["min_track_width"] = [(s.width, dr.track_item(s), s.layer)
+    objs["min_track_width"] = [(s.width, dr.track_item(s, courtyards), s.layer)
                                for s in pcb.segments if s.width and s.width > 0
                                and not getattr(s, "graphic", False)]
     out = {}
@@ -1679,11 +1709,17 @@ def edge_rule_change_label(cur, new, fab_pin):
 
 def compute_targets(clearance=None, hole_clearance=None, hole_to_hole=None,
                     edge_clearance=None, track_width=None, via_diameter=None,
-                    via_drill=None, minima=None, fab_edge=None, copper_holes=True):
+                    via_drill=None, minima=None, fab_edge=None, copper_holes=True,
+                    override_floor=None):
     """Map KiCad rule keys -> target floor (mm) from the routing parameters.
     Each value, when given, becomes a floor; sizes fall back to the board's
     smallest such object (``minima`` from :func:`scan_board_minima`) when the
     param is None. Keys absent from the result => leave that rule alone.
+
+    ``override_floor`` (#2244): the ``rules.min_clearance`` the step's rule
+    resolver floored every pad clearance override at (KiCad floors it there
+    too), or None when the board declared none. The router never laid copper
+    nearer an override than that, so the #530 cap stops at it.
 
     ``copper_holes`` False: the step laid no track or via (a bare pour,
     :func:`plane_fix_kwargs`), so no copper of its own sits at copper
@@ -1720,6 +1756,12 @@ def compute_targets(clearance=None, hole_clearance=None, hole_to_hole=None,
         # part carrying a 2 mil library override turned a requested 0.15 into
         # a 0.0508 mm board (run 25, esp_prog: C1/C3/Q1/Q2/U2 from OLIMEX).
         _ovr = minima.get("min_pad_clearance_override")
+        # #2244: an override below the board's own minimum was never routed
+        # at -- the resolver floors it at that minimum, as KiCad does -- so it
+        # is no reason to lower the board's rule beneath it
+        if _ovr is not None and isinstance(override_floor, (int, float)) \
+                and override_floor > _ovr:
+            _ovr = float(override_floor)
         if _ovr is not None and _ovr > 0 and clearance > _ovr:
             targets["min_clearance"] = round(float(_ovr), 6)
     # Hole/copper clearance: explicit value, else the copper-clearance floor
@@ -3343,12 +3385,16 @@ def apply_fix_to_board(board, *, minima, clearance=None, hole_clearance=None,
         path = board.GetFileName() or ""
     except Exception:                                           # noqa: BLE001
         path = ""
+    # #2244: the live rule the resolver floors overrides at
+    # (DesignRules.from_pcbnew reads m_MinClearance whenever it is set)
+    _mc = live_min_clearance(board)
     targets = compute_targets(clearance=clearance, hole_clearance=hole_clearance,
                               hole_to_hole=hole_to_hole,
                               edge_clearance=edge_clearance,
                               track_width=track_width, via_diameter=via_diameter,
                               via_drill=via_drill, minima=minima or {},
-                              fab_edge=fab_edge_floor(path or None))
+                              fab_edge=fab_edge_floor(path or None),
+                              override_floor=_mc)
     return apply_targets_to_board(board, targets, {},
                                   diff_pair_gap=diff_pair_gap,
                                   diff_pair_width=diff_pair_width,
@@ -3512,7 +3558,8 @@ def fix_project_for_output(output_pcb: str, input_pcb=None, *, clearance=None,
                               track_width=track_width, via_diameter=via_diameter,
                               via_drill=via_drill, minima=minima,
                               fab_edge=fab_edge_floor(output_pcb),
-                              copper_holes=copper_holes)
+                              copper_holes=copper_holes,
+                              override_floor=_routed_min_clearance(input_pcb, proj))
     # #498: a .kicad_dru rule may legally RELAX clearance on its layer, and
     # KiCad's rules.min_clearance is an ABSOLUTE floor that outranks custom
     # rules -- cap the recorded floor at the smallest rule value, or the ruled
@@ -4164,7 +4211,8 @@ def main():
         track_width=args.track_width if args.track_width is not None else _fab['track_width'],
         via_diameter=args.via_size if args.via_size is not None else _fab['via_diameter'],
         via_drill=args.via_drill if args.via_drill is not None else _fab['via_drill'],
-        minima=minima, fab_edge=fab_edge_floor(pcb_path))
+        minima=minima, fab_edge=fab_edge_floor(pcb_path),
+        override_floor=_routed_min_clearance(None, proj))
     # #856: the category plan is opt-in (--relax-severities). An explicit
     # --ignore CAT / --ignore-warnings is its own request and works without it.
     if args.relax_severities:

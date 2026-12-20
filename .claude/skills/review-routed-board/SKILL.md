@@ -309,6 +309,11 @@ How to read it:
   off-target" lengths are the real result: that copper was routed at a width
   assuming a ground that is not there. Some off-target length near via antipads
   and pads is normal; a net that is mostly off-target is a genuine defect.
+  Locate the longest failed interval in the text report. For all intervals
+  see `nets[].gap_runs` in the JSON report. Coordinates are sampled in mm
+  along each track segment. Read the net's `declared_gap_mm` and the report's
+  `gap_source` and `sample_step_mm` before reviewing the fill. The measured
+  gap range is null for missing ground.
 
 ## Step 4: Differential Pair Review
 

@@ -177,6 +177,8 @@ class NetImpedance:
     shipped_ohms: float = 0.0           # length-weighted over `ohms_length_mm`
     ohms_length_mm: float = 0.0         # length the reading covers (a pair: coupled)
 
+    gap_runs: List[dict] = field(default_factory=list)   # #2200, per straight segment
+
     @property
     def ohms_off_pct(self) -> Optional[float]:
         """How far the shipped impedance is off the declared one, %; None
@@ -184,6 +186,13 @@ class NetImpedance:
         if self.declared_ohms <= 0 or self.ohms_length_mm <= 0:
             return None
         return 100.0 * (self.shipped_ohms - self.declared_ohms) / self.declared_ohms
+
+    @property
+    def ohms_off_target(self) -> bool:
+        """A declared impedance outside tolerance or without a reading."""
+        pct = self.ohms_off_pct
+        return self.declared_ohms > 0 and (
+            pct is None or abs(pct) > DECLARED_OHMS_TOLERANCE_PCT)
 
     @property
     def promise_broken(self) -> bool:
@@ -577,6 +586,35 @@ def _sample_points(x1: float, y1: float, x2: float, y2: float,
     return out
 
 
+def _gap_runs(layer, samples, failures):
+    """Group charged intervals [i,i+1) within one segment, in travel order.
+
+    Each entry is either an exemption/pass (None) or the failed sample's
+    kind and measured gap. Missing copper has no numeric gap. Segment
+    boundaries keep bends, unrelated branches and different layers apart.
+    """
+    i = 0
+    while i < len(failures):
+        if failures[i] is None:
+            i += 1
+            continue
+        kind, gap = failures[i]
+        start = i
+        lo = hi = gap
+        i += 1
+        while i < len(failures) and failures[i] and failures[i][0] == kind:
+            value = failures[i][1]
+            if value is not None:
+                lo, hi = min(lo, value), max(hi, value)
+            i += 1
+        yield dict(kind=kind, layer=layer,
+                   start_mm=[round(v, 6) for v in samples[start][:2]],
+                   end_mm=[round(v, 6) for v in samples[i][:2]],
+                   length_mm=round(samples[i][2] - samples[start][2], 8),
+                   min_gap_mm=None if lo is None else round(lo, 6),
+                   max_gap_mm=None if hi is None else round(hi, 6))
+
+
 def measure_side_gap(copper: LayerCopper, x: float, y: float,
                      dx: float, dy: float, half_width: float,
                      max_probe: float, exclude_net: int,
@@ -653,7 +691,8 @@ def _nominal_z0(pcb, layer: str, width: float, coplanar_gap: float = 0.0) -> flo
             return cpwg_z0(width, coplanar_gap, params.dielectric_height,
                            params.copper_thickness, params.dielectric_constant)
         return microstrip_z0(width, params.dielectric_height,
-                             params.copper_thickness, params.dielectric_constant)
+                             params.copper_thickness, params.dielectric_constant,
+                             params.mask_thickness, params.mask_er)
     if is_asymmetric_stripline(params):
         return stripline_z0_asymmetric(width, params.height_above,
                                        params.height_below,
@@ -811,7 +850,8 @@ def analyze_impedance(pcb, net_patterns: Optional[List[str]] = None,
                       board_name: str = "",
                       net_declared_gaps: Optional[Dict[int, float]] = None,
                       fill_source: str = 'auto',
-                      net_declared_ohms: Optional[Dict[int, dict]] = None
+                      net_declared_ohms: Optional[Dict[int, dict]] = None,
+                      *, require_stored_fill: bool = False
                       ) -> BoardImpedanceReport:
     """Walk every routed segment and measure what the pre-route model assumed.
 
@@ -845,6 +885,9 @@ def analyze_impedance(pcb, net_patterns: Optional[List[str]] = None,
             KiCad's fill is read at exact distance; the model to within half
             a cell. The reference-plane continuity check reads the model
             either way.
+        require_stored_fill: For a freshly refilled board. Refuse missing
+            fill data. A pour absent from this fill has no copper, even
+            where the raster model predicts an island.
         net_declared_ohms: Per-net impedance declarations (net_id -> the
             sibling .kicad_pro record: ohms, differential, pair_gap,
             coplanar_gap), auto-read like the gaps. Each such net reports the
@@ -926,6 +969,12 @@ def analyze_impedance(pcb, net_patterns: Optional[List[str]] = None,
                    for nid, _nm in selected)
     islands, source, why = kicad_fill_islands(pcb, fill_source)
     exact_by_layer = _exact_polys_by_layer(pcb, islands)
+    if require_stored_fill:
+        if source != 'stored':
+            raise ValueError('could not read fresh coplanar fill')
+        for z in pour_zones(getattr(pcb, 'zones', None)):
+            if z.net_id and z.polygon:
+                exact_by_layer.setdefault(z.layer, {}).setdefault(z.net_id, [])
     report.gap_source = source
     if source == 'model' and auditing:
         report.notes.append(
@@ -1143,6 +1192,8 @@ def analyze_impedance(pcb, net_patterns: Optional[List[str]] = None,
                 # coplanar gap, that promise is broken over this whole segment.
                 if net_gap > 0:
                     result.length_no_ground_mm += seg_len
+                    result.gap_runs.extend(_gap_runs(
+                        layer, [samples[0], samples[-1]], [('no_ground', None)]))
                 continue
 
             # Probe far enough to tell "gap is wider than promised" from "no
@@ -1166,7 +1217,8 @@ def analyze_impedance(pcb, net_patterns: Optional[List[str]] = None,
                             <= max(seg.start_y, seg.end_y) + reach):
                         halos.append((pd, m, reach))
 
-            for (sx, sy, _) in samples[:n_int]:
+            failures = [None] * n_int if net_gap > 0 else []
+            for i, (sx, sy, _) in enumerate(samples[:n_int]):
                 gap = measure_side_gap(same_layer, sx, sy, dx, dy, half_w,
                                        max_probe, net_id)
                 # Over the net's own pad, or within its pour clearance of it.
@@ -1184,6 +1236,7 @@ def analyze_impedance(pcb, net_patterns: Optional[List[str]] = None,
                             result.length_at_own_pad_mm += per_sample
                         else:
                             result.length_no_ground_mm += per_sample
+                            failures[i] = ('no_ground', None)
                 else:
                     result.gap_samples.append(gap)
                     if net_gap > 0 and \
@@ -1192,6 +1245,7 @@ def analyze_impedance(pcb, net_patterns: Optional[List[str]] = None,
                             result.length_at_own_pad_mm += per_sample
                         else:
                             result.length_gap_wrong_mm += per_sample
+                            failures[i] = ('wrong_gap', gap)
                     if cpwg_applies(gap, h, ratio_limit):
                         result.tight_gap_length_mm += per_sample
                         z0_here = cpwg_z0(seg.width, gap, h,
@@ -1203,6 +1257,7 @@ def analyze_impedance(pcb, net_patterns: Optional[List[str]] = None,
                     z0_weighted += z0_here * per_sample
                     z0_nom_weighted += z0_nom * per_sample
                     weight += per_sample
+            result.gap_runs.extend(_gap_runs(layer, samples, failures))
 
         if weight > 0:
             result.z0_measured = z0_weighted / weight
@@ -1351,6 +1406,11 @@ def format_report(report: BoardImpedanceReport, verbose: bool = False,
                 frac = 100 * bad / n.outer_length_mm if n.outer_length_mm else 0.0
                 lines.append(f"  {n.net_name[:28]:<28} {n.length_no_ground_mm:>10.2f} "
                              f"{n.length_gap_wrong_mm:>14.2f} {frac:>6.1f}%")
+                if n.gap_runs:
+                    run = max(n.gap_runs, key=lambda row: row['length_mm'])
+                    lines.append(f"    longest gap failure {run['kind']} on {run['layer']} "
+                                 f"{run['start_mm']} -> {run['end_mm']} mm "
+                                 f"({run['length_mm']:.4f} mm)")
             if len(ranked) > top:
                 lines.append(f"  ... and {len(ranked) - top} more nets")
         else:
@@ -1365,7 +1425,8 @@ def format_report(report: BoardImpedanceReport, verbose: bool = False,
                      f"{DECLARED_OHMS_TOLERANCE_PCT:g}%) --")
         lines.append(f"  {'net':<28} {'declared':>9} {'shipped':>9} {'off':>8} "
                      f"{'read over mm':>13}")
-        off = 0
+        # --top limits detail rows only. A declare-only label is not a failure.
+        off = sum(n.ohms_off_target for n in held)
         for n in sorted(held, key=lambda n: (-(abs(n.ohms_off_pct)
                                                if n.ohms_off_pct is not None
                                                else 1e9), n.net_name))[:top]:
@@ -1375,12 +1436,10 @@ def format_report(report: BoardImpedanceReport, verbose: bool = False,
                 lines.append(f"  {n.net_name[:28]:<28} {n.declared_ohms:>7.1f}{unit[:1]:<2}"
                              f" {'-':>9} {'-':>8} {0.0:>13.1f}  (nothing to read: "
                              f"{'no coupled length' if n.declared_differential else 'no stackup'})")
-                off += 1
                 continue
-            flag = '  OFF TARGET' if abs(pct) > DECLARED_OHMS_TOLERANCE_PCT else ''
+            flag = '  OFF TARGET' if n.ohms_off_target else ''
             if n.declare_only:
                 flag += '  (declare-only: the project sized it)'
-            off += bool(flag)
             lines.append(f"  {n.net_name[:28]:<28} {n.declared_ohms:>7.1f}{unit[:1]:<2}"
                          f" {n.shipped_ohms:>9.1f} {pct:>+7.1f}% {n.ohms_length_mm:>13.1f}{flag}")
         lines.append(f"  {off} of {len(held)} declared net(s) off target or unread "
@@ -1454,9 +1513,7 @@ def report_to_dict(report: BoardImpedanceReport) -> dict:
             # #1630: disclosure, not in the exit code
             'declared_ohms_tolerance_pct': DECLARED_OHMS_TOLERANCE_PCT,
             'nets_ohms_off_target': sorted(
-                n.net_name for n in report.nets if n.declared_ohms > 0 and (
-                    n.ohms_off_pct is None
-                    or abs(n.ohms_off_pct) > DECLARED_OHMS_TOLERANCE_PCT)),
+                n.net_name for n in report.nets if n.ohms_off_target),
         },
         'nets': [
             {
@@ -1476,6 +1533,7 @@ def report_to_dict(report: BoardImpedanceReport) -> dict:
                 'length_gap_wrong_mm': round(n.length_gap_wrong_mm, 4),
                 'length_at_own_pad_mm': round(n.length_at_own_pad_mm, 4),
                 'declared_gap_mm': n.declared_gap,
+                'gap_runs': n.gap_runs,
                 'promise_broken': n.promise_broken,
                 'z0_nominal': round(n.z0_nominal, 3),
                 'z0_measured': round(n.z0_measured, 3),

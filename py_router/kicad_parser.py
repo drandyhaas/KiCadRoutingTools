@@ -24,7 +24,7 @@ from swig_compat import patch_swig_iterators as _patch_swig_iterators
 # only inside its functions), so importing it here cannot cycle.
 from paste_apertures import PasteAperture, build_paste_apertures, pad_has_copper
 from dataclasses import dataclass, field
-from typing import Dict, List, Sequence, Tuple, Optional
+from typing import Dict, FrozenSet, List, Sequence, Tuple, Optional
 from pathlib import Path
 
 # #795: KiCad's own `__iter__` for GetTracks()/GetDrawings() calls the py2
@@ -1081,6 +1081,12 @@ class BoardInfo:
     copper_layers: List[str]
     board_bounds: Optional[Tuple[float, float, float, float]] = None  # min_x, min_y, max_x, max_y
     stackup: List[StackupLayer] = field(default_factory=list)  # ordered top to bottom
+    # The board's solder masks, {'F.Mask': (thickness mm, epsilon_r), ...}: the
+    # stackup above leaves them out (the via barrel and the drilled thickness
+    # sum it), but a mask over an outer layer lowers that layer's impedance
+    # (impedance.solder_mask_epsilon_eff). A side with no mask, or a mask of
+    # no thickness, is absent.
+    solder_masks: Dict[str, Tuple[float, float]] = field(default_factory=dict)
     # #502: the drilled board thickness in mm (board_thickness_mm): the stackup
     # entries summed, else the declared (general (thickness ...)), else None
     # (unknown -- the drill aspect-ratio floor is then inert).
@@ -1244,6 +1250,14 @@ class PCBData:
     #: tracks and vias by uuid on BOTH parse paths; a branch that cannot be
     #: protected carries its `reason`.
     sense_branches: list = field(default_factory=list)
+    #: The KiCad groups each member item belongs to, by the item's uuid:
+    #: {uuid: frozenset of the names of its group and of every group that
+    #: group is nested in} (`extract_copper_groups`). What a rule's
+    #: `memberOfGroup()` reads of a track or a via, measured on kicad-cli
+    #: 10.0.6: the name matched as a wildcard pattern, an enclosing group's
+    #: name too. Read on BOTH parse paths from the board file's text; empty on
+    #: a board with no group.
+    copper_groups: Dict[str, FrozenSet[str]] = field(default_factory=dict)
 
     def net_tie_exempt_pad_ids(self, net_id: int):
         """id()s of pads whose keep-out copper of `net_id` may IGNORE.
@@ -2802,7 +2816,8 @@ def extract_layers(content: str) -> BoardInfo:
     return BoardInfo(layers=layers, copper_layers=copper_layers, board_bounds=bounds,
                      stackup=stackup, board_outline=(outers[0] if outers else []),
                      board_outlines=outers, board_cutouts=cutouts,
-                     board_thickness=board_thickness_mm(stackup, general_thickness(content)))
+                     board_thickness=board_thickness_mm(stackup, general_thickness(content)),
+                     solder_masks=extract_solder_masks(content))
 
 
 def _layer_table(content: str) -> Tuple[Dict[int, str], List[str]]:
@@ -2985,6 +3000,32 @@ def extract_stackup(content: str) -> List[StackupLayer]:
 
     return stackup
 
+
+
+#: KiCad's own solder-mask epsilon_r, for a mask whose stackup entry declares
+#: none (BOARD_STACKUP's DEFAULT_EPSILON_R_SOLDERMASK).
+DEFAULT_SOLDER_MASK_EPSILON_R = 3.3
+
+
+def extract_solder_masks(content: str) -> Dict[str, Tuple[float, float]]:
+    """The stackup's solder masks: ``{'F.Mask': (thickness, epsilon_r), ...}``.
+
+    Read from the same ``(stackup ...)`` block as `extract_stackup`, which
+    leaves them out. A mask without ``(epsilon_r ...)`` takes KiCad's default
+    `DEFAULT_SOLDER_MASK_EPSILON_R`; one without a thickness is left out.
+    """
+    masks: Dict[str, Tuple[float, float]] = {}
+    span = _stackup_block_span(content)
+    if span is None:
+        return masks
+    text = content[span[0]:span[1]]
+    for m in re.finditer(r'\(layer\s+"([FB]\.Mask)"', text):
+        body = text[m.end():find_matching_paren(text, m.start())]
+        t = _stackup_number(body, 'thickness')
+        if t > 0:
+            er = _stackup_number(body, 'epsilon_r')
+            masks[m.group(1)] = (t, er if er > 0 else DEFAULT_SOLDER_MASK_EPSILON_R)
+    return masks
 
 #: Chord sag at which `board_bounds` reads an Edge.Cuts arc, on both parse paths
 #: (#1700). Coarser than the rings (`EDGE_CHORD_EPS`), so a ring may stand this
@@ -5745,6 +5786,68 @@ def extract_groups(content: str, footprints: Dict[str, 'Footprint']) -> Dict[str
     return out
 
 
+_GROUP_HEAD_RE = re.compile(r'\(group\s+"((?:[^"\\]|\\.)*)"')
+_GROUP_ID_RE = re.compile(r'\((?:uuid|id)\s+"?([0-9a-fA-F-]{36})"?\s*\)')
+_UUID_RE = re.compile(r'"?([0-9a-fA-F-]{36})"?')
+
+
+def extract_copper_groups(content: str) -> Dict[str, FrozenSet[str]]:
+    """KiCad ``(group "name" (uuid ...) (members <uuid> ...))`` blocks as
+    {member uuid: frozenset of group names}: the name of the group that lists
+    the uuid and of every group that group is nested in -- what a rule's
+    `memberOfGroup()` reads of an item, measured on kicad-cli 10.0.6 (a track
+    in a group nested in group X is a member of X). Both dialects: the group's
+    own ``(uuid "...")`` or KiCad 6/7's ``(id ...)``, members quoted or bare.
+
+    Every member is kept, whatever it is (a track, a via, a part, a group);
+    `PCBData.copper_groups` is read by a track's or a via's uuid. {} when the
+    board has no group, the corpus norm."""
+    if '(group' not in content:
+        return {}
+    own: Dict[str, str] = {}             # group uuid -> its name
+    parent: Dict[str, str] = {}          # group uuid -> the group listing it
+    direct: Dict[str, List[str]] = {}    # member uuid -> the groups listing it
+    for m in _GROUP_HEAD_RE.finditer(content):
+        block = content[m.start():find_matching_paren(content, m.start())]
+        mem = re.search(r'\(members\b', block)
+        head = block if mem is None else block[:mem.start()]
+        gid = _GROUP_ID_RE.search(head)
+        if gid is None:
+            continue
+        gid = gid.group(1).lower()
+        own[gid] = m.group(1)
+        if mem is None:
+            continue
+        for u in _UUID_RE.findall(block[mem.start():find_matching_paren(block, mem.start())]):
+            direct.setdefault(u.lower(), []).append(gid)
+    for u, gs in direct.items():
+        for g in gs:
+            if u in own:
+                parent[u] = g
+    out: Dict[str, FrozenSet[str]] = {}
+    for u, gs in direct.items():
+        names = set()
+        for g in gs:
+            seen = set()
+            while g is not None and g not in seen:
+                seen.add(g)
+                names.add(own[g])
+                g = parent.get(g)
+        out[u] = frozenset(names)
+    return out
+
+
+def copper_groups_of(pcb_data, item) -> FrozenSet[str]:
+    """The groups `item` (a Segment or a Via of `pcb_data`) is a member of, by
+    its uuid (`PCBData.copper_groups`); empty for an item of no group, and for
+    copper a run lays (a fresh uuid no group lists)."""
+    cg = getattr(pcb_data, 'copper_groups', None)
+    if not cg:
+        return frozenset()
+    u = getattr(item, 'uuid', '') or ''
+    return cg.get(u.lower(), frozenset()) if u else frozenset()
+
+
 # Every child KiCad's teardrop reader knows (parseTEARDROP_PARAMETERS).
 _TEARDROP_KEYS = frozenset((
     'best_length_ratio', 'max_length', 'best_width_ratio', 'max_width',
@@ -8480,6 +8583,7 @@ def _parse_kicad_pcb(filepath: str, guide_layer: str,
     drop_pad_containing_cutouts(board_info, pads_by_net)
 
     groups = extract_groups(content, footprints)
+    copper_groups = extract_copper_groups(content)
 
     # #962: the paste stencil. The board setup provides the last rung of the
     # margin precedence and the via-protection policy; the apertures come from
@@ -8504,6 +8608,7 @@ def _parse_kicad_pcb(filepath: str, guide_layer: str,
         guide_paths=guide_paths,
         keepout_zones=keepout_zones,
         groups=groups,
+        copper_groups=copper_groups,
         duplicate_references=_dups,
         source_path=os.path.abspath(filepath) if filepath else "",
         paste_apertures=paste_apertures,
@@ -9343,6 +9448,7 @@ def _build_pcb_data_from_board_impl(board, guide_layer: str = "User.1",
         board_bounds=board_bounds,
         stackup=stackup,
         board_thickness=board_thickness_mm(stackup, _general_thickness_kipy()),
+        solder_masks=_extract_solder_masks_kipy(),
         board_outline=board_outline,
         board_outlines=board_outlines,
         board_cutouts=board_cutouts
@@ -9745,14 +9851,18 @@ def _build_pcb_data_from_board_impl(board, guide_layer: str = "User.1",
     # The path through `_ipc_board_path()`: this read called pcbnew's
     # board.GetFileName(), which a kipy board does not have, so it raised and
     # every IPC board came back with no groups.
-    groups = {}
+    groups, copper_groups = {}, {}
     try:
         _bf = _ipc_board_path()
         if _bf:
             with open(_bf, 'r', encoding='utf-8') as f:
-                groups = extract_groups(f.read(), footprints)
+                _btext = f.read()
+            groups = extract_groups(_btext, footprints)
+            # (the groups a track or a via belongs to, from the same text as
+            # parse_kicad_pcb reads them: extract_copper_groups)
+            copper_groups = extract_copper_groups(_btext)
     except Exception:
-        groups = {}
+        groups, copper_groups = {}, {}
 
     # Drop Edge.Cuts contours mis-classified as cutouts (they enclose pads).
     drop_pad_containing_cutouts(board_info, pads_by_net)
@@ -9927,6 +10037,7 @@ def _build_pcb_data_from_board_impl(board, guide_layer: str = "User.1",
         net_id_to_name=net_id_to_name,
         netclass_params=netclass_params,
         net_to_class=net_to_class,
+        copper_groups=copper_groups,
         guide_paths=guide_paths,
         keepout_zones=keepout_zones,
         groups=groups,
@@ -11597,9 +11708,11 @@ def _extract_stackup_kipy(board) -> List[StackupLayer]:
 #: Most self-invalidate on the copper lists' identity, but not all:
 #: `_protection_map_memo` is not keyed at all (KiCad locks and `sense:` holds
 #: decide it), and `_foreign_via_arr_cache` is keyed on the via count and the
-#: TAIL via only, so a via moved in the editor kept its old position. Each is
-#: rebuilt on first use. (main keeps this beside its SWIG builder, which the
-#: port deleted; via_span.py imports it on both branches.)
+#: TAIL via only, so a via moved in the editor kept its old position.
+#: `_forced_pad_windows` (check_drc.forced_pad_windows) is not keyed either,
+#: and holds the very part-copper pieces it lifts, which a re-sync replaces.
+#: Each is rebuilt on first use. (main keeps this beside its SWIG builder,
+#: which the port deleted; via_span.py imports it on both branches.)
 LIVE_COPPER_MEMOS = (
     '_protection_map_memo', '_locked_net_ids_memo',
     '_foreign_seg_arr_cache', '_foreign_seg_arr_trust', '_foreign_seg_arr_fixed',
@@ -11607,7 +11720,7 @@ LIVE_COPPER_MEMOS = (
     '_foreign_via_arr_cache', '_gopn_cache', '_net_graph_cache',
     '_pourable_anchor_cache', '_tap_spatial_index_cache', '_attach_pts_memo',
     '_blockid_geom_memo', '_via_place_fail_memo', '_rescue_base_cache',
-    '_foreign_art_cols_cache')
+    '_foreign_art_cols_cache', '_forced_pad_windows')
 
 
 def _general_thickness_kipy() -> Optional[float]:
@@ -11624,6 +11737,21 @@ def _general_thickness_kipy() -> Optional[float]:
     except Exception:
         pass
     return None
+
+
+def _extract_solder_masks_kipy() -> Dict[str, Tuple[float, float]]:
+    """`extract_solder_masks` for a live kipy board: the stackup's F.Mask /
+    B.Mask, read from the file the adapter names, as this builder reads the
+    stackup itself (`_extract_stackup_kipy`'s file arm) and as main's pcbnew
+    twin falls back to. {} when the file cannot be read."""
+    try:
+        board_file = _ipc_board_path()
+        if board_file:
+            with open(board_file, 'r', encoding='utf-8') as f:
+                return extract_solder_masks(f.read())
+    except Exception:
+        pass
+    return {}
 
 
 def _kipy_enum_name(enum_cls, value) -> str:
@@ -12457,6 +12585,11 @@ def compare_pcb_data(from_board: 'PCBData', from_file: 'PCBData', tolerance: flo
             if abs(vb - vf) > _tol:
                 diffs.append(f"Stackup layer {i} {sb.name!r} {_attr}: "
                              f"board={vb!r} file={vf!r}")
+
+    for _mk in sorted(set(bi_b.solder_masks) | set(bi_f.solder_masks)):
+        mb, mf = bi_b.solder_masks.get(_mk), bi_f.solder_masks.get(_mk)
+        if mb is None or mf is None or any(abs(a - b) > 1e-6 for a, b in zip(mb, mf)):
+            diffs.append(f"Solder mask {_mk}: board={mb} file={mf}")
 
     # --- Compare nets (net 0 = unconnected pseudo-net; one path may list it) ---
     board_net_ids = set(from_board.nets.keys()) - {0}

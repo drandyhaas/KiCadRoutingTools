@@ -12,14 +12,17 @@
    to install the library, and the arrays' fanouts are ordinary rows again.
 3. `bus_step` with a scripted chain: not run without ortools; a failed step,
    a step that laid no copper on its arrays, one refused on the board it hands
-   on (bus_shortfalls: a violation more than the board before it, a bus's
-   process failed or wrote no summary of its nets) and one whose board ranks
+   on (bus_shortfalls: a violation more than the board before it, a summary
+   naming no bus) and one whose board ranks
    below the board before it are not kept and the chain stays on that board;
-   any other step that ranks no lower is kept -- a net of its own (routed or
+   any other step that ranks no lower is kept -- a bus of it that failed (its process exited non-zero, or it wrote no
+   summary) is named and its nets left to the chain, the other buses kept, as the bus step's own chain keeps them;
+   a net of its own (routed or
    put back, its bus's own summary) left open on that board, under its board
    name, is named in the decision (left_open), not refused; a bus's own grade
    line, written before the group's buses are merged, is not read; a ball it
-   reads walled in is said. The command is the plan skill's: the step's
+   reads walled in is said; a net's length rules flagged on that board are not a violation of the step's (the chain
+   without it tunes no length either), a copper violation beside them is. The command is the plan skill's: the step's
    default --rounds (routing_defaults.BUS_ROUNDS), --inproc, the chain's clearance ceiling and track, the bus's via;
    with --board-rules, bus_clearance's clearance and --escalation board, no ceiling.
 3b. `bus_clearance` on a board with a wider net class (flat_hierarchy: Default 0.2, Wide 0.4, four nets in
@@ -34,8 +37,12 @@
    moves only the parts by the ball arrays the chain fanned out (--near; none
    when the bus step served them all, the step skipped), and every step
    after it prices the planes the plan forbids (the bus step's lanes cross
-   them); after a failed bus step every array is fanned out as usual, the
-   decap step moves the parts by every array and the planes stay forbidden.
+   them) and runs with the bus chain's settings (awx_settings.CHAIN_ENV,
+   Chain.env: the bus step itself without them; a later route pass reads them
+   through _later_args; a name the environment sets is kept), said as a
+   decision; after a failed bus step every array is fanned out as usual, the
+   decap step moves the parts by every array, the planes stay forbidden and no
+   step runs with those settings.
 5. `bus_handoff` on real board files: an array with a new track end on one of
    its pads is served, one without is not, and the nets protected after and
    not before are the ones handed on.
@@ -231,10 +238,12 @@ class Scripted(AP.ChainEvents):
         self.fail = set(fail)
         self.grades = grades or {}
         self.last_iterations = 100
+        self.envs = []
 
     def run(self, kind, args, tag, parent=None, hold=False):
         self.end_step()
         self.calls.append((kind, tag, list(args)))
+        self.envs.append((tag, dict(getattr(self, 'env', None) or {})))
         out = None if tag in self.fail else f'{tag}.kicad_pcb'
         s = ({'escaped': 10, 'failed': 0} if kind in ('bga', 'qfn')
              else self.bus_summary if kind == 'bus' else {})
@@ -289,12 +298,12 @@ def test_bus_step():
         expect(args[:2] == ['{IN}', '{OUT}'] and args[2:] == want,
                f"the command is the plan skill's bus step ({args})")
 
-        AP.bus_handoff = lambda before, after, arrays: {'served': [], 'nets': [], 'names': []}
+        AP.bus_handoff = lambda before, after, arrays, summary=None: {'served': [], 'nets': [], 'names': []}
         ch = Scripted()
         h = _quiet(AP.bus_step, ch, _bus_a())
         expect(h is None and ch.cur == 'in', "no copper on its arrays: not kept")
 
-        AP.bus_handoff = lambda before, after, arrays: {'served': ['U3', 'U4'], 'nets': ['D0'],
+        AP.bus_handoff = lambda before, after, arrays, summary=None: {'served': ['U3', 'U4'], 'nets': ['D0'],
                                                         'names': ['D0']}
         ch = Scripted(grades={'in': {'open': 40, 'drc': 0}, 'bus.kicad_pcb': {'open': 41, 'drc': 0}})
         h = _quiet(AP.bus_step, ch, _bus_a())
@@ -303,15 +312,41 @@ def test_bus_step():
         before = {'open': 40, 'drc': 0, 'open_nets': ['D0', 'D1', 'D2', 'GND']}
         for after, summ, what in (
                 ({'open': 20, 'drc': 1, 'open_nets': []}, None, '1 violation(s) more'),
-                ({'open': 20, 'drc': 0, 'open_nets': []}, _bus_summary(g, 3), 'exited 3'),
-                ({'open': 20, 'drc': 0, 'open_nets': []}, _bus_summary(g, 0, '/no/such.json'),
-                 'wrote no summary')):
+                ({'open': 20, 'drc': 0, 'open_nets': []}, {'buses': []}, 'names no bus')):
             ch = Scripted(grades={'in': before, 'bus.kicad_pcb': after}, bus_summary=summ)
             h = _quiet(AP.bus_step, ch, _bus_a())
             why = ch.decisions[-1]['why']
             expect(h is None and ch.cur == 'in' and ch.decisions[-1]['kept'] is False
                    and 'refused on the board it hands on' in why and what in why,
                    f"ranks higher but refused on the board it hands on ({what}): not kept, said ({why[:110]})")
+        # A BUS THAT FAILED -- its process exited non-zero, or it wrote no summary of its nets -- is said, not refused:
+        # route_bus merges only the buses that ended, its nets are the chain's, and the other buses are kept
+        for bad, what in ((dict(_bus_summary(g)['buses'][0], src='J3', dest='U7', exit=1), 'J3->U7 exited 1'),
+                          (dict(_bus_summary(g)['buses'][0], src='J3', dest='U7', summary='/no/such.json'),
+                           'J3->U7 wrote no summary of its nets')):
+            two = {'buses': _bus_summary(g)['buses'] + [bad]}
+            ch = Scripted(grades={'in': before, 'bus.kicad_pcb': {'open': 20, 'drc': 0, 'open_nets': []}},
+                          bus_summary=two)
+            h = _quiet(AP.bus_step, ch, _bus_a())
+            d = ch.decisions[-1]
+            expect(h is not None and ch.cur == 'bus.kicad_pcb' and d['kept'] is True and d.get('failed') == [what]
+                   and what in d['why'] and "the other buses kept" in d['why'],
+                   f"one bus of two failed ({what}): the step kept, the failed bus named and its nets the chain's "
+                   f"({d.get('failed')})")
+        # a net's LENGTH rules flagged on the board it hands on are no violation of the step's: the chain without it
+        # tunes no length either (#2155) -- a copper violation beside them still refuses it
+        ch = Scripted(grades={'in': before, 'bus.kicad_pcb': {'open': 20, 'drc': 7, 'open_nets': [],
+                                                              'drc_by_type': {'length-out-of-range': 5,
+                                                                              'skew-out-of-range': 2}}})
+        h = _quiet(AP.bus_step, ch, _bus_a())
+        expect(h is not None and ch.cur == 'bus.kicad_pcb',
+               "only a net's length rules flagged on the board it hands on (7): kept")
+        ch = Scripted(grades={'in': before, 'bus.kicad_pcb': {'open': 20, 'drc': 8, 'open_nets': [],
+                                                              'drc_by_type': {'length-out-of-range': 7,
+                                                                              'pad-via': 1}}})
+        h = _quiet(AP.bus_step, ch, _bus_a())
+        expect(h is None and '1 violation(s) more' in ch.decisions[-1]['why'],
+               "...a copper violation beside them: refused, counted alone (1)")
         for opens, what in ((['/sheet/D1', 'GND'], '/sheet/D1'), (['D2'], 'D2')):
             ch = Scripted(grades={'in': before, 'bus.kicad_pcb': {'open': 20, 'drc': 0, 'open_nets': opens}})
             h = _quiet(AP.bus_step, ch, _bus_a())
@@ -386,7 +421,7 @@ def test_run_plan():
         handed = []
         AP.route_passes = lambda ch, a__, L_, costs_, *a_, **k_: (handed.append(list(costs_)), (ch, ch.cur, None))[1]
         names = sorted(set(a['globs']) | {'RAM_D13'})
-        AP.bus_handoff = lambda before, after, arrays: {
+        AP.bus_handoff = lambda before, after, arrays, summary=None: {
             'served': ['U3', 'U4'], 'nets': ['RAM_D13'] + pair, 'names': names}
         made_fail = set()
         _quiet(AP.run_plan, 'in', 'out', a, '.', effort_factor=2.0)
@@ -402,6 +437,31 @@ def test_run_plan():
         expect(sel and not {a['globs'][n] for n in pair} & set(sel)
                and len(sel) == len(a['pair_nets']) - 2,
                f"route_diff is not given the pair the bus handed on ({len(sel)} nets)")
+
+        # the bus chain's settings: every step after a kept bus step runs with them, the bus step itself without
+        want = AP.bus_chain_env()
+        env_of = dict(ch.envs)
+        expect(want and env_of.get('bus') == {} and env_of.get('fanout_U1') == want and env_of.get('diffpairs') == want,
+               f"the steps after a kept bus step run with the bus chain's settings, the bus step without ({sorted(want)})")
+        expect([d for d in ch.decisions if d['tag'] == 'bus_chain' and d['kept'] is True
+                and d.get('env') == {k: v for k, v in want.items() if k not in os.environ}],
+               "...said as a decision of the chain's, naming them")
+        # the route passes after a rung's first read them as the environment's (_later_args), a set name kept
+        later = AP._later_args(['--x'], want)
+        expect('--rip-existing-nets' in later and later[later.index('--rip-existing-nets') + 1] == '*'
+               and later[later.index('--max-iterations') + 1] == want['KICAD_AUTOROUTE_LATER_ITERATIONS'],
+               f"a later route pass rips and searches as the bus chain's settings say ({later})")
+        expect(AP._later_args(['--x'], {}) == ['--x'], "...and as given with none")
+        real = saved[0].__new__(saved[0])          # (the real Chain: AP.Chain is the script here)
+        real.env = dict(want)
+        os.environ['KICAD_RESCUE_TRIES_BY_PARTS'] = '0'
+        try:
+            got = real.child_env()
+        finally:
+            del os.environ['KICAD_RESCUE_TRIES_BY_PARTS']
+        expect(got.get('KICAD_PLAN_TOGETHER') == want['KICAD_PLAN_TOGETHER']
+               and got.get('KICAD_RESCUE_TRIES_BY_PARTS') == '0',
+               "a step's environment carries the chain's settings, one the environment sets kept as it is")
 
         # the planes: forbidden in the plan, priced in every step after a kept bus step
         def plane_costs(args):
@@ -425,7 +485,7 @@ def test_run_plan():
 
         # every ball array served by the bus step: no decap step at all, said why
         bgas = [r for r, tool, _p in a['parts'] if tool == 'bga']
-        AP.bus_handoff = lambda before, after, arrays: {'served': bgas, 'nets': ['RAM_D13'] + pair, 'names': names}
+        AP.bus_handoff = lambda before, after, arrays, summary=None: {'served': bgas, 'nets': ['RAM_D13'] + pair, 'names': names}
         _quiet(AP.run_plan, 'in', 'out', a, '.', effort_factor=2.0)
         ch2 = made[-1]
         expect(not [t for _, t, _ in ch2.calls if t == 'decap']
@@ -435,7 +495,7 @@ def test_run_plan():
         # other pins -- the nets the step handed on and every pair's left out (the pair step keeps a pair's two
         # pins side by side; the four-sided fanout splays each its own way)
         qfn = next(r for r, tool, _p in a['parts'] if tool == 'qfn')
-        AP.bus_handoff = lambda before, after, arrays: {
+        AP.bus_handoff = lambda before, after, arrays, summary=None: {
             'served': ['U3', 'U4', qfn], 'nets': ['RAM_D13'] + pair, 'names': names}
         _quiet(AP.run_plan, 'in', 'out', a, '.', effort_factor=2.0)
         ch3 = made[-1]
@@ -450,7 +510,7 @@ def test_run_plan():
         expect(others and not any('!' + AP._glob(n) in fu1 for n in others),
                "...where a part the step did not serve keeps the pairs' pins")
         expect('served' in ch3.skipped.get('fanout_U3', ''), "...and a ball array it served is still not fanned out")
-        AP.bus_handoff = lambda before, after, arrays: {
+        AP.bus_handoff = lambda before, after, arrays, summary=None: {
             'served': ['U3', 'U4'], 'nets': ['RAM_D13'] + pair, 'names': names}
 
         made_fail = {'bus'}
@@ -460,6 +520,8 @@ def test_run_plan():
                f"after a failed bus step every array is fanned out ({tags})")
         decap = next((args for kind, t, args in made[-1].calls if t == 'decap'), [])
         expect(decap and '--near' not in decap, "...and the decap step moves the parts by every array, as without one")
+        expect(not any(e for _t, e in made[-1].envs) and not [d for d in made[-1].decisions if d['tag'] == 'bus_chain'],
+               "...and no step runs with the bus chain's settings")
         fan = next(args for kind, t, args in made[-1].calls if t == 'fanout_U1')
         expect(plane_costs(fan) == plan and handed[-1] == plan
                and not [d for d in made[-1].decisions if d['tag'] == 'planes'],

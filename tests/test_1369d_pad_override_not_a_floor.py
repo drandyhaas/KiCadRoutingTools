@@ -14,8 +14,15 @@ The writeback now records the provenance in the kicad_routing_tools records
 escalation resolver reads the board's own minimum while the rule still holds
 the capped value.
 
+Since #2244 the cap stops at the rule the step's resolver floored overrides
+at (KiCad's own floor): an override below the board's minimum was never
+routed at, so on this board (declared 0.15, override 0.0508) the cap holds
+the rule at 0.15 and nothing is recorded. The record path, an override
+ABOVE the board's rule, is row E and tests/test_2244_pad_override_cap_board_floor.py.
+
 Rows:
-  A. a writeback on an override board keeps the #530 cap AND records it
+  A. a writeback on an override board caps the rule at the board's own
+     minimum, never down to an override the resolver floored there
   B. --escalation board reads the board's minimum (0.15), not the override
   C. down a chain: a later step's lower clearance becomes the board's
      minimum; a clearance below the override drops the record
@@ -98,20 +105,19 @@ def test_chain():
     run_utils.evidence(BOARD)
     with tempfile.TemporaryDirectory() as tmp:
         src = stage(tmp, 'in')
-        print('\n-- A. the writeback keeps the cap and records it --')
+        print('\n-- A. the cap stops at the board minimum --')
         check('the input declares min_clearance 0.15',
               near(rules(src).get('min_clearance'), DECLARED),
               rules(src).get('min_clearance'))
         check('...and --escalation board reads 0.15 on it',
               near(board_floor(src), DECLARED), board_floor(src))
         s1 = writeback(src, os.path.join(tmp, 's1.kicad_pcb'), 0.2)
-        check('#530: rules.min_clearance is capped at the pad override',
-              near(rules(s1).get('min_clearance'), OVERRIDE),
+        check('#530/#2244: rules.min_clearance is capped at the board minimum',
+              near(rules(s1).get('min_clearance'), DECLARED),
               rules(s1).get('min_clearance'))
         rec = record(s1)
-        check('the cap is recorded as a pad override',
-              isinstance(rec, dict) and near(rec.get('rule'), OVERRIDE)
-              and near(rec.get('board'), DECLARED), rec)
+        check('no pad-override record: the rule is the board\'s own',
+              rec is None, rec)
 
         print('\n-- B. --escalation board reads the board minimum --')
         check('the board floor is 0.15, not the 0.0508 override',
@@ -119,10 +125,10 @@ def test_chain():
 
         print('\n-- C. down a chain --')
         s2 = writeback(s1, os.path.join(tmp, 's2.kicad_pcb'), 0.12)
-        check('a later step at 0.12: the rule still holds the override',
-              near(rules(s2).get('min_clearance'), OVERRIDE))
-        check('...and the board minimum is now the routed 0.12',
-              near((record(s2) or {}).get('board'), 0.12), record(s2))
+        check('a later step at 0.12: the rule is the routed 0.12',
+              near(rules(s2).get('min_clearance'), 0.12),
+              rules(s2).get('min_clearance'))
+        check('...with no pad-override record', record(s2) is None, record(s2))
         check('...which --escalation board reads',
               near(board_floor(s2), 0.12), board_floor(s2))
         s3 = writeback(s2, os.path.join(tmp, 's3.kicad_pcb'), 0.03)

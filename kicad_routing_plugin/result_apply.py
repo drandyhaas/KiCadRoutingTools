@@ -21,6 +21,12 @@ and the result does not, goes. Item by item:
                     lowered into the live board's project file (only-lower,
                     as every IPC writeback), and the result's
                     `kicad_routing_tools` records
+  net classes       (only when the caller asks: `declare_classes`) a class
+                    the result project puts nets in through its own
+                    netclass_patterns -- the QFN lattice's escalation declares
+                    `lattice_rung` so -- added to the live board's project
+                    file with the result's sizes, or set to them, and its
+                    patterns added
 
 The ipc-migration twin of main's module of the same name, which writes a
 pcbnew BOARD. The contract is the same (`plan_apply` lists, `run_apply`
@@ -568,6 +574,151 @@ def apply_rules(result_path, fix_drc=True, board_path=None):
     return changes
 
 
+# ------------------------------------------------------------ net classes
+
+#: The sizes of a declared class a result project spells, as both projects
+#: spell them (mm).
+_CLASS_SIZES = ('clearance', 'track_width', 'via_diameter', 'via_drill',
+                'diff_pair_width', 'diff_pair_gap', 'diff_pair_via_gap',
+                'microvia_diameter', 'microvia_drill')
+
+
+def result_classes(result_path):
+    """[{'name', 'sizes': {key: mm}, 'patterns': [...]}] for every net class
+    but Default that the result's .kicad_pro puts nets in through its own
+    netclass_patterns entries; [] when it has no project or none."""
+    pro = os.path.splitext(result_path)[0] + '.kicad_pro'
+    try:
+        with open(pro, encoding='utf-8') as fh:
+            ns = (json.load(fh) or {}).get('net_settings') or {}
+    except (OSError, ValueError, AttributeError):
+        return []
+    pats = {}
+    for p in ns.get('netclass_patterns') or []:
+        if isinstance(p, dict) and p.get('netclass') and p.get('pattern'):
+            pats.setdefault(str(p['netclass']), []).append(str(p['pattern']))
+    out = []
+    for nc in ns.get('classes') or []:
+        name = nc.get('name') if isinstance(nc, dict) else None
+        if not name or name == 'Default' or name not in pats:
+            continue
+        out.append({'name': name, 'patterns': pats[name],
+                    'sizes': {k: float(nc[k]) for k in _CLASS_SIZES
+                              if isinstance(nc.get(k), (int, float))}})
+    return out
+
+
+def _live_project_path(board_path=None):
+    """The open board's .kicad_pro path ('' when the board has no path)."""
+    if board_path is None:
+        from kicad_ipc_adapter import get_board_full_path
+        board_path = get_board_full_path()
+    return os.path.splitext(board_path)[0] + '.kicad_pro' if board_path else ''
+
+
+def class_plan(result_path, board_path=None):
+    """[(class row, what changes)] for each result_classes row the open
+    board's PROJECT FILE does not hold yet: the class missing, a size
+    differing, or a pattern not assigning its net to the class. `what` is a
+    short text for the confirmation list. The IPC twin of main's live
+    reader: kipy has no net settings, and every IPC writeback keeps the
+    classes in the project file."""
+    rows = result_classes(result_path)
+    if not rows:
+        return []
+    pro = _live_project_path(board_path)
+    try:
+        with open(pro, encoding='utf-8') as fh:
+            ns = (json.load(fh) or {}).get('net_settings') or {}
+    except (OSError, ValueError, AttributeError):
+        ns = {}
+    have = {c.get('name'): c for c in ns.get('classes') or []
+            if isinstance(c, dict) and c.get('name')}
+    pairs = {(str(p.get('pattern')), str(p.get('netclass')))
+             for p in ns.get('netclass_patterns') or [] if isinstance(p, dict)}
+    out = []
+    for row in rows:
+        name = row['name']
+        if name not in have:
+            out.append((row, f"{name} declared on {len(row['patterns'])} net(s)"))
+            continue
+        live = have[name]
+        resized = [k for k in _CLASS_SIZES if k in row['sizes']
+                   and not (isinstance(live.get(k), (int, float))
+                            and abs(float(live[k]) - row['sizes'][k]) < 1e-9)]
+        missing = [pat for pat in row['patterns'] if (pat, name) not in pairs]
+        if resized or missing:
+            out.append((row, f"{name}" + (f" set to the result's {', '.join(resized)}"
+                                          if resized else '')
+                        + (f"{' and' if resized else ''} put on {len(missing)} more net(s)"
+                           if missing else '')))
+    return out
+
+
+def apply_classes(rows, board_path=None):
+    """Make each class_plan row hold in the open board's project file: the
+    class added when missing (KiCad's other class keys from the Default
+    class), its sizes set to the result's, each of its patterns assigned (an
+    assignment of the same pattern replaced, not doubled), the net settings
+    at version 3 so KiCad reads the patterns. Returns change strings. Into
+    the FILE, as every IPC writeback: KiCad uses it once the project is
+    reloaded (said on the console)."""
+    pro = _live_project_path(board_path)
+    if not rows or not pro or not os.path.isfile(pro):
+        return []
+    import tool_records
+    try:
+        proj = tool_records.load_project(pro)
+    except (OSError, ValueError) as e:
+        print(f"(net class not declared: {e} -- declare it in Board Setup as "
+              f"the result's .kicad_pro has it)")
+        return []
+    from qfn_fanout.lattice_method import exact_net_pattern
+    ns = proj.setdefault('net_settings', {})
+    meta = ns.setdefault('meta', {})
+    if not isinstance(meta.get('version'), int) or meta['version'] < 3:
+        # (KiCad reads netclass_patterns from version 3 on; before it a class
+        # lists its own nets, which become patterns of their own -- as
+        # lattice_method.declare_rung_classes migrates a project)
+        pl = ns.setdefault('netclass_patterns', [])
+        for c in ns.get('classes') or []:
+            if isinstance(c, dict):
+                for net in c.pop('nets', None) or []:
+                    pl.append({'netclass': c.get('name'),
+                               'pattern': exact_net_pattern(net)})
+        meta['version'] = 3
+    classes = ns.setdefault('classes', [])
+    default = next((c for c in classes if isinstance(c, dict)
+                    and c.get('name') == 'Default'), {})
+    changes = []
+    for row, what in rows:
+        name = row['name']
+        nc = next((c for c in classes if isinstance(c, dict)
+                   and c.get('name') == name), None)
+        if nc is None:
+            nc = {k: v for k, v in default.items() if k not in ('name', 'nets')}
+            nc['name'] = name
+            classes.append(nc)
+        nc.update(row['sizes'])
+        pats = row['patterns']
+        ns['netclass_patterns'] = [
+            p for p in ns.get('netclass_patterns') or []
+            if not (isinstance(p, dict) and p.get('pattern') in pats)] \
+            + [{'netclass': name, 'pattern': pat} for pat in pats]
+        changes.append(f"net class {what}")
+    if changes:
+        tool_records.stamp_revision(proj)
+        tmp = pro + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(proj, f, indent=2)
+            f.write('\n')
+        os.replace(tmp, pro)
+        print(f"Apply: {len(changes)} net class change(s) written to {pro}; "
+              f"reload the project so KiCad uses them (the IPC API cannot "
+              f"change them in the live editor)")
+    return changes
+
+
 # -------------------------------------------------------------- the whole
 
 NOTHING_TO_CHANGE = ("Nothing to change: the open board already matches the "
@@ -578,7 +729,7 @@ class ApplyPlan:
     """What Apply will change, computed against the live board as it is now."""
 
     def __init__(self, result_path, result_pcb, moves, outline_skipped,
-                 unreachable, locks, copper, zones, rules, fix_drc=True):
+                 unreachable, locks, copper, zones, rules, fix_drc=True, classes=None):
         self.result_path = result_path
         self.result_pcb = result_pcb
         self.moves = moves
@@ -589,6 +740,7 @@ class ApplyPlan:
         self.zones = zones
         self.rules = rules          # the result's project declares floors
         self.fix_drc = fix_drc      # ... and the dialog may lower the live ones
+        self.classes = classes or []    # class_plan rows (declare_classes only)
 
     @property
     def has_changes(self):
@@ -599,7 +751,8 @@ class ApplyPlan:
         c, z = self.copper or {}, self.zones or {}
         return bool(self.moves or self.locks
                     or c.get('removed') or c.get('tracks_added') or c.get('vias_added')
-                    or z.get('remove') or z.get('add'))
+                    or z.get('remove') or z.get('add')
+                    or (self.classes and self.fix_drc))
 
     def lines(self):
         """The confirmation box's text, one paragraph per kind of change.
@@ -654,6 +807,10 @@ class ApplyPlan:
                            + (", refilled by KiCad after the change (rule areas "
                               "and teardrops are left as they are)"
                               if z['add'] else "") + ".")
+        if self.classes and self.fix_drc:
+            out.append("Net classes: " + "; ".join(what for _r, what in self.classes)
+                       + " (written to the project file; reload the project so "
+                       "KiCad uses them).")
         if self.rules and self.fix_drc:
             # KiCad refills right after the change, at the rules it holds
             # until the project is reloaded.
@@ -672,9 +829,11 @@ class ApplyPlan:
 
 
 def plan_apply(board, result_path, *, copper=True, zones=True, rules=True,
-               fix_drc=True):
+               fix_drc=True, declare_classes=False):
     """An ApplyPlan for making BOARD match the result at RESULT_PATH. FIX_DRC
-    is the dialog's "Fix DRC settings after routing" box (apply_rules)."""
+    is the dialog's "Fix DRC settings after routing" box (apply_rules), which
+    also gates DECLARE_CLASSES: the result project's own classes with their
+    patterns (class_plan), off unless a caller asks for it."""
     from kicad_parser import parse_kicad_pcb
     result_pcb = parse_kicad_pcb(result_path)
     live = live_footprints_by_key(board)
@@ -683,8 +842,10 @@ def plan_apply(board, result_path, *, copper=True, zones=True, rules=True,
     cop = copper_plan(board, result_pcb) if copper else None
     zp = zone_plan(board, result_pcb) if zones else None
     has_rules = rules and any(result_rules(result_path))
+    classes = class_plan(result_path) if declare_classes else []
     return ApplyPlan(result_path, result_pcb, moves, outline_skipped,
-                     unreachable, locks, cop, zp, has_rules, fix_drc=fix_drc)
+                     unreachable, locks, cop, zp, has_rules, fix_drc=fix_drc,
+                     classes=classes)
 
 
 def apply_poses_and_copper(board, result_pcb, moves, locks=(), copper=None,
@@ -730,4 +891,6 @@ def run_apply(board, plan):
             except Exception as e:                              # noqa: BLE001
                 print(f"(zone refill not run: {e}; press B in KiCad to refill)")
     stats['rules'] = apply_rules(plan.result_path, fix_drc=plan.fix_drc)
+    if plan.classes and plan.fix_drc:
+        stats['rules'] += apply_classes(plan.classes)
     return stats

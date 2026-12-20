@@ -97,6 +97,14 @@ def main():
                                 build_pcb_data_like_ipc)
     from kicad_routing_plugin import routing_dialog as swig_gui
 
+    # The threading is this gate's subject, not the method: name the stub
+    # fanout (seconds here) through the knob the engine reads, since the tab has
+    # no method control. The default, auto, lays the part's lattice on this
+    # board's inner layers, minutes a run; test_qfn_lattice_method_gui.py runs
+    # the default through the same worker.
+    import env_knobs
+    env_knobs.QFN_METHOD = 'stubs'
+
     app = wx.App(False)                                          # noqa: F841
     wx.Log.SetActiveTarget(wx.LogStderr())
     _install_fake_board(BOARD)

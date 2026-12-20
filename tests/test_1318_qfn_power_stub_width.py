@@ -102,7 +102,7 @@ def fan(power=None):
     nets = sorted({p.net_name for p in u3.pads if p.net_name and 'GND' not in p.net_name})
     tracks, _v, dropped = generate_qfn_fanout(
         u3, pcb, net_filter=nets, layer='F.Cu', track_width=TW2, clearance=CLR2,
-        grid_step=0.05, escape_method='stub',
+        grid_step=0.05, escape_method='stub', method='stubs',
         power_nets=list(power) if power else None,
         power_nets_widths=[0.25] * len(power) if power else None)
     return pcb, tracks, dropped

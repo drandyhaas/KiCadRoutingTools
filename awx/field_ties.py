@@ -25,6 +25,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PYR = os.path.join(HERE, '..', 'py_router')
@@ -233,6 +234,113 @@ def joined(pcb, p):
                for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y)))
 
 
+def _tie_view(board, bare_nets=()):
+    """the board file `board` as a tie pass reads it, parsed: lay_after's (`bare_nets` a list, maybe empty) without the
+    outer layers' pours of a net poured on an inner layer too, or of `bare_nets` (without_outer_pours); as it stands,
+    every pour read, with `bare_nets` None (_cut_ties' pass: a load is tied to its own island, on whatever layer).
+    Returns (the board, {net id: its tracks}, {net id: its vias}, {net id: its zones})"""
+    from copy_board import copy_board
+    tmp = tempfile.mkdtemp(prefix='field_ties.', dir=os.path.dirname(os.path.abspath(board)))
+    try:
+        view = os.path.join(tmp, 'view.kicad_pcb')
+        with contextlib.redirect_stdout(io.StringIO()):
+            copy_board(board, view)
+        cu = list(_load(view).board_info.copper_layers)
+        if cu and bare_nets is not None:        # (a board that declares no copper layer has no outer pour to leave out)
+            without_outer_pours(view, [cu[0], cu[-1]], bare_nets)
+        pcb = _load(view)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    segs, vias, zones = (collections.defaultdict(list) for _ in range(3))
+    for s in pcb.segments:
+        if not getattr(s, 'graphic', False):
+            segs[s.net_id].append(s)
+    for v in pcb.vias:
+        vias[v.net_id].append(v)
+    for z in pcb.zones or ():
+        zones[z.net_id].append(z)
+    return pcb, segs, vias, zones
+
+
+def _joins(pcb, nid, segs, vias, zones):
+    """{(ref, x, y) of a pad of net `nid`: the ids of its pieces} -- check_connected's test, zones credited, as the
+    grade's open_on reads a net"""
+    import check_connected as _cc
+    ps = [q for q in pcb.nets[nid].pads if q.pad_type != 'np_thru_hole']
+    with contextlib.redirect_stdout(io.StringIO()):
+        r = _cc.check_net_connectivity(nid, segs, vias, ps, zones, pcb_data=pcb)
+    comp = collections.defaultdict(set)
+    for (x, y, _layer, ref), c in (r.get('pad_components') or {}).items():
+        comp[(ref, round(x, 4), round(y, 4))].add(c)
+    return comp
+
+
+def _pad_key(q):
+    return q.component_ref, round(q.global_x, 4), round(q.global_y, 4)
+
+
+def tied_by_copper(board, pads, bare_nets=()):
+    """THE PADS OF `pads` [Pad] THAT COPPER TIES TO THEIR NET on the board file `board`: {(ref, pad number)} -- those
+    one piece (check_connected's test, zones credited, as the grade's open_on reads a net) with a pad of their net that
+    is none of `pads`, on the board as lay_after's pass reads it (_tie_view). A pad some copper of its net merely
+    touches is not tied by it (joined): a take-out of a tie's middle left its end on a test point, and the pad was
+    counted tied; and a pad a via's barrel overlaps off its centre is (route.py laid nothing for it)"""
+    want = {(p.component_ref, p.pad_number) for p in pads}
+    pcb, segs, vias, zones = _tie_view(board, list(bare_nets))
+    out = set()
+    for nid in sorted({p.net_id for p in pads if p.net_id in pcb.nets}):
+        ps = [q for q in pcb.nets[nid].pads if q.pad_type != 'np_thru_hole']
+        comp = _joins(pcb, nid, segs[nid], vias[nid], zones[nid])
+        anchor = {c for q in ps if (q.component_ref, q.pad_number) not in want for c in comp.get(_pad_key(q), ())}
+        out |= {(q.component_ref, q.pad_number) for q in ps
+                if (q.component_ref, q.pad_number) in want and comp.get(_pad_key(q), set()) & anchor}
+    return out
+
+
+def left_joining_nothing(board, tracks, vs, gone, bare_nets=None):
+    """THE COPPER A TAKE-OUT LEFT JOINED TO NOTHING: of the ties `tracks`, `vs` (as _pass returns them) of which the
+    items `gone` (ids) were taken out and the rest stand on the board file `board`, each REMNANT -- what stands of a
+    piece of one net whose copper meets (pieces(): a run's end on another run, a run or a via in a via) and lost some
+    of it to the take-out -- whose copper taken away changes no join among its net's pads, read as the pass that laid
+    the ties reads the board (_tie_view: `bare_nets` as it takes them; check_connected's test). A take-out goes by the span between pads (pieces_of), and of a stub to
+    a test point it took the run from the lane and left the rest standing on the pad, a via and two runs joined to
+    nothing else; a remnant that still joins a pad to its net -- a tie whose run beyond its via was taken out -- stands.
+    Returns the remnants' tracks and vias (the objects given), [] where none"""
+    items = [('s', types.SimpleNamespace(start_x=t['start'][0], start_y=t['start'][1], end_x=t['end'][0],
+                                         end_y=t['end'][1], width=t['width'], layer=t['layer'], net_id=t['net_id'], o=t))
+             for t in tracks] + \
+        [('v', types.SimpleNamespace(x=v['x'], y=v['y'], size=v['size'], net_id=v['net_id'], o=v)) for v in vs]
+    by_pc = collections.defaultdict(list)
+    for _k, o, pc in pieces([o for k, o in items if k == 's'], [o for k, o in items if k == 'v']):
+        by_pc[pc].append(o.o)
+    rest = [[o for o in pc if id(o) not in gone] for pc in by_pc.values()
+            if any(id(o) in gone for o in pc) and any(id(o) not in gone for o in pc)]
+    if not rest:
+        return []
+    pcb, segs, vias, zones = _tie_view(board, bare_nets)
+    r3 = lambda v: round(v, 3)      # noqa: E731
+    out = []
+    for rem in rest:
+        nid = rem[0]['net_id']
+        if nid not in pcb.nets:
+            continue
+        ks = {(t['layer'], r3(t['start'][0]), r3(t['start'][1]), r3(t['end'][0]), r3(t['end'][1]))
+              for t in rem if 'start' in t}
+        kv = {(r3(v['x']), r3(v['y'])) for v in rem if 'x' in v}
+        s_without = [s for s in segs[nid] if (s.layer, r3(s.start_x), r3(s.start_y), r3(s.end_x), r3(s.end_y)) not in ks]
+        v_without = [v for v in vias[nid] if (r3(v.x), r3(v.y)) not in kv]
+
+        def parts(comp):
+            groups = collections.defaultdict(set)
+            for k, cs in comp.items():
+                groups[min(cs)].add(k)
+            return {frozenset(g) for g in groups.values()}
+        if parts(_joins(pcb, nid, segs[nid], vias[nid], zones[nid])) == \
+                parts(_joins(pcb, nid, s_without, v_without, zones[nid])):
+            out += rem
+    return out
+
+
 def _pass(field, nets, pads, wayouts, within=None, outer=False, bare_outer=False, bare_nets=(), together=False,
           local=False):
     """the pass itself: route.py on the nets `nets` (names) of a copy of `field` -- the ways out laid on it, every
@@ -404,8 +512,9 @@ def floors_to_drawn(board, tracks, vias):
 
 def pieces_of(tracks, vs, cut=None):
     """the copper a pass kept (`tracks`, `vs` as _pass returns them) in PIECES: [[its tracks and vias]]. A piece:
-    tracks and vias of one net that share an end -- but not an end `cut(net id, x, y)` names (one on a pad of the
-    net: a rail run pad to pad is a piece a span, and where a span is in the way the span goes, not the rail)"""
+    tracks and vias of one net that share an end -- but not an end `cut(net id, x, y, layer)` names (one on a pad of
+    the net: a rail run pad to pad is a piece a span, and where a span is in the way the span goes, not the rail).
+    `layer`: a track end's layer; None for a via's, whose barrel stands on every layer"""
     items = [('s', t) for t in tracks] + [('v', v) for v in vs]
     par = list(range(len(items)))
 
@@ -417,9 +526,10 @@ def pieces_of(tracks, vs, cut=None):
     node = {}
     for i, (k, o) in enumerate(items):
         ends = [o['start'], o['end']] if k == 's' else [(o['x'], o['y'])]
+        lay = o.get('layer') if k == 's' else None
         for x, y in ends:
             key = (o['net_id'], round(x, 3), round(y, 3))
-            if cut is not None and cut(o['net_id'], x, y):
+            if cut is not None and cut(o['net_id'], x, y, lay):
                 continue
             if key in node:
                 par[find(i)] = find(node[key])
@@ -479,6 +589,8 @@ def relay(board, tracks, vs):
     a = _load(board)
     names = {i: n.name for i, n in a.nets.items()}
     if tracks or vs:
+        # (as planned: every stage that hands copper here planned it at the width its net's rule asks --
+        # route_bus.net_rule_width, route.py's own for _pass -- and nothing is drawn wider than its room)
         with contextlib.redirect_stdout(io.StringIO()):
             add_tracks_and_vias_to_pcb(board, board, tracks, vs, [], net_id_to_name=names)
         ship_vias.stamp(board, 'group ends')
@@ -551,10 +663,13 @@ def way(pcb, pad, box, fills, joined=(), pours=()):
     if os.path.join(HERE, '..', 'py_placer') not in sys.path:
         sys.path.insert(0, os.path.join(HERE, '..', 'py_placer'))
     from placement.reachability import outline_edges, rule_area_keepouts
+    import route_bus as rb
     R = _rules.active()
     none = lambda why: {'tracks': [], 'vs': [], 'why': why}      # noqa: E731
     net, cu = pad.net_id, list(pcb.board_info.copper_layers)
-    h, clr, vsz, vdr, h2h = R.fan_track / 2, R.clearance, R.via_size, R.via_drill, R.hole_to_hole or 0.0
+    # (the track at the width the board's rules ask of its net, room made for it: route_bus.net_rule_width)
+    tw_ = rb.net_rule_width(pcb, net, R.fan_track)
+    h, clr, vsz, vdr, h2h = tw_ / 2, R.clearance, R.via_size, R.via_drill, R.hole_to_hole or 0.0
     EPS = 1e-6
     x0, y0, x1, y1 = box
     g = R.grid
@@ -761,7 +876,7 @@ def way(pcb, pad, box, fills, joined=(), pours=()):
                 if k2 != k and Dl[k2][j][i] >= h - EPS:
                     push(cost + VIA, bends, k2, n, -1, (k, n))
     if end is None:
-        return none(f'no way in its box at track {R.fan_track} via {vsz}/{vdr} clearance {clr}: of '
+        return none(f'no way in its box at track {tw_:g} via {vsz}/{vdr} clearance {clr}: of '
                     f'{int(tgt.sum()) + len(ends)} point(s) to end at the search from the pad reached none '
                     f'({len(best)} point(s) reached on {len({k for k, _n in best})} layer(s))')
 
@@ -788,7 +903,7 @@ def way(pcb, pad, box, fills, joined=(), pours=()):
             if abs(ux * wy - uy * wx) < 1e-9 and ux * wx + uy * wy > 0:
                 t['end'] = b
                 continue
-        tracks.append({'start': a, 'end': b, 'width': R.fan_track, 'layer': cu[ka], 'net_id': net})
+        tracks.append({'start': a, 'end': b, 'width': tw_, 'layer': cu[ka], 'net_id': net})
     return {'tracks': tracks, 'vs': vs, 'length': round(best[end][0] % ACROSS * 1e-6, 4),
             'across': round(best[end][0] // ACROSS * 1e-6, 4), 'why': None}
 
@@ -836,7 +951,7 @@ def ways(board, loads):
             'none': none}
 
 
-def lay_after(board, arrays, log=None, packs=(), lanes=()):
+def lay_after(board, arrays, log=None, packs=(), lanes=(), on_pads=None):
     """THE SUPPLY PADS BENEATH THE ARRAYS TIED BY COPPER ONCE THE LANES ARE LAID, on `board` in place: every pad of
     another part on a poured net inside the pad box of one of `arrays` that no copper of its net joins (joined) --
     a pour of its own layer alone does. Beneath an array that pour is no tie: every via and lane cuts it, and what
@@ -847,8 +962,10 @@ def lay_after(board, arrays, log=None, packs=(), lanes=()):
     The pass is the chain's own (route.py on those pads' nets), on a copy of the board read WITHOUT the pours of its
     outer layers (those of a net poured on an inner layer too), every other net with copper protected, so it rips
     nothing and the lanes stand as laid; of what it lays, the pieces that reach one of those pads are kept. Returns
-    {'pads': those pads, 'tied': the ones the kept copper reaches, 'segments', 'vias', 'tracks', 'vs', 'secs'} --
-    None with no such pad"""
+    {'pads': those pads, 'tied': the ones the kept copper reaches, 'segments', 'vias', 'tracks', 'vs', 'bare_nets': the
+    nets whose outer pours the pass did not read for being a pack's rail, 'secs'} -- None with no such pad.
+    `on_pads`: called with the pads before the pass is run, where there are any (a caller starts there the work that
+    reads the board as it stands, beside the pass)"""
     import time
     t0 = time.time()
     a = _load(board)
@@ -873,11 +990,14 @@ def lay_after(board, arrays, log=None, packs=(), lanes=()):
     pads = pads + rail + stub
     if not pads:
         return None
-    got = _pass(board, {a.nets[p.net_id].name for p in pads}, pads, (), bare_outer=True,
-                bare_nets={a.nets[p.net_id].name for p in rail}, together=bool(stub))
+    if on_pads is not None:
+        on_pads(pads)
+    bare = {a.nets[p.net_id].name for p in rail}
+    got = _pass(board, {a.nets[p.net_id].name for p in pads}, pads, (), bare_outer=True, bare_nets=bare,
+                together=bool(stub))
     if not got['tied'] and got['exit'] and log:
         log(f'  supply ties: the pass ended with exit {got["exit"]} -- ({board[:-len(".kicad_pcb")]}.ties.log)')
-    return dict(got, pads=pads, secs=time.time() - t0)
+    return dict(got, pads=pads, bare_nets=sorted(bare), secs=time.time() - t0)
 
 
 def beneath_nets(pcb, arrays, skip=()):
@@ -925,24 +1045,31 @@ def lay_beneath(board, arrays, skip=(), log=None):
     nets = beneath_nets(a, arrays, skip)
     if not nets:
         return None
+    import route_bus as rb
     R = _rules.active()
-    tw, cl, vsz, vdr = R.fan_track, R.clearance, R.via_size, R.via_drill
+    cl, vsz, vdr = R.clearance, R.via_size, R.via_drill
     layers = list(a.board_info.copper_layers)
     gates = copper_gates.Gates(a)
     ids = {n.name: i for i, n in a.nets.items()}
-    cache = {}
+    cache, tws = {}, {}
+
+    def tw(nid):
+        """the net's track, at the width the board's rules ask of it (route_bus.net_rule_width): room made for it"""
+        if nid not in tws:
+            tws[nid] = rb.net_rule_width(a, nid, R.fan_track)
+        return tws[nid]
 
     def obs(nid, layer):
         if (nid, layer) not in cache:
-            cache[nid, layer] = te.build_obstacles(a, nid, {nid}, layer, margin=cl + tw / 2)
+            cache[nid, layer] = te.build_obstacles(a, nid, {nid}, layer, margin=cl + tw(nid) / 2)
         return cache[nid, layer]
 
     def track_ok(nid, layer, p, q):
-        return obs(nid, layer).seg_clear(p, q) and gates.track_ok(p, q, layer, tw, nid, cl)
+        return obs(nid, layer).seg_clear(p, q) and gates.track_ok(p, q, layer, tw(nid), nid, cl)
 
     def via_ok(nid, q):
         return gates.via_ok(q, vsz, nid, cl) and all(
-            not (obs(nid, L).point_violation(q, pad=vsz / 2 - tw / 2) or [0])[0] for L in layers)
+            not (obs(nid, L).point_violation(q, pad=vsz / 2 - tw(nid) / 2) or [0])[0] for L in layers)
 
     def on_pad(p, q, grow=0.0):
         return abs(q[0] - p.global_x) <= p.size_x / 2 + grow and abs(q[1] - p.global_y) <= p.size_y / 2 + grow
@@ -972,15 +1099,15 @@ def lay_beneath(board, arrays, skip=(), log=None):
                     break
         return sorted(out, key=lambda o: (o[0], o[2]))
 
-    def clash(o1, o2):
-        """two nets' joins nearer than the board's rules let them stand"""
+    def clash(o1, n1, o2, n2):
+        """two nets' joins nearer than the board's rules let them stand, each track at its own net's width"""
         if math.hypot(o1[2][0] - o2[2][0], o1[2][1] - o2[2][1]) < max(vsz + cl, vdr + (R.hole_to_hole or 0.0)) - 1e-9:
             return True
-        for x, y in ((o1, o2), (o2, o1)):
+        for x, y, ny in ((o1, o2, n2), (o2, o1, n1)):
             if any(_on(x[2], types.SimpleNamespace(start_x=u[0], start_y=u[1], end_x=v[0], end_y=v[1]),
-                       vsz / 2 + cl + tw / 2 - 1e-9) for u, v, _L in y[1]):
+                       vsz / 2 + cl + tw(ny) / 2 - 1e-9) for u, v, _L in y[1]):
                 return True
-        return any(L1 == L2 and _seg_gap(u1, v1, u2, v2) < tw + cl - 1e-9
+        return any(L1 == L2 and _seg_gap(u1, v1, u2, v2) < (tw(n1) + tw(n2)) / 2 + cl - 1e-9
                    for u1, v1, L1 in o1[1] for u2, v2, L2 in o2[1])
 
     import types
@@ -1011,11 +1138,11 @@ def lay_beneath(board, arrays, skip=(), log=None):
         if k == len(order) or len(got) + len(order) - k < len(best[0]):
             return
         for o in menu[order[k]]:
-            if not any(clash(o, o2) for _n, o2 in got):
+            if not any(clash(o, ids[order[k]], o2, ids[n2]) for n2, o2 in got):
                 choose(k + 1, got + [(order[k], o)], cost + o[0])
         choose(k + 1, got, cost)
     choose(0, [], 0.0)
-    tracks = [{'start': u, 'end': v, 'width': tw, 'layer': L, 'net_id': ids[name]}
+    tracks = [{'start': u, 'end': v, 'width': tw(ids[name]), 'layer': L, 'net_id': ids[name]}
               for name, o in best[0] for u, v, L in o[1]]
     vs = [{'x': o[2][0], 'y': o[2][1], 'size': vsz, 'drill': vdr, 'layers': [layers[0], layers[-1]],
            'net_id': ids[name]} for name, o in best[0]]
@@ -1032,29 +1159,36 @@ def lay_beneath(board, arrays, skip=(), log=None):
     return out
 
 
-def rails_before(pcb, parts, lanes):
+def rails_before(pcb, parts, lanes, first=()):
     """the pads lay_rails ties: of each PACK -- a part none of `parts` with a pad on one of `lanes` (net names): a
     pull, a termination, a series part a bus's lane ends on, as route_bus._packs reads them -- each surface pad on a
     net poured on none of the pad's own layers (it reaches its pour by a via and nothing else), with another pad,
-    that no copper of its net joins yet (joined)"""
+    that no copper of its net joins yet (joined); and of the pads `first` ['REF.PAD'] -- those a lay before this
+    one taught: the poured nets' pads of a pocket its lanes left with fewer ways out than pads (pocket_ways,
+    route_bus._pocket_ties) -- each that is such a pad too, whatever its part"""
     poured = collections.defaultdict(set)
     for z in pcb.zones or ():
         if z.net_id:
             poured[z.net_id].add(z.layer)
     lanes = set(lanes)
     packs = {p.component_ref for f in pcb.footprints.values() for p in f.pads if p.net_name in lanes} - set(parts)
-    got = []
-    for r in sorted(packs):
-        for p in pcb.footprints[r].pads:
-            n = p.net_id
-            if not n or p.net_name in lanes or not poured.get(n) or p.drill or p.pad_type == 'np_thru_hole' \
-                    or '*.Cu' in p.layers or poured[n] & set(p.layers) or len(pcb.nets[n].pads) < 2 or joined(pcb, p):
-                continue
-            got.append(p)
+
+    def rail(p):
+        n = p.net_id
+        return bool(n) and p.net_name not in lanes and bool(poured.get(n)) and not p.drill \
+            and p.pad_type != 'np_thru_hole' and '*.Cu' not in p.layers and not poured[n] & set(p.layers) \
+            and len(pcb.nets[n].pads) >= 2 and not joined(pcb, p)
+    got = [p for r in sorted(packs) for p in pcb.footprints[r].pads if rail(p)]
+    seen = {id(p) for p in got}
+    for key in sorted(set(first)):
+        r, _dot, num = key.rpartition('.')
+        f = pcb.footprints.get(r)
+        got += [p for p in (f.pads if f is not None and r not in parts else ())
+                if str(p.pad_number) == num and id(p) not in seen and rail(p)]
     return got
 
 
-def lay_rails(board, parts, lanes, log=None):
+def lay_rails(board, parts, lanes, log=None, first=()):
     """THE PACKS' RAIL PADS TIED BEFORE THE LANES, on `board` in place: each pad of rails_before -- a pull-up's supply
     pad, its rail poured on an inner layer alone -- given a dog-bone: a track on its own layer from the pad to a via of
     its net beside it, the via standing on its rail's pour. Tied after the lanes (lay_after), it was too late: a pull
@@ -1062,6 +1196,10 @@ def lay_rails(board, parts, lanes, log=None):
     via place left -- the pass then tied two such pads to EACH OTHER, an island no pour reached, and the rail shipped
     open at both. Laid here, the via is the board's copper to the ends and to every bus's lanes, which go round it,
     and it is handed on with the board.
+    ...AND THE PADS A LAY BEFORE THIS ONE TAUGHT (`first` ['REF.PAD'], rails_before): the poured nets' pads of a
+    pocket the lanes left over-full -- a row of capacitors in one strip of their layer, the lanes of every other
+    layer under the row: with the lanes laid no via of theirs had a place within the strip at any rung, and tied
+    here each has the place beside its pad.
 
     A via site is tried round the pad, nearest first and away from the part's other pads first: clear of every other
     net's copper on every layer (braid.build_obstacles), of the board's gates (copper_gates), of every other hole by
@@ -1076,11 +1214,19 @@ def lay_rails(board, parts, lanes, log=None):
     from shapely.geometry import Point, Polygon
     t0 = time.time()
     a = _load(board)
-    pads = rails_before(a, parts, lanes)
+    pads = rails_before(a, parts, lanes, first)
     if not pads:
         return None
+    import route_bus as rb
     R = _rules.active()
-    tw, cl, vsz, vdr = R.fan_track, R.clearance, R.via_size, R.via_drill
+    cl, vsz, vdr = R.clearance, R.via_size, R.via_drill
+    tws = {}
+
+    def tw(nid):
+        """the net's track, at the width the board's rules ask of it (route_bus.net_rule_width): room made for it"""
+        if nid not in tws:
+            tws[nid] = rb.net_rule_width(a, nid, R.fan_track)
+        return tws[nid]
     h2h = R.hole_to_hole or 0.0
     layers = list(a.board_info.copper_layers)
     gates = copper_gates.Gates(a)
@@ -1096,7 +1242,7 @@ def lay_rails(board, parts, lanes, log=None):
 
     def obs(nid, layer):
         if (nid, layer) not in cache:
-            cache[nid, layer] = te.build_obstacles(a, nid, {nid}, layer, margin=cl + tw / 2)
+            cache[nid, layer] = te.build_obstacles(a, nid, {nid}, layer, margin=cl + tw(nid) / 2)
         return cache[nid, layer]
 
     def via_ok(nid, q):
@@ -1105,7 +1251,7 @@ def lay_rails(board, parts, lanes, log=None):
         if any(math.hypot(q[0] - x, q[1] - y) < (vdr + d) / 2 + h2h - 1e-9 for x, y, d in holes):
             return False
         return gates.via_ok(q, vsz, nid, cl) and all(
-            not (obs(nid, L).point_violation(q, pad=vsz / 2 - tw / 2) or [0])[0] for L in layers)
+            not (obs(nid, L).point_violation(q, pad=vsz / 2 - tw(nid) / 2) or [0])[0] for L in layers)
 
     def menu(p):
         """the pad's dog-bones, the cheapest first: (cost, [(a, b, layer)], the via's site)"""
@@ -1125,7 +1271,7 @@ def lay_rails(board, parts, lanes, log=None):
             for i in range(13):
                 d = edge + vsz / 2 + 0.05 * i
                 q = (round(c[0] + dx * d, 4), round(c[1] + dy * d, 4))
-                if via_ok(nid, q) and obs(nid, L).seg_clear(c, q) and gates.track_ok(c, q, L, tw, nid, cl):
+                if via_ok(nid, q) and obs(nid, L).seg_clear(c, q) and gates.track_ok(c, q, L, tw(nid), nid, cl):
                     out.append((d + 0.1 * min(k, 16 - k), [(c, q, L)], q))
                     break
         return sorted(out, key=lambda o_: (o_[0], o_[2]))
@@ -1136,11 +1282,11 @@ def lay_rails(board, parts, lanes, log=None):
             return True
         if n1 == n2:
             return False
-        for x, y in ((o1, o2), (o2, o1)):
+        for x, y, ny in ((o1, o2, n2), (o2, o1, n1)):
             if any(_on(x[2], types.SimpleNamespace(start_x=u[0], start_y=u[1], end_x=v[0], end_y=v[1]),
-                       vsz / 2 + cl + tw / 2 - 1e-9) for u, v, _L in y[1]):
+                       vsz / 2 + cl + tw(ny) / 2 - 1e-9) for u, v, _L in y[1]):
                 return True
-        return any(L1 == L2 and _seg_gap(u1, v1, u2, v2) < tw + cl - 1e-9
+        return any(L1 == L2 and _seg_gap(u1, v1, u2, v2) < (tw(n1) + tw(n2)) / 2 + cl - 1e-9
                    for u1, v1, L1 in o1[1] for u2, v2, L2 in o2[1])
 
     menus = {id(p): menu(p) for p in pads}
@@ -1149,7 +1295,7 @@ def lay_rails(board, parts, lanes, log=None):
         o = next((o for o in menus[id(p)] if not any(clash(o, p.net_id, o2, n2) for o2, n2, _p in got)), None)
         if o is not None:
             got.append((o, p.net_id, p))
-    tracks = [{'start': u, 'end': v, 'width': tw, 'layer': L, 'net_id': n} for o, n, _p in got for u, v, L in o[1]]
+    tracks = [{'start': u, 'end': v, 'width': tw(n), 'layer': L, 'net_id': n} for o, n, _p in got for u, v, L in o[1]]
     vs = [{'x': o[2][0], 'y': o[2][1], 'size': vsz, 'drill': vdr, 'layers': [layers[0], layers[-1]], 'net_id': n}
           for o, n, _p in got]
     relay(board, tracks, vs)
@@ -1161,6 +1307,10 @@ def lay_rails(board, parts, lanes, log=None):
         log(f'  the packs\' rail pads tied before the lanes: {len(tied)} of {len(pads)} (a via of its rail beside each, '
             f'its pour an inner layer\'s alone): {", ".join(tied) or "none"}'
             + (f'; no via place: {", ".join(out["left"])}' if out['left'] else '') + f' ({out["secs"]:.1f} s)')
+        taught = sorted(set(first) & set(map(name, pads)))
+        if taught:
+            log(f'  ...of them the pads of the pockets the lay before left with fewer ways out than pads: '
+                f'{", ".join(k_ + (" (tied)" if k_ in tied else " (no via place)") for k_ in taught)}')
     return out
 
 

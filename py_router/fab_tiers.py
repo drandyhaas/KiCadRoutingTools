@@ -1038,15 +1038,16 @@ def get_rule_via_floors():
 
 
 def rule_via_floors(extra_floors=None):
-    """The via rules a descent's first choice is held to: this board's
-    `_RULE_VIA_FLOORS`, and the ``first_*`` keys of a net's ``extra_floors``
-    (``GridRouteConfig.rule_floors``) on top. :func:`escalation_rungs` raises
-    the ladder's first rung to them; :func:`drill_meeting_rules` answers for a
-    via a descent site sizes itself (#1727)."""
+    """The via rules every descent is held to: this board's
+    `_RULE_VIA_FLOORS`, and the ``rule_*`` keys of a net's ``extra_floors``
+    (``GridRouteConfig.rule_floors``: its own .kicad_dru via minimums) on
+    top. :func:`escalation_rungs` raises every rung of the ladder to them;
+    :func:`drill_meeting_rules` answers for a via a descent site sizes itself
+    (#1727)."""
     want = dict(_RULE_VIA_FLOORS)
     for k, v in (extra_floors or {}).items():
-        if k.startswith('first_'):
-            want[k[len('first_'):]] = max(want.get(k[len('first_'):], 0.0), v)
+        if k.startswith('rule_'):
+            want[k[len('rule_'):]] = max(want.get(k[len('rule_'):], 0.0), v)
     return want
 
 
@@ -1072,15 +1073,6 @@ def drill_meeting_rules(diameter, drill, drill_floor, ring_floor, floors):
     # Rounded DOWN to 0.1 um, so the ring it leaves is never a rounding under.
     hi = math.floor(round(diameter - 2.0 * ring, 6) * 1e4 + 1e-6) / 1e4
     return max(lo, min(drill, hi))
-
-
-def _first_choice_meets(rungs, floors):
-    """The ladder `--escalation fab` walks on a board whose rules size a via:
-    the first rung raised to meet them, then every tier rung below it, so a
-    descent below a rule is the last thing tried and never the first. An
-    unchanged first rung leaves the ladder as it was."""
-    first = _apply_board_floors(rungs[:1], floors)
-    return first + [r for r in rungs if r['via_diameter'] < first[0]['via_diameter'] - 1e-9]
 
 
 def fab_floor_ladder(copper_layer_count, tier=None, overrides=None):
@@ -1117,26 +1109,24 @@ def escalation_rungs(copper_layer_count, tier=None, overrides=None,
     ladder directly, so the policy is one decision in one place.
 
     ``extra_floors`` (a FLOOR_KEYS dict, e.g. ``GridRouteConfig.rule_floors``
-    for the net being descended) raises the rungs further under ``board``:
-    the .kicad_dru minimums that bind THIS net, which the process-wide board
-    floors cannot carry because they are per net and per layer."""
+    for the net being descended) raises the rungs further: the minimums that
+    bind THIS net, which the process-wide board floors cannot carry because
+    they are per net and per layer."""
     if not may_narrow():
         return []
     rungs = fab_floor_ladder(copper_layer_count, tier, overrides)
     # Per-net floors apply under EVERY policy; GridRouteConfig.rule_floors is
-    # the policy-aware side (it omits the .kicad_dru minimums under ``fab``,
-    # which may go below them, but always carries a non-Default net's own
+    # the policy-aware side (under ``fab`` it carries the .kicad_dru minimums
+    # only, Board Setup's staying soft, and always a non-Default net's own
     # class clearance -- a grading floor the writeback never lowers, #530).
     if extra_floors:
         rungs = _apply_board_floors(rungs, extra_floors)
-    # #1676: the board's own via rules. ``board`` may not go below them;
-    # ``fab`` may, but only after a first choice that meets them, and each rule
-    # a run then breaks is named when the step ends
-    # (design_rules.disclose_step_rules).
+    # #1676: the board's own via rules. No rung goes below them under any
+    # policy: a net that cannot complete above them is left open, and the
+    # step names the rule (design_rules.held_open_rows).
     want = rule_via_floors(extra_floors)
     if want and rungs:
-        rungs = (_apply_board_floors(rungs, want) if _ESCALATION == 'board'
-                 else _first_choice_meets(rungs, want))
+        rungs = _apply_board_floors(rungs, want)
     # #1914: a descended via holds a ring round its drill so another net's
     # copper, kept at the run's clearance off the via's copper, sits at the
     # hole clearance off its hole. Under ``fab`` the ring is PREFERRED: each

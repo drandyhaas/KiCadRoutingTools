@@ -39,7 +39,7 @@ TWO THINGS THIS GATE GETS RIGHT THAT A NAIVE VERSION WOULD NOT:
      audit on this fixture reads 0 stale while an earlier one reads 18 -- a
      last-line check passes on broken code.
   2. It REPORTS which at-risk commit paths the recipe actually fired. This
-     fixture fires `rescue` (16x) but NOT the #134 last resort or the casualty
+     fixture fires `rescue` (3x) but NOT the #134 last resort or the casualty
      branches, so a green run here does not mean those are covered. Saying so
      is the point (#923: every gate says what it cannot see); the STRUCTURAL
      rows below are what guard the paths this board never reaches.
@@ -101,6 +101,19 @@ ALLOWLIST = {
     # original invariant-E gap survived in the first place.
     'py_router/diff_pair_multipoint.py:_route_chain_attempt':
         'MEASURED CLEAR: hybrid leg + per-leg commits fired on cparti route_diff, audit 0/0/0',
+    'py_router/diff_pair_loop.py:couple_uncoupled_hybrids':
+        'MEASURED CLEAR: the commit is a trial -- a kept route refreshes its nets\n'
+        '         right after its bookkeeping, a refused one in the block that puts the\n'
+        '         lists back; on a full 8-layer route_diff step where it kept one\n'
+        '         crossover and put four hybrids back, the end-of-run content audit\n'
+        '         read 0 NOT blocked / 0 stale over 1064611 cells',
+    'py_router/diff_pair_loop.py:_couple_by_other_hand':
+        'MEASURED CLEAR: the same trial with one end\'s legs in the other order --\n'
+        '         a kept route refreshes its nets after its bookkeeping, a refused\n'
+        '         one in the block that puts the lists back; on a full 8-layer\n'
+        '         route_diff step where it refused two pairs\' legs, refused one\n'
+        '         try and kept the next, the end-of-run content audit read 0 NOT\n'
+        '         blocked / 0 stale over 1064687 cells',
     'py_router/diff_pair_routing.py:seam_reask_chain_leg':
         'MEASURED CLEAR: #444 seam re-ask fired 2x on cparti route_diff, audit 0/0/0',
     'py_router/routing_context.py:record_single_ended_success':
@@ -142,8 +155,17 @@ CONTENT_RE = re.compile(
 #: gradings of it cannot drift onto different runs: kicad_files/
 #: flat_hierarchy.kicad_pcb, single layer, fat geometry. Run under
 #: KICAD_OBSTACLE_AUDIT=1, KICAD_OBSTACLE_LEDGER=1, KICAD_PLANE_FRAGILITY_COST=0.
+#:
+#: Its nets are the board's auto-named (`Net-(...)`) and sheet (`/...`) nets.
+#: Every net but GND (the recipe until 2026-12-10) also routed the named rails
+#: and buses, four of which the single layer cannot connect at all: the net
+#: rescue then spent ~465 s of a 505 s run on them (1110 s on a Modal shard).
+#: The nets kept still churn -- 6 rips, 4 phase-3 tap windows, 3 rescue
+#: commits -- and with route.py's refresh after the post-route cleanup taken
+#: out, the run's content audit reads 15 stale entries / 21709 cells NOT
+#: blocked (the old recipe: 15 / 26673), in 12 s.
 CHURN_BOARD = os.path.join(ROOT, 'kicad_files', 'flat_hierarchy.kicad_pcb')
-CHURN_ARGS = ('--nets', '*', '!GND', '--track-width', '0.8',
+CHURN_ARGS = ('--nets', 'Net-(*', '/*', '--track-width', '0.8',
               '--clearance', '0.7', '--via-size', '1.0', '--via-drill', '0.6',
               '--layers', 'F.Cu', '--max-ripup', '10')
 

@@ -124,6 +124,17 @@ tl = {n: F(ctx.tooth_layer[n]) for n in M}
 # a pair's half width: its legs' reach at the snap's 45-degree corners and the half step its off-grid legs take, as the
 # polish and the audit price it (half its pitch alone left the polish 23 um a side to find)
 hw = {n: (PP / 2 / math.cos(math.pi / 8) + GRID2 if n in prs else 0.0) for n in M}
+# THE BOARD'S RULES THAT SPACE TWO KINDS OF NETS APART (pair_rules.pair_view; None: every pair at one pitch, the geometry as
+# it was): two neighbouring lanes of two kinds stood the rule's extra farther apart, past their ends' terminal zones --
+# the ball field's escapes, laid at one clearance, and a row part's pins, which stand where they stand
+import pair_rules as _pr_pv
+PV = _pr_pv.pair_view()
+
+
+def pair_delta(a, b):
+    """the most the board's rules ask between lanes a and b (a pair by its legs) over the one pitch: 0.0 for every
+    pair a rule asks no more of"""
+    return max([PV.delta(x, y) for x in (prs.get(a) or (a,)) for y in (prs.get(b) or (b,))] or [0.0])
 VS = {n: (VIA_R + PP / 2 if n in prs else VIA_R) for n in M}
 # a pair's dive is TWO barrels, pairs.dive_offset either side of its centreline across the lane (where both pair
 # routers stand them): its room is a single via's along the lane, widened across by that offset
@@ -723,6 +734,9 @@ def build_and_solve(sides, prev=None):
                           (STD.get((f, b, k), 0.0) if a in sand else 0.0)
                     sep = P_MIN + hw[a] + hw[b] + st_ + (PAIR_TURN_ROOM if turning(a) or turning(b) else 0.0)
                     ta, tb = term_o(a), term_o(b)
+                    dk_ = pair_delta(a, b) if PV is not None and not ta and not tb else 0.0
+                    if dk_:
+                        sep += dk_
                     if ta and tb and ta[0] == tb[0]:
                         sep = min(sep, max(0.0, abs(tb[1] - ta[1]) - G / 20))
                     ja, jb = var[(f, a, k)], var[(f, b, k)]
@@ -755,10 +769,10 @@ def build_and_solve(sides, prev=None):
                                 terms += [(p1, sep * be / (len(sl) * G)), (p0, -sep * be / (len(sl) * G))]
                             le(terms, -sep * al, ('pitch', f, k, a, b, Ly), tangent=True)
                     e = newvar(W_COMF * G)
-                    le([(ja, 1.0), (jb, -1.0), (e, -1.0)], -(P_COMF + hw[a] + hw[b] + st_))
+                    le([(ja, 1.0), (jb, -1.0), (e, -1.0)], -(P_COMF + hw[a] + hw[b] + st_ + dk_))
                     # ...and steeper below the midpoint to the minimum: the tightest pairs are spread first
                     e = newvar(W_COMF_TIGHT * G)
-                    le([(ja, 1.0), (jb, -1.0), (e, -1.0)], -(P_MID + hw[a] + hw[b] + st_))
+                    le([(ja, 1.0), (jb, -1.0), (e, -1.0)], -(P_MID + hw[a] + hw[b] + st_ + dk_))
     # vias
     vias = []
     for (f, n), v in PIECE.items():
@@ -1327,6 +1341,11 @@ def static_sides(sol):
             carry[(ii, f)] = 1 if f == h else _cor.side_carry(spines[h], spines[f], c_, boxes[h][ii][3], LANE_ST)
     # each part's own pads (an island's: whole_ctx.part_islands joins parts no lane passes between), its box else
     RECTS = [ISL.get((st_[5], frozenset(st_[4]))) or [tuple(st_[:4])] for st_ in STATIC]
+
+    def end_pin(f, ii, kt_, ot_, g):
+        """the side of island ii that a lane's own fixed end (column kt_, offset ot_ in frame f) holds the lane to, or
+        None (corridor.end_side: an end inside the island's box, between its pads, by the pads on its own column)"""
+        return _cor.end_side(FR[f]['sp'], kt_ * G, ot_, boxes[f][ii][:4], RECTS[ii], g, WIN)
     vboxes = {}
     for f in FR:
         sp = FR[f]['sp']
@@ -1476,8 +1495,7 @@ def static_sides(sol):
                     v = PIECE[(f, n)]
                     p_ = None
                     for kt_, ot_ in ((v['k0'], v['o0']), (v['k1'], v['o1'])):
-                        if ot_ is not None and sa - g <= kt_ * G <= sb + g:
-                            p_ = -1 if ot_ < (oa + ob) / 2 else 1
+                        p_ = end_pin(f, ii, kt_, ot_, g) or p_
                     if NL > 2 and (f, n, ii) in SIDE:
                         # (more routing layers than two: a lane near its change is on two layers' lists -- the side an
                         # earlier layer's split gave it stands in this one, one side of the island for the lane)
@@ -1657,7 +1675,7 @@ def static_sides(sol):
                 sa_, sb_ = bl[ii][:2]
                 g_ = LANE_ST + hw[n]
                 v_ = PIECE.get((f, n))
-                return v_ is not None and any(ot_ is not None and sa_ - g_ <= kt_ * G <= sb_ + g_
+                return v_ is not None and any(end_pin(f, ii, kt_, ot_, g_) is not None
                                               for kt_, ot_ in ((v_['k0'], v_['o0']), (v_['k1'], v_['o1'])))
 
             def order_at(ii):
@@ -1811,15 +1829,14 @@ def static_sides(sol):
                     side = -1 if (float(np.mean(mo_)) if mo_ else o_) < (oa + ob) / 2 else 1
                 if side is None:
                     for kt_, ot_ in ((v['k0'], v['o0']), (v['k1'], v['o1'])):
-                        if ot_ is not None and sa - g <= kt_ * G <= sb + g:
-                            side = -1 if ot_ < (oa + ob) / 2 else 1
+                        side = end_pin(f, ii, kt_, ot_, g) or side
                 if side is None:
                     mo_ = mean_o.get((f, n, ii))
                     side = -1 if (float(np.mean(mo_)) if mo_ else o_) < (oa + ob) / 2 else 1
                 if flipped(n, lab):
                     side = -side          # the polish found no room on this side: the lane passes the island on the other
                 forced = next((ROOMLESS[(f, ii, Ly)] for Ly in sorted(lay & Ls) if (f, ii, Ly) in ROOMLESS), None)
-                pinned = any(ot_ is not None and sa - g <= kt_ * G <= sb + g
+                pinned = any(end_pin(f, ii, kt_, ot_, g) is not None
                              for kt_, ot_ in ((v['k0'], v['o0']), (v['k1'], v['o1'])))
                 if forced and (f, ii) not in SPLIT and not pinned and not carried:
                     side = forced             # never against the lane's own fixed end, nor against its home side

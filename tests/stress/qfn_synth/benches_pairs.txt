@@ -1,0 +1,14 @@
+q32p5dp/conn:1/0
+q32p5dp/random/0
+q56p4dp/conn:2/0
+q56p4dp/random/1
+q20p65dp/random/0
+q20p65dp/conn:1/0
+q32p65dp/mixed/0
+q36p5dp/conn:2/0
+q36p5dp/shuffle/0
+q68p4dp/conn:3/0
+q40p4dp/random/0
+q48p4dp/conn:2/0
+q64p5dp/wrap:0.3/0
+q56p4L6dp/conn:2/0

@@ -12,6 +12,13 @@ prints while it runs. The pieces both use:
   ChildProcess     Popen in its own process group, a reader thread queueing
                    its output (kept whole in a log file), drained by the
                    tab's wx timer; Stop is SIGTERM, then SIGKILL
+  child_env        the environment a child python starts with: KiCad's,
+                   unbuffered, less the variables that point an interpreter
+                   at KiCad's own library when the python is another one
+  progress_env     an environment with KICAD_PROGRESS_LINES on: the CLI
+                   prints its engine's progress as KRT_PROGRESS lines
+  ProgressTail     a running step's log file followed for its latest
+                   KRT_PROGRESS line (the Autorouter tab's steps)
 
 Nothing here imports wx: the tabs own the UI.
 """
@@ -23,6 +30,65 @@ import signal
 import subprocess
 import threading
 import time
+
+#: The environment a python of the user's own choosing must not inherit from
+#: KiCad's: these point an interpreter at KiCad's own library.
+FOREIGN_PYTHON_VARS = ('PYTHONHOME', 'PYTHONPATH', 'PYTHONEXECUTABLE', '__PYVENV_LAUNCHER__',
+                       'PYTHONSTARTUP')
+
+
+def child_env(python, own_python):
+    """os.environ for a child run under PYTHON, unbuffered; when PYTHON is not
+    OWN_PYTHON (the one KiCad runs plugins with) without FOREIGN_PYTHON_VARS.
+    The Bus tab's step and the Fanout tab's QFN lattice start with it."""
+    env = dict(os.environ, PYTHONUNBUFFERED='1')
+    if os.path.normcase(os.path.abspath(python)) != os.path.normcase(os.path.abspath(own_python)):
+        for k in FOREIGN_PYTHON_VARS:
+            env.pop(k, None)
+    return env
+
+
+def progress_env(env):
+    """ENV with the KICAD_PROGRESS_LINES knob on: a CLI run under it prints its
+    engine's progress reports as KRT_PROGRESS lines (progress_stages), which a
+    tab reads (progress_stages.parse_line) for its status line and its bar."""
+    return dict(env, KICAD_PROGRESS_LINES='1')
+
+
+class ProgressTail:
+    """A running CLI's log file followed for its progress: each poll reads the
+    whole lines written since the last and keeps the latest KRT_PROGRESS
+    report. `report` is (current, total, label) or None."""
+
+    def __init__(self, path):
+        self.path = path
+        self.offset = 0
+        self.report = None
+        self._part = ''
+
+    def poll(self):
+        """Read what the run wrote since the last poll; True when its latest
+        progress report changed."""
+        try:
+            from progress_stages import parse_line
+            with open(self.path, encoding='utf-8', errors='replace') as fh:
+                fh.seek(self.offset)
+                text = fh.read()
+                self.offset = fh.tell()
+        except (OSError, ImportError):
+            return False
+        text = self._part + text
+        lines = text.split('\n')
+        self._part = lines.pop()
+        got = None
+        for ln in lines:
+            r = parse_line(ln)
+            if r is not None:
+                got = r
+        if got is None or got == self.report:
+            return False
+        self.report = got
+        return True
 
 
 def snapshot_board(workdir, board_filename, name='input.kicad_pcb'):

@@ -49,7 +49,7 @@ import wx
 
 from . import bus_progress as bp
 from .autoroute_gui import _fmt_secs, _prune_workdirs, _tail_file, python_for_subprocess
-from .child_run import ChildProcess, snapshot_board
+from .child_run import ChildProcess, child_env, snapshot_board
 
 #: Each run's work folder is a temp folder with this prefix; a new run keeps
 #: the newest KEEP_RUNS - 1 earlier ones.
@@ -67,10 +67,6 @@ _STATE_COLOURS = {
 
 _COLUMNS = (("Group / bus / stage", 230), ("State", 90), ("Time", 56), ("Result", 420))
 
-#: The environment a python of the user's own choosing must not inherit from
-#: KiCad's: these point an interpreter at KiCad's own library.
-_FOREIGN_PYTHON_VARS = ('PYTHONHOME', 'PYTHONPATH', 'PYTHONEXECUTABLE', '__PYVENV_LAUNCHER__',
-                        'PYTHONSTARTUP')
 
 
 def _defaults():
@@ -184,9 +180,10 @@ class BusOptionsPanel(wx.Panel):
         self.bus_python = wx.TextCtrl(self, size=(150, -1))
         self.bus_python.SetHint("a Python 3 with OR-Tools")
         self.bus_python.SetToolTip(
-            "The Python the bus step runs under (it needs OR-Tools). Empty: the "
-            "plugin's own venv, which cannot hold OR-Tools (its protobuf clashes "
-            "with kicad-python's), so name a separate Python 3 here.")
+            "The Python the bus step runs under (it needs OR-Tools), and the "
+            "Fanout tab's QFN lattice too. Empty: the plugin's own venv, which "
+            "cannot hold OR-Tools (its protobuf clashes with kicad-python's), so "
+            "name a separate Python 3 here. Neither ever runs in KiCad's own process.")
         py.Add(self.bus_python, 1, wx.EXPAND)
         self.bus_python_btn = wx.Button(self, label="...", size=(30, -1))
         self.bus_python_btn.Bind(wx.EVT_BUTTON, self._browse_python)
@@ -647,14 +644,10 @@ class BusTab(wx.Panel):
         return self.options.bus_python.GetValue().strip() or python_for_subprocess()
 
     def _child_env(self, python):
-        env = dict(os.environ, PYTHONUNBUFFERED='1')
+        env = child_env(python, python_for_subprocess())
         # (the step's events go to its default file, <OUT stem>.bus/events.jsonl)
         env.pop('BUS_EVENTS', None)
         env.pop('BUS_EVENTS_BUS', None)
-        if os.path.normcase(os.path.abspath(python)) != os.path.normcase(
-                os.path.abspath(python_for_subprocess())):
-            for k in _FOREIGN_PYTHON_VARS:
-                env.pop(k, None)
         return env
 
     def check_python(self, force=False):
@@ -842,10 +835,14 @@ class BusTab(wx.Panel):
 
     def _start(self, job, argv, cwd, log_path, status):
         python = argv[0]
+        # (no App Nap while it runs: app_nap; ended in _finished)
+        from . import app_nap
+        app_nap.hold(self, 'KiCad Routing Tools: bus step')
         try:
             self._child = ChildProcess(argv, cwd, env=self._child_env(python), log_path=log_path).start()
         except OSError as e:
             self._child = None
+            app_nap.release(self)
             self.set_status(f"Could not start {python}: {e}")
             return False
         self._job = job
@@ -996,6 +993,8 @@ class BusTab(wx.Panel):
                         f"{len(listing.get('left') or [])} not taken, at the shared sizes")
 
     def _finished(self, child):
+        from . import app_nap
+        app_nap.release(self)
         self._read_events()
         self.model.close(time.time(), 'stopped' if child.stopped else
                          f'the step ended (exit {child.returncode}) while it ran')

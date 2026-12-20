@@ -6,14 +6,15 @@ via rules wherever a via of that size can meet them.
 thinning it only as far as the chosen rung's OWN ring needs. On a fine fab's
 rules (annular_width 0.12, hole_size 0.15, via_diameter 0.3) a 0.40 pad took the
 0.3/0.15 rung and came out 0.40/0.25: ring 0.075, under the rule, although
-0.40/0.16 meets every rule and fits the same pad. The ladder's first rung meets
-the rules (#1676); fitting the pad is no reason to drop one. So:
+0.40/0.16 meets every rule and fits the same pad. No rung of the ladder is
+below the rules (#1676); fitting the pad is no reason to drop one. So:
 
   1. a clamped via takes the drill that meets the rules (ring and hole) when a
      via of its size can; the request's drill where that already does.
   2. where no via in the pad can (under the diameter minimum, or too small to
-     hold the ring round the hole minimum) the clamp is unchanged: every via
-     there breaks a rule, and the clamped one is never worse than its rung.
+     hold the ring round the hole minimum) no rung fits the pad, and the via
+     is the ladder's last, which meets the rules and stands past the pad: no
+     via below a rule is laid.
   3. a net's own rule (`rule_floors`, the `extra_floors` its ladder was built
      with) holds its clamp the same way.
   4. with no rule file, under `--escalation board`, and for a via that fits,
@@ -73,14 +74,15 @@ def main():
     assert roomy[:2] == (0.40, 0.15), f'the request drill already meets them: {roomy}'
     print('   PASS')
 
-    print('2. no via in the pad meets them: the clamp is as it was')
-    assert clamp((0.454, 0.2), pad(0.40), floors=STD)[:3] == (0.40, 0.2, 'clamped')
-    assert clamp((0.54, 0.3), pad(0.38), floors=FINE)[:2] == (0.38, 0.23), \
-        'too small to hold 0.12 round 0.15'
+    print('2. no via in the pad meets them: the via meets them past the pad')
+    assert clamp((0.454, 0.2), pad(0.40), floors=STD)[:3] == (0.454, 0.2, 'floor')
+    big = clamp((0.54, 0.3), pad(0.38), floors=FINE)
+    assert big[2] == 'floor' and meets(big[0], big[1], FINE), \
+        f'too small to hold 0.12 round 0.15, so no via in it: {big}'
     print('   PASS')
 
     print("3. a net's own rule holds its clamp")
-    extra = {'first_' + k: v for k, v in FINE.items()}
+    extra = {'rule_' + k: v for k, v in FINE.items()}
     held = clamp((0.54, 0.3), pad(0.40), extra=extra, rule_floors=extra)
     assert held[:2] == (0.40, 0.16), held
     print('   PASS')
