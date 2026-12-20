@@ -465,6 +465,13 @@ src/
 - **A smaller A\* step, the same paths** (`open_set.rs`, `router.rs`; #2175): the open set is a 4-ary heap on a packed
   (f, counter) key, which orders exactly as the old entries did since the counter is unique, and the node store reads a
   neighbour in the same tile without a lookup and keeps its last tile. The search's iterations and paths are unchanged.
+- **A layer's dearness paid where a mask says** (`lattice_route.rs`): `LatticeState.set_dear_mask(layer, mask)` names
+  the lattice's points where a step on that layer pays its dearness. A layer with no mask pays it everywhere, as
+  before, and a dearness of zero or less is never masked. Setting a mask drops the searches kept.
+- **Static per-layer region costs in the grid router** (`obstacle_map.rs`, `router.rs`): the obstacle map carries
+  per-layer region costs (`set_layer_region_cost_batch` / `get_layer_region_cost` / `clear_layer_region_cost`), kept
+  by every clone and untouched by the per-route clears; a step into such a cell, or a via landing on it, pays that
+  much more. A map with none routes as before.
 
 ### 0.24.18 (2026-12-09)
 
