@@ -9,15 +9,25 @@ The KiCad PCM expects a zip with this layout (see go.kicad.org/pcm/schemas/v1):
     plugins/__init__.py
     plugins/...everything else...
 
-KiCad PCM's metadata schema rejects multiple `versions[]` entries with the
-same `version` string, so we ship ONE zip per version that bundles binaries
-for all supported platforms (linux x86_64, macOS arm64, macOS x86_64, windows
+We ship ONE zip per version AND PLUGIN BUILD that bundles binaries for all
+supported platforms (linux x86_64, macOS arm64, macOS x86_64, windows
 x86_64) under platform-suffix filenames. The plugin's root __init__.py
 picks the right binary at startup.
 
+Two builds share a version number: the SWIG build (`main`, KiCad 9 and 10,
+`runtime: swig`) and the IPC build (this branch, KiCad 11 and later,
+`runtime: ipc`, whose tree carries the IPC manifest `plugin.json`). The
+catalogue lists both as entries of one package, told apart by `runtime` and
+their KiCad version range (KiCad 11's own pcm.v1 / v2 schemas require only
+that no two entries be identical). `build_runtime()` reads which build this
+tree is; the zip is `KiCadRoutingTools-<version>.zip` for the SWIG build and
+`KiCadRoutingTools-<version>-ipc.zip` for the IPC one, so both can hang off
+one GitHub release.
+
 The metadata.json inside the zip is also constrained: it must have exactly
 one version entry and no download_* fields. This script generates that
-"inner" metadata from the repository-style metadata.json automatically.
+"inner" metadata from the repository-style metadata.json automatically: the
+entry for the version AND this build's runtime.
 
 Usage:
     # Use already-downloaded binaries from a directory:
@@ -29,8 +39,9 @@ Usage:
     # Override the version (default: read from VERSION file)
     python package_pcm.py --version 0.15.5
 
-Output: dist/KiCadRoutingTools-<version>.zip plus a .meta.json sidecar
-containing sha256/download_size/install_size for metadata.json patching.
+Output: dist/KiCadRoutingTools-<version>[-ipc].zip plus a .meta.json sidecar
+containing runtime/sha256/download_size/install_size for metadata.json
+patching (update_metadata.py).
 """
 from __future__ import annotations
 
@@ -119,6 +130,39 @@ def read_version():
     return (SCRIPT_DIR / "VERSION").read_text().strip()
 
 
+def build_runtime(root: Path = SCRIPT_DIR) -> str:
+    """'ipc' when the tree is the IPC plugin build (it carries the IPC API
+    manifest plugin.json, which KiCad 11 reads to launch the plugin), else
+    'swig' -- the PCM `runtime` a version entry of this build declares."""
+    return "ipc" if (root / "plugin.json").is_file() else "swig"
+
+
+def zip_name_for(version: str, runtime: str) -> str:
+    """The PCM zip of VERSION's RUNTIME build: the SWIG build keeps the plain
+    name every earlier release used; the IPC build is suffixed, so both
+    attach to one GitHub release."""
+    return (f"KiCadRoutingTools-{version}-ipc.zip" if runtime == "ipc"
+            else f"KiCadRoutingTools-{version}.zip")
+
+
+def entry_runtime(entry: dict) -> str:
+    """A metadata.json version entry's runtime: PCM assumes swig when absent."""
+    return entry.get("runtime") or "swig"
+
+
+def version_entry(meta: dict, version: str, runtime: str) -> dict:
+    """The versions[] entry for VERSION built for RUNTIME; ValueError naming
+    what there is when there is none (or more than one)."""
+    matches = [v for v in meta.get("versions", [])
+               if v.get("version") == version and entry_runtime(v) == runtime]
+    if len(matches) != 1:
+        have = [(v.get("version"), entry_runtime(v)) for v in meta.get("versions", [])]
+        raise ValueError(
+            f"metadata.json has {len(matches)} version entries for {version} "
+            f"({runtime} build), not one; entries: {have}")
+    return matches[0]
+
+
 def stage_plugins(stage_root: Path, binary_dir: Path | None = None):
     """Copy the repo working tree (minus ROOT_EXCLUDE / ignore_names) into
     <stage_root>/plugins/.
@@ -179,22 +223,19 @@ def install_binaries(plugins_dir: Path, version: str, binary_dir: Path | None):
             _download_asset(version, name, dst)
 
 
-def write_top_level(stage_root: Path, version: str):
+def write_top_level(stage_root: Path, version: str, runtime: str | None = None):
     """Place metadata.json (stripped to one version, no download_* fields)
-    and resources/icon.png at the zip root.
+    and resources/icon.png at the zip root. RUNTIME: the build's
+    (build_runtime() when None) -- the entry taken is the one for both.
     """
     repo_meta = json.loads((SCRIPT_DIR / "metadata.json").read_text())
+    runtime = runtime or build_runtime()
 
-    # Find the version entry that matches the package version, then strip it
-    # of download_* fields. The PCM repo's validator requires the in-package
-    # metadata.json to have exactly one version entry and no download_*.
-    matches = [v for v in repo_meta["versions"] if v.get("version") == version]
-    if not matches:
-        raise ValueError(
-            f"metadata.json has no version entry for {version}; "
-            f"available: {[v.get('version') for v in repo_meta['versions']]}"
-        )
-    inner_version = copy.deepcopy(matches[0])
+    # Find the version entry that matches the package version and this
+    # build's runtime, then strip it of download_* fields. The PCM repo's
+    # validator requires the in-package metadata.json to have exactly one
+    # version entry and no download_*.
+    inner_version = copy.deepcopy(version_entry(repo_meta, version, runtime))
     for key in ("download_url", "download_sha256", "download_size", "install_size"):
         inner_version.pop(key, None)
 
@@ -253,15 +294,16 @@ def main():
     out_dir = Path(args.out_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    zip_name = f"KiCadRoutingTools-{version}.zip"
+    runtime = build_runtime()
+    zip_name = zip_name_for(version, runtime)
     out_zip = out_dir / zip_name
 
-    print(f"Building PCM package: {zip_name}")
+    print(f"Building PCM package: {zip_name} ({runtime} build)")
     with tempfile.TemporaryDirectory(prefix="kicadrt-pcm-") as tmp:
         stage_root = Path(tmp)
         plugins_dir = stage_plugins(stage_root, binary_dir)
         install_binaries(plugins_dir, version, binary_dir)
-        write_top_level(stage_root, version)
+        write_top_level(stage_root, version, runtime)
         install_size = make_zip(stage_root, out_zip)
 
     download_size = out_zip.stat().st_size
@@ -276,6 +318,7 @@ def main():
     sidecar = out_dir / f"{zip_name}.meta.json"
     sidecar.write_text(json.dumps({
         "version": version,
+        "runtime": runtime,
         "filename": zip_name,
         "download_sha256": digest,
         "download_size": download_size,

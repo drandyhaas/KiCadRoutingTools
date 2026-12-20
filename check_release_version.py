@@ -118,10 +118,16 @@ def main() -> None:
         fail(f"metadata.json has no version entry for {version}; available: {versions}. "
              f"Bump metadata.json's versions[].version (and its download_url) to {version}.")
 
-    # The PCM zip the package job builds is named for VERSION; the version
-    # entry's download_url must point at the matching release asset.
-    entry = next(v for v in meta["versions"] if v.get("version") == version)
-    expected = f"/releases/download/v{version}/KiCadRoutingTools-{version}.zip"
+    # The PCM zip the package job builds is named for VERSION and this tree's
+    # build (package_pcm.build_runtime: the IPC build is suffixed -ipc); that
+    # build's version entry's download_url must point at the matching asset.
+    from package_pcm import build_runtime, version_entry, zip_name_for
+    runtime = build_runtime(HERE)
+    try:
+        entry = version_entry(meta, version, runtime)
+    except ValueError as e:
+        fail(f"{e}. Add the {runtime} build's entry for {version}.")
+    expected = f"/releases/download/v{version}/{zip_name_for(version, runtime)}"
     url = entry.get("download_url", "")
     if not url.endswith(expected):
         fail(f"metadata.json download_url for {version} should end with {expected!r}, "
@@ -134,7 +140,7 @@ def main() -> None:
     if args.tag is not None:
         check_gui_parity(args.skip_parity_check)
 
-    print(f"OK: VERSION={version} matches metadata.json"
+    print(f"OK: VERSION={version} matches metadata.json ({runtime} build)"
           + (f" and tag {args.tag}" if args.tag else "") + ".")
 
 

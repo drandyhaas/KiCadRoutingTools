@@ -29,8 +29,10 @@ or auto-merge touches one of them, think IPC, not SWIG:
 - **Rewritten for IPC:** board mutations go through the IPC adapter
   (`apply_routing_results`, kipy commits) instead of `import pcbnew` /
   `from .board_swaps import apply_swaps_to_board`.
-- **metadata.json** on ipc-migration carries `"runtime": "ipc"`,
-  `"kicad_version": "10.0"` (main carries `swig` / `9.0`).
+- **metadata.json** on ipc-migration carries main's SWIG entries AND, beside
+  them, the IPC build's entry per version (`"runtime": "ipc"`,
+  `"kicad_version": "11.0"`, zip `...-<ver>-ipc.zip`): one package, two
+  builds (main is the SWIG build for KiCad 9 and 10).
 
 Run this first to re-orient (the set of renamed/deleted files may grow):
 
@@ -59,10 +61,12 @@ vs main.
 
 **Conflict resolution rules — apply the _intent_ of main's change, keep IPC plumbing:**
 
-- **metadata.json** — keep ipc-migration's runtime fields (`runtime: ipc`,
-  `kicad_version: 10.0`, `status`). The version number stays in lock-step with
-  `main` and `VERSION` (do not invent a new version — historically both branches
-  share the same number, e.g. 0.15.9). Update the `download_url` to that same version.
+- **metadata.json** — take main's SWIG entries as main has them (a new
+  release's entry, `kicad_version_max`), and keep the branch's IPC entries
+  (`runtime: ipc`, `kicad_version: 11.0`, `status`); add the IPC entry for a
+  new VERSION, its `download_url` ending `KiCadRoutingTools-<ver>-ipc.zip`.
+  The version number stays in lock-step with `main` and `VERSION` (do not
+  invent a new version). `python3 tests/test_pcm_ipc_entry.py` checks the pair.
 - **VERSION** — keep it equal to main's value (shared across both branches).
 - **package_pcm.py / install_plugin.py** — take main's packaging improvements.
   Main's denylist packaging (ship the whole repo tree minus `ROOT_EXCLUDE`) is a
@@ -121,8 +125,9 @@ git grep -n 'import pcbnew\|from .swig_gui\|from .board_swaps' -- kicad_routing_
 # Changed Python still compiles (syntax-only; wx/kipy need not be installed):
 python3 -m py_compile install_plugin.py package_pcm.py kicad_routing_plugin/*.py
 
-# metadata.json is valid and carries IPC runtime fields:
-python3 -c "import json; m=json.load(open('metadata.json')); print(m['versions'][0])"
+# metadata.json carries the IPC build's entry beside main's (and, with a
+# KiCad 11 install, validates against its PCM schemas):
+python3 tests/test_pcm_ipc_entry.py
 
 # main was NOT altered, and is now fully contained in ipc-migration:
 #   (NOT `git rev-parse --short main origin/main` -- with two revisions that

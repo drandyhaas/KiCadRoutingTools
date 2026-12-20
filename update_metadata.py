@@ -35,11 +35,14 @@ def main():
     url = (f"https://github.com/{args.repo}/releases/download/"
            f"v{version}/{info['filename']}")
 
-    match = next((v for v in meta["versions"] if v.get("version") == version),
-                 None)
+    # The entry of the build the sidecar is for: two builds (swig, ipc) may
+    # share a version number; PCM assumes swig when an entry names none.
+    runtime = info.get("runtime") or "swig"
+    match = next((v for v in meta["versions"] if v.get("version") == version
+                  and (v.get("runtime") or "swig") == runtime), None)
     if match is None:
-        print(f"ERROR: no metadata.json version entry for {version}",
-              file=sys.stderr)
+        print(f"ERROR: no metadata.json version entry for {version} "
+              f"({runtime} build)", file=sys.stderr)
         return 1
 
     match["download_url"] = url
@@ -48,7 +51,7 @@ def main():
     match["install_size"] = info["install_size"]
 
     meta_path.write_text(json.dumps(meta, indent=2) + "\n")
-    print(f"Patched v{version}: sha256={info['download_sha256'][:12]}…, "
+    print(f"Patched v{version} ({runtime}): sha256={info['download_sha256'][:12]}…, "
           f"size={info['download_size']}, install={info['install_size']}")
     return 0
 

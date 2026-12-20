@@ -26,16 +26,316 @@
   ],
   "versions": [
     {
+      "version": "0.21.5",
+      "status": "testing",
+      "kicad_version": "9.0",
+      "runtime": "swig",
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "download_url": "https://github.com/drandyhaas/KiCadRoutingTools/releases/download/v0.21.5/KiCadRoutingTools-0.21.5.zip",
+      "download_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "download_size": 0,
+      "install_size": 0
+    },
+    {
+      "version": "0.22.0",
+      "status": "testing",
+      "kicad_version": "9.0",
+      "runtime": "swig",
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "download_url": "https://github.com/drandyhaas/KiCadRoutingTools/releases/download/v0.22.0/KiCadRoutingTools-0.22.0.zip",
+      "download_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "download_size": 0,
+      "install_size": 0
+    },
+    {
+      "version": "0.22.1",
+      "status": "testing",
+      "kicad_version": "9.0",
+      "runtime": "swig",
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "download_url": "https://github.com/drandyhaas/KiCadRoutingTools/releases/download/v0.22.1/KiCadRoutingTools-0.22.1.zip",
+      "download_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "download_size": 0,
+      "install_size": 0
+    },
+    {
+      "version": "0.23.0",
+      "status": "testing",
+      "kicad_version": "9.0",
+      "runtime": "swig",
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "download_url": "https://github.com/drandyhaas/KiCadRoutingTools/releases/download/v0.23.0/KiCadRoutingTools-0.23.0.zip",
+      "download_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "download_size": 0,
+      "install_size": 0
+    },
+    {
+      "version": "0.23.1",
+      "status": "testing",
+      "kicad_version": "9.0",
+      "runtime": "swig",
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "download_url": "https://github.com/drandyhaas/KiCadRoutingTools/releases/download/v0.23.1/KiCadRoutingTools-0.23.1.zip",
+      "download_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "download_size": 0,
+      "install_size": 0
+    },
+    {
+      "version": "0.23.2",
+      "status": "testing",
+      "kicad_version": "9.0",
+      "runtime": "swig",
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "download_url": "https://github.com/drandyhaas/KiCadRoutingTools/releases/download/v0.23.2/KiCadRoutingTools-0.23.2.zip",
+      "download_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "download_size": 0,
+      "install_size": 0
+    },
+    {
+      "version": "0.23.3",
+      "status": "testing",
+      "kicad_version": "9.0",
+      "runtime": "swig",
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "download_url": "https://github.com/drandyhaas/KiCadRoutingTools/releases/download/v0.23.3/KiCadRoutingTools-0.23.3.zip",
+      "download_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "download_size": 0,
+      "install_size": 0
+    },
+    {
+      "version": "0.23.4",
+      "status": "testing",
+      "kicad_version": "9.0",
+      "runtime": "swig",
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "download_url": "https://github.com/drandyhaas/KiCadRoutingTools/releases/download/v0.23.4/KiCadRoutingTools-0.23.4.zip",
+      "download_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "download_size": 0,
+      "install_size": 0
+    },
+    {
+      "version": "0.23.5",
+      "status": "testing",
+      "kicad_version": "9.0",
+      "runtime": "swig",
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "download_url": "https://github.com/drandyhaas/KiCadRoutingTools/releases/download/v0.23.5/KiCadRoutingTools-0.23.5.zip",
+      "download_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "download_size": 0,
+      "install_size": 0
+    },
+    {
+      "version": "0.23.6",
+      "status": "testing",
+      "kicad_version": "9.0",
+      "runtime": "swig",
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "download_url": "https://github.com/drandyhaas/KiCadRoutingTools/releases/download/v0.23.6/KiCadRoutingTools-0.23.6.zip",
+      "download_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "download_size": 0,
+      "install_size": 0
+    },
+    {
+      "version": "0.23.7",
+      "status": "testing",
+      "kicad_version": "9.0",
+      "runtime": "swig",
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "download_url": "https://github.com/drandyhaas/KiCadRoutingTools/releases/download/v0.23.7/KiCadRoutingTools-0.23.7.zip",
+      "download_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "download_size": 0,
+      "install_size": 0
+    },
+    {
+      "version": "0.23.8",
+      "status": "testing",
+      "kicad_version": "9.0",
+      "runtime": "swig",
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "download_url": "https://github.com/drandyhaas/KiCadRoutingTools/releases/download/v0.23.8/KiCadRoutingTools-0.23.8.zip",
+      "download_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "download_size": 0,
+      "install_size": 0
+    },
+    {
+      "version": "0.23.9",
+      "status": "testing",
+      "kicad_version": "9.0",
+      "runtime": "swig",
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "download_url": "https://github.com/drandyhaas/KiCadRoutingTools/releases/download/v0.23.9/KiCadRoutingTools-0.23.9.zip",
+      "download_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "download_size": 0,
+      "install_size": 0
+    },
+    {
+      "version": "0.24.0",
+      "status": "testing",
+      "kicad_version": "9.0",
+      "runtime": "swig",
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "download_url": "https://github.com/drandyhaas/KiCadRoutingTools/releases/download/v0.24.0/KiCadRoutingTools-0.24.0.zip",
+      "download_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "download_size": 0,
+      "install_size": 0
+    },
+    {
+      "version": "0.24.1",
+      "status": "testing",
+      "kicad_version": "9.0",
+      "runtime": "swig",
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "download_url": "https://github.com/drandyhaas/KiCadRoutingTools/releases/download/v0.24.1/KiCadRoutingTools-0.24.1.zip",
+      "download_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "download_size": 0,
+      "install_size": 0
+    },
+    {
+      "version": "0.24.2",
+      "status": "testing",
+      "kicad_version": "9.0",
+      "runtime": "swig",
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "download_url": "https://github.com/drandyhaas/KiCadRoutingTools/releases/download/v0.24.2/KiCadRoutingTools-0.24.2.zip",
+      "download_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "download_size": 0,
+      "install_size": 0
+    },
+    {
+      "version": "0.24.3",
+      "status": "testing",
+      "kicad_version": "9.0",
+      "runtime": "swig",
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "download_url": "https://github.com/drandyhaas/KiCadRoutingTools/releases/download/v0.24.3/KiCadRoutingTools-0.24.3.zip",
+      "download_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "download_size": 0,
+      "install_size": 0
+    },
+    {
+      "version": "0.24.4",
+      "status": "testing",
+      "kicad_version": "9.0",
+      "runtime": "swig",
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "download_url": "https://github.com/drandyhaas/KiCadRoutingTools/releases/download/v0.24.4/KiCadRoutingTools-0.24.4.zip",
+      "download_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "download_size": 0,
+      "install_size": 0
+    },
+    {
+      "version": "0.24.5",
+      "status": "testing",
+      "kicad_version": "9.0",
+      "runtime": "swig",
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "download_url": "https://github.com/drandyhaas/KiCadRoutingTools/releases/download/v0.24.5/KiCadRoutingTools-0.24.5.zip",
+      "download_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "download_size": 0,
+      "install_size": 0
+    },
+    {
       "version": "0.24.18",
-      "status": "development",
-      "kicad_version": "10.0",
-      "runtime": "ipc",
+      "status": "testing",
+      "kicad_version": "9.0",
+      "runtime": "swig",
       "platforms": [
         "linux",
         "macos",
         "windows"
       ],
       "download_url": "https://github.com/drandyhaas/KiCadRoutingTools/releases/download/v0.24.18/KiCadRoutingTools-0.24.18.zip",
+      "download_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "download_size": 0,
+      "install_size": 0
+    },
+    {
+      "version": "0.24.18",
+      "status": "development",
+      "kicad_version": "11.0",
+      "runtime": "ipc",
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "download_url": "https://github.com/drandyhaas/KiCadRoutingTools/releases/download/v0.24.18/KiCadRoutingTools-0.24.18-ipc.zip",
       "download_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
       "download_size": 0,
       "install_size": 0
