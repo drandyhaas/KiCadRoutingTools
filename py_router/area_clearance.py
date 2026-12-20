@@ -2415,6 +2415,27 @@ def _widen_where_fits(segments, config, net_id, pcb_data, area) -> int:
 _PART_FLOORS = {}
 
 
+def _part_floors_stamp(pcb_data, footprint):
+    """What `part_region_floors`' answer reads besides its arguments: the
+    part's pose (its pads follow it) and the rules file as it stands now. The
+    GUI keeps one PCBData across its steps and moves a part in it in place
+    (gui_utils.sync_footprint_positions_from_board), and the rules file can be
+    edited between them, so neither may be read from a cached answer."""
+    import os
+    try:
+        pose = tuple(round(float(getattr(footprint, k, 0.0) or 0.0), 6)
+                     for k in ('x', 'y', 'rotation')) + (getattr(footprint, 'layer', None),)
+    except (TypeError, ValueError):
+        pose = None
+    path = getattr(pcb_data, 'source_path', '') or ''
+    try:
+        st = os.stat(os.path.splitext(path)[0] + '.kicad_dru') if path else None
+        rules = (st.st_mtime_ns, st.st_size) if st is not None else None
+    except OSError:
+        rules = None
+    return pose, rules
+
+
 def part_region_floors(pcb_data, footprint, layers, clearance: float,
                        track_width: float, what: str = 'escape'):
     """(clearance, track width, lines) a generator that lays copper from one
@@ -2429,7 +2450,8 @@ def part_region_floors(pcb_data, footprint, layers, clearance: float,
     part's "escape", its "bus"). The values come back unchanged without a
     region there. Never raises."""
     key = (id(pcb_data), getattr(footprint, 'reference', None), tuple(layers or ()),
-           round(float(clearance), 9), round(float(track_width), 9), what)
+           round(float(clearance), 9), round(float(track_width), 9), what,
+           _part_floors_stamp(pcb_data, footprint))
     got = _PART_FLOORS.get(key)
     if got is not None and got[0] is pcb_data:
         return got[1]
