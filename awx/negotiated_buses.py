@@ -490,9 +490,11 @@ ENDS_NO_ROOM = 7
 
 #: THE GROUPS' ENDS ALREADY FOUND ON THIS BOARD (route_bus --group-from): {a group's source: the group directory an
 #: ends-only run of the step left on the very board this run is given}. A group's first lay takes them as found -- its
-#: captures and its model are not made again, the same board and sizes making the same ends -- once: a lay again
-#: (a lesson taught, a rung down) finds its own
+#: captures and its model are not made again, the same board and sizes making the same ends -- once, and only on the
+#: board they were found on (found_here): a lay again (a lesson taught, a rung down), or a group laid on another board
+#: (one after a group whose lanes the ends-only run never saw), finds its own
 GROUP_FROM = {}
+FOUND_ON = 'found_on.json'      # (in an ends-only run's group directory: the board its ends were found on)
 
 #: THE CAPTURES AN EARLIER ENDS-ONLY RUN MADE (route_bus --caps-from): {a group's source: the group directory that run
 #: left}. Its buses' captures serve this run's group as made -- not made again -- where this run's board differs from
@@ -585,6 +587,33 @@ def _caps_serve(old_group, board, buses, caps, env, log):
     return True
 
 
+def _board_digest(path):
+    """the md5 of the board file `path` as it stands, byte for byte"""
+    import hashlib
+    h = hashlib.md5()
+    with open(path, 'rb') as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def found_here(group, board):
+    """WHETHER THE ENDS AN ENDS-ONLY RUN LEFT IN `group` WERE FOUND ON `board`: the board they were found on (FOUND_ON,
+    written beside them by group_ends_only) byte for byte this one. Ends hold only on the board they were found on: the
+    ends-only run finds a group's ends on the field the groups before it left -- their ends, not their lanes --, so a
+    group laid after another lays on a board those ends never saw, and its found field would stand in for the board
+    the group before handed on, that group's lanes left out. (True, '') where they were, else (False, why)"""
+    try:
+        with open(os.path.join(group, FOUND_ON), encoding='utf-8') as fh:
+            rec = json.load(fh)
+        md5 = rec['md5']
+    except (OSError, ValueError, KeyError, TypeError):
+        return False, 'carry no record of the board they were found on'
+    if md5 != _board_digest(board):
+        return False, f"were found on another board ({rec.get('board')})"
+    return True, ''
+
+
 def ends_worth(group_log):
     """THE ENDS' OWN WORTH as group_ends' log reads it: {'must_not', 'cost' (vias + 2 x dips), 'crossings' -- of the
     start the model kept --, 'unserved' (supply balls its arrays left with no copper), 'lost' (balls the lanes lost)};
@@ -649,6 +678,9 @@ def group_ends_only(board, out, buses, k=None, inproc=False, log=print, rungs_be
         return rc or 1, None, worth
     with contextlib.redirect_stdout(io.StringIO()):
         copy_board(field, out)
+    # (the board the ends were found on, for a later run's --group-from: found_here)
+    with open(os.path.join(group, FOUND_ON), 'w', encoding='utf-8') as f:
+        json.dump({'board': os.path.abspath(board), 'md5': _board_digest(board)}, f)
     log(f"  the group's ends in {int(time.time() - t_r)} s: " + ', '.join(f'{k_} {v_}' for k_, v_ in worth.items()))
     return 0, group, worth
 
@@ -685,11 +717,16 @@ def route_grouped(board, out, buses, k=None, rounds=4, inproc=False, log=print, 
         + ', '.join(b[1] for b in buses))
     of_group = buses_setting(whole or buses)
     # (THE ENDS ALREADY FOUND ON THIS BOARD, GROUP_FROM: a first lay -- no start, no other board captured on -- takes
-    # them as found, once)
+    # them as found, once, where they were found on the board it is given: found_here)
     found = GROUP_FROM.pop(buses[0][0], None) if start is None and capture_board is None else None
     if found and not os.path.isfile(os.path.join(found, 'shared_field.kicad_pcb')):
         log(f'route_bus: the ends handed on for {buses[0][0]} ({found}) have no field -- found again here')
         found = None
+    if found:
+        here_, why_ = found_here(found, board)
+        if not here_:
+            log(f'route_bus: the ends handed on for {buses[0][0]} ({found}) {why_} -- found again here')
+            found = None
     if found:
         got = {b[1]: True for b in buses}
         log(f"  the group's ends as found on this board before: {found}")

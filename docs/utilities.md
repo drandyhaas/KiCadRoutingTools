@@ -2960,7 +2960,11 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    twice; the best round (what must not be, balls lost plus supply balls left
    unserved, balls not joined, the ends' cost) is kept and its ends handed to the
    bus step as found (`route_bus --group-from SRC=DIR`), which lays them without
-   capturing or solving them again (`autoroute.repour_after_ends`). A round after
+   capturing or solving them again (`autoroute.repour_after_ends`) -- each group's
+   only on the board they were found on (`negotiated_buses.found_here`, the board
+   recorded beside them): the ends-only run finds a group's ends on the field the
+   groups before it left, their ends and not their lanes, so a group laid after
+   another finds its own. A round after
    the first takes the captures the round before made (`route_bus --caps-from
    SRC=DIR`) where its board differs from theirs only in its pours, every copper
    layer's plane kind is the same and the settings are the same -- a capture reads

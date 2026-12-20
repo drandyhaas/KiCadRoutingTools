@@ -1270,7 +1270,8 @@ def route_buses(board, out, buses=None, k=None, rounds=4, inproc=False, log=prin
     `ends_only` (--ends-only): each group's ENDS alone (negotiated_buses.group_ends_only), each on the field the one
     before left, and nothing laid past them: OUT is the field, the summary's `ends` each group's directory and its
     worth. `group_from` (--group-from) {a group's source: such a directory, found on this very board}: that group's
-    first lay takes its ends as found (negotiated_buses.GROUP_FROM). `caps_from` (--caps-from) {a group's source: such
+    first lay takes its ends as found (negotiated_buses.GROUP_FROM) where it is laid on the board they were found on
+    (negotiated_buses.found_here) -- a group after another is laid on a board the ends-only run never saw. `caps_from` (--caps-from) {a group's source: such
     a directory, found on a board of which this one differs only in its pours}: under --ends-only that group's
     captures are taken from it where they serve this board (negotiated_buses.CAPS_FROM, _caps_serve)."""
     board, out = os.path.abspath(board), os.path.abspath(out)
@@ -8426,8 +8427,9 @@ def main():
                          '(autoroute\'s planes step pours again round them before the bus step)')
     ap.add_argument('--group-from', action='append', metavar='SRC=DIR', default=[],
                     help='the ends a --ends-only run found on this very board for the group off SRC (its group '
-                         'directory): that group\'s first lay takes them as found, no capture and no model made again; '
-                         'repeated, one a group')
+                         'directory): that group\'s first lay takes them as found, no capture and no model made again, '
+                         'where the board it is laid on is the one they were found on (recorded beside them) -- a group '
+                         'laid after another finds its own; repeated, one a group')
     ap.add_argument('--caps-from', action='append', metavar='SRC=DIR', default=[],
                     help='with --ends-only: the group directory an earlier --ends-only run left for the group off SRC, '
                          'on a board of which this one differs only in its pours: that group\'s buses\' captures are '
