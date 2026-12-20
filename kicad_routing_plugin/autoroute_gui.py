@@ -1023,6 +1023,9 @@ class AutorouteTab(wx.Panel):
                f"track(s) and {c.get('vias_added', 0)} via(s) added, {c.get('removed', 0)} "
                f"removed, {z.get('added', 0)} zone(s) added and {z.get('removed', 0)} "
                f"removed. Use Edit -> Undo in KiCad to revert.")
+        from kicad_ipc_adapter import rejection_line
+        if rejection_line(c or z):
+            msg += " " + rejection_line(c or z) + "."
         self.set_status(msg)
         self.append_log("Autorouter apply: " + msg + "\n")
 

@@ -870,6 +870,18 @@ def apply_poses_and_copper(board, result_pcb, moves, locks=(), copper=None,
             cstats = apply_copper(commit, result_pcb, copper)
         if zones is not None:
             zstats = apply_zones(commit, zones)
+    # What KiCad KEPT of the created items, and what it refused
+    # (kicad_ipc_adapter.create_items_checked): an item refused is not added.
+    if cstats is not None:
+        cstats = dict(cstats)
+        cstats['tracks_added'] = commit.kept('Track', cstats.get('tracks_added', 0))
+        cstats['vias_added'] = commit.kept('Via', cstats.get('vias_added', 0))
+        cstats.update(commit.rejections)
+    if zstats is not None:
+        zstats = dict(zstats)
+        zstats['added'] = commit.kept('Zone', zstats.get('added', 0))
+        if cstats is None:
+            zstats.update(commit.rejections)
     if copper is not None:
         disclose_via_protection(result_pcb)
     return cstats, zstats

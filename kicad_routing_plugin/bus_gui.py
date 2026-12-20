@@ -1076,6 +1076,9 @@ class BusTab(wx.Panel):
         msg = (f"Applied: {c.get('tracks_added', 0)} track(s) and {c.get('vias_added', 0)} via(s) "
                f"added, {c.get('removed', 0)} removed, {stats['moved']} footprint pose(s). "
                f"Use Edit -> Undo in KiCad to revert.")
+        from kicad_ipc_adapter import rejection_line
+        if rejection_line(c):
+            msg += " " + rejection_line(c) + "."
         self.set_status(msg)
         self.append_log("Bus step apply: " + msg + "\n")
         return True

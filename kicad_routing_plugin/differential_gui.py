@@ -1377,6 +1377,8 @@ class DifferentialTab(wx.Panel):
         msg += f"Time: {wall_time:.1f}s\n\n"
         msg += f"Added to board:\n"
         msg += f"  {tracks_added} segments\n"
+        if getattr(self, '_refused_line', ''):
+            msg += f"  {self._refused_line}\n"
         msg += f"  {vias_added} vias\n"
         if tracks_removed > 0:
             msg += f"  {tracks_removed} stale segment(s) removed\n"
@@ -1463,6 +1465,10 @@ class DifferentialTab(wx.Panel):
                 "Apply error", wx.OK | wx.ICON_ERROR,
             )
             return 0, 0, 0
+        # What KiCad refused of the new copper (the counts are what it kept),
+        # for the completion message.
+        from kicad_ipc_adapter import rejection_line
+        self._refused_line = rejection_line(counts)
 
         # Make the open project's DRC floors consistent with the routed diff-pair
         # values, including the Default net class's diff-pair gap/width (issue

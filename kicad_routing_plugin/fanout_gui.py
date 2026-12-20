@@ -2645,6 +2645,9 @@ class FanoutTab(wx.Panel):
                f"  {added_v} vias\n")
         if c.get('removed'):
             msg += f"  ({c['removed']} live item(s) the output does not have removed)\n"
+        from kicad_ipc_adapter import rejection_line
+        if rejection_line(c):
+            msg += f"\n{rejection_line(c)}\n"
         lines = summary_lines(read_summary(self._lattice_json))
         if lines:
             msg += "\n" + "\n".join(lines) + "\n"
@@ -2828,6 +2831,12 @@ class FanoutTab(wx.Panel):
                 "Apply error", wx.OK | wx.ICON_ERROR,
             )
             return
+        # What KiCad KEPT of the new copper, and what it refused (kipy's
+        # create_items hides refusals; the commit reads them).
+        from kicad_ipc_adapter import rejection_line
+        tracks_added = commit.kept("Track", tracks_added)
+        vias_added = commit.kept("Via", vias_added)
+        refused_line = rejection_line(commit.rejections)
         # #962: make_via wrote each via's Type VII stamp; say which tokens it
         # could not write (an older kipy) rather than let the FAB NOTE stand.
         from kicad_ipc_adapter import disclose_unwritten_via_protection
@@ -2981,6 +2990,8 @@ class FanoutTab(wx.Panel):
         msg += f"Added to board:\n"
         msg += f"  {tracks_added} tracks\n"
         msg += f"  {vias_added} vias\n"
+        if refused_line:
+            msg += f"\n{refused_line}\n"
         if cap_summary:
             msg += "\n" + cap_summary + "\n"
         if filter_misses:

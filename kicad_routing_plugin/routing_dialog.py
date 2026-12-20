@@ -4768,6 +4768,10 @@ class RoutingDialog(wx.Dialog):
         vias_added = counts["vias"]
         debug_lines_added = counts["debug_lines"]
         tracks_removed = counts.get("removed", 0)
+        # What KiCad refused of the new copper (create_items_checked): the
+        # counts above are what it KEPT; the message below names the rest.
+        from kicad_ipc_adapter import rejection_line
+        refused_line = rejection_line(counts)
 
         # #666 scoped cap move -- the GUI twin of route.py moving the cap in
         # its written file. The bare-ball rescue shipped an escape via onto a
@@ -5035,6 +5039,8 @@ class RoutingDialog(wx.Dialog):
         msg += f"Added to board:\n"
         msg += f"  {tracks_added} segments\n"
         msg += f"  {vias_added} vias\n"
+        if refused_line:
+            msg += f"  {refused_line}\n"
         if tracks_removed > 0:
             msg += f"  {tracks_removed} dead-end stub(s) removed\n"
         if text_moved > 0:

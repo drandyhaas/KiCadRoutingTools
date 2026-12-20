@@ -404,8 +404,88 @@ class NetMap:
 
 # --- Commit context ---------------------------------------------------------
 
+#: The rejections of the last commit that created items (`_Commit.push`):
+#: [(kind, status code name, KiCad's message)], [] when it kept them all.
+LAST_REJECTIONS: list = []
+
+
+def create_items_checked(board, items):
+    """(created, rejected) for creating ITEMS on BOARD: what KiCad kept, and
+    [(item, status code name, KiCad's message)] for each one it refused.
+
+    kipy's Board.create_items unwraps EVERY per-item result of the
+    CreateItems reply, refused or not, so a caller counting what it sent
+    reported 688 tracks added on KiCad 11.0.0-rc1 where KiCad had refused 208
+    of them. This sends the same CreateItems and reads each result's status.
+    A board without kipy's client (a test stand-in) falls back to
+    create_items and reports no rejection."""
+    items = list(items)
+    if not items:
+        return [], []
+    kicad, doc = getattr(board, '_kicad', None), getattr(board, '_doc', None)
+    if kicad is None or doc is None or not hasattr(kicad, 'send'):
+        return list(board.create_items(items) or []), []
+    from kipy.board_types import unwrap
+    from kipy.proto.common.commands.editor_commands_pb2 import (
+        CreateItems, CreateItemsResponse, ItemStatusCode)
+    from kipy.util import pack_any
+    cmd = CreateItems()
+    cmd.header.document.CopyFrom(doc)
+    cmd.items.extend([pack_any(i.proto) for i in items])
+    results = list(kicad.send(cmd, CreateItemsResponse).created_items)
+    created, rejected = [], []
+    for i, r in enumerate(results):
+        if r.status.code == ItemStatusCode.ISC_OK:
+            created.append(unwrap(r.item))
+        else:
+            try:
+                code = ItemStatusCode.Name(r.status.code)
+            except ValueError:
+                code = str(r.status.code)
+            rejected.append((items[i] if i < len(items) else None, code,
+                             r.status.error_message or ''))
+    for it in items[len(results):]:
+        rejected.append((it, 'NO_RESULT', 'KiCad returned no result for it'))
+    return created, rejected
+
+
+def item_kind(item) -> str:
+    """'Track', 'Via', 'ArcTrack', 'Zone', ... of a kipy item ('?' for None)."""
+    return type(item).__name__ if item is not None else '?'
+
+
+def rejection_summary(rejected) -> dict:
+    """The apply-result keys for a commit's rejections: `rejected` (count),
+    `rejected_by_kind` ({kind: count}) and `rejected_reasons` ({"CODE:
+    message": count}); every count 0 / {} when KiCad kept everything."""
+    by_kind, reasons = {}, {}
+    for it, code, msg in rejected or ():
+        k = item_kind(it)
+        by_kind[k] = by_kind.get(k, 0) + 1
+        r = f"{code}: {msg}" if msg else code
+        reasons[r] = reasons.get(r, 0) + 1
+    return {'rejected': len(rejected or ()), 'rejected_by_kind': by_kind,
+            'rejected_reasons': reasons}
+
+
+def rejection_line(summary) -> str:
+    """One line naming a commit's rejections ('' when none), for a log and
+    a tab's completion message."""
+    n = (summary or {}).get('rejected') or 0
+    if not n:
+        return ''
+    kinds = ', '.join(f"{c} {k}" for k, c in sorted(summary['rejected_by_kind'].items()))
+    why = '; '.join(f"{r} (x{c})" for r, c in sorted(
+        summary['rejected_reasons'].items(), key=lambda kv: -kv[1])[:3])
+    return f"KiCad REFUSED {n} new item(s) ({kinds}): {why}"
+
+
 class _Commit:
-    """Builder that batches new items into a single push_commit call."""
+    """Builder that batches new items into a single push_commit call.
+
+    After the push, `created` is what KiCad kept of the new items and
+    `rejected` [(item, code, message)] what it refused (create_items_checked);
+    `rejections` the summary an apply result carries (rejection_summary)."""
 
     def __init__(self, board, net_map: NetMap):
         self._board = board
@@ -413,7 +493,17 @@ class _Commit:
         self._items: list = []
         self._updated: list = []
         self._removed: list = []
+        self.created: list = []
+        self.rejected: list = []
         self._handle = board.begin_commit()
+
+    @property
+    def rejections(self) -> dict:
+        return rejection_summary(self.rejected)
+
+    def kept(self, kind: str, sent: int) -> int:
+        """SENT new items of KIND less those KiCad refused."""
+        return sent - sum(1 for it, _c, _m in self.rejected if item_kind(it) == kind)
 
     @property
     def board(self):
@@ -444,7 +534,15 @@ class _Commit:
         if self._updated:
             self._board.update_items(self._updated)
         if self._items:
-            self._board.create_items(self._items)
+            self.created, self.rejected = create_items_checked(
+                self._board, self._items)
+            LAST_REJECTIONS[:] = [(item_kind(it), c, m)
+                                  for it, c, m in self.rejected]
+            if self.rejected:
+                print(f"WARNING ({message}): "
+                      + rejection_line(self.rejections)
+                      + f" -- {len(self.created)} of {len(self._items)} kept",
+                      flush=True)
         self._board.push_commit(self._handle, message)
 
     def drop(self) -> None:
@@ -1230,6 +1328,11 @@ def apply_routing_results(board, results_data: dict, *,
         # Optional debug lines on User layers
         if add_debug_lines:
             counts["debug_lines"] = _add_debug_lines(commit, results_data)
+    # What KiCad KEPT: an item it refused is not "added" (kipy's create_items
+    # hides the refusals; the commit reads them, create_items_checked).
+    counts["tracks"] = commit.kept("Track", counts["tracks"])
+    counts["vias"] = commit.kept("Via", counts["vias"])
+    counts.update(commit.rejections)
     # The fanouts stamp Type VII on a via they put in a pad or paste opening
     # (#962), and a re-placed via carries its own spec (#741): neither reaches
     # the board through make_via, so say which ones.
@@ -1412,6 +1515,11 @@ def apply_planes_results(board, *, pcb_data,
                 print(f"Warning: skipped zone for '{net_name}' on {layer}: {e}")
 
     counts["_skipped_keys"] = skipped
+    # What KiCad KEPT (create_items_checked), and what it refused.
+    counts["tracks"] = commit.kept("Track", counts["tracks"])
+    counts["vias"] = commit.kept("Via", counts["vias"])
+    counts["zones"] = commit.kept("Zone", counts["zones"])
+    counts.update(commit.rejections)
     # GND return vias the planes tab stamped Type VII (#962), and re-placed
     # vias carrying their own spec: make_via writes neither.
     counts["protection_unwritten"] = disclose_unwritten_via_protection(

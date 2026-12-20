@@ -1446,6 +1446,8 @@ class PlanesTab(wx.Panel):
             msg += f"Failed pads (no via placed): {failed_pads}\n"
         for warning in result.get('gnd_via_warnings') or ():
             msg += f"{warning}\n"
+        if getattr(self, '_refused_line', ''):
+            msg += f"{self._refused_line}\n"
 
         status = f"Created: {zones_added} zone(s)"
         if replaced:
@@ -1518,6 +1520,7 @@ class PlanesTab(wx.Panel):
         # never report a PREVIOUS run's zone tally.
         self._last_zone_counts = (0, 0)
         self._last_zones_replaced = 0
+        self._refused_line = ''
 
         new_vias = list(getattr(self, "_new_vias", []) or [])
         new_segments = list(getattr(self, "_new_segments", []) or [])
@@ -1610,6 +1613,10 @@ class PlanesTab(wx.Panel):
         # the one number that explains a no-op: zones SKIPPED because the net
         # already has a zone on that layer (the "Skip existing zones" box).
         self._last_zone_counts = (counts['zones'], counts['zones_skipped'])
+        # What KiCad refused of the new copper and zones (create_items_checked;
+        # the counts above are what it kept), for the completion message.
+        from kicad_ipc_adapter import rejection_line
+        self._refused_line = rejection_line(counts)
         # Replacements are reported apart: they are pours that DID change.
         self._last_zones_replaced = counts.get('zones_replaced', 0)
         if counts.get('swapped_items'):
