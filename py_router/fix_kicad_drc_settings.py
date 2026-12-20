@@ -194,6 +194,18 @@ _DEFAULT_NETCLASS = {
 }
 
 
+def live_min_clearance(board):
+    """#2244: the live ``m_MinClearance`` in mm -- the rule
+    ``DesignRules.from_pcbnew`` floors pad/class overrides at, so the
+    ``override_floor`` every live writer hands :func:`compute_targets`.
+    None when it cannot be read or is not positive."""
+    try:
+        v = board.GetDesignSettings().m_MinClearance / 1e6
+    except Exception:                                           # noqa: BLE001
+        return None
+    return float(v) if v > 0 else None
+
+
 def _routed_min_clearance(input_pcb, proj):
     """#2244: ``rules.min_clearance`` as the step that wrote ``proj`` read it
     -- its INPUT's project, the one its rule resolver loaded (a routing
@@ -3375,10 +3387,7 @@ def apply_fix_to_board(board, *, minima, clearance=None, hole_clearance=None,
         path = ""
     # #2244: the live rule the resolver floors overrides at
     # (DesignRules.from_pcbnew reads m_MinClearance whenever it is set)
-    try:
-        _mc = board.GetDesignSettings().m_MinClearance / 1e6
-    except Exception:                                           # noqa: BLE001
-        _mc = None
+    _mc = live_min_clearance(board)
     targets = compute_targets(clearance=clearance, hole_clearance=hole_clearance,
                               hole_to_hole=hole_to_hole,
                               edge_clearance=edge_clearance,
@@ -4202,7 +4211,8 @@ def main():
         track_width=args.track_width if args.track_width is not None else _fab['track_width'],
         via_diameter=args.via_size if args.via_size is not None else _fab['via_diameter'],
         via_drill=args.via_drill if args.via_drill is not None else _fab['via_drill'],
-        minima=minima, fab_edge=fab_edge_floor(pcb_path))
+        minima=minima, fab_edge=fab_edge_floor(pcb_path),
+        override_floor=_routed_min_clearance(None, proj))
     # #856: the category plan is opt-in (--relax-severities). An explicit
     # --ignore CAT / --ignore-warnings is its own request and works without it.
     if args.relax_severities:

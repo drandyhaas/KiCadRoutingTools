@@ -16,8 +16,12 @@ Rows:
   B. file writer, rule above the override: the rule stays the board's own
      and no pad-override record is written
   C. file writer, rule below the override: unchanged, the rule is kept
+     (a regression guard for the path the floor does not touch)
   D. the next step's resolver reads the board's floor on the override pad
-  E. the live writer floors at the live board's m_MinClearance
+  E. live writers: live_min_clearance reads m_MinClearance in mm; under
+     KiCad's python, apply_fix_to_board followed by update_live_drc_floors
+     (a tab's step end) leaves the live rule at the board minimum
+  F. the standalone CLI writer keeps the board minimum
 
     python3 tests/test_2244_pad_override_cap_board_floor.py
 """
@@ -135,17 +139,65 @@ def test_file_writer():
               rules(out2).get('min_clearance'))
 
 
+class _BDS:
+    def __init__(self, nm):
+        self.m_MinClearance = nm
+
+
+class _Board:
+    def __init__(self, nm):
+        self._bds = _BDS(nm)
+
+    def GetDesignSettings(self):
+        return self._bds
+
+
 def test_live_writer():
-    print('\n-- E. live writer --')
-    import inspect
-    src = inspect.getsource(fx.apply_fix_to_board)
-    check('the live writer passes the live m_MinClearance as override_floor',
-          'override_floor=_mc' in src and 'm_MinClearance' in src)
+    print('\n-- E. live writers --')
+    v = fx.live_min_clearance(_Board(int(DECLARED * 1e6)))
+    check('live_min_clearance reads m_MinClearance in mm', near(v, DECLARED), v)
+    check('...None when the rule is not positive', fx.live_min_clearance(_Board(0)) is None)
+    t = fx.compute_targets(clearance=0.2, minima={'min_pad_clearance_override': OVERRIDE},
+                           override_floor=fx.live_min_clearance(_Board(int(DECLARED * 1e6))))
+    check('a tab passing it keeps the board minimum',
+          near(t.get('min_clearance'), DECLARED), t.get('min_clearance'))
+    try:
+        import pcbnew                                               # noqa: F401
+    except ImportError:
+        print('  SKIP the pcbnew arm (no KiCad python)')
+        return
+    sys.path.insert(0, ROOT)
+    from kicad_routing_plugin.gui_utils import (board_minima_from_live,
+                                                update_live_drc_floors)
+    with tempfile.TemporaryDirectory() as tmp:
+        src = copy(FIXTURE, os.path.join(tmp, 'live.kicad_pcb'))
+        board = pcbnew.LoadBoard(src)
+        mc0 = board.GetDesignSettings().m_MinClearance / 1e6
+        check('the live board declares 0.15', near(mc0, DECLARED), mc0)
+        with contextlib.redirect_stdout(io.StringIO()):
+            fx.apply_fix_to_board(board, minima=board_minima_from_live(board),
+                                  clearance=0.2)
+            update_live_drc_floors(board, clearance=0.2)
+        mc = board.GetDesignSettings().m_MinClearance / 1e6
+        check('after the step end the live rule is still 0.15, not the 0.0508 override',
+              near(mc, DECLARED), mc)
+
+
+def test_cli():
+    print('\n-- F. standalone CLI writer --')
+    with tempfile.TemporaryDirectory() as tmp:
+        b = copy(FIXTURE, os.path.join(tmp, 'cli.kicad_pcb'))
+        r = subprocess.run([sys.executable, '-X', 'utf8', run_utils.tool('fix_kicad_drc_settings.py'),
+                            b, '--clearance', '0.2'], capture_output=True, text=True)
+        check('the CLI ran', r.returncode == 0, r.stderr[-300:])
+        check('the CLI keeps the board minimum 0.15',
+              near(rules(b).get('min_clearance'), DECLARED), rules(b).get('min_clearance'))
 
 
 if __name__ == '__main__':
     test_compute_targets()
     test_file_writer()
     test_live_writer()
+    test_cli()
     print(f"\n{'FAILED: ' + ', '.join(FAILS) if FAILS else 'ALL PASS'}")
     sys.exit(1 if FAILS else 0)
