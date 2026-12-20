@@ -799,7 +799,8 @@ impl GridSearch {
                 };
                 // Stub and layer proximity costs
                 let proximity_cost = obstacles.get_stub_proximity_cost(ngx, ngy)
-                    + obstacles.get_layer_proximity_cost(ngx, ngy, current.layer as usize);
+                    + obstacles.get_layer_proximity_cost(ngx, ngy, current.layer as usize)
+                    + obstacles.get_layer_region_cost(ngx, ngy, current.layer as usize);
                 // Attraction bonus for positions aligned with tracks on other layers
                 let attraction_bonus = obstacles.get_cross_layer_attraction(
                     ngx, ngy, current.layer as usize,
@@ -958,7 +959,9 @@ impl GridSearch {
                 let layer_transition_cost = dest_layer_cost - current_layer_cost;
                 // Combined via cost can be as low as 0 when switching to a much cheaper layer
                 let combined_via_cost = (via_cost + layer_transition_cost).max(0);
-                let new_g = g + (combined_via_cost + proximity_cost).max(0);
+                // (landing inside a priced region of the layer: its price, as a step into the cell pays it)
+                let region_cost = obstacles.get_layer_region_cost(current.gx, current.gy, layer as usize);
+                let new_g = g + (combined_via_cost + proximity_cost).max(0) + region_cost;
 
                 if new_g < existing_g {
                     if existing_g != i32::MAX {

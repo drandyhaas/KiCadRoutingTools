@@ -82,7 +82,7 @@ def _reexec_into_kicad():
                 os.execv(cand, argv)
     print("SKIP: no python with wx + kipy found "
           "(install kipy: <kicad_python> -m pip install --user kicad-python)")
-    sys.exit(0)
+    sys.exit(77)
 
 
 def main():
@@ -100,7 +100,7 @@ def main():
 
     if not os.path.exists(BOARD):
         print(f"SKIP: {os.path.relpath(BOARD, REPO)} not found")
-        return 0
+        return 77
 
     app = wx.App(False)          # noqa: F841 - must outlive the dialog
     wx.Log.SetActiveTarget(wx.LogStderr())
@@ -115,7 +115,7 @@ def main():
     layers = kicad_parser.build_pcb_data_from_board(board).board_info.copper_layers
     if len(layers) < 6:
         print(f"SKIP: need a 6-layer board, {os.path.basename(BOARD)} has {layers}")
-        return 0
+        return 77
 
     dialog = routing_dialog.RoutingDialog(
         None, kicad_parser.build_pcb_data_from_board(board), BOARD)

@@ -85,7 +85,7 @@ def _reexec_into_kicad():
                 sys.exit(subprocess.run(argv).returncode)
             os.execv(cand, argv)
     print("SKIP: no python with pcbnew+wx found")
-    sys.exit(0)
+    sys.exit(77)
 
 
 def main():
@@ -181,7 +181,7 @@ def main():
     live = _install_fake_board(board)
     if live is None:
         print("SKIP: could not stand up a fake IPC board for the fixture")
-        return 0
+        return 77
     _pcbnew.GetBoard = lambda: live
 
     ABSENT = '<<absent>>'

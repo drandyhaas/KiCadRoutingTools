@@ -62,7 +62,7 @@ def _reexec_into_kicad():
                 os.execv(cand, argv)
     print("SKIP: no python with wx + kipy found "
           "(install kipy: <kicad_python> -m pip install --user kicad-python)")
-    sys.exit(0)
+    sys.exit(77)
 
 
 def main():
@@ -81,7 +81,7 @@ def main():
     src = os.path.join(REPO, 'kicad_files', 'rp2350_fpga_eensy_prePlane.kicad_pcb')
     if not os.path.exists(src):
         print(f"SKIP: {src} not found")
-        sys.exit(0)
+        sys.exit(77)
 
     # Work on a copy: this moves a part.
     workdir = tempfile.mkdtemp(prefix='fp_sync_')

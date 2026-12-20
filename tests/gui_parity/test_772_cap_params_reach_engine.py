@@ -89,7 +89,7 @@ def _reexec_into_kicad():
     #   <kicad>/bin/python3 -c "import pcbnew, wx; print(wx.version())"
     print('SKIP: no python with pcbnew+wx found -- THIS GATE DID NOT RUN, and '
           'nothing else measures what the cap engine is actually handed')
-    sys.exit(0)
+    sys.exit(77)
 
 
 # The issue's numbers, deliberately all different from the panel defaults so a
@@ -198,7 +198,7 @@ def main():
     live = _install_fake_board(board)
     if live is None:
         print('SKIP: could not stand up a fake IPC board for the fixture')
-        return 0
+        return 77
 
     seen = {}
 

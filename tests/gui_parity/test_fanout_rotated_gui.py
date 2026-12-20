@@ -94,7 +94,7 @@ def _reexec_into_kicad():
                     sys.exit(subprocess.run(argv).returncode)
                 os.execv(cand, argv)
     print("SKIP: no python with wx + pcbnew found")
-    sys.exit(0)
+    sys.exit(77)
 
 
 def _ok(name, cond):
@@ -279,7 +279,7 @@ def main():
 
     if not os.path.exists(BOARD):
         print(f"SKIP: {os.path.relpath(BOARD, REPO)} not found")
-        return 0
+        return 77
 
     # The stub fanout's local frame is this gate's subject; the tab has no
     # method control, so both legs name the stub fanout through the knob the

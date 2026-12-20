@@ -67,7 +67,7 @@ def _reexec_into_kicad():
                 sys.exit(subprocess.run(argv).returncode)
             os.execv(cand, argv)
     print("SKIP: no python with pcbnew+wx+kipy found")
-    sys.exit(0)
+    sys.exit(77)
 
 
 def _calls(path, func, name):

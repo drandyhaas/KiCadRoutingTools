@@ -44,7 +44,7 @@ def _reexec_into_kicad_python():
             os.environ["_UI_THREAD_TEST_REEXEC"] = "1"
             os.execv(c, [c, os.path.abspath(__file__)] + sys.argv[1:])
     print("SKIP: no python with pcbnew + wx found")
-    raise SystemExit(0)
+    raise SystemExit(77)
 
 
 _reexec_into_kicad_python()
