@@ -3935,7 +3935,7 @@ def create_plane(
                   and is_thermal_pad(pd['pad'], pcb_data, thermal_pad_min)]
         _skip = [pd for pd in target_pads
                  if pd['type'] == 'via_needed' and pd not in _therm]
-        if thermal_vias:
+        if thermal_vias and not keep_copper:
             # #1975: name each exposed pad refused for its size alone, so a
             # small QFN/DFN pad does not vanish into the deferred count. The
             # footprint's largest pad only: at size 0 a footprint NAMED for
