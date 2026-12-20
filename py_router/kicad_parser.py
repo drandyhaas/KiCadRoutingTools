@@ -10941,6 +10941,26 @@ def _build_pad_from_kipy(pad, reference: str, fp_x: float, fp_y: float,
                 except (TypeError, ValueError):
                     pad_rotation = 0.0
 
+        # Pad copper offset (#324/#325), parity with the text parser and
+        # main's pcbnew builder: the copper is displaced from the pad's
+        # position (the anchor, where a drilled pad's HOLE is) by the
+        # padstack's offset, in the pad frame, rotated by the pad's absolute
+        # angle. Folded into the position, so every clearance consumer gets
+        # the copper where it is; a drilled pad keeps its hole in
+        # hole_x/hole_y. This read was missing: a castellated paddle with a
+        # 0.235 mm drill offset came back 0.235 mm off the text parse's on a
+        # real KiCad 11 (the api-server lane), its copper modelled at the hole.
+        anchor_x, anchor_y = global_x, global_y
+        try:
+            _off = getattr(primary_layer, "offset", None) if primary_layer is not None else None
+            _ox, _oy = _vec_to_xy_mm(_off) if _off is not None else (0.0, 0.0)
+            if _ox or _oy:
+                _oa = math.radians(-pad_rotation)
+                global_x += _ox * math.cos(_oa) - _oy * math.sin(_oa)
+                global_y += _ox * math.sin(_oa) + _oy * math.cos(_oa)
+        except Exception:
+            pass
+
         # Custom pads: the per-layer `size` is only the anchor; enclose the real
         # primitive copper so a track can't graze copper that reaches past the
         # anchor (mirrors the text parser's _custom_pad_local_extent and the SWIG
@@ -11101,6 +11121,8 @@ def _build_pad_from_kipy(pad, reference: str, fp_x: float, fp_y: float,
             # #1737: check_drc's net-tie verdict follows the uuid order
             uuid=_kipy_uuid(pad),
         )
+        if drill > 0 and (global_x, global_y) != (anchor_x, anchor_y):
+            pad_obj.hole_x, pad_obj.hole_y = anchor_x, anchor_y
         # Per-layer padstack copper and the custom pad's join outline
         # (Pad.layer_copper / join_polygons), through the text path's two
         # helpers, from kipy's own per-layer values.
