@@ -715,6 +715,8 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
             pour_ = [l_ for l_ in layers if l_ != R.pad_layer and l_ not in R.inner]
             R.inner = R.inner + pour_
             R.dear = {l_: FL.PLANE for l_ in pour_}
+            # (...paid only inside the pours' outlines on them: FL.pour_masks)
+            FL.pour_masks(R, Bp)
         R.at = {n: i_ for i_, n in enumerate(R.s)}  # (...and the edge's points in a row, their places round it beside them)
         R.s_row = np.array([R.s[n] for n in R.s])
         arrays[ref] = R
@@ -2194,7 +2196,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                 else:
                     Ls = ([Lw] if Lw not in (None, padL) else []) + [l_ for l_ in [S0.pad_layer] + S0.inner if l_ not in (Lw, padL)]
                 for L in Ls:
-                    c = m.vias + (CHANGE if Lw is not None and L != Lw else 0.0) + S0.__dict__.get('dear', {}).get(L, 0.0) + away + 0.05 * ln \
+                    c = m.vias + (CHANGE if Lw is not None and L != Lw else 0.0) + FL.dear_at(S0, L, to_board(bus, m.exit_pt)) + away + 0.05 * ln \
                         + (0.01 if m.vias and m.layer != L else 0.0)
                     opts.append((c, len(opts), m, L))
             return Lw, sorted(opts, key=lambda o: o[:2])

@@ -5,7 +5,7 @@ The compiled half of KiCad Routing Tools: the Python extension module
 searches and obstacle map, the placer's per-move kernels, and the grid searches
 of the `awx/` whole-route bus router. The rest is Python that calls in here.
 
-**Current Version: 0.24.19** (the crate version in `Cargo.toml`)
+**Current Version: 0.24.20** (the crate version in `Cargo.toml`)
 
 > **Release note:** the newest published release is
 > [v0.24.18](https://github.com/drandyhaas/KiCadRoutingTools/releases/tag/v0.24.18)
@@ -456,6 +456,13 @@ src/
 - **Placement kernels**: the trees and gap trees keep the Python's float expressions in order; the crossing and pad-hit kernels skip pairs whose boxes cannot meet; the congestion kernels sum a move's change over the cells it reaches, so their totals can differ from a whole-window Python sum in the last bits
 
 ## Version History
+
+### 0.24.20 (2026-12-20)
+
+- **A layer's dearness paid where its pours are** (`lattice_route.rs`): `LatticeState.set_dear_mask(layer, mask)` names
+  the lattice's points where a step on that layer pays its dearness (lattice_ends.pour_masks: inside a pour's outline
+  on it). A layer with no mask pays it everywhere, as before, and a dearness of zero or less is never masked. Setting a
+  mask drops the searches kept.
 
 ### 0.24.19 (2026-12-17)
 

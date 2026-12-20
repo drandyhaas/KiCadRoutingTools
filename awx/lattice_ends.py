@@ -42,7 +42,7 @@ VIA = 1.0
 STEP_MM = 0.5   # JUDGEMENT: a millimetre of track inside an array is worth half a via (a step
 STEP = 0           #   of the lattice then costs by its length)
 INPAD = 6.0       # JUDGEMENT: a lane's own via in its pad is a last resort
-PLANE = 0.3       # JUDGEMENT: a step on an inner layer that carries a pour, this much more
+PLANE = 0.3       # JUDGEMENT: a step on an inner layer inside a pour's outline there, this much more (pour_masks)
 PAT = 0.3           # JUDGEMENT: a via off its ball's own site of the pattern (the diagonal outward)
 SITEC = 0.5       # JUDGEMENT: a track on a place another ball's via wants
 SOFT, RIP = 0.15, 1.5
@@ -748,6 +748,55 @@ class Rooms:
 def pat_site(R, b):
     """ball b's own via site of THE PATTERN (lattice_array.Array.pat_site)"""
     return R.pat_site(b)
+
+
+def pour_masks(R, pcb):
+    """THE POUR PRICE WHERE THE POURS ARE: each layer R.dear prices (an inner layer that carries a pour) prices a step
+    only where the step stands inside the outline of a pour on that layer -- a lane run there cuts the pour, one
+    beside it cuts nothing. The lattice's points inside the outlines (shapely, the outline as drawn: the fill is poured
+    round the lanes either way) are handed to the array's search as that layer's mask (LatticeState.set_dear_mask), and
+    kept as R.pour_geom for the ends priced off the search (dear_at). A layer one net's sheet covers, or whose pours
+    cover the array, prices every point as it did; a small local pour beside the array prices none of it. Every pour
+    on the layer counts: the lanes are signals, poured by no one"""
+    dear = getattr(R, 'dear', None) or {}
+    R.pour_geom = {}
+    if not dear or getattr(R, 'lat', None) is None:
+        return
+    import shapely
+    from shapely.geometry import Polygon
+    from kicad_parser import pour_zones
+    by = {}
+    for z in pour_zones(getattr(pcb, 'zones', None) or ()):
+        if z.layer in dear and len(z.polygon or ()) >= 3:
+            by.setdefault(z.layer, []).append(Polygon(z.polygon).buffer(0))
+    pts = [R.xy((i, j)) for i in range(R.ni) for j in range(R.nj)]
+    xs = np.array([p_[0] for p_ in pts], dtype=float)
+    ys = np.array([p_[1] for p_ in pts], dtype=float)
+    for L, d_ in dear.items():
+        if d_ <= 0:
+            continue
+        g = shapely.union_all(by.get(L, [])) if by.get(L) else None
+        if g is None or g.is_empty:
+            mask = np.zeros(len(pts), dtype=np.uint8)
+        else:
+            shapely.prepare(g)
+            mask = shapely.intersects_xy(g, xs, ys).astype(np.uint8)
+        R.lat.set_dear_mask(L, mask)
+        R.pour_geom[L] = g
+
+
+def dear_at(R, L, xy):
+    """the pour price of layer L at the place xy: R.dear's where a pour's outline on L stands there (pour_masks), else
+    none; R.dear's alone where the array has no masks"""
+    d_ = (getattr(R, 'dear', None) or {}).get(L, 0.0)
+    if not d_:
+        return 0.0
+    geom = getattr(R, 'pour_geom', None)
+    if geom is None or L not in geom:
+        return d_
+    g = geom[L]
+    import shapely
+    return d_ if g is not None and bool(shapely.intersects_xy(g, float(xy[0]), float(xy[1]))) else 0.0
 
 
 def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
@@ -3650,6 +3699,8 @@ def solve_pair(cap, Bp, rules, layers, passes=6, ban=None, start=0, laid=None, f
     A.far_keep = B.far_keep = frozenset(far)       # (the pads beneath them the field walled in: prepare)
     prepare(A, pcb, layers, rules, bus_pads, plane_nets, 1.0)
     prepare(B, pcb, layers, rules, bus_pads, plane_nets, -1.0)
+    pour_masks(A, pcb)
+    pour_masks(B, pcb)
     WY = Ways(cap['env'], pcb, layers, pl, rules, {A.ref, B.ref}) if WAY else None
 
     def other_xy(l_, k):
