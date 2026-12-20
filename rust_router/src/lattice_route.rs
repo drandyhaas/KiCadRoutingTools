@@ -115,6 +115,10 @@ struct Mirror {
     /// HALF-PITCH (lattice_ends' R.pb; Array.pushed_into_pad): a layer's row -> a point's bits, bit b where a track on
     /// it, drawn off a via a step behind it (the point less ORTH[b]), comes too near a pad; empty: nothing asked
     pb: Vec<Vec<u8>>,
+    /// WHERE A LAYER'S DEARNESS IS PAID (lattice_ends.pour_masks): a layer -> a point -> 1 where a step from it pays
+    /// the layer's dearness (a pour's outline there), 0 where it does not. A layer with none pays it everywhere, as
+    /// before; a dearness of zero or less is never masked (a drop's free inner layers)
+    dmask: FxHashMap<String, Vec<u8>>,
 }
 
 impl Mirror {
@@ -142,6 +146,7 @@ impl Mirror {
             ftv: [Vec::new(), Vec::new()],
             ftd: Vec::new(),
             pb: Vec::new(),
+            dmask: FxHashMap::default(),
         }
     }
 
@@ -664,6 +669,8 @@ fn search<'py>(
     let all_k: Vec<usize> = layers.iter().map(|l| m.row(l)).collect();
     let lay_py: Vec<Bound<'py, PyString>> = lay.iter().map(|l| PyString::new(py, l)).collect();
     let fball = g.at(ball.0, ball.1).ok_or_else(|| PyValueError::new_err("lattice_route: the ball off the lattice"))?;
+    // (where each route layer's dearness is paid: its mask, None everywhere)
+    let dm: Vec<Option<&Vec<u8>>> = lay.iter().map(|l| m.dmask.get(l)).collect();
 
     let cells = &m.cells;
     let vrow = m.via_row() * ncell;
@@ -890,7 +897,11 @@ fn search<'py>(
         // (the steps, in the Python's order: along the row and the column -- in the ring round the balls a step that
         // stays as near the edge costs the ring's more -- then, a ball's first on the pads' layer, the diagonals. A
         // step's place here is its bit in a point's cut mask, DIR8's)
-        let base = step + dear[li];
+        let base = step
+            + match dm[li] {
+                Some(v) if dear[li] > 0.0 && v[f] == 0 => 0.0,
+                _ => dear[li],
+            };
         let dp = i.min(ni1 - i).min(j).min(nj1 - j);
         let ringed = ring != 0.0 && dp <= 2 * fm - 1;
         let at_ball = li == 0 && (i, j) == ball;
@@ -1721,6 +1732,19 @@ impl LatticeState {
     #[getter]
     fn counts(&self) -> (u64, u64, u64) {
         (self.loads, self.asked, self.kept_hits)
+    }
+
+    /// where `layer`'s dearness is paid: `mask` a point, 1 where a step from it pays it (lattice_ends.pour_masks);
+    /// every search kept is dropped, the prices it was made at no longer the ones asked
+    fn set_dear_mask(&mut self, layer: String, mask: PyReadonlyArray1<'_, u8>) -> PyResult<()> {
+        let v = mask.as_slice()?.to_vec();
+        if v.len() != self.m.ncell {
+            return Err(PyValueError::new_err("set_dear_mask: not a point of the lattice a value"));
+        }
+        self.m.dmask.insert(layer, v);
+        self.trees.clear();
+        self.trees_size = 0;
+        Ok(())
     }
 
     /// lattice_ends.route on the routes at version `ver` (`occ`, `vias`: their dicts, read where the arrays are not

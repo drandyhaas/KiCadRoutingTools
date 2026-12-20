@@ -344,6 +344,9 @@ pub struct GridObstacleMap {
     pub stub_proximity: FxHashMap<u64, i32>,
     /// Layer-specific proximity costs (for track proximity on same layer)
     pub layer_proximity_costs: Vec<ProxGrid>,
+    /// WHERE A PRICED LAYER'S PRICE IS PAID (route.py's pour price): a layer -> a cell -> what a step into it costs
+    /// more, static (no per-route clear touches it, every clone keeps it); empty: nothing asked
+    pub layer_region_costs: Vec<ProxGrid>,
     /// Number of layers
     #[pyo3(get)]
     pub num_layers: usize,
@@ -388,6 +391,7 @@ impl GridObstacleMap {
             blocked_vias_rungs: Vec::new(),
             stub_proximity: FxHashMap::default(),
             layer_proximity_costs: (0..num_layers).map(|_| ProxGrid::default()).collect(),
+            layer_region_costs: (0..num_layers).map(|_| ProxGrid::default()).collect(),
             num_layers,
             bga_zones: Vec::new(),
             bga_proximity_radius: 0,
@@ -445,6 +449,7 @@ impl GridObstacleMap {
             blocked_vias_rungs: self.blocked_vias_rungs.clone(),
             stub_proximity: self.stub_proximity.clone(),
             layer_proximity_costs: self.layer_proximity_costs.clone(),
+            layer_region_costs: self.layer_region_costs.clone(),
             num_layers: self.num_layers,
             bga_zones: self.bga_zones.clone(),
             bga_proximity_radius: self.bga_proximity_radius,
@@ -472,6 +477,7 @@ impl GridObstacleMap {
             blocked_vias_rungs: self.blocked_vias_rungs.clone(),
             stub_proximity: self.stub_proximity.clone(),
             layer_proximity_costs: self.layer_proximity_costs.clone(),
+            layer_region_costs: self.layer_region_costs.clone(),
             num_layers: self.num_layers,
             bga_zones: self.bga_zones.clone(),
             bga_proximity_radius: self.bga_proximity_radius,
@@ -1529,6 +1535,47 @@ impl GridObstacleMap {
             return 0;
         }
         self.layer_proximity_costs[layer].get(gx, gy)
+    }
+
+    /// Set the static region costs (route.py's pour price) from an (N, 4) array [layer, gx, gy, cost]: a step into
+    /// the cell on that layer costs that much more, on this map and every clone of it
+    pub fn set_layer_region_cost_batch(&mut self, costs: PyReadonlyArray2<i32>) {
+        let arr = costs.as_array();
+        let mut bbox = vec![(i32::MAX, i32::MAX, i32::MIN, i32::MIN); self.num_layers];
+        for row in arr.rows() {
+            let layer = row[0] as usize;
+            if layer < self.num_layers && row[3] > 0 {
+                let b = &mut bbox[layer];
+                *b = (b.0.min(row[1]), b.1.min(row[2]), b.2.max(row[1]), b.3.max(row[2]));
+            }
+        }
+        for (layer, b) in bbox.iter().enumerate() {
+            if b.0 <= b.2 {
+                self.layer_region_costs[layer].reserve_cells(b.0, b.1, b.2, b.3);
+            }
+        }
+        for row in arr.rows() {
+            let layer = row[0] as usize;
+            if layer < self.num_layers && row[3] > 0 {
+                self.layer_region_costs[layer].set_max(row[1], row[2], row[3]);
+            }
+        }
+    }
+
+    /// The static region cost of a cell on a layer (0: none)
+    #[inline]
+    pub fn get_layer_region_cost(&self, gx: i32, gy: i32, layer: usize) -> i32 {
+        if layer >= self.num_layers || self.layer_region_costs[layer].is_empty() {
+            return 0;
+        }
+        self.layer_region_costs[layer].get(gx, gy)
+    }
+
+    /// Clear the static region costs
+    pub fn clear_layer_region_cost(&mut self) {
+        for layer_map in &mut self.layer_region_costs {
+            layer_map.clear();
+        }
     }
 
     /// Clear layer-specific proximity costs
