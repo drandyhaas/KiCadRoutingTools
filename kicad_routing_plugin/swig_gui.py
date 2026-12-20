@@ -3053,6 +3053,7 @@ class RoutingDialog(wx.Dialog):
             # --via-place, repeated: a step without it seeds no via place; --keep-copper off
             _po.via_places = ()
             _po.keep_copper = False
+            _po.local_layers = ()
         except Exception:
             pass
         # #581: the via-in-pad policy controls live on the Basic tab now

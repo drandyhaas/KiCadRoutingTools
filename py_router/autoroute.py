@@ -30,12 +30,15 @@ congestion before the router starts:
                    plane next to every signal layer (In1+In2 on 4 layers,
                    In1+In4 on 6, In1+In3+In6 on 8): GND, then the dominant
                    rail, then GND again; a rail with balls on two ball arrays
-                   a region of the dominant rail's layer (shared_rails). Any
-                   other net not a ground with five balls or more on the ball
-                   arrays (clustered_nets) is poured on the inner layers no
-                   plane takes but one, never on a plane's layer: those that
+                   a region of the dominant rail's layer (shared_rails). On a
+                   stack with an inner layer no plane takes, any other net not
+                   a ground with five balls or more on the ball arrays
+                   (clustered_nets) is a region of that rail's layer too, and
+                   only the nets of the balls it leaves unserved go on the
+                   inner layers no plane takes but one, as LOCAL pours round
+                   their own pads (route_planes --local-layers): those that
                    interleave least together, one net moved at a time while
-                   the balls served rise, a layer only for five balls more,
+                   the balls served rise; each stage only for five balls more,
                    judged by outlines that read rule areas (spread_pours);
                    GND on B.Cu on 2-layer boards;
                    poured first, and signals kept off the inner planes
@@ -1983,126 +1986,142 @@ def _seed_fed(pcb, net, layer, xy, balls):
 
 
 def spread_pours(ch, a, out, pour):
-    """The planes step's board to go on from. OUT is the board the plan's own
-    layering gave: the grounds' planes, the dominant rail's and the regions
-    of its layer (analyze). The nets of A's 'spare_nets' (clustered_nets:
-    many balls on the ball arrays, none poured on a plane's layer) are poured
-    only on the inner layers no plane takes (spare_pour_layers), never on a
-    plane's: other layerings are poured from the same input by POUR (planes,
-    tag, parent) and measured by how many of their balls have their own
-    net's copper beneath (pour_coverage), a layer more at a time:
+    """The planes step's board to go on from: ITS FIRST PASS for the nets of A's 'spare_nets' (clustered_nets: many
+    balls on the ball arrays, none poured on a plane's layer). analyze names such nets only on a stack that keeps an
+    inner layer no plane takes (spare_pour_layers): with none -- a four-layer board -- the lanes cross the plan's rail
+    layer and cut whatever regions it holds, and the planes stay as the plan has them. OUT is the board the plan's own
+    layering gave (the grounds' planes, the dominant rail's and the regions of its layer); other layerings are poured
+    from the same input by POUR (planes, tag, parent) and measured by how many balls of the rail layer's nets and
+    these have their own net's pour beneath (pour_coverage), in two stages:
 
-    - first those nets on that many layers, those that interleave least
-      together (pour_layering);
-    - then one net moved at a time among those layers: a net with a ball
-      unserved, or the net whose pour lies over that ball -- the move kept
-      when it serves more balls (as many with more places for their vias),
-      and the search going on from it, until every ball is served or no move
-      of such a net is better. A layering is poured once.
+    1. REGIONS OF THE RAIL LAYER: every such net a region of the layer the plan pours its dominant rail on, beside it
+       -- the power layer, a plane's neighbour -- so the inner layers no plane takes stay the signals'. Kept when it
+       serves CLUSTER_BALLS balls more than the plan's own layering.
+    2. A SPARE LAYER ONLY FOR WHAT THE RAIL LAYER CANNOT SERVE: the nets with balls the rail layer leaves unserved
+       (all of them, where stage 1 is not kept) poured again on the spare layers as LOCAL pours (route_planes
+       --local-layers: each round its own pads, vias and spines, the rest of the layer bare for the tracks) -- on
+       that many layers those that interleave least together (pour_layering), then one net moved at a time while
+       the balls served rise; a layer only for CLUSTER_BALLS balls more than the layers before it. A layering is
+       poured once.
 
-    A layer is taken only when it serves CLUSTER_BALLS balls more than the
-    layers before it (the first, more than none): the count that makes a net
-    worth a pour makes a layer worth giving to pours -- fewer balls than that
-    tracks can join, as they join a small net. When no layer is worth it OUT
-    is kept as it is. A's planes, regions, plane and power nets and layer
-    costs are set to the layering kept, since every later step reads them."""
+    When neither stage is worth it OUT is kept as it is. A's planes, regions, plane and power nets and local layers
+    are set to the layering kept, since every later step reads them; a spare layer of local pours keeps a signal
+    layer's cost."""
     fresh = list(a.get('spare_nets') or ())
     if not out or not fresh or a.get('kept_pours'):
         return out
     layers = a['layers']
     at = plane_layers(len(layers))
     on = [layers[i] for i in spare_pour_layers(len(layers), at)]
-    if not on:
+    if not on or len(at) < 2:
         return out
+    rail = layers[at[1]]
     from kicad_parser import parse_kicad_pcb
     with contextlib.redirect_stdout(sys.stderr):
         pcb = parse_kicad_pcb(ch.cur)
     census = fanout_census(pcb)
     base = [tuple(p) for p in a['planes']]
+    grounds = set(a.get('grounds') or ())
+    # (the balls measured: the rail layer's own nets -- a region can take its dominant rail's -- and the fresh nets)
+    nets = list(dict.fromkeys([n for n, l in base if l == rail and n not in grounds] + fresh))
+    cov0 = pour_coverage(out, census, nets)
+    seen = {(): (cov0, out)}
+    said = [f"on the plan's layering {cov0['served']} of {cov0['balls']} ball(s) have their net's pour beneath"]
 
-    def planes_of(assign):
-        return base + [(n, on[k]) for n, k in zip(fresh, assign)]
-    cov = pour_coverage(out, census, fresh)
-    seen = {None: (cov, out)}
-    if cov['balls'] - cov['served'] < CLUSTER_BALLS:
-        return out
-    # (a spare layer's pours are LOCAL: no net its sheet, each round its own pads and spines, the rest of the layer
-    # left to the tracks -- route_planes' --local-layers, on every pour of the plan from here on)
-    a['local_layers'] = list(on)
-    said = [f"without them {cov['served']} of {cov['balls']} ball(s) have their net's pour beneath"]
-
-    def measure(assign):
-        if assign not in seen:
-            got = pour(planes_of(assign), f'planes_{len(seen) + 1}', parent='planes')
-            c = pour_coverage(got, census, fresh) if got else dict(balls=cov['balls'], served=-1, places=0,
-                                                                   unserved=[])
-            seen[assign] = (c, got)
+    def measure(planes, what):
+        key = tuple(planes)
+        if key not in seen:
+            local = sorted({l for n, l in planes if l in on})
+            a['local_layers'] = local
+            got = pour(list(planes), f'planes_{len(seen) + 1}', parent='planes')
+            c = pour_coverage(got, census, nets) if got else dict(balls=cov0['balls'], served=-1, places=0,
+                                                                  unserved=[])
+            seen[key] = (c, got)
             if got:
-                said.append(f"{', '.join(f'{n} on {on[k]}' for n, k in zip(fresh, assign))}: "
-                            f"{c['served']} of {c['balls']}")
-        return seen[assign][0]
+                said.append(f"{what}: {c['served']} of {c['balls']}")
+        return seen[key][0]
 
-    def key(assign):
-        c = seen[assign][0]
+    def key_of(c):
         return (c['served'], c['places'])
-    mix = pour_interleave(pcb, census, fresh)
-    kept = None
-    for n_use in range(1, min(len(on), len(fresh)) + 1):
-        cur = tuple(pour_layering(fresh, n_use, mix))
-        measure(cur)
-        tries = len(fresh) * n_use
-        while seen[cur][0]['served'] < cov['balls'] and tries > 0 and n_use > 1:
-            short = {}
-            for _pad, net, over in seen[cur][0]['unserved']:
-                for n in (net, over):
-                    if n in fresh:
-                        short[n] = short.get(n, 0) + 1
-            better = None
-            for net in sorted(short, key=lambda n: (-short[n], fresh.index(n))):
-                i = fresh.index(net)
-                for k in range(n_use):
-                    cand = cur[:i] + (k,) + cur[i + 1:]
-                    if k == cur[i] or cand in seen or tries <= 0 or len(set(cand)) < n_use:
-                        continue
-                    tries -= 1
-                    measure(cand)
-                    if key(cand) > key(cur):
-                        better = cand
+    # 1. the fresh nets as regions of the rail layer
+    on_rail = base + [(n, rail) for n in fresh]
+    c1 = measure(on_rail, f"{', '.join(fresh)} as regions of {rail}")
+    took_rail = c1['served'] - cov0['served'] >= CLUSTER_BALLS
+    start = on_rail if took_rail else base
+    c_start = c1 if took_rail else cov0
+    # 2. what the rail layer cannot serve, on the spare layers as local pours
+    left = c_start['unserved']
+    spill = [n for n in fresh if (not took_rail) or any(net == n for _p, net, _o in left)]
+    kept, kept_c = start, c_start
+    if spill and len(left) >= CLUSTER_BALLS:
+        mix = pour_interleave(pcb, census, spill)
+        best = None
+        for n_use in range(1, min(len(on), len(spill)) + 1):
+            def planes_of(assign):
+                return start + [(n, on[k]) for n, k in zip(spill, assign)]
+            cur = tuple(pour_layering(spill, n_use, mix))
+            c = measure(planes_of(cur), ', '.join(f'{n} local on {on[k]}' for n, k in zip(spill, cur)))
+            tries = len(spill) * n_use
+            while c['served'] < c['balls'] and tries > 0 and n_use > 1:
+                short = {}
+                for _pad, net, over in c['unserved']:
+                    for n in (net, over):
+                        if n in spill:
+                            short[n] = short.get(n, 0) + 1
+                better = None
+                for net in sorted(short, key=lambda n: (-short[n], spill.index(n))):
+                    i = spill.index(net)
+                    for k in range(n_use):
+                        cand = cur[:i] + (k,) + cur[i + 1:]
+                        if k == cur[i] or tuple(planes_of(cand)) in seen or tries <= 0 or len(set(cand)) < n_use:
+                            continue
+                        tries -= 1
+                        cc = measure(planes_of(cand), ', '.join(f'{n} local on {on[k_]}' for n, k_ in zip(spill, cand)))
+                        if key_of(cc) > key_of(c):
+                            better, c = cand, cc
+                            break
+                    if better:
                         break
-                if better:
+                if not better:
                     break
-            if not better:
+                cur = better
+            ref_c = kept_c if best is None else best[1]
+            if c['served'] - ref_c['served'] < CLUSTER_BALLS:
                 break
-            cur = better
-        if seen[cur][0]['served'] - seen[kept][0]['served'] < CLUSTER_BALLS:
-            break
-        kept = cur
-        if seen[kept][0]['served'] == cov['balls']:
-            break
-    if kept is None:
+            best = (planes_of(cur), c)
+            if c['served'] == c['balls']:
+                break
+        if best:
+            kept, kept_c = best
+    if tuple(kept) == tuple(base):
         a.pop('local_layers', None)
         ch.decide('planes', False,
-                  f"the nets with many balls on the ball arrays ({', '.join(fresh)}) left unpoured: no spare "
-                  f"inner layer served {CLUSTER_BALLS} balls more -- " + '; '.join(said),
-                  board=out, served=cov['served'], balls=cov['balls'], tried=len(seen) - 1)
+                  f"the nets with many balls on the ball arrays ({', '.join(fresh)}) left unpoured: neither {rail} "
+                  f"nor a spare inner layer served {CLUSTER_BALLS} balls more -- " + '; '.join(said),
+                  board=out, served=cov0['served'], balls=cov0['balls'], tried=len(seen) - 1)
         return out
-    cov, out = seen[kept]
-    added = [(n, on[k]) for n, k in zip(fresh, kept)]
-    a['planes'] = [list(p) for p in base] + [list(p) for p in added]
+    out = seen[tuple(kept)][1]
+    added = [p for p in kept if p not in base]
+    a['planes'] = [list(p) for p in kept]
     a['regions'] = [list(p) for p in (a.get('regions') or ())] + [list(p) for p in added]
     a['plane_nets'] = list(dict.fromkeys(list(a.get('plane_nets') or ()) + fresh))
     a['power_nets'] = list(dict.fromkeys(list(a.get('power_nets') or ()) + fresh))
-    used = {l for _n, l in added}
-    # (a layer of local pours stays a signal layer for the route steps: its pours are round their own pads, the rest of
-    # it the tracks')
-    a['local_layers'] = [l for l in on if l in used]
-    left = cov['balls'] - cov['served']
+    local = sorted({l for _n, l in added if l in on})
+    if local:
+        a['local_layers'] = local
+    else:
+        a.pop('local_layers', None)
+    n_left = kept_c['balls'] - kept_c['served']
     ch.decide('planes', True,
-              f"the nets with many balls on the ball arrays poured on {len(used)} spare inner layer(s): "
-              + ', '.join(f'{n} on {l}' for n, l in added) + ' -- ' + '; '.join(said)
-              + (f"; {left} ball(s) still with none of their net's copper beneath: "
-                 + ', '.join(u[0] for u in cov['unserved'][:12]) if left else ''),
-              board=out, planes=[list(p) for p in a['planes']], served=cov['served'], balls=cov['balls'],
+              f"the nets with many balls on the ball arrays poured: "
+              + ', '.join(f"{n} {'local ' if l in on else 'a region '}on {l}" for n, l in added)
+              + (f" -- the rail layer {rail} first, a spare layer only for the balls it leaves unserved"
+                 if local and took_rail else f" -- regions of the rail layer {rail}" if took_rail else
+                 " -- the rail layer served too few, the spare layers as local pours")
+              + ' -- ' + '; '.join(said)
+              + (f"; {n_left} ball(s) still with none of their net's copper beneath: "
+                 + ', '.join(u[0] for u in kept_c['unserved'][:12]) if n_left else ''),
+              board=out, planes=[list(p) for p in a['planes']], served=kept_c['served'], balls=kept_c['balls'],
               tried=len(seen) - 1)
     return out
 

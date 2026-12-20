@@ -2927,13 +2927,19 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    that is not a ground with 5 balls or more on the board's ball arrays, on
    one array or several (`autoroute.clustered_nets`, `CLUSTER_BALLS`) -- a
    core's second rail, an I/O bank's supply, a supply no name or pin type
-   reads -- may be poured on the inner layers no plane takes, never on a
-   plane's layer (`autoroute.spread_pours`; all of them but one, kept for
-   signals, `spare_pour_layers`, so a 4-layer board has none): first those
-   nets on one such layer, then on two, those that interleave least under
-   the arrays together (`pour_layering`), then one net moved at a time while
-   the balls served rise. A layer is taken only when it serves 5 balls more
-   than the layers before it (the first, 5 more than none). Each layering is
+   reads -- is poured, on a stack that keeps an inner layer no plane takes
+   (`spare_pour_layers`: all of them but one, kept for signals, so a 4-layer
+   board has none and its planes stay as above), in two stages
+   (`autoroute.spread_pours`): first as a REGION of the dominant rail's
+   layer, beside it, so the inner signal layers stay clean; then the nets of
+   the balls that layer leaves unserved -- all of them, where the rail layer
+   is not taken -- as LOCAL pours on the inner layers no plane takes
+   (route_planes `--local-layers`: each round its own pads, vias and spines,
+   the rest of the layer bare for the tracks, the layer still priced as a
+   signal layer): on one such layer, then on two, those that interleave least
+   under the arrays together (`pour_layering`), then one net moved at a time
+   while the balls served rise. Each stage, and each spare layer, is taken
+   only when it serves 5 balls more than what came before. Each layering is
    judged by the pours' outlines as drawn, a rule area that forbids pours
    read as no pour (`autoroute.pour_coverage`), and the decision names the
    layering kept, or why none, and the balls still unserved. Signals are kept off

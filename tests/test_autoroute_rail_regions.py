@@ -13,12 +13,14 @@ planes step may pour on the inner layers no plane takes, never on a plane's laye
    the nets SKIP names (already poured on a plane's layer) are not. The largest first.
 3. spare_pour_layers: no inner layer to give on a stack whose planes take them all; every free inner layer but one
    otherwise, the one kept for signals the last in order (a free layer beside another free one goes first).
-4. spread_pours, its pours and its measure answered by stand-ins (the pours by a table): the spare nets go on one
-   spare layer when it serves CLUSTER_BALLS balls more than none (at the bar), and the plan's planes, regions, plane
-   and power nets and layer costs follow it; a second spare layer is taken when it serves CLUSTER_BALLS more than
-   one; with one ball fewer nothing is poured more and the decision says why; no layering asked ever puts a spare net
-   on a plane's layer; a stack with no spare inner layer, a plan with no spare net, and a board where fewer than
-   CLUSTER_BALLS of their balls lack a pour pour nothing more.
+4. spread_pours, its pours and its measure answered by stand-ins (the pours by a table): the spare nets go on the
+   rail layer as regions when that serves CLUSTER_BALLS balls more than the plan's layering (at the bar), and the
+   plan's planes, regions, plane and power nets follow it, no local layer named and the layer costs as they were;
+   the nets of the balls the rail layer leaves unserved -- all of them, where the rail layer is not taken -- go on a
+   spare layer as LOCAL pours when that serves CLUSTER_BALLS balls more (a second spare layer for CLUSTER_BALLS more
+   than one), the spare layer named a local layer and still priced as a signal layer; one ball fewer at either stage
+   pours nothing there and the decision says why; no layering asked puts a spare net on a ground's layer; a stack
+   with no spare inner layer and a plan with no spare net pour nothing more.
 5. pour_coverage on outlines (a synthetic board with pours drawn): a ball whose net's pour fills at it and at a place
    a via can stand beside it is served; one under another net's pour is not, the other net named; a rule area that
    forbids pours over a ball leaves it unserved, whatever outline covers it.
@@ -185,9 +187,10 @@ def test_spare_layers():
 
 def _spread_case(tmp, layers, served, unserved=30, spare_nets=('A', 'B', 'C')):
     """spread_pours on a synthetic ball array with the plan's planes G (ground) and R (the dominant rail) and the spare
-    nets SPARE_NETS: the pours answered by a table -- SERVED(n layers the spare nets stand on, or 0 without them) balls
-    of theirs served, of UNSERVED + SERVED(0) -- and the measure by it. -> (the board it returns, the plan a, the
-    pours asked, the decisions, the rail layer)"""
+    nets SPARE_NETS: the pours answered by a table -- SERVED(on the rail layer, how many spare layers) balls of theirs
+    served (SERVED(False, 0) without them), of UNSERVED + SERVED(False, 0); the balls left unserved named in turn by
+    the spare nets -- and the measure by it. -> (the board it returns, the plan a, the pours asked, the decisions, the
+    rail layer)"""
     b = Board(w=30, h=30, layers=('F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu'))
     rows = [['R', 'A', 'S1', 'B', 'R', 'C'], ['A', 'R', 'C', 'S2', 'B', 'R'], ['S3', 'B', 'R', 'A', 'C', 'S4'],
             ['R', 'C', 'A', 'R', 'S5', 'B'], ['B', 'S6', 'R', 'C', 'A', 'R'], ['C', 'R', 'B', 'S7', 'R', 'A']]
@@ -197,20 +200,22 @@ def _spread_case(tmp, layers, served, unserved=30, spare_nets=('A', 'B', 'C')):
     rail = layers[at[1]] if len(at) > 1 else layers[at[0]]
     a = dict(layers=list(layers), kept_pours=False, layer_costs=[-1.0 if i in at else 1.0 for i in range(len(layers))],
              planes=[('G', layers[at[0]]), ('R', rail)] + [('G', layers[i]) for i in at[2:]], regions=[],
-             plane_nets=['G', 'R'], power_nets=['G', 'R'], spare_nets=list(spare_nets))
+             plane_nets=['G', 'R'], power_nets=['G', 'R'], grounds=['G'], spare_nets=list(spare_nets))
     tokens = {'start': list(a['planes'])}
-    asked, decided = [], []
+    asked, decided, local_asked = [], [], []
 
     def pour(planes, tag, parent=None, seeds=(), keep_copper=False):
         asked.append(list(planes))
+        local_asked.append(list(a.get('local_layers') or ()))
         tokens[tag] = list(planes)
         return tag
 
     def coverage(token, census, nets):
-        n = len({l for m, l in tokens[token] if m in spare_nets})
-        got = served(n)
-        total = unserved + served(0)
-        un = [(f'U1.Z{i}', 'A', None) for i in range(total - got)]
+        on = {l for m, l in tokens[token] if m in spare_nets}
+        got = served(rail in on, len(on - {rail}))
+        total = unserved + served(False, 0)
+        names = list(spare_nets) or ['A']
+        un = [(f'U1.Z{i}', names[i % len(names)], None) for i in range(total - got)]
         return dict(balls=total, served=got, places=got, unserved=un)
     ch = SimpleNamespace(cur=board, decide=lambda tag, kept, why, **kw: decided.append(dict(kw, tag=tag, kept=kept,
                                                                                            why=why)))
@@ -221,6 +226,7 @@ def _spread_case(tmp, layers, served, unserved=30, spare_nets=('A', 'B', 'C')):
             out = AP.spread_pours(ch, a, 'start', pour)
     finally:
         AP.pour_coverage = real
+    a['_local_asked'] = local_asked
     return out, a, asked, decided, rail
 
 
@@ -229,49 +235,76 @@ def test_spread(tmp):
     six = ('F.Cu', 'In1.Cu', 'In2.Cu', 'In3.Cu', 'In4.Cu', 'B.Cu')
     eight = ('F.Cu', 'In1.Cu', 'In2.Cu', 'In3.Cu', 'In4.Cu', 'In5.Cu', 'In6.Cu', 'B.Cu')
     bar = AP.CLUSTER_BALLS
-    planes6 = {six[i] for i in AP.plane_layers(6)}
+    grounds6 = {six[i] for i in AP.plane_layers(6)} - {six[AP.plane_layers(6)[1]]}
     spare6 = six[AP.spare_pour_layers(6, AP.plane_layers(6))[0]]
 
-    out, a, asked, decided, rail = _spread_case(tmp, six, lambda n: bar if n else 0)
+    # 1. the rail layer serves them all
+    out, a, asked, decided, rail = _spread_case(tmp, six, lambda r, n: 30 if r else 0)
     pl, rg = {tuple(p) for p in a['planes']}, {tuple(p) for p in a['regions']}
-    expect(out != 'start' and all((n, spare6) in pl and (n, spare6) in rg for n in 'ABC'),
-           f"a spare layer that serves {bar} balls more than none is taken: the spare nets on it ({a['planes']})")
+    expect(out != 'start' and all((n, rail) in pl and (n, rail) in rg for n in 'ABC')
+           and not [n for n, l in a['planes'] if n in 'ABC' and l != rail],
+           f"the rail layer serving {bar} balls more than the plan: every spare net a region of it ({a['planes']})")
     expect(all(n in a['plane_nets'] and n in a['power_nets'] for n in 'ABC'),
            "...each a plane net and a power net, as every later step reads them")
-    expect(a['layer_costs'][six.index(spare6)] == a['layer_costs'][six.index(rail)],
-           "...the layer priced as the rail layer is")
-    expect(('R', rail) in pl and not [n for n, l in a['planes'] if l in planes6 and n in 'ABC'],
-           f"...the plane layers as they were, no spare net on one ({a['planes']})")
-    expect(decided and decided[-1]['kept'] and 'poured on 1 spare inner layer' in decided[-1]['why']
-           and decided[-1]['served'] == bar, f"...and the decision says so ({decided[-1]['why'][:160] if decided else None})")
+    expect(not a.get('local_layers') and a['layer_costs'] == [-1.0 if i in AP.plane_layers(6) else 1.0 for i in range(6)],
+           f"...no local layer, the layer costs as they were ({a.get('local_layers')})")
+    expect(decided and decided[-1]['kept'] and f'regions of the rail layer {rail}' in decided[-1]['why']
+           and decided[-1]['served'] == 30, f"...and the decision says so ({decided[-1]['why'][:160] if decided else None})")
 
-    out, a, asked, decided, rail = _spread_case(tmp, six, lambda n: bar - 1 if n else 0)
+    # 2. the rail layer short of the bar: the spare layer as local pours
+    out, a, asked, decided, rail = _spread_case(tmp, six, lambda r, n: (bar - 1 if r else 0) + (bar if n else 0))
+    pl = {tuple(p) for p in a['planes']}
+    expect(all((n, spare6) in pl for n in 'ABC') and not [n for n, l in a['planes'] if n in 'ABC' and l == rail]
+           and a.get('local_layers') == [spare6],
+           f"the rail layer {bar - 1} more: the spare nets local on the spare layer ({a['planes']}, {a.get('local_layers')})")
+    expect(a['layer_costs'][six.index(spare6)] == 1.0, "...the spare layer still priced as a signal layer")
+    expect(decided and decided[-1]['kept'] and 'local pours' in decided[-1]['why'],
+           f"...said so ({decided[-1]['why'][:160] if decided else None})")
+
+    # 3. the rail layer at the bar, leaving the bar unserved: those nets spill as local pours
+    out, a, asked, decided, rail = _spread_case(
+        tmp, six, lambda r, n: (30 - bar if r else 0) + (bar if n and r else 0))
+    pl = {tuple(p) for p in a['planes']}
+    expect(all((n, rail) in pl for n in 'ABC') and any(l == spare6 for n, l in a['planes'] if n in 'ABC')
+           and a.get('local_layers') == [spare6],
+           f"the rail layer leaving {bar} unserved: theirs local on the spare layer too ({a['planes']})")
+    expect(decided and decided[-1]['kept'] and 'a spare layer only for the balls it leaves unserved' in decided[-1]['why'],
+           f"...said so ({decided[-1]['why'][:160] if decided else None})")
+    expect(not [l for la in a['_local_asked'][:1] for l in la],
+           f"...the rail layer measured with no local layer ({a['_local_asked'][:1]})")
+
+    # 4. the rail layer leaving one ball fewer than the bar: no spill
+    out, a, asked, decided, rail = _spread_case(tmp, six, lambda r, n: (30 - bar + 1 if r else 0) + (bar if n else 0))
+    expect(not [n for n, l in a['planes'] if n in 'ABC' and l != rail] and not a.get('local_layers')
+           and len(asked) == 1, f"...one ball fewer left: no spare layer asked ({a['planes']}, {len(asked)} pour(s))")
+
+    # 5. neither stage worth it
+    out, a, asked, decided, rail = _spread_case(tmp, six, lambda r, n: (bar - 1 if r else 0) + (bar - 1 if n else 0))
     expect(out == 'start' and not [n for n, _l in a['planes'] if n in 'ABC'] and asked
-           and not [n for n in a['plane_nets'] if n in 'ABC'],
-           f"one ball fewer: tried, nothing poured more ({a['planes']}, {len(asked)} pour(s))")
+           and not [n for n in a['plane_nets'] if n in 'ABC'] and not a.get('local_layers'),
+           f"one ball fewer at both: tried, nothing poured more ({a['planes']}, {len(asked)} pour(s))")
     expect(decided and not decided[-1]['kept'] and 'left unpoured' in decided[-1]['why'],
            f"...said why ({decided[-1]['why'][:120] if decided else None})")
 
-    planes8 = {eight[i] for i in AP.plane_layers(8)}
+    # 6. eight layers: a second spare layer only for the bar more
     spare8 = [eight[i] for i in AP.spare_pour_layers(8, AP.plane_layers(8))]
-    out, a, asked, decided, rail = _spread_case(tmp, eight, lambda n: {0: 0, 1: 20, 2: 20 + bar}.get(n, 0))
+    grounds8 = {eight[i] for i in AP.plane_layers(8)} - {eight[AP.plane_layers(8)[1]]}
+    out, a, asked, decided, rail = _spread_case(tmp, eight, lambda r, n: {0: 0, 1: 20, 2: 20 + bar}.get(n, 0))
     used = {l for n, l in a['planes'] if n in 'ABC'}
-    expect(len(spare8) == 2 and used == set(spare8),
+    expect(len(spare8) == 2 and used == set(spare8) and sorted(a.get('local_layers') or ()) == sorted(spare8),
            f"8 layers: a second spare layer that serves {bar} more than one is taken ({a['planes']})")
-    out, a, asked, decided, rail = _spread_case(tmp, eight, lambda n: {0: 0, 1: 20, 2: 20 + bar - 1}.get(n, 0))
+    out, a, asked, decided, rail = _spread_case(tmp, eight, lambda r, n: {0: 0, 1: 20, 2: 20 + bar - 1}.get(n, 0))
     used = {l for n, l in a['planes'] if n in 'ABC'}
     expect(len(used) == 1 and used < set(spare8), f"...one fewer: the one layer kept ({a['planes']})")
-    expect(asked and not [p for planes in asked for p in planes if p[0] in 'ABC' and p[1] in planes8],
-           "no layering asked puts a spare net on a plane's layer")
+    expect(asked and not [p for planes in asked for p in planes if p[0] in 'ABC' and p[1] in grounds6 | grounds8],
+           "no layering asked puts a spare net on a ground's layer")
 
     for layers in (('F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu'), ('F.Cu', 'In1.Cu', 'In2.Cu', 'In3.Cu', 'B.Cu')):
-        out, a, asked, decided, rail = _spread_case(tmp, layers, lambda n: bar + 3 if n else 0)
+        out, a, asked, decided, rail = _spread_case(tmp, layers, lambda r, n: 30 if r or n else 0)
         expect(out == 'start' and not asked and not decided,
                f"{len(layers)} layers, no spare inner layer: nothing poured more")
-    out, a, asked, decided, rail = _spread_case(tmp, six, lambda n: bar + 3 if n else 0, spare_nets=())
+    out, a, asked, decided, rail = _spread_case(tmp, six, lambda r, n: 30 if r or n else 0, spare_nets=())
     expect(out == 'start' and not asked, "no spare net: nothing poured more")
-    out, a, asked, decided, rail = _spread_case(tmp, six, lambda n: 2 if n else 0, unserved=bar - 1)
-    expect(out == 'start' and not asked, f"fewer than {bar} of their balls with no pour: nothing poured more")
 
 
 def test_coverage(tmp):
