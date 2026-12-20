@@ -1102,6 +1102,9 @@ def install(board_path):
     import kicad_ipc_adapter as adapter
     import kicad_parser
 
+    if os.environ.get(LIVE_ENV):
+        return _install_live(board_path, os.environ[LIVE_ENV])
+
     unsaved = os.environ.get(UNSAVED_ENV) == '1'
     board = FakeIpcBoard(_unsaved_live_copy(board_path) if unsaved else board_path)
 
@@ -1182,6 +1185,200 @@ def install(board_path):
 
 #: Opt-in: `install` makes the board an UNSAVED document.
 UNSAVED_ENV = 'KRT_FAKE_IPC_UNSAVED'
+
+#: Opt-in, the api-server lane (tests/gui_parity/run_api_server_lane.py): the
+#: path of a kicad-cli that has `api-server` (KiCad 11+). `install` then opens
+#: the board in a REAL headless KiCad -- `kicad-cli api-server` on the file --
+#: and hands back the live kipy board, so the gate runs the plugin, the real
+#: kipy builder and every commit against KiCad itself instead of this file's
+#: stand-in. The board is an unsaved document there, as in a GUI KiCad.
+LIVE_ENV = 'KRT_IPC_API_SERVER'
+
+#: In the api-server lane, the live document is written to its file after
+#: every commit (board only, `LiveBoard.save_as`), as this file's stand-in
+#: flushes every commit -- so a gate that reads the board file between steps
+#: compares the server with the stand-in, not a stale file with a fresh one.
+#: 0 leaves it an unsaved document (what `UNSAVED_ENV` models on the fake).
+LIVE_AUTOSAVE_ENV = 'KRT_IPC_LIVE_AUTOSAVE'
+
+#: The api-server this process started (one at a time), stopped at exit.
+_LIVE = {}
+
+
+def _live_autosave(board):
+    """kipy's Board.push_commit, then the live document saved to its file
+    (board only) when `_LIVE` holds one and autosave is on."""
+    lb = _LIVE.get('board')
+    if lb is None or os.environ.get(LIVE_AUTOSAVE_ENV, '1') == '0':
+        return
+    try:
+        lb.save_as(lb.path)
+    except Exception as e:                                      # noqa: BLE001
+        print(f"FakeIpcBoard: LIVE autosave failed: {e}", flush=True)
+
+
+def _patch_push_commit():
+    """Wrap kipy's Board.push_commit once per process with `_live_autosave`:
+    the plugin asks the adapter for a fresh kipy Board per call, so the class
+    is where every commit passes."""
+    from kipy.board import Board
+    if getattr(Board.push_commit, '_krt_autosave', False):
+        return
+    real = Board.push_commit
+
+    def push_commit(self, commit, message=''):
+        out = real(self, commit, message)
+        _live_autosave(self)
+        return out
+    push_commit._krt_autosave = True
+    Board.push_commit = push_commit
+
+#: The watchdog `_install_live` starts beside each server: argv OWNER SERVER;
+#: once OWNER (the process that started the server) is gone, or the server
+#: has ended, it stops the server's process group.
+_WATCHDOG = r"""
+import os, signal, sys, time
+owner, server = int(sys.argv[1]), int(sys.argv[2])
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+while alive(owner) and alive(server):
+    time.sleep(1)
+for sig in (signal.SIGTERM, signal.SIGKILL):
+    if not alive(server):
+        break
+    try:
+        os.killpg(server, sig)
+    except OSError:
+        pass
+    time.sleep(5)
+"""
+
+
+class LiveBoard:
+    """A live kipy Board from `kicad-cli api-server`, with the two things a
+    gate reads off a FakeIpcBoard: `path` (the open document) and a
+    `save_as` that, aimed at the document itself, writes the live BOARD over
+    the document's .kicad_pcb and nothing else -- what the fake's own
+    save_as to its own path leaves. Not kipy's save(): KiCad's save rewrites
+    the .kicad_pro from the settings it loaded (probed on 11.0.0-rc1: a rule
+    the plugin wrote into the project after the board opened, 0.0777, came
+    back 0.2), which would grade every gate against the stock floors.
+    Everything else is the kipy board's own."""
+
+    def __init__(self, board, path, server_dir):
+        self.__dict__['_board'] = board
+        self.__dict__['path'] = os.path.abspath(path)
+        self.__dict__['document_path'] = os.path.abspath(path)
+        self.__dict__['server_dir'] = server_dir
+
+    def __getattr__(self, name):
+        return getattr(self.__dict__['_board'], name)
+
+    def __setattr__(self, name, value):
+        setattr(self.__dict__['_board'], name, value)
+
+    def save_as(self, path, overwrite=True, include_project=True):
+        dst = os.path.abspath(path)
+        if dst == self.path:
+            tmp = os.path.join(self.server_dir, 'document_save.kicad_pcb')
+            self._board.save_as(tmp, overwrite=True, include_project=False)
+            os.replace(tmp, dst)
+        else:
+            self._board.save_as(dst, overwrite=overwrite,
+                                include_project=include_project)
+        return True
+
+
+def _stop_live():
+    """Stop the api-server `_install_live` started, if one runs."""
+    import signal
+    import subprocess
+    _LIVE.pop('board', None)
+    proc = _LIVE.pop('proc', None)
+    if proc is None or proc.poll() is not None:
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+        proc.wait(timeout=15)
+    except (OSError, subprocess.TimeoutExpired):
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait(timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+
+def _install_live(board_path, kicad_cli, timeout_s=120):
+    """`install` in the api-server lane: start `kicad-cli api-server` on
+    BOARD_PATH (stopping one this process started before), point the adapter
+    at its socket and return the live board as a `LiveBoard`. Raises with the
+    server's log tail when it does not come up."""
+    import atexit
+    import subprocess
+    import tempfile
+    import time
+    import kicad_ipc_adapter as adapter
+    _stop_live()
+    d = tempfile.mkdtemp(prefix='krt_api_')
+    sock = os.path.join(d, 'api.sock')
+    log_path = os.path.join(d, 'server.log')
+    log = open(log_path, 'w')
+    proc = subprocess.Popen([kicad_cli, 'api-server', '--socket', sock,
+                             os.path.abspath(board_path)],
+                            stdout=log, stderr=subprocess.STDOUT,
+                            start_new_session=True)
+    _LIVE['proc'] = proc
+    # A watchdog stops the server when this process is gone however it went
+    # -- a gate's child that ends in os._exit (a wx app's exit) runs no
+    # atexit, and its server outlived it.
+    subprocess.Popen([sys.executable, '-c', _WATCHDOG, str(os.getpid()), str(proc.pid)],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, start_new_session=True)
+    if not _LIVE.get('atexit'):
+        atexit.register(_stop_live)
+        _LIVE['atexit'] = True
+    os.environ['KICAD_API_SOCKET'] = 'ipc://' + sock
+    adapter._KICAD_SINGLETON = None
+    from kipy import KiCad
+    deadline = time.time() + timeout_s
+    board, last = None, None
+    while time.time() < deadline:
+        if proc.poll() is not None:
+            break
+        if os.path.exists(sock):
+            try:
+                k = KiCad(socket_path='ipc://' + sock, timeout_ms=20000)
+                board = k.get_board()
+                if board is not None:
+                    adapter._KICAD_SINGLETON = k
+                    break
+            except Exception as e:                              # noqa: BLE001
+                last = e
+        time.sleep(0.5)
+    if board is None:
+        log.flush()
+        with open(log_path, encoding='utf-8', errors='replace') as fh:
+            tail = fh.read()[-800:]
+        _stop_live()
+        raise RuntimeError(f"kicad-cli api-server did not serve {board_path} "
+                           f"(exit {proc.poll()}, last error {last!r}): {tail}")
+    ver = adapter.connect().get_version()
+    print(f"FakeIpcBoard: LIVE -- {kicad_cli} api-server on "
+          f"{os.path.basename(board_path)} ({ver}), socket {sock}", flush=True)
+    # The lane's record that this gate opened a live board (its child
+    # processes' output may never reach the gate's log).
+    mark = os.environ.get('KRT_IPC_LIVE_LOG')
+    if mark:
+        with open(mark, 'a', encoding='utf-8') as fh:
+            fh.write(f"{os.path.abspath(board_path)}\t{ver}\n")
+    lb = LiveBoard(board, board_path, d)
+    _LIVE['board'] = lb
+    _patch_push_commit()
+    return lb
 
 
 def _unsaved_live_copy(board_path):
