@@ -106,20 +106,24 @@ def main():
     if not args.kicad_cli or not os.path.exists(args.kicad_cli):
         print('ERROR: --kicad-cli (or $KICAD11_CLI) must name a kicad-cli with api-server')
         return 2
+    # the isolated home BEFORE the first kicad-cli call: any run of it
+    # creates its version's preferences in the user's own config otherwise
+    home = args.home or tempfile.mkdtemp(prefix='krt_k11_home_')
+    for sub in ('config', 'docs', 'cache'):
+        os.makedirs(os.path.join(home, sub), exist_ok=True)
+    os.environ.update({
+        'KICAD_CONFIG_HOME': os.path.join(home, 'config'),
+        'KICAD_DOCUMENTS_HOME': os.path.join(home, 'docs'),
+        'KICAD_CACHE_HOME': os.path.join(home, 'cache'),
+    })
     h = subprocess.run([args.kicad_cli, 'api-server', '--help'],
                        capture_output=True, text=True)
     if 'api-server' not in (h.stdout + h.stderr):
         print(f'ERROR: {args.kicad_cli} has no api-server (KiCad 11+ needed)')
         return 2
-    home = args.home or tempfile.mkdtemp(prefix='krt_k11_home_')
-    for sub in ('config', 'docs', 'cache'):
-        os.makedirs(os.path.join(home, sub), exist_ok=True)
     os.environ.update({
         'KRT_IPC_API_SERVER': os.path.abspath(args.kicad_cli),
         'KICAD_CLI': os.path.abspath(args.kicad_cli),
-        'KICAD_CONFIG_HOME': os.path.join(home, 'config'),
-        'KICAD_DOCUMENTS_HOME': os.path.join(home, 'docs'),
-        'KICAD_CACHE_HOME': os.path.join(home, 'cache'),
     })
     ver = subprocess.run([args.kicad_cli, 'version'], capture_output=True,
                          text=True).stdout.strip()
