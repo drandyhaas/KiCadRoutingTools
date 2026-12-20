@@ -90,7 +90,7 @@ def _reexec_into_kicad():
                 sys.exit(subprocess.run(argv).returncode)
             os.execv(cand, argv)
     print("SKIP: no python with pcbnew found")
-    sys.exit(0)
+    sys.exit(77)
 
 
 def _snapshot(pcb):
@@ -118,7 +118,7 @@ def main():
 
     if not os.path.exists(BOARD):
         print('SKIP: %s not found' % BOARD)
-        return 0
+        return 77
     print('KiCad build: %s' % pcbnew.GetBuildVersion())
 
     pcb = parse_kicad_pcb(BOARD)

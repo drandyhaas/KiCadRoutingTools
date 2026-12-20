@@ -46,7 +46,7 @@ def _reexec_into_kicad():
                     sys.exit(subprocess.run(argv).returncode)
                 os.execv(cand, argv)
     print("SKIP: no python with pcbnew found")
-    sys.exit(0)
+    sys.exit(77)
 
 
 def main():
@@ -66,7 +66,7 @@ def main():
     board_path = os.path.join(REPO, 'kicad_files', 'rp2350_fpga_eensy_prePlane.kicad_pcb')
     if not os.path.exists(board_path):
         print(f"SKIP: {board_path} not found")
-        sys.exit(0)
+        sys.exit(77)
 
     board = pcbnew.LoadBoard(board_path)
     pcb = build_pcb_data_from_board(board)

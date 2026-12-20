@@ -85,7 +85,7 @@ def _reexec_into_kicad():
                 sys.exit(subprocess.run(argv).returncode)
             os.execv(cand, argv)
     print("SKIP: no python with pcbnew+wx found")
-    sys.exit(0)
+    sys.exit(77)
 
 
 def main():
@@ -167,7 +167,7 @@ def main():
     live = _pcbnew.GetBoard() or _pcbnew.LoadBoard(board)
     if live is None:
         print("SKIP: pcbnew could not load the fixture board")
-        return 0
+        return 77
     _pcbnew.GetBoard = lambda: live
 
     ABSENT = '<<absent>>'

@@ -63,16 +63,17 @@ def _reexec_into_kicad():
             if os.name == 'nt':
                 sys.exit(subprocess.run(argv).returncode)
             os.execv(cand, argv)
-    # Exit 0, like every sibling in this directory -- these gates are run by
-    # hand and by contributors who may not have KiCad installed, and a hard
-    # failure there is noise, not signal. But say plainly that the gate did NOT
+    # Exit 77, a declared SKIP like every sibling in this directory -- these
+    # gates are run by hand and by contributors who may not have KiCad
+    # installed, and a hard failure there is noise, not signal; 77 keeps the
+    # sweep from counting it as a pass. And say plainly that the gate did NOT
     # run: this file exists because the swig_gui half was covered by nothing,
     # and a silent skip re-creates exactly that state on a machine without wx.
     # CLAUDE.md: probe before recording it as not-run --
     #   <kicad>/bin/python3 -c "import pcbnew, wx; print(wx.version())"
     print("SKIP: no python with pcbnew+wx found -- THIS GATE DID NOT RUN, and "
           "nothing else covers swig_gui._effective_placement_edge_clearance")
-    sys.exit(0)
+    sys.exit(77)
 
 
 def main():

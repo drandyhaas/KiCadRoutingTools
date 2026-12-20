@@ -60,7 +60,7 @@ def _reexec_into_kicad():
                     sys.exit(subprocess.run(argv).returncode)
                 os.execv(cand, argv)
     print("SKIP: no python with wx + pcbnew found")
-    sys.exit(0)
+    sys.exit(77)
 
 
 failures = []
@@ -87,7 +87,7 @@ def main():
 
     if not os.path.exists(BOARD):
         print(f"SKIP: {os.path.relpath(BOARD, REPO)} not found")
-        return 0
+        return 77
 
     app = wx.App(False)          # noqa: F841 - must outlive the dialog
     wx.Log.SetActiveTarget(wx.LogStderr())
@@ -101,7 +101,7 @@ def main():
     copper = list(build_pcb_data_from_board(board).board_info.copper_layers)
     if len(copper) < 6:
         print(f"SKIP: need a 6-layer board, {os.path.basename(BOARD)} has {copper}")
-        return 0
+        return 77
 
     dialog = swig_gui.RoutingDialog(None, build_pcb_data_from_board(board), BOARD)
     tab = dialog.planes_tab

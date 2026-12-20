@@ -49,7 +49,7 @@ def _reexec_into_kicad():
                 sys.exit(subprocess.run(
                     [cand, os.path.abspath(__file__)] + sys.argv[1:]).returncode)
     print("SKIP: no python with pcbnew found")
-    sys.exit(0)
+    sys.exit(77)
 
 
 def main():
