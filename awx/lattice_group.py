@@ -274,9 +274,14 @@ def solve(cap_dir, board, out, passes=4, below=False):
     be (a lane with no way out, a pair apart) than the field it came from is not taken; the field is searched again
     from every start with every place kept so far kept from the outset -- the order the lanes leave in is the search's,
     and a lane the places leave no room for in one start's order has it in another's -- at most FULL_AGAIN times.
-    The field laid at the end is the one worth the most of all the rounds laid: the fewest that must not be, then the
-    fewest pads walled in and balls left no copper of their own (read back off the field as drawn), then its worth;
-    its walled pads named, and such a ball named on the step's console.
+    The field laid at the end is the one worth the most of all the rounds laid: A ROUND THAT GIVES EVERY BUS NET ITS
+    ENDS BEFORE ANY THAT LEAVES ONE WITHOUT -- the exit is decided on that alone (handed_on); ranked on what must not
+    be as one count, a field a lane had no end on was laid, and its group sent a rung down, where a round before had
+    given every net its ends --, then the fewest that must not be, then the fewest pads walled in and balls left no
+    copper of their own (read back off the field as drawn), then its worth; its walled pads named, and such a ball
+    named on the step's console. A round laid again is judged against the field it came from by the same first two:
+    one that leaves a bus net with no end where that field gave every net its ends is not taken, one that gives every
+    net its ends where that field left one without is.
 
     A BALL OF AN ARRAY THE FIELD RINGS IN, A SUPPLY ISLAND ITS VIAS CUT (field_walls' ball pass,
     group_ends.island_cuts) IS ANSWERED WHERE IT STANDS, NO LANE MOVED (answer_in_place): once no pad's lesson is
@@ -307,8 +312,18 @@ def solve(cap_dir, board, out, passes=4, below=False):
             got_ = ge.field_walls(Bp_, board, fld, sorted(refs_), bus_, every=more_, rows=rows_)
         return got_, more_
 
+    def bad_of(c_):
+        # (WHAT A ROUND LEAVES THAT MUST NOT BE, first of all a bus net with no end: the step's exit is decided on that
+        # alone -- handed_on: a rung below, or the net handed on --, so a round that gives every bus net its ends is
+        # worth more than any round that leaves one without, whatever else either leaves; then the rest that must not
+        # be, a lane with no way out, a pair apart)
+        return (bool(c_['rc']), c_['w'][0])
+
     def key_of(c_):
-        return (c_['w'][0], len(c_['walled']) + len(c_['lost'])) + tuple(c_['w'][1:])
+        return bad_of(c_) + (len(c_['walled']) + len(c_['lost']),) + tuple(c_['w'][1:])
+
+    def said_bad(c_):
+        return f'{c_["w"][0]}' + (', a bus net with no end' if c_['rc'] else '')
     for rnd in range(WALL_ROUNDS + 1):
         seen, laid = None, None
         if full and STARTS > 1 and STARTS_AT_ONCE > 1:
@@ -354,12 +369,13 @@ def solve(cap_dir, board, out, passes=4, below=False):
                # with the pads it walls in, and named at the end)
                'lost': {f'{r_}.{n_}' for r_, n_ in drw[3]}}
         rounds.append(cur)
-        if not full and cur['w'][0] > prev['w'][0]:
-            # (THE ROUND LEFT MORE THAT MUST NOT BE -- a lane with no way out, a pair apart -- than the field it was laid
-            # from: not taken. Searched again from every start with every place kept so far, while that is allowed)
+        if not full and bad_of(cur) > bad_of(prev):
+            # (THE ROUND LEFT MORE THAT MUST NOT BE -- a bus net with no end, a lane with no way out, a pair apart --
+            # than the field it was laid from: not taken. Searched again from every start with every place kept so far,
+            # while that is allowed)
             again_ = n_full < FULL_AGAIN and rnd < WALL_ROUNDS
-            print(f'  the field laid again where it walls leaves more that must not be ({cur["w"][0]} against '
-                  f'{prev["w"][0]}) -- not taken'
+            print(f'  the field laid again where it walls leaves more that must not be ({said_bad(cur)} against '
+                  f'{said_bad(prev)}) -- not taken'
                   + ('; the field searched again from every start with the places kept so far' if again_ else ''), flush=True)
             if not again_:
                 break
@@ -417,8 +433,9 @@ def solve(cap_dir, board, out, passes=4, below=False):
     if best is not cur:
         # (the field worth the most is a round's before the last: laid again as it stood -- with the vias its balls'
         # answers moved, or those answers asked of it now)
-        print(f'  the field worth the most is round {best["rnd"]}\'s ({best["w"][0]} that must not be, '
-              f'{len(best["walled"])} pad(s) walled in: {", ".join(sorted(best["walled"])) or "none"}) -- laid as it stood', flush=True)
+        print(f'  the field worth the most is round {best["rnd"]}\'s ({said_bad(best)} that must not be'
+              + ('' if best['rc'] else ', every bus net with its ends')
+              + f', {len(best["walled"])} pad(s) walled in: {", ".join(sorted(best["walled"])) or "none"}) -- laid as it stood', flush=True)
         got_ = _solve(cap_dir, board, out, passes, best['ban'], starts=[best['start']], laid=best['fin'], far=best['far'])
         rc, best['draw'] = got_[0], got_[7]
         if best['moved']:
