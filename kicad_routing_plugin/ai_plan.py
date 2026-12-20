@@ -13,8 +13,8 @@ import json
 
 import wx
 
-KNOWN_ACTIONS = ("fanout", "optimize_caps", "bus", "route_diff", "route",
-                 "route_planes", "repair_planes")
+KNOWN_ACTIONS = ("fanout", "optimize_caps", "bus", "route_diff", "route_rf",
+                 "route", "route_planes", "repair_planes")
 
 # Appended to the /plan-pcb-routing prompt so the plan lands as parseable JSON.
 PLAN_RESULT_SCHEMA = (
@@ -32,6 +32,10 @@ PLAN_RESULT_SCHEMA = (
     '"impedance_declare_only": <true to RECORD the impedance target for '
     'check_impedance without changing the pair geometry, optional>, '
     '"layer_costs": [<per-copper-layer cost multiplier, in board layer order>, ...]}} | '
+    '{"action": "route_rf", "params": {"net_pattern": "RF_*", '
+    '"via_fence": true|false, "return_vias": true|false, '
+    '"lock_first": true|false, '
+    '"material": "board"|"fr4"|"ro4350b"|"tlx"|"fr408hr"|"rt5880"|"ro3003"|"ro4003"|"aln"}} | '
     '{"action": "route", "nets": ["<glob>", ...], '
     '"params": {"track_width": <mm>, "clearance": <mm>, "via_size": <mm>, '
     '"via_drill": <mm>, "power_nets": ["<glob>", ...], '
@@ -442,6 +446,7 @@ def _enable_geometry_override(dialog, name):
 # files did not, and that disagreement IS #772.
 _ACTION_OWNERS = {
     'route_diff': ('differential_tab', ()),
+    'route_rf': ('rf_tab', ()),
     # #772: the fanout action reaches its option PANELS too, which is what
     # swig_gui.reset_params_to_defaults has always done (its `_fctl` holder
     # search, whose comment names this exact bug class). Apply and reset now
@@ -1226,6 +1231,8 @@ def apply_step_selection(step, dialog, all_steps=None):
             notes.append("bus: the dialog has no Bus tab")
         else:
             tab.set_plan_buses(step.get("buses"))
+    elif action == "route_rf":
+        pass  # all RF_* nets matching the tab's pattern; no per-step selection
     return notes
 
 
@@ -1517,6 +1524,7 @@ class PlanExecutor:
         return {
             "route": d,
             "route_diff": getattr(d, "differential_tab", None),
+            "route_rf": getattr(d, "rf_tab", None),
             "fanout": getattr(d, "fanout_tab", None),
             "optimize_caps": getattr(d, "fanout_tab", None),
             "route_planes": getattr(d, "planes_tab", None),
@@ -1544,6 +1552,8 @@ class PlanExecutor:
                       lambda: not d.route_btn.IsEnabled()),
             "route_diff": (lambda: d.differential_tab._on_route(None),
                            lambda: not d.differential_tab.route_btn.IsEnabled()),
+            "route_rf": (lambda: d.rf_tab._on_route(None),
+                         lambda: not d.rf_tab.route_btn.IsEnabled()),
             "fanout": (lambda: d.fanout_tab._on_fanout(None),
                        lambda: not d.fanout_tab.fanout_btn.IsEnabled()),
             # Synchronous (no worker thread); the start-grace period in

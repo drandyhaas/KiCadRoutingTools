@@ -2878,6 +2878,25 @@ still replay.
 Exit 0 written (unresolved caps are reported, not failed); 2 unreadable input,
 or two intent blocks declaring one part at different angles.
 
+## RF router (`route_rf.py`)
+
+Routes nets named `RF_*` whose net class is `RF_<freq>` (`RF_145M`, `RF_2G4`,
+...). Width and CPWG gap come from the stackup; `--material` (or
+`rf_rules.toml` `material`) overlays a laminate Dk/Df on core/prepreg for
+that calculation (`board`, `fr4`, `ro4350b`, `tlx`, `fr408hr`, `rt5880`,
+`ro3003`, `ro4003`, `aln`; default `board`). A non-`board` material that
+conflicts with the stackup's declared laminate is refused unless
+`--force-material`. Optional `rf_rules.toml` beside the board may override
+impedance, line type, harmonic and max vias. After routing it grades the RF
+rules, locks the nets, places return vias and a ground via fence. A net that
+cannot meet the rules is named and left unrouted. Opt-in CLI — not wired into
+`autoroute.py` here. See [RF nets](api-rf.md).
+
+    python3 py_router/route_rf.py board.kicad_pcb out.kicad_pcb
+    python3 py_router/route_rf.py board.kicad_pcb out.kicad_pcb \
+        --material ro4350b --force-material
+
+
 ## Deterministic Plan Router (`autoroute.py`)
 
 One of the two ways to route a whole board (the other is the `/plan-pcb-routing`

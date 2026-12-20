@@ -15,6 +15,7 @@ Use this instead of ``cp`` whenever you rename/duplicate a board mid-chain:
 
 It copies ``.kicad_pcb`` and every sibling in ``SIBLING_EXTS``
 (``.kicad_pro``, ``.kicad_prl``, ``.kicad_dru``, ``.design-brief.json``),
+and same-directory files in ``DIR_FILES`` (``rf_rules.toml``),
 so the DRC floor travels with the board. It also self-records into
 the stress redo manifest (``REDO_MANIFEST``) like the routing tools, so a replayed
 manifest reproduces the full copy (not just the board) -- no more floor drop.
@@ -39,6 +40,9 @@ import sys
 SIBLING_EXTS = (".kicad_pro", ".kicad_prl", ".kicad_dru",
                 ".design-brief.json")
 
+# Same-directory files that are not stem siblings (fixed names).
+DIR_FILES = ('rf_rules.toml',)
+
 
 def copy_siblings(src_pcb: str, dst_pcb: str) -> list:
     """Copy every existing sibling of ``src_pcb`` beside ``dst_pcb`` (the
@@ -53,6 +57,14 @@ def copy_siblings(src_pcb: str, dst_pcb: str) -> list:
         if os.path.isfile(s) and os.path.abspath(s) != os.path.abspath(dst_base + ext):
             shutil.copy2(s, dst_base + ext)
             copied.append(dst_base + ext)
+    src_dir = os.path.dirname(os.path.abspath(src_pcb))
+    dst_dir = os.path.dirname(os.path.abspath(dst_pcb))
+    for name in DIR_FILES:
+        s = os.path.join(src_dir, name)
+        d = os.path.join(dst_dir, name)
+        if os.path.isfile(s) and os.path.abspath(s) != os.path.abspath(d):
+            shutil.copy2(s, d)
+            copied.append(d)
     return copied
 
 
@@ -73,6 +85,14 @@ def copy_board(src_pcb: str, dst_pcb: str) -> list:
         if os.path.isfile(s):
             shutil.copy2(s, dst_base + ext)
             copied.append(dst_base + ext)
+    src_dir = os.path.dirname(os.path.abspath(src_pcb))
+    dst_dir = os.path.dirname(os.path.abspath(dst_pcb))
+    for name in DIR_FILES:
+        s = os.path.join(src_dir, name)
+        d = os.path.join(dst_dir, name)
+        if os.path.isfile(s) and os.path.abspath(s) != os.path.abspath(d):
+            shutil.copy2(s, d)
+            copied.append(d)
     if not any(p.endswith(".kicad_pro") for p in copied):
         # Not fatal, but the caller should know the floor did not travel.
         print(f"WARNING: '{os.path.basename(src_pcb)}' has no sibling .kicad_pro; "

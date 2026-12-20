@@ -671,6 +671,60 @@ def cpwg_width_for_z0(z0_target: float, s: float, h: float, t: float, er: float,
     return (w_min + w_max) / 2
 
 
+def cpwg_gap_for_z0(z0_target: float, w: float, h: float, t: float, er: float,
+                    tolerance: float = 0.1, max_iterations: int = 50) -> float:
+    """Side gap for a target CPWG impedance at a fixed trace width.
+
+    Z0 rises as the gap opens. Returns 0.0 if the target is unreachable in
+    0.05--5.0 mm.
+    """
+    if z0_target <= 0 or w <= 0 or h <= 0 or er <= 0:
+        return 0.0
+
+    s_min = 0.05
+    s_max = 5.0
+    z_tight = cpwg_z0(w, s_min, h, t, er)
+    z_open = cpwg_z0(w, s_max, h, t, er)
+    if z0_target < z_tight or z0_target > z_open:
+        return 0.0
+
+    for _ in range(max_iterations):
+        s_mid = (s_min + s_max) / 2
+        z_mid = cpwg_z0(w, s_mid, h, t, er)
+        if abs(z_mid - z0_target) < tolerance:
+            return s_mid
+        if z_mid < z0_target:
+            s_min = s_mid
+        else:
+            s_max = s_mid
+    return (s_min + s_max) / 2
+
+
+def cpwg_geometry_for_z0(z0_target: float, h: float, t: float, er: float,
+                         gap_hint: float = 0.15,
+                         tolerance: float = 0.1) -> Tuple[float, float]:
+    """(width, side gap) for a target CPWG impedance.
+
+    Tries ``gap_hint`` first, then opens the gap until a width in 0.05--5 mm
+    solves. Returns (0.0, 0.0) if no pair in the search hits the target.
+    """
+    if z0_target <= 0 or h <= 0 or er <= 0:
+        return (0.0, 0.0)
+    gaps = []
+    if gap_hint and gap_hint > 0:
+        gaps.append(gap_hint)
+    s = 0.10
+    while s <= 3.0 * max(h, 0.15):
+        if all(abs(s - g) > 1e-6 for g in gaps):
+            gaps.append(s)
+        s *= 1.25
+    for s in gaps:
+        w = cpwg_width_for_z0(z0_target, s, h, t, er, tolerance=tolerance)
+        if w > 0:
+            return (w, s)
+    return (0.0, 0.0)
+
+
 def differential_cpwg_width_for_z0(zdiff_target: float, s_pair: float,
                                    s_gnd: float, h: float, t: float, er: float,
                                    tolerance: float = 0.5,
