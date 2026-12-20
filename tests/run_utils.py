@@ -251,6 +251,10 @@ def corpus_boards(pattern: str = 'kicad_files/*.kicad_pcb'):
     """The boards git TRACKS under kicad_files/ -- the fixed set any count or
     "silent on every board" claim is actually about.
 
+    Nested projects (``kicad_files/rf_test_board/``) are not this set: some
+    ``git ls-files`` builds treat ``*`` as matching ``/``, so the default
+    pattern is filtered to one path segment under ``kicad_files/``.
+
     A plain glob of that directory is not that set. `kicad_files/` accumulates
     GENERATED boards (routed/fanout/plane outputs, several of them gitignored),
     so the same glob returns 22 entries on a clean clone, 27 on a lightly used
@@ -270,8 +274,18 @@ def corpus_boards(pattern: str = 'kicad_files/*.kicad_pcb'):
                            cwd=ROOT_DIR, capture_output=True, text=True,
                            timeout=60)
         if p.returncode == 0:
-            return sorted(os.path.join(ROOT_DIR, n)
-                          for n in p.stdout.split('\0') if n)
+            # git ls-files treats '*' as matching '/' on some versions, so
+            # kicad_files/*.kicad_pcb would otherwise pick up nested example
+            # projects (rf_test_board/). The corpus is the top-level boards.
+            out = []
+            for n in p.stdout.split('\0'):
+                if not n:
+                    continue
+                rel = n.replace('\\', '/')
+                if pattern == 'kicad_files/*.kicad_pcb' and rel.count('/') != 1:
+                    continue
+                out.append(os.path.join(ROOT_DIR, n))
+            return sorted(out)
     except Exception:                                            # noqa: BLE001
         pass
     return []
