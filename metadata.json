@@ -29,6 +29,7 @@
       "version": "0.21.5",
       "status": "testing",
       "kicad_version": "9.0",
+      "kicad_version_max": "10.99",
       "runtime": "swig",
       "platforms": [
         "linux",
@@ -44,6 +45,7 @@
       "version": "0.22.0",
       "status": "testing",
       "kicad_version": "9.0",
+      "kicad_version_max": "10.99",
       "runtime": "swig",
       "platforms": [
         "linux",
@@ -59,6 +61,7 @@
       "version": "0.22.1",
       "status": "testing",
       "kicad_version": "9.0",
+      "kicad_version_max": "10.99",
       "runtime": "swig",
       "platforms": [
         "linux",
@@ -74,6 +77,7 @@
       "version": "0.23.0",
       "status": "testing",
       "kicad_version": "9.0",
+      "kicad_version_max": "10.99",
       "runtime": "swig",
       "platforms": [
         "linux",
@@ -89,6 +93,7 @@
       "version": "0.23.1",
       "status": "testing",
       "kicad_version": "9.0",
+      "kicad_version_max": "10.99",
       "runtime": "swig",
       "platforms": [
         "linux",
@@ -104,6 +109,7 @@
       "version": "0.23.2",
       "status": "testing",
       "kicad_version": "9.0",
+      "kicad_version_max": "10.99",
       "runtime": "swig",
       "platforms": [
         "linux",
@@ -119,6 +125,7 @@
       "version": "0.23.3",
       "status": "testing",
       "kicad_version": "9.0",
+      "kicad_version_max": "10.99",
       "runtime": "swig",
       "platforms": [
         "linux",
@@ -134,6 +141,7 @@
       "version": "0.23.4",
       "status": "testing",
       "kicad_version": "9.0",
+      "kicad_version_max": "10.99",
       "runtime": "swig",
       "platforms": [
         "linux",
@@ -149,6 +157,7 @@
       "version": "0.23.5",
       "status": "testing",
       "kicad_version": "9.0",
+      "kicad_version_max": "10.99",
       "runtime": "swig",
       "platforms": [
         "linux",
@@ -164,6 +173,7 @@
       "version": "0.23.6",
       "status": "testing",
       "kicad_version": "9.0",
+      "kicad_version_max": "10.99",
       "runtime": "swig",
       "platforms": [
         "linux",
@@ -179,6 +189,7 @@
       "version": "0.23.7",
       "status": "testing",
       "kicad_version": "9.0",
+      "kicad_version_max": "10.99",
       "runtime": "swig",
       "platforms": [
         "linux",
@@ -194,6 +205,7 @@
       "version": "0.23.8",
       "status": "testing",
       "kicad_version": "9.0",
+      "kicad_version_max": "10.99",
       "runtime": "swig",
       "platforms": [
         "linux",
@@ -209,6 +221,7 @@
       "version": "0.23.9",
       "status": "testing",
       "kicad_version": "9.0",
+      "kicad_version_max": "10.99",
       "runtime": "swig",
       "platforms": [
         "linux",
@@ -224,6 +237,7 @@
       "version": "0.24.0",
       "status": "testing",
       "kicad_version": "9.0",
+      "kicad_version_max": "10.99",
       "runtime": "swig",
       "platforms": [
         "linux",
@@ -239,6 +253,7 @@
       "version": "0.24.1",
       "status": "testing",
       "kicad_version": "9.0",
+      "kicad_version_max": "10.99",
       "runtime": "swig",
       "platforms": [
         "linux",
@@ -254,6 +269,7 @@
       "version": "0.24.2",
       "status": "testing",
       "kicad_version": "9.0",
+      "kicad_version_max": "10.99",
       "runtime": "swig",
       "platforms": [
         "linux",
@@ -269,6 +285,7 @@
       "version": "0.24.3",
       "status": "testing",
       "kicad_version": "9.0",
+      "kicad_version_max": "10.99",
       "runtime": "swig",
       "platforms": [
         "linux",
@@ -284,6 +301,7 @@
       "version": "0.24.4",
       "status": "testing",
       "kicad_version": "9.0",
+      "kicad_version_max": "10.99",
       "runtime": "swig",
       "platforms": [
         "linux",
@@ -299,6 +317,7 @@
       "version": "0.24.5",
       "status": "testing",
       "kicad_version": "9.0",
+      "kicad_version_max": "10.99",
       "runtime": "swig",
       "platforms": [
         "linux",
@@ -314,6 +333,7 @@
       "version": "0.24.18",
       "status": "testing",
       "kicad_version": "9.0",
+      "kicad_version_max": "10.99",
       "runtime": "swig",
       "platforms": [
         "linux",
