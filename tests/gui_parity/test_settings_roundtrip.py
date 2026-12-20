@@ -335,6 +335,52 @@ def main():
         dlg.bus_tab.reset_to_defaults()
         restore_dialog_settings(dlg, settings)
 
+    # 8b. The RF tab: after Differential, restored by name, options by value;
+    #     reset_params_to_defaults restores CLI defaults. Must not write
+    #     rf_rules.toml beside the board (splitflap).
+    if settings is not None:
+        bad = []
+        pages = [dlg.notebook.GetPageText(i) for i in range(dlg.notebook.GetPageCount())]
+        if 'RF' not in pages or pages.index('RF') != pages.index('Differential') + 1:
+            bad.append(f"pages {pages}, want RF after Differential")
+        restore_dialog_settings(dlg, dict(settings, active_tab_name='RF', active_tab=0))
+        if dlg.notebook.GetPageText(dlg.notebook.GetSelection()) != 'RF':
+            bad.append("the RF page is not restored by name")
+        want = {'net_pattern': 'RF_vhf_*', 'via_fence': False, 'return_vias': False,
+                'lock_first': False, 'auto_place_cans': True,
+                'sheet_can_membership': True,
+                'material': 'ro4350b', 'classes': {}}
+        dlg.rf_tab.set_config(want)
+        saved = get_dialog_settings(dlg)
+        sibling = os.path.join(os.path.dirname(board), 'rf_rules.toml')
+        if os.path.isfile(sibling):
+            bad.append("get_dialog_settings wrote rf_rules.toml")
+        dlg2 = RoutingDialog(None, parse_kicad_pcb(board), board)
+        try:
+            restore_dialog_settings(dlg2, saved)
+            got = dlg2.rf_tab.get_config()
+            if {k: got[k] for k in want} != want:
+                bad.append(f"rf options: restored {got}, want {want}")
+            dlg2.reset_params_to_defaults()
+            got = dlg2.rf_tab.get_config()
+            reset_want = dict(want, net_pattern='RF_*', via_fence=True,
+                              return_vias=True, lock_first=True,
+                              auto_place_cans=False,
+                              sheet_can_membership=False, material='board')
+            if {k: got[k] for k in reset_want} != reset_want:
+                bad.append(f"after reset_params_to_defaults: {got}, want {reset_want}")
+            if os.path.isfile(sibling):
+                bad.append("reset wrote rf_rules.toml")
+        finally:
+            dlg2.Destroy()
+        if bad:
+            failures.append("RF tab: " + "; ".join(bad))
+        else:
+            print("  RF tab: OK (after Differential, restored by name, options by value, "
+                  "reset to CLI defaults, no sidecar write)")
+        dlg.rf_tab.reset_to_defaults()
+        restore_dialog_settings(dlg, settings)
+
     # 9. The Fanout tab's QFN lattice option (experimental): off in a fresh
     #    dialog, its options restored by value, the per-step reset back to
     #    qfn_lattice.py's omitted flags (off, no partners, 'off', no cap room).

@@ -38,7 +38,9 @@ def add_gnd_vias_to_existing_board(
     coord: GridCoord,
     net_clearances: Dict[int, float] = None,
     poured_now: List[dict] = None,
-    warnings: List[str] = None
+    warnings: List[str] = None,
+    signal_net_ids: List[int] = None,
+    min_returns: int = 1,
 ) -> List[Via]:
     """
     Add GND vias near existing signal vias in a PCB that don't already have a nearby GND via.
@@ -67,6 +69,11 @@ def add_gnd_vias_to_existing_board(
             yet (see _zones_after_pour)
         warnings: A list that collects what is printed as a warning, for a
             front-end whose user does not read the console
+        signal_net_ids: If set, only these nets' vias get return vias (RF
+            routing: the RF nets of this step). None = every signal via.
+        min_returns: How many same-domain ground vias/pads must sit within
+            ``gnd_via_distance`` of each signal via (default 1). RF vias ask
+            for 2. Extra placements reuse this function's site search.
 
     Returns:
         List of new GND Via objects to add
@@ -104,7 +111,8 @@ def add_gnd_vias_to_existing_board(
     # The signal vias: neither ground (every domain) nor power (a rail name,
     # power pins on two parts, or a pour -- list_nets.power_net_evidence). A
     # supply rail's via needs no return via of its own.
-    signal_vias = model.signal_vias()
+    signal_vias = model.signal_vias(signal_net_ids)
+    min_returns = max(1, int(min_returns or 1))
 
     if not signal_vias:
         print("No signal vias found in board -- nothing needs a return via yet; a chain pours its planes before any "
@@ -414,7 +422,7 @@ def add_gnd_vias_to_existing_board(
         # gnd_via_distance (the vias placed so far included). Ground copper of
         # ANOTHER domain is not a return path for this signal, so it must not
         # satisfy the coverage test (#489 §5).
-        if model.nearest_return(sig_via) <= gnd_via_distance:
+        if model.count_returns(sig_via, gnd_via_distance) >= min_returns:
             skipped_has_gnd += 1
             continue
 
@@ -423,62 +431,67 @@ def add_gnd_vias_to_existing_board(
                 skipped_too_few_pours.get(via_gnd_net_id, 0) + 1)
             continue
 
-        # Try to place a GND via as close as possible to signal via
-        best_pos = None
-        clear_site_seen = False
         distance_step = config.grid_step / 2  # Finer step for better placement
+        placed_here = 0
+        clear_site_seen = False
+        attempts = 0
+        while model.count_returns(sig_via, gnd_via_distance) < min_returns:
+            attempts += 1
+            if attempts > min_returns + 4:
+                break
+            # Try to place a GND via as close as possible to signal via
+            best_pos = None
+            distance = min_distance
+            while distance <= gnd_via_distance:
+                for angle_deg in angles_deg:
+                    angle_rad = math.radians(angle_deg)
+                    # Snap to the routing grid: the clearance check works on
+                    # grid CELLS, so an off-grid candidate can sit up to half a
+                    # cell (25um at 0.05) inside an obstacle the check calls
+                    # clear -- the residual 12-22um stitching-via overlaps.
+                    gnd_x = round((sx + distance * math.cos(angle_rad))
+                                  / config.grid_step) * config.grid_step
+                    gnd_y = round((sy + distance * math.sin(angle_rad))
+                                  / config.grid_step) * config.grid_step
 
-        distance = min_distance
-        while distance <= gnd_via_distance:
-            # Try all angles at this distance
-            for angle_deg in angles_deg:
-                angle_rad = math.radians(angle_deg)
-                # Snap to the routing grid: the clearance check works on
-                # grid CELLS, so an off-grid candidate can sit up to half a
-                # cell (25um at 0.05) inside an obstacle the check calls
-                # clear -- the residual 12-22um stitching-via overlaps.
-                gnd_x = round((sx + distance * math.cos(angle_rad))
-                              / config.grid_step) * config.grid_step
-                gnd_y = round((sy + distance * math.sin(angle_rad))
-                              / config.grid_step) * config.grid_step
+                    is_clear, reason = is_via_position_clear(
+                        gnd_x, gnd_y, sx, sy, via_gnd_net_id)
+                    if is_clear:
+                        clear_site_seen = True
+                        if _joins_two_layers(gnd_x, gnd_y, via_gnd_net_id):
+                            best_pos = (gnd_x, gnd_y)
+                            break
 
-                is_clear, reason = is_via_position_clear(gnd_x, gnd_y, sx, sy,
-                                                          via_gnd_net_id)
-                if is_clear:
-                    clear_site_seen = True
-                    if _joins_two_layers(gnd_x, gnd_y, via_gnd_net_id):
-                        # Found a valid position at closest possible distance
-                        best_pos = (gnd_x, gnd_y)
-                        break
+                if best_pos is not None:
+                    break
 
-            if best_pos is not None:
-                break  # Found a position, stop searching
+                distance += distance_step
 
-            distance += distance_step
-
-        if best_pos is None:
-            if clear_site_seen:
-                skipped_outside_pours += 1
-            else:
-                skipped_no_space += 1
-        else:
+            if best_pos is None:
+                break
             actual_dist = math.sqrt((best_pos[0] - sx)**2 + (best_pos[1] - sy)**2)
             placement_distances.append(actual_dist)
-
             gnd_via = Via(
                 x=best_pos[0],
                 y=best_pos[1],
                 size=config.via_size,
                 drill=config.via_drill,
-                # Through-hole span like every other routed via (see above).
                 layers=["F.Cu", "B.Cu"],
-                # This signal's OWN ground domain (#489 §5), not one board-global net.
                 net_id=via_gnd_net_id,
                 free=True
             )
             new_gnd_vias.append(gnd_via)
             placed_gnd_positions.append((best_pos, via_gnd_net_id))
             model.existing_by_net.setdefault(via_gnd_net_id, []).append(best_pos)
+            placed_here += 1
+
+        if placed_here == 0:
+            if model.count_returns(sig_via, gnd_via_distance) >= min_returns:
+                skipped_has_gnd += 1
+            elif clear_site_seen:
+                skipped_outside_pours += 1
+            else:
+                skipped_no_space += 1
 
     # Summary
     if new_gnd_vias:

@@ -1,0 +1,32 @@
+(kicad_sch
+	(version 20250114)
+	(generator "eeschema")
+	(generator_version "9.0")
+	(uuid "c8259a9d-1748-4fe0-9ca3-f507e96fd6ae")
+	(paper "A4")
+	(title_block
+		(title "RF test board")
+		(comment 1 "J1 RF_in -> K1 -> thru or 6 dB pi -> K2 -> LPF in SH1 -> J2 RF_out")
+		(comment 2 "J3 RF_vhf_in -> L1/L4 hop -> J4 RF_vhf_out; J5 +5V GND CTRL1 CTRL2")
+	)
+	(lib_symbols)
+	(text "UHF 450 MHz: J1 SMA RF_in - K1 G6K - RF_thru or R1/R2/R3 6dB pi - K2 - C1/L1/C2 LPF in SH1 - J2 SMA RF_out"
+		(exclude_from_sim no) (at 140 40 0)
+		(effects (font (size 1.5 1.5)) (justify left))
+		(uuid "abdf5a24-ca18-4073-857a-cf20d8ed8da0")
+	)
+	(text "VHF 144 MHz: J3 SMA RF_vhf_in - R0 - J4 SMA RF_vhf_out (route L1-L4-L1 across the UHF path)"
+		(exclude_from_sim no) (at 140 50 0)
+		(effects (font (size 1.5 1.5)) (justify left))
+		(uuid "a4d10315-5276-4bf8-bc5d-b7063638d4fd")
+	)
+	(text "K1/K2 coil drivers: Q1/Q2 NPN, RB1/RB2 4k7, D1/D2 flyback, Rcoil pull-up to +5V; J5 header"
+		(exclude_from_sim no) (at 140 60 0)
+		(effects (font (size 1.5 1.5)) (justify left))
+		(uuid "2987c0bc-6fb2-4c1b-8bbe-9794de0dde77")
+	)
+	(sheet_instances
+		(path "/" (page "1"))
+	)
+	(embedded_fonts no)
+)
