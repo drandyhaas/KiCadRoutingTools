@@ -4747,7 +4747,7 @@ class RoutingDialog(wx.Dialog):
         # persists it (mark the board modified).
         if successful > 0 and config.get('fix_drc_settings', True):
             try:
-                from fix_kicad_drc_settings import (compute_targets, severity_plan,
+                from fix_kicad_drc_settings import (compute_targets, live_min_clearance, severity_plan,
                                                     apply_targets_to_board, fab_edge_floor)
                 # Grade at the smallest clearance any step actually routed at
                 # (e.g. fine-pitch single-ended taps below nominal), like the CLI.
@@ -4771,7 +4771,9 @@ class RoutingDialog(wx.Dialog):
                     via_drill=config.get('via_drill'),
                     fab_edge=fab_edge_floor(),
                     # #530: caps min_clearance at the smallest pad override
-                    minima=board_minima_from_live(board))
+                    minima=board_minima_from_live(board),
+                    # #2244: overrides floor at the live rule, as KiCad's
+                    override_floor=live_min_clearance(board))
                 # #856: severities only on explicit request; {} = untouched.
                 _sev = severity_plan() if config.get('relax_drc_severities') else {}
                 drc_changes = apply_targets_to_board(

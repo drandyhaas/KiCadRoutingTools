@@ -1519,7 +1519,7 @@ class DifferentialTab(wx.Panel):
         cfg = getattr(self, "_diff_drc_config", None)
         if tracks_added > 0 and cfg and cfg.get('fix_drc_settings', True):
             try:
-                from fix_kicad_drc_settings import (compute_targets, severity_plan,
+                from fix_kicad_drc_settings import (compute_targets, live_min_clearance, severity_plan,
                                                     apply_targets_to_board, fab_edge_floor)
                 # Grade at the smallest clearance any step actually routed at, like the CLI.
                 import clearance_ledger
@@ -1543,7 +1543,9 @@ class DifferentialTab(wx.Panel):
                     via_drill=cfg.get('via_drill'),
                     fab_edge=fab_edge_floor(),
                     # #530: caps min_clearance at the smallest pad override
-                    minima=board_minima_from_live(board))
+                    minima=board_minima_from_live(board),
+                    # #2244: overrides floor at the live rule, as KiCad's
+                    override_floor=live_min_clearance(board))
                 # #441: record the coupling gap at >= clearance, matching the gap
                 # the engine actually routed to (batch_route_diff_pairs floors gap
                 # up to clearance because KiCad grades P<->N coupling under the plain

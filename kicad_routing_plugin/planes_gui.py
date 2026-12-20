@@ -1970,7 +1970,7 @@ class PlanesTab(wx.Panel):
             via_drill=(cfg or {}).get('via_drill'))
         if cfg and cfg.get('fix_drc_settings', True):
             try:
-                from fix_kicad_drc_settings import (compute_targets, severity_plan,
+                from fix_kicad_drc_settings import (compute_targets, live_min_clearance, severity_plan,
                                                     apply_targets_to_board, fab_edge_floor)
                 # Grade at the smallest clearance any step actually routed at
                 # (e.g. fine-pitch taps below nominal), mirroring the CLI.
@@ -2002,7 +2002,9 @@ class PlanesTab(wx.Panel):
                     fab_edge=fab_edge_floor(),
                     copper_holes=_pkw['copper_holes'],
                     # #530: caps min_clearance at the smallest pad override
-                    minima=board_minima_from_live(board))
+                    minima=board_minima_from_live(board),
+                    # #2244: overrides floor at the live rule, as KiCad's
+                    override_floor=live_min_clearance(board))
                 # #856: severities only on explicit request; {} = untouched.
                 _sev = severity_plan() if cfg.get('relax_drc_severities') else {}
                 if apply_targets_to_board(

@@ -1558,6 +1558,12 @@ def update_live_drc_floors(board, *, clearance=None, track_width=None,
         # floors an override at min_clearance) -- parity with compute_targets.
         try:
             _ovr = board_minima_from_live(board).get('min_pad_clearance_override')
+            # #2244: an override below the live rule was floored at it when
+            # routing (as KiCad floors it), so it never lowers the rule
+            from fix_kicad_drc_settings import live_min_clearance
+            _live_mc = live_min_clearance(board)
+            if _ovr and _live_mc is not None and _live_mc > _ovr:
+                _ovr = _live_mc
             if _ovr and _clr_floor is not None and float(_clr_floor) > _ovr:
                 _clr_floor = _ovr
         except Exception:
