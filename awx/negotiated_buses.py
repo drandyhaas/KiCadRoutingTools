@@ -494,6 +494,96 @@ ENDS_NO_ROOM = 7
 #: (a lesson taught, a rung down) finds its own
 GROUP_FROM = {}
 
+#: THE CAPTURES AN EARLIER ENDS-ONLY RUN MADE (route_bus --caps-from): {a group's source: the group directory that run
+#: left}. Its buses' captures serve this run's group as made -- not made again -- where this run's board differs from
+#: the one they were made on only in its pours and nothing a capture reads of the pours changed (_caps_serve)
+CAPS_FROM = {}
+CAPS_BOARD = 'board.json'       # (in a captures' directory: the board they were made on)
+
+
+def _without_pours(text):
+    """a board's text without its POURS: every top-level zone block but a rule area's (a keepout) left out"""
+    out, i = [], 0
+    for m in re.finditer(r'\n\s*\(zone\b', text):
+        s = text.index('(', m.start())
+        if s < i:
+            continue
+        d, j = 0, s
+        for j in range(s, len(text)):
+            c = text[j]
+            if c == '(':
+                d += 1
+            elif c == ')':
+                d -= 1
+                if d == 0:
+                    break
+        if '(keepout' in text[s:j + 1]:
+            continue
+        out.append(text[i:m.start()])
+        i = j + 1
+    out.append(text[i:])
+    return ''.join(out)
+
+
+def _caps_serve(old_group, board, buses, caps, env, log):
+    """WHETHER THE CAPTURES AN EARLIER ENDS-ONLY RUN MADE SERVE THIS ONE, and if they do, put in `caps` (this run's
+    captures' directory). The earlier run's group directory `old_group`; its captures beside it, with the board they
+    were made on (CAPS_BOARD). A capture reads the board's pours in one place alone -- which routing layers carry a
+    plane (route_layers.plane_kinds: the inner layers a via's run may take) -- and the group's model reads the pours
+    off the board it is given, not off the captures. So where `board` differs from that board in nothing but its pours
+    (the text of every other block the same) and every copper layer's plane kind is the same on both, each bus's
+    capture is the one this run would make: copied, the earlier run's paths in its settings turned into this run's
+    (its events, its captures' directory) -- where those settings are the ones this run's capture would run under
+    (`env`), its sizes, its layers and its buses among them. The repour after the bus step's ends pours the planes again on the board
+    it started from, and found every round's captures again, unchanged: a round's ends stood 26 s longer for them.
+    True where they serve, else False (the reason said)"""
+    import pickle
+    import hashlib
+    from kicad_parser import parse_kicad_pcb
+    import route_layers
+    name_of = lambda d_: ''.join(c if c.isalnum() or c in '_.-' else '_' for c in d_)     # noqa: E731
+    old_caps = os.path.join(os.path.dirname(os.path.abspath(old_group)), 'caps')
+    files = [name_of(b[1]) + '.ends.pkl' for b in buses]
+    try:
+        made_on = json.load(open(os.path.join(old_caps, CAPS_BOARD), encoding='utf-8'))['board']
+    except (OSError, ValueError, KeyError):
+        log(f"  the captures of {old_caps}: no record of the board they were made on -- made again")
+        return False
+    if not all(os.path.isfile(os.path.join(old_caps, f_)) for f_ in files) or not os.path.isfile(made_on):
+        log(f"  the captures of {old_caps}: not every bus's, or their board gone -- made again")
+        return False
+    texts = [open(p_, encoding='utf-8').read() for p_ in (made_on, board)]
+    if hashlib.md5(_without_pours(texts[0]).encode()).digest() != \
+            hashlib.md5(_without_pours(texts[1]).encode()).digest():
+        log(f"  the captures of {old_caps}: their board differs from this one in more than its pours -- made again")
+        return False
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        pa, pb = parse_kicad_pcb(made_on), parse_kicad_pcb(board)
+    layers = list(pb.board_info.copper_layers or ())
+    if list(pa.board_info.copper_layers or ()) != layers or \
+            route_layers.plane_kinds(pa, layers) != route_layers.plane_kinds(pb, layers):
+        log(f"  the captures of {old_caps}: a layer's plane kind differs on this board -- made again")
+        return False
+    old_root, new_root = os.path.dirname(os.path.dirname(old_caps)), os.path.dirname(os.path.dirname(caps))
+    got = []
+    for f_ in files:
+        with open(os.path.join(old_caps, f_), 'rb') as fh:
+            cap = pickle.load(fh)
+        cap['env'] = {k_: (v_.replace(old_root, new_root) if isinstance(v_, str) else v_)
+                      for k_, v_ in (cap.get('env') or {}).items()}
+        off = sorted(k_ for k_, v_ in env.items() if cap['env'].get(k_) != v_)
+        if off:
+            log(f"  the captures of {old_caps}: made under other settings ({', '.join(off[:6])}) -- made again")
+            return False
+        got.append((f_, cap))
+    for f_, cap in got:
+        with open(os.path.join(caps, f_) + '.tmp', 'wb') as fh:
+            pickle.dump(cap, fh, protocol=pickle.HIGHEST_PROTOCOL)
+        os.replace(os.path.join(caps, f_) + '.tmp', os.path.join(caps, f_))
+    log(f"  the captures of {old_caps} serve this board (only its pours differ, every layer's plane kind the same): "
+        + ', '.join(b[1] for b in buses))
+    return True
+
 
 def ends_worth(group_log):
     """THE ENDS' OWN WORTH as group_ends' log reads it: {'must_not', 'cost' (vias + 2 x dips), 'crossings' -- of the
@@ -528,10 +618,17 @@ def group_ends_only(board, out, buses, k=None, inproc=False, log=print, rungs_be
     log(f'route_bus: the ends of {len(buses)} bus{"" if len(buses) == 1 else "es"} off {buses[0][0]} alone -- '
         + ', '.join(b[1] for b in buses))
     of_group = buses_setting(buses)
-    got = _capture_all([_bus_job(work, 'capture', b, board, {**_env0(), **of_group, 'ENDS_ONLY': '1',
-                                                             'ENDS_CAPTURE': caps}, k, 1, inproc, 0, sizes)
-                        for b in buses],
-                       {b[1]: os.path.join(caps, name_of(b[1]) + '.ends.pkl') for b in buses}, log, src=buses[0][0])
+    env_c = {**_env0(), **of_group, 'ENDS_ONLY': '1', 'ENDS_CAPTURE': caps}
+    old = CAPS_FROM.get(buses[0][0])
+    if old and _caps_serve(old, board, buses, caps, env_c, log):
+        got = {b[1]: True for b in buses}
+    else:
+        got = _capture_all([_bus_job(work, 'capture', b, board, env_c, k, 1, inproc, 0, sizes) for b in buses],
+                           {b[1]: os.path.join(caps, name_of(b[1]) + '.ends.pkl') for b in buses}, log,
+                           src=buses[0][0])
+    # (the board the captures stand for, for a later run's --caps-from: _caps_serve)
+    with open(os.path.join(caps, CAPS_BOARD), 'w', encoding='utf-8') as f:
+        json.dump({'board': os.path.abspath(board)}, f)
     if not all(got.values()):
         log("route_bus: the group's ends: no capture of " + ', '.join(sorted(n_ for n_, ok_ in got.items() if not ok_)))
         return 1, None, {}

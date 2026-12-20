@@ -611,7 +611,11 @@ IGNORE_FLAGS = {'--output', '--summary-json', '--schematic-dir', '--report',
                 # route_bus.py's --group-from SRC=DIR: the ends autoroute's
                 # planes step found on this very board, laid as found -- a GUI
                 # bus step finds the same ends itself, on the same board.
-                '--group-from'}
+                '--group-from',
+                # route_bus.py's --caps-from SRC=DIR (--ends-only's alone, which
+                # the converter refuses): captures an earlier ends-only run
+                # made, taken where they serve -- the same captures either way.
+                '--caps-from'}
 
 # Per-tool flag renames: bga_fanout calls the trace width --width (routed to the
 # Basic-tab track_width, which BGA fanout reads). qfn_fanout also uses --width
