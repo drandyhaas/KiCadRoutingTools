@@ -32,7 +32,17 @@ shapely>=2.0
 
 # macOS-only: lets the spawned plugin process become the frontmost app so
 # the wx dialog opens in front of KiCad instead of behind it.
-pyobjc-framework-Cocoa; sys_platform == 'darwin'
+#
+# Below 12 on a Python older than 3.10: KiCad 11 provisions the plugin's
+# venv from macOS's /usr/bin/python3 (3.9.6) with its stock pip 21.2.4, and
+# there pyobjc-framework-Cocoa 12.0's cp39 wheel pulls pyobjc-core>=12.0,
+# whose only 3.9 candidate is the YANKED 12.0 sdist -- which that pip still
+# takes, and which does not build, so the whole venv failed to install (a
+# newer pip refuses the yanked core and settles on 11.1). 11.1 is the last
+# pyobjc that supports 3.9; both pins hold the pair there.
+pyobjc-framework-Cocoa; sys_platform == 'darwin' and python_version >= '3.10'
+pyobjc-framework-Cocoa<12; sys_platform == 'darwin' and python_version < '3.10'
+pyobjc-core<12; sys_platform == 'darwin' and python_version < '3.10'
 
 # Rasterization: board stills and review sheets.
 # Listed because a fresh clone that followed the README could not render
