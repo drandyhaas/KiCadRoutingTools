@@ -9344,6 +9344,15 @@ def _build_pcb_data_from_board_impl(board, guide_layer: str = "User.1",
         layers_dict[int(bl) if hasattr(bl, "__int__") else hash(bl)] = name
         if name not in copper_layers:
             copper_layers.append(name)
+    # In STACK order (F.Cu, In1.Cu .. InN.Cu, B.Cu), as parse_kicad_pcb reads
+    # the file's layer table: the loop above walks the adapter's name map,
+    # which lists B.Cu second, so a live board with inner layers came out
+    # F.Cu, B.Cu, In1.Cu, ... -- a via span F.Cu-In1.Cu then covered B.Cu
+    # too (a 'blind' span, no micro vias), and every per-layer list read in
+    # copper order (layer costs, the routing layers) was misaligned. The fake
+    # board serves the text parse, so only a real KiCad showed it (the
+    # api-server lane, 11.0.0-rc1).
+    copper_layers.sort(key=_copper_rank)
 
     # --- Nets ---
     # kipy.Net.code is deprecated in KiCad 10 and returns unreliable values
