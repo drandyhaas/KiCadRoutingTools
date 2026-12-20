@@ -9351,22 +9351,25 @@ def _build_pcb_data_from_board_impl(board, guide_layer: str = "User.1",
     # everything by `.name` instead — that's the canonical identifier
     # kicad-python guarantees. We synthesise a unique integer per net so
     # the rest of the codebase, which speaks in net_id ints, keeps working.
+    #
+    # The integers are the ones parse_kicad_pcb gives the board FILE
+    # (`kipy_net_numbering`), not the server's list order: the engines break
+    # ties on net ids, so a numbering of its own made the live board route
+    # differently from the CLI on the same file. KiCad 11 hands the nets back
+    # in ALPHABETICAL order -- measured, 571 of 799 segments the same as the
+    # CLI's, 843 of 843 once renumbered -- and this builder used to number
+    # them 2, 3, 4 ... in that order.
     nets: Dict[int, Net] = {}
-    net_name_to_id: Dict[str, int] = {"": 0}  # reserve 0 for "no net"
     try:
         net_list = list(board.get_nets())
     except Exception as e:
         print(f"Warning: board.get_nets() failed: {e}")
         net_list = []
-    for n in net_list:
-        name = getattr(n, "name", "") or ""
-        if not name:
-            continue
-        if name in net_name_to_id:
-            continue  # duplicate name from kipy — keep the first
-        net_id = 1 + len(net_name_to_id)  # 1, 2, 3, ... (0 reserved)
-        net_name_to_id[name] = net_id
-        nets[net_id] = Net(net_id=net_id, name=name)
+    net_name_to_id = kipy_net_numbering(
+        [getattr(n, "name", "") or "" for n in net_list], _ipc_board_path())
+    for name, net_id in net_name_to_id.items():
+        if net_id:
+            nets[net_id] = Net(net_id=net_id, name=name)
     print(f"build_pcb_data_from_board: loaded {len(nets)} nets, "
           f"{len(copper_layers)} copper layers: {copper_layers}")
 
@@ -10095,6 +10098,52 @@ def _ipc_board_path() -> str:
         return os.path.abspath(p) if p else ""
     except Exception:
         return ""
+
+
+def kipy_net_numbering(live_names: Sequence[str], board_path: str = ""
+                       ) -> Dict[str, int]:
+    """{net name: net id} for a live board's nets, numbered as
+    `parse_kicad_pcb` numbers the board FILE at BOARD_PATH (`extract_nets`:
+    a KiCad 9 file's own table, a KiCad 10+ file's first appearance), so the
+    live build and the CLI's parse of the same board give every net the same
+    id. "" is 0.
+
+    LIVE_NAMES are the server's, in its order (KiCad 11 sorts them by name).
+    A live net the file does not name (added since the last save) takes the
+    next id after the file's, in that order; a file net no longer live keeps
+    its id unused, as the file's own numbering leaves it. With no readable
+    file the live order numbers them 1, 2, 3 ..., and that is said: the
+    routing can then differ from a CLI run on the board once saved.
+
+    The fake-board harness numbers its text parse through this function too
+    (tests/gui_parity/fake_ipc_board.build_pcb_data_like_ipc), fed a real
+    server's order, so a numbering that strays from the file's shows up as a
+    GUI/CLI divergence there."""
+    ids: Dict[str, int] = {"": 0}
+    file_ids: Dict[str, int] = {}
+    if board_path:
+        try:
+            with open(board_path, 'r', encoding='utf-8') as f:
+                _content = f.read()
+            for _nid, _net in extract_nets(_content)[0].items():
+                if _nid and _net.name and _net.name not in file_ids:
+                    file_ids[_net.name] = _nid
+        except OSError:
+            file_ids = {}
+    if not file_ids and any(live_names):
+        print("Warning: the board file could not be read, so its nets are "
+              "numbered in KiCad's order, not the file's: a route can differ "
+              "from a CLI run on the saved board")
+    nxt = max(file_ids.values(), default=0) + 1
+    for name in live_names:
+        if not name or name in ids:
+            continue
+        if name in file_ids:
+            ids[name] = file_ids[name]
+        else:
+            ids[name] = nxt
+            nxt += 1
+    return ids
 
 
 def _nm_to_mm(value) -> float:

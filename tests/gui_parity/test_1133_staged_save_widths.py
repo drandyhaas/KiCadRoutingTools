@@ -28,11 +28,13 @@ The recipe the issue gives, through the REAL consumer:
      net on the LIVE board.
 
 ipc-migration: the applier is kicad_ipc_adapter.apply_oracle_reconnect over
-the fake-IPC board, whose snapshot is the adapter's own save_board_snapshot.
-The LIVE ids are the kipy builder's (one synthesised id per get_nets() name,
-1 + len(table) with '' reserved at 0), which never match the snapshot's
-parse -- the fake serves PCBData from that same file, so the ids are built
-here by the builder's rule rather than read off it.
+the fake-IPC board. The LIVE ids are the kipy builder's, which number the
+nets as the board FILE does (`kicad_parser.kipy_net_numbering`: this
+KiCad 9 file's own numbered table) and are read off the builder here. The
+snapshot is KiCad's OWN save of the live board, as a real KiCad's
+SaveCopyOfDocument writes it -- by name, numbered by first appearance on the
+re-parse -- emulated with pcbnew.SaveBoard (the fake's own save_as copies
+the file, table and all, which no KiCad 10+ does).
 
 Needs kipy (and wx/pcbnew for the harness); re-execs into KiCad's python. Does not
 self-skip: a gate that exits 0 without running reports what it guards as
@@ -111,13 +113,17 @@ def run():
         src = os.path.join(work, 'flat_hierarchy.kicad_pcb')
         copy_board(BOARD, src)
         board = _install_fake_board(src)
-        # The LIVE ids, by the kipy builder's own rule.
-        table = {'': 0}
-        for n in board.get_nets():
-            nm = getattr(n, 'name', '') or ''
-            if nm and nm not in table:
-                table[nm] = 1 + len(table)
-        live = {k: v for k, v in table.items() if k}
+        # The staged save is KiCad's own (SaveCopyOfDocument): name nets.
+        import pcbnew
+
+        def _kicad_save(path, *a, **k):
+            pcbnew.SaveBoard(path, pcbnew.LoadBoard(board.path))
+        adapter.save_board_snapshot = _kicad_save
+        # The LIVE ids, off the kipy builder itself.
+        import kicad_parser
+        live = {n.name: nid for nid, n in
+                kicad_parser.build_pcb_data_from_board(board).nets.items()
+                if n.name}
 
         # The staged save's numbering, the way the consumer will see it.
         probe = os.path.join(work, 'probe.kicad_pcb')
