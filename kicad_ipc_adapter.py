@@ -161,7 +161,60 @@ def save_board_snapshot(path: str, kicad: Optional["kipy.KiCad"] = None) -> None
         board = kicad.get_board()
         if board is None:
             raise RuntimeError("no board is open")
+        held = _hold_project_file(kicad)
         board.save_as(path, overwrite=True, include_project=False)
+        _restore_project_file(held)
+
+
+def _hold_project_file(kicad):
+    """(path, bytes) of the open board's .kicad_pro, or None.
+
+    A GUI KiCad 11 (11.0.0-rc1, measured) REWRITES the open project's
+    .kicad_pro from the settings it loaded whenever a copy of the board is
+    saved -- SaveCopyOfDocument, even with include_project=False -- so
+    every floor, net class and kicad_routing_tools record this plugin had
+    written into the file since the project was opened vanished on the next
+    snapshot (the oracle's staging, the exact fill, a child run's input):
+    a route step's floors were gone five seconds after it wrote them.
+    kicad-cli's headless api-server does not do it."""
+    import os
+    try:
+        board_path = get_board_full_path(kicad)
+        if not board_path:
+            return None
+        pro = os.path.splitext(board_path)[0] + ".kicad_pro"
+        with open(pro, "rb") as fh:
+            return pro, fh.read()
+    except Exception:                                            # noqa: BLE001
+        return None
+
+
+def _restore_project_file(held) -> bool:
+    """Write HELD's bytes back over the project when a save changed it (see
+    _hold_project_file); True when it did. KiCad's own copy of the settings
+    stays as it loaded them until the project is reloaded -- the plugin's
+    every writeback already says so."""
+    if not held:
+        return False
+    pro, before = held
+    try:
+        with open(pro, "rb") as fh:
+            if fh.read() == before:
+                return False
+        tmp = pro + ".krt-restore"
+        with open(tmp, "wb") as fh:
+            fh.write(before)
+        import os
+        os.replace(tmp, pro)
+        print(f"(KiCad rewrote {pro} from the settings it loaded when the "
+              f"board was saved to a copy; the plugin's floors and records "
+              f"are restored -- reload the project so KiCad uses them)")
+        return True
+    except OSError as e:
+        print(f"WARNING: KiCad rewrote {pro} on a board snapshot and it could "
+              f"not be restored ({e}); the floors and records this plugin "
+              f"wrote there are lost until a step writes them again")
+        return False
 
 
 def ping(kicad: Optional["kipy.KiCad"] = None, timeout: float = 1.0) -> bool:
