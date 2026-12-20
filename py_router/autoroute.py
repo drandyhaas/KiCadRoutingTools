@@ -2183,7 +2183,10 @@ def repour_after_ends(ch, a, pour, pre_planes):
     No candidate better than (a): the pours stop changing. Else the kept candidate is poured on the board the planes
     step started from and the ends found again there, at most ENDS_REPOURS times; the best round is kept by (what
     must not be, balls lost + supply balls unserved, balls not joined, the ends' cost) and its ends handed to the bus
-    step (A's `bus_group_from`: route_bus --group-from) -- the step lays them as found, not found again. A's planes,
+    step (A's `bus_group_from`: route_bus --group-from) -- the step lays them as found, not found again. A round after
+    the first hands its ends step the round before's group (route_bus --caps-from): its captures serve where the
+    round's board differs from theirs only in its pours, as it does here, and nothing a capture reads of the pours
+    changed (negotiated_buses._caps_serve) -- a round's ends on a large board stood 26 s longer for them. A's planes,
     seeds, regions and local layers are the kept round's. With no bus step, no planes, or the board's own pours kept,
     nothing runs; every choice is named in the decision."""
     bus = a.get('bus') or {}
@@ -2215,9 +2218,13 @@ def repour_after_ends(ch, a, pour, pre_planes):
         g['bad'] = sorted({k_.split(' (')[0] for k_ in (g.get('off') or []) + (g.get('cut') or [])})
         return g
     for r in range(ENDS_REPOURS + 1):
+        # (a round's board is the round before's but for its pours: the captures the round before made serve it
+        # where nothing they read of the pours changed -- route_bus --caps-from decides, else makes them again)
+        caps_ = [v_ for s_, g_ in sorted((rounds[-1]['groups'] if rounds else {}).items())
+                 for v_ in ('--caps-from', f'{s_}={g_}')]
         with _chain_from(ch, cur['board']):
             field, summ, _m = ch.run('bus', ['{IN}', '{OUT}', '--rounds', str(routing_defaults.BUS_ROUNDS), '--inproc',
-                                             *bus_size_args(a), '--ends-only'], f'bus_ends_{r}', parent='bus')
+                                             *bus_size_args(a), '--ends-only', *caps_], f'bus_ends_{r}', parent='bus')
         ends = (summ or {}).get('ends') or []
         if not field or not ends or any(e_.get('exit') or not e_.get('group') for e_ in ends):
             said.append(f'round {r}: the ends step found no ends' + (f" ({', '.join(e_['src'] + ' exit ' + str(e_.get('exit')) for e_ in ends)})" if ends else ''))

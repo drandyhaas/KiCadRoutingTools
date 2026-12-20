@@ -1254,7 +1254,7 @@ def _lay_taught(lay, work, name, env, log):
 
 
 def route_buses(board, out, buses=None, k=None, rounds=4, inproc=False, log=print, json_out=None, feedback_rounds=0,
-                pack=False, ends_only=False, group_from=None, **sizes):
+                pack=False, ends_only=False, group_from=None, caps_from=None, **sizes):
     """Every bus on `board` routed, `out` the board handed on: `buses` [(src, dest)] (parse_bus), else bus_plan's.
     Returns (status, grade lines): 0 when every bus was handed on routed, 1 when one or more left as it came (or none
     was found), 2 on a usage error -- the step's status, which the summary keeps; the process exits 0 whenever OUT is
@@ -1270,7 +1270,9 @@ def route_buses(board, out, buses=None, k=None, rounds=4, inproc=False, log=prin
     `ends_only` (--ends-only): each group's ENDS alone (negotiated_buses.group_ends_only), each on the field the one
     before left, and nothing laid past them: OUT is the field, the summary's `ends` each group's directory and its
     worth. `group_from` (--group-from) {a group's source: such a directory, found on this very board}: that group's
-    first lay takes its ends as found (negotiated_buses.GROUP_FROM)."""
+    first lay takes its ends as found (negotiated_buses.GROUP_FROM). `caps_from` (--caps-from) {a group's source: such
+    a directory, found on a board of which this one differs only in its pours}: under --ends-only that group's
+    captures are taken from it where they serve this board (negotiated_buses.CAPS_FROM, _caps_serve)."""
     board, out = os.path.abspath(board), os.path.abspath(out)
     if not out.endswith('.kicad_pcb'):
         out += '.kicad_pcb'
@@ -1279,6 +1281,8 @@ def route_buses(board, out, buses=None, k=None, rounds=4, inproc=False, log=prin
     import negotiated_buses
     negotiated_buses.GROUP_FROM.clear()
     negotiated_buses.GROUP_FROM.update({s_: os.path.abspath(d_) for s_, d_ in (group_from or {}).items()})
+    negotiated_buses.CAPS_FROM.clear()
+    negotiated_buses.CAPS_FROM.update({s_: os.path.abspath(d_) for s_, d_ in (caps_from or {}).items()})
     with unrecorded(), bus_events.run(work):
         return _route_buses(board, out, work, buses, k, rounds, inproc, log, json_out, feedback_rounds, pack,
                             ends_only=ends_only, **sizes)
@@ -8424,6 +8428,11 @@ def main():
                     help='the ends a --ends-only run found on this very board for the group off SRC (its group '
                          'directory): that group\'s first lay takes them as found, no capture and no model made again; '
                          'repeated, one a group')
+    ap.add_argument('--caps-from', action='append', metavar='SRC=DIR', default=[],
+                    help='with --ends-only: the group directory an earlier --ends-only run left for the group off SRC, '
+                         'on a board of which this one differs only in its pours: that group\'s buses\' captures are '
+                         'taken from it where they serve this board (only the pours differ and every layer\'s plane '
+                         'kind is the same, the same settings), else made again; repeated, one a group')
     ap.add_argument('--json-out', help='the summary: the nets routed and refused (and why), the rules, the grade '
                                      '(default: <OUT>.bus/summary.json). With --find: the buses found and not, as '
                                      'JSON -- {buses, left, step, arrays}: each bus {src, dest, nets, why}, the --bus '
@@ -8515,12 +8524,20 @@ def main():
         if not sep_ or not s_ or not os.path.isdir(d_):
             ap.error(f'--group-from {g_}: SRC=DIR, DIR an existing group directory')
         group_from[s_] = d_
+    caps_from = {}
+    for g_ in a.caps_from:
+        s_, sep_, d_ = g_.partition('=')
+        if not sep_ or not s_ or not os.path.isdir(d_):
+            ap.error(f'--caps-from {g_}: SRC=DIR, DIR an existing group directory')
+        caps_from[s_] = d_
+    if caps_from and not a.ends_only:
+        ap.error('--caps-from is --ends-only\'s')
     if (a.ends_only or group_from) and a.src is not None:
         ap.error('--ends-only and --group-from are the group path\'s: not with --src')
     if a.src is None:
         sys.exit(cli_exit(route_buses(a.board, a.out, buses, a.k, a.rounds, a.inproc, json_out=a.json_out,
                                       feedback_rounds=a.feedback_rounds, pack=a.pack, ends_only=a.ends_only,
-                                      group_from=group_from, **sizes)[0], a.out))
+                                      group_from=group_from, caps_from=caps_from, **sizes)[0], a.out))
     sys.exit(cli_exit(route_bus(a.board, a.out, a.src, a.dest, a.k, a.rounds, a.inproc, json_out=a.json_out,
                                 feedback_rounds=a.feedback_rounds, pack=a.pack, **sizes)[0], a.out))
 

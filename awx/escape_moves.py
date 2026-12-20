@@ -84,12 +84,33 @@ class Move:
         return s
 
 
+_ROW_PADS = {}           # (the answers of _row_pads by what they are read off: _row_pads' memo)
+_ROW_PADS_MAX = 512
+
+
 def _row_pads(footprint):
     """(the pads of its rows, its pitch along them) for a ROW PART, else None: a part whose pads stand in rows round
     the edge of its box -- a QFN, a QFP, an SO -- each longer than it is wide, and no pad inside the rows but one (an
     exposed pad). A ball array's balls are round, and its box is full of them. A pad with no copper (a paste
     aperture) is none of its pads, and neither is a MOUNTING TAB: a pad of TAB_AREA times the median pad's area or
-    more, outside the box of the smaller pads (an edge connector's)"""
+    more, outside the box of the smaller pads (an edge connector's).
+    ASKED AGAIN, ANSWERED ONCE: the answer is the footprint's pads' alone -- each pad's kind, layers, size and place --
+    and is kept by exactly those (and which pads they are), so a part moved or a pad changed is read again. A bus's
+    capture asked one connector's 200 pads 460 times, its pitch over every pair of its rows each time: a third of the
+    capture"""
+    key = (id(footprint), tuple((id(p), getattr(p, 'pad_type', ''), tuple(getattr(p, 'layers', None) or ()),
+                                 p.size_x, p.size_y, p.global_x, p.global_y) for p in footprint.pads))
+    if key in _ROW_PADS:
+        got = _ROW_PADS[key]
+    else:
+        if len(_ROW_PADS) >= _ROW_PADS_MAX:
+            _ROW_PADS.clear()
+        got = _ROW_PADS[key] = _row_pads_of(footprint)
+    return None if got is None else (list(got[0]), got[1])
+
+
+def _row_pads_of(footprint):
+    """_row_pads' answer, read off the footprint"""
     pads = [p for p in footprint.pads if getattr(p, 'pad_type', '') != 'np_thru_hole'
             and any(L.endswith('.Cu') for L in (getattr(p, 'layers', None) or ['.Cu']))]
     if len(pads) < 4:
@@ -119,11 +140,14 @@ def _row_pads(footprint):
         got = {L for L in (getattr(p, 'layers', None) or ['*.Cu']) if L.endswith('.Cu')}
         return None if '*.Cu' in got else got
 
-    def share(p, q):
-        a, b = cu(p), cu(q)
+    cus = [cu(p) for p in rows]
+
+    def share(i, j):
+        a, b = cus[i], cus[j]
         return a is None or b is None or bool(a & b)
     pitch = min(min((((p.global_x - q.global_x) ** 2 + (p.global_y - q.global_y) ** 2) ** 0.5
-                     for q in rows if q is not p and share(p, q)), default=float('inf')) for p in rows)
+                     for j, q in enumerate(rows) if q is not p and share(i, j)), default=float('inf'))
+                for i, p in enumerate(rows))
     return rows, pitch
 
 

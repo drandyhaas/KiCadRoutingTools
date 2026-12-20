@@ -2960,7 +2960,11 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    twice; the best round (what must not be, balls lost plus supply balls left
    unserved, balls not joined, the ends' cost) is kept and its ends handed to the
    bus step as found (`route_bus --group-from SRC=DIR`), which lays them without
-   capturing or solving them again (`autoroute.repour_after_ends`).
+   capturing or solving them again (`autoroute.repour_after_ends`). A round after
+   the first takes the captures the round before made (`route_bus --caps-from
+   SRC=DIR`) where its board differs from theirs only in its pours, every copper
+   layer's plane kind is the same and the settings are the same -- a capture reads
+   the pours nowhere else -- else it makes them again.
 2a. **Buses (experimental, with `--bus-step`)**: the default is
    `routing_defaults.BUS_STEP`, which main ships off and the Autorouter tab's
    *Bus step* box reads too. Off, every array is fanned out as in step 3. On,
