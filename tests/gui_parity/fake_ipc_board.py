@@ -1209,7 +1209,8 @@ def _live_autosave(board):
     """kipy's Board.push_commit, then the live document saved to its file
     (board only) when `_LIVE` holds one and autosave is on."""
     lb = _LIVE.get('board')
-    if lb is None or os.environ.get(LIVE_AUTOSAVE_ENV, '1') == '0':
+    if (lb is None or not _LIVE.get('autosave', True)
+            or os.environ.get(LIVE_AUTOSAVE_ENV, '1') == '0'):
         return
     try:
         lb.save_as(lb.path)
@@ -1377,6 +1378,14 @@ def _install_live(board_path, kicad_cli, timeout_s=120):
             fh.write(f"{os.path.abspath(board_path)}\t{ver}\n")
     lb = LiveBoard(board, board_path, d)
     _LIVE['board'] = lb
+    # UNSAVED_ENV, as on the stand-in: the commits stay in KiCad and the
+    # document's file keeps the copper from before the run until a save (the
+    # plan's own end-of-run save, LiveBoard.save_as) -- what a GUI KiCad does.
+    _LIVE['autosave'] = os.environ.get(UNSAVED_ENV) != '1'
+    if not _LIVE['autosave']:
+        print(f"FakeIpcBoard: unsaved document {os.path.basename(board_path)} "
+              f"(LIVE: the commits stay in KiCad until the document is saved)",
+              flush=True)
     _patch_push_commit()
     return lb
 
