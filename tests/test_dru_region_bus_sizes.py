@@ -36,6 +36,14 @@ import io
 import json
 import os
 import sys
+try:
+    import ortools  # noqa: F401  (the bus step plans with CP-SAT)
+except ImportError as exc:
+    # ipc-migration's requirements.txt leaves OR-Tools out (its protobuf
+    # cannot share the plugin's venv with kicad-python's), as its siblings
+    # say: a declared SKIP, not a failure
+    print('SKIP: needs ortools (%s)' % exc)
+    sys.exit(77)
 import tempfile
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
