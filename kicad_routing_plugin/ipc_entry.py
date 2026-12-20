@@ -62,6 +62,53 @@ for _sib in ("py_placer", "py_tools"):
         sys.path.append(_d)
 
 
+def resolve_rust_binary(rust_dir=None):
+    """Give the Rust router its canonical name, as main's root __init__ does
+    for the SWIG build: a PCM zip ships every platform's binary under a
+    platform-suffix name (grid_router-macos-arm64.so, ...), and `import
+    grid_router` finds only grid_router.so / .pyd. Copies the one for this
+    platform into place; a no-op when the canonical file is there (a dev
+    install, or a second launch). Returns the canonical path, or None when
+    there is none to give.
+
+    The IPC port deleted that root __init__ (the SWIG registration), and
+    with it this step: the IPC build installed from its PCM zip in KiCad
+    11.0.0-rc1 opened its dialog and refused every route with "Rust router
+    module not found"."""
+    import platform
+    import shutil
+    rust_dir = rust_dir or os.path.join(_ROOT_DIR, "rust_router")
+    if not os.path.isdir(rust_dir):
+        return None
+    canonical = os.path.join(
+        rust_dir, "grid_router.pyd" if sys.platform == "win32" else "grid_router.so")
+    if os.path.exists(canonical):
+        return canonical
+    machine = platform.machine().lower()
+    candidates = []
+    if sys.platform == "darwin":
+        if machine == "arm64":
+            candidates = ["grid_router-macos-arm64.so"]
+        elif machine in ("x86_64", "amd64"):
+            candidates = ["grid_router-macos-x86_64.so"]
+    elif sys.platform.startswith("linux") and machine in ("x86_64", "amd64"):
+        candidates = ["grid_router-linux-x86_64.so"]
+    elif sys.platform == "win32" and machine in ("amd64", "x86_64"):
+        candidates = ["grid_router-windows-x86_64.pyd"]
+    for name in candidates:
+        src = os.path.join(rust_dir, name)
+        if os.path.exists(src):
+            try:
+                shutil.copy2(src, canonical)
+                return canonical
+            except OSError:
+                return None
+    return None
+
+
+resolve_rust_binary()
+
+
 _LOG_PATH = os.path.expanduser("~/.kicad_routing_tools.log")
 # Tracks which KiCad PID owns the on-disk log + settings. When KiCad is
 # restarted (or the user is launching the plugin for the first time after
