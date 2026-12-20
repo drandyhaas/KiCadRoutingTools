@@ -11803,6 +11803,66 @@ def _extract_solder_masks_kipy() -> Dict[str, Tuple[float, float]]:
     return {}
 
 
+#: kicad-python's zone teardrop-type enum, by release: (enum name, value
+#: prefix). 0.9 renamed `TeardropType` (TDT_*) to `ZoneTeardropType` (ZTDT_*).
+KIPY_TEARDROP_ENUMS = (('ZoneTeardropType', 'ZTDT_'), ('TeardropType', 'TDT_'))
+
+_KIPY_TEARDROP_WARNED = []
+
+
+def kipy_teardrop_enum():
+    """(enum, value prefix) of kicad-python's zone teardrop type, under the
+    name this release gives it (`KIPY_TEARDROP_ENUMS`). Raises ImportError
+    naming both spellings when it has neither -- a caller must not let that
+    pass in silence: the 0.9 rename, read under the old name inside a broad
+    try, once left every live zone's clearance and minimum thickness unread
+    and read rule areas as pours."""
+    from kipy.proto.board import board_types_pb2 as _bt
+    for name, prefix in KIPY_TEARDROP_ENUMS:
+        enum = getattr(_bt, name, None)
+        if enum is not None:
+            return enum, prefix
+    raise ImportError(
+        "kicad-python has no zone teardrop-type enum under any known name ("
+        + ", ".join(n for n, _p in KIPY_TEARDROP_ENUMS) + ")")
+
+
+def warn_kipy_teardrop_unread(exc) -> None:
+    """Say ONCE per process that teardrops cannot be told from pours, and
+    why (kipy_teardrop_enum's ImportError): loud, not swallowed."""
+    if _KIPY_TEARDROP_WARNED:
+        return
+    _KIPY_TEARDROP_WARNED.append(str(exc))
+    print(f"WARNING: {exc}; teardrop zones cannot be told from copper pours "
+          f"on this kicad-python -- update kicad_parser.KIPY_TEARDROP_ENUMS",
+          file=sys.stderr, flush=True)
+    print(f"WARNING: {exc}; teardrop zones read as copper pours", flush=True)
+
+
+def kipy_teardrop_kind(teardrop_settings) -> str:
+    """The kind of a kipy zone's teardrop settings without its release's
+    prefix: 'VIA_PAD', 'TRACK_END', 'NONE', ... ('' when there are none or
+    it cannot be read). The same answer under kicad-python 0.9's
+    ZoneTeardropType (ZTDT_*) and the earlier TeardropType (TDT_*);
+    an enum missing under both names warns (warn_kipy_teardrop_unread)."""
+    if teardrop_settings is None:
+        return ''
+    try:
+        enum, prefix = kipy_teardrop_enum()
+    except ImportError as e:
+        warn_kipy_teardrop_unread(e)
+        return ''
+    name = _kipy_enum_name(enum, getattr(teardrop_settings, 'type', None))
+    return name[len(prefix):] if name.startswith(prefix) else name
+
+
+def kipy_teardrop_value(kind: str) -> int:
+    """The enum value of teardrop KIND ('VIA_PAD', 'TRACK_END', ...) under
+    this kicad-python's spelling -- the write half of kipy_teardrop_kind."""
+    enum, prefix = kipy_teardrop_enum()
+    return enum.Value(prefix + kind)
+
+
 def _kipy_enum_name(enum_cls, value) -> str:
     """A proto enum value's NAME ('PSS_CIRCLE'), '' when it has none. kipy
     returns enum fields as bare ints, so `getattr(value, 'name')` -- which
@@ -12419,21 +12479,34 @@ def _kipy_zone_entries(z, resolve_net, in_footprint: bool = False) -> List[Zone]
                 thermal_bridge_width = _nm_to_mm(_sp.width.value_nm)
     except Exception:
         pass
+    # Each field on its own: a read that fails (an enum a kicad-python
+    # release renamed) must not take the others with it. The teardrop type
+    # is read through kipy_teardrop_kind, which knows both spellings and
+    # warns when it knows neither.
     try:
-        from kipy.proto.board.board_types_pb2 import (IslandRemovalMode,
-                                                       TeardropType)
+        from kipy.proto.board.board_types_pb2 import IslandRemovalMode
         island_mode = _KIPY_ISLAND_MODES.get(
             _kipy_enum_name(IslandRemovalMode, z.island_mode), 0)
-        island_area = float(z.min_island_area or 0) / 1e12   # nm^2 -> mm^2
-        if z.clearance is not None:
-            clearance = _nm_to_mm(z.clearance)
-        if z.min_thickness is not None:
-            min_thickness = _nm_to_mm(z.min_thickness)
-        td = z.teardrop
-        teardrop = td is not None and _kipy_enum_name(TeardropType, td.type) in (
-            'TDT_VIA_PAD', 'TDT_TRACK_END')
     except Exception:
         pass
+    try:
+        island_area = float(z.min_island_area or 0) / 1e12   # nm^2 -> mm^2
+    except Exception:
+        pass
+    try:
+        if z.clearance is not None:
+            clearance = _nm_to_mm(z.clearance)
+    except Exception:
+        pass
+    try:
+        if z.min_thickness is not None:
+            min_thickness = _nm_to_mm(z.min_thickness)
+    except Exception:
+        pass
+    try:
+        teardrop = kipy_teardrop_kind(z.teardrop) in ('VIA_PAD', 'TRACK_END')
+    except Exception:
+        teardrop = False
     uuid = _kipy_uuid(z)
     return [Zone(net_id=net_id, net_name=net_name, layer=n, polygon=polygon,
                  uuid=uuid, priority=priority, island_removal_mode=island_mode,

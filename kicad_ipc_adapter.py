@@ -788,20 +788,29 @@ def _is_pour(zone) -> bool:
     zt = getattr(zone, "type", None)
     if zt is None:
         return True
+    # The zone type and the teardrop settings each on their own: kicad-python
+    # 0.9 renamed the teardrop enum (TeardropType -> ZoneTeardropType), and
+    # the two imported together failed together, so EVERY zone -- rule
+    # areas included -- read as a pour.
     try:
-        from kipy.proto.board.board_types_pb2 import ZoneType, TeardropType
+        from kipy.proto.board.board_types_pb2 import ZoneType
     except Exception:                                            # noqa: BLE001
-        return True
-    if zt in (getattr(ZoneType, "ZT_RULE_AREA", object()),
-              getattr(ZoneType, "ZT_TEARDROP", object()),
-              getattr(ZoneType, "ZT_GRAPHICAL", object())):
+        ZoneType = None
+    if ZoneType is not None and zt in (
+            getattr(ZoneType, "ZT_RULE_AREA", object()),
+            getattr(ZoneType, "ZT_TEARDROP", object()),
+            getattr(ZoneType, "ZT_GRAPHICAL", object())):
         return False
+    try:
+        if zone.is_rule_area():
+            return False
+    except Exception:                                            # noqa: BLE001
+        pass
     # A teardrop can also come as a copper zone carrying teardrop settings --
     # the form kicad_parser's kipy zone read flags (_kipy_zone_entries).
     try:
-        td = zone.teardrop
-        if td is not None and TeardropType.Name(td.type) in ('TDT_VIA_PAD',
-                                                             'TDT_TRACK_END'):
+        from kicad_parser import kipy_teardrop_kind
+        if kipy_teardrop_kind(zone.teardrop) in ('VIA_PAD', 'TRACK_END'):
             return False
     except Exception:                                            # noqa: BLE001
         pass

@@ -281,8 +281,8 @@ def _kipy_zone_from_parsed(z, layer_names, net_name, zone_type, teardrop):
     from kipy.board_types import Zone
     from kipy.geometry import PolyLine, PolyLineNode, PolygonWithHoles
     from kipy.proto.board.board_types_pb2 import (ZoneConnectionStyle,
-                                                   IslandRemovalMode,
-                                                   TeardropType)
+                                                   IslandRemovalMode)
+    from kicad_parser import kipy_teardrop_value
     from kicad_ipc_adapter import layer_id_for
     from kicad_parser import mm_to_iu
 
@@ -320,7 +320,7 @@ def _kipy_zone_from_parsed(z, layer_names, net_name, zone_type, teardrop):
     if getattr(z, 'island_area_min', None):
         cs.min_island_area = int(round(float(z.island_area_min) * 1e12))
     if teardrop:
-        cs.teardrop.type = TeardropType.Value('TDT_VIA_PAD')
+        cs.teardrop.type = kipy_teardrop_value('VIA_PAD')
     if net_name:
         kz.net = _net_obj(net_name)
     return kz

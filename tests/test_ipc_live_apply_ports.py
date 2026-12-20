@@ -280,9 +280,9 @@ def test_planes_apply():
           "SIG B.Cu, one keep-out", f"{c['zones']}")
     check(A.existing_zone_keys(Board(zones=[gnd_tear, rule])) == set(),
           "existing_zone_keys counts no teardrop and no rule area")
-    from kipy.proto.board.board_types_pb2 import TeardropType
+    from kicad_parser import kipy_teardrop_value
     td_copper = _zone(b, 'GND', ['B.Cu'])
-    td_copper.proto.copper_settings.teardrop.type = TeardropType.TDT_VIA_PAD
+    td_copper.proto.copper_settings.teardrop.type = kipy_teardrop_value('VIA_PAD')
     check(A.existing_zone_keys(Board(zones=[td_copper])) == set(),
           "nor a teardrop that comes as a COPPER zone with teardrop settings "
           "(the form kicad_parser's kipy read flags)")

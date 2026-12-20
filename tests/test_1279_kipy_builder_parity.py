@@ -387,7 +387,8 @@ def build_kipy_board():
     td.outline = pwh([(40, 10), (41, 10), (41, 11)])
     td.island_mode = bt.IRM_ALWAYS
     td.clearance, td.min_thickness = 0, nm(0.1)
-    td.proto.copper_settings.teardrop.type = bt.TDT_VIA_PAD
+    from kicad_parser import kipy_teardrop_value
+    td.proto.copper_settings.teardrop.type = kipy_teardrop_value('VIA_PAD')
     td.proto.copper_settings.connection.zone_connection = bt.ZCS_FULL  # connect_pads yes
     td.proto.id.value = U_Z2
     b.zones.append(td)
