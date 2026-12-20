@@ -194,6 +194,25 @@ _DEFAULT_NETCLASS = {
 }
 
 
+def _routed_min_clearance(input_pcb, proj):
+    """#2244: ``rules.min_clearance`` as the step that wrote ``proj`` read it
+    -- its INPUT's project, the one its rule resolver loaded (a routing
+    engine's in-run floor sync may already have lowered the output's copy) --
+    or ``proj``'s own when the input has none. None when undeclared."""
+    src = proj
+    if input_pcb:
+        try:
+            ip = find_project(input_pcb)
+            if os.path.isfile(ip):
+                with open(ip, encoding="utf-8") as f:
+                    src = json.load(f)
+        except (OSError, ValueError):
+            src = proj
+    v = (((src or {}).get("board") or {}).get("design_settings") or {}) \
+        .get("rules", {}).get("min_clearance")
+    return float(v) if isinstance(v, (int, float)) and v > 0 else None
+
+
 def find_project(path: str) -> str:
     """Return the .kicad_pro path for a .kicad_pcb / .kicad_pro / base path."""
     base, ext = os.path.splitext(path)
@@ -1678,11 +1697,17 @@ def edge_rule_change_label(cur, new, fab_pin):
 
 def compute_targets(clearance=None, hole_clearance=None, hole_to_hole=None,
                     edge_clearance=None, track_width=None, via_diameter=None,
-                    via_drill=None, minima=None, fab_edge=None, copper_holes=True):
+                    via_drill=None, minima=None, fab_edge=None, copper_holes=True,
+                    override_floor=None):
     """Map KiCad rule keys -> target floor (mm) from the routing parameters.
     Each value, when given, becomes a floor; sizes fall back to the board's
     smallest such object (``minima`` from :func:`scan_board_minima`) when the
     param is None. Keys absent from the result => leave that rule alone.
+
+    ``override_floor`` (#2244): the ``rules.min_clearance`` the step's rule
+    resolver floored every pad clearance override at (KiCad floors it there
+    too), or None when the board declared none. The router never laid copper
+    nearer an override than that, so the #530 cap stops at it.
 
     ``copper_holes`` False: the step laid no track or via (a bare pour,
     :func:`plane_fix_kwargs`), so no copper of its own sits at copper
@@ -1719,6 +1744,12 @@ def compute_targets(clearance=None, hole_clearance=None, hole_to_hole=None,
         # part carrying a 2 mil library override turned a requested 0.15 into
         # a 0.0508 mm board (run 25, esp_prog: C1/C3/Q1/Q2/U2 from OLIMEX).
         _ovr = minima.get("min_pad_clearance_override")
+        # #2244: an override below the board's own minimum was never routed
+        # at -- the resolver floors it at that minimum, as KiCad does -- so it
+        # is no reason to lower the board's rule beneath it
+        if _ovr is not None and isinstance(override_floor, (int, float)) \
+                and override_floor > _ovr:
+            _ovr = float(override_floor)
         if _ovr is not None and _ovr > 0 and clearance > _ovr:
             targets["min_clearance"] = round(float(_ovr), 6)
     # Hole/copper clearance: explicit value, else the copper-clearance floor
@@ -3342,12 +3373,19 @@ def apply_fix_to_board(board, *, minima, clearance=None, hole_clearance=None,
         path = board.GetFileName() or ""
     except Exception:                                           # noqa: BLE001
         path = ""
+    # #2244: the live rule the resolver floors overrides at
+    # (DesignRules.from_pcbnew reads m_MinClearance whenever it is set)
+    try:
+        _mc = board.GetDesignSettings().m_MinClearance / 1e6
+    except Exception:                                           # noqa: BLE001
+        _mc = None
     targets = compute_targets(clearance=clearance, hole_clearance=hole_clearance,
                               hole_to_hole=hole_to_hole,
                               edge_clearance=edge_clearance,
                               track_width=track_width, via_diameter=via_diameter,
                               via_drill=via_drill, minima=minima or {},
-                              fab_edge=fab_edge_floor(path or None))
+                              fab_edge=fab_edge_floor(path or None),
+                              override_floor=_mc)
     return apply_targets_to_board(board, targets, {},
                                   diff_pair_gap=diff_pair_gap,
                                   diff_pair_width=diff_pair_width,
@@ -3511,7 +3549,8 @@ def fix_project_for_output(output_pcb: str, input_pcb=None, *, clearance=None,
                               track_width=track_width, via_diameter=via_diameter,
                               via_drill=via_drill, minima=minima,
                               fab_edge=fab_edge_floor(output_pcb),
-                              copper_holes=copper_holes)
+                              copper_holes=copper_holes,
+                              override_floor=_routed_min_clearance(input_pcb, proj))
     # #498: a .kicad_dru rule may legally RELAX clearance on its layer, and
     # KiCad's rules.min_clearance is an ABSOLUTE floor that outranks custom
     # rules -- cap the recorded floor at the smallest rule value, or the ruled
