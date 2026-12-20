@@ -20,8 +20,9 @@ so one pcbnew run yields both the diagnosis and the strap targets.
 The pcbnew script is STRAIGHT-LINE module scope on purpose: pcbnew
 scripting segfaults when board work happens inside functions/loops.
 
-Availability: needs KiCad's bundled python (macOS/Windows) or a system
-python with pcbnew (Linux distro installs). All entry points degrade to
+Availability: needs KiCad's bundled python (macOS/Windows, KiCad 9 and 10;
+KiCad 11 bundles none) or a system python with pcbnew (Linux distro
+installs). All entry points degrade to
 None when unavailable; callers fall back to the raster model. That
 degradation is SILENT by design, so a discovery bug reads as a modelling
 quirk rather than a missing capability -- #647 shipped with the Windows
@@ -512,8 +513,9 @@ class RefillStatus(NamedTuple):
         """One clause naming the real cause, for a fallback notice."""
         base = {
             'ok': 'the KiCad refill succeeded',
-            'no_kicad_python': ('no python with pcbnew found; set KICAD_PYTHON '
-                                'to KiCad\'s bundled interpreter'),
+            'no_kicad_python': ('no python with pcbnew found (KiCad 11 and later '
+                                'bundle none); on KiCad 9 or 10 set KICAD_PYTHON to '
+                                'KiCad\'s bundled interpreter'),
             'memoised_failure': ('the KiCad refill already failed on these '
                                  'exact board+project bytes in this process'),
             'refill_failed': 'the KiCad refill failed',
