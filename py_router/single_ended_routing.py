@@ -6,6 +6,7 @@ Routes individual nets using A* pathfinding on a grid obstacle map.
 from __future__ import annotations
 
 from lane_price import lane_terms
+from pour_price import router_layer_costs
 import env_knobs
 import itertools
 import math
@@ -3696,7 +3697,7 @@ def _route_net_with_obstacles_impl(pcb_data: PCBData, net_id: int, config: GridR
                         turn_cost=config.turn_cost, via_proximity_cost=config.via_proximity_cost_int(),
                         vertical_attraction_radius=attraction_radius_grid,
                         vertical_attraction_bonus=attraction_bonus,
-                        layer_costs=config.get_layer_costs(),
+                        layer_costs=router_layer_costs(config, pcb_data, obstacles),
                         proximity_heuristic_cost=prox_h_cost,
                         layer_direction_preferences=config.get_layer_direction_preferences(),
                         direction_preference_cost=config.direction_preference_cost,
@@ -6798,7 +6799,7 @@ def _route_multipoint_main_impl(
                         turn_cost=config.turn_cost, via_proximity_cost=config.via_proximity_cost_int(),
                         vertical_attraction_radius=attraction_radius_grid,
                         vertical_attraction_bonus=attraction_bonus,
-                        layer_costs=config.get_layer_costs(),
+                        layer_costs=router_layer_costs(config, pcb_data, obstacles),
                         proximity_heuristic_cost=prox_h_cost,
                         layer_direction_preferences=config.get_layer_direction_preferences(),
                         direction_preference_cost=config.direction_preference_cost,
@@ -7709,7 +7710,7 @@ def _route_multipoint_taps_impl(
                         turn_cost=config.turn_cost, via_proximity_cost=config.via_proximity_cost_int(),
                         vertical_attraction_radius=attraction_radius_grid,
                         vertical_attraction_bonus=attraction_bonus,
-                        layer_costs=config.get_layer_costs(),
+                        layer_costs=router_layer_costs(config, pcb_data, obstacles),
                         proximity_heuristic_cost=0,  # Set per-route below
                         layer_direction_preferences=config.get_layer_direction_preferences(),
                         direction_preference_cost=config.direction_preference_cost)
