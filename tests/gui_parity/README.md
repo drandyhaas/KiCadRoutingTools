@@ -37,6 +37,22 @@ gates have a wx-free half under `tests/` that it does. If a gate hangs at ~0%
 CPU on macOS, it is the invisible restore-windows alert after a killed wx
 process: `defaults write -g ApplePersistenceIgnoreState -bool YES`.
 
+### Against a real KiCad: the api-server lane (KiCad 11+)
+
+    python3 tests/gui_parity/run_api_server_lane.py \
+        --kicad-cli <KiCad 11>/kicad-cli --python <a python with wx + kicad-python>
+
+runs every gate that opens a board through `fake_ipc_board` against a REAL
+headless KiCad instead of the stand-in: with `KRT_IPC_API_SERVER` set,
+`fake_ipc_board.install(path)` starts `kicad-cli api-server` on the gate's own
+board, connects the adapter and returns the live kipy board, so the REAL kipy
+builder, the dialog and every commit run against KiCad itself (its net order,
+its per-item refusals, its proto names). The document is written (board only)
+after each commit, as the stand-in flushes them; a watchdog stops a server
+whose gate is gone; KiCad's config, documents and cache go to an isolated
+home. A gate that never opened a live board (it re-exec'd into a KiCad python
+with pcbnew, say) is named, since its verdict says nothing about the server.
+
 ## Gate index
 
 Whole plans through the real dialog:
