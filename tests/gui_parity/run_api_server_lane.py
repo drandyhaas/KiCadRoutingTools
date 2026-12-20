@@ -18,8 +18,8 @@ What this runner does:
      PCBData through the live adapter and the real builder, checks every net
      carries the id the CLI's parse gives it, and stops the server -- the
      lane is not run on a server that does not come up;
-  2. runs each IPC gate (a gate whose source installs the fake board or runs
-     a headless plan; --all for every gate) one at a time under --python (an
+  2. runs each IPC gate (a gate whose source installs the fake board, runs a
+     headless plan or builds the dialog; --all for every gate) one at a time under --python (an
      interpreter with wx and kicad-python), with the server switch, an
      isolated KiCad config / documents / cache home (KiCad 11's preferences
      never touch another version's), and KICAD_CLI set to that kicad-cli;
@@ -78,7 +78,11 @@ def ipc_gates(paths, every):
     for p in paths:
         with open(p, encoding='utf-8', errors='replace') as fh:
             src = fh.read()
-        if 'fake_ipc_board' in src or 'headless_plan' in src or 'run_plan(' in src:
+        # a gate that drives the plugin: through the fake board, a headless
+        # plan (run_plan / replay_plan_vs_run), or the dialog itself
+        if any(k in src for k in ('fake_ipc_board', 'headless_plan', 'run_plan(',
+                                  'run_plan.py', 'replay_plan_vs_run',
+                                  'routing_dialog')):
             out.append(p)
     return out
 
