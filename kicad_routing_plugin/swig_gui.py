@@ -390,7 +390,11 @@ class RoutingDialog(wx.Dialog):
         differential_panel = self._create_differential_tab()
         self.notebook.AddPage(differential_panel, "Differential")
 
-        # Tab 5: Fanout
+        # Tab 5: RF -- RF_* nets at RF_<freq> class geometry (route_rf.py)
+        self.rf_tab = self._create_rf_tab()
+        self.notebook.AddPage(self.rf_tab, "RF")
+
+        # Tab 6: Fanout
         self.fanout_tab = self._create_fanout_tab()
         self.notebook.AddPage(self.fanout_tab, "Fanout")
 
@@ -2080,6 +2084,8 @@ class RoutingDialog(wx.Dialog):
             # Also notify the differential tab if it has a routing operation running
             if hasattr(self, 'differential_tab'):
                 self.differential_tab.request_cancel()
+            if hasattr(self, 'rf_tab'):
+                self.rf_tab.request_cancel()
         else:
             # Not routing - close the modal dialog
             self.EndModal(wx.ID_CANCEL)
@@ -2457,6 +2463,39 @@ class RoutingDialog(wx.Dialog):
             'model': self.ai_tab.get_model_value(),
             'effort': self.ai_tab.get_effort_value(),
         }
+
+    def _create_rf_tab(self):
+        """Create the RF tab: RF_<freq> classes, rf_rules.toml, route_rf.py."""
+        from .rf_gui import RfTab
+
+        def get_shared_params():
+            return {
+                'clearance': self._effective_clearance(),
+                'via_size': self._effective_via_size(),
+                'via_drill': self._effective_via_drill(),
+                'grid_step': self.grid_step.GetValue(),
+                'verbose': self.verbose_check.GetValue(),
+            }
+
+        def get_routing_config():
+            return self._build_routing_config(
+                [], self._get_selected_layers())
+
+        def sync_pcb_data():
+            self._sync_pcb_data_from_board()
+            self._connectivity_cache = {}
+
+        self.rf_tab = RfTab(
+            self.notebook,
+            self.pcb_data,
+            self.board_filename,
+            get_shared_params=get_shared_params,
+            get_routing_config=get_routing_config,
+            on_complete=self._on_tab_operation_complete,
+            append_log=self._append_log,
+            sync_pcb_data_callback=sync_pcb_data,
+        )
+        return self.rf_tab
 
     def _create_differential_tab(self):
         """Create the Differential tab for differential pair routing."""
@@ -3193,6 +3232,19 @@ class RoutingDialog(wx.Dialog):
                 _dt.diff_impedance.SetValue(0.0)
             if hasattr(_dt, 'impedance_declare_only'):
                 _dt.impedance_declare_only.SetValue(False)
+        except Exception:
+            pass
+        try:
+            # RF tab: net pattern, fence/return/lock, class-row defaults.
+            # Named here so FLAG_COVERAGE sees the controls reset (a call
+            # to rf_tab.reset_to_defaults is not enough for that scan).
+            _rf = self.rf_tab
+            _rf.net_pattern.SetValue('RF_*')
+            for _name, _val in (('via_fence', True), ('return_vias', True),
+                                ('lock_first', True)):
+                getattr(_rf, _name).SetValue(_val)
+            _rf.material.SetStringSelection('board')
+            _rf.reset_to_defaults()
         except Exception:
             pass
         # Reset basic parameters to defaults
