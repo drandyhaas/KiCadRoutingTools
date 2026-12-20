@@ -2677,8 +2677,17 @@ def _pocket_ties(board, step_out, step_json, sj, grp, log, sizes):
     nothing more walled in -- what a tie walls answered by the ties' own gate, _tie_gate) and fewer pads are left
     with no way. A POCKET STILL OVER-FULL IS NAMED WALLED IN: its pads with no way at the chain's sizes join the
     grade's `walled` (and `full`, apart). Returns (OUT, its summary's path, its summary): the tied board's, its
-    summary the group's with the new `grade` and `pocket_ties` {pockets, tied, rung, tracks, vias, full, first, secs};
+    summary the group's with the new `grade` and `pocket_ties` {pockets, tied, rung, tracks, vias, out, full, first,
+    secs};
     STEP_OUT's own where no pocket is over-full.
+
+    A POURED PAD WITH NO TIE PLACE INSIDE ITS POCKET AT ANY RUNG -- its pour not over the pocket, or over it only as a
+    strip no via fits -- IS ANSWERED AS A PAD WITH NO POUR IS, the ladder asked again for it: the pocket's other
+    poured pads tied inside it, and its way out laid (the pocket's `out`: pocket_ways.tie, way_out; the summary's
+    `out`). Measured: a capacitor of a rail and the ground in a strip of its layer, the rail poured as a region of
+    an inner layer of which the pocket's box held only a strip 0.14 mm deep beside an inner lane; the ground's tie
+    stood at the first rung below, the rail's had none at any, and the whole group was laid again round the two
+    pads.
 
     A POCKET IS THE ROOM, NOT THE PART (pocket_ways.full): the parts whose ways out cannot stand together are asked
     as one. AND WHAT THE LAY TEACHES (`first`): the bare pads of the poured nets of each pocket still over-full that
@@ -2717,8 +2726,27 @@ def _pocket_ties(board, step_out, step_json, sj, grp, log, sizes):
     i0 = int((sj.get('escalation') or {}).get('kept') or 0)
     kept_t, kept_v, kept, kept_at, g_kept, now = [], [], {}, None, None, full0
     stands = False          # (whether OUT holds exactly the ties kept)
-    for i, rr in [(i0, rules0)] + [(i0 + 1 + j, rr) for j, rr in enumerate(rungs[i0:])]:
-        todo = [pk for pk in now if pk['poured']]
+    ladder = [(i0, rules0)] + [(i0 + 1 + j, rr) for j, rr in enumerate(rungs[i0:])]
+    tied_ever, lost = set(), None
+    for form, (i, rr) in [(0, r_) for r_ in ladder] + [(1, r_) for r_ in ladder]:
+        if form and lost is None:
+            # A POURED PAD ITS POUR GIVES NO TIE PLACE INSIDE ITS POCKET AT ANY RUNG -- its net's pour not over the
+            # pocket, or over it only as a strip no via fits -- IS ANSWERED AS A PAD OF A NET WITH NO POUR: the
+            # pocket's other poured pads tied inside it, the ladder asked again from the top, and ITS way out laid
+            # (pocket_ways.way_out); the route step joins it to its pour from past the gap, as any net's
+            lost = {k_ for pk in now for nm in pk['poured'] for k_ in pk['nets'][nm] if k_ not in tied_ever}
+        if not form:
+            todo = [pk for pk in now if pk['poured']]
+        else:
+            todo = []
+            for pk in now:
+                ps_ = [k_ for nm in pk['poured'] for k_ in pk['nets'][nm]]
+                if set(ps_) & lost and set(ps_) - lost:
+                    todo.append(dict(pk, out=sorted(set(ps_) & lost)))
+            if todo and i == ladder[0][0]:
+                log(f'route_bus: pockets: {", ".join(k_ for pk in todo for k_ in pk["out"])} -- no tie inside its '
+                    f'pocket at any rung: answered as a pad of a net with no pour, its way out laid, the pocket\'s '
+                    f'other poured pads tied inside it')
         if not todo:
             break
         at_ = f'track {rr.fan_track} via {rr.via_size}/{rr.via_drill} (rung {i})'
@@ -2732,6 +2760,7 @@ def _pocket_ties(board, step_out, step_json, sj, grp, log, sizes):
             filled = field_ties._pours(out_b)
             for pk in todo:
                 got = pocket_ways.tie(a, pk, filled, rules0.track, rules0.via_size, rules0.via_drill)
+                tied_ever |= set(got['tied'])
                 for k_, why in sorted(got['none'].items()):
                     log(f'route_bus: pockets: {k_} -- no tie inside its pocket at {at_}: {why}')
                 if not got['tied'] or got['none']:
@@ -2813,7 +2842,7 @@ def _pocket_ties(board, step_out, step_json, sj, grp, log, sizes):
     sj_new = dict(sj, grade=g, pocket_ties=dict(
         pockets=[dict(ref=pk['ref'], layer=pk['layer'], nets=pk['nets'], served=pk['served'], left=pk['left'])
                  for pk in full0], tied=sorted(kept), rung=kept_at, tracks=len(kept_t), vias=len(kept_v),
-        full=named, first=first, secs=int(time.time() - t0)))
+        out=sorted(k_ for k_ in kept if k_ in (lost or ())), full=named, first=first, secs=int(time.time() - t0)))
     with open(js_new, 'w', encoding='utf-8') as f:
         json.dump(sj_new, f, indent=1)
     log(f'route_bus: pockets: {len(kept)} pad(s) tied, {len(named)} left with no way ({int(time.time() - t0)} s)')
