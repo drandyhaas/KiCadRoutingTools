@@ -9524,6 +9524,12 @@ def pcbnew_graphic_copper(board, live_fps, live_keys, get_layer_name, to_mm):
                 except Exception:
                     _filled_b = False
             _nid = _d.GetNetCode() if hasattr(_d, 'GetNetCode') else 0
+            # The shape's uuid on every piece, as the text parser gives it:
+            # the pieces of one drawn shape share it, and that is how the
+            # router's own-pad lift and check_drc tell one shape from its
+            # edges (check_drc._graphic_shape_key). Without it each edge of a
+            # polygon was its own shape on this front only.
+            _uid = _item_uuid(_d)
             _POLY = getattr(_pcbnew_g, 'SHAPE_T_POLY', -10)
             _RECT = getattr(_pcbnew_g, 'SHAPE_T_RECT', -11)
             _CIRC = getattr(_pcbnew_g, 'SHAPE_T_CIRCLE', -12)
@@ -9538,7 +9544,7 @@ def pcbnew_graphic_copper(board, live_fps, live_keys, get_layer_name, to_mm):
                             continue        # see _emit_outline (text path)
                         segments.append(Segment(
                             start_x=_a[0], start_y=_a[1], end_x=_b[0], end_y=_b[1],
-                            width=ew, layer=_ln, net_id=_nid, graphic=True,
+                            width=ew, layer=_ln, net_id=_nid, uuid=_uid, graphic=True,
                             owner_ref=_owner, drawn_width=max(0.0, _w),
                             graphic_kind=kind, graphic_circle=circle,
                             graphic_filled=_filled_b, graphic_ring=_ring))
@@ -9549,7 +9555,7 @@ def pcbnew_graphic_copper(board, live_fps, live_keys, get_layer_name, to_mm):
                     segments.append(Segment(
                         start_x=to_mm(_d.GetStart().x), start_y=to_mm(_d.GetStart().y),
                         end_x=to_mm(_d.GetEnd().x), end_y=to_mm(_d.GetEnd().y),
-                        width=_w, layer=_ln, net_id=_nid, graphic=True,
+                        width=_w, layer=_ln, net_id=_nid, uuid=_uid, graphic=True,
                         owner_ref=_owner, drawn_width=_w, graphic_kind='line'))
                 elif _shape == getattr(_pcbnew_g, 'SHAPE_T_ARC', 2):
                     if _w <= 0:
@@ -9563,7 +9569,7 @@ def pcbnew_graphic_copper(board, live_fps, live_keys, get_layer_name, to_mm):
                     for _p0, _p1 in _arc_to_segments(_s0, _m0, _e0):
                         segments.append(Segment(
                             start_x=_p0[0], start_y=_p0[1], end_x=_p1[0], end_y=_p1[1],
-                            width=_w, layer=_ln, net_id=_nid, graphic=True,
+                            width=_w, layer=_ln, net_id=_nid, uuid=_uid, graphic=True,
                             owner_ref=_owner, drawn_width=_w, graphic_kind='arc'))
                 elif _shape in (_POLY, _RECT, _CIRC):
                     # FILLED copper areas (#337): outline as graphic segments (parity
