@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+"""The rounds of the lattice group's ends are ranked so that a round giving every bus net its ends is worth more than
+any round that leaves one without (awx/lattice_group.py: solve, bad_of, key_of).
+
+The step's exit is decided on whether every bus net has its ends (handed_on: a net with none and a rung below sends the
+whole group a rung down). The rounds were ranked on what must not be as one count -- a lane with no end counted the
+same as a short lane with no room for its change of layer, which still has both ends -- then on the items walled in.
+So a round that left a net with no end but walled in one item fewer was laid over a round that gave every net its
+ends, and the group went a rung down from a field that did not need to.
+
+solve() is driven here through a scripted run: each round's lay (_solve), its walls (group_ends.field_walls), the
+searches from every start (_measure_starts) and the in-place answer (answer_in_place) stand in, so only the round
+loop's own decisions are tested.
+
+  1. a round that gives every net its ends is laid over a later one that leaves a net without, though that one walls
+     in fewer items and is worth less; the exit is 0, not NO_ROOM;
+  2. a round laid again that gives every net its ends is taken from a field that left one without, though it leaves
+     more else that must not be -- no search from every start is asked for;
+  3. a round laid again that leaves a net with no end, where the field before gave every net its ends, is not taken,
+     though it leaves no more else that must not be;
+  4. rounds that all give every net its ends, or all leave one without, rank as before: what must not be, then the
+     items walled in, then their worth.
+
+    python3 tests/test_622_lattice_round_choice.py
+"""
+import contextlib
+import io
+import json
+import os
+import sys
+import tempfile
+import types
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, 'awx'))
+sys.path.insert(0, os.path.join(ROOT, 'py_router'))
+
+import group_ends as ge  # noqa: E402
+import lattice_ends as FL  # noqa: E402
+import lattice_group as LG  # noqa: E402
+
+BAD, N = [], [0]
+
+
+def check(what, ok, got=None):
+    N[0] += 1
+    if not ok:
+        BAD.append(what)
+    print(('ok   ' if ok else 'FAIL ') + what + ('' if ok or got is None else f' -- got {got}'))
+
+
+def pad(key):
+    """a pad the field walls in, a place kept for its own via its lesson"""
+    return (key, 'N', 'pad', 'a place kept for its own via')
+
+
+def ring(key):
+    """a ball or an island the field rings in or cuts, with sites to rule out as its lesson"""
+    return (key, 'N', 'sites', [(1.0 + len(key), 2.0)])
+
+
+def run(script):
+    """solve() over SCRIPT -- [{'rc': 0 or 1, 'w': its worth, 'walls': [items], 'full': laid from a search from every
+    start}] in the order the loop lays them -- with every ring's in-place answer failing. Returns (the exit, the
+    round laid at the end -- its index in SCRIPT --, the searches from every start asked for, the console)"""
+    state = {'i': -1, 'searches': 0, 'laid': None}
+    out = tempfile.mkdtemp()
+    drw = (None, None, {}, [])
+    bp = types.SimpleNamespace(nets={})
+
+    def write_group(rc):
+        with open(os.path.join(out, 'group.json'), 'w') as f:
+            json.dump({'buses': {'B': dict({'plan': {}}, **({'without': ['n1']} if rc else {}))}}, f)
+
+    def solve_stub(cap_dir, board, out_, passes, ban, starts=None, laid=None, far=(), prev=None, **kw):
+        FL.CARRIED[0] = None
+        if isinstance(laid, tuple) and laid[0] == 'round':
+            # (the round worth the most, laid again as it stood)
+            r_ = script[laid[1]]
+            state['laid'] = laid[1]
+        else:
+            state['i'] += 1
+            r_ = script[state['i']]
+            if r_['full'] != (laid is not None):
+                raise AssertionError(f'round {state["i"]}: laid {"from a search" if laid else "again"}, scripted otherwise')
+            state['laid'] = state['i']
+        write_group(r_['rc'])
+        return r_['rc'], bp, ['A'], ['n1'], 0, list(r_['w']), ('round', state['laid']), drw
+
+    def measure_stub(cap_dir, board, out_, passes, ban, far=()):
+        state['searches'] += 1
+        if state['i'] + 1 >= len(script) or not script[state['i'] + 1]['full']:
+            raise AssertionError(f'a search from every start after round {state["i"]}, not scripted')
+        r_ = script[state['i'] + 1]
+        return {0: list(r_['w'])}, {0: ('kept',)}
+
+    def walls_stub(bp_, board, fld, refs, bus, every=None, rows=None):
+        got = list(script[state['i']]['walls'])
+        for key_, _n, kind_, what_ in got:
+            if kind_ == 'sites':
+                every[key_] = [list(what_)]
+        return got
+
+    def answer_stub(c_, fld, walls):
+        c_['moved'] = []
+        return [k_ for k_, _n, _l in c_['rings']]
+    saved = (LG._solve, LG._measure_starts, ge.field_walls, LG.answer_in_place)
+    LG._solve, LG._measure_starts, ge.field_walls, LG.answer_in_place = solve_stub, measure_stub, walls_stub, answer_stub
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            rc = LG.solve('caps', 'board.kicad_pcb', out, below=True)
+    except AssertionError as e:
+        # (the loop asked for a lay the script has not: its decisions are not the ones tested for)
+        rc = f'off the script: {e}'
+    finally:
+        LG._solve, LG._measure_starts, ge.field_walls, LG.answer_in_place = saved
+    return rc, state['laid'], state['searches'], buf.getvalue()
+
+
+# 1. every net with its ends first: the field that gives them is laid, the group stays at its sizes
+script1 = [
+    {'full': True, 'rc': 0, 'w': (1, 450.0, 60, 0.0), 'walls': [pad('P1.1'), pad('P2.1')]},
+    {'full': False, 'rc': 0, 'w': (1, 400.0, 50, 0.0), 'walls': [ring('B.1'), ring('B.2')]},
+    {'full': False, 'rc': 1, 'w': (16, 350.0, 44, 0.0), 'walls': []},
+    {'full': True, 'rc': 1, 'w': (1, 390.0, 46, 0.0), 'walls': [pad('P3.2')]},
+    {'full': False, 'rc': 1, 'w': (2, 370.0, 59, 0.0), 'walls': []},
+]
+rc, laid, searches, text = run(script1)
+check('LIVENESS 1: the run laid every round scripted, two of them from a search from every start', searches == 2, searches)
+check('1. the round that gives every net its ends is laid, over a later one walling in fewer and worth less',
+      laid == 1, laid)
+check('1. ...the exit is 0: the group stays at its sizes, not NO_ROOM', rc == 0, rc)
+check('1. ...the console says it gives every net its ends', 'every bus net with its ends' in text, text[-400:])
+
+# 2. a round laid again that gives every net its ends is taken, though it leaves more else that must not be
+script2 = [
+    {'full': True, 'rc': 1, 'w': (1, 300.0, 40, 0.0), 'walls': [pad('P1.1')]},
+    {'full': False, 'rc': 0, 'w': (3, 320.0, 42, 0.0), 'walls': []},
+]
+rc, laid, searches, text = run(script2)
+check('2. a round giving every net its ends is taken from a field that left one without: no second search',
+      searches == 1 and 'not taken' not in text, (searches, text[-300:]))
+check('2. ...it is laid, and the exit is 0', laid == 1 and rc == 0, (laid, rc))
+
+# 3. a round laid again that leaves a net with no end is not taken from a field that gave every net its ends
+script3 = [
+    {'full': True, 'rc': 0, 'w': (2, 300.0, 40, 0.0), 'walls': [pad('P1.1')]},
+    {'full': False, 'rc': 1, 'w': (1, 280.0, 30, 0.0), 'walls': []},
+    {'full': True, 'rc': 0, 'w': (2, 310.0, 41, 0.0), 'walls': []},
+]
+rc, laid, searches, text = run(script3)
+check('3. a round leaving a net with no end is not taken, though it leaves less else that must not be',
+      'not taken' in text and 'a bus net with no end' in text, text[-300:])
+check('3. ...the field is searched again from every start, and a round with every end is laid', searches == 2 and laid in (0, 2)
+      and rc == 0, (searches, laid, rc))
+
+# 4. rounds alike in their ends rank as before
+script4 = [
+    {'full': True, 'rc': 0, 'w': (2, 300.0, 40, 0.0), 'walls': [pad('P1.1')]},
+    {'full': False, 'rc': 0, 'w': (1, 500.0, 70, 0.0), 'walls': []},
+]
+rc, laid, searches, _t = run(script4)
+check('4. every round with every end: the fewest that must not be is laid', laid == 1 and rc == 0, (laid, rc))
+script5 = [
+    {'full': True, 'rc': 1, 'w': (1, 300.0, 40, 0.0), 'walls': [pad('P1.1'), pad('P2.1')]},
+    {'full': False, 'rc': 1, 'w': (1, 500.0, 70, 0.0), 'walls': [pad('P3.1')]},
+    {'full': False, 'rc': 1, 'w': (1, 450.0, 60, 0.0), 'walls': []},
+]
+rc, laid, searches, _t = run(script5)
+check('4. every round leaving a net without: the fewest items walled in, then the worth -- as before',
+      laid == 2 and rc == ge.NO_ROOM, (laid, rc))
+
+print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
+if BAD:
+    print('FAILED:\n  ' + '\n  '.join(BAD))
+    sys.exit(1)
