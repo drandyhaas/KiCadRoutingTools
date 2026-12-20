@@ -8,8 +8,8 @@ of the `awx/` whole-route bus router. The rest is Python that calls in here.
 **Current Version: 0.24.19** (the crate version in `Cargo.toml`)
 
 > **Release note:** the newest published release is
-> [v0.24.18](https://github.com/drandyhaas/KiCadRoutingTools/releases/tag/v0.24.18)
-> (2026-12-09), and its binaries are crate 0.24.18 (the bus step's searches, and less work per step of the A\* search).
+> [v0.24.19](https://github.com/drandyhaas/KiCadRoutingTools/releases/tag/v0.24.19)
+> (2026-12-20), and its binaries are crate 0.24.19 (the tiled proximity grid and the 4-ary open set: the same routes, found faster).
 >
 > A release's binaries are built from the crate at its tag, and `/VERSION` can
 > lead `Cargo.toml` (a Python-only release bumps only `/VERSION`), so a release
@@ -17,6 +17,7 @@ of the `awx/` whole-route bus router. The rest is Python that calls in here.
 >
 > | Release | Crate binaries |
 > |---|---|
+> | v0.24.19 | 0.24.19 |
 > | v0.24.18 | 0.24.18 |
 > | v0.24.5 | 0.24.5 |
 > | v0.24.4 | 0.24.4 |
