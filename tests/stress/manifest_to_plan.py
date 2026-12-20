@@ -476,6 +476,9 @@ BOOL_FLAGS = {
     # "Skip existing zones" box; reset unticked, so a step WITHOUT the flag
     # replaces the pour, as the CLI does).
     '--skip-existing-zones': 'skip_existing_zones',
+    # route_planes' pour round the board's copper (autoroute's pour after its
+    # bus step): set on the planes options by the plan executor, no control.
+    '--keep-copper': 'keep_copper',
     '--no-gnd-vias': 'no_gnd_vias',
     # route.py spells it --no-bga-zones (plural, nargs='*'); bga_fanout uses the
     # singular. Both map to the GUI's no_bga_zone special (bare = exclude ALL).
@@ -670,6 +673,10 @@ TOOL_FLAG_PARAMS = {
 # --bus is a switch, BOOL_FLAGS' bus_enabled).
 TOOL_APPEND_FLAGS = {
     'route_bus.py': {'--bus': 'buses'},
+    # route_planes.py's --via-place NET:LAYER:X,Y, repeated: the places its
+    # split seeds (autoroute's planes step: where the bus step's supply test
+    # says a via of a net stands) -- the step's `via_places`.
+    'route_planes.py': {'--via-place': 'via_places'},
     # qfn_lattice.py's --component, repeated: the first is the step's
     # component, the rest its partners (the fanout branch splits them).
     'qfn_lattice.py': {'--component': '_lattice_components'},

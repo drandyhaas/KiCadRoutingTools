@@ -42,7 +42,10 @@
    through _later_args; a name the environment sets is kept), said as a
    decision; after a failed bus step every array is fanned out as usual, the
    decap step moves the parts by every array, the planes stay forbidden and no
-   step runs with those settings.
+   step runs with those settings. With planes in the plan, the poured board is
+   handed to the spread (spread_pours), then to the reshape (seed_pours) and, after a kept bus step only, the
+   planes are poured again round its copper (repour_after_bus, from the board
+   the bus step was handed); a failed bus step pours nothing again.
 5. `bus_handoff` on real board files: an array with a new track end on one of
    its pads is served, one without is not, and the nets protected after and
    not before are the ones handed on.
@@ -384,6 +387,7 @@ def test_bus_clearance():
 def test_run_plan():
     print("run_plan after the bus step, with a scripted chain")
     a = _quiet(AP.analyze, BUS, bus_step=True)
+    planes = list(a['planes'])
     a['planes'] = []
     pair = a['pair_nets'][:2]
     saved = (AP.Chain, AP.bus_handoff, AP.route_passes, AP._bus_net_key)
@@ -503,6 +507,31 @@ def test_run_plan():
         expect(plane_costs(fan) == plan and handed[-1] == plan
                and not [d for d in made[-1].decisions if d['tag'] == 'planes'],
                f"...and the planes stay forbidden, as planned ({plane_costs(fan)})")
+
+        # the planes step fed by the bus step: the poured board handed to the reshape; poured again round the bus
+        # step's copper after a kept bus step, from the board the step was handed, and not after a failed one
+        fed = []
+        saved_fed = (AP.spread_pours, AP.seed_pours, AP.repour_after_bus)
+        AP.spread_pours = lambda ch_, a_, out_, pour_: (fed.append(('spread', out_)), out_)[1]
+        AP.seed_pours = lambda ch_, a_, out_, pour_, supply=None: (fed.append(('reshape', out_)), out_)[1]
+        AP.repour_after_bus = lambda ch_, a_, pour_, pre_: fed.append(('again', pre_))
+        try:
+            a['planes'] = planes
+            expect(planes, f"the bus board plans planes ({planes})")
+            made_fail = set()
+            _quiet(AP.run_plan, 'in', 'out', a, '.', effort_factor=2.0)
+            expect(fed == [('spread', 'planes.kicad_pcb'), ('reshape', 'planes.kicad_pcb'),
+                           ('again', 'planes.kicad_pcb')],
+                   f"the poured board spread, then reshaped, and poured again after the kept bus step from the board "
+                   f"it was handed ({fed})")
+            fed.clear()
+            made_fail = {'bus'}
+            _quiet(AP.run_plan, 'in', 'out', a, '.', effort_factor=2.0)
+            expect(fed == [('spread', 'planes.kicad_pcb'), ('reshape', 'planes.kicad_pcb')],
+                   f"...and after a failed bus step nothing poured again ({fed})")
+        finally:
+            AP.spread_pours, AP.seed_pours, AP.repour_after_bus = saved_fed
+            a['planes'] = []
     finally:
         AP.Chain, AP.bus_handoff, AP.route_passes, AP._bus_net_key = saved
 

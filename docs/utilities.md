@@ -2923,7 +2923,20 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    of the dominant rail's layer (`autoroute.shared_rails`; route_planes'
    split, the dominant rail the layer's sheet): a via under each ball joins
    it, where tracks would need ways out of both arrays and across the field
-   between them, the room the signals between the arrays need. Signals are kept off
+   between them, the room the signals between the arrays need. Any other net
+   that is not a ground with 5 balls or more on the board's ball arrays, on
+   one array or several (`autoroute.clustered_nets`, `CLUSTER_BALLS`) -- a
+   core's second rail, an I/O bank's supply, a supply no name or pin type
+   reads -- may be poured on the inner layers no plane takes, never on a
+   plane's layer (`autoroute.spread_pours`; all of them but one, kept for
+   signals, `spare_pour_layers`, so a 4-layer board has none): first those
+   nets on one such layer, then on two, those that interleave least under
+   the arrays together (`pour_layering`), then one net moved at a time while
+   the balls served rise. A layer is taken only when it serves 5 balls more
+   than the layers before it (the first, 5 more than none). Each layering is
+   judged by the pours' outlines as drawn, a rule area that forbids pours
+   read as no pour (`autoroute.pour_coverage`), and the decision names the
+   layering kept, or why none, and the balls still unserved. Signals are kept off
    them until the route step's later passes (`--plane-layer-cost`). GND on B.Cu on 2-layer
    boards, where the pour is an outer layer the signals share. Rails are the nets
    `list_nets.find_power_nets` names, and nets carrying power pins
