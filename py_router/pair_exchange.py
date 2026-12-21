@@ -140,6 +140,15 @@ def crossers_in_box(segments: Iterable[Tuple[str, float, float, float, float]],
                     exclude: Iterable[str]) -> List[str]:
     """Names of the nets with copper inside `box`, besides `exclude`, in
     order of how much copper each has there (most first)."""
+    hits = copper_hits(segments, vias, box, exclude)
+    return [n for n, _c in sorted(hits.items(), key=lambda kv: (-kv[1], kv[0]))]
+
+
+def copper_hits(segments: Iterable[Tuple[str, float, float, float, float]],
+                vias: Iterable[Tuple[str, float, float]],
+                box: Tuple[float, float, float, float],
+                exclude: Iterable[str]) -> Dict[str, int]:
+    """{net: segments + vias of it inside `box`}, besides `exclude`."""
     ex = set(exclude)
     hits: Dict[str, int] = {}
     for name, sx, sy, exx, eyy in segments:
@@ -153,4 +162,72 @@ def crossers_in_box(segments: Iterable[Tuple[str, float, float, float, float]],
             continue
         if x0 <= vx <= x1 and y0 <= vy <= y1:
             hits[name] = hits.get(name, 0) + 1
-    return [n for n, _c in sorted(hits.items(), key=lambda kv: (-kv[1], kv[0]))]
+    return hits
+
+
+# Stranded-pad unit lap ------------------------------------------------------
+#
+# The pair-unit lap generalised from a pair's two legs to a pad row: a net
+# that ships open because one of its pads is walled in by its neighbours'
+# routes (the pad's escapes taken by nets that routed first) is re-routed
+# together with those neighbours, the open net first. The neighbours are the
+# nets with copper round the stranded pad, within `stranded_margin` of its
+# edge; a pour net or rail is never one of them (route.py filters them), and a
+# neighbour that is one leg of a pair brings its partner, so no pair is split.
+
+UNIT_CAP = 8
+
+
+def stranded_margin(track_width: float, clearance: float) -> float:
+    """How far past a stranded pad's edge its neighbours are looked for: two
+    track channels (width + clearance each), the copper that can wall a pad's
+    escape on one side. From the run's own rules, never a fixed distance."""
+    return 2.0 * (track_width + clearance)
+
+
+def pad_box(x: float, y: float, half: float, margin: float
+            ) -> Tuple[float, float, float, float]:
+    """The square box of a pad (centre, largest half-size) grown by margin."""
+    r = half + margin
+    return (x - r, y - r, x + r, y + r)
+
+
+def stranded_unit(net: str,
+                  boxes: Sequence[Tuple[float, float, float, float]],
+                  segments: Iterable[Tuple[str, float, float, float, float]],
+                  vias: Iterable[Tuple[str, float, float]],
+                  names: Iterable[str],
+                  allowed=lambda n: True,
+                  cap: int = UNIT_CAP) -> List[str]:
+    """The unit to re-route for open `net`: `net` (and its pair partner),
+    then the nets with copper in `boxes` (one per stranded pad), most copper
+    first, each with its pair partner, up to `cap` nets in all. `allowed(n)`
+    says whether `n` may be ripped (route.py: not a pour, not a rail, not
+    held by the step's filter); a neighbour whose partner may not be ripped
+    is left out, so a pair is never split."""
+    pool = set(names)
+    segs = list(segments)
+    vs = list(vias)
+    unit: List[str] = [net]
+    p = partner_name(net, pool)
+    if p and allowed(p):
+        unit.append(p)
+    hits: Dict[str, int] = {}
+    for box in boxes:
+        for n, c in copper_hits(segs, vs, box, unit).items():
+            hits[n] = hits.get(n, 0) + c
+    for n in sorted(hits, key=lambda k: (-hits[k], k)):
+        if len(unit) >= cap:
+            break
+        if n in unit or not allowed(n):
+            continue
+        group = [n]
+        q = partner_name(n, pool)
+        if q and q not in unit:
+            if not allowed(q):
+                continue
+            group.append(q)
+        if len(unit) + len(group) > cap:
+            continue
+        unit.extend(group)
+    return unit

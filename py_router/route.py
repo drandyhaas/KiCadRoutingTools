@@ -1269,6 +1269,166 @@ def _pair_unit_lap(output_file, rk, filter_names):
     return closed
 
 
+def _stranded_pad_lap(output_file, rk, filter_names, project_from=None):
+    """Stranded-pad unit lap (pair_exchange.stranded_unit): when the laps
+    end with a net open because a pad of it is walled in by its neighbours'
+    routes, strip the net and the nets with copper round that pad (pair
+    partners kept whole, pours, rails and held nets never), and re-route them
+    as one unit, the open net first; a second pass retries what the first
+    left open. Works on a copy at the run's own rules and escalation; the
+    copy replaces `output_file` only when the open net closes, no net of the
+    board grades newly broken, no pour net loses a pad (KiCad's exact fill
+    when it can be had, else the parse's fill) and the board's stranded pads
+    fall. Returns the nets closed that were open before (0 = board
+    untouched). KICAD_STRANDED_UNIT_LAP=0 disables it."""
+    import shutil
+    import glob as _glob
+    import pair_exchange as _px
+    from improvement_gate import grade_nets as _grade
+    if os.environ.get('KICAD_STRANDED_UNIT_LAP', '1') == '0':
+        return 0
+    tlo = dict(getattr(batch_route, '_targets_left_open', None) or {})
+    if not tlo:
+        return 0
+    saved_tlo = getattr(batch_route, '_targets_left_open', None)
+    saved_vic = getattr(batch_route, '_victims_left_open', None)
+    margin = _px.stranded_margin(float(rk.get('track_width') or 0.0),
+                                 float(rk.get('clearance') or 0.0))
+    tmp = (output_file[:-len('.kicad_pcb')] + '.unitlap.kicad_pcb'
+           if output_file.endswith('.kicad_pcb')
+           else output_file + '.unitlap')
+
+    def _state(path):
+        pcb = parse_kicad_pcb(path)
+        name_of = {i: n.name for i, n in pcb.nets.items()}
+        pours = {name_of.get(z.net_id) for z in pour_zones(pcb.zones)}
+        rails = {name_of.get(i) for i, pads in (pcb.pads_by_net or {}).items()
+                 if _px.is_power_leg(p.pintype for p in pads)}
+        sig = [i for i in (pcb.pads_by_net or {})
+               if i and name_of.get(i) not in pours]
+        g = _grade(pcb, sig)
+        broken = {name_of[i]: r for i, r in g.items() if r['broken']}
+        pst = (_exact_pour_states(pcb, path, sorted(n for n in pours if n),
+                                  project_from=project_from)
+               if any(pours) else {})
+        if pst is None:
+            pg = _grade(pcb, [i for i in pcb.pads_by_net
+                              if i and name_of.get(i) in pours])
+            pst = {name_of[i]: (not r['broken'], len(r['failed_pads']), 0)
+                   for i, r in pg.items()}
+        return pcb, name_of, pours, rails, broken, pst
+
+    def _stranded(broken):
+        return sum(len(r['failed_pads']) for r in broken.values())
+
+    closed = 0
+    tried = set()
+    try:
+        pcb, name_of, pours, rails, broken, pst = _state(output_file)
+        for net in sorted(tlo):
+            if net in tried or net not in broken:
+                continue
+            tried.add(net)
+            if net in pours or net in rails or not list(filter_names([net])):
+                print(f"  Stranded-pad lap: {net} skipped -- a pour net, a "
+                      f"rail or held by this step")
+                continue
+            id_of = {v: k for k, v in name_of.items()}
+            # A missing link has two ends: each failed pad, and the pad of
+            # the rest of the net nearest it -- either may be the walled one.
+            npads = pcb.pads_by_net[id_of[net]]
+
+            def _d2(p, x, y):
+                return (p.global_x - x) ** 2 + (p.global_y - y) ** 2
+            failed = [min(npads, key=lambda p: _d2(p, fp['x'], fp['y']))
+                      for fp in broken[net]['failed_pads']]
+            rest = [p for p in npads if all(p is not f for f in failed)]
+            ends = []
+            for f in failed:
+                ends.append(f)
+                if rest:
+                    ends.append(min(rest, key=lambda p: _d2(
+                        p, f.global_x, f.global_y)))
+            boxes = []
+            for pad in {id(p): p for p in ends}.values():
+                boxes.append(_px.pad_box(pad.global_x, pad.global_y,
+                                         max(pad.size_x, pad.size_y) / 2,
+                                         margin))
+            segs = [(name_of.get(x.net_id), x.start_x, x.start_y, x.end_x,
+                     x.end_y) for x in pcb.segments]
+            vias = [(name_of.get(v.net_id), v.x, v.y) for v in pcb.vias]
+            unit = _px.stranded_unit(
+                net, boxes, segs, vias, list(name_of.values()),
+                allowed=lambda n: (n not in pours and n not in rails
+                                   and bool(list(filter_names([n])))))
+            _stage_lap_board(output_file, tmp)
+            strip_ids = {id_of[n] for n in unit}
+            n_s, n_v = _strip_written_copper(
+                tmp, [x for x in pcb.segments if x.net_id in strip_ids],
+                [v for v in pcb.vias if v.net_id in strip_ids], name_of)
+            print(f"  Stranded-pad lap: {net} open at "
+                  + ', '.join(f"{fp.get('component_ref')}."
+                              f"{fp.get('pad_number')}"
+                              for fp in broken[net]['failed_pads'])
+                  + f" -- stripped {n_s} segment(s) / {n_v} via(s) of the "
+                  f"unit {', '.join(unit)}; routing it as one unit")
+            sub = dict(rk, force_reroute=False, return_results=False)
+            why = ''
+            try:
+                batch_route(tmp, tmp, unit, **sub)
+                # Second pass: the unit's nets still open and the pour nets
+                # whose pads the new copper cut off their pour (a via of the
+                # unit splitting a plane) -- the latter re-tap: nothing of a
+                # pour net is stripped, its pass only adds its pads' taps.
+                _pa, _na, _pours_a, _r_a, broken_a, pst_a = _state(tmp)
+                left = ([n for n in unit if n in broken_a]
+                        + sorted(n for n, st in pst_a.items()
+                                 if n in pst and st[1] > pst[n][1]))
+                if left:
+                    print(f"  Stranded-pad lap: second pass for "
+                          f"{', '.join(left)}")
+                    batch_route(tmp, tmp, left, **sub)
+                    _pa, _na, _pours_a, _r_a, broken_a, pst_a = _state(tmp)
+                new = sorted(set(broken_a) - set(broken))
+                lost = sorted(n for n, st in pst_a.items()
+                              if n in pst and st[1] > pst[n][1])
+                if net in broken_a:
+                    why = f"{net} still open"
+                elif new:
+                    why = f"newly open: {', '.join(new)}"
+                elif lost:
+                    why = f"pour pad(s) lost on {', '.join(lost)}"
+                elif _stranded(broken_a) >= _stranded(broken):
+                    why = "stranded pads did not fall"
+            except Exception as e:  # the lap is optional; the board stays
+                why = f"{type(e).__name__}: {e}"
+            if not why:
+                shutil.copyfile(tmp, output_file)
+                gone = [n for n in tlo if n in broken and n not in broken_a]
+                closed += len(gone)
+                for n in gone:
+                    tlo.pop(n, None)
+                saved_tlo = dict(tlo)
+                print(f"  Stranded-pad lap: {net} routed with its unit -- "
+                      f"kept ({len(gone)} open net(s) closed, stranded pads "
+                      f"{_stranded(broken)} -> {_stranded(broken_a)})")
+                pcb, name_of, pours, rails, broken, pst = (
+                    _pa, _na, _pours_a, _r_a, broken_a, pst_a)
+            else:
+                print(f"  Stranded-pad lap: {net} not kept ({why}); board "
+                      f"unchanged")
+    finally:
+        for f in (_glob.glob(tmp[:-len('.kicad_pcb')] + '.*')
+                  if tmp.endswith('.kicad_pcb') else [tmp]):
+            try:
+                os.remove(f)
+            except OSError:
+                pass
+        batch_route._targets_left_open = saved_tlo
+        batch_route._victims_left_open = saved_vic
+    return closed
+
+
 def _stage_lap_board(src, dst):
     """Copy the board ``src`` to ``dst`` with its sibling project files.
 
@@ -10116,6 +10276,9 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                         print(f"  Pair-unit lap: {_gx[0][0]}/{_gx[0][1]} "
                               f"exchange left open -- skipped in the GUI leg "
                               f"(file-mode only)")
+                if _rfail and os.environ.get('KICAD_STRANDED_UNIT_LAP', '1') != '0':
+                    print(f"  Stranded-pad unit lap: {_rfail} open -- skipped "
+                          f"in the GUI leg (file-mode only)")
             else:
                 _rk.update(return_results=False)
                 # Bounded PROGRESS-LOOP (2026-08-06, Andy's step7-vs-step8
@@ -10154,6 +10317,15 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                     if _pok:
                         _rok += _pok
                         _rfail = max(0, _rfail - _pok)
+                # Stranded-pad unit lap: a net still open with a pad walled
+                # in by its neighbours' routes re-routes with them as a unit.
+                if _rfail:
+                    _sok = _stranded_pad_lap(output_file, _rk,
+                                             _filter_rip_hints103,
+                                             project_from=input_file)
+                    if _sok:
+                        _rok += _sok
+                        _rfail = max(0, _rfail - _sok)
             _rk['grid_step'] = _rung1763['grid']
             # #1339: the forced links no lap landed (a lap that ended the
             # loop without failures was never harvested, so drop its landed
