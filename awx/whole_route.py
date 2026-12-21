@@ -2027,6 +2027,32 @@ def repair_ends(d, loopd, env, nets, say):
     ends_ = {n_: e_ for n_, e_ in (side.get('ends') or {}).items() if e_ and len(e_) > 1}
     bxs_ = _en.boxes(ends_, side.get('dest_of') or {}) if ends_ else None
     cur, k, moved, blocked = bench0, 0, [], []
+
+    def near_end(lane, where, rs_):
+        return [r_ for r_ in rs_ if _en.near(ends_, bxs_, 0 if where == 'teeth' else 1, *bxy_(r_[5]), reach_,
+                                            _bd_.LANE_MIN)] if bxs_ is not None else rs_
+
+    def via_of(net, p):
+        """(the via of `net` nearest p, board frame, on the stopping round's bench, as a row's via is read): its
+        place and whether it is locked, or None"""
+        vv = [v for v in pcbB.vias if n2n.get(v.net_id) == net]
+        if not vv:
+            return None
+        v = min(vv, key=lambda v_: math.hypot(v_.x - p[0], v_.y - p[1]))
+        return (v.x, v.y), v.locked
+    # (EVERY ROW THAT NAMES ONE VIA, of every lane the stop named at its end: a via moved for one lane's row and then
+    # for another's ends where the last move puts it -- a supply via between two lanes' ends 0.8 mm apart, nudged off
+    # the first lane's point and then off the second's, stood nearer the first lane than it began, and that lane,
+    # laid at its neck before, had no way at all. So a via is nudged once, clear of all the points its rows name, and
+    # a later lane whose row names it was answered by that move)
+    at_pts, nudged = collections.defaultdict(list), {}
+    for lane_, where_ in dict.fromkeys(named):
+        for r_ in near_end(lane_, where_, sorted(r_ for r_ in rows if r_[1] == lane_)):
+            if r_[3] == 'via' and not r_[6]:
+                q_ = (r_[5][0], (2 * CY - r_[5][1]) if CY is not None else r_[5][1])
+                vo_ = via_of(r_[4][0], q_)
+                if vo_ is not None and q_ not in at_pts[(r_[4][0], vo_[0])]:
+                    at_pts[(r_[4][0], vo_[0])].append(q_)
     for lane, where in dict.fromkeys(named):
         mine = sorted(r_ for r_ in rows if r_[1] == lane)
         if not mine:
@@ -2081,10 +2107,9 @@ def repair_ends(d, loopd, env, nets, say):
             continue
         locked, at = False, None
         if kind == 'via':
-            vv = [v for v in pcbB.vias if n2n.get(v.net_id) == net]
-            if vv:
-                v = min(vv, key=lambda v_: math.hypot(v_.x - p0[0], v_.y - p0[1]))
-                locked, at = v.locked, (v.x, v.y)
+            vo_ = via_of(net, p0)
+            if vo_ is not None:
+                at, locked = vo_
         elif kind == 'copper':
             ss = [s_ for s_ in pcbB.segments if n2n.get(s_.net_id) == net and s_.layer == L]
             if ss:
@@ -2104,8 +2129,16 @@ def repair_ends(d, loopd, env, nets, say):
             tl_ = (side.get('tooth_layer') or {}).get(lane)
             tool, who, flags = 'ends_reescape.py', lane, ([f'--avoid={L}'] if kind in ('copper', 'pad') and L == tl_
                                                            else [])
+        pts_ = [p0]
+        if tool == 'ends_nudge.py' and kind == 'via' and at is not None:
+            if (net, at) in nudged:
+                say(f"  crowded ends: {lane} at the {where}: {label} -- answered by the move for {nudged[(net, at)]}")
+                continue
+            nudged[(net, at)] = lane
+            pts_ = [p0] + [q_ for q_ in at_pts.get((net, at), ()) if q_ != p0]
         out_ = os.path.join(d, f'fo_ends{k}.kicad_pcb')
-        args_ = [out_, who] + ([f'{p0[0]:.4f},{p0[1]:.4f}'] if tool == 'ends_nudge.py' else []) + flags
+        args_ = [out_, who] + ([';'.join(f'{q_[0]:.4f},{q_[1]:.4f}' for q_ in pts_)] if tool == 'ends_nudge.py'
+                               else []) + flags
         rc_ = run([tool] + args_, {**env, 'BENCH0': cur, 'BENCH': bench_r}, log_path=os.path.join(d, f'ends{k}.log'),
                   own_process=True)[0]
         got = grep(os.path.join(d, f'ends{k}.log'), r'^ends_(nudge|reescape): .*(moved|NO |re-escaped|no escape|goal is met)')
