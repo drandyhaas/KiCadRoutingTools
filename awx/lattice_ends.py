@@ -3390,12 +3390,20 @@ def solve_pair(cap, Bp, rules, layers, passes=6, ban=None, start=0, laid=None, f
             if not moved:
                 break
 
+    def short_two(l_):
+        """lane l_ too short for a change of layer (is_short) with its two ends on two layers"""
+        ea, eb = end_of(l_, 0), end_of(l_, 1)
+        return bool(SHORT and ea and eb and ea[0] != eb[0] and is_short(l_, 0))
+
     def pair_fix():
         """A PAIR WITH A DEFECT AT AN ARRAY, LAID TOGETHER there: its legs not side by side, an end with a blocked
-        front or with something between it and the pair's other end, or its legs in opposite order at the two
-        arrays. Both legs are taken off and laid on one layer -- each layer in turn, each leg first in turn, the
-        first where the second has a place beside it; the best state is kept where it is worth more than the one
-        it came from (est). One leg moved alone only ever parts the pair"""
+        front or with something between it and the pair's other end, its legs in opposite order at the two
+        arrays, or -- a pair too short for a change of layer -- its ends on two layers. Both legs are taken off and
+        laid on one layer -- each layer in turn, each leg first in turn, the first where the second has a place
+        beside it; the best state is kept where it is worth more than the one it came from (est). One leg moved
+        alone only ever parts the pair: a single lane's end is brought to its other end's layer by the passes
+        (improve_), a pair's only here -- left on two layers, a pair between two arrays 3.3 mm apart
+        had its change asked where a capacitor's pads stood, and the lanes' route laid the bus without it"""
         n_ok = 0
         for a_ in order:
             b_ = mate.get(a_)
@@ -3403,7 +3411,8 @@ def solve_pair(cap, Bp, rules, layers, passes=6, ban=None, start=0, laid=None, f
                 continue
             for k, R in enumerate(Rs):
                 if not (any(a_ in (pn_, nn_) and k2 == k for _b, k2, pn_, nn_ in splits()) or flev(a_, k) or flev(b_, k)
-                        or wlev(a_, k) or wlev(b_, k) or (HANDS and pair_hand(a_, 0) * pair_hand(a_, 1) < 0)):
+                        or wlev(a_, k) or wlev(b_, k) or (HANDS and pair_hand(a_, 0) * pair_hand(a_, 1) < 0)
+                        or short_two(a_) or short_two(b_)):
                     continue
                 was, sn = est(), snap()
                 best_ = None
