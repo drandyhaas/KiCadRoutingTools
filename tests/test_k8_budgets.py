@@ -59,13 +59,14 @@ def row1_constants():
     print('1. constants')
     check(defaults.STRANDED_LAP_NOT_KEPT_BUDGET == 3, 'lap budget 3')
     check(defaults.EXCHANGE_NOT_KEPT_BUDGET == 8, 'exchange budget 8')
-    check(defaults.EXCHANGE_MAX_NETS == 2, 'exchange: at most 2 nets round an end')
+    check(defaults.EXCHANGE_MAX_NETS == 8, 'exchange: at most 8 nets round an end')
 
 
 def _exchange_state(n_nets):
     """Net 1's gap (0,0)-(4,0); `n_nets` other nets each routed across it within two track channels of its
     end (0,0) (track 0.1 + clearance 0.15, twice: 0.5 mm), and one net far off the ends, mid-gap."""
-    others = [seg(-0.3 + 0.3 * i, -3.0, -0.3 + 0.3 * i, 3.0, net=10 + i) for i in range(n_nets)]
+    xs = [-0.45 + 0.9 * i / max(n_nets - 1, 1) for i in range(n_nets)]
+    others = [seg(x, -3.0, x, 3.0, net=10 + i) for i, x in enumerate(xs)]
     others.append(seg(2.0, -3.0, 2.0, 3.0, net=10 + n_nets))
     n_nets += 1
     pcb = NS(segments=list(others), vias=[], zones=[],
@@ -97,17 +98,18 @@ BOX = [(-1.0, -1.0, 5.0, 1.0)]
 def row2_nets_lifted():
     print('2. exchange: nets round the ends')
     px.budget_reset()
-    st3 = _exchange_state(3)
-    out, calls, log = _with_fakes(lambda: net_rescue._exchange_gap(st3, 1, GAP, None, {}, boxes=BOX))
-    check(out is None and not calls, f'3 nets: not asked ({calls})')
-    check('exchange skipped (box): an end of the gap boxed by the routes of 3 net(s)' in log,
-          f'3 nets: says why ({log.strip()})')
+    k = defaults.EXCHANGE_MAX_NETS
+    stk = _exchange_state(k + 1)
+    out, calls, log = _with_fakes(lambda: net_rescue._exchange_gap(stk, 1, GAP, None, {}, boxes=BOX))
+    check(out is None and not calls, f'{k + 1} nets: not asked ({calls})')
+    check(f'exchange skipped (box): an end of the gap boxed by the routes of {k + 1} net(s)' in log,
+          f'{k + 1} nets: says why ({log.strip()})')
     check(px.budget_spent('exchange') == 0, 'a skip spends nothing')
-    check(len(st3.pcb_data.segments) == 4, 'board as it was')
-    st2 = _exchange_state(2)
+    check(len(stk.pcb_data.segments) == k + 2, 'board as it was')
+    st2 = _exchange_state(k)
     out, calls, log = _with_fakes(lambda: net_rescue._exchange_gap(st2, 1, GAP, None, {}, boxes=BOX))
-    check(len(calls) == 1 and 'of 3 net(s) lifted, no way' in log,
-          f'2 nets round the end (a third mid-gap): asked ({log.strip()})')
+    check(len(calls) == 1 and f'of {k + 1} net(s) lifted, no way' in log,
+          f'{k} nets round the end (one more mid-gap): asked ({log.strip()})')
     check(px.budget_spent('exchange') == 1, 'its no-way spent one')
 
 
