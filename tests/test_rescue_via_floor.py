@@ -17,6 +17,8 @@ where the fab profile raised the value:
   3. board, the board's mins above the fab floors: unchanged (the board binds).
   4. fab: no board minimum is a floor (Board Setup stays soft); off unchanged.
   5. a .kicad_dru via rule above both binds; a hole rule binds the drill.
+  6. a via (layer ...) rule only one release applies, below the fab floor: its
+     KiCad minimum binds under either reading (the strictest kicad-side value).
 
     python3 tests/test_rescue_via_floor.py
 """
@@ -100,6 +102,14 @@ def main():
     floors, rungs, _f = run('board', L4, 0.30, 0.15, 0.10, dru)
     assert floors['via_diameter'] == 0.6 and floors['via_drill'] == 0.25, floors
     assert all(r['via_diameter'] >= 0.6 - 1e-9 and r['via_drill'] >= 0.25 - 1e-9 for r in rungs), rungs
+    print('   PASS')
+
+    print('6. a via (layer ...) rule only one release reads, below the fab floor, binds')
+    dru = ('(version 1)\n(rule lay (layer "In1.Cu") (condition "A.Type == \'Via\'")'
+           ' (constraint via_diameter (min 0.40mm)))\n')
+    floors, rungs, _f = run('board', L4, 0.30, 0.15, 0.10, dru, layer='F.Cu')
+    assert abs(floors['via_diameter'] - 0.40) < 1e-9, floors
+    assert all(r['via_diameter'] >= 0.40 - 1e-9 for r in rungs), rungs
     print('   PASS')
     print('ALL PASS')
     return 0
