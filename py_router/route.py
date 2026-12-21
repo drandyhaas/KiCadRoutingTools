@@ -1350,6 +1350,11 @@ def _stranded_pad_lap(output_file, rk, filter_names, project_from=None):
         for net in sorted(tlo):
             if net in tried or net not in broken:
                 continue
+            if not _px.budget_left('lap', defaults.STRANDED_LAP_NOT_KEPT_BUDGET):
+                print(f"  Stranded-pad lap: budget spent "
+                      f"({_px.budget_spent('lap')} unit(s) not kept on this "
+                      f"board) -- {net} and the rest left as they are")
+                break
             tried.add(net)
             if net in pours or net in rails or not list(filter_names([net])):
                 print(f"  Stranded-pad lap: {net} skipped -- a pour net, a "
@@ -1438,6 +1443,7 @@ def _stranded_pad_lap(output_file, rk, filter_names, project_from=None):
                 pcb, name_of, pours, rails, broken, pst = (
                     _pa, _na, _pours_a, _r_a, broken_a, pst_a)
             else:
+                _px.budget_spend('lap')
                 print(f"  Stranded-pad lap: {net} not kept ({why}); board "
                       f"unchanged")
             _clean_tmp()
@@ -3597,6 +3603,9 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         from route_summary import reset_run_state as _reset_run1069
         _reset_run1069()
     if final_reconcile:
+        # A new board: the recovery passes' budgets full (pair_exchange).
+        import pair_exchange as _pxb
+        _pxb.budget_reset()
         # #1807: no earlier run's gate record may be persisted as this one's.
         from improvement_gate import note_lap_history as _nlh1807
         _nlh1807(None)

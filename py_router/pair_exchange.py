@@ -231,3 +231,36 @@ def stranded_unit(net: str,
             continue
         unit.extend(group)
     return unit
+
+
+# Per-board budgets of the recovery passes that move other nets' routes (the
+# stranded-pad lap here, net_rescue's exchange). Both search much and keep
+# little on a board whose leftovers cannot move; each stops after its budget
+# of searches that kept nothing (routing_defaults: STRANDED_LAP_NOT_KEPT_BUDGET,
+# EXCHANGE_NOT_KEPT_BUDGET). The count lives here, in an imported module, so a
+# run's sub-runs (whichever copy of route.py calls them) share it; a top-level
+# batch_route resets it.
+
+_SPENT = {'lap': 0, 'exchange': 0}
+
+
+def budget_reset() -> None:
+    """A new board: both budgets full."""
+    _SPENT['lap'] = 0
+    _SPENT['exchange'] = 0
+
+
+def budget_left(kind: str, limit: int) -> bool:
+    """True while `kind` ('lap' or 'exchange') has spent fewer than `limit`
+    searches that kept nothing. A limit below 0 never stops."""
+    return limit < 0 or _SPENT[kind] < limit
+
+
+def budget_spend(kind: str) -> int:
+    """One search of `kind` kept nothing; returns the count so far."""
+    _SPENT[kind] += 1
+    return _SPENT[kind]
+
+
+def budget_spent(kind: str) -> int:
+    return _SPENT[kind]

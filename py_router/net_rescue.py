@@ -2292,6 +2292,28 @@ def _exchange_boxes(gap):
     return [[box]] if covered or (abs(ax - bx) <= 2 * m and abs(ay - by) <= 2 * m) else [pockets, [box]]
 
 
+def _nets_round_ends(pcb_data, config, gap, owner):
+    """How many nets box the gap's more walled end in: the most, over its two ends, of the nets whose routes of
+    this run (`owner`: copper id -> net) lie within pair_exchange.stranded_margin of the end -- two track channels of
+    the run's own width and clearance, the copper that can wall an escape."""
+    import pair_exchange as _px
+    margin = _px.stranded_margin(float(getattr(config, 'track_width', 0.0) or 0.0),
+                                 float(getattr(config, 'clearance', 0.0) or 0.0))
+    segs = [(owner[id(s)], s.start_x, s.start_y, s.end_x, s.end_y) for s in pcb_data.segments if id(s) in owner]
+    vias = [(owner[id(v)], v.x, v.y) for v in pcb_data.vias if id(v) in owner]
+    _d, ax, ay, bx, by = gap
+    return max(len(_px.copper_hits(segs, vias, _px.pad_box(x, y, 0.0, margin), ())) for x, y in ((ax, ay), (bx, by)))
+
+
+def _spend_exchange():
+    """One exchange ask kept nothing: spend it from the board's budget (pair_exchange.budget_*), and say so once
+    when that was the last."""
+    import pair_exchange as _px
+    n = _px.budget_spend('exchange')
+    if n == defaults.EXCHANGE_NOT_KEPT_BUDGET:
+        print(f"    exchange budget spent ({n} not kept on this board): no further exchange asked")
+
+
 def _exchange_gap(state, net_id, gap, island_points, net_clearances, boxes=None, asked=None):
     """A GAP OF A NET WHOSE ONLY WAY ANOTHER NET'S ROUTE OF THIS RUN TAKES, asked with that route moved: a transaction
     -> (the gap's result, its rung config, {moved net id: (pieces taken, pieces laid)}), or None with the board as it
@@ -2306,11 +2328,17 @@ def _exchange_gap(state, net_id, gap, island_points, net_clearances, boxes=None,
     nets' results then hold their new copper in place of what was taken. Otherwise the board is restored exactly.
     ``asked``: the lift sets the gap's earlier windows asked (a list, added to): a window that lifts the same pieces
     asks nothing new and returns None at once.
+    Budgets (routing_defaults): an end of the gap boxed in by the routes of more than EXCHANGE_MAX_NETS nets
+    (_nets_round_ends) is not asked; an ask that keeps nothing spends one of the board's EXCHANGE_NOT_KEPT_BUDGET, and once they are spent no
+    exchange is asked on that board.
     On success the gap's own copper is NOT on the board: the caller lays it as any rescued gap's."""
     from types import SimpleNamespace
     from kicad_parser import is_immutable_copper
     from protected_nets import exchange_refusal
     from rip_restore import _conflict_sweep
+    import pair_exchange as _px
+    if not _px.budget_left('exchange', defaults.EXCHANGE_NOT_KEPT_BUDGET):
+        return None
     pcb_data, config = state.pcb_data, state.config
     routed = getattr(state, 'routed_results', None) or {}
     mark = getattr(pcb_data, '_input_copper', None)
@@ -2338,6 +2366,13 @@ def _exchange_gap(state, net_id, gap, island_points, net_clearances, boxes=None,
         if key in asked:
             return None
         asked.append(key)
+    _what = 'pockets' if len(boxes) > 1 else 'box'
+    _nl = len({owner[id(o)] for o in lift_s + lift_v})
+    _ring = _nets_round_ends(pcb_data, config, gap, owner)
+    if 0 <= defaults.EXCHANGE_MAX_NETS < _ring:
+        print(f"    exchange skipped ({_what}): an end of the gap boxed by the routes of {_ring} net(s), "
+              f"over {defaults.EXCHANGE_MAX_NETS}")
+        return None
     segs0, vias0 = list(pcb_data.segments), list(pcb_data.vias)
 
     def _restore():
@@ -2354,10 +2389,9 @@ def _exchange_gap(state, net_id, gap, island_points, net_clearances, boxes=None,
                                          island_points=island_points, fit_gap=True)
     finally:
         _restore()
-    _what = 'pockets' if len(boxes) > 1 else 'box'
-    _nl = len({owner[id(o)] for o in lift_s + lift_v})
     if result is None:
         print(f"    exchange ({_what}): {len(lift_s) + len(lift_v)} piece(s) of {_nl} net(s) lifted, no way")
+        _spend_exchange()
         return None
     way_s, way_v = list(result['new_segments']), list(result.get('new_vias') or [])
     way = SimpleNamespace(segments=way_s, vias=way_v)
@@ -2407,6 +2441,7 @@ def _exchange_gap(state, net_id, gap, island_points, net_clearances, boxes=None,
         print(f"    exchange ({_what}): {len(lift_s) + len(lift_v)} piece(s) of {_nl} net(s) lifted, a way across "
               f"{len(moved)} net(s), not kept")
         _restore()
+        _spend_exchange()
         return None
     _note_rungs(pcb_data, config, rejoined, 'rescue exchange: a moved net joined again')
     out = {}
