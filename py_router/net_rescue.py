@@ -1131,6 +1131,53 @@ def _gap_line(k, n, gap, outcome, stats, secs):
             f"{stats.get('iterations', 0)} iterations, {secs:.1f}s")
 
 
+#: Exhausted rescue searches of this board (`exhausted_reset` at each top-level
+#: batch_route): cheap key -> {exact digest: result} of every search under it
+#: that ran and kept nothing. A later block whose rung would search the same map
+#: from the same seeds in the same window skips it (the search is a pure
+#: function of those inputs, so it would end the same way).
+_EXHAUSTED: Dict[tuple, dict] = {}
+_EXHAUSTED_HITS = [0]
+
+
+def exhausted_reset() -> None:
+    """A new board: forget the last board's exhausted searches."""
+    _EXHAUSTED.clear()
+    _EXHAUSTED_HITS[0] = 0
+
+
+def _exhausted_key(net_id, cfg, src, tgt, bounds):
+    """Cheap key of one rung's search: the net, the rung's whole config, its
+    seed rows and its fence. Equal keys only gate the exact digest check."""
+    if src is None or tgt is None:
+        return None
+    try:
+        c = repr(sorted(vars(cfg).items(), key=lambda kv: kv[0]))
+    except Exception:                                          # noqa: BLE001
+        return None
+    return (net_id, c, tuple(sorted(map(tuple, src))),
+            tuple(sorted(map(tuple, tgt))), bounds)
+
+
+def _window_digest(window) -> int:
+    """Exact digest of what the search reads off the window board: its bounds
+    and every track, via, zone and pad in it, field for field."""
+    parts = [repr(window.board_info.board_bounds)]
+    parts.extend(repr(x) for x in (window.segments or ()))
+    parts.extend(repr(x) for x in (window.vias or ()))
+    parts.extend(repr(x) for x in (getattr(window, 'zones', None) or ()))
+    for nid in sorted(window.pads_by_net or {}):
+        parts.append(repr((nid, window.pads_by_net[nid])))
+    return hash('\x1f'.join(parts))
+
+
+def _exact_digest(obstacles, window):
+    try:
+        return (obstacles.content_digest(), _window_digest(window))
+    except Exception:                                          # noqa: BLE001
+        return None
+
+
 def _tally_search(stats, result):
     """Add one search's iterations to a gap attempt's `stats` (None: no
     tally kept)."""
@@ -1322,6 +1369,21 @@ def _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
                             if src_over is not None and tgt_over is not None else None)
         except Exception:                                      # noqa: BLE001
             blocked_rows = None
+        # An exhausted search seen before (an earlier block of this board):
+        # the same map, seeds, fence and config end the same way -- skip it.
+        _xkey = _exhausted_key(net_id, cfg, src_over, tgt_over, bounds)
+        # (digested before the search: the search stamps its own terminals)
+        _xdig = _exact_digest(obstacles, window) if _xkey is not None else None
+        if _xdig is not None and _xkey in _EXHAUSTED:
+            if _xdig in _EXHAUSTED[_xkey]:
+                # (the next rung's `_repeats_search` reads it as searched)
+                searched = (cfg, src_over, tgt_over, blocked_rows,
+                            _EXHAUSTED[_xkey][_xdig])
+                _EXHAUSTED_HITS[0] += 1
+                print(f"    rescue rung skipped: the same search ran out "
+                      f"before on this board (net={net_id}, "
+                      f"{_EXHAUSTED_HITS[0]} skip(s))")
+                continue
         # (island_first: only the path is read from a rung's search)
         result = route_net_with_obstacles(window, net_id, replace(cfg, island_first=True),
                                           obstacles, bounds=bounds,
@@ -1329,6 +1391,8 @@ def _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
                                           targets_override=tgt_over)
         _tally_search(stats, result)
         searched = (cfg, src_over, tgt_over, blocked_rows, result)
+        if _xdig is not None and (not result or result.get('failed')):
+            _EXHAUSTED.setdefault(_xkey, {})[_xdig] = result
         if result and not result.get('failed'):
             if _result_escapes_window(result, window, cfg):
                 print(f"    rescue rung rejected: route escaped the window "

@@ -3606,6 +3606,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         # A new board: the recovery passes' budgets full (pair_exchange).
         import pair_exchange as _pxb
         _pxb.budget_reset()
+        import net_rescue as _nrx
+        _nrx.exhausted_reset()
         # #1807: no earlier run's gate record may be persisted as this one's.
         from improvement_gate import note_lap_history as _nlh1807
         _nlh1807(None)
