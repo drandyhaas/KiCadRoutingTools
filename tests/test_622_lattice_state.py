@@ -27,11 +27,13 @@ back by undoing them, so nothing is read off the dicts again; and it answers, ex
    lane's, on an array where a track half a pitch from a via does not clear it, moves the vias there
    (lattice_ends.moved_by), wherever else its way runs.
 
-The whole walk runs five times: on balls at a pitch where two lanes' tracks a step apart always clear
+The whole walk runs six times: on balls at a pitch where two lanes' tracks a step apart always clear
 (lattice_ends.nb_rules asks nothing), and at one so fine that they clear only where neither is drawn off a via toward
 the other -- so 3 and 4 hold the compiled state to the Python's own answers where that rule keeps a via off a site and
 a lane off a point, and where a track a step beside a via, drawn off it, would come too near a pad, so that the via's
-site and the track are kept apart (lattice_array.pushed_into_pad); and on the FINE lattice (lattice_array.FINE: a line
+site and the track are kept apart (lattice_array.pushed_into_pad) -- that one twice, with the run's via and with a
+fine via two sites a row apart can both carry (two of the run's vias there are nearer than via_pitch, so 8 has its
+lanes between two vias only with the fine one); and on the FINE lattice (lattice_array.FINE: a line
 more between every two, where a gap holds two tracks or more), once with two tracks between two balls, once with two
 between two vias and not between two balls, and once with three between two balls -- so 3 and 4 hold it where the
 near tables (lattice_ends.fine_args) keep a via off a site and a lane off a point, where a ball's first step on the
@@ -138,7 +140,7 @@ def board(pitch, pad_d):
 """, [f'B{i}' for i in range(16)]
 
 
-def run(pitch, pad_d, tag):
+def run(pitch, pad_d, tag, rules=None):
     """the walk on two arrays of balls `pad_d` across at `pitch`; the checks named with `tag`. Returns whether the
     rule for two tracks a step apart asked anything of the arrays (lattice_ends.nb_rules), and whether both arrays'
     lattices are fine (and where their gaps' middles stand: 'mid' between two balls, 'ball' between two vias)"""
@@ -155,10 +157,10 @@ def run(pitch, pad_d, tag):
         bus_ids = {by_name[b] for b in bus}
         arrays, lanes = {}, {}
         for ref, other in (('U1', 'U2'), ('U2', 'U1')):
-            R = RE.Array(pcb, ref, LAYERS, RULES, cen(other))
+            R = RE.Array(pcb, ref, LAYERS, rules or RULES, cen(other))
             bus_pads = {(ref, p.pad_number) for p in pcb.footprints[ref].pads if p.net_id in bus_ids}
             with contextlib.redirect_stdout(io.StringIO()):
-                FL.prepare(R, pcb, LAYERS, RULES, bus_pads, plane_nets, 1.0)
+                FL.prepare(R, pcb, LAYERS, rules or RULES, bus_pads, plane_nets, 1.0)
             arrays[ref] = R
             lanes[ref] = [(pcb.nets[p.net_id].name, p) for p in pcb.footprints[ref].pads if p.net_id in bus_ids]
     nb_on = all(R_.nb for R_ in arrays.values())
@@ -341,7 +343,12 @@ def run(pitch, pad_d, tag):
 # (0.8 mm pitch: two tracks a step apart clear whatever the vias; 0.5 mm: they clear only where neither is drawn off a
 # via toward the other)
 check('0.8 mm: the rule for two tracks a step apart asks nothing', run(0.8, 0.4, '[0.8 mm] ') == (False, None))
+# (...at 0.5 mm a via that two sites a row apart can both carry, as a fine-pitch array's via is: two 0.45 mm vias 0.5 mm
+# apart overlap each other's clearance, and no via stands on two such sites -- via_pitch)
+FINE_VIA = dict(RULES, via_size=0.35, via_drill=0.2)
 check('0.5 mm: the rule for two tracks a step apart asks of both arrays', run(0.5, 0.3, '[0.5 mm] ') == (True, None))
+check('0.5 mm, a fine via: the rule for two tracks a step apart asks of both arrays',
+      run(0.5, 0.3, '[0.5 mm, fine via] ', FINE_VIA) == (True, None))
 # (1.27 mm, 0.6 mm balls: two tracks between two balls; 1.15 mm, 0.7 mm balls: two between two vias, none between two
 # balls -- each the fine lattice, the rule for two tracks a step apart its near tables')
 check('1.27 mm: two tracks between two balls, the fine lattice on both arrays',
@@ -355,8 +362,8 @@ check('1.27 mm, 0.35 mm balls: three tracks between two balls, the fine lattice 
 # beside a via, drawn off it, would come too near a pad, so that via's site is taken (lattice_array.pushed_into_pad))
 check('three tracks between two balls: lanes laid with points their first diagonal step shadows, held as their own',
       SEEN['[1.27 mm, three] '][0] > 0, SEEN)
-check('0.5 mm: lanes laid with leave to push between two sites, a via on one of them at least', SEEN['[0.5 mm] '][2] > 0,
-      SEEN['[0.5 mm] '])
+check('0.5 mm, a fine via: lanes laid with leave to push between two sites, a via on one of them at least',
+      SEEN['[0.5 mm, fine via] '][2] > 0, SEEN['[0.5 mm, fine via] '])
 check('0.5 mm: kept sites taken because a track beside them would be drawn off their via into a pad',
       SEEN['[0.5 mm] '][1] > 0, SEEN)
 
