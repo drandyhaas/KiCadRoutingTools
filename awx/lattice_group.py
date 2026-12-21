@@ -2118,7 +2118,11 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
 
         # (the widest bar _clash2 holds two ends' copper to: two ends whose boxes stand farther apart than it are clear
         # of each other, and are not measured track by track)
-        far_ = max(via_s + clr, via_s / 2 + clr + trk_l / 2 + hug_, trk_l + clr + hug_) + 1e-6
+        # (two vias held apart by RE.via_pitch -- a via and the clearance, or the run's drill and the board's
+        # hole-to-hole rule, the larger -- as every via the lattices place is: held to the copper alone, a connector's two
+        # staggered rows of ends took vias 0.67 mm apart where the board's 0.5 mm between two 0.2 mm holes asks 0.7)
+        vv_ = RE.via_pitch(via_s, clr, rules)
+        far_ = max(vv_, via_s / 2 + clr + trk_l / 2 + hug_, trk_l + clr + hug_) + 1e-6
         if PAIRS_ is not None:
             far_ += PAIRS_.largest()
 
@@ -2158,7 +2162,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
             if PAIRS_ is not None and net is not None and net2 is not None:
                 xvv, xtv = pair_extra(net, net2, 'via', 'via'), pair_extra(net2, net, 'track', 'via')
                 xvt, xtt = pair_extra(net, net2, 'track', 'via'), pair_extra(net, net2)
-            if via is not None and via2 is not None and math.hypot(via[0] - via2[0], via[1] - via2[1]) < via_s + clr + xvv - 1e-6:
+            if via is not None and via2 is not None and math.hypot(via[0] - via2[0], via[1] - via2[1]) < max(vv_, via_s + clr + xvv) - 1e-6:
                 return True
             if via is not None and any(FL.seg_dist(via, a_, b_) < via_s / 2 + clr + trk_l / 2 + hug_ + xtv - 1e-6 for a_, b_, _L in tr2):
                 return True
@@ -2223,7 +2227,24 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
         st_more = [RE.pad_more(p_, clr) for p_, *_r in stat_]
         st_far = max(1.0, via_s / 2 + clr + max(st_more, default=0.0), trk / 2 + clr + max(st_more, default=0.0)) + 1e-6
 
+        # (...and THE BOARD'S OWN HOLES -- its vias', its drilled pads' -- each the board's hole-to-hole rule off an end's
+        # via's hole, whatever the two nets: copper of one net may overlap, drills may not)
+        h2h_ = rules.get('hole_to_hole', 0.0)
+        holes_ = [(v_.x, v_.y, (v_.drill or 0.0) / 2) for v_ in Bp.vias
+                  if bx_[0][0] <= v_.x <= bx_[1][0] and bx_[0][1] <= v_.y <= bx_[1][1]] \
+            + [((p_.global_x if getattr(p_, 'hole_x', None) is None else p_.hole_x),
+                (p_.global_y if getattr(p_, 'hole_y', None) is None else p_.hole_y), p_.drill / 2)
+               for fp_ in Bp.footprints.values() for p_ in fp_.pads
+               if p_.drill and bx_[0][0] <= p_.global_x <= bx_[1][0] and bx_[0][1] <= p_.global_y <= bx_[1][1]] \
+            if h2h_ > 0 else []
+        hl_x = np.array([h_[0] for h_ in holes_])
+        hl_y = np.array([h_[1] for h_ in holes_])
+        hl_r = np.array([h_[2] for h_ in holes_])
+
         def static_clash(tr, via, net):
+            if via is not None and holes_ and bool(np.any(np.hypot(hl_x - via[0], hl_y - via[1]) - hl_r
+                                                          < rules.get('via_drill', 0.0) / 2 + h2h_ - 1e-6)):
+                return True
             if not stat_:
                 return False
             near = np.zeros(len(stat_), bool)
@@ -2300,7 +2321,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
             for q_, pn_ in kept_:
                 if pn_ == net:
                     continue
-                if via is not None and math.hypot(via[0] - q_[0], via[1] - q_[1]) < via_s + clr - 1e-6:
+                if via is not None and math.hypot(via[0] - q_[0], via[1] - q_[1]) < vv_ - 1e-6:
                     return True
                 if any(FL.seg_dist(q_, a_, b_) < via_s / 2 + clr + trk_l / 2 - 1e-6 for a_, b_, _L in tr):
                     return True
