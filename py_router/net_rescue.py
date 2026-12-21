@@ -2205,21 +2205,25 @@ def _note_rungs(pcb_data, config, used, site):
             pass
 
 
-def _pending_taps_taken(pcb_data, config, net_id, moved, new_s, new_v):
-    """The pads of a poured net still off their pour whose tap site the new copper takes.
+def _pending_taps_taken(pcb_data, config, net_id, moved, new_s, new_v, before):
+    """The pads of a poured net still off their pour whose last tap site the new copper takes.
 
     A pad of a net with a pour that is not yet on it waits for the plane tap, which runs after the rescue and joins it
-    by a via beside the pad. A rescue exchange laid before that tap, on any layer, across the ring a via beside the pad
-    stands in (the pad's half size, a via, the clearance) leaves the tap no site: the exchange joined one net and the
-    tap then lost a pad (measured: a moved signal across a ground pad's only via site). The ring is the board's own
-    via and clearance; the new copper's own width counts."""
+    by a via beside the pad. A rescue exchange laid before that tap, on any layer, can leave the tap no site: the
+    exchange joined one net and the tap then lost a pad (measured: a moved signal across a ground pad's only via
+    site). A pad near the new copper is flagged only if a via could stand beside it on ``before`` (the board's
+    (segments, vias) the exchange started from) and none can on the board as it stands: copper that crosses one site
+    of several, or a pad that had no site anyway, is not the exchange's doing. The site is a via of the board's own
+    size touching the pad (round it, at its half diagonal), clear of every other net's track and via by the board's
+    clearance. Through-hole pads join their pour on every layer and wait on no tap."""
     poured = {z.net_id for z in (getattr(pcb_data, 'zones', None) or ()) if z.net_id}
     poured -= {net_id} | set(moved)
     pts = ([(s.start_x, s.start_y, s.end_x, s.end_y, s.width / 2) for s in new_s]
            + [(v.x, v.y, v.x, v.y, v.size / 2) for v in new_v])
     if not poured or not pts:
         return []
-    reach = config.via_size + config.clearance
+    via, clr = config.via_size, config.clearance
+    reach = via + clr
     x0 = min(min(a, c) - w for a, _b, c, _d, w in pts) - reach
     x1 = max(max(a, c) + w for a, _b, c, _d, w in pts) + reach
     y0 = min(min(b, d) - w for _a, b, _c, d, w in pts) - reach
@@ -2231,10 +2235,27 @@ def _pending_taps_taken(pcb_data, config, net_id, moved, new_s, new_v):
         t = 0.0 if ll == 0 else max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / ll))
         return math.hypot(ax + t * dx - px, ay + t * dy - py)
 
+    def copper(segs, vias, n, cx, cy, r):
+        out = [(s.start_x, s.start_y, s.end_x, s.end_y, s.width / 2) for s in segs if s.net_id != n
+               and min(s.start_x, s.end_x) - s.width <= cx + r and max(s.start_x, s.end_x) + s.width >= cx - r
+               and min(s.start_y, s.end_y) - s.width <= cy + r and max(s.start_y, s.end_y) + s.width >= cy - r]
+        out += [(v.x, v.y, v.x, v.y, v.size / 2) for v in vias if v.net_id != n
+                and abs(v.x - cx) <= r + v.size and abs(v.y - cy) <= r + v.size]
+        return out
+
+    def free_site(items, cx, cy, rad):
+        for k in range(16):
+            ang = k * math.pi / 8
+            sx, sy = cx + rad * math.cos(ang), cy + rad * math.sin(ang)
+            if all(dist(sx, sy, a, b, c, d) >= via / 2 + clr + w for a, b, c, d, w in items):
+                return True
+        return False
+
     out = []
     for n in sorted(poured):
         near = [q for q in pcb_data.pads_by_net.get(n, ())
-                if x0 - max(q.size_x, q.size_y) <= q.global_x <= x1 + max(q.size_x, q.size_y)
+                if not getattr(q, 'drill', 0)
+                and x0 - max(q.size_x, q.size_y) <= q.global_x <= x1 + max(q.size_x, q.size_y)
                 and y0 - max(q.size_x, q.size_y) <= q.global_y <= y1 + max(q.size_x, q.size_y)]
         if not near:
             continue
@@ -2246,8 +2267,13 @@ def _pending_taps_taken(pcb_data, config, net_id, moved, new_s, new_v):
         for q in near:
             if id(q) in on:
                 continue
-            r = max(q.size_x, q.size_y) / 2 + reach
-            if any(dist(q.global_x, q.global_y, a, b, c, d) < r + w for a, b, c, d, w in pts):
+            rad = math.hypot(q.size_x, q.size_y) / 2 + via / 2
+            if not any(dist(q.global_x, q.global_y, a, b, c, d) < rad + via / 2 + clr + w for a, b, c, d, w in pts):
+                continue
+            r = rad + via + clr
+            if (free_site(copper(before[0], before[1], n, q.global_x, q.global_y, r), q.global_x, q.global_y, rad)
+                    and not free_site(copper(pcb_data.segments, pcb_data.vias, n, q.global_x, q.global_y, r),
+                                      q.global_x, q.global_y, rad)):
                 out.append(q)
     return out
 
@@ -2266,7 +2292,7 @@ def _exchange_boxes(gap):
     return [[box]] if covered or (abs(ax - bx) <= 2 * m and abs(ay - by) <= 2 * m) else [pockets, [box]]
 
 
-def _exchange_gap(state, net_id, gap, island_points, net_clearances, boxes=None):
+def _exchange_gap(state, net_id, gap, island_points, net_clearances, boxes=None, asked=None):
     """A GAP OF A NET WHOSE ONLY WAY ANOTHER NET'S ROUTE OF THIS RUN TAKES, asked with that route moved: a transaction
     -> (the gap's result, its rung config, {moved net id: (pieces taken, pieces laid)}), or None with the board as it
     was.
@@ -2278,6 +2304,8 @@ def _exchange_gap(state, net_id, gap, island_points, net_clearances, boxes=None)
     joined again by this module's search in free space (no further move). The transaction is kept only if the net has
     fewer parts, every moved net as few as before, and no pour the new copper reaches has a pad more off it; the moved
     nets' results then hold their new copper in place of what was taken. Otherwise the board is restored exactly.
+    ``asked``: the lift sets the gap's earlier windows asked (a list, added to): a window that lifts the same pieces
+    asks nothing new and returns None at once.
     On success the gap's own copper is NOT on the board: the caller lays it as any rescued gap's."""
     from types import SimpleNamespace
     from kicad_parser import is_immutable_copper
@@ -2305,6 +2333,11 @@ def _exchange_gap(state, net_id, gap, island_points, net_clearances, boxes=None)
               and any(x0 <= v.x <= x1 and y0 <= v.y <= y1 for x0, y0, x1, y1 in boxes)]
     if not lift_s and not lift_v:
         return None
+    if asked is not None:
+        key = frozenset(id(o) for o in lift_s + lift_v)
+        if key in asked:
+            return None
+        asked.append(key)
     segs0, vias0 = list(pcb_data.segments), list(pcb_data.vias)
 
     def _restore():
@@ -2333,38 +2366,43 @@ def _exchange_gap(state, net_id, gap, island_points, net_clearances, boxes=None)
     moved = sorted({owner[id(o)] for o in take})
     before = {n: _net_component_info(pcb_data, n)[0] for n in moved}
     num0 = _net_component_info(pcb_data, net_id)[0]
-    taken = {id(o) for o in take}
-    pcb_data.segments[:] = [s for s in segs0 if id(s) not in taken] + way_s
-    pcb_data.vias[:] = [v for v in vias0 if id(v) not in taken] + way_v
-    pcb_data._copper_epoch = getattr(pcb_data, '_copper_epoch', 0) + 1
-    ok = True
-    rejoined = []
-    for n in moved:
-        if _rejoin_parts(pcb_data, n, config, net_clearances, before[n], used_out=rejoined) > before[n]:
-            ok = False
-            break
-    if ok:
-        ok = _net_component_info(pcb_data, net_id)[0] < num0
-    laid_s, laid_v = [], []
-    if ok:
-        old_s, old_v = {id(s) for s in segs0}, {id(v) for v in vias0}
-        way_ids = {id(o) for o in way_s + way_v}
-        laid_s = [s for s in pcb_data.segments if id(s) not in old_s and id(s) not in way_ids]
-        laid_v = [v for v in pcb_data.vias if id(v) not in old_v and id(v) not in way_ids]
-        # (no pad still off its pour may lose the via site its plane tap, after this pass, joins it by)
-        ok = not _pending_taps_taken(pcb_data, config, net_id, moved, way_s + laid_s, way_v + laid_v)
-    if ok:
-        # (the pours all the new copper reaches: none may have a pad more off it than on the board it started from)
-        pours = sorted({n for s, v in ((way_s, way_v), (laid_s, laid_v))
-                        for n in _pour_nets_reached(pcb_data, net_id, s, v)} - set(moved))
-        if pours:
-            after = {n: _net_component_info(pcb_data, n)[0] for n in pours}
-            now_s, now_v = list(pcb_data.segments), list(pcb_data.vias)
-            _restore()
-            ok = all(after[n] <= _net_component_info(pcb_data, n)[0] for n in pours)
-            pcb_data.segments[:] = now_s
-            pcb_data.vias[:] = now_v
-            pcb_data._copper_epoch = getattr(pcb_data, '_copper_epoch', 0) + 1
+    try:
+        taken = {id(o) for o in take}
+        pcb_data.segments[:] = [s for s in segs0 if id(s) not in taken] + way_s
+        pcb_data.vias[:] = [v for v in vias0 if id(v) not in taken] + way_v
+        pcb_data._copper_epoch = getattr(pcb_data, '_copper_epoch', 0) + 1
+        ok = True
+        rejoined = []
+        for n in moved:
+            if _rejoin_parts(pcb_data, n, config, net_clearances, before[n], used_out=rejoined) > before[n]:
+                ok = False
+                break
+        if ok:
+            ok = _net_component_info(pcb_data, net_id)[0] < num0
+        laid_s, laid_v = [], []
+        if ok:
+            old_s, old_v = {id(s) for s in segs0}, {id(v) for v in vias0}
+            way_ids = {id(o) for o in way_s + way_v}
+            laid_s = [s for s in pcb_data.segments if id(s) not in old_s and id(s) not in way_ids]
+            laid_v = [v for v in pcb_data.vias if id(v) not in old_v and id(v) not in way_ids]
+            # (no pad still off its pour may lose the via site its plane tap, after this pass, joins it by)
+            ok = not _pending_taps_taken(pcb_data, config, net_id, moved, way_s + laid_s, way_v + laid_v,
+                                         (segs0, vias0))
+        if ok:
+            # (the pours all the new copper reaches: none may have a pad more off it than on the board it started from)
+            pours = sorted({n for s, v in ((way_s, way_v), (laid_s, laid_v))
+                            for n in _pour_nets_reached(pcb_data, net_id, s, v)} - set(moved))
+            if pours:
+                after = {n: _net_component_info(pcb_data, n)[0] for n in pours}
+                now_s, now_v = list(pcb_data.segments), list(pcb_data.vias)
+                _restore()
+                ok = all(after[n] <= _net_component_info(pcb_data, n)[0] for n in pours)
+                pcb_data.segments[:] = now_s
+                pcb_data.vias[:] = now_v
+                pcb_data._copper_epoch = getattr(pcb_data, '_copper_epoch', 0) + 1
+    except BaseException:
+        _restore()
+        raise
     if not ok:
         print(f"    exchange ({_what}): {len(lift_s) + len(lift_v)} piece(s) of {_nl} net(s) lifted, a way across "
               f"{len(moved)} net(s), not kept")
@@ -3323,9 +3361,10 @@ def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
                     # (_exchange_gap, which checks the pours itself).
                     # (the pockets round the gap's ends first, then its
                     # whole box: _exchange_boxes)
+                    _asked = []
                     for _boxes in _exchange_boxes(gap):
                         exch = _exchange_gap(state, net_id, gap, _isl, net_clearances,
-                                             boxes=_boxes)
+                                             boxes=_boxes, asked=_asked)
                         if exch is not None:
                             result, used_cfg, moved = exch
                             break
