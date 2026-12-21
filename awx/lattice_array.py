@@ -106,6 +106,14 @@ def grid_span(vals, pitch, h, tol=0.02):
 FINE = 2          # 0 never; 1 between balls on the pads' layer only; 2 also between vias beside balls on another layer
 
 
+def via_pitch(via, clr, rules):
+    """THE LEAST DISTANCE BETWEEN TWO VIAS' CENTRES, whoever's and of whatever nets: their copper a clearance apart, and
+    their holes the board's hole-to-hole rule apart (`rules`: 'via_drill', 'hole_to_hole', as the run reads them off the
+    board). Every via the lattices place is held to it from every other -- a ball array's (Array.via_near), a row
+    part's (QfnArray), a fan's depth (fan_depth)"""
+    return max(via + clr, rules.get('via_drill', 0.0) + rules.get('hole_to_hole', 0.0))
+
+
 def fine_rules(rules):
     """(the width every lattice track is laid within, the least centre to centre of two lanes' tracks, a pair's legs'
     centre to centre) by the board's own rules: the fan-out's track and the lanes' (the wider), the braid's hug (the
@@ -272,6 +280,7 @@ class Array:
         # is held to on another layer, lattice_ends.via_off's), and so the gap's lines
         w_, s_, sp_ = fine_rules(rules)
         clr_, via_ = rules['clearance'], rules['via_size']
+        self._via_rules = {k_: rules.get(k_, 0.0) for k_ in ('via_drill', 'hole_to_hole')}     # (via_near's)
         pl_ = next((l_ for l_ in self.pads[0].layers if l_ in layers), layers[0])
         bar_v = max(via_ / 2 + clr_ + rules['fan_track'] / 2,
                     via_ / 2 + clr_ + 0.005 + rules['track'] / 2 + rules.get('grid', 0.025) / 2)
@@ -879,11 +888,15 @@ class Array:
         return (b[0] + (self.m if 2 * b[0] >= self.ni - 1 else -self.m), b[1] + (self.m if 2 * b[1] >= self.nj - 1 else -self.m))
 
     def via_near(self, via, clr):
-        """THE POINTS TOO NEAR A VIA FOR ANOTHER: every step off it, of the eight round it, shorter than a via and the
-        clearance -- by this array's own half pitch and the board's rules. Along a row or a column always; on the
-        diagonal where the pitch is that fine. Two vias, whoever's and of whatever nets, stand on no two such points"""
-        return tuple((self.m * a_, self.m * c_) for a_ in (-1, 0, 1) for c_ in (-1, 0, 1) if (a_, c_) != (0, 0)
-                     and math.hypot(a_ * self.hx, c_ * self.hy) < via + clr - 1e-6)
+        """THE POINTS TOO NEAR A VIA FOR ANOTHER: every step off it shorter than via_pitch -- a via and the clearance, or
+        the run's drill and the board's hole-to-hole rule, the larger -- by this array's own half pitch. Two vias,
+        whoever's and of whatever nets, stand on no two such points. Held to the copper alone, a via in a ball's pad
+        stood on the diagonal of a via beside the ball, 0.57 mm off at a 0.8 mm pitch, where the board's 0.5 mm between
+        two 0.2 mm holes asks 0.7: the field shipped two hundred such pairs, and every bus lost the lanes they held"""
+        vv = via_pitch(via, clr, getattr(self, '_via_rules', {}))
+        A = int(math.ceil(vv / min(self.hx, self.hy))) + 1
+        return tuple((self.m * a_, self.m * c_) for a_ in range(-A, A + 1) for c_ in range(-A, A + 1) if (a_, c_) != (0, 0)
+                     and math.hypot(a_ * self.hx, c_ * self.hy) < vv - 1e-6)
 
     def is_site(self, b, t):
         """t is one of ball b's via sites (beside it), not another ball a strap reaches"""
@@ -1278,7 +1291,7 @@ def fan_depth(n, pitch, rules):
     clr, via = rules['clearance'], rules['via_size']
     tt = w + clr                                            # a track's centre off another's
     vneed = via / 2 + clr + w / 2                           # ...off a via's centre
-    vv = max(via + clr, rules.get('via_drill', 0.0) + rules.get('hole_to_hole', 0.0))      # a via's off a via's
+    vv = via_pitch(via, clr, rules)                         # a via's off a via's
     best = None
     for k in range(1, 5):
         if k == 1:
@@ -2234,7 +2247,7 @@ class QfnArray(Array):
                         cut_.discard(st)
             progress and progress(0.55, 'holding the copper laid before')
             self._hold_tracks(held_tracks, rules)
-            self.vv = max(via + clr, rules.get('via_drill', 0.0) + rules.get('hole_to_hole', 0.0))
+            self.vv = via_pitch(via, clr, rules)
             # ---- each signal pin's START: the segment from its ball straight out to the fan's first row; no other net's
             # via a via's bar off it
             vneed = via / 2 + clr + w / 2
