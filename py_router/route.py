@@ -1179,6 +1179,10 @@ def _pair_unit_lap(output_file, rk, filter_names):
     closed = 0
     saved_tlo = getattr(batch_route, '_targets_left_open', None)
     saved_vic = getattr(batch_route, '_victims_left_open', None)
+    # Each nested batch_route resets the forced-link state the caller reads
+    # after the laps (#1339 pending links); a lap's copies keep it unchanged.
+    saved_flh = getattr(batch_route, '_forced_link_hints', None)
+    saved_fll = getattr(batch_route, '_forced_link_landed', None)
     for x, y in pairs:
         # The legs are stripped whole, so they pass the same guard as the
         # crossers: a protected, locked or held net (#521, #1279), a net the
@@ -1266,6 +1270,8 @@ def _pair_unit_lap(output_file, rk, filter_names):
                 pass
     batch_route._targets_left_open = saved_tlo
     batch_route._victims_left_open = saved_vic
+    batch_route._forced_link_hints = saved_flh
+    batch_route._forced_link_landed = saved_fll
     return closed
 
 
@@ -1275,7 +1281,9 @@ def _stranded_pad_lap(output_file, rk, filter_names, project_from=None):
     routes, strip the net and the nets with copper round that pad (pair
     partners kept whole, pours, rails and held nets never), and re-route them
     as one unit, the open net first; a second pass retries what the first
-    left open. Works on a copy at the run's own rules and escalation; the
+    left open. Works on a copy at the run's nominal rules (escalation 'off',
+    terminal escalation off, as the pair-unit lap: the accept grades
+    connectivity only, so no width, clearance or via may shrink); the
     copy replaces `output_file` only when the open net closes, no net of the
     board grades newly broken, no pour net loses a pad (KiCad's exact fill
     when it can be had, else the parse's fill) and the board's stranded pads
@@ -1292,6 +1300,8 @@ def _stranded_pad_lap(output_file, rk, filter_names, project_from=None):
         return 0
     saved_tlo = getattr(batch_route, '_targets_left_open', None)
     saved_vic = getattr(batch_route, '_victims_left_open', None)
+    saved_flh = getattr(batch_route, '_forced_link_hints', None)
+    saved_fll = getattr(batch_route, '_forced_link_landed', None)
     margin = _px.stranded_margin(float(rk.get('track_width') or 0.0),
                                  float(rk.get('clearance') or 0.0))
     tmp = (output_file[:-len('.kicad_pcb')] + '.unitlap.kicad_pcb'
@@ -1321,6 +1331,18 @@ def _stranded_pad_lap(output_file, rk, filter_names, project_from=None):
     def _stranded(broken):
         return sum(len(r['failed_pads']) for r in broken.values())
 
+    def _clean_tmp():
+        for f in (_glob.glob(tmp[:-len('.kicad_pcb')] + '.*')
+                  if tmp.endswith('.kicad_pcb') else [tmp]):
+            try:
+                os.remove(f)
+            except OSError:
+                pass
+
+    import fab_tiers as _ft
+    _knobs = (env_knobs.TERMINAL_ESCALATION, _ft._ESCALATION)
+    env_knobs.TERMINAL_ESCALATION = False
+    _ft._ESCALATION = 'off'
     closed = 0
     tried = set()
     try:
@@ -1387,7 +1409,8 @@ def _stranded_pad_lap(output_file, rk, filter_names, project_from=None):
                 if left:
                     print(f"  Stranded-pad lap: second pass for "
                           f"{', '.join(left)}")
-                    batch_route(tmp, tmp, left, **sub)
+                    batch_route(tmp, tmp, left,
+                                **dict(sub, rip_existing_nets=None))
                     _pa, _na, _pours_a, _r_a, broken_a, pst_a = _state(tmp)
                 new = sorted(set(broken_a) - set(broken))
                 lost = sorted(n for n, st in pst_a.items()
@@ -1417,15 +1440,17 @@ def _stranded_pad_lap(output_file, rk, filter_names, project_from=None):
             else:
                 print(f"  Stranded-pad lap: {net} not kept ({why}); board "
                       f"unchanged")
+            _clean_tmp()
+    except Exception as e:  # the lap is optional; what it kept stays
+        print(f"  Stranded-pad lap: stopped ({type(e).__name__}: {e}); "
+              f"{closed} net(s) closed before it")
     finally:
-        for f in (_glob.glob(tmp[:-len('.kicad_pcb')] + '.*')
-                  if tmp.endswith('.kicad_pcb') else [tmp]):
-            try:
-                os.remove(f)
-            except OSError:
-                pass
+        _clean_tmp()
+        env_knobs.TERMINAL_ESCALATION, _ft._ESCALATION = _knobs
         batch_route._targets_left_open = saved_tlo
         batch_route._victims_left_open = saved_vic
+        batch_route._forced_link_hints = saved_flh
+        batch_route._forced_link_landed = saved_fll
     return closed
 
 

@@ -195,11 +195,74 @@ def row5_fine_rules():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def row6_state_and_raise():
+    """The sub-runs route at nominal rules (escalation 'off', terminal
+    escalation off); an exception inside the lap ends it without escaping,
+    the board stays and every batch_route state the caller reads (left-open
+    targets, forced-link hints and landings) and the escalation knobs come
+    back as they were."""
+    import route
+    import env_knobs
+    import fab_tiers
+    tmp = tempfile.mkdtemp(prefix='unitlap-')
+    real = route.batch_route
+    seen = []
+
+    def fake(*a, **k):
+        seen.append((fab_tiers._ESCALATION, env_knobs.TERMINAL_ESCALATION))
+        real._forced_link_landed = ['from-a-copy']
+        raise RuntimeError('boom')
+
+    knobs = (fab_tiers._ESCALATION, env_knobs.TERMINAL_ESCALATION)
+    real._forced_link_hints = {'X': 'hint'}
+    real._forced_link_landed = ['from-the-run']
+    fab_tiers._ESCALATION, env_knobs.TERMINAL_ESCALATION = 'fab', True
+    try:
+        route.batch_route = fake
+        for attr in ('_targets_left_open', '_victims_left_open',
+                     '_forced_link_hints', '_forced_link_landed'):
+            setattr(fake, attr, getattr(real, attr, None))
+        path = os.path.join(tmp, 'walled.kicad_pcb')
+        with open(path, 'w', encoding='utf-8') as fh:
+            fh.write(_walled_board())
+        before = open(path, 'rb').read()
+        fake._targets_left_open = {'A': {'boxed_in': True}}
+        rk = dict(grid_step=0.05, track_width=0.25, clearance=0.2,
+                  layers=['F.Cu'], via_size=0.6, via_drill=0.3,
+                  final_reconcile=False, rip_preexisting=False)
+        buf = io.StringIO()
+        raised = None
+        with contextlib.redirect_stdout(buf):
+            try:
+                n = route._stranded_pad_lap(path, rk, _held)
+            except Exception as e:
+                raised, n = e, None
+        check(seen and all(x == ('off', False) for x in seen),
+              f'sub-runs at escalation off, terminal off ({seen})')
+        check(raised is None and n == 0,
+              f'a raise inside stays inside, nothing closed ({raised}, {n})')
+        check(open(path, 'rb').read() == before, 'board byte-identical')
+        check((fab_tiers._ESCALATION, env_knobs.TERMINAL_ESCALATION)
+              == ('fab', True), 'escalation knobs restored')
+        check(fake._forced_link_landed == ['from-the-run']
+              and fake._forced_link_hints == {'X': 'hint'},
+              f'forced-link state restored ({fake._forced_link_landed})')
+        check(fake._targets_left_open == {'A': {'boxed_in': True}},
+              'left-open targets restored')
+        check(not [f for f in os.listdir(tmp) if 'unitlap' in f],
+              'no .unitlap siblings left')
+    finally:
+        route.batch_route = real
+        fab_tiers._ESCALATION, env_knobs.TERMINAL_ESCALATION = knobs
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == '__main__':
     row1_copper_hits()
     row2_margin_from_rules()
     row3_unit()
     row4_lap()
     row5_fine_rules()
+    row6_state_and_raise()
     print('FAILED: %d' % len(FAILS) if FAILS else 'ALL PASS')
     sys.exit(1 if FAILS else 0)
