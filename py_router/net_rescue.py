@@ -2205,7 +2205,21 @@ def _note_rungs(pcb_data, config, used, site):
             pass
 
 
-def _exchange_gap(state, net_id, gap, island_points, net_clearances):
+def _exchange_boxes(gap):
+    """The windows _exchange_gap asks a gap's move in, in turn -> [[box, ...], ...]. First the pockets round its two
+    ends alone (RESCUE_EXCHANGE_WINDOW round each): an end walled in by other nets' routes of the run needs only those
+    walls moved, and lifting every route across a long gap's box lets the way run across nets that cannot join again
+    in free space. Then the gap's whole box (and RESCUE_EXCHANGE_WINDOW round it). A gap whose pockets cover its box
+    has the box ask alone."""
+    _d, ax, ay, bx, by = gap
+    m = defaults.RESCUE_EXCHANGE_WINDOW
+    box = (min(ax, bx) - m, min(ay, by) - m, max(ax, bx) + m, max(ay, by) + m)
+    pockets = [(ax - m, ay - m, ax + m, ay + m), (bx - m, by - m, bx + m, by + m)]
+    covered = any(p[0] <= box[0] and p[1] <= box[1] and p[2] >= box[2] and p[3] >= box[3] for p in pockets)
+    return [[box]] if covered or (abs(ax - bx) <= 2 * m and abs(ay - by) <= 2 * m) else [pockets, [box]]
+
+
+def _exchange_gap(state, net_id, gap, island_points, net_clearances, boxes=None):
     """A GAP OF A NET WHOSE ONLY WAY ANOTHER NET'S ROUTE OF THIS RUN TAKES, asked with that route moved: a transaction
     -> (the gap's result, its rung config, {moved net id: (pieces taken, pieces laid)}), or None with the board as it
     was.
@@ -2235,13 +2249,13 @@ def _exchange_gap(state, net_id, gap, island_points, net_clearances):
                 owner[id(o)] = nid
     if not owner:
         return None
-    _d, ax, ay, bx, by = gap
-    m = defaults.RESCUE_EXCHANGE_WINDOW
-    x0, y0, x1, y1 = min(ax, bx) - m, min(ay, by) - m, max(ax, bx) + m, max(ay, by) + m
-    lift_s = [s for s in pcb_data.segments if id(s) in owner
-              and max(s.start_x, s.end_x) >= x0 and min(s.start_x, s.end_x) <= x1
-              and max(s.start_y, s.end_y) >= y0 and min(s.start_y, s.end_y) <= y1]
-    lift_v = [v for v in pcb_data.vias if id(v) in owner and x0 <= v.x <= x1 and y0 <= v.y <= y1]
+    if boxes is None:
+        boxes = _exchange_boxes(gap)[-1]
+    lift_s = [s for s in pcb_data.segments if id(s) in owner and any(
+              max(s.start_x, s.end_x) >= x0 and min(s.start_x, s.end_x) <= x1
+              and max(s.start_y, s.end_y) >= y0 and min(s.start_y, s.end_y) <= y1 for x0, y0, x1, y1 in boxes)]
+    lift_v = [v for v in pcb_data.vias if id(v) in owner
+              and any(x0 <= v.x <= x1 and y0 <= v.y <= y1 for x0, y0, x1, y1 in boxes)]
     if not lift_s and not lift_v:
         return None
     segs0, vias0 = list(pcb_data.segments), list(pcb_data.vias)
@@ -2260,7 +2274,10 @@ def _exchange_gap(state, net_id, gap, island_points, net_clearances):
                                          island_points=island_points, fit_gap=True)
     finally:
         _restore()
+    _what = 'pockets' if len(boxes) > 1 else 'box'
+    _nl = len({owner[id(o)] for o in lift_s + lift_v})
     if result is None:
+        print(f"    exchange ({_what}): {len(lift_s) + len(lift_v)} piece(s) of {_nl} net(s) lifted, no way")
         return None
     way_s, way_v = list(result['new_segments']), list(result.get('new_vias') or [])
     way = SimpleNamespace(segments=way_s, vias=way_v)
@@ -2299,6 +2316,8 @@ def _exchange_gap(state, net_id, gap, island_points, net_clearances):
             pcb_data.vias[:] = now_v
             pcb_data._copper_epoch = getattr(pcb_data, '_copper_epoch', 0) + 1
     if not ok:
+        print(f"    exchange ({_what}): {len(lift_s) + len(lift_v)} piece(s) of {_nl} net(s) lifted, a way across "
+              f"{len(moved)} net(s), not kept")
         _restore()
         return None
     _note_rungs(pcb_data, config, rejoined, 'rescue exchange: a moved net joined again')
@@ -3252,9 +3271,14 @@ def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
                     # No way in either window: where another net's route of
                     # this run takes the only one, a transaction moves it
                     # (_exchange_gap, which checks the pours itself).
-                    exch = _exchange_gap(state, net_id, gap, _isl, net_clearances)
-                    if exch is not None:
-                        result, used_cfg, moved = exch
+                    # (the pockets round the gap's ends first, then its
+                    # whole box: _exchange_boxes)
+                    for _boxes in _exchange_boxes(gap):
+                        exch = _exchange_gap(state, net_id, gap, _isl, net_clearances,
+                                             boxes=_boxes)
+                        if exch is not None:
+                            result, used_cfg, moved = exch
+                            break
                 if result is None:
                     ask += 1
                     seen[key] = ask
