@@ -18,6 +18,8 @@ the writeback records what was routed -- but it never records less than the clea
    rule a hole may stand, and the shipped rule is then the distance. A via whose copper stood nearer such a pad than the
    run's clearance was left out as a copper violation, which it is not: the declared rule was shipped and KiCad failed
    the board on it. Controls: nearer than the pad's own clearance, or a pad with no override, it is left out.
+5. The pair step's exact check of a via it lands (diff_pair_routing._via_item_shortfall) falls short by what the hole
+   lacks to the same rule. Controls: a via at the rule, and one of a wide ring, do not.
 """
 import contextlib
 import io
@@ -174,12 +176,28 @@ def t_writeback():
         check(what, abs(got - want) < 1e-6, got)
 
 
+def t_pair_landing():
+    print('5. the pair step')
+    from diff_pair_routing import _via_item_shortfall
+    from synth import make_via
+    pad = make_pad(1, 10.0, 10.0, size_x=0.3, size_y=0.3)
+    pad.local_clearance = 0.02
+    for what, via, gap, want in (('the hole 0.09 off: 0.01 short', (0.25, 0.15), 0.09, 0.01),
+                                 ('the hole at the rule: none', (0.25, 0.15), 0.1, 0.0),
+                                 ('a ring of 0.125, its copper 0.03 off: none', (0.45, 0.2), 0.155, 0.0)):
+        x = 10.0 + 0.15 + gap + via[1] / 2.0
+        got = _via_item_shortfall(x, 10.0, make_via(x, 10.0, net_id=2, size=via[0], drill=via[1]), 'pad', pad,
+                                  _cfg(via), ['F.Cu', 'B.Cu'])
+        check(what, abs(got - want) < 1e-6, got)
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix='via_hole_override_') as tmp:
         t_value()
         t_install(tmp)
         t_maps()
         t_writeback()
+        t_pair_landing()
     print(f'\n{len(FAILS)} failure(s)' if FAILS else '\nPASS')
     return 1 if FAILS else 0
 

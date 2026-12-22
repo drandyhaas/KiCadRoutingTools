@@ -6130,25 +6130,33 @@ def graded_via_hole_clearance(pcb_data, input_file) -> float:
     return float(KICAD_FACTORY_HOLE_CLEARANCE)
 
 
+def shipped_hole_rule(config) -> float:
+    """The copper-to-hole distance KiCad grades a via's own DRILL at on the
+    board as this run ships it, at the least, for copper laid at ``config``.
+
+    ``config.via_hole_clearance`` where the run routes to the declared rules
+    (graded_via_hole_clearance). Otherwise the writeback lowers the declared
+    rule to what the run routed at, and never below that
+    (fix_kicad_drc_settings.held_hole_clearance): the clearance of ``config``
+    -- a rung's own, where a rung descends -- or the declared rule where that
+    is smaller still."""
+    hc = getattr(config, 'via_hole_clearance', 0.0) or 0.0
+    if hc > 0:
+        return hc
+    rule = getattr(config, 'board_hole_rule', 0.0) or 0.0
+    return min(rule, config.clearance) if rule > 0 else config.clearance
+
+
 def _via_hole_copper_floor(config) -> float:
     """The via-copper to foreign-pad-copper distance that keeps a via's DRILL
-    the hole rule of the SHIPPED board off the pad: that rule less the via's
-    annular ring.
+    the shipped board's hole rule (shipped_hole_rule) off the pad: that rule
+    less the via's annular ring.
 
-    The rule is ``config.via_hole_clearance`` where the run routes to the
-    declared rules (graded_via_hole_clearance). Otherwise the writeback lowers
-    the declared rule to what the run routed at, and never below that
-    (fix_kicad_drc_settings.held_hole_clearance): the clearance this map is
-    built at -- a rung's own, where a rung descends -- or the declared rule
-    where that is smaller still. Copper held at the clearance keeps the hole
-    that far off by itself, so this binds only where a pad's own clearance
-    override lets the via nearer: KiCad grades the hole apart from the copper."""
-    hc = getattr(config, 'via_hole_clearance', 0.0) or 0.0
-    if hc <= 0:
-        rule = getattr(config, 'board_hole_rule', 0.0) or 0.0
-        hc = min(rule, config.clearance) if rule > 0 else config.clearance
+    Copper held at the clearance keeps the hole that far off by itself, so
+    this binds only where a pad's own clearance override lets the via nearer:
+    KiCad grades the hole apart from the copper."""
     ring = max(0.0, (config.via_size - config.via_drill) / 2.0)
-    return max(0.0, hc - ring)
+    return max(0.0, shipped_hole_rule(config) - ring)
 
 
 def _pad_via_keepout_cells(pad, coord: GridCoord, config: GridRouteConfig,
