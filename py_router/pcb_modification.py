@@ -2579,6 +2579,15 @@ class StrictRemovalModel:
         subtractive pass runs), and no NEW narrow pad joint (#416: a terminal
         whose cap meets its pad through a web under ``web_floor``, the
         board's connection_width floor -- check_weird's narrow-pad-joint);
+      * no NEW shallow pad joint: a terminal left ending on a same-net pad
+        must lie at least a quarter of its width inside the pad's outline (a
+        pad narrower than the track is not graded: no end fits inside it, and
+        its joint is the cap's overlap). KiCad grades an end ON the outline
+        joined, so the graphs above
+        credit it, but the joint is a sliver: an in-pad wiggle running from
+        the pad edge to an off-grid pad centre (a 0.35 x 2 mm SO-DIMM finger)
+        was removed whole and left the route ending exactly on the outline,
+        0.1 mm off the centreline;
       * no NEW KiCad-dangling joint (check_weird.kicad_dangling_end, #1793):
         an end the no-dangle test credits because it lies on another track's
         body is still one KiCad's DRC reports dangling when that track counts
@@ -2893,6 +2902,45 @@ class StrictRemovalModel:
         return terminal_web_neck_exact(view, self.net_id, s.layer, ex, ey,
                                        self._web_floor) is not False
 
+    def _shallow_terminal(self, node, E):
+        """Does the one end left at ``node`` once E is gone stop short in its
+        pad: on a same-net pad's copper (cap touching it) but less than a
+        quarter of the track width inside the outline? A quarter, not the
+        half-width: an end that deep is no graze, and #1063's control (a 0.1 mm
+        tail cut back to 0.04 mm inside a flashed pad) stays removable. A pad
+        narrower than the track (twice its centre's depth under the width) is
+        not graded: no end fits inside it, and the cap's overlap is its joint
+        (#1519's 0.05 mm pads beside an off-grid edge rely on the collapse
+        removing the stubs that reach their centres). An end inside a via's
+        copper is the via's joint, not the pad's."""
+        rest = [i for i in self._node_ends[node] if i not in E]
+        if len(rest) != 1:
+            return False
+        s = self.segs[rest[0]]
+        if getattr(s, 'graphic', False):
+            return False
+        r = (s.width or 0.0) / 2.0
+        ex, ey = ((s.start_x, s.start_y) if self._seg_nodes[rest[0]][0] == node
+                  else (s.end_x, s.end_y))
+        for v in self.vias:
+            if math.hypot(ex - v.x, ey - v.y) < (getattr(v, 'size', 0.6) or 0.6) / 2:
+                return False
+        from check_drc import point_depth_in_pad
+        best = None
+        for pad in self.pads:
+            if not pad.size_x or not pad.size_y:
+                continue
+            if not (s.layer in pad.layers or any('*' in L for L in pad.layers)):
+                continue
+            d = point_depth_in_pad(ex, ey, pad)
+            if d < -r:
+                continue
+            if 2.0 * point_depth_in_pad(pad.global_x, pad.global_y, pad) < 2.0 * r - 1e-6:
+                continue
+            short = d < r / 2.0 - 1e-6
+            best = short if best is None else (best and short)
+        return bool(best)
+
     def _dangle_ok(self, E, D, prev_E, prev_D):
         nodes = set()
         for i in E:
@@ -2914,6 +2962,8 @@ class StrictRemovalModel:
             if self._is_dangle(n, E, D) and not self._is_dangle(n, prev_E, prev_D):
                 return False
             if self._narrow_terminal(n, E) and not self._narrow_terminal(n, prev_E):
+                return False
+            if self._shallow_terminal(n, E) and not self._shallow_terminal(n, prev_E):
                 return False
         # #1161: removed copper narrows a terminal's web wherever it sat in
         # the exact test's window, not only at its own ends -- an in-pad

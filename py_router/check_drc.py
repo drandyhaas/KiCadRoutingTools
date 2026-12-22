@@ -2679,6 +2679,31 @@ def point_to_pad_distance(px: float, py: float, pad: Pad) -> float:
                                   pad.size_x / 2, pad.size_y / 2, corner_radius)
 
 
+def point_depth_in_pad(px: float, py: float, pad: Pad) -> float:
+    """Signed depth of a point in a pad's copper: the distance to the nearest
+    point of the outline, positive inside, negative outside. Same shapes as
+    point_to_pad_distance: custom polygons, rect / roundrect / circle / oval,
+    rect_rotation."""
+    pad_polys = getattr(pad, 'polygons', None)
+    if pad_polys:
+        for poly in pad_polys:
+            if len(poly) >= 3 and _point_in_poly(px, py, poly):
+                return min(point_to_segment_distance(px, py, *poly[i - 1], *poly[i])
+                           for i in range(len(poly)))
+        return -_point_to_polys_distance(px, py, pad_polys)
+    cr = pad_corner_radius(pad)
+    x, y = px, py
+    if pad.rect_rotation:
+        rad = math.radians(pad.rect_rotation)
+        x, y = _into_pad_frame(x, y, pad, math.cos(rad), math.sin(rad))
+    # rounded-box signed distance: the inner box (half-sides less the corner
+    # radius) grown by the radius
+    qx = abs(x - pad.global_x) - (pad.size_x / 2 - cr)
+    qy = abs(y - pad.global_y) - (pad.size_y / 2 - cr)
+    outside = math.hypot(max(qx, 0.0), max(qy, 0.0))
+    return cr - outside - min(max(qx, qy), 0.0)
+
+
 def _pad_perimeter_points(pad: Pad, n_per_side: int = 8) -> List[Tuple[float, float]]:
     """Sample points around a pad's copper perimeter in global coordinates.
     For custom-polygon pads, walk the real polygon edges; otherwise walk the
