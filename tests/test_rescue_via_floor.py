@@ -20,6 +20,8 @@ where the fab profile raised the value:
   5. a .kicad_dru via rule above both binds; a hole rule binds the drill.
   6. a via (layer ...) rule only one release applies, below the fab floor: its
      KiCad minimum binds under either reading (the strictest kicad-side value).
+  6b. a courtyard-scoped via minimum stops the descent at its value, or at the
+     fab floor where that is lower; it moves no other size.
   7. a plane tap outside a rescue keeps the fab-raised floor under board, also
      after a rescue raised; inside one it gets the board's; a board minimum
      above the fab's binds there too; every rescue entry is marked and nests;
@@ -116,6 +118,15 @@ def main():
     floors, rungs, _f = run('board', L4, 0.30, 0.15, 0.10, dru, layer='F.Cu')
     assert abs(floors['via_diameter'] - 0.40) < 1e-9, floors
     assert all(r['via_diameter'] >= 0.40 - 1e-9 for r in rungs), rungs
+    print('   PASS')
+    print('6b. a courtyard-scoped minimum stops the descent, up to the fab floor')
+    for want, have in ((0.40, 0.40), (0.60, None), (0.20, 0.30)):
+        dru = f"""(version 1)
+        (rule "cy" (condition "A.insideCourtyard('U1')")
+            (constraint via_diameter (min {want}mm)))"""
+        floors, _r, fab = run('board', L4, 0.30, 0.15, 0.10, dru)
+        assert floors['via_diameter'] == (have or fab['via_diameter']), (want, floors)
+        assert (floors['via_drill'], floors['track_width']) == (0.15, 0.10), floors
     print('   PASS')
     print('7. a plane tap outside a rescue: the fab-raised floor')
     floors, rungs, fab = run('board', L4, 0.30, 0.15, 0.10, tap=True)

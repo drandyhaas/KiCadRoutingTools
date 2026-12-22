@@ -700,7 +700,10 @@ class GridRouteConfig:
                                              None, layer)
                 v = c.kicad_min if c.fab_bound and c.kicad_min else c.min
                 if v:
-                    out[key] = v
+                    # A courtyard-scoped minimum binds by position, which no
+                    # floor knows: the descent stops at it, or at the fab's
+                    # floor where that is lower (upstream's grade, #1972).
+                    out[key] = max(v, min(c.min, rules.courtyard_min(kind)))
         except Exception:                                      # noqa: BLE001
             return out
         return out
