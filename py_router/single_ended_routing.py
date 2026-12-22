@@ -5757,14 +5757,24 @@ def _tap_one(pcb_data, net_id, cfg, z, m, label, pads, segs_out, vias_out,
         pl = next(l for l in pad.layers
                   if l.endswith('.Cu') and not l.startswith('*'))
         iv, isg = inflight_copper_dicts(pcb_data)
-        res = tap_pad_with_escalation(
-            pad, pl, net_id, pcb_data, cfg, max_search_radius=radius,
-            via_size=cfg.via_size, via_drill=cfg.via_drill,
-            extra_vias=iv, extra_segments=isg, fine_for_all=True,
-            disable_reuse=True, plane_tap=True)
-        v = res.via if res.success else None
-        if v is None or m.query_component(
-                v['x'], v['y'], size=v['size']) != label:
+        # the tap at the width the net is drawn at, then down the route's own
+        # ladder; the fine parameters (a clearance given up) only at the
+        # run's width, the last of them
+        want = max(cfg.get_net_track_width(net_id, pl), cfg.track_width)
+        for w in [*([want] + _power_width_ladder(want, cfg.track_width))[:-1],
+                  None]:
+            res = tap_pad_with_escalation(
+                pad, pl, net_id, pcb_data,
+                cfg if w is None else replace(cfg, track_width=w),
+                max_search_radius=radius,
+                via_size=cfg.via_size, via_drill=cfg.via_drill,
+                extra_vias=iv, extra_segments=isg, fine_for_all=True,
+                disable_reuse=True, plane_tap=True, fine=w is None)
+            v = res.via if res.success else None
+            if v is not None and m.query_component(
+                    v['x'], v['y'], size=v['size']) == label:
+                break
+        else:
             continue
         segs, vias = _tap_copper(net_id, res)
         pcb_data.segments.extend(segs)

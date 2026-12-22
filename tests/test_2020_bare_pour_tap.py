@@ -93,6 +93,51 @@ def regions():
           str(touched))
 
 
+def width():
+    """A power net's tap is drawn at the net's width, not the run's: C3.2 and
+    C4.2 with foreign B.Cu copper under them, so each tap's via stands beside
+    its pad and a track joins the two; one pad fenced in on F.Cu too, its tap
+    the width that passes, and still tapped."""
+    print("4. the width of a tap")
+    from kicad_parser import Segment
+    from routing_config import GridRouteConfig
+    from single_ended_routing import _tap_bare_pours
+    pcb = load(BOARD)
+    gnda, gnd = net(pcb, 'GNDA'), net(pcb, 'GND')
+    pads = [p for p in pcb.pads_by_net[gnda]
+            if (p.component_ref, p.pad_number) in (('C3', '2'), ('C4', '2'))]
+    for p in pads:
+        pcb.segments.append(Segment(
+            start_x=p.global_x, start_y=p.global_y - p.size_y / 2,
+            end_x=p.global_x, end_y=p.global_y + p.size_y / 2,
+            width=p.size_x, layer='B.Cu', net_id=gnd))
+
+    def taps(power):
+        cfg = GridRouteConfig(track_width=0.2, clearance=0.2, via_size=0.6,
+                              via_drill=0.3, grid_step=0.1, layers=LAYERS,
+                              power_net_widths=power)
+        with contextlib.redirect_stdout(io.StringIO()):
+            segs, vias = _tap_bare_pours(pcb, gnda, cfg)
+        return sorted({round(s.width, 3) for s in segs}), len(vias)
+    check("a power net's taps at its width", taps({gnda: 0.5}) == ([0.5], 2),
+          str(taps({gnda: 0.5})))
+    check("a net with none at the run's", taps({}) == ([0.2], 2),
+          str(taps({})))
+    # a fence round the first pad, open 0.8 mm at one end: room for a track
+    # of 0.4 and its clearances, none for the via inside it
+    p = pads[0]
+    x, y = p.size_x / 2 + 0.6, p.size_y / 2 + 0.6
+    for a, b in (((-x, y), (-x, -y)), ((-x, -y), (x, -y)), ((x, -y), (x, y)),
+                 ((-x, y), (-0.5, y)), ((0.5, y), (x, y))):
+        pcb.segments.append(Segment(
+            start_x=p.global_x + a[0], start_y=p.global_y + a[1],
+            end_x=p.global_x + b[0], end_y=p.global_y + b[1],
+            width=0.2, layer='F.Cu', net_id=gnd))
+    got = taps({gnda: 0.5})
+    check("a pad the full width cannot leave: narrower, and tapped",
+          got == ([0.25, 0.5], 2), str(got))
+
+
 def route(src, out, tmp):
     fab = os.path.join(tmp, 'fab-floor.txt')
     with open(fab, 'w', encoding='utf-8') as f:
@@ -125,6 +170,7 @@ def graded(label, log, pcb, max_track_mm):
 def main():
     run_utils.evidence(BOARD, 'the #2020 board')
     regions()
+    width()
     with tempfile.TemporaryDirectory() as tmp:
         print("2. the issue's route (3 pads)")
         log, pcb = route(BOARD, os.path.join(tmp, 'three.kicad_pcb'), tmp)

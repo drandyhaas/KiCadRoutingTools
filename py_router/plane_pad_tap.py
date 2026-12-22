@@ -2010,6 +2010,7 @@ def tap_pad_with_escalation(
     corridor_ghosts=None,
     ghost_exclude_ids=(),
     plane_tap: bool = False,
+    fine: bool = True,
 ) -> TapResult:
     """Tap a pad, escalating to scoped fine parameters for fine-pitch pads.
 
@@ -2022,6 +2023,8 @@ def tap_pad_with_escalation(
     pad (used by the repair_planes repair pass, where only a
     handful of last-resort pads remain and small pads in congested
     fine-pitch neighborhoods also benefit from the fine parameters).
+    fine=False tries the caller's parameters alone, for a caller with a wider
+    track to try before any clearance is given up.
     """
     last_failure = TapResult(success=False)
     ko_refused: List[Dict] = []     # the last rung a net keep-out refused
@@ -2055,7 +2058,7 @@ def tap_pad_with_escalation(
             return result
         last_failure = result
 
-    if fine_for_all or pad_is_fine_pitch(pad, pcb_data):
+    if fine and (fine_for_all or pad_is_fine_pitch(pad, pcb_data)):
         # Step the clearance down toward the fab floor (finer grid + narrower
         # track), trying each rung until one routes so the LOOSEST working
         # clearance wins (#226). The fine pass searches for a NEW via site at a
