@@ -1494,7 +1494,7 @@ def _generate_multinet_layer_zones(
             the layer's sheet, each keeps only its reach -- the octagons round
             its groups of seeds and the corridors of its spines -- and the
             rest of the layer stays bare (_reach_and_sheet); a net alone on
-            the layer keeps the octagons round its groups.
+            the layer too.
 
     Returns:
         Tuple of (zone_sexprs, debug_line_sexprs, zone_data_list)
@@ -1608,34 +1608,8 @@ def _generate_multinet_layer_zones(
             print(f"  Net '{net_name}': no copper on {layer} yet, partition seeded "
                   f"from {proj_count} projected pad(s) (#598)")
 
-    if len(nets_with_seeds) < 2 and local and nets_with_seeds:
-        # A net alone on a layer of local pours: the octagons round its groups of seeds, the rest bare
-        import plane_split_raster as _psr
-        from shapely.geometry import Polygon as _P
-        from shapely.ops import unary_union
-        net_name = nets_with_seeds[0]
-        net_id = net_name_to_id[net_name]
-        pts = list(dict.fromkeys(list(vias_by_net.get(net_id, ())) + list(pads_on_layer_by_net.get(net_id, ()))
-                                 + list(projected_pads_by_net.get(net_id, ()))
-                                 + [tuple(q) for q in (via_places or {}).get(net_name, ())]))
-        reach = unary_union([_psr.octagon(cl, SPLIT_INFLATE_MM) for cl in _clusters(pts, link=SPLIT_LINK_MM)])
-        import shapely as _shp
-        reach = _shp.set_precision(reach.intersection(_P(zone_polygon).buffer(0)), 1e-4)
-        rings = [[(round(x, 4), round(y, 4)) for x, y in list(h.exterior.coords)[:-1]]
-                 for h in getattr(reach, 'geoms', [reach]) if h.geom_type == 'Polygon' and not h.is_empty]
-        print(f"  Only '{net_name}' has connections; a layer of local pours: {len(rings)} region(s) round its "
-              f"{len(pts)} seed(s), {reach.area:.0f} mm^2, the rest of the layer bare")
-        for poly in rings:
-            zone_sexprs.append(generate_zone_sexpr(
-                net_id=net_id, net_name=net_name, layer=layer, polygon_points=poly, clearance=zone_clearance,
-                min_thickness=min_thickness, direct_connect=not thermal_relief,
-                use_net_name=pcb_uses_name_nets(pcb_data)))
-            zone_data_list.append({'thermal_relief': thermal_relief, 'net_id': net_id, 'net_name': net_name,
-                                   'layer': layer, 'polygon_points': poly, 'clearance': zone_clearance,
-                                   'min_thickness': min_thickness})
-        return zone_sexprs, debug_line_sexprs, zone_data_list
-
-    if len(nets_with_seeds) < 2:
+    # (a net alone on a layer of local pours is split as several are: its groups joined by its spines, one piece)
+    if len(nets_with_seeds) < (1 if local else 2):
         # Only one net has connections on this layer: use full board rectangle.
         if nets_with_seeds:
             net_name = nets_with_seeds[0]
