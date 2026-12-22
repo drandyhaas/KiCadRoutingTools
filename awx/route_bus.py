@@ -3843,7 +3843,7 @@ def _route(board, out, src, dest, k, rounds, inproc, log, run_rules, json_out=No
     if back:
         left_ = put_back(routed_pcb, board, pcb, back)
         log(f'  put back as they came: {", ".join(sorted(short(n) for n in back))}'
-            + (f' -- {left_} piece(s) of their earlier copper left out, no longer clear' if left_ else ''))
+            + (f' -- {left_} piece(s) of their earlier copper left out, no longer clear or joined to nothing without those' if left_ else ''))
     # (the stubs the step joins itself: a stub pad of a routed net near either array, that a short tie reaches from its
     # net's copper there -- its tooth's or berth's via, else its ball -- joined on the routed board (attach_pulls). The
     # rest stay the chain's)
@@ -3936,7 +3936,7 @@ def _route(board, out, src, dest, k, rounds, inproc, log, run_rules, json_out=No
             put_others |= others_
             left_ = put_back(routed_pcb, board, pcb, sorted(others_full(pcb, others_)))
             log(f'  another net\'s copper the step laid in a violation, put back as it came: {", ".join(sorted(others_))}'
-                + (f' ({left_} piece(s) of its earlier copper left out, no longer clear)' if left_ else '')
+                + (f' ({left_} piece(s) of its earlier copper left out, no longer clear or joined to nothing without those)' if left_ else '')
                 + ' -- the bus graded again')
             continue
         bad = set(nets) & (open_nets(os.path.join(work, 'conn.log'), keys)
@@ -3950,7 +3950,7 @@ def _route(board, out, src, dest, k, rounds, inproc, log, run_rules, json_out=No
         nets = [n for n in nets if n not in bad]
         left_ = put_back(routed_pcb, board, pcb, [n for n in names if short(n) in bad])
         log(f'  failed the grade, put back as they came: {", ".join(sorted(bad))} -- the rest graded again'
-            + (f' ({left_} piece(s) of their earlier copper left out, no longer clear)' if left_ else ''))
+            + (f' ({left_} piece(s) of their earlier copper left out, no longer clear or joined to nothing without those)' if left_ else ''))
     if put_others:
         summary['others_put_back'] = sorted(put_others)
     v, c = wr.grade_counts(routed_pcb, set(nets))
@@ -4828,7 +4828,8 @@ def board_grade(board, routed, buses, work, log=print, tag='board', field=None, 
     buses = [(s, list(ds), [full(n) for n in ns]) for s, ds, ns in buses]
     router = [(s, list(ds), [full(n) for n in ns]) for s, ds, ns in router]
     names = sorted({n for _s, _d, ns in buses for n in ns})
-    rnames = sorted({n for _s, _d, ns in router for n in ns} - set(names))
+    r_all = {n for _s, _d, ns in router for n in ns}       # (a bus's leftover the router takes is of these too)
+    rnames = sorted(r_all - set(names))
     refs = sorted({r for s, ds, _n in buses for r in [s] + list(ds)})
     open_ = open_on(pcb, buses)
     r_open = open_on(pcb, router) if router else []
@@ -4899,7 +4900,7 @@ def board_grade(board, routed, buses, work, log=print, tag='board', field=None, 
     r_walled = [k_ for k_ in walled['walled'] if net_at.get(k_) in set(rnames)]
     log(f'  on the board: {len(open_)} bus net(s) open of {len(names)}'
         + (f' ({", ".join(keys.get(n, n) for n in open_[:8])})' if open_ else '')
-        + (f', {len(r_open)} router bus net(s) open of {len(rnames)}'
+        + (f', {len(r_open)} router bus net(s) open of {len(r_all)}'
            + (f' ({", ".join(keys.get(n, n) for n in r_open[:8])})' if r_open else '') if router else '')
         + f', drc {n_drc} (bus {d_bus}, board {d_out} vs {d_in} in'
         + (f', router nets {d_router}' if router else '') + f'), walled {len(walled["walled"])}'
@@ -7138,7 +7139,9 @@ def put_back(path, board, pcb, back):
     `path` holds now: the step may have laid the board round it anew (an array fanned in one plan with its buses: an
     open bus net's earlier escape put back over the field's vias was ten violations on zynq U1, and every net the grade
     then put back met another). A block that would not stand is left out -- the net to the
-    rest of the chain. Returns the blocks left out"""
+    rest of the chain --, and with it every block that then reaches no pad of its net, though it did on `board`
+    (_still_joined): twenty tracks of an open net's escape stood on the board handed on, joined to nothing. Returns the
+    blocks left out"""
     import braid as te
     ids = {i for i, n in pcb.nets.items() if n.name in set(back)}
     txt = open(path, encoding='utf-8').read()
@@ -7148,7 +7151,7 @@ def put_back(path, board, pcb, back):
     own = [(tok, b) for tok in ('segment', 'via') for b in net_blocks(src, tok, ids, back)]
     left = 0
     if own:
-        keep = _clear_blocks(path, txt, own, came=pcb)
+        keep = _still_joined(pcb, own, _clear_blocks(path, txt, own, came=pcb))
         left = len(own) - len(keep)
         if keep:
             end = txt.rstrip().rfind(')')
@@ -7204,6 +7207,68 @@ def _clear_blocks(path, txt, blocks, came=None):
         if ok:
             keep.append(b)
     return keep
+
+
+def _still_joined(came, blocks, keep):
+    """`keep`, of a board's `blocks` [(token, text)] the ones put back, less each that joined a pad of its net through
+    the others on that board, `came` (read), and through those kept joins none: a piece of an escape whose way to its
+    ball was left out. What came joined to nothing stands as it came; so do a locked piece, and those of a net with a
+    pour, a via of which is joined by the pour alone"""
+    from geometry_utils import segment_to_segment_distance as gap
+    import escape_plan as ep
+    by_name = {n.name: i for i, n in came.nets.items() if n.name}
+    poured = {z.net_id for z in came.zones}
+    left = collections.Counter(b for _t, b in blocks)
+    left.subtract(collections.Counter(keep))
+    read, loose = collections.defaultdict(list), collections.Counter()
+    for tok, b in blocks:
+        m_id, m_nm = re.search(r'\(net (\d+)\)', b), block_net_name(b)
+        nid = int(m_id.group(1)) if m_id else by_name.get(m_nm if m_nm is not None else '', 0)
+        num = lambda k: tuple(float(x) for x in re.search(r'\(' + k + r' ([-\d.e]+) ([-\d.e]+)', b).groups())  # noqa: E731,B023
+        wide = float(re.search(r'\((?:width|size) ([\d.e-]+)\)', b).group(1))
+        if tok == 'segment':
+            a, z, on = num('start'), num('end'), {re.search(r'\(layer "?([^")\s]+)"?\)', b).group(1)}
+        else:
+            a, on = num('at'), set(came.board_info.copper_layers)
+            z = a
+        out = left[b] > 0
+        left[b] -= out
+        read[nid].append((b, a, z, wide, on, not out))
+    for nid, ps in read.items():
+        if nid in poured or all(p[5] for p in ps):
+            continue
+        pads = came.nets[nid].pads if nid in came.nets else []
+        steps = lambda a, z: max(1, int(math.hypot(z[0] - a[0], z[1] - a[1]) / 0.05))  # noqa: E731
+
+        def at_pad(p):
+            _b, a, z, w, on, _k = p
+            n = steps(a, z)
+            return any((on & set(q.layers) or '*.Cu' in q.layers or (q.drill or 0) > 0)
+                       and any(ep.Copper._pad_dist(a[0] + (z[0] - a[0]) * k / n, a[1] + (z[1] - a[1]) * k / n, q)
+                               < w / 2 + 1e-6 for k in range(n + 1)) for q in pads)
+
+        def joined(of):
+            """the pieces of `of` (places in ps) that reach a pad through one another"""
+            got = {i for i in of if at_pad(ps[i])}
+            todo = list(got)
+            while todo:
+                _b, a, z, w, on, _k = ps[todo.pop()]
+                for i in of:
+                    if i not in got and on & ps[i][4] \
+                            and gap(*a, *z, *ps[i][1], *ps[i][2]) < (w + ps[i][3]) / 2 + 1e-6:
+                        got.add(i)
+                        todo.append(i)
+            return got
+        was = joined(range(len(ps)))
+        now = joined([i for i, p in enumerate(ps) if p[5]])
+        loose.update(p[0] for i, p in enumerate(ps) if p[5] and i in was and i not in now and '(locked yes)' not in p[0])
+    out = []
+    for b in keep:
+        if loose[b] > 0:
+            loose[b] -= 1
+        else:
+            out.append(b)
+    return out
 
 
 def _came_with(now, came, read, clear):

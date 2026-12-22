@@ -9,7 +9,11 @@ nets written onto it, this pins:
 
 1. route_bus.changed_nets: of the nets named, those whose tracks or vias differ from the board as it came -- the one
    given a new track, not the one left as it was;
-2. route_bus.put_back of that net: its copper as the board had it, the step's taken out.
+2. route_bus.put_back of that net: its copper as the board had it, the step's taken out;
+3. a net whose way out is met by another net's copper half way: put back up to there, the piece past it left out with
+   the piece met -- it joined the net's pad through that one alone --, and a track of the net that came joined to
+   nothing left as it came. Put back piece by piece, the far end of an open net's escape stood on the board joined to
+   nothing (twenty tracks of one net).
 """
 import contextlib
 import io
@@ -68,6 +72,29 @@ with tempfile.TemporaryDirectory() as td:
     rb.put_back(routed, board, pcb_in, sorted(rb.others_full(pcb_in, got)))
     check(rb.changed_nets(board, routed, {short(A), short(B)}) == set(),
           '2: put back, the net\'s copper is the board\'s as it came')
+# 3.
+poured = {z.net_id for z in pcb0.zones}
+pad = min((p for i, n in pcb0.nets.items() if n.name and i not in poured for p in n.pads
+           if p.pad_type != 'np_thru_hole'), key=lambda p: (p.global_x, p.global_y))
+N, M = pad.net_name, next(n for n in nets if n != pad.net_name)
+x, y = pad.global_x, pad.global_y
+with tempfile.TemporaryDirectory() as td:
+    board, routed = os.path.join(td, 'in.kicad_pcb'), os.path.join(td, 'routed.kicad_pcb')
+    way = [(N, x, y, x - 3, y), (N, x - 3, y, x - 6, y), (N, x - 6, y, x - 9, y)]
+    alone = (N, x - 9, y + 9, x - 7, y + 9)
+    with_tracks(SRC + '.kicad_pcb', board, way + [alone])
+    with_tracks(SRC + '.kicad_pcb', routed, [(M, x - 4.5, y - 1, x - 4.5, y + 1)])
+    with contextlib.redirect_stdout(io.StringIO()):
+        pcb_in = parse_kicad_pcb(board)
+        left = rb.put_back(routed, board, pcb_in, [N])
+        now = parse_kicad_pcb(routed)
+    is_ = lambda s_, t: all(abs(u - v) < 1e-3 for u, v in zip((s_.start_x, s_.start_y, s_.end_x, s_.end_y), t[1:]))
+    of = [s_ for s_ in now.segments if now.nets[s_.net_id].name == N]
+    has = [any(is_(s_, t) for s_ in of) for t in way + [alone]]
+    check(has[:2] == [True, False], f'3: the piece at the pad put back, the one another net stands on not: {has[:2]}')
+    check(not has[2], '3: the piece past it, joined to its pad through that one alone, left out with it')
+    check(has[3], '3: a track that came joined to nothing stands as it came')
+    check(left == 2, f'3: two pieces said left out: {left}')
 print('=' * 60)
 print(f'{len(fails)} FAILED' if fails else 'ALL PASS')
 sys.exit(1 if fails else 0)

@@ -136,7 +136,7 @@ def plan(pcb, ref, layers, rules, pairs=None):
     fp = pcb.footprints[ref]
     geo = RE.qfn_geometry(fp)
     if geo is None:
-        raise ValueError(f'{ref} is not a row part on four faces')
+        raise ValueError(f'{ref} is not a row part: pins in rows on two faces or more')
     faces, (cx, cy), r0 = geo['faces'], geo['c'], geo['r0']
     w, clr, via = max(rules['fan_track'], rules['track']), rules['clearance'], rules['via_size']
     lane_w, via_p = w + clr, via + clr

@@ -3874,7 +3874,7 @@ def _chain(K, o, R=4, base=None, dest=None, settings=None, F=0):
             return None
         say(f"=== the mini re-route: {len(lanes_)} of {len(legs)} lane(s) left open, planned again by themselves on "
             f"the laid board: {', '.join(lanes_)}"
-            + (f' ({left} piece(s) of their ends not clear, left out)' if left else ''))
+            + (f' ({left} piece(s) of their ends not clear, or joined to nothing without those, left out)' if left else ''))
         # (THE BACKUP of a lane left open with its tooth held to the layer its surface stub was drawn on: the stub run
         # on to a via -- leadin_vias, backup -- and its layer the plan's. A via the lane's plan did not ask, laid only
         # where the round's own choices left the lane open)

@@ -70,7 +70,7 @@ plan = []
 for line in aud:
     m = re.match(rf'^PITCH (\S+)\s+(\S+)\s+(?:[FB]|In\d+\.Cu) min {NUM}\s+over [\d.]+ mm\s+at \({NUM},\s*{NUM}\)', line)
     if m:
-        plan.append(f'{m.group(1)}/{m.group(2)} {float(m.group(3)):.3f}')
+        plan.append(f'{m.group(1)}/{m.group(2)} {float(m.group(3)):.3f} mm apart')
 unread = int(found['PITCH']) - len(plan)
 folded = geo.get('folded', [])
 bad = geo.get('failed') or missing or unread or folded or broken

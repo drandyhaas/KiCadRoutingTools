@@ -520,9 +520,9 @@ REFUSAL_SITES = {
     },
     'qfn_lattice.py': {
         'the input and the output are .kicad_pcb ': ('argv', '_lattice_files'),
-        ' is not a row part on four faces on this': (
-            'board', "the board's parts: each --component a row part on four "
-                     "faces (lattice_array.qfn_geometry)"),
+        ' is not a row part: pins in rows on two ': (
+            'board', "the board's parts: each --component a row part, its "
+                     "pins on two faces or more (lattice_array.qfn_geometry)"),
     },
 }
 
