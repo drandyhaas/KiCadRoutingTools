@@ -102,8 +102,26 @@ def each_reader():
               (before, during, clear()) == (True, False, True), (before, during))
 
 
+def hostile_rules():
+    print("3. hostile (coarse) rules: the board's own clearance decides, in flight too")
+    y = PY - 0.55               # copper gap to the 0.45 pad via: 0.225 mm
+    for clearance, fits in ((0.2, True), (0.5, False)):
+        pcb, cfg, _ = _board(via_offset=0)
+        cfg.clearance = clearance
+        new_via = Via(x=PX, y=PY, size=0.45, drill=0.2, layers=['F.Cu', 'B.Cu'], net_id=NET)
+        token = push_inflight_copper(pcb, [track(y)], [])
+        barrel = via_barrel_clear_of_foreign_copper(PX, PY, NET, pcb, cfg, set())[0]
+        pair = _bare_pad_pair_vias_fit(pcb, [new_via], cfg)[0]
+        switched = switch(pcb, cfg) is not None
+        pop_inflight_copper(pcb, token)
+        check(f"clearance {clearance}: 0.225 mm to the pending track "
+              f"{'fits' if fits else 'is refused'}",
+              (barrel, pair, switched) == (fits,) * 3, (barrel, pair, switched))
+
+
 if __name__ == '__main__':
     whole_switch()
     each_reader()
+    hostile_rules()
     print(f"\n{len(failures)} failure(s)" if failures else "\nALL PASS")
     sys.exit(1 if failures else 0)
