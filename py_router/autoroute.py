@@ -1799,6 +1799,31 @@ def _seed_fed(pcb, net, layer, xy, balls):
                if f'{p.component_ref}.{p.pad_number}' not in balls) if nid in pcb.nets else False
 
 
+def pour_args(a):
+    """the pour tool's own arguments in plan A: its clearance, and how far it may descend"""
+    return ['--clearance', str(a['clearance']), *(['--escalation', 'board'] if a.get('board_rules') else [])]
+
+
+def rail_search(ch, ask):
+    """each rail's layer on the board the chain stands on (rail_search.py, in a process of its own: it pours in memory
+    with the pour tool's engine), ASK its question: its answer, or None where it gave none"""
+    from kicad_parser import parse_kicad_pcb
+    with contextlib.redirect_stdout(sys.stderr):
+        pcb = parse_kicad_pcb(ch.cur)
+    ask = dict(ask, census={r: list(c) for r, c in fanout_census(pcb).items()})
+    base = os.path.join(ch.work, f'step{ch.n:02d}_rails')
+    with open(base + '.ask.json', 'w', encoding='utf-8') as fh:
+        json.dump(ask, fh, indent=1)
+    argv = [sys.executable, '-u', '-X', 'utf8', os.path.join(HERE, 'rail_search.py'), ch.cur, base + '.ask.json',
+            base + '.answer.json']
+    with open(base + '.log', 'w') as fh:
+        rc = subprocess.run(argv, cwd=ch.work, stdout=fh, stderr=subprocess.STDOUT, env=ch.child_env()).returncode
+    if rc or not os.path.exists(base + '.answer.json'):
+        return None
+    with open(base + '.answer.json', encoding='utf-8') as fh:
+        return json.load(fh)
+
+
 def spread_pours(ch, a, out, pour):
     """The planes step's board to go on from: A's 'supplies' (poured_supplies: the supplies the board is to pour besides
     the plan's own) poured too, EACH RAIL ON THE LAYER WHERE THE WHOLE COSTS LEAST (rail_layers, which has the price: the
@@ -1806,11 +1831,12 @@ def spread_pours(ch, a, out, pour):
     own layering gave: the grounds' planes and the dominant rail, which stay where they are, and the regions of its
     layer. The rail layer -- a plane's neighbour -- or a spare inner layer (spare_pour_layers) for every other rail, a
     spare layer's as LOCAL pours (route_planes --local-layers: each round its own pads and spines, the rest of the layer
-    bare for the tracks, the layer priced as a signal layer's).
+    bare for the tracks, the layer priced as a signal layer's) or, where that is cheaper, the whole layer given over to
+    the rails: poured as the rail layer is, and a plane to every later step.
 
-    The layering rail_layers proposes is poured from the same input by POUR (planes, tag, parent) and priced as poured;
-    then a rail at a time is tried on another layer where that could pay (RailLayers.moves), kept only where the price of
-    the whole board falls, until none does. A layering is poured once. Where none can be poured OUT is kept as it is.
+    The layering is searched for in a process of its own (rail_search: what rail_layers proposes, then a rail at a time
+    on another layer while the price of the whole falls), and the one kept poured once, from the same input as OUT was,
+    by POUR (planes, tag, parent). Where none can be poured OUT is kept as it is.
     A's planes, regions, plane and power nets and local layers are set to the layering kept, since every later step reads
     them."""
     fresh = list(a.get('supplies') or ())
@@ -1821,78 +1847,43 @@ def spread_pours(ch, a, out, pour):
     if len(at) < 2:
         return out
     rail = layers[at[1]]
-    from kicad_parser import parse_kicad_pcb
-    from rail_layers import RailLayers
-
-    def parsed(board):
-        with contextlib.redirect_stdout(sys.stderr):
-            return parse_kicad_pcb(board)
-    pcb = parsed(ch.cur)
     base = [tuple(p) for p in a['planes']]
     grounds = set(a.get('grounds') or ())
     own = [n for n, l in base if l == rail and n not in grounds]
     dominant = own[0] if own else None
-    model = RailLayers(pcb, fanout_census(pcb), own + fresh, dominant, rail,
-                       [layers[i] for i in spare_pour_layers(len(layers), at)], [layers[i] for i in at],
-                       a['track'], a['clearance'], a['via'],
-                       field_vias([], None, a['parts'], a['via'], a['fine_via']))
-    seen, said = {}, []
-
-    def poured(on):
-        """(the board of layering ON, its price), each poured once; (None, None) where no pour comes out"""
-        key = tuple(sorted(on.items()))
-        if key not in seen:
-            planes = [(n, on[n] if l == rail and n in on else l) for n, l in base] + [(n, on[n]) for n in fresh]
-            local = sorted({l for l in on.values() if l != rail})
-            if local:
-                a['local_layers'] = local
-            else:
-                a.pop('local_layers', None)
-            got = pour(planes, f'planes_{len(seen) + 2}', parent='planes')
-            seen[key] = (got, model.price(parsed(got)) if got else None, planes, local)
-        return seen[key][:2]
-
-    def named(on):
-        return ', '.join(f'{n} on {l}' for n, l in on.items() if l != rail) or f'every rail on {rail}'
-    on = model.propose()
-    board, price = poured(on)
+    got = rail_search(ch, dict(
+        rails=own + fresh, background=dominant, rail_layer=rail, planes=[layers[i] for i in at],
+        spares=[layers[i] for i in spare_pour_layers(len(layers), at)], grounds=[p for p in base if p[0] in grounds],
+        track=a['track'], clearance=a['clearance'], via=a['via'],
+        array_vias=field_vias([], None, a['parts'], a['via'], a['fine_via']), arguments=pour_args(a)))
+    on, whole = (got['on'], list(got['whole'])) if got else ({}, [])
+    local = sorted({l for l in on.values() if l != rail and l not in whole})
+    if local:
+        a['local_layers'] = local
+    planes = [(n, on[n] if l == rail and n in on else l) for n, l in base] + [(n, on[n]) for n in fresh if n in on]
+    board = pour(planes, 'planes_rails', parent='planes') if got else None
     if board is None:
         a.pop('local_layers', None)
-        ch.decide('planes', False, f"the supplies {', '.join(fresh)} left unpoured: no pour of them came out", board=out,
-                  tried=len(seen))
+        ch.decide('planes', False, f"the supplies {', '.join(fresh)} left unpoured: "
+                  + ("no pour of them came out" if got else 'the search for their layers gave none'), board=out)
         return out
-    said.append(f'proposed {named(on)}: {price.said(model.worth)}')
-    while True:
-        for n, l in model.moves(on, price):
-            cand = dict(on, **{n: l})
-            if tuple(sorted(cand.items())) in seen:
-                continue
-            got, its = poured(cand)
-            kept = got is not None and its.beats(price)
-            said.append(f'{n} on {l}: ' + (its.said(model.worth) if got else 'no pour came out')
-                        + ('; kept' if kept else ''))
-            if kept:
-                on, board, price = cand, got, its
-                break
-        else:
-            break
-    _b, _p, planes, local = seen[tuple(sorted(on.items()))]
     a['planes'] = [list(p) for p in planes]
     a['regions'] = [[n, l] for n, l in planes if n not in grounds and n != dominant]
     a['plane_nets'] = list(dict.fromkeys(list(a.get('plane_nets') or ()) + fresh))
     a['power_nets'] = list(dict.fromkeys(list(a.get('power_nets') or ()) + fresh))
-    if local:
-        a['local_layers'] = local
-    else:
-        a.pop('local_layers', None)
-    apart = [f'{n} {of - held} of {of} ({pays / model.worth:.1f})' for n, (pays, held, of, _k) in price.nets.items()
-             if held < of]
+    if whole and a.get('layer_costs'):
+        # (a layer given over is a plane to every later step, as the rail layer is)
+        a['layer_costs'] = [a['layer_costs'][layers.index(rail)] if l in whole else c
+                            for l, c in zip(layers, a['layer_costs'])]
+    price = got['price']
+    apart = [f'{n} {off} of {of} ({pays:.1f})' for n, (off, of, pays) in price['apart'].items()]
     ch.decide('planes', True,
               f"the supplies of {(a.get('supplies_said') or {}).get('bar')} pad(s) or more poured, each rail where the "
-              f"whole costs least: {rail} but for {named(on)} -- " + '; '.join(said)
+              f"whole costs least: {rail} but for {got['named']} -- " + '; '.join(got['said'])
               + (f"; pads off their rail's body (what they pay, in vias): {', '.join(apart)}" if apart else ''),
-              board=board, planes=[list(p) for p in a['planes']], price=round(price.total / model.worth, 1),
-              joins=round(price.joins / model.worth, 1), lanes=round(price.lanes / model.worth, 1), tried=len(seen))
+              board=board, planes=[list(p) for p in a['planes']], price=round(price['total'], 1),
+              joins=round(price['joins'], 1), lanes=round(price['lanes'], 1), walls=round(price['walls'], 1),
+              cut=price['cut'], given_over=whole, tried=got['tried'])
     return board
 
 
@@ -3097,8 +3088,7 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
             '{IN}', '{OUT}', '--nets', *[n for n, _ in planes],
             '--plane-layers', *[l for _, l in planes],
             *(['--skip-existing-zones'] if a.get('kept_pours') else []),
-            '--clearance', str(a['clearance']),
-            *(['--escalation', 'board'] if a.get('board_rules') else []),
+            *pour_args(a),
             *[v for n, l, (x, y) in seeds for v in ('--via-place', f'{n}:{l}:{x:.4f},{y:.4f}')],
             *(['--local-layers', *a['local_layers']] if a.get('local_layers') else []),
             *(['--keep-copper'] if keep_copper else [])],

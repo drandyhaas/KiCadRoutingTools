@@ -5,16 +5,24 @@ Designers keep a layer for rails and give a rail a second one where its pads sta
 whose shortest trees cross cannot both be one piece on one layer. So a layering costs
 
   * THE JOINS. A rail's patches are one BODY where one of its pads -- a via, a plated hole -- stands on both, on one layer
-    or two. Every other patch pays the shorter of its link to the rail's largest body (one via where they lie over one
-    another, else two and the track between) and the ways of its pads alone; a pad on no patch pays its own way (the
-    track, and under a ball array one via more, since no track leaves the array on the pads' layer). A patch is judged as
+    or two. What stands apart from the largest body -- the other patches that hold pads, the pads on no patch -- is
+    joined to it by the shortest tree of tracks, one track serving all that hangs on it: from a patch two vias and the
+    track, one via where two lie over one another; from a pad alone the track, and under a ball array one via more,
+    since no track leaves the array on the pads' layer. A patch is judged as
     it will FILL: round the vias still to come -- a ball's half a pitch off it, a small supply pad's in it -- and with
     no neck under the zone's minimum width. An outline under a pad that is not the rail's body serves nothing.
   * THE LANES. A place a rail takes on a layer no plane takes is lost to the tracks. They are foretold by the signals'
     shortest trees, drawn straight, tile by tile; what fits in a tile is what the sizes let through it, under an array
     the tracks that pass between two vias. What fits nowhere pays its own length again, at most two vias a lane.
+  * THE WALLS. A patch on a layer the tracks have stands in the way of each signal foretold through it, a long thin arm as
+    much as a block: the signals that layer carries there -- its share of all the layers' room -- pay two vias, or the
+    way round the patch where that is shorter; a signal that ends under it one via, to change layer outside. The rail
+    layer carries no tracks, and a patch there is no wall.
+  * A LAYER GIVEN OVER. The tracks may leave a spare layer to the rails altogether: they pay for the room of the whole
+    layer, once, and no wall stands on it. Each spare layer is priced the cheaper way (whole()), and one given over is
+    poured as the rail layer is, a sheet and its regions.
 
-propose() finds a layering without pouring one: a crossing of two trees on one layer is a link, and a rail on a spare
+propose() finds a layering without pouring one (rail_search pours it, and what moves() names): a crossing of two trees on one layer is a link, and a rail on a spare
 layer takes the band its pour takes. The dominant rail is its layer's background, a sheet that gives way, so a tree that
 crosses its is not cut. price() then reads the board as poured, and moves() names the rails worth pouring elsewhere: each
 that pays more for its joins than its band there would take from the lanes, and each on a spare layer that might do as
@@ -64,13 +72,14 @@ def _pieces(shape):
 
 
 class Price:
-    """a poured board's price: `total` = `joins` + `lanes` (mm), `nets` {rail: (what it pays, its pads on its body, its
-    pads, its patches)}, `taken` the area it takes of the tracks' layers (mm2)"""
+    """a poured board's price: `total` = `joins` + `lanes` + `walls` (mm), `nets` {rail: (what it pays, its pads on its
+    body, its pads, its patches)}, `taken` the area it takes of the tracks' layers (mm2), `cut` {layer: the signals
+    foretold through its patches there}"""
 
-    def __init__(self, nets, lanes, taken=0.0):
-        self.nets, self.lanes, self.taken = nets, lanes, taken
+    def __init__(self, nets, lanes, walls=0.0, taken=0.0, cut=None):
+        self.nets, self.lanes, self.walls, self.taken, self.cut = nets, lanes, walls, taken, dict(cut or {})
         self.joins = sum(n[0] for n in nets.values())
-        self.total = self.joins + lanes
+        self.total = self.joins + lanes + walls
 
     def beats(self, other):
         """cheaper than OTHER by a hundredth of a millimetre, or as cheap and taking less of the tracks' room"""
@@ -78,7 +87,8 @@ class Price:
 
     def said(self, via):
         on, of = sum(n[1] for n in self.nets.values()), sum(n[2] for n in self.nets.values())
-        return (f"{self.total / via:.1f} via(s)' worth: joins {self.joins / via:.1f}, lanes {self.lanes / via:.1f}; "
+        return (f"{self.total / via:.1f} via(s)' worth: joins {self.joins / via:.1f}, lanes {self.lanes / via:.1f}, "
+                f"walls {self.walls / via:.1f}; "
                 f"{on} of {of} pad(s) on their rail's body")
 
 
@@ -128,10 +138,13 @@ class RailLayers:
             t = shapely.STRtree(self.trees[b]) if self.trees[b] else None
             k = 0 if t is None or not self.trees[a] else len(t.query(np.array(self.trees[a]), predicate='crosses')[0])
             self.cross[a, b] = self.cross[b, a] = k
-        # (the band a rail's pour takes of a layer, tile by tile)
-        self.band = {n: self._share(shapely.union_all([shapely.union_all(self.trees[n]).buffer(CORRIDOR_MM / 2.0)]
-                                                      + [q.buffer(OCTAGON_MM, 2) for q, _a, _r in self.at[n]]))
-                     for n in self.rails}
+        # (the band a rail's pour takes of a layer, tile by tile, and the wall it is)
+        self.band, self.wall = {}, {}
+        for n in self.rails:
+            shape = shapely.union_all([shapely.union_all(self.trees[n]).buffer(CORRIDOR_MM / 2.0)]
+                                      + [q.buffer(OCTAGON_MM, 2) for q, _a, _r in self.at[n]])
+            self.band[n], self.wall[n] = self._share(shape), self._walls(shape)[0]
+        self._cheaper = {}
 
     # ------------------------------------------------------------ the board as it will be
     def _holes(self, poured):
@@ -192,6 +205,7 @@ class RailLayers:
         X, Y = np.meshgrid(x0 + TILE_MM * np.arange(nx), y0 + TILE_MM * np.arange(ny), indexing='ij')
         self.tiles = shapely.box(X, Y, X + TILE_MM, Y + TILE_MM)
         self.want = np.zeros((nx, ny))
+        ways, self.way_net = [], []
         for net in self.pcb.nets.values():
             if net.net_id in poured or not net.name or net.name.lower().startswith('unconnected-'):
                 continue
@@ -199,11 +213,14 @@ class RailLayers:
             for i, j in tree(at):
                 (ax, ay), (bx, by) = at[i], at[j]
                 length = math.hypot(ax - bx, ay - by)
+                ways.append(shapely.LineString([at[i], at[j]]))
+                self.way_net.append(net.net_id)
                 n = max(1, int(length / 0.1))
                 t = (np.arange(n) + 0.5) / n
                 np.add.at(self.want, (((ax + (bx - ax) * t - x0) / TILE_MM).astype(int).clip(0, nx - 1),
                                       ((ay + (by - ay) * t - y0) / TILE_MM).astype(int).clip(0, ny - 1)),
                           TRACK_PER_TREE * length / n)
+        self.ways = shapely.STRtree(ways)
         fits = np.full((nx, ny), TILE_MM ** 2 / (track + self.clearance))
         for ref, (pitch, b) in self.arrays.items():
             between = max(0, math.floor((pitch - self.array_via[ref] - self.clearance) / (track + self.clearance) + 1e-6))
@@ -237,26 +254,106 @@ class RailLayers:
             cost += over[at][here].sum() * min(1.0, 2.0 * self.worth / (TILE_MM * max(here.shape)))
         return float(cost)
 
+    def _walls(self, shape):
+        """([(tile x, tile y, mm)]: what each signal foretold through SHAPE would pay to get past it on that layer, and
+        where; the signals)"""
+        import shapely
+        x0, y0, x1, y1 = self.pcb.board_info.board_bounds
+        inside = shapely.box(x0 + 1.0, y0 + 1.0, x1 - 1.0, y1 - 1.0)
+        pays, cut = [], set()
+        for g in _pieces(shape):
+            shapely.prepare(g)
+            ring = shapely.LineString(g.exterior.coords)
+            # (no way round along the board's edge: where the ring runs there, by its length along it)
+            edge = [ring.project(shapely.Point(c)) for c in ring.coords if not inside.contains(shapely.Point(c))]
+            for k in self.ways.query(g, predicate='intersects'):
+                way = self.ways.geometries[k]
+                part = way.intersection(g)
+                if part.length < self.clearance:
+                    continue
+                a, b = (shapely.Point(c) for c in way.coords)
+                ends = g.contains(a) + g.contains(b)
+                if ends == 2:
+                    continue
+                cut.add(self.way_net[k])
+                cost = self.worth if ends else 2.0 * self.worth
+                if not ends:
+                    at = sorted((way.project(shapely.Point(c)) for q in getattr(part, 'geoms', [part]) for c in q.coords))
+                    s, e = sorted(ring.project(way.interpolate(d)) for d in (at[0], at[-1]))
+                    through = at[-1] - at[0]
+                    if not any(s < d < e for d in edge):
+                        cost = min(cost, max(0.0, e - s - through))
+                    if not any(d < s or d > e for d in edge):
+                        cost = min(cost, max(0.0, ring.length - (e - s) - through))
+                mid = part.centroid
+                i = min(self.want.shape[0] - 1, max(0, int((mid.x - x0) / TILE_MM)))
+                j = min(self.want.shape[1] - 1, max(0, int((mid.y - y0) / TILE_MM)))
+                pays.append((i, j, cost))
+        return pays, cut
+
+    def _paid(self, walls, given):
+        """what WALLS (_walls' first) cost with GIVEN layers left by the tracks: each signal's for the share of the
+        signals there that the layer carries, its room in all the layers'"""
+        import numpy as np
+        if not walls:
+            return 0.0
+        i, j, mm = (np.array(c) for c in zip(*walls))
+        i, j = i.astype(int), j.astype(int)
+        return float((mm * self.fits[i, j] / np.maximum(np.maximum(
+            self.room[i, j] - given * self.fits[i, j], self.fits[i, j]), 1e-9)).sum())
+
     # ------------------------------------------------------------ a layering not poured
-    def _bands(self, on):
-        return [sum(self.band[n] for n in on if on[n] == l) for l in self.spares if l in on.values()]
+    def _taken(self, on, whole):
+        """what layering ON takes from the tracks with the spare layers WHOLE given over: the room its bands take, the
+        whole of those layers', and the walls on the others"""
+        import numpy as np
+        shares = [np.ones(self.tiles.shape) if l in whole else sum(self.band[n] for n in on if on[n] == l)
+                  for l in self.spares if l in on.values() or l in whole]
+        return self.lanes(shares) + sum(self._paid(self.wall[n], len(whole)) for n in on
+                                        if on[n] != self.rail_layer and on[n] not in whole)
+
+    def whole(self, on):
+        """the spare layers of layering ON the tracks had better leave to the rails, as a tuple"""
+        return self._best_way(on)[1]
+
+    def _best_way(self, on):
+        used = [l for l in self.spares if l in on.values()]
+        key = tuple(sorted((n, l) for n, l in on.items() if l != self.rail_layer))
+        if key not in self._cheaper:
+            ways = [c for k in range(len(used) + 1) for c in combinations(used, k)]
+            self._cheaper[key] = min(((self._taken(on, w), w) for w in ways), key=lambda t: (round(t[0], 3), len(t[1])))
+        return self._cheaper[key]
+
+    def _takes(self, on):
+        """what layering ON takes from the tracks, each of its spare layers priced the cheaper way"""
+        return self._best_way(on)[0]
 
     def guess(self, on):
         """what layering ON ({rail: layer}) is likely to cost"""
-        cut = sum(self.cross[a, b] for a, b in combinations(on, 2)
-                  if on[a] == on[b] and not (self.background in (a, b) and on[a] == self.rail_layer))
-        return 2.0 * self.worth * cut + self.lanes(self._bands(on))
+        return self._cut(on) + self._takes(on)
+
+    def _cut(self, on):
+        """what the crossings of trees on one layer are likely to cost"""
+        return 2.0 * self.worth * sum(self.cross[a, b] for a, b in combinations(on, 2) if on[a] == on[b]
+                                      and not (self.background in (a, b) and on[a] == self.rail_layer))
 
     def propose(self):
-        """{rail: layer}: every rail on the rail layer, then one moved at a time, the one that saves the most"""
-        on = {n: self.rail_layer for n in self.rails}
-        cost = self.guess(on)
+        """{rail: layer}: every rail on the rail layer, then one moved at a time, the one that saves the most -- once
+        with every spare layer shared, once with the first given over, and so on: a layer given over pays only when
+        several rails move there together. The cheapest of the ends"""
+        ends = [self._descend(lambda on, w=tuple(self.spares[:k]): self._cut(on) + self._taken(on, w))
+                for k in range(len(self.spares) + 1)]
+        return min((self._descend(self.guess, on) for on in ends), key=self.guess)
+
+    def _descend(self, guess, start=None):
+        on = dict(start or {n: self.rail_layer for n in self.rails})
+        cost = guess(on)
         while True:
             best = None
             for n in self.rails:
                 for l in [self.rail_layer] + self.spares:
                     if n != self.background and l != on[n]:
-                        c = self.guess(dict(on, **{n: l}))
+                        c = guess(dict(on, **{n: l}))
                         if c < cost - 1e-6 and (best is None or c < best[0] - 1e-6):
                             best = (c, n, l)
             if best is None:
@@ -266,27 +363,28 @@ class RailLayers:
 
     def moves(self, on, price):
         """the rails worth trying on another layer, the likeliest gain first: [(rail, layer)] -- the most a move can gain
-        is what the rail pays now, less what its band takes from the lanes there (or gives back to them)"""
-        here = self.lanes(self._bands(on))
+        is what the rail pays now, less what its band takes from the tracks there (or gives back to them)"""
+        here, whole = self._best_way(on)
         out = []
         for n, (pays, _on, _of, _patches) in price.nets.items():
             if n == self.background:
                 continue
             for l in [self.rail_layer] + self.spares:
                 if l != on[n]:
-                    gain = pays - (self.lanes(self._bands(dict(on, **{n: l}))) - here)
-                    if gain > 0.01 or (l == self.rail_layer and gain > -0.01):
+                    gain = pays - (self._takes(dict(on, **{n: l})) - here)
+                    # (at one price a rail had better leave a layer the tracks share; one given over is no roomier for it)
+                    if gain > 0.01 or (l == self.rail_layer and gain > -0.01 and on[n] not in whole):
                         out.append((-gain, l != self.rail_layer, n, l))
         return [(n, l) for _g, _s, n, l in sorted(out)]
 
     # ------------------------------------------------------------ a board as poured
-    def _areas(self, pcb):
-        """{(net name, layer): (its area, the fill's clearance, its narrowest neck)}: each pour's outline less the
-        outlines above it and the rule areas no pour enters"""
+    def _areas(self, poured):
+        """{(net name, layer): (its area, the fill's clearance, its narrowest neck)} of the zones POURED: each outline
+        less the outlines above it and the rule areas no pour enters"""
         import shapely
         from kicad_parser import pour_zones
         zones = {}
-        for z in pour_zones(pcb.zones):
+        for z in pour_zones(poured):
             if not z.in_footprint and z.net_name and len(z.polygon) >= 3:
                 g = shapely.make_valid(shapely.Polygon(z.polygon, [h for h in (z.holes or ()) if len(h) >= 3]))
                 zones.setdefault(z.layer, []).append((-(z.priority or 0), g.area, z, g))
@@ -294,7 +392,7 @@ class RailLayers:
         for layer, zs in zones.items():
             zs.sort(key=lambda t: t[:2])
             above = {}
-            for k in (getattr(pcb.board_info, 'keepouts', None) or ()):
+            for k in (getattr(self.pcb.board_info, 'keepouts', None) or ()):
                 poly = [tuple(q[:2]) for q in (k.get('polygon') or ())]
                 on = set(k.get('layers') or ())
                 if not k.get('copper_pour_allowed', True) and len(poly) >= 3 and (
@@ -318,9 +416,6 @@ class RailLayers:
             if n == name:
                 patches += _pieces(self._filled(g, self.net_id[name], clearance, neck))
         pads = self.at[name]
-
-        def alone(k, body):
-            return TRACK_PER_TREE * body.distance(pads[k][0]) + (self.worth if pads[k][1] else 0.0)
         on = [{k for k, (q, _a, reach) in enumerate(pads) if g.distance(q) <= reach} for g in patches]
         if not any(on):
             return len(pads) * self.worth, 0, len(pads), len(patches)
@@ -338,22 +433,49 @@ class RailLayers:
             bodies.setdefault(find(i), []).append(i)
         bodies = sorted(((set().union(*(on[i] for i in b)), shapely.union_all([patches[i] for i in b]))
                          for b in bodies.values()), key=lambda t: (-len(t[0]), -t[1].area))
-        held, body = bodies[0]
-        pays = 0.0
-        for its, g in bodies[1:]:
-            if its:
-                gap = body.distance(g)
-                link = self.worth if gap < 1e-6 else 2.0 * self.worth + TRACK_PER_TREE * gap
-                pays += min(link, sum(alone(k, body) for k in its))
+        held = bodies[0][0]
         reached = set().union(*on)
-        pays += sum(alone(k, body) for k in range(len(pads)) if k not in reached)
-        return pays, len(held), len(pads), len(patches)
+        # what stands apart from the body: the other bodies that hold a pad, and the pads on no patch
+        apart = [(its, g) for its, g in bodies[1:] if its] \
+            + [({k}, None) for k in range(len(pads)) if k not in reached]
+        return self._shortest_joins(pads, bodies[0], apart), len(held), len(pads), len(patches)
 
-    def price(self, pcb):
-        """what the board PCB costs as poured: a Price"""
+    def _shortest_joins(self, pads, body, apart):
+        """what joins APART [(its pads, its copper or None)] to BODY: the shortest tree over them, one track serving all
+        that hangs on it. A pad alone goes by a track on its own layer, its via moved to the track's end -- one via more
+        from under an array; a patch of several by a track from one of its pads or from under it, a via more at each end
+        that drops to copper, one where two patches lie over one another"""
+        import numpy as np
         import shapely
-        areas = self._areas(pcb)
-        taken = [self._share(shapely.union_all([g for (n, l), (g, _c, _w) in areas.items() if l == layer]))
-                 for layer in self.free if any(l == layer for _n, l in areas)]
-        return Price({n: self._joins(n, areas) for n in self.rails}, self.lanes(taken),
-                     float(sum(s.sum() for s in taken)) * TILE_MM ** 2)
+        if not apart:
+            return 0.0
+        parts = [body] + apart
+        shapes = np.array([body[1]] + [g if len(its) > 1 else pads[min(its)][0] for its, g in apart])
+        gap = shapely.distance(shapes[:, None], shapes[None, :]) * TRACK_PER_TREE
+        lone = np.array([len(its) == 1 for its, _g in parts])
+        lone[0] = False
+        vias = np.where(lone[:, None] | lone[None, :], 0.0, np.where(gap < 1e-6, 1.0, 2.0))
+        cost = gap + self.worth * vias
+        pays = self.worth * sum(1 for its, _g in apart if len(its) == 1 and pads[min(its)][1])
+        inside = np.zeros(len(parts), bool)
+        inside[0] = True
+        near = cost[0].copy()
+        for _ in apart:
+            k = int(np.argmin(np.where(inside, np.inf, near)))
+            pays += float(near[k])
+            inside[k] = True
+            near = np.minimum(near, cost[k])
+        return pays
+
+    def price(self, zones, whole=()):
+        """what the board costs poured with ZONES, the spare layers WHOLE given over to the rails: a Price"""
+        import numpy as np
+        import shapely
+        areas = self._areas(zones)
+        taken = {layer: shapely.union_all([g for (n, l), (g, _c, _w) in areas.items() if l == layer])
+                 for layer in self.free if layer not in whole and any(l == layer for _n, l in areas)}
+        shares = [self._share(g) for g in taken.values()] + [np.ones(self.tiles.shape) for _l in whole]
+        walls = {layer: self._walls(g) for layer, g in taken.items()}
+        return Price({n: self._joins(n, areas) for n in self.rails}, self.lanes(shares),
+                     sum(self._paid(w, len(whole)) for w, _c in walls.values()),
+                     float(sum(s.sum() for s in shares)) * TILE_MM ** 2, {l: c for l, (_w, c) in walls.items()})

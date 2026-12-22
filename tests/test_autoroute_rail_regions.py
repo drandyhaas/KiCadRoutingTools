@@ -8,12 +8,12 @@ test_poured_supplies.py holds) too, on that layer or a spare inner one, where th
    many balls it has there, and a rail whose pads stand on parts that are not ball arrays are not.
 3. spare_pour_layers: no inner layer to give on a stack whose planes take them all; every free inner layer but one
    otherwise, the one kept for signals the last in order (a free layer beside another free one goes first).
-4. spread_pours, its pours and rail_layers' model answered by stand-ins (test_rail_layers.py holds the model): the
-   layering proposed is poured, a spare layer it uses named a local layer and the layer costs as they were; a rail
-   moved is kept only where the whole price falls, the moves asked again from there, no layering poured twice; the
-   plan's planes, regions, plane and power nets follow the one kept, the grounds and the dominant rail where the plan
-   put them, a region of the plan's moved with the rest; no pour coming out leaves the plan's own; on a stack with no
-   spare layer only the rail layer is offered; with no supply nothing is asked.
+4. spread_pours, the search (rail_search, which test_rail_layers.py holds) answered by a stand-in: it is asked with the
+   rail layer's rails, the spare layers, the grounds and the plan's sizes; the layering it answers is poured once, a
+   spare layer it shares with the tracks named a local layer, one given over to the rails priced as the rail layer is;
+   the plan's planes, regions, plane and power nets follow it, the grounds and the dominant rail where the plan put
+   them, a region of the plan's moved with the rest; no answer, or no pour coming out, leaves the plan's own; on a
+   stack with no spare layer only the rail layer is offered; with no supply nothing is asked.
 6. analyze on synthetic boards with one ball array: a supply of ten pads and more -- a capacitor to ground, no name that
    reads as one -- is no plane of analyze's; on 6 layers it is a supply to pour, on 4, which ask 17, it is not.
 7. analyze on every bus fixture (boards with ball arrays and a memory bus between two of them, their planes already
@@ -151,58 +151,36 @@ def test_spare_layers():
         expect(not lone or kept[0] in lone, f"...the one kept a free layer with none free beside it ({kept}, {lone})")
 
 
-def _spread_case(tmp, layers, prices, proposed, moves=(), supplies=('A', 'B'), fails=False, regions=()):
-    """spread_pours with the plan's planes G (ground), R (the dominant rail) and REGIONS of its layer, the model answered
-    by a table: PROPOSED ({rail: layer}, the rest on the rail layer), MOVES asked in turn, PRICES {the rails off the
-    rail layer, as 'A:In3.Cu ...': the price}; FAILS: no pour comes out. -> (the board it returns, the plan a, the pours
-    asked with their local layers, the decisions, the rail layer, what the model was built with)"""
-    import rail_layers
-    b = Board(w=30, h=30, layers=('F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu'))
-    b.part('U1', 10, 10, [(str(i), i, 0, n) for i, n in enumerate(['R', 'A', 'B', 'M', 'G'])])
-    board = _write(b, os.path.join(tmp, 'spread.kicad_pcb'))
+def _spread_case(tmp, layers, on, supplies=('A', 'B'), fails=False, regions=(), given=(), answer=True):
+    """spread_pours with the plan's planes G (ground), R (the dominant rail) and REGIONS of its layer, the search
+    answered by a stand-in: ON ({rail: layer}, the rest on the rail layer), GIVEN over to the rails; ANSWER False: it
+    gives none; FAILS: no pour comes out. -> (the board it returns, the plan a, the pours asked with their local layers,
+    the decisions, the rail layer, what the search was asked)"""
     at = AP.plane_layers(len(layers))
     rail = layers[at[1]]
     a = dict(layers=list(layers), kept_pours=False, layer_costs=[-1.0 if i in at else 1.0 for i in range(len(layers))],
              planes=[('G', layers[at[0]]), ('R', rail)] + [('G', layers[i]) for i in at[2:]] + [(n, rail) for n in regions],
              regions=[(n, rail) for n in regions], plane_nets=['G', 'R', *regions], power_nets=['G', 'R', *regions],
-             grounds=['G'], supplies=list(supplies), supplies_said=dict(bar=10), track=0.1, clearance=0.1, via=0.45, fine_via=0.3, parts=[('U1', 'bga', 0.5)])
-    asked, decided, built = [], [], {}
+             grounds=['G'], supplies=list(supplies), supplies_said=dict(bar=10), track=0.1, clearance=0.1, via=0.45,
+             fine_via=0.3, parts=[('U1', 'bga', 0.5), ('U2', 'bga', 0.8), ('U3', 'qfn', 0.5)])
+    asked, decided, question = [], [], {}
 
     def pour(planes, tag, parent=None, seeds=(), keep_copper=False):
         asked.append((list(planes), list(a.get('local_layers') or ())))
-        if fails:
-            return None
-        got = os.path.join(tmp, tag + '.kicad_pcb')
-        shutil.copyfile(board, got)
-        return got
+        return None if fails else tag
 
-    class Model:
-        worth = 1.0
-
-        def __init__(self, pcb, census, rails, background, rail_layer, spares, planes, *sizes):
-            *sizes, _array_vias = sizes
-            built.update(rails=list(rails), background=background, rail=rail_layer, spares=list(spares),
-                         planes=list(planes), sizes=tuple(sizes))
-            self.rails = list(rails)
-
-        def propose(self):
-            return {n: proposed.get(n, rail) for n in self.rails}
-
-        def moves(self, on, price):
-            return [(n, l) for n, l in moves if on[n] != l]
-
-        def price(self, pcb):
-            key = ' '.join(f'{n}:{l}' for n, l in sorted(asked[-1][0]) if l != rail and n != 'G')
-            return rail_layers.Price({n: (prices[key], 1, 1, 1) for n in self.rails[:1]}, 0.0)
-    ch = SimpleNamespace(cur=board, decide=lambda tag, kept, why, **kw: decided.append(dict(kw, tag=tag, kept=kept,
-                                                                                           why=why)))
-    real, rail_layers.RailLayers = rail_layers.RailLayers, Model
+    def search(ch, ask):
+        question.update(ask)
+        return dict(on={n: on.get(n, rail) for n in ask['rails']}, whole=list(given), said=['tried'], named='some', tried=3,
+                    price=dict(total=5.0, joins=4.0, lanes=1.0, walls=0.0, cut={}, apart={'A': [1, 7, 4.0]})) if answer else None
+    ch = SimpleNamespace(cur='board', decide=lambda tag, kept, why, **kw: decided.append(dict(kw, tag=tag, kept=kept,
+                                                                                             why=why)))
+    real, AP.rail_search = AP.rail_search, search
     try:
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            out = AP.spread_pours(ch, a, 'start', pour)
+        out = AP.spread_pours(ch, a, 'start', pour)
     finally:
-        rail_layers.RailLayers = real
-    return out, a, asked, decided, rail, built
+        AP.rail_search = real
+    return out, a, asked, decided, rail, question
 
 
 def test_spread(tmp):
@@ -210,49 +188,49 @@ def test_spread(tmp):
     six = ('F.Cu', 'In1.Cu', 'In2.Cu', 'In3.Cu', 'In4.Cu', 'B.Cu')
     s = six[AP.spare_pour_layers(6, AP.plane_layers(6))[0]]
 
-    # 1. the layering proposed, nothing better
-    out, a, asked, decided, rail, built = _spread_case(tmp, six, {f'A:{s}': 5.0, f'A:{s} B:{s}': 9.0}, {'A': s}, [('B', s)])
+    # 1. what is asked, and the layering answered poured once
+    out, a, asked, decided, rail, q = _spread_case(tmp, six, {'A': s})
     planes = {tuple(p) for p in a['planes']}
-    expect(built['rails'] == ['R', 'A', 'B'] and built['background'] == 'R' and built['spares'] == [s]
-           and built['planes'] == [six[i] for i in AP.plane_layers(6)] and built['sizes'] == (0.1, 0.1, 0.45),
-           f"the model reads the rail layer's rails, the spare layers and the plan's sizes ({built})")
-    expect(planes == {('G', six[1]), ('R', rail), ('A', s), ('B', rail)} and out.endswith('planes_2.kicad_pcb'),
-           f"the layering proposed is poured and kept ({a['planes']})")
+    expect(q['rails'] == ['R', 'A', 'B'] and q['background'] == 'R' and q['spares'] == [s] and q['rail_layer'] == rail
+           and q['planes'] == [six[i] for i in AP.plane_layers(6)] and q['grounds'] == [('G', six[1])]
+           and q['arguments'] == ['--clearance', '0.1'] and q['array_vias'] == {'U1': 0.3, 'U2': 0.45},
+           f"the search is asked with the rail layer's rails, the spare layers, the grounds and the plan's sizes ({q})")
+    expect(planes == {('G', six[1]), ('R', rail), ('A', s), ('B', rail)} and out == 'planes_rails' and len(asked) == 1,
+           f"the layering it answers is poured, once ({a['planes']})")
     expect(a['local_layers'] == [s] and asked[0][1] == [s] and a['layer_costs'][six.index(s)] == 1.0,
-           "...its spare layer a local layer, still priced as a signal layer")
+           "...its shared layer a local layer, still priced as a signal layer")
     expect(sorted(map(tuple, a['regions'])) == [('A', s), ('B', rail)]
            and all(n in a['plane_nets'] and n in a['power_nets'] for n in 'AB'),
            f"...each supply a region, a plane net and a power net ({a['regions']})")
-    expect(len(asked) == 2 and decided[-1]['kept'] and decided[-1]['price'] == 5.0,
-           f"...a dearer move tried once and not kept ({len(asked)} pours; {decided[-1]['why'][:120]})")
+    expect(decided[-1]['kept'] and decided[-1]['price'] == 5.0 and "A 1 of 7 (4.0)" in decided[-1]['why'],
+           f"...the price and the pads off their rail's body said ({decided[-1]['why'][-90:]})")
 
-    # 2. a cheaper move is kept, and the moves asked again from there
-    prices = {f'A:{s}': 5.0, f'A:{s} B:{s}': 3.0, f'B:{s}': 2.0, '': 8.0}
-    out, a, asked, decided, rail, _b = _spread_case(tmp, six, prices, {'A': s}, [('B', s), ('A', rail), ('B', rail)])
-    planes = {tuple(p) for p in a['planes']}
-    expect(('B', s) in planes and ('A', rail) in planes and decided[-1]['price'] == 2.0,
-           f"two moves kept one after the other, each cheaper ({a['planes']})")
-    expect(len(asked) == len({tuple(sorted(p)) for p, _l in asked}), f"...no layering poured twice ({len(asked)} pours)")
+    # 2. a layer given over to the rails: poured as the rail layer is, a plane to the later steps
+    out, a, asked, decided, rail, _q = _spread_case(tmp, six, {'A': s, 'B': s}, given=(s,))
+    expect(not a.get('local_layers') and asked[0][1] == [] and decided[-1]['given_over'] == [s]
+           and a['layer_costs'][six.index(s)] == a['layer_costs'][six.index(rail)],
+           f"a layer given over: no local layer, priced as the rail layer is ({a.get('local_layers')}, {a['layer_costs']})")
 
     # 3. a region of the plan's moved with the rest, the grounds and the dominant rail never
-    out, a, asked, decided, rail, built = _spread_case(tmp, six, {f'M:{s}': 1.0}, {'M': s}, regions=('M',))
+    out, a, asked, decided, rail, q = _spread_case(tmp, six, {'M': s}, regions=('M',))
     planes = [tuple(p) for p in a['planes']]
     expect(planes[:2] == [('G', six[1]), ('R', rail)] and ('M', s) in planes and ('M', rail) not in planes
-           and built['rails'] == ['R', 'M', 'A', 'B'], f"the plan's own region on the layer kept, once ({planes})")
+           and q['rails'] == ['R', 'M', 'A', 'B'], f"the plan's own region on the layer kept, once ({planes})")
 
-    # 4. no pour comes out
-    out, a, asked, decided, rail, _b = _spread_case(tmp, six, {}, {'A': s}, fails=True)
-    expect(out == 'start' and [tuple(p) for p in a['planes']] == [('G', six[1]), ('R', rail)] and len(asked) == 1
-           and not a.get('local_layers') and not decided[-1]['kept'] and 'left unpoured' in decided[-1]['why'],
-           f"no pour comes out: the plan's own stand, and it says so ({decided[-1]['why'][:80]})")
+    # 4. no pour comes out; the search answers nothing
+    for what, kw, pours in (('no pour comes out', dict(fails=True), 1), ('no answer', dict(answer=False), 0)):
+        out, a, asked, decided, rail, _q = _spread_case(tmp, six, {'A': s}, **kw)
+        expect(out == 'start' and [tuple(p) for p in a['planes']] == [('G', six[1]), ('R', rail)] and len(asked) == pours
+               and not a.get('local_layers') and not decided[-1]['kept'] and 'left unpoured' in decided[-1]['why'],
+               f"{what}: the plan's own stand, and it says so ({decided[-1]['why'][:90]})")
 
     # 5. no spare layer; no supply
     five = ('F.Cu', 'In1.Cu', 'In2.Cu', 'In3.Cu', 'B.Cu')
-    out, a, asked, decided, rail, built = _spread_case(tmp, five, {'': 4.0}, {})
-    expect(built['spares'] == [] and {l for n, l in a['planes'] if n in 'AB'} == {rail} and not a.get('local_layers'),
+    out, a, asked, decided, rail, q = _spread_case(tmp, five, {})
+    expect(q['spares'] == [] and {l for n, l in a['planes'] if n in 'AB'} == {rail} and not a.get('local_layers'),
            f"a stack with no spare layer: the rail layer alone ({a['planes']})")
-    out, a, asked, decided, rail, _b = _spread_case(tmp, six, {}, {}, supplies=())
-    expect(out == 'start' and not asked and not decided, "no supply to pour: nothing asked")
+    out, a, asked, decided, rail, q = _spread_case(tmp, six, {}, supplies=())
+    expect(out == 'start' and not asked and not decided and not q, "no supply to pour: nothing asked")
 
 
 def _analyze(board, **kw):
