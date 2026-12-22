@@ -5947,8 +5947,9 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     # before the cleanup pipeline so rescue copper is swept like all other
     # copper. KICAD_NET_RESCUE=0 disables it for A/B debugging.
     # A net the run's plan walled in (KICAD_PLAN_TOGETHER: its routes go first and no lap rips one) is asked with the
-    # planned routes near it taken up, at the run's own sizes and before the rescues narrow anything; the routes taken
-    # up are planned again round its way (net_rescue.plan_gives_way). Inert when the plan kept no route.
+    # planned routes near it taken up, at the run's own sizes; the routes taken up are planned again round its way
+    # (net_rescue.plan_gives_way). Here, before the rescues narrow anything, the nets with a width of their own to lose
+    # in them; every other net after the rescue. Inert when the plan kept no route.
     from net_rescue import plan_gives_way
     plan_gave_way_summary = None if (_ckpt_stop or quick) else plan_gives_way(
         state, single_ended_nets, net_clearances=net_clearances, cancel_check=cancel_check)
@@ -5974,6 +5975,12 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         state, single_ended_nets, net_clearances=net_clearances,
         progress_callback=progress_callback, cancel_check=cancel_check)
     _lm_mark1801('the rescue')
+    # ...and the nets the rescue leaves open are asked of the plan, those asked above once more: the gaps it joined at its
+    # finer grid need no planned route moved, and what is left open is walled in by a planned route alone.
+    if not (_ckpt_stop or quick):
+        plan_gives_way(state, single_ended_nets, net_clearances=net_clearances, cancel_check=cancel_check,
+                       after_rescue=True)
+        _lm_mark1801('the plan giving way after the rescue')
 
     # Terminal geometry escalation ("better than shipping opens",
     # 2026-08-05): whole-net retry with track width + via size marching down

@@ -1143,7 +1143,7 @@ def _tally_search(stats, result):
 def _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
                   strict_endpoints: bool = False, island_points=None,
                   endpoints=None, stats=None, fit_gap: bool = False,
-                  run_grid: bool = False):
+                  run_grid: bool = False, lifted=None, run_sizes: bool = False):
     """Try to route one gap inside a scoped window. Returns (result, cfg_used)
     or (None, None). Routes through free space only - no rip-up.
 
@@ -1159,6 +1159,13 @@ def _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
 
     run_grid: one rung only, the run's own grid and sizes -- does the gap
     have a way the run's search could find, on the board as it stands.
+
+    run_sizes: one rung only, the rescue's first: its finer grid, its window
+    and its budget of steps, at the run's own sizes.
+
+    lifted: [(net id, [tracks and vias])] taken off the board for this
+    search, each a route its way may cross at the price of laying it again
+    (_price_lifted).
 
     endpoints: (source_points, target_points), (x, y[, layer]) board mm --
     the copper the caller already KNOWS each side of the gap is (the
@@ -1200,6 +1207,10 @@ def _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
         fine_grid = config.grid_step
         rungs = [replace(config, max_iterations=max(config.max_iterations,
                                                     defaults.RESCUE_MAX_ITERATIONS))]
+    elif run_sizes:
+        rungs = [replace(config, grid_step=fine_grid,
+                         max_iterations=max(config.max_iterations, defaults.RESCUE_MAX_ITERATIONS))
+                 ] if fine_grid < config.grid_step - 1e-9 else []
     else:
         rungs = _rescue_rungs(config, fine_grid, pcb_data, net_id, keep_width=fit_gap)
     searched = None     # the last rung whose search ran and kept nothing
@@ -1314,6 +1325,8 @@ def _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
         # that the board-wide band would cost about a minute per stamp.
         stamp_keep_away(obstacles, cfg, pcb_data, net_id,
                         window=window.board_info.board_bounds)
+        if lifted:
+            cfg = _price_lifted(obstacles, cfg, net_id, lifted, window)
         # (each seed row's cell as the search's helpers will read it, before
         # the search marks its own terminals: _repeats_search)
         try:
@@ -1338,6 +1351,80 @@ def _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
                 continue
             return result, cfg
     return None, None
+
+
+# What a net crossed by a gap's way is taken to cost, in vias' worth, each time the way crosses it: it is laid again
+# round the way, under it or about it. (Measured on an exchange of seven nets: 1.5 a net, vias and length together.)
+GIVE_WAY_VIAS = 1.0
+_VIA_TIMES = 1000          # (the multiplier of a via's own price below: a track over the same cell pays 1/1000 of it)
+
+
+def _price_lifted(obstacles, cfg, net_id, lifted, window):
+    """THE GROUND OF COPPER TAKEN OFF THE BOARD FOR A SEARCH, PRICED -> the search's config.
+
+    `lifted`: [(net id, its tracks and vias)], routes of other nets and supply pads' vias off the board (`window`, the
+    part of it the search sees) while a gap of `net_id` is asked: its way may take their ground, and each it takes is
+    laid again round it. Free to the
+    search, such ground was taken for nothing: a way of 5.7 mm across five nets where one of 1.9 mm crossed none. So a
+    way pays GIVE_WAY_VIAS vias' worth each time it crosses a net's ground on a layer -- the cells the net's lifted
+    copper would close to it, as the router stamps them (obstacle_cache.precompute_net_obstacles) -- half of it at the
+    rim it enters by and half at the rim it leaves by. Inside, it pays no more: the net is taken once, however long the
+    way runs on its ground; and crossed twice it is paid twice. A via pays the same for each net whose copper, on any
+    layer, closes its place. A step's price is on the map (the layer's region cost); a via's is the stub proximity,
+    times a multiplier of its own, so that a track over the cell pays a thousandth.
+
+    Vias and length decide, so the search is asked without its leaning to a layer's main direction, and at heuristic
+    weight 1: a weighted search heads for the target first and takes a crossing where a way round it was cheaper."""
+    import numpy as np
+    from scipy import ndimage
+    from obstacle_cache import _NetItems, precompute_net_obstacles
+    from routing_config import GridCoord
+    coord, n_layers = GridCoord(cfg.grid_step), len(cfg.layers)
+    bounds = window.board_info.board_bounds
+    gx0, gy0 = coord.to_grid(bounds[0], bounds[1])
+    gx1, gy1 = coord.to_grid(bounds[2], bounds[3])
+    shape = (gx1 - gx0 + 1, gy1 - gy0 + 1)
+    unit = cfg.via_cost_units() * GIVE_WAY_VIAS
+    bare = replace(window, pads_by_net={})
+    stamp_cfg = replace(cfg, via_size=max(cfg.via_size, cfg.net_via(net_id)[0]))
+    margins = cfg.track_margins_for_net(net_id)
+    track = np.zeros((n_layers,) + shape, dtype=np.int64)
+    via = np.zeros(shape, dtype=np.int64)
+
+    def _mark(mask, xs, lo, hi):
+        """the cells (x, lo..hi) of `mask`, those of them the window holds"""
+        for x, a, b in zip(xs - gx0, np.maximum(lo - gy0, 0), np.minimum(hi - gy0, shape[1] - 1)):
+            if 0 <= x < shape[0] and a <= b:
+                mask[x, a:b + 1] = True
+
+    for nid, copper in lifted:
+        items = _NetItems()
+        for o in copper:
+            (items.vias if hasattr(o, 'drill') else items.segments).append(o)
+        data = precompute_net_obstacles(bare, nid, stamp_cfg, _items=items)
+        near, vias = np.zeros((n_layers,) + shape, dtype=bool), np.zeros(shape, dtype=bool)
+        for li in range(n_layers):
+            c = data.blocked_cells[data.blocked_cells[:, 2] == li]
+            sp = data.blocked_cell_spans[data.blocked_cell_spans[:, 3] == li]
+            _mark(near[li], c[:, 0], c[:, 1], c[:, 1])
+            _mark(near[li], sp[:, 0], sp[:, 1], sp[:, 2])
+            m = margins[li] if hasattr(margins, '__len__') else margins
+            if m > 0 and near[li].any():            # (a net wider than the stamps reserve: its search's own margin)
+                near[li] = ndimage.distance_transform_edt(~near[li]) <= m
+            if near[li].any():
+                inside = ndimage.binary_erosion(near[li], np.ones((3, 3), dtype=bool), border_value=1)
+                track[li] += (near[li] & ~inside) * int(round(unit / 2))
+        _mark(vias, data.blocked_vias[:, 0], data.blocked_vias[:, 1], data.blocked_vias[:, 1])
+        _mark(vias, data.blocked_via_spans[:, 0], data.blocked_via_spans[:, 1], data.blocked_via_spans[:, 2])
+        via += vias * int(round(unit / _VIA_TIMES))
+    rows = np.argwhere(track > 0)
+    if len(rows):
+        obstacles.set_layer_region_cost_batch(np.column_stack(
+            [rows[:, 0], rows[:, 1] + gx0, rows[:, 2] + gy0, track[tuple(rows.T)]]).astype(np.int32))
+    for i, j in np.argwhere(via > 0):
+        obstacles.set_stub_proximity(int(i + gx0), int(j + gy0), int(via[i, j]))
+    return replace(cfg, heuristic_weight=1.0, direction_preference_cost=0, via_proximity_cost=float(_VIA_TIMES),
+                   stub_proximity_cost=0)
 
 
 def _tie_band_rejects(pcb_data, net_id, cfg, result, what):
@@ -2338,31 +2425,45 @@ def _plan_copper(state, net_id):
             [v for v in r.get('new_vias') or () if id(v) not in handed and not is_immutable_copper(v)])
 
 
-def _replan(pcb_data, config, nets, net_clearances):
+def _replan(pcb_data, config, nets, net_clearances, taps=()):
     """the nets `nets` planned again together, on the board as it stands (their own routes taken up), as the run's
-    plan made them (plan_together: its base map built as the run's, its rounds): each route the plan keeps, whole or
-    as far as it reaches, is laid on the board -> the plan's report"""
+    plan made them (plan_together: its base map built as the run's, its rounds), and with them the supply pads of
+    `taps` (entries of the plan's own, tap_results), each given a via as the run's plan gave it one: each route the
+    plan keeps, whole or as far as it reaches, and each via it finds one of those pads, is laid on the board -> the
+    plan's report"""
     import plan_together as PT
-    base = PT.plan_base(pcb_data, config, list(nets), net_clearances)
-    routes, rep = PT.plan_routes(pcb_data, config, list(nets), base, rounds=PT.ROUNDS)
-    for r in PT.route_results(config, routes).values():
+    poured, kw = sorted({t['net_id'] for t in taps}), {}
+    if taps:
+        # (a pad on a layer its net pours on is left to that pour unless it is named)
+        pads = {t['tap'].rpartition(' at ')[2].split(' ')[0].rpartition('.') for t in taps}
+        kw = dict(taps=PT.tap_nets(pcb_data, poured, max(1, env_knobs.PLAN_TAPS), pieces=env_knobs.PLAN_TAPS_CUT >= 3),
+                  tap_pads={(ref, num) for ref, _dot, num in pads})
+    base = PT.plan_base(pcb_data, config, list(nets) + poured, net_clearances)
+    routes, rep = PT.plan_routes(pcb_data, config, list(nets), base, rounds=PT.ROUNDS, **kw)
+    asked = {t['tap'] for t in taps}
+    again = PT.tap_results(config, [t for t in rep.pop('tap_routes', []) if t[1] in asked])
+    for r in list(PT.route_results(config, routes).values()) + again:
         pcb_data.segments.extend(r['new_segments'])
         pcb_data.vias.extend(r['new_vias'])
     pcb_data._copper_epoch = getattr(pcb_data, '_copper_epoch', 0) + 1
     return rep
 
 
-def _give_way_net(state, net_id, net_clearances, planned):
-    """ONE NET THE PLAN'S ROUTES WALL IN, one transaction (plan_gives_way) -> (ways [result], {net id taken up:
-    (pieces taken, pieces laid)}, [(net id, rung config)] of the joins a moved net needed again, why) -- ways None
-    and the board as it was when the net is not joined whole, `why` saying what stopped it.
+def _give_way_net(state, net_id, net_clearances, planned, taps=(), fine=False):
+    """ONE NET THE PLAN'S ROUTES WALL IN, one transaction (plan_gives_way) -> (ways [result], [(net id taken up, what
+    of it, pieces taken, pieces laid)], [(net id, rung config)] of the joins a moved net needed again, why) -- ways
+    None and the board as it was when the net is not joined whole, `why` saying what stopped it.
 
     Each gap of the net, nearest first, is asked at the run's own grid and sizes (its own width: a supply net's) with
-    the routes of the planned nets `planned` in the gap's box and RESCUE_EXCHANGE_WINDOW round it taken off the board
-    for the search. Where it has a way, the planned nets whose copper the way cannot stand beside are taken up WHOLE
-    (their copper off the board from then on, for the gaps after it too) and the way is laid. Only once every gap is
-    joined are the nets taken up planned again -- together, once, round all the ways (_replan), a net the plan leaves
-    short joined by this module's search -- and the transaction kept only if each of them stands in no more parts
+    the routes of the planned nets `planned`, and the vias the plan gave the supply pads of `taps` (tap_results'
+    entries), in the gap's box and RESCUE_EXCHANGE_WINDOW round it taken off the board for the search, each at the
+    price of laying it again (_price_lifted). `fine`: a gap with no way so is asked once more as the rescue asks one
+    first -- its finer grid, its window, its budget of steps, the sizes still the run's: two pads whose row lies
+    between the run's grid lines have a way there and none on the run's grid. Where it has a way, the planned nets whose copper the way cannot stand
+    beside are taken up WHOLE, a supply pad's via with the track to it (their copper off the board from then on, for
+    the gaps after it too) and the way is laid. Only once every gap is joined are the nets taken up planned again,
+    each supply pad given another via by the same plan -- together, once, round all the ways (_replan), a net the plan
+    leaves short joined by this module's search -- and the transaction kept only if each of them stands in no more parts
     than before and no pour the new copper reaches has a pad more off it: the nets taken up then hold their new
     copper in place of their old. A net with no gap needing a planned route moved is no wall of the plan's, and the
     rescue's to join. On success the ways are NOT on the board: the caller lays them."""
@@ -2370,13 +2471,13 @@ def _give_way_net(state, net_id, net_clearances, planned):
     from rip_restore import _conflict_sweep
     pcb_data, config = state.pcb_data, state.config
     routed = state.routed_results
-    owner = {}
-    for n in planned:
-        s_, v_ = _plan_copper(state, n)
-        for o in s_ + v_:
-            owner[id(o)] = n
+    # (what may be taken up, each an agent of its own: (0, a planned net's id) or (1, the number of a supply pad's via))
+    copper = {(0, n): sum(_plan_copper(state, n), []) for n in planned}
+    copper.update({(1, k): list(t['new_segments']) + list(t['new_vias']) for k, t in enumerate(taps)})
+    net_of = {k: k[1] if not k[0] else taps[k[1]]['net_id'] for k in copper}
+    owner = {id(o): k for k, objs in copper.items() for o in objs}
     if not owner:
-        return None, {}, [], 'no planned route of this run'
+        return None, [], [], 'no planned route of this run'
     segs0, vias0 = list(pcb_data.segments), list(pcb_data.vias)
 
     def _bump():
@@ -2422,9 +2523,14 @@ def _give_way_net(state, net_id, net_clearances, planned):
             pcb_data.segments[:] = [s for s in here_s if id(s) not in lifted]
             pcb_data.vias[:] = [v for v in here_v if id(v) not in lifted]
             _bump()
+        agents = [(net_of[k], [o for o in lift_s + lift_v if owner[id(o)] == k])
+                  for k in sorted({owner[id(o)] for o in lift_s + lift_v})]
         try:
             result, _used = _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
-                                          island_points=isl, run_grid=True)
+                                          island_points=isl, run_grid=True, lifted=agents)
+            if result is None and fine and agents:
+                result, _used = _attempt_edge(pcb_data, net_id, gap, config, net_clearances, island_points=isl,
+                                              fit_gap=True, run_sizes=True, lifted=agents)
         finally:
             if lifted:
                 pcb_data.segments[:] = here_s
@@ -2435,18 +2541,20 @@ def _give_way_net(state, net_id, net_clearances, planned):
             continue
         way_s, way_v = list(result['new_segments']), list(result.get('new_vias') or [])
         way = SimpleNamespace(segments=way_s, vias=way_v)
-        take = [o for o in lift_s if _conflict_sweep(way, config, set(), [o], [])]
-        take += [o for o in lift_v if _conflict_sweep(way, config, set(), [], [o])]
+        # (a route the way passes at the clearance itself, which measures a rounding error under it, is not in its way)
+        take = [o for o in lift_s if _conflict_sweep(way, config, set(), [o], [], tol=1e-6)]
+        take += [o for o in lift_v if _conflict_sweep(way, config, set(), [], [o], tol=1e-6)]
         new = sorted({owner[id(o)] for o in take} - set(moved))
         if len(moved) + len(new) > cap:
             failed.add(key)
             continue
-        for n in new:
+        for k in new:
             # (a net taken up leaves the board whole, for this gap's way and for every gap after it; it is planned
             # again once every gap is joined)
-            before[n] = _net_component_info(pcb_data, n)[0]
-            gone |= {id(o) for o in sum(_plan_copper(state, n), [])}
-            moved.append(n)
+            if net_of[k] not in before:
+                before[net_of[k]] = _net_component_info(pcb_data, net_of[k])[0]
+            gone |= {id(o) for o in copper[k]}
+            moved.append(k)
         pcb_data.segments[:] = [s for s in pcb_data.segments if id(s) not in gone] + way_s
         pcb_data.vias[:] = [v for v in pcb_data.vias if id(v) not in gone] + way_v
         _bump()
@@ -2465,14 +2573,15 @@ def _give_way_net(state, net_id, net_clearances, planned):
         ways.append(result)
     if num > 1:
         _restore()
-        return None, {}, [], (f"{len(ways)} of its gaps had a way, {num} part(s) left: not joined whole" if ways
+        return None, [], [], (f"{len(ways)} of its gaps had a way, {num} part(s) left: not joined whole" if ways
                               else 'no gap had a way with the planned routes near it taken up')
     if not moved:
         _restore()
-        return None, {}, [], 'no planned route stands on its ways: no wall of the plan'
-    _replan(pcb_data, config, moved, net_clearances)
+        return None, [], [], 'no planned route stands on its ways: no wall of the plan'
+    _replan(pcb_data, config, [n for tap, n in moved if not tap], net_clearances,
+            taps=[taps[k] for tap, k in moved if tap])
     rejoined, ok = [], True
-    for n in moved:
+    for n in sorted(before):
         if _net_component_info(pcb_data, n)[0] > before[n]:
             _rejoin_parts(pcb_data, n, config, net_clearances, before[n], used_out=rejoined)
         if _net_component_info(pcb_data, n)[0] > before[n]:
@@ -2486,7 +2595,7 @@ def _give_way_net(state, net_id, net_clearances, planned):
         # (the pours all the new copper reaches: none may have a pad more off it than on the board it started from)
         new_s = [s for s in pcb_data.segments if id(s) not in old_s]
         new_v = [v for v in pcb_data.vias if id(v) not in old_v]
-        pours = sorted(set(_pour_nets_reached(pcb_data, net_id, new_s, new_v)) - set(moved))
+        pours = sorted(set(_pour_nets_reached(pcb_data, net_id, new_s, new_v)) - set(before))
         if pours:
             after = {n: _net_component_info(pcb_data, n)[0] for n in pours}
             now_s, now_v = list(pcb_data.segments), list(pcb_data.vias)
@@ -2497,28 +2606,44 @@ def _give_way_net(state, net_id, net_clearances, planned):
             _bump()
     if not ok:
         _restore()
-        return None, {}, [], 'a net taken up could not be joined again as it was'
-    out = {}
-    for n in moved:
-        r = routed[n]
+        return None, [], [], 'a net taken up could not be joined again as it was'
+    out = []
+    for n in sorted(before):
+        r = routed.get(n)
         mine_s = [s for s in laid_s if s.net_id == n]
         mine_v = [v for v in laid_v if v.net_id == n]
-        taken = sum(_plan_copper(state, n), [])
+        pads = [taps[k]['tap'].rpartition(' at ')[2] for tap, k in moved if tap and taps[k]['net_id'] == n]
+        taken = [o for k in moved if net_of[k] == n for o in copper[k]]
+        out.append((n, f"{pcb_data.nets[n].name}" + (f" at {', '.join(pads)}" if pads else ''), taken, mine_s + mine_v))
+        if pads:
+            # (a supply pad's via is in no net's result: the run ships it by the channel of its stubs' layer-swap vias
+            # (route.py). Taken up it leaves that channel; what is laid in its place goes with its net's result, which
+            # every later pass keeps on the board)
+            for name in ('all_swap_segments', 'all_swap_vias'):
+                held = getattr(state, name, None)
+                if held:
+                    held[:] = [o for o in held if id(o) not in gone]
+            new = {'net_name': pcb_data.nets[n].name, 'net_id': n, 'new_segments': mine_s, 'new_vias': mine_v,
+                   'iterations': 0}
+            if r is None:
+                state.results.append(new)
+            else:
+                _fold_into_result(state, r, new)
+            continue
         for key, mine in (('new_segments', mine_s), ('new_vias', mine_v)):
             if r.get(key) is None:
                 r[key] = []
             r[key][:] = [o for o in r[key] if id(o) not in gone] + mine
-        out[n] = (taken, mine_s + mine_v)
     pcb_data.segments[:] = [s for s in pcb_data.segments if id(s) not in way_ids]
     pcb_data.vias[:] = [v for v in pcb_data.vias if id(v) not in way_ids]
     _bump()
     from obstacle_cache import refresh_net_obstacles
     refresh_net_obstacles(getattr(state, 'working_obstacles', None), getattr(state, 'net_obstacles_cache', None),
-                          pcb_data, config, list(moved))
+                          pcb_data, config, sorted(before))
     return ways, out, rejoined, None
 
 
-def plan_gives_way(state, single_ended_nets, net_clearances=None, cancel_check=None):
+def plan_gives_way(state, single_ended_nets, net_clearances=None, cancel_check=None, after_rescue=False):
     """THE PLAN GIVES WAY TO A NET ITS ROUTES WALL IN (KICAD_PLAN_TOGETHER).
 
     The routes the run's plan kept are laid first and no lap of the run rips one (plan_together.KEPT): the plan is one
@@ -2526,15 +2651,35 @@ def plan_gives_way(state, single_ended_nets, net_clearances=None, cancel_check=N
     clearance of its own is never planned -- whose way they take then has none, and ships open where the run without
     the plan joined it. Measured: a USB connector's supply pad walled in by one planned track of the data pair.
 
-    So, once the run's loop is done and before the rescue narrows anything, each net still open -- but a net with a
+    So, once the run's loop is done, each net still open -- but a net with a
     pour, which the plane finalize joins by its pour after this pass -- is asked with the planned routes near each of
     its gaps taken off the board (_give_way_net): where every gap has a way at the run's own grid and sizes, the
     planned nets those ways cross are taken up whole, the ways laid, and the nets taken up planned again together
     round them, once, as the run's plan made them. A NET IS JOINED WHOLE OR NOT AT ALL: moved for a net that stays
-    open, the planned routes only cost the later steps ground, so such a net is left as it was (and the plan is not
-    asked again for it). A net joined whole keeps its ways as a route of the plan, which no lap rips and no later
-    exchange takes up. -> a summary {'asked', 'recovered', 'left', 'moved'}, or None when the run's plan kept no
-    route."""
+    open, the planned routes only cost the later steps ground, so such a net is left as it was. A net joined whole keeps its ways as a route of the plan, which no lap rips and no later
+    exchange takes up.
+
+    A NET THE PLAN LAID ONLY IN PART IS OPEN LIKE ANY OTHER (plan_together: a signal of many pads, kept as far as a
+    free way reached), and it is asked -- though it is a net of the plan, and its part is held as the planned routes
+    are. The part laid STAYS: it is the net's own copper, so it walls in none of its pads and is where their ways
+    end; taken up, every pad it joins would be one gap more to close, and one more to fail on. Read as planned and
+    passed over, the last pad of a termination rail of thirty shipped open with one planned track before it, and
+    nothing in the log said the rail had not been asked. So every net still open that is not asked is NAMED, with the
+    reason.
+
+    ASKED TWICE (route.py), by one rule: OTHER NETS ARE MOVED EARLY ONLY FOR WHAT THE RESCUE CANNOT GIVE WITHOUT A LOSS.
+    Before the rescue the nets with a width of their own above the run's track are asked: the rescue joins them too,
+    but narrowed. Every other net has nothing to lose there -- the rescue joins its gaps at a finer grid, most of them
+    with no route moved -- so it is asked after the rescue (`after_rescue`), with every other net still open then: only
+    the pads a planned route walls in are left, and only for those does a net give way. Measured, a rail of thirty
+    pads with three gaps, two of them the rescue's: asked before it, five planned nets gave way; asked after it, one.
+    (A gap with no way at the run's own grid refused such a net whole, too, until the rescue had joined it.) After the
+    rescue a gap with no way on the run's grid is asked on the rescue's finer one as well: that the finer grid alone
+    does not join it, the rescue has shown by then. The rescue's own exchange (_exchange_gap) moves a planned route
+    too, but never one of a net the bus step routed; this pass may, for it takes only copper this run laid.
+
+    -> a summary {'asked', 'recovered', 'left', 'moved', 'not_asked': {name: reason}}, or None when the run's plan
+    kept no route it could take up."""
     import plan_together as PT
     from pcb_modification import add_route_to_pcb_data
     from protected_nets import protect_planned
@@ -2543,9 +2688,12 @@ def plan_gives_way(state, single_ended_nets, net_clearances=None, cancel_check=N
     if not PT.KEPT:
         return None
     ncl = net_clearances if net_clearances is not None else (config.net_clearances or {})
-    # (the nets this pass gave a way: their tracks join the plan -- no lap rips them -- but stand as found: none is
-    # taken up again for a later net, and a supply net among them is no net the plan can route at all)
-    rippers = set()
+    # (the nets this pass gave a way, at either of its asks: their tracks join the plan -- no lap rips them -- but stand
+    # as found: none is taken up again for a later net, and a supply net among them is no net the plan can route at all)
+    rippers = getattr(state, 'plan_gave_way_to', None)
+    if rippers is None:
+        rippers = state.plan_gave_way_to = set()
+    head = 'Plan gives way' + (', asked again after the rescue' if after_rescue else '')
 
     def _planned():
         """the planned nets a re-plan may take up: kept by the plan (KEPT, with a result of this run), routable by it
@@ -2555,18 +2703,43 @@ def plan_gives_way(state, single_ended_nets, net_clearances=None, cancel_check=N
                 and n not in rippers]
         return sorted(PT.plannable_ids(pcb_data, config, kept, ncl))
 
-    planned = _planned()
-    if not any(sum(_plan_copper(state, n), []) for n in planned):
-        # (no planned route of this run to take up: a later lap's, whose planned routes are copper it was handed)
-        return None
     t0 = time.time()
-    summary = {'asked': 0, 'recovered': [], 'left': [], 'moved': {}}
+    summary = {'asked': 0, 'recovered': [], 'left': [], 'moved': {}, 'not_asked': {}}
     # (a net with a pour is the plane finalize's, which joins its pads by the pour after this pass: moved for it here,
     # the planned routes took ground that finalize then needed -- measured, a supply net and the ground pour "improved"
     # here, both shipped open where the run without this pass joined them)
     poured = {z.net_id for z in (getattr(pcb_data, 'zones', None) or ())}
-    cands = [(nm, nid, kind) for nm, nid, kind in rescue_candidates(pcb_data, routed, single_ended_nets)
-             if nid not in set(planned) and nid not in poured]
+    # (the planned nets with a route of this run to take up: none in a later lap, whose planned routes are copper it was
+    # handed. A net's own route is none of them: a net the plan laid in part is one of its own planned nets)
+    routes = {n for n in _planned() if any(_plan_copper(state, n))}
+
+    def _taps():
+        """the supply pads' vias of the run's plan (KICAD_PLAN_TAPS) a gap may take up: those on the board as the plan
+        laid them -- what this pass laid in the place of one it took up stands"""
+        on = {id(o) for o in pcb_data.segments} | {id(o) for o in pcb_data.vias}
+        return [t for t in getattr(config, '_planned_taps', None) or ()
+                if all(id(o) in on for o in list(t['new_segments']) + list(t['new_vias']))]
+
+    supply = bool(_taps())
+
+    def _asked_width(net_id):
+        return max(config.get_net_track_width(net_id, layer) for layer in config.layers)
+
+    cands = []
+    for net_name, net_id, kind in rescue_candidates(pcb_data, routed, single_ended_nets):
+        why = ('it has a pour, and the plane finalize joins it by that' if net_id in poured else
+               'no route of the plan laid in this run to take up for it' if not (supply or routes - {net_id}) else
+               'no width of its own to lose in the rescue, so it is asked after it'
+               if not after_rescue and _asked_width(net_id) <= config.track_width + 1e-9 else None)
+        if why is None:
+            cands.append((net_name, net_id, kind))
+        elif _net_component_info(pcb_data, net_id)[0] > 1:
+            summary['not_asked'][net_name] = why
+    for why in sorted(set(summary['not_asked'].values())):
+        names = [nm for nm, w in summary['not_asked'].items() if w == why]
+        print(f"{head}: {len(names)} open net(s) not asked -- {why}: {', '.join(names)}", flush=True)
+    if not routes and not supply:
+        return None
     for net_name, net_id, kind in cands:
         if cancel_check and cancel_check():
             break
@@ -2574,7 +2747,8 @@ def plan_gives_way(state, single_ended_nets, net_clearances=None, cancel_check=N
         if num0 <= 1:
             continue
         summary['asked'] += 1
-        ways, moved, rejoined, why = _give_way_net(state, net_id, ncl, [n for n in _planned() if n != net_id])
+        ways, moved, rejoined, why = _give_way_net(state, net_id, ncl, [n for n in _planned() if n != net_id], _taps(),
+                                                   fine=after_rescue)
         if ways is None:
             summary['left'].append(net_name)
             print(f"  Plan gives way to {net_name}: not joined -- {why}", flush=True)
@@ -2585,12 +2759,14 @@ def plan_gives_way(state, single_ended_nets, net_clearances=None, cancel_check=N
             refresh_net_obstacles(getattr(state, 'working_obstacles', None),
                                   getattr(state, 'net_obstacles_cache', None), pcb_data, config, [net_id])
         num = _net_component_info(pcb_data, net_id)[0]
+        drawn = [s.width for r in ways for s in r['new_segments']]
         print(f"  Plan gives way to {net_name}: {len(ways)} gap(s) joined ({num0} -> {num} part(s)); planned again "
-              + ', '.join(f"{pcb_data.nets[n].name} ({len(t)} piece(s) taken, {len(l)} laid)"
-                          for n, (t, l) in moved.items()), flush=True)
+              + ', '.join(f"{what} ({len(t)} piece(s) taken, {len(l)} laid)" for _n, what, t, l in moved)
+              + (f"; drawn {min(drawn):.2f} to {max(drawn):.2f} mm wide, {_asked_width(net_id):.2f} asked"
+                 if drawn and _asked_width(net_id) > config.track_width + 1e-9 else ''), flush=True)
         _note_rungs(pcb_data, config, rejoined, 'plan gives way: a planned route taken up joined again')
-        for n, (t, l) in moved.items():
-            summary['moved'].setdefault(net_name, []).append(pcb_data.nets[n].name)
+        for n, what, t, l in moved:
+            summary['moved'].setdefault(net_name, []).append(what)
             record_net_event(state, n, "plan_gave_way", {"for_net": net_name, "taken": len(t), "laid": len(l)})
         merged = {'net_name': net_name, 'net_id': net_id,
                   'new_segments': [s for r in ways for s in r['new_segments']],
@@ -2626,7 +2802,7 @@ def plan_gives_way(state, single_ended_nets, net_clearances=None, cancel_check=N
                                                               "components_before": num0, "components_after": num})
         summary['recovered'].append(net_name)
     if summary['asked']:
-        print(f"Plan gives way: {summary['asked']} open net(s) asked with the planned routes near them taken up: "
+        print(f"{head}: {summary['asked']} open net(s) asked with the planned routes near them taken up: "
               f"{len(summary['recovered'])} joined whole"
               + (f" ({', '.join(summary['recovered'])})" if summary['recovered'] else '')
               + ("; planned again: " + '; '.join(f"{k}: {', '.join(v)}" for k, v in summary['moved'].items())
