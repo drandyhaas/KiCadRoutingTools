@@ -376,6 +376,7 @@ RESCUE_EXCHANGE_WINDOW = 1.5      # mm past a failed gap's box: the other nets'
 # sub-runs. A board whose leftovers cannot be moved spends them on searches
 # that keep nothing; these stop that spending, not the kept moves.
 STRANDED_LAP_NOT_KEPT_BUDGET = 3  # stranded-pad unit lap: units not kept, then stop
+SHOVE_NOT_CLOSED_BUDGET = 8       # shove escape: pads with no way found, then stop
 EXCHANGE_NOT_KEPT_BUDGET = 8      # rescue exchange: pocket asks not kept, then
                                   # no more pockets (the whole box is always asked)
 EXCHANGE_MAX_NETS = 8             # rescue exchange: ask pockets only when no end of

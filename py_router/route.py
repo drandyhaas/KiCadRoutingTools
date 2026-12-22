@@ -1469,6 +1469,250 @@ def _stranded_pad_lap(output_file, rk, filter_names, project_from=None):
     return closed
 
 
+def _shove_rules(pcb, config, project_from=None):
+    """shove_escape.Rules of this board: every limit from the run's one rules
+    resolver, a net's own minimum where the board gives it one."""
+    import shove_escape as _sh
+    from design_rules import board_min_clearance_cached
+    from obstacle_map import resolve_hole_clearance
+    layers = list(pcb.board_info.copper_layers)
+    used = [l for l in layers if l in set(config.layers or layers)]
+    cache = {}
+
+    def _pair(a, b, layer):
+        key = (min(a, b), max(a, b), layer)
+        if key not in cache:
+            cache[key] = config.pair_clearance(a, b, layers[layer],
+                                               kind='track')
+        return cache[key]
+
+    r = _sh.Rules(
+        clearance=max(config.clearance, board_min_clearance_cached(pcb) or 0.0),
+        track_min=config.track_width, via_size=config.via_size,
+        via_drill=config.via_drill,
+        hole_clearance=resolve_hole_clearance(pcb, config,
+                                              pcb_file=project_from),
+        hole_to_hole=config.hole_to_hole_clearance,
+        edge_clearance=max(config.board_edge_clearance,
+                           _edge_for_project(config)) or config.clearance,
+        pair=_pair,
+        route_layers=frozenset(layers.index(l) for l in used))
+    for i in pcb.nets:
+        wide = max(config.get_net_track_width(i, l) for l in used)
+        per = [config.rule_floors(i, l) for l in used]
+        w = max(f.get('track_width', 0.0) for f in per)
+        r.track_min_of[i] = w or wide
+        r.track_of[i] = max(wide, r.track_min_of[i])
+        size, drill = config.net_via(i)
+        d = max(f.get('via_drill', 0.0) for f in per) or drill
+        s = max(f.get('via_diameter', 0.0) for f in per)
+        ring = max(f.get('annular', 0.0) for f in per)
+        ring = max(ring, (config.rules.board_min.get('min_via_annular_width',
+                                                     0.0)
+                          if getattr(config, 'rules', None) is not None
+                          else 0.0))
+        r.via_min_of[i] = (max(s, d + 2 * ring) if s else max(size, d), d)
+        r.via_of[i] = (size, drill)
+    return r
+
+
+def _shove_escape_stage(output_file, config, project_from=None):
+    """Join the pads still open on the routed board `output_file` by moving
+    the pieces of other nets' tracks that wall them in (shove_escape). Signal
+    pads come from the net grade, pour pads from KiCad's exact fill (without
+    one the pour nets are left alone). Works on a copy; the copy replaces the
+    board only when every net it says it closed grades closed, no net grades
+    newly broken or worse, no pour net loses a pad and the board's DRC finds
+    nothing it did not find before. A pad whose join is blamed for a failure
+    of that check is left out and the rest tried again. Returns the nets
+    closed (0 = board untouched). KICAD_SHOVE_ESCAPE=0 disables it."""
+    import glob as _glob
+    import shutil
+    import time as _time
+    from collections import Counter
+    import numpy as _np
+    import pair_exchange as _px
+    if not _px.opt_in() or os.environ.get('KICAD_SHOVE_ESCAPE', '1') == '0':
+        return 0          # (--escalation board only, #2244)
+    if not output_file.endswith('.kicad_pcb'):
+        return 0
+    import protected_nets as _pn
+    import shove_escape as _sh
+    from check_drc import run_drc
+    from improvement_gate import grade_nets as _grade
+    from kicad_writer import add_tracks_and_vias_to_pcb
+    tmp = output_file[:-len('.kicad_pcb')] + '.shove.kicad_pcb'
+    t0 = _time.time()
+
+    def _open(path):
+        """(pcb, {net id: [(x, y)] open pads}, {pour id: [(layer, poly)] of
+        its main body})."""
+        pcb = parse_kicad_pcb(path)
+        pour = {z.net_id for z in pour_zones(pcb.zones)}
+        g = _grade(pcb, [i for i in (pcb.pads_by_net or {})
+                         if i and i not in pour])
+        bad = {i: [(fp['x'], fp['y']) for fp in r['failed_pads']]
+               for i, r in g.items() if r['broken']}
+        isl = None
+        if pour and len(pcb.board_info.board_outlines or []) < 2:
+            try:
+                import kicad_exact_fill as _kef
+                isl = _kef.refill_islands(path, project_from=project_from)
+            except Exception:                                    # noqa: BLE001
+                isl = None
+        fills = {}
+        if isl is not None:
+            li = {l: k for k, l in enumerate(pcb.board_info.copper_layers)}
+            for i in sorted(pour):
+                nm = pcb.nets[i].name if i in pcb.nets else None
+                mine = [(l, p) for (n, l), ps in isl.items() if n == nm
+                        for p in ps]
+                cl = [c for c in _kef.exact_clusters(pcb, i, mine)
+                      if c['pads']]
+                if len(cl) > 1:
+                    cl.sort(key=lambda c: -len(c['pads']))
+                    bad[i] = [(p.global_x, p.global_y) for c in cl[1:]
+                              for p in c['pads']]
+                # What a lost pad must reach: the islands of the pour's main
+                # body, never one only lost pads (or nothing) stand on.
+                fills[i] = [(li[mine[k][0]], _np.asarray(mine[k][1], float))
+                            for k in (cl[0]['islands'] if cl else ())
+                            if mine[k][0] in li]
+        return pcb, bad, fills
+
+    def _drc(path, pcb, rules):
+        rows = run_drc(path, clearance=rules.clearance, quiet=True,
+                       print_summary=False, clearance_margin=0.0,
+                       hole_to_hole_clearance=rules.hole_to_hole,
+                       board_edge_clearance=rules.edge_clearance,
+                       hole_clearance=rules.hole_clearance,
+                       min_track_width=min(rules.track_min_of.values()),
+                       min_via_diameter=min(v[0] for v in
+                                            rules.via_min_of.values()),
+                       min_via_drill=min(v[1] for v in
+                                         rules.via_min_of.values()),
+                       pcb_data=pcb)
+        return Counter((r.get('type'),) + tuple(sorted(
+            str(r.get(k)) for k in ('net1', 'net2') if r.get(k)))
+            for r in rows)
+
+    def _clean_tmp():
+        for f in _glob.glob(_glob.escape(tmp[:-len('.kicad_pcb')]) + '.*'):
+            try:
+                os.remove(f)
+            except OSError:
+                pass
+
+    try:
+        pcb, bad, fills = _open(output_file)
+        if not bad:
+            return 0
+        names = {i: n.name for i, n in pcb.nets.items()}
+        held = (set(_pn.hands_off_names(pcb))
+                | set(_pn.protection_map(pcb, project_from)))
+        hold = {i for i, n in names.items() if n in held}
+        rules = _shove_rules(pcb, config, project_from)
+        jobs = [(i, x, y) for i in sorted(bad, key=lambda i: (
+            i not in fills, names.get(i, ''))) for x, y in bad[i]
+            if i not in hold]
+        print(f"  Shove escape: {len(jobs)} open pad(s) on "
+              f"{len({j[0] for j in jobs})} net(s): "
+              f"{', '.join(sorted({names[j[0]] for j in jobs}))}")
+        before = None
+        dropped = set()
+        for _pass in range(3):
+            bd = _sh.Board(pcb, rules, fills, hold)
+            won, spent = {}, 0
+            for job in jobs:
+                if job in dropped:
+                    continue
+                if spent >= defaults.SHOVE_NOT_CLOSED_BUDGET:
+                    print(f"  Shove escape: {spent} pads found no way, the "
+                          f"budget -- the rest left as they are")
+                    break
+                i, x, y = job
+                pad = min((q for q in bd.pads if q.net == i), default=None,
+                          key=lambda q: (q.x - x) ** 2 + (q.y - y) ** 2)
+                if pad is None:
+                    continue
+                if _sh._joined(bd, i, [pad]):   # an earlier join took it in
+                    continue
+                if _sh.close(bd, i, [pad], lambda n: names.get(n, str(n))):
+                    won[job] = [i] + bd.moved
+                else:
+                    spent += 1
+                    dropped.add(job)
+            if not won:
+                return 0
+            gone_s, gone_v, new_s, new_v = _sh.changes(bd)
+            _stage_lap_board(output_file, tmp)
+            loose = []
+            n_s, n_v = _strip_written_copper(tmp, gone_s, gone_v, names,
+                                             unmatched_out=loose)
+            if loose or (n_s, n_v) != (len(gone_s), len(gone_v)):
+                print(f"  Shove escape: not kept (the file has {n_s}/"
+                      f"{len(gone_s)} of the tracks and {n_v}/{len(gone_v)} "
+                      f"of the vias to take out); board unchanged")
+                return 0
+            cu = pcb.board_info.copper_layers
+            add_tracks_and_vias_to_pcb(
+                tmp, tmp,
+                [dict(start=(s.x1, s.y1), end=(s.x2, s.y2), width=s.w,
+                      layer=bd.layers[s.layer], net_id=s.net) for s in new_s],
+                [dict(x=v.x, y=v.y, size=v.size, drill=v.drill,
+                      layers=[cu[0], cu[-1]], net_id=v.net) for v in new_v],
+                net_id_to_name=names)
+            if before is None:
+                before = _drc(output_file, pcb, rules)
+            pcb_a, bad_a, fills_a = _open(tmp)
+            blame, why = set(), []
+            if set(fills_a) != set(fills):
+                print("  Shove escape: not kept (no exact fill of the "
+                      "result); board unchanged")
+                return 0
+            for i, pads in bad_a.items():
+                if len(pads) > len(bad.get(i, ())):
+                    blame.add(i)
+                    why.append(f"{names.get(i)} worse")
+            for job in won:
+                if job[1:] in bad_a.get(job[0], ()):
+                    blame.add(job[0])
+                    why.append(f"{names.get(job[0])} still open")
+            for key, n in (_drc(tmp, pcb_a, rules) - before).items():
+                blame |= {i for i, nm in names.items() if nm in key[1:]}
+                why.append(f"{n} new {' '.join(key)}")
+            if not why:
+                shutil.copyfile(tmp, output_file)
+                closed = [i for i in bad if i not in bad_a]
+                tlo = getattr(batch_route, '_targets_left_open', None)
+                for i in closed:
+                    if tlo:
+                        tlo.pop(names.get(i), None)
+                print(f"  Shove escape: kept -- {len(won)} pad(s) joined, "
+                      f"{len(closed)} net(s) closed, open pads "
+                      f"{sum(map(len, bad.values()))} -> "
+                      f"{sum(map(len, bad_a.values()))}, no new DRC finding; "
+                      f"{len(gone_s)} track(s)/{len(gone_v)} via(s) out, "
+                      f"{len(new_s)}/{len(new_v)} in, "
+                      f"{_time.time() - t0:.1f} s")
+                return len(closed)
+            out = {job for job, nets in won.items() if blame & set(nets)}
+            print(f"  Shove escape: pass {_pass + 1} not kept "
+                  f"({'; '.join(why[:6])}); "
+                  + (f"again without {len(out)} of {len(won)} pad(s)"
+                     if out and len(out) < len(won) else "board unchanged"))
+            if not out or len(out) == len(won):
+                return 0
+            dropped |= out
+        return 0
+    except Exception as e:  # the stage is optional; the board stays
+        print(f"  Shove escape: stopped ({type(e).__name__}: {e}); board "
+              f"unchanged")
+        return 0
+    finally:
+        _clean_tmp()
+
+
 def _stage_lap_board(src, dst):
     """Copy the board ``src`` to ``dst`` with its sibling project files.
 
@@ -10403,6 +10647,19 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         except Exception as _e:
             _RECONCILE_RAISED[0] = True
             print(f"{RED}  final reconciliation pass failed: {_e}{RESET}")
+
+    # Shove escape: the pads still open, each joined by moving the pieces of
+    # its neighbours' tracks in the way (opt-in: --escalation board only,
+    # #2244).
+    if (final_reconcile and output_file and not return_results
+            and not skip_routing and not _ckpt_stop and not quick):
+        import pair_exchange as _pxs2244
+        if _pxs2244.opt_in():
+            _nsh = _shove_escape_stage(output_file, config,
+                                       project_from=input_file)
+            if _nsh:
+                successful += _nsh
+                failed = max(0, failed - _nsh)
 
     _fin_snapshot('before_reaudit')
 
