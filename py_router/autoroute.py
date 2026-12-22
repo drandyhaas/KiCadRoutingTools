@@ -1851,9 +1851,11 @@ def spread_pours(ch, a, out, pour):
     grounds = set(a.get('grounds') or ())
     own = [n for n, l in base if l == rail and n not in grounds]
     dominant = own[0] if own else None
+    # (a stack with two inner layers no plane takes keeps both for the tracks: one rail layer)
+    spares = spare_pour_layers(len(layers), at) if len(layers) - 2 - len(at) > 2 else []
     got = rail_search(ch, dict(
         rails=own + fresh, background=dominant, rail_layer=rail, planes=[layers[i] for i in at],
-        spares=[layers[i] for i in spare_pour_layers(len(layers), at)], grounds=[p for p in base if p[0] in grounds],
+        spares=[layers[i] for i in spares], grounds=[p for p in base if p[0] in grounds],
         track=a['track'], clearance=a['clearance'], via=a['via'],
         array_vias=field_vias([], None, a['parts'], a['via'], a['fine_via']), arguments=pour_args(a)))
     on, whole = (got['on'], list(got['whole'])) if got else ({}, [])
