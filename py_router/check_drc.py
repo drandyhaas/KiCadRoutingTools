@@ -3937,7 +3937,8 @@ def hole_rule_refusal(pcb_data, dr, segments=(), vias=()):
     rows a candidate is in -- so a generator that does not place on the
     obstacle map refuses what this checker would report (#1853). ``dr`` is
     the board's `design_rules.DesignRules` (a step's ``config.rules``). Free
-    without a hole_clearance rule."""
+    without a hole_clearance rule. The board includes copper in flight
+    (`plane_pad_tap.copper_with_inflight`)."""
     segments, vias = list(segments), list(vias)
     if dr is None or not (segments or vias):
         return ''
@@ -3957,10 +3958,12 @@ def hole_rule_refusal(pcb_data, dr, segments=(), vias=()):
     def _near(ax0, ay0, ax1, ay1):
         return not (ax1 < x0 or ax0 > x1 or ay1 < y0 or ay0 > y1)
 
-    near_vias = [v for v in pcb_data.vias
+    from plane_pad_tap import copper_with_inflight
+    board_segs, board_vias = copper_with_inflight(pcb_data)
+    near_vias = [v for v in board_vias
                  if _near(v.x - v.size / 2.0, v.y - v.size / 2.0,
                           v.x + v.size / 2.0, v.y + v.size / 2.0)]
-    near_segs = [s for s in pcb_data.segments
+    near_segs = [s for s in board_segs
                  if _near(min(s.start_x, s.end_x) - (s.width or 0.0) / 2.0,
                           min(s.start_y, s.end_y) - (s.width or 0.0) / 2.0,
                           max(s.start_x, s.end_x) + (s.width or 0.0) / 2.0,

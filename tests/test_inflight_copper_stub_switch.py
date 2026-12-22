@@ -19,6 +19,7 @@ for _p in (_ROOT, os.path.join(_ROOT, 'py_router'), os.path.join(_ROOT, 'py_tool
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+from design_rules import DesignRules, parse_dru  # noqa: E402
 from kicad_parser import Segment, Via  # noqa: E402
 from plane_pad_tap import push_inflight_copper, pop_inflight_copper  # noqa: E402
 from layer_swap_optimization import _bare_pad_pair_vias_fit  # noqa: E402
@@ -119,9 +120,33 @@ def hostile_rules():
               (barrel, pair, switched) == (fits,) * 3, (barrel, pair, switched))
 
 
+def hole_rule():
+    print("4. a .kicad_dru hole_clearance rule (#1853) reads the pending copper too")
+    # track edge to the pad via's 0.2 drill: 0.575 - 0.1 - 0.1 = 0.375 mm
+    for least, fits in ((0.3, True), (0.5, False)):
+        rules = DesignRules(copper_layers=['F.Cu', 'B.Cu'])
+        rules.rules = parse_dru(f'(version 1)\n(rule "holes"\n  (constraint hole_clearance '
+                                f'(min {least}mm)))\n')[0]
+        for how in ("committed", "in flight"):
+            pcb, cfg, _ = _board(via_offset=0)
+            cfg.rules = rules
+            new_via = Via(x=PX, y=PY, size=0.45, drill=0.2,
+                          layers=['F.Cu', 'B.Cu'], net_id=NET)
+            if how == "committed":
+                pcb.segments.append(track(PY - 0.575))
+            else:
+                push_inflight_copper(pcb, [track(PY - 0.575)], [])
+            pair = _bare_pad_pair_vias_fit(pcb, [new_via], cfg)[0]
+            switched = switch(pcb, cfg) is not None
+            check(f"rule {least}: 0.375 mm to the {how} track "
+                  f"{'fits' if fits else 'is refused'}",
+                  (pair, switched) == (fits,) * 2, (pair, switched))
+
+
 if __name__ == '__main__':
     whole_switch()
     each_reader()
     hostile_rules()
+    hole_rule()
     print(f"\n{len(failures)} failure(s)" if failures else "\nALL PASS")
     sys.exit(1 if failures else 0)
