@@ -14,6 +14,10 @@ the writeback records what was routed -- but it never records less than the clea
    steps' own map: taps, stitching, last-resort vias): the nearest free via centre leaves the drill at the rule.
    Controls: with a rule of next to nothing each leaves it nearer (the fault); a pad with no override has the same
    cells either way, at the run's clearance and at a rung's; so has a via whose ring is as wide as the rule.
+4. The writeback's measure (fix_kicad_drc_settings.step_copper_to_hole): between the run's clearance and the declared
+   rule a hole may stand, and the shipped rule is then the distance. A via whose copper stood nearer such a pad than the
+   run's clearance was left out as a copper violation, which it is not: the declared rule was shipped and KiCad failed
+   the board on it. Controls: nearer than the pad's own clearance, or a pad with no override, it is left out.
 """
 import contextlib
 import io
@@ -149,11 +153,33 @@ def t_maps():
               _cells(where, override, _cfg((0.45, 0.2))) == _cells(where, override, _cfg((0.45, 0.2), NIL)))
 
 
+def t_writeback():
+    print('4. the writeback')
+    from fix_kicad_drc_settings import held_hole_clearance, step_copper_to_hole
+    from synth import make_pcb, make_via
+    from types import SimpleNamespace
+
+    def measured(own, gap):
+        """what the step's one via, its copper `gap` off the pad, makes of a declared rule of 0.25 at clearance 0.2"""
+        pad = make_pad(1, 10.0, 10.0, size_x=0.3, size_y=0.3)
+        pad.local_clearance = own
+        via = make_via(10.0 + 0.15 + gap + 0.225, 10.0, net_id=2, size=0.45, drill=0.3)
+        pcb = make_pcb(footprints={'U1': SimpleNamespace(reference='U1', pads=[pad])}, vias=[via])
+        return held_hole_clearance(0.25, 0.2, step_copper_to_hole(pcb, [], [via], 0.25, 0.2))
+    for what, own, gap, want in (('an override of 0.1, the hole 0.23 off: 0.23', 0.1, 0.155, 0.23),
+                                 ('the hole at the rule: the rule', 0.1, 0.175, 0.25),
+                                 ('nearer than the override: a copper violation, the rule', 0.1, 0.09, 0.25),
+                                 ('no override: a copper violation, the rule', 0.0, 0.155, 0.25)):
+        got = measured(own, gap)
+        check(what, abs(got - want) < 1e-6, got)
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix='via_hole_override_') as tmp:
         t_value()
         t_install(tmp)
         t_maps()
+        t_writeback()
     print(f'\n{len(FAILS)} failure(s)' if FAILS else '\nPASS')
     return 1 if FAILS else 0
 
