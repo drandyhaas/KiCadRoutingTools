@@ -341,6 +341,29 @@ def _bus_usage(ns, cwd):
         parts = str(spec).split(':')
         if len(parts) != 2 or not parts[0] or not parts[1]:
             return f"--bus {spec!r}: SRC:DEST"
+    if (getattr(ns, 'ends_only', False) or getattr(ns, 'group_from', None)) and ns.src is not None:
+        return "--ends-only and --group-from are the group path's: not with --src"
+    return None
+
+
+def _bus_group_from(ns, cwd):
+    """route_bus.py's --group-from: each SRC=DIR, DIR an existing group directory where the command ran"""
+    for g_ in getattr(ns, 'group_from', None) or ():
+        s_, sep_, d_ = str(g_).partition('=')
+        if not sep_ or not s_ or (_can_see(cwd) and not os.path.isdir(_at(cwd, d_))):
+            return f'--group-from {g_}: SRC=DIR, DIR an existing group directory'
+    return None
+
+
+def _bus_caps_from(ns, cwd):
+    """route_bus.py's --caps-from: each SRC=DIR, DIR an existing group directory where the command ran; with
+    --ends-only alone"""
+    for g_ in getattr(ns, 'caps_from', None) or ():
+        s_, sep_, d_ = str(g_).partition('=')
+        if not sep_ or not s_ or (_can_see(cwd) and not os.path.isdir(_at(cwd, d_))):
+            return f'--caps-from {g_}: SRC=DIR, DIR an existing group directory'
+    if getattr(ns, 'caps_from', None) and not getattr(ns, 'ends_only', False):
+        return "--caps-from is --ends-only's"
     return None
 
 
@@ -376,7 +399,7 @@ POST_PARSE = {
     'place_fanout_clearance.py': (_cap_clearance_not_finite,
                                   _cap_intent_unreadable,
                                   _fab_overrides_missing),
-    'route_bus.py': (_bus_usage, _bus_round_edits_missing),
+    'route_bus.py': (_bus_usage, _bus_round_edits_missing, _bus_group_from, _bus_caps_from),
     'qfn_lattice.py': (_lattice_files,),
 }
 
@@ -517,6 +540,10 @@ REFUSAL_SITES = {
         'except ValueError from parse_bus': ('argv', '_bus_usage'),
         'if not os.path.isfile(a.round_edits)': ('file', '_bus_round_edits_missing'),
         'if bad': ('board', "the board's parts and arrays (bus_usage_errors)"),
+        '--group-from ': ('file', '_bus_group_from'),
+        '--caps-from ': ('file', '_bus_caps_from'),
+        "--caps-from is --ends-only's": ('argv', '_bus_caps_from'),
+        '--ends-only and --group-from are the gro': ('argv', '_bus_usage'),
     },
     'qfn_lattice.py': {
         'the input and the output are .kicad_pcb ': ('argv', '_lattice_files'),

@@ -30,13 +30,40 @@ congestion before the router starts:
                    plane next to every signal layer (In1+In2 on 4 layers,
                    In1+In4 on 6, In1+In3+In6 on 8): GND, then the dominant
                    rail, then GND again; a rail with balls on two ball arrays
-                   a region of the dominant rail's layer (shared_rails);
+                   a region of the dominant rail's layer (shared_rails). On a
+                   stack with an inner layer no plane takes, any other net not
+                   a ground with five balls or more on the ball arrays
+                   (clustered_nets) is a region of that rail's layer too, and
+                   only the nets of the balls it leaves unserved go on the
+                   inner layers no plane takes but one, as LOCAL pours round
+                   their own pads (route_planes --local-layers): those that
+                   interleave least together, one net moved at a time while
+                   the balls served rise; each stage only for five balls more,
+                   judged by outlines that read rule areas (spread_pours);
                    GND on B.Cu on 2-layer boards;
                    poured first, and signals kept off the inner planes
                    until the route step's later passes. A pour the board
                    already has of that net on that layer, covering half the
                    board or more, is kept as drawn (its holes, its setback
                    from the edge); a smaller one is redrawn to the full pour
+  2'. planes       with the bus step, on a layer several nets share: the bus
+      reshaped     step's own supply test (awx/plane_supply.py, no routing)
+                   read on the poured board at each rung of its ladder; a
+                   ball it leaves off its net's pour has the place a via of
+                   it stands at handed to the planes step (--via-place), the
+                   layer poured again. A round is kept only when the balls
+                   served rise (at the step's sizes, a tie a rung down) and
+                   no ball served before is lost at any rung (seed_pours)
+  2''. planes      with the bus step: its ENDS found alone on the poured
+      round the    board (route_bus --ends-only: teeth, vias at the balls,
+      ends         ways out, berths), judged by the step's real-fill audit;
+                   the planes poured again round that copper (keep-copper),
+                   seeded at the ends' vias of balls left off their pour and,
+                   where that is not enough, their nets local on a spare
+                   layer; kept only for more balls joined, the ends found
+                   again on the board kept, at most twice; the best round's
+                   ends handed to the bus step as found (--group-from)
+                   (repour_after_ends)
   2a. buses        EXPERIMENTAL, with --bus-step (routing_defaults.BUS_STEP),
                    on a board with a ball array: the buses
                    awx/route_bus.py finds at the chain's sizes (bus_plan, what
@@ -55,7 +82,13 @@ congestion before the router starts:
                    clamped. Needs ortools: without
                    it the plan says so, with how to install it, and the chain
                    runs without the step
-  3. fanout        every grid array with interior depth or fine pitch
+  2b. planes       after a kept bus step, when the step's own real-fill audit
+      again        (its summary) leaves a ball of a net sharing a layer cut
+                   off or on no pour: the planes poured once more round the
+                   step's copper (--keep-copper, the planes and places of the
+                   first pour), kept only when the same audit then joins more
+                   balls and loses none it joined (repour_after_bus)
+  3. fanout       every grid array with interior depth or fine pitch
                    (bga_fanout) and every fine-pitch four-sided perimeter
                    package (qfn_fanout), and every dense mezzanine (a
                    CM4/CM5's 200+ pads at 0.4 mm, qfn_fanout under the
@@ -607,6 +640,75 @@ def shared_rails(pcb, rails, census):
     return out
 
 
+#: A net with this many balls on the board's ball arrays is one whose balls
+#: tracks would have to join through the arrays, on one array or several:
+#: the count shared_rails asks of a rail on two (clustered_nets). The same
+#: count of balls more makes a spare layer worth giving to pours
+#: (spread_pours).
+CLUSTER_BALLS = SHARED_RAIL_BALLS
+
+
+def clustered_nets(pcb, census, skip=()):
+    """The nets the planes step may pour on the inner layers no plane takes
+    (spread_pours): each with CLUSTER_BALLS or more balls on the board's
+    ball arrays (CENSUS's 'bga' parts), on one array or several, the largest
+    first. A pour is for where many pads of one net stand close together,
+    whatever the net is called: joined by tracks, such a net's balls each
+    need a way out of their array, among the signal balls that need the same
+    room; a pour beneath them joins them all, each by the via under it, with
+    no track. A core's second rail, an I/O bank's supply, a supply no name
+    or pin type reads are such nets. SKIP names the nets already poured on a
+    plane's layer (the grounds, the dominant rail, shared_rails'); a net of a
+    ball or two on each array is joined by a track, and is not one."""
+    from collections import Counter
+    from list_nets import power_net_order
+    arrays = {ref for ref, (tool, _p, _w) in census.items() if tool == 'bga'}
+    out = []
+    for net in pcb.nets.values():
+        name = net.name
+        if not name or name in skip or name.lower().startswith('unconnected-'):
+            continue
+        on = Counter(p.component_ref for p in net.pads if p.component_ref in arrays)
+        if sum(on.values()) >= CLUSTER_BALLS:
+            out.append((name, len(net.pads)))
+    return [n for n, _ in sorted(out, key=power_net_order)]
+
+
+#: Two pads of different nets nearer than this many pitches of the array they
+#: stand under contend for the same copper beneath them: a via stands half a
+#: pitch off its ball along a diagonal, and a pour needs that place and the
+#: ball's own, so pads a pitch and a half apart each want what lies between.
+POUR_REACH_PITCHES = 1.5
+
+
+def _array_anchors(pcb, census, nets):
+    """{net: [(x, y, reach)]}: the pads of each of NETS (names) under the
+    board's ball arrays -- an array's own balls and every other part's pads
+    inside its pad box grown by the reach -- each with the reach of the array
+    it stands under (POUR_REACH_PITCHES of its pitch). These are the pads a
+    pour must lie over: a ball cannot leave its array by a track without the
+    room the signal balls need, and a capacitor under the array is joined by
+    the via beside it."""
+    boxes = []
+    for ref, (tool, pitch, _why) in census.items():
+        if tool != 'bga' or not pitch:
+            continue
+        pads = [p for p in pcb.footprints[ref].pads if p.pad_type != 'np_thru_hole']
+        if not pads:
+            continue
+        reach = POUR_REACH_PITCHES * pitch
+        boxes.append((min(p.global_x for p in pads) - reach, min(p.global_y for p in pads) - reach,
+                      max(p.global_x for p in pads) + reach, max(p.global_y for p in pads) + reach, reach))
+    out = {n: [] for n in nets}
+    for fp in pcb.footprints.values():
+        for p in fp.pads:
+            if p.net_name in out:
+                r = [b[4] for b in boxes if b[0] <= p.global_x <= b[2] and b[1] <= p.global_y <= b[3]]
+                if r:
+                    out[p.net_name].append((p.global_x, p.global_y, min(r)))
+    return out
+
+
 def rail_width_sources(pcb, names, board):
     """{name: [(why, width mm)]} for the nets of NAMES whose width the board
     asks, by each of its records and its net classes: the width a route step
@@ -658,6 +760,156 @@ def rail_width(a, name):
     (analyze's power_widths), else RAIL_WIDTH (a plan read back from an
     older JSON carries none)."""
     return (a.get('power_widths') or {}).get(name, RAIL_WIDTH)
+
+
+def pour_interleave(pcb, census, nets):
+    """{frozenset((a, b)): n} for each two of NETS: how many pads of one
+    stand within reach of a pad of the other under the ball arrays
+    (_array_anchors), counted both ways. Two nets that interleave cannot
+    both have their own copper under their pads on one layer: where their
+    pads alternate, the layer's split gives each a sliver, or one of them
+    nothing."""
+    from itertools import combinations
+    at = _array_anchors(pcb, census, nets)
+
+    def near(a, b):
+        return sum(1 for (x, y, r) in at[a]
+                   if any((x - u) ** 2 + (y - v) ** 2 <= r * r for (u, v, _r) in at[b]))
+    return {frozenset((a, b)): near(a, b) + near(b, a) for a, b in combinations(nets, 2)}
+
+
+def spare_pour_layers(n_layers, at):
+    """Indices of the inner layers that carry no plane (AT: plane_layers')
+    and may be given to the pours of clustered_nets (spread_pours), in the
+    order they are given. All of them but one: a board keeps an
+    inner signal layer, since the balls deep in an array have no way out on
+    the outer layers alone. First a layer with another such layer beside it:
+    two signal layers side by side share one pair of planes, and giving one
+    of them to pours leaves the other between two. Then the rest. Each group
+    nearest the rail layer (AT[1]) first, the lower index on a tie; the last
+    in that order is the one kept for signals."""
+    free = [i for i in range(1, n_layers - 1) if i not in at]
+    rail = at[1] if len(at) > 1 else (at[0] if at else 0)
+    paired = [i for i in free if i - 1 in free or i + 1 in free]
+    key = lambda i: (abs(i - rail), i)
+    order = sorted(paired, key=key) + sorted((i for i in free if i not in paired), key=key)
+    return order[:-1]
+
+
+#: The partitions of the poured nets among their layers are tried exhaustively
+#: up to this many; past it the nets are placed one at a time, the largest
+#: first, each on the layer where it interleaves least.
+POUR_PARTITIONS_MAX = 20000
+
+
+def pour_layering(nets, n_use, interleave):
+    """NETS (names, the largest first) on N_USE layers: [layer index] for
+    each. The assignment whose nets sharing a layer interleave least in all
+    (INTERLEAVE: pour_interleave's), every layer holding a net; among equals
+    the one that puts the fewest nets off the first layer, then the first in
+    order -- so the same board always gets the same layering."""
+    from itertools import product
+
+    def cost(assign):
+        on = {}
+        for net, k in zip(nets, assign):
+            on.setdefault(k, []).append(net)
+        return sum(interleave.get(frozenset((a, b)), 0)
+                   for group in on.values() for i, a in enumerate(group) for b in group[i + 1:])
+    n_use = max(1, min(n_use, len(nets)))
+    if n_use == 1:
+        return [0] * len(nets)
+    if n_use ** len(nets) <= POUR_PARTITIONS_MAX:
+        best = None
+        for assign in product(range(n_use), repeat=len(nets)):
+            if len(set(assign)) < n_use:
+                continue
+            key = (cost(assign), sum(1 for k in assign if k), assign)
+            if best is None or key < best:
+                best = key
+        return list(best[2])
+    assign = []
+    for i, _net in enumerate(nets):
+        left = len(nets) - i
+        need = [k for k in range(n_use) if k not in assign]
+        pick = need if len(need) >= left else range(n_use)
+        assign.append(min(pick, key=lambda k: (cost(assign + [k]), k)))
+    return assign
+
+
+def pour_coverage(board, census, nets):
+    """How well BOARD's pours, as its planes step left them, lie under the
+    balls NETS (names: the poured nets but the grounds) have on the board's
+    ball arrays: {'balls': how many, 'served': how many have their own net's
+    pour to drop a via into, 'places': the places a via can stand in its own
+    net's pour, summed over the served balls, 'unserved': [(REF.PAD, its
+    net, the net whose pour lies over it instead or None)]}. A ball is
+    served on a layer when the pour outline that fills there (the highest
+    fill priority, the smaller of two at one) is its net's at the ball, and
+    at one or more of the four places a via can stand round it (half a pitch
+    off along each diagonal) -- and no rule area forbids a pour there.
+    Outlines, as drawn: what the plan can check before any copper is laid."""
+    from kicad_parser import parse_kicad_pcb, pour_zones
+    from check_connected import point_in_polygon
+    with contextlib.redirect_stdout(sys.stderr):
+        pcb = parse_kicad_pcb(board)
+    zones = {}
+    for z in pour_zones(pcb.zones):
+        if not z.in_footprint and z.net_name and len(z.polygon) >= 3:
+            xs = [x for x, _ in z.polygon]
+            ys = [y for _, y in z.polygon]
+            zones.setdefault(z.layer, []).append(
+                ((-(z.priority or 0), (max(xs) - min(xs)) * (max(ys) - min(ys))), z.net_name, z.polygon,
+                 (min(xs), min(ys), max(xs), max(ys))))
+    for zs in zones.values():
+        zs.sort(key=lambda t: t[0])
+    # (a rule area that forbids a pour on a layer: no net's pour fills there, whatever outline covers it -- as the bus
+    # step's own test reads it, joint_escape.zone_regions)
+    banned = {}
+    for k in (getattr(pcb.board_info, 'keepouts', None) or ()):
+        poly = [tuple(q[:2]) for q in (k.get('polygon') or ())]
+        if k.get('copper_pour_allowed', True) or len(poly) < 3:
+            continue
+        ls = set(k.get('layers') or ())
+        for layer in zones:
+            if layer in ls or '*.Cu' in ls or ('F&B.Cu' in ls and layer in ('F.Cu', 'B.Cu')):
+                banned.setdefault(layer, []).append(poly)
+
+    def owner(x, y, layer):
+        if any(point_in_polygon(x, y, poly) for poly in banned.get(layer, ())):
+            return None
+        for _k, name, poly, (x0, y0, x1, y1) in zones.get(layer, ()):
+            if x0 <= x <= x1 and y0 <= y <= y1 and point_in_polygon(x, y, poly):
+                return name
+        return None
+    layers_of = {}
+    for layer, zs in zones.items():
+        for _k, name, _p, _b in zs:
+            layers_of.setdefault(name, set()).add(layer)
+    got = dict(balls=0, served=0, places=0, unserved=[])
+    for ref, (tool, pitch, _why) in sorted(census.items()):
+        if tool != 'bga' or not pitch or ref not in pcb.footprints:
+            continue
+        h = pitch / 2.0
+        for p in pcb.footprints[ref].pads:
+            if p.net_name not in nets:
+                continue
+            got['balls'] += 1
+            x, y = p.global_x, p.global_y
+            best, over = 0, None
+            for layer in sorted(layers_of.get(p.net_name, ())):
+                at = owner(x, y, layer)
+                if at != p.net_name:
+                    over = over or at
+                    continue
+                best = max(best, sum(owner(x + dx * h, y + dy * h, layer) == p.net_name
+                                     for dx in (-1, 1) for dy in (-1, 1)))
+            if best:
+                got['served'] += 1
+                got['places'] += best
+            else:
+                got['unserved'].append((f'{ref}.{p.pad_number}', p.net_name, over))
+    return got
 
 
 def bus_missing():
@@ -887,7 +1139,7 @@ def kept_pours(planes, zones, board_area, regions=()):
     all. A planned plane whose only same-net pour on its layer is a local
     fill (under PLANE_POUR_SHARE of the board) needs the full pour, and the
     step keeps all or none, so then none is kept. A planned REGION (of
-    REGIONS: a rail poured as a region of a layer, shared_rails) is a local
+    REGIONS: a net poured as a region of a layer, clustered_nets) is a local
     fill by design: any pour of it is it as drawn. ZONES are the board's own
     pours (no footprint's, no teardrop)."""
     if not board_area:
@@ -1131,6 +1383,7 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
     census = fanout_census(pcb)
     planes = []                         # [(net, layer)]
     regions = []                        # the rails poured as regions of the rail layer
+    spare = []                          # the nets the planes step may pour on the spare inner layers
     if gnd:
         if n_layers >= 4:
             at = plane_layers(n_layers)
@@ -1140,12 +1393,15 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
                 regions = shared_rails(pcb, rails[1:], census)
             planes = [(n, layers[i]) for n, i in zip(nets, at)]
             planes += [(n, layers[at[1]]) for n in regions]
+            if spare_pour_layers(n_layers, at):
+                spare = clustered_nets(pcb, census, skip={n for n, _ in gnd} | set(nets) | set(regions))
         else:
             planes.append((gnd[0][0], layers[-1]))
     # route_planes takes EXACT names: a name argparse cannot carry stays a
     # power net (passed as a pattern) instead of a plane.
     planes = [(n, l) for n, l in planes if _exact_ok(n)]
     regions = [(n, l) for n, l in planes if n in regions]
+    spare = [n for n in spare if _exact_ok(n)]
     keep = kept_pours(planes, [z for z in pour_zones(pcb.zones)
                                if not z.in_footprint and z.net_name],
                       _board_area(pcb.board_info), regions=regions)
@@ -1244,7 +1500,7 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
     # lists that name it (a diff pair goes as a pair) and reported.
     names = sorted({n.name for n in pcb.nets.values() if n.name})
     globs, unnamed = {}, []
-    for n in dict.fromkeys(plane_nets + power_nets + pairs):
+    for n in dict.fromkeys(plane_nets + power_nets + pairs + spare):
         g = _glob(n)
         if _selects_exactly(g, n, names):
             globs[n] = g
@@ -1254,8 +1510,10 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
         print(f"AUTOROUTE: no pattern selects only {', '.join(unnamed)} on this "
               f"board; left out of the power, exclusion and pair lists", flush=True)
     power_nets = [n for n in power_nets if n in globs]
+    spare = [n for n in spare if n in globs]
     # the width each route step asks of a power net: what the board asks of it
-    widths = rail_widths(pcb, power_nets, board)
+    # (a net poured on a spare layer, should the planes step pour it, too)
+    widths = rail_widths(pcb, list(dict.fromkeys(power_nets + spare)), board)
     pairs = [n for i in range(0, len(pairs) - 1, 2) for n in pairs[i:i + 2]
              if pairs[i] in globs and pairs[i + 1] in globs]
 
@@ -1265,6 +1523,7 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
                 floor_first=bool(floor_first), bus_step=bool(bus_step), size_rungs=rungs,
                 planes=planes, kept_pours=[] if finish else keep,
                 regions=[] if finish else regions,
+                spare_nets=[] if finish else spare,
                 plane_nets=plane_nets, power_nets=power_nets, power_widths=widths,
                 layer_costs=layer_costs, parts=parts, grid=grid,
                 # the fine-pitch parts whose fanout must end every escape on
@@ -1696,6 +1955,617 @@ class Chain(ChainEvents):
             self.cur = out
 
 
+def bus_size_args(a):
+    """The sizes the bus step is given (bus_step): its clearance -- the chain's as a ceiling, or with board rules the
+    bus clearance and the board's own escalation --, the chain's track for its lanes and escapes, its via."""
+    bus = a.get('bus') or {}
+    return ((['--clearance', str(bus.get('clearance') or a['clearance']), '--escalation', 'board']
+             if a.get('board_rules') else ['--clearance-ceiling', str(a['clearance'])])
+            + ['--track-width', str(a['track']), '--fanout-track-width', str(a['track']),
+               '--via-size', str(bus['via']), '--via-drill', str(bus['drill'])])
+
+
+def supply_test(ch, a, board, extra=()):
+    """THE BUS STEP'S OWN SUPPLY TEST of BOARD (awx/plane_supply.py, in a process of its own: it installs the step's
+    rules): what the step's plan, on its bare arrays, answers for every poured ball at its sizes (bus_size_args) and
+    each rung of its escalation -- its JSON, or None where it could not be read. EXTRA: more arguments for it."""
+    path = board[:-len('.kicad_pcb')] + '.supply.json'
+    argv = [sys.executable, '-u', '-X', 'utf8', os.path.join(REPO, 'awx', 'plane_supply.py'), board,
+            *bus_size_args(a), '--json-out', path, *extra]
+    with open(board[:-len('.kicad_pcb')] + '.supply.log', 'w') as fh:
+        rc = subprocess.run(argv, cwd=ch.work, stdout=fh, stderr=subprocess.STDOUT, env=ch.child_env()).returncode
+    if rc or not os.path.exists(path):
+        return None
+    with open(path, encoding='utf-8') as fh:
+        return json.load(fh)
+
+
+def _seed_fed(pcb, net, layer, xy, balls):
+    """a via of NET at XY on LAYER joins its net's pour there, not an island of it: the outline of its net's pour that
+    fills at XY on LAYER (the highest fill priority of the net's there) holds another pad of the net than BALLS
+    ('REF.PAD') -- a pocket round the place alone holds none"""
+    from check_connected import point_in_polygon
+    zs = [z for z in pcb.zones or () if z.net_name == net and z.layer == layer and len(z.polygon) >= 3
+          and point_in_polygon(xy[0], xy[1], z.polygon)]
+    if not zs:
+        return False
+    z = max(zs, key=lambda z: z.priority or 0)
+    nid = z.net_id
+    return any(point_in_polygon(p.global_x, p.global_y, z.polygon) for p in pcb.nets[nid].pads
+               if f'{p.component_ref}.{p.pad_number}' not in balls) if nid in pcb.nets else False
+
+
+def spread_pours(ch, a, out, pour):
+    """The planes step's board to go on from: ITS FIRST PASS for the nets of A's 'spare_nets' (clustered_nets: many
+    balls on the ball arrays, none poured on a plane's layer). analyze names such nets only on a stack that keeps an
+    inner layer no plane takes (spare_pour_layers): with none -- a four-layer board -- the lanes cross the plan's rail
+    layer and cut whatever regions it holds, and the planes stay as the plan has them. OUT is the board the plan's own
+    layering gave (the grounds' planes, the dominant rail's and the regions of its layer); other layerings are poured
+    from the same input by POUR (planes, tag, parent) and measured by how many balls of the rail layer's nets and
+    these have their own net's pour beneath (pour_coverage), in two stages:
+
+    1. REGIONS OF THE RAIL LAYER: every such net a region of the layer the plan pours its dominant rail on, beside it
+       -- the power layer, a plane's neighbour -- so the inner layers no plane takes stay the signals'. Kept when it
+       serves CLUSTER_BALLS balls more than the plan's own layering.
+    2. A SPARE LAYER ONLY FOR WHAT THE RAIL LAYER CANNOT SERVE: the nets with balls the rail layer leaves unserved
+       (all of them, where stage 1 is not kept) poured again on the spare layers as LOCAL pours (route_planes
+       --local-layers: each round its own pads, vias and spines, the rest of the layer bare for the tracks) -- on
+       that many layers those that interleave least together (pour_layering), then one net moved at a time while
+       the balls served rise; a layer only for CLUSTER_BALLS balls more than the layers before it. A layering is
+       poured once.
+
+    When neither stage is worth it OUT is kept as it is. A's planes, regions, plane and power nets and local layers
+    are set to the layering kept, since every later step reads them; a spare layer of local pours keeps a signal
+    layer's cost."""
+    fresh = list(a.get('spare_nets') or ())
+    if not out or not fresh or a.get('kept_pours'):
+        return out
+    layers = a['layers']
+    at = plane_layers(len(layers))
+    on = [layers[i] for i in spare_pour_layers(len(layers), at)]
+    if not on or len(at) < 2:
+        return out
+    rail = layers[at[1]]
+    from kicad_parser import parse_kicad_pcb
+    with contextlib.redirect_stdout(sys.stderr):
+        pcb = parse_kicad_pcb(ch.cur)
+    census = fanout_census(pcb)
+    base = [tuple(p) for p in a['planes']]
+    grounds = set(a.get('grounds') or ())
+    # (the balls measured: the rail layer's own nets -- a region can take its dominant rail's -- and the fresh nets)
+    nets = list(dict.fromkeys([n for n, l in base if l == rail and n not in grounds] + fresh))
+    cov0 = pour_coverage(out, census, nets)
+    seen = {(): (cov0, out)}
+    said = [f"on the plan's layering {cov0['served']} of {cov0['balls']} ball(s) have their net's pour beneath"]
+
+    def measure(planes, what):
+        key = tuple(planes)
+        if key not in seen:
+            local = sorted({l for n, l in planes if l in on})
+            a['local_layers'] = local
+            got = pour(list(planes), f'planes_{len(seen) + 1}', parent='planes')
+            c = pour_coverage(got, census, nets) if got else dict(balls=cov0['balls'], served=-1, places=0,
+                                                                  unserved=[])
+            seen[key] = (c, got)
+            if got:
+                said.append(f"{what}: {c['served']} of {c['balls']}")
+        return seen[key][0]
+
+    def key_of(c):
+        return (c['served'], c['places'])
+    # 1. the fresh nets as regions of the rail layer
+    on_rail = base + [(n, rail) for n in fresh]
+    c1 = measure(on_rail, f"{', '.join(fresh)} as regions of {rail}")
+    took_rail = c1['served'] - cov0['served'] >= CLUSTER_BALLS
+    start = on_rail if took_rail else base
+    c_start = c1 if took_rail else cov0
+    # 2. what the rail layer cannot serve, on the spare layers as local pours
+    left = c_start['unserved']
+    spill = [n for n in fresh if (not took_rail) or any(net == n for _p, net, _o in left)]
+    kept, kept_c = start, c_start
+    if spill and len(left) >= CLUSTER_BALLS:
+        mix = pour_interleave(pcb, census, spill)
+        best = None
+        for n_use in range(1, min(len(on), len(spill)) + 1):
+            def planes_of(assign):
+                return start + [(n, on[k]) for n, k in zip(spill, assign)]
+            cur = tuple(pour_layering(spill, n_use, mix))
+            c = measure(planes_of(cur), ', '.join(f'{n} local on {on[k]}' for n, k in zip(spill, cur)))
+            tries = len(spill) * n_use
+            while c['served'] < c['balls'] and tries > 0 and n_use > 1:
+                short = {}
+                for _pad, net, over in c['unserved']:
+                    for n in (net, over):
+                        if n in spill:
+                            short[n] = short.get(n, 0) + 1
+                better = None
+                for net in sorted(short, key=lambda n: (-short[n], spill.index(n))):
+                    i = spill.index(net)
+                    for k in range(n_use):
+                        cand = cur[:i] + (k,) + cur[i + 1:]
+                        if k == cur[i] or tuple(planes_of(cand)) in seen or tries <= 0 or len(set(cand)) < n_use:
+                            continue
+                        tries -= 1
+                        cc = measure(planes_of(cand), ', '.join(f'{n} local on {on[k_]}' for n, k_ in zip(spill, cand)))
+                        if key_of(cc) > key_of(c):
+                            better, c = cand, cc
+                            break
+                    if better:
+                        break
+                if not better:
+                    break
+                cur = better
+            ref_c = kept_c if best is None else best[1]
+            if c['served'] - ref_c['served'] < CLUSTER_BALLS:
+                break
+            best = (planes_of(cur), c)
+            if c['served'] == c['balls']:
+                break
+        if best:
+            kept, kept_c = best
+    if tuple(kept) == tuple(base):
+        a.pop('local_layers', None)
+        ch.decide('planes', False,
+                  f"the nets with many balls on the ball arrays ({', '.join(fresh)}) left unpoured: neither {rail} "
+                  f"nor a spare inner layer served {CLUSTER_BALLS} balls more -- " + '; '.join(said),
+                  board=out, served=cov0['served'], balls=cov0['balls'], tried=len(seen) - 1)
+        return out
+    out = seen[tuple(kept)][1]
+    added = [p for p in kept if p not in base]
+    a['planes'] = [list(p) for p in kept]
+    a['regions'] = [list(p) for p in (a.get('regions') or ())] + [list(p) for p in added]
+    a['plane_nets'] = list(dict.fromkeys(list(a.get('plane_nets') or ()) + fresh))
+    a['power_nets'] = list(dict.fromkeys(list(a.get('power_nets') or ()) + fresh))
+    local = sorted({l for _n, l in added if l in on})
+    if local:
+        a['local_layers'] = local
+    else:
+        a.pop('local_layers', None)
+    n_left = kept_c['balls'] - kept_c['served']
+    ch.decide('planes', True,
+              f"the nets with many balls on the ball arrays poured: "
+              + ', '.join(f"{n} {'local ' if l in on else 'a region '}on {l}" for n, l in added)
+              + (f" -- the rail layer {rail} first, a spare layer only for the balls it leaves unserved"
+                 if local and took_rail else f" -- regions of the rail layer {rail}" if took_rail else
+                 " -- the rail layer served too few, the spare layers as local pours")
+              + ' -- ' + '; '.join(said)
+              + (f"; {n_left} ball(s) still with none of their net's copper beneath: "
+                 + ', '.join(u[0] for u in kept_c['unserved'][:12]) if n_left else ''),
+              board=out, planes=[list(p) for p in a['planes']], served=kept_c['served'], balls=kept_c['balls'],
+              tried=len(seen) - 1)
+    return out
+
+
+#: The planes poured again round the bus step's ends at most this many times (repour_after_ends)
+ENDS_REPOURS = 2
+
+
+@contextlib.contextmanager
+def _chain_from(ch, board):
+    """the chain's steps run from BOARD while the block runs (ch.cur), the chain's own board after"""
+    was = ch.cur
+    ch.cur = board
+    try:
+        yield
+    finally:
+        ch.cur = was
+
+
+def _ends_vias(pcb, keys, reach):
+    """{REF.PAD: ((x, y), its net's name)} of each ball of KEYS: the via of its own net nearest it within REACH mm (the
+    ends' via that serves it) -- left out where there is none"""
+    import math as _m
+    out = {}
+    for key in keys:
+        ref, _sep, num = key.partition('.')
+        fp = pcb.footprints.get(ref)
+        p = next((q for q in (fp.pads if fp else ()) if q.pad_number == num), None)
+        if p is None:
+            continue
+        near = sorted((_m.hypot(v.x - p.global_x, v.y - p.global_y), (round(v.x, 4), round(v.y, 4)))
+                      for v in pcb.vias if v.net_id == p.net_id)
+        if near and near[0][0] <= reach:
+            out[key] = (near[0][1], p.net_name)
+    return out
+
+
+def repour_after_ends(ch, a, pour, pre_planes):
+    """2''. THE PLANES POURED AGAIN ROUND THE BUS STEP'S ENDS. The planes step poured without knowing where the bus
+    step's copper will stand; the step's ENDS -- its teeth and vias at the balls, its ways out of the arrays, its
+    berths, found before any lane (route_bus --ends-only) -- say where it stands at the arrays. Each round: the ends
+    found on the board as poured; the board judged by them -- what the ends themselves price (what must not be, the
+    balls their lanes lose and the supply balls left unserved, their cost) and the bus step's own real-fill audit of
+    the ends' field (route_bus.plane_balls_grade: the balls joined to their net's pour); then the planes poured again
+    ROUND THE ENDS' COPPER (POUR with --keep-copper), the candidates in turn, each judged by the same audit and kept only
+    where it joins more balls than the one before it: (a) the round's own planes; (b) + a seed (--via-place) at the
+    ends' via of each ball still not joined, on each layer its net shares; (c) + the nets of the balls still not
+    joined poured LOCAL on a spare layer (spare_pour_layers, one their net does not pour on yet), seeded at those vias.
+    No candidate better than (a): the pours stop changing. Else the kept candidate is poured on the board the planes
+    step started from and the ends found again there, at most ENDS_REPOURS times; the best round is kept by (what
+    must not be, balls lost + supply balls unserved, balls not joined, the ends' cost) and its ends handed to the bus
+    step (A's `bus_group_from`: route_bus --group-from) -- the step lays them as found, not found again. A round after
+    the first hands its ends step the round before's group (route_bus --caps-from): its captures serve where the
+    round's board differs from theirs only in its pours, as it does here, and nothing a capture reads of the pours
+    changed (negotiated_buses._caps_serve) -- a round's ends on a large board stood 26 s longer for them. A's planes,
+    seeds, regions and local layers are the kept round's. With no bus step, no planes, or the board's own pours kept,
+    nothing runs; every choice is named in the decision."""
+    bus = a.get('bus') or {}
+    if not bus.get('buses') or bus.get('missing') or a.get('kept_pours') or not a.get('planes'):
+        return None
+    t0 = time.time()
+    rb = _awx()
+    from kicad_parser import parse_kicad_pcb
+    refs = list(bus.get('arrays') or ())
+    layers = a['layers']
+    at = plane_layers(len(layers))
+    spare = [layers[i] for i in spare_pour_layers(len(layers), at)]
+    pitch = max([p_ for _r, tool, p_ in (a.get('parts') or ()) if tool == 'bga' and p_] or [1.0])
+    reach = 1.5 * pitch
+    said, rounds = [], []
+    cur = dict(planes=[tuple(p_) for p_ in a['planes']], seeds=[(n_, l_, tuple(xy_)) for n_, l_, xy_ in
+                                                                 a.get('pour_seeds') or ()],
+               local=list(a.get('local_layers') or ()), board=ch.cur)
+
+    def poured(c, tag, src, keep):
+        a['local_layers'] = list(c['local'])
+        with _chain_from(ch, src):
+            return pour(list(c['planes']), tag, parent='planes', seeds=c['seeds'], keep_copper=keep)
+
+    def audit(board, before):
+        g = rb.plane_balls_grade(board, refs, log=lambda *x_: None, board=before) if board else {}
+        if not g or g.get('skipped'):
+            return None
+        g['bad'] = sorted({k_.split(' (')[0] for k_ in (g.get('off') or []) + (g.get('cut') or [])})
+        return g
+    for r in range(ENDS_REPOURS + 1):
+        # (a round's board is the round before's but for its pours: the captures the round before made serve it
+        # where nothing they read of the pours changed -- route_bus --caps-from decides, else makes them again)
+        caps_ = [v_ for s_, g_ in sorted((rounds[-1]['groups'] if rounds else {}).items())
+                 for v_ in ('--caps-from', f'{s_}={g_}')]
+        with _chain_from(ch, cur['board']):
+            field, summ, _m = ch.run('bus', ['{IN}', '{OUT}', '--rounds', str(routing_defaults.BUS_ROUNDS), '--inproc',
+                                             *bus_size_args(a), '--ends-only', *caps_], f'bus_ends_{r}', parent='bus')
+        ends = (summ or {}).get('ends') or []
+        if not field or not ends or any(e_.get('exit') or not e_.get('group') for e_ in ends):
+            said.append(f'round {r}: the ends step found no ends' + (f" ({', '.join(e_['src'] + ' exit ' + str(e_.get('exit')) for e_ in ends)})" if ends else ''))
+            break
+        g = audit(field, cur['board'])
+        if g is None:
+            said.append(f"round {r}: the ends' field could not be poured for real")
+            break
+        w_ = [e_.get('worth') or {} for e_ in ends]
+        key = (sum(x_.get('must_not', 0.0) for x_ in w_), sum(x_.get('lost', 0) + x_.get('unserved', 0) for x_ in w_),
+               g['balls'] - g['joined'], sum(x_.get('cost', 0.0) for x_ in w_))
+        rounds.append(dict(r=r, key=key, cur=dict(cur), groups={e_['src']: e_['group'] for e_ in ends}))
+        mn_ = ', '.join(f"{e_['src']}: what must not be {x_.get('must_not')}" for e_, x_ in zip(ends, w_))
+        said.append(f"round {r}: the ends ({mn_}), crossings {sum(x_.get('crossings', 0) for x_ in w_)}, balls lost + "
+                    f"supply balls unserved {key[1]}; the field joins {g['joined']} of {g['balls']} ball(s)"
+                    + (f" -- not: {', '.join(g['bad'][:8])}" if g['bad'] else ''))
+        if r == ENDS_REPOURS:
+            break
+        if not g['bad']:
+            said.append(f'round {r}: every ball joined on the field -- nothing to pour again')
+            break
+        # (the candidates round the ends' copper, each kept only where it joins more balls)
+        got = poured(cur, f'planes_round_ends_{r}', field, True)
+        ga = audit(got, cur['board'])
+        if ga is None:
+            said.append(f'round {r}: the planes again round the ends could not be judged -- the pours stand')
+            break
+        best = ('a', dict(cur), ga)
+        said.append(f"(a) the planes again round them: {ga['joined']} joined")
+        pcb_f = None
+        if best[2]['bad']:
+            with contextlib.redirect_stdout(sys.stderr):
+                pcb_f = parse_kicad_pcb(field)
+            vias = _ends_vias(pcb_f, best[2]['bad'], reach)
+            shared = {l_ for _n, l_ in cur['planes'] if sum(1 for _m2, k_ in cur['planes'] if k_ == l_) > 1} \
+                | set(cur['local'])
+            add = []
+            for k_, (xy_, net_) in sorted(vias.items()):
+                for l_ in sorted({l_ for n_, l_ in cur['planes'] if n_ == net_ and l_ in shared}):
+                    if (net_, l_, xy_) not in cur['seeds'] and (net_, l_, xy_) not in add:
+                        add.append((net_, l_, xy_))
+            if add:
+                cand = dict(cur, seeds=cur['seeds'] + add)
+                gb = audit(poured(cand, f'planes_seeded_ends_{r}', field, True), cur['board'])
+                kept_b = gb is not None and gb['joined'] > best[2]['joined']
+                said.append(f"(b) seeded at the ends' vias ({', '.join(f'{n_} on {l_}' for n_, l_, _xy in add)}): "
+                            + (f"{gb['joined']} joined" if gb else 'not judged') + ('; kept' if kept_b else '; not kept'))
+                if kept_b:
+                    best = ('b', cand, gb)
+            if best[2]['bad'] and spare:
+                vias = _ends_vias(pcb_f, best[2]['bad'], reach)
+                by_net = {}
+                for k_, (xy_, net_) in sorted(vias.items()):
+                    by_net.setdefault(net_, []).append(xy_)
+                base = best[1]
+                add_p, add_s, local = [], [], list(base['local'])
+                for net_, xys_ in sorted(by_net.items()):
+                    l_ = next((l_ for l_ in spare if (net_, l_) not in base['planes']), None)
+                    if l_ is None:
+                        continue
+                    add_p.append((net_, l_))
+                    add_s += [(net_, l_, xy_) for xy_ in xys_]
+                    if l_ not in local:
+                        local.append(l_)
+                if add_p:
+                    cand = dict(base, planes=base['planes'] + add_p, seeds=base['seeds'] + add_s, local=local)
+                    gc = audit(poured(cand, f'planes_spilled_ends_{r}', field, True), cur['board'])
+                    kept_c = gc is not None and gc['joined'] > best[2]['joined']
+                    said.append(f"(c) local on a spare layer ({', '.join(f'{n_} on {l_}' for n_, l_ in add_p)}): "
+                                + (f"{gc['joined']} joined" if gc else 'not judged')
+                                + ('; kept' if kept_c else '; not kept'))
+                    if kept_c:
+                        best = ('c', cand, gc)
+        if best[0] == 'a':
+            said.append(f'round {r}: no candidate joins more than the planes again round the ends -- the pours stop '
+                        f'changing')
+            break
+        nb = poured(best[1], f'planes_ends_{r + 1}', pre_planes, False)
+        if not nb:
+            said.append(f'round {r + 1}: the pour on the bare board failed -- the round before stands')
+            break
+        cur = dict(best[1], board=nb)
+    if not rounds:
+        a['local_layers'] = list(cur['local'])
+        if not a['local_layers']:
+            a.pop('local_layers', None)
+        ch.decide('planes_after_ends', False, "the planes after the ends: " + '; '.join(said)
+                  + ' -- the planes step\'s board goes to the bus step as it is', secs=round(time.time() - t0, 1))
+        return None
+    keep = min(rounds, key=lambda x_: x_['key'])
+    k_ = keep['cur']
+    if keep['r']:
+        ch.accept(k_['board'])
+        added = [list(p_) for p_ in k_['planes'] if tuple(p_) not in {tuple(q_) for q_ in a['planes']}]
+        a['planes'] = [list(p_) for p_ in k_['planes']]
+        a['regions'] = [list(p_) for p_ in (a.get('regions') or ())] + added
+        a['plane_nets'] = list(dict.fromkeys(list(a.get('plane_nets') or ()) + [n_ for n_, _l in added]))
+        a['power_nets'] = list(dict.fromkeys(list(a.get('power_nets') or ()) + [n_ for n_, _l in added]))
+    a['pour_seeds'] = [(n_, l_, tuple(xy_)) for n_, l_, xy_ in k_['seeds']]
+    if k_['local']:
+        a['local_layers'] = list(k_['local'])
+    else:
+        a.pop('local_layers', None)
+    a['bus_group_from'] = dict(keep['groups'])
+    ch.decide('planes_after_ends', bool(keep['r']),
+              "the planes after the bus step's ends: " + '; '.join(said)
+              + f" -- round {keep['r']} kept by (what must not be, balls lost + unserved, balls not joined, the ends' "
+                f"cost) {keep['key']}; its ends handed to the bus step as found",
+              board=k_['board'], rounds=[dict(r=x_['r'], key=list(x_['key'])) for x_ in rounds],
+              planes=[list(p_) for p_ in k_['planes']], secs=round(time.time() - t0, 1))
+    return k_['board']
+
+
+def bus_plane_balls(summary):
+    """THE BUS STEP'S OWN READING OF ITS PLANE BALLS on the board it hands on (route_bus's real-fill audit,
+    plane_balls_grade, in each group's summary): ({'REF.PAD' on no pour}, {'REF.PAD' cut off its net's pour by the
+    step's copper}, how many balls it read) -- None where its summary carries none"""
+    off, cut, n, seen = set(), set(), 0, False
+    for b in (summary or {}).get('buses') or ():
+        try:
+            with open(b.get('group') or '', encoding='utf-8') as fh:
+                g = (json.load(fh).get('grade') or {}).get('plane_balls')
+        except (OSError, ValueError):
+            g = None
+        if not g or g.get('skipped'):
+            continue
+        seen = True
+        n += int(g.get('balls') or 0)
+        off |= {k.split(' (')[0] for k in g.get('off') or ()}
+        cut |= {k.split(' (')[0] for k in g.get('cut') or ()}
+    return (off, cut, n) if seen else None
+
+
+def repour_after_bus(ch, a, pour, pre_bus):
+    """2a'. THE PLANES POURED AGAIN ROUND THE BUS STEP'S COPPER (POUR, route_planes --keep-copper: the same nets,
+    layers and seeds as the planes step kept, its split now seeded by the step's vias and its spines kept off the
+    step's tracks; no copper laid, bridged, cleaned or moved). Only where the bus step's own real-fill audit
+    (bus_plane_balls, read from its summary) leaves a plane ball cut off its net's pour or on no pour, of a net poured
+    on a layer several nets share -- a re-pour changes nothing else: one net's layer is its whole outline either way.
+    Otherwise nothing is poured and one line says so. The board poured is judged by the same audit
+    (route_bus.plane_balls_grade, KiCad's own fill, against the bus step's input PRE_BUS) and kept only when every
+    ball joined before still is and more are joined; the decision names every ball it joined and every ball left.
+    Poured once: the same board, nets, layers and seeds pour the same split again"""
+    t0 = time.time()
+    try:
+        with open(bus_summary_path(ch.cur), encoding='utf-8') as fh:
+            got = bus_plane_balls(json.load(fh))
+    except (OSError, ValueError):
+        got = None
+    shared = {l for _n, l in a['planes'] if sum(1 for _m, k in a['planes'] if k == l) > 1}
+    split_nets = {n for n, l in a['planes'] if l in shared}
+    if got is None:
+        ch.decide('planes_again', False, "the bus step's summary reads no plane ball: nothing poured again")
+        return None
+    off, cut, n_balls = got
+    from kicad_parser import parse_kicad_pcb
+    with contextlib.redirect_stdout(sys.stderr):
+        pcb = parse_kicad_pcb(ch.cur)
+    net_of = {f'{r}.{p.pad_number}': p.net_name for r, fp in pcb.footprints.items() for p in fp.pads}
+    want = sorted(k for k in off | cut if net_of.get(k) in split_nets)
+    if not want:
+        ch.decide('planes_again', False,
+                  'no plane ball the bus step left cut off or on no pour' if not (off | cut) else
+                  f"the plane balls the bus step left cut off or on no pour ({', '.join(sorted(off | cut))}) are of "
+                  f"nets poured alone on their layer, whose pour a re-pour leaves as it is",
+                  secs=round(time.time() - t0, 1))
+        return None
+    out = pour(a['planes'], 'planes_again', parent='planes', seeds=a.get('pour_seeds') or (), keep_copper=True)
+    rb = _awx()
+    refs = list((a.get('bus') or {}).get('arrays') or ())
+    g = rb.plane_balls_grade(out, refs, log=lambda *x: None, board=pre_bus) if out else {}
+    if not out or g.get('skipped'):
+        ch.decide('planes_again', False, 'the pour again could not be ' + ('made' if not out else
+                                                                           f"read ({g.get('skipped')})")
+                  + ': the bus step\'s board goes on', secs=round(time.time() - t0, 1))
+        return None
+    off1 = {k.split(' (')[0] for k in g.get('off') or ()}
+    cut1 = {k.split(' (')[0] for k in g.get('cut') or ()}
+    lost = sorted((off1 | cut1) - (off | cut))
+    joined = sorted((off | cut) - (off1 | cut1))
+    kept = not lost and bool(joined)
+    left = ({k: ('cut off' if k in cut1 else 'on no pour') for k in sorted(off1 | cut1)} if kept else
+            {k: ('cut off' if k in cut else 'on no pour') for k in sorted(off | cut)})
+    if kept:
+        ch.accept(out)
+    ch.decide('planes_again', kept,
+              (f"the planes poured again round the bus step's copper: joined {', '.join(joined)}"
+               if joined else "the planes poured again round the bus step's copper joined no ball")
+              + (f"; it would lose {', '.join(lost)}" if lost else '')
+              + ('; kept' if kept else '; not kept: the bus step\'s board goes on')
+              + (f"; {len(left)} plane ball(s) still not joined: "
+                 + ', '.join(f'{k} ({w})' for k, w in left.items()) if left else ''),
+              board=out if kept else None, joined=joined, lost=lost, left=left,
+              balls=n_balls, secs=round(time.time() - t0, 1))
+    return out if kept else None
+
+
+def reshape_pours(ch, pour, planes, board, cov, measure_of, ps, nets):
+    """the RESHAPE of the layering PLANES poured to BOARD and measured COV (measure_of; the step's answer in it):
+    (the board kept, its measure, the seeds kept [(net, layer, (x, y), the net that gave way, [REF.PAD])],
+    {REF.PAD: why} of the balls left, how many pours it made)"""
+    from kicad_parser import parse_kicad_pcb
+    kept, tried, n = [], set(), 0
+    fate = {}                       # REF.PAD -> what its last seed came to, when it was not kept
+
+    def served(m):
+        """{(rung, REF.PAD)} the step serves on measure m"""
+        return {(k, key) for k in range(ps.rungs_of(m['got']))
+                for key, r in ps.at_rung(m['got'], k).items() if r['how'] in ps.SERVED}
+
+    def args(seeds):
+        return [(s[0], s[1], s[2]) for s in seeds]
+    while True:
+        cand, left = ps.seed_places(cov['got'], nets, tried)
+        trial = {}
+        for ball, (net, layer, xy, giver) in sorted(cand.items()):
+            trial.setdefault((net, layer, tuple(xy)), [net, layer, tuple(xy), giver, []])[4].append(ball)
+        tried |= {(t[0], t[2][0], t[2][1]) for t in trial.values()}
+        if not trial:
+            break
+        before = served(cov)
+        xy_of = {key: tuple(r['xy']) for k in range(ps.rungs_of(cov['got']))
+                 for key, r in ps.at_rung(cov['got'], k).items()}
+        got = m = None
+        while trial:
+            n += 1
+            got = pour(planes, f'planes_seeded_{n}', parent='planes', seeds=args(kept) + args(trial.values()))
+            m = measure_of(got) if got else None
+            if m is None or m['got'] is None:
+                trial = {}
+                break
+            lost = {key for _k, key in before - served(m)}
+            if not lost:
+                break
+            # (a ball served before and not now: the seed nearest it taken out -- each such seed once -- and the pour
+            # made again)
+            out_ = {}
+            for key in sorted(lost):
+                if key in xy_of:
+                    q = xy_of[key]
+                    out_.setdefault(min(trial, key=lambda t: math.hypot(t[2][0] - q[0], t[2][1] - q[1])), key)
+            for t_, key in out_.items():
+                t = trial.pop(t_)
+                fate.update({b: f'its place ({t[2][0]:.3f}, {t[2][1]:.3f}) seeded cost {key} its pour' for b in t[4]})
+            if not out_:
+                trial = {}
+        if not trial or m is None:
+            break
+        now = served(m)
+        with contextlib.redirect_stdout(sys.stderr):
+            pcb = parse_kicad_pcb(got)
+        gain = []
+        for t in trial.values():
+            if not any((k, b) in now and (k, b) not in before for b in t[4] for k in range(ps.rungs_of(m['got']))):
+                fate.update({b: f'its place ({t[2][0]:.3f}, {t[2][1]:.3f}) seeded did not serve it' for b in t[4]})
+            elif not _seed_fed(pcb, t[0], t[1], t[2], set(t[4])):
+                fate.update({b: f'its place ({t[2][0]:.3f}, {t[2][1]:.3f}) seeded is an island of its net'
+                             for b in t[4]})
+            else:
+                gain.append(t)
+        if not gain:
+            break
+        if len(gain) < len(trial):
+            # (the seeds that served nothing taken out: the board kept is poured with the kept seeds alone)
+            n += 1
+            got = pour(planes, f'planes_seeded_{n}', parent='planes', seeds=args(kept) + args(gain))
+            m = measure_of(got) if got else None
+            if m is None or m['got'] is None or before - served(m):
+                break
+        if not m['key'] > cov['key']:
+            break
+        kept += [tuple(t) for t in gain]
+        board, cov = got, m
+    # (what is left, and why: a ball with a place not tried had it in a round that kept nothing)
+    rest, left = ps.seed_places(cov['got'], nets, tried)
+    how = {key: r['how'] for k in reversed(range(ps.rungs_of(cov['got'])))
+           for key, r in ps.at_rung(cov['got'], k).items() if r['how'] not in ps.SERVED}
+    left.update({b: f"{how.get(b, 'not served')}, its next place not tried: the round before kept nothing"
+                 for b in rest})
+    left.update({b: f"{how.get(b, 'not served')}, {fate[b]}" for b in left if b in fate and b not in rest})
+    return board, cov, kept, left, n
+
+
+def seed_pours(ch, a, out, pour, supply=None):
+    """THE PLANES STEP'S RESHAPE, on the board OUT its pours were made to: where the consumer of the pours -- the bus
+    step, when the chain has one (analyze's `bus`) -- would leave a ball of a net poured on a layer several nets share
+    off its pour, though a via of its net can stand beside it under another net's pour there, that place is made
+    its net's. What the bus step answers is its own supply test (SUPPLY: supply_test): for each poured ball of the
+    arrays it serves, whether its plan drops it to its net's pour, at the step's sizes and at each rung of its
+    escalation below them -- a board is judged by the count at the step's sizes, a tie by the count a rung down and
+    so on, then by the places a via of a served ball stands on its pour. The place a ball is given
+    (plane_supply.seed_places) is where its planned copper ends -- its via, its strap's or hang's, a lane of its own's
+    end --, else a place of its own; it becomes a seed of its net in that layer's split, a virtual via as a deferred
+    pad is (POUR's seeds: route_planes --via-place), and the net whose pour lay there gives way round it
+    (reshape_pours: rounds, each kept only where its balls are served by it, none served before is lost, ball by
+    ball at every rung, the count rises and the place stands in its net's pour, not an island of it). With no bus
+    step, no layer several nets share, or the board's own pours kept, OUT as it is: the fan-out has no such test.
+    The seeds kept are A's pour_seeds (the pour after the bus step pours with them again); the decision names each
+    seed, the net that gave way and each ball left with why"""
+    a['pour_seeds'] = []
+    bus = a.get('bus') or {}
+    served_by = set(bus.get('arrays') or ()) if bus.get('buses') and not bus.get('missing') else set()
+    shared = {l for _n, l in a['planes'] if sum(1 for _m, k in a['planes'] if k == l) > 1}
+    if not out or not served_by or not shared or a.get('kept_pours'):
+        return out
+    supply = supply or supply_test
+    _awx()
+    import plane_supply as ps
+    nets = {n for n, l in a['planes'] if l in shared}
+
+    def measure_of(board):
+        """the board's measure by the bus step's own test: {'key', 'served' (at the step's sizes), 'balls', 'got' (its
+        answer), 'said'}"""
+        got = supply(ch, a, board)
+        if got is None:
+            return dict(key=(-1,), served=-1, balls=0, got=None, said='not read')
+        t = ps.tally(got, nets)
+        served = [s_ for s_, _b, _p, _u in t]
+        return dict(key=tuple(served) + (t[0][2],), served=served[0], balls=t[0][1], got=got,
+                    said=' / '.join(f'{s_}' for s_ in served) + f' of {t[0][1]}')
+    t0 = time.time()
+    cov = measure_of(out)
+    if cov['got'] is None:
+        ch.decide('planes_seeded', False, "the bus step's supply test could not be read: the pours as poured")
+        return out
+    if cov['served'] == cov['balls'] and len(set(cov['key'][:-1])) <= 1:
+        return out
+    said = f"{cov['said']} ball(s) served by the bus step's own supply test, at its sizes / each rung down"
+    out, cov2, seeds, left, n = reshape_pours(ch, pour, a['planes'], out, cov, measure_of, ps, nets)
+    a['pour_seeds'] = [(s_[0], s_[1], tuple(s_[2])) for s_ in seeds]
+    ch.decide('planes_seeded', bool(seeds),
+              said + (f"; seeded: {cov2['said']}; the seeds, the net that gave way in brackets: " + ', '.join(
+                  f"{'/'.join(bs)} {nt} at ({x:.3f}, {y:.3f}) on {l} [{g}]" for nt, l, (x, y), g, bs in seeds)
+                      if seeds else '; no seed kept')
+              + (f"; {len(left)} ball(s) not served: " + ', '.join(f'{k} ({w})' for k, w in sorted(left.items()))
+                 if left else ''),
+              board=out, seeds=[[nt, l, list(xy), g, bs] for nt, l, xy, g, bs in seeds], left=left,
+              served=cov2['served'], balls=cov2['balls'], tried=n, secs=round(time.time() - t0, 1))
+    return out
+
+
 def _rules_args(a, clearance=None):
     """How a routing step is told its clearance (CLEARANCE, else the chain's
     first size rung's). By default the ceiling: every net class capped at it,
@@ -1773,7 +2643,7 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
                 ('a GND pour on the bottom of a 2-layer board' if len(a['layers']) == 2
                  else 'the fewest inner planes that put one next to every signal '
                       'layer; GND, then the dominant rail')
-                + ''.join(f'; {n} a region of {l}: a rail with balls on two ball arrays'
+                + ''.join(f'; {n} a region of {l}: a net with many balls on the ball arrays'
                           for n, l in a.get('regions') or ()) + kept)
         bus = a.get('bus') or {}
         if bus.get('buses'):
@@ -1993,12 +2863,10 @@ def bus_step(ch, a):
                                 f"as usual")
         return None
     before = ch.cur
-    rules_ = (['--clearance', str(bus.get('clearance') or a['clearance']), '--escalation', 'board']
-              if a.get('board_rules') else ['--clearance-ceiling', str(a['clearance'])])
     out, summary, _ = ch.run('bus', [
-        '{IN}', '{OUT}', '--rounds', str(routing_defaults.BUS_ROUNDS), '--inproc', *rules_,
-        '--track-width', str(a['track']), '--fanout-track-width', str(a['track']),
-        '--via-size', str(bus['via']), '--via-drill', str(bus['drill'])], 'bus', hold=True)
+        '{IN}', '{OUT}', '--rounds', str(routing_defaults.BUS_ROUNDS), '--inproc', *bus_size_args(a),
+        *[v for s_, d_ in sorted((a.get('bus_group_from') or {}).items()) for v in ('--group-from', f'{s_}={d_}')]],
+        'bus', hold=True)
     after_it = '; the chain continues from the board before it and fans the arrays out as usual'
     if not out:
         ch.decide('bus', False, 'the bus step failed' + after_it)
@@ -2464,17 +3332,31 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
                 ch.skip('frame', 'the align step left the board in its own frame')
 
     # 2. planes, first
-    if a['planes']:
-        out, _, _ = ch.run('planes', [
-            '{IN}', '{OUT}', '--nets', *[n for n, _ in a['planes']],
-            '--plane-layers', *[l for _, l in a['planes']],
+    def pour(planes, tag, parent=None, seeds=(), keep_copper=False):
+        return ch.run('planes', [
+            '{IN}', '{OUT}', '--nets', *[n for n, _ in planes],
+            '--plane-layers', *[l for _, l in planes],
             *(['--skip-existing-zones'] if a.get('kept_pours') else []),
             '--clearance', str(a['clearance']),
-            *(['--escalation', 'board'] if a.get('board_rules') else [])], 'planes')
+            *(['--escalation', 'board'] if a.get('board_rules') else []),
+            *[v for n, l, (x, y) in seeds for v in ('--via-place', f'{n}:{l}:{x:.4f},{y:.4f}')],
+            *(['--local-layers', *a['local_layers']] if a.get('local_layers') else []),
+            *(['--keep-copper'] if keep_copper else [])],
+            tag, parent=parent)[0]
+    if a['planes']:
+        pre_planes = ch.cur
+        out = pour(a['planes'], 'planes')
+        out = spread_pours(ch, a, out, pour)
+        out = seed_pours(ch, a, out, pour)
         ch.accept(out)
+        # 2''. ...and poured again round the bus step's ends, its ends handed to it as found
+        repour_after_ends(ch, a, pour, pre_planes)
 
-    # 2a. the buses, whole, before any other fanout
+    # 2a. the buses, whole, before any other fanout -- and the planes poured again round their copper
+    pre_bus = ch.cur
     h = bus_step(ch, a)
+    if h and a['planes']:
+        repour_after_bus(ch, a, pour, pre_bus)
     if h:
         # (...and the steps after a kept bus step run with the bus chain's settings -- the ones the bus step's own
         # chain is developed and judged under (awx_settings.CHAIN_ENV); the bus step itself ran without them)

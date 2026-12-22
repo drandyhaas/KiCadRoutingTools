@@ -549,9 +549,25 @@ class CreatePlanesOptionsPanel(wx.Panel):
 
         self.SetSizer(sizer)
 
+    #: route_planes.py --via-place: the places a plan step's recorded command
+    #: says a via of a net is to stand ([(net, layer, x, y)]), seeds of that
+    #: layer's split. No control sets them -- a person does not type a via's
+    #: place -- only the plan executor, from the step (and resets them to none
+    #: before every step, reset_params_to_defaults).
+    via_places = ()
+    #: route_planes.py --keep-copper: a plan step that pours round the board's copper and lays, bridges, cleans or
+    #: moves none (autoroute's pour after its bus step). Set by the plan executor alone, as via_places is.
+    keep_copper = False
+    #: route_planes.py --local-layers: the layers a plan step pours LOCALLY -- no net the layer's sheet, each round its
+    #: own pads, vias and spines (autoroute's spare-layer pours). Set by the plan executor alone, as via_places is.
+    local_layers = ()
+
     def get_config(self):
         """Get the configuration values."""
         return {
+            'via_places': list(self.via_places),
+            'keep_copper': bool(self.keep_copper),
+            'local_layers': list(self.local_layers),
             'zone_clearance': (self.zone_clearance.GetValue()
                                if self.zone_clearance_check.GetValue() else None),
             'add_gnd_vias': self.add_gnd_vias_check.GetValue(),
@@ -829,6 +845,10 @@ class PlanesTab(wx.Panel):
 
         config = self._build_mode_config()
         config['assignments'] = assignments
+        # (a plan step's via places and its keep-copper seed its own run alone: a run started by hand after it has none)
+        self.create_options.via_places = ()
+        self.create_options.keep_copper = False
+        self.create_options.local_layers = ()
         # A Net Clearances File route_planes.py would fail to read is refused
         # before the run, as on the Route and Differential tabs.
         from .swig_gui import net_clearances_file_error
@@ -1115,6 +1135,9 @@ class PlanesTab(wx.Panel):
                 stitch_fence_pitch=config.get('stitch_fence_pitch'),
                 stitch_inset=config.get('stitch_inset'),
                 stitch_max_freq=config.get('stitch_max_freq'),
+                via_places=config.get('via_places') or None,
+                keep_copper=bool(config.get('keep_copper')),
+                local_layers=list(config.get('local_layers') or ()) or None,
                 grid_step=config.get('grid_step', defaults.GRID_STEP),
                 hole_to_hole_clearance=config.get('hole_to_hole_clearance', defaults.HOLE_TO_HOLE_CLEARANCE),
                 # #424: route_planes.py passes --ripup-blocker-select to
@@ -1203,8 +1226,8 @@ class PlanesTab(wx.Panel):
             # (the whole-net delete only covers ripped nets).
             self._strip_segments = reconnect_strips or []
 
-            # Add GND return vias if enabled
-            if config.get('add_gnd_vias', False):
+            # Add GND return vias if enabled -- not where the run keeps the board's copper as it is
+            if config.get('add_gnd_vias', False) and not config.get('keep_copper'):
                 try:
                     gnd_via_distance = config.get('gnd_via_distance', defaults.GND_VIA_DISTANCE)
                     gnd_via_net = config.get('gnd_via_net', defaults.GND_VIA_NET)
@@ -1941,7 +1964,9 @@ class PlanesTab(wx.Panel):
         # coord mismatch that no longer applies). _run_plane_copper_cleanup is
         # best-effort (try/except) and BuildConnectivity-gated, so a bad match
         # can never break an already-applied plane result.
-        self._run_plane_copper_cleanup(board, get_layer_id)
+        _keep = bool((getattr(self, "_plane_drc_config", None) or {}).get('keep_copper'))
+        if not _keep:      # (route_planes --keep-copper: the board's copper as it came, as the CLI main leaves it)
+            self._run_plane_copper_cleanup(board, get_layer_id)
 
         # Castellated landings (run-6 fix 1.7, GUI twin of the plane mains'
         # retract_castellated_landings): plane taps/joins that landed inside a
@@ -1953,8 +1978,9 @@ class PlanesTab(wx.Panel):
         from fix_kicad_drc_settings import fab_edge_floor, live_declared_rules
         _edge_rule = (live_declared_rules(board) or {}).get(
             'min_copper_edge_clearance') or 0.0
-        apply_castellated_landing_retract(
-            board, max(_edge_rule, fab_edge_floor(self.board_filename or None)))
+        if not _keep:
+            apply_castellated_landing_retract(
+                board, max(_edge_rule, fab_edge_floor(self.board_filename or None)))
 
         # Make the live board's DRC constraints consistent with the plane routing
         # floors (issue #160), mirroring route_planes.py's auto-fix. Best-effort.

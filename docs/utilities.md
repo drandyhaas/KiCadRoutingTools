@@ -2923,11 +2923,52 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    of the dominant rail's layer (`autoroute.shared_rails`; route_planes'
    split, the dominant rail the layer's sheet): a via under each ball joins
    it, where tracks would need ways out of both arrays and across the field
-   between them, the room the signals between the arrays need. Signals are kept off
+   between them, the room the signals between the arrays need. Any other net
+   that is not a ground with 5 balls or more on the board's ball arrays, on
+   one array or several (`autoroute.clustered_nets`, `CLUSTER_BALLS`) -- a
+   core's second rail, an I/O bank's supply, a supply no name or pin type
+   reads -- is poured, on a stack that keeps an inner layer no plane takes
+   (`spare_pour_layers`: all of them but one, kept for signals, so a 4-layer
+   board has none and its planes stay as above), in two stages
+   (`autoroute.spread_pours`): first as a REGION of the dominant rail's
+   layer, beside it, so the inner signal layers stay clean; then the nets of
+   the balls that layer leaves unserved -- all of them, where the rail layer
+   is not taken -- as LOCAL pours on the inner layers no plane takes
+   (route_planes `--local-layers`: each round its own pads, vias and spines,
+   the rest of the layer bare for the tracks, the layer still priced as a
+   signal layer): on one such layer, then on two, those that interleave least
+   under the arrays together (`pour_layering`), then one net moved at a time
+   while the balls served rise. Each stage, and each spare layer, is taken
+   only when it serves 5 balls more than what came before. Each layering is
+   judged by the pours' outlines as drawn, a rule area that forbids pours
+   read as no pour (`autoroute.pour_coverage`), and the decision names the
+   layering kept, or why none, and the balls still unserved. Signals are kept off
    them until the route step's later passes (`--plane-layer-cost`). GND on B.Cu on 2-layer
    boards, where the pour is an outer layer the signals share. Rails are the nets
    `list_nets.find_power_nets` names, and nets carrying power pins
    (`power_in`/`power_out`) of two or more parts that are not a diff pair.
+2''. **The planes round the bus step's ends** (with the bus step): the step's ENDS
+   are found alone on the poured board (`route_bus --ends-only`: each group's
+   teeth, vias at the balls, ways out of the arrays and berths, nothing laid past
+   them; the summary names each group's directory and the ends' own worth) and
+   graded by the step's real-fill audit (`route_bus.plane_balls_grade`). The
+   planes are then poured again round that copper (`--keep-copper`), in turn: as
+   they are; seeded (`--via-place`) at the ends' via of each ball still off its
+   pour; and the nets of the balls still off their pour poured LOCAL on a spare
+   layer -- each kept only where it joins more balls. A kept pour is made on the
+   board the planes step started from and the ends found again there, at most
+   twice; the best round (what must not be, balls lost plus supply balls left
+   unserved, balls not joined, the ends' cost) is kept and its ends handed to the
+   bus step as found (`route_bus --group-from SRC=DIR`), which lays them without
+   capturing or solving them again (`autoroute.repour_after_ends`) -- each group's
+   only on the board they were found on (`negotiated_buses.found_here`, the board
+   recorded beside them): the ends-only run finds a group's ends on the field the
+   groups before it left, their ends and not their lanes, so a group laid after
+   another finds its own. A round after
+   the first takes the captures the round before made (`route_bus --caps-from
+   SRC=DIR`) where its board differs from theirs only in its pours, every copper
+   layer's plane kind is the same and the settings are the same -- a capture reads
+   the pours nowhere else -- else it makes them again.
 2a. **Buses (experimental, with `--bus-step`)**: the default is
    `routing_defaults.BUS_STEP`, which main ships off and the Autorouter tab's
    *Bus step* box reads too. Off, every array is fanned out as in step 3. On,

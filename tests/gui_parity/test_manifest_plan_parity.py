@@ -934,6 +934,15 @@ BUS_CLI_ONLY = {
     '--bus-step': "changes only --find's printed line (which buses the plan "
                   "skill plans the step for); a route of the buses reads "
                   "nothing from it, and the converter ignores it",
+    '--ends-only': "each group's ends alone, nothing routed -- autoroute's "
+                   "planes step reads them before its bus step; the converter "
+                   "refuses the command",
+    '--group-from': "the ends autoroute's planes step found on this very board, "
+                    "laid as found; a GUI bus step finds the same ends itself, "
+                    "and the converter ignores it",
+    '--caps-from': "with --ends-only alone (which the converter refuses): the "
+                   "captures an earlier ends-only run made, taken where they "
+                   "serve this board -- the same captures either way",
 }
 
 LATTICE_CLI_ONLY = {
@@ -2048,6 +2057,22 @@ _POST_PARSE_WITNESSES = (
      '--round-edits {tmp}/missing.json', 'no round edits file'),
     ('_bus_round_edits_missing', 'route_bus.py a.kicad_pcb b.kicad_pcb '
      '--round-edits {tmp}/fab.txt', None),
+    ('_bus_usage', 'route_bus.py a.kicad_pcb b.kicad_pcb --src U1 --dest U2 '
+     '--ends-only', "the group path's"),
+    ('_bus_group_from', 'route_bus.py a.kicad_pcb b.kicad_pcb --group-from U1',
+     'SRC=DIR'),
+    ('_bus_group_from', 'route_bus.py a.kicad_pcb b.kicad_pcb --group-from '
+     'U1={tmp}/missing', 'SRC=DIR'),
+    ('_bus_group_from', 'route_bus.py a.kicad_pcb b.kicad_pcb --group-from '
+     'U1={tmp}', None),
+    ('_bus_caps_from', 'route_bus.py a.kicad_pcb b.kicad_pcb --ends-only '
+     '--caps-from U1', 'SRC=DIR'),
+    ('_bus_caps_from', 'route_bus.py a.kicad_pcb b.kicad_pcb --ends-only '
+     '--caps-from U1={tmp}/missing', 'SRC=DIR'),
+    ('_bus_caps_from', 'route_bus.py a.kicad_pcb b.kicad_pcb --ends-only '
+     '--caps-from U1={tmp}', None),
+    ('_bus_caps_from', 'route_bus.py a.kicad_pcb b.kicad_pcb --caps-from '
+     'U1={tmp}', "--ends-only's"),
     ('_lattice_files', 'qfn_lattice.py a.kicad_pcb b.json --component U1',
      'the input and the output are .kicad_pcb files'),
     ('_lattice_files', 'qfn_lattice.py a.kicad_pcb b.kicad_pcb --component U1 '

@@ -476,6 +476,9 @@ BOOL_FLAGS = {
     # "Skip existing zones" box; reset unticked, so a step WITHOUT the flag
     # replaces the pour, as the CLI does).
     '--skip-existing-zones': 'skip_existing_zones',
+    # route_planes' pour round the board's copper (autoroute's pour after its
+    # bus step): set on the planes options by the plan executor, no control.
+    '--keep-copper': 'keep_copper',
     '--no-gnd-vias': 'no_gnd_vias',
     # route.py spells it --no-bga-zones (plural, nargs='*'); bga_fanout uses the
     # singular. Both map to the GUI's no_bga_zone special (bare = exclude ALL).
@@ -604,7 +607,15 @@ IGNORE_FLAGS = {'--output', '--summary-json', '--schematic-dir', '--report',
                 # route_bus.py's: it changes only --find's printed line (which
                 # buses the plan skill plans the step for); a route of the
                 # buses reads nothing from it.
-                '--bus-step', '--no-bus-step'}
+                '--bus-step', '--no-bus-step',
+                # route_bus.py's --group-from SRC=DIR: the ends autoroute's
+                # planes step found on this very board, laid as found -- a GUI
+                # bus step finds the same ends itself, on the same board.
+                '--group-from',
+                # route_bus.py's --caps-from SRC=DIR (--ends-only's alone, which
+                # the converter refuses): captures an earlier ends-only run
+                # made, taken where they serve -- the same captures either way.
+                '--caps-from'}
 
 # Per-tool flag renames: bga_fanout calls the trace width --width (routed to the
 # Basic-tab track_width, which BGA fanout reads). qfn_fanout also uses --width
@@ -670,6 +681,10 @@ TOOL_FLAG_PARAMS = {
 # --bus is a switch, BOOL_FLAGS' bus_enabled).
 TOOL_APPEND_FLAGS = {
     'route_bus.py': {'--bus': 'buses'},
+    # route_planes.py's --via-place NET:LAYER:X,Y, repeated: the places its
+    # split seeds (autoroute's planes step: where the bus step's supply test
+    # says a via of a net stands) -- the step's `via_places`.
+    'route_planes.py': {'--via-place': 'via_places'},
     # qfn_lattice.py's --component, repeated: the first is the step's
     # component, the rest its partners (the fanout branch splits them).
     'qfn_lattice.py': {'--component': '_lattice_components'},
@@ -688,6 +703,9 @@ TOOL_REFUSED_FLAGS = {
                   'a chain\'s bus step names its buses with --bus'),
         '--dest': ('goes with --src: one bus by itself (a debugging aid); a '
                    'chain\'s bus step names its buses with --bus'),
+        '--ends-only': ('finds each group\'s ends alone and routes nothing (autoroute\'s '
+                        'planes step reads them before its bus step); converting it would ROUTE '
+                        'the buses'),
     },
     # The QFN panel's lattice option has no control for these (its partners,
     # escalation and cap room are the ones it shows): a step without them
@@ -706,6 +724,9 @@ TOOL_REFUSED_FLAGS = {
 # as in the CLI, where an empty list is falsy -- so it is not an
 # optional-list flag with a True for bare.
 TOOL_LIST_FLAGS = {
+    # route_planes' layers of LOCAL pours (no sheet; each net round its own
+    # reach): set on the planes options by the plan executor, no control.
+    'route_planes.py': {'--local-layers': 'local_layers'},
     'bga_fanout.py': {'--diff-pairs': 'diff_pair_patterns_ctrl',
                       # #1521: the parts held immovable -> the BGA panel's
                       # Hold parts field, space-joined.

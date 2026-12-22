@@ -1254,7 +1254,7 @@ def _lay_taught(lay, work, name, env, log):
 
 
 def route_buses(board, out, buses=None, k=None, rounds=4, inproc=False, log=print, json_out=None, feedback_rounds=0,
-                pack=False, **sizes):
+                pack=False, ends_only=False, group_from=None, caps_from=None, **sizes):
     """Every bus on `board` routed, `out` the board handed on: `buses` [(src, dest)] (parse_bus), else bus_plan's.
     Returns (status, grade lines): 0 when every bus was handed on routed, 1 when one or more left as it came (or none
     was found), 2 on a usage error -- the step's status, which the summary keeps; the process exits 0 whenever OUT is
@@ -1266,17 +1266,31 @@ def route_buses(board, out, buses=None, k=None, rounds=4, inproc=False, log=prin
     same time -- a bus alone on its array a group of one. The groups in turn, each on the board the one before handed
     on; the lanes on every copper layer (all_layers). The step's progress goes to its events file (bus_events:
     BUS_EVENTS, else <OUT stem>.bus/events.jsonl), which every stage's process writes to as well. `pack` (--pack):
-    every bus's whole route packs each round's laid lanes -- the setting BUS_PACK, given to every bus's process."""
+    every bus's whole route packs each round's laid lanes -- the setting BUS_PACK, given to every bus's process.
+    `ends_only` (--ends-only): each group's ENDS alone (negotiated_buses.group_ends_only), each on the field the one
+    before left, and nothing laid past them: OUT is the field, the summary's `ends` each group's directory and its
+    worth. `group_from` (--group-from) {a group's source: such a directory, found on this very board}: that group's
+    first lay takes its ends as found (negotiated_buses.GROUP_FROM) where it is laid on the board they were found on
+    (negotiated_buses.found_here) -- a group after another is laid on a board the ends-only run never saw. `caps_from` (--caps-from) {a group's source: such
+    a directory, found on a board of which this one differs only in its pours}: under --ends-only that group's
+    captures are taken from it where they serve this board (negotiated_buses.CAPS_FROM, _caps_serve)."""
     board, out = os.path.abspath(board), os.path.abspath(out)
     if not out.endswith('.kicad_pcb'):
         out += '.kicad_pcb'
     work = out[:-len('.kicad_pcb')] + '.bus'
     os.makedirs(work, exist_ok=True)
+    import negotiated_buses
+    negotiated_buses.GROUP_FROM.clear()
+    negotiated_buses.GROUP_FROM.update({s_: os.path.abspath(d_) for s_, d_ in (group_from or {}).items()})
+    negotiated_buses.CAPS_FROM.clear()
+    negotiated_buses.CAPS_FROM.update({s_: os.path.abspath(d_) for s_, d_ in (caps_from or {}).items()})
     with unrecorded(), bus_events.run(work):
-        return _route_buses(board, out, work, buses, k, rounds, inproc, log, json_out, feedback_rounds, pack, **sizes)
+        return _route_buses(board, out, work, buses, k, rounds, inproc, log, json_out, feedback_rounds, pack,
+                            ends_only=ends_only, **sizes)
 
 
-def _route_buses(board, out, work, buses, k, rounds, inproc, log, json_out, feedback_rounds, pack=False, **sizes):
+def _route_buses(board, out, work, buses, k, rounds, inproc, log, json_out, feedback_rounds, pack=False,
+                 ends_only=False, **sizes):
     from kicad_parser import parse_kicad_pcb
     from copy_board import copy_board
     import awx_settings
@@ -1319,6 +1333,20 @@ def _route_buses(board, out, work, buses, k, rounds, inproc, log, json_out, feed
             sizes = region_sizes(board, pcb, [s] + [r_ for _s, d_ in grp for r_ in d_.split('+')], run_sizes, log)
             # (...and the rules those sizes cannot hold, each named in the summary: net_rules)
             unheld += [dict(x_, group=s) for x_ in (sizes.get(REGION) or {}).get('not_obeyed') or ()]
+            if ends_only:
+                # THE ENDS ALONE (--ends-only): the group's ends found as its first lay finds them -- the rungs below
+                # its sizes told, as _lay_group tells them -- on the field the groups before left
+                e_out = os.path.join(work, f'{name}.ends.kicad_pcb')
+                _fresh(e_out)
+                rules0_, _pol0, rungs0_ = _ladder(cur, sizes)
+                with _installed(rules0_):
+                    code_e, gdir_, worth_ = negotiated_buses.group_ends_only(cur, e_out, grp, k, inproc, log,
+                                                                            rungs_below=_below(rungs0_), **sizes)
+                codes.append(code_e)
+                runs.append(dict(src=s, dests=[d_ for _s, d_ in grp], exit=code_e, group=gdir_, worth=worth_))
+                if not code_e and os.path.isfile(e_out):
+                    cur = e_out
+                continue
 
             def lay(tag):
                 return _lay_group(work, tag, s, grp, cur, sizes, router, board, groups, k, rounds, inproc, log,
@@ -1333,6 +1361,19 @@ def _route_buses(board, out, work, buses, k, rounds, inproc, log, json_out, feed
             if os.path.isfile(step_out):
                 cur = step_out
     sizes = run_sizes       # (the step's own again: a group's sizes were its group's)
+    if ends_only:
+        # (the field handed on, and each group's ends with their worth: what the planes step's pour after the ends
+        # reads -- autoroute.repour_after_ends)
+        with contextlib.redirect_stdout(sys.stderr):
+            copy_board(cur, out)
+        HANDED_ON.add(out)
+        code = 1 if not runs else max(codes)
+        with open(json_out or os.path.join(work, 'summary.json'), 'w', encoding='utf-8') as f:
+            json.dump(dict(board=board, out=out, ends_only=True, ends=runs, plan=plan, exit=code), f, indent=1)
+        log(f'route_bus: the ends alone of {len(runs)} group(s) -- ' + '; '.join(
+            f"{r_['src']}: exit {r_['exit']}" + (f", {r_['worth']}" if r_.get('worth') else '') for r_ in runs))
+        bus_events.emit('step', 'end', status=code, out=out, summary=json_out or os.path.join(work, 'summary.json'))
+        return code, []
     # THE TEETH of the served arrays' differential pairs (served_pairs), laid last, on the board every group, router
     # round and supply tie has finished: a pair no bus routes leaves its array as a pair, where it fits, and the chain's
     # pair step goes on from it -- the chain's re-fan leaves such a pair alone (autoroute.bus_handoff reads the record)
@@ -2677,8 +2718,17 @@ def _pocket_ties(board, step_out, step_json, sj, grp, log, sizes):
     nothing more walled in -- what a tie walls answered by the ties' own gate, _tie_gate) and fewer pads are left
     with no way. A POCKET STILL OVER-FULL IS NAMED WALLED IN: its pads with no way at the chain's sizes join the
     grade's `walled` (and `full`, apart). Returns (OUT, its summary's path, its summary): the tied board's, its
-    summary the group's with the new `grade` and `pocket_ties` {pockets, tied, rung, tracks, vias, full, first, secs};
+    summary the group's with the new `grade` and `pocket_ties` {pockets, tied, rung, tracks, vias, out, full, first,
+    secs};
     STEP_OUT's own where no pocket is over-full.
+
+    A POURED PAD WITH NO TIE PLACE INSIDE ITS POCKET AT ANY RUNG -- its pour not over the pocket, or over it only as a
+    strip no via fits -- IS ANSWERED AS A PAD WITH NO POUR IS, the ladder asked again for it: the pocket's other
+    poured pads tied inside it, and its way out laid (the pocket's `out`: pocket_ways.tie, way_out; the summary's
+    `out`). Measured: a capacitor of a rail and the ground in a strip of its layer, the rail poured as a region of
+    an inner layer of which the pocket's box held only a strip 0.14 mm deep beside an inner lane; the ground's tie
+    stood at the first rung below, the rail's had none at any, and the whole group was laid again round the two
+    pads.
 
     A POCKET IS THE ROOM, NOT THE PART (pocket_ways.full): the parts whose ways out cannot stand together are asked
     as one. AND WHAT THE LAY TEACHES (`first`): the bare pads of the poured nets of each pocket still over-full that
@@ -2717,8 +2767,27 @@ def _pocket_ties(board, step_out, step_json, sj, grp, log, sizes):
     i0 = int((sj.get('escalation') or {}).get('kept') or 0)
     kept_t, kept_v, kept, kept_at, g_kept, now = [], [], {}, None, None, full0
     stands = False          # (whether OUT holds exactly the ties kept)
-    for i, rr in [(i0, rules0)] + [(i0 + 1 + j, rr) for j, rr in enumerate(rungs[i0:])]:
-        todo = [pk for pk in now if pk['poured']]
+    ladder = [(i0, rules0)] + [(i0 + 1 + j, rr) for j, rr in enumerate(rungs[i0:])]
+    tied_ever, lost = set(), None
+    for form, (i, rr) in [(0, r_) for r_ in ladder] + [(1, r_) for r_ in ladder]:
+        if form and lost is None:
+            # A POURED PAD ITS POUR GIVES NO TIE PLACE INSIDE ITS POCKET AT ANY RUNG -- its net's pour not over the
+            # pocket, or over it only as a strip no via fits -- IS ANSWERED AS A PAD OF A NET WITH NO POUR: the
+            # pocket's other poured pads tied inside it, the ladder asked again from the top, and ITS way out laid
+            # (pocket_ways.way_out); the route step joins it to its pour from past the gap, as any net's
+            lost = {k_ for pk in now for nm in pk['poured'] for k_ in pk['nets'][nm] if k_ not in tied_ever}
+        if not form:
+            todo = [pk for pk in now if pk['poured']]
+        else:
+            todo = []
+            for pk in now:
+                ps_ = [k_ for nm in pk['poured'] for k_ in pk['nets'][nm]]
+                if set(ps_) & lost and set(ps_) - lost:
+                    todo.append(dict(pk, out=sorted(set(ps_) & lost)))
+            if todo and i == ladder[0][0]:
+                log(f'route_bus: pockets: {", ".join(k_ for pk in todo for k_ in pk["out"])} -- no tie inside its '
+                    f'pocket at any rung: answered as a pad of a net with no pour, its way out laid, the pocket\'s '
+                    f'other poured pads tied inside it')
         if not todo:
             break
         at_ = f'track {rr.fan_track} via {rr.via_size}/{rr.via_drill} (rung {i})'
@@ -2732,6 +2801,7 @@ def _pocket_ties(board, step_out, step_json, sj, grp, log, sizes):
             filled = field_ties._pours(out_b)
             for pk in todo:
                 got = pocket_ways.tie(a, pk, filled, rules0.track, rules0.via_size, rules0.via_drill)
+                tied_ever |= set(got['tied'])
                 for k_, why in sorted(got['none'].items()):
                     log(f'route_bus: pockets: {k_} -- no tie inside its pocket at {at_}: {why}')
                 if not got['tied'] or got['none']:
@@ -2813,7 +2883,7 @@ def _pocket_ties(board, step_out, step_json, sj, grp, log, sizes):
     sj_new = dict(sj, grade=g, pocket_ties=dict(
         pockets=[dict(ref=pk['ref'], layer=pk['layer'], nets=pk['nets'], served=pk['served'], left=pk['left'])
                  for pk in full0], tied=sorted(kept), rung=kept_at, tracks=len(kept_t), vias=len(kept_v),
-        full=named, first=first, secs=int(time.time() - t0)))
+        out=sorted(k_ for k_ in kept if k_ in (lost or ())), full=named, first=first, secs=int(time.time() - t0)))
     with open(js_new, 'w', encoding='utf-8') as f:
         json.dump(sj_new, f, indent=1)
     log(f'route_bus: pockets: {len(kept)} pad(s) tied, {len(named)} left with no way ({int(time.time() - t0)} s)')
@@ -8459,6 +8529,21 @@ def main():
                          'open and no more violations, else the lay stands. A pair, and a lane the lay necked, stay '
                          'as laid')
     ap.add_argument('--inproc', action='store_true', help='every stage in this process rather than each in its own')
+    ap.add_argument('--ends-only', action='store_true',
+                    help='each group\'s ENDS alone -- its buses\' ends models captured and the group\'s ends found in '
+                         'one model, as its first lay finds them -- and nothing laid past them: OUT is the field (the '
+                         'board and the ends\' copper), the summary\'s `ends` each group\'s directory and its worth '
+                         '(autoroute\'s planes step pours again round them before the bus step)')
+    ap.add_argument('--group-from', action='append', metavar='SRC=DIR', default=[],
+                    help='the ends a --ends-only run found on this very board for the group off SRC (its group '
+                         'directory): that group\'s first lay takes them as found, no capture and no model made again, '
+                         'where the board it is laid on is the one they were found on (recorded beside them) -- a group '
+                         'laid after another finds its own; repeated, one a group')
+    ap.add_argument('--caps-from', action='append', metavar='SRC=DIR', default=[],
+                    help='with --ends-only: the group directory an earlier --ends-only run left for the group off SRC, '
+                         'on a board of which this one differs only in its pours: that group\'s buses\' captures are '
+                         'taken from it where they serve this board (only the pours differ and every layer\'s plane '
+                         'kind is the same, the same settings), else made again; repeated, one a group')
     ap.add_argument('--json-out', help='the summary: the nets routed and refused (and why), the rules, the grade '
                                      '(default: <OUT>.bus/summary.json). With --find: the buses found and not, as '
                                      'JSON -- {buses, left, step, arrays}: each bus {src, dest, nets, why}, the --bus '
@@ -8544,9 +8629,26 @@ def main():
         for why in bad:
             print(f'route_bus: {why}', file=sys.stderr)
         sys.exit(2)
+    group_from = {}
+    for g_ in a.group_from:
+        s_, sep_, d_ = g_.partition('=')
+        if not sep_ or not s_ or not os.path.isdir(d_):
+            ap.error(f'--group-from {g_}: SRC=DIR, DIR an existing group directory')
+        group_from[s_] = d_
+    caps_from = {}
+    for g_ in a.caps_from:
+        s_, sep_, d_ = g_.partition('=')
+        if not sep_ or not s_ or not os.path.isdir(d_):
+            ap.error(f'--caps-from {g_}: SRC=DIR, DIR an existing group directory')
+        caps_from[s_] = d_
+    if caps_from and not a.ends_only:
+        ap.error('--caps-from is --ends-only\'s')
+    if (a.ends_only or group_from) and a.src is not None:
+        ap.error('--ends-only and --group-from are the group path\'s: not with --src')
     if a.src is None:
         sys.exit(cli_exit(route_buses(a.board, a.out, buses, a.k, a.rounds, a.inproc, json_out=a.json_out,
-                                      feedback_rounds=a.feedback_rounds, pack=a.pack, **sizes)[0], a.out))
+                                      feedback_rounds=a.feedback_rounds, pack=a.pack, ends_only=a.ends_only,
+                                      group_from=group_from, caps_from=caps_from, **sizes)[0], a.out))
     sys.exit(cli_exit(route_bus(a.board, a.out, a.src, a.dest, a.k, a.rounds, a.inproc, json_out=a.json_out,
                                 feedback_rounds=a.feedback_rounds, pack=a.pack, **sizes)[0], a.out))
 

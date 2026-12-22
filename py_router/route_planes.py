@@ -1255,7 +1255,7 @@ def _shape_grid_cells(kind, shp, coord):
 
 
 def _reach_and_sheet(dom, raw_cells, anchors_by_net, routes, zone_polygon, min_thickness, name_of, geom,
-                     must_hold=True):
+                     must_hold=True, local=False):
     """The background rail (_background_net: board-wide reach x consumers) becomes the whole layer's sheet; every
     other net keeps its Voronoi share only within its REACH -- islands round its anchors (vias, virtual vias, pads:
     clusters SPLIT_LINK_MM apart, each the chamfered octagon round them grown SPLIT_INFLATE_MM) joined by its spines
@@ -1266,11 +1266,16 @@ def _reach_and_sheet(dom, raw_cells, anchors_by_net, routes, zone_polygon, min_t
     background's own cells inside another net's reach stay its pockets, so its balls there keep their plane (a
     background out of the split has none). The sheet is judged as the fill will pour it, on the layer model `geom` (_layer_geometry): inside the
     board's real shape -- its cutouts out -- less the edge clearance, and round what no fill crosses (other nets'
-    pads and vias, holes and slots): a gap only the bare outline leaves is no connection"""
+    pads and vias, holes and slots): a gap only the bare outline leaves is no connection.
+
+    LOCAL (a layer of local pours, create_plane's local_layers): no net is the layer's sheet -- the background too keeps
+    its share only within its reach, as every other net does, and the rest of the layer is left bare for the tracks;
+    with no sheet to keep whole, no piece is refused for cutting one"""
     from shapely.geometry import LineString, Point as _Pt, Polygon as _P
     from shapely.ops import unary_union
     from shapely.prepared import prep
     zone_clearance, edge_clearance = geom['zc'], max(geom['edge'], 0.0)
+    must_hold = must_hold and not local
     share = {nid: unary_union([_P(c).buffer(0) for c in cells]) for nid, cells in raw_cells.items() if cells}
     carve_mm = zone_clearance + min_thickness / 2.0          # the fill's clearance band
     dom_pts = list(dict.fromkeys(anchors_by_net.get(dom, ())))
@@ -1313,10 +1318,12 @@ def _reach_and_sheet(dom, raw_cells, anchors_by_net, routes, zone_polygon, min_t
         carved[0] = u
         return True
     others = [nid for nid in share if nid != dom]
-    region = {nid: [] for nid in others}
+    # (LOCAL: the background's reach too, as the others' -- what of the layer it may keep)
+    reaching = others + ([dom] if local and dom in share else [])
+    region = {nid: [] for nid in reaching}
     shrunk = demoted = refused = 0
     import plane_split_raster as _psr
-    for nid in others:
+    for nid in reaching:
         for cl in _clusters(list(dict.fromkeys(anchors_by_net.get(nid, ()))), link=SPLIT_LINK_MM):
             for r in (SPLIT_INFLATE_MM, SPLIT_INFLATE_MM / 2.0, 0.0):
                 # (the cluster's octagon -- the chamfered rectangle a human draws round a group of parts; never
@@ -1330,7 +1337,7 @@ def _reach_and_sheet(dom, raw_cells, anchors_by_net, routes, zone_polygon, min_t
             else:
                 demoted += 1
     half = 1.5 * SPLIT_INFLATE_MM / 2.0
-    bands = {nid: [] for nid in others}
+    bands = {nid: [] for nid in reaching}
     for nid, path in sorted(((n, p) for n, p in routes if n in region and len(p) >= 2),
                             key=lambda t: LineString(t[1]).length):
         tube = _psr.mitred_band(path, half)
@@ -1346,7 +1353,7 @@ def _reach_and_sheet(dom, raw_cells, anchors_by_net, routes, zone_polygon, min_t
     # band: the gap between them is filled where it is the net's own share (never another net's, nor the
     # background's round its own pads) and the background stays one region
     merged = 0
-    for nid in others:
+    for nid in reaching:
         if len(bands[nid]) < 2:
             continue
         closed = unary_union(bands[nid]).buffer(half, join_style=2, mitre_limit=2.0) \
@@ -1377,11 +1384,26 @@ def _reach_and_sheet(dom, raw_cells, anchors_by_net, routes, zone_polygon, min_t
     # there to keep a background pad or ball on its plane: one holding none of its anchors is no pocket -- on a
     # panel the frame rails and tabs are such pieces -- and would ship as a zone of copper nothing feeds)
     out = {nid: [ring(p) for p in ps] for nid, ps in polys.items() if nid != dom}
-    out[dom] = [list(zone_polygon)] + [ring(p) for p in sorted(polys.get(dom, []), key=lambda p: -p.area)[1:]
-                                       if holds(p, dom_pts)]
+    if local:
+        # (no sheet: the background's raster pieces within its reach, each a pour of its own)
+        reach = unary_union(region.get(dom) or []) if region.get(dom) else None
+        # (each piece snapped to the 0.1 um grid its outline is written at, as a valid polygon: rounding the
+        # raster's many corners afterwards can make an outline cross itself, which the route step's geometry
+        # refuses)
+        import shapely as _shp
+        out[dom] = [] if reach is None or reach.is_empty else \
+            [ring(q) for p in sorted(polys.get(dom, []), key=lambda p: -p.area)
+             for q in parts(_shp.set_precision(p.intersection(reach), 1e-4))
+             if q.area >= min_thickness * min_thickness]
+    else:
+        out[dom] = [list(zone_polygon)] + [ring(p) for p in sorted(polys.get(dom, []), key=lambda p: -p.area)[1:]
+                                           if holds(p, dom_pts)]
     kept = sum(p.area for nid, ps in polys.items() if nid != dom for p in ps)
     cut = sum(share[nid].area for nid in others)
-    print(f"  Spine split: '{name_of.get(dom, dom)}' = background; the other {len(whole)} net(s) keep {kept:.0f} "
+    print(f"  Spine split: " + (f"local pours, no sheet; '{name_of.get(dom, dom)}' keeps "
+                               f"{sum(_P(r).area for r in out[dom]):.0f} mm^2 round its own; " if local else
+                               f"'{name_of.get(dom, dom)}' = background; ")
+          + f"the other {len(whole)} net(s) keep {kept:.0f} "
           f"of their {cut:.0f} mm^2 Voronoi share inside their islands and spines"
           + (f"; to keep the background one region {shrunk} island(s) shrunk" if shrunk else "")
           + (f", {demoted} left to the route step" if demoted else "")
@@ -1393,6 +1415,26 @@ def _reach_and_sheet(dom, raw_cells, anchors_by_net, routes, zone_polygon, min_t
           + (f", {fstats['background_cells'] * g_mm * g_mm:.1f} mm^2 no neighbour can feed left to the background "
              f"sheet (its fill's island removal drops what stays unfed)" if fstats['background_cells'] else ""))
     return out
+
+
+def _via_places_on(via_places, layer):
+    """create_plane's via_places [(net, layer, x, y)] on `layer`: {net: [(x, y)]}"""
+    out = {}
+    for net, lyr, x, y in via_places or ():
+        if lyr == layer:
+            out.setdefault(net, []).append((float(x), float(y)))
+    return out
+
+
+def parse_via_place(spec):
+    """`--via-place` NET:LAYER:X,Y as create_plane's via_places entry (net, layer, x, y). The net is everything before
+    the last two fields: a net's name may hold a colon, a layer's never does"""
+    try:
+        net, layer, xy = spec.rsplit(':', 2)
+        x, y = (float(v) for v in xy.split(','))
+    except ValueError:
+        raise SystemExit(f"--via-place {spec!r}: expected NET:LAYER:X,Y")
+    return net, layer, x, y
 
 
 def _generate_multinet_layer_zones(
@@ -1413,7 +1455,9 @@ def _generate_multinet_layer_zones(
     thermal_relief: bool = False,
     priority_offset: int = 0,
     served_elsewhere: frozenset = frozenset(),
-    background_from: frozenset = frozenset()
+    background_from: frozenset = frozenset(),
+    via_places: Optional[Dict[str, List[Tuple[float, float]]]] = None,
+    local: bool = False
 ) -> Tuple[List[str], List[str], List[Dict]]:
     """
     Split a plane layer several nets share: the SPINE SPLIT. Every net's vias, virtual vias (the pads
@@ -1442,6 +1486,15 @@ def _generate_multinet_layer_zones(
             is KEPT, so a newly poured net is a region above the kept pours,
             never a whole-layer sheet that buries them). Empty: every net
             with seeds is a candidate.
+        via_places: {net name: [(x, y)]} on this layer -- places where a via of
+            the net is to stand (create_plane's via_places): each joins its
+            net's spines and seeds as a virtual via does, so the net's share
+            and reach take it in.
+        local: a layer of LOCAL pours (create_plane's local_layers): no net is
+            the layer's sheet, each keeps only its reach -- the octagons round
+            its groups of seeds and the corridors of its spines -- and the
+            rest of the layer stays bare (_reach_and_sheet); a net alone on
+            the layer keeps the octagons round its groups.
 
     Returns:
         Tuple of (zone_sexprs, debug_line_sexprs, zone_data_list)
@@ -1555,6 +1608,33 @@ def _generate_multinet_layer_zones(
             print(f"  Net '{net_name}': no copper on {layer} yet, partition seeded "
                   f"from {proj_count} projected pad(s) (#598)")
 
+    if len(nets_with_seeds) < 2 and local and nets_with_seeds:
+        # A net alone on a layer of local pours: the octagons round its groups of seeds, the rest bare
+        import plane_split_raster as _psr
+        from shapely.geometry import Polygon as _P
+        from shapely.ops import unary_union
+        net_name = nets_with_seeds[0]
+        net_id = net_name_to_id[net_name]
+        pts = list(dict.fromkeys(list(vias_by_net.get(net_id, ())) + list(pads_on_layer_by_net.get(net_id, ()))
+                                 + list(projected_pads_by_net.get(net_id, ()))
+                                 + [tuple(q) for q in (via_places or {}).get(net_name, ())]))
+        reach = unary_union([_psr.octagon(cl, SPLIT_INFLATE_MM) for cl in _clusters(pts, link=SPLIT_LINK_MM)])
+        import shapely as _shp
+        reach = _shp.set_precision(reach.intersection(_P(zone_polygon).buffer(0)), 1e-4)
+        rings = [[(round(x, 4), round(y, 4)) for x, y in list(h.exterior.coords)[:-1]]
+                 for h in getattr(reach, 'geoms', [reach]) if h.geom_type == 'Polygon' and not h.is_empty]
+        print(f"  Only '{net_name}' has connections; a layer of local pours: {len(rings)} region(s) round its "
+              f"{len(pts)} seed(s), {reach.area:.0f} mm^2, the rest of the layer bare")
+        for poly in rings:
+            zone_sexprs.append(generate_zone_sexpr(
+                net_id=net_id, net_name=net_name, layer=layer, polygon_points=poly, clearance=zone_clearance,
+                min_thickness=min_thickness, direct_connect=not thermal_relief,
+                use_net_name=pcb_uses_name_nets(pcb_data)))
+            zone_data_list.append({'thermal_relief': thermal_relief, 'net_id': net_id, 'net_name': net_name,
+                                   'layer': layer, 'polygon_points': poly, 'clearance': zone_clearance,
+                                   'min_thickness': min_thickness})
+        return zone_sexprs, debug_line_sexprs, zone_data_list
+
     if len(nets_with_seeds) < 2:
         # Only one net has connections on this layer: use full board rectangle.
         if nets_with_seeds:
@@ -1603,18 +1683,24 @@ def _generate_multinet_layer_zones(
     # virtual vias -- the pads whose drop the route step lays (create_plane) -- and pads with copper on this layer
     # join the spine
     _dv = getattr(pcb_data, '_deferred_pad_seeds', None) or {}
+    # (...and the places a caller says a via of the net is to stand, via_places: virtual vias of the same kind)
+    _vp = {net_name_to_id[n]: [tuple(q) for q in pts] for n, pts in (via_places or {}).items()
+           if n in net_name_to_id and n in nets_with_seeds}
+    for _nid, _pts in _vp.items():
+        print(f"  Net '{pcb_data.nets[_nid].name}': {len(_pts)} via place(s) on {layer} join its spines as virtual vias: "
+              + ', '.join(f'({x:.3f}, {y:.3f})' for x, y in _pts))
     for net_name in nets_with_seeds:
         _nid = net_name_to_id[net_name]
         _have = vias_by_net_set.setdefault(_nid, set())
-        _add = [p for p in list(_dv.get(_nid, ())) + list(pads_on_layer_by_net.get(_nid, ())) if p not in _have
-                and not (_off_board_test is not None and _off_board_test(*p))]
+        _add = [p for p in list(_dv.get(_nid, ())) + list(_vp.get(_nid, ())) + list(pads_on_layer_by_net.get(_nid, ()))
+                if p not in _have and not (_off_board_test is not None and _off_board_test(*p))]
         _add = list(dict.fromkeys(_add))
         if _add:
             vias_by_net.setdefault(_nid, []).extend(_add)
             _have.update(_add)
             if net_name not in nets_with_vias:
                 nets_with_vias.append(net_name)
-            _virt = set(_dv.get(_nid, ()))
+            _virt = set(_dv.get(_nid, ())) | set(_vp.get(_nid, ()))
             _nv = sum(1 for p in _add if p in _virt)
             print(f"  Net '{net_name}': {_nv} virtual via(s) and {len(_add) - _nv} pad(s) on {layer} join its "
                   f"spines")
@@ -1838,7 +1924,7 @@ def _generate_multinet_layer_zones(
         [(nid, path) for nid, lyr, path in connection_routes if lyr == layer],
         zone_polygon, min_thickness,
         {nid: (pcb_data.nets[nid].name if nid in pcb_data.nets else str(nid)) for nid in augmented_vias_by_net},
-        _geom, must_hold=not _bg_elsewhere)
+        _geom, must_hold=not _bg_elsewhere, local=local)
 
     # Voronoi cells are NOT guaranteed disjoint -- usp_obc_v7's In1.Cu came out
     # with the whole Net-(U5-GND) pour nested inside the GND cell. Overlapping
@@ -2132,7 +2218,7 @@ def _finalize_plane_copper(all_new_segments, all_new_vias, pcb_data, clearance,
                            all_layers, track_width, grid_step, via_size,
                            via_drill, hole_to_hole_clearance,
                            net_clearances=None, strip_sink=None,
-                           same_net_pad_clearance=None):  # #581
+                           same_net_pad_clearance=None, bridge_joints=True):  # #581
     """Run the full pre-write cleanup pipeline on plane tap copper and return the
     resulting all_new_segments.
 
@@ -2191,7 +2277,10 @@ def _finalize_plane_copper(all_new_segments, all_new_vias, pcb_data, clearance,
             print(f"  Graze/sweep passes removed {len(gz_input_strips)} "
                   f"input-board segment(s); forwarded to the strip channel")
 
-    # 3. close soft joints (#334) -- last, appends bridges (from_restore=True)
+    # 3. close soft joints (#334) -- last, appends bridges (from_restore=True); not where the board's copper is kept as
+    #    it is (create_plane's keep_copper): a bridge joins copper the board already carried
+    if not bridge_joints:
+        return all_new_segments
     try:
         from pcb_modification import close_soft_joints
         bridge_results = []
@@ -3343,6 +3432,9 @@ def create_plane(
     stitch_fence_pitch: Optional[float] = None,
     stitch_inset: Optional[float] = None,
     stitch_max_freq: Optional[float] = None,
+    via_places: Optional[List[Tuple[str, str, float, float]]] = None,
+    keep_copper: bool = False,
+    local_layers: Optional[List[str]] = None,
 ) -> Union[Tuple[int, int, int],
            Tuple[int, int, int, list, list, list, int, list]]:
     """
@@ -3379,6 +3471,19 @@ def create_plane(
             net and pad boundaries; on cancel the function returns early with
             the work done so far -- a cancelling caller should DISCARD the
             partial results (the GUI does).
+        via_places: [(net name, layer, x, y)]: places where a via of the net
+            is to stand on a layer several nets share -- each a virtual via of
+            the net in that layer's split (a point of its spines and a
+            partition seed, as a deferred pad is), so the net's region reaches
+            it. A caller that knows where the consumer of the pour will drop
+            its vias (autoroute: the bus step's supply test) says so here.
+        keep_copper: the board's copper is another step's: pour round it and
+            lay, bridge, clean or move none -- no thermal via array, no stitch
+            via, no teardrop, no soft-joint bridge (and, in main, no plane-copper
+            cleanup, castellated retract or GND return via). The pours are
+            split round that copper as the split reads any board's: its vias
+            seed their nets, its tracks keep the spines off. autoroute pours
+            again so after its bus step.
 
     Returns:
         return_results=False (CLI): the 3-tuple
@@ -3392,6 +3497,9 @@ def create_plane(
         _empty_plane_results (never a short tuple).
     """
     _dump_engine_config('create_plane', dict(locals()))
+    if keep_copper and add_teardrops:
+        print("Teardrops: not drawn -- the run keeps the board's copper as it is (keep_copper)")
+        add_teardrops = False
     if all_layers is None:
         all_layers = ['F.Cu', 'B.Cu']
 
@@ -3823,11 +3931,11 @@ def create_plane(
         # pads are the ONE exception -- their via ARRAY (#487) stamps vias
         # without drawing traces and nothing else in the chain places one.
         _therm = [pd for pd in target_pads
-                  if pd['type'] == 'via_needed' and thermal_vias
+                  if pd['type'] == 'via_needed' and thermal_vias and not keep_copper
                   and is_thermal_pad(pd['pad'], pcb_data, thermal_pad_min)]
         _skip = [pd for pd in target_pads
                  if pd['type'] == 'via_needed' and pd not in _therm]
-        if thermal_vias:
+        if thermal_vias and not keep_copper:
             # #1975: name each exposed pad refused for its size alone, so a
             # small QFN/DFN pad does not vanish into the deferred count. The
             # footprint's largest pad only: at size 0 a footprint NAMED for
@@ -4041,7 +4149,8 @@ def create_plane(
         # Step 10: Generate zone for this net (if needed)
         # For multi-net layers, defer zone generation until all nets are processed
         zone_sexpr = None
-        is_multi_net_layer = layer_nets and len(layer_nets.get(plane_layer, [])) > 1
+        is_multi_net_layer = layer_nets and (len(layer_nets.get(plane_layer, [])) > 1
+                                             or plane_layer in (local_layers or ()))
         if should_create_zone and not is_multi_net_layer:
             # Single-net layer: use full board rectangle. When another net's pour
             # already shares this layer, fill ABOVE it so the overlap resolves to
@@ -4159,6 +4268,10 @@ def create_plane(
     # emitted: regions above the kept pours (priority_offset), never a second
     # pour of a kept net and never a whole-layer sheet over a kept one.
     _created_pairs = {(n, l) for n, l, c in zip(net_names, plane_layers, should_create_zones) if c}
+    for _vn, _vl, _vx, _vy in via_places or ():
+        if len((layer_nets or {}).get(_vl, ())) < 2 or _vn not in layer_nets[_vl]:
+            print(f"  Warning: via place {_vn} on {_vl} ({_vx:.3f}, {_vy:.3f}): not a net of a layer several nets "
+                  f"share in this run -- no split to seed, ignored")
     if layer_nets:
         for layer, nets_on_layer in layer_nets.items():
             _kept_here = [n for n in nets_on_layer if (n, layer) not in _created_pairs]
@@ -4166,9 +4279,10 @@ def create_plane(
                 print(f"\nMulti-net layer {layer}: every net's zone already exists and is kept "
                       f"({', '.join(nets_on_layer)}; skip existing zones) -- the layer is not split again")
                 continue
-            if len(nets_on_layer) > 1:
+            if len(nets_on_layer) > 1 or layer in (local_layers or ()):
                 print(f"\n{'='*60}")
-                print(f"Computing zone boundaries for multi-net layer {layer}")
+                print(f"Computing zone boundaries for multi-net layer {layer}"
+                      + (" (local pours: no sheet)" if layer in (local_layers or ()) else ""))
                 print(f"Nets: {', '.join(nets_on_layer)}")
                 print(f"{'='*60}")
                 if _kept_here:
@@ -4207,7 +4321,9 @@ def create_plane(
                         n for n in nets_on_layer
                         if any(n in ns for lyr, ns in layer_nets.items() if lyr != layer)
                         or any(z.net_name == n and z.layer != layer for z in (pcb_data.zones or []))),
-                    background_from=frozenset(_kept_here)
+                    background_from=frozenset(_kept_here),
+                    via_places=_via_places_on(via_places, layer),
+                    local=layer in (local_layers or ())
                 )
                 if _kept_here:
                     # zone_sexprs and zone_data are parallel, one entry per pour
@@ -4241,7 +4357,9 @@ def create_plane(
     if add_teardrops and _bare:
         print("\nTeardrops: the board has no signal copper yet -- they reach only the vias "
               "on it now; run them after routing for the rest")
-    if (stitch_vias or stitch_edge_fence) and not _bare and \
+    if (stitch_vias or stitch_edge_fence) and keep_copper:
+        print("\nVia stitching: SKIPPED -- the run keeps the board's copper as it is (keep_copper)")
+    if (stitch_vias or stitch_edge_fence) and not _bare and not keep_copper and \
             not (cancel_check and cancel_check()):
         # Frequency-derived pitch: lambda/20 at the maximum frequency of
         # interest, from the stackup's own dielectric. Overrides
@@ -4324,7 +4442,8 @@ def create_plane(
         all_new_segments, all_new_vias, pcb_data, clearance, all_layers,
         track_width, grid_step, via_size, via_drill, hole_to_hole_clearance,
         net_clearances=net_clearances, strip_sink=_finalize_strips,
-        same_net_pad_clearance=same_net_pad_clearance)  # #581
+        same_net_pad_clearance=same_net_pad_clearance,  # #581
+        bridge_joints=not keep_copper)
 
     # Via-in-pad / via-in-paste is a FAB requirement this run may just have
     # created (#489 §8, #962). It is DECLARED on the via itself, as
@@ -4673,6 +4792,21 @@ Examples:
              "the board's stackup (FR-4 4.5 if the board has none), "
              "overriding --stitch-pitch. The fence pitch follows unless "
              "--stitch-fence-pitch is given.")
+    parser.add_argument("--via-place", action="append", default=[], metavar="NET:LAYER:X,Y",
+        help="A place where a via of NET is to stand, on a LAYER several nets "
+             "share (repeatable): a virtual via of NET in that layer's split -- "
+             "a point of its spines and a partition seed, as a deferred pad "
+             "is -- so its region reaches the place. autoroute passes the "
+             "places its bus step's supply test names.")
+    parser.add_argument("--local-layers", nargs="+", default=[], metavar="LAYER",
+                        help="Layers of LOCAL pours: no net is the layer's sheet; each net is poured only round its "
+                             "own pads, vias and spines (its reach), and the rest of the layer is left bare")
+    parser.add_argument("--keep-copper", action="store_true",
+        help="The board's copper is another step's: pour round it and lay, "
+             "bridge, clean or move none -- no thermal via array, stitch via, "
+             "teardrop, soft-joint bridge, plane-copper cleanup, castellated "
+             "retract or GND return via. autoroute pours so again after its "
+             "bus step.")
     parser.add_argument("--stitch-edge-fence", action="store_true",
         help="Board-edge via fence: a row of stitching vias tracking the "
              "board outline(s) (EMI guard ring). Same net rule and site "
@@ -4897,6 +5031,9 @@ Examples:
         stitch_fence_pitch=args.stitch_fence_pitch,
         stitch_inset=args.stitch_inset,
         stitch_max_freq=args.stitch_max_freq,
+        via_places=[parse_via_place(v) for v in args.via_place],
+        keep_copper=args.keep_copper,
+        local_layers=args.local_layers,
         grid_step=args.grid_step,
         hole_to_hole_clearance=args.hole_to_hole_clearance,
         all_layers=args.layers,
@@ -4928,7 +5065,9 @@ Examples:
               "DRC-floor writeback.")
 
     # Add GND return vias if requested
-    if args.add_gnd_vias and not args.dry_run and _wrote_output:
+    if args.add_gnd_vias and args.keep_copper:
+        print("GND return vias: not laid -- the run keeps the board's copper as it is (--keep-copper)")
+    if args.add_gnd_vias and not args.keep_copper and not args.dry_run and _wrote_output:
         from kicad_parser import parse_kicad_pcb
         from routing_config import GridRouteConfig, GridCoord
         from obstacle_map import build_base_obstacle_map
@@ -5058,7 +5197,7 @@ Examples:
     # Dead-end sweep + gap-snap on the plane copper (issue #84): plane routing
     # writes outside route.py's write-list, so its dead-end stubs are not cleaned
     # otherwise. Gated against connectivity + pours, so it never breaks a net.
-    if not args.dry_run and _wrote_output:
+    if not args.dry_run and _wrote_output and not args.keep_copper:
         from fix_kicad_drc_settings import effective_board_edge_clearance
         from pcb_modification import clean_plane_copper
         _snapped, _removed = clean_plane_copper(

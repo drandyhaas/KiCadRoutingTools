@@ -476,7 +476,11 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     nL = len(layers)
     h = config.grid_step
     track, clearance, via = config.track_width, config.clearance, config.via_size
-    LC = [c / 1000.0 if c > 0 else -1.0 for c in config.get_layer_costs()]
+    # (a layer priced only inside its pours, pour_price: a plain layer's cost, its cells inside them starting with the
+    # price less one of history below)
+    from pour_price import priced_cells
+    pp_rows, pp_priced = priced_cells(pcb, config)
+    LC = [1.0 if i in pp_priced else (c / 1000.0 if c > 0 else -1.0) for i, c in enumerate(config.get_layer_costs())]
     routable = [i for i in range(nL) if LC[i] > 0]
     rep = dict(nets=0, planned=0, boxed=[], shared=[], close=[], partial=[], part=[], keepout=[], rounds=0, vias=0,
                seconds=0.0, asks={}, ask_legs={}, taps=dict(named=[], joins=[]))
@@ -982,6 +986,16 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     USE = [0] * (nL * N) if fast is None else None
     VUSE = [0] * N if fast is None else None
     hist = {}
+    if pp_rows is not None:
+        # (THE POUR PRICE, pour_price: each cell of a priced layer inside its pours starts with the price less one of
+        # history -- a step there costs the price, one beside them a plain layer's)
+        li_, i_, j_ = pp_rows[:, 0].astype(np.int64), pp_rows[:, 1] - I0, pp_rows[:, 2] - J0
+        ok_ = (i_ >= 0) & (i_ < W) & (j_ >= 0) & (j_ < H)
+        for li, u, c in zip(li_[ok_].tolist(), (j_[ok_] * W + i_[ok_]).tolist(), pp_rows[ok_, 3].tolist()):
+            uu = li * N + u
+            hist[uu] = c / 1000.0
+            if fast is not None:
+                HIST_A[uu] = hist[uu]
 
     def cell(x, y):
         return (G(y) - J0) * W + (G(x) - I0)

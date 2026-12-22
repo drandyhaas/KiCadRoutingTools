@@ -488,6 +488,202 @@ def _capture_all(jobs, files, log, src=None):
 # group_ends' exit where a bus has no room at these sizes and a rung below has (its NO_ROOM)
 ENDS_NO_ROOM = 7
 
+#: THE GROUPS' ENDS ALREADY FOUND ON THIS BOARD (route_bus --group-from): {a group's source: the group directory an
+#: ends-only run of the step left on the very board this run is given}. A group's first lay takes them as found -- its
+#: captures and its model are not made again, the same board and sizes making the same ends -- once, and only on the
+#: board they were found on (found_here): a lay again (a lesson taught, a rung down), or a group laid on another board
+#: (one after a group whose lanes the ends-only run never saw), finds its own
+GROUP_FROM = {}
+FOUND_ON = 'found_on.json'      # (in an ends-only run's group directory: the board its ends were found on)
+
+#: THE CAPTURES AN EARLIER ENDS-ONLY RUN MADE (route_bus --caps-from): {a group's source: the group directory that run
+#: left}. Its buses' captures serve this run's group as made -- not made again -- where this run's board differs from
+#: the one they were made on only in its pours and nothing a capture reads of the pours changed (_caps_serve)
+CAPS_FROM = {}
+CAPS_BOARD = 'board.json'       # (in a captures' directory: the board they were made on)
+
+
+def _without_pours(text):
+    """a board's text without its POURS: every top-level zone block but a rule area's (a keepout) left out"""
+    out, i = [], 0
+    for m in re.finditer(r'\n\s*\(zone\b', text):
+        s = text.index('(', m.start())
+        if s < i:
+            continue
+        d, j = 0, s
+        for j in range(s, len(text)):
+            c = text[j]
+            if c == '(':
+                d += 1
+            elif c == ')':
+                d -= 1
+                if d == 0:
+                    break
+        if '(keepout' in text[s:j + 1]:
+            continue
+        out.append(text[i:m.start()])
+        i = j + 1
+    out.append(text[i:])
+    return ''.join(out)
+
+
+def _caps_serve(old_group, board, buses, caps, env, log):
+    """WHETHER THE CAPTURES AN EARLIER ENDS-ONLY RUN MADE SERVE THIS ONE, and if they do, put in `caps` (this run's
+    captures' directory). The earlier run's group directory `old_group`; its captures beside it, with the board they
+    were made on (CAPS_BOARD). A capture reads the board's pours in one place alone -- which routing layers carry a
+    plane (route_layers.plane_kinds: the inner layers a via's run may take) -- and the group's model reads the pours
+    off the board it is given, not off the captures. So where `board` differs from that board in nothing but its pours
+    (the text of every other block the same) and every copper layer's plane kind is the same on both, each bus's
+    capture is the one this run would make: copied, the earlier run's paths in its settings turned into this run's
+    (its events, its captures' directory) -- where those settings are the ones this run's capture would run under
+    (`env`), its sizes, its layers and its buses among them. The repour after the bus step's ends pours the planes again on the board
+    it started from, and found every round's captures again, unchanged: a round's ends stood 26 s longer for them.
+    True where they serve, else False (the reason said)"""
+    import pickle
+    import hashlib
+    from kicad_parser import parse_kicad_pcb
+    import route_layers
+    name_of = lambda d_: ''.join(c if c.isalnum() or c in '_.-' else '_' for c in d_)     # noqa: E731
+    old_caps = os.path.join(os.path.dirname(os.path.abspath(old_group)), 'caps')
+    files = [name_of(b[1]) + '.ends.pkl' for b in buses]
+    try:
+        made_on = json.load(open(os.path.join(old_caps, CAPS_BOARD), encoding='utf-8'))['board']
+    except (OSError, ValueError, KeyError):
+        log(f"  the captures of {old_caps}: no record of the board they were made on -- made again")
+        return False
+    if not all(os.path.isfile(os.path.join(old_caps, f_)) for f_ in files) or not os.path.isfile(made_on):
+        log(f"  the captures of {old_caps}: not every bus's, or their board gone -- made again")
+        return False
+    texts = [open(p_, encoding='utf-8').read() for p_ in (made_on, board)]
+    if hashlib.md5(_without_pours(texts[0]).encode()).digest() != \
+            hashlib.md5(_without_pours(texts[1]).encode()).digest():
+        log(f"  the captures of {old_caps}: their board differs from this one in more than its pours -- made again")
+        return False
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        pa, pb = parse_kicad_pcb(made_on), parse_kicad_pcb(board)
+    layers = list(pb.board_info.copper_layers or ())
+    if list(pa.board_info.copper_layers or ()) != layers or \
+            route_layers.plane_kinds(pa, layers) != route_layers.plane_kinds(pb, layers):
+        log(f"  the captures of {old_caps}: a layer's plane kind differs on this board -- made again")
+        return False
+    old_root, new_root = os.path.dirname(os.path.dirname(old_caps)), os.path.dirname(os.path.dirname(caps))
+    got = []
+    for f_ in files:
+        with open(os.path.join(old_caps, f_), 'rb') as fh:
+            cap = pickle.load(fh)
+        cap['env'] = {k_: (v_.replace(old_root, new_root) if isinstance(v_, str) else v_)
+                      for k_, v_ in (cap.get('env') or {}).items()}
+        off = sorted(k_ for k_, v_ in env.items() if cap['env'].get(k_) != v_)
+        if off:
+            log(f"  the captures of {old_caps}: made under other settings ({', '.join(off[:6])}) -- made again")
+            return False
+        got.append((f_, cap))
+    for f_, cap in got:
+        with open(os.path.join(caps, f_) + '.tmp', 'wb') as fh:
+            pickle.dump(cap, fh, protocol=pickle.HIGHEST_PROTOCOL)
+        os.replace(os.path.join(caps, f_) + '.tmp', os.path.join(caps, f_))
+    log(f"  the captures of {old_caps} serve this board (only its pours differ, every layer's plane kind the same): "
+        + ', '.join(b[1] for b in buses))
+    return True
+
+
+def _board_digest(path):
+    """the md5 of the board file `path` as it stands, byte for byte"""
+    import hashlib
+    h = hashlib.md5()
+    with open(path, 'rb') as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def found_here(group, board):
+    """WHETHER THE ENDS AN ENDS-ONLY RUN LEFT IN `group` WERE FOUND ON `board`: the board they were found on (FOUND_ON,
+    written beside them by group_ends_only) byte for byte this one. Ends hold only on the board they were found on: the
+    ends-only run finds a group's ends on the field the groups before it left -- their ends, not their lanes --, so a
+    group laid after another lays on a board those ends never saw, and its found field would stand in for the board
+    the group before handed on, that group's lanes left out. (True, '') where they were, else (False, why)"""
+    try:
+        with open(os.path.join(group, FOUND_ON), encoding='utf-8') as fh:
+            rec = json.load(fh)
+        md5 = rec['md5']
+    except (OSError, ValueError, KeyError, TypeError):
+        return False, 'carry no record of the board they were found on'
+    if md5 != _board_digest(board):
+        return False, f"were found on another board ({rec.get('board')})"
+    return True, ''
+
+
+def ends_worth(group_log):
+    """THE ENDS' OWN WORTH as group_ends' log reads it: {'must_not', 'cost' (vias + 2 x dips), 'crossings' -- of the
+    start the model kept --, 'unserved' (supply balls its arrays left with no copper), 'lost' (balls the lanes lost)};
+    {} where there is no log"""
+    if not group_log or not os.path.isfile(group_log):
+        return {}
+    txt = open(group_log, encoding='utf-8', errors='replace').read()
+    st = re.findall(r'START \d+ \([^)]*\): \(what must not be, vias \+ 2 x dips, crossings\) \(([\d.]+), ([\d.]+), '
+                    r'(\d+)\)(  -- its state as its own process found it)?', txt)
+    kept = [s_ for s_ in st if s_[3]] or st
+    out = {}
+    if kept:
+        b_ = min(kept, key=lambda s_: (float(s_[0]), float(s_[1])))
+        out.update(must_not=float(b_[0]), cost=float(b_[1]), crossings=int(b_[2]))
+    out['unserved'] = sum(int(m_) for m_ in re.findall(r'(\d+) left unserved', txt))
+    out['lost'] = sum(int(m_) for m_ in re.findall(r'(\d+) LOST TO THE LANES', txt))
+    return out
+
+
+def group_ends_only(board, out, buses, k=None, inproc=False, log=print, rungs_below=None, **sizes):
+    """THE GROUP'S ENDS ALONE (route_bus --ends-only): `buses`' ends models captured on `board` and the group's ends
+    found in one model (group_ends, the lattice), as a group's first lay finds them (route_grouped), and nothing laid
+    past them: OUT is the field -- `board` and the ends' copper. Returns (exit, the group directory or None, its worth:
+    ends_worth); the directory is what route_bus --group-from hands a later run on the same board"""
+    from copy_board import copy_board
+    work = out[:-len('.kicad_pcb')] + '.bus'
+    caps = os.path.join(work, 'caps')
+    shutil.rmtree(caps, ignore_errors=True)
+    os.makedirs(caps)
+    name_of = lambda d_: ''.join(c if c.isalnum() or c in '_.-' else '_' for c in d_)     # noqa: E731
+    log(f'route_bus: the ends of {len(buses)} bus{"" if len(buses) == 1 else "es"} off {buses[0][0]} alone -- '
+        + ', '.join(b[1] for b in buses))
+    of_group = buses_setting(buses)
+    env_c = {**_env0(), **of_group, 'ENDS_ONLY': '1', 'ENDS_CAPTURE': caps}
+    old = CAPS_FROM.get(buses[0][0])
+    if old and _caps_serve(old, board, buses, caps, env_c, log):
+        got = {b[1]: True for b in buses}
+    else:
+        got = _capture_all([_bus_job(work, 'capture', b, board, env_c, k, 1, inproc, 0, sizes) for b in buses],
+                           {b[1]: os.path.join(caps, name_of(b[1]) + '.ends.pkl') for b in buses}, log,
+                           src=buses[0][0])
+    # (the board the captures stand for, for a later run's --caps-from: _caps_serve)
+    with open(os.path.join(caps, CAPS_BOARD), 'w', encoding='utf-8') as f:
+        json.dump({'board': os.path.abspath(board)}, f)
+    if not all(got.values()):
+        log("route_bus: the group's ends: no capture of " + ', '.join(sorted(n_ for n_, ok_ in got.items() if not ok_)))
+        return 1, None, {}
+    group = os.path.join(work, 'group')
+    shutil.rmtree(group, ignore_errors=True)
+    glog = group + '.log'
+    t_r = time.time()
+    with open(glog, 'w', encoding='utf-8') as f:
+        rc = subprocess.run([sys.executable, '-u', '-X', 'utf8', os.path.join(HERE, 'group_ends.py'), caps, group,
+                             '--board=' + board]
+                            + (['--rungs-below=' + ','.join(f'{t_:g}:{v_:g}' for t_, v_ in rungs_below)]
+                               if rungs_below else []),
+                            cwd=HERE, env={**_env0(), **GROUP_SET}, stdout=f, stderr=subprocess.STDOUT).returncode
+    worth = ends_worth(glog)
+    field = os.path.join(group, 'shared_field.kicad_pcb')
+    if rc or not os.path.isfile(field):
+        log(f"route_bus: the group's ends: the model ended {rc} ({os.path.relpath(glog, work)})")
+        return rc or 1, None, worth
+    with contextlib.redirect_stdout(io.StringIO()):
+        copy_board(field, out)
+    # (the board the ends were found on, for a later run's --group-from: found_here)
+    with open(os.path.join(group, FOUND_ON), 'w', encoding='utf-8') as f:
+        json.dump({'board': os.path.abspath(board), 'md5': _board_digest(board)}, f)
+    log(f"  the group's ends in {int(time.time() - t_r)} s: " + ', '.join(f'{k_} {v_}' for k_, v_ in worth.items()))
+    return 0, group, worth
+
 
 def route_grouped(board, out, buses, k=None, rounds=4, inproc=False, log=print, json_out=None, feedback_rounds=0,
                   t0=None, start=None, rungs_below=None, capture_board=None, whole=None, **sizes):
@@ -519,12 +715,28 @@ def route_grouped(board, out, buses, k=None, rounds=4, inproc=False, log=print, 
     name_of = lambda d_: ''.join(c if c.isalnum() or c in '_.-' else '_' for c in d_)     # noqa: E731  (whole_ends.choose's)
     log(f'route_bus: {len(buses)} bus{"" if len(buses) == 1 else "es"} off {buses[0][0]} from the group\'s ends -- '
         + ', '.join(b[1] for b in buses))
-    bus_events.emit('capture', 'start', group=buses[0][0], bus=None, buses=[f'{s}:{d}' for s, d in buses])
     of_group = buses_setting(whole or buses)
-    got = _capture_all([_bus_job(work, 'capture', b, capture_board or board,
-                                 {**_env0(), **of_group, 'ENDS_ONLY': '1', 'ENDS_CAPTURE': caps},
-                                 k, 1, inproc, feedback_rounds, sizes) for b in buses],
-                       {b[1]: os.path.join(caps, name_of(b[1]) + '.ends.pkl') for b in buses}, log, src=buses[0][0])
+    # (THE ENDS ALREADY FOUND ON THIS BOARD, GROUP_FROM: a first lay -- no start, no other board captured on -- takes
+    # them as found, once, where they were found on the board it is given: found_here)
+    found = GROUP_FROM.pop(buses[0][0], None) if start is None and capture_board is None else None
+    if found and not os.path.isfile(os.path.join(found, 'shared_field.kicad_pcb')):
+        log(f'route_bus: the ends handed on for {buses[0][0]} ({found}) have no field -- found again here')
+        found = None
+    if found:
+        here_, why_ = found_here(found, board)
+        if not here_:
+            log(f'route_bus: the ends handed on for {buses[0][0]} ({found}) {why_} -- found again here')
+            found = None
+    if found:
+        got = {b[1]: True for b in buses}
+        log(f"  the group's ends as found on this board before: {found}")
+    else:
+        bus_events.emit('capture', 'start', group=buses[0][0], bus=None, buses=[f'{s}:{d}' for s, d in buses])
+        got = _capture_all([_bus_job(work, 'capture', b, capture_board or board,
+                                     {**_env0(), **of_group, 'ENDS_ONLY': '1', 'ENDS_CAPTURE': caps},
+                                     k, 1, inproc, feedback_rounds, sizes) for b in buses],
+                           {b[1]: os.path.join(caps, name_of(b[1]) + '.ends.pkl') for b in buses}, log,
+                           src=buses[0][0])
     if not all(got.values()):
         log('route_bus: the group\'s ends: no capture of ' + ', '.join(sorted(n_ for n_, ok_ in got.items() if not ok_))
             + ' -- nothing routed')
@@ -541,13 +753,23 @@ def route_grouped(board, out, buses, k=None, rounds=4, inproc=False, log=print, 
         shutil.rmtree(group, ignore_errors=True)
         glog = group + '.log'
         bus_events.emit('ends', 'start', group=buses[0][0], bus=None, round=r, rounds=R, log=glog)
-        with open(glog, 'w', encoding='utf-8') as f:
-            rc = subprocess.run([sys.executable, '-u', '-X', 'utf8', os.path.join(HERE, 'group_ends.py'), caps, group,
-                                 '--board=' + board] + frm_
-                                + (['--captured-on=' + capture_board] if capture_board else [])
-                                + (['--rungs-below=' + ','.join(f'{t_:g}:{v_:g}' for t_, v_ in rungs_below)]
-                                   if rungs_below and r == 1 else []),
-                                cwd=HERE, env={**_env0(), **GROUP_SET}, stdout=f, stderr=subprocess.STDOUT).returncode
+        if found and r == 1:
+            # (the ends found on this board before: the group's directory as it was left, its log beside it)
+            shutil.copytree(found, group)
+            if os.path.isfile(found + '.log'):
+                shutil.copy(found + '.log', glog)
+            else:
+                open(glog, 'w').close()
+            rc = 0
+        else:
+            with open(glog, 'w', encoding='utf-8') as f:
+                rc = subprocess.run([sys.executable, '-u', '-X', 'utf8', os.path.join(HERE, 'group_ends.py'), caps,
+                                     group, '--board=' + board] + frm_
+                                    + (['--captured-on=' + capture_board] if capture_board else [])
+                                    + (['--rungs-below=' + ','.join(f'{t_:g}:{v_:g}' for t_, v_ in rungs_below)]
+                                       if rungs_below and r == 1 else []),
+                                    cwd=HERE, env={**_env0(), **GROUP_SET}, stdout=f,
+                                    stderr=subprocess.STDOUT).returncode
         for ln in open(glog, encoding='utf-8', errors='replace'):
             if re.match(r'group ends: |  check \d+: |  the field as laid|  \S+: its step\'s findings', ln):
                 log('  ' + ln.rstrip()[:300])
@@ -573,6 +795,8 @@ def route_grouped(board, out, buses, k=None, rounds=4, inproc=False, log=print, 
         code, grades = route_on_field(board, os.path.join(group, 'shared_field.kicad_pcb'), r_out, buses, k, 1, inproc,
                                       log, r_json, feedback_rounds, t0=t0,
                                       settings={'GROUP_ENDS': group, **of_group}, **sizes)
+        # (the joins the group's ends laid by pour on the pads' layer, each with its neck: in the round's summary)
+        _pour_joins(group, r_json)
         if R == 1:
             return code, grades
         try:
@@ -602,6 +826,22 @@ def route_grouped(board, out, buses, k=None, rounds=4, inproc=False, log=print, 
         json.dump(j_, f, indent=1)
     log(f'route_bus: the group\'s round {r} of {len(done)} routed is the board -- {os.path.basename(out)}')
     return code, grades
+
+
+def _pour_joins(group, summary):
+    """the record of the joins the group's ends laid by pour on the pads' layer (GROUP/pour_joins.json, pour_join) put
+    in the round's summary (`summary`, a path) as `pour_joins` -- where there is one of each"""
+    pj = os.path.join(group, 'pour_joins.json')
+    if not (summary and os.path.isfile(pj) and os.path.isfile(summary)):
+        return
+    try:
+        rec, sj = json.load(open(pj)), json.load(open(summary))
+    except (OSError, ValueError):
+        return
+    if rec.get('joined') or rec.get('kept_back'):
+        sj['pour_joins'] = rec
+        with open(summary, 'w', encoding='utf-8') as f:
+            json.dump(sj, f, indent=1)
 
 
 def _env0():
