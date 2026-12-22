@@ -1180,7 +1180,10 @@ def _pair_unit_lap(output_file, rk, filter_names):
     saved_tlo = getattr(batch_route, '_targets_left_open', None)
     saved_vic = getattr(batch_route, '_victims_left_open', None)
     # Each nested batch_route resets the forced-link state the caller reads
-    # after the laps (#1339 pending links); a lap's copies keep it unchanged.
+    # after the laps (#1339 pending links); a lap's copies keep it unchanged
+    # (under --escalation board, where the stranded-pad lap follows, #2244).
+    from pair_exchange import opt_in as _opt_in2244
+    keep_fl = _opt_in2244()
     saved_flh = getattr(batch_route, '_forced_link_hints', None)
     saved_fll = getattr(batch_route, '_forced_link_landed', None)
     for x, y in pairs:
@@ -1270,8 +1273,9 @@ def _pair_unit_lap(output_file, rk, filter_names):
                 pass
     batch_route._targets_left_open = saved_tlo
     batch_route._victims_left_open = saved_vic
-    batch_route._forced_link_hints = saved_flh
-    batch_route._forced_link_landed = saved_fll
+    if keep_fl:
+        batch_route._forced_link_hints = saved_flh
+        batch_route._forced_link_landed = saved_fll
     return closed
 
 
@@ -1293,8 +1297,8 @@ def _stranded_pad_lap(output_file, rk, filter_names, project_from=None):
     import glob as _glob
     import pair_exchange as _px
     from improvement_gate import grade_nets as _grade
-    if os.environ.get('KICAD_STRANDED_UNIT_LAP', '1') == '0':
-        return 0
+    if not _px.opt_in() or os.environ.get('KICAD_STRANDED_UNIT_LAP', '1') == '0':
+        return 0          # (--escalation board only, #2244)
     tlo = dict(getattr(batch_route, '_targets_left_open', None) or {})
     if not tlo:
         return 0
@@ -3606,6 +3610,9 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         # A new board: the recovery passes' budgets full (pair_exchange).
         import pair_exchange as _pxb
         _pxb.budget_reset()
+        # (and opted in to them only under --escalation board, #2244)
+        from fab_tiers import get_escalation_policy as _gep2244
+        _pxb.opt_in_reset(_gep2244()[0])
         import net_rescue as _nrx
         _nrx.exhausted_reset()
         # #1807: no earlier run's gate record may be persisted as this one's.
@@ -10312,7 +10319,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                         print(f"  Pair-unit lap: {_gx[0][0]}/{_gx[0][1]} "
                               f"exchange left open -- skipped in the GUI leg "
                               f"(file-mode only)")
-                if _rfail and os.environ.get('KICAD_STRANDED_UNIT_LAP', '1') != '0':
+                if (_rfail and __import__('pair_exchange').opt_in()
+                        and os.environ.get('KICAD_STRANDED_UNIT_LAP', '1') != '0'):
                     print(f"  Stranded-pad unit lap: {_rfail} open -- skipped "
                           f"in the GUI leg (file-mode only)")
             else:
@@ -10354,8 +10362,10 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                         _rok += _pok
                         _rfail = max(0, _rfail - _pok)
                 # Stranded-pad unit lap: a net still open with a pad walled
-                # in by its neighbours' routes re-routes with them as a unit.
-                if _rfail:
+                # in by its neighbours' routes re-routes with them as a unit
+                # (opt-in: --escalation board only, #2244).
+                import pair_exchange as _px2244
+                if _rfail and _px2244.opt_in():
                     _sok = _stranded_pad_lap(output_file, _rk,
                                              _filter_rip_hints103,
                                              project_from=input_file)

@@ -1151,6 +1151,10 @@ def _exhausted_key(net_id, cfg, src, tgt, bounds):
     seed rows and its fence. Equal keys only gate the exact digest check."""
     if src is None or tgt is None:
         return None
+    import pair_exchange as _px
+    if not _px.opt_in():
+        # (opt-in, #2244: the cache is part of the --escalation board passes)
+        return None
     try:
         c = repr(sorted(vars(cfg).items(), key=lambda kv: kv[0]))
         # the escalation policy steers necks and via shrinks inside the
@@ -2361,6 +2365,14 @@ def _exchange_boxes(gap):
     return [[box]] if covered or (abs(ax - bx) <= 2 * m and abs(ay - by) <= 2 * m) else [pockets, [box]]
 
 
+def _exchange_windows(gap):
+    """The windows the rescue asks a gap's exchange in: _exchange_boxes (the pockets, then the box) under
+    `--escalation board` (pair_exchange.opt_in, #2244); otherwise the gap's whole box alone."""
+    import pair_exchange as _px
+    wins = _exchange_boxes(gap)
+    return wins if _px.opt_in() else wins[-1:]
+
+
 def _nets_round_ends(pcb_data, config, gap, owner):
     """How many nets box the gap's more walled end in: the most, over its two ends, of the nets whose routes of
     this run (`owner`: copper id -> net) lie within pair_exchange.stranded_margin of the end -- two track channels of
@@ -2406,7 +2418,8 @@ def _exchange_gap(state, net_id, gap, island_points, net_clearances, boxes=None,
     from protected_nets import exchange_refusal
     from rip_restore import _conflict_sweep
     import pair_exchange as _px
-    if not _px.budget_left('exchange', defaults.EXCHANGE_NOT_KEPT_BUDGET):
+    k8 = _px.opt_in()     # pockets, budgets and the tap guard: --escalation board only (#2244)
+    if k8 and not _px.budget_left('exchange', defaults.EXCHANGE_NOT_KEPT_BUDGET):
         return None
     pcb_data, config = state.pcb_data, state.config
     routed = getattr(state, 'routed_results', None) or {}
@@ -2430,18 +2443,18 @@ def _exchange_gap(state, net_id, gap, island_points, net_clearances, boxes=None,
               and any(x0 <= v.x <= x1 and y0 <= v.y <= y1 for x0, y0, x1, y1 in boxes)]
     if not lift_s and not lift_v:
         return None
-    if asked is not None:
+    if k8 and asked is not None:
         key = frozenset(id(o) for o in lift_s + lift_v)
         if key in asked:
             return None
         asked.append(key)
     _what = 'pockets' if len(boxes) > 1 else 'box'
-    _nl = len({owner[id(o)] for o in lift_s + lift_v})
-    _ring = _nets_round_ends(pcb_data, config, gap, owner)
-    if 0 <= defaults.EXCHANGE_MAX_NETS < _ring:
-        print(f"    exchange skipped ({_what}): an end of the gap boxed by the routes of {_ring} net(s), "
-              f"over {defaults.EXCHANGE_MAX_NETS}")
-        return None
+    if k8:
+        _ring = _nets_round_ends(pcb_data, config, gap, owner)
+        if 0 <= defaults.EXCHANGE_MAX_NETS < _ring:
+            print(f"    exchange skipped ({_what}): an end of the gap boxed by the routes of {_ring} net(s), "
+                  f"over {defaults.EXCHANGE_MAX_NETS}")
+            return None
     segs0, vias0 = list(pcb_data.segments), list(pcb_data.vias)
 
     def _restore():
@@ -2459,8 +2472,10 @@ def _exchange_gap(state, net_id, gap, island_points, net_clearances, boxes=None,
     finally:
         _restore()
     if result is None:
-        print(f"    exchange ({_what}): {len(lift_s) + len(lift_v)} piece(s) of {_nl} net(s) lifted, no way")
-        _spend_exchange()
+        if k8:
+            _nl = len({owner[id(o)] for o in lift_s + lift_v})
+            print(f"    exchange ({_what}): {len(lift_s) + len(lift_v)} piece(s) of {_nl} net(s) lifted, no way")
+            _spend_exchange()
         return None
     way_s, way_v = list(result['new_segments']), list(result.get('new_vias') or [])
     way = SimpleNamespace(segments=way_s, vias=way_v)
@@ -2489,7 +2504,7 @@ def _exchange_gap(state, net_id, gap, island_points, net_clearances, boxes=None,
             laid_s = [s for s in pcb_data.segments if id(s) not in old_s and id(s) not in way_ids]
             laid_v = [v for v in pcb_data.vias if id(v) not in old_v and id(v) not in way_ids]
             # (no pad still off its pour may lose the via site its plane tap, after this pass, joins it by)
-            ok = not _pending_taps_taken(pcb_data, config, net_id, moved, way_s + laid_s, way_v + laid_v,
+            ok = not k8 or not _pending_taps_taken(pcb_data, config, net_id, moved, way_s + laid_s, way_v + laid_v,
                                          (segs0, vias0))
         if ok:
             # (the pours all the new copper reaches: none may have a pad more off it than on the board it started from)
@@ -2507,10 +2522,13 @@ def _exchange_gap(state, net_id, gap, island_points, net_clearances, boxes=None,
         _restore()
         raise
     if not ok:
-        print(f"    exchange ({_what}): {len(lift_s) + len(lift_v)} piece(s) of {_nl} net(s) lifted, a way across "
-              f"{len(moved)} net(s), not kept")
+        if k8:
+            _nl = len({owner[id(o)] for o in lift_s + lift_v})
+            print(f"    exchange ({_what}): {len(lift_s) + len(lift_v)} piece(s) of {_nl} net(s) lifted, a way "
+                  f"across {len(moved)} net(s), not kept")
         _restore()
-        _spend_exchange()
+        if k8:
+            _spend_exchange()
         return None
     _note_rungs(pcb_data, config, rejoined, 'rescue exchange: a moved net joined again')
     out = {}
@@ -3465,8 +3483,9 @@ def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
                     # (_exchange_gap, which checks the pours itself).
                     # (the pockets round the gap's ends first, then its
                     # whole box: _exchange_boxes)
+                    # (opt-in, #2244: the whole box alone otherwise)
                     _asked = []
-                    for _boxes in _exchange_boxes(gap):
+                    for _boxes in _exchange_windows(gap):
                         exch = _exchange_gap(state, net_id, gap, _isl, net_clearances,
                                              boxes=_boxes, asked=_asked)
                         if exch is not None:

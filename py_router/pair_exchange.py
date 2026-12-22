@@ -264,3 +264,23 @@ def budget_spend(kind: str) -> int:
 
 def budget_spent(kind: str) -> int:
     return _SPENT[kind]
+
+
+# Opt-in (#2244): the stranded-pad lap, the rescue exchange's pockets and
+# budgets, and the rescue's exhausted-search cache run only on a board routed
+# under `--escalation board`. Every other policy keeps the code path it had
+# before them. The policy is read once, at the top-level batch_route
+# (`opt_in_reset`): the lap's sub-runs route at escalation 'off' and still
+# belong to the board's run.
+
+_OPT_IN = [False]
+
+
+def opt_in_reset(policy: str) -> None:
+    """A new board routed under `policy` (fab_tiers' escalation policy)."""
+    _OPT_IN[0] = policy == 'board'
+
+
+def opt_in() -> bool:
+    """True when this board's run asked for the board-rules recovery passes."""
+    return _OPT_IN[0]

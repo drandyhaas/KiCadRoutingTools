@@ -45,6 +45,8 @@ sys.path.insert(0, os.path.join(ROOT, 'py_router'))
 import pair_exchange as px                                      # noqa: E402
 from synth import RoutingBoard                                  # noqa: E402
 
+px.opt_in_reset('board')  # these rows run the opt-in (board) path, #2244
+
 FAILS = []
 
 

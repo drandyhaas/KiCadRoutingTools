@@ -42,6 +42,8 @@ import rip_restore                                              # noqa: E402
 import routing_defaults as defaults                             # noqa: E402
 from test_stranded_unit_lap import _walled_board, _held         # noqa: E402
 
+px.opt_in_reset('board')  # these rows run the opt-in (board) path, #2244
+
 FAILS = []
 
 

@@ -35,6 +35,8 @@ import net_rescue                                               # noqa: E402
 from kicad_parser import parse_kicad_pcb                        # noqa: E402
 from routing_config import GridRouteConfig                      # noqa: E402
 from synth import RoutingBoard                                  # noqa: E402
+import pair_exchange  # noqa: E402
+pair_exchange.opt_in_reset('board')  # these rows run the opt-in (board) path, #2244
 
 FAILS = []
 

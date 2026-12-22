@@ -652,18 +652,29 @@ class GridRouteConfig:
                 return out
         except Exception:                                      # noqa: BLE001
             return out
-        # Under board policy the floor is the minimum the BOARD declares, at
-        # KiCad's value (off keeps the fab-raised value): a minimum the fab profile raised (fab_bound) descends
-        # to the board's own kicad_min, so a rescue can reach the via and width
-        # the board's fab-tier ladder offers (custom_track_min's idiom).
+        # fab and off keep upstream's floor. Under board policy (#2244) the
+        # floor is the minimum the BOARD declares: a minimum the fab profile
+        # raised (fab_bound) descends to the board's own kicad_min, so a rescue
+        # can reach the via and width the board's fab-tier ladder offers
+        # (custom_track_min's idiom).
         try:
-            board = get_escalation_policy()[0] == 'board'
+            if get_escalation_policy()[0] != 'board':
+                tw = rules.floor('track_width', net_id, layer)
+                if tw:
+                    out['track_width'] = tw
+                vd = rules.floor('via_diameter', net_id, layer, type='via')
+                if vd:
+                    out['via_diameter'] = vd
+                hs = rules.floor('hole_size', net_id, layer, type='via')
+                if hs:
+                    out['via_drill'] = hs
+                return out
             for kind, typ, key in (('track_width', 'track', 'track_width'),
                                    ('via_diameter', 'via', 'via_diameter'),
                                    ('hole_size', 'via', 'via_drill')):
                 c = rules.resolve_for_copper(kind, rules.item_for_net(net_id or 0, typ, layer),
                                              None, layer)
-                v = c.kicad_min if board and c.fab_bound and c.kicad_min else c.min
+                v = c.kicad_min if c.fab_bound and c.kicad_min else c.min
                 if v:
                     out[key] = v
         except Exception:                                      # noqa: BLE001

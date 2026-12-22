@@ -29,6 +29,8 @@ import net_rescue  # noqa: E402
 import protected_nets  # noqa: E402
 import rip_restore  # noqa: E402
 import routing_defaults as defaults  # noqa: E402
+import pair_exchange  # noqa: E402
+pair_exchange.opt_in_reset('board')  # these rows run the opt-in (board) path, #2244
 
 
 def pad(x, y, s=0.4, drill=0.0):
