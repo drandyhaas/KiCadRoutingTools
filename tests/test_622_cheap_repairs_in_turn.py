@@ -7,20 +7,20 @@ _router_step).
 
 After a group's first lay the step has two cheap repairs before it routes the whole group again a rung down the fab
 ladder: the loads its lanes cut off a supply island tied where they stand (_cut_ties), and the nets its lay left that
-the router takes routed by route.py (_router_step's first round). Each used to wait for the other's fault to be absent,
-so a lay with both got neither. And the router kept off every poured inner layer, so on a board whose inner layers are
+the router takes routed by route.py (_router_step, the group not laid again). Each used to wait for the other's fault
+to be absent, so a lay with both got neither. And the router kept off every poured inner layer, so on a board whose inner layers are
 both poured its nets went round on the surfaces.
 
 THE SEQUENCE
 1. cuts_first: the cut loads where every net open is one the router takes next (`open_ok`); None where another is;
 2. cheap_first: (the cut loads, the router's leftovers) of a grade that fails on those alone -- both, either; None where
-   a ball is walled in for another reason, a violation stands, or a net is open that the router does not take;
+   a ball is walled in that is not the router's either (walled_nets: test_622_walled_pad_routed), a violation stands,
+   or a net is open that the router does not take;
 3. _cut_ties with `open_ok`: kept where the tied board grades clean but for those nets; not where another is open;
-4. the group's lay with both faults: the ties first (told the router's nets), then the router's first round ON THE
-   TIED BOARD; left clean, that board stands and no rung is laid;
+4. the group's lay with both faults: the ties first (told the router's nets), then the router ON THE TIED BOARD; left clean, that board stands and no rung is laid;
 5. ...the ties tying nothing clean: the escalation from the lay, the router not asked;
 6. ...the router not leaving the tied board clean: what both laid thrown away, the escalation from the lay;
-7. ...a ball walled in for another reason: the escalation, no cheap repair.
+7. ...a ball walled in that is not the router's: the escalation, no cheap repair.
 
 THE ROUTER ACROSS THE PLANES
 8. router_args: an inner layer carrying a pour at the price the chain gives it after a bus step
@@ -136,7 +136,7 @@ if has('cheap_first'):
         check('2. ...a load cut and a net open beside a plane ball on no pour: none, as cuts_first asks it',
               rb.cheap_first(PCB, sj, 'U1') is None)
         check('2. ...a clean group: none', rb.cheap_first(PCB, group_sj(td, set(), cut=()), 'U1') is None)
-        check('2. ...a ball walled in for another reason: none',
+        check('2. ...a ball walled in that is not the router\'s: none',
               rb.cheap_first(PCB, group_sj(td, {'DP2_N'}, walled=('B7',)), 'U1') is None)
         check('2. ...a violation: none', rb.cheap_first(PCB, group_sj(td, {'DP2_N'}, drc=1), 'U1') is None)
         sj = group_sj(td, {'DP2_N'})
@@ -223,7 +223,7 @@ def run_lay(td, sj0, ties_ok=True, router_clean=True):
     calls[:] = []
     SJ[0] = sj0
 
-    def cut_ties_(cur_, out_, js_, sj_, grp_, log_, sizes_, open_ok=()):
+    def cut_ties_(cur_, out_, js_, sj_, grp_, log_, sizes_, open_ok=(), **_kw):
         calls.append(('ties', os.path.basename(out_), sorted(open_ok)))
         if not ties_ok:
             return None
@@ -233,8 +233,8 @@ def run_lay(td, sj0, ties_ok=True, router_clean=True):
         json.dump(s_, open(j_, 'w'))
         return o_, j_, s_
 
-    def router_step(cur_, out_, js_, code_, sj_, grp_, router_, k_, inproc_, log_, fr_, sizes_, one_round=False):
-        calls.append(('router', os.path.basename(out_), one_round, sorted(n for r_ in router_ for n in r_['names'])))
+    def router_step(cur_, out_, js_, code_, sj_, grp_, router_, k_, inproc_, log_, fr_, sizes_, **kw):
+        calls.append(('router', os.path.basename(out_), kw.get('lay_again', True), sorted(n for r_ in router_ for n in r_['names'])))
         g_ = dict(sj_['grade'], open=[] if router_clean else list(sj_['grade']['open']))
         s_ = dict(sj_, grade=g_, router={'open': []})
         j_ = out_[:-len('.kicad_pcb')] + '.router.summary.json'
@@ -263,9 +263,9 @@ def run_lay(td, sj0, ties_ok=True, router_clean=True):
 with tempfile.TemporaryDirectory() as td:
     tag = 'U1-A_B_C'
     got, sj_ = run_lay(td, group_sj(td, {'DP2_N'}))
-    want = [('ties', f'{tag}.kicad_pcb', ['DP2_N']), ('router', f'{tag}.cuts.kicad_pcb', True, ['DP2_N'])]
-    check('4. a load cut and a net the router takes open: the ties (told the router\'s net), then the router\'s first '
-          'round on the tied board -- no rung', got == want, got)
+    want = [('ties', f'{tag}.kicad_pcb', ['DP2_N']), ('router', f'{tag}.cuts.kicad_pcb', False, ['DP2_N'])]
+    check('4. a load cut and a net the router takes open: the ties (told the router\'s net), then the router on '
+          'the tied board, the group not laid again -- no rung', got == want, got)
     check('4. ...the board the router left clean stands, the ties\' record with it',
           sj_['grade']['open'] == [] and sj_['grade']['walled']['walled'] == [] and sj_.get('cut_ties') == {'cut': [CUT]},
           {k_: sj_.get(k_) for k_ in ('grade', 'cut_ties')})
@@ -277,7 +277,7 @@ with tempfile.TemporaryDirectory() as td:
     check('6. the router leaves the tied board open: both thrown away, the escalation from the lay',
           got[:3] == want + [('escalation', f'{tag}.kicad_pcb')], got)
     got, _sj = run_lay(td, group_sj(td, {'DP2_N'}, walled=('B7',)))
-    check('7. a ball walled in for another reason: the escalation, no cheap repair',
+    check('7. a ball walled in that is not the router\'s: the escalation, no cheap repair',
           got[:1] == [('escalation', f'{tag}.kicad_pcb')] and not any(c_[0] == 'ties' for c_ in got), got)
 rb.is_array = real_arr
 
@@ -328,7 +328,7 @@ def crosscut(path, span=True):
 
 
 def router_run(td, span):
-    """_router_step's first round on the crosscut board, route.py run for real, the step's graders stood in by the
+    """_router_step, the group not laid again, on the crosscut board, route.py run for real, the step's graders stood in by the
     router nets' own connectivity. -> (its summary, its record, its log)"""
     said = []
     lay_b = crosscut(os.path.join(td, f'lay{int(span)}.kicad_pcb'), span)
@@ -350,7 +350,7 @@ def router_run(td, span):
     try:
         with contextlib.redirect_stdout(io.StringIO()):
             got = rb._router_step(lay_b, lay_b, js, 0, sj, [('J1', 'J2')], router, None, True, said.append, 0, {},
-                                  one_round=True)
+                                  lay_again=False)
     finally:
         rb.board_grade, rb.plan_boxed_start, rb.pockets_full = saved
     rlog = open(os.path.join(lay_b[:-len('.kicad_pcb')] + '.router', 'r1.log'), errors='replace').read()
