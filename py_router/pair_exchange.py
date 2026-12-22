@@ -20,6 +20,9 @@ Pure functions only (names, boxes, copper lists); route.py does the I/O.
 """
 from __future__ import annotations
 
+import contextlib
+import functools
+
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 # Suffix pairs, longest first so '_P' wins over 'P'.
@@ -271,9 +274,48 @@ def budget_spent(kind: str) -> int:
 # under `--escalation board`. Every other policy keeps the code path it had
 # before them. The policy is read once, at the top-level batch_route
 # (`opt_in_reset`): the lap's sub-runs route at escalation 'off' and still
-# belong to the board's run.
+# belong to the board's run. `run_scope` ends the opt-in with that run, by
+# call depth: a later run in the same process (the GUI) starts opted out, also
+# after an early return or an exception, and a sub-run called on its own
+# (final_reconcile=False with no run around it) is never opted in.
 
 _OPT_IN = [False]
+_RUN_DEPTH = [0]
+
+
+@contextlib.contextmanager
+def run_scope():
+    """One batch_route call. The outermost starts opted out and leaves the
+    switch as it found it; a nested one shares its run's."""
+    found = _OPT_IN[0]
+    outermost = _RUN_DEPTH[0] == 0
+    if outermost:
+        _OPT_IN[0] = False
+    _RUN_DEPTH[0] += 1
+    try:
+        yield
+    finally:
+        _RUN_DEPTH[0] -= 1
+        if outermost:
+            _OPT_IN[0] = found
+
+
+def scoped_run(fn):
+    """`fn` (batch_route) with each call inside `run_scope`."""
+    @functools.wraps(fn)
+    def run(*args, **kwargs):
+        with run_scope():
+            return fn(*args, **kwargs)
+    return run
+
+
+def nets_worse(before: Dict[str, dict], after: Dict[str, dict]) -> List[str]:
+    """Nets open in both grades (improvement_gate.grade_nets rows by name)
+    that lost connections: more stranded pads, or fewer connected pad pairs."""
+    return sorted(
+        n for n, a in after.items() if n in before
+        and (len(a['failed_pads']) > len(before[n]['failed_pads'])
+             or a['pad_pairs'][1] < before[n]['pad_pairs'][1]))
 
 
 def opt_in_reset(policy: str) -> None:

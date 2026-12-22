@@ -396,6 +396,8 @@ from route_summary import (SUMMARY_SINK as _SUMMARY_SINK,          # noqa: E402
 # caller that forgets cannot reintroduce the recursion.
 _PLANE_FINALIZE_DEPTH = 0
 
+from pair_exchange import scoped_run as _scoped_run             # noqa: E402  (#2244)
+
 
 def _finalize_depth(delta: int) -> None:
     global _PLANE_FINALIZE_DEPTH
@@ -1289,10 +1291,10 @@ def _stranded_pad_lap(output_file, rk, filter_names, project_from=None):
     terminal escalation off, as the pair-unit lap: the accept grades
     connectivity only, so no width, clearance or via may shrink); the
     copy replaces `output_file` only when the open net closes, no net of the
-    board grades newly broken, no pour net loses a pad (KiCad's exact fill
-    when it can be had, else the parse's fill) and the board's stranded pads
-    fall. Returns the nets closed that were open before (0 = board
-    untouched). KICAD_STRANDED_UNIT_LAP=0 disables it."""
+    board grades newly broken, no other open net loses a connection, no pour
+    net loses a pad (KiCad's exact fill when it can be had, else the parse's
+    fill) and the board's stranded pads fall. Returns the nets closed that
+    were open before (0 = board untouched). KICAD_STRANDED_UNIT_LAP=0 disables it."""
     import shutil
     import glob as _glob
     import pair_exchange as _px
@@ -1422,12 +1424,15 @@ def _stranded_pad_lap(output_file, rk, filter_names, project_from=None):
                                 **dict(sub, rip_existing_nets=None))
                     _pa, _na, _pours_a, _r_a, broken_a, pst_a = _state(tmp)
                 new = sorted(set(broken_a) - set(broken))
+                worse = _px.nets_worse(broken, broken_a)
                 lost = sorted(n for n, st in pst_a.items()
                               if n in pst and st[1] > pst[n][1])
                 if net in broken_a:
                     why = f"{net} still open"
                 elif new:
                     why = f"newly open: {', '.join(new)}"
+                elif worse:
+                    why = f"open net(s) worse: {', '.join(worse)}"
                 elif lost:
                     why = f"pour pad(s) lost on {', '.join(lost)}"
                 elif _stranded(broken_a) >= _stranded(broken):
@@ -3271,6 +3276,7 @@ def _drop_widening_rip_candidates(config, pcb_data, routed_ids, candidates,
     return [n for n in candidates if n not in wide]
 
 
+@_scoped_run
 def batch_route(input_file: str, output_file: str, net_names: List[str],
                 layers: List[str] = None,
                 # #530: cap every auto-read net class at this clearance (the

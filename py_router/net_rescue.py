@@ -1168,10 +1168,22 @@ def _exhausted_key(net_id, cfg, src, tgt, bounds):
             tuple(sorted(map(tuple, tgt))), bounds)
 
 
-def _window_digest(window) -> int:
-    """Exact digest of what the search reads off the window board: its bounds
-    and every track, via, zone and pad in it, field for field."""
-    parts = [repr(window.board_info.board_bounds)]
+def _net_ban_digest(window, net_id) -> str:
+    """The net-filtered keep-outs and layer bans binding `net_id`, field for
+    field: route_net_with_obstacles stamps them itself, after the map digest."""
+    from net_keepouts import binds
+    name = getattr((window.nets or {}).get(net_id), 'name', '')
+    return repr([sorted((k, repr(v)) for k, v in ko.items() if k != 'nets')
+                 for ko in getattr(window, '_net_keepouts', None) or ()
+                 if name and binds(ko, name)])
+
+
+def _window_digest(window, net_id) -> int:
+    """Exact digest of what the search reads off the window board: its bounds,
+    the keep-outs binding the net, and every track, via, zone and pad in it,
+    field for field."""
+    parts = [repr(window.board_info.board_bounds),
+             _net_ban_digest(window, net_id)]
     parts.extend(repr(x) for x in (window.segments or ()))
     parts.extend(repr(x) for x in (window.vias or ()))
     parts.extend(repr(x) for x in (getattr(window, 'zones', None) or ()))
@@ -1180,9 +1192,9 @@ def _window_digest(window) -> int:
     return hash('\x1f'.join(parts))
 
 
-def _exact_digest(obstacles, window):
+def _exact_digest(obstacles, window, net_id):
     try:
-        return (obstacles.content_digest(), _window_digest(window))
+        return (obstacles.content_digest(), _window_digest(window, net_id))
     except Exception:                                          # noqa: BLE001
         return None
 
@@ -1382,7 +1394,7 @@ def _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
         # the same map, seeds, fence and config end the same way -- skip it.
         _xkey = _exhausted_key(net_id, cfg, src_over, tgt_over, bounds)
         # (digested before the search: the search stamps its own terminals)
-        _xdig = _exact_digest(obstacles, window) if _xkey is not None else None
+        _xdig = _exact_digest(obstacles, window, net_id) if _xkey is not None else None
         if _xdig is not None and _xkey in _EXHAUSTED:
             if _xdig in _EXHAUSTED[_xkey]:
                 # (the next rung's `_repeats_search` reads it as searched)

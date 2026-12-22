@@ -23,6 +23,13 @@ Each change, under fab and off (does not fire) and under board (fires):
   8. the rule floors: fab and off as before (`rules.floor`); under board the
      board's own minimum where the fab profile raised it. Hostile rows: coarse
      rules for the lap and the cache; a .kicad_dru via rule above both floors.
+  9. the lap's accept: a copy that closes its net while a net already open
+     loses a connection is refused, though the stranded pads fall in total;
+     the same copy with that net as it was is kept.
+ 10. the cache reads the keep-outs binding the net: one added or lifted
+     between two asks searches again, one of another net does not.
+ 11. the opt-in ends with its run: after a board run that returned or raised,
+     a sub-run called on its own is opted out; one inside the run is in.
 
     python3 tests/test_2244_board_opt_in.py
 """
@@ -48,6 +55,7 @@ import routing_defaults as defaults                             # noqa: E402
 import test_k8_budgets as kb                                    # noqa: E402
 import test_rescue_exhausted_cache as xc                        # noqa: E402
 import test_rescue_via_floor as vf                              # noqa: E402
+from synth import RoutingBoard                                  # noqa: E402
 from test_stranded_unit_lap import _walled_board                # noqa: E402
 
 FAILS = []
@@ -253,6 +261,101 @@ def row8_floors():
         check(abs(floors['via_diameter'] - 0.7) < 1e-9, f'hostile: {pol}: a .kicad_dru via rule binds {floors}')
 
 
+def _open_board(a_joined, b_segs):
+    b = RoutingBoard(w=40, h=30, layers=('F.Cu',))
+    for i, x in enumerate((10.0, 15.0, 20.0)):
+        b.pad(f'U{i}', x, 10.0, 'A')
+    for i, x in enumerate((10.0, 15.0, 20.0, 25.0)):
+        b.pad(f'V{i}', x, 12.0, 'B')
+    if a_joined:
+        b.seg(10.0, 10.0, 20.0, 10.0, 'A', w=0.25)
+    for x0, x1 in b_segs:
+        b.seg(x0, 12.0, x1, 12.0, 'B', w=0.25)
+    return b.text()
+
+
+def row9_no_net_worse():
+    print('9. the lap keeps no copy that costs an open net a connection')
+    import route
+    real = route.batch_route
+    whole, less = ((10.0, 15.0), (15.0, 20.0)), ((10.0, 15.0),)
+    try:
+        for tag, segs, kept in (('B loses one', less, False), ('B as it was', whole, True)):
+            tmp = tempfile.mkdtemp(prefix='optin-')
+            path = os.path.join(tmp, 'b.kicad_pcb')
+            with open(path, 'w', encoding='utf-8') as fh:
+                fh.write(_open_board(False, whole))
+            before = open(path, 'rb').read()
+
+            def fake(_i, out, _n, _segs=segs, **_k):
+                with open(out, 'w', encoding='utf-8') as fh:
+                    fh.write(_open_board(True, _segs))
+                return True, 0, 0
+            fake._targets_left_open = {'A': {'blockers': ['B']}}
+            route.batch_route = fake
+            px.opt_in_reset('board')
+            px.budget_reset()
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                n = route._stranded_pad_lap(path, dict(track_width=0.25, clearance=0.2), lambda c: list(c))
+            same = before == open(path, 'rb').read()
+            check((n == 1 and not same) if kept else (n == 0 and same and 'open net(s) worse: B' in buf.getvalue()),
+                  f'{tag}: {"kept" if kept else "refused, file byte-identical"} ({n}, {buf.getvalue().strip()[-90:]})')
+            shutil.rmtree(tmp, ignore_errors=True)
+    finally:
+        route.batch_route = real
+
+
+def row10_cache_bans():
+    print('10. the cache reads the keep-outs binding the net')
+    import net_keepouts
+    px.opt_in_reset('board')
+
+    def ban(net):
+        return [{'nets': [net], 'layers': ['F.Cu'], 'tracks_allowed': False, 'vias_allowed': False,
+                 'polygon': [(14.0, 5.0), (16.0, 5.0), (16.0, 15.0), (14.0, 15.0)]}]
+    for tag, first, second, again in (('added', None, ban('A'), True), ('lifted', ban('A'), None, True),
+                                      ('the same', ban('A'), ban('A'), False),
+                                      ("another net's", None, ban('B'), False)):
+        net_rescue.exhausted_reset()
+        pcb = xc._load(xc._board())
+        net_keepouts.attach(pcb, first)
+        _r, n1, _ = xc._ask(pcb, xc._cfg())
+        net_keepouts.attach(pcb, second)
+        _r, n2, _ = xc._ask(pcb, xc._cfg())
+        check(n1 > 0 and (n2 > 0) == again, f'{tag}: {"searches again" if again else "skipped"} ({n1}, {n2})')
+
+
+def row11_scope():
+    print('11. the opt-in ends with its run')
+    import route
+    px.opt_in_reset('fab')
+    seen = []
+    sub_run = px.scoped_run(lambda: seen.append(px.opt_in()))
+
+    def body(end):
+        px.opt_in_reset('board')
+        sub_run()
+        if end == 'raise':
+            raise RuntimeError('boom')
+    for end in ('return', 'raise'):
+        seen.clear()
+        try:
+            px.scoped_run(body)(end)
+        except RuntimeError:
+            pass
+        sub_run()
+        check(seen == [True, False] and not px.opt_in(), f'{end}: in the run, then on its own {seen}')
+    # the real batch_route, ended by a missing input under board
+    fab_tiers.set_escalation_policy('board', {})
+    try:
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            route.batch_route(os.path.join(ROOT, 'no-such.kicad_pcb'), os.path.join(ROOT, 'no-out.kicad_pcb'), ['A'])
+    except (Exception, SystemExit) as e:                        # noqa: BLE001
+        print(f'        (ended by {type(e).__name__})')
+    check(not px.opt_in() and hasattr(route.batch_route, '__wrapped__'), 'batch_route: opted out after it')
+
+
 def main():
     pol0 = fab_tiers.get_escalation_policy()
     try:
@@ -266,6 +369,9 @@ def main():
         row6_cache(xc._cfg(track=0.5, clearance=0.4), 'hostile: ')
         row7_forced_link()
         row8_floors()
+        row9_no_net_worse()
+        row10_cache_bans()
+        row11_scope()
     finally:
         px.opt_in_reset('fab')
         fab_tiers.set_escalation_policy(pol0[0], {})
