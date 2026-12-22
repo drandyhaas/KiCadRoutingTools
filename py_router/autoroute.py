@@ -3103,6 +3103,8 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
         ch.accept(out)
         # 2''. ...and poured again round the bus step's ends, its ends handed to it as found
         repour_after_ends(ch, a, pour, pre_planes)
+        # (the layers as the planes step left them: one given over to the rails is a plane from here on)
+        costs = [str(c) for c in a['layer_costs']]
 
     # 2a. the buses, whole, before any other fanout -- and the planes poured again round their copper
     pre_bus = ch.cur

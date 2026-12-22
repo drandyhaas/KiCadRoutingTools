@@ -532,6 +532,20 @@ def test_run_plan():
             expect(fed == [('spread', 'planes.kicad_pcb'), ('reshape', 'planes.kicad_pcb'),
                            ('ends', 'planes.kicad_pcb', 'in')],
                    f"...and after a failed bus step nothing poured again ({fed})")
+            # a layer the planes step gives over to the rails is a plane to every step after it
+            free = next(i for i, c in enumerate(plan) if float(c) > 0 and 0 < i < len(plan) - 1)
+
+            def gives(ch_, a_, out_, pour_):
+                a_['layer_costs'] = [a_['layer_costs'][k] if k != free else min(a_['layer_costs'])
+                                     for k in range(len(plan))]
+                return out_
+            AP.spread_pours, was = gives, list(a['layer_costs'])
+            _quiet(AP.run_plan, 'in', 'out', a, '.', effort_factor=2.0)
+            a['layer_costs'] = was
+            fan = next(args for kind, t, args in made[-1].calls if t == 'fanout_U1')
+            expect(float(plane_costs(fan)[free]) < 0 and float(handed[-1][free]) < 0,
+                   f"...and a layer given over to the rails is a plane to the fanout and the route step "
+                   f"({plane_costs(fan)}, {handed[-1]})")
         finally:
             AP.spread_pours, AP.seed_pours, AP.repour_after_bus, AP.repour_after_ends = saved_fed
             a['planes'] = []
