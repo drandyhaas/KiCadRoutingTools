@@ -207,10 +207,12 @@ def t_the_region_comes_from_the_boards_own_helpers():
     body = _fn_body('smooth_octolinear_chains')
     _corridor = _fn_body('pad_field_is_corridor') or ''
     check('t_the_region_comes_from_the_boards_own_helpers',
-          body is not None and 'get_footprint_bounds' in body
+          body is not None and 'fine_pitch_field_bounds' in body
+          and 'get_footprint_bounds' in (_fn_body('fine_pitch_field_bounds') or '')
           and 'pad_field_is_corridor' in body
           and 'detect_bga_pitch' in _corridor,
-          'built from detect_bga_pitch + get_footprint_bounds')
+          'built from detect_bga_pitch + get_footprint_bounds (via '
+          'fine_pitch_field_bounds, which drops isolated latch/mount pads)')
     # ...and NOT from the BGA-only component filter, which misses U4. Asked of
     # the AST: the name appears in a comment explaining exactly this, so a
     # substring test would read that comment as the defect it warns about.
@@ -232,7 +234,7 @@ def t_the_region_comes_from_the_boards_own_helpers():
     # restating its arithmetic. Follow it there rather than loosening the row.
     for _fn2 in ast.walk(ast.parse(src)):
         if (isinstance(_fn2, ast.FunctionDef)
-                and _fn2.name == 'pad_field_is_corridor'):
+                and _fn2.name in ('pad_field_is_corridor', 'fine_pitch_field_bounds')):
             for _n2 in ast.walk(_fn2):
                 if isinstance(_n2, ast.Call) and isinstance(_n2.func, ast.Name):
                     called.add(_n2.func.id)
