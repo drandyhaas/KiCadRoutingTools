@@ -2728,6 +2728,57 @@ def pockets_full(board, path, sj, sizes, names=(), of=None):
                                 (rules0.track, rules0.via_size, rules0.clearance), of=of)
 
 
+def places_taken(lay, lay_path, now, now_path, names, rung):
+    """THE PADS WHOSE LAST PLACE FOR A VIA A ROUTER ROUND'S ROUTES TOOK: of the bare surface pads beside the copper of
+    the board `now` (at `now_path`) that `lay` (the board it was routed from, at `lay_path`) does not have, on none of
+    the nets `names` (full names: the buses' and the round's), those with a place for a via of `rung` (track, via,
+    clearance: the chain's sizes) in reach on the lay and none on `now` -- the pockets' own question of a pad by itself
+    (pocket_ways.near_view: a via's reach round it, where only a via site or copper of its net is a way). Not walled
+    in: such a pad may still leave along its own layer, and the walls tests read it free. But it has then one way
+    left where it had two, and the chain's route step gives that one to whichever net it asks first -- a termination
+    resistor's pad, a router's track laid along it over every place a via of its had, shipped open past an address
+    line routed across the way it had left. Its place is held for the round after (_router_step). ['REF.PAD'], sorted"""
+    import types
+    import pocket_ways
+    from kicad_parser import is_immutable_copper
+    r3 = lambda v: round(v, 3)      # noqa: E731
+    nm = lambda pcb, o: pcb.nets[o.net_id].name if o.net_id in pcb.nets else None       # noqa: E731
+    run = lambda pcb, s_: (nm(pcb, s_), s_.layer) + tuple(sorted([(r3(s_.start_x), r3(s_.start_y)),      # noqa: E731
+                                                                  (r3(s_.end_x), r3(s_.end_y))]))
+    had = {run(lay, s_) for s_ in lay.segments} | {(nm(lay, v_), r3(v_.x), r3(v_.y)) for v_ in lay.vias}
+    new = [(min(s_.start_x, s_.end_x), min(s_.start_y, s_.end_y), max(s_.start_x, s_.end_x), max(s_.start_y, s_.end_y))
+           for s_ in now.segments if run(now, s_) not in had] + \
+        [(v_.x, v_.y, v_.x, v_.y) for v_ in now.vias if (nm(now, v_), r3(v_.x), r3(v_.y)) not in had]
+    if not new:
+        return []
+    reach = pocket_ways.near_view(rung)
+    far = reach + rung[1] + rung[2]
+    names = set(names)
+    layers = list(now.board_info.copper_layers)
+    pours = {(z_.net_id, z_.layer) for z_ in now.zones or () if z_.net_id}
+
+    def way(pcb, fixed, pad, home):
+        """the kind of the nearest way `pad` has in its near view: 'via', 'net' or None"""
+        view = (pad.global_x - reach, pad.global_y - reach, pad.global_x + reach, pad.global_y + reach)
+        walls = _walls(_cropped(pcb, types.SimpleNamespace(pads=[pad])), fixed, pad.net_id, is_immutable_copper)
+        room = pocket_ways._net_rooms(walls, pcb, pad.net_id, home, layers, view, rung, CAGE_STEP)
+        got = pocket_ways._nearest(pocket_ways._rooms(room, [pad], view, CAGE_STEP), False)
+        return got[1] if got else None
+    fixed_n, fixed_l = _fixed_nets(now, now_path, names), _fixed_nets(lay, lay_path, names)
+    out = set()
+    for ref, foot in now.footprints.items():
+        for i, p in enumerate(foot.pads):
+            on = [L for L in layers if L in p.layers]
+            if not p.net_id or p.net_id not in now.nets or p.net_name in names or len(on) != 1 \
+                    or len(now.nets[p.net_id].pads) < 2 or (p.net_id, on[0]) in pours \
+                    or not any(b[0] - far <= p.global_x <= b[2] + far and b[1] - far <= p.global_y <= b[3] + far
+                               for b in new) or not _bare_pad(now, p):
+                continue
+            if way(now, fixed_n, p, on[0]) is None and way(lay, fixed_l, lay.footprints[ref].pads[i], on[0]) == 'via':
+                out.add(f'{ref}.{p.pad_number}')
+    return sorted(out)
+
+
 def pocket_fill(had, now):
     """THE PADS A ROUTER'S ROUTES LEAVE WITH NO WAY OUT OF A POCKET, beyond those the lay it routed from left: of the
     over-full pockets `now` (pockets_full, on the router's board) and `had` (on the lay), the pads left on the router's
@@ -3155,6 +3206,10 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
     group's lay leaves every pad of that pocket together, laid and held as a ball's way out is, route.py routing round
     them -- not a ball's way at a time (made_walls); a pad the walls test names already is walled and a lesson as
     before, not one of `pockets`.
+    A PAD WHOSE LAST PLACE FOR A VIA ITS ROUTES TOOK (places_taken) IS NO WALL -- it may still leave along its own
+    layer -- and its place is held for the round after all the same, once a pad, its way to it kept as a pocket's
+    pads' are; of two rounds that grade alike the one that takes fewer such places stands. A round clean by itself
+    ends the rounds as it always did, whatever place it took.
     ROUTE.PY IS ASKED BEFORE A ROUND IS THROWN AWAY OR ANOTHER IS LAID (asked_alone): a pad the grade names walled in,
     on a board with no net open and no violation, has its net routed by itself as the board stands; joined, and the
     board clean with it, it was no wall and the round stands. The walls tests read a raster, or a pocket at the sizes
@@ -3353,15 +3408,34 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
                                               for t in tr), 3)})
         return found, none, idle, grid_
 
-    def pocket_outs(out, lay, pads):
+    def place_rooms(pl, pads, rung):
+        """the pads `pads` of the lay `pl` whose last place for a via the routes took (places_taken), as the rooms their
+        ways are asked in: those on one layer near enough that the way of one to its place may stand on another's asked
+        together. [(layer, [parts], {'REF.PAD'})]"""
+        import pocket_ways
+        near = 2.0 * pocket_ways.near_view(rung) + rung[1] + rung[2]
+        left = [(f'{r_}.{p.pad_number}', r_, next(L for L in pl.board_info.copper_layers if L in p.layers), p)
+                for r_ in sorted({k_.partition('.')[0] for k_ in pads}) for p in pl.footprints[r_].pads
+                if f'{r_}.{p.pad_number}' in set(pads)]
+        rooms = []
+        while left:
+            room = [left.pop(0)]
+            for a in room:
+                by = [b for b in left if b[2] == a[2] and max(abs(b[3].global_x - a[3].global_x),
+                                                              abs(b[3].global_y - a[3].global_y)) <= near]
+                room += by
+                left = [b for b in left if b not in by]
+            rooms.append((room[0][2], sorted({a[1] for a in room}), {a[0] for a in room}))
+        return rooms
+
+    def pocket_outs(out, lay, pads, places=False):
         """THE WAYS OUT OF THE POCKETS the routes on OUT closed at `pads` (pocket_fill's, and those the walls test names
         in a pocket: walled_grade's `pocket`), ON THE GROUP'S LAY, where they had them: each such pocket's pads -- those
         of an over-full pocket (pockets_full), else the part's bare pads on the pad's layer -- asked together there
         (pocket_ways.ask, at the sizes the chain routes at, else at the walls test's, the fab ladder's finest), the way
         of each that finds one recorded as kept_ways lays it -- that rung's track, its via at the way's end -- but a
-        pad's of the router's own nets, whose way the routes are. ([way], [pad with none])"""
-        import types
-        import pocket_ways
+        pad's of the router's own nets, whose way the routes are. `places`: the pads whose last place for a via the
+        routes took (places_taken), each its way to that place, at the chain's sizes alone. ([way], [pad with none])"""
         bus_ = [n_ for r_ in lay['sj'].get('buses') or () for n_ in sorted(_bus_nets(r_) or ())]
         names_ = {full.get(n_, n_) for n_ in list(bus_) + list(nets)}
         rules0, _sz = _standing_sizes(board, lay['sj'], sizes)
@@ -3369,13 +3443,24 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
         pl = parse_kicad_pcb_quiet(lay['out'])
         cu = list(pl.board_info.copper_layers)
         fixed = _fixed_nets(pl, lay['out'], names_)
-        poured = {z_.net_id for z_ in pl.zones or () if z_.net_id}
+        if places:
+            return ways_of(place_rooms(pl, pads, chain), pl, fixed, (chain,), rules0, names_, ('via', 'net'))
         rooms = [(pk['layer'], pk['refs'], set(pk['net_of'])) for pk in full_on[out] if set(pk['pads']) & set(pads)]
         for k_ in pads:
             r_, _dot, n_ = k_.partition('.')
             on = [L for p in pl.footprints[r_].pads if str(p.pad_number) == n_ for L in cu if L in p.layers]
             if len(on) == 1 and not any(k_ in ks for _L, _r, ks in rooms):
                 rooms.append((on[0], [r_], {f'{r_}.{p.pad_number}' for p in pl.footprints[r_].pads if p.net_id}))
+        # (at the sizes the chain routes at; where they leave a pad none, at the walls test's own, the finest)
+        return ways_of(rooms, pl, fixed, (chain, _cage_rung(pl)), rules0, names_)
+
+    def ways_of(rooms, pl, fixed, rungs, rules0, names_, kinds=('via', 'net', 'edge')):
+        """the ways out of the bare pads of each of `rooms` [(layer, [parts], {'REF.PAD'})] on the lay `pl`, a room's
+        asked together at the first of `rungs` that serves them all, those that end in one of `kinds`"""
+        import types
+        import pocket_ways
+        cu = list(pl.board_info.copper_layers)
+        poured = {z_.net_id for z_ in pl.zones or () if z_.net_id}
         found, none = [], []
         for home, refs, ks in rooms:
             here = [p for r_ in refs for p in pl.footprints[r_].pads if f'{r_}.{p.pad_number}' in ks
@@ -3384,8 +3469,7 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
                 continue
             feet = types.SimpleNamespace(pads=[q for r_ in refs for q in pl.footprints[r_].pads])
             crop = _cropped(pl, feet)
-            # (at the sizes the chain routes at; where they leave a pad none, at the walls test's own, the finest)
-            for rung in (chain, _cage_rung(pl)):
+            for rung in rungs:
                 got = pocket_ways.ask(pl, crop, home, here, fixed, rung, poured)
                 if not got['full']:
                     break
@@ -3395,6 +3479,9 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
                 if p.net_name in names_ or any(w_['ball'] == k_ for w_ in found):
                     continue
                 ln, kind = got['lines'].get(k_) or ([], None)
+                if kind not in kinds:
+                    none.append(k_)
+                    continue
                 pts = [(round(x, 4), round(y, 4)) for x, y in ln]
                 tr = [{'start': a, 'end': b, 'width': rung[0], 'layer': home, 'net_id': p.net_id}
                       for a, b in zip(pts, pts[1:]) if math.dist(a, b) > 1e-6]
@@ -3476,8 +3563,16 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
         fill = [k_ for k_ in pocket_fill(lay_full[lay['out']], full_on[out]) if k_ not in set(g['walled']['walled'])]
         if fill:
             g['walled'] = dict(g['walled'], walled=sorted(set(g['walled']['walled']) | set(fill)), pockets=fill)
+        # (...AND THE PADS WHOSE LAST PLACE FOR A VIA THEY TOOK, which are not walled in: the last word between two
+        # rounds that grade alike, and a place to hold in the round after)
+        rules0, _sz = _standing_sizes(board, lay['sj'], sizes)
+        with _installed(rules0):
+            took = places_taken(parse_kicad_pcb_quiet(lay['out']), lay['out'], parse_kicad_pcb_quiet(out), out,
+                                {full.get(n_, n_) for _s, _ds, ns_ in bus + parts for n_ in ns_},
+                                (rules0.track, rules0.via_size, rules0.clearance))
+        g['places'] = [k_ for k_ in took if k_ not in set(g['walled']['walled'])]
         secs['grade'] += time.time() - t
-        return g, router_round_key(g, g['boxed'])
+        return g, router_round_key(g, g['boxed']) + (len(g['places']),)
 
     def relay_group(r, fr):
         """the group laid again on the field FR, at the sizes of the run that stands (_standing_sizes): {out, json,
@@ -3499,6 +3594,7 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
     rounds, first, on_field, field_r = [], [], [], field
     ball_ways, tried = [], set()     # (the walled balls' ways kept for route.py's rounds; every ball one was sought for)
     tried_p = set()                  # (...and every pad of a pocket the routes filled)
+    tried_v = set()                  # (...and every pad whose last place for a via they took)
     net_ways, tried_n = [], set()    # (...the ways of the nets the routes left none; every such net one was sought for)
     ways_left = {}                   # (round -> the pieces of its ways route.py reworked, not taken up: take_up_found)
     laid_again = {}                  # (round -> whether it laid the group again: router_rounds_end counts those)
@@ -3600,6 +3696,7 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
                    drc=g['drc']['n'], walled=len(g['walled']['walled']), router_walled=list(g['router']['walled']),
                    made_walls=made_walls(g, lay), pockets=list(g['walled'].get('pockets') or ()),
                    pocketed=[k_ for k_ in made_walls(g, lay) if k_ in set(g['walled'].get('pocket') or ())],
+                   places=list(g.get('places') or ()),
                    boxed=list(g.get('boxed') or ()), ways_left=list(ways_left.get(r, ())),
                    laid_again=bool(laid_again.get(r)), secs_route=round(secs['route']), secs_lay=round(secs['lay']),
                    board=out)
@@ -3618,7 +3715,8 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
             + (f' ({", ".join(rec["made_walls"])} by the router buses\' routes)' if rec['made_walls'] else '')
             + (f'; no way out of a pocket left by its routes for {", ".join(rec["pockets"])} (at the chain\'s sizes)'
                if rec['pockets'] else '')
-            + (f'; no way left for {", ".join(rec["boxed"])} (the route step\'s plan)' if rec['boxed'] else ''))
+            + (f'; no way left for {", ".join(rec["boxed"])} (the route step\'s plan)' if rec['boxed'] else '')
+            + (f'; the last place for a via taken beside {", ".join(rec["places"])}' if rec['places'] else ''))
         bus_events.emit('router', 'round', group=src, bus=None, round=r, open=len(rec['open']), bus_open=rec['bus_open'],
                         drc=rec['drc'], walled=rec['walled'], relaid=rec['relaid'])
 
@@ -3635,7 +3733,12 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
         # those the walls test names in one)
         pocks = [k_ for k_ in rounds[-1]['pockets'] + rounds[-1]['pocketed'] if k_ not in tried_p]
         walls = [k_ for k_ in walls if k_ not in rounds[-1]['pocketed']]
-        if not new and not walls and not boxed and not pocks:
+        # (A ROUND CLEAN BY ITSELF ENDS THEM, a place taken by it or not: a place asks for a round of its own only where
+        # an earlier round was thrown away for its walls, or this one stands by its joins (asked_alone) -- before the
+        # fab escalation, whose rungs that round would have asked. Beside another lesson it is held as any way is)
+        takes = [k_ for k_ in rounds[-1]['places'] if k_ not in tried_v]
+        again_ = takes and not lay_again and (r > 1 or rounds[-1]['joined'])
+        if not new and not walls and not boxed and not pocks and not again_:
             break
         r += 1
         first += new
@@ -3661,6 +3764,15 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
             log(f'  router round {r}: no way out of a pocket left by the router buses\' routes for {", ".join(pocks)}'
                 + (f' -- the ways out of it the lay left {", ".join(w_["ball"] for w_ in got_p)} kept for the round'
                    if got_p else '') + (f'; no way on the lay out of {", ".join(none_p)}' if none_p else ''))
+        if takes:
+            # (THE LAST PLACE FOR A VIA OF A PAD'S, TAKEN: the way to it on the lay held for the round, as a pocket's)
+            tried_v.update(takes)
+            got_v, none_v = pocket_outs(rounds[-1]['board'], lay, takes, places=True)
+            got_v = [w_ for w_ in got_v if w_['ball'] not in {x_['ball'] for x_ in ball_ways}]
+            ball_ways += got_v
+            log(f'  router round {r}: the last place for a via beside {", ".join(takes)} taken by the router buses\' '
+                f'routes' + (f' -- the place the lay left {", ".join(w_["ball"] for w_ in got_v)} held for the round'
+                             if got_v else '') + (f'; none held of {", ".join(none_v)}' if none_v else ''))
         if boxed:
             # (A NET THE ROUTES LEFT NO WAY: its way on the lay, where the route step's plan had one, kept for the round
             # as a ball's way out is -- route.py routes round it, and it is taken up after. Else it ships open past the
@@ -3748,6 +3860,7 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
                 tried.clear()
                 tried_n.clear()
                 tried_p.clear()
+                tried_v.clear()
         laid_again[r] = bool(kept)
         out_r = attempt(r, base_r, [n for n in first if n not in on_field], alone=None if kept else alone,
                         ways_json=wj)

@@ -28,6 +28,11 @@ past the strip's far end:
    taken up again, a net of theirs protected before still protected;
 7. a round that fills the pocket ranks behind one that fills none (router_round_key);
 8. a pad the walls test names already is walled and a lesson as before (made_walls), not one of the pocket's;
+9. THE LAST PLACE FOR A VIA BESIDE A PAD, TAKEN BY A ROUTE (places_taken): a resistor's pad with one strip beside it
+   where a via of the chain's fits, R1 routed down that strip, the pad's own layer open round it. The pad is not
+   walled in: a round clean by itself stands as it did, before the escalation and after it. Where round 1 was thrown
+   away for a wall, or stands by its joins (10), the place is held for one round more, and that round, taking no such
+   place, stands; where it takes the place all the same the clean round before it stands, and nothing is asked again;
 10. ROUTE.PY IS ASKED BEFORE THE ROUND IS THROWN AWAY (asked_alone): the net of the pad R1's route left no way is given
    to it by itself on the round's board. Joined -- by a via smaller than the one asked for --, the round stands with
    the copper of that join and none of the rest route.py laid for the net, no way is kept, no round more is laid, and
@@ -140,7 +145,8 @@ def open_on(pcb, buses):
 def router_run(lay, routed, lay_again=False, tested=False, round_ways=None, held=None, alone=None, graze=False,
                boxes=False, legs=()):
     """_router_step on the group's board `lay` (a board in memory), route.py standing in: every run of it writes
-    `routed`. The boards are kept in memory by path, the graders stood in by a clean grade, the route step's plan by
+    `routed` (a list: one of them a round; a board's `walls`: the pads the walls test names on it until a via of GND's
+    is laid there). The boards are kept in memory by path, the graders stood in by a clean grade, the route step's plan by
     no verdict -- only the pockets are read off the boards; `tested`: the walls test names the pocket's pad on a board
     R1 is routed on; `round_ways`: the board route.py writes from one with ways kept on it (as `routed` where None).
     `held`: the lay's protected nets. `alone`: the copper route.py lays for GND asked by itself -- (its tracks and vias,
@@ -197,6 +203,13 @@ def router_run(lay, routed, lay_again=False, tested=False, round_ways=None, held
                 [o_ for o_ in more_ if hasattr(o_, 'start_x')]
             boards[argv[2]].vias += [o_ for o_ in more_ if not hasattr(o_, 'start_x')]
             return 0, None
+        if 'R1' not in asked:           # (another net by itself: left as it is)
+            clone(argv[1], argv[2])
+            return 0, None
+        if isinstance(routed, list):    # (one a round, the last for every round after)
+            boards[argv[2]] = copy.copy(routed.pop(0) if len(routed) > 1 else routed[0])
+            file_of(argv[2], argv[1])
+            return 0, None
         ways_ = getattr(boards[argv[1]], 'ways', None)
         boards[argv[2]] = copy.copy(round_ways if ways_ and round_ways is not None else routed)
         file_of(argv[2], argv[1])
@@ -221,6 +234,8 @@ def router_run(lay, routed, lay_again=False, tested=False, round_ways=None, held
             g_ = clean()
             if tested and any(s_.net_id == R1 for s_ in boards[routed_].segments):
                 g_['walled']['walled'] = list(left)
+            if getattr(boards[routed_], 'walls', None) and not any(v_.net_id == GND for v_ in boards[routed_].vias):
+                g_['walled']['walled'] = list(boards[routed_].walls)
             if graze and any(v_.net_id == GND for v_ in boards[routed_].vias):
                 g_['drc']['n'] = 1
             return g_
@@ -340,6 +355,86 @@ r8 = rec8['rounds'][0]
 check(r8['made_walls'] == left and not r8.get('pockets') and rb._group_key(sj8) == (0, 0, 1),
       f'8. a pad the walls test names already is walled and a lesson as before, not one of the pocket\'s -- '
       f'made_walls {r8["made_walls"]}, pockets {r8.get("pockets")}, key {rb._group_key(sj8)}')
+
+# ---- 9. the last place for a via beside a pad, taken
+def strip_board(route=None, cap=False):
+    """R7's pad on F.Cu at (10, 10), its net's other pad far off; the bus's lanes along y on B.Cu and In2 at 0.4 mm but
+    for one strip, x 10.2 to 11.5, where a via of the chain's fits; R1 on F.Cu down the strip ('strip') or 3 mm off it
+    ('off'). `cap`: a pad of the ground's off to the side, C9's, and the pad its net joins it to"""
+    VTT = 5 + R1
+    pads = {'R7': [make_pad(VTT, 10.0, 10.0, ref='R7', num='1', net_name='VTT', size_x=0.5, size_y=0.5)],
+            'R8': [make_pad(VTT, 3.0, 17.0, ref='R8', num='1', net_name='VTT', size_x=0.5, size_y=0.5)],
+            'U3': [make_pad(R1, 12.0, 2.0, ref='U3', num='1', net_name='R1')],
+            'U4': [make_pad(R1, 12.0, 18.0, ref='U4', num='1', net_name='R1')]}
+    nets = {VTT: make_net(VTT, 'VTT', pads=[]), R1: make_net(R1, 'R1', pads=[])}
+    if cap:
+        pads['C9'] = [make_pad(GND, 2.0, 8.0, ref='C9', num='1', net_name='GND', size_x=0.3, size_y=0.3)]
+        pads['U9'] = [make_pad(GND, 2.0, 6.0, ref='U9', num='1', net_name='GND', size_x=0.3, size_y=0.3)]
+        nets[GND] = make_net(GND, 'GND', pads=[])
+    segs, n = [], B1
+    for x in (7.8, 8.2, 8.6, 9.0, 9.4, 9.8, 10.2, 11.5, 11.9, 12.3):
+        segs += [make_seg(x, 5.0, x, 15.0, net_id=n, layer=L, width=0.1) for L in ('In2.Cu', 'B.Cu')]
+        nets[n] = make_net(n, f'B{n}', pads=[])
+        n += 1
+    if route:
+        x = {'strip': 10.85, 'off': 15.0}[route]
+        segs += [make_seg(12.0, 2.0, x, 2.0, net_id=R1, layer='F.Cu', width=0.1),
+                 make_seg(x, 2.0, x, 18.0, net_id=R1, layer='F.Cu', width=0.1),
+                 make_seg(x, 18.0, 12.0, 18.0, net_id=R1, layer='F.Cu', width=0.1)]
+    fps = {r: types.SimpleNamespace(reference=r, pads=ps) for r, ps in pads.items()}
+    for ps in pads.values():
+        for p in ps:
+            nets[p.net_id].pads.append(p)
+    return make_pcb(nets=nets, footprints=fps, segments=segs, vias=[], board_info=CU4, zones=[],
+                    pads_by_net={i: list(n_.pads) for i, n_ in nets.items()})
+
+
+lay9, strip9, off9 = strip_board(), strip_board('strip'), strip_board('off')
+if over_full(strip9):
+    print('BROKEN TEST: the pad beside the strip should stand in no over-full pocket')
+    sys.exit(2)
+if not hasattr(rb, 'places_taken'):
+    check(False, '9. route_bus.places_taken: the pads whose last place for a via a route took -- no such measure')
+else:
+    names9 = set(bus_of(lay9)) | {'R1'}
+    got9 = [rb.places_taken(lay9, PROJ, b_, PROJ, names9, CHAIN) for b_ in (strip9, off9, lay9)]
+    check(got9 == [['R7.1'], [], []],
+          f'9. R1 down the strip takes R7\'s last place for a via; off it, and on the lay itself, none -- {got9}')
+# (...a round CLEAN BY ITSELF stands as it did, the place it took said and no round more)
+sj9, rec9, _s, kept9, _t = router_run(lay9, strip9, round_ways=off9)
+check(len(rec9['rounds']) == 1 and not kept9 and rb._group_key(sj9) == (0, 0, 0)
+      and rec9['rounds'][0].get('places') == ['R7.1'] and not rec9['rounds'][0]['walled'],
+      f'9. a round clean by itself: the pad not walled in, the place it took said, and nothing more asked -- '
+      f'{len(rec9["rounds"])} round(s), places {rec9["rounds"][0].get("places")}, key {rb._group_key(sj9)}')
+# (...after a round thrown away for a wall it made, the clean one that takes the place is asked once more)
+walled9 = strip_board('off')
+walled9.walls = ['R8.1']
+sj9, rec9, said9, kept9, taken9 = router_run(lay9, [walled9, strip9, off9])
+ways9 = kept9[-1] if kept9 else []
+check(len(rec9['rounds']) == 3 and rec9['kept'] == 3 and [w['ball'] for w in ways9] == ['R7.1'] and len(taken9) == 1
+      and rb._group_key(sj9) == (0, 0, 0),
+      f'9. round 1 thrown away for a wall, round 2 clean and taking the place: it is held for round 3, which stands -- '
+      f'{len(rec9["rounds"])} round(s), round {rec9["kept"]} kept, held {[w["ball"] for w in ways9]}, taken up {len(taken9)}')
+check(bool(ways9) and len(ways9[0]['vias']) == 1
+      and all(10.55 < v['x'] < 11.15 and v['size'] == CHAIN[1] for v in ways9[0]['vias']),
+      f'9. ...a via of the chain\'s size in the strip -- {ways9 and ways9[0]["vias"]}')
+sj9b, rec9b, *_ = router_run(lay9, [walled9, strip9, strip9])
+check(len(rec9b['rounds']) == 3 and rec9b['kept'] == 2 and rb._group_key(sj9b) == (0, 0, 0),
+      f'9. ...taken all the same in the round after: asked once, round 2 stands, clean -- {len(rec9b["rounds"])} '
+      f'round(s), round {rec9b["kept"]} kept, key {rb._group_key(sj9b)}')
+_sj, rec9c, *_ = router_run(lay9, [walled9, strip9, off9], lay_again=True)
+check(len(rec9c['rounds']) == 2 and rec9c['kept'] == 2,
+      f'9. ...after the escalation the clean round ends them, as it did -- {len(rec9c["rounds"])} round(s)')
+# (...and a round that stands by its joins alone, a place taken by it, is asked once more)
+cap9, capped9 = strip_board(cap=True), strip_board('strip', cap=True)
+capped9.walls = ['C9.1']
+join9 = [make_via(2.0, 8.0, net_id=GND, size=0.25, drill=0.15), make_via(2.0, 6.0, net_id=GND, size=0.45, drill=0.25),
+         make_seg(2.0, 8.0, 2.0, 6.0, net_id=GND, layer='B.Cu', width=0.1)]
+sj9d, rec9d, _s, kept9d, _t = router_run(cap9, [capped9, strip_board('off', cap=True)], alone=(join9, None))
+check(len(rec9d['rounds']) == 2 and rec9d['kept'] == 2 and [w['ball'] for w in (kept9d or [[]])[-1]] == ['R7.1']
+      and [j_['pad'] for j_ in rec9d['rounds'][0]['joined']] == ['C9.1'],
+      f'9. ...a round that stands by its joins, the place taken: held for a round more -- {len(rec9d["rounds"])} '
+      f'round(s), round {rec9d["kept"]} kept, joined {[j_["pad"] for j_ in rec9d["rounds"][0]["joined"]]}')
 
 # ---- 10. route.py asked before the round is thrown away
 JOIN = [make_via(10.0, 10.6, net_id=GND, size=0.25, drill=0.15),
