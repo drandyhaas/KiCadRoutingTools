@@ -899,6 +899,20 @@ def pop_inflight_copper(pcb_data: PCBData, entry) -> None:
             return
 
 
+def copper_with_inflight(pcb_data: PCBData):
+    """(segments, vias) of the board plus every in-flight window, for a check
+    that walks the copper lists itself. The board's own lists (not copies)
+    when no window is open; read-only either way."""
+    stack = getattr(pcb_data, '_inflight_copper', None)
+    if not stack:
+        return pcb_data.segments, pcb_data.vias
+    segments, vias = list(pcb_data.segments), list(pcb_data.vias)
+    for _segs, _vias in stack:
+        segments.extend(_segs)
+        vias.extend(_vias)
+    return segments, vias
+
+
 def inflight_copper_dicts(pcb_data: PCBData):
     """All currently in-flight copper as (extra_vias, extra_segments) dict
     lists in try_tap_pad's format; (None, None) when no window is open."""
