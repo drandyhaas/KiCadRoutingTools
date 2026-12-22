@@ -181,7 +181,8 @@ def in_rescue(fn):
     the board's own minimum under ``--escalation board`` (#2244). Outside one it
     keeps upstream's (fab-raised) floor (``rule_floors(last_resort=True)``): it
     is placed while other signals are still unrouted, and boards lost
-    connections to the smaller via that the rescue never got back."""
+    connections to the smaller via that the rescue never got back. Taps, the
+    last-resort via's own included, descend to the board's minimum anywhere."""
     import functools
 
     @functools.wraps(fn)
@@ -756,11 +757,10 @@ class GridRouteConfig:
             w = float(hi)
         return w
 
-    def track_floor(self, net_id: int, layer: Optional[str], fab_value: float,
-                    last_resort: bool = False) -> float:
+    def track_floor(self, net_id: int, layer: Optional[str], fab_value: float) -> float:
         """The narrowest track a descent may deliver on ``net_id``: the fab
         floor raised to the net's own rule / board minimum (see rule_floors)."""
-        rf = self.rule_floors(net_id, layer, last_resort).get('track_width')
+        rf = self.rule_floors(net_id, layer).get('track_width')
         return max(fab_value, rf) if rf else fab_value
 
     def pad_override_clearance(self, base: float, pad, other_pad=None) -> float:

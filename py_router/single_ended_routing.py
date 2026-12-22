@@ -4603,8 +4603,7 @@ def _place_shrunk_via_in_pad_impl(pad_obj, obstacles, config, pcb_data, net_id, 
                 max_search_radius=_radius, via_size=vd, via_drill=dr,
                 extra_vias=inflight_vias, extra_segments=inflight_segments,
                 try_default=False, fine_for_all=True,
-                distant_trace_radius=0.0, disable_reuse=True,
-                last_resort=True)
+                distant_trace_radius=0.0, disable_reuse=True)
             if tap_res.success and tap_res.via is not None:
                 # mm-exact re-check at FULL clearance vs CURRENT copper (#339): the
                 # tap's fine pass places at capped clearance, which approved a 0.45

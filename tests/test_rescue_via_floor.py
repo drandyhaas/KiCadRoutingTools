@@ -77,7 +77,7 @@ def run(policy, layers, via, hole, track, dru='', layer=None, rescue=False, firs
         fab_tiers.set_escalation_policy('fab', {})
 
 
-def tap_vias(policy, rescue, last):
+def tap_vias(policy, rescue):
     """The via sizes one fine-pitch tap tries, in order (runs of equal sizes
     once), with every site refused."""
     from types import SimpleNamespace as NS
@@ -104,8 +104,7 @@ def tap_vias(policy, rescue, last):
         cfg = GridRouteConfig(layers=list(L4), via_size=0.6, via_drill=0.3)
         cfg.rules = rules(L4, 0.30, 0.15, 0.10)
         fn = in_rescue(ppt.tap_pad_with_escalation) if rescue else ppt.tap_pad_with_escalation
-        fn(pad, 'F.Cu', 1, pcb, cfg, 1.0, 0.6, 0.3, try_default=False, fine_for_all=True,
-           last_resort=last)
+        fn(pad, 'F.Cu', 1, pcb, cfg, 1.0, 0.6, 0.3, try_default=False, fine_for_all=True)
         return seen
     finally:
         for k, v in keep.items():
@@ -193,13 +192,11 @@ def main():
         assert hasattr(f, '__wrapped__'), f
     print('   PASS')
 
-    print('8. a plane tap: the board minimum; the last-resort tap: only in a rescue')
-    fab_via = fab_tiers.fab_floors(4)['via_diameter']
-    for rescue, last, want in ((False, False, 0.30), (False, True, fab_via),
-                               (True, False, 0.30), (True, True, 0.30)):
-        vias = tap_vias('board', rescue, last)
-        assert vias == [want], (rescue, last, vias)
-    assert tap_vias('fab', False, False) == tap_vias('fab', False, True)
+    print('8. a tap: the board minimum, in a rescue and outside one')
+    for rescue in (False, True):
+        vias = tap_vias('board', rescue)
+        assert vias == [0.30], (rescue, vias)
+    assert tap_vias('fab', False) == tap_vias('fab', True) != [0.30]
     print('   PASS')
     print('ALL PASS')
     return 0
