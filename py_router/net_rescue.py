@@ -1153,9 +1153,14 @@ def _exhausted_key(net_id, cfg, src, tgt, bounds):
         return None
     try:
         c = repr(sorted(vars(cfg).items(), key=lambda kv: kv[0]))
+        # the escalation policy steers necks and via shrinks inside the
+        # search; a lap sub-run turns it off, so it belongs in the key
+        import fab_tiers
+        esc = repr((fab_tiers.get_escalation_policy(),
+                    env_knobs.TERMINAL_ESCALATION))
     except Exception:                                          # noqa: BLE001
         return None
-    return (net_id, c, tuple(sorted(map(tuple, src))),
+    return (net_id, c, esc, tuple(sorted(map(tuple, src))),
             tuple(sorted(map(tuple, tgt))), bounds)
 
 

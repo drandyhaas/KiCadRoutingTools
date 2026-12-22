@@ -107,6 +107,24 @@ def main():
     _r, n, _ = _ask(pcb, _cfg(track=0.2))
     check(n > 0, 'a different rung config searches again')
 
+    # a lap sub-run turns escalation off; its failure must not stand for
+    # the same search once necks and via shrinks are allowed again
+    import fab_tiers
+    import env_knobs
+    _esc, _term = fab_tiers._ESCALATION, env_knobs.TERMINAL_ESCALATION
+    net_rescue.exhausted_reset()
+    _r, fresh, _ = _ask(pcb, _cfg())
+    net_rescue.exhausted_reset()
+    fab_tiers._ESCALATION, env_knobs.TERMINAL_ESCALATION = 'off', False
+    try:
+        _ask(pcb, _cfg())
+    finally:
+        fab_tiers._ESCALATION, env_knobs.TERMINAL_ESCALATION = _esc, _term
+    _r, n, _ = _ask(pcb, _cfg())
+    print(f'2b. escalation back on after an off-run failure: {n} search(es),'
+          f' fresh {fresh}')
+    check(n == fresh,'a failure with escalation off is not reused with it on')
+
     net_rescue.exhausted_reset()
     _r, n, _ = _ask(pcb, _cfg())
     print(f'3. after exhausted_reset: {n} search(es)')
