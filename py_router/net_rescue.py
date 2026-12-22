@@ -63,6 +63,7 @@ from typing import Dict, List, Optional, Tuple
 
 import routing_defaults as defaults
 from geometry_utils import UnionFind
+from routing_config import in_rescue
 from routing_state import record_net_event
 from terminal_colors import RED, GREEN, YELLOW, RESET
 from keep_away import stamp_keep_away   # #1146
@@ -1208,6 +1209,7 @@ def _tally_search(stats, result):
                                + int((result or {}).get('iterations') or 0))
 
 
+@in_rescue
 def _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
                   strict_endpoints: bool = False, island_points=None,
                   endpoints=None, stats=None, fit_gap: bool = False,
@@ -2923,6 +2925,7 @@ def rescue_candidates(pcb_data, routed_results, single_ended_nets):
     return candidates + restores
 
 
+@in_rescue
 def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
                        progress_callback=None, cancel_check=None):
     """Scoped fine-parameter rescue for every still-failed/partial net.
@@ -4177,6 +4180,7 @@ def own_requirement_retry(state, single_ended_nets, net_clearances=None,
     return summary if summary['attempted'] else None
 
 
+@in_rescue
 def terminal_geometry_escalation(state, single_ended_nets, net_clearances=None,
                                  progress_callback=None, cancel_check=None):
     """Post-rescue terminal geometry escalation ("better than shipping

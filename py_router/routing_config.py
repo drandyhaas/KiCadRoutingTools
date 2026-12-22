@@ -173,6 +173,27 @@ class DiffPairNet:
         return self.p_net_id is not None and self.n_net_id is not None
 
 
+_RESCUE_DEPTH = [0]
+
+
+def in_rescue(fn):
+    """Marks a rescue pass: while it runs, `rule_floors` under
+    ``--escalation board`` is the board's own minimum (#2244). Outside one it is
+    upstream's (fab-raised) floor: a smaller via taken in the main loop, a
+    reroute or a plane tap closes that net at once but moves the routes after
+    it, and boards lost connections to it that the rescue never got back."""
+    import functools
+
+    @functools.wraps(fn)
+    def run(*args, **kwargs):
+        _RESCUE_DEPTH[0] += 1
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            _RESCUE_DEPTH[0] -= 1
+    return run
+
+
 @dataclass
 class GridRouteConfig:
     """Configuration for grid-based routing."""
@@ -614,7 +635,7 @@ class GridRouteConfig:
         ``layer`` when given), in fab_tiers FLOOR_KEYS vocabulary, for the
         descent sites: a rescue may narrow a track or shrink a via only down
         to these. Under ``--escalation board`` every minimum the board
-        declares; under ``--escalation fab`` the board's CUSTOM rules (its
+        declares (raised to the fab profile outside a rescue, see in_rescue); under ``--escalation fab`` the board's CUSTOM rules (its
         .kicad_dru) only, which no descent goes below, while a Board Setup
         minimum or a net class size stays soft. Empty when nothing binds."""
         out = {}
@@ -652,13 +673,14 @@ class GridRouteConfig:
                 return out
         except Exception:                                      # noqa: BLE001
             return out
-        # fab and off keep upstream's floor. Under board policy (#2244) the
+        # fab and off keep upstream's floor, and so does board outside the
+        # rescue (in_rescue). In a rescue under board policy (#2244) the
         # floor is the minimum the BOARD declares: a minimum the fab profile
         # raised (fab_bound) descends to the board's own kicad_min, so a rescue
         # can reach the via and width the board's fab-tier ladder offers
         # (custom_track_min's idiom).
         try:
-            if get_escalation_policy()[0] != 'board':
+            if get_escalation_policy()[0] != 'board' or not _RESCUE_DEPTH[0]:
                 tw = rules.floor('track_width', net_id, layer)
                 if tw:
                     out['track_width'] = tw

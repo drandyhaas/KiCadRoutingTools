@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Under `--escalation board`, `rule_floors` is the minimum the BOARD declares,
-not the fab-profile floor raised above it.
+"""In a rescue under `--escalation board`, `rule_floors` is the minimum the BOARD
+declares, not the fab-profile floor raised above it; outside a rescue it is
+upstream's fab-raised floor.
 
 The fab profile raises a resolved minimum (design_rules._fab, raise-only,
 `fab_bound`). `rule_floors` handed that raised value to every descent site
@@ -19,6 +20,9 @@ where the fab profile raised the value:
   5. a .kicad_dru via rule above both binds; a hole rule binds the drill.
   6. a via (layer ...) rule only one release applies, below the fab floor: its
      KiCad minimum binds under either reading (the strictest kicad-side value).
+  7. outside a rescue (main loop, reroute, plane tap) board keeps the fab-raised
+     floor, also after a rescue raised; a board minimum above the fab's binds
+     there too; every rescue entry is marked and nests.
 
     python3 tests/test_rescue_via_floor.py
 """
@@ -31,7 +35,8 @@ sys.path.insert(0, os.path.join(REPO, 'py_router'))
 
 import fab_tiers  # noqa: E402
 from design_rules import DesignRules, parse_dru  # noqa: E402
-from routing_config import GridRouteConfig  # noqa: E402
+import routing_config  # noqa: E402
+from routing_config import GridRouteConfig, in_rescue  # noqa: E402
 
 L4 = ['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu']
 L2 = ['F.Cu', 'B.Cu']
@@ -53,13 +58,13 @@ def rules(layers, via, hole, track, dru=''):
     return dr
 
 
-def run(policy, layers, via, hole, track, dru='', layer=None):
+def run(policy, layers, via, hole, track, dru='', layer=None, rescue=True):
     fab_tiers.set_default_fab_tier('auto')
     fab_tiers.set_escalation_policy(policy, {})
     try:
         cfg = GridRouteConfig(layers=list(layers))
         cfg.rules = rules(layers, via, hole, track, dru)
-        floors = cfg.rule_floors(1, layer)
+        floors = (in_rescue(cfg.rule_floors) if rescue else cfg.rule_floors)(1, layer)
         rungs = fab_tiers.escalation_rungs(len(layers), extra_floors=floors)
         return floors, rungs, fab_tiers.fab_floors(len(layers))
     finally:
@@ -110,6 +115,26 @@ def main():
     floors, rungs, _f = run('board', L4, 0.30, 0.15, 0.10, dru, layer='F.Cu')
     assert abs(floors['via_diameter'] - 0.40) < 1e-9, floors
     assert all(r['via_diameter'] >= 0.40 - 1e-9 for r in rungs), rungs
+    print('   PASS')
+    print('7. outside a rescue: the fab-raised floor')
+    floors, rungs, fab = run('board', L4, 0.30, 0.15, 0.10, rescue=False)
+    assert (floors['via_diameter'], floors['via_drill']) == (fab['via_diameter'], fab['via_drill']), (floors, fab)
+    assert all(r['via_diameter'] >= fab['via_diameter'] - 1e-9 for r in rungs), rungs
+    floors, _r, _f = run('board', L4, 0.60, 0.35, 0.20, rescue=False)
+    assert floors == {'track_width': 0.20, 'via_diameter': 0.60, 'via_drill': 0.35}, floors
+
+    def boom():
+        assert routing_config._RESCUE_DEPTH[0] == 2, routing_config._RESCUE_DEPTH
+        raise KeyError('x')
+    try:
+        in_rescue(in_rescue(boom))()
+    except KeyError:
+        pass
+    assert routing_config._RESCUE_DEPTH[0] == 0, routing_config._RESCUE_DEPTH
+    import net_rescue
+    for f in (net_rescue.rescue_failed_nets, net_rescue.terminal_geometry_escalation,
+              net_rescue._attempt_edge):
+        assert hasattr(f, '__wrapped__'), f
     print('   PASS')
     print('ALL PASS')
     return 0
