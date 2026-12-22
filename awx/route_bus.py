@@ -5288,16 +5288,19 @@ def _on_route_grid(a, balls, rung, to, view, caged, args):
     free, and as x runs along the way they step from one to an 8-neighbour: a way the route step's search takes.
     Where the way leaves the ball's copper, the grid point nearest is free on the same reading with s more (the
     margin's second term). Only a ball free bare and caged under the margin is asked of the map, whose build is most
-    of the question's time"""
+    of the question's time.
+    A BALL SHUT IN ON THAT GRID IS ASKED ONCE MORE AS THE ROUTE STEP'S RESCUE ASKS IT: on the rescue's finer grid, in the
+    window it retries the gap in (net_rescue.gap_window, its own reading of both) and with its budget of steps, the gap
+    from the ball's copper to the nearest of the far pads'. An exact fit no point of the route grid lies in may hold a point of that one: decoupling
+    pads the grade named walled in, each sending its bus down a rung, the route step's rescue joined past every locked
+    lane. Only inside that window: a way that needs the fine grid farther on is one the rescue does not walk"""
     free_ = [i for i, c_ in enumerate(caged) if not c_]
     if not free_:
         return caged
-    import copy as _copy
     import numpy as np
-    from grid_router import GridRouter, far_cage_test
-    from obstacle_map import build_base_obstacle_map
-    from plane_pad_tap import make_local_window
-    from routing_config import GridCoord, GridRouteConfig
+    from grid_router import far_cage_test
+    from net_rescue import _closest_pair, _net_component_info, gap_window
+    from routing_defaults import RESCUE_MAX_ITERATIONS
     track, via, clearance = rung
     g, art, _edge = _grid_of(a)
     fence = clearance + track / 2.0 + 2.0 * g
@@ -5314,8 +5317,48 @@ def _on_route_grid(a, balls, rung, to, view, caged, args):
     ask = [i for i in free_ if deep[i]]
     if not ask:
         return caged
-    pcb, nid = a.pcb, balls[0].net_id
     box = (view[0] - fence, view[1] - fence, view[2] + fence, view[3] + fence)
+    out = list(caged)
+    shut = _shut_on_grid(a, balls, rung, to, ask, g, box)
+    if shut:
+        cid_of, pts = {}, {}
+        _n, pts, of = _net_component_info(a.pcb, balls[0].net_id)
+        for c_, ps in of.items():
+            cid_of.update({(p.component_ref, p.pad_number): c_ for p in ps})
+        cid = lambda p: cid_of.get((p.component_ref, p.pad_number))         # noqa: E731
+        far_ = {cid(o) for o in to} - {None}
+    for i in shut:
+        me = cid(balls[i])
+        gap = _closest_pair(pts.get(me) or [], [q for c_ in sorted(far_ - {me}) for q in pts[c_]])
+        if gap is not None:
+            cx, cy, hx, hy, fine = gap_window(gap, _grid_config(a, rung, g))
+            hy = hx if hy is None else hy
+            if not _shut_on_grid(a, balls, rung, to, [i], fine, (cx - hx, cy - hy, cx + hx, cy + hy),
+                                 steps=RESCUE_MAX_ITERATIONS):
+                continue
+        out[i] = True
+    return out
+
+
+def _grid_config(a, rung, g):
+    """the route step's settings as the grade asks it of crop `a`'s board: `rung`'s sizes on the grid `g`"""
+    from routing_config import GridRouteConfig
+    track, via, clearance = rung
+    return GridRouteConfig(track_width=track, clearance=clearance, via_size=via, via_drill=_cage_drill(a.pcb, via),
+                           grid_step=g, layers=list(a.layers))
+
+
+def _shut_on_grid(a, balls, rung, to, ask, g, box, steps=None):
+    """those of `ask` (indices of `balls`, pads of one net on one part) from which the route step's search finds no way
+    to the pads `to` on its own map of the box `box` at the grid `g` (_on_route_grid: the walls those of `a`, the box's
+    sides walls too), in `steps` of it at most (None: every cell of the box)"""
+    import copy as _copy
+    import numpy as np
+    from grid_router import GridRouter
+    from obstacle_map import build_base_obstacle_map
+    from plane_pad_tap import make_local_window
+    from routing_config import GridCoord
+    pcb, nid = a.pcb, balls[0].net_id
     S, V = a.segs, a.vias
     near_s = ((np.maximum(S[:, 0], S[:, 2]) + S[:, 4] >= box[0] - 1.0)
               & (np.minimum(S[:, 0], S[:, 2]) - S[:, 4] <= box[2] + 1.0)
@@ -5330,8 +5373,7 @@ def _on_route_grid(a, balls, rung, to, view, caged, args):
     win = make_local_window(walls, (box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0, (box[2] - box[0]) / 2.0,
                             (box[3] - box[1]) / 2.0)
     layers = list(a.layers)
-    cfg = GridRouteConfig(track_width=track, clearance=clearance, via_size=via, via_drill=_cage_drill(pcb, via),
-                          grid_step=g, layers=layers)
+    cfg = _grid_config(a, rung, g)
     obs = build_base_obstacle_map(win, cfg, [nid])
     co = GridCoord(g)
     # (the window's side a wall on every layer: the map stamps it as a board edge only where the board's outline is a
@@ -5380,20 +5422,22 @@ def _on_route_grid(a, balls, rung, to, view, caged, args):
                     out |= {(*co.to_grid(v.x, v.y), li) for li in range(len(layers))}
                     at.append((v.x, v.y, v.size / 2.0))
         return sorted(out)
-    tgt = sorted({c_ for o in to for c_ in cells(o)})
+    in_box = lambda cs: [c_ for c_ in cs if i0 <= c_[0] <= i1 and j0 <= c_[1] <= j1]        # noqa: E731
+    tgt = in_box(sorted({c_ for o in to for c_ in cells(o)}))
     n_cells = (int((bb[2] - bb[0]) / g) + 3) * (int((bb[3] - bb[1]) / g) + 3) * len(layers)
-    out = list(caged)
+    shut = []
     for i in ask:
-        src = cells(balls[i])
+        src = in_box(cells(balls[i]))
         o_ = obs.clone_fresh()
         for gx, gy, li in src + tgt:
             o_.add_source_target_cell(gx, gy, li)
         router = GridRouter(via_cost=cfg.via_cost_units(), h_weight=cfg.heuristic_weight, turn_cost=cfg.turn_cost,
                             via_proximity_cost=0, layer_costs=cfg.layer_costs_for(layers),
                             proximity_heuristic_cost=cfg.get_proximity_heuristic_cost())
-        path, _it, _b = router.route_with_frontier(o_, src, tgt, n_cells + 1000, False, 0, None, None, 0, 0)
-        out[i] = path is None
-    return out
+        path, _it, _b = router.route_with_frontier(o_, src, tgt, steps or n_cells + 1000, False, 0, None, None, 0, 0)
+        if path is None:
+            shut.append(i)
+    return shut
 
 
 def _screen_margin(g, step):
