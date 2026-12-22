@@ -190,13 +190,15 @@ def rung_line(r):
             f'{r.lane_pitch:g} (clearance {r.clearance:g})' + ''.join(f' -- {n}' for n in r.notes))
 
 
-def shipped_rules(out, board, names, run_rules, log=print):
+def shipped_rules(out, board, names, run_rules, log=print, joins=()):
     """THE FLOOR THE BUS SHIPS, as route.py ships its own: OUT's project stamped at the run's sizes and lowered to the
     copper OUT carries (fix_project_for_output, which reads the board's own minima) -- so KiCad grades an escalated
     lane at the width it was laid -- and the design rules' ledger (fab_tiers.note_narrowing) of what SHIPS, each of
     the bus's nets (`names`, full) whose smallest track or via stands below what the run asked: a track below the
-    escapes' width, or one between it and the lanes'; a via, or its drill, below the run's. The ledger's summary,
-    its one line said (fab_tiers.escalation_report_line)"""
+    escapes' width, or one between it and the lanes'; a via, or its drill, below the run's -- and each of
+    `joins`, the pads joined where they stood (_router_step's asked_alone) on a net none of those: the join's own
+    copper counted, not what the board came with on that net. The ledger's summary, its one line said
+    (fab_tiers.escalation_report_line)"""
     import fab_tiers as ft
     from fix_kicad_drc_settings import fix_project_for_output
     with contextlib.redirect_stdout(io.StringIO()):
@@ -229,6 +231,14 @@ def shipped_rules(out, board, names, run_rules, log=print):
         if holes:
             ft.note_narrowing(nid, 'hole_size', run_rules.via_drill, min(v.drill for v in holes), 'bus step',
                               count=len(holes), net_name=n.name)
+    for nid, n in sorted(pcb.nets.items()):
+        js = [j_ for j_ in joins if j_['net'] in (n.name, sn(n.name))] if n.name and n.name not in want else []
+        for kind, asked, got in (('track_width', run_rules.fan_track, [w_ for j_ in js for w_ in j_['tracks']]),
+                                 ('via_diameter', run_rules.via_size, [v_[0] for j_ in js for v_ in j_['vias']]),
+                                 ('hole_size', run_rules.via_drill, [v_[1] for j_ in js for v_ in j_['vias']])):
+            less = [x_ for x_ in got if x_ < asked - eps]
+            if less:
+                ft.note_narrowing(nid, kind, asked, min(less), 'bus step', count=len(less), net_name=n.name)
     line = ft.escalation_report_line()
     if line:
         log(f'  {line}')
@@ -1373,11 +1383,14 @@ def _route_buses(board, out, work, buses, k, rounds, inproc, log, json_out, feed
     # (...and the teeth' nets: their tracks stand at the pair step's width)
     nets_ |= {n_ for t_ in (teeth or {}).get('teeth') or () for n_ in t_['legs']}
     # (...and the router buses' nets route.py connected: copper the step ships as well)
+    joins_ = []
     for rec_ in routers:
         got_ = {n_ for b_ in rec_.get('buses') or () for n_ in b_['nets']} - set(rec_.get('open') or ())
         if not rec_.get('skipped'):
             nets_ |= got_
             routed_ = routed_ or bool(got_)
+        # (...and the pads its last round joined where they stood, at whatever sizes that took: asked_alone)
+        joins_ += rec_.get('joined') or []
     rules_ = resolve_rules(board, log=lambda *a_, **k_: None, **sizes)
     install_escalation(board, rules_)
     # (...where a net was routed: a step that hands the board on as it came leaves its project as it came too --
@@ -1386,7 +1399,7 @@ def _route_buses(board, out, work, buses, k, rounds, inproc, log, json_out, feed
     design = None
     if routed_:
         try:
-            design = shipped_rules(out, board, sorted(nets_), rules_, log)
+            design = shipped_rules(out, board, sorted(nets_), rules_, log, joins_)
         except Exception as e:      # noqa: BLE001
             log(f'route_bus: OUT\'s project floor NOT written ({type(e).__name__}: {e})')
     with open(json_out or os.path.join(work, 'summary.json'), 'w', encoding='utf-8') as f:
@@ -1749,6 +1762,8 @@ def _escalated(board, step_out, step_json, code, sj, grp, k, rounds, inproc, log
     return out_b, json_b, code_b, sj_b
 
 
+# (mm: two tracks of one net nearer than this meet, pad_join)
+EPS_JOIN = 1e-3
 # the protection a router bus's net carries once route.py has connected it (#521): no later step's rip takes it, and
 # the chain's fanouts leave its pads alone (autoroute.bus_handoff reads every net the step protected)
 ROUTER_PROTECT = 'router bus'
@@ -2937,6 +2952,89 @@ def router_rounds_end(keys, relaid, patience=None):
     return idle >= patience, best + 1
 
 
+def pad_join(base, routed, ref, num):
+    """THE COPPER THAT JOINS THE PAD REF.NUM TO THE REST OF ITS NET on `routed` (parsed), of what that board has over
+    `base` (parsed), the board its net was routed on alone: the way by the shortest run of its new tracks and vias
+    from the pad, or from the copper `base` already joins to it, to where the pad stands in the most-joined piece of
+    its net as the connectivity check reads it (net_rescue._net_component_info: the pours too) -- not the rest of
+    what route.py laid for the net, whose other pads nobody asked about. (tracks, vias, both as way_record's), ([], [])
+    where `base` joins it already; None where route.py left it apart"""
+    import heapq
+    from types import SimpleNamespace
+    from kicad_parser import Segment, Via
+    from net_rescue import _net_component_info
+    from pocket_ways import _gap
+    pad = next(p for p in base.footprints[ref].pads if str(p.pad_number) == str(num))
+    nid = pad.net_id
+
+    def piece(tr, vs):
+        """(the pads joined to `pad` on `base` with the tracks `tr` and vias `vs`, the most in any piece, its points)"""
+        b = copy.copy(base)
+        b.segments = list(base.segments) + [Segment(*t['start'], *t['end'], t['width'], t['layer'], nid) for t in tr]
+        b.vias = list(base.vias) + [Via(v['x'], v['y'], v['size'], v['drill'], list(v['layers']), nid) for v in vs]
+        with contextlib.redirect_stdout(io.StringIO()):
+            _n, pts, of = _net_component_info(b, nid)
+        me = next((c for c, ps in of.items() if any(p.component_ref == ref and str(p.pad_number) == str(num)
+                                                    for p in ps)), None)
+        return len(of.get(me) or ()), max((len(ps) for ps in of.values()), default=0), pts.get(me) or []
+    had, most, pts = piece([], [])
+    joined = lambda got: got[0] > 1 and got[0] == got[1] and got[0] > had      # noqa: E731
+    if had > 1 and had == most:
+        return [], []
+    w = way_record(base, routed, pad.net_name)
+    if w:           # (the net's number as `base`, whose copper it becomes, has it)
+        w = dict(w, tracks=[dict(t, net_id=nid) for t in w['tracks']], vias=[dict(v, net_id=nid) for v in w['vias']])
+    if not w or not joined(piece(w['tracks'], w['vias'])):
+        return None
+    cu = list(base.board_info.copper_layers)
+    # (each piece as its line, its half width and its layers)
+    P = [SimpleNamespace(line=[t['start'], t['end']], r=t['width'] / 2.0, on={t['layer']}, t=t, v=None)
+         for t in w['tracks']] + \
+        [SimpleNamespace(line=[(v['x'], v['y'])], r=v['size'] / 2.0,
+                         on=set(cu[min(cu.index(L) for L in v['layers']):max(cu.index(L) for L in v['layers']) + 1]),
+                         t=None, v=v) for v in w['vias']]
+    a = math.radians(-(getattr(pad, 'rect_rotation', 0) or 0))
+    hx, hy = pad.size_x / 2.0, pad.size_y / 2.0
+    box = [(pad.global_x + x * math.cos(a) + y * math.sin(a), pad.global_y - x * math.sin(a) + y * math.cos(a))
+           for x, y in ((-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy), (-hx, -hy))]
+    pad_on = set(cu) if pad.drill or '*.Cu' in pad.layers else set(pad.layers) & set(cu)
+
+    def at_pad(q):
+        u, v = q[0] - pad.global_x, q[1] - pad.global_y
+        return abs(u * math.cos(a) - v * math.sin(a)) <= hx and abs(u * math.sin(a) + v * math.cos(a)) <= hy
+    # (from the pad, and from every track end and via `base` joins to it)
+    own = [q for q in pts if math.dist(q, (pad.global_x, pad.global_y)) > EPS_JOIN]
+    first = [i for i, p in enumerate(P)
+             if (p.on & pad_on and (any(at_pad(q) for q in p.line) or _gap(p.line, box) < p.r - EPS_JOIN))
+             or any(_gap(p.line, [q]) < p.r for q in own)]
+    size = lambda p: math.dist(p.line[0], p.line[-1])      # noqa: E731
+    # (a joint is two tracks that meet, or a track into a via's barrel: two ends that only lie within a track's width of
+    # one another are a soft joint, a violation)
+    reach = lambda p, q: max([x_.r for x_ in (p, q) if x_.v], default=EPS_JOIN)       # noqa: E731
+    dist = {i: size(P[i]) for i in first}
+    prev, done = {i: None for i in first}, set()
+    todo = [(d, i) for i, d in dist.items()]
+    heapq.heapify(todo)
+    while todo:
+        d, i = heapq.heappop(todo)
+        if i in done:
+            continue
+        done.add(i)
+        way, j = [], i
+        while j is not None:
+            way.append(P[j])
+            j = prev[j]
+        tr, vs = [p.t for p in way if p.t], [p.v for p in way if p.v]
+        if joined(piece(tr, vs)):
+            return tr, vs
+        for j, q in enumerate(P):
+            if j not in done and P[i].on & q.on and _gap(P[i].line, q.line) < reach(P[i], q) \
+                    and d + size(q) < dist.get(j, math.inf):
+                dist[j], prev[j] = d + size(q), i
+                heapq.heappush(todo, (dist[j], j))
+    return list(w['tracks']), list(w['vias'])       # (joined by the whole of it, and by no one run of it)
+
+
 def take_up_found(board, ways_json):
     """THE WAYS KEPT FOR A ROUTER ROUND TAKEN UP AGAIN from the round's `board`, every piece of them found there
     (kept_ways.take_up), and the pieces not found: ([{way, net, layer, start, end} or {way, net, at}]). route.py may
@@ -3057,6 +3155,11 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
     group's lay leaves every pad of that pocket together, laid and held as a ball's way out is, route.py routing round
     them -- not a ball's way at a time (made_walls); a pad the walls test names already is walled and a lesson as
     before, not one of `pockets`.
+    ROUTE.PY IS ASKED BEFORE A ROUND IS THROWN AWAY OR ANOTHER IS LAID (asked_alone): a pad the grade names walled in,
+    on a board with no net open and no violation, has its net routed by itself as the board stands; joined, and the
+    board clean with it, it was no wall and the round stands. The walls tests read a raster, or a pocket at the sizes
+    asked for, and a pad they name may have its place for a finer via all the same. Clean is asked of the whole board
+    again: a row part's pin joined so, by a track along the row, took the last way of the pin beside it.
     Measured: a bus's two leftover nets, routed whole on the pads' layer round both sides of a
     fine-pitch part, left it a way for 28 of its 35 pads (30 of 34 on the lay); the round graded clean, no rung was
     laid, and the chain shipped seven nets open at that part
@@ -3408,8 +3511,89 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
             set(g['walled'].get('pockets') or ())
         return sorted(k_ for k_ in g['walled']['walled'] if k_ not in before and k_ not in set(g['router']['walled']))
 
-    def said(r, g, out):
-        rec = dict(round=r, first=list(first) if r > 1 else [], on_field=list(on_field), relaid=lay is not lay0,
+    def asked_alone(r, g, out):
+        """THE ROUTER ASKED BEFORE A ROUND IS THROWN AWAY: a round R that left no net open and no violation on OUT, and
+        pads its grade G names walled in, has each named pad's net given to route.py BY ITSELF as the board stands --
+        nothing there taken up, no other net's copper moved (changed_nets), at the sizes the chain's route step may use
+        for a net it cannot join otherwise: those asked for first, then its own last rungs of the fab ladder
+        (--escalation). Joined, the pad was not shut in: the copper from it to the rest of its net (pad_join) is laid on
+        the board, and nothing else route.py laid. The board graded again, whole, and clean -- a join may close
+        another pad in --, the round stands with its joins (their sizes in the round's record, the log, the project's
+        minimums and the step's design rules). Else None, the round as it was: the walls are answered as before. A
+        pair's leg is not asked: route.py lays a net, not a coupled pair (bus_leftovers).
+        (board, grade, key, [{pad, net, length, tracks: their widths, vias: their [size, drill]}])"""
+        import field_ties
+        names_ = list(g['walled']['walled'])
+        if not names_ or router_round_key(g, g['boxed'])[:2] != (0, 0):
+            return None
+        po = parse_kicad_pcb_quiet(out)
+        legs, by = pair_legs(set(keys.values())), collections.OrderedDict()
+        for k_ in names_:
+            ref, _dot, num = k_.partition('.')
+            pad = next((p for p in po.footprints[ref].pads if str(p.pad_number) == num), None) \
+                if ref in po.footprints else None
+            n = keys.get(pad.net_name, pad.net_name) if pad is not None and pad.net_id else None
+            if n is None or n in legs:
+                return None
+            by.setdefault(n, []).append((k_, ref, num, pad.net_id))
+        # (a poured net's pads after the others: their join may end beside them)
+        poured = {z_.net_id for z_ in po.zones or () if z_.net_id}
+        policy = awx_settings.get(ESCALATION_SETTING)
+        cur, joins = out, []
+        for i_, (n, ks) in enumerate(sorted(by.items(), key=lambda b_: b_[1][0][3] in poured)):
+            t = time.time()
+            to = os.path.join(work, f'r{r}_ask{i_}.kicad_pcb')
+            wr.run([checker('route.py'), cur, to, '--nets', *net_patterns([n], keys), *args,
+                    *(['--escalation', policy] if policy else []),
+                    '--json-out', os.path.join(work, f'r{r}_ask{i_}.json')],
+                   {**awx_settings.environ(), 'KICAD_RIP_PREEXISTING': '0', 'KICAD_RECONCILE_RIP_ESCALATION': '0'},
+                   log_path=os.path.join(work, f'r{r}_ask{i_}.log'), own_process=True)
+            secs['route'] += time.time() - t
+            why = 'route.py wrote no board' if not os.path.isfile(to) else \
+                'route.py moved other nets\' copper' if changed_nets(cur, to, set(keys.values()) - {n}) else None
+            tr, vs = [], []
+            if why is None:
+                pb, pt = parse_kicad_pcb_quiet(cur), parse_kicad_pcb_quiet(to)
+                for k_, ref, num, _i in ks:
+                    got = pad_join(pb, pt, ref, num)
+                    if got is None:
+                        why = f'route.py by itself leaves {k_} apart too'
+                        break
+                    new_t, new_v = [t_ for t_ in got[0] if t_ not in tr], [v_ for v_ in got[1] if v_ not in vs]
+                    tr, vs = tr + new_t, vs + new_v
+                    joins.append(dict(pad=k_, net=n,
+                                      length=round(sum(math.dist(t_['start'], t_['end']) for t_ in new_t), 3),
+                                      tracks=[t_['width'] for t_ in new_t],
+                                      vias=[[v_['size'], v_['drill']] for v_ in new_v]))
+            if why is not None:
+                log(f'  router round {r}: {", ".join(names_)} named walled in; {n} asked of route.py as the board '
+                    f'stands: {why} -- a wall')
+                return None
+            if tr or vs:
+                nxt = os.path.join(work, f'r{r}_joined{i_}.kicad_pcb')
+                copy_(cur, nxt)
+                field_ties.relay(nxt, tr, vs)
+                field_ties.floors_to_drawn(nxt, tr, vs)
+                cur = nxt
+        g_j, key_j = graded(f'{r}_joined', cur, lay)
+        line = ', '.join(f'{j["pad"]} ({j["net"]}'
+                         + (f', {j["length"]:g} mm of track {min(j["tracks"]):g}' if j['tracks'] else '')
+                         + (', via ' + ' '.join(f'{a_:g}/{b_:g}' for a_, b_ in j['vias']) if j['vias'] else '') + ')'
+                         for j in joins)
+        if tuple(key_j[:3]) != (0, 0, 0):
+            log(f'  router round {r}: {line} joined by route.py as the board stands, which then grades '
+                f'{tuple(key_j[:3])} (nets open or with no way, violations, walled)'
+                + (f', no way left for {", ".join(g_j["boxed"])}' if g_j['boxed'] else '')
+                + (f', {", ".join(g_j["walled"]["walled"])} walled' if g_j['walled']['walled'] else '')
+                + ' -- not kept')
+            return None
+        log(f'  router round {r}: {", ".join(names_)} named walled in, and no wall: joined by route.py as the board '
+            f'stands, nothing else moved -- {line}; the board clean, the round stands with it')
+        return cur, g_j, key_j, joins
+
+    def said(r, g, out, joins=()):
+        rec = dict(round=r, joined=list(joins),
+                   first=list(first) if r > 1 else [], on_field=list(on_field), relaid=lay is not lay0,
                    ways=[w_['ball'] for w_ in ball_ways] if r > 1 else [],
                    net_ways=[w_['ball'] for w_ in net_ways] if r > 1 else [],
                    open=sorted(keys.get(n, n) for n in g['router']['open']), bus_open=len(g['open']),
@@ -3440,7 +3624,8 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
 
     out1 = attempt(1, step_out, [])
     g1, key1 = graded(1, out1, lay)
-    said(1, g1, out1)
+    out1, g1, key1, joins = (asked_alone(1, g1, out1) if not mute else None) or (out1, g1, key1, ())
+    said(1, g1, out1, joins)
     best = dict(key=key1, round=1, out=out1, grade=g1, lay=lay)
     keys_r = [key1]                  # (each round's key, in order: router_rounds_end)
     r = 1
@@ -3567,7 +3752,8 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
         out_r = attempt(r, base_r, [n for n in first if n not in on_field], alone=None if kept else alone,
                         ways_json=wj)
         g_r, key_r = graded(r, out_r, lay)
-        said(r, g_r, out_r)
+        out_r, g_r, key_r, joins = (asked_alone(r, g_r, out_r) if not mute else None) or (out_r, g_r, key_r, ())
+        said(r, g_r, out_r, joins)
         keys_r.append(key_r)
         if key_r < best['key']:
             best = dict(key=key_r, round=r, out=out_r, grade=g_r, lay=lay)
@@ -3591,6 +3777,7 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
                nets=len(nets), args=args, rounds=rounds, kept=best['round'],
                open=sorted(keys.get(n, n) for n in g_b['router']['open']), drc=g_b['router']['drc'],
                walled=g_b['router']['walled'], relaid=lay_b is not lay0, out=final, mute=list(mute),
+               joined=list(rounds[best['round'] - 1]['joined']),
                secs=int(time.time() - t0),
                secs_route=int(secs['route']), secs_lay=int(secs['lay']), secs_grade=int(secs['grade']))
     sj_new = dict(lay_b['sj'], grade=g_b, router=rec)
