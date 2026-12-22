@@ -578,6 +578,8 @@ def check_dives(ctx, corridors, show_all=False):
     # stub is measured by its whole length, wherever it starts)
     REACH_ = (max([math.hypot(pd.size_x, pd.size_y) / 2 for _r, pd in pads] + [pd.drill / 2 for _r, pd in holes] + [0.0])
               + max(VR + CL, c2c) + TW + 2 * g)
+    import board_rules
+    standing = board_rules.standing_holes(ctx)
     fail = collections.Counter()
     nudge, n_near = NUDGE_FRAC * g, [0]
 
@@ -661,13 +663,13 @@ def check_dives(ctx, corridors, show_all=False):
                              + [(dseg(x, y, (s_.start_x, s_.start_y), (s_.end_x, s_.end_y)) - s_.width / 2,
                                  need_static, f'{lay_tag(s_.layer)} copper {name(s_.net_id)}')
                                 for s_ in ctx.base_segments if s_.net_id not in own[nm]]     # a stub by its length
-                             + [(math.hypot(v.x - x, v.y - y),
-                                 max(VR + v.size / 2 + CL, cfg.via_drill / 2 + v.drill / 2 + h2h) + g2 * vo,
-                                 f'via {name(v.net_id)}')
+                             + [(math.hypot(v.x - x, v.y - y), VR + v.size / 2 + CL + g2 * vo, f'via {name(v.net_id)}')
                                 for v in ctx.base_vias if v.net_id not in own[nm] and near(v.x, v.y)]
-                             + [(math.hypot(pd.global_x - x, pd.global_y - y),
-                                 cfg.via_drill / 2 + pd.drill / 2 + h2h + g2 * vo, f'hole {ref}.{pd.pad_number}')
-                                for ref, pd in holes if near(pd.global_x, pd.global_y)],
+                             + [(math.hypot(pd.global_x - x, pd.global_y - y), VR + CL + pd.drill / 2 + g2 * vo,
+                                 f'hole {ref}.{pd.pad_number}') for ref, pd in holes if near(pd.global_x, pd.global_y)]
+                             # (...and, where the holes ask more than that copper, their bar: board_rules.standing_holes)
+                             + [(math.hypot(hx_ - x, hy_ - y), d_ + g2 * vo, lab_)
+                                for hx_, hy_, d_, i_, lab_ in standing if i_ not in own[nm] and near(hx_, hy_)],
                              key=lambda r: r[0] - r[1], default=(9, 0, ''))
                     if short(st[0], st[1]):
                         hits.append(f'static {st[0]:+.3f}/{st[1]:.3f} ({st[2]})')

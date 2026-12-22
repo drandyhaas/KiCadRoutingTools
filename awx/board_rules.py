@@ -6,6 +6,8 @@ disagree about one board).
   hole, a peg). The router's NPTH keep-out (obstacle_map) is the largest of the clearance, the fab's NPTH-to-track floor
   and the board's own copper-to-hole rule (obstacle_map.resolve_hole_clearance); the plan, the geometry, the census,
   the audit and the lay held lanes to the clearance alone there, and the router refused what they had passed.
+- standing_holes: how far a NEW via's centre keeps from the holes already on the board, where that is more than the copper
+  round them asks: the one bar the polish places a plan's vias by and the audit holds them to.
 - fan_via_at: the via the escape fanout lays under a part, stepped down the fab ladder where its plane pours could not
   pass between two of them."""
 import contextlib
@@ -34,6 +36,39 @@ def board_hole_clear(pcb):
             pcb.__dict__['_board_hole_clear'] = \
                 resolve_hole_clearance(pcb, types.SimpleNamespace(hole_clearance=0.0)) or 0.0
     return pcb.__dict__['_board_hole_clear']
+
+
+def standing_holes(ctx):
+    """THE HOLES ALREADY ON THE BOARD THAT KEEP A NEW VIA FARTHER OFF THAN THE COPPER ROUND THEM DOES: [(x, y, how far the
+    new via's centre keeps from that point, the hole's net id, its name as the audit prints it)] -- every via standing
+    (`ctx.base_vias`) and every drilled pad (a slot by the circles along it, as the router stamps it), by the board's
+    hole-to-hole rule between the two drills; a hole with no copper also by the via's copper off its wall
+    (board_hole_clear). A hole whose own copper and the clearance ask as much is left out: every stage holds a via off
+    copper already, and a board whose rule asks no more than its copper gives none. No grid allowance: each stage adds
+    its own. Read once per context and its vias"""
+    got = ctx.__dict__.get('_standing_holes')
+    if got is None or got[0] is not ctx.base_vias:
+        from kicad_parser import pad_drill_circles
+        cfg = ctx.cfg
+        r, drill, clr = cfg.via_size / 2, cfg.via_drill / 2, cfg.clearance
+        h2h = getattr(cfg, 'hole_to_hole_clearance', 0.0) or 0.0
+        name = lambda i: ctx.net_key(ctx.pcb.nets[i].name) if i in ctx.pcb.nets else str(i)     # noqa: E731
+        out = []
+        for v in ctx.base_vias:
+            d = drill + (v.drill or 0.0) / 2 + h2h
+            if d > r + v.size / 2 + clr + 1e-9:
+                out.append((v.x, v.y, d, v.net_id, f'via {name(v.net_id)}'))
+        for ref, fp in ctx.pcb.footprints.items():
+            for p in fp.pads:
+                bare = p.pad_type == 'np_thru_hole'
+                for x, y, dia in pad_drill_circles(p) if (p.drill or 0) > 0 else ():
+                    d = drill + dia / 2 + h2h
+                    if bare:
+                        d = max(d, r + board_hole_clear(ctx.pcb) + dia / 2)
+                    if d > r + clr + (dia if bare else min(p.size_x, p.size_y)) / 2 + 1e-9:
+                        out.append((x, y, d, p.net_id, f'hole {ref}.{p.pad_number}'))
+        got = ctx.__dict__['_standing_holes'] = (ctx.base_vias, out)
+    return got[1]
 
 
 def fan_via_at(pcb, fp, rules=None):
