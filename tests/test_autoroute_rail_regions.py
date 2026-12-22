@@ -306,7 +306,7 @@ def _analyze(board, **kw):
         return AP.analyze(board, bus_step=False, **kw)
 
 
-def _one_array_board(path, layers):
+def _one_array_board(path, layers, caps=3):
     """a synthetic board with one ball array: a ground and a named rail (the dominant one, a dozen pads more off the
     array), N1 -- a supply by its capacitors to ground, whatever it is called -- on ten balls of the array, and six
     signals of a ball each"""
@@ -316,8 +316,8 @@ def _one_array_board(path, layers):
     for i in range(12):
         b.pad('TP%d' % (i + 1), 3 + 3 * i, 36, '+3V3')
         b.pad('TP%d' % (i + 21), 3 + 3 * i, 3, 'GND')
-    for i in range(3):
-        b.part('C%d' % (i + 1), 3 + 12 * i, 30, [('1', 0, 0, 'N1'), ('2', 1, 0, 'GND')])
+    for i in range(caps):
+        b.part('C%d' % (i + 1), 3 + 4 * i if caps > 3 else 3 + 12 * i, 30, [('1', 0, 0, 'N1'), ('2', 1, 0, 'GND')])
     return _write(b, path)
 
 
@@ -328,6 +328,9 @@ def test_analyze_one_array(tmp):
            f"4 layers: the named rail the rail layer's plane ({four['planes']})")
     expect('N1' not in [n for n, _l in four['planes']] and not four.get('regions') and four.get('supplies') == [],
            f"...the one-array supply of 13 pads no region, no plane, none to pour: 4 layers ask 17 ({four.get('supplies')})")
+    many = _analyze(_one_array_board(os.path.join(tmp, 'many4.kicad_pcb'), ('F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu'), caps=9))
+    expect(many.get('supplies') == [] and 'N1' not in [n for n, _l in many['planes']],
+           f"...nor with 19 pads: the planes take every inner layer ({many.get('supplies')})")
     six = _analyze(_one_array_board(os.path.join(tmp, 'one6.kicad_pcb'),
                                     ('F.Cu', 'In1.Cu', 'In2.Cu', 'In3.Cu', 'In4.Cu', 'B.Cu')))
     expect(six.get('supplies') == ['N1'] and 'N1' not in [n for n, _l in six['planes']],
