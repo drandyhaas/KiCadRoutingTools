@@ -177,11 +177,11 @@ _RESCUE_DEPTH = [0]
 
 
 def in_rescue(fn):
-    """Marks a rescue pass: while it runs, `rule_floors` under
-    ``--escalation board`` is the board's own minimum (#2244). Outside one it is
-    upstream's (fab-raised) floor: a smaller via taken in the main loop, a
-    reroute or a plane tap closes that net at once but moves the routes after
-    it, and boards lost connections to it that the rescue never got back."""
+    """Marks a rescue pass: while it runs, a plane tap too descends to the
+    board's own minimum under ``--escalation board`` (#2244). A tap outside one
+    keeps upstream's (fab-raised) floor: it runs before the signals are
+    finished, and boards lost connections to the smaller taps that the rescue
+    never got back."""
     import functools
 
     @functools.wraps(fn)
@@ -630,12 +630,14 @@ class GridRouteConfig:
             cache[key] = best
         return cache[key]
 
-    def rule_floors(self, net_id: int, layer: Optional[str] = None) -> Dict[str, float]:
+    def rule_floors(self, net_id: int, layer: Optional[str] = None,
+                    plane_tap: bool = False) -> Dict[str, float]:
         """The .kicad_dru / Board Setup size minimums that bind ``net_id`` (on
         ``layer`` when given), in fab_tiers FLOOR_KEYS vocabulary, for the
         descent sites: a rescue may narrow a track or shrink a via only down
         to these. Under ``--escalation board`` every minimum the board
-        declares (raised to the fab profile outside a rescue, see in_rescue); under ``--escalation fab`` the board's CUSTOM rules (its
+        declares (raised to the fab profile for a ``plane_tap`` outside a
+        rescue, see in_rescue); under ``--escalation fab`` the board's CUSTOM rules (its
         .kicad_dru) only, which no descent goes below, while a Board Setup
         minimum or a net class size stays soft. Empty when nothing binds."""
         out = {}
@@ -673,14 +675,14 @@ class GridRouteConfig:
                 return out
         except Exception:                                      # noqa: BLE001
             return out
-        # fab and off keep upstream's floor, and so does board outside the
-        # rescue (in_rescue). In a rescue under board policy (#2244) the
+        # fab and off keep upstream's floor, and so does a plane tap outside
+        # the rescue (in_rescue). Otherwise under board policy (#2244) the
         # floor is the minimum the BOARD declares: a minimum the fab profile
-        # raised (fab_bound) descends to the board's own kicad_min, so a rescue
+        # raised (fab_bound) descends to the board's own kicad_min, so a descent
         # can reach the via and width the board's fab-tier ladder offers
         # (custom_track_min's idiom).
         try:
-            if get_escalation_policy()[0] != 'board' or not _RESCUE_DEPTH[0]:
+            if get_escalation_policy()[0] != 'board' or (plane_tap and not _RESCUE_DEPTH[0]):
                 tw = rules.floor('track_width', net_id, layer)
                 if tw:
                     out['track_width'] = tw
@@ -751,10 +753,11 @@ class GridRouteConfig:
             w = float(hi)
         return w
 
-    def track_floor(self, net_id: int, layer: Optional[str], fab_value: float) -> float:
+    def track_floor(self, net_id: int, layer: Optional[str], fab_value: float,
+                    plane_tap: bool = False) -> float:
         """The narrowest track a descent may deliver on ``net_id``: the fab
         floor raised to the net's own rule / board minimum (see rule_floors)."""
-        rf = self.rule_floors(net_id, layer).get('track_width')
+        rf = self.rule_floors(net_id, layer, plane_tap).get('track_width')
         return max(fab_value, rf) if rf else fab_value
 
     def pad_override_clearance(self, base: float, pad, other_pad=None) -> float:

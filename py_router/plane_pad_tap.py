@@ -241,7 +241,8 @@ def fine_tap_configs(config: GridRouteConfig, pad: Pad, pcb_data: PCBData):
         return
     # Narrow the tap track to fit between fine-pitch pads, never below the fab
     # floor (raised to the board's own minimum under --escalation board).
-    fab_track = config.track_floor(getattr(pad, 'net_id', 0) or 0, None, fab_track)  # #530
+    fab_track = config.track_floor(getattr(pad, 'net_id', 0) or 0, None, fab_track,
+                                   plane_tap=True)  # #530
     # #530: the tap's clearance may step down only to the tapped net's own
     # floors (its class clearance for a non-Default net, .kicad_dru rules).
     try:
@@ -2084,7 +2085,7 @@ def tap_pad_with_escalation(
         n_layers = len(pcb_data.board_info.copper_layers) or 2
         # escalation_rungs: empty under --escalation off (the via then stays
         # at the caller's size), raised to the board's minimums under board.
-        _net_floors = config.rule_floors(getattr(pad, 'net_id', 0) or 0)
+        _net_floors = config.rule_floors(getattr(pad, 'net_id', 0) or 0, plane_tap=True)
         cvs, cvd, vstatus, vrung = clamp_via_to_pad(
             via_size, via_drill, pad,
             escalation_rungs(n_layers, extra_floors=_net_floors),
