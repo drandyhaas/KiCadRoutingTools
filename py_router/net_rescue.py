@@ -2366,25 +2366,26 @@ def _pending_taps_taken(pcb_data, config, net_id, moved, new_s, new_v, before):
 
 
 def _exchange_boxes(gap):
-    """The windows _exchange_gap asks a gap's move in, in turn -> [[box, ...], ...]. First the pockets round its two
-    ends alone (RESCUE_EXCHANGE_WINDOW round each): an end walled in by other nets' routes of the run needs only those
-    walls moved, and lifting every route across a long gap's box lets the way run across nets that cannot join again
-    in free space. Then the gap's whole box (and RESCUE_EXCHANGE_WINDOW round it). A gap whose pockets cover its box
-    has the box ask alone."""
+    """The windows _exchange_gap asks a gap's move in, in turn -> [[box, ...], ...]. First the gap's whole box
+    (and RESCUE_EXCHANGE_WINDOW round it), the one window the default path asks: with every route across it lifted the
+    way is the short one, and it leaves later gaps the most room. Where that keeps nothing, the pockets round the
+    gap's two ends alone (RESCUE_EXCHANGE_WINDOW round each): an end walled in by other nets' routes of the run needs
+    only those walls moved, where the box's way ran across nets that could not join again in free space. A gap whose
+    pockets cover its box has the box ask alone."""
     _d, ax, ay, bx, by = gap
     m = defaults.RESCUE_EXCHANGE_WINDOW
     box = (min(ax, bx) - m, min(ay, by) - m, max(ax, bx) + m, max(ay, by) + m)
     pockets = [(ax - m, ay - m, ax + m, ay + m), (bx - m, by - m, bx + m, by + m)]
     covered = any(p[0] <= box[0] and p[1] <= box[1] and p[2] >= box[2] and p[3] >= box[3] for p in pockets)
-    return [[box]] if covered or (abs(ax - bx) <= 2 * m and abs(ay - by) <= 2 * m) else [pockets, [box]]
+    return [[box]] if covered or (abs(ax - bx) <= 2 * m and abs(ay - by) <= 2 * m) else [[box], pockets]
 
 
 def _exchange_windows(gap):
-    """The windows the rescue asks a gap's exchange in: _exchange_boxes (the pockets, then the box) under
+    """The windows the rescue asks a gap's exchange in: _exchange_boxes (the box, then the pockets) under
     `--escalation board` (pair_exchange.opt_in, #2244); otherwise the gap's whole box alone."""
     import pair_exchange as _px
     wins = _exchange_boxes(gap)
-    return wins if _px.opt_in() else wins[-1:]
+    return wins if _px.opt_in() else wins[:1]
 
 
 def _nets_round_ends(pcb_data, config, gap, owner):
@@ -2401,12 +2402,12 @@ def _nets_round_ends(pcb_data, config, gap, owner):
 
 
 def _spend_exchange():
-    """One exchange ask kept nothing: spend it from the board's budget (pair_exchange.budget_*), and say so once
+    """One pockets' exchange kept nothing: spend it from the board's budget (pair_exchange.budget_*), and say so once
     when that was the last."""
     import pair_exchange as _px
     n = _px.budget_spend('exchange')
     if n == defaults.EXCHANGE_NOT_KEPT_BUDGET:
-        print(f"    exchange budget spent ({n} not kept on this board): no further exchange asked")
+        print(f"    exchange budget spent ({n} not kept on this board): no further pockets asked")
 
 
 def _exchange_gap(state, net_id, gap, island_points, net_clearances, boxes=None, asked=None):
@@ -2423,9 +2424,10 @@ def _exchange_gap(state, net_id, gap, island_points, net_clearances, boxes=None,
     nets' results then hold their new copper in place of what was taken. Otherwise the board is restored exactly.
     ``asked``: the lift sets the gap's earlier windows asked (a list, added to): a window that lifts the same pieces
     asks nothing new and returns None at once.
-    Budgets (routing_defaults): an end of the gap boxed in by the routes of more than EXCHANGE_MAX_NETS nets
-    (_nets_round_ends) is not asked; an ask that keeps nothing spends one of the board's EXCHANGE_NOT_KEPT_BUDGET, and once they are spent no
-    exchange is asked on that board.
+    Budgets (routing_defaults), of the pockets' ask alone (more than one box), so that no gap loses the whole-box ask
+    the default path makes: an end of the gap boxed in by the routes of more than EXCHANGE_MAX_NETS nets
+    (_nets_round_ends) is not asked; an ask that keeps nothing spends one of the board's EXCHANGE_NOT_KEPT_BUDGET,
+    and once they are spent no pockets are asked on that board.
     On success the gap's own copper is NOT on the board: the caller lays it as any rescued gap's."""
     from types import SimpleNamespace
     from kicad_parser import is_immutable_copper
@@ -2433,7 +2435,8 @@ def _exchange_gap(state, net_id, gap, island_points, net_clearances, boxes=None,
     from rip_restore import _conflict_sweep
     import pair_exchange as _px
     k8 = _px.opt_in()     # pockets, budgets and the tap guard: --escalation board only (#2244)
-    if k8 and not _px.budget_left('exchange', defaults.EXCHANGE_NOT_KEPT_BUDGET):
+    extra = k8 and boxes is not None and len(boxes) > 1     # the pockets: asked on top of the default path's box
+    if extra and not _px.budget_left('exchange', defaults.EXCHANGE_NOT_KEPT_BUDGET):
         return None
     pcb_data, config = state.pcb_data, state.config
     routed = getattr(state, 'routed_results', None) or {}
@@ -2449,7 +2452,7 @@ def _exchange_gap(state, net_id, gap, island_points, net_clearances, boxes=None,
     if not owner:
         return None
     if boxes is None:
-        boxes = _exchange_boxes(gap)[-1]
+        boxes = _exchange_boxes(gap)[0]
     lift_s = [s for s in pcb_data.segments if id(s) in owner and any(
               max(s.start_x, s.end_x) >= x0 and min(s.start_x, s.end_x) <= x1
               and max(s.start_y, s.end_y) >= y0 and min(s.start_y, s.end_y) <= y1 for x0, y0, x1, y1 in boxes)]
@@ -2463,7 +2466,7 @@ def _exchange_gap(state, net_id, gap, island_points, net_clearances, boxes=None,
             return None
         asked.append(key)
     _what = 'pockets' if len(boxes) > 1 else 'box'
-    if k8:
+    if extra:
         _ring = _nets_round_ends(pcb_data, config, gap, owner)
         if 0 <= defaults.EXCHANGE_MAX_NETS < _ring:
             print(f"    exchange skipped ({_what}): an end of the gap boxed by the routes of {_ring} net(s), "
@@ -2489,6 +2492,7 @@ def _exchange_gap(state, net_id, gap, island_points, net_clearances, boxes=None,
         if k8:
             _nl = len({owner[id(o)] for o in lift_s + lift_v})
             print(f"    exchange ({_what}): {len(lift_s) + len(lift_v)} piece(s) of {_nl} net(s) lifted, no way")
+        if extra:
             _spend_exchange()
         return None
     way_s, way_v = list(result['new_segments']), list(result.get('new_vias') or [])
@@ -2541,7 +2545,7 @@ def _exchange_gap(state, net_id, gap, island_points, net_clearances, boxes=None,
             print(f"    exchange ({_what}): {len(lift_s) + len(lift_v)} piece(s) of {_nl} net(s) lifted, a way "
                   f"across {len(moved)} net(s), not kept")
         _restore()
-        if k8:
+        if extra:
             _spend_exchange()
         return None
     _note_rungs(pcb_data, config, rejoined, 'rescue exchange: a moved net joined again')
@@ -3496,8 +3500,8 @@ def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
                     # No way in either window: where another net's route of
                     # this run takes the only one, a transaction moves it
                     # (_exchange_gap, which checks the pours itself).
-                    # (the pockets round the gap's ends first, then its
-                    # whole box: _exchange_boxes)
+                    # (the gap's whole box first, then the pockets round
+                    # its ends: _exchange_boxes)
                     # (opt-in, #2244: the whole box alone otherwise)
                     _asked = []
                     for _boxes in _exchange_windows(gap):

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""A rescue exchange asks the pockets round a gap's two ends before its whole
-box, and keeps no exchange that takes the last via site a poured pad still
+"""A rescue exchange asks a gap's whole box before the pockets round its two
+ends, and keeps no exchange that takes the last via site a poured pad still
 waits on.
 
-  1. `_exchange_boxes`: a long gap -> [pockets, [box]], each pocket
+  1. `_exchange_boxes`: a long gap -> [[box], pockets], each pocket
      RESCUE_EXCHANGE_WINDOW round one end; a gap the pockets cover -> [[box]].
   2. `_pending_taps_taken`, before/after: a pad off its pour that had a free
      tap-via site before the exchange and has none after is flagged; copper
@@ -72,9 +72,9 @@ def main():
     print('1. the windows')
     long_gap = (0, 0.0, 0.0, 20.0, 0.0)
     w = net_rescue._exchange_boxes(long_gap)
-    assert len(w) == 2 and len(w[0]) == 2 and len(w[1]) == 1, w
-    assert w[0][0] == (-m, -m, m, m) and w[0][1] == (20 - m, -m, 20 + m, m), w
-    assert w[1][0] == (-m, -m, 20 + m, m), w
+    assert len(w) == 2 and len(w[0]) == 1 and len(w[1]) == 2, w
+    assert w[0][0] == (-m, -m, 20 + m, m), ('the box first', w)
+    assert w[1][0] == (-m, -m, m, m) and w[1][1] == (20 - m, -m, 20 + m, m), w
     short = (0, 0.0, 0.0, m, 0.0)
     assert net_rescue._exchange_boxes(short) == [[(-m, -m, 2 * m, m)]], 'pockets cover it: box only'
     print('   PASS')
@@ -122,10 +122,10 @@ def main():
         rip_restore._conflict_sweep = lambda *_a, **_k: {5}
         net_rescue._attempt_edge = lambda *_a, **_k: (calls.append(1), (None, None))[1]
         asked = []
-        boxes = [[(-1, -1, 1, 1), (3, -1, 5, 1)], [(-1, -1, 5, 1)]]
+        boxes = [[(-1, -1, 5, 1)], [(-1, -1, 1, 1), (3, -1, 5, 1)]]
         for b in boxes:
             assert net_rescue._exchange_gap(state, 1, gap, None, {}, boxes=b, asked=asked) is None
-        assert len(calls) == 1, ('the box lifts what the pockets did: not asked again', calls)
+        assert len(calls) == 1, ('the pockets lift what the box did: not asked again', calls)
 
         net_rescue._attempt_edge = lambda *_a, **_k: ({'new_segments': [way], 'new_vias': []}, NS())
         # (the net joins once its way is laid; the moved net stays one part)
@@ -134,14 +134,14 @@ def main():
         net_rescue._rejoin_parts = lambda *_a, **_k: 1
         net_rescue._pending_taps_taken = lambda *_a, **_k: [pad(9, 9)]
         before = list(pcb.segments)
-        assert net_rescue._exchange_gap(state, 1, gap, None, {}, boxes=boxes[1]) is None
+        assert net_rescue._exchange_gap(state, 1, gap, None, {}, boxes=boxes[0]) is None
         assert pcb.segments == before and pcb.vias == [], 'the guard refused: the board as it was'
 
         def boom(*_a, **_k):
             raise RuntimeError('guard')
         net_rescue._pending_taps_taken = boom
         try:
-            net_rescue._exchange_gap(state, 1, gap, None, {}, boxes=boxes[1])
+            net_rescue._exchange_gap(state, 1, gap, None, {}, boxes=boxes[0])
             raise AssertionError('expected the error')
         except RuntimeError:
             pass

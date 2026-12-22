@@ -6,14 +6,15 @@ search much and keep nothing; the budgets stop that spending.
 
 Rows:
   1. the constants live in routing_defaults, one place: 3 lap units not
-     kept, 8 exchange asks not kept, at most 2 nets round a gap's end.
-  2. exchange, nets round the ends: a gap an end of which is boxed by the
-     routes of 3 nets (within two track channels of the run's rules) is not
-     asked (no search runs, a 'skipped' line says why); with 2 round the end
-     it is asked, however many more the window lifts further off.
-  3. exchange, not kept: each ask that finds no way spends one; after the
-     budget the next gap is not asked at all and the 'budget spent' line is
-     printed once; budget_reset fills it again.
+     kept, 8 exchange pocket asks not kept, a limit on the nets round a gap's end.
+  2. pockets, nets round the ends: a gap an end of which is boxed by the
+     routes of more nets than the limit (within two track channels of the run's
+     rules) is not asked for its pockets (no search runs, a 'skipped' line says
+     why); at the limit it is asked, however many more the window lifts.
+  3. pockets, not kept: each ask that finds no way spends one; after the
+     budget the next gap's pockets are not asked and the 'budget spent' line is
+     printed once; budget_reset fills it again. The gap's whole box, which the
+     default path asks too, is asked past both limits and spends nothing.
   4. the lap, spent: with the lap budget spent the lap stops before its
      first unit (no sub-run, file byte-identical, the net still left open);
      reset, the same board's unit runs and its not-kept spends one.
@@ -95,6 +96,7 @@ def _with_fakes(fn):
 
 GAP = (0, 0.0, 0.0, 4.0, 0.0)
 BOX = [(-1.0, -1.0, 5.0, 1.0)]
+POCKETS = [(-1.0, -1.0, 2.5, 1.0), (3.0, -1.0, 5.0, 1.0)]  # (the first reaches the mid-gap net)
 
 
 def row2_nets_lifted():
@@ -102,14 +104,14 @@ def row2_nets_lifted():
     px.budget_reset()
     k = defaults.EXCHANGE_MAX_NETS
     stk = _exchange_state(k + 1)
-    out, calls, log = _with_fakes(lambda: net_rescue._exchange_gap(stk, 1, GAP, None, {}, boxes=BOX))
+    out, calls, log = _with_fakes(lambda: net_rescue._exchange_gap(stk, 1, GAP, None, {}, boxes=POCKETS))
     check(out is None and not calls, f'{k + 1} nets: not asked ({calls})')
-    check(f'exchange skipped (box): an end of the gap boxed by the routes of {k + 1} net(s)' in log,
+    check(f'exchange skipped (pockets): an end of the gap boxed by the routes of {k + 1} net(s)' in log,
           f'{k + 1} nets: says why ({log.strip()})')
     check(px.budget_spent('exchange') == 0, 'a skip spends nothing')
     check(len(stk.pcb_data.segments) == k + 2, 'board as it was')
     st2 = _exchange_state(k)
-    out, calls, log = _with_fakes(lambda: net_rescue._exchange_gap(st2, 1, GAP, None, {}, boxes=BOX))
+    out, calls, log = _with_fakes(lambda: net_rescue._exchange_gap(st2, 1, GAP, None, {}, boxes=POCKETS))
     check(len(calls) == 1 and f'of {k + 1} net(s) lifted, no way' in log,
           f'{k} nets round the end (one more mid-gap): asked ({log.strip()})')
     check(px.budget_spent('exchange') == 1, 'its no-way spent one')
@@ -122,14 +124,20 @@ def row3_not_kept():
     budget = defaults.EXCHANGE_NOT_KEPT_BUDGET
 
     def run():
-        return [net_rescue._exchange_gap(st, 1, GAP, None, {}, boxes=BOX) for _ in range(budget + 3)]
+        return [net_rescue._exchange_gap(st, 1, GAP, None, {}, boxes=POCKETS) for _ in range(budget + 3)]
     outs, calls, log = _with_fakes(run)
     check(all(o is None for o in outs), 'nothing kept')
     check(len(calls) == budget, f'{budget} asks searched, then none ({len(calls)})')
     check(log.count('exchange budget spent') == 1, 'budget-spent line once')
-    check(log.count('exchange (box)') == budget, 'one fire line per ask')
-    px.budget_reset()
+    check(log.count('exchange (pockets)') == budget, 'one fire line per ask')
     outs, calls, log = _with_fakes(lambda: net_rescue._exchange_gap(st, 1, GAP, None, {}, boxes=BOX))
+    check(len(calls) == 1 and px.budget_spent('exchange') == budget,
+          'budget spent: the whole box is still asked, as the default path asks it, and spends nothing')
+    crowded = _exchange_state(defaults.EXCHANGE_MAX_NETS + 1)
+    outs, calls, log = _with_fakes(lambda: net_rescue._exchange_gap(crowded, 1, GAP, None, {}, boxes=BOX))
+    check(len(calls) == 1 and 'skipped' not in log, 'too many nets round an end: the whole box is still asked')
+    px.budget_reset()
+    outs, calls, log = _with_fakes(lambda: net_rescue._exchange_gap(st, 1, GAP, None, {}, boxes=POCKETS))
     check(len(calls) == 1, 'reset: asked again')
 
 

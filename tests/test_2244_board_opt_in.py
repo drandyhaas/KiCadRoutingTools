@@ -9,7 +9,7 @@ Each change, under fab and off (does not fire) and under board (fires):
   2. the stranded-pad unit lap (route._stranded_pad_lap): no sub-run, file
      byte-identical, the net still left open; under board a sub-run.
   3. the exchange windows (net_rescue._exchange_windows): the gap's whole box
-     alone; under board the pockets round its ends, then the box.
+     alone; under board the box, then the pockets round its ends.
   4. the exchange budgets: a gap boxed in by more than EXCHANGE_MAX_NETS nets is
      asked, and every ask past EXCHANGE_NOT_KEPT_BUDGET is searched, nothing is
      spent; under board the first is skipped and the asks stop at the budget.
@@ -102,7 +102,8 @@ def row3_windows():
         px.opt_in_reset(pol)
         w = net_rescue._exchange_windows(gap)
         if pol == 'board':
-            check(len(w) == 2 and len(w[0]) == 2, f'board: pockets, then the box ({w})')
+            check(len(w) == 2 and w[0] == [(-m, -m, 20 + m, m)] and len(w[1]) == 2,
+                  f'board: the box, then the pockets ({w})')
         else:
             check(w == [[(-m, -m, 20 + m, m)]], f'{pol}: the whole box alone ({w})')
 
@@ -115,11 +116,11 @@ def row4_budgets():
         px.opt_in_reset(pol)
         px.budget_reset()
         st = kb._exchange_state(k + 1)
-        out, calls, log = kb._with_fakes(lambda: net_rescue._exchange_gap(st, 1, kb.GAP, None, {}, boxes=kb.BOX))
+        out, calls, log = kb._with_fakes(lambda: net_rescue._exchange_gap(st, 1, kb.GAP, None, {}, boxes=kb.POCKETS))
         st1 = kb._exchange_state(1)
         px.budget_reset()
         outs, calls2, log2 = kb._with_fakes(
-            lambda: [net_rescue._exchange_gap(st1, 1, kb.GAP, None, {}, boxes=kb.BOX) for _ in range(budget + 3)])
+            lambda: [net_rescue._exchange_gap(st1, 1, kb.GAP, None, {}, boxes=kb.POCKETS) for _ in range(budget + 3)])
         if pol == 'board':
             check(not calls and 'exchange skipped' in log, f'board: {k + 1} nets round an end, not asked')
             check(len(calls2) == budget and 'budget spent' in log2, f'board: asks stop at {budget} ({len(calls2)})')
@@ -160,7 +161,7 @@ def row5_guard_and_asked():
                 for b in boxes:
                     net_rescue._exchange_gap(st, 1, gap, None, {}, boxes=b, asked=asked)
             want = 1 if pol == 'board' else 2
-            check(len(calls) == want, f'{pol}: the box after the pockets lifting the same: {len(calls)} ask(s)')
+            check(len(calls) == want, f'{pol}: a second window lifting the same: {len(calls)} ask(s)')
 
             st = _wiring_state()
             pcb = st.pcb_data

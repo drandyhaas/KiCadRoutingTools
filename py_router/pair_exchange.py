@@ -237,7 +237,8 @@ def stranded_unit(net: str,
 
 
 # Per-board budgets of the recovery passes that move other nets' routes (the
-# stranded-pad lap here, net_rescue's exchange). Both search much and keep
+# stranded-pad lap here, net_rescue's exchange round a gap's pockets; the whole-
+# box exchange every policy makes spends nothing). Both search much and keep
 # little on a board whose leftovers cannot move; each stops after its budget
 # of searches that kept nothing (routing_defaults: STRANDED_LAP_NOT_KEPT_BUDGET,
 # EXCHANGE_NOT_KEPT_BUDGET). The count lives here, in an imported module, so a
