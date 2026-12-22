@@ -7,7 +7,7 @@ The field case: scalenode-cm4, a 0.4 mm pitch connector whose pads were left
 open behind a neighbour's track although the board's rules have room for all.
 
 Rows:
-  1. default path: under `fab` and `off` the stage returns 0, the file is
+  1. default path: under `fab` and `off` the stage closes none, the file is
      byte-identical and shove_escape is not even imported; route.py calls it
      behind the same gate; KICAD_SHOVE_ESCAPE=0 disables it under `board`.
   2. board: A walled in by B's track is joined, B stays whole, held copper is
@@ -18,6 +18,13 @@ Rows:
   5. an exception inside the stage: file byte-identical, no temporary file.
   6. _tie: a path that ends on a pad's edge runs on to the pad's centre; not
      where that tie would come too near another net.
+  7. KiCad's verdict: a rule the router does not grade (shortest track piece)
+     refuses the result; so do a new finding, a connection lost elsewhere and
+     no verdict at all; without kicad-cli the stage does not run.
+  8. nets the run holds: one its --nets negates, one it matched itself.
+  9. the user's files named like the stage's own stay; a failing last step
+     leaves the board as it was.
+ 10. the run's failure lists and count after a closed net.
   In rows 2 and 3 kicad-cli's own DRC under the board's project finds nothing
   open and nothing wrong (skipped, said so, where there is no kicad-cli).
 
@@ -97,7 +104,7 @@ def _project(r):
 
 
 def _stage(tmp, r=FINE, pol='board', dru=None, wall_far=False,
-           vias=False):
+           vias=False, negated=()):
     """(nets closed, log, file unchanged, path) of the stage on the board."""
     import route
     from design_rules import install_design_rules
@@ -122,8 +129,12 @@ def _stage(tmp, r=FINE, pol='board', dru=None, wall_far=False,
                               layers=['F.Cu', 'B.Cu'])
         cfg.hole_to_hole_clearance = 0.25
         cfg.board_edge_clearance = 0.5
-        install_design_rules(cfg, path, parse_kicad_pcb(path))
-        n = route._shove_escape_stage(path, cfg, project_from=path)
+        run = parse_kicad_pcb(path)
+        install_design_rules(cfg, path, run)
+        from protected_nets import stash_hands_off
+        stash_hands_off(run, negated)
+        n = len(route._shove_escape_stage(path, cfg, project_from=path,
+                                          run_pcb=run))
     return n, buf.getvalue(), open(path, 'rb').read() == was, path
 
 
@@ -187,7 +198,7 @@ def row1_default_path(tmp):
     with open(os.path.join(ROOT, 'py_router', 'route.py'), encoding='utf-8') as fh:
         src = fh.read()
     calls = re.findall(r'(?<!def )_shove_escape_stage\(', src)
-    gated = re.findall(r'if _pxs2244\.opt_in\(\):\s+_nsh = '
+    gated = re.findall(r'if _pxs2244\.opt_in\(\):\s+_nsh = set\('
                        r'_shove_escape_stage\(', src)
     check(len(calls) == 1 and len(gated) == 1,
           f'route.py: {len(calls)} call, {len(gated)} behind opt_in()')
@@ -273,9 +284,96 @@ def row6_tie(_tmp):
               f'{tag}: ties {ends}')
 
 
+def row7_kicad(tmp):
+    print("7. KiCad's verdict")
+    from collections import Counter
+    import kicad_oracle as ko
+    import route
+    if ko.find_kicad_cli(warn=False):
+        n, log, same, _p = _stage(tmp, dru=(
+            '(version 1)\n(rule long (constraint track_segment_length '
+            '(min 50mm)))\n'))
+        check(n == 0 and same and 'new track_segment_length' in log,
+              f'a rule only KiCad grades: not kept ({log.strip()[-160:]})')
+    none = (Counter(), {}, Counter({'A': 1}))
+    bad = ('t', 'u1', 'u2')
+    real, find = route._shove_kicad_drc, ko.find_kicad_cli
+    ko.find_kicad_cli = lambda warn=True: 'kicad-cli'
+    try:
+        for tag, after, want in (
+                ('clean', (Counter(), {}, Counter()), 1),
+                ('a new finding', (Counter({bad: 1}), {bad: {'B'}},
+                                   Counter()), 0),
+                ('a pour cut elsewhere', (Counter(), {}, Counter({'GND': 1})),
+                 0),
+                ('A still open', (Counter(), {}, Counter({'A': 1})), 0),
+                ('no verdict', None, 0)):
+            route._shove_kicad_drc = lambda p, _f, _c, _a=after: (
+                _a if '.shove-' in p else none)
+            n, log, same, _p = _stage(tmp)
+            check(n == want and same == (not want) and not _left(tmp),
+                  f'{tag}: closed {n}')
+        ko.find_kicad_cli = lambda warn=True: None
+        n, log, same, _p = _stage(tmp)
+        check(n == 0 and same and 'no kicad-cli' in log,
+              'without kicad-cli: not run, said so')
+    finally:
+        route._shove_kicad_drc, ko.find_kicad_cli = real, find
+
+
+def row8_held_by_the_run(tmp):
+    print('8. nets the run holds')
+    import protected_nets as pn
+    n, log, same, _p = _stage(tmp, negated=('B',))
+    check(n == 0 and same and '1 open pad(s)' in log, '--nets "!B": B stays')
+    pn.note_protection_candidates({'B': 'match group'})
+    try:
+        n, log, same, _p = _stage(tmp)
+    finally:
+        pn.consume_protection_candidates()
+    check(n == 0 and same and '1 open pad(s)' in log,
+          'B matched by this run: B stays')
+
+
+def row9_files(tmp):
+    print("9. the user's files, the last step")
+    import route
+    mine = [os.path.join(tmp, 'b.shove' + e) for e in ('.notes', '.kicad_pcb')]
+    for f in mine:
+        with open(f, 'w', encoding='utf-8') as fh:
+            fh.write('mine')
+    real = os.replace
+
+    def full(*_a, **_k):
+        raise OSError('no space left')
+    route.os.replace = full
+    try:
+        n, log, same, _p = _stage(tmp)
+    finally:
+        route.os.replace = real
+    check(n == 0 and same and 'no space left' in log,
+          f'last step fails: board as it was ({log.strip()[-90:]})')
+    check(sorted(_left(tmp)) == ['b.shove.kicad_pcb', 'b.shove.notes']
+          and all(open(f, encoding='utf-8').read() == 'mine' for f in mine),
+          f'only the user\'s files are left {_left(tmp)}')
+
+
+def row10_settle(_tmp):
+    print('10. the failure lists')
+    from route import _shove_settle
+    n1, i1, n2, i2 = ['A', 'C'], [1, 3], ['D'], [4]
+    mp = [{'net_name': 'A', 'net_id': 1}, {'net_name': 'E', 'net_id': 5}]
+    got = _shove_settle({1, 9}, [(n1, i1), (n2, i2)], mp)
+    check(got == 1 and (n1, i1, n2, i2) == (['C'], [3], ['D'], [4])
+          and [m['net_id'] for m in mp] == [5],
+          'A (1) leaves both lists and counts once; 9, not of this run, does '
+          'not count')
+
+
 def main():
     for row in (row1_default_path, row2_board, row3_hostile, row4_held,
-                row5_exception, row6_tie):
+                row5_exception, row6_tie, row7_kicad, row8_held_by_the_run,
+                row9_files, row10_settle):
         _in_tmp(row)
     print(f'\n{len(FAILS)} failure(s)')
     return 1 if FAILS else 0

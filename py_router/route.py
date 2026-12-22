@@ -1516,33 +1516,102 @@ def _shove_rules(pcb, config, project_from=None):
     return r
 
 
-def _shove_escape_stage(output_file, config, project_from=None):
+def _shove_kicad_drc(path, project_from, cli):
+    """KiCad's own verdict on the board `path` under the run's project:
+    (Counter of (type, item uuids) of its errors, {that key: net names},
+    Counter of open connections per net name), pours refilled. None when
+    kicad-cli gave none."""
+    import shutil
+    import subprocess
+    import tempfile
+    from collections import Counter
+    from copy_board import copy_siblings
+    from kicad_oracle import _NET_RE, ORACLE_DRC_TIMEOUT
+    with tempfile.TemporaryDirectory(prefix='shove_drc_') as d:
+        board = os.path.join(d, 'board.kicad_pcb')
+        out = os.path.join(d, 'drc.json')
+        shutil.copyfile(path, board)
+        copy_siblings(project_from or path, board)
+        try:
+            subprocess.run(
+                [cli, 'pcb', 'drc', '--refill-zones', '--format', 'json',
+                 '--severity-error', '-o', out, board], capture_output=True,
+                timeout=ORACLE_DRC_TIMEOUT,
+                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            with open(out, encoding='utf-8') as fh:
+                rep = json.load(fh)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return None
+
+    def _nets(v):
+        return {m.group(1) for m in (_NET_RE.search(i.get('description', ''))
+                                     for i in v.get('items', ())) if m}
+
+    found, nets, opens = Counter(), {}, Counter()
+    for v in rep.get('violations', ()):
+        key = (v.get('type'),) + tuple(sorted(
+            str(i.get('uuid')) for i in v.get('items', ())))
+        found[key] += 1
+        nets[key] = _nets(v)
+    for u in rep.get('unconnected_items', ()):
+        opens.update(_nets(u))
+    return found, nets, opens
+
+
+def _shove_settle(closed, singles, multipoint):
+    """Take the nets `closed` (ids) out of the run's failure lists, in place:
+    `singles` = [(names, ids), ...] parallel lists, `multipoint` = the
+    failed_multipoint records. Returns how many of the nets were in them: only
+    this run's own failures count, each once."""
+    was = set()
+    for names, ids in singles:
+        was |= closed & set(ids)
+        keep = [(n, i) for n, i in zip(names, ids) if i not in closed]
+        names[:] = [n for n, _i in keep]
+        ids[:] = [i for _n, i in keep]
+    was |= closed & {m.get('net_id') for m in multipoint}
+    multipoint[:] = [m for m in multipoint if m.get('net_id') not in closed]
+    return len(was)
+
+
+def _shove_escape_stage(output_file, config, project_from=None,
+                        run_pcb=None):
     """Join the pads still open on the routed board `output_file` by moving
     the pieces of other nets' tracks that wall them in (shove_escape). Signal
     pads come from the net grade, pour pads from KiCad's exact fill (without
     one the pour nets are left alone). Works on a copy; the copy replaces the
     board only when every net it says it closed grades closed, no net grades
-    newly broken or worse, no pour net loses a pad and the board's DRC finds
-    nothing it did not find before. A pad whose join is blamed for a failure
-    of that check is left out and the rest tried again. Returns the nets
-    closed (0 = board untouched). KICAD_SHOVE_ESCAPE=0 disables it."""
+    newly broken or worse, no pour net loses a pad, and neither the router's
+    DRC nor KiCad's (the judge of what the router does not model: rule areas,
+    arcs, blind vias, a pour cut in two) finds anything it did not find
+    before. A pad whose join is blamed for a failure of that check is left
+    out and the rest tried again. `run_pcb` is the run's own board, which
+    carries the nets its --nets negates. Returns the ids of the nets closed
+    (empty = board untouched). Without kicad-cli it does not run;
+    KICAD_SHOVE_ESCAPE=0 disables it."""
     import glob as _glob
     import shutil
     import time as _time
+    import uuid as _uuid
     from collections import Counter
+    from concurrent.futures import ThreadPoolExecutor
     import numpy as _np
     import pair_exchange as _px
     if not _px.opt_in() or os.environ.get('KICAD_SHOVE_ESCAPE', '1') == '0':
-        return 0          # (--escalation board only, #2244)
+        return []         # (--escalation board only, #2244)
     if not output_file.endswith('.kicad_pcb'):
-        return 0
+        return []
     import protected_nets as _pn
     import shove_escape as _sh
     from check_drc import run_drc
     from improvement_gate import grade_nets as _grade
     from kicad_writer import add_tracks_and_vias_to_pcb
-    tmp = output_file[:-len('.kicad_pcb')] + '.shove.kicad_pcb'
+    from kicad_oracle import find_kicad_cli
+    # (a name of this call's own: the cleanup must never meet a user's file)
+    tmp = (output_file[:-len('.kicad_pcb')]
+           + f'.shove-{_uuid.uuid4().hex}.kicad_pcb')
     t0 = _time.time()
+    closed = []
 
     def _open(path):
         """(pcb, {net id: [(x, y)] open pads}, {pour id: [(layer, poly)] of
@@ -1606,10 +1675,19 @@ def _shove_escape_stage(output_file, config, project_from=None):
     try:
         pcb, bad, fills = _open(output_file)
         if not bad:
-            return 0
+            return []
         names = {i: n.name for i, n in pcb.nets.items()}
+        cli = find_kicad_cli(warn=False)
+        if not cli:
+            print("  Shove escape: not run (no kicad-cli to judge the "
+                  "result)")
+            return []
+        # What this very run matched is noted, not yet in the project.
         held = (set(_pn.hands_off_names(pcb))
-                | set(_pn.protection_map(pcb, project_from)))
+                | set(_pn.hands_off_names(run_pcb))
+                | set(_pn.protection_map(pcb, project_from))
+                | {n for n, why in _pn._notes.get(_pn.PRO_KEY, {}).items()
+                   if why != _pn.PLANNED})
         hold = {i for i, n in names.items() if n in held}
         rules = _shove_rules(pcb, config, project_from)
         jobs = [(i, x, y) for i in sorted(bad, key=lambda i: (
@@ -1618,7 +1696,7 @@ def _shove_escape_stage(output_file, config, project_from=None):
         print(f"  Shove escape: {len(jobs)} open pad(s) on "
               f"{len({j[0] for j in jobs})} net(s): "
               f"{', '.join(sorted({names[j[0]] for j in jobs}))}")
-        before = None
+        before = kbefore = None
         dropped = set()
         for _pass in range(3):
             bd = _sh.Board(pcb, rules, fills, hold)
@@ -1643,7 +1721,7 @@ def _shove_escape_stage(output_file, config, project_from=None):
                     spent += 1
                     dropped.add(job)
             if not won:
-                return 0
+                return []
             gone_s, gone_v, new_s, new_v = _sh.changes(bd)
             _stage_lap_board(output_file, tmp)
             loose = []
@@ -1653,7 +1731,7 @@ def _shove_escape_stage(output_file, config, project_from=None):
                 print(f"  Shove escape: not kept (the file has {n_s}/"
                       f"{len(gone_s)} of the tracks and {n_v}/{len(gone_v)} "
                       f"of the vias to take out); board unchanged")
-                return 0
+                return []
             cu = pcb.board_info.copper_layers
             add_tracks_and_vias_to_pcb(
                 tmp, tmp,
@@ -1669,9 +1747,11 @@ def _shove_escape_stage(output_file, config, project_from=None):
             if set(fills_a) != set(fills):
                 print("  Shove escape: not kept (no exact fill of the "
                       "result); board unchanged")
-                return 0
+                return []
             for i, pads in bad_a.items():
-                if len(pads) > len(bad.get(i, ())):
+                # (a pour: by pad, or one joined would hide another lost)
+                if (set(pads) - set(bad.get(i, ())) if i in fills
+                        else len(pads) > len(bad.get(i, ()))):
                     blame.add(i)
                     why.append(f"{names.get(i)} worse")
             for job in won:
@@ -1682,12 +1762,33 @@ def _shove_escape_stage(output_file, config, project_from=None):
                 blame |= {i for i, nm in names.items() if nm in key[1:]}
                 why.append(f"{n} new {' '.join(key)}")
             if not why:
-                shutil.copyfile(tmp, output_file)
+                with ThreadPoolExecutor(2) as ex:
+                    ka = ex.submit(_shove_kicad_drc, tmp, project_from, cli)
+                    if kbefore is None:
+                        kbefore = _shove_kicad_drc(output_file, project_from,
+                                                   cli)
+                    kafter = ka.result()
+                if kbefore is None or kafter is None:
+                    print("  Shove escape: not kept (no verdict from "
+                          "kicad-cli); board unchanged")
+                    return []
+                hit = set()
+                for key, n in (kafter[0] - kbefore[0]).items():
+                    hit |= kafter[1][key]
+                    why.append(f"KiCad: {n} new {key[0]} "
+                               f"{sorted(kafter[1][key])}")
+                won_n = {names.get(j[0]) for j in won}
+                for nm in set(kafter[2]) | won_n:
+                    was = kbefore[2][nm]
+                    if kafter[2][nm] > max(0, was - (nm in won_n)):
+                        hit.add(nm)
+                        why.append(f"KiCad: {nm} open {was} -> "
+                                   f"{kafter[2][nm]}")
+                blame |= {i for i, nm in names.items() if nm in hit}
+            if not why:
+                # (one step: a full disk or a crash leaves the old board)
+                os.replace(tmp, output_file)
                 closed = [i for i in bad if i not in bad_a]
-                tlo = getattr(batch_route, '_targets_left_open', None)
-                for i in closed:
-                    if tlo:
-                        tlo.pop(names.get(i), None)
                 print(f"  Shove escape: kept -- {len(won)} pad(s) joined, "
                       f"{len(closed)} net(s) closed, open pads "
                       f"{sum(map(len, bad.values()))} -> "
@@ -1695,20 +1796,20 @@ def _shove_escape_stage(output_file, config, project_from=None):
                       f"{len(gone_s)} track(s)/{len(gone_v)} via(s) out, "
                       f"{len(new_s)}/{len(new_v)} in, "
                       f"{_time.time() - t0:.1f} s")
-                return len(closed)
+                return closed
             out = {job for job, nets in won.items() if blame & set(nets)}
             print(f"  Shove escape: pass {_pass + 1} not kept "
                   f"({'; '.join(why[:6])}); "
                   + (f"again without {len(out)} of {len(won)} pad(s)"
                      if out and len(out) < len(won) else "board unchanged"))
             if not out or len(out) == len(won):
-                return 0
+                return []
             dropped |= out
-        return 0
+        return []
     except Exception as e:  # the stage is optional; the board stays
         print(f"  Shove escape: stopped ({type(e).__name__}: {e}); board "
-              f"unchanged")
-        return 0
+              f"{'already replaced' if closed else 'unchanged'}")
+        return closed
     finally:
         _clean_tmp()
 
@@ -10655,11 +10756,14 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
             and not skip_routing and not _ckpt_stop and not quick):
         import pair_exchange as _pxs2244
         if _pxs2244.opt_in():
-            _nsh = _shove_escape_stage(output_file, config,
-                                       project_from=input_file)
-            if _nsh:
-                successful += _nsh
-                failed = max(0, failed - _nsh)
+            _nsh = set(_shove_escape_stage(output_file, config,
+                                           project_from=input_file,
+                                           run_pcb=pcb_data))
+            _was = min(failed, _shove_settle(
+                _nsh, [(failed_single, failed_single_ids),
+                       (open_single, open_single_ids)], failed_multipoint))
+            successful += _was
+            failed -= _was
 
     _fin_snapshot('before_reaudit')
 
