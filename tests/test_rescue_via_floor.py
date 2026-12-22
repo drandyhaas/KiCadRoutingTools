@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Under `--escalation board`, `rule_floors` is the minimum the BOARD declares,
 not the fab-profile floor raised above it; outside a rescue a last-resort via
-keeps upstream's fab-raised floor, and a plane tap asks for it first.
+keeps upstream's fab-raised floor.
 
 The fab profile raises a resolved minimum (design_rules._fab, raise-only,
 `fab_bound`). `rule_floors` handed that raised value to every descent site
@@ -22,13 +22,13 @@ where the fab profile raised the value:
      KiCad minimum binds under either reading (the strictest kicad-side value).
   6b. a courtyard-scoped via minimum stops the descent at its value, or at the
      fab floor where that is lower; it moves no other size.
-  7. a first try outside a rescue keeps the fab-raised floor under board, also
+  7. a last-resort via outside a rescue keeps the fab-raised floor under board, also
      after a rescue raised; inside one it gets the board's; a board minimum
      above the fab's binds there too; every rescue entry is marked and nests;
-     the last-resort via asks as a first try.
-  8. a fine-pitch plane tap nothing fits tries every rung at the fab-raised
-     floor, then at the board's; one that fits at the first never sees the
-     second; in a rescue, and under fab, there is one pass.
+     the last-resort via's own ladder asks as one.
+  8. a plane tap goes down to the board's via; the last-resort via's tap
+     stays at the fab-raised floor outside a rescue, and reaches the board's in
+     one.
 
     python3 tests/test_rescue_via_floor.py
 """
@@ -77,9 +77,9 @@ def run(policy, layers, via, hole, track, dru='', layer=None, rescue=False, firs
         fab_tiers.set_escalation_policy('fab', {})
 
 
-def tap_vias(policy, rescue, fits):
-    """The via sizes one fine-pitch plane tap tries, in order (runs of equal
-    sizes once), with every site refused (``fits`` False) or the first taken."""
+def tap_vias(policy, rescue, last):
+    """The via sizes one fine-pitch tap tries, in order (runs of equal sizes
+    once), with every site refused."""
     from types import SimpleNamespace as NS
     import plane_pad_tap as ppt
     seen = []
@@ -88,7 +88,7 @@ def tap_vias(policy, rescue, fits):
         assert abs(cfg.via_size - via_size) < 1e-9, (cfg.via_size, via_size)
         if not seen or seen[-1] != round(via_size, 3):
             seen.append(round(via_size, 3))
-        return ppt.TapResult(success=fits)
+        return ppt.TapResult(success=False)
     pad = NS(net_id=1, size_x=0.2, size_y=0.2, component_ref='U1', pad_number='1',
              global_x=0.0, global_y=0.0, drill=0, layers=['F.Cu'])
     pcb = NS(board_info=NS(copper_layers=list(L4)))
@@ -104,7 +104,8 @@ def tap_vias(policy, rescue, fits):
         cfg = GridRouteConfig(layers=list(L4), via_size=0.6, via_drill=0.3)
         cfg.rules = rules(L4, 0.30, 0.15, 0.10)
         fn = in_rescue(ppt.tap_pad_with_escalation) if rescue else ppt.tap_pad_with_escalation
-        fn(pad, 'F.Cu', 1, pcb, cfg, 1.0, 0.6, 0.3, try_default=False, fine_for_all=True)
+        fn(pad, 'F.Cu', 1, pcb, cfg, 1.0, 0.6, 0.3, try_default=False, fine_for_all=True,
+           last_resort=last)
         return seen
     finally:
         for k, v in keep.items():
@@ -166,7 +167,7 @@ def main():
         assert floors['via_diameter'] == (have or fab['via_diameter']), (want, floors)
         assert (floors['via_drill'], floors['track_width']) == (0.15, 0.10), floors
     print('   PASS')
-    print('7. a first try outside a rescue: the fab-raised floor')
+    print('7. a last-resort via outside a rescue: the fab-raised floor')
     floors, rungs, fab = run('board', L4, 0.30, 0.15, 0.10, first=True)
     assert (floors['via_diameter'], floors['via_drill']) == (fab['via_diameter'], fab['via_drill']), (floors, fab)
     assert all(r['via_diameter'] >= fab['via_diameter'] - 1e-9 for r in rungs), rungs
@@ -176,7 +177,7 @@ def main():
     floors, _r, _f = run('board', L4, 0.30, 0.15, 0.10, rescue=True, first=True)
     assert floors == {'track_width': 0.10, 'via_diameter': 0.30, 'via_drill': 0.15}, floors
     with open(os.path.join(REPO, 'py_router', 'single_ended_routing.py'), encoding='utf-8') as fh:
-        assert fh.read().count('config.rule_floors(net_id, first_try=True)') == 1
+        assert fh.read().count('config.rule_floors(net_id, last_resort=True)') == 1
 
     def boom():
         assert routing_config._RESCUE_DEPTH[0] == 2, routing_config._RESCUE_DEPTH
@@ -192,17 +193,13 @@ def main():
         assert hasattr(f, '__wrapped__'), f
     print('   PASS')
 
-    print('8. a plane tap: the fab-raised floor first, then the board minimum')
+    print('8. a plane tap: the board minimum; the last-resort tap: only in a rescue')
     fab_via = fab_tiers.fab_floors(4)['via_diameter']
-    for policy, rescue, fits, want in (('board', False, False, [fab_via, 0.30]),
-                                       ('board', False, True, [fab_via]),
-                                       ('board', True, False, [0.30]),
-                                       ('fab', False, False, None)):
-        vias = tap_vias(policy, rescue, fits)
-        if want is None:
-            assert len(vias) == 1, (policy, vias)
-        else:
-            assert vias == want, (policy, rescue, fits, vias)
+    for rescue, last, want in ((False, False, 0.30), (False, True, fab_via),
+                               (True, False, 0.30), (True, True, 0.30)):
+        vias = tap_vias('board', rescue, last)
+        assert vias == [want], (rescue, last, vias)
+    assert tap_vias('fab', False, False) == tap_vias('fab', False, True)
     print('   PASS')
     print('ALL PASS')
     return 0

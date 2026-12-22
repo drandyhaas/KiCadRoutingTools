@@ -4563,10 +4563,10 @@ def _place_shrunk_via_in_pad_impl(pad_obj, obstacles, config, pcb_data, net_id, 
     # Forced last-resort via sizes, largest first: the configured via, then the
     # rungs the escalation policy allows (nominal floor, then any escalation
     # rung; nothing under --escalation off; raised to the board's own minimums
-    # under board, which only a rescue reaches: first_try). The advanced rung is
+    # under board, which only a rescue reaches: last_resort). The advanced rung is
     # the more-costly small via 'auto' escalates to (#237/#857).
     from fab_tiers import escalation_rungs, note_narrowing, rung_tier
-    ladder = escalation_rungs(ncu, extra_floors=config.rule_floors(net_id, first_try=True))
+    ladder = escalation_rungs(ncu, extra_floors=config.rule_floors(net_id, last_resort=True))
     candidates = [(config.via_size, config.via_drill, False)]
     # rung_tier: the tier rung each was made from (#1914), so the nominal
     # rung's ring-holding and last-resort vias are not escalations
@@ -4603,7 +4603,8 @@ def _place_shrunk_via_in_pad_impl(pad_obj, obstacles, config, pcb_data, net_id, 
                 max_search_radius=_radius, via_size=vd, via_drill=dr,
                 extra_vias=inflight_vias, extra_segments=inflight_segments,
                 try_default=False, fine_for_all=True,
-                distant_trace_radius=0.0, disable_reuse=True)
+                distant_trace_radius=0.0, disable_reuse=True,
+                last_resort=True)
             if tap_res.success and tap_res.via is not None:
                 # mm-exact re-check at FULL clearance vs CURRENT copper (#339): the
                 # tap's fine pass places at capped clearance, which approved a 0.45
