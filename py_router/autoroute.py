@@ -31,13 +31,13 @@ congestion before the router starts:
                    In1+In4 on 6, In1+In3+In6 on 8): GND, then the dominant
                    rail, then GND again; a rail with balls on two ball arrays
                    a region of the dominant rail's layer (shared_rails). Every
-                   other supply with as many pads as the stack asks (10 on 6
-                   layers, 6 on 8; none where the planes take every inner
-                   layer, as on 4: poured_supplies, which also says
+                   other supply with as many pads as the stack asks (17 on 4
+                   layers, 10 on 6, 6 on 8: poured_supplies, which also says
                    what is no supply and what is a reference) is poured too:
-                   on that rail's layer, or as a LOCAL pour round its own
-                   pads (route_planes --local-layers) on an inner layer no
-                   plane takes, one of which stays the signals' -- each rail
+                   on that rail's layer or, on a stack with more than three
+                   inner layers no plane takes, as a LOCAL pour round its own
+                   pads (route_planes --local-layers) on one of those, one of
+                   which stays the signals' -- each rail
                    where the whole costs least, a rail that is not one piece
                    paying its joins and the room taken from the tracks what
                    they then pay (rail_layers, spread_pours);
@@ -1193,12 +1193,10 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
                 regions = shared_rails(pcb, rails[1:], census)
             planes = [(n, layers[i]) for n, i in zip(nets, at)]
             planes += [(n, layers[at[1]]) for n in regions]
-            # (a stack whose planes take every inner layer keeps the plan's own rails: the lanes cross its rail layer)
-            if spare_pour_layers(n_layers, at):
-                from poured_supplies import poured_supplies, supplies_lines
-                supplies, pour_said = poured_supplies(pcb, n_layers, track, clearance, skip=set(nets) | set(regions))
-                for line in supplies_lines(supplies, pour_said):
-                    print(f'AUTOROUTE: {line}', flush=True)
+            from poured_supplies import poured_supplies, supplies_lines
+            supplies, pour_said = poured_supplies(pcb, n_layers, track, clearance, skip=set(nets) | set(regions))
+            for line in supplies_lines(supplies, pour_said):
+                print(f'AUTOROUTE: {line}', flush=True)
         else:
             planes.append((gnd[0][0], layers[-1]))
     # route_planes takes EXACT names: a name argparse cannot carry stays a

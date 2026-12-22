@@ -263,8 +263,8 @@ def test_analyze_one_array(tmp):
     expect('N1' not in [n for n, _l in four['planes']] and not four.get('regions') and four.get('supplies') == [],
            f"...the one-array supply of 13 pads no region, no plane, none to pour: 4 layers ask 17 ({four.get('supplies')})")
     many = _analyze(_one_array_board(os.path.join(tmp, 'many4.kicad_pcb'), ('F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu'), caps=9))
-    expect(many.get('supplies') == [] and 'N1' not in [n for n, _l in many['planes']],
-           f"...nor with 19 pads: the planes take every inner layer ({many.get('supplies')})")
+    expect(many.get('supplies') == ['N1'] and 'N1' not in [n for n, _l in many['planes']],
+           f"...and with 19 pads a supply for the planes step to pour ({many.get('supplies')})")
     six = _analyze(_one_array_board(os.path.join(tmp, 'one6.kicad_pcb'),
                                     ('F.Cu', 'In1.Cu', 'In2.Cu', 'In3.Cu', 'In4.Cu', 'B.Cu')))
     expect(six.get('supplies') == ['N1'] and 'N1' not in [n for n, _l in six['planes']],
