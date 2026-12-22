@@ -58,6 +58,8 @@ def _bare_pad_pair_vias_fit(pcb_data, new_vias, config) -> Tuple[bool, str]:
     """
     from check_drc import (check_via_via_overlap, check_via_drill_overlap,
                             check_pad_via_overlap, check_pad_drill_via_overlap)
+    from plane_pad_tap import copper_with_inflight
+    board_segs, board_vias = copper_with_inflight(pcb_data)
     clearance = config.clearance
     mp = config.max_pair_clearance()
     _inert = config.pair_clearance_inert()
@@ -90,7 +92,7 @@ def _bare_pad_pair_vias_fit(pcb_data, new_vias, config) -> Tuple[bool, str]:
         # touch), but drills for EVERY net -- hole-to-hole is a fab rule, not
         # an electrical one (#282: a new pad via 0.125mm from the pair's own
         # fanout via-in-pad has physically overlapping drills).
-        for ev in pcb_data.vias:
+        for ev in board_vias:
             if id(ev) in new_ids:
                 continue
             if ev.net_id != v.net_id and check_via_via_overlap(
@@ -131,7 +133,7 @@ def _bare_pad_pair_vias_fit(pcb_data, new_vias, config) -> Tuple[bool, str]:
         # graze -- butterstick's S16 swap via landed 0.10mm from S19's In3
         # fanout stub because nothing here looked at segments.
         vr = v.size / 2.0
-        for sg in pcb_data.segments:
+        for sg in board_segs:
             if sg.net_id in pair_nets:
                 continue  # own net OR the coupled partner's converging stub
             # Same tolerance as the other checks in this function (via-via,
