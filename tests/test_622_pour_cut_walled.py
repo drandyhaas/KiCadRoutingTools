@@ -23,10 +23,13 @@ On synthetic two-layer boards, no routing:
 3. THE REMEDY: kept_ways.find, the bundle as a plan's lanes on a bench without them, keeps that way (a track of the
    pour's net on the poured layer), said as its piece's way;
 4. AN UNCUT POUR: the walls' bottom side left out: nothing named, no way;
-5. THE GRID'S SECOND PASS: a ball inside a fixed ring whose one gap two lanes leave off the 0.1 mm grid: walls_made on
-   the raster names nothing, on the grid names it; ball_channel as the grid asks it (`far`, `spare` the grid's screen
-   margin) names both lanes to move, asked as before it names none; kept_ways.find keeps that way, said as the grid's;
-6. A FREE BALL: the gap on a grid row -- named by neither question, no way;
+5. THE GRID'S SECOND PASS: a ball in a pocket whose one gap two lanes leave with 0.01 mm to spare, half-way between two
+   rows of the route step's 0.1 mm grid and of its rescue's 0.025 mm one (a looser gap the rescue joins: no wall):
+   walls_made on the raster names nothing, on the grid names it. The pocket a corridor between the two lanes, its gap
+   past the cage's view: ball_channel as the grid asks it (`far`, `spare` the grid's screen margin) names both lanes to
+   move, asked as before -- the way to the view's edge, down the corridor -- it names none, and the plan leaves the way
+   to the lay. The gap and the net's pad inside the view: kept_ways.find keeps the way, said as the grid's;
+6. A FREE BALL: a gap with 0.04 mm to spare on a grid row -- named by neither question, no way;
 7. WHERE IT IS WIRED: lift_walls selects with `pour` and answers a cut ball by its piece's way, then asks the grid's
    balls a second time with the far way; its check (walls_elsewhere) asks `pour` too; the step's grade counts the
    plane balls its runs cut off its pour as walled.
@@ -155,30 +158,39 @@ def pour_board(lanes=None, closed=True, front=True, corner=CORNER):
 
 # ---- 5-6: the grid's board ----
 BX, BY, D, WF = 20.0, 16.35, 1.0, 0.1       # the ball, the ring's half side, its width
-HALF = 0.04 + CLEAR + TRACK / 2             # the gap's half width to the copper either side of it
+LOOSE, TIGHT = 0.04, 0.01                   # room either side of a track's centre in the gap
+OFF = BY + 0.0125                           # a gap's middle between two rows of the 0.1 mm grid, and of the 0.025 mm one
+HALL = 5.0                                  # the corridor's gap off the ball: past the cage's view
+WL = _rules.active().track                  # the lanes' width: the run's, as the plan's are drawn (kept_ways.lanes_copper)
 
 
-def grid_board(gap_y, lanes=True, near=False):
+def grid_board(gap_y, lanes=True, near=False, spare=LOOSE, hall=False):
     """a ball on SIG inside FENCE's square ring on both layers, its front right side LA above `gap_y` and LB below it
-    (`lanes` False: neither), each turning right off the gap, side by side for 2 mm, then away; SIG's other pad 6 mm
-    off (`near`: 3.6 mm off, past the lanes' turn, inside the cage's view)"""
-    x0, y0, x1, y1 = BX - D, BY - D, BX + D, BY + D
+    (`lanes` False: neither), a track's room and `spare` between them, each turning right off the gap, side by side for
+    2 mm, then away; SIG's other pad 6 mm off (`near`: 3.6 mm off, past the lanes' turn, inside the cage's view). With
+    `hall` the ring is a corridor, its right side HALL off the ball and its front long sides the lanes' own, SIG's
+    other pad past the lanes' turn"""
+    x0, y0, x1, y1 = BX - D, BY - D, BX + (HALL if hall else D), BY + D
+    half = spare + CLEAR + TRACK / 2        # the gap's half width to the copper either side of it
     items = [footprint('U1', BX, BY, ['    (pad "1" smd circle (at 0 0) (size 0.4 0.4) (layers "F.Cu" "F.Mask") '
                                       '(net 1 "SIG") (uuid "u1-p1"))']),
-             footprint('R1', BX + (3.6 if near else 6), BY + (0 if near else 3),
+             footprint('R1', BX + (3.6 if near else HALL + 4 if hall else 6), BY + (0 if near or hall else 3),
                        ['    (pad "1" smd rect (at 0 0) (size 0.6 0.6) (layers "F.Cu" "F.Mask") '
                         '(net 1 "SIG") (uuid "r1-p1"))'])]
     for L in ('F.Cu', 'B.Cu'):
         t = L[0]
-        items += [seg(x0, y0, x1, y0, 2, L, WF, f'{t}top', True), seg(x0, y1, x1, y1, 2, L, WF, f'{t}bot', True),
-                  seg(x0, y0, x0, y1, 2, L, WF, f'{t}left', True)]
+        if not (hall and L == 'F.Cu'):
+            items += [seg(x0, y0, x1, y0, 2, L, WF, f'{t}top', True), seg(x0, y1, x1, y1, 2, L, WF, f'{t}bot', True)]
+        items.append(seg(x0, y0, x0, y1, 2, L, WF, f'{t}left', True))
     items.append(seg(x1, y0, x1, y1, 2, 'B.Cu', WF, 'Br', True))
-    ya, yb = gap_y - HALF - WF / 2, gap_y + HALF + WF / 2
+    ya, yb = gap_y - half - WL / 2, gap_y + half + WL / 2
     if lanes:
-        items += [seg(x1, y0, x1, ya, 3, 'F.Cu', WF, 'a1'), seg(x1, ya, x1 + 2, ya, 3, 'F.Cu', WF, 'a2'),
-                  seg(x1 + 2, ya, x1 + 2, ya - 3, 3, 'F.Cu', WF, 'a3'),
-                  seg(x1, y1, x1, yb, 4, 'F.Cu', WF, 'b1'), seg(x1, yb, x1 + 2, yb, 4, 'F.Cu', WF, 'b2'),
-                  seg(x1 + 2, yb, x1 + 2, yb + 3, 4, 'F.Cu', WF, 'b3')]
+        items += [seg(x1, y0, x1, ya, 3, 'F.Cu', WL, 'a1'), seg(x1, ya, x1 + 2, ya, 3, 'F.Cu', WL, 'a2'),
+                  seg(x1 + 2, ya, x1 + 2, ya - 3, 3, 'F.Cu', WL, 'a3'),
+                  seg(x1, y1, x1, yb, 4, 'F.Cu', WL, 'b1'), seg(x1, yb, x1 + 2, yb, 4, 'F.Cu', WL, 'b2'),
+                  seg(x1 + 2, yb, x1 + 2, yb + 3, 4, 'F.Cu', WL, 'b3')]
+        if hall:
+            items += [seg(x0, y0, x1, y0, 3, 'F.Cu', WL, 'a0'), seg(x0, y1, x1, y1, 4, 'F.Cu', WL, 'b0')]
     body = [f'  (net {i} "{nm}")' for i, nm in enumerate(['', 'SIG', 'FENCE', 'LA', 'LB'])] + items + [EDGE]
     return HEAD + '\n' + '\n'.join(body) + '\n)\n'
 
@@ -275,8 +287,8 @@ try:
                                                 {id(s): 'L' for s in u.segments if not s.locked}, full) is None)
 
     # 5. the grid's second pass
-    p_g0, g0 = load(grid_board(BY, lanes=False), tmp, 'g0.kicad_pcb')
-    p_g, g = load(grid_board(BY), tmp, 'g.kicad_pcb')     # (BY: half-way between the 0.1 mm grid's rows)
+    p_g0, g0 = load(grid_board(OFF, lanes=False, spare=TIGHT, hall=True), tmp, 'g0.kicad_pcb')
+    p_g, g = load(grid_board(OFF, spare=TIGHT, hall=True), tmp, 'g.kicad_pcb')
     lanes2 = ['LA', 'LB']
     raster = rb.walls_made(g0, g, ['U1'], lanes2, lanes2, project=p_g, pads=True, grid=False)
     grid = rb.walls_made(g0, g, ['U1'], lanes2, lanes2, project=p_g, pads=True)
@@ -303,8 +315,8 @@ try:
     check('5. its way runs past the cage\'s view: the plan keeps none, left to the lay',
           not [w_ for w_ in ways if w_['ball'] == 'U1.1'] and any(k_ == 'U1.1' and 'left to the lay' in why_
                                                                   for k_, why_ in none), (ways, none))
-    p_n0, n0 = load(grid_board(BY, lanes=False, near=True), tmp, 'n0.kicad_pcb')
-    p_n, n_ = load(grid_board(BY, near=True), tmp, 'n.kicad_pcb')
+    p_n0, n0 = load(grid_board(OFF, lanes=False, near=True, spare=TIGHT), tmp, 'n0.kicad_pcb')
+    p_n, n_ = load(grid_board(OFF, near=True, spare=TIGHT), tmp, 'n.kicad_pcb')
     check('5. its net\'s pad inside the view: the grid walls it in too',
           'U1.1' in rb.walls_made(n0, n_, ['U1'], lanes2, lanes2, project=p_n, pads=True)
           and 'U1.1' not in rb.walls_made(n0, n_, ['U1'], lanes2, lanes2, project=p_n, pads=True, grid=False))
@@ -320,10 +332,11 @@ try:
         check('5. ...said as the grid\'s', 'on the route grid' in kw.said(wg[0]), kw.said(wg[0]))
 
     # 6. a free ball
+    p_f0, f0 = load(grid_board(16.3, lanes=False), tmp, 'f0.kicad_pcb')
     p_f, f_ = load(grid_board(16.3), tmp, 'f.kicad_pcb')
     check('6. the gap on a grid row: named by neither question',
-          'U1.1' not in rb.walls_made(g0, f_, ['U1'], lanes2, lanes2, project=p_f, pads=True, grid=False)
-          and 'U1.1' not in rb.walls_made(g0, f_, ['U1'], lanes2, lanes2, project=p_f, pads=True))
+          'U1.1' not in rb.walls_made(f0, f_, ['U1'], lanes2, lanes2, project=p_f, pads=True, grid=False)
+          and 'U1.1' not in rb.walls_made(f0, f_, ['U1'], lanes2, lanes2, project=p_f, pads=True))
     p_fb = strip(p_f, lanes2, os.path.join(tmp, 'fbench.kicad_pcb'))
     with contextlib.redirect_stdout(io.StringIO()):
         ways, none = kw.find(p_fb, plan_of(f_, lanes2), lanes2, 'U1')

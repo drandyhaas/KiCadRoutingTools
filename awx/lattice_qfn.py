@@ -335,7 +335,7 @@ class QfnLanes:
         t0 = time.time()
         geo = RE.qfn_geometry(pcb.footprints[ref])
         if geo is None:
-            raise ValueError(f'{ref} is not a row part on four faces')
+            raise ValueError(f'{ref} is not a row part: pins in rows on two faces or more')
         # (each pin's destination, the nearest pad of its net on another part: the boundary grows toward them)
         dests = {}
         for p in pcb.footprints[ref].pads:

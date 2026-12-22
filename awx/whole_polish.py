@@ -329,6 +329,8 @@ for n in sorted(HELD):
         for vx_, vy_, k_ in xo['vias']:
             STATIC.append(('circ', set(RL), ctx.byname[legs_[k_]][0], (vx_, vy_, VR), f'{n} crossover via'))
 OWN = {n: {ctx.byname[n][0]} | {ctx.byname[leg][0] for leg in prs.get(n, ()) if leg in ctx.byname} for n in LANES}
+import board_rules  # noqa: E402
+HOLES = board_rules.standing_holes(ctx)
 # static objects binned by bounding box; a query looks SREACH round its point: the widest bar to static copper
 SCELL = 2 * _pairs.pitch(TW)
 # the layers a via's barrel meets: the two pages, then a board's inner layers, whose copper no lane meets and every via
@@ -878,6 +880,13 @@ def gather():
                         continue
                     nv = (B - q) / np.linalg.norm(B - q)
                     rows.append(([(n, i, nv)], need + EPS - dd, 'via-static', f'{n}~{lab}', dd - need))
+            # ...and the holes on the board that keep a via farther off than their copper does (board_rules.standing_holes)
+            for hx, hy, dist, net, lab in HOLES:
+                need = dist + g2 + vx
+                nv = B - (hx, hy)
+                dd = float(np.hypot(*nv))
+                if net not in OWN[n] and 1e-9 < dd < need + MARGIN:
+                    rows.append(([(n, i, nv / dd)], need + EPS - dd, 'via-static', f'{n}~{lab}', dd - need))
         if n in prs:
             # the cells the pair router checks for the dive, each kept off the other lanes by its bar plus a grid step
             # (the snap's share of the gap holds a row); a pair not yet laid half a step more (the snap rounds its dive)

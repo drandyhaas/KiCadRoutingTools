@@ -812,7 +812,7 @@ class Array:
         self.ko_sites = frozenset(ko_sites)
 
     # ---- THE ARRAY'S OWN GEOMETRY, asked by lattice_ends: a ball's places, a via site's balls, the pattern. A ball
-    # array's below; a row part on four faces answers its own (QfnArray)
+    # array's below; a row part answers its own (QfnArray)
     kind = 'bga'
     shares_sites = False        # (balls of a poured net with a via site in common tied as one, lattice_ends.prepare)
     reads_keepouts = True       # (the board's keep-out areas kept off the lattice's points and via sites: _keep_out)
@@ -1189,7 +1189,7 @@ def _seg_dist(q, a, b):
 
 
 def qfn_geometry(fp, tol=0.02):
-    """A ROW PART ON FOUR FACES (two at least): its pins in rows along the sides of a rectangle, every pin's pad longer
+    """A ROW PART, its pins on two faces or more (a QFN, a QFP, a two-row connector): its pins in rows along the sides of a rectangle, every pin's pad longer
     across its row than along it, and what stands inside the rows -- one net at most (an exposed pad, or its pieces),
     or nothing. None where the part is not one: a ball array (round pads; pads inside the rows on many nets).
     {'c': (x, y), 'faces': {face: [pads along it]}, 'inside': [pads], 'pitch': (along x, along y), 'r0': {face: the
@@ -2024,7 +2024,7 @@ class QfnArray(Array):
         self._net_class = dict(rules.get('net_class') or {})
         geo = geo or qfn_geometry(fp)
         if geo is None:
-            raise ValueError(f'QfnArray: {ref} is not a row part on four faces')
+            raise ValueError(f'QfnArray: {ref} is not a row part: pins in rows on two faces or more')
         self.geo = geo
         faces, (cx, cy) = geo['faces'], geo['c']
         self.c = (cx, cy)

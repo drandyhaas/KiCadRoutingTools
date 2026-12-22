@@ -813,6 +813,37 @@ def _choose_grid(config, half_size, half_y=None):
     return fine
 
 
+def gap_window(gap, config, fit_gap=False):
+    """THE WINDOW A GAP IS RETRIED IN, AND ITS GRID: (centre x, centre y, half
+    side, half side in y or None for a square, grid step). `gap` (distance, ax,
+    ay, bx, by): the closest points of the two sides. Its own square, the
+    margin past its half length; with `fit_gap` the gap's box and as much room
+    round it as the cell budget leaves at the finest grid (_attempt_edge). The
+    bus step's grade asks a pad it finds shut in on the run's grid in this
+    window too (awx/route_bus.py: _on_route_grid): what the rescue can join is
+    not walled in."""
+    d, ax, ay, bx, by = gap
+    cx, cy = (ax + bx) / 2, (ay + by) / 2
+    half = max(d / 2 + defaults.RESCUE_WINDOW_MARGIN,
+               defaults.RESCUE_MIN_WINDOW_HALF)
+    half_y = None
+    if fit_gap:
+        half = max(abs(bx - ax) / 2 + defaults.RESCUE_WINDOW_MARGIN,
+                   defaults.RESCUE_MIN_WINDOW_HALF)
+        half_y = max(abs(by - ay) / 2 + defaults.RESCUE_WINDOW_MARGIN,
+                     defaults.RESCUE_MIN_WINDOW_HALF)
+        # (...and as much room round it each side, in whole cells, as the cell budget leaves at the finest grid: a
+        # route that must go round reaches its way there. Whole cells, or a rounding can put the window just over the
+        # budget, and _choose_grid then doubles its grid)
+        g0 = min(config.grid_step, defaults.RESCUE_GRID_STEP)
+        k = defaults.RESCUE_MAX_WINDOW_CELLS * g0 * g0 / 4.0
+        if half * half_y < k:
+            e = (-(half + half_y) + math.sqrt((half - half_y) ** 2 + 4.0 * k)) / 2.0
+            e = math.floor(e / g0) * g0
+            half, half_y = half + e, half_y + e
+    return cx, cy, half, half_y, _choose_grid(config, half, half_y)
+
+
 def _via_step_down(config, net_id, **kw):
     """A rung config whose via is a step DOWN for ``net_id``.
 
@@ -1151,25 +1182,7 @@ def _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
     from single_ended_routing import route_net_with_obstacles
 
     d, ax, ay, bx, by = gap
-    cx, cy = (ax + bx) / 2, (ay + by) / 2
-    half = max(d / 2 + defaults.RESCUE_WINDOW_MARGIN,
-               defaults.RESCUE_MIN_WINDOW_HALF)
-    half_y = None
-    if fit_gap:
-        half = max(abs(bx - ax) / 2 + defaults.RESCUE_WINDOW_MARGIN,
-                   defaults.RESCUE_MIN_WINDOW_HALF)
-        half_y = max(abs(by - ay) / 2 + defaults.RESCUE_WINDOW_MARGIN,
-                     defaults.RESCUE_MIN_WINDOW_HALF)
-        # (...and as much room round it each side, in whole cells, as the cell budget leaves at the finest grid: a
-        # route that must go round reaches its way there. Whole cells, or a rounding can put the window just over the
-        # budget, and _choose_grid then doubles its grid)
-        g0 = min(config.grid_step, defaults.RESCUE_GRID_STEP)
-        k = defaults.RESCUE_MAX_WINDOW_CELLS * g0 * g0 / 4.0
-        if half * half_y < k:
-            e = (-(half + half_y) + math.sqrt((half - half_y) ** 2 + 4.0 * k)) / 2.0
-            e = math.floor(e / g0) * g0
-            half, half_y = half + e, half_y + e
-    fine_grid = _choose_grid(config, half, half_y)
+    cx, cy, half, half_y, fine_grid = gap_window(gap, config, fit_gap)
     window = make_local_window(pcb_data, cx, cy, half, half_y)
     scope_key = ('win', cx, cy, half) if half_y is None else ('win', cx, cy, half, half_y)
 

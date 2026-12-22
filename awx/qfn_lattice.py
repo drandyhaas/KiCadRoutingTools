@@ -6,7 +6,7 @@ and on the layer its destination asks there (lattice_qfn), and laid on the board
         [--clearance C] [--track-width W] [--via-size V] [--via-drill D] [--grid G]
         [--escalation off|board|fab] [--rounds N] [--cap-room] [--json-out OUT.json]
 
-A --component is a row part on four faces (lattice_array.qfn_geometry: a QFN, a QFP, a two-row connector). The first
+A --component is a row part, its pins on two faces or more (lattice_array.qfn_geometry: a QFN, a QFP, a two-row connector). The first
 is the part the run is for: its lanes are headed for their PLACES in a plan of the whole ring round it
 (lattice_qfn.PLAN_TARGETS) -- a lane the plan keeps on the pads' layer, or one of a layer's family, goes to its place
 in that layer's order. Every other --component is that part's PARTNER: each lattice keeps to its half of the room
@@ -409,7 +409,7 @@ def main(argv=None):
     import lattice_array as RE
     for ref in parts:
         if ref not in pcb0.footprints or RE.qfn_geometry(pcb0.footprints[ref]) is None:
-            ap.error(f'{ref} is not a row part on four faces on this board')
+            ap.error(f'{ref} is not a row part: pins in rows on two faces or more on this board')
     pro = _project(a.input)
     board_rules = ((pro.get('board') or {}).get('design_settings') or {}).get('rules') or {}
     sizes = default_sizes(pro)
