@@ -5244,10 +5244,10 @@ def plane_balls_grade(routed, refs, log=print, board=None, ask=()):
 
 def open_on(pcb, buses):
     """the nets of `buses` [(source, [destination parts], [its nets, full names])] whose pads on their own bus's parts
-    are not one piece of copper on `pcb` (check_connected's test, zones credited; a net's pads elsewhere -- a
-    termination's, a test point's -- are the chain's later steps'), and those the board has no net of: full names,
-    sorted"""
-    import check_connected as _cc
+    are not one piece of copper on `pcb` (field_ties.one_piece: check_connected's test, zones credited; a net's pads
+    elsewhere -- a termination's, a test point's -- are the chain's later steps' to join, and copper of the net all the
+    same), and those the board has no net of: full names, sorted"""
+    import field_ties
     by_name = {n.name: (i, n) for i, n in pcb.nets.items() if n.name}
     segs, vias, zones = (collections.defaultdict(list) for _ in range(3))
     for s_ in pcb.segments:
@@ -5267,9 +5267,7 @@ def open_on(pcb, buses):
             pads = [p for p in net.pads if p.component_ref in parts]
             if len(pads) < 2:
                 continue                                    # (nothing of the bus's to join)
-            with contextlib.redirect_stdout(io.StringIO()):
-                r_ = _cc.check_net_connectivity(nid, segs[nid], vias[nid], pads, zones[nid], pcb_data=pcb)
-            if not r_.get('connected'):
+            if not field_ties.one_piece(pcb, nid, pads, segs[nid], vias[nid], zones[nid]):
                 open_.add(n)
     return sorted(open_)
 
@@ -6536,14 +6534,13 @@ def _layer_change(pcb, pad, poured, reach):
 
 
 def _one_piece(pcb, pad, near):
-    """whether the pads `pad` and `near` of one net are ONE PIECE OF COPPER on `pcb` (check_connected's test)"""
-    import check_connected as _cc
+    """whether the pads `pad` and `near` of one net are ONE PIECE OF COPPER on `pcb` (field_ties.one_piece: by way of
+    the net's other pads too)"""
+    import field_ties
     nid = pad.net_id
-    with contextlib.redirect_stdout(io.StringIO()):
-        return bool(_cc.check_net_connectivity(nid, [s for s in pcb.segments if s.net_id == nid],
-                                               [v for v in pcb.vias if v.net_id == nid], [pad, near],
-                                               [z for z in pcb.zones or () if z.net_id == nid],
-                                               pcb_data=pcb).get('connected'))
+    return field_ties.one_piece(pcb, nid, [pad, near], [s for s in pcb.segments if s.net_id == nid],
+                                [v for v in pcb.vias if v.net_id == nid],
+                                [z for z in pcb.zones or () if z.net_id == nid])
 
 
 def _via_on_copper(pcb, pad):
