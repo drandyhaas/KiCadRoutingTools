@@ -974,6 +974,14 @@ def check_static(ctx, corridors, only=None):
                 # the ring its grid point keeps a track's cells off -- a ring that covers the next berth of a fine row
                 # is no fault of the lane ending on it)
                 at_end = _near_ends(P, ne_, g * math.sqrt(0.5) + 1e-6)
+                vias = []                                 # (each with its reach for a lane, pairs.svia_reach)
+
+                def lands_open(Q):
+                    """per point of Q: the grid point nearest it is one the router leaves open beside every via near the
+                    lane -- its ring about the point the via rounds to, grown by the via's way off that point"""
+                    c_ = np.round(np.asarray(Q, float) / g)
+                    return np.array([np.hypot(c_[:, 0] - round(v.x / g), c_[:, 1] - round(v.y / g)) * g
+                                     >= r_ + TW / 2 + CL - 1e-9 for v, r_ in vias]).reshape(-1, len(c_)).all(0)
                 x0, y0 = P.min(0) - 4 * bd.LANE_MIN       # the static copper near the lane: a few lane pitches round it
                 x1, y1 = P.max(0) + 4 * bd.LANE_MIN
                 inb = lambda x, y: x0 <= x <= x1 and y0 <= y <= y1
@@ -996,12 +1004,21 @@ def check_static(ctx, corridors, only=None):
                         continue
                     d = _dist_to_segs(P, [(np.array([s.start_x, s.start_y]), np.array([s.end_x, s.end_y]), L)], L)
                     cand.append((d - s.width / 2, f'copper {name(s.net_id)}'))
-                for v in ctx.base_vias:
-                    if v.net_id in own or not inb(v.x, v.y):
-                        continue
-                    cand.append((np.hypot(P[:, 0] - v.x, P[:, 1] - v.y)
-                                 - np.where(at_end, v.size / 2, _pairs.svia_reach(cfg, v.x, v.y, v.size)),
-                                 f'via {name(v.net_id)}'))
+                vias += [(v, _pairs.svia_reach(cfg, v.x, v.y, v.size)) for v in ctx.base_vias
+                         if v.net_id not in own and inb(v.x, v.y)]
+                # (a lane leaving its own end past a via the END stands nearer than the bar -- its neighbour's, in a fine
+                # row -- has one way out and no other place to be: it is read on the grid points it lands on, not half a
+                # step off its line. A row 0.4 mm from each of two vias lands 16 steps from both wherever the grid falls,
+                # and passed or failed by where it fell. Only where the end's own point is open too: from a closed one
+                # the lane gets out on a slant or not at all, by copper this check reads one piece at a time)
+                out_ = lands_open(P) if len(ne_) else None
+                free_ = [(e_, out_ & _near_ends(P, e_[None], bd.LANE_MIN)) for e_ in ne_ if lands_open(e_[None])[0]]
+                for v, r_ in vias:
+                    d = np.hypot(P[:, 0] - v.x, P[:, 1] - v.y) - np.where(at_end, v.size / 2, r_)
+                    for e_, m_ in free_:
+                        if math.hypot(e_[0] - v.x, e_[1] - v.y) - r_ < need - cut:
+                            d = np.where(m_, np.maximum(d, NEED), d)
+                    cand.append((d, f'via {name(v.net_id)}'))
                 # (a KEEP-OUT rule area whose tracks are not allowed on L: the samples' signed distance to it, inside
                 # negative -- the router stamps it as it stamps copper, at the area's own clearance where it has one,
                 # and refuses a lane in it)
