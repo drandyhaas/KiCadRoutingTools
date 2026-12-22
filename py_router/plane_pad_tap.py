@@ -224,7 +224,8 @@ def fab_floor_clearance_track(pcb_data: PCBData):
     return floors['clearance'], floors['track_width']
 
 
-def fine_tap_configs(config: GridRouteConfig, pad: Pad, pcb_data: PCBData):
+def fine_tap_configs(config: GridRouteConfig, pad: Pad, pcb_data: PCBData,
+                     first_try: bool = True):
     """Yield progressively tighter tap configs for a fine-pitch pad: a finer grid
     and a narrowed track (floored at the fab track minimum), with the clearance
     stepped DOWN from the caller's value toward the fab clearance floor for the
@@ -242,7 +243,7 @@ def fine_tap_configs(config: GridRouteConfig, pad: Pad, pcb_data: PCBData):
     # Narrow the tap track to fit between fine-pitch pads, never below the fab
     # floor (raised to the board's own minimum under --escalation board).
     fab_track = config.track_floor(getattr(pad, 'net_id', 0) or 0, None, fab_track,
-                                   plane_tap=True)  # #530
+                                   first_try=first_try)  # #530
     # #530: the tap's clearance may step down only to the tapped net's own
     # floors (its class clearance for a non-Default net, .kicad_dru rules).
     try:
@@ -2081,57 +2082,65 @@ def tap_pad_with_escalation(
         # find_via_position / build_via_obstacle_map use for the placement halo.
         from bga_fanout.geometry import clamp_via_to_pad
         from list_nets import escalation_rungs, warn_fab_escalation
-        fine_via_size, fine_via_drill = via_size, via_drill
         n_layers = len(pcb_data.board_info.copper_layers) or 2
         # escalation_rungs: empty under --escalation off (the via then stays
         # at the caller's size), raised to the board's minimums under board.
-        _net_floors = config.rule_floors(getattr(pad, 'net_id', 0) or 0, plane_tap=True)
-        cvs, cvd, vstatus, vrung = clamp_via_to_pad(
-            via_size, via_drill, pad,
-            escalation_rungs(n_layers, extra_floors=_net_floors),
-            rule_floors=_net_floors)
-        # Only adopt the clamp when it genuinely produces a SMALLER via than the
-        # caller's -- a pad the caller's via already fits ('fits'), or a pad so
-        # small the clamp can't shrink below the fab floor it's already at, leaves
-        # the via unchanged and must not emit a misleading escalation warning.
-        if cvs < via_size - 1e-9:
-            fine_via_size, fine_via_drill = cvs, cvd
-            if vrung > 0:
-                warn_fab_escalation(f"plane tap {pad.component_ref}.{pad.pad_number}")
-        via_config = replace(config, via_size=fine_via_size, via_drill=fine_via_drill)
-        for fine_config in fine_tap_configs(via_config, pad, pcb_data):
-            result = try_tap_pad(
-                pad, pad_layer, net_id, pcb_data, fine_config,
-                min(max_search_radius, FINE_TAP_SEARCH_RADIUS),
-                fine_via_size, fine_via_drill, same_net_pad_clearance,
-                pending_pads, extra_vias, extra_segments, verbose,
-                routing_clearance_cushion=True,
-                distant_trace_radius=distant_trace_radius, disable_reuse=disable_reuse,
-                shared_via_maps=shared_via_maps, pour_trace_only=pour_trace_only,
-                plane_oracle=plane_oracle, corridor_ghosts=corridor_ghosts,
-                ghost_exclude_ids=ghost_exclude_ids, plane_tap=plane_tap)
-            if result.success:
-                _ko = _tap_in_net_keepout(pcb_data, net_id, result)
-                if _ko:
-                    ko_refused, result = _ko, TapResult(success=False)
-            if result.success:
-                _cut = _tap_cuts_barrier(fine_config, pcb_data, net_id, result,
-                                         pad)
-                if _cut:
-                    barrier_refused, result = _cut, TapResult(success=False)
-            if result.success:
-                _hole = _tap_breaks_hole_rule(fine_config, pcb_data, net_id, result)
-                if _hole:
-                    hole_refused, result = _hole, TapResult(success=False)
-            if result.success:
-                result.params_label = 'fine'
-                result.clearance_used = fine_config.clearance
-                note_clearance_used(pcb_data, fine_config.clearance,
-                                    net_id=getattr(pad, 'net_id', None),
-                                    requested=config.clearance,
-                                    site='fine-pitch plane tap')
-                return result
-            last_failure = result
+        # #2244: outside a rescue, upstream's floor first; the board's own
+        # minimum (--escalation board) only for the pad nothing fits at it.
+        # Every other policy, and a rescue, has one floor and one pass.
+        _nid = getattr(pad, 'net_id', 0) or 0
+        first_tries = [True]
+        if config.rule_floors(_nid) != config.rule_floors(_nid, first_try=True):
+            first_tries.append(False)
+        for first_try in first_tries:
+            _net_floors = config.rule_floors(getattr(pad, 'net_id', 0) or 0, first_try=first_try)
+            cvs, cvd, vstatus, vrung = clamp_via_to_pad(
+                via_size, via_drill, pad,
+                escalation_rungs(n_layers, extra_floors=_net_floors),
+                rule_floors=_net_floors)
+            # Only adopt the clamp when it genuinely produces a SMALLER via than the
+            # caller's -- a pad the caller's via already fits ('fits'), or a pad so
+            # small the clamp can't shrink below the fab floor it's already at, leaves
+            # the via unchanged and must not emit a misleading escalation warning.
+            fine_via_size, fine_via_drill = via_size, via_drill
+            if cvs < via_size - 1e-9:
+                fine_via_size, fine_via_drill = cvs, cvd
+                if vrung > 0:
+                    warn_fab_escalation(f"plane tap {pad.component_ref}.{pad.pad_number}")
+            via_config = replace(config, via_size=fine_via_size, via_drill=fine_via_drill)
+            for fine_config in fine_tap_configs(via_config, pad, pcb_data, first_try):
+                result = try_tap_pad(
+                    pad, pad_layer, net_id, pcb_data, fine_config,
+                    min(max_search_radius, FINE_TAP_SEARCH_RADIUS),
+                    fine_via_size, fine_via_drill, same_net_pad_clearance,
+                    pending_pads, extra_vias, extra_segments, verbose,
+                    routing_clearance_cushion=True,
+                    distant_trace_radius=distant_trace_radius, disable_reuse=disable_reuse,
+                    shared_via_maps=shared_via_maps, pour_trace_only=pour_trace_only,
+                    plane_oracle=plane_oracle, corridor_ghosts=corridor_ghosts,
+                    ghost_exclude_ids=ghost_exclude_ids, plane_tap=plane_tap)
+                if result.success:
+                    _ko = _tap_in_net_keepout(pcb_data, net_id, result)
+                    if _ko:
+                        ko_refused, result = _ko, TapResult(success=False)
+                if result.success:
+                    _cut = _tap_cuts_barrier(fine_config, pcb_data, net_id, result,
+                                             pad)
+                    if _cut:
+                        barrier_refused, result = _cut, TapResult(success=False)
+                if result.success:
+                    _hole = _tap_breaks_hole_rule(fine_config, pcb_data, net_id, result)
+                    if _hole:
+                        hole_refused, result = _hole, TapResult(success=False)
+                if result.success:
+                    result.params_label = 'fine'
+                    result.clearance_used = fine_config.clearance
+                    note_clearance_used(pcb_data, fine_config.clearance,
+                                        net_id=getattr(pad, 'net_id', None),
+                                        requested=config.clearance,
+                                        site='fine-pitch plane tap')
+                    return result
+                last_failure = result
 
     if ko_refused:
         print(f"    tap of {pad.component_ref}.{pad.pad_number} refused: its copper "

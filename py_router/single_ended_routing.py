@@ -4563,10 +4563,10 @@ def _place_shrunk_via_in_pad_impl(pad_obj, obstacles, config, pcb_data, net_id, 
     # Forced last-resort via sizes, largest first: the configured via, then the
     # rungs the escalation policy allows (nominal floor, then any escalation
     # rung; nothing under --escalation off; raised to the board's own minimums
-    # under board). The advanced rung is the more-costly small via 'auto'
-    # escalates to (#237/#857).
+    # under board, which only a rescue reaches: first_try). The advanced rung is
+    # the more-costly small via 'auto' escalates to (#237/#857).
     from fab_tiers import escalation_rungs, note_narrowing, rung_tier
-    ladder = escalation_rungs(ncu, extra_floors=config.rule_floors(net_id))
+    ladder = escalation_rungs(ncu, extra_floors=config.rule_floors(net_id, first_try=True))
     candidates = [(config.via_size, config.via_drill, False)]
     # rung_tier: the tier rung each was made from (#1914), so the nominal
     # rung's ring-holding and last-resort vias are not escalations
