@@ -2275,10 +2275,10 @@ class QfnArray(Array):
                         else int(math.ceil(k_)))
         off_ = {'W': ox, 'E': -ox, 'N': oy, 'S': -oy}
         N_ = {f: snap(self.bounds[f] + off_[f], R0_[f] + D_[f] + off_[f], sx if f in 'WE' else sy) for f in 'NESW'}
-        # (...and never short of the places beside a pin (sites_of: half a pitch on, either way) -- the outermost pin's of a face, off the
+        # (...and, SEARCHED, never short of the places beside a pin (sites_of: half a pitch on, either way) -- the outermost pin's of a face, off the
         # end of its pad, and the last pin's along the rows: where the pins stand far apart, or not all one pitch, the fan's depth and
         # the last pad's end are nearer than that)
-        for f in 'NESW':
+        for f in 'NESW' if self.searched else ():
             a_, c_ = _NRM[f]
             far_ = max([r0[f]] if f in r0 else [a_ * (p.global_x - cx) + c_ * (p.global_y - cy) for ps in faces.values() for p in ps])
             N_[f] = max(N_[f], m * int(math.ceil((far_ + off_[f]) / (m * (sx if f in 'WE' else sy)) + 1.0 - 1e-6)))
