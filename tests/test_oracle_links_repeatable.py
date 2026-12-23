@@ -16,7 +16,9 @@ by which end it was. What each case pins:
   again, still says so;
 * a net whose exact link cannot be laid is offered a second way, from the
   copper of the two clusters, equal gaps resolved by coordinates; when the
-  exact link was laid, none is.
+  exact link was laid, none is;
+* the copper that bridges a new barrel to an old one is laid layer by layer in
+  one order, not in that of a set of names.
 
 The islands and kicad-cli's answers are canned, so no KiCad is needed.
 
@@ -216,10 +218,22 @@ def test_equal_gaps_by_coordinates():
     print("  PASS: three equal gaps, one answer; one cluster has no gap")
 
 
+def test_layers_come_in_one_order():
+    from kicad_oracle import _layers_at
+    names = ['F.Cu', 'In1.Cu', 'In2.Cu', 'In3.Cu', 'In4.Cu', 'B.Cu']
+    route = [(0.0, float(i), n) for i, n in enumerate(names)]
+    # a stack of layer changes in one barrel, and a leg away from it
+    route = [(1.0, 1.0, n) for n in names] + [(2.0, 1.0, 'B.Cu')] + route
+    assert _layers_at(route, 1.0, 1.0) == sorted(names), \
+        _layers_at(route, 1.0, 1.0)
+    assert _layers_at(route, 2.0, 1.0) == ['B.Cu', 'F.Cu']
+    print("  PASS: a barrel's layers are bridged in the order of their names")
+
+
 TESTS = [test_two_answers_one_board, test_the_union_of_two_answers,
          test_a_second_way_only_where_the_gap_is_open,
          test_a_gap_inside_one_cluster_is_asked_for_again,
-         test_equal_gaps_by_coordinates]
+         test_equal_gaps_by_coordinates, test_layers_come_in_one_order]
 
 
 if __name__ == '__main__':

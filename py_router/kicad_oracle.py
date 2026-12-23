@@ -1068,6 +1068,18 @@ def _fold_close_via_hop(route_points, keep_xy, drop_xy):
     return pts, True
 
 
+def _layers_at(route_points, x, y):
+    """The layers of the route's legs that start or end at (x, y), by name.
+    Copper is laid in this order, and what reads the board after it can depend
+    on the order; a set of names has another one in every process."""
+    layers = set()
+    for (x1, y1, l1), (x2, y2, l2) in zip(route_points, route_points[1:]):
+        if (abs(x1 - x) < 1e-6 and abs(y1 - y) < 1e-6) or \
+                (abs(x2 - x) < 1e-6 and abs(y2 - y) < 1e-6):
+            layers |= {l1, l2}
+    return sorted(layers)
+
+
 def clamp_emitted_width(route_points, extra_conn, used_width, nominal_width,
                         pcb_data, net_id, config, ladder=(0.2, 0.4, 0.8)):
     """The widest width <= `used_width` at which the copper ABOUT TO BE WRITTEN
@@ -4029,16 +4041,8 @@ def oracle_reconnect(board_file: str, net_names, config,
                                      and abs(_near.y - vy) < 1e-6):
                     _kept_vias.append((vx, vy))
                     continue
-                _lys = set()
-                for k in range(len(route_points) - 1):
-                    x1, y1, l1 = route_points[k]
-                    x2, y2, l2 = route_points[k + 1]
-                    if (abs(x1 - vx) < 1e-6 and abs(y1 - vy) < 1e-6) or \
-                            (abs(x2 - vx) < 1e-6 and abs(y2 - vy) < 1e-6):
-                        _lys.add(l1)
-                        _lys.add(l2)
-                for _l in _lys:
-                    _extra_conn.append(((vx, vy), (_near.x, _near.y), _l))
+                _extra_conn += [((vx, vy), (_near.x, _near.y), _l)
+                                for _l in _layers_at(route_points, vx, vy)]
             via_positions = _kept_vias
             _via_keys = {(round(vx, 3), round(vy, 3)) for vx, vy in via_positions}
             route_points = _merge_collinear(route_points, keep=_via_keys)
