@@ -4,6 +4,7 @@ its own and one it was told alike) and for the search of the ends, which decides
   Beside   what stands on each layer, read off the board and the field by its own shape -- pads turned as they are, round
            ones round, each by its own clearance; holes; keep-out areas and the board's cut-outs by their outline; the vias
            and tracks that stand; the board's own outline -- and the free runs of any line drawn across it
+  On       whether a track that ends somewhere can go on from there to a place for a via
   Round    a part's outline (or a group's walk) with such a line out of it every quarter millimetre, and round its corners:
            how many lanes fit beside the part there on each layer, and in the first stretch, up to what stands next to it;
            and, for the lanes a search has going round, where they are more than fit, and where one more still does
@@ -187,6 +188,35 @@ class Beside:
     def fit(self, run):
         """how many lanes fit in a run"""
         return int(math.floor((run[1] - run[0]) / self.pitch + 1e-6)) + 1
+
+
+class On:
+    """WHETHER A TRACK CAN GO ON FROM `at` ON LAYER `layer`: past all that stands (`beside`), to a place where a via clears every layer, or `reach` mm away. `more`: how much
+    farther off than a track's middle a via's stands; `step` the places looked at; `slack` what is let go of what a track's middle keeps; `shut` (points (n, n, 2)) -> where none may go"""
+
+    def __init__(self, beside, at, layer, more, step, reach=2.0, slack=0.0, shut=None):
+        self.n = int(round(reach / step))
+        u = np.arange(-self.n, self.n + 1) * step
+        self.q = np.stack(np.meshgrid(at[0] + u, at[1] + u, indexing='ij'), -1)
+        self.layers, self.bar, self.L, self.more = beside.layers, beside.bar - slack, beside.layers.index(layer), more
+        self.left = beside.spare(self.q.reshape(-1, 2))[0].reshape(*self.q.shape[:2], -1) + slack
+        self.open = np.ones(self.q.shape[:2], bool) if shut is None else ~shut(self.q)
+
+    def on(self, tracks=()):
+        """...with `tracks` [(x0, y0, x1, y1, width, layer)] laid besides"""
+        from scipy import ndimage
+        left = self.left.copy()
+        for x0, y0, x1, y1, w, L in tracks:
+            a, d = np.array((x0, y0)), np.array((x1 - x0, y1 - y0))
+            t = np.clip(((self.q - a) @ d) / max(float(d @ d), 1e-18), 0.0, 1.0)
+            i = self.layers.index(L)
+            left[..., i] = np.minimum(left[..., i], np.hypot(*np.moveaxis(self.q - a - t[..., None] * d, -1, 0)) - w / 2 - self.bar)
+        go = self.open & (left[..., self.L] >= 0)
+        fits, n = go & (left.min(-1) >= self.more), self.n
+        go[n, n] = True                 # (the track's own end, whatever stands there)
+        name = ndimage.label(go)[0]
+        seen = name == name[n, n]
+        return bool((seen & fits).any() or seen[0].any() or seen[-1].any() or seen[:, 0].any() or seen[:, -1].any())
 
 
 class Round:

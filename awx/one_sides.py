@@ -580,24 +580,11 @@ def shut_outside(x, S, search, stands, reach=2.0):
         for a, w in its:
             r, e = w[4][-1]
             at = np.array(s.xy(int(e)), float)
-            n = int(round(reach / (2 * grid)))
-            u = np.arange(-n, n + 1) * 2 * grid
-            q = np.stack(np.meshgrid(at[0] + u, at[1] + u, indexing='ij'), -1)
             near = lambda c: np.abs(np.subtract(s.xy(int(c)), at)).max() < reach + 1.0        # noqa: E731,B023
             B = stands.plus(vias=[(*s.xy(int(v)), x.rules['via_size']) for k, net, _t, v in on if v is not None and net != a.net and near(v)],
                                         tracks=lines + [(*s.xy(int(c)), *s.xy(int(c)), trk, s.rows[r2]) for k, net, tr, _v in on if net != a.net and k != a.key for r2, c in tr if near(c)])
-            left = B.spare(q.reshape(-1, 2))[0].reshape(*q.shape[:2], -1) + grid / 2
-            go = (left[..., B.layers.index(s.rows[r])] >= 0) & ~((q[..., 0] > box[0]) & (q[..., 0] < box[2]) & (q[..., 1] > box[1]) & (q[..., 1] < box[3]))
-            fits = go & (left.min(-1) >= more)
-            seen, todo = np.zeros(go.shape, bool), [(n, n)]
-            while todo and not (seen & fits).any():
-                i, j = todo.pop()
-                for i2, j2 in ((i + 1, j), (i - 1, j), (i, j + 1), (i, j - 1)):
-                    if 0 <= i2 < go.shape[0] and 0 <= j2 < go.shape[1] and go[i2, j2] and not seen[i2, j2]:
-                        seen[i2, j2] = True
-                        todo.append((i2, j2))
-            # (who comes as far as the rim of what was looked at has a way on)
-            if not (seen & fits).any() and not (seen[0].any() or seen[-1].any() or seen[:, 0].any() or seen[:, -1].any()):
+            # (who comes as far as the rim of what is looked at has a way on)
+            if not round_room.On(B, at, s.rows[r], more, 2 * grid, reach, grid / 2, lambda q, b=box: (q[..., 0] > b[0]) & (q[..., 0] < b[2]) & (q[..., 1] > b[1]) & (q[..., 1] < b[3])).on():
                 out.append(a)
     return out
 
