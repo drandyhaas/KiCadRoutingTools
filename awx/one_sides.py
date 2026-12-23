@@ -355,7 +355,7 @@ def pads_of(x, S, bars, lines):
             # (as a lane's end it is priced by the way that is left: it leaves by the side its net goes on to)
             s = S[R.ref]
             at = {a.key[1] for a in s.agents if a.net == n}
-            q = np.array([(p.global_x, p.global_y) for p in x.pcb.nets[n].pads if not (p.component_ref == R.ref and R.ball[p.pad_number] in at)
+            q = np.array([(p.global_x, p.global_y) for p in x.pcb.nets[n].pads if not (p.component_ref == R.ref and R.ball.get(p.pad_number) in at)
                           and ('pad', f'{p.component_ref}.{p.pad_number}') not in here[n]]).reshape(-1, 2)
             e = np.array([s.xy(int(c)) for c in s.edge])
             if n in beside:
@@ -1170,7 +1170,25 @@ def search_group(xs, told=None):
         def blocked(lane, A=x.A, B=B, x=x):
             return [{L: tabs[id(x), R.ref][2](lane.key, L) for L in x.layers if L in S[R.ref].lay} for R in (A, B)]
 
-        def later(lane, Ls, a, b, A=x.A, B=B, pa=pa, pb=pb, qa=qa, part=part, below=below, x=x):
+        def standing(lane, x=x):
+            """{lane: (its place at the source, at the part, its layer)} of this bus's other lanes as they stand"""
+            now = {}
+            for j, w in search[0].way.items():
+                if j in search[0].lanes and j != lane.key and w is not None and own[j] is x:
+                    R2 = ends[j][1]
+                    s2 = S[R2.ref]
+                    now[j] = (x.RW.source(divmod(int(S[x.A.ref].edge[w[4][0]]), S[x.A.ref].nj)),
+                              x.RW.part(R2, divmod(int(s2.edge[w[4][1]]), s2.nj), w[1][1], w[1][1] != R2.pad_layer), w[1][0])
+            return now
+
+        def place(L, b, part=part):
+            return (part[L][b][4],) + part[L][b][1:4] if L in part else None        # (RoundWays.part's own)
+
+        def landing(lane, L, b, below=below, x=x, standing=standing, place=place):
+            here = place(L, b)
+            return FL.FRONT2 if here is not None and len(x.Bs) > 1 and not below[L][b] and x.RW.shut_in(x.RW.boxes(standing(lane)), here, L) else 0.0
+
+        def later(lane, Ls, a, b, paid=0.0, A=x.A, B=B, pa=pa, pb=pb, qa=qa, x=x, standing=standing, place=place):
             # (WHAT STANDS IN THE BOX THE TWO ENDS SPAN on the pads' layer, a via an end to a model that knew no ways (lattice_ends.WAY), costs a lane nothing here: the way
             # between them is measured past it, lane_ways. As a single track's: a PAIR flat at an end is wider, and changes its layer nowhere on the way, so where the
             # lanes' route finds its layer too narrow for it there, it has no other)
@@ -1178,21 +1196,11 @@ def search_group(xs, told=None):
             for R, L_ in ((A, Ls[0]), (B, Ls[1])) if lane.legs == 2 else ():
                 if x.WY and L_ == R.pad_layer and x.WY[L_].between(pa[a], pb[b]):
                     c += FL.WAY
-            here = (part[L][b][4],) + part[L][b][1:4] if L in part else None        # (RoundWays.part's own)
-            if here is not None and (here[1] or len(x.Bs) > 1):
-                now = {}
-                for j, w in search[0].way.items():
-                    if j in search[0].lanes and j != lane.key and w is not None and own[j] is x:
-                        R2 = ends[j][1]
-                        s2 = S[R2.ref]
-                        now[j] = (x.RW.source(divmod(int(S[A.ref].edge[w[4][0]]), S[A.ref].nj)),
-                                  x.RW.part(R2, divmod(int(s2.edge[w[4][1]]), s2.nj), w[1][1], w[1][1] != R2.pad_layer), w[1][0])
-                if len(x.Bs) > 1 and not below[L][b] and x.RW.shut_in(x.RW.boxes(now), here):
-                    c += FL.FRONT2
-                elif here[1] and x.RW.one(x.RW.others(now), (x.RW.source(qa[a]), here, Ls[0])):
-                    c += FL.FRONT2
+            here = place(L, b)
+            if not paid and here is not None and here[1] and x.RW.one(x.RW.others(standing(lane)), (x.RW.source(qa[a]), here, Ls[0])):
+                c += FL.FRONT2
             return c
-        gaps[B.ref] = OS.Gap(sa, sb, run, front, oa, ob, dive=DIVE, must=FL.FRONT2, short=win.short(), later=later, free=free, change=change, sure=sure,
+        gaps[B.ref] = OS.Gap(sa, sb, run, front, oa, ob, dive=DIVE, must=FL.FRONT2, short=win.short(), later=later, landing=landing, free=free, change=change, sure=sure,
                               beside=beside, room=WR,
                               behind={L: np.array([behind(x.RW, B.ref, p, L) for p in ps]) for L, ps in part.items()}, under=FL.VIA,
                               thru=under(x, S, B, qb, front_of, over_all),

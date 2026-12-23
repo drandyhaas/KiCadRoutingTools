@@ -20,7 +20,10 @@
 10. a pad of its second leg's net is served by that leg's via, and its copper is in the way of the first leg alone.
 11. side by side the two keep their hand: every way they are given, to every place and by either hand, crosses itself nowhere past
    the balls it starts from;
-12. a leg that stands while the other is asked again keeps its very way, its via with it, whatever else would cost the same.
+12. a leg that stands while the other is asked again keeps its very way, its via with it, whatever else would cost the same;
+13. a lattice whose steps are longer than two legs may stand and be a pair (balls a millimetre apart, fine tracks): the pair has its way there all
+    the same, at a price: what it walks so is walked by each leg alone, and past the rim they come together over as much again; the farther apart,
+    the dearer; and where the steps are short enough it pays nothing.
 """
 import os
 import sys
@@ -83,12 +86,12 @@ def walk(s, e, apart=0.23, most=0.59, single=0.01):
     return OP.Walk(s, apart, most, single, lambda i, j: hand(OUT[f[i]], xy[i], xy[j], e == 1) if f[i] == f[j] else 0, arriving=e == 1)
 
 
-def bus(pins, ni=12, nj=16, names=('F', 'B', 'I1'), shutA=(), shutB=(), short=False, singles=(), single=0.01):
+def bus(pins, ni=12, nj=16, names=('F', 'B', 'I1'), shutA=(), shutB=(), short=False, singles=(), single=0.01, h=0.4, most=0.59):
     """two parts side by side, a pair with its balls at pins = ((P, N) at A, (P, N) at B) (i, j), and single lanes [(at A, at B)]"""
-    A, B = side('A', ni, nj, names, shut=shutA), side('B', ni, nj, names, x0=0.4 * ni + 2.0, shut=shutB)
+    A, B = side('A', ni, nj, names, shut=shutA, h=h), side('B', ni, nj, names, x0=h * ni + 2.0, shut=shutB, h=h)
     end = lambda s, q: (s, [(q[0] * s.nj + q[1], 0.0, [], [])], np.zeros(s.n))      # noqa: E731
     P, N = [end(A, pins[0][0]), end(B, pins[1][0])], [end(A, pins[0][1]), end(B, pins[1][1])]
-    lanes = [OP.Pair('D_N', 1, P, 1, OP.Leg('D_P', 2, N, 2), [walk(A, 0, single=single), walk(B, 1, single=single)], 2.07)]
+    lanes = [OP.Pair('D_N', 1, P, 1, OP.Leg('D_P', 2, N, 2), [walk(A, 0, single=single, most=most), walk(B, 1, single=single, most=most)], 2.07)]
     lanes += [OS.Lane(f'L{k}', 3 + k, [end(A, a), end(B, b)], 3 + k) for k, (a, b) in enumerate(singles)]
     xa, xb = [A.xy(int(c)) for c in A.edge], [B.xy(int(c)) for c in B.edge]
     run = np.array([[0.05 * float(np.hypot(p[0] - q[0], p[1] - q[1])) for q in xb] for p in xa])
@@ -292,7 +295,7 @@ for h, (q, js) in W.rim.items():
     for i, c in enumerate(W.edge):
         if q[i] < 0 or D[h][q[i]][0][divmod(int(c), A.nj)] >= OS.NONE:
             continue
-        p1, p2 = W.back(W.told, h, int(q[i]), 0, int(c))
+        p1, p2, _far = W.back(W.told, h, int(q[i]), 0, int(c))
         n += 1
         near.append((min(float(np.hypot(*np.subtract(A.xy(a), A.xy(b)))) for a in p1[1:] for b in p2[1:]), h, A.xy(int(c))))         # (over the very ball a leg starts from: `together` sees that)
 check(f'11. of {n} ways out, by either hand, none that comes nearer itself than the two may stand', n > 60 and min(near)[0] > 0.4 - 1e-9, min(near))
@@ -308,6 +311,24 @@ for k in range(4):
     (way, via), _n = Q.both(A, W, held, two, W.told, 1, e, 1)[0]
     got.append((via, way[:k + 2] == pts[:k + 2]))
 check('12. the leg that stands goes on from its own via', got == [((7 + k) * 15 + 7, True) for k in range(4)], got)
+
+# ---- 13: the balls by the rims, and (deep) ten steps in
+near_, deep = (((10, 8), (10, 6)), ((1, 8), (1, 6))), (((2, 8), (2, 7)), ((9, 8), (9, 7)))
+for what, pins in (('by the rims', near_), ('deep in both parts', deep)):
+    got = {}
+    for h_, most in ((0.5, 0.45), (0.5, 0.59), (0.7, 0.45)):
+        Q, A, B = bus(pins, h=h_, most=most, single=0.3)
+        w = got[h_, most] = Q.ask('D_N')
+        if w is not None:
+            Q.set_('D_N', w)
+            check(f'13. {what}, steps of {h_} mm, {most} apart at most: its price is what its way costs', abs(w[0] - Q.own('D_N')) < 1e-6, (w[0], Q.own('D_N')))
+    far, close, farther = got[0.5, 0.45], got[0.5, 0.59], got[0.7, 0.45]
+    check(f'13. {what}: steps longer than a pair\'s legs may stand apart, and it has its way all the same', far is not None and farther is not None)
+    if far is not None and farther is not None:
+        more, rim = far[0] - close[0], 2 * 0.3 * (0.5 - 0.23)
+        check(f'13. {what}: it pays for coming together past either rim, and for what it walks too far apart', rim - 1e-6 <= more <= rim + 0.3 * 0.5 * 2 * 20 and far[5]['leg'][3] > close[5]['leg'][3],
+              (more, rim))
+        check(f'13. {what}: farther apart is dearer', farther[5]['leg'][3] > far[5]['leg'][3], (farther[5]['leg'][3], far[5]['leg'][3]))
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
 sys.exit(1 if BAD else 0)

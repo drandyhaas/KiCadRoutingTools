@@ -311,9 +311,27 @@ def frame_pads(fp):
 
 
 def rows_shown(pcb, caps):
-    """(the board `pcb` with each row of small parts the buses `caps` end on shown as one footprint, the captures so, [part_rows.Row])"""
+    """(the board `pcb` with each row of small parts the buses `caps` end on shown as one footprint, the captures so, [part_rows.Row]) -- and a card
+    edge's two faces as two (part_rows.faces_of), the lanes' under the part's own name"""
+    ends = collections.defaultdict(list)
+    for cap in caps.values():
+        for p in cap['st']['dst_pad'].values():
+            ends[p.component_ref].append(p)
+    two = PT.faces_of(pcb, ends)
+    if two:
+        print('  a row of pins on either face of the board, two parts to this model: ' + ', '.join(f'{r} (its lanes on {L})' for r, L in two.items()), flush=True)
+        pcb = PT.split(pcb, two)
+        caps = {bus: dict(cap, st=dict(cap['st'], pcb=PT.split(cap['st']['pcb'], two))) for bus, cap in caps.items()}
     rows = PT.rows_of(pcb, {p.component_ref: p.pad_number for cap in caps.values() for p in cap['st']['dst_pad'].values()})
     return PT.shown(pcb, rows), PT.shown_caps(caps, rows), rows
+
+
+def dests_of_bus(cap):
+    """the parts capture `cap`'s bus ends at: those among its destinations a lane of it ends on. (One no lane ends on -- its net has no lane any more --
+    is a part like any other, no end that wants a lattice)"""
+    st = cap['st']
+    its = {p.component_ref for p in st['dst_pad'].values()}
+    return [r for r in st.get('dests') or [st['dref']] if r in its] or [st['dref']]
 
 
 def on_lattices(pcb, dests_of, drefs=()):
@@ -327,7 +345,7 @@ def on_lattices(pcb, dests_of, drefs=()):
     import escape_moves as em
     refs = sorted(set(drefs) | {r_ for ds_ in dests_of.values() for r_ in ds_ if r_ in pcb.footprints})
     is_row = {r: em._row_pads(pcb.footprints[r]) is not None or hasattr(pcb.footprints[r], 'row_geometry') for r in refs}
-    row_lat = {r for r in refs if is_row[r] and RE.qfn_geometry(pcb.footprints[r]) is not None}
+    row_lat = {r for r in refs if is_row[r] and RE.pin_rows(pcb.footprints[r]) is not None}
     # (a ball array: its balls in two rows and two columns at least -- a part of two pads is none)
     grid = lambda f: min(len({round(getattr(p, k), 2) for p in f.pads if p.pad_type != 'np_thru_hole'}) for k in ('global_x', 'global_y')) > 1       # noqa: E731
     lat = {bus: all(r_ in row_lat or not is_row.get(r_, True) and grid(pcb.footprints[r_]) for r_ in ds_) for bus, ds_ in dests_of.items()}
@@ -721,7 +739,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
     zl = {z.layer for z in zones if z.layer not in (cu_[0], cu_[-1])}     # (an INNER layer with a pour is a plane)
     cen = lambda ref: tuple((min(g) + max(g)) / 2 for g in zip(*[(p.global_x, p.global_y) for p in Bp.footprints[ref].pads]))
     drefs = sorted({pads[k][1].component_ref for k in lanes})
-    dests_of = {bus: list(cap['st'].get('dests') or [cap['st']['dref']]) for bus, cap in caps.items()}
+    dests_of = {bus: dests_of_bus(cap) for bus, cap in caps.items()}
     arr_bus, is_row, row_lat = on_lattices(Bp, dests_of, drefs)
     several = {bus for bus in caps if arr_bus[bus] and len(dests_of[bus]) > 1}
     # (THE TIE VIAS' SITES, as the group's model stands them in: a destination array's ball with a pad of its own net

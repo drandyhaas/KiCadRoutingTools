@@ -566,6 +566,8 @@ class Gap:
                         of order by THAT place with one that ends at a front it owes a change of layer (`under`, its price)
       thru              [Through]: the ways under a part in front of B
       later(lane, layers, a, b)  what is asked of one pair of points alone: priced when a choice falls on it
+      landing(lane, layer, b)  what is asked of one place at the part on one layer, wherever the lane comes from: priced when a choice first falls on
+                        it, for every way that ends there; `later` is told of it (its last argument)
       beside            {layer: [a, b]} what a lane pays for running there between a and b, by what stands beside its way
       passing           what a lane's way takes of a THIRD part's lattice, and of the passages between things that stand: `ask(layer, a, b,
                         asks)` (what it costs more, (layer, goes it round that lattice, the length that adds, its shadows there,
@@ -579,7 +581,7 @@ class Gap:
       bus               whose order these places stand in: of two lanes of two buses the orders say nothing (one_buses)
       second            [a, b] the way a pair's second leg has between two of the places, where it has others to go by than a lane; None: `run`"""
 
-    def __init__(self, A, B, run, front, oa, ob, dive=(2.0, 1.0, 12.0), must=50.0, short=False, later=None, free=None, change=None, sure=None, beside=None, room=None, behind=None, under=1.0, passing=None, thru=(), ground=(), blocked=None, bus=None, edges=None):
+    def __init__(self, A, B, run, front, oa, ob, dive=(2.0, 1.0, 12.0), must=50.0, short=False, later=None, free=None, change=None, sure=None, beside=None, room=None, behind=None, under=1.0, passing=None, thru=(), ground=(), blocked=None, bus=None, edges=None, landing=None):
         self.edges, self.second = edges or (A.edge, B.edge), None
         self.thru, self.passing = list(thru), passing
         self.behind, self.under = behind, under             # (`front_b` {layer: [b]}: b ends at a front, set with it)
@@ -589,11 +591,17 @@ class Gap:
         self.blocked, self.must_be, self.bus = blocked, set(), bus
         self.A, self.B, self.run, self.front, self.oa, self.ob, self.dive, self.must, self.short = A, B, run, front, oa, ob, dive, must, short
         self.later, self.free, self.change, self.sure, self.on, self.room = later, free, change, sure, beside or {}, room
+        self.landing = landing
         # (layer at the source, at the part, the tip a change stands at, the layers it runs on between)
         self.kinds = [(L, L, None, (L,)) for L in A.lay if L in B.row and B.row[L] < B.nl]
         if change is not None and A.lay[0] != B.lay[0]:
             La, Lb = A.lay[0], B.lay[0]
             self.kinds += [(La, Lb, 0, (Lb,)), (La, Lb, 1, (La,)), (La, Lb, None, (La, Lb))]
+
+    def placed(self, lane, layers, a, b):
+        """what a lane that stands so pays for the place it lands on and for where it comes from (landing, later)"""
+        at = self.landing(lane, layers[1], b) if self.landing is not None else 0.0
+        return at + (self.later(lane, layers, a, b, at) if self.later is not None else 0.0)
 
     def ends(self, lane):
         """`front`, the layers and the places shut to it now no way"""
@@ -772,7 +780,7 @@ class Choice:
         # (a pair leaves on one layer and comes in on it, dives with two vias for a lane's one, and is two tracks long)
         n = lane.legs
         self.kinds, self.dive = (g.kinds, g.dive) if n == 1 else ([k for k in g.kinds if k[0] == k[1]], tuple(n * d for d in g.dive))
-        self.mid, self.free, self.extra = [], [], {}
+        self.mid, self.free, self.extra, self.lands = [], [], {}, {}
         for kind in self.kinds:
             La, Lb, e, on = kind
             m = (g.runs(on) if n == 1 else n * g.runs(on)) + g.along(on)
@@ -831,14 +839,27 @@ class Choice:
                 return None
             kind = self.kinds[l]
             own = self.dive[sum(g.vias(kind))] if self.free[l][a, b] else None
-            if g.later is None and g.passing is None or f in asked:
+            if g.later is None and g.landing is None and g.passing is None or f in asked:
                 return x, kind, a, b, own, self.extra[f, second][1] if (f, second) in self.extra else None
+            if g.landing is not None and ('at', kind[1], b) not in asked:
+                # (what every way that ends at this place pays: put on them all at once. Asked of one pair of points after the other, a part
+                # whose every place costs the same was asked of ten thousand)
+                if (kind[1], b) not in self.lands:
+                    self.lands[kind[1], b] = g.landing(self.lane, kind[1], b)
+                asked.add(('at', kind[1], b))
+                by = self.lands[kind[1], b]
+                if by:
+                    for l2, k2 in enumerate(self.kinds):
+                        if k2[1] == kind[1]:
+                            M[l2, :, b] += by
+                            least[l2] = M[l2].min(1)
+                    continue
             # (what is asked of this pair of points alone, asked now that the choice falls on it: never below nothing, so
             # the least of the whole prices is the first that stays the least once asked)
             if (f, second) not in self.extra:
                 more, mid = 0.0, None
                 if g.later is not None:
-                    more += self.g.later(self.lane, kind[:2], a, b)
+                    more += self.g.later(self.lane, kind[:2], a, b, self.lands.get((kind[1], b), 0.0))
                 if g.passing is not None:
                     on = kind[3]
                     y, mid = min((g.passes(L, a, b, self.passes, (own, g.short), second) for L in on), key=lambda t: t[0])
@@ -1402,11 +1423,11 @@ class Search(Parties, Pairs, Buses):
             t = w[5]['thru']
             if t is not None:
                 x += float(t[0].run[La][a, t[2]] + t[0].link[La][t[3], b]) + t[0].walked(t[1]) + float(fa[La][a]) + float(fb[Lb][b])
-                return x + (g.later(L, (La, Lb), a, b) if g.later else 0.0)
+                return x + g.placed(L, (La, Lb), a, b)
             run = g.runs(w[5]['on'])
             x += float(run[a, b]) + (float(g.runs(w[5]['on'], True)[w[5]['leg'][1]]) if L.legs == 2 else 0.0) + (float(on[a, b]) if isinstance(on, np.ndarray) else on) + float(fa[La][a]) + float(fb[Lb][b])
             return x + (float(g.change(L, w[5]['tip'], False)[a, b]) if La != Lb else 0.0) \
-                + (g.later(L, (La, Lb), a, b) if g.later else 0.0)
+                + g.placed(L, (La, Lb), a, b)
         a = self.others[k]
         if isinstance(a, Hang):
             return a.ways[w[6]][0] + (self.VIA if w[2] is not None else 0.0) \

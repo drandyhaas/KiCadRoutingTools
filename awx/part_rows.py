@@ -71,6 +71,51 @@ def geometry(row, pads):
             'r_in': {f: min(a - h for a, h in v_) for f, v_ in off.items()}, 'ep': None}
 
 
+def faces_of(pcb, ends):
+    """{part: the layer} of the parts among `ends` {part: [its pads the bus ends on]} WITH ROWS ON BOTH FACES OF THE BOARD -- a card edge, its fingers
+    on the one straight over those on the other -- whose lanes all end on one of them: that face is the part to the lattices, whose points hold one pin
+    each and whose pins stand on one layer. (Lanes on both: the part is left as it is)"""
+    got = {}
+    for ref, pads in ends.items():
+        fp = pcb.footprints.get(ref)
+        on = collections.Counter(q for q in map(face, fp.pads if fp is not None else ()) if q)
+        its = {face(p) for p in pads}
+        if len(on) > 1 and min(on.values()) > 1 and len(its) == 1 and None not in its:
+            got[ref] = its.pop()
+    return got
+
+
+def face(p):
+    """the one copper layer surface pad `p` stands on, None where it has none or more"""
+    cu = [L for L in p.layers if L.endswith('.Cu')]
+    return cu[0] if len(cu) == 1 and cu[0] != '*.Cu' and not p.drill else None
+
+
+def split(pcb, faces):
+    """`pcb` with each part of `faces` {part: layer} two footprints: its pads on that layer under its own name, the others under it and `other` (`pcb`
+    itself is left as it is)"""
+    if not faces:
+        return pcb
+    out = copy.copy(pcb)
+    out.footprints, new = dict(pcb.footprints), {}
+    for ref, layer in faces.items():
+        fp = pcb.footprints[ref]
+        a, b = copy.copy(fp), copy.copy(fp)
+        a.pads, b.pads, b.reference = [p for p in fp.pads if face(p) == layer], [], other(ref)
+        for p in fp.pads:
+            if face(p) != layer:
+                q = new[id(p)] = copy.copy(p)
+                q.part, q.component_ref = ref, b.reference
+                b.pads.append(q)
+        out.footprints[ref], out.footprints[b.reference] = a, b
+    return _renewed(pcb, out, new)
+
+
+def other(ref):
+    """the name the view gives the other face of part `ref`"""
+    return f'{ref}~far'
+
+
 def shown(pcb, rows):
     """`pcb` with each of `rows` one footprint (`pcb` itself is left as it is)"""
     if not rows:
@@ -89,6 +134,11 @@ def shown(pcb, rows):
         one.x, one.y = (sum(getattr(fp, k) for fp in fps) / len(fps) for k in ('x', 'y'))
         one.row_geometry = geometry(row, one.pads)
         out.footprints[row.name] = one
+    return _renewed(pcb, out, new)
+
+
+def _renewed(pcb, out, new):
+    """the view `out` of `pcb` with its nets' pads the view's own: `new` {id of a pad: the view's}"""
     out.nets = {}
     for i, net in pcb.nets.items():
         if any(id(p) in new for p in net.pads):

@@ -5153,8 +5153,7 @@ def main():
         if awx_settings.group_ends_lattice():
             import lattice_group as lg_
             view_, caps_, _rows = lg_.rows_shown(pcb0, caps)
-            by_lat_ = lg_.on_lattices(view_, {nm: list(cap['st'].get('dests') or [cap['st']['dref']])
-                                              for nm, cap in caps_.items()})[0]
+            by_lat_ = lg_.on_lattices(view_, {nm: lg_.dests_of_bus(cap) for nm, cap in caps_.items()})[0]
         for nm, cap in caps.items():
             if by_lat_.get(nm):
                 continue

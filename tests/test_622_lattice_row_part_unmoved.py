@@ -19,10 +19,11 @@ behind it -- the bus's capture and the group's ends run as the bus step runs the
 1. the connector's pins in TWO rows, a lattice of its own: no part of the board is moved...
 2. ...every net of the bus has both ends all the same...
 3. ...and the ends' copper goes round the capacitor, a clearance off its pads;
-4. THE CONTROL, its pins in ONE row, no lattice: the capacitor is moved off the pins' lines as before, and every net
-   has both ends;
-5. the group's preparation and its lattice ask the one question (lattice_group.on_lattices): two buses, one of them at
-   two parts, a part of one row: read as solve reads them.
+4. its pins in ONE row, a lattice's too (lattice_array.pin_rows): the same;
+5. THE CONTROL, one row and a lone pin across from it, no lattice: the capacitor is moved off the pins' lines as before, and
+   every net has both ends;
+6. the group's preparation and its lattice ask the one question (lattice_group.on_lattices): two buses, one of them at
+   two parts, a part no lattice reads: read as solve reads them.
 """
 import contextlib
 import io
@@ -71,7 +72,7 @@ def pin_xy(row, i):
 
 
 def board(rows):
-    """the board as text: the array on the front, the connector with `rows` rows of pins on the back, and C1 beside it, its
+    """the board as text: the array on the front, the connector with `rows` rows of pins on the back -- 1.5: one, and one pin of the other --, and C1 beside it, its
     near pad across the pair's two lines, and TP4 (no passive: never moved) close behind it, so that its way off them is
     along the row"""
     names = list(BUS) + ['P1', 'P2']
@@ -84,7 +85,7 @@ def board(rows):
     pins = '\n'.join(
         f'    (pad "{2 * i + 1 + row}" smd rect (at {pin_xy(row, i)[0] - JX:.3f} {pin_xy(row, i)[1] - JY:.3f}) '
         f'(size {PAD_L} {PAD_W}) (layers "B.Cu" "B.Mask" "B.Paste") {net(pin.get(i) if row == 0 else None)})'
-        for row in range(rows) for i in range(PINS))
+        for row in range(2) for i in range(PINS) if row < rows and (row + 1 <= rows or i == 0))
     yb = (pin_xy(0, BUS['B_P'][1])[1] + pin_xy(0, BUS['B_N'][1])[1]) / 2
     cx = pin_xy(0, 0)[0] - PAD_L / 2 - RP / 2 - 0.8 - 0.27 - 0.51
     nets = '\n'.join(f'  (net {i} "{nm}")' for nm, i in num.items())
@@ -189,26 +190,30 @@ with tempfile.TemporaryDirectory() as td:
     if not across:
         raise SystemExit('BROKEN TEST: the capacitor does not stand across the pair\'s pins')
     b0, fld, plan = ends(1, td)
+    check('4. one row, a lattice too: no part is moved', moved(b0, fld) == {}, moved(b0, fld))
+    check('4. ...and every net has both ends', sorted(n for n in plan['nets'] if all(plan['ends'][n])) == sorted(BUS), sorted(set(BUS) - set(plan['nets'])))
+    b0, fld, plan = ends(1.5, td)
     off = all(min(abs(p.global_y - y) for y in lines) - p.size_y / 2 > CLEAR for p in fld.footprints['C1'].pads)
-    check('4. THE CONTROL, one row, no lattice: the capacitor is moved off the pins\' lines', off and set(moved(b0, fld)) == {'C1'},
+    check('5. THE CONTROL, a row and a lone pin across from it, no lattice: the capacitor is moved off the pins\' lines', off and set(moved(b0, fld)) == {'C1'},
           (moved(b0, fld), off))
-    check('4. ...and every net has both ends', sorted(plan['nets']) == sorted(BUS), sorted(set(BUS) - set(plan['nets'])))
+    check('5. ...and every net has both ends', sorted(plan['nets']) == sorted(BUS), sorted(set(BUS) - set(plan['nets'])))
 
 import lattice_group as LG  # noqa: E402
 if hasattr(LG, 'on_lattices'):
     with tempfile.TemporaryDirectory() as td:
-        two, one = os.path.join(td, '2.kicad_pcb'), os.path.join(td, '1.kicad_pcb')
-        for f_, k_ in ((two, 2), (one, 1)):
-            with open(f_, 'w') as fh:
+        read = {}
+        for k_ in (2, 1, 1.5):
+            with open(os.path.join(td, f'{k_}.kicad_pcb'), 'w') as fh:
                 fh.write(board(k_))
-        p2, p1 = quiet(two), quiet(one)
-    ask = lambda pcb, d: LG.on_lattices(pcb, d)[0]              # noqa: E731
-    got = (ask(p2, {'a': ['J1']}), ask(p1, {'a': ['J1']}), ask(p2, {'a': ['U1']}), ask(p2, {'a': ['J1', 'U1']}),
-           ask(p2, {'a': ['J1', 'U1'], 'b': ['J1']}), ask(p1, {'a': ['U1', 'U1'], 'b': ['J1']}))
-    check('5. on lattices: a part with two rows, a ball array, one bus at two such parts, and beside it another whose part '
-          'is one; not one row, nor a bus at two parts beside a bus to such a row', got == ({'a': True}, {'a': False}, {'a': True}, {'a': True}, {'a': True, 'b': True}, {'a': False, 'b': False}), got)
+            read[k_] = quiet(fh.name)
+    ask = lambda k_, d: LG.on_lattices(read[k_], d)[0]              # noqa: E731
+    got = (ask(2, {'a': ['J1']}), ask(1, {'a': ['J1']}), ask(1.5, {'a': ['J1']}), ask(2, {'a': ['U1']}), ask(2, {'a': ['J1', 'U1']}),
+           ask(2, {'a': ['J1', 'U1'], 'b': ['J1']}), ask(1.5, {'a': ['U1', 'U1'], 'b': ['J1']}))
+    check('6. on lattices: a part with two rows, one with one, a ball array, one bus at two such parts, and beside it another whose part '
+          'is one; not a row with a lone pin across, nor a bus at two parts beside a bus to such a part',
+          got == ({'a': True}, {'a': True}, {'a': False}, {'a': True}, {'a': True}, {'a': True, 'b': True}, {'a': False, 'b': False}), got)
 else:
-    check('5. the preparation and the lattice ask one question, lattice_group.on_lattices', False, 'no such function')
+    check('6. the preparation and the lattice ask one question, lattice_group.on_lattices', False, 'no such function')
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
 sys.exit(1 if BAD else 0)

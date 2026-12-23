@@ -28,7 +28,9 @@
 15. a ball with another part's pad of its own net under it has its via in the ball and nowhere else, where one fits there;
 16. no lane enters a layer of solid ground while the lanes settle, but one that has no other way; a rails' layer is none; after, it is open again;
 17. nor by a place with a blocked way ahead, then or after, but one that has no other;
-18. two that leave by the edge on one layer stand the lanes' pitch apart there, inside as near as copper may.
+18. two that leave by the edge on one layer stand the lanes' pitch apart there, inside as near as copper may;
+19. what every way pays that ends at one place of the part is asked once a place and layer, not of every two edge points: the way found is
+   the one found by asking it of each, at the same price; what hangs on both ends is asked besides, and told what the place costs already.
 """
 import heapq
 import os
@@ -409,6 +411,36 @@ st = [S.shadow([(1, c_)], None)[0].tolist() for c_ in (e_, in_)]
 check('18. a track that ends on the edge keeps the points beside it there, on its layer, and none inside', {270 + e_ - 30, 270 + e_ + 30} <= set(st[0]) and 270 + e_ - 60 not in st[0] and st[1] == [270 + in_], st)
 S.abreast(0.2)
 check('18. ...where the lattice\'s own step is the pitch and more, nothing', not S.rim)
+
+# ---- 19. every place at the part costs 50 but three, a hair dearer to come to than any; and what hangs on both ends besides
+got = {}
+for how in ('each two points', 'each place'):
+    Q, A, B = bus(1, [0])
+    g, n = Q.gap_of['L0'], {'place': [], 'two': 0}
+    few = {(L, b) for L in g.kinds[0][3] for b in (3, 9, 17)}
+    at = lambda L, b: 0.0 if (L, b) in few else 50.0                # noqa: E731
+    both = lambda Ls, a, b: 1.5 if (a + b) % 3 else 0.0             # noqa: E731
+    g.run = {L: v + np.where([[(L, b) in few for b in range(v.shape[1])]], 40.0, 0.0) for L, v in g.run.items()}
+
+    def landing(lane, L, b, n=n, at=at):
+        n['place'].append((L, b))
+        return at(L, b)
+
+    def later(lane, Ls, a, b, paid=0.0, n=n, at=at, both=both, how=how):
+        n['two'] += 1
+        n['told'] = n.get('told', True) and paid == (at(Ls[1], b) if how == 'each place' else 0.0)
+        return (at(Ls[1], b) if how == 'each two points' else 0.0) + both(Ls, a, b)
+    g.later, g.landing = later, landing if how == 'each place' else None
+    Q.cu = {}
+    w = Q.ask('L0')
+    Q.set_('L0', w)
+    got[how] = w[0], w[1], w[4], Q.own('L0'), dict(n)
+old, new = got['each two points'], got['each place']
+check('19. asked once a place, the way found is the one found by asking of every two points, at the same price, and that is what it costs',
+      new[1:3] == old[1:3] and abs(new[0] - old[0]) < 1e-9 and abs(new[3] - new[0]) < 1e-6, (old[:4], new[:4]))
+places = new[4]['place'][:-1]                                       # (the last: what the way costs as it stands, asked of its own place)
+check('19. ...no place asked twice, few of two points, each told what its place costs', len(places) == len(set(places)) and new[4]['told'] and old[4]['two'] > 20 * (new[4]['two'] + len(places)),
+      (len(places), len(set(places)), new[4]['told'], new[4]['two'], old[4]['two']))
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
 sys.exit(1 if BAD else 0)

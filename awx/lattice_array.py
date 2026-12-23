@@ -248,13 +248,13 @@ class Array:
     def __init__(self, pcb, ref, layers, rules, other_c, pairs=False):
         self.ref, self.layers = ref, layers
         fp = pcb.footprints[ref]
-        self.pads = list(fp.pads)
+        # (a locating hole is no ball: it has no copper, and may stand off the lattice altogether)
+        self.pads = cu_ = [p for p in fp.pads if p.pad_type != 'np_thru_hole'] or list(fp.pads)
         # (THE GRID ITS PINS STAND ON: the pitch read off the pads with copper -- a locating hole is no ball, and one
         # stood nearer a pin than any two pins -- and the origin on the grid most of them share, grid_span. A
         # connector's mounting pins stand off its signal pins' grid: read from the first pad, every signal pin stood a
         # quarter pitch off its point, the lines between two columns ran through the pins, and a pin behind a pin of
         # the next column had no way out on any layer)
-        cu_ = [p for p in self.pads if p.pad_type != 'np_thru_hole'] or self.pads
         xs = lattice(p.global_x for p in cu_)
         ys = lattice(p.global_y for p in cu_)
         dx = [b - a for a, b in zip(xs, xs[1:])]
@@ -1269,6 +1269,48 @@ def qfn_geometry(fp, tol=0.02):
     return {'c': (cx, cy), 'faces': faces, 'inside': inside, 'pitch': (px, py), 'r0': r0, 'r_in': r_in, 'ep': ep}
 
 
+def pin_rows(fp, toward=None):
+    """qfn_geometry of a part a bus ends at, WITHOUT ITS MOUNTING TABS: the two big pads that hold a socket stand past its pins, long across like a
+    pin's, and were taken for its outermost row, the pins of that side for pads inside the rows. A part that shows ONE ROW without them (a ribbon
+    connector, a card edge's face) is a row part of one face, the side of `toward` (x, y): its bus's other end. 'tabs': the pads set aside, no pin's,
+    copper of their net to every lane"""
+    import types
+    from escape_moves import mounting_tabs
+    if getattr(fp, 'row_geometry', None) is not None:
+        return qfn_geometry(fp)
+    held = {id(p) for p in mounting_tabs([p for p in fp.pads if p.pad_type != 'np_thru_hole' and any(l_.endswith('.Cu') for l_ in p.layers)])}
+    g = qfn_geometry(types.SimpleNamespace(pads=[p for p in fp.pads if id(p) not in held]))
+    if g is not None:
+        return dict(g, tabs=[p for p in fp.pads if id(p) in held])
+    return _one_row(fp, toward) or qfn_geometry(fp)
+
+
+def _one_row(fp, toward=None, tol=0.02):
+    """pin_rows of a part whose pins (escape_moves._row_pads) all stand across one line, or None"""
+    from escape_moves import _row_pads
+    pins = (_row_pads(fp) or ((),))[0]
+    if not pins or any(abs(p.rect_rotation or 0.0) > 1e-6 for p in pins):
+        return None
+    at, half = (lambda p: (p.global_x, p.global_y)), (lambda p: (p.size_x / 2, p.size_y / 2))
+    c = tuple((min(at(p)[k] for p in pins) + max(at(p)[k] for p in pins)) / 2 for k in (0, 1))
+    for ax in (0, 1):               # (the axis the row runs along; across it one line passes through every pin)
+        ac = 1 - ax
+        if any(half(p)[ac] <= half(p)[ax] for p in pins) or max(at(p)[ac] - half(p)[ac] for p in pins) >= min(at(p)[ac] + half(p)[ac] for p in pins):
+            continue
+        v = sorted(at(p)[ax] for p in pins)
+        pitch = min((b - a for a, b in zip(v, v[1:]) if b - a > tol), default=0.0)
+        if not pitch:
+            return None
+        far = toward is not None and toward[ac] > c[ac]
+        f = ('S' if far else 'N') if ax == 0 else ('E' if far else 'W')
+        out = 1 if far else -1
+        its = {id(p) for p in pins}
+        return {'c': c, 'faces': {f: sorted(pins, key=lambda p: (p.global_x, p.global_y))}, 'inside': [], 'pitch': (pitch, pitch), 'ep': None,
+                'r0': {f: max(out * (at(p)[ac] - c[ac]) + half(p)[ac] for p in pins)}, 'r_in': {f: min(out * (at(p)[ac] - c[ac]) - half(p)[ac] for p in pins)},
+                'tabs': [p for p in fp.pads if id(p) not in its]}
+    return None
+
+
 def qfn_outline_room(pcb, c, R0, half, step):
     """THE ROOM THE OUTLINE LEAVES IN FRONT OF EACH FACE of a row part centred on `c`: {face: the distance from the
     face's line (R0[face] out from the middle) straight out to the first edge of the board -- its outline, a cut-out, a
@@ -2045,7 +2087,6 @@ class QfnArray(Array):
                  held=False, box=None, held_tracks=(), progress=None, rails=()):
         self.ref, self.layers = ref, layers
         fp = pcb.footprints[ref]
-        self.pads = list(fp.pads)
         # (rules 'net_class' {net: its class's clearance}: a pad of a net in a class above the lattice's clearance kept
         # off by that class -- _pad_more)
         self._net_class = dict(rules.get('net_class') or {})
@@ -2053,6 +2094,8 @@ class QfnArray(Array):
         if geo is None:
             raise ValueError(f'QfnArray: {ref} is not a row part: pins in rows on two faces or more')
         self.geo = geo
+        # (a tab that holds the part is none of its pins (pin_rows). Its locating holes stay: the lattice reaches round them)
+        self.pads = [p for p in fp.pads if not any(p is t_ for t_ in geo.get('tabs', ()))]
         faces, (cx, cy) = geo['faces'], geo['c']
         self.c = (cx, cy)
         d = (other_c[0] - cx, other_c[1] - cy)
@@ -3089,7 +3132,9 @@ class RowArray(QfnArray):
         rails = set() if bus is None else {n for fp in pcb.footprints.values() for n, c_ in
                                            collections.Counter(p.net_id for p in fp.pads if p.net_id).items() if c_ > 1} - set(bus)
         geo = getattr(pcb.footprints[ref], 'row_geometry', None)
-        if geo is not None:
+        if geo is None:
+            kw.setdefault('geo', pin_rows(pcb.footprints[ref], other_c))
+        else:
             # (A ROW OF SMALL PARTS, its pins a millimetre or two apart: a via's places stand half a pitch apart, and by theirs the one past a
             # pad stood half a millimetre farther out than it need. The points counted by an even part of the pins' pitch, as near as a
             # connector's of the finest pitch this lattice splits)
@@ -3119,7 +3164,7 @@ def sure_area(pcb, ref, rules):
     """(x0, y0, x1, y1): the ground the lattice of part `ref` covers whatever stands round the part, known before a point of it is read: a row
     part's rows and the depth of their fan past them, the finest the run may lay (RowArray's boundary comes no nearer), a ball array's balls"""
     fp = pcb.footprints[ref]
-    g = qfn_geometry(fp)
+    g = pin_rows(fp)
     if g is None:
         ps = [p for p in fp.pads if p.pad_type != 'np_thru_hole']
         return (min(p.global_x for p in ps), min(p.global_y for p in ps), max(p.global_x for p in ps), max(p.global_y for p in ps))
@@ -3135,9 +3180,9 @@ def sure_area(pcb, ref, rules):
 
 def lattice_of(pcb, ref, layers, rules, other_c, pairs=False, partners=None, bus=None, searched=False, together=()):
     """the lattice of part `ref` at an end of a bus: a ROW PART's own (RowArray) where its pins stand in rows
-    (qfn_geometry), else a ball array's (Array). `partners`: the bus's parts where it ends at several -- a row part's
+    (pin_rows), else a ball array's (Array). `partners`: the bus's parts where it ends at several -- a row part's
     boundary keeps to its half of the room between it and another. `bus`: the nets of the lanes that end here;
     `searched`, `together`: RowArray's"""
-    if qfn_geometry(pcb.footprints[ref]) is None:
+    if pin_rows(pcb.footprints[ref]) is None:
         return Array(pcb, ref, layers, rules, other_c, pairs=pairs)
     return RowArray(pcb, ref, layers, rules, other_c, pairs=pairs, partners=partners, bus=bus, searched=searched, together=together)

@@ -2853,10 +2853,12 @@ class RoundWays:
         return {r_: (b[0] - self.half, b[1] - self.half, b[2] + self.half, b[3] + self.half)
                 for r_, b in ((r_, self.wf.grown(self.box[r_], at_[r_])) for r_ in self.refs)}
 
-    def shut_in(self, boxes, part):
-        """the end `part` (part()'s) stands in another part's box of `boxes`"""
+    def shut_in(self, boxes, part, L):
+        """the end `part` (part()'s) on layer `L` stands in another part's box of `boxes`, on a layer that part's own pads stand on: there its box is copper
+        to the lanes' route (whole_frame.own_layers), on another it is open but for what stands there -- a resistor's pad on the back, straight
+        beneath a connector on the front, is come to on the back"""
         x_, y_ = part[2]
-        return any(r_ != part[3] and b[0] < x_ < b[2] and b[1] < y_ < b[3] for r_, b in boxes.items())
+        return any(r_ != part[3] and L in self.G.own[r_] and b[0] < x_ < b[2] and b[1] < y_ < b[3] for r_, b in boxes.items())
 
     @staticmethod
     def turned(q, k):
@@ -3322,13 +3324,13 @@ def solve_pair(cap, Bp, rules, layers, passes=6, ban=None, start=0, laid=None, f
                         # (its end at the part stands: shut in or on the front there, the same from every place here)
                         far_ = RW.part(dst_of[leg], dst_of[leg].routes[leg]['exit'][1], eo[0], bool(eo[2])) if eo else None
                         others_.append(far_)
-                        others_.append(0 if far_ is None else 1 if RW.shut_in(others_[1], far_) else None if far_[1] else 0)
+                        others_.append(0 if far_ is None else 1 if RW.shut_in(others_[1], far_, eo[0]) else None if far_[1] else 0)
                     else:
                         others_.append(RW.source(A.routes[leg]['exit'][1]) if eo else None)
                 if k == 0:
                     return others_[3] if others_[3] is not None else RW.one(others_[0], (RW.source(p), others_[2], L))
                 here = RW.part(R, p, L, L != R.pad_layer)
-                if RW.shut_in(others_[1], here):
+                if RW.shut_in(others_[1], here, L):
                     return 1
                 return RW.one(others_[0], (others_[2], here, L)) if here[1] and others_[2] is not None else 0
 
@@ -3994,7 +3996,7 @@ def solve_pair(cap, Bp, rules, layers, passes=6, ban=None, start=0, laid=None, f
             n_round[0] = len(RW.unheld(now_))
             if several:
                 bx_ = RW.boxes(now_)
-                n_round[0] += sum(1 for v_ in now_.values() if RW.shut_in(bx_, v_[1]))
+                n_round[0] += sum(1 for l_, v_ in now_.items() if RW.shut_in(bx_, v_[1], dst_of[l_].routes[l_]['exit'][0]))
         n_hand[0] = sum(1 for l_ in legs if l_ in mate and l_ < mate[l_] and pair_hand(l_, 0) * pair_hand(l_, 1) < 0) if HANDS else 0
         v += 2 * n_hand[0]                      # (a crossover: the pair's dive and its way back)
         if HANDS and SHORT:
@@ -4593,7 +4595,7 @@ def solve_pair(cap, Bp, rules, layers, passes=6, ban=None, start=0, laid=None, f
         out += list(RW.unheld(now_))
         if several:
             bx_ = RW.boxes(now_)
-            out += [l_ for l_, v_ in now_.items() if RW.shut_in(bx_, v_[1])]
+            out += [l_ for l_, v_ in now_.items() if RW.shut_in(bx_, v_[1], dst_of[l_].routes[l_]['exit'][0])]
         E = {l_: (end_of(l_, 0), end_of(l_, 1)) for l_ in legs}
         fast = [l_ for l_ in legs if SHORT and E[l_][0] and E[l_][1] and held(l_)]
         for n_, i in enumerate(fast):

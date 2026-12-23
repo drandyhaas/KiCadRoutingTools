@@ -56,7 +56,9 @@ class Walk:
     a lattice whose lines do not stand evenly (a line a hair either side of a tight array's balls) that holds from some lines and not from others: `fit` [q][i, j]
     where P may stand so. `single`
     what a millimetre of one leg by itself costs; `hand(i, j)` +1 / -1: on which side of the way out P at edge point i has N at j, 0: not
-    on one face"""
+    on one face.
+    NO LIMIT SAYS HOW FAR APART: where the lattice's own steps are longer than two legs may stand and be a pair (`most`), what they walk so is walked
+    each by itself and has that price, and past the rim they still have to come together (`far` [q]): as far again as they stand too far apart"""
 
     def __init__(self, s, apart, most, single, hand, edge=None, arriving=False):
         self.edge = edge = s.edge if edge is None else edge
@@ -64,10 +66,12 @@ class Walk:
         lines = [np.array([s.xy(i * s.nj) for i in range(s.ni)], float), np.array([s.xy(j) for j in range(s.nj)], float)]
         at_ = [np.hypot(*(v - v[0]).T) for v in lines]                                   # [axis] [line] mm from the first
         h = [float(v[-1]) / max(1, len(v) - 1) for v in at_]
-        k = []
+        k, d = [], []                       # ([axis] how many steps, how far that is where it is least)
         for v in at_:
-            fits = lambda n: (v[n:] - v[:-n] >= apart - 1e-6) & (v[n:] - v[:-n] <= most + 1e-6)          # noqa: E731,B023
-            k.append(next((n for n in range(1, len(v)) if fits(n).any()), max(1, math.ceil(apart * (len(v) - 1) / max(float(v[-1]), 1e-9) - 1e-6))))
+            gap = lambda n: (v[n:] - v[:-n])[v[n:] - v[:-n] >= apart - 1e-6]          # noqa: E731,B023
+            far = [n for n in range(1, len(v)) if len(gap(n))]
+            k.append(next((n for n in far if gap(n).min() <= most + 1e-6), far[0] if far else 1))
+            d.append(float(gap(k[-1]).min()) if far else math.inf)
         self.off = [(k[0], 0), (-k[0], 0), (0, k[1]), (0, -k[1])]
         # (which side of their own way N is on, in lattice steps, for hand +1: a hand is told in mm, by the way out -- at the part they come to, against it)
         x_, y_ = lines[0][-1] - lines[0][0], lines[1][-1] - lines[1][0]
@@ -78,11 +82,13 @@ class Walk:
             n = np.arange(len(v))
             to = n + way * k[a]
             m = (to >= 0) & (to < len(v))
-            d = np.abs(v[to[m]] - v[n[m]])
-            on[m] = (d >= apart - 1e-6) & (d <= most + 1e-6)
+            on[m] = np.abs(np.abs(v[to[m]] - v[n[m]]) - (apart + max(most, d[a])) / 2) <= (max(most, d[a]) - apart) / 2 + 1e-6
             self.fit.append(np.broadcast_to(on[:, None] if a == 0 else on[None, :], (s.ni, s.nj)))
         self.ok = [bool(f.any()) for f in self.fit]
+        self.loose = [d[a] > most + 1e-6 for a in (0, 0, 1, 1)]
+        self.far = np.array([single * (d[a] - apart) if x and d[a] < math.inf else 0.0 for a, x in zip((0, 0, 1, 1), self.loose)])
         self.step = sum(h) / 2
+        self.by = [single * self.step if x else 0.0 for x in self.loose]            # (a step of one leg beside the other so)
         # (a step to a point by way k, by the point it comes to; the farthest one turn looks: two offsets)
         self.wide = 2 * max(k) + 1
         self.go = [Wide(1, s.go[w].shape, s.go[w]).at(-a, -b).copy() for w, (a, b) in enumerate(WAYS)]
@@ -127,7 +133,8 @@ class Walk:
         wN = Wide(self.wide, shape, dN)
         init = [np.where(fit, np.minimum(dP + wN.at(u, v), SHUT), SHUT) if ok else np.full(shape, SHUT) for (u, v), ok, fit in zip(self.off, self.ok, self.fit)]
         across = lambda k, u, v: WAYS[k][0] * v - WAYS[k][1] * u            # noqa: E731  (over 0: N, `(u, v)` off, is on the left of way k)
-        side = {h: [[(k, np.minimum(aP[k].at(0, 0) + aN[k].at(u, v), SHUT)) for k in ((2, 3) if v == 0 else (0, 1)) if across(k, u, v) * h > 0] for u, v in self.off] for h in (1, -1)}
+        side = {h: [[(k, np.minimum(aP[k].at(0, 0) + aN[k].at(u, v) + 2 * by, SHUT)) for k in ((2, 3) if v == 0 else (0, 1)) if across(k, u, v) * h > 0]
+                    for (u, v), by in zip(self.off, self.by)] for h in (1, -1)}
 
         def steps(A, k, n, at):
             """the last n steps by way k of a leg that ends them `at` (di, dj) from here"""
@@ -145,11 +152,11 @@ class Walk:
                 # (toward N: N stands, P goes past it and round behind)
                 q2 = self.off.index((-m * a, -m * b))
                 if self.ok[q2]:
-                    turns[1 if across(k, u, v) > 0 else -1].append((q, q2, (-u - m * a, -v - m * b), steps(aP, w, n, (0, 0)) + steps(aP, k, m, (-u, -v)), ((k, m), (w, n)), ()))
+                    turns[1 if across(k, u, v) > 0 else -1].append((q, q2, (-u - m * a, -v - m * b), steps(aP, w, n, (0, 0)) + steps(aP, k, m, (-u, -v)) + (m + n) * max(self.by[q], self.by[q2]), ((k, m), (w, n)), ()))
                 # (away from it: P stands, N goes round)
                 q2 = self.off.index((m * a, m * b))
                 if self.ok[q2]:
-                    turns[1 if across(k, u, v) > 0 else -1].append((q, q2, (0, 0), steps(aN, back, n, (m * a, m * b)) + steps(aN, k, m, (u + m * a, v + m * b)), (), ((k, m), (back, n))))
+                    turns[1 if across(k, u, v) > 0 else -1].append((q, q2, (0, 0), steps(aN, back, n, (m * a, m * b)) + steps(aN, k, m, (u + m * a, v + m * b)) + (m + n) * max(self.by[q], self.by[q2]), (), ((k, m), (back, n))))
         # (round a turn to where they may stand so)
         turns = {h: [(q, q2, at, c if self.fit[q2].all() else np.where(self.fit[q2], c, SHUT), p, n) for q, q2, at, c, p, n in ts] for h, ts in turns.items()}
         self.told, out = {}, {}
@@ -203,17 +210,17 @@ class Walk:
 
     def back(self, told, h, q, r, c):
         """(P's points, N's) [c] of the stretch they walk together to P at c on row r, offset q, from the place they first stand beside one
-        another on; `h` the hand they come out by"""
+        another on, and what of its price is for walking it too far apart; `h` the hand they come out by"""
         D, init, side, turns, at_ = told[h]
         r = at_[r]
         s, P, N, last = self.s, [], [], None
         i, j = divmod(int(c), s.nj)
         u, v = self.off[q]
-        P, N = [(i, j)], [(i + u, j + v)]
+        P, N, far = [(i, j)], [(i + u, j + v)], float(self.far[q])
         for _ in range(8 * (s.ni + s.nj)):
             d = float(D[q][r, i, j])
             if d >= float(init[q][r, i, j]) - 1e-6:
-                return [a * s.nj + b for a, b in P[::-1]], [a * s.nj + b for a, b in N[::-1]]
+                return [a * s.nj + b for a, b in P[::-1]], [a * s.nj + b for a, b in N[::-1]], far
             got = None
             for k, cost in sorted(side[q], key=lambda t: t[0] != last):
                 a, b = i - WAYS[k][0], j - WAYS[k][1]
@@ -229,6 +236,7 @@ class Walk:
                         break
             if got is None:
                 raise RuntimeError(f'one_pairs: {s.name}: the way of two to row {r} point {(i, j)} does not trace back')
+            far += max(self.by[q], self.by[got[0]]) * sum(n for _k, n in (*got[3], *got[4]))
             q, i, j, stP, stN = got
             for L, steps in ((P, stP), (N, stN)):
                 for k, n in reversed(steps):
@@ -276,7 +284,7 @@ class Pairs:
                 D = np.full((4, s.nl, s.ni, s.nj), SHUT)
                 D[:, rows[e]] = np.stack(walked[h])
                 a, b = W.edge // s.nj, W.edge % s.nj
-                at[h] = np.where(q[None] >= 0, np.minimum(D[np.maximum(q, 0), :, a, b].T + f[:, np.maximum(j, 0)], SHUT), SHUT)
+                at[h] = np.where(q[None] >= 0, np.minimum(D[np.maximum(q, 0), :, a, b].T + f[:, np.maximum(j, 0)] + W.far[np.maximum(q, 0)], SHUT), SHUT)
             F.append(at)
         C = g.choice(P, st, under, passes)
         hands = {hs: C.put(F[0][hs[0]], F[1][hs[1]], cross=hs[0] != hs[1], mate=[W.rim[h][1] for W, h in zip(P.walk, hs)]) for hs in ((1, 1), (-1, -1), (1, -1), (-1, 1))}
@@ -314,8 +322,9 @@ class Pairs:
                     {'via': {}, 'tip': kind[2], 'on': kind[3], 'dive': dive, 'thru': None, 'mid': mid, 'leg': (list(ends[1]), tuple(places), hs, single)}
 
     def both(self, s, W, one, two, told, r, i, h):
-        """(P's end, N's end, how many of their points each runs alone) as found, P out at edge point i of row r by hand h"""
-        pP, pN = W.back(told, h, int(W.rim[h][0][i]), r, int(W.edge[i]))
+        """(P's end, N's end, how many of their points each runs alone, what they pay for walking together too far apart) as found, P out at edge
+        point i of row r by hand h"""
+        pP, pN, far = W.back(told, h, int(W.rim[h][0][i]), r, int(W.edge[i]))
         ends, n = [], []
         for q, p in ((one, pP), (two, pN)):
             c = p[0]
@@ -328,7 +337,7 @@ class Pairs:
                 pts, v = s.trace(q[0], q[4], q[5], q[2], r, c, q[3])
             ends.append((pts + [(r, x) for x in p[1:]], v))
             n.append(len(pts))
-        return ends, n
+        return ends, n, far
 
     def held_to(self, s, q, pts, v, r):
         """leg record q (led) held to the way `pts` it was found on, from any point of which on row r it may go on by itself"""
@@ -349,11 +358,11 @@ class Pairs:
             pts, v = ends[1]
             return any(r_ * s.n + c in st for r_, c in self.bare(s, pts, two[0])) or v is not None and v in sv
 
-        def alone(ends, n):
-            return sum(W.alone_cost(e[0][:m], q[0]) for e, m, q in zip(ends, n, (one, two)))
-        ends, n = self.both(s, W, one, two, told, r, i, h)
+        def alone(ends, n, far):
+            return far + sum(W.alone_cost(e[0][:m], q[0]) for e, m, q in zip(ends, n, (one, two)))
+        ends, n, far = self.both(s, W, one, two, told, r, i, h)
         if not meet(ends):
-            return 0.0, *ends, alone(ends, n)
+            return 0.0, *ends, alone(ends, n, far)
         q, at = int(W.rim[h][0][i]), divmod(int(W.edge[i]), s.nj)
         was, best = float(told[h][0][q][told[h][4][r], at[0], at[1]]), (SHUT, None, None, 0.0)
         for k, (L, o) in enumerate(((one, two), (two, one))):
@@ -373,9 +382,9 @@ class Pairs:
                 x = float(told2[h][0][q][0, at[0], at[1]])
                 if x >= NONE or x - was >= best[0]:
                     break
-                e2, n2 = self.both(s, W, *pair, told2, r, i, h)
+                e2, n2, far = self.both(s, W, *pair, told2, r, i, h)
                 if not meet(e2):
-                    best = max(0.0, x - was), *e2, alone(e2, n2)
+                    best = max(0.0, x - was), *e2, alone(e2, n2, far)
                     break
                 # (it went on alone into the other's way: with that stretch there too, as long as it grows)
                 if n2[k] <= len(pts):
