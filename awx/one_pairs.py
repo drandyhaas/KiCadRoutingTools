@@ -28,13 +28,14 @@ class Leg:
 
 
 class Pair(Leg):
-    """`leg` its other leg, `walk` [end] Walk, `width` how many lanes wide it is in a passage"""
-    __slots__ = ('leg', 'walk', 'width')
+    """`leg` its other leg, `walk` [end] Walk, `width` how many lanes wide it is in a passage, `out` [end] (an edge point -> how far straight out of its part a leg goes
+    there before the two can turn, (x, y) in mm), or None (Buses.comes_out)"""
+    __slots__ = ('leg', 'walk', 'width', 'out')
     legs = 2
 
-    def __init__(self, key, net, ends, num, leg, walk, width=2.0):
+    def __init__(self, key, net, ends, num, leg, walk, width=2.0, out=None):
         super().__init__(key, net, ends, num)
-        self.leg, self.walk, self.width = leg, walk, width
+        self.leg, self.walk, self.width, self.out = leg, walk, width, out
 
 
 WAYS = ((1, 0), (-1, 0), (0, 1), (0, -1))           # (one_search's)

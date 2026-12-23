@@ -587,8 +587,8 @@ class Parties:
             i = int(a.index[s][c])
             x += float(a.H[i])
             f = self.struck(k, a.copper(i, mine)) if best is None or x < best[0] else ()
-            if a.lane in f or best is not None and x + self.to_put_off(f) >= best[0]:
-                continue                    # (a pair's other leg; dearer than the best already)
+            if a.lane in f or best is not None and x + self.to_put_off(f) >= best[0] or mine and a.cast and self.on_tip(k, s.xy(c), a.cast[0][1]):
+                continue                    # (a pair's other leg, or where that comes out; dearer than the best already)
             f |= self.crosses(k, (x, (), None, a.lane, None, None, i))
             if a.lane in f:
                 continue

@@ -20,7 +20,7 @@ import collections
 import numpy as np
 
 from lane_ways import across
-from one_parties import Hang, Pad
+from one_parties import Hang, Pad, seg_near
 
 
 def to_line(at, pts):
@@ -101,13 +101,50 @@ class Buses:
     def ways_over(self, k, L, lines):
         """the lanes of other nets whose way between the parts the track `lines` [(a, b)] of pad k on layer L lies across; its own, where that is the pair's other leg"""
         if L not in self.laid():
-            return set()
+            return self.before(k, L, lines)
         seg, who, ks = self._laid[L]
         A = np.array(lines, float)
         hangs = self.others.get(k)
         mate = self.leg_ways(hangs.lane, 1 - hangs.leg, L) if isinstance(hangs, Hang) and self.lanes[hangs.lane].legs == 2 else []
         own = {hangs.lane} if any(across(A[:, 0], A[:, 1], np.concatenate([pts[:-1], pts[1:]], 1)).any() for pts in mate) else set()
-        return own | {ks[i] for i in np.unique(who[across(A[:, 0], A[:, 1], seg).any(0)]).tolist() if ks[i] in self.lanes and self.net(k) not in self.nets(ks[i])}
+        return own | self.before(k, L, lines) | {ks[i] for i in np.unique(who[across(A[:, 0], A[:, 1], seg).any(0)]).tolist() if ks[i] in self.lanes and self.net(k) not in self.nets(ks[i])}
+
+    def comes_out(self, k, w):
+        """[(which leg, layer, from, to)] THE WAY A PAIR k COMES OUT of its two parts by way w, each leg straight on from its tip (Pair.out): its lanes' route brings the two
+        legs together there and turns with both. Between the parts its way is drawn taut and runs along the part's own edge: a termination's track that passed
+        a quarter of a millimetre before the tips lay across neither leg's, and the pair had no way out at all"""
+        P = self.lanes[k]
+        if P.legs != 2 or w is None or getattr(P, 'out', None) is None:
+            return []
+        if self._outs.get(k, (None,))[0] is not w:
+            its = []
+            for leg, (G, ends) in enumerate(((P, w[2]), (P.leg, w[5]['leg'][0]))):
+                for e, ((s, _st, _m), (pts, _v)) in enumerate(zip(G.ends, ends)):
+                    (x, y), (a, b) = s.xy(pts[-1][1]), P.out[e](pts[-1][1])
+                    its.append((leg, w[1][e], (float(x), float(y)), (float(x + a), float(y + b))))
+            self._outs[k] = w, its
+        return self._outs[k][1]
+
+    def before(self, k, L, lines):
+        """the pairs before which the track `lines` [(a, b)] of pad k on layer L passes, where they come out (comes_out): of the pair it hangs on by one leg, the other's"""
+        a, out = self.others.get(k), set()
+        for j in self.lanes:
+            mine = isinstance(a, Hang) and a.lane == j
+            if self.lanes[j].legs == 2 and (mine or self.net(k) not in self.nets(j)) and any(
+                    on == L and not (mine and leg == a.leg) and seg_near(*u, p, q, self.bar) for leg, on, p, q in self.comes_out(j, self.way.get(j)) for u in lines):
+                out.add(j)
+        return out
+
+    def shut_out(self, k, w):
+        """the pads of other nets whose track passes before the tips of pair k by way w (before)"""
+        return {o for leg, L, p, q in self.comes_out(k, w) for o, (n, ls) in self.lines[L].items()
+                if isinstance(self.others.get(o), Pad) and n not in self.nets(k) and any(seg_near(*u, p, q, self.bar) for u in ls)}
+
+    def on_tip(self, k, at, bars):
+        """whether a via at `at` of pad k, which hangs on one leg of a pair, stands where the other leg comes out"""
+        a = self.others[k]
+        return any(leg != a.leg and float(to_line(np.array([at], float), np.array([p, q], float))[0]) < max(bars[1], bars[2]) - 1e-6
+                   for leg, _L, p, q in self.comes_out(a.lane, self.way[a.lane]))
 
     def alone_at(self, k, w):
         """[((x, y), how near a lane's middle may come to it)] of the vias of party k's way w that stand on no lattice"""

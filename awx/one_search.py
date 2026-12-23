@@ -907,7 +907,7 @@ class Search(Parties, Pairs, Buses):
         self.others.update((a.key, a) for a in pads)
         self.gap_of = gap_of
         self.several = len({g.bus for g in gap_of.values()}) > 1 or any(getattr(a, 'goal', None) is not None for a in self.others.values())
-        self._laid, self._line, self._legs, self._fellows, self.off_vias = None, {}, {}, {}, {}
+        self._laid, self._line, self._legs, self._outs, self._fellows, self.off_vias = None, {}, {}, {}, {}, {}
         ring = sorted(self.others.values(), key=lambda a: (-a.depth, str(a.key)))
         self.order = [k for k in order if k in self.lanes] + [a.key for a in ring]
         self.way, self.t0, self.asked, self.pen = {}, time.time(), 0, False
@@ -1069,7 +1069,7 @@ class Search(Parties, Pairs, Buses):
         if self.several and self.bus_of(k) is not None:
             full |= {j for j, two in self.meetings(k, w).items() if Gap.clash(*two)}
         if k in self.lanes and self.lines:
-            full |= {o for L, pts in self.between(k, w) for o in self.tracks_over(k, L, pts)}
+            full |= {o for L, pts in self.between(k, w) for o in self.tracks_over(k, L, pts)} | self.shut_out(k, w)
         full |= self.posts(k, [pts for _L, pts in self.between(k, w)] + self.second(k, w)) if k in self.lanes else self.ways_past(k, self.alone_at(k, w))
         mine = self.stands(k, w)
         return full | {j for j in self.fellows(k) for v in (self.way[j],) if v is not None for M, b in self.stands(j, v)

@@ -184,6 +184,29 @@ for leg, net in ((0, 1), (1, 2)):
         Q.others[h.key] = h
         got[leg, what] = Q.ways_over(h.key, 'F', [(tuple(a_), tuple(b_))])
         del Q.others[h.key]
+# (...nor passes before the tips where the pair comes out, on its layer: its way between the parts, drawn taut along the part's edge, says nothing of that)
+w = Q.way['a']
+s_, (pts_, _v) = lane.ends[0][0], w[2][0]
+tip = np.array(s_.xy(pts_[-1][1]), float)
+Q.lanes['a'] = types.SimpleNamespace(legs=2, net=1, ends=[lane.ends[0]], leg=types.SimpleNamespace(net=2, key='a2', ends=[lane.ends[0]]), key='a', out=[lambda c: (0.0, 1.2)])
+Q.way['a'] = (*w[:5], {**w[5], 'leg': ([w[2][0]],)})
+Q.second = lambda k, w: []
+Q.bar, tips = 0.2, {}
+for leg, net in ((0, 1), (1, 2), (0, 9)):
+    for what, dy, L in (('before the tips', 0.3, w[1][0]), ('past where they turn', 1.6, w[1][0]), ('on another layer', 0.3, 'B' if w[1][0] == 'F' else 'F')):
+        k = ('pad', what)
+        Q.others[k] = OS.Hang(k, net, [], L, tuple(tip + (-2.0, dy)), [], 0.2, 'a', leg, 0, {}) if net != 9 else OS.Pad(k, net, [], L, tuple(tip + (-2.0, dy)), [], 0.2)
+        ls = [(tuple(tip + (-2.0, dy)), tuple(tip + (2.0, dy)))]
+        Q.lines[L][k] = (net, ls)
+        tips[net, what] = Q.before(k, L, ls), Q.shut_out('a', Q.way['a'])
+        if net != 9:
+            tips[net, 'a via', what] = Q.on_tip(k, tip + (0.0, dy), (0.2, 0.3, 0.35, 0.6)), Q.on_tip(k, tip + (0.4, dy), (0.2, 0.3, 0.35, 0.6))
+        del Q.lines[L][k], Q.others[k]
+check('5. ...nor before the tips where the pair comes out, on its layer: a pad of the pair\'s own, for the leg it does not hang on; another\'s, which the pair puts off as well',
+      all(got == ({'a'} if what == 'before the tips' else set(), {('pad', what)} if what == 'before the tips' and net == 9 else set())
+          for (net, *kind), got in tips.items() if len(kind) == 1 for what in kind), tips)
+check('5. ...and its via stands clear of there, on whatever layer', all(got == (what != 'past where they turn', False) for (net, *kind), got in tips.items() if len(kind) == 2 for what in kind[1:]), tips)
+Q.way['a'] = w
 Q.lanes['a'], Q.second = lane, was
 check('5. ...a pad that hangs on one leg of a pair comes to it from its own side, not across the pair\'s other leg', got == {(0, 'from its own side'): set(), (0, 'across the other'): {'a'},
       (1, 'from its own side'): set(), (1, 'across the other'): {'a'}}, got)

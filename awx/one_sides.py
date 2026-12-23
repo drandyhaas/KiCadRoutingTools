@@ -147,6 +147,7 @@ def lane_end(S, pad, net, via):
 
 def as_pair(x, P, N, gap=None):
     """legs P and N (Lanes) of a pair between the source and a part as one party (one_pairs.Pair); `gap` its own (gap_across), with the places it goes over at"""
+    import fanout_from_plan
     import one_pairs
     pitch = planned(x.rules)[3]
     # (pairs.MAX_SEP by this bus's own spacing: several buses are laid in one process)
@@ -163,7 +164,10 @@ def as_pair(x, P, N, gap=None):
                                    FL.hand_sign(out[i], xy[i], xy[j], arriving=e == 1) if out[i] == out[j] else 0, edge, arriving=e == 1))
     leg = one_pairs.Leg(N.key, N.net, N.ends, N.num)
     # (two tracks as far apart as its legs run, in lanes of the pitch a passage is counted by: round_room.Beside)
-    return one_pairs.Pair(P.key, P.net, P.ends, P.num, leg, walk, 1.0 + apart / pitch)
+    # (as far as today's plan wants the way out of a pair clear of what stands on the board: Fronts.pair_level)
+    far = fanout_from_plan.PAIR_EXIT_REACH
+    out = [lambda c, R=s.R, nj=s.nj: tuple(far * v for v in FL.NRMV[R.face(divmod(int(c), nj))]) for s, _st, _more in P.ends] if gap is None else None
+    return one_pairs.Pair(P.key, P.net, P.ends, P.num, leg, walk, 1.0 + apart / pitch, out)
 
 
 def whose(S, at):
