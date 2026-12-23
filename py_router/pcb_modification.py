@@ -6162,6 +6162,50 @@ def pad_field_is_corridor(footprint, track_width: float, clearance: float,
     return (pitch - pad) < channels * chan
 
 
+def fine_pitch_field_bounds(footprint, isolation: float = 4.0,
+                            min_isolation_mm: float = 1.0):
+    """The fine-pitch field's box: `get_footprint_bounds` over the pads that
+    are part of the field, i.e. without the ISOLATED ones.
+
+    A pad is isolated when its nearest pad lies more than `isolation` x the
+    footprint's median nearest-neighbour spacing away (and more than
+    `min_isolation_mm`): a socket's latch or mounting pad, a shield tab. Over
+    ALL pads the box spans those too -- a SO-DIMM socket's contacts sit at
+    0.6 mm but its latch pads ~19 mm off, so the box covered the 69 x 20 mm
+    under the module, open board where most of its signals run, and every
+    equal-length straightening there was refused (topside board: a 70-leg
+    one-cell staircase 12 mm from the nearest contact).
+
+    Never larger than the all-pads box, and identical to it whenever no pad
+    is isolated (BGAs, QFPs, QFNs and their exposed pad, which lies inside
+    the pin ring either way), so #958's fields are guarded exactly as before.
+    Falls back to the all-pads box when the spacing cannot be measured."""
+    from kicad_parser import get_footprint_bounds
+    pads = list(footprint.pads or [])
+    n = len(pads)
+    full = get_footprint_bounds(footprint, margin=0.0)
+    if n < 4:
+        return full
+    import numpy as np
+    xy = np.array([(q.global_x, q.global_y) for q in pads], dtype=float)
+    nn = np.empty(n)
+    for k in range(0, n, 256):            # chunked: a 2000-ball array stays ~4 MB
+        d2 = ((xy[k:k + 256, None, :] - xy[None, :, :]) ** 2).sum(axis=2)
+        d2[np.arange(d2.shape[0]), np.arange(k, k + d2.shape[0])] = np.inf
+        nn[k:k + 256] = np.sqrt(d2.min(axis=1))
+    spacing = float(np.median(nn))
+    if not (spacing > 0 and math.isfinite(spacing)):
+        return full
+    limit = max(isolation * spacing, min_isolation_mm)
+    kept = [q for q, d in zip(pads, nn) if d <= limit]
+    if len(kept) == n or len(kept) < 4:
+        return full
+    return (min(q.global_x - q.size_x / 2 for q in kept),
+            min(q.global_y - q.size_y / 2 for q in kept),
+            max(q.global_x + q.size_x / 2 for q in kept),
+            max(q.global_y + q.size_y / 2 for q in kept))
+
+
 def _octolinear_bends(A, B):
     """Candidate octolinear (45-degree) polylines from A to B: the direct segment
     (when A->B is already octolinear) and the two single-bend L-elbows (diagonal-
@@ -6641,7 +6685,7 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                     _fp, getattr(config, 'track_width', None) or 0.15,
                     clearance):
                 continue
-            _dense_boxes.append(get_footprint_bounds(_fp, margin=0.0))
+            _dense_boxes.append(fine_pitch_field_bounds(_fp))
     except Exception:
         _dense_boxes = []
 
