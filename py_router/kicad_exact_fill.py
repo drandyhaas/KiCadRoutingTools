@@ -1156,7 +1156,9 @@ def nearest_pair(pa_pts, pb_pts, same_layer_within: float = 3.0):
 
 
 def exact_unconnected(board_file: str, net_names=None, pcb_data=None,
-                      verbose: bool = False, project_from: str = None):
+                      verbose: bool = False, project_from: str = None,
+                      clusters_out: Dict[str, list] = None,
+                      islands_out: Dict[str, list] = None):
     """Drop-in DETERMINISTIC replacement for kicad_oracle.kicad_unconnected:
     [(net, (x, y, layer|None, kind), (x, y, layer|None, kind)), ...] --
     one link per secondary cluster, anchored at the true nearest-approach
@@ -1166,6 +1168,10 @@ def exact_unconnected(board_file: str, net_names=None, pcb_data=None,
     Scope: nets in `net_names` get full island+copper clustering; every
     OTHER net with copper gets a cheap pad-less-component sweep so the
     debris pass keeps seeing stranded-fragment links (XTAL_O class).
+
+    `clusters_out`, `islands_out`: dicts of the caller's, filled by net name
+    with each scoped net's clusters (exact_clusters' list, the primary one
+    first) and with the fill they were read from, [(layer, polygon), ...].
     """
     import math as _m
     # LIVE board first (#424 provider): the GUI applies each step's copper to
@@ -1203,6 +1209,8 @@ def exact_unconnected(board_file: str, net_names=None, pcb_data=None,
     by_net: Dict[str, list] = {}
     for (net, layer), polys in m.items():
         by_net.setdefault(net, []).extend((layer, p) for p in polys)
+    if islands_out is not None:
+        islands_out.update(by_net)
 
     links = []
 
@@ -1214,6 +1222,8 @@ def exact_unconnected(board_file: str, net_names=None, pcb_data=None,
         if nid is None:
             continue
         cl = exact_clusters(pcb_data, nid, by_net.get(name, []))
+        if clusters_out is not None:
+            clusters_out[name] = cl
         if len(cl) <= 1:
             continue
         primary = cl[0]
