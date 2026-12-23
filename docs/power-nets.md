@@ -126,6 +126,8 @@ Route tab's *Only widen the power tracks (last step)* (plan parameter `rails_onl
 - **No joint is made of copper that only touches**: two free ends of the net a hair apart, or a
   pad's corner beside the track that it would graze by less than the board's least connection
   width. Such a track keeps its width.
+- **Thermal spokes are not looked at.** A track drawn wide beside another net's pad can take one of the spokes that join
+  the pad to its pour; the pad stays joined by the others, and KiCad may report `starved_thermal`.
 - **It stays as it is:** locked and sense-held copper; a branch to pads that carry no current
   (next section); a net recorded as a coupled pair or a matched group, or drawn at an impedance
   width; and a track in a rule area with a track width of its own. Unlocked tracks drawn by
