@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+"""An end beside a part's corner has the same place on the walk round a group of parts, however the board is turned (awx/whole_frame.py: Group._mouth_place).
+
+  python3 tests/test_622_group_corner_place.py
+
+The lanes to several parts are ordered along a walk round all of them. Between two parts it goes straight across, over a POCKET's MOUTH, and an end that
+stands at the mouth has its place there by its place on its own part's wall. An end beside the part's corner -- on the side turned to the source, its stub's
+line meeting the mouth -- has that corner, where the mouth begins, for its wall's point: none of the wall lies between the two. By the last digit it stood
+just BEFORE the mouth's beginning, a whole ring on, and was given the place behind all the part's other ends. Which of the two came out hung on the way the
+board was turned: the search of the ends read seven lanes of one part behind three others on the same layer, the lanes' frame, the board turned over for it,
+before them -- crossings nobody had counted, in a plan that was whole.
+
+1. three parts, the board as it is and turned over top to bottom, and the same with every x and y a little moved: each end beside a corner has one place in all;
+2. ...and an end beside a corner stands at that corner, or nearer to it than any end along the part's wall.
+"""
+import math
+import os
+import sys
+import types
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [os.path.join(ROOT, 'awx'), os.path.join(ROOT, 'py_router'), os.path.join(ROOT, 'rust_router')]
+import whole_frame as wf  # noqa: E402
+
+BAD, N = [], [0]
+
+
+def check(what, ok, got=None):
+    N[0] += 1
+    if not ok:
+        BAD.append(what)
+    print(('ok   ' if ok else 'FAIL ') + what + ('' if ok or got is None else f' -- got {got}'))
+
+
+def group(parts, dx, dy, over):
+    """the walk round `parts` {name: its pads' box}, moved by (dx, dy), turned over top to bottom where `over`"""
+    y_ = (lambda y: -(y + dy)) if over else (lambda y: y + dy)
+
+    def pad(ref, x, y):
+        return types.SimpleNamespace(component_ref=ref, global_x=x + dx, global_y=y_(y), size_x=0.3, size_y=0.3, pad_type='smd', drill=0, layers=['F.Cu'], net_id=0)
+    fps = {r: types.SimpleNamespace(pads=[pad(r, x, y) for x in (b[0] + 0.15, b[2] - 0.15) for y in (b[1] + 0.15, b[3] - 0.15)]) for r, b in parts.items()}
+    return wf.Group(types.SimpleNamespace(footprints=fps), list(parts), (dx, y_(0.0))), (lambda q: (q[0] + dx, y_(q[1]))), (lambda v: (v[0], -v[1] if over else v[1]))
+
+
+# two parts one above the other, the lower one set back a little, and a small one before them: the source at (0, 0), far to the left
+PARTS = {'A': (62.0, -8.1, 68.8, -1.3), 'B': (62.9, 9.97, 68.9, 15.97), 'C': (54.66, 18.4, 59.41, 23.14)}
+worst, off, n = 0.0, [], 0
+for k in range(12):
+    dx, dy = 0.0137 * k, 0.0211 * k
+    (G, at, to), (H, bt, uo) = group(PARTS, dx, dy, False), group(PARTS, dx, dy, True)
+    for ref, (x0, y0, x1, y1) in PARTS.items():
+        for cx, cy, sx, sy in ((x0, y0, -1, -1), (x0, y1, -1, 1), (x1, y0, 1, -1), (x1, y1, 1, 1)):
+            # (ends a stub off the part's two sides at the corner, the stub square to its side -- and a pin's of the row past the corner's own pad)
+            for q, d in (((cx + sx * 1.6, cy - sy * 0.3), (sx, 0)), ((cx + sx * 1.6, cy + sy * 1.2), (sx, 0)), ((cx - sx * 0.6, cy + sy * 1.6), (0, sy)),
+                         ((cx - sx * 0.001, cy + sy * 0.75), (0, sy))):
+                a = G.options(at(q), to(d), ref, 'F.Cu', True)[0]
+                b = H.options(bt(q), uo(d), ref, 'F.Cu', True)[0]
+                pa, pb = G.pt(a[1]), H.pt(b[1])
+                gap = math.dist(pa, (pb[0], -pb[1]))
+                n += 1
+                if a[0] == b[0] and gap > worst:
+                    worst = gap
+                if a[0] == b[0] == 'on' and math.dist(pa, at((cx, cy))) > math.dist(at(q), at((cx, cy))) + 1e-6:
+                    off.append((ref, q, round(math.dist(pa, at((cx, cy))), 3)))
+check(f'1. {n} ends beside corners: each at one place, the board as it is and turned over', worst < 1e-3, f'{worst:.3f} mm apart')
+check('2. ...none farther along the walk from its corner than it stands off it', not off, off[:4])
+
+print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
+sys.exit(1 if BAD else 0)

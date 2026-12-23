@@ -185,7 +185,7 @@ with tempfile.TemporaryDirectory() as td:
         inp, out = os.path.join(d, 'in.kicad_pcb'), os.path.join(d, 'out.kicad_pcb')
         with open(inp, 'w') as fh:
             fh.write(board(face))
-        said = step([os.path.join(AWX, 'route_bus.py'), inp, out, '--bus', f'U1:{dest}', '--rounds', '2', '--inproc'] + RULE, env, f'the step, the row {face}', out)
+        said = step([os.path.join(AWX, 'route_bus.py'), inp, out, '--bus', f'U1:{dest}', '--rounds', '2', '--inproc', '--keep-work'] + RULE, env, f'the step, the row {face}', out)
         grp = next(os.path.join(r_, 'group') for r_, ds, _f in os.walk(d) if 'group' in ds and os.path.isfile(os.path.join(r_, 'group', 'group.json')))
         logs = ''.join(open(os.path.join(r_, f), encoding='utf-8', errors='replace').read() for r_, _d, fs in os.walk(os.path.dirname(grp)) for f in fs if f.endswith('.log'))
         with open(os.path.join(grp, 'group.json')) as fh:

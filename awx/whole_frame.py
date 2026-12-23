@@ -872,7 +872,7 @@ class Group:
         """where a berth at p outside the outline meets it: the ray from it back along its stub `sd` (toward its pad)
         -- a berth beside a corner is on the face its stub leaves -- else its nearest point"""
         from shapely.geometry import LineString, Point
-        if sd is not None:
+        if sd is not None and self.E.distance(Point(p)) > GROUP_TOL:        # (one that stands on it already is there: its stub's line back goes through its own part)
             k = math.hypot(*sd)
             if k > 1e-9:
                 far = 4.0 * max(self.bridge, 1.0)
@@ -1001,7 +1001,10 @@ class Group:
         Pn, own = float(ring.length), self.boxes[part]
         W = Pn - m.length
         w = ((ba - ring.project(wp)) * sgn) % Pn
-        w = min(max(w, 0.0), W)
+        if w > W:
+            # (a berth beside the mouth's very end: its wall's point is that end, and by the last digit it stood a whole ring on, at the walls' OTHER end -- the
+            # lanes of a part's corner behind all its others or before them, by the way the board was turned)
+            w = W if w - W <= Pn - w else 0.0
         dbox = lambda c: math.hypot(max(0.0, own[0] - c[0], c[0] - own[2]), max(0.0, own[1] - c[1], c[1] - own[3]))
         lo, hi = GROUP_EPS * w, m.length - GROUP_EPS * (W - w)
         da, db = dbox(a), dbox(b)

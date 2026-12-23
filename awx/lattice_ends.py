@@ -2889,7 +2889,10 @@ class RoundWays:
         if got is None:
             q = self.frame(B.xy(p))
             o_ = self.G.options(q, self.turned(NRMV[B.face(p)], 4 - self.k), B.ref, L, via)
-            s_ = next((w_ for w_ in o_ if w_[0] in ('under', 'straight')), o_[0])[1]
+            # (not 'under' its own part, straight from the front to an end on the side turned from the source: what is under a part is its own lattice, a lane
+            # that comes through there leaves it by the front -- and the lanes' route lays one that ends on the far side ROUND the part. Counted as in order
+            # with every lane that ends at the front, two of an array's far side had to cross eleven)
+            s_ = next((w_ for w_ in o_ if w_[0] == 'straight'), o_[0])[1]
             got = self.dst[key_] = (self.G.unroll(s_, self.cut), {'W': 0, 'N': 1, 'S': 2}[self.G.side(s_, self.cut)], q, B.ref)
         return got
 

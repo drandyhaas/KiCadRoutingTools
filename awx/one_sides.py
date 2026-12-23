@@ -349,7 +349,11 @@ def pads_of(x, S, bars, lines):
     for a in [a for s in S.values() for a in s.agents] + out:
         here[a.net].append(a.key)
     beside = {n for s in S.values() for n, left in s.pour.items() if left.any() and n in here}
-    for n in sorted({got[k].net for k in live if not got[k].poured} | beside):
+    # (...and of the balls whose net has no pour and goes on elsewhere, whether a pad of it stands near or not: a ball's via with every way from it shut is
+    # as open as one without a via, and nobody saw it before the field was drawn)
+    on_ = {a.net for s in S.values() for a in s.agents if isinstance(a, OS.Agent) and a.net and a.goal is None and a.net not in lanes
+           and a.net not in s.R.plane_nets and len(x.pcb.nets[a.net].pads) > 1}
+    for n in sorted({got[k].net for k in live if not got[k].poured} | on_ | beside):
         whole, run = len(here[n]) == len(x.pcb.nets[n].pads), {}
         for R in x.Rs:
             # (as a lane's end it is priced by the way that is left: it leaves by the side its net goes on to)

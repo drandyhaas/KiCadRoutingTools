@@ -426,6 +426,10 @@ def solve(cap_dir, board, out, passes=4, below=False):
     def key_of(c_):
         return bad_of(c_) + (len(c_['walled']) + len(c_['lost']),) + tuple(c_['w'][1:])
 
+    def one(c_):
+        # (the field is the one search's: its state holds how the parts' lattices were told)
+        return len(c_['fin'][0]) > 8 and c_['fin'][0][8] is not None
+
     def said_bad(c_):
         return f'{c_["w"][0]}' + (', a bus net with no end' if c_['rc'] else '')
     for rnd in range(WALL_ROUNDS + 1):
@@ -518,14 +522,17 @@ def solve(cap_dir, board, out, passes=4, below=False):
             # (no pad's lesson left to lay the field again for, and no round before it worth more: the balls it rings
             # in answered where they stand. One no such move answers has a pad's lesson, the field laid again)
             t0 = time.time()
-            left_ = answer_in_place(cur, fld, walls)
+            # (...by the one search whole: the drops of its balls go on from there, and a via moved under them stood on another's way on; the places go
+            # back to the pour in the same queue, from the field as it stands)
+            left_ = [k_ for k_, *_r in ring] if one(cur) else answer_in_place(cur, fld, walls)
             cur['walled'] |= set(left_)
             for key_, net_, kind_, what_ in cur['got']:
                 if key_ in left_ and kind_ == 'sites':
                     new.update({(round(x_, 3), round(y_, 3)): by_name.get(net_, 0) for x_, y_ in what_
                                 if (round(x_, 3), round(y_, 3)) not in ban})
-            print(f'  ...{len(ring) - len(left_)} of {len(ring)} answered where they stand, the lanes as laid'
-                  f'  [{time.time() - t0:.1f} s]', flush=True)
+            if not one(cur):
+                print(f'  ...{len(ring) - len(left_)} of {len(ring)} answered where they stand, the lanes as laid'
+                      f'  [{time.time() - t0:.1f} s]', flush=True)
         if not (new or pads_) or rnd == WALL_ROUNDS:
             break
         ban.update(new)
@@ -533,7 +540,7 @@ def solve(cap_dir, board, out, passes=4, below=False):
         print(f'  ...the field laid again where it walls them with {len(new)} more site(s) left to those pads\' own nets'
               + (f' and {len(pads_)} pad(s)\' own via places kept' if pads_ else '') + f' (round {rnd + 2})', flush=True)
     best = min(rounds, key=lambda c_: (key_of(c_), c_['rnd']))
-    late = bool(best['rings']) and best['moved'] is None
+    late = bool(best['rings']) and best['moved'] is None and not one(best)
     if best is not cur:
         # (the field worth the most is a round's before the last: laid again as it stood -- with the vias its balls'
         # answers moved, or those answers asked of it now)
@@ -3208,7 +3215,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                         if arr_bus[bus]:
                             # (one of several parts' lattices: the way from its edge into the open -- under what stands in
                             # front of it where a layer is open there, else the shortest)
-                            return next((w_ for w_ in o_ if w_[0] in ('under', 'straight')), o_[0])[1]
+                            return next((w_ for w_ in o_ if w_[0] == 'straight'), o_[0])[1]
                         return next((w_[1] for w_ in o_ if w_[0] == 'under'), None) or G_.s(p_)
                     plan['dest_entry'] = {nm: list(G_.pt(G_.s(tuple(plan['ends'][nm][1])) if (bus, nm) in ends_at else way_in(nm))) for nm in plan['nets']}
                     # (an end at a row it goes on under: at the part of it nearest)
