@@ -1334,8 +1334,8 @@ class Search(Parties, Pairs, Buses):
                 q.append(k)
             else:
                 self.set_(k, w, cu)
-        while kept:
-            # (gone on from a whole: who hangs on others keeps its way too, where those it hangs on stand as they did)
+        while True:
+            # (who hangs on others keeps its way too, where those it hangs on stand as they did)
             back = []
             for k in q:
                 w = old.get(k)

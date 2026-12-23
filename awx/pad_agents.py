@@ -24,6 +24,7 @@ import math
 import numpy as np
 
 import lattice_array as RE
+import route_layers
 
 
 def _off(c, a, Q):
@@ -223,7 +224,8 @@ def pad_agents(pcb, R, rules, lanes, valid, balls, step_mm, via):
     x0, x1, y0, y1 = min(xa, xb), max(xa, xb), min(ya, yb), max(ya, yb)
     cu = set(pcb.board_info.copper_layers or ())
     count = collections.Counter(p.net_id for fp in pcb.footprints.values() for p in fp.pads)
-    pours = {(z.net_id, z.layer) for z in (pcb.zones or ())}
+    joined = route_layers.poured_nets(pcb)         # (a net poured on the signal layers alone: the lanes cut that pour, and serve nobody by it)
+    pours = {(z.net_id, z.layer) for z in (pcb.zones or ()) if z.net_id in joined}
     mine, barrels = [], collections.defaultdict(list)
     for ref, fp in pcb.footprints.items():
         for p in fp.pads:
