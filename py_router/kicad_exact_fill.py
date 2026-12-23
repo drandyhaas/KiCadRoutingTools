@@ -895,8 +895,8 @@ def exact_clusters(pcb_data, net_id: int, islands,
     authoritative _net_track_components (no fill credit); an island joins a
     component when any of its segments (on the island's layer) or vias
     (any layer -- barrels pierce every fill) touches the island polygon;
-    pads join via _cluster_points at their center, and directly join
-    islands whose polygon contains them on a shared layer.
+    pads join every component that touches their copper on a shared layer,
+    and directly join islands whose polygon contains them on one.
 
     Returns clusters largest-first, each
       {'islands': [idx...], 'pads': [Pad...], 'points': [(x, y, layer)...],
@@ -906,7 +906,8 @@ def exact_clusters(pcb_data, net_id: int, islands,
     is not a legal start for a track, a copper point is.
     len(clusters) > 1 => KiCad demands links.
     """
-    from kicad_oracle import _net_track_components, _cluster_points
+    import math as _m
+    from kicad_oracle import _net_track_components
     from kicad_parser import pad_is_plated_through
 
     comps = _net_track_components(pcb_data, net_id)
@@ -920,10 +921,6 @@ def exact_clusters(pcb_data, net_id: int, islands,
         comp_of_via = ['v%d' % j for j in range(len(vias))]
     comp_of_via = [r if r is not None else 'v%d' % j
                    for j, r in enumerate(comp_of_via)]
-    # The pad lookups below read these labels too: on a net without a track
-    # they were asked of the unlabelled lists, so a pad on its own via read
-    # as apart from it.
-    comps = (comp_of_seg, comp_of_via, segs, vias, comps[4])
     pads = list(pcb_data.pads_by_net.get(net_id, []))
 
     parent: dict = {}
@@ -998,27 +995,60 @@ def exact_clusters(pcb_data, net_id: int, islands,
             if ins[2 * n + j]:
                 union(inode, ('c', comp_of_via[j]))
 
-    # Pads <-> copper (position lookup through the authoritative comps) and
-    # pads <-> islands (containment on a shared layer / plated barrel).
+    # EVERY copper component a pad touches is joined to it. The lookup this
+    # was (_cluster_points at the pad's centre) names the first one found, so
+    # a through pad with a track on each of two layers held one of them, and
+    # which one followed the order the tracks were listed in.
+    from check_drc import point_to_pad_distance
+    from geometry_utils import point_to_segment_distance
+    _sx, _sy, _ex, _ey, _sw = (
+        _np.array([getattr(s, a) for s in segs], dtype=float)
+        for a in ('start_x', 'start_y', 'end_x', 'end_y', 'width'))
+    _vx, _vy, _vs = (_np.array([getattr(v, a) for v in vias], dtype=float)
+                     for a in ('x', 'y', 'size'))
+
+    def _pad_roots(p, every_layer):
+        # Touch: the pad's centre on a track or in a via, or a track's end or
+        # a via reaching the pad's COPPER, each within `tolerance`. Never
+        # within the pad's half-size: that circle reached copper that does
+        # not touch the pad, a long finger a via 1.40 mm off its copper, and
+        # the net read whole where KiCad grades it open.
+        px, py = p.global_x, p.global_y
+        reach = _m.hypot(p.size_x, p.size_y) / 2.0 + tolerance
+        roots = []
+        far = reach + _sw / 2.0
+        for i in _np.nonzero(
+                (_np.minimum(_sx, _ex) - far <= px)
+                & (_np.maximum(_sx, _ex) + far >= px)
+                & (_np.minimum(_sy, _ey) - far <= py)
+                & (_np.maximum(_sy, _ey) + far >= py))[0].tolist():
+            s, lim = segs[i], segs[i].width / 2.0 + tolerance
+            if not every_layer and s.layer not in p.layers:
+                continue
+            ends = ((s.start_x, s.start_y), (s.end_x, s.end_y))
+            if point_to_segment_distance(px, py, *ends[0], *ends[1]) <= lim \
+                    or any(point_to_pad_distance(x, y, p) <= lim
+                           for x, y in ends):
+                roots.append(comp_of_seg[i])
+        for j in _np.nonzero(_np.hypot(_vx - px, _vy - py)
+                             <= reach + _vs / 2.0)[0].tolist():
+            v, lim = vias[j], vias[j].size / 2.0 + tolerance
+            if _m.hypot(v.x - px, v.y - py) <= lim \
+                    or point_to_pad_distance(v.x, v.y, p) <= lim:
+                roots.append(comp_of_via[j])
+        # An unplated hole has no copper to join two of them with.
+        return roots[:1] if getattr(p, 'pad_type', '') == 'np_thru_hole' \
+            else roots
+
+    # Pads <-> copper (`_pad_roots`) and pads <-> islands (containment on a
+    # shared layer / plated barrel).
     for p in pads:
         pnode = ('p', id(p))
         parent.setdefault(pnode, pnode)
-        cu = [l for l in p.layers if l.endswith('.Cu')]
         _th = pad_is_plated_through(p)
-        lookup_layers = (None,) if _th or '*.Cu' in p.layers else tuple(cu)
-        for lyr in lookup_layers:
-            # The plain tolerance: _cluster_points' pad rung measures from
-            # the pad's COPPER, shape-accurately. Inflating it by the pad's
-            # half-size (the circle this lookup used before the rung
-            # existed) reached copper that does not touch the pad: ddr5
-            # GND's 0.35x2.5 J1.177 finger joined a via 1.40 mm off its
-            # copper, so the exact source reported no link for a pad KiCad
-            # grades open, and the oracle saw it only through kicad-cli.
-            _, root = _cluster_points(pcb_data, net_id, p.global_x,
-                                      p.global_y, lyr, comps, tol=tolerance)
+        for root in _pad_roots(p, _th or '*.Cu' in p.layers):
             if root is not None:
                 union(pnode, ('c', root))
-                break
         # Pad <-> island: NEVER by center containment alone -- a
         # thermal-relief connection excludes the pad area from the filled
         # polygon (the spokes land on the pad ring), so the center tests
