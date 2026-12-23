@@ -45,7 +45,8 @@ except ImportError:  # pragma: no cover - stale checkout
 
 
 from .fanout_gui import NetSelectionPanel
-from .gui_utils import StdoutRedirector, board_minima_from_live, note_for_the_log
+from .gui_utils import (StdoutRedirector, apply_track_mask,
+                        board_minima_from_live, note_for_the_log)
 from .settings_persistence import get_dialog_settings, restore_dialog_settings
 from .tab_names import AUTO_PAGE, AUTO_SUBTABS, page_index
 
@@ -1732,6 +1733,19 @@ class RoutingDialog(wx.Dialog):
             "last route step")
         options_inner.Add(self.defer_audits, 0, wx.ALL, 3)
 
+        # route.py --rails-only: the finishing step, named after the engine
+        # param, so a plan's last step sets it by name. Not saved with the
+        # dialog's settings: a reopened dialog that still had it would route
+        # nothing.
+        self.rails_only = wx.CheckBox(options_scroll, label="Only widen the power tracks (last step)")
+        self.rails_only.SetToolTip(
+            "The finishing step, once nothing is left to route: route no net, and "
+            "draw the power nets' tracks as wide as they fit where they lie, up to "
+            "the width asked for (Power Widths, else the widths the routing steps "
+            "were given). No track moves. Every net is looked at, whatever is "
+            "selected. A later routing step would find less room, so run it last")
+        options_inner.Add(self.rails_only, 0, wx.ALL, 3)
+
         # --class-track-widths: named after the engine param, so a plan step
         # sets it by name.
         self.class_track_widths = wx.CheckBox(
@@ -3296,6 +3310,7 @@ class RoutingDialog(wx.Dialog):
         self.mps_layer_swap.SetValue(False)
         self.keep_input_copper.SetValue(False)
         self.defer_audits.SetValue(False)
+        self.rails_only.SetValue(False)
         self.class_track_widths.SetValue(False)
         self.smoothing.SetValue(True)
         self.mps_segment_intersection.SetValue(False)
@@ -3551,7 +3566,11 @@ class RoutingDialog(wx.Dialog):
         Returns:
             tuple: (selected_nets, selected_layers) if valid, (None, None) if invalid
         """
-        selected_nets = self._get_selected_nets()
+        # The finishing step looks at every net: the list hides the connected
+        # ones, and a finished board has no other.
+        selected_nets = ([n.name for n in self.pcb_data.nets.values() if n.name]
+                         if self.rails_only.GetValue()
+                         else self._get_selected_nets())
         if not selected_nets:
             wx.MessageBox(
                 "Please select at least one net to route.",
@@ -3719,6 +3738,7 @@ class RoutingDialog(wx.Dialog):
             'mps_layer_swap': self.mps_layer_swap.GetValue(),
             'keep_input_copper': self.keep_input_copper.GetValue(),
             'defer_audits': self.defer_audits.GetValue(),
+            'rails_only': self.rails_only.GetValue(),
             'class_track_widths': self.class_track_widths.GetValue(),
             'smoothing': self.smoothing.GetValue(),
             'force_reroute': self.force_reroute.GetValue(),
@@ -3933,7 +3953,8 @@ class RoutingDialog(wx.Dialog):
         # If the user selected GND and/or VCC and there's no zone for them yet,
         # offer to create planes first. If they accept, jump to the Planes tab
         # with the assignment(s) pre-added and don't start routing.
-        if self._maybe_offer_planes_for_power_nets(selected_nets):
+        if (not self.rails_only.GetValue()
+                and self._maybe_offer_planes_for_power_nets(selected_nets)):
             return
 
         # Disable UI during routing
@@ -4280,6 +4301,7 @@ class RoutingDialog(wx.Dialog):
                     mps_layer_swap=config.get('mps_layer_swap', False),
                     keep_input_copper=config.get('keep_input_copper', False),
                     defer_audits=config.get('defer_audits', False),
+                    rails_only=config.get('rails_only', False),
                     class_track_widths=config.get('class_track_widths', False),
                     smoothing=config.get('smoothing', True),
                     mps_segment_intersection=config.get('mps_segment_intersection', False),
@@ -4518,6 +4540,13 @@ class RoutingDialog(wx.Dialog):
         # parity gates) it killed the apply as soon as a run ripped copper --
         # the segments came off, then the vias' GetTracks() call blew up and
         # the board kept HALF the change. Found via the rp2350 live-chain gate.
+        # A track that takes another width where it lies (route.py
+        # _ship_widths), before anything is matched by width: the live item
+        # stays, with its uuid, group, arc and solder-mask opening.
+        if results_data.get('track_widths'):
+            from .gui_utils import set_live_track_widths
+            set_live_track_widths(board, results_data['track_widths'])
+
         tracks_removed = 0
         segs_to_remove = results_data.get('segments_to_remove') or []
         if segs_to_remove:
@@ -4550,6 +4579,7 @@ class RoutingDialog(wx.Dialog):
                 # round(w,3) drops a 0.0762 fab-floor width to 0.076
                 track.SetLayer(get_layer_id(seg.layer))
                 track.SetNetCode(seg.net_id)
+                apply_track_mask(track, seg)
                 board.Add(track)
                 tracks_added += 1
 
@@ -4842,9 +4872,16 @@ class RoutingDialog(wx.Dialog):
         self.progress_bar.SetValue(100)
         self.status_text.SetLabel(f"Complete: {successful} routed, {failed} failed")
 
-        msg = f"Routing complete!\n\n"
-        msg += f"Successfully routed: {successful} nets\n"
-        msg += f"Failed: {failed}\n"
+        _rails = results_data.get('rail_widths') if config.get('rails_only') else None
+        if _rails is not None:
+            self.status_text.SetLabel(f"Complete: {_rails['mm']:.1f} mm of power track widened")
+            msg = (f"Power tracks widened: {_rails['mm']:.1f} mm on {len(_rails['nets'])} net(s)\n"
+                   f"Under the width asked for: {_rails['under_mm_before']:.1f} -> "
+                   f"{_rails['under_mm']:.1f} mm\n")
+        else:
+            msg = f"Routing complete!\n\n"
+            msg += f"Successfully routed: {successful} nets\n"
+            msg += f"Failed: {failed}\n"
         msg += f"Time: {total_time:.1f}s\n\n"
         msg += f"Added to board:\n"
         msg += f"  {tracks_added} segments\n"
@@ -4891,6 +4928,14 @@ class RoutingDialog(wx.Dialog):
         # Refresh net list to hide newly connected nets (don't sync from visible since we just cleared)
         self.net_panel.refresh(sync_from_visible=False)
         self._update_status_bar()
+
+        # The finishing step routed nothing: no landing to pull back, no floor
+        # to state (as route.py --rails-only carries the project through).
+        # The widths it was given are recorded, as any step's.
+        if config.get('rails_only'):
+            from .gui_utils import persist_live_tool_records
+            persist_live_tool_records(board, None)
+            return
 
         # Castellated landings (run-6 fix 1.7, GUI twin of route.py's
         # retract_castellated_landings): the effective edge rule is the larger

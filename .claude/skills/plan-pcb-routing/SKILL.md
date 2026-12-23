@@ -3819,6 +3819,29 @@ like the other checks. The GUI plan form carries no join: `manifest_to_plan`
 refuses a kept join by name, so in the GUI apply the joins after the plan
 runs. A manifest replay (`redo_stress_test`) runs it as the copper step it is.
 
+### Finish the power tracks: the chain's last command
+
+A power net's tracks come out at the width asked for only where the search
+laid them. Taps, fan-out escapes and plan-laid joins are drawn at the run's
+track width, often with room for the whole width beside them; each `route.py`
+step prints how many mm that is (`Power widths: N mm of what is under width
+has room ...`). The finishing step draws them:
+
+```bash
+python3 -X utf8 py_router/route.py board_final.kicad_pcb board_finished.kicad_pcb --rails-only
+```
+
+It routes nothing and moves no track, takes the widths from the board's own
+records (what the route steps were given), and carries the project through as
+it is. **Run it once, as the last command that writes the board** -- after
+every route step, every retry and every hand join (`route_plan_check` R22): a
+step after it finds less room than it would have had. To route on, go back to the board before it. Then run
+`check_connected` and `check_drc` on its output. In the GUI it is the Route
+tab's *Only widen the power tracks* (plan parameter `rails_only`). Where its
+JSON (`rail_widths.narrowest_strap`) still names a thin strap with several
+loads on it, that is one tight spot or a pour that wants a second layer:
+say so in the summary.
+
 ### Retrying a failed net
 
 Re-enter at the FAILING STEP rather than re-running the chain, and read the

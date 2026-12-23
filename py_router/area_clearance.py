@@ -2326,17 +2326,10 @@ def _probe(seg, width):
     return p
 
 
-def _hole_room(pcb_data, net_id, seg, hole: float) -> float:
-    """The edge gap of track ``seg`` to the nearest hole it must keep the
-    board's copper-to-hole floor ``hole`` from (a foreign via's or plated
-    pad's drill, any non-plated drill), minus that floor; 1e9 without one."""
-    if hole <= 0.0:
-        return 1e9
-    from geometry_utils import point_to_segment_distance
-    x0, x1 = sorted((seg.start_x, seg.end_x))
-    y0, y1 = sorted((seg.start_y, seg.end_y))
-    reach = hole + seg.width / 2.0 + 2.0
-    best = 1e9
+def foreign_holes(pcb_data, net_id) -> list:
+    """[(x, y, drill)]: the holes a track of ``net_id`` keeps the board's
+    copper-to-hole floor from: a foreign via's or plated pad's drill, any
+    non-plated drill."""
     holes = [(v.x, v.y, v.drill) for v in getattr(pcb_data, 'vias', None) or ()
              if v.net_id != net_id and getattr(v, 'drill', 0)]
     for pads in (getattr(pcb_data, 'pads_by_net', None) or {}).values():
@@ -2346,13 +2339,27 @@ def _hole_room(pcb_data, net_id, seg, hole: float) -> float:
                 hx = p.hole_x if getattr(p, 'hole_x', None) is not None else p.global_x
                 hy = p.hole_y if getattr(p, 'hole_y', None) is not None else p.global_y
                 holes.append((hx, hy, d))
-    for hx, hy, d in holes:
-        if hx < x0 - reach - d or hx > x1 + reach + d or hy < y0 - reach - d or hy > y1 + reach + d:
-            continue
-        g = (point_to_segment_distance(hx, hy, seg.start_x, seg.start_y, seg.end_x, seg.end_y)
-             - d / 2.0 - seg.width / 2.0 - hole)
-        best = min(best, g)
-    return best
+    return holes
+
+
+def _hole_room(pcb_data, net_id, seg, hole: float, holes=None) -> float:
+    """The edge gap of track ``seg`` to the nearest hole it must keep the
+    board's copper-to-hole floor ``hole`` from (`foreign_holes`), minus that
+    floor; 1e9 without one. ``holes``: that list, from a caller that asks for
+    many tracks of the net while no hole moves."""
+    if hole <= 0.0:
+        return 1e9
+    import numpy as np
+    H = np.asarray(foreign_holes(pcb_data, net_id) if holes is None else holes,
+                   dtype=float).reshape(-1, 3)
+    if not len(H):
+        return 1e9
+    vx, vy = seg.end_x - seg.start_x, seg.end_y - seg.start_y
+    L2 = vx * vx + vy * vy
+    dx, dy = H[:, 0] - seg.start_x, H[:, 1] - seg.start_y
+    t = np.clip((dx * vx + dy * vy) / L2, 0.0, 1.0) if L2 > 0.0 else 0.0
+    g = np.hypot(dx - t * vx, dy - t * vy) - H[:, 2] / 2.0 - seg.width / 2.0 - hole
+    return float(g.min())
 
 
 def _widen_where_fits(segments, config, net_id, pcb_data, area) -> int:

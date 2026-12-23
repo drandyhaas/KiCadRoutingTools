@@ -30,6 +30,7 @@ The copper each step lays is the same with or without the flag.
 | Shipped power, wide-net, via and rule rows of `design_rules` | reporting, read by `--strict-sizes` (the exit code) | runs |
 | Skew and length-window rows (#1798, #1851) | reporting, against this step's own pre-cleanup snapshot | runs |
 | Keep-away on the shipped board (#1146) | reporting, against this step's own `--keep-away` rules | runs |
+| Room for the power widths (`rail_widths` in the summary: the mm the finishing step would draw wider) | reporting, against this step's own `--power-nets-widths` | runs |
 | Final re-grade of the written board (#1069) | reporting | **deferred** (kept when the step owns a pour net) |
 | Pour-cut audit (#1260) | reporting | **deferred** |
 | Pad contact and graze audit (#1680) | reporting | **deferred** |

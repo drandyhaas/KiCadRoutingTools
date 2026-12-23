@@ -4770,6 +4770,22 @@ def walled_grade(board, routed, refs, names, log=print, field=None, pads=True):
         keys_w = {r: [n for n in ns if f'{r}.{n}' not in done_] for r, ns in list(asked.items()) + list(pads_.items())
                   if r in b_out.footprints and not is_array(b_out.footprints[r])}
         now_w = _ways_closed(b_out, keys_w, fixed_out, rung)
+        # (...and so with EVERY VIA ON THE ARRAYS' SITES A WALL, whatever its net, as for their balls -- where the route
+        # step can move none of them: group_ends.shut_by_escapes, the field's own question. A capacitor's pad beneath an
+        # array, three lanes' vias round it and the escape of a ball with no other site the fourth, was read free by
+        # that escape, the step's word was clean, and its net shipped open)
+        import group_ends
+        on_site = _site_via(_array_sites(b_out, refs))
+        esc = [v for v in b_out.vias if v.net_id not in fixed_out and on_site(v)]
+        held = fixed_out | {v.net_id for v in esc}
+        for k in _ways_closed(b_out, keys_w, held, rung) if esc else ():
+            r, n = k.split('.', 1)
+            p = next(q for q in b_out.footprints[r].pads if str(q.pad_number) == n)
+            if k not in now_w and group_ends.shut_by_escapes(
+                    b_out, p, ([(v.x, v.y)] for v in esc
+                               if math.hypot(v.x - p.global_x, v.y - p.global_y) <= WALL_NEAR + rung[1]),
+                    refs, fixed_out, held, rung, reach):
+                now_w.append(k)
         if now_w:
             b_in = on(board)
             was_w = set(_ways_closed(b_in, _by_ref(now_w), _fixed_nets(b_in, board, bus), rung))
@@ -5525,7 +5541,8 @@ def board_grade(board, routed, buses, work, log=print, tag='board', field=None, 
         + (f', {len(plane_balls["cut"])} plane ball(s) cut off their net\'s pour by the step\'s runs'
            if plane_balls.get('cut') else '')
         + (f', {len(sup["cut"])} supply load(s) cut off their island' if sup.get('cut') else '')
-        + (' -- clean' if ok else ''))
+        + ('' if not ok else ' -- clean' if not walled.get('no_way')
+           else f' -- clean but for {len(walled["no_way"])} supply pad(s) left no way, named above'))
     return dict(open=open_, nets=len(names), drc=dict(bus=d_bus, board=d_out, input=d_in, n=n_drc), walled=walled,
                 plane_balls=plane_balls, supply=sup, ok=ok,
                 **(dict(router=dict(open=r_open, nets=len(rnames), drc=d_router, walled=r_walled)) if router else {}))
