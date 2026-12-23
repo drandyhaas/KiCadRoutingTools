@@ -1402,8 +1402,21 @@ def _route_buses(board, out, work, buses, k, rounds, inproc, log, json_out, feed
             design = shipped_rules(out, board, sorted(nets_), rules_, log, joins_)
         except Exception as e:      # noqa: BLE001
             log(f'route_bus: OUT\'s project floor NOT written ({type(e).__name__}: {e})')
+    # (THE POURS THE STEP CUT, their cost said once, on the board it hands on: pours.cut_pours. No part of any grade:
+    # the later steps join the pieces, and a verdict here would send a board that ends whole to a rung)
+    cuts, no_cuts = None, None
+    if runs:
+        import pours
+        try:
+            cuts, no_cuts = pours.cut_pours(out, board)
+        except Exception as e:      # noqa: BLE001
+            no_cuts = f'{type(e).__name__}: {e}'
+        log('route_bus: pours cut by the step: '
+            + (f'not counted ({no_cuts})' if cuts is None else '; '.join(pours.said(c_) for c_ in cuts) or 'none')
+            + (' -- a cost, no part of the verdict' if cuts else ''))
     with open(json_out or os.path.join(work, 'summary.json'), 'w', encoding='utf-8') as f:
         json.dump(dict(board=board, out=out, buses=runs, plan=plan, exit=code, design_rules=design, router=routers,
+                       pours_cut=cuts if cuts is not None else dict(skipped=no_cuts),
                        pair_teeth=(teeth or {}).get('teeth') or [], pair_teeth_left=(teeth or {}).get('left') or [],
                        **({'rules_not_obeyed': unheld} if unheld else {}),
                        **({'escape_group': escaped} if escaped else {})),
@@ -4794,7 +4807,10 @@ def supply_islands(pcb):
     feed): a rail poured as islands at its loads on a split power layer. Its loads beside the array reach its balls
     through the island alone, and the ends' runs on its layer across it -- an escape here, a lane's run there -- had
     cut a rail's island off its capacitors and feed, which no via of theirs then reached, and the net shipped open.
-    The human leaves such a layer to the pours there"""
+    The human leaves such a layer to the pours there. ITS LAYER'S BACKGROUND IS NONE: an outline is asked here
+    (group_ends.island_runs), and a background's is the whole layer. The cuts of every pour, a background's too, are
+    counted by its fill (pours.cut_pours)"""
+    import pours
     cu = list(pcb.board_info.copper_layers or ())
     inner = set(cu[1:-1])
     arrays = [f for f in pcb.footprints.values() if is_array(f)]
@@ -4802,18 +4818,16 @@ def supply_islands(pcb):
               max(p.global_x for p in f.pads), max(p.global_y for p in f.pads)) for f in arrays if f.pads]
     in_arrays = {id(p) for f in arrays for p in f.pads}
     by_layer = collections.defaultdict(list)
+    named = {id(z) for zs in pours.pours_of(pcb).values() for z in zs}
     for z in pcb.zones or ():
-        if z.net_id and z.layer in inner:
+        if id(z) in named and z.layer in inner:
             by_layer[z.layer].append(z)
     out = []
     for L, zs in by_layer.items():
-        lo = min(getattr(z, 'priority', 0) or 0 for z in zs)
         for z in zs:
-            if (getattr(z, 'priority', 0) or 0) == lo or z.net_id not in pcb.nets:
+            if pours.kind_of(pcb, z) != 'island' or z.net_id not in pcb.nets:
                 continue
-            poly = [tuple(q[:2]) for q in (getattr(z, 'polygon', None) or getattr(z, 'outline', None) or ())]
-            if len(poly) < 3:
-                continue
+            poly = [tuple(q[:2]) for q in z.polygon]
             pads = [p for p in pcb.nets[z.net_id].pads if _in_poly_((p.global_x, p.global_y), poly)]
             if not any(id(p) in in_arrays for p in pads):
                 continue
