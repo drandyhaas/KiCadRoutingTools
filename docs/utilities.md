@@ -3135,8 +3135,12 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    --beneath`, every pour the board has raised by one in fill priority) and
    fills what the tracks cut off them. A rail has
    ground of its own on an outer layer where two of its surface pads or more
-   stand, which the fill then joins with no via, and on an inner one where the
-   rail layer leaves some of its pads off the piece its source stands on. Such
+   stand, which the fill then joins with no via -- an outer layer the board came
+   with a ground pour on too: the pours drawn there stay, and a patch lies
+   beside a supply's (`route_planes.py --skip-existing-zones`) -- and on an inner
+   one where its pours are in pieces on the board as it stands then, some of its
+   pads finding no ground of its largest body within a tap's reach
+   (`autoroute.rails_in_pieces`). A reference has none. Such
    a pour takes nothing from the signals: they route as over a bare layer, the
    fill gives way to them, and what a track cuts off is joined through the
    net's vias on another layer. So the rails' own layer is opened to the

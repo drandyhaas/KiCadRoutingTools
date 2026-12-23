@@ -56,6 +56,7 @@ from plane_io import (
     check_existing_zones,
     replaced_pours,
     shared_layer_zone_priority,
+    raise_pour_priorities,
     resolve_net_id,
     write_plane_output
 )
@@ -1912,6 +1913,18 @@ def _generate_multinet_layer_zones(
         through=frozenset(nid for nid in augmented_vias_by_net
                           if nid in pcb_data.nets and pcb_data.nets[nid].name in sheet_yields))
 
+    # A pour the board keeps here holds its ground, but for the background's sheet, which gives way: a new net's patch
+    # lies beside it (above it, it would cut the pads it serves off)
+    if background_from:
+        from kicad_parser import pour_zones
+        kept = [z.polygon for z in pour_zones(getattr(pcb_data, 'zones', None))
+                if z.layer == layer and z.net_name in background_from and z.net_id != _bg]
+        for nid, polys in zone_polygons.items() if kept else ():
+            net = pcb_data.nets.get(nid)
+            if net is not None and net.name not in background_from:
+                zone_polygons[nid] = _beside(polys, kept, zone_clearance, min_thickness, [
+                    (q[0], q[1]) for q in list(vias_by_net.get(nid, ())) + list(pads_on_layer_by_net.get(nid, ()))])
+
     # Voronoi cells are NOT guaranteed disjoint -- usp_obc_v7's In1.Cu came out
     # with the whole Net-(U5-GND) pour nested inside the GND cell. Overlapping
     # zones left at equal priority have no defined winner in KiCad, which then
@@ -2297,6 +2310,32 @@ def _finalize_plane_copper(all_new_segments, all_new_vias, pcb_data, clearance,
         print(f"  (soft-joint close skipped: {e})")
 
     return all_new_segments
+
+
+def _beside(polys, kept, clearance, min_thickness, anchors):
+    """the outlines POLYS of one net less the outlines KEPT, by the CLEARANCE between two pours: of what is left the pieces
+    that two of the net's ANCHORS (its vias, its pads on the layer) or more stand on, each a plain ring -- one that goes
+    round a kept outline is slit open to its edge -- and none narrower than the fill can be"""
+    from shapely.geometry import Point, Polygon, box
+    from shapely.ops import unary_union
+    away = unary_union([Polygon(k).buffer(0) for k in kept if len(k) >= 3]).buffer(clearance, join_style=2)
+    out = []
+    for poly in polys:
+        g = Polygon(poly).buffer(0)
+        if not g.intersects(away):
+            out.append(poly)
+            continue
+        todo = [g.difference(away).buffer(-min_thickness / 2.0, join_style=2).buffer(min_thickness / 2.0, join_style=2)]
+        while todo:
+            p = todo.pop()
+            if p.geom_type != 'Polygon':
+                todo += [q for q in getattr(p, 'geoms', ()) if q.geom_type == 'Polygon']
+            elif p.interiors:
+                x, y = p.interiors[0].centroid.coords[0]
+                todo.append(p.difference(box(x - min_thickness, y, x + min_thickness, p.bounds[3] + 1.0)))
+            elif sum(p.covers(Point(a)) for a in dict.fromkeys(anchors)) > 1:
+                out.append([(round(px, 6), round(py, 6)) for px, py in p.exterior.coords[:-1]])
+    return out
 
 
 def _levels_beneath(existing_zones, zone_data, beneath) -> int:
@@ -4346,8 +4385,13 @@ def create_plane(
     if _raise_pours:
         for z in pour_zones(pcb_data.zones):
             z.priority = int(getattr(z, 'priority', 0) or 0) + _raise_pours
-        for zd in all_zone_data:
+        # (a new pour above those of a layer that is none of BENEATH stands above them still)
+        _above = {z.layer for z in existing_zones} - set(beneath)
+        for k, zd in enumerate(all_zone_data):
             zd['raise_pours'] = _raise_pours
+            if zd.get('layer') in _above:
+                zd['priority'] = int(zd.get('priority', 0) or 0) + _raise_pours
+                all_zone_sexprs[k] = raise_pour_priorities(all_zone_sexprs[k], _raise_pours)
         print(f"\nPours beneath those on {', '.join(beneath)}: every pour the board has raised by "
               f"{_raise_pours} in fill priority")
 

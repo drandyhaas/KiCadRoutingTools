@@ -1916,7 +1916,7 @@ def spread_pours(ch, a, out, pour):
         a['layer_costs'] = [a['layer_costs'][layers.index(rail)] if l in whole else c
                             for l, c in zip(layers, a['layer_costs'])]
     price = got['price']
-    a['rails_left'], a['rails_apart'] = left, sorted(price['apart'])
+    a['rails_left'] = left
     apart = [f'{n} {off} of {of} ({pays:.1f})' for n, (off, of, pays) in price['apart'].items()]
     untold = [n for n in own + fresh + left if n not in (got.get('sources') or {})]
     ch.decide('planes', True,
@@ -1942,29 +1942,94 @@ def _pours_of(a):
     return [tuple(p) for p in a['planes'] or a.get('poured') or ()]
 
 
+def rails_in_pieces(pcb, rails):
+    """{rail: how many of its pads are off its body} of the poured RAILS (net names) that are not ONE body: a pad of the
+    rail finds no ground of the body within a tap's reach (plan_together.TAP_REACH). The fills are read as the board's
+    copper leaves them. Two pieces of them are one body where a via or a plated hole of the rail stands in both, or where
+    one place in reach of a pad has ground of both, since that pad's own via joins them; the body is the one most of the
+    pads find"""
+    import numpy as np
+    from kicad_parser import pad_is_plated_through, pour_zones
+    from plan_together import TAP_REACH
+    from plane_fill_model import get_zone_model
+    out = {}
+    for net in pcb.nets.values():
+        fills = [get_zone_model(pcb, z) for z in pour_zones(pcb.zones) if z.net_id == net.net_id] if net.name in rails else []
+        fills = [m for m in fills if m is not None]
+        pads = [p for p in net.pads if p.pad_type != 'np_thru_hole']
+        if not fills or not pads:
+            continue
+        g = np.arange(-TAP_REACH, TAP_REACH + 1e-9, min(m.cell for m in fills))
+        dx, dy = (d.reshape(-1) for d in np.meshgrid(g, g, indexing='ij'))
+        near = dx * dx + dy * dy <= TAP_REACH ** 2
+        dx, dy = dx[near], dy[near]
+
+        def pieces(xs, ys):
+            """the piece of each fill at each of the points: a row a fill, 0 where there is none"""
+            rows = np.zeros((len(fills), len(xs)), dtype=np.int64)
+            for row, m in zip(rows, fills):
+                i, j = ((xs - m.x0) / m.cell).astype(int), ((ys - m.y0) / m.cell).astype(int)
+                ok = (xs >= m.x0) & (ys >= m.y0) & (i < m.nx) & (j < m.ny)
+                row[ok] = m.labels[i[ok], j[ok]]
+            return rows
+        body = {}
+
+        def root(k):
+            while body.setdefault(k, k) != k:
+                k = body[k]
+            return k
+
+        def join(rows):
+            """the pieces at one point are one body -> the pieces met"""
+            for col in np.unique(rows[:, (rows > 0).any(axis=0)], axis=1).T:
+                its = [(i, int(c)) for i, c in enumerate(col) if c]
+                for k in its:
+                    body[root(k)] = root(its[0])
+            return {(i, int(c)) for i, row in enumerate(rows) for c in np.unique(row) if c}
+        holes = [(v.x, v.y) for v in pcb.vias if v.net_id == net.net_id] \
+            + [(p.global_x, p.global_y) for p in pads if pad_is_plated_through(p)]
+        if holes:
+            join(pieces(*(np.array(c, dtype=float) for c in zip(*holes))))
+        found = [join(pieces(p.global_x + dx, p.global_y + dy)) for p in pads]
+        found = [{root(k) for k in its} for its in found]
+        off = len(pads) - max((sum(b in its for its in found) for b in set().union(*found)), default=0)
+        if off:
+            out[net.name] = off
+    return out
+
+
 def other_layer_pours(pcb, a):
     """[(net, layer)] for every layer of plan A that is no plane of ground, outer and inner. A pour there takes nothing
     from the signals: the fill gives way to every track, and what a track cuts off is joined through the net's vias on
     another layer. GROUND is each layer's background, the rails' own layer's too: beneath their pours it fills what the
-    tracks cut off them. A rail takes ground where that joins something: on an outer layer where two of its pads or more
-    stand on it, which the fill then joins with no via; on an inner one where the rail layer leaves some of its pads off
-    the piece its source stands on, or left it to tracks"""
+    tracks cut off them. A rail takes ground where that joins something: on an outer layer, one the board came with a
+    ground pour on too (whose own pours are named again, to be kept), where two of its pads or more
+    stand on it, which the fill then joins with no via; on an inner one where its pours are in pieces, some of its pads
+    off its body (A's 'rails_apart': rails_in_pieces)"""
     planes = _pours_of(a)
     taken = {l for _n, l in planes}
     grounds = list(a.get('grounds') or ())
     if not grounds or not planes:
         return []
     L = a['layers']
-    rails = [n for n in dict.fromkeys([n for n, _l in planes if n not in grounds] + list(a.get('rails_left') or ()))]
-    pads = {n.name: n.pads for n in pcb.nets.values() if n.name in rails}
+    from poured_supplies import Supplies
+    signs, nets = Supplies(pcb), {n.name: n for n in pcb.nets.values()}
+    # (a reference carries no current and is laid as tracks, whatever pour of it the board came with)
+    rails = [n for n in dict.fromkeys([n for n, _l in planes if n not in grounds] + list(a.get('rails_left') or ()))
+             if n in nets and not signs.reference(nets[n])]
+    pads = {n: nets[n].pads for n in rails}
     out = []
     for l in L:
-        if l in taken:
-            if not any(n in grounds for n, m in planes if m == l):
-                out.append((grounds[0], l))
-            continue
         here = [n for n in rails if sum(1 for p in pads.get(n, ()) if not p.drill and l in p.layers) > 1] \
             if l in (L[0], L[-1]) else [n for n in rails if n in (a.get('rails_apart') or ())]
+        if l in taken:
+            its = [n for n, m in planes if m == l]
+            if not any(n in grounds for n in its):
+                out.append((grounds[0], l))
+            elif l in (L[0], L[-1]) and set(here) - set(its):
+                # (the ground lies there already: the rails' patches on it, the pours there named as the split's peers)
+                out += [(n, l) for n in its] + [(n, l) for n in here if n not in its]
+            continue
         out += [(grounds[0], l)] + [(n, l) for n in here]
     return out
 
@@ -1983,17 +2048,24 @@ def pour_other_layers(ch, a, pour, tag, keep_copper=False):
     beneath their pours. KEEP_COPPER: the copper there is another step's, none of it moved. The board, or None"""
     from kicad_parser import parse_kicad_pcb
     with contextlib.redirect_stdout(sys.stderr):
-        a['other_pours'] = [list(p) for p in other_layer_pours(parse_kicad_pcb(ch.cur), a)]
+        pcb = parse_kicad_pcb(ch.cur)
+        off = rails_in_pieces(pcb, {n for n, _l in _pours_of(a) if n not in (a.get('grounds') or ())})
+        a['rails_apart'] = sorted(off)
+        a['other_pours'] = [list(p) for p in other_layer_pours(pcb, a)]
     if not a['other_pours']:
         return None
-    taken = {l for _n, l in _pours_of(a)}
-    out = pour([tuple(p) for p in a['other_pours']], tag, parent='planes', keep_copper=keep_copper,
-               beneath=list(dict.fromkeys(l for _n, l in a['other_pours'] if l in taken)))
+    has = set(_pours_of(a))
+    kept = {l for n, l in a['other_pours'] if (n, l) in has}
+    out = pour([tuple(p) for p in a['other_pours']], tag, parent='planes', keep_copper=keep_copper, keep_pours=bool(kept),
+               beneath=list(dict.fromkeys(l for _n, l in a['other_pours'] if l not in kept and l in {m for _n, m in has})))
     by = {}
     for n, l in a['other_pours']:
-        by.setdefault(l, []).append(n)
+        if (n, l) not in has:
+            by.setdefault(l, []).append(n)
     ch.decide('planes', out is not None, 'every other layer poured: '
-              + '; '.join(f"{l}: {', '.join(ns)}" for l, ns in by.items()), board=out)
+              + '; '.join(f"{l}: {', '.join(ns)}" for l, ns in by.items())
+              + (f"; rails whose pours are in pieces, on the free inner layers too (pads off their body): "
+                 + ', '.join(f'{n} {k}' for n, k in sorted(off.items())) if off else ''), board=out)
     return out
 
 
@@ -3219,12 +3291,12 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
                 ch.skip('frame', 'the align step left the board in its own frame')
 
     # 2. planes, first
-    def pour(planes, tag, parent=None, seeds=(), keep_copper=False, beneath=()):
+    def pour(planes, tag, parent=None, seeds=(), keep_copper=False, beneath=(), keep_pours=False):
         local = [l for l in a.get('local_layers') or () if l not in beneath]
         return ch.run('planes', [
             '{IN}', '{OUT}', '--nets', *[n for n, _ in planes],
             '--plane-layers', *[l for _, l in planes],
-            *(['--skip-existing-zones'] if a.get('kept_pours') else []),
+            *(['--skip-existing-zones'] if keep_pours or a.get('kept_pours') else []),
             *pour_args(a),
             *[v for n, l, (x, y) in seeds for v in ('--via-place', f'{n}:{l}:{x:.4f},{y:.4f}')],
             *(['--local-layers', *local] if local else []),
