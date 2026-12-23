@@ -1,30 +1,20 @@
 #!/usr/bin/env python3
-"""A pair's room past its stubs' ends at a row part is read on the board as the group prepares it (awx/route_bus.py:
-the lattice's capture; awx/fanout_from_plan.py plan_state `pair_room`).
+"""A pair's ends at a connector of one row of pins, a capacitor in front of its pins (awx/one_search.py).
 
   python3 tests/test_622_lattice_pair_room_board.py
 
-The group's lattice lays its ends on the board it prepares: the movable passives beside each fine-pitch row part
-moved off the part's whole fan-out zone (group_ends.row_zone). A row part's menu of escapes comes from its bus's own
-capture, measured on the bus's own board, its passives moved off the stubs and the vias at their ends alone. A
-pair's stub is offered only where the pair has room past its end (fanout_from_plan.pair_exit_clear), and that room
-reaches into the zone: a capacitor that stood in front of a pair's pins on the one board and aside on the other cost
-both legs their stubs for a part that was no longer there, and the pair was left the stubs along its part's rows,
-turned away from the source.
-
-(A part with its pins in rows round it is laid by a lattice of its own, for which no part is moved:
-test_622_lattice_row_part_unmoved.py. The menu is a one-row part's, and a group of parts'.)
+A part with one row of pins is a row part, laid by a lattice of its own (lattice_array.pin_rows), and for such a part no
+other part is moved aside (test_622_lattice_row_part_unmoved.py). So the ends are found on the board as it is: a pair whose
+two lines a capacitor stands across, 0.8 mm past the pins, takes what room there is before it, both legs alike, and goes on
+beside itself on another layer.
 
 On a board made for it -- a ball array and, on the far face, a connector with one row of pins 0.4 mm in pitch, with a
-pair and two single nets of the array's; a capacitor whose pad stands across the pair's two lines 0.8 mm past their stubs'
-ends -- clear of a stub and of the via at its end, inside the zone -- and a part close behind it, so that its way
-off the zone is along the row -- the bus's capture is taken as the bus step takes it and the group's ends are found
-on it:
+pair and two single nets of the array's; the capacitor, and a part close behind it -- the bus's capture is taken as the
+bus step takes it and the group's ends are found on it:
 
-1. the fixture is the case: the group's preparation moves the capacitor off the pair's pins' lines, and on the
-   bus's own board it stands where the input has it, in front of the pair;
-2. the pair's legs are each offered their stub toward the source;
-3. the pair takes its stubs: both legs on the pads' layer, straight out toward the source, at their own pins' lines;
+1. the fixture is the case: the capacitor stands across the pair's lines, and nothing moves it;
+2. both legs come out toward the source on one layer, side by side, nearer one another than two pitches of the pins;
+3. no copper of the pair at the connector stands nearer the capacitor than the clearance;
 4. every net of the bus has both ends.
 """
 import contextlib
@@ -168,38 +158,29 @@ with tempfile.TemporaryDirectory() as td:
            for p, q in zip(b0.footprints['U1'].pads, bc.footprints['U1'].pads)):
         raise SystemExit('BROKEN TEST: the bus\'s frame is not the board\'s -- this test reads the plan in the board\'s')
     pad = {nm: next(p for p in b0.footprints['J1'].pads if p.net_name == nm) for nm in BUS}
-    menu = st['dmenu']
-    stub = {nm: [m for m in menu.get(nm, ()) if not m.vias and m.direction == 'left'] for nm in BUS}   # (the array stands west)
     b = PAIR
     pose = lambda pcb: [(round(p.global_x, 3), round(p.global_y, 3)) for p in pcb.footprints['C1'].pads]    # noqa: E731
     lines = [pad[n].global_y for n in b]
     off = lambda pcb: all(min(abs(p.global_y - y) for y in lines) - p.size_y / 2 > 0.1         # noqa: E731
                           for p in pcb.footprints['C1'].pads)
-    check('1. the fixture: the group\'s preparation moves the capacitor off the pair\'s pins\' lines, and on the bus\'s '
-          'own board it stands where the input has it, in front of the pair',
-          not off(b0) and off(bp) and pose(bc) == pose(b0), dict(input=pose(b0), capture=pose(bc), prepared=pose(bp)))
-    check('2. the pair\'s legs are each offered their stub toward the source -- its room read on the bus\'s own '
-          'board, the capacitor the group then moves aside stands in it',
-          all(stub[n] for n in b), {n: [(m.direction, m.vias) for m in menu.get(n, ())] for n in b})
-
+    check('1. the capacitor stands across the pair\'s lines, on the bus\'s own board and on the one the group prepares',
+          not off(b0) and pose(b0) == pose(bc) == pose(bp), dict(input=pose(b0), capture=pose(bc), prepared=pose(bp)))
     ends = {nm: (tuple(plan['ends'][nm][1]), plan['dest_layer'][nm], tuple(plan['stub_dir'][nm]))
             for nm in BUS if nm in plan['ends']}
     said = {nm: ('no end' if nm not in ends else f'{ends[nm][1]} at ({ends[nm][0][0]:.2f}, {ends[nm][0][1]:.2f}) '
                  f'out by {ends[nm][2]}') for nm in BUS}
-    check('3. the pair takes its stubs: both legs on the pads\' layer, straight out toward the source, at their own '
-          'pins\' lines',
-          all(n in ends and ends[n][1] == 'B.Cu' and ends[n][2] == (-1, 0) and ends[n][0][0] < EXIT_X + 1e-6
-              and abs(ends[n][0][1] - pad[n].global_y) < 1e-6 for n in b), {n: said[n] for n in b})
-    # (the stub goes on straight to wherever the connector's ends are handed on: half a pitch past the pads or farther out)
+    P_, N_ = (ends.get(n) for n in b)
+    check('2. both legs come out toward the source on one layer, side by side', bool(P_ and N_) and P_[1] == N_[1] and P_[2] == N_[2] == (-1, 0)
+          and P_[0][0] < EXIT_X and N_[0][0] < EXIT_X and math.dist(P_[0], N_[0]) < 2 * RP, {n: said[n] for n in b})
     drawn = quiet(evidence(os.path.join(grp, 'shared_field.kicad_pcb'), 'the field'))
     name = {i: n.name for i, n in drawn.nets.items()}
-    mid = (UX + JX) / 2
-    cu = {n: [(s.layer, p) for s in drawn.segments if name[s.net_id] == n and max(s.start_x, s.end_x) > mid
-              for p in ((s.start_x, s.start_y), (s.end_x, s.end_y))] for n in b}
-    via = {n: [(v.x, v.y) for v in drawn.vias if name[v.net_id] == n and v.x > mid] for n in b}
-    check('3. ...each leg one straight track from its pin to its end, on the pads\' layer, no via at the connector',
-          all(n in ends and cu[n] and not via[n] and all(L == 'B.Cu' and abs(p[1] - pad[n].global_y) < 1e-6 for L, p in cu[n])
-              and abs(min(p[0] for _L, p in cu[n]) - ends[n][0][0]) < 1e-4 for n in b), {n: (cu[n], via[n]) for n in b})
+    room = []
+    for q in drawn.footprints['C1'].pads:
+        away = lambda x, y: math.hypot(max(abs(x - q.global_x) - q.size_x / 2, 0.0), max(abs(y - q.global_y) - q.size_y / 2, 0.0))  # noqa: E731, B023
+        room += [min(away(t.start_x + k / 50 * (t.end_x - t.start_x), t.start_y + k / 50 * (t.end_y - t.start_y)) for k in range(51)) - t.width / 2
+                 for t in drawn.segments if name[t.net_id] in b and t.layer == 'B.Cu']
+        room += [away(v.x, v.y) - v.size / 2 for v in drawn.vias if name[v.net_id] in b]
+    check('3. no copper of the pair stands nearer the capacitor than the clearance', room and min(room) > 0.1 - 1e-4, room and min(room))
     check('4. every net of the bus has both ends', sorted(plan['nets']) == sorted(BUS),
           sorted(set(BUS) - set(plan['nets'])))
 
