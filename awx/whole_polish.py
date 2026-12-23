@@ -333,10 +333,12 @@ for n in sorted(HELD):
             STATIC.append(('circ', set(RL), ctx.byname[legs_[k_]][0], (vx_, vy_, VR), f'{n} crossover via'))
 # ...and the holes routed in the board, their edges by the edge's clearance, on every layer (last: the rows keep
 # the order they had without them)
-for c_ in board_rules.cutouts(ctx.pcb):
+# ...and the board's own edge the same way: the geometry's window keeps a lane's middle in, a VIA is wider -- one planned
+# 0.26 mm from the edge passed every audit, and the snap found no place for it, round after round
+for c_, lab_ in [(c_, 'cut-out') for c_ in board_rules.cutouts(ctx.pcb)] + [(c_, 'board edge') for c_ in board_rules.outlines(ctx.pcb)]:
     for a_, b_ in zip(c_, list(c_[1:]) + [c_[0]]):
         STATIC.append(('seg', set(RL), 0, (a_[0], a_[1], b_[0], b_[1],
-                                          (board_rules.edge_clear(ctx.pcb) or cfg.clearance) - cfg.clearance), 'cut-out'))
+                                          (board_rules.edge_clear(ctx.pcb) or cfg.clearance) - cfg.clearance), lab_))
 OWN = {n: {ctx.byname[n][0]} | {ctx.byname[leg][0] for leg in prs.get(n, ()) if leg in ctx.byname} for n in LANES}
 HOLES = board_rules.standing_holes(ctx)
 # static objects binned by bounding box; a query looks SREACH round its point: the widest bar to static copper
@@ -843,7 +845,7 @@ def gather():
                     continue
                 Y = LANES[m]['X']
                 d, _s, t = seg_seg(B, B, Y[j], Y[j + 1])
-                # the router's RING round the via (pairs.via_ring: rounded up to whole cells; a pair's centreline
+                # the router's RING round the via (pairs.via_ring; a pair's centreline
                 # by the pair's), plus a grid step: the snap's share of the gap holds a row
                 need = (RING_PAIR if m in prs else RING) + vx + 2 * g2
                 if d >= need + MARGIN or d < 1e-9:
@@ -868,8 +870,8 @@ def gather():
                 for dd, q, lab in static_near(B, L, OWN[n], pair=n in prs):
                     need = NEED_VST + vx
                     if lab.endswith((' end leg', ' crossover leg')):
-                        # a held pair's leg is a TRACK, off the grid: the router keeps the via's ring (pairs.via_ring,
-                        # rounded up to whole cells) and half a step from it, as the audit and the snap bar it -- the
+                        # a held pair's leg is a TRACK, off the grid: the router keeps the via's ring (pairs.via_ring)
+                        # and half a step from it, as the audit and the snap bar it -- the
                         # via-to-track clearance alone stood 0.306 where they ask 0.319
                         need = RING - TW / 2 + g2 + vx
                     if dd >= need + MARGIN:

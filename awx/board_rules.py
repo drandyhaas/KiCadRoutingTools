@@ -77,6 +77,16 @@ def cutouts(pcb):
     return [c for c in (getattr(pcb.board_info, 'board_cutouts', None) or []) if len(c) >= 3]
 
 
+def outlines(pcb):
+    """the board's own edge: [each outline ring], its bounds where none is read. No copper on any layer within edge_clear of it"""
+    b = pcb.board_info
+    rings = [r for r in (getattr(b, 'board_outlines', None) or [getattr(b, 'board_outline', None) or []]) if len(r) >= 3]
+    if not rings and b.board_bounds:
+        x0, y0, x1, y1 = b.board_bounds
+        rings = [[(x0, y0), (x1, y0), (x1, y1), (x0, y1)]]
+    return rings
+
+
 def standing_holes(ctx):
     """THE HOLES ALREADY ON THE BOARD THAT KEEP A NEW VIA FARTHER OFF THAN THE COPPER ROUND THEM DOES: [(x, y, how far the
     new via's centre keeps from that point, the hole's net id, its name as the audit prints it)] -- every via standing

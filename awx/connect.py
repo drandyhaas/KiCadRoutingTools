@@ -205,8 +205,9 @@ def connect(pcb: PCBData, net_id: int, a: Point, a_layer: str,
        f'{(window.board_info.board_bounds[2] - window.board_info.board_bounds[0]) / cfg.grid_step:.0f}x'
        f'{(window.board_info.board_bounds[3] - window.board_info.board_bounds[1]) / cfg.grid_step:.0f} cells')
     own = list(own_ids) if own_ids else [net_id]
+    import pairs as _pairs_s
     obstacles = build_base_obstacle_map(window, cfg, own,
-                                        static_base=True)
+                                        static_base=True, via_exact=_pairs_s.via_stamp(cfg))
     _m('base map')
     _fence_window(obstacles, window, cfg)
     # the net's own barrels are free layer changes, and its own
@@ -221,7 +222,7 @@ def connect(pcb: PCBData, net_id: int, a: Point, a_layer: str,
             obstacles.add_blocked_vias_batch(keep)
     if virtual:
         # a VIA kept off a reserved line by the ring the line's own lane will meet it at: a via laid now blocks that
-        # lane's track cells to its ring (pairs.via_ring: the clearance rounded up to whole cells and a quarter), where
+        # lane's track cells to its ring (pairs.via_ring: wider than the clearance by what a step may dip inside), where
         # the line, stamped as a track, keeps a via off by the bare clearance -- a lane laid first took a via site 0.3005
         # mm from the next lane's planned line, legal by 0.29, and that lane, its ring 0.306, was left open
         vc_ = _virtual_via_cells(virtual, cfg, v_track)
@@ -1083,7 +1084,8 @@ def _connect_pair_prod(pcb, p_id, n_id, a_p, a_n, a_layer, b_p, b_n, b_layer,
     # clearance (the pose router validates the centreline cell only, and
     # at a single's clearance the offset legs grazed a stub by 0.047 mm)
     extra = (half if half is not None else (cfg.track_width + gap) / 2.0)
-    obstacles = build_base_obstacle_map(window, cfg, own, extra, static_base=True)
+    import pairs as _pairs_s
+    obstacles = build_base_obstacle_map(window, cfg, own, extra, static_base=True, via_exact=_pairs_s.via_stamp(cfg, extra))
     _fence_window(obstacles, window, cfg)
     _add_free_via_positions(obstacles, window, own, cfg)
     for nid in own:

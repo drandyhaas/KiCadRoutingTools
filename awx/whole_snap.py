@@ -160,7 +160,7 @@ def static_masks(n, i0, j0, band, width=None):
     # the audit's static windows)
     win = make_local_window(ctx.pcb, (x0 + x1) / 2, (y0 + y1) / 2, max(x1 - x0, y1 - y0) / 2 + 4 * bd.LANE_MIN)
     own = sorted(OWN[n])
-    obs = build_base_obstacle_map(win, cfg, own, HALF if n in prs else 0.0, static_base=True)
+    obs = build_base_obstacle_map(win, cfg, own, HALF if n in prs else 0.0, static_base=True, via_exact=_pairs.via_stamp(cfg, HALF if n in prs else 0.0))
     _add_free_via_positions(obs, win, own, cfg)
     for nid in own:
         add_same_net_via_clearance(obs, win, nid, cfg)
@@ -682,9 +682,8 @@ def build(n, neck=False):
              [(e_[0], e_[1], e_[2], e_[3], 0.0, 0 if e_ in EXACT else 1) for e_ in LEGS]
     for (m, L, p_, q_, hm, om) in placed:
         mark(bad[L], box(p_, q_), TW + CL + hw[n] + hm + g / 2 * (OFFG[n] + om), seg_d(p_, q_))
-    # a placed via keeps n's track cells out of its RING (pairs.via_ring: the via-to-track clearance rounded up to
-    # whole cells plus a quarter, about the grid point the via rounds to, and as far again as it stands off it; a
-    # pair's centreline by the pair's) -- the flat clearance left 0.300 where the router blocks to 0.306 (8 singles
+    # a placed via keeps n's track cells out of its RING (pairs.via_ring), and here as far again as it stands off its
+    # grid point; a pair's centreline by the pair's -- the flat clearance left 0.300 where the router blocks to 0.306 (8 singles
     # refused) and 0.450 where it blocks a pair to 0.456 (SDQS0 behind SDQ4's via)
     snap_('placed')
     if PV is not None:

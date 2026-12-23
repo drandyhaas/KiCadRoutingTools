@@ -55,28 +55,28 @@ def via_straight_steps(cfg) -> int:
     return max(int(math.ceil(cfg.min_turning_radius / cfg.grid_step)) + 1, 3)
 
 
+def via_stamp(cfg, extra: float = 0.0):
+    """HOW FAR A VIA KEEPS THE LANES' GRID CELLS, about its own centre: the lanes' maps stamp their vias by this function of the reach (the via's radius, half a
+    track, the clearance and `extra`; py_router's build_base_obstacle_map, `via_exact`), and the plan asks for the same (via_ring). A cell at exactly that far is
+    open. Two things are in it beside the reach. A STEP is tested on its two end cells alone, and the middle of a diagonal one between two cells `d` off stands
+    sqrt(d2 - g2 / 2) off: so much farther out, no step comes nearer than the reach. And a PAIR's outer leg stands off its centreline at a 45-degree corner by half
+    its pitch (`extra`) over the cosine of 22.5 degrees. Rounded up to whole cells and a quarter instead, as a map for every grid does it, 0.380 mm was 0.406 on
+    a grid of 0.025: no lane passed midway between two vias 0.8 mm apart, 0.025 mm clear of both"""
+    corner, step = extra * (1.0 / math.cos(math.pi / 8) - 1.0), cfg.grid_step / math.sqrt(2.0)
+    return lambda reach: math.hypot(reach + corner, step)
+
+
 def via_ring(cfg, extra: float = 0.0, size: float = None) -> float:
-    """How far (mm, from the grid point a via is rounded to) a via keeps a TRACK's grid cells: its via-to-track
-    clearance rounded UP to whole grid cells, plus a quarter cell for a track passing between grid points
-    diagonally -- ceil((via/2 + track/2 + clearance + extra) / grid) + 1/4 cells, the boundary cell blocked
-    (py_router obstacle_map: _via_track_expansion_per_layer + DIAGONAL_MARGIN). extra is half a pair's pitch
-    for a pair's centreline; size a via's own diameter (the routing via's by default). A via off its grid point
-    reaches that much further."""
+    """How far (mm, from its centre) a via keeps a TRACK's grid cells (via_stamp): extra is half a pair's pitch for a pair's
+    centreline; size a via's own diameter (the routing via's by default)."""
     size = cfg.via_size if size is None else size
-    return (math.ceil((size / 2 + cfg.track_width / 2 + cfg.clearance + extra) / cfg.grid_step)
-            + 0.25) * cfg.grid_step
+    return via_stamp(cfg, extra)(size / 2 + cfg.track_width / 2 + cfg.clearance + extra)
 
 
 def svia_reach(cfg, x: float, y: float, size: float) -> float:
-    """How far a via ON THE BOARD (another net's: a dog-bone, a stitch) reaches for a planned lane,
-    as a disc's radius that the stages' lane bars (half a track and the clearance, and their grid allowance) are
-    added to: the router keeps a track's grid cells off it by its RING about the grid point it rounds to (via_ring,
-    the via's own size), and as far again as it stands off that point. Planned at the copper's bar alone, a lane met
-    the ring in the snap (zynq LVDS K40: EN_AGC 0.408 off VCC_1V8's dog-bone at U1's corner, the geometry, the polish
-    and the audit asking 0.4025, the ring 0.417 -- one free column, closed where its neighbour's share began)"""
-    g = cfg.grid_step
-    off = math.hypot(x - round(x / g) * g, y - round(y / g) * g)
-    return max(size / 2, via_ring(cfg, size=size) + off - cfg.track_width / 2 - cfg.clearance)
+    """How far a via ON THE BOARD (another net's: a dog-bone, a stitch) reaches for a planned lane, as a disc's radius that the stages' lane bars
+    (half a track and the clearance, and their grid allowance) are added to: its copper, and what via_stamp adds to it"""
+    return max(size / 2, via_ring(cfg, size=size) - cfg.track_width / 2 - cfg.clearance)
 
 
 def pad_corner_radius(pad) -> float:

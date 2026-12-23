@@ -15,7 +15,9 @@ other -- this pins:
 2. the shared list of areas (plan_audit.keepout_areas): the slot on it, after the board's rule areas, on every layer, by
    the edge's clearance -- turned over with the board;
 3. the plan of a bus (whole_solve, whole_geo) goes round both, and no layer is asked to change for the slot;
-4. the audit names a lane, and a via, that does not; the polish moves a lane a little too near off them."""
+4. the audit names a lane, and a via, that does not; the polish moves a lane a little too near off them;
+5. the board's OWN EDGE holds a via as a slot does (a lane's window alone kept its middle in, and a via is wider): the audit names one too near it, and
+   the polish moves it in."""
 import contextlib
 import io
 import json
@@ -157,6 +159,19 @@ def main():
         check('4. the audit names a via too near the slot', any('cut-out' in x for x in lines(dive, 'dives')))
         stage('whole_polish.py', near, pj)
         check('4. the polish moves lanes 0.05 and 0.08 mm too near off both', (len(before), lines(pj, 'static')), (2, []))
+        # (the edge at y -8: the edge's clearance and a via's half size are 0.525, half a track's 0.35)
+        named = {}
+        for y in (-7.6, -7.4):
+            low = given([[1.0, 0.0], [9.0, y], [19.0, 0.0]], [[1.0, 3.0], [19.0, 3.0]], [('A', 9.0, y)])
+            named[y] = any('board edge' in x for x in lines(low, 'dives'))
+        check('5. the audit names a via 0.40 mm from the edge, none 0.60 mm from it', named, {-7.6: True, -7.4: False})
+        low = given([[1.0, 0.0], [9.0, -7.6], [19.0, 0.0]], [[1.0, 3.0], [19.0, 3.0]], [('A', 9.0, -7.6)])
+        doc = json.load(open(low))
+        doc['lanes']['A']['pieces'][1][4] = 'B.Cu'
+        json.dump(doc, open(low, 'w'))
+        stage('whole_polish.py', low, pj)
+        vias = [v[1:3] for v in json.load(open(pj))['vias'] if v[0] == 'A']
+        check('5. the polish moves it in', (len(vias), bool(vias) and vias[0][1] >= -8 + EDGE + 0.225 - 1e-6, lines(pj, 'dives')), (1, True, []))
     print('FAIL: ' + '; '.join(fails) if fails else
           'PASS: a slot in the board and a pad\'s own clearance are held by every stage from the frame to the audit')
     return 1 if fails else 0

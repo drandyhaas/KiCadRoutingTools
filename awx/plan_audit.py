@@ -582,6 +582,7 @@ def check_dives(ctx, corridors, show_all=False):
     standing = board_rules.standing_holes(ctx)
     n_cut = len(board_rules.cutouts(ctx.pcb))
     cuts = [(r_[0], r_[1], r_[3], r_[4]) for r_ in _keepout_rows(ctx.pcb, cfg.layers)[-n_cut:]] if n_cut else []
+    rims = [[tuple(q_[:2]) for q_ in r_] for r_ in board_rules.outlines(ctx.pcb)]
     fail = collections.Counter()
     nudge, n_near = NUDGE_FRAC * g, [0]
 
@@ -677,13 +678,16 @@ def check_dives(ctx, corridors, show_all=False):
                              + [(float(keepout_dist(np.array([(x, y)]), P_, H_)[0]),
                                  VR + (CL if c_ is None else c_) + g2 * vo, f'cut-out at {b_[0]:.2f},{b_[1]:.2f}')
                                 for P_, H_, b_, c_ in cuts
-                                if b_[0] - REACH_ < x < b_[2] + REACH_ and b_[1] - REACH_ < y < b_[3] + REACH_],
+                                if b_[0] - REACH_ < x < b_[2] + REACH_ and b_[1] - REACH_ < y < b_[3] + REACH_]
+                             # (...and by the same clearance off the board's own edge)
+                             + [(dseg(x, y, p_, q_), VR + (board_rules.edge_clear(ctx.pcb) or CL) + g2 * vo, 'board edge')
+                                for r_ in rims for p_, q_ in zip(r_, r_[1:] + r_[:1])],
                              key=lambda r: r[0] - r[1], default=(9, 0, ''))
                     if short(st[0], st[1]):
                         hits.append(f'static {st[0]:+.3f}/{st[1]:.3f} ({st[2]})')
                         fail['static'] += 1
-                    # a via keeps a track's grid cells out of its RING (pairs.via_ring: the clearance rounded up to
-                    # whole cells plus a quarter, and as far again as the via stands off its grid point); a pair's
+                    # a via keeps a track's grid cells out of its RING (pairs.via_ring), and here as far again as it stands
+                    # off its grid point; a pair's
                     # centreline by the pair's ring -- the router's pair map is its centreline's
                     # (a site ON the grid is where the router puts it: its barrels' own offsets. A site not yet
                     # placed is charged none: short of the bar by half a step at most, it does not fail -- the snap
