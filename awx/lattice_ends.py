@@ -482,17 +482,30 @@ def lattice_about(R, p, reach):
             for j_ in range(max(0, p[1] - nj_), min(R.nj, p[1] + nj_ + 1))]
 
 
-def near_trim(R, r, face, steps):
+def lane_off(rules, size=None):
+    """(x, y) -> mm: how far off the middle of a new via there, `size` wide, the lanes' route keeps the middle of a lane it draws: its own bar for what
+    it does not move (whole_polish.STATIC), wider than the rule by the router's grid"""
+    import pairs
+    from rules import HUG_OVER
+    trk, clr, grid, size = rules['track'], rules['clearance'] + HUG_OVER, rules.get('grid', 0.025), size or rules['via_size']
+    cfg = types.SimpleNamespace(track_width=trk, clearance=clr, grid_step=grid, via_size=size)
+    return lambda x, y: pairs.svia_reach(cfg, x, y, size) + trk / 2 + clr + grid / 2
+
+
+def near_trim(R, r, face, steps, short=None):
     """route r (route's: its points [(layer, point)], the ball first) with its last `steps` lattice steps taken off
     where its own copper allows: each a step straight back along the face's normal on one layer -- never past its via
-    (an end whose via stands in the ring stands on it), never onto its ball, never from under a pad of its net that hangs there (r['hung']). (its
-    points, the steps taken off)"""
+    (an end whose via stands in the ring stands on it), never onto its ball, never from under a pad of its net that hangs there (r['hung']), and never
+    to where its end would stand nearer another's via than the lanes' route draws a lane (`short` (point) -> mm it is too near there): between two vias
+    a step off it to either side, each as far as the rule asks, that route sees a wall. (its points, the steps taken off)"""
     pts = list(r['pts'])
     nrm = NRMV[face]
     got = 0
     while got < steps and len(pts) >= 3:
         (L1, p1), (L0, p0) = pts[-1], pts[-2]
         if L0 != L1 or (p1[0] - p0[0], p1[1] - p0[1]) != nrm or (L1, p1) in r.get('hung', ()):
+            break
+        if short is not None and short(p0) > max(0.0, short(p1)) + 1e-6:
             break
         pts.pop()
         got += 1

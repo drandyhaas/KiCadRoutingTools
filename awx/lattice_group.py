@@ -3075,6 +3075,15 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
             for net_, pts_ in R.told[2] if R.told is not None and FL.SUPPLY_DRAWN else ():
                 # (the way on from the via of a pad no pour joins)
                 draw({'pts': pts_, 'via': None}, net_)
+            # (every via the field has here, [(its middle, how far off it the lanes' route stays, its net)]: an end is drawn nearer its row by them)
+            net_of_, off_via_ = {key_name(k_): nid[k_] for k_ in lanes}, {}
+            for x_, y_, z_, n_ in ([(v_.x, v_.y, v_.size, v_.net_id) for v_ in Bp.vias] + [(v_['x'], v_['y'], v_['size'], v_['net_id']) for v_ in vias_]
+                                   + [(*R.xy(r_['via']), via_s, net_of_.get(k_, (R.others.get(k_) or (None,))[0])) for k_, r_ in R.routes.items() if r_['via'] is not None]):
+                off_via_[(x_, y_), n_] = FL.lane_off(rules, z_)(x_, y_)
+
+            def short_(p_, n_):
+                """how much nearer than the lanes' route draws one an end of net n_ at p_ stands to another's via"""
+                return max((o_ - math.dist(R.xy(p_), q_) for (q_, m_), o_ in off_via_.items() if m_ != n_), default=-1.0)
             for k in lanes:
                 for e in (0, 1):
                     if pads[k][e].component_ref != ref or (e == 1 and not arr_bus[k[0]]):
@@ -3088,7 +3097,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                         # copper allows. Its copper and its plan's end are the one route drawn here, so every reader
                         # after the hand-over -- the relayer's runs, the layers' bans and separations, the walls --
                         # reads the end as it stands)
-                        tp_ = FL.near_trim(R, r, nr_[0], nr_[3] * R.m)[0]
+                        tp_ = FL.near_trim(R, r, nr_[0], nr_[3] * R.m, lambda p_, n_=nid[k]: short_(p_, n_))[0]
                         if len(tp_) < len(r['pts']):
                             q0_, q1_ = R.xy(r['exit'][1]), R.xy(tp_[-1][1])
                             nearer[(k, e)] = math.hypot(q0_[0] - q1_[0], q0_[1] - q1_[1])

@@ -33,6 +33,7 @@ copper allows:
 """
 import contextlib
 import io
+import math
 import os
 import sys
 import tempfile
@@ -192,6 +193,13 @@ with tempfile.TemporaryDirectory() as td:
     pts, got = FL.near_trim(U1, via_in, 'E', 2)
     check('6. a via one point in, in the ring: the end stands on its via, never past it',
           got == 1 and pts[-1] == (I_, (ie - 1, jb)), (got, pts))
+    off = FL.lane_off(RULES)
+    x_, y_ = U1.xy((ie - 1, jb))
+    for n_, d_, w_ in (('beside two vias as far off as the rule asks, nearer than the lanes\' route draws a lane: not drawn in', RULES['via_size'] / 2 + RULES['clearance'] + RULES['track'] / 2, 0),
+                       ('as far off as that route stays: drawn in', off(x_, y_) + 0.02, 1)):
+        two_ = [(x_, y_ - d_), (x_, y_ + d_)]
+        pts, got = FL.near_trim(U1, straight, 'E', 1, lambda p_: max(off(*q_) - math.dist(U1.xy(p_), q_) for q_ in two_))
+        check(f'6. an end {n_}', got == w_, (got, d_, off(x_, y_)))
     deep = {'pts': [(F_, (col - 2, jb)), (I_, (col - 2, jb)), (I_, (col - 2, jg)), (I_, (col - 1, jg)), (I_, (col, jg)),
                     (I_, (ie - 1, jg)), (I_, (ie, jg))], 'via': (col - 2, jb)}
     pts, got = FL.near_trim(U1, deep, 'E', 2)
@@ -233,7 +241,7 @@ check('8. ...a pair\'s legs keep the rim', 'return None if k in mate or k[0] not
 check('8. ...the search\'s gap rows read every end on the edge, at both arrays',
       'G_, q_ = GAPS[k[0]], FL.ring_xy(R, s_)' in GRP and 'u2_ = GAPS[k[0]].u(FL.ring_xy(R2_, s2_))' in GRP)
 check('8. ...the field draws an end on the stretch in as far as its copper allows',
-      "tp_ = FL.near_trim(R, r, nr_[0], nr_[3] * R.m)[0]" in GRP and "FL.on_stretch(R, r['exit'][1], nr_)" in GRP)
+      "tp_ = FL.near_trim(R, r, nr_[0], nr_[3] * R.m, " in GRP and "FL.on_stretch(R, r['exit'][1], nr_)" in GRP)
 
 # ...and the group's ends found and drawn as the bus step does, on a board made for it: three arrays, U1's one face looking
 # onto both others, U2 across a short gap and U3 across a long one, a bus to each and a pair in U2's
