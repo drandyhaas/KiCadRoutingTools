@@ -623,8 +623,23 @@ def pair_names(names: Sequence[str], admit_all: bool = False) -> Dict[str, Tuple
     return out
 
 
+def marked(pcb) -> List[Tuple[str, str]]:
+    """[(P net, N net)]: two nets one of which is spelled as the other's COMPLEMENT, the same name under a bar or with a hash (CK and ~{CK}, CK0 and CK#0),
+    and which run between THE SAME TWO PARTS. The marks alone say nothing, every signal that is active low has them: so the plain name must be a net too,
+    and the two go the same way (an input and its complement that each go on to a capacitor of their own are no pair here)"""
+    nets = {n.name: n for n in pcb.nets.values() if n.name and n.pads}
+    at = lambda nm: {p.component_ref for p in nets[nm].pads}          # noqa: E731
+    got = {}
+    for nm in sorted(nets):
+        plain = re.sub(r'~\{([^{}]*)\}', r'\1', nm).replace('#', '')
+        if plain != nm and plain in nets and plain not in got and len(at(plain) & at(nm)) > 1:
+            got[plain] = nm
+    return list(got.items())
+
+
 DECLARED = 'CLASS_PAIRS'
-"""The setting that names the pairs the board's project declares by net class (net_queries.board_class_pairs): [[the pair's name, its P net, its N
+"""The setting that names the pairs the board's project declares by net class (net_queries.board_class_pairs) and those spelled as a name and its complement
+(marked): [[the pair's name, its P net, its N
 net, centre to centre in mm or null, a leg's width in mm or null]] as JSON, each net by the whole route's name and by its full one. The bus step reads the project once and supplies
 it to every process (route_bus.class_pairs_setting): a stage's own board is a copy with no project, or the run's."""
 

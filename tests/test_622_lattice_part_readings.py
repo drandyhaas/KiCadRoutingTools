@@ -47,9 +47,15 @@ A LANE ENDS ON A PART ITS BUS GOES TO (awx/braid.py: endpoints), where its net h
 
 16. a resistor's pad on the back straight beneath a connector's long pin is not its end, though it has less copper than the pin;
 17. the witness: nor is a termination's pad beneath a ball, which has more; and with no part named, both are told by their copper alone, as before.
+
+A HOLE WITH NO COPPER is kept off a part's lattice as far as the router keeps a track off its wall (awx/board_rules.py: hole_track_clear), not a clearance alone:
+
+18. beside a socket's locating pegs no point a track's middle may stand on is nearer than that, on any layer: the fab's floor, the board's own rule where it asks more; the
+    next point is a track's.
 """
 import contextlib
 import io
+import math
 import os
 import sys
 import tempfile
@@ -368,6 +374,21 @@ def under(pin, there):
 got = under((0.3, 1.8, 'rect'), (0.6, 0.6)), under((0.4, 0.4, 'circle'), (0.6, 0.6))
 check('16. a lane ends on the connector its bus goes to, not on the resistor beneath the pin', got[0][0] == 'J1', got)
 check('17. the witness: a termination beneath a ball is no end either; with no part named it is told by the copper, as before', got[1] == ['J1', 'J1'] and got[0][1] == 'R9', got)
+
+
+
+def off_pegs(rule):
+    """how far the nearest point of a track, its copper's edge, stands off the pegs' walls, a layer; `rule`: the board's own copper-to-hole rule"""
+    pcb = board(socket('GND'))
+    pcb.__dict__['_board_hole_clear'] = rule
+    R, _got = bus_ways(pcb)
+    pegs = [p for p in pcb.footprints['J1'].pads if p.pad_type == 'np_thru_hole']
+    return [min(math.dist(R.xy(q), (p.global_x, p.global_y)) - p.drill / 2 for q in R.free[L] for p in pegs) - RULES['fan_track'] / 2 for L in LAYERS], max(R.hx, R.hy)
+
+
+got = {rule: off_pegs(rule) for rule in (0.0, 0.3)}
+check('18. a lattice\'s tracks keep off a socket\'s pegs by the fab\'s floor for bare holes, by the board\'s rule where that asks more, and no farther',
+      all(max(0.2, rule) - 1e-6 <= d <= max(0.2, rule) + step for rule, (ds, step) in got.items() for d in ds), {k: ([round(d, 3) for d in ds], step) for k, (ds, step) in got.items()})
 
 print(f'\n{NCHK[0] - len(BAD)} of {NCHK[0]} checks pass')
 sys.exit(1 if BAD else 0)

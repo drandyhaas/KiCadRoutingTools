@@ -9,7 +9,9 @@
 2. a class with one net that has no mate, or a P and an N of two pins, declares none; and names alone declare none;
 3. each has its class's width and gap; the Default class says nothing;
 4. the bus step finds them beside the pairs their names give, by one name each, and not where the setting is not given;
-5. a bus's pairs stand as far apart as their class says, never nearer than the run's own gap.
+5. a bus's pairs stand as far apart as their class says, never nearer than the run's own gap;
+6. two nets spelled as a name and its complement (under a bar, or with a hash) are a pair where both run between the same two parts, class or none; not where they share
+   one part alone, nor where the plain name is no net: an active-low signal is one lane.
 """
 import json
 import os
@@ -87,6 +89,22 @@ check('5. the legs as far apart as the class says, and no nearer than the run\'s
 with awx_settings.given({RU.SETTING: RU.as_setting(at(0.354))}):
     back = RU.supplied()
 check('5. ...and every stage is told', back.pair_space == 0.354 and back.pair_gap == at(0.354).pair_gap, back)
+
+PARTS = {'U1': ['/M/CK', '/M/~{CK}', 'CK0', 'CK#0', 'IN', '~{IN}', '~{CS}', 'WR#'], 'U2': ['/M/CK', '/M/~{CK}', 'CK0', 'CK#0', '~{CS}', 'WR#'], 'C1': ['IN'], 'C2': ['~{IN}']}
+with tempfile.TemporaryDirectory() as d:
+    pcb = os.path.join(d, 'm.kicad_pcb')
+    num = {n: i + 1 for i, n in enumerate(PARTS['U1'])}
+    part = lambda r, k: f'  (footprint "t:R" (layer "F.Cu") (at {5 + 20 * k} 5) (property "Reference" "{r}" (at 0 -4) (layer "F.SilkS"))\n' + '\n'.join(          # noqa: E731
+        f'    (pad "{i}" smd rect (at {i} 0) (size 0.5 0.5) (layers "F.Cu") (net {num[n]} "{n}"))' for i, n in enumerate(PARTS[r])) + ')\n'
+    open(pcb, 'w').write('(kicad_pcb (version 20240108) (generator "test") (layers (0 "F.Cu" signal) (31 "B.Cu" signal)) (net 0 "")\n'
+                         + ''.join(f'  (net {i} "{n}")\n' for n, i in num.items()) + ''.join(part(r, k) for k, r in enumerate(PARTS)) + ')')
+    said = []
+    setting = RB.class_pairs_setting(pcb, said.append)
+with awx_settings.given({PR.DECLARED: setting}):
+    full, short, none = PR.pair_names(list(num)), PR.pair_names([n.split('/')[-1] for n in num]), PR.space_of(list(num))
+check('6. a name and its complement between the same two parts are a pair, by the full names and the short; an input and its complement to two capacitors, and an active-low signal, are none',
+      set(full.values()) == {('/M/CK', '/M/~{CK}'), ('CK0', 'CK#0')} and set(short.values()) == {('CK', '~{CK}'), ('CK0', 'CK#0')} and not (set(full) | set(short)) & set(num) and none is None
+      and len(said) == 1, (full, short, said))
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
 sys.exit(1 if BAD else 0)

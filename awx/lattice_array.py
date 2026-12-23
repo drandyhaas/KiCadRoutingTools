@@ -18,7 +18,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 for _p in (HERE, os.path.join(HERE, '..', 'py_router')):
     if _p not in sys.path:
         sys.path.insert(0, _p)
-from board_rules import pad_more  # noqa: E402  (a pad's own clearance, one reading for the ends and the plan)
+from board_rules import hole_track_clear, pad_more  # noqa: E402  (a pad's own clearance and a bare hole's, one reading for the ends and the plan)
 
 
 _ORTH = ((1, 0), (-1, 0), (0, 1), (0, -1))
@@ -385,7 +385,9 @@ class Array:
         far_ = via / 2 + clr + 0.01
         # (a pad's own clearance above the board's -- a test point's, a part's override -- is kept off another net's
         # copper as check_drc grades it: the pad stands that much nearer every point measured against it)
-        more = {id(p): self._pad_more(p, clr) for p in near}
+        # (...and a hole with no copper -- a connector's locating peg, a mounting hole -- as far as the router keeps a track off its wall)
+        bare_ = hole_track_clear(pcb, clr) - clr
+        more = {id(p): max(self._pad_more(p, clr), bare_ if p.pad_type == 'np_thru_hole' else 0.0) for p in near}
 
         def gap(p, q):
             """the distance from point q to pad p's copper, as the board is graded (pad_gap), less what the pad's own

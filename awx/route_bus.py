@@ -1328,31 +1328,39 @@ def tidy(work):
 
 
 def class_pairs_setting(board, log=None):
-    """THE PAIRS BOARD'S PROJECT DECLARES BY NET CLASS (net_queries.board_class_pairs), as the setting pairs.DECLARED: each named by its P net without the
+    """THE PAIRS BOARD'S PROJECT DECLARES BY NET CLASS (net_queries.board_class_pairs), and those of two nets spelled as a name and its complement between the
+    same two parts (pairs.marked), as the setting pairs.DECLARED: each named by its P net without the
     polarity, no other net's name, its nets by the whole route's name and by their full ones, and how far apart the class puts the two legs, centre
     to centre, and how wide it draws them. '' where it declares none"""
     from kicad_parser import parse_kicad_pcb
     from net_queries import board_class_pairs
     from coherent_nets import net_keys
+    from pairs import marked
     with contextlib.redirect_stdout(sys.stderr):
         pcb = parse_kicad_pcb(board)
     names = [n.name for n in pcb.nets.values() if n.name and n.pads]
     got = board_class_pairs(board, names)
+    legs = {n for g in got for n in (g['p'], g['n'])}
+    more = [(p, n) for p, n in marked(pcb) if p not in legs and n not in legs]
+    if more and log is not None:
+        log('route_bus: pairs spelled as a name and its complement between the same two parts: ' + ', '.join(f'{p} / {n}' for p, n in more))
+    got += [{'p': p, 'n': n, 'class': None, 'width': None, 'gap': None} for p, n in more]
     if not got:
         return ''
     keys, out, by = net_keys(pcb), [], collections.Counter()
     taken = set(names) | set(keys.values())
     for g in got:
-        by[g['class'] + (' (by their names)' if g.get('named') else ''), g['width'], g['gap']] += 1
+        if g['class'] is not None:
+            by[g['class'] + (' (by their names)' if g.get('named') else ''), g['width'], g['gap']] += 1
         space = round(g['width'] + g['gap'], 6) if g['width'] and g['gap'] else None
         for p, n in dict.fromkeys(((keys.get(g['p'], g['p']), keys.get(g['n'], g['n'])), (g['p'], g['n']))):
-            i = next((i for i in range(len(p)) if p[i] in 'Pp+' and p[:i] == n[:i] and p[i] != n[i:i + 1]), None)
+            i = None if g['class'] is None else next((i for i in range(len(p)) if p[i] in 'Pp+' and p[:i] == n[:i] and p[i] != n[i:i + 1]), None)
             base = (p[:i].rstrip('_-.') + p[i + 1:]) if i else p + '~'
             while not base or base in taken:
                 base += '~'
             taken.add(base)
             out.append([base, p, n, space, g['width'] and round(g['width'], 6)])
-    if log is not None:
+    if by and log is not None:
         log('route_bus: pairs the project declares by net class: ' + '; '.join(
             f'{n_} of {c_} (width {w_}, gap {g_})' for (c_, w_, g_), n_ in sorted(by.items(), key=str)))
     return json.dumps(out)
