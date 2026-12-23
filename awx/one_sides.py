@@ -263,7 +263,9 @@ def lane_pads(x, S, bars, lines, legs):
             continue
         ways.sort(key=lambda t: (t[0], sides.index(t[1]), t[2]))
         end = min((0, 1), key=lambda e: float(reach[sides[e]].min()))
-        out.append(OS.Hang(('pad', name), p.net_id, ways, L, at, cast, min(s.pitch for s in S.values()) / 2, *legs[l], end, reach))
+        # (...or by a later step, round what stands there: two vias more than straight, as a ball's way to its pad close by is priced, targets)
+        round_ = {s: FL.STEP_MM * np.maximum(0.0, np.hypot(*(np.array(xy[s]) - at).T) - RE.pad_reach(p)) + 2 * FL.VIA for s in dict.fromkeys(sides)}
+        out.append(OS.Hang(('pad', name), p.net_id, ways, L, at, cast, min(s.pitch for s in S.values()) / 2, *legs[l], end, reach, round_))
     print(f'  ONE SEARCH: pads on the lanes\' own nets, each to hang on its lane: {", ".join(a.key[1] for a in out)}'
           + ('; elsewhere, a way out kept for the steps after: ' + ', '.join(f'{x.pcb.nets[x.nid[l]].name} ({", ".join(p.component_ref for p in ps)})' for l, ps in away.items()) if away else ''),
           flush=True)
@@ -513,6 +515,8 @@ def told(S, search):
         if isinstance(a, OS.On) and w[4] is not None and w[7][0] is S:
             ons.append((a.net, [(S.rows[r], pt(c)) for r, c in w[4]]))
         if isinstance(a, OS.Pad):
+            if isinstance(a, OS.Hang) and w[6] == a.later:
+                continue                # (left to the later steps: nothing of it is drawn)
             _p, s, v, o, to, _bs = a.ways[w[6]]
             if type(a) is OS.Pad and len(w) > 7:
                 # (its first piece, its track along the lattice, its via: where that stands drawn as one more track, of no length)
@@ -621,7 +625,7 @@ def write_back(S, search, names, across={}):
         pts, v = (w[2] if nm == k else w[5]['leg'][0])[e]
         ps = [(S.rows[r], pt(c)) for r, c in pts]
         r = {'cost': w[0], 'pts': ps, 'via': None if v is None else pt(v), 'exit': ps[-1], 'tip': w[5]['tip'],
-             'hung': {(S.rows[r_], pt(c)) for h in search.hang(k) if isinstance(search.others[h], OS.Hang) for s, r_, c in (search.way[h][8],)
+             'hung': {(S.rows[r_], pt(c)) for h in search.hang(k) if isinstance(search.others[h], OS.Hang) and search.way[h][6] != search.others[h].later for s, r_, c in (search.way[h][8],)
                       if s is S and search.others[h].leg == (nm != k)}}
         if e == 1 and w[5]['thru'] is not None:
             # (its copper goes on, under the part in front, to that part's near face: the lane's end)
@@ -1359,6 +1363,11 @@ def search_group(xs, told=None):
     for x_ in xs:
         x_.Bs[0].loose = [a.key[1] for a in hangs if a.lane in x_.legs and search[0].way.get(a.key) is None] \
             + [l for l in x.src_of if x_ is xs[0] and search[0].way.get(of[l]) is None]          # (a net between two parts with no way: nobody's lane)
+        x_.Bs[0].later = [round((w[0] - 2 * FL.VIA) / FL.STEP_MM, 3) for a in hangs if a.lane in x_.legs and a.at is not None for w in (search[0].way.get(a.key),)
+                          if w is not None and w[6] == a.later]
+    late = [a.key[1] for a in hangs if a.at is not None and search[0].way.get(a.key) is not None and search[0].way[a.key][6] == a.later]
+    if late:
+        print(f'  ONE SEARCH: pads on the lanes\' own nets left to the later steps, round what stands there: {", ".join(late)}', flush=True)
     global LAST
     LAST = search[0]
     return ok
@@ -1868,6 +1877,9 @@ def worth(x, nid=None, count=None, lines=None):
         vias += sum(t[5] is not None for t in hung)
         mm += sum(float(np.hypot(*np.subtract(t[3], t[4]))) for t in hung) + sum((len(pts) - 1) * R.h / R.m for net, pts in (R.told[2] if hung else ()) if net in {t[1] for t in hung})
     bad += sum(len(getattr(B, 'loose', ())) for B in x.Bs)
+    # (the pads of the lanes' nets left to the later steps: two vias each, and how far off their lane they stand)
+    late = [d for B in x.Bs for d in getattr(B, 'later', ())]
+    vias, mm = vias + 2 * FL.VIA * len(late), mm + sum(late)
     out = [(p, q) for i, p in enumerate(L) for q in L[i + 1:] if p[3] & q[3] and (p[1] - q[1]) * (p[2] - q[2]) < 0]
     clash = [OS.Gap.clash(p[2:], q[2:]) for p, q in out]
     bad += sum(clash)

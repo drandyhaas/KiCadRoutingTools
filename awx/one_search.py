@@ -1452,6 +1452,8 @@ class Search(Parties, Pairs, Buses):
                 + g.placed(L, (La, Lb), a, b)
         a = self.others[k]
         if isinstance(a, Hang):
+            if a.at is not None and w[6] == a.later:
+                return float(a.round[w[8][0]][w[8][2]])
             return a.ways[w[6]][0] + (self.VIA if w[2] is not None else 0.0) \
                 + (self.walked(w[7][0], w[7][1][::-1], ()) if w[7] is not None else 0.0)         # (from the lane on, as it was found: no step leads in from the rim)
         if isinstance(a, Pad):

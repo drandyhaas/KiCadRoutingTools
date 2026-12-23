@@ -505,6 +505,8 @@ check('15. a drilled pad is one elsewhere, however near; its lane pays what a la
       'CE.1' not in again_ and abs(float(again_['B0_0'].reach[S['U1']].min()) - 0.25) < 1e-9 and off_[0] > 2.0, (sorted(again_), off_))
 s14 = OS.Search(list(S.values()), [lane], {'a': types.SimpleNamespace(bus=0, room=None, passing=None)}, ['a'], log=lambda *a, **k: None, pads=[h, tp, o])
 s14.pen, s14.cu = True, {}
+# (left to the later steps, the last way it has: too dear here, asked below)
+near14, h.round = h.round, {s: v + 50.0 for s, v in h.round.items()}
 got = {}
 for what, v in (('flat', None), ('by a via', line_[2][1])):
     s14.set_('a', (0.0, ('F.Cu', 'F.Cu'), ((line_, v), ([(0, S['J1'].nj * 3 + 3)], None)), None, (0, 0), {'thru': None, 'via': {}, 'on': ('F.Cu',)}))
@@ -539,6 +541,21 @@ for what, v in (('flat', None), ('by a via', line_[2][1])):
             s14.off(o.key)
     for k in (h.key, 'a'):
         s14.off(k)
+h.round = near14
+s14.set_('a', (0.0, ('F.Cu', 'F.Cu'), ((line_, None), ([(0, S['J1'].nj * 3 + 3)], None)), None, (0, 0), {'thru': None, 'via': {}, 'on': ('F.Cu',)}))
+h.H[:h.later] += 90.0                 # (every track of its own fought over)
+w = s14.ask(h.key)
+s14.set_(h.key, w)
+gap_ = min(math.dist(h.at, S['U1'].xy(c)) for s_, q in s14.cu['a'][0] if s_ is S['U1'] for _r, c in q[0]) - FL.RE.pad_reach(num_of['C7', '1'])
+R.told = SI.told(S['U1'], s14)
+check('17. a pad all of whose tracks are fought over is left to the later steps: two vias more than straight from the lane\'s nearest copper', w[6] == h.later and w[2] is None
+      and abs(w[0] - 2 * FL.VIA - FL.STEP_MM * gap_) < 1e-6 and abs(s14.own(h.key) - w[0]) < 1e-9, (w, gap_))
+check('17. ...no copper of it in the search, none drawn, no place kept for it', s14.cu[h.key][0] == [] and s14.drawn(h.key, w) == [] and not [q for q in R.told[1] if q[0] == 'C7.1']
+      and not SI.held(S['U1'], s14)[0], (s14.cu[h.key], R.told[1]))
+s14.off('a')
+check('17. ...and with its lane it goes', s14.adrift(h.key))
+s14.off(h.key)
+h.H[:] = 0.0
 check('15. ...drawn as copper of its net from the lane to the rim, not as a pad\'s', away[0][:2] == ([], None) and away[1][:2] == ([], (True, True)) and away[1][2] > 0, away)
 check('14. one on the lane\'s own layer hangs on its track, and is drawn with no via', same == (None, [None]), same)
 check('14. on the other face it has a via of its own to a lane that has none, and none to one that has; drawn it is joined to the lane\'s pin; without its track, '

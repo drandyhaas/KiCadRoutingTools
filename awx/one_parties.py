@@ -87,15 +87,25 @@ class Hang(Pad):
     on whatever of the lane's copper is cheapest as that stands: its via, its track, or by a via of its own its track on another layer. `ways`: a straight track
     to each point of the lane's two sides that it sees, a via's place or not; `reach` {side: [c] what that track costs, SHUT where it sees none}.
     THE LANE PAYS for where it leaves the pad: at its end `end`, the one nearer the pad, its way is asked for with the pad's track to it (Side.reach_by). So it
-    brings its via to the pad, or passes it, where that is cheap; the pad comes after it, and has what is cheapest then"""
-    __slots__ = ('lane', 'leg', 'end', 'reach', 'index')
+    brings its via to the pad, or passes it, where that is cheap; the pad comes after it, and has what is cheapest then.
+    OR IT IS LEFT TO THE LATER STEPS, which go round what stands there: `round` {side: [c] what that costs from the lane's copper on c}, as `ways`' entry number `later`,
+    no copper of the search's. A row of pads close together sees its lanes by straight tracks across one another: with none but those, one of them always waited,
+    and whoever is asked when all are laid was never asked"""
+    __slots__ = ('lane', 'leg', 'end', 'reach', 'index', 'round', 'later')
 
-    def __init__(self, key, net, ways, layer, at, cast, step, lane, leg, end, reach):
+    def __init__(self, key, net, ways, layer, at, cast, step, lane, leg, end, reach, round_=None):
         super().__init__(key, net, ways, layer, at, cast, step)
         self.lane, self.leg, self.end, self.reach = lane, leg, end, reach
         self.index = {s: np.full(s.n, -1) for s in reach}
         for i, w in enumerate(ways):
             self.index[w[1]][w[2]] = i
+        self.round, self.later = round_, None if round_ is None else len(self.ways)
+        if round_ is not None:
+            self.ways = self.ways + [(min(float(v.min()) for v in round_.values()), None, None, None, at, ())]
+            self.H = np.zeros(len(self.ways))
+
+    def copper(self, i, via=True):
+        return [] if i == self.later else super().copper(i, via)
 
 
 class Out(Hang):
@@ -446,7 +456,7 @@ class Parties:
         two parts (one_search.Search.loose)"""
         a = self.others.get(k)
         if isinstance(a, Pad) and a.at is not None:
-            return [(a.layer, [(a.at, a.ways[w[6]][4])])]
+            return [] if isinstance(a, Hang) and w[6] == a.later else [(a.layer, [(a.at, a.ways[w[6]][4])])]
         got = [(L, [(tuple(p), tuple(q)) for p, q in zip(pts, pts[1:])]) for L, pts, *_its in self.loose(k, w)]
         return [(L, ls) for L, ls in got if ls]
 
@@ -552,12 +562,15 @@ class Parties:
             if a.layer in s.row and s.row[a.layer] < s.nl:
                 out[s.row[a.layer]] = near
             out = np.minimum(out, np.where(s.place(a.net), near + V + self.VIA, SHUT))
+            if a.later is not None:
+                out = np.minimum(out, a.round[s])
         out = np.minimum(out + T.reshape(s.nl, s.n) + (s.Pt[:s.nl * s.n].reshape(s.nl, s.n) if self.pen else 0.0), SHUT)
         return s._relax(out.reshape(s.nl, s.ni, s.nj), T.reshape(s.nl, s.ni, s.nj), slice(None), E, s.undone()).reshape(s.nl, s.n)
 
     def hung(self, k):
         """the cheapest way pad k hangs on its lane as that stands: (price, (), its own via's place or None, the lane, None, None, which straight track, (side, [(row, c)..] from that
-        track's end on to the lane) or None, (side, row, c) where it touches the lane). None: the lane is not laid (`after`), or nothing leads to it"""
+        track's end on to the lane) or None, (side, row, c) where it touches the lane). None: the lane is not laid (`after`), or nothing leads to it.
+        Left to the later steps where that is cheapest (Hang.later): from the lane's copper nearest to it"""
         a, best, cands = self.others[k], None, []
         self.after.pop(k, None)
         if self.way.get(a.lane) is None:
@@ -609,8 +622,13 @@ class Parties:
             (on, T, D, E), (r, c) = maps[s], divmod(c, s.n)
             pts = s.back({int(q): 0.0 for q in np.flatnonzero(on[r] == 0.0)}, D[r], r, T, E, c)[::-1]
             return x, (), None, a.lane, None, None, int(a.index[s][r, c]), (s, pts) if len(pts) > 1 else None, (s, *pts[-1])
+        late = (SHUT,)
+        if a.later is not None:
+            on = [(float(a.round[s][c]), s.name, r, c, s) for s, (tr, v, net, *_h) in cu if net == a.net and s in a.round
+                  for r, c in [q for q in tr if q[0] < s.nl] + ([(0, v)] if v is not None else [])]
+            late = min(on, key=lambda t: t[:4], default=late)
         for x, _n, c, mine, s in sorted(cands, key=lambda t: t[:4]):
-            if best is not None and x >= best[0]:
+            if x >= late[0] or best is not None and x >= best[0]:
                 break
             i = int(a.index[s][c])
             x += float(a.H[i])
@@ -623,6 +641,9 @@ class Parties:
             x += self.to_put_off(f)
             if best is None or x < best[0] - 1e-12:
                 best = x, s, c, mine, i
+        if late[0] < (NONE if best is None else best[0]):
+            x, _n, r, c, s = late
+            return x, (), None, a.lane, None, None, a.later, None, (s, r, c)
         if best is None:
             return None
         x, s, c, mine, i = best

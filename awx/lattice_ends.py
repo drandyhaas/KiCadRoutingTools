@@ -1694,7 +1694,7 @@ def state(R):
     """the array's whole state, to go back to (restore) -- and the pairs it leaves coupled, and the balls let out on their own
     layer (let_out)"""
     return (dict(R.routes), {L: dict(o) for L, o in R.occ.items()}, dict(R.vias), dict(R.resv.match), (_HERE, R.ver),
-            dict(R.coupled), dict(R.let), R.told, getattr(R, 'ways', None), getattr(R, 'loose', ()))
+            dict(R.coupled), dict(R.let), R.told, getattr(R, 'ways', None), getattr(R, 'loose', ()), getattr(R, 'later', ()))
 
 
 def let_out(R, let):
@@ -1731,6 +1731,8 @@ def restore(R, sn):
         R.ways = sn[8]          # (the source's: every party's way, for a search that goes on from them)
     if len(sn) > 9:
         R.loose = sn[9]         # (the pads that hang on nothing, of the bus that ends here: one_sides.worth counts them)
+    if len(sn) > 10:
+        R.later = sn[10]        # (...and how far off their lanes those stand that are left to the later steps)
     R.lat.back(R.ver)
 
 
