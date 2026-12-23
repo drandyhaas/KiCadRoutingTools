@@ -35,6 +35,7 @@ for _p in (HERE, os.path.join(HERE, '..', 'py_router')):
 import lattice_array as RE  # noqa: E402
 import lattice_ends as FL  # noqa: E402
 import part_rows as PT  # noqa: E402
+import route_layers  # noqa: E402
 from lattice_ends import ORTH, DIAG  # noqa: E402
 
 WHY, LANE, BERTH = False, '', ''        # (a reader's: each state's defects; one lane's ways; one pad's ends -- by name)
@@ -742,7 +743,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
         u_ = acr[(g_, 0 if start in (1, 2) else 1)]
         return (bus_of[k], -u_ if start == 2 else u_, g_, k)
     zones = getattr(Bp, 'zones', []) or []
-    plane_nets = {z.net_id for z in zones}
+    plane_nets = route_layers.poured_nets(Bp)
     cu_ = list(Bp.board_info.copper_layers)
     zl = {z.layer for z in zones if z.layer not in (cu_[0], cu_[-1])}     # (an INNER layer with a pour is a plane)
     cen = lambda ref: tuple((min(g) + max(g)) / 2 for g in zip(*[(p.global_x, p.global_y) for p in Bp.footprints[ref].pads]))

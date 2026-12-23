@@ -74,6 +74,13 @@ def plane_kinds(pcb, names=None):
     return out
 
 
+def poured_nets(pcb):
+    """{net id} of the nets a via joins to their pour: one of its pours lies on a plane's layer. A pour on the signal layers alone is a fill round the
+    routing there: the lanes run through it, and what is left of it beside a via is joined to nothing"""
+    kinds = plane_kinds(pcb, pcb.board_info.copper_layers)
+    return {z.net_id for z in getattr(pcb, 'zones', None) or [] if kinds.get(z.layer, '-') != '-'}
+
+
 def inner_signal(kinds):
     """`kinds` (plane_kinds) has an INNER routing layer that carries no plane: a lane kept off a plane has an inner
     layer to run on. Where it has none -- every inner layer a plane's -- the planes are the board's only inner routing,

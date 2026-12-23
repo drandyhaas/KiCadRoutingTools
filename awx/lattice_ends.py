@@ -28,6 +28,7 @@ for _p in (HERE, os.path.join(HERE, '..', 'py_router')):
 import lattice_array as RE  # noqa: E402
 import change_places  # noqa: E402
 import numpy as np  # noqa: E402
+import route_layers  # noqa: E402
 sys.path.insert(0, os.path.abspath(os.path.join(HERE, '..', 'rust_router')))
 try:                     # an array's live state as arrays, in Rust: one lane's way out (route), the gate's readings (settle)
     from grid_router import LatticeState as _LatticeState  # noqa: E402
@@ -3073,7 +3074,7 @@ def solve_pair(cap, Bp, rules, layers, passes=6, ban=None, start=0, laid=None, f
     def arr(l_, k):
         return dst_of[l_] if k else A
     zones = getattr(pcb, 'zones', []) or []
-    plane_nets = {z.net_id for z in zones}
+    plane_nets = route_layers.poured_nets(pcb)
     # (the planes step's pours, read as the chain reads them: an INNER layer with a pour is a plane, kept off; a
     # pour on an outer layer is a fill round the routing there, and the layer is the lanes' as any other)
     cu_ = list(pcb.board_info.copper_layers)

@@ -304,13 +304,13 @@ def walks(x, S, a, copper):
 
 
 def tie_net(x, S, n, pads):
-    """{side: OS.Tie} of net `n`, which no pour joins: on every side of an array where two of its parties stand, balls and pads of other parts (`pads`) -- or a ball
-    alone with no pad close by to go to --, its balls told so"""
+    """{side: OS.Tie} of net `n`, which no pour joins: on every side of an array where two of its parties stand, balls and pads of other parts (`pads`), its balls
+    told so. (One alone has nobody to hang on: its via first, and the way on from there when the lanes stand)"""
     out = {}
     for s in S.values():
         balls = [a for a in s.agents if a.net == n]
         its = {a.key[1] for a in pads if isinstance(a, OS.Pad) and a.net == n and any(w[1] is s for w in a.ways)}
-        if s.joins or not balls or len(balls) + len(its) < 2 and balls[0].goal is not None:
+        if s.joins or not balls or len(balls) + len(its) < 2:
             continue
         R, at = s.R, {a.key[1] for a in balls}
         q = np.array([(p.global_x, p.global_y) for p in x.pcb.nets[n].pads if not (p.component_ref == R.ref and R.ball.get(p.pad_number) in at)
