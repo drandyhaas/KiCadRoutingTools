@@ -864,11 +864,15 @@ def route_single_ended_nets(
         # streams them live).
         _plan_res = _planned.pop(net_id, None)
         if _plan_res is not None:
-            # (the plan was made before the run began: taken only while its copper still clears the board)
+            # (the plan was made before the run began: taken only while its copper still clears the board, a shortfall
+            # as KiCad grades one. Held to the nanometre, a route that began on its net's own stub was thrown out for
+            # the stub's neighbour, a few nanometres nearer than the clearance on the board it was handed, and what was
+            # searched in its place took the ground of the next)
+            from net_queries import KICAD_DRC_EPSILON_MM
             from rip_restore import _copper_conflicts
             _why = None
             if _copper_conflicts(pcb_data, config, {net_id}, _plan_res['new_segments'], _plan_res['new_vias'],
-                                 tol=1e-6):
+                                 tol=KICAD_DRC_EPSILON_MM):
                 _why = 'its copper no longer clears the board'
             else:
                 from check_connected import check_net_connectivity as _cnc

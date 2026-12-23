@@ -19,11 +19,14 @@ copper layers but where said, and the plan is the route step's own, run in this 
    holds the run's own via has the run's. Where the run may lay none smaller (--escalation off) the net has no way.
 6. TWO TAPS OF ONE NET SHARE THEIR WAY: two pins of a poured net side by side, a wall round them with one opening a
    track wide: both have copper to the pour, through one via, where two ways a pitch apart have no room.
-7. A SUPPLY PAD WITH NONE OF ITS POUR'S GROUND NEAR IT has a way to it further off."""
+7. A SUPPLY PAD WITH NONE OF ITS POUR'S GROUND NEAR IT has a way to it further off.
+8. THE PLAN'S ROUTE IS TAKEN AT ITS TURN where it stands nearer another's copper by less than KiCad grades (route.py whole):
+   it ends on its net's pad, which the board has 0.1 um nearer another's track than the clearance."""
 import contextlib
 import io
 import math
 import os
+import subprocess
 import sys
 import tempfile
 
@@ -225,6 +228,17 @@ def main():
         d = [round(math.hypot(v.x - 10, v.y - 10), 2) for v in t['new_vias']] if t else []
         check('7. a supply pad with no ground of its pour within a millimetre: a way to it further off', len(d) == 1 and d[0] <= 5.0,
               f'its via {d} mm off')
+        # 8. K1 a track wide, off the grid; a track of Y's between two of its pads 0.2999 mm from its middle
+        write(b, [smd('K1', 'K', 6, 8.04, TRACK, TRACK), smd('K2', 'K', 14, 4), smd('Y1', 'Y', 4, 8.3399), smd('Y2', 'Y', 4, 14),
+                  smd('Y3', 'Y', 8, 8.3399, TRACK, TRACK)], [],
+              tracks=[('Y', 'F.Cu', 4.0, 8.3399, 8.0, 8.3399, TRACK)])
+        r = subprocess.run([sys.executable, '-X', 'utf8', os.path.join(ROOT, 'py_router', 'route.py'), b, b[:-10] + '_o.kicad_pcb',
+                            '--nets', 'K', 'Y', '--track-width', str(TRACK), '--clearance', str(CLEAR), '--via-size', '0.5',
+                            '--via-drill', '0.3', '--grid-step', '0.1'], capture_output=True, text=True,
+                           env=dict(os.environ, KICAD_PLAN_TOGETHER='1', KICAD_PLAN_TAPS='1', KICAD_PLAN_TAPS_CUT='3'))
+        took = [ln.strip() for ln in r.stdout.splitlines() if 'Routed by the plan' in ln or 'Plan not taken' in ln or ln.startswith('Plan: ')]
+        check('8. a planned route a tenth of a micron nearer its pad\'s neighbour than the clearance: taken', r.returncode == 0
+              and sum('Routed by the plan' in ln for ln in took) == 2 and not any('not taken' in ln for ln in took), '; '.join(took)[:300])
     print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
     return 1 if BAD else 0
 
