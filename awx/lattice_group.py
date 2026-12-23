@@ -118,6 +118,7 @@ START_NAMES = ('by name', 'by place across the trunk at the source', 'the same, 
                'by place across the trunk at the destination', 'by rivers')
 STARTS = len(START_NAMES)
 STARTS_AT_ONCE = 4      # the starts searched side by side, each in a process of its own (a step's cap of four)
+OPEN_JOIN = 2 * FL.VIA  # what a piece of a pour the field cuts off is worth in vias: a join the later steps find, two vias and a track (one_parties.Parties.join_later)
 WALL_ROUNDS = 5         # the field laid again at most this often for the pads it walls in
 FULL_AGAIN = 1          # ...of those, searched again from every start at most this often (a round laid again where it
                         # walls left more that must not be)
@@ -395,7 +396,9 @@ def solve(cap_dir, board, out, passes=4, below=False):
     the field is drawn again from the same lanes and asked again, and the move stands only where it frees the ball
     and names nothing new. Laid again for it as for a pad, one ball's lesson moved the buses' ends: the loops and the
     routes after them ran on another field, slower, and nets the field as first laid had routed shipped open. Only a
-    ball no such move answers has a pad's lesson, the field laid again where it walls"""
+    ball no such move answers has a pad's lesson, the field laid again where it walls. AN ISLAND THE ONE SEARCH'S FIELD CUTS, with a lesson or without, is no walled pad: each
+    piece cut off is a join left to the later steps, at the price of any it leaves them (OPEN_JOIN), and the field is laid again for it while that gains.
+    Counted as a walled pad where a lesson was left and as nothing where none was, it had a field of 124 vias and 8 crossings laid for one of 108 and none"""
     import contextlib
     import io
     import group_ends as ge
@@ -406,17 +409,17 @@ def solve(cap_dir, board, out, passes=4, below=False):
     fld = os.path.join(out, 'shared_field.kicad_pcb')
 
     def walls(Bp_, refs_, bus_):
-        """(field_walls of the field as written, {a ringed ball's or a cut island's key: its lessons in turn}) -- a
+        """(field_walls of the field as written, {a ringed ball's or a cut island's key: its lessons in turn}, {a cut island's: how many pieces more}) -- a
         supply pin of the group's row parts (group.json's 'rows') the field leaves no way named, the ends keeping the
         place in it already (field_walls' `rows`)"""
-        more_ = {}
+        more_, apart_ = {}, {}
         try:
             rows_ = json.load(open(os.path.join(out, 'group.json'))).get('rows') or []
         except (OSError, ValueError):
             rows_ = []
         with contextlib.redirect_stdout(io.StringIO()):
-            got_ = ge.field_walls(Bp_, board, fld, sorted(refs_), bus_, every=more_, rows=rows_)
-        return got_, more_
+            got_ = ge.field_walls(Bp_, board, fld, sorted(refs_), bus_, every=more_, rows=rows_, apart=apart_)
+        return got_, more_, apart_
 
     def bad_of(c_):
         # (WHAT A ROUND LEAVES THAT MUST NOT BE, first of all a bus net with no end: the step's exit is decided on that
@@ -426,11 +429,11 @@ def solve(cap_dir, board, out, passes=4, below=False):
         return (bool(c_['rc']), c_['w'][0])
 
     def key_of(c_):
-        return bad_of(c_) + (len(c_['walled']) + len(c_['lost']),) + tuple(c_['w'][1:])
+        return bad_of(c_) + (len(c_['walled']) + len(c_['lost']), c_['w'][1] + OPEN_JOIN * sum(c_['apart'].values())) + tuple(c_['w'][2:])
 
     def one(c_):
         # (the field is the one search's: its state holds how the parts' lattices were told)
-        return len(c_['fin'][0]) > 8 and c_['fin'][0][8] is not None
+        return bool(c_['fin'] and c_['fin'][0]) and len(c_['fin'][0]) > 8 and c_['fin'][0][8] is not None
 
     def said_bad(c_):
         return f'{c_["w"][0]}' + (', a bus net with no end' if c_['rc'] else '')
@@ -468,7 +471,7 @@ def solve(cap_dir, board, out, passes=4, below=False):
             rc, Bp, refs, bus_names, s_got, w_got, fin, drw = _solve(cap_dir, board, out, passes, ban, starts=[chosen], far=far)
         chosen = s_got
         t0 = time.time()
-        got, more = walls(Bp, refs, bus_names)
+        got, more, apart = walls(Bp, refs, bus_names)
         # (A BALL THE FIELD RINGS IN, AN ISLAND IT CUTS, each with a lesson: answered where it stands once no pad's
         # lesson is left, answer_in_place -- none of the pads a round is judged by, and no pad's lesson)
         ring = [(k_, n_, more[k_]) for k_, n_, kind_, _w in got if kind_ == 'sites' and k_ in more]
@@ -477,7 +480,10 @@ def solve(cap_dir, board, out, passes=4, below=False):
                'walled': {k_ for k_, _n, kind_, _w in got if k_ not in more and kind_ != 'island'},
                # (the balls the field as drawn leaves no copper of their own -- read back off it, FL.read_back: weighed
                # with the pads it walls in, and named at the end)
-               'lost': {f'{r_}.{n_}' for r_, n_ in drw[3]}}
+               'lost': {f'{r_}.{n_}' for r_, n_ in drw[3]},
+               'apart': apart}
+        if not one(cur):
+            cur['apart'] = {}
         rounds.append(cur)
         if not full and bad_of(cur) > bad_of(prev):
             # (THE ROUND LEFT MORE THAT MUST NOT BE -- a bus net with no end, a lane with no way out, a pair apart --
@@ -527,7 +533,7 @@ def solve(cap_dir, board, out, passes=4, below=False):
             # (...by the one search whole: the drops of its balls go on from there, and a via moved under them stood on another's way on; the places go
             # back to the pour in the same queue, from the field as it stands)
             left_ = [k_ for k_, *_r in ring] if one(cur) else answer_in_place(cur, fld, walls)
-            cur['walled'] |= set(left_)
+            cur['walled'] |= set(left_) - set(cur['apart'])
             for key_, net_, kind_, what_ in cur['got']:
                 if key_ in left_ and kind_ == 'sites':
                     new.update({(round(x_, 3), round(y_, 3)): by_name.get(net_, 0) for x_, y_ in what_
@@ -548,7 +554,8 @@ def solve(cap_dir, board, out, passes=4, below=False):
         # answers moved, or those answers asked of it now)
         print(f'  the field worth the most is round {best["rnd"]}\'s ({said_bad(best)} that must not be'
               + ('' if best['rc'] else ', every bus net with its ends')
-              + f', {len(best["walled"])} pad(s) walled in: {", ".join(sorted(best["walled"])) or "none"}) -- laid as it stood', flush=True)
+              + f', {len(best["walled"])} pad(s) walled in: {", ".join(sorted(best["walled"])) or "none"}'
+              + (f', cut: {", ".join(sorted(best["apart"]))}' if best['apart'] else '') + ') -- laid as it stood', flush=True)
         got_ = _solve(cap_dir, board, out, passes, best['ban'], starts=[best['start']], laid=best['fin'], far=best['far'])
         rc, best['draw'] = got_[0], got_[7]
         if best['moved']:

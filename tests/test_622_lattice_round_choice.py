@@ -20,7 +20,9 @@ loop's own decisions are tested.
      though it leaves no more else that must not be;
   4. rounds that all give every net its ends, or all leave one without, rank as before: what must not be, then the
      items walled in, then their worth;
-  5. the starts beyond the first four are searched only where none of the four laid everything (_measure_starts, its processes standing in).
+  5. an island the one search's field cuts counts as a join left to the later steps, two vias a piece, with a lesson or without: a round that gains less is
+     not laid, and is the last;
+  6. the starts beyond the first four are searched only where none of the four laid everything (_measure_starts, its processes standing in).
 
     python3 tests/test_622_lattice_round_choice.py
 """
@@ -60,10 +62,17 @@ def ring(key):
     return (key, 'N', 'sites', [(1.0 + len(key), 2.0)])
 
 
-def run(script):
+def cut(key, sites=((1.0, 2.0),)):
+    """a pour's island the field cuts, `sites` ruled out its lesson, or none"""
+    return (key, 'N', 'sites', list(sites)) if sites else (key, 'N', 'island', 'none joins it')
+
+
+def run(script, one=False):
     """solve() over SCRIPT -- [{'rc': 0 or 1, 'w': its worth, 'walls': [items], 'full': laid from a search from every
     start}] in the order the loop lays them -- with every ring's in-place answer failing. Returns (the exit, the
-    round laid at the end -- its index in SCRIPT --, the searches from every start asked for, the console)"""
+    round laid at the end -- its index in SCRIPT --, the searches from every start asked for, the console). `one`: the fields are the one search's; a round's 'apart'
+    {island: how many pieces more}"""
+    fin = lambda i: ((*[None] * 8, i),) if one else ('round', i)            # noqa: E731
     state = {'i': -1, 'searches': 0, 'laid': None}
     out = tempfile.mkdtemp()
     drw = (None, None, {}, [])
@@ -75,10 +84,10 @@ def run(script):
 
     def solve_stub(cap_dir, board, out_, passes, ban, starts=None, laid=None, far=(), prev=None, **kw):
         FL.CARRIED[0] = None
-        if isinstance(laid, tuple) and laid[0] == 'round':
+        if isinstance(laid, tuple) and laid[0] != 'kept':
             # (the round worth the most, laid again as it stood)
-            r_ = script[laid[1]]
-            state['laid'] = laid[1]
+            state['laid'] = laid[0][8] if one else laid[1]
+            r_ = script[state['laid']]
         else:
             state['i'] += 1
             r_ = script[state['i']]
@@ -86,7 +95,7 @@ def run(script):
                 raise AssertionError(f'round {state["i"]}: laid {"from a search" if laid else "again"}, scripted otherwise')
             state['laid'] = state['i']
         write_group(r_['rc'])
-        return r_['rc'], bp, ['A'], ['n1'], 0, list(r_['w']), ('round', state['laid']), drw
+        return r_['rc'], bp, ['A'], ['n1'], 0, list(r_['w']), fin(state['laid']), drw
 
     def measure_stub(cap_dir, board, out_, passes, ban, far=()):
         state['searches'] += 1
@@ -95,7 +104,8 @@ def run(script):
         r_ = script[state['i'] + 1]
         return {0: list(r_['w'])}, {0: ('kept',)}
 
-    def walls_stub(bp_, board, fld, refs, bus, every=None, rows=None):
+    def walls_stub(bp_, board, fld, refs, bus, every=None, rows=None, apart=None):
+        apart.update(script[state['i']].get('apart', {}))
         got = list(script[state['i']]['walls'])
         for key_, _n, kind_, what_ in got:
             if kind_ == 'sites':
@@ -172,7 +182,25 @@ rc, laid, searches, _t = run(script5)
 check('4. every round leaving a net without: the fewest items walled in, then the worth -- as before',
       laid == 2 and rc == ge.NO_ROOM, (laid, rc))
 
-# 5. the starts searched, four at once
+# 5. an island the one search's field cuts is worth a join left to the later steps, two vias a piece, with a lesson or without; the field is laid again for it while that gains
+def field(w, apart=(), walls=(), full=False):
+    return {'full': full, 'rc': 0, 'w': w, 'walls': list(walls), 'apart': dict(apart)}
+
+
+rc, laid, searches, text = run([field((0, 108.0, 0, 0.0), {'P@1': 1}, [cut('P@1')], True), field((0, 120.0, 8, 0.0), {}, [])], one=True)
+check('5. twelve vias are not paid for one island whole', laid == 0 and rc == 0, (laid, rc, text[-300:]))
+rc, laid, searches, text = run([field((0, 108.0, 0, 0.0), {'P@1': 1}, [cut('P@1')], True), field((0, 109.0, 0, 0.0), {}, [])], one=True)
+check('5. ...one is', laid == 1 and rc == 0, (laid, rc, text[-300:]))
+rc, laid, searches, text = run([field((0, 108.0, 0, 0.0), {'P@1': 1}, [cut('P@1')], True), field((0, 108.0, 1, 0.0), {'P@1': 1}, [cut('P@1', ((3.0, 4.0),))])], one=True)
+check('5. ...a round that gains nothing is the last, with a lesson left or not', laid == 0 and rc == 0 and 'round 3' not in text, (laid, rc, text[-300:]))
+rc, laid, searches, text = run([field((0, 108.0, 0, 0.0), {'P@1': 1}, [cut('P@1')], True), field((0, 107.0, 0, 0.0), {'P@1': 1}, [cut('P@1', ())])], one=True)
+check('5. ...one cut with no lesson counts as one cut', laid == 1 and rc == 0, (laid, rc, text[-300:]))
+rc, laid, searches, text = run([field((0, 108.0, 0, 0.0), {'P@1': 1}, [cut('P@1')], True), field((0, 107.0, 0, 0.0), {'P@1': 1, 'P@2': 2}, [cut('P@1', ()), cut('P@2', ())])], one=True)
+check('5. ...and each piece as one', laid == 0 and rc == 0, (laid, rc, text[-300:]))
+rc, laid, searches, text = run([field((0, 108.0, 0, 0.0), {}, [pad('P1.1')], True), field((0, 120.0, 0, 0.0), {'P@1': 1}, [cut('P@1', ())])], one=True)
+check('5. ...a pad walled in outweighs both, as before', laid == 1 and rc == 0, (laid, rc, text[-300:]))
+
+# 6. the starts searched, four at once
 import pickle  # noqa: E402
 import subprocess  # noqa: E402
 
@@ -202,9 +230,9 @@ def starts(worth):
 
 whole, not_ = (0, 50.0, 0, 1.0), (1, 40.0, 0, 1.0)
 got = starts([not_, whole, not_, not_, whole])
-check('5. one of the first four whole: the fifth is not searched', got[:2] == ([0, 1, 2, 3], [0, 1, 2, 3]) and got[2][1] == 'state 1', got)
+check('6. one of the first four whole: the fifth is not searched', got[:2] == ([0, 1, 2, 3], [0, 1, 2, 3]) and got[2][1] == 'state 1', got)
 got = starts([not_, not_, not_, not_, whole])
-check('5. none of them whole: it is', got[:2] == ([0, 1, 2, 3, 4], [0, 1, 2, 3, 4]) and got[2][4] == 'state 4', got)
+check('6. none of them whole: it is', got[:2] == ([0, 1, 2, 3, 4], [0, 1, 2, 3, 4]) and got[2][4] == 'state 4', got)
 
 print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
 if BAD:

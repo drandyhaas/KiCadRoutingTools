@@ -2158,7 +2158,7 @@ def shut_by_escapes(f, pad, sets, refs, held, walls, rung, reach):
     return not any(_left_to_route(f, pad, at, refs, held, walls, rung, reach) for at in sets)
 
 
-def field_walls(bare, bare_path, field, refs, bus, every=None, rows=()):
+def field_walls(bare, bare_path, field, refs, bus, every=None, rows=(), apart=None):
     """THE PADS THE FIELD WALLS IN, and each one's lesson: the pads later routes must reach beside the arrays `refs`
     and beneath them (route_bus._cage_pads -- a decoupling capacitor's, a test point's) that the step's own cage test
     (route_bus._caged, at the fab ladder's finest rung) finds walled in on the laid `field` and free on the bare board
@@ -2178,7 +2178,7 @@ def field_walls(bare, bare_path, field, refs, bus, every=None, rows=()):
     (island_cuts).
     `every` (a dict, filled): for each ball of an array and each island so named, its key -> EVERY such lesson in the
     order they are asked, the first the one `what` gives -- the least sets of vias whose moving frees it, as they
-    are wanted (the lattice's local answer moves a few vias and asks the field again: lattice_group.solve).
+    are wanted (the lattice's local answer moves a few vias and asks the field again: lattice_group.solve). `apart`: island_cuts'.
     [(the pad 'REF.PAD', its net, kind, what)]"""
     import itertools
     import route_bus as rb
@@ -2293,13 +2293,13 @@ def field_walls(bare, bare_path, field, refs, bus, every=None, rows=()):
         why = f'no via site its layer reaches at {rung[0]}/{rung[1]}/{rung[2]}, nor a via of its net'
         out.append((k, pad.net_name, 'pin', why + ', its own via\'s place kept by the ends already') if r in rows_
                    else (k, pad.net_name, None, why))
-    cuts = island_cuts(bare, f, bus)
+    cuts = island_cuts(bare, f, bus, apart)
     if every is not None:
         every.update((k, [what]) for k, _n, kind, what in cuts if kind == 'sites')
     return out + cuts
 
 
-def island_cuts(bare, f, bus):
+def island_cuts(bare, f, bus, apart=None):
     """THE SUPPLY ISLANDS THE FIELD'S VIAS CUT IN TWO, and each one's lesson: a rail's island on a split power layer
     (route_bus.supply_islands, read on the bare board `bare`) whose pads -- its balls and its loads inside its outline
     -- the laid field `f` (both parsed) leaves in more pieces of two pads or more, its pour reckoned by the fill model
@@ -2313,7 +2313,8 @@ def island_cuts(bare, f, bus):
     fill and to nothing else; no tap finds it a second way out, and it shipped open.
     Each one's lesson is a pad's: the sites of the fewest of those vias (no bus net's, no locked one; among those whose
     clearance meets two pieces of its fill, one, else WALL_VIAS of the WALL_CANDS meeting the most) whose moving joins
-    it again, left to no other net's via; an island none joins is named ('island').
+    it again, left to no other net's via; an island none joins is named ('island'). `apart` (a dict, filled): for each so named, with a lesson or
+    without, how many pieces more the field leaves it in.
     [(the island 'NET@LAYER', its net, kind, what)]"""
     import plane_fill_model as pfm
     import route_bus as rb
@@ -2359,6 +2360,8 @@ def island_cuts(bare, f, bus):
         gone, n_c = [], 0
         while True:
             now, view = pieces({id(v) for v in gone})
+            if apart is not None and not gone and now > ref:
+                apart[f'{nm}@{L}'] = now - ref
             if now <= ref:
                 break
             # (the vias whose clearance meets two pieces of the fill, those meeting the most first)
