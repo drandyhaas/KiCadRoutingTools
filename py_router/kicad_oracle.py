@@ -305,7 +305,8 @@ _UNCONNECTED_MEMO_CAP = 8
 
 def kicad_unconnected(board_file: str, kicad_cli: str,
                       timeout: int = ORACLE_DRC_TIMEOUT,
-                      timed_out: Optional[set] = None) -> Optional[List[Tuple]]:
+                      timed_out: Optional[set] = None,
+                      again: bool = False) -> Optional[List[Tuple]]:
     """[(net, (x,y,layer|None), (x,y,layer|None)), ...] per kicad-cli DRC
     unconnected item, after a zone refill. None on tool failure.
 
@@ -325,7 +326,7 @@ def kicad_unconnected(board_file: str, kicad_cli: str,
     daisho, paid twice for one answer. Keyed on the file bytes, so the moment
     the oracle rewrites the board between rounds the memo misses and a fresh
     DRC runs; there is no staleness window. refill_islands memoizes the same
-    way for the same reason."""
+    way for the same reason. `again` asks KiCad anew whatever the memo holds."""
     # `if timed_out and` -- truthiness, not `is not None`. The deleted
     # cross-call skip was criticised in this very change for evaluating
     # `_fill_cost_key` as its LEFT operand and parsing the whole board for a
@@ -342,7 +343,7 @@ def kicad_unconnected(board_file: str, kicad_cli: str,
         with open(board_file, 'rb') as _bf:
             _memo_key = (hashlib.sha1(_bf.read()).hexdigest(),
                          kicad_cli, timeout)
-        if _memo_key in _UNCONNECTED_MEMO:
+        if _memo_key in _UNCONNECTED_MEMO and not again:
             return _UNCONNECTED_MEMO[_memo_key]
     except OSError:
         _memo_key = None
@@ -1067,6 +1068,18 @@ def _fold_close_via_hop(route_points, keep_xy, drop_xy):
     return pts, True
 
 
+def _layers_at(route_points, x, y):
+    """The layers of the route's legs that start or end at (x, y), by name.
+    Copper is laid in this order, and what reads the board after it can depend
+    on the order; a set of names has another one in every process."""
+    layers = set()
+    for (x1, y1, l1), (x2, y2, l2) in zip(route_points, route_points[1:]):
+        if (abs(x1 - x) < 1e-6 and abs(y1 - y) < 1e-6) or \
+                (abs(x2 - x) < 1e-6 and abs(y2 - y) < 1e-6):
+            layers |= {l1, l2}
+    return sorted(layers)
+
+
 def clamp_emitted_width(route_points, extra_conn, used_width, nominal_width,
                         pcb_data, net_id, config, ladder=(0.2, 0.4, 0.8)):
     """The widest width <= `used_width` at which the copper ABOUT TO BE WRITTEN
@@ -1507,6 +1520,108 @@ def _end_cluster(clusters, end, containing, tol=0.1):
             if d <= tol and (best is None or d < best[0]):
                 best = (d, k)
     return best[1] if best else None
+
+
+def _link_order(link):
+    """A sort key for links: by net and ends, never by the order a report
+    lists them in (a layer may be None)."""
+    return tuple([link[0]] + [(e[0], e[1], str(e[2]), e[3])
+                              for e in link[1:3]])
+
+
+def _in_one_piece(clusters, a, b) -> bool:
+    """True when kicad-cli's link a|b lies inside one of the net's `clusters`
+    (exact_clusters' list): there is only one, or both ends are items on the
+    same one. A zone end places nothing -- it names the zone and its
+    outline's first corner, never the island."""
+    if len(clusters) < 2:
+        return True
+    if 'zone' in (a[3], b[3]):
+        return False
+    k = _end_cluster(clusters, a, None)
+    return k is not None and k == _end_cluster(clusters, b, None)
+
+
+def union_links(exact, cli, names, clusters):
+    """The round's links from the two sources (#648): kicad-cli's report says
+    WHICH nets are open, the exact source where. Returns (links, dropped,
+    unseen).
+
+    kicad-cli's connectivity is threaded, and its ratsnest has no tie-break:
+    of one unchanged board it names other END POINTS from one call to the
+    next (two touching tracks of one cluster, say), in another order. So
+    none of its ends becomes copper where our clusters show the gap. A link
+    whose ends lie on two of them is a gap `exact` already holds a link for:
+    it has one for every cluster but the primary. What the report's own ends
+    were good for, a second way over the same gap, is `second_ways`'.
+
+    Per net of `names`: KiCad demands nothing -> no link (`dropped` counts
+    ours: the clusters split bonded copper now and then). Else ours, plus the
+    links KiCad reports INSIDE one of our clusters (`unseen`): we show no gap
+    to derive ends from, and the net is open all the same, so these keep
+    KiCad's own ends (the caller asks KiCad again before it believes them).
+    Links on other nets come from both sources; they only say where the
+    debris pass looks."""
+    out = [l for l in exact if l[0] not in names]
+    seen = {(l[0], round(l[1][0], 3), round(l[1][1], 3),
+             round(l[2][0], 3), round(l[2][1], 3)) for l in out}
+    by_net: Dict[str, list] = {}
+    for l in sorted(cli, key=_link_order):
+        if l[0] in names:
+            by_net.setdefault(l[0], []).append(l)
+            continue
+        k = (l[0], round(l[1][0], 3), round(l[1][1], 3),
+             round(l[2][0], 3), round(l[2][1], 3))
+        if k not in seen:
+            seen.add(k)
+            out.append(l)
+    dropped = unseen = 0
+    for net in sorted(names):
+        ours = [l for l in exact if l[0] == net]
+        if net not in by_net:
+            dropped += len(ours)
+            continue
+        blind = [l for l in by_net[net]
+                 if _in_one_piece(clusters.get(net) or [], l[1], l[2])]
+        out += ours + blind
+        unseen += len(blind)
+    return out, dropped, unseen
+
+
+def second_ways(links, clusters) -> Dict[str, list]:
+    """{net: [(P, Q), ...]} for the nets of `links`: one copper point (x, y,
+    layer) of each cluster but the primary, and one of the primary. The link
+    loop tries such a pair after the net's own links, when P and Q still lie
+    on two clusters (`_copper_gap`): an exact link's nearest approach is
+    mostly a point of the fill's edge, exactly the zone clearance from what
+    carved it, and a track started there can graze, where one from the same
+    cluster's pads or vias clears. A cluster of bare fill has none."""
+    out: Dict[str, list] = {}
+    for net in sorted({l[0] for l in links}):
+        cl = clusters.get(net) or []
+        if len(cl) < 2 or not cl[0]['copper_points']:
+            continue
+        ways = [(c['copper_points'][0], cl[0]['copper_points'][0])
+                for c in cl[1:] if c['copper_points']]
+        if ways:
+            out[net] = ways
+    return out
+
+
+def _copper_gap(clusters, p, q, usable=None):
+    """The nearest approach of the COPPER (pads, track ends, vias) of the
+    clusters p and q lie on, as two points (x, y, layer), or None when they
+    are one cluster or have no copper `usable(x, y)` accepts. Points are
+    taken in coordinate order, so equal gaps resolve alike on every run."""
+    from kicad_exact_fill import nearest_pair
+    kp, kq = (_end_cluster(clusters, (*e, 'track'), None) for e in (p, q))
+    if kp is None or kq is None or kp == kq:
+        return None
+    pts = [sorted({c for c in clusters[k]['copper_points']
+                   if usable is None or usable(c[0], c[1])},
+                  key=lambda c: (c[0], c[1], str(c[2]))) for k in (kp, kq)]
+    a, b = nearest_pair(*pts)
+    return None if a is None else (a, b)
 
 
 def _exact_fill_endpoints(pcb_data, net_id, net_name, A, B, exact_map,
@@ -2566,10 +2681,13 @@ def oracle_reconnect(board_file: str, net_names, config,
         # clusters its fill truth reproducibly and anchors each link at the
         # true nearest approach.
         _links_from_exact = False
+        _clusters, _islands = {}, {}
         try:
             from kicad_exact_fill import exact_unconnected
             links = exact_unconnected(board_file, names,
-                                      project_from=project_from)
+                                      project_from=project_from,
+                                      clusters_out=_clusters,
+                                      islands_out=_islands)
             _links_from_exact = links is not None
             if links is not None and rnd == 0:
                 print("  KiCad-oracle recheck: deterministic exact-fill "
@@ -2579,87 +2697,42 @@ def oracle_reconnect(board_file: str, net_names, config,
                   f"to kicad-cli)")
             links = None
         # SOURCE UNION (#648): kicad-cli DRC is the DEMAND gate, the exact
-        # source the deterministic GEOMETRY. Measured divergences, one in
+        # source the GEOMETRY (union_links). Measured divergences, one in
         # each direction: (a) blindness -- the island-derived source saw 6
         # links where kicad-cli saw 66 (7 on GND alone, sub-mm surface
         # gaps), and every unseen link survived a whole repair pass
         # untouched; (b) over-report -- at HEAD the exact clusters split
         # thermal-spoke-bonded pads KiCad grades connected (champ: 4 links
         # on P1.1V/RAM_VDD that KiCad never demanded -> junk welds).
-        # Reconciliation per processed net: KiCad demands nothing -> emit
-        # nothing; exact has links -> they carry the true-gap geometry,
-        # plus any cli link the exact enumeration doesn't cover (both
-        # endpoints >=2mm from every exact link -- a bonding disagreement,
-        # not a cluster split; coincident zone|zone cli anchors are
-        # outline-vertex artifacts and count as covered whenever the net
-        # has any exact link); exact has none -> the cli links stand.
         # KICAD_ORACLE_UNION=0 restores the pure exact source for A/B.
+        _second = {}
         if links is not None and _links_from_exact \
                 and env_knobs.ORACLE_UNION:
             _cli648 = kicad_unconnected(board_file, kicad_cli,
                                        timed_out=_timed_out)
             if _cli648 is not None:
-                # Out-of-scope links from BOTH sources (#659 audit). The
-                # exact source's foreign links were already kept here, but
-                # kicad-cli's were not: `_cli648` is whole-board, yet it is
-                # only consulted `for _net648 in sorted(names)` below, so a
-                # foreign-net link kicad-cli alone reports was dropped by
-                # construction -- and the DEBRIS PASS's "remaining links on
-                # ANY net" promise died with it. Measured on daisho: the one
-                # link kicad-cli reported board-wide (/ddr2/DM6) was out of
-                # scope and discarded.
-                _out648 = [l for l in links if l[0] not in names]
-                _seen_out648 = {(l[0], round(l[1][0], 3), round(l[1][1], 3),
-                                 round(l[2][0], 3), round(l[2][1], 3))
-                                for l in _out648}
-                for _c in _cli648:
-                    if _c[0] in names:
-                        continue        # in-scope: reconciled per net below
-                    _k = (_c[0], round(_c[1][0], 3), round(_c[1][1], 3),
-                          round(_c[2][0], 3), round(_c[2][1], 3))
-                    if _k not in _seen_out648:
-                        _seen_out648.add(_k)
-                        _out648.append(_c)
-                _dropped648 = _added648 = 0
-                for _net648 in sorted(names):
-                    _exn = [l for l in links if l[0] == _net648]
-                    _cln = [l for l in _cli648 if l[0] == _net648]
-                    if not _cln:
-                        _dropped648 += len(_exn)
-                        continue
-                    if not _exn:
-                        _out648.extend(_cln)
-                        _added648 += len(_cln)
-                        continue
-                    _out648.extend(_exn)
-                    for _c648 in _cln:
-                        _n_, (_cax, _cay, *_r1), (_cbx, _cby, *_r2) = _c648
-                        _coinc = (abs(_cax - _cbx) < 1e-6
-                                  and abs(_cay - _cby) < 1e-6)
-                        if _coinc:
-                            continue  # artifact anchors: cluster
-                            # enumeration owns zone splits
-                        _cov = False
-                        for _e648 in _exn:
-                            _n2_, (_eax, _eay, *_s1), (_ebx, _eby, *_s2) \
-                                = _e648
-                            if (math.hypot(_cax - _eax, _cay - _eay) < 2.0
-                                    and math.hypot(_cbx - _ebx,
-                                                   _cby - _eby) < 2.0) or \
-                               (math.hypot(_cax - _ebx, _cay - _eby) < 2.0
-                                    and math.hypot(_cbx - _eax,
-                                                   _cby - _eay) < 2.0):
-                                _cov = True
-                                break
-                        if not _cov:
-                            _out648.append(_c648)
-                            _added648 += 1
-                if _dropped648 or _added648:
+                _union = union_links(links, _cli648, names, _clusters)
+                if _union[2]:
+                    # A gap inside one of our clusters is real now and then,
+                    # but KiCad also loses a whole pour in some calls (a file
+                    # whose outline it reads one way or the other): on such a
+                    # board, complete, 120 links came and were all welded.
+                    # Ask again; the answer with fewer of them stands.
+                    _cli648 = kicad_unconnected(board_file, kicad_cli,
+                                                timed_out=_timed_out,
+                                                again=True)
+                    if _cli648 is not None:
+                        _union = min(_union, union_links(
+                            links, _cli648, names, _clusters),
+                            key=lambda u: u[2])
+                links, _dropped648, _unseen648 = _union
+                _second = second_ways([l for l in links if l[0] in names],
+                                      _clusters)
+                if _dropped648 or _unseen648:
                     print(f"  KiCad-oracle recheck: source union -- "
                           f"{_dropped648} exact link(s) dropped (KiCad "
-                          f"does not demand them), {_added648} kicad-cli "
+                          f"does not demand them), {_unseen648} kicad-cli "
                           f"link(s) added (unseen by the exact source)")
-                links = _out648
         if links is None and kicad_cli:
             links = kicad_unconnected(board_file, kicad_cli,
                                        timed_out=_timed_out)
@@ -2896,6 +2969,14 @@ def oracle_reconnect(board_file: str, net_names, config,
                 for e in (w[1], w[2]))
         work = ([w for w in work if not _off_zone_end(w)]
                 + [w for w in work if _off_zone_end(w)])
+        # The second ways of each net, after its last link of its own.
+        _last = {_w[0]: _i for _i, _w in enumerate(work)}
+        work = [_x for _i, _w in enumerate(work) for _x in
+                [_w] + ([(_w[0], (*_p, 'second'), (*_q, 'second'))
+                         for _p, _q in _second.get(_w[0], ())]
+                        if _last[_w[0]] == _i else [])]
+        # (net, tracks, vias) the clusters below were read at, and they
+        _now = {'at': None, 'clusters': None}
         _round_keys = set()
         # Gaps whose copper LANDED this round, keyed on the CLUSTER-REBOUND
         # endpoints. `_round_keys` keys the ORIGINAL link, so a link rebound
@@ -2933,6 +3014,27 @@ def oracle_reconnect(board_file: str, net_names, config,
             if net_id is None:
                 failed += 1
                 continue
+            if akind == 'second':
+                # Still two clusters, on the board as this round's welds
+                # left it? Then their copper's nearest approach is the link.
+                _at = (net_id, len(pcb_data.segments), len(pcb_data.vias))
+                if _now['at'] != _at:
+                    from kicad_exact_fill import exact_clusters
+                    _now.update(at=_at, clusters=exact_clusters(
+                        pcb_data, net_id, _islands.get(net_name, [])))
+                _gap = _copper_gap(
+                    _now['clusters'], (ax, ay, al), (bx, by, bl),
+                    (lambda _x, _y: not _off_board_end(net_id, _x, _y))
+                    if _off_board_end else None)
+                if _gap is None or _gap[0][:2] == _gap[1][:2]:
+                    continue
+                (ax, ay, al, akind), (bx, by, bl, bkind) = (
+                    join_link_end(pcb_data, net_id, (
+                        _x, _y, None if _l and '*' in _l else _l, 'track'))
+                    for _x, _y, _l in _gap)
+                print(f"    {net_name}: still two clusters -- a second way, "
+                      f"from their copper: ({ax:.2f},{ay:.2f})<->"
+                      f"({bx:.2f},{by:.2f})")
             if config.net_clearances:
                 # #1137: this link's own class is the floor its obstacle maps
                 # price every foreign net from, so `obstacle_clearance` is
@@ -3939,16 +4041,8 @@ def oracle_reconnect(board_file: str, net_names, config,
                                      and abs(_near.y - vy) < 1e-6):
                     _kept_vias.append((vx, vy))
                     continue
-                _lys = set()
-                for k in range(len(route_points) - 1):
-                    x1, y1, l1 = route_points[k]
-                    x2, y2, l2 = route_points[k + 1]
-                    if (abs(x1 - vx) < 1e-6 and abs(y1 - vy) < 1e-6) or \
-                            (abs(x2 - vx) < 1e-6 and abs(y2 - vy) < 1e-6):
-                        _lys.add(l1)
-                        _lys.add(l2)
-                for _l in _lys:
-                    _extra_conn.append(((vx, vy), (_near.x, _near.y), _l))
+                _extra_conn += [((vx, vy), (_near.x, _near.y), _l)
+                                for _l in _layers_at(route_points, vx, vy)]
             via_positions = _kept_vias
             _via_keys = {(round(vx, 3), round(vy, 3)) for vx, vy in via_positions}
             route_points = _merge_collinear(route_points, keep=_via_keys)

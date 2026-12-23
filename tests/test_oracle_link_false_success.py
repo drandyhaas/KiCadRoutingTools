@@ -205,7 +205,7 @@ def test_a_path_that_lays_no_copper_is_not_a_weld():
     from routing_config import GridRouteConfig
 
     def fake_exact(board_file, net_names=None, pcb_data=None,
-                   verbose=False, project_from=None):
+                   verbose=False, project_from=None, **_kw):
         return [('A', (10.0, 10.0, 'F.Cu', 'track'),
                  (10.6, 10.0, 'B.Cu', 'track'))]
     saved = (kicad_exact_fill.exact_unconnected,
