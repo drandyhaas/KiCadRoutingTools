@@ -203,6 +203,21 @@ with tempfile.TemporaryDirectory() as td:
     w1 = SI.worth_of(xs)[0]
     check('5. ...its via and its track count in the worth, one that hangs on nothing as what must not be', w[1] - w0[1] == own and mm - 0.02 < w[3] - w0[3] < mm + 0.71 and mm > 0.1
           and w1[0] == w0[0] + 1, (w, w0, w1, own, mm))
+    # (the way each lane was laid is said at its end, and two lanes of two buses meet by those ways, not by the shortest there are)
+    far = {l: x.dst_of[l].routes[l] for x in xs for l in x.legs}
+    laid = {l: {L: [tuple(map(float, q)) for q in pts] for L, pts in Q.between(l, Q.way[l])} for l in far}
+    check('8. each lane\'s end says by which way it was laid', all(far[l].get('way') == laid[l] and laid[l] for l in far), {l: r.get('way') for l, r in far.items()})
+    (a_, b_), were = ([next(l for l in x.legs) for x in xs], {})
+    for l, line in ((a_, [(0.0, 0.0), (9.0, 9.0)]), (b_, [(0.0, 9.0), (9.0, 0.0)])):
+        were[l] = far[l]['way']
+        far[l]['way'] = {L: line for L in xs[0].layers}
+    w2 = SI.worth_of(xs)[0]
+    far[b_]['way'] = {L: [(0.0, 9.0), (-9.0, 0.0)] for L in xs[0].layers}
+    w3 = SI.worth_of(xs)[0]
+    one = far[a_]['exit'][0] == far[b_]['exit'][0]
+    check('8. ...and the field is worth what those ways owe where they meet', w3[2] == 0 and w2[2] == int(one) and (w2[1] > w3[1] or w2[0] > w3[0]) == one, (w2, w3, one))
+    for l, v in were.items():
+        far[l]['way'] = v
 
 with tempfile.TemporaryDirectory() as td:
     said, plans, grp, caps, inp = group(td, board(WITH), PROJECT)

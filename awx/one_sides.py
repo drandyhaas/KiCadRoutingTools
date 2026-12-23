@@ -588,6 +588,13 @@ def shut_outside(x, S, search, stands, reach=2.0):
     return out
 
 
+def way_laid(search, k, w, first):
+    """{layer: [(x, y)] its turns} of the way w of lane k between the parts as the search laid it -- through the places it chose to pass, where that is not the
+    shortest there is --, of a pair's `first` leg or its second"""
+    legs = search.between(k, w) if first else list(zip(w[5]['on'], search.second(k, w)))
+    return {L: [tuple(map(float, q)) for q in pts] for L, pts in legs}
+
+
 def write_back(S, search, names, across={}):
     """the ways chosen on side S put on its array as today keeps them: each lane's route (`names` {its name: (the lane's or its pair's key, which end)}), each
     ball let out on its own layer a way of its own (R.others, R.cutout), the kept places the others' vias. `across` {a lane between two parts: (its or its pair's
@@ -611,6 +618,8 @@ def write_back(S, search, names, across={}):
             t, way, _i, o = w[5]['thru']
             q = [t.side.xy(c) for _r, c in way]
             r['under'] = {'part': t.ref, 'at': w[3][1], 'line': t.line(o, w[4][1])[::-1] + q[::-1], 'out': tuple(np.sign(np.subtract(q[0], q[1])))}
+        if e == 1:
+            r['way'] = way_laid(search, k, w, nm == k)
         FL.put(R, nm, r)
     stub, let = {}, {}
     for a in S.agents:
@@ -1827,8 +1836,11 @@ def worth(x, nid=None, count=None, lines=None):
         n = (a['via'] is not None) + (b['via'] is not None) + (La != Lb and len(on) == 1)
         L.append((l, x.RW.source(pa)[0], here[0], set(on), DIVE[n] if free else None, window(x, B).short()))
         if lines is not None:
+            # (as the search laid it: two lanes of two buses meet by the ways they take, and the shortest there is may be neither's)
+            laid = {L_: np.array(b['way'][L_], float) for L_ in on if L_ in b.get('way', ())}
             on_ = [np.asarray(b['under']['line'][::-1], float).reshape(-1, 2), np.array([B.xy(pb)], float)] if b.get('under') is not None else []
-            lines.append((l, {L_: np.concatenate([p, *on_]) for L_ in on for p in (W.points(L_, i, j),) if p is not None}, (None, None, L[-1][4], L[-1][5])))
+            lines.append((l, {L_: laid[L_] if L_ in laid else np.concatenate([p, *on_]) for L_ in on for p in (W.points(L_, i, j),) if L_ in laid or p is not None},
+                          (None, None, L[-1][4], L[-1][5])))
         far = behind(x.RW, B.ref, here, Lb)
         if here[1] == 0 or not np.isnan(far):
             U.append((l, x.RW.source(pa)[0], here[0] if here[1] == 0 else far, set(on), here[1] == 0))
