@@ -33,6 +33,7 @@ from collections import defaultdict
 import numpy as np
 
 import plane_fill_model as PFM
+from kicad_parser import Zone
 
 KRT_TOOL = {'scope': ['routing'], 'kind': 'actor'}
 
@@ -84,7 +85,7 @@ class Board:
         self.shape = (int((x1 - x0) / CELL_MM) + 1, int((y1 - y0) / CELL_MM) + 1)
         self.X = x0 + (np.arange(self.shape[0]) + 0.5) * CELL_MM
         self.Y = y0 + (np.arange(self.shape[1]) + 0.5) * CELL_MM
-        zones = [z for z in pcb.zones if z.net_id and len(z.polygon) > 2 and not z.teardrop and not z.in_footprint]
+        zones = [z for z in pcb.zones if self.pours(z)]
         self.layers = [l for l in pcb.board_info.copper_layers if any(z.layer == l for z in zones)]
         self.top = max((z.priority or 0 for z in zones), default=0)
         self.nets = {}
@@ -93,12 +94,7 @@ class Board:
         self.own = {l: np.zeros(self.shape, np.int32) for l in self.layers}
         self.on = {l: {z.net_id for z in zones if z.layer == l} for l in self.layers}
         for z in sorted(zones, key=lambda z: z.priority or 0):
-            m = PFM.get_zone_model(pcb, z)
-            kept = PFM.kept_fill(pcb, z, m)     # (not the islands KiCad's filler deletes)
-            if kept is not None:
-                parts = self._on_raster(m, np.where(kept, m.labels, 0))
-                self.own[z.layer][parts > 0] = z.net_id
-                self.own[z.layer][_seams(parts)] = 0
+            self.stamp(self.own[z.layer], pcb, z)
         self.solid = {l for l in self.layers if l not in open_layers
                       and all(power_name_kind(self.nets[n].name) == 'gnd' for n in self.on[l])}
         for v in pcb.vias:
@@ -125,6 +121,19 @@ class Board:
             net.widths = sorted({round(s.width, 4) for s in pcb.segments if s.net_id == n}, reverse=True)
         self._room, self._runs = {}, {}
 
+    @staticmethod
+    def pours(z):
+        return bool(z.net_id) and len(z.polygon) > 2 and not z.teardrop and not z.in_footprint
+
+    def stamp(self, own, pcb, z):
+        """zone Z's fill as PCB holds it, over what OWN has there"""
+        m = PFM.get_zone_model(pcb, z)
+        kept = PFM.kept_fill(pcb, z, m)         # (not the islands KiCad's filler deletes)
+        if kept is not None:
+            parts = self._on_raster(m, np.where(kept, m.labels, 0))
+            own[parts > 0] = z.net_id
+            own[_seams(parts)] = 0
+
     def _on_raster(self, m, fill):
         """FILL, an array on fill model M's grid, read at this raster's points"""
         i = np.floor((self.X - m.x0) / m.cell).astype(int)
@@ -150,7 +159,6 @@ class Board:
         """The ground net N could have on LAYER had it all of it: the fill a pour of it alone, over the whole board,
         would keep there."""
         import copy
-        from kicad_parser import Zone
         if (n, layer) not in self._room:
             net = self.nets[n]
             x0, y0, x1, y1 = self.box
@@ -337,26 +345,43 @@ def outline(path):
 
 
 def lay(board, n, layer, polygon, base):
-    """(the raster of LAYER with net N's strip POLYGON laid; the nets it would part): two things of a net that were one
-    in BASE and would no longer be"""
+    """(net N's strip POLYGON on LAYER as a zone above every other, the raster of the layer with it, the nets it would
+    part): two things of a net that were one in BASE and would no longer be. What the strip and its clearance alone take
+    off the raster is asked first; where that parts none, the fills beside it are read off their models with the zone on
+    the board: what it leaves of a pour in a gap may be too narrow for KiCad to fill"""
+    import copy
     from scipy import ndimage
-    strip = PFM._rings_inside_rows(board.X, board.Y, [polygon]).T & board.room(n, layer)
-    near = CELL_MM * ndimage.distance_transform_edt(~strip) < board.nets[n].clearance
+    net = board.nets[n]
+    strip = Zone(net_id=n, net_name=net.name, layer=layer, polygon=polygon, clearance=net.clearance,
+                 min_thickness=net.min_thickness, pad_connection=net.connection, priority=board.top + 1)
+    trial = copy.copy(board.pcb)
+    trial.zones = [*board.pcb.zones, strip]
+    trial.__dict__.pop(PFM._CACHE_ATTR, None)
+    inside = PFM._rings_inside_rows(board.X, board.Y, [polygon]).T
     was = board.own[layer]
-    now = was.copy()
-    now[near & (was != n)] = 0
-    now[strip] = n
-    own = dict(board.own, **{layer: now})
-    parted = set()
-    for m in np.unique(was[near]).tolist():
-        if m and m != n:
+    off = CELL_MM * ndimage.distance_transform_edt(~(inside & board.room(n, layer)))
+    beside = {m for m in np.unique(was[off <= net.clearance + CELL_MM]).tolist() if m} | {n}
+
+    def parts(raster):
+        own, out = dict(board.own, **{layer: raster}), set()
+        for m in sorted(beside - {n}):
             of, after = base[m][0], defaultdict(set)
             got = board.groups(m, own)[0]
             for key, g in of.items():
                 after[g].add(got[key])
             if any(len(s) > 1 for s in after.values()):
-                parted.add(m)
-    return now, parted
+                out.add(m)
+        return out
+    quick = np.where((off < net.clearance) & (was != n), 0, was)
+    parted = parts(quick)
+    if parted:
+        return strip, quick, parted
+    now = was.copy()
+    now[np.isin(was, sorted(beside))] = 0
+    for z in sorted((z for z in trial.zones if z.net_id in beside and z.layer == layer and board.pours(z)),
+                    key=lambda z: z.priority or 0):
+        board.stamp(now, trial, z)
+    return strip, now, parts(now)
 
 
 def join(pcb, track=None, open_layers=(), say=print):
@@ -392,19 +417,20 @@ def join(pcb, track=None, open_layers=(), say=print):
                 l = min((l for l in open_ if open_[l]), key=lambda l: open_[l][0])
                 squares, path, neck = open_[l]
                 polygon = outline(path)
-                raster, parted = lay(board, n, l, polygon, base)
-                # (a net its ground was closed to it for keeps every point: not asked again)
-                if parted - shut[l]:
+                strip, raster, parted = lay(board, n, l, polygon, base)
+                if parted - shut[l]:            # (one it keeps clear of loses nothing: not asked again)
                     shut[l] |= parted
                     row['kept_off'].append([l, sorted(board.nets[m].name for m in parted)])
                     open_[l] = way(board, n, l, q['things'], others, shut[l], width)
                     continue
                 touched = {m for m in np.unique(board.own[l][raster != board.own[l]]).tolist() if m} | {n}
                 board.own[l] = raster
+                board.pcb.zones.append(strip)
+                board.top += 1
                 board.on[l].add(n)
                 for m in touched:
                     base[m] = board.groups(m, board.own)
-                strips.append((n, l, polygon))
+                strips.append((n, l, polygon, strip.priority))
                 mm = sum(math.hypot(a[0] - b[0], a[1] - b[1]) for (a, _r), (b, _s) in zip(path, path[1:]))
                 row['strip'] = {'layer': l, 'mm': round(mm, 2), 'width': round(width, 3),
                                 'neck': round(neck, 2), 'squares': round(squares, 2)}
@@ -414,7 +440,7 @@ def join(pcb, track=None, open_layers=(), say=print):
                 + (f"a track of {now} mm" if now is not None else 'nothing') + ': '
                 + (f"a strip on {row['strip']['layer']}, {row['strip']['mm']} mm long, {row['strip']['width']} wide, "
                    f"{row['strip']['neck']} at its narrowest" if row['strip'] else 'no way on any layer'))
-    return [(n, l, poly, board.top + 1 + k) for k, (n, l, poly) in enumerate(strips)], rows, board
+    return strips, rows, board
 
 
 def main():
