@@ -3410,6 +3410,9 @@ def main():
             emit('AUTOROUTE_STEP', {'tag': r['tag'], 'tool': r['tool'], 'parent': None,
                                     'state': 'skipped', 't': round(time.time(), 3),
                                     'reason': ch.skipped.get(r['tag'], 'not reached')})
+    if final and a['power_nets']:
+        # (before the plan and the summary are written: they name the board that ships)
+        final, grade = finish_rails(ch, final, grade)
     with open(os.path.join(work, 'plan.json'), 'w') as fh:
         json.dump({'analysis': a, 'plan': plan, 'steps': ch.steps,
                    'decisions': ch.decisions, 'final': final,
@@ -3442,10 +3445,6 @@ def main():
         summary['error'] = 'no route pass produced a board'
         print("AUTOROUTE_SUMMARY: " + json.dumps(summary), flush=True)
         return 1
-    if a['power_nets']:
-        final, grade = finish_rails(ch, final, grade)
-        if grade:
-            summary.update({k: grade[k] for k in ('open', 'open_nets', 'drc', 'drc_items')})
     if getattr(ch, 'frame', None):
         # (the chain routed in the frame of its ball arrays: the board ships in its own)
         summary['frame'] = [ch.frame['dx'], ch.frame['dy']]

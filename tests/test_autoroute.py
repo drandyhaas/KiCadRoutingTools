@@ -43,6 +43,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -652,10 +653,18 @@ def test_run():
         expect(skipped and all(p.get('reason') for p in skipped),
                f"a skipped row says why ({skipped})")
         summ = ev[-1][1]
-        expect(summ['final_tag'] == 'route' and summ['output'] == out,
-               f"the summary names the shipped step and the output ({summ})")
+        # (the finishing step is the last on a board with power nets: what names the shipped step is written after it)
+        def copper(path):
+            with open(path, encoding='utf-8') as f:
+                return sorted(re.findall(r'\((?:segment|via|arc)\s.*?\(uuid "[^"]*"\)', f.read(), re.S))
+        expect(summ['final_tag'] == 'rails' and summ['output'] == out
+               and copper(os.path.join(out + '.autoroute', summ['final_step'])) == copper(out) != [],
+               f"the summary names the step whose board shipped, and the output ({summ})")
         plan = json.load(open(out + '.autoroute/plan.json'))
         tags = [s['tag'] for s in plan['steps']]
+        expect(tags[-1] == 'rails' and os.path.basename(plan['final']) == summ['final_step']
+               and summ['steps'] == len(tags),
+               f"plan.json has the finishing step and names its board ({tags}, {plan['final']}, {summ['steps']} steps)")
         expect(tags[0] == 'planes' and tags[1] == 'route',
                f"planes first, then route ({tags})")
         expect(plan['grade'] is not None and plan['grade']['open'] == 0,
@@ -673,8 +682,8 @@ def test_run():
             return
         evidence(fin, 'finished board')
         fplan = json.load(open(fin + '.autoroute/plan.json'))
-        expect([s['tag'] for s in fplan['steps']] == ['input'],
-               "--finish on a fully connected board grades it and runs no pass")
+        expect([s['tag'] for s in fplan['steps']] == ['input', 'rails'],
+               f"--finish on a fully connected board grades it and runs no route pass ({fplan['steps']})")
         expect(('GND', 'B.Cu') in [tuple(p) for p in fplan['analysis']['planes']],
                "--finish reads the poured plane from the board's pours")
         expect(_connected(fin)[0] == 0, "check_connected: still fully routed")
