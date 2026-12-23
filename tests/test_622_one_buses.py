@@ -141,6 +141,21 @@ want = np.array([meet(u, pad, *line) and u != tuple(line[0]) for u in U])
 check('4. a party to a pad close by pays the other bus\'s lane from every edge point whose straight way there meets it', want.any() and not want.all() and np.array_equal(got > 0, want)
       and set(got[want]) == {Q.p['b']}, [(u, float(g), bool(v)) for u, g, v in zip(U, got, want) if (g > 0) != v][:5])
 
+# (a lane that goes round the part runs along the very edge the party leaves by: across its last step, whichever way it runs)
+i, j = A.ni - 1, A.nj // 2
+c = i * A.nj + j
+e, out = int(np.flatnonzero(A.edge == c)[0]), (A.xy(c)[0] + 3.0, A.xy(c)[1])
+goal = OS.Goal('F', np.zeros(len(U)), None, Q.gap_of['a'], lambda q: [(A.xy(int(A.edge[q]))[0] + 0.1, A.xy(int(A.edge[q]))[1]), out], None, 0.0, [])
+Q.others['p'] = types.SimpleNamespace(goal=goal, side=A)
+w = (0.0, None, None, None, [(0, c - 2 * A.nj), (0, c - A.nj), (0, c)], (0, e))
+got = []
+for y0, y1 in ((-1.0, 1.0), (1.0, -1.0)):
+    run = np.array([[A.xy(c)[0], A.xy(c)[1] + y0, A.xy(c)[0], A.xy(c)[1] + y1]])
+    Q._laid = {'F': (run, np.zeros(1, int), ['b'])}
+    got.append((set(Q.meetings('p', w)), bool(Q.meets_from('p')[e]), set(Q.meetings('p', (*w[:4], [(1, c - A.nj)] + w[4][1:], w[5])))))
+check('4. ...and a lane round the part, along the edge it leaves by, lies across its way out', got == [({'b'}, True, {'b'})] * 2, got)
+Q._laid = None
+
 # ---- 5
 Q = two(8.0, only=one)
 Q.pen, Q.cu, Q.off_grid = True, {}, {}
