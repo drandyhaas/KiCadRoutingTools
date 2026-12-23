@@ -53,6 +53,21 @@ class Net:
         self.widths = []
 
 
+def _seams(parts):
+    """The points of PARTS (a pour's fill components on the raster, 0 none) on one side of where two components meet:
+    KiCad's fill does not run through there -- a neck under its minimum width --, so nothing is joined there."""
+    out = np.zeros(parts.shape, bool)
+    nx, ny = parts.shape
+    for di, dj in ((1, 0), (0, 1), (1, 1), (1, -1)):
+        a = (slice(0, nx - di), slice(max(0, -dj), ny - max(0, dj)))
+        b = (slice(di, nx), slice(max(0, dj), ny - max(0, -dj)))
+        p, q = parts[a], parts[b]
+        meet = (p > 0) & (q > 0) & (p != q)
+        out[a] |= meet & (p > q)
+        out[b] |= meet & (q > p)
+    return out
+
+
 class Board:
     """The board's pours on one raster: `own`, which net's fill covers a point of a layer, and who stands where."""
 
@@ -77,8 +92,11 @@ class Board:
         self.on = {l: {z.net_id for z in zones if z.layer == l} for l in self.layers}
         for z in sorted(zones, key=lambda z: z.priority or 0):
             m = PFM.get_zone_model(pcb, z)
-            if m is not None:
-                self.own[z.layer][self._on_raster(m)] = z.net_id
+            kept = PFM.kept_fill(pcb, z, m)     # (not the islands KiCad's filler deletes)
+            if kept is not None:
+                parts = self._on_raster(m, np.where(kept, m.labels, 0))
+                self.own[z.layer][parts > 0] = z.net_id
+                self.own[z.layer][_seams(parts)] = 0
         self.solid = {l for l in self.layers if l not in open_layers
                       and all(power_name_kind(self.nets[n].name) == 'gnd' for n in self.on[l])}
         for v in pcb.vias:
@@ -105,13 +123,13 @@ class Board:
             net.widths = sorted({round(s.width, 4) for s in pcb.segments if s.net_id == n}, reverse=True)
         self._room, self._runs = {}, {}
 
-    def _on_raster(self, m):
-        """fill model M's fill, read at this raster's points"""
+    def _on_raster(self, m, fill):
+        """FILL, an array on fill model M's grid, read at this raster's points"""
         i = np.floor((self.X - m.x0) / m.cell).astype(int)
         j = np.floor((self.Y - m.y0) / m.cell).astype(int)
         a, b = (i >= 0) & (i < m.nx), (j >= 0) & (j < m.ny)
-        out = np.zeros(self.shape, bool)
-        out[np.ix_(a, b)] = m.labels[np.ix_(i[a], j[b])] > 0
+        out = np.zeros(self.shape, fill.dtype)
+        out[np.ix_(a, b)] = fill[np.ix_(i[a], j[b])]
         return out
 
     def cover(self, shape):
@@ -140,7 +158,7 @@ class Board:
             m = PFM.ZoneFillModel(alone, Zone(
                 net_id=n, net_name=net.name, layer=layer, polygon=[(x0, y0), (x1, y0), (x1, y1), (x0, y1)],
                 clearance=net.clearance, min_thickness=net.min_thickness))
-            self._room[n, layer] = self._on_raster(m) if m.ok else np.zeros(self.shape, bool)
+            self._room[n, layer] = self._on_raster(m, m.labels > 0) if m.ok else np.zeros(self.shape, bool)
         return self._room[n, layer]
 
     def groups(self, n, own):
@@ -235,9 +253,9 @@ def held(board, n, state, piece, others):
 
 
 def way(board, n, layer, piece, others, shut, width):
-    """(its resistance, [(point, the half width it may have there)], its narrowest) of the least-resistance way on LAYER
-    from a via or pad of PIECE to one of the OTHERS (sets of things), WIDTH wide where there is room; None where there
-    is none. SHUT: nets whose ground there it keeps clear of, with its whole width"""
+    """(its resistance, [((x, y), the half width it may have there)], its narrowest) of the least-resistance way on LAYER
+    from the middle of a via or pad of PIECE to the middle of one of the OTHERS (sets of things), WIDTH wide where there
+    is room; None where there is none. SHUT: nets whose ground there it keeps clear of, with its whole width"""
     from scipy import ndimage
     from scipy.sparse import csr_matrix
     from scipy.sparse.csgraph import dijkstra
@@ -287,15 +305,24 @@ def way(board, n, layer, piece, others, shut, width):
     while prev[path[-1]] >= 0:
         path.append(int(prev[path[-1]]))
     path = [(int(ii[k]), int(jj[k])) for k in reversed(path)]
-    return (float(dist[end]), [(p, float(max(reach[p], net.min_thickness / 2))) for p in path],
-            float(min(wide[p] for p in path)))
 
 
-def outline(board, path):
-    """The polygon [(x, y)] of a strip along PATH ([(point, half width)])"""
+    def middle(cell, side):
+        """the middle of the via or pad of SIDE that CELL lies on, a via first"""
+        x, y = board.X[cell[0]], board.Y[cell[1]]
+        on = [(key[0] != 'v', math.hypot(x - s[0], y - s[1]), (s[0], s[1])) for key, s, layers, _all in net.things
+              if key in side and layer in layers and abs(x - s[0]) <= s[2] + CELL_MM and abs(y - s[1]) <= s[3] + CELL_MM]
+        return min(on)[2]
+    line = [((float(board.X[i]), float(board.Y[j])), float(max(reach[i, j], net.min_thickness / 2))) for i, j in path]
+    line = [(middle(path[0], piece), line[0][1]), *line, (middle(path[-1], others), line[-1][1])]
+    return float(dist[end]), line, float(min(wide[p] for p in path))
+
+
+def outline(path):
+    """The polygon [(x, y)] of a strip along PATH ([((x, y), half width)])"""
     from shapely.geometry import LineString, Point
     from shapely.ops import unary_union
-    pts = [((float(board.X[i]), float(board.Y[j])), r) for (i, j), r in path]
+    pts = [q for k, q in enumerate(path) if k == 0 or q[0] != path[k - 1][0]]
     parts, k = [Point(pts[0][0]).buffer(pts[0][1])], 0
     while k < len(pts) - 1:             # (runs of one width, each a line of its own)
         e = k + 1
@@ -362,7 +389,7 @@ def join(pcb, track=None, open_layers=(), say=print):
             while any(open_.values()):
                 l = min((l for l in open_ if open_[l]), key=lambda l: open_[l][0])
                 squares, path, neck = open_[l]
-                polygon = outline(board, path)
+                polygon = outline(path)
                 raster, parted = lay(board, n, l, polygon, base)
                 # (a net its ground was closed to it for keeps every point: not asked again)
                 if parted - shut[l]:
@@ -376,7 +403,7 @@ def join(pcb, track=None, open_layers=(), say=print):
                 for m in touched:
                     base[m] = board.groups(m, board.own)
                 strips.append((n, l, polygon))
-                mm = sum(math.hypot(a[0] - b[0], a[1] - b[1]) for (a, _r), (b, _s) in zip(path, path[1:])) * CELL_MM
+                mm = sum(math.hypot(a[0] - b[0], a[1] - b[1]) for (a, _r), (b, _s) in zip(path, path[1:]))
                 row['strip'] = {'layer': l, 'mm': round(mm, 2), 'width': round(width, 3),
                                 'neck': round(neck, 2), 'squares': round(squares, 2)}
                 break

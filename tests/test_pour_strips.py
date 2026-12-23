@@ -8,7 +8,8 @@ layers and a ground plane.
 3. The way over the ground plane would be the shortest: the plane is left alone.
 4. Another net's ground across the way: idle, it is taken; where that net hangs together by it, it is not, over the
    strip's whole width, and the strip goes round it, or there is none.
-5. The step itself: the board as it was and the strips as zones over the others, its project beside it.
+5. What the pieces are read off: two components of one fill that meet are two, on the raster too.
+6. The step itself: the board as it was and the strips as zones over the others, its project beside it.
 
     python3 tests/test_pour_strips.py
 """
@@ -85,7 +86,7 @@ expect(n == RAIL and layer in ('In2.Cu', 'B.Cu') and prio > 6, f'its net, a laye
 state = b.groups(RAIL, b.own)
 expect(len(PS.pieces(b, RAIL, state)) == 1, 'the net in one piece with it')
 xs = [x for x, _ in poly]
-expect(11.7 < min(xs) < 12.3 and 27.7 < max(xs) < 28.3, f'from the nearest via to the nearest ({min(xs):.2f} .. {max(xs):.2f})')
+expect(11.7 < min(xs) < 11.9 and 28.1 < max(xs) < 28.3, f'from the middle of the nearest via to that of the nearest ({min(xs):.2f} .. {max(xs):.2f})')
 
 print('2. served as it is')
 expect(ask(board([thin(0.4)]))[:2] == ([], []), 'a track as wide as four loads ask')
@@ -120,7 +121,16 @@ shut = [make_seg(18, y, 22, y, layer='In2.Cu', net_id=SIG, width=0.2) for y in (
 strips, rows, _b = ask(board([thin(), *wall[1:], *shut], **needed))
 expect(strips == [] and rows[0]['strip'] is None, f'no way round: none ({rows})')
 
-print('5. the step')
+print('5. two components that meet')
+import numpy as np                                                  # noqa: E402
+parts = np.array([[1, 1, 2, 2], [1, 1, 2, 2], [0, 1, 0, 2]])
+parts[PS._seams(parts)] = 0
+from scipy import ndimage                                           # noqa: E402
+lab, k = ndimage.label(parts > 0, structure=np.ones((3, 3)))
+expect(k == 2 and lab[0, 0] != lab[0, 3] and (parts == 1).sum() == 5, f'apart, the one of them whole ({parts.tolist()})')
+expect(not PS._seams(np.array([[1, 1, 0, 2, 2]])).any(), 'two with a gap between: as they are')
+
+print('6. the step')
 src = os.path.join(ROOT, 'kicad_files', 'flat_hierarchy.kicad_pcb')
 with tempfile.TemporaryDirectory() as tmp:
     out = os.path.join(tmp, 'o.kicad_pcb')
