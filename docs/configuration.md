@@ -1197,18 +1197,23 @@ with no via given one by the same plan`; the vias it keeps are laid before the r
 
 **The plan gives way to a net it walls in.** The planned routes are laid first and no lap of the run rips one, so a
 net searched after them whose only way one of them takes has none -- a supply net above all, since a net with a
-pour, a width or a clearance of its own is never planned. Once the run's loop is done, and before the rescue
-narrows anything, each net still open (but a net with a pour, which the plane finalize joins by its pour) is asked
-with the planned routes near each of its gaps taken off the board (`net_rescue.plan_gives_way`). Where every gap
-then has a way at the run's own grid and sizes -- the net's own width -- the planned nets those ways cross are taken
-up whole, the ways laid, and the nets taken up planned again together round them, once, as the run's plan made them
-(only nets the plan itself routes are taken up: never a supply net, nor a net this pass gave a way). The exchange is
-kept only if no net taken up ends in more parts and no pour the new copper reaches has a pad more off it. A net is
-joined whole or not at all: one whose gaps cannot all be joined is left exactly as it was, since planned routes moved
-for a net that stays open only cost the later steps ground. A net joined keeps its ways as a route of the plan, which
-no lap rips. The run prints `Plan gives way to NET: ...` for each net asked and `Plan gives way: N open net(s) asked
-... K joined whole`. The plan's own time is counted in the run's `[setup] base obstacle map` line, which the plan
-runs inside.
+pour, a width or a clearance of its own is never planned. Each net still open once the run's loop is done (but a net
+with a pour, which the plane finalize joins by its pour) is asked with the planned routes near each of its gaps taken
+off the board (`net_rescue.plan_gives_way`), and with them the vias the plan gave the supply pads
+(`KICAD_PLAN_TAPS`) -- a net the plan itself laid only in part as well, the part laid staying. A net with a width of
+its own is asked before the rescue, which would join it narrowed; every other net after it, when only what a planned
+route walls in is left. Where every gap has a way at the run's own grid and sizes -- the net's own width; after the
+rescue at the rescue's finer grid too -- the planned nets those ways cross are taken up whole, the ways laid, and the
+nets taken up planned again together round them, once, as the run's plan made them, each supply pad given another via
+or a track to one its net has (only nets the plan itself routes are taken up: never a net with a pour, nor a net this
+pass gave a way, nor copper the step was given). Each time a way crosses such ground it pays a via's worth
+(`net_rescue.GIVE_WAY_VIAS`), so it goes round where that is cheaper and takes one net where one is enough. The
+exchange is kept only if no net taken up ends in more parts and no pour the new copper reaches has a pad more off it.
+A net is joined whole or not at all: one whose gaps cannot all be joined is left exactly as it was, since planned
+routes moved for a net that stays open only cost the later steps ground. A net joined keeps its ways as a route of
+the plan, which no lap rips. The run prints `Plan gives way to NET: ...` for each net asked, `Plan gives way: N open
+net(s) asked ... K joined whole`, and the open nets it did not ask with the reason. The plan's own time is counted in
+the run's `[setup] base obstacle map` line, which the plan runs inside.
 
 `KICAD_PLAN_TAPS_CUT` (opt-in, default 0, with `KICAD_PLAN_TAPS`) adds the supply pads the plan's own routes
 strand. A pad on a layer its net pours on is left to that pour, and the routes laid across the pour can part the

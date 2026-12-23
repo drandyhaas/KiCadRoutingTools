@@ -334,6 +334,11 @@ class GridRouteConfig:
     # whose clearance override is below it still keeps a via's hole this far
     # off its copper. 0 = unset.
     via_hole_clearance: float = 0.0
+    # mm - the board's own `min_hole_clearance` (kicad_dru.install_layer_clearances),
+    # for a run that does write a project: the hole rule its board ships with is
+    # this, lowered to the run's clearance (obstacle_map._via_hole_copper_floor).
+    # 0 = the board declares none.
+    board_hole_rule: float = 0.0
     max_turn_angle: float = 180.0  # Max cumulative turn angle (degrees) before reset, to prevent U-turns
     # Power-tap neck-down (issue #72): when a wide power-net tap edge fails,
     # retry it at the layer's default track width. Within neckdown_length mm

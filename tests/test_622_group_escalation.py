@@ -44,10 +44,11 @@ not the search again.
 18. ...and that copper is named for each bus's view of the board all the same (group_ends.kept_copper);
 19. THE ROUTER BEFORE THE ESCALATION (router_first): a group whose every open net is one its lay left at a small
     part, or a single net between ball arrays (bus_leftovers), nothing walled and no violation, is the router's
-    first -- not a clean group, not one with a violation or a ball walled in, not one with a pair's leg open on a
-    bus into a ball array or an open net of no bus, even where a bus's short nets make up the count;
-20. ...route_buses runs the router's first round alone on such a group before any rung: left clean, it stands and
-    no rung runs; not clean, it is thrown away and the escalation runs as before; a group not the router's goes
+    first -- not a clean group, not one with a violation or a ball walled in that is no pad of a signal's
+    (walled_nets: test_622_walled_pad_routed), not one with a pair's leg open on a bus into a ball array or an open
+    net of no bus, even where a bus's short nets make up the count;
+20. ...route_buses runs the router, the group not laid again, on such a group before any rung: left clean, it stands
+    and no rung runs; not clean, it is thrown away and the escalation runs as before; a group not the router's goes
     straight to the escalation.
 """
 import json
@@ -569,7 +570,7 @@ with tempfile.TemporaryDirectory() as td:
     finally:
         rb.is_array = real_arr
 
-# 20. route_buses: the router's round first, the escalation only where it does not leave the group clean
+# 20. route_buses: the router first, the escalation only where it does not leave the group clean
 with tempfile.TemporaryDirectory() as td:
     import negotiated_buses as nb_  # noqa: E402
     import shutil  # noqa: E402
@@ -580,8 +581,8 @@ with tempfile.TemporaryDirectory() as td:
         json.dump(SJ20[0], open(kw.get('json_out') or a[4], 'w'))
         return 0, []
 
-    def router_step(cur_, out_, js_, code_, sj_, grp_, router_, k_, inproc_, log_, fr_, sizes_, one_round=False):
-        calls.append(('router', one_round, sorted(n for r_ in router_ for n in r_['names'])))
+    def router_step(cur_, out_, js_, code_, sj_, grp_, router_, k_, inproc_, log_, fr_, sizes_, **kw):
+        calls.append(('router', kw.get('lay_again', True), sorted(n for r_ in router_ for n in r_['names'])))
         return out_, js_, 0, ROUTER20[0], {'group': grp_[0][0], 'nets': 0}
 
     def escalated(cur_, out_, js_, code_, sj_, *a, **kw):
@@ -597,9 +598,9 @@ with tempfile.TemporaryDirectory() as td:
         nb_.route_grouped, rb._router_step, rb._escalated = lay, router_step, escalated
         rb.is_array = lambda fp: False
         for case, sj0, after, want in (
-                ('the router\'s, left clean', group_sj(td, NETS, {'DP2_N'}), clean_, [('router', True, ['DP2_N'])]),
+                ('the router\'s, left clean', group_sj(td, NETS, {'DP2_N'}), clean_, [('router', False, ['DP2_N'])]),
                 ('the router\'s, not left clean', group_sj(td, NETS, {'DP2_N'}), group_sj(td, NETS, {'DP2_N'}),
-                 [('router', True, ['DP2_N']), ('escalation',)]),
+                 [('router', False, ['DP2_N']), ('escalation',)]),
                 ('a ball walled in', group_sj(td, NETS, {'DP2_N'}, walled=1), clean_, [('escalation',)])):
             SJ20, ROUTER20, calls[:] = [sj0], [after], []
             o = os.path.join(td, f'o{len(case)}.kicad_pcb')
