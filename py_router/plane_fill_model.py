@@ -190,19 +190,29 @@ _KICAD_ARC_SURPLUS = 0.003
 
 def _dilate_disc(mask, radius_cells):
     """`mask` grown by a disc of `radius_cells` (shifted ORs: the same with
-    or without scipy)."""
+    or without scipy). Row by row of the disc: the row at offset di reaches
+    as far as di * di + dj * dj <= r * r lets dj, so the mask widened along j
+    by that much, a step at a time, is shifted by di once -- a few shifts a
+    row where one an offset took the disc's whole area of them."""
     out = mask.copy()
     n_i, n_j = mask.shape
     k = int(math.floor(radius_cells))
-    for di in range(-k, k + 1):
-        for dj in range(-k, k + 1):
-            if (di == 0 and dj == 0) or di * di + dj * dj > radius_cells ** 2:
-                continue
-            if abs(di) >= n_i or abs(dj) >= n_j:
-                continue        # (shifted past the mask: it adds nothing)
-            src = mask[max(0, di):n_i + min(0, di), max(0, dj):n_j + min(0, dj)]
-            dst = out[max(0, -di):n_i + min(0, -di), max(0, -dj):n_j + min(0, -dj)]
-            dst |= src
+    r2 = radius_cells ** 2
+    # (the widest row first asked last: `wide` grows from the outermost row in)
+    wide, have = mask.copy(), 0
+    for di in range(k, -1, -1):
+        reach = have
+        while reach < k and di * di + (reach + 1) ** 2 <= r2:
+            reach += 1
+        for dj in range(have + 1, min(reach, n_j - 1) + 1):
+            wide[:, dj:] |= mask[:, :n_j - dj]
+            wide[:, :n_j - dj] |= mask[:, dj:]
+        have = reach
+        if di == 0:
+            out |= wide
+        elif di < n_i:
+            out[di:] |= wide[:n_i - di]
+            out[:n_i - di] |= wide[di:]
     return out
 
 
@@ -1214,12 +1224,23 @@ class ZoneFillModel:
                 by0 = om.y0 + jj.min() * om.cell
                 by1 = om.y0 + (jj.max() + 1) * om.cell
 
+            _edges = [np.array([(*ring[q - 1], *ring[q])
+                                for q in range(len(ring))], dtype=float)
+                      for ring in rings]
+
             def _ring_near(xs_, ys_, R):
                 """Within R of the pour's outline: inside it (even-odd), or
                 within R of an edge."""
                 ring_in = _rings_inside_rows(xs_, ys_, rings).T
-                for ring in rings:
-                    for q in range(len(ring)):
+                for ring, ed in zip(rings, _edges):
+                    # (the edges whose box, R wider, meets the window's
+                    # points at all: the others' slices below are empty)
+                    meets = ((np.minimum(ed[:, 0], ed[:, 2]) - R <= xs_[-1])
+                             & (np.maximum(ed[:, 0], ed[:, 2]) + R >= xs_[0])
+                             & (np.minimum(ed[:, 1], ed[:, 3]) - R <= ys_[-1])
+                             & (np.maximum(ed[:, 1], ed[:, 3]) + R >= ys_[0])) \
+                        if len(xs_) and len(ys_) else np.zeros(len(ed), bool)
+                    for q in np.flatnonzero(meets).tolist():
                         ax, ay = ring[q - 1]
                         ex, ey = ring[q]
                         a0 = np.searchsorted(xs_, min(ax, ex) - R)
@@ -1240,7 +1261,7 @@ class ZoneFillModel:
 
             def near(xs_, ys_, step, R):
                 ring_in = _ring_near(xs_, ys_, R)
-                if kept is None:
+                if kept is None or not ring_in.any():
                     return ring_in
                 # the kept fill sampled on the window grown by the disc, so
                 # fill just past the window's edge grows into it too
@@ -1892,6 +1913,13 @@ class ZoneFillModel:
                 out[lb] = (sl[0].start, sl[0].stop, sl[1].start, sl[1].stop)
         self._label_boxes_memo = (self.labels, out)
         return out
+
+    def label_set(self):
+        """The fill components in `labels`, a set of their labels."""
+        boxes = self.label_boxes()
+        if boxes is not None:
+            return set(boxes)
+        return set(int(x) for x in np.unique(self.labels) if x > 0)
 
     def query_component(self, x, y, size: float = 0.0) -> Optional[int]:
         """Fill component id at (x, y): >0 = a component, 0 = no fill there,
