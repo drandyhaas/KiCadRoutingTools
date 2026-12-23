@@ -2080,6 +2080,18 @@ python3 tests/stress/bus_boards.py --cases kintex,h616 --set GROUP_ENDS_LATTICE=
   the field is laid again, at most three times. A lesson only restricts a
   site (`lattice_array.leave_sites`): one the board's own copper already
   shuts to that net stays shut (`tests/test_622_lattice_lesson_sites.py`).
+- **...and a supply pad shut in with a ball's escape** (`shut_by_escapes`,
+  asked in `field_walls`): the bus's vias round it and, the last wall,
+  another net's escape, which the route step may take up. It is left to the
+  route where that escape's ball has another place for its via
+  (`_left_to_route`). Beneath an array it often has none: laid again where it
+  stood, it left one of the two nets open. Such a pad has the lesson of any
+  the field walls in, unless a via of its own fits in it or beside it --
+  measured (`_via_places`), since the cage's raster keeps a cell to spare and
+  reads an array's own site between four balls shut. A signal's pad is left to
+  the route: its way is no one via. The step's grade asks the same and names
+  one still left so: "clean but for N supply pad(s) left no way"
+  (`tests/test_622_field_escape_shuts_pad.py`).
 - **A row part's own supply pin keeps its via place** from the first lay
   (`choose_berths`): a pin on a poured net that pours on none of the pin's
   layers -- a fine-pitch connector's ground pin between its signal pins, the
