@@ -120,14 +120,18 @@ class Beside:
         lo, hi, x, y = q.min(0), q.max(0), q[:, :1], q[:, 1:]
         best, who, names = np.full((len(q), len(self.layers)), 9.0), np.full((len(q), len(self.layers)), -1), ['']
 
-        def take(d, on, name):              # d (n, m) off m things, `on` (m, layers)
-            for L in range(len(self.layers)):
-                k = np.nonzero(on[:, L])[0]
-                if len(k):
-                    j = d[:, k].argmin(1)
-                    v = d[np.arange(len(q)), k[j]]
-                    less = v < best[:, L]
-                    best[less, L], who[less, L] = v[less], (k[j] + len(names))[less]
+        def take(off, on, name):            # off(x, y) (n, m) of those points off m things, `on` (m, layers): as many points at a time as a few megabytes hold
+            many = max(1, (1 << 19) // max(1, len(on)))
+            for i in range(0, len(q), many):
+                at = slice(i, i + many)
+                d = off(x[at], y[at])
+                for L in range(len(self.layers)):
+                    k = np.nonzero(on[:, L])[0]
+                    if len(k):
+                        j = d[:, k].argmin(1)
+                        v = d[np.arange(len(d)), k[j]]
+                        less = np.flatnonzero(v < best[at, L])
+                        best[i + less, L], who[i + less, L] = v[less], (k[j] + len(names))[less]
             names.extend(name)
 
         def near(c, r):
@@ -135,23 +139,28 @@ class Beside:
         a, need, on, name = self.rect
         k = near(a, np.hypot(a[:, 2], a[:, 3]) + need + 0.3)
         if len(k):
-            u, v, (hx, hy, c, s) = x - a[k, 0], y - a[k, 1], a[k, 2:].T
-            take(np.hypot(np.maximum(np.abs(u * c + v * s) - hx, 0.0), np.maximum(np.abs(v * c - u * s) - hy, 0.0)) - need[k], on[k], [name[i] for i in k])
+            x0, y0, hx, hy, c, s = a[k].T
+            take(lambda x, y: np.hypot(np.maximum(np.abs((x - x0) * c + (y - y0) * s) - hx, 0.0), np.maximum(np.abs((y - y0) * c - (x - x0) * s) - hy, 0.0)) - need[k], on[k], [name[i] for i in k])
         a, need, on, name = self.disc
         k = near(a, a[:, 2] + need + 0.3)
         if len(k):
-            take(np.hypot(x - a[k, 0], y - a[k, 1]) - a[k, 2] - need[k], on[k], [name[i] for i in k])
+            x1, y1, r1, n1 = *a[k].T[:3], need[k]
+            take(lambda x, y: np.hypot(x - x1, y - y1) - r1 - n1, on[k], [name[i] for i in k])
         a, need, on, name = self.cap
         k = near((a[:, :2] + a[:, 2:4]) / 2, np.hypot(a[:, 2] - a[:, 0], a[:, 3] - a[:, 1]) / 2 + a[:, 4] + need + 0.3)
         if len(k):
             d = a[k, 2:4] - a[k, :2]
-            t = np.clip(((x - a[k, 0]) * d[:, 0] + (y - a[k, 1]) * d[:, 1]) / np.maximum((d * d).sum(1), 1e-18), 0.0, 1.0)
-            take(np.hypot(x - a[k, 0] - t * d[:, 0], y - a[k, 1] - t * d[:, 1]) - a[k, 4] - need[k], on[k], [name[i] for i in k])
+            x2, y2, w2, n2, dd = a[k, 0], a[k, 1], a[k, 4], need[k], np.maximum((d * d).sum(1), 1e-18)
+
+            def off(x, y):
+                t = np.clip(((x - x2) * d[:, 0] + (y - y2) * d[:, 1]) / dd, 0.0, 1.0)
+                return np.hypot(x - x2 - t * d[:, 0], y - y2 - t * d[:, 1]) - w2 - n2
+            take(off, on[k], [name[i] for i in k])
         for area, off, on, name in self.areas:
             if (area.lo - off < hi).all() and (area.hi + off > lo).all():
-                take(area.off(q)[:, None] - off, on[None], [name])
+                take(lambda x, y: area.off(np.hstack([x, y]))[:, None] - off, on[None], [name])
         if self.rim is not None:
-            take(-self.rim.off(q)[:, None] - self.rim_off, np.ones((1, len(self.layers)), bool), ['edge'])
+            take(lambda x, y: -self.rim.off(np.hstack([x, y]))[:, None] - self.rim_off, np.ones((1, len(self.layers)), bool), ['edge'])
         return best, who, names
 
     def runs(self, p, n, lo, hi, step=0.05):
