@@ -523,7 +523,7 @@ def install(rules, verbose=False):
     put('whole_solve', 'VNEED', rules.via_need)
     put('whole_solve', 'PITCH', rules.lane_min)
     put('whole_solve', 'LEGROOM', rules.lane_min)
-    put('whole_solve', 'G', rules.lane_min / 5)
+    put('whole_solve', 'GRID', rules.lane_min / 5)
     put('whole_solve', 'MARG', rules.hug)
     put('whole_solve', 'FACE_ROOM', 2 * rules.via_need)
     put('whole_ends', 'DUP_TOL', stack / 2)
